@@ -191,7 +191,7 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
       batches: batches.flatMap((batch) => {
         const batchSteps = (stepsByBatch.get(batch.id) ?? [])
           .filter((step) => step.node_name === node.name)
-          .map((step) => ({ ...step, retriedBy: retriedBy.get(step.id) ?? [] }))
+          .map((step) => stepView(step, retriedBy.get(step.id) ?? []))
         if (!batchSteps.length) return []
         for (const step of batchSteps) steps.set(step.id, step)
         const count = countStatuses(batchSteps)
@@ -218,6 +218,18 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
     tokens: ordered.reduce((sum, step) => sum + (step.tokens ?? 0), 0),
     firstFailure: firstFailure(stages),
   }
+}
+
+// Records an update didn't touch keep their object, so their views stay
+// identical across projections and memoized rows skip re-rendering.
+const stepViews = new WeakMap<RunStep, StepView>()
+
+function stepView(step: RunStep, retriedBy: string[]) {
+  const cached = stepViews.get(step)
+  if (cached && cached.retriedBy.join() === retriedBy.join()) return cached
+  const view = { ...step, retriedBy }
+  stepViews.set(step, view)
+  return view
 }
 
 function firstFailure(stages: StageView[]): RunSelection | undefined {

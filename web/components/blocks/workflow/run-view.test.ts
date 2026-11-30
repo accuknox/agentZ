@@ -401,3 +401,18 @@ test("the first failure is the earliest failed step nobody redid, else the earli
   )
   assert.equal(projectRun(workflow, createRunState(repaired)).firstFailure, undefined)
 })
+
+test("steps an update did not touch keep their identity, so rows can skip rendering", () => {
+  const before = createRunState(repaired)
+  const after = applyRunUpdates(before, [
+    { type: "step", revision: 2, step: step("b", { index: 1, status: "Failed" }) },
+    { type: "step", revision: 3, step: step("c", { batch_id: "b3", index: 1, retry_of: "b" }) },
+  ])
+
+  const previous = projectRun(workflow, before).steps
+  const next = projectRun(workflow, after).steps
+  assert.equal(next.get("a"), previous.get("a"))
+  assert.equal(next.get("a-redo-2"), previous.get("a-redo-2"))
+  assert.notEqual(next.get("b"), previous.get("b"))
+  assert.deepEqual(next.get("b")?.retriedBy, ["c"])
+})

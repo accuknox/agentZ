@@ -44,6 +44,7 @@ type TranscriptStep = {
 // and compactions.
 const labels: Partial<Record<SessionMessageInfo["type"], string>> = {
   user: "Input",
+  synthetic: "Synthetic input",
   assistant: "Model call",
   compaction: "Compaction",
 }
@@ -104,7 +105,12 @@ export function Transcript({
       ),
     ]
   })
-  const { rows } = projectTimeline({ messages: session.messages, isBusy: false, showWork: true })
+  const { rows } = projectTimeline({
+    messages: session.messages,
+    isBusy: false,
+    showWork: true,
+    showSynthetic: true,
+  })
   const selected =
     steps.find((step) => step.id === selection.stepId) ??
     steps.find((step) => step.message.type === "assistant") ??

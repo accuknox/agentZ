@@ -2,7 +2,7 @@
 
 import { useEffect, useRef, type ReactNode } from "react"
 import { useQuery } from "@tanstack/react-query"
-import { BookmarkIcon, CheckIcon, ChevronRightIcon, CircleAlert } from "lucide-react"
+import { BookmarkIcon, CheckIcon, ChevronRightIcon, CircleAlert, InboxIcon } from "lucide-react"
 import {
   Attachment,
   AttachmentPreview,
@@ -279,6 +279,30 @@ export function TranscriptRow({
             </AlertDescription>
           ) : null}
         </Alert>
+      )
+    }
+
+    case "synthetic": {
+      const marked = row.messageID === selected
+      return (
+        <Collapsible
+          className={cn("group/synthetic text-sm", marked && selectedClass)}
+          data-selected={marked || undefined}
+        >
+          <CollapsibleTrigger className="flex min-h-6 items-center gap-1.5 text-muted-foreground hover:text-foreground">
+            <InboxIcon aria-hidden="true" className="size-4 shrink-0" />
+            {row.label}
+            <ChevronRightIcon
+              aria-hidden="true"
+              className="size-3 group-data-[state=open]/synthetic:rotate-90"
+            />
+          </CollapsibleTrigger>
+          <CollapsibleContent>
+            <pre className="ms-6 max-h-96 overflow-auto py-1 font-mono text-xs leading-relaxed wrap-break-word whitespace-pre-wrap text-muted-foreground">
+              {row.text}
+            </pre>
+          </CollapsibleContent>
+        </Collapsible>
       )
     }
 

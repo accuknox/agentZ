@@ -320,6 +320,35 @@ test("a sub-agent run is a work entry and its background result is not a user tu
   assert.equal(work.parts[0]?.type === "tool" && work.parts[0].name, "subagent")
 })
 
+test("inspectors show synthetic inputs such as sub-agent results where they arrived", () => {
+  const result: SessionMessageSynthetic = {
+    id: "msg_05",
+    type: "synthetic",
+    text: "<background-result>All good</background-result>",
+    description: "Sub-agent result",
+    time: { created: 5 },
+  }
+  const messages = [
+    user,
+    { ...assistant, time: { created: 2, completed: 3 } },
+    idle("msg_04", "succeeded"),
+    result,
+    { ...assistant, id: "msg_06", time: { created: 6, completed: 7 } },
+  ]
+  const rows = (showSynthetic: boolean) =>
+    projectTimeline({ messages, isBusy: false, showSynthetic }).rows.map((row) => row.type)
+  assert.deepEqual(rows(false), ["user", "assistant", "assistant"])
+  assert.deepEqual(rows(true), ["user", "assistant", "synthetic", "assistant"])
+  const synthetic = projectTimeline({ messages, isBusy: false, showSynthetic: true }).rows[2]
+  assert.deepEqual(synthetic, {
+    type: "synthetic",
+    key: "synthetic:msg_05",
+    messageID: "msg_05",
+    label: "Sub-agent result",
+    text: result.text,
+  })
+})
+
 test("tool file output becomes an attachment except automatic browser captures", () => {
   const image = { type: "file" as const, uri: "data:image/png;base64,AA==", mime: "image/png" }
   const snapshot = tool("call-snapshot", "preview_snapshot", {

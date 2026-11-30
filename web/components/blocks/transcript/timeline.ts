@@ -119,6 +119,7 @@ export type TimelineRow =
       partialOutput: boolean
     }
   | { error: string; key: string; type: "failed-delivery" }
+  | { key: string; label: string; messageID: string; text: string; type: "synthetic" }
 
 const hiddenTools = new Set(["report_progress", "question"])
 const failedTool = (part?: WorkPart) => part?.type === "tool" && part.status === "error"
@@ -233,6 +234,9 @@ function renderContent(
 
 type ProjectInput = {
   showWork?: boolean
+  // Inspectors show what the model received outside the conversation, such
+  // as sub-agent results.
+  showSynthetic?: boolean
   background?: ChatBackground[]
   classifyBackground?: boolean
   isBusy: boolean
@@ -249,7 +253,7 @@ type RevertedMessage = { id: string; text: string }
 
 // A turn starts at each prompt, including AgentZ deliveries. An idle marker
 // ends it, so work woken by background results renders as its own response.
-function groupTurns(messages: SessionMessageInfo[]) {
+function groupTurns(messages: SessionMessageInfo[], showSynthetic: boolean) {
   const turns: Turn[] = []
   let turn: Turn | undefined
   for (const message of messages) {
@@ -261,7 +265,12 @@ function groupTurns(messages: SessionMessageInfo[]) {
       turns.push(turn)
       continue
     }
-    if (message.type !== "assistant" && message.type !== "compaction" && message.type !== "idle")
+    if (
+      message.type !== "assistant" &&
+      message.type !== "compaction" &&
+      message.type !== "idle" &&
+      !(showSynthetic && message.type === "synthetic")
+    )
       continue
     if (!turn) {
       if (message.type === "idle") continue
@@ -298,7 +307,10 @@ export function projectTimeline(input: ProjectInput): {
   let boundary = revertID ? input.messages.findIndex((message) => message.id === revertID) : -1
   if (revertID && boundary < 0)
     boundary = input.messages.findIndex((message) => message.id >= revertID)
-  const visible = groupTurns(boundary < 0 ? input.messages : input.messages.slice(0, boundary))
+  const visible = groupTurns(
+    boundary < 0 ? input.messages : input.messages.slice(0, boundary),
+    input.showSynthetic ?? false
+  )
   const reverted: RevertedMessage[] =
     boundary < 0
       ? []
@@ -407,6 +419,17 @@ export function projectTimeline(input: ProjectInput): {
       segment += 1
     }
     for (const message of turn.items) {
+      if (message.type === "synthetic") {
+        flush()
+        out.push({
+          type: "synthetic",
+          key: `synthetic:${message.id}`,
+          messageID: message.id,
+          label: message.description ?? "Synthetic input",
+          text: message.text,
+        })
+        continue
+      }
       if (message.type === "compaction") {
         flush()
         if (message.status === "failed") error ??= message.error

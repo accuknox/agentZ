@@ -11,7 +11,6 @@ import {
   BreadcrumbItem,
   BreadcrumbLink,
   BreadcrumbList,
-  BreadcrumbPage,
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb"
 import { SidebarTrigger } from "@/components/ui/sidebar"
@@ -26,6 +25,7 @@ import { getWorkspaceScope } from "@/data/workspaces"
 import { workflowPath } from "@/lib/workflow-routes"
 import { LastRun } from "./last-run"
 import { RunNow } from "./run-now"
+import { WorkflowBreadcrumb } from "./workflow-breadcrumb"
 import { WorkflowLock } from "./workflow-lock"
 
 type Props =
@@ -102,9 +102,7 @@ async function Header({ params }: Pick<Props, "params">) {
               </BreadcrumbLink>
             </BreadcrumbItem>
             <BreadcrumbSeparator />
-            <BreadcrumbItem className="min-w-0">
-              <BreadcrumbPage className="truncate">{workflowName}</BreadcrumbPage>
-            </BreadcrumbItem>
+            <WorkflowBreadcrumb root={root} workflowName={workflowName} />
           </BreadcrumbList>
         </Breadcrumb>
       </div>

@@ -197,7 +197,7 @@ export function RunsTable({
         id: "status",
         header: "Status",
         cell: ({ row }) => (
-          <Status {...statuses.run[row.original.status]} message={row.original.reason} />
+          <Status {...statuses.run[row.original.status]} message={row.original.message} />
         ),
       },
       {

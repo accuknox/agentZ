@@ -4,6 +4,7 @@ import type {
   WorkflowNode,
   WorkflowRunDetail,
   WorkflowRunNodeStatus,
+  WorkflowRunReason,
 } from "@/lib/gateway/client"
 
 // Batch and step shapes follow spec 02's step API. Swap them for the generated
@@ -106,7 +107,7 @@ const activityLabels: Record<RunActivity, string> = {
   "waiting-for-capacity": "Waiting for capacity",
 }
 
-const reasonLabels: Partial<Record<string, string>> = {
+const reasonLabels: Partial<Record<WorkflowRunReason, string>> = {
   TimedOut: "Timed out",
   Canceled: "Canceled",
   GatewayError: "Gateway error",

@@ -4,6 +4,7 @@ import type { Route } from "next"
 import { updateTag } from "next/cache"
 import * as z from "zod"
 import {
+  cancelWorkflowRun,
   createWorkflowRun,
   deleteWorkflowRun,
   startWorkflowRun,
@@ -169,4 +170,23 @@ export async function startWorkflowRunAction(
     success: true,
     href: `${workflowPath(scope.basePath, agentName, workflowName)}/runs/${encodeURIComponent(result.data.name)}` as Route,
   }
+}
+
+/**
+ * cancelWorkflowRunAction cancels one active workflow run. The run page's live
+ * stream shows the final state, so only failures are returned.
+ */
+export async function cancelWorkflowRunAction(
+  scope: WorkflowActionScope,
+  agentName: string,
+  workflowName: string,
+  runName: string
+): Promise<Error | undefined> {
+  const { error } = await cancelWorkflowRun({
+    client: getGatewayServerClient(scope.workspaceId),
+    headers: { "X-AgentZ-Workspace-ID": scope.workspaceId },
+    path: { agentName, workflowName, runName },
+  })
+  if (!error) updateTag(workflowRunsTag)
+  return error
 }

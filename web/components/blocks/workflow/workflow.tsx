@@ -24,20 +24,7 @@ import { Controls } from "@/components/ai-elements/controls"
 import { GraphEdge } from "@/components/ai-elements/edge"
 import { Card, CardContent } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
-import { Status, statuses } from "@/components/status"
-import { RunElapsed } from "@/components/blocks/workflow/run-elapsed"
-import { dayjs, formatDurationSeconds } from "@/lib/format"
-import type {
-  Workflow as WorkflowDefinition,
-  WorkflowNode,
-  WorkflowRunDetail,
-  WorkflowRunNodeStatus,
-} from "@/lib/gateway/client"
-
-type WorkflowProps = {
-  run?: WorkflowRunDetail
-  workflow: WorkflowDefinition
-}
+import type { Workflow as WorkflowDefinition, WorkflowNode } from "@/lib/gateway/client"
 
 type WorkflowNodeData = {
   handles: {
@@ -45,7 +32,6 @@ type WorkflowNodeData = {
     target: boolean
   }
   node: WorkflowNode
-  status?: WorkflowRunNodeStatus
 }
 
 type WorkflowCanvasNode = FlowNode<WorkflowNodeData, "workflow">
@@ -72,35 +58,16 @@ const workflowNodeTypes = {
   workflow: WorkflowCanvasNodeCard,
 } satisfies NodeTypes
 
-export default function Workflow({ run, workflow }: WorkflowProps) {
-  const nodeStatuses = React.useMemo(() => {
-    return new Map(run?.node_statuses.map((status) => [status.name, status]) ?? [])
-  }, [run?.node_statuses])
+export default function Workflow({ workflow }: { workflow: WorkflowDefinition }) {
   const edges = React.useMemo(() => toCanvasEdges(workflow), [workflow])
-  const initialNodes = React.useMemo(
-    () => toCanvasNodes(workflow, nodeStatuses),
-    [nodeStatuses, workflow]
-  )
+  const initialNodes = React.useMemo(() => toCanvasNodes(workflow), [workflow])
   const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes)
   const [selectedNodeId, setSelectedNodeId] = React.useState<string | null>(null)
-
-  React.useEffect(() => {
-    setNodes((currentNodes) =>
-      currentNodes.map((node) => ({
-        ...node,
-        data: {
-          ...node.data,
-          status: nodeStatuses.get(node.id),
-        },
-      }))
-    )
-  }, [nodeStatuses, setNodes])
 
   const selectedNode = React.useMemo(() => {
     return nodes.find((node) => node.id === selectedNodeId) ?? null
   }, [nodes, selectedNodeId])
   const selectedWorkflowNode = selectedNode?.data.node ?? null
-  const selectedStatus = selectedNode?.data.status
 
   return (
     <div className="relative flex min-h-0 flex-1 overflow-hidden border-t bg-sidebar">
@@ -130,31 +97,6 @@ export default function Workflow({ run, workflow }: WorkflowProps) {
       >
         <WorkflowAutoLayout setNodes={setNodes} workflow={workflow} />
         <Controls position="bottom-left" showInteractive={false} />
-        {run ? (
-          <Panel
-            position="top-left"
-            className="m-4 rounded-md border border-border/70 bg-card/88 p-0 shadow-lg shadow-black/5 backdrop-blur-md supports-backdrop-filter:bg-card/72"
-          >
-            <dl className="flex flex-wrap gap-x-6 gap-y-2 px-3 py-2 text-xs">
-              <div className="flex gap-1.5">
-                <dt className="text-muted-foreground">Status</dt>
-                <dd>
-                  <Status {...statuses.run[run.status]} message={run.reason} />
-                </dd>
-              </div>
-              <div className="flex gap-1.5">
-                <dt className="text-muted-foreground">Elapsed</dt>
-                <dd>
-                  <RunElapsed key={run.name} {...run} />
-                </dd>
-              </div>
-              <div className="flex gap-1.5">
-                <dt className="text-muted-foreground">Max time</dt>
-                <dd className="tabular-nums">{formatDurationSeconds(run.timeout_seconds)}</dd>
-              </div>
-            </dl>
-          </Panel>
-        ) : null}
         {selectedWorkflowNode ? (
           <Panel
             position="top-right"
@@ -178,7 +120,6 @@ export default function Workflow({ run, workflow }: WorkflowProps) {
                   <XIcon />
                 </Button>
               </div>
-              <NodeExecutionSummary status={selectedStatus} />
               <Section title="Instructions" value={selectedWorkflowNode.instructions} />
               <Section title="Done criteria" value={selectedWorkflowNode.done_criteria} />
               <PreferenceList
@@ -251,25 +192,19 @@ function WorkflowAutoLayout({
 function WorkflowCanvasNodeCard({ data, selected }: FlowNodeProps<WorkflowCanvasNode>) {
   const skillCount = data.node.preferred_skills?.length ?? 0
   const toolCount = data.node.preferred_tools?.length ?? 0
-  const status = data.status && statuses.node[data.status.phase]
 
   return (
     <Card
       className={cn(
         "node-container relative size-full h-auto w-[19rem] gap-0 rounded-xl border-border/80 bg-secondary p-0 shadow-none transition-[background-color,border-color,box-shadow,transform,opacity] duration-200 ease-out",
-        status?.status === "skipped"
-          ? "border-border/55 bg-secondary/45 text-muted-foreground opacity-90"
-          : "hover:-translate-y-0.5 hover:border-primary/35",
+        "hover:-translate-y-0.5 hover:border-primary/35",
         selected && "border-2 border-primary/65"
       )}
     >
       {data.handles.target ? <Handle position={Position.Left} type="target" /> : null}
       {data.handles.source ? <Handle position={Position.Right} type="source" /> : null}
       <CardContent className="flex flex-col gap-2.5 px-4 py-3.5">
-        <div className="flex min-w-0 items-center justify-between gap-3">
-          <p className="truncate text-sm font-semibold tracking-normal">{data.node.name}</p>
-          {status ? <Status {...status} className="text-sm" /> : null}
-        </div>
+        <p className="truncate text-sm font-semibold tracking-normal">{data.node.name}</p>
         <div className="flex items-center gap-4 text-sm font-medium text-muted-foreground">
           <span
             className="inline-flex items-center gap-1.5"
@@ -288,27 +223,6 @@ function WorkflowCanvasNodeCard({ data, selected }: FlowNodeProps<WorkflowCanvas
         </div>
       </CardContent>
     </Card>
-  )
-}
-
-function NodeExecutionSummary({ status }: { status?: WorkflowRunNodeStatus }) {
-  if (!status) {
-    return null
-  }
-
-  return (
-    <div className="-mx-4 flex flex-col gap-2 border-b border-border/70 px-4 pb-4">
-      <div className="mb-2 flex items-center justify-end">
-        <Status {...statuses.node[status.phase]} className="text-sm" />
-      </div>
-      {status.message ? <p className="text-sm">{status.message}</p> : null}
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-        {status.started_at ? <span>Started {dayjs(status.started_at).format("lll")}</span> : null}
-        {status.completed_at ? (
-          <span>Completed {dayjs(status.completed_at).format("lll")}</span>
-        ) : null}
-      </div>
-    </div>
   )
 }
 
@@ -365,10 +279,7 @@ function PreferenceList({
   )
 }
 
-function toCanvasNodes(
-  workflow: WorkflowDefinition,
-  nodeStatuses: Map<string, WorkflowRunNodeStatus>
-): WorkflowCanvasNode[] {
+function toCanvasNodes(workflow: WorkflowDefinition): WorkflowCanvasNode[] {
   return applyWorkflowLayout(
     workflow,
     workflow.nodes.map((node) => ({
@@ -378,7 +289,6 @@ function toCanvasNodes(
           target: false,
         },
         node,
-        status: nodeStatuses.get(node.name),
       },
       id: node.name,
       position: {
@@ -462,7 +372,6 @@ function applyWorkflowLayout(
           target: incomingTargets.has(node.name),
         },
         node,
-        status: existingNode?.data.status,
       },
       id: node.name,
       position: {

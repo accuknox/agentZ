@@ -18,8 +18,6 @@ const badgeVariants = cva(
         warning:
           "bg-warning/10 text-warning-foreground focus-visible:ring-warning/20 dark:bg-warning/20 dark:focus-visible:ring-warning/30 [a]:hover:bg-warning/20",
         pending: "bg-muted text-muted-foreground focus-visible:ring-ring/50 [a]:hover:bg-muted/80",
-        running:
-          "bg-primary/10 text-primary focus-visible:ring-primary/20 dark:bg-primary/20 dark:focus-visible:ring-primary/30 [a]:hover:bg-primary/20",
         outline: "border-border text-foreground [a]:hover:bg-muted [a]:hover:text-muted-foreground",
         ghost: "hover:bg-muted hover:text-muted-foreground dark:hover:bg-muted/50",
         link: "text-primary underline-offset-4 hover:underline",

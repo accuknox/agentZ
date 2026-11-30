@@ -432,3 +432,18 @@ test("guardrail feedback names the policy and content for buffered and streamed 
     assert.equal(buffered.label, `${content} blocked by policy named "quickies \\"PII\\""`)
   }
 })
+
+test("a failed background delivery becomes one failed-delivery row", () => {
+  const { rows } = projectTimeline({
+    messages: [],
+    partsByMessage: {},
+    textByPart: {},
+    isBusy: false,
+    isRetrying: false,
+    background: [
+      { message_id: "m1", part_id: "p1", completed: true, outcome: "failed", error: "boom" },
+      { message_id: "m2", part_id: "p2", completed: true, outcome: "quiet", error: "" },
+    ],
+  })
+  assert.deepEqual(rows, [{ type: "failed-delivery", key: "background-error:p1", error: "boom" }])
+})

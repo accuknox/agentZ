@@ -3,16 +3,7 @@
 import * as React from "react"
 import dagre from "@dagrejs/dagre"
 import type { GraphLabel as DagreGraphLabel, NodeLabel as DagreNodeLabel } from "@dagrejs/dagre"
-import {
-  CheckCircle2Icon,
-  CircleAlertIcon,
-  CircleDashedIcon,
-  CornerDownLeftIcon,
-  HammerIcon,
-  ScrollTextIcon,
-  XCircleIcon,
-  XIcon,
-} from "lucide-react"
+import { CornerDownLeftIcon, HammerIcon, ScrollTextIcon, XIcon } from "lucide-react"
 import {
   Handle,
   Panel,
@@ -34,16 +25,14 @@ import { Controls } from "@/components/ai-elements/controls"
 import { GraphEdge } from "@/components/ai-elements/edge"
 import { Card, CardContent } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
-import { Spinner } from "@/components/ui/spinner"
+import { Status, statuses } from "@/components/status"
 import { RunElapsed } from "@/components/blocks/workflow/run-elapsed"
 import { dayjs, formatDurationSeconds } from "@/lib/format"
 import type {
   Workflow as WorkflowDefinition,
   WorkflowNode,
   WorkflowRunDetail,
-  WorkflowRunNodePhase,
   WorkflowRunNodeStatus,
-  WorkflowRunStatus,
 } from "@/lib/gateway/client"
 
 type WorkflowProps = {
@@ -158,7 +147,6 @@ export default function Workflow({ run, workflow }: WorkflowProps) {
                 className="flex w-full items-center gap-2 px-3 py-2.5 text-left outline-hidden transition-colors hover:bg-muted/35 focus-visible:ring-2 focus-visible:ring-ring/60"
                 aria-label="Toggle workflow summary"
               >
-                {run ? <WorkflowRunStatusIcon status={run.status} /> : null}
                 <div className="min-w-0 flex-1">
                   <h2 className="truncate text-sm font-medium">{workflow.title}</h2>
                 </div>
@@ -167,6 +155,12 @@ export default function Workflow({ run, workflow }: WorkflowProps) {
             </CollapsibleTrigger>
             {run ? (
               <dl className="flex flex-wrap gap-x-6 gap-y-2 px-3 py-2 text-xs">
+                <div className="flex gap-1.5">
+                  <dt className="text-muted-foreground">Status</dt>
+                  <dd>
+                    <Status {...statuses.run[run.status]} message={run.reason} />
+                  </dd>
+                </div>
                 <div className="flex gap-1.5">
                   <dt className="text-muted-foreground">Elapsed</dt>
                   <dd>
@@ -293,15 +287,16 @@ function WorkflowAutoLayout({
 function WorkflowCanvasNodeCard({ data, selected }: FlowNodeProps<WorkflowCanvasNode>) {
   const skillCount = data.node.preferred_skills?.length ?? 0
   const toolCount = data.node.preferred_tools?.length ?? 0
-  const phase = data.status?.phase
-  const phaseClassName = phase ? nodePhaseClassNames[phase] : nodeBaseClassName
-  const selectedClassName = `${phaseClassName} border-primary/65 border-2 shadow-none`
+  const status = data.status && statuses.node[data.status.phase]
 
   return (
     <Card
       className={cn(
-        "node-container relative size-full h-auto w-sm gap-0 rounded-md p-0",
-        selected ? selectedClassName : phaseClassName
+        "node-container relative size-full h-auto w-[19rem] gap-0 rounded-xl border-border/80 bg-secondary p-0 shadow-none transition-[background-color,border-color,box-shadow,transform,opacity] duration-200 ease-out",
+        status?.status === "skipped"
+          ? "border-border/55 bg-secondary/45 text-muted-foreground opacity-90"
+          : "hover:-translate-y-0.5 hover:border-primary/35",
+        selected && "border-2 border-primary/65"
       )}
     >
       {data.handles.target ? <Handle position={Position.Left} type="target" /> : null}
@@ -309,7 +304,7 @@ function WorkflowCanvasNodeCard({ data, selected }: FlowNodeProps<WorkflowCanvas
       <CardContent className="flex flex-col gap-2.5 px-4 py-3.5">
         <div className="flex min-w-0 items-center justify-between gap-3">
           <p className="truncate text-sm font-semibold tracking-normal">{data.node.name}</p>
-          {data.status ? <NodeStatusBadge status={data.status} /> : null}
+          {status ? <Status {...status} className="text-sm" /> : null}
         </div>
         <div className="flex items-center gap-4 text-sm font-medium text-muted-foreground">
           <span
@@ -332,122 +327,6 @@ function WorkflowCanvasNodeCard({ data, selected }: FlowNodeProps<WorkflowCanvas
   )
 }
 
-const nodeBaseClassName =
-  "bg-secondary hover:border-primary/35 border-border/80 w-[19rem] rounded-xl shadow-none transition-[background-color,border-color,box-shadow,transform,opacity] duration-200 ease-out hover:-translate-y-0.5"
-
-const nodePhaseClassNames = {
-  Disabled:
-    "bg-secondary/45 border-border/55 text-muted-foreground w-[19rem] rounded-xl opacity-90 shadow-none transition-[background-color,border-color,box-shadow,transform,opacity] duration-200 ease-out",
-  Running: nodeBaseClassName,
-  Unacked: nodeBaseClassName,
-  Succeeded: nodeBaseClassName,
-  Failed: nodeBaseClassName,
-} satisfies Record<WorkflowRunNodePhase, string>
-
-const nodeStatusMeta = {
-  Disabled: {
-    icon: CircleDashedIcon,
-    label: "Unused",
-    variant: "pending",
-  },
-  Running: {
-    icon: Spinner,
-    label: "Running",
-    variant: "running",
-  },
-  Unacked: {
-    icon: CircleAlertIcon,
-    label: "Unacked",
-    variant: "warning",
-  },
-  Succeeded: {
-    icon: CheckCircle2Icon,
-    label: "Succeeded",
-    variant: "success",
-  },
-  Failed: {
-    icon: XCircleIcon,
-    label: "Failed",
-    variant: "destructive",
-  },
-} satisfies Record<
-  WorkflowRunNodePhase,
-  {
-    icon: React.ComponentType<React.ComponentProps<"svg">>
-    label: string
-    variant: React.ComponentProps<typeof Badge>["variant"]
-  }
->
-
-const runStatusMeta = {
-  Pending: {
-    className: "text-muted-foreground",
-    icon: CircleDashedIcon,
-    label: "Pending",
-    variant: "pending",
-  },
-  Running: {
-    className: "text-primary",
-    icon: Spinner,
-    label: "Running",
-    variant: "running",
-  },
-  Succeeded: {
-    className: "text-primary",
-    icon: CheckCircle2Icon,
-    label: "Succeeded",
-    variant: "success",
-  },
-  Failed: {
-    className: "text-destructive",
-    icon: XCircleIcon,
-    label: "Failed",
-    variant: "destructive",
-  },
-  Unacked: {
-    className: "text-warning",
-    icon: CircleAlertIcon,
-    label: "Unacked",
-    variant: "warning",
-  },
-} satisfies Record<
-  WorkflowRunStatus,
-  {
-    className: string
-    icon: React.ComponentType<React.ComponentProps<"svg">>
-    label: string
-    variant: React.ComponentProps<typeof Badge>["variant"]
-  }
->
-
-function WorkflowRunStatusIcon({ status }: { status: WorkflowRunStatus }) {
-  const meta = runStatusMeta[status]
-  const Icon = meta.icon
-
-  return (
-    <span
-      aria-label={`Workflow status: ${meta.label}`}
-      className="inline-flex size-4 shrink-0 items-center justify-center"
-      role="img"
-      title={`Workflow status: ${meta.label}`}
-    >
-      <Icon className={meta.className} />
-    </span>
-  )
-}
-
-function NodeStatusBadge({ status }: { status: WorkflowRunNodeStatus }) {
-  const meta = nodeStatusMeta[status.phase]
-  const icon = <meta.icon data-icon="inline-start" />
-
-  return (
-    <Badge variant={meta.variant} className="h-7 gap-1.5 px-3 text-sm [&>svg]:size-4!">
-      {icon}
-      {meta.label}
-    </Badge>
-  )
-}
-
 function NodeExecutionSummary({ status }: { status?: WorkflowRunNodeStatus }) {
   if (!status) {
     return null
@@ -456,7 +335,7 @@ function NodeExecutionSummary({ status }: { status?: WorkflowRunNodeStatus }) {
   return (
     <div className="-mx-4 flex flex-col gap-2 border-b border-border/70 px-4 pb-4">
       <div className="mb-2 flex items-center justify-end">
-        <NodeStatusBadge status={status} />
+        <Status {...statuses.node[status.phase]} className="text-sm" />
       </div>
       {status.message ? <p className="text-sm">{status.message}</p> : null}
       <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">

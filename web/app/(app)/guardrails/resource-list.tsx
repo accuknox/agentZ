@@ -1,11 +1,9 @@
 "use client"
 
-import { useEffect, useState, useTransition, type ComponentProps, type ReactNode } from "react"
+import { useEffect, useState, useTransition, type ReactNode } from "react"
 import { useRouter, useSelectedLayoutSegments } from "next/navigation"
 import { createColumnHelper, getCoreRowModel, useReactTable } from "@tanstack/react-table"
 import {
-  CheckCircle2,
-  CircleDashed,
   Eye,
   LockKeyhole,
   MoreHorizontal,
@@ -13,8 +11,6 @@ import {
   Plus,
   BrickWallShield,
   Trash2,
-  XCircle,
-  type LucideIcon,
   CircleAlert,
 } from "lucide-react"
 import { toast } from "sonner"
@@ -22,7 +18,6 @@ import {
   listGuardrailConnections,
   type GuardrailConnection,
   type GuardrailPolicy,
-  type GuardrailStatus,
 } from "@/lib/gateway/client"
 import { LoadingButton } from "@/components/interior/loading-button"
 import { PolicyEditor } from "./policy-editor"
@@ -52,24 +47,12 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { Status, statuses } from "@/components/status"
 import { ConnectionSheet } from "./connection-sheet"
 import { GuardrailProviderIcon, guardrailProviderLabels } from "./provider-shared"
 
 const policyColumn = createColumnHelper<GuardrailPolicy>()
 const connectionColumn = createColumnHelper<GuardrailConnection>()
-const statusMeta = {
-  Pending: { icon: CircleDashed, label: "Applying", variant: "pending" },
-  Ready: { icon: CheckCircle2, label: "Configured", variant: "success" },
-  Error: { icon: XCircle, label: "Error", variant: "destructive" },
-} satisfies Record<
-  GuardrailStatus["state"],
-  {
-    icon: LucideIcon
-    label: string
-    variant: ComponentProps<typeof Badge>["variant"]
-  }
->
 
 type NewGuardrailPolicyButtonProps = {
   scope: GuardrailActionScope
@@ -191,7 +174,12 @@ export function GuardrailPolicyList(props: GuardrailPolicyListProps) {
       }),
       policyColumn.accessor("status", {
         header: "Status",
-        cell: ({ getValue }) => <GuardrailStatusBadge status={getValue()} />,
+        cell: ({ row }) => (
+          <Status
+            {...statuses.guardrail[row.original.status.state]}
+            message={row.original.status.message}
+          />
+        ),
       }),
       policyColumn.display({
         id: "actions",
@@ -324,7 +312,12 @@ export function GuardrailConnectionList(props: GuardrailConnectionListProps) {
       }),
       connectionColumn.accessor("status", {
         header: "Status",
-        cell: ({ getValue }) => <GuardrailStatusBadge status={getValue()} />,
+        cell: ({ row }) => (
+          <Status
+            {...statuses.guardrail[row.original.status.state]}
+            message={row.original.status.message}
+          />
+        ),
       }),
       connectionColumn.display({
         id: "actions",
@@ -404,24 +397,6 @@ export function GuardrailConnectionList(props: GuardrailConnectionListProps) {
         />
       ) : null}
     </>
-  )
-}
-
-function GuardrailStatusBadge({ status }: { status: GuardrailStatus }) {
-  const meta = statusMeta[status.state]
-  const message = status.message.trim()
-  const label = (
-    <Badge tabIndex={message ? 0 : undefined} variant={meta.variant}>
-      <meta.icon aria-hidden data-icon="inline-start" />
-      {meta.label}
-    </Badge>
-  )
-  if (!message) return label
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>{label}</TooltipTrigger>
-      <TooltipContent>{message}</TooltipContent>
-    </Tooltip>
   )
 }
 

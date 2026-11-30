@@ -6,22 +6,11 @@ import { AgentAvatar } from "@/components/interior/agent-presence"
 import * as React from "react"
 import type { CellContext, ColumnDef } from "@tanstack/react-table"
 import Link from "next/link"
-import {
-  CheckCircle2,
-  CircleDashed,
-  LoaderCircle,
-  type LucideIcon,
-  MoreHorizontal,
-  Pencil,
-  Settings,
-  Trash2,
-  XCircle,
-  CircleAlert,
-} from "lucide-react"
-import type { Agent, AgentStatus, Sandbox, Skill } from "@/lib/gateway/client"
+import { MoreHorizontal, Pencil, Settings, Trash2, CircleAlert } from "lucide-react"
+import type { Agent, Sandbox, Skill } from "@/lib/gateway/client"
 import { AgentDialog } from "@/app/agent/agent-dialog"
 import { AlertDescription, Alert } from "@/components/ui/alert"
-import { Badge } from "@/components/ui/badge"
+import { Status, statuses } from "@/components/status"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -49,21 +38,6 @@ type DeleteAgentAction = (
   state: DeleteAgentFormState,
   formData: FormData
 ) => Promise<DeleteAgentFormState>
-
-const agentStatusMeta = {
-  IDLE: { icon: CheckCircle2, label: "Idle", variant: "success" },
-  PROGRESSING: { icon: LoaderCircle, label: "Progressing", variant: "pending" },
-  DEGRADED: { icon: XCircle, label: "Degraded", variant: "destructive" },
-  UNSPECIFIED: { icon: CircleDashed, label: "Unknown", variant: "pending" },
-  DELETED: { icon: Trash2, label: "Deleted", variant: "destructive" },
-} satisfies Record<
-  AgentStatus,
-  {
-    icon: LucideIcon
-    label: string
-    variant: React.ComponentProps<typeof Badge>["variant"]
-  }
->
 
 export const AgentTableContext = React.createContext<{
   deleteAgentAction: DeleteAgentAction
@@ -94,21 +68,7 @@ export const agentColumns: ColumnDef<Agent>[] = [
   {
     accessorKey: "status",
     header: "Status",
-    cell: ({ row }) => {
-      const status = row.original.status
-      const meta = agentStatusMeta[status]
-
-      return (
-        <Badge variant={meta.variant}>
-          <meta.icon
-            aria-hidden="true"
-            className={status === "PROGRESSING" ? "motion-safe:animate-spin" : undefined}
-            data-icon="inline-start"
-          />
-          {meta.label}
-        </Badge>
-      )
-    },
+    cell: ({ row }) => <Status {...statuses.agent[row.original.status]} />,
   },
   {
     accessorKey: "created_by",

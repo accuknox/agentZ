@@ -9,7 +9,6 @@ import {
   CircleAlert,
   FunctionSquare,
   FileInput,
-  Check,
   Clock3,
   Play,
   ScanSearch,
@@ -18,6 +17,7 @@ import type { WorkflowEvaluation, EvaluationEvidenceReference } from "@/lib/gate
 import { Progress } from "@/components/interior/progress-bar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Badge } from "@/components/ui/badge"
+import { Status, statuses } from "@/components/status"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Button } from "@/components/ui/button"
 import {
@@ -394,34 +394,18 @@ export function Results({
         </TableHeader>
         <TableBody>
           {rows.map((row) => {
-            const failed = row.run_status === "Failed" || row.run_status === "Unacked"
-            const reason = failed ? row.run_reason || row.message : row.message || row.run_reason
-            const badge = (
-              <Badge
-                className="gap-1.5 capitalize"
-                tabIndex={reason ? 0 : undefined}
-                variant={
-                  row.state === "error" || failed
-                    ? "destructive"
-                    : row.state === "completed"
-                      ? "success"
-                      : row.state === "running" || row.state === "judging"
-                        ? "running"
-                        : "pending"
-                }
-              >
-                {row.state === "running" || row.state === "judging" ? (
-                  <Spinner className="motion-reduce:animate-none" />
-                ) : row.state === "completed" ? (
-                  <Check />
-                ) : null}
-                {failed
-                  ? row.run_status
-                  : row.state === "error" && row.run_status === "Succeeded"
-                    ? "Judge failed"
-                    : row.state}
-              </Badge>
-            )
+            const runFailure =
+              row.run_status === "Failed" || row.run_status === "Unacked"
+                ? statuses.run[row.run_status]
+                : undefined
+            const reason = runFailure
+              ? row.run_reason || row.message
+              : row.message || row.run_reason
+            const status =
+              runFailure ??
+              (row.state === "error" && row.run_status === "Succeeded"
+                ? { ...statuses.execution.error, label: "Judge failed" }
+                : statuses.execution[row.state])
             return (
               <TableRow
                 key={row.run_name}
@@ -453,16 +437,7 @@ export function Results({
                   </span>
                 </TableCell>
                 <TableCell>
-                  {reason ? (
-                    <Tooltip>
-                      <TooltipTrigger asChild>{badge}</TooltipTrigger>
-                      <TooltipContent className="block wrap-break-word whitespace-pre-wrap">
-                        {reason}
-                      </TooltipContent>
-                    </Tooltip>
-                  ) : (
-                    badge
-                  )}
+                  <Status {...status} message={reason} />
                 </TableCell>
                 <TableCell className="border-x border-primary/10 bg-primary/5 text-right tabular-nums">
                   {row.state === "judging" || row.state === "running" ? (

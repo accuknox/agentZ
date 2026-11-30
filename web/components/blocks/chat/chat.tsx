@@ -51,6 +51,7 @@ import { InputGroupAddon } from "@/components/ui/input-group"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Status, statuses } from "@/components/status"
 import { useChatModelStorage } from "@/components/blocks/chat/use-chat-model-storage"
 import { useFileWorkspace } from "@/components/blocks/chat/file-workspace-store"
 import { NewSessionGreeting } from "@/components/blocks/chat/new-session-greeting"
@@ -3015,6 +3016,15 @@ function TimelineRowView({
             </AlertDescription>
           ) : null}
         </Alert>
+      )
+    }
+
+    case "failed-delivery": {
+      return (
+        <p className="mx-auto flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+          <Status {...statuses.delivery.failed} className="text-sm" />
+          <span className="text-muted-foreground">{row.error}</span>
+        </p>
       )
     }
   }

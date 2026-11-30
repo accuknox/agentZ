@@ -5,16 +5,8 @@ import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 import * as React from "react"
 import { RelativeDateTime } from "@/components/ui/table"
 import type { ColumnDef } from "@tanstack/react-table"
-import {
-  CheckCircle2,
-  CircleDashed,
-  Eye,
-  MoreHorizontal,
-  Trash2,
-  XCircle,
-  CircleAlert,
-} from "lucide-react"
-import type { McpConnectionLifecycle, McpConnectionSummary } from "@/lib/gateway/client"
+import { Eye, MoreHorizontal, Trash2, CircleAlert } from "lucide-react"
+import type { McpConnectionSummary } from "@/lib/gateway/client"
 import { AlertDescription, Alert } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -36,34 +28,9 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { UserAvatar } from "@/components/ui/avatar"
 import { toast } from "sonner"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { Status, statuses } from "@/components/status"
 import type { DeleteMcpFormState } from "@/data/mcp.actions"
 import { renderMcpServerIcon } from "./catalog"
-
-const mcpStatusMeta = {
-  Accepted: {
-    icon: CircleDashed,
-    label: "Accepted",
-    variant: "pending",
-  },
-  Ready: {
-    icon: CheckCircle2,
-    label: "Ready",
-    variant: "success",
-  },
-  Error: {
-    icon: XCircle,
-    label: "Error",
-    variant: "destructive",
-  },
-} satisfies Record<
-  McpConnectionLifecycle,
-  {
-    icon: React.ComponentType<React.ComponentProps<"svg">>
-    label: string
-    variant: React.ComponentProps<typeof Badge>["variant"]
-  }
->
 
 export function createMcpColumns(actions: {
   showOrganization: boolean
@@ -93,7 +60,9 @@ export function createMcpColumns(actions: {
       id: "status",
       header: "Status",
       accessorFn: (row) => row.status,
-      cell: ({ row }) => <McpStatusBadge connection={row.original} />,
+      cell: ({ row }) => (
+        <Status {...statuses.mcp[row.original.status]} message={row.original.message} />
+      ),
     },
     {
       id: "endpoint",
@@ -156,29 +125,6 @@ function McpNameCell({
         <Badge variant="secondary">Organization</Badge>
       ) : null}
     </div>
-  )
-}
-
-function McpStatusBadge({ connection }: { connection: McpConnectionSummary }) {
-  const state = connection.status
-  const meta = mcpStatusMeta[state]
-  const message = connection.message.trim()
-  const badge = (
-    <Badge variant={meta.variant}>
-      <meta.icon data-icon="inline-start" />
-      {meta.label}
-    </Badge>
-  )
-
-  if (!message) {
-    return badge
-  }
-
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>{badge}</TooltipTrigger>
-      <TooltipContent>{message}</TooltipContent>
-    </Tooltip>
   )
 }
 

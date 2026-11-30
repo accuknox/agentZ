@@ -13,23 +13,13 @@ import {
   queryOptions,
   useQuery,
 } from "@tanstack/react-query"
-import {
-  CheckCircle2,
-  CircleAlert,
-  CircleDashed,
-  ExternalLink,
-  GitBranch,
-  MoreHorizontal,
-  Trash2,
-  XCircle,
-} from "lucide-react"
+import { CircleAlert, ExternalLink, GitBranch, MoreHorizontal, Trash2 } from "lucide-react"
 import { formatDurationSeconds } from "@/lib/format"
 import { RunElapsed } from "@/components/blocks/workflow/run-elapsed"
 import {
   getWorkflowRun,
   watchWorkflowRuns,
   type WorkflowRunDetail,
-  type WorkflowRunStatus,
   type WorkflowRunSummary,
   type WatchWorkflowRunsResponse,
 } from "@/lib/gateway/client"
@@ -37,7 +27,7 @@ import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { TokenTablePagination } from "@/components/table-pagination"
 import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
 import { useTokenPagination } from "@/lib/use-token-pagination"
-import { Badge } from "@/components/ui/badge"
+import { Status, statuses } from "@/components/status"
 import { AlertDescription, Alert } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
@@ -58,7 +48,6 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Spinner } from "@/components/ui/spinner"
 import { RelativeDateTime } from "@/components/ui/table"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { DeleteWorkflowRunActionState } from "@/data/workflow-run.actions"
 
 const layout: Record<string, AdminColumnLayout> = {
@@ -70,41 +59,6 @@ const layout: Record<string, AdminColumnLayout> = {
   created_at: { minWidth: 144, width: 144 },
   actions: { minWidth: 64, width: 64 },
 }
-
-const runStatusMeta = {
-  Pending: {
-    icon: CircleDashed,
-    label: "Pending",
-    variant: "pending",
-  },
-  Running: {
-    icon: Spinner,
-    label: "Running",
-    variant: "running",
-  },
-  Succeeded: {
-    icon: CheckCircle2,
-    label: "Succeeded",
-    variant: "success",
-  },
-  Failed: {
-    icon: XCircle,
-    label: "Failed",
-    variant: "destructive",
-  },
-  Unacked: {
-    icon: CircleAlert,
-    label: "Unacked",
-    variant: "warning",
-  },
-} satisfies Record<
-  WorkflowRunStatus,
-  {
-    icon: React.ComponentType<React.ComponentProps<"svg">>
-    label: string
-    variant: React.ComponentProps<typeof Badge>["variant"]
-  }
->
 
 type RunsTableProps = {
   agentName: string
@@ -284,7 +238,7 @@ function createColumns(props: createColumnsProps): ColumnDef<WorkflowRunSummary>
       accessorKey: "status",
       header: "Status",
       cell: ({ row }) => (
-        <RunStatusBadge reason={row.original.reason} status={row.original.status} />
+        <Status {...statuses.run[row.original.status]} message={row.original.reason} />
       ),
     },
     {
@@ -323,35 +277,6 @@ function createColumns(props: createColumnsProps): ColumnDef<WorkflowRunSummary>
       ),
     },
   ]
-}
-
-type RunStatusBadgeProps = {
-  reason: string
-  status: WorkflowRunStatus
-}
-
-function RunStatusBadge(props: RunStatusBadgeProps) {
-  const { reason, status } = props
-
-  const meta = runStatusMeta[status]
-  const icon = <meta.icon data-icon="inline-start" />
-  const badge = (
-    <Badge variant={meta.variant}>
-      {icon}
-      {meta.label}
-    </Badge>
-  )
-
-  if (reason.length === 0) {
-    return badge
-  }
-
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>{badge}</TooltipTrigger>
-      <TooltipContent>{reason}</TooltipContent>
-    </Tooltip>
-  )
 }
 
 type RunActionsProps = {

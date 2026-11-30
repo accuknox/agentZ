@@ -49,7 +49,7 @@ import {
   DialogFooter,
 } from "@/components/ui/dialog"
 import { Button } from "@/components/ui/button"
-import { Badge } from "@/components/ui/badge"
+import { Status, statuses } from "@/components/status"
 import { Field, FieldLabel, FieldError, FieldDescription, FieldGroup } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
 import { SliderDetents } from "@/components/interior/slider-detents"
@@ -300,22 +300,7 @@ export function Evaluations({
         ) : (
           <span className="text-sm font-medium">Evaluations</span>
         )}
-        {evaluation ? (
-          <Badge
-            className="capitalize"
-            variant={
-              evaluation.state === "completed"
-                ? "success"
-                : evaluation.state === "running"
-                  ? "running"
-                  : evaluation.state === "cancelling"
-                    ? "warning"
-                    : "pending"
-            }
-          >
-            {evaluation.state}
-          </Badge>
-        ) : null}
+        {evaluation ? <Status {...statuses.evaluation[evaluation.state]} /> : null}
         <div className="ml-auto flex items-center gap-2">
           {evaluation ? (
             <Button

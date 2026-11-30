@@ -9,15 +9,7 @@ import {
   useQuery,
 } from "@tanstack/react-query"
 import { getCoreRowModel, type ColumnDef, useReactTable } from "@tanstack/react-table"
-import {
-  CheckCircle2,
-  CircleAlert,
-  CircleDashed,
-  MoreHorizontal,
-  Pencil,
-  Trash2,
-  XCircle,
-} from "lucide-react"
+import { CircleAlert, MoreHorizontal, Pencil, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { AlertDescription, AlertTitle, Alert } from "@/components/ui/alert"
 import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
@@ -42,7 +34,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { RelativeDateTime } from "@/components/ui/table"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { Status, statuses } from "@/components/status"
 import { TokenTablePagination } from "@/components/table-pagination"
 import { deleteInferenceProviderAction } from "@/data/inference-provider.actions"
 import type { InferenceProviderActionScope } from "@/data/inference-provider.actions"
@@ -66,27 +58,6 @@ const layout: Record<string, AdminColumnLayout> = {
   updated_at: { minWidth: 128, width: 128 },
   actions: { minWidth: 64, width: 64 },
 }
-
-const providerStateMeta = {
-  Accepted: {
-    icon: CircleDashed,
-    variant: "pending",
-  },
-  Ready: {
-    icon: CheckCircle2,
-    variant: "success",
-  },
-  Degraded: {
-    icon: XCircle,
-    variant: "destructive",
-  },
-} satisfies Record<
-  InferenceProvider["state"],
-  {
-    icon: React.ComponentType<React.ComponentProps<"svg">>
-    variant: React.ComponentProps<typeof Badge>["variant"]
-  }
->
 
 const watchProvidersQueryOptions = (
   providers: InferenceProvider[],
@@ -178,7 +149,7 @@ export function InferenceProviderTable({
       {
         accessorKey: "state",
         header: "Status",
-        cell: ({ row }) => <ProviderStatusBadge provider={row.original} />,
+        cell: ({ row }) => <ProviderStatus provider={row.original} />,
       },
       {
         accessorKey: "model_count",
@@ -258,33 +229,16 @@ export function InferenceProviderTable({
   )
 }
 
-/**
- * ProviderStatusBadge maps the provider condition state onto a badge and
- * surfaces the failing condition message on hover, matching the MCP table.
- */
-function ProviderStatusBadge({ provider }: { provider: InferenceProvider }) {
-  const meta = providerStateMeta[provider.state]
-  const message =
-    provider.state === "Degraded"
-      ? (provider.conditions.find((condition) => condition.status === "False")?.message.trim() ??
-        "")
-      : ""
-  const badge = (
-    <Badge variant={meta.variant}>
-      <meta.icon data-icon="inline-start" />
-      {provider.state}
-    </Badge>
-  )
-
-  if (!message) {
-    return badge
-  }
-
+function ProviderStatus({ provider }: { provider: InferenceProvider }) {
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>{badge}</TooltipTrigger>
-      <TooltipContent>{message}</TooltipContent>
-    </Tooltip>
+    <Status
+      {...statuses.provider[provider.state]}
+      message={
+        provider.state === "Degraded"
+          ? provider.conditions.find((condition) => condition.status === "False")?.message
+          : undefined
+      }
+    />
   )
 }
 

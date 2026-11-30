@@ -73,6 +73,7 @@ export type TimelineRow =
       type: "assistant-error"
       partialOutput: boolean
     }
+  | { error: string; key: string; type: "failed-delivery" }
 
 function renderParts(
   parts: Part[],
@@ -402,11 +403,9 @@ export function projectTimeline(input: ProjectInput): {
       if (background.outcome === "failed") {
         if (background.error)
           out.push({
-            type: "assistant-error",
+            type: "failed-delivery",
             key: `background-error:${turn.user.id}`,
-            body: background.error,
-            label: "Workflow update failed",
-            partialOutput: false,
+            error: background.error,
           })
         return
       }
@@ -494,11 +493,9 @@ export function projectTimeline(input: ProjectInput): {
     if (background.outcome !== "failed" || !background.error) continue
     if (turnsByUserID.has(background.message_id)) continue
     out.push({
-      type: "assistant-error",
+      type: "failed-delivery",
       key: `background-error:${background.part_id}`,
-      body: background.error,
-      label: "Workflow update failed",
-      partialOutput: false,
+      error: background.error,
     })
   }
 

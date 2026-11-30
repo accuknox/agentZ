@@ -13,22 +13,20 @@ import type { Route } from "next"
 import Link from "next/link"
 import {
   ArrowUpRight,
-  CheckCircle2,
   CircleAlert,
-  CircleDashed,
   Eye,
   Layers3,
   MoreHorizontal,
   Pencil,
   Trash2,
   TriangleAlert,
-  XCircle,
 } from "lucide-react"
 import { toast } from "sonner"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { Badge } from "@/components/ui/badge"
+import { Status, statuses } from "@/components/status"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -81,19 +79,6 @@ const layout: Record<string, AdminColumnLayout> = {
   updated_at: { minWidth: 112, width: 112 },
   actions: { minWidth: 64, width: 64 },
 }
-
-const stateMeta = {
-  Accepted: { icon: CircleDashed, variant: "pending" },
-  Ready: { icon: CheckCircle2, variant: "success" },
-  PartiallyDegraded: { icon: TriangleAlert, variant: "warning" },
-  Degraded: { icon: XCircle, variant: "destructive" },
-} satisfies Record<
-  InferencePool["state"],
-  {
-    icon: React.ComponentType<React.ComponentProps<"svg">>
-    variant: React.ComponentProps<typeof Badge>["variant"]
-  }
->
 
 const watchPoolsQueryOptions = (
   poolIDs: string[],
@@ -170,7 +155,7 @@ export function InferencePoolTable({
       {
         accessorKey: "state",
         header: "Status",
-        cell: ({ row }) => <PoolStatusBadge pool={row.original} />,
+        cell: ({ row }) => <PoolStatus pool={row.original} />,
       },
       {
         id: "members",
@@ -315,26 +300,21 @@ export function InferencePoolTable({
   )
 }
 
-function PoolStatusBadge({ pool }: { pool: InferencePool }) {
-  const meta = stateMeta[pool.state]
-  const failures = pool.member_statuses.filter((member) => !member.ready)
-  const message =
-    pool.state === "PartiallyDegraded"
-      ? failures.map((member) => `${member.provider}/${member.model}: ${member.message}`).join("\n")
-      : pool.state === "Degraded"
-        ? (pool.conditions.find((condition) => condition.status === "False")?.message ?? "")
-        : ""
-  const badge = (
-    <Badge variant={meta.variant}>
-      <meta.icon /> {pool.state === "PartiallyDegraded" ? "Partial" : pool.state}
-    </Badge>
-  )
-  if (!message) return badge
+function PoolStatus({ pool }: { pool: InferencePool }) {
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>{badge}</TooltipTrigger>
-      <TooltipContent className="max-w-96 whitespace-pre-line">{message}</TooltipContent>
-    </Tooltip>
+    <Status
+      {...statuses.pool[pool.state]}
+      message={
+        pool.state === "PartiallyDegraded"
+          ? pool.member_statuses
+              .filter((member) => !member.ready)
+              .map((member) => `${member.provider}/${member.model}: ${member.message}`)
+              .join("\n")
+          : pool.state === "Degraded"
+            ? pool.conditions.find((condition) => condition.status === "False")?.message
+            : undefined
+      }
+    />
   )
 }
 
@@ -537,7 +517,7 @@ function PoolViewSheet({
             <DetailSection title="Identity">
               <DetailRow label="Name" value={query.data.pool.display_name} />
               <DetailRow label="ID" value={query.data.pool.id} />
-              <DetailRow label="Status" value={<PoolStatusBadge pool={query.data.pool} />} />
+              <DetailRow label="Status" value={<PoolStatus pool={query.data.pool} />} />
             </DetailSection>
             <DetailSection title="Routing">
               <DetailRow
@@ -640,16 +620,15 @@ function PoolViewSheet({
                           {status.protocol}
                         </span>
                       ) : null}
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Badge variant={status?.ready ? "success" : "destructive"}>
-                            {status?.ready ? "Ready" : status?.reason || "Pending"}
-                          </Badge>
-                        </TooltipTrigger>
-                        {status?.message ? (
-                          <TooltipContent sideOffset={6}>{status.message}</TooltipContent>
-                        ) : null}
-                      </Tooltip>
+                      {status ? (
+                        <Status
+                          status={status.ready ? "succeeded" : "failed"}
+                          label={status.ready ? "Ready" : status.reason || "Not ready"}
+                          message={status.message}
+                        />
+                      ) : (
+                        <Status status="pending" label="Pending" />
+                      )}
                     </div>
                   )
                 })}

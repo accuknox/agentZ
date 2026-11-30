@@ -4,7 +4,7 @@ import { LoadingButton } from "@/components/interior/loading-button"
 import Link from "next/link"
 import * as React from "react"
 import { toast } from "sonner"
-import { CheckCircle2, CircleAlert, CircleDashed, ListTree, XCircle } from "lucide-react"
+import { CircleAlert, ListTree } from "lucide-react"
 import {
   getCoreRowModel,
   type ColumnDef,
@@ -17,16 +17,15 @@ import {
 } from "@/app/(scoped)/orgs/actions"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
-import { Badge } from "@/components/ui/badge"
 import { Checkbox } from "@/components/ui/checkbox"
+import { Status, statuses } from "@/components/status"
 import type {
   InheritedResourceType,
   InheritedResourceSortByQuery,
   InheritedResourceSortOrderQuery,
-  ResourceLifecycle,
   WorkspaceInheritedResource,
 } from "@/lib/gateway/client"
-import { DisabledReason, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { DisabledReason } from "@/components/ui/tooltip"
 import { useServerSorting } from "@/lib/use-token-pagination"
 
 const layout: Record<string, AdminColumnLayout> = {
@@ -36,21 +35,6 @@ const layout: Record<string, AdminColumnLayout> = {
   status: { minWidth: 128, width: 128 },
   consumers: { minWidth: 256, contentMaxWidth: 384 },
 }
-
-const statusMeta = {
-  Accepted: { icon: CircleDashed, label: "Accepted", variant: "pending" },
-  Ready: { icon: CheckCircle2, label: "Ready", variant: "success" },
-  NotReady: { icon: CircleAlert, label: "Not ready", variant: "warning" },
-  Degraded: { icon: XCircle, label: "Degraded", variant: "destructive" },
-  Error: { icon: XCircle, label: "Error", variant: "destructive" },
-} satisfies Record<
-  ResourceLifecycle,
-  {
-    icon: React.ComponentType<React.ComponentProps<"svg">>
-    label: string
-    variant: React.ComponentProps<typeof Badge>["variant"]
-  }
->
 
 type InheritedResourceFormProps = {
   displayNames?: Record<string, string>
@@ -189,23 +173,9 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
         accessorKey: "status",
         enableSorting: true,
         header: "Readiness",
-        cell: ({ row }) => {
-          const meta = statusMeta[row.original.status]
-          const badge = (
-            <Badge variant={meta.variant}>
-              <meta.icon data-icon="inline-start" />
-              {meta.label}
-            </Badge>
-          )
-          const message = row.original.message?.trim()
-          if (!message) return badge
-          return (
-            <Tooltip>
-              <TooltipTrigger asChild>{badge}</TooltipTrigger>
-              <TooltipContent>{message}</TooltipContent>
-            </Tooltip>
-          )
-        },
+        cell: ({ row }) => (
+          <Status {...statuses.resource[row.original.status]} message={row.original.message} />
+        ),
       },
       {
         id: "consumers",

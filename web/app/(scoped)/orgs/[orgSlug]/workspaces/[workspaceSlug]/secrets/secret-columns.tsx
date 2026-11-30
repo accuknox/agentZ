@@ -4,18 +4,11 @@ import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 
 import * as React from "react"
 import type { ColumnDef } from "@tanstack/react-table"
-import {
-  CheckCircle2,
-  CircleDashed,
-  MoreHorizontal,
-  Trash2,
-  XCircle,
-  CircleAlert,
-} from "lucide-react"
-import type { SecretListItem, SecretState } from "@/lib/gateway/client"
+import { MoreHorizontal, Trash2, CircleAlert } from "lucide-react"
+import type { SecretListItem } from "@/lib/gateway/client"
 import { AlertDescription, Alert } from "@/components/ui/alert"
 import { RelativeDateTime } from "@/components/ui/table"
-import { Badge } from "@/components/ui/badge"
+import { Status, statuses } from "@/components/status"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -34,33 +27,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { UserAvatar } from "@/components/ui/avatar"
 import { toast } from "sonner"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { DeleteSecretFormAction } from "@/data/types"
-
-const secretStatusMeta = {
-  accepted: {
-    icon: CircleDashed,
-    label: "Accepted",
-    variant: "pending",
-  },
-  ready: {
-    icon: CheckCircle2,
-    label: "Ready",
-    variant: "success",
-  },
-  degraded: {
-    icon: XCircle,
-    label: "Degraded",
-    variant: "destructive",
-  },
-} satisfies Record<
-  SecretState,
-  {
-    icon: React.ComponentType<React.ComponentProps<"svg">>
-    label: string
-    variant: React.ComponentProps<typeof Badge>["variant"]
-  }
->
 
 export function createSecretColumns(
   agentName: string,
@@ -88,7 +55,9 @@ export function createSecretColumns(
     {
       accessorKey: "status",
       header: "Status",
-      cell: ({ row }) => <SecretStatusBadge secret={row.original} />,
+      cell: ({ row }) => (
+        <Status {...statuses.secret[row.original.status]} message={row.original.message} />
+      ),
     },
     {
       accessorKey: "hosts",
@@ -136,28 +105,6 @@ export function createSecretColumns(
   ]
   if (!canDelete) columns.pop()
   return columns
-}
-
-function SecretStatusBadge({ secret }: { secret: SecretListItem }) {
-  const meta = secretStatusMeta[secret.status]
-  const message = secret.message.trim()
-  const badge = (
-    <Badge variant={meta.variant}>
-      <meta.icon data-icon="inline-start" />
-      {meta.label}
-    </Badge>
-  )
-
-  if (!message) {
-    return badge
-  }
-
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>{badge}</TooltipTrigger>
-      <TooltipContent>{message}</TooltipContent>
-    </Tooltip>
-  )
 }
 
 function SecretActions({

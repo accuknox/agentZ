@@ -26,8 +26,6 @@ export type AdministrationPageScope =
   | { kind: "organization"; organizationName: string }
   | { kind: "workspace"; organizationName: string; workspaceName: string }
 
-type AdministrationStatus = "ready" | "provisioning" | "deleting" | "failed"
-
 export function AdministrationLayout({ children }: { children: ReactNode }) {
   return (
     <div className="@container flex min-h-0 min-w-0 flex-1 flex-col [&_[data-slot=table-head]]:h-8 [&_[data-slot=table-head]]:px-4 [&_[data-slot=table-head]]:align-middle [&_[data-slot=table]]:w-full">
@@ -80,32 +78,6 @@ export function ScopeBadge({ scope }: { scope: "Organisation" | "Workspace" }) {
       {scope === "Organisation" ? "Organization" : scope}
     </span>
   )
-}
-
-export function StatusBadge({ status }: { status: AdministrationStatus }) {
-  if (status === "ready") {
-    return <Badge variant="success">Ready</Badge>
-  }
-
-  if (status === "provisioning") {
-    return (
-      <Badge variant="pending">
-        <LoaderCircle aria-hidden="true" className="motion-safe:animate-spin" />
-        Provisioning
-      </Badge>
-    )
-  }
-
-  if (status === "deleting") {
-    return (
-      <Badge variant="warning">
-        <Trash2 aria-hidden="true" />
-        Deleting
-      </Badge>
-    )
-  }
-
-  return <Badge variant="destructive">Failed</Badge>
 }
 
 type AccessSource = "Direct Role" | "Team Role" | "Ownership" | "Direct Share" | "Team Share"

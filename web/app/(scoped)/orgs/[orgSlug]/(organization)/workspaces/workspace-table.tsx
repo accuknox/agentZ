@@ -4,7 +4,8 @@ import type { Route } from "next"
 import { type ColumnDef, getCoreRowModel, useReactTable } from "@tanstack/react-table"
 import { useMemo } from "react"
 import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
-import { AdministrationState, StatusBadge } from "@/components/administration"
+import { AdministrationState } from "@/components/administration"
+import { Status, statuses } from "@/components/status"
 import { TokenTablePagination } from "@/components/table-pagination"
 import type { Workspace } from "@/lib/gateway/client"
 import { RelativeDateTime } from "@/components/ui/table"
@@ -44,7 +45,7 @@ export function WorkspaceTable({
       {
         accessorKey: "state",
         header: "Status",
-        cell: ({ row }) => <StatusBadge status={row.original.state} />,
+        cell: ({ row }) => <Status {...statuses.workspace[row.original.state]} />,
       },
       {
         accessorKey: "workspace_admin_count",

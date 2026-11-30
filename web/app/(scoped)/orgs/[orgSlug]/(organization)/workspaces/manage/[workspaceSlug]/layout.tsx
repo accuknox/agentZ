@@ -5,11 +5,8 @@ import type { Route } from "next"
 import type { Metadata } from "next"
 import Link from "next/link"
 import { ExternalLink } from "lucide-react"
-import {
-  AdministrationLoadingState,
-  AdministrationState,
-  StatusBadge,
-} from "@/components/administration"
+import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
+import { Status, statuses } from "@/components/status"
 import { RouteTabs, type RouteTab } from "@/components/route-tabs"
 import { Button } from "@/components/ui/button"
 import { SidebarTrigger } from "@/components/ui/sidebar"
@@ -73,7 +70,7 @@ async function ManageWorkspaceContent({
                 <h1 className="truncate text-2xl font-semibold" title={scope.workspace.name}>
                   {scope.workspace.name}
                 </h1>
-                <StatusBadge status={scope.workspace.state} />
+                <Status {...statuses.workspace[scope.workspace.state]} />
               </div>
               <p className="mt-1 text-sm text-muted-foreground">Workspace administration</p>
             </div>

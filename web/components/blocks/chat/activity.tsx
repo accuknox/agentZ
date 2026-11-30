@@ -1,10 +1,11 @@
 "use client"
 
-import type { ReasoningPart, ToolPart } from "@opencode-ai/sdk/v2"
+import type { SessionMessageAssistantTool } from "@opencode/client"
 import { LegendList, type LegendListRef } from "@legendapp/list/react"
 import { queryOptions, useQueryClient } from "@tanstack/react-query"
 import { useMemo, useLayoutEffect, useRef, useState, type ReactNode } from "react"
 import {
+  BotIcon,
   BrainIcon,
   ChevronRightIcon,
   FileTextIcon,
@@ -21,19 +22,21 @@ import { MessageResponse } from "@/components/ai-elements/message"
 import { CodeBlock } from "@/components/ai-elements/code-block"
 import { Shimmer } from "@/components/ai-elements/shimmer"
 import { cn } from "@/lib/utils"
+import type { WorkPart } from "./timeline"
 
-type WorkPart = ReasoningPart | ToolPart
+type ToolPart = Extract<WorkPart, SessionMessageAssistantTool>
 
 const toolText = z.string()
+const fileDiffs = z.array(z.object({ patch: z.string() }))
 const tools: Record<
   string,
   { icon: typeof WrenchIcon; action: string; past: string; noun: string; field: string }
 > = {
-  bash: { icon: TerminalIcon, action: "command", past: "Ran", noun: "command", field: "command" },
-  read: { icon: FileTextIcon, action: "read", past: "Read", noun: "file", field: "filePath" },
-  edit: { icon: PencilIcon, action: "edit", past: "Changed", noun: "file", field: "filePath" },
-  write: { icon: PencilIcon, action: "edit", past: "Changed", noun: "file", field: "filePath" },
-  apply_patch: {
+  shell: { icon: TerminalIcon, action: "command", past: "Ran", noun: "command", field: "command" },
+  read: { icon: FileTextIcon, action: "read", past: "Read", noun: "file", field: "path" },
+  edit: { icon: PencilIcon, action: "edit", past: "Changed", noun: "file", field: "path" },
+  write: { icon: PencilIcon, action: "edit", past: "Changed", noun: "file", field: "path" },
+  patch: {
     icon: PencilIcon,
     action: "edit",
     past: "Changed",
@@ -50,22 +53,32 @@ const tools: Record<
     field: "query",
   },
   webfetch: { icon: SearchIcon, action: "search", past: "Fetched", noun: "page", field: "url" },
+  subagent: {
+    icon: BotIcon,
+    action: "delegate",
+    past: "Delegated",
+    noun: "task",
+    field: "description",
+  },
 }
 
 function toolPresentation(part: ToolPart) {
   // Native tools own these input fields. Custom tool titles can be empty.
-  const known = tools[part.tool]
-  const target = known ? toolText.safeParse(part.state.input[known.field]) : undefined
-  const name = part.tool.replaceAll("_", " ")
-  let title = name.charAt(0).toUpperCase() + name.slice(1)
-  if (part.state.status === "running" || part.state.status === "completed")
-    title = part.state.title?.trim() || title
+  const known = tools[part.name]
+  const input = part.state.status === "streaming" ? {} : part.state.input
+  const target = known ? toolText.safeParse(input[known.field]) : undefined
+  const name = part.name.replaceAll("_", " ")
+  const title = part.state.status === "streaming" ? undefined : part.state.metadata?.title
   return {
     icon: known?.icon ?? WrenchIcon,
     action: known?.action ?? "other",
     past: known?.past ?? "Used",
     noun: known?.noun ?? "tool",
-    label: target?.success && part.tool !== "apply_patch" ? `${known?.past} ${target.data}` : title,
+    label:
+      target?.success && part.name !== "patch"
+        ? `${known?.past} ${target.data}`
+        : (typeof title === "string" && title.trim()) ||
+          name.charAt(0).toUpperCase() + name.slice(1),
   }
 }
 
@@ -84,7 +97,7 @@ export function WorkGroup({
   const listRef = useRef<LegendListRef>(null)
   const [expandedHeight, setExpandedHeight] = useState(0)
   const [followingTools, setFollowingTools] = useState(true)
-  const anchor = parts[0]?.id
+  const anchor = parts[0]?.key
   const key = useMemo(() => ["chatActivityView", scope, anchor], [scope, anchor])
   const single = parts.length === 1 ? parts[0] : undefined
   const [expanded, setExpanded] = useState(() => queryClient.getQueryData<boolean>(key) ?? false)
@@ -93,8 +106,8 @@ export function WorkGroup({
   const running = active
     ? parts.findLast((part) =>
         part.type === "tool"
-          ? part.state.status === "pending" || part.state.status === "running"
-          : !part.time.end
+          ? part.state.status === "streaming" || part.state.status === "running"
+          : !part.time?.completed
       )
     : undefined
   const latest = running ?? parts.at(-1)
@@ -130,7 +143,7 @@ export function WorkGroup({
     queryClient.setQueryData(key, !expanded)
     // The same entry can acquire siblings while its details are open.
     if (single?.type === "tool") {
-      const entry = queryOptions({ queryKey: ["chatActivityEntry", scope, single.id] })
+      const entry = queryOptions({ queryKey: ["chatActivityEntry", scope, single.key] })
       queryClient.setQueryData(entry.queryKey, !expanded)
     }
   }
@@ -161,7 +174,7 @@ export function WorkGroup({
         >
           {parts.map((part) =>
             part.type === "reasoning" ? (
-              <MessageResponse key={part.id} onAgentFileOpen={onAgentFileOpen}>
+              <MessageResponse key={part.key} onAgentFileOpen={onAgentFileOpen}>
                 {part.text}
               </MessageResponse>
             ) : null
@@ -175,7 +188,7 @@ export function WorkGroup({
           aria-label="Tool activity"
           role="region"
           data={parts}
-          keyExtractor={(part) => part.id}
+          keyExtractor={(part) => part.key}
           estimatedItemSize={24}
           style={{ height: `calc(min(18rem, 50dvh) + ${expandedHeight}px)` }}
           initialScrollOffset={queryClient.getQueryData<number>(scrollKey)}
@@ -191,7 +204,7 @@ export function WorkGroup({
           onItemSizeChanged={() => {
             const sizes = listRef.current?.getState().sizes
             let extra = 0
-            for (const part of parts) extra += Math.max(0, (sizes?.get(part.id) ?? 24) - 24)
+            for (const part of parts) extra += Math.max(0, (sizes?.get(part.key) ?? 24) - 24)
             setExpandedHeight(extra)
           }}
           recycleItems={false}
@@ -210,7 +223,7 @@ export function WorkGroup({
         <div>
           {parts.map((part) => (
             <WorkEntry
-              key={part.id}
+              key={part.key}
               part={part}
               active={active}
               scope={scope}
@@ -273,13 +286,13 @@ type WorkEntryProps = {
 
 function WorkEntry({ part, active, scope, onAgentFileOpen }: WorkEntryProps) {
   const queryClient = useQueryClient()
-  const key = ["chatActivityEntry", scope, part.id]
+  const key = ["chatActivityEntry", scope, part.key]
   const [expanded, setExpanded] = useState(() => queryClient.getQueryData<boolean>(key) ?? false)
   const running =
     active &&
     (part.type === "reasoning"
-      ? !part.time.end
-      : part.state.status === "running" || part.state.status === "pending")
+      ? !part.time?.completed
+      : part.state.status === "running" || part.state.status === "streaming")
   const failed = part.type === "tool" && part.state.status === "error"
   const presentation = part.type === "tool" ? toolPresentation(part) : undefined
   const Icon = failed ? CircleAlertIcon : (presentation?.icon ?? BrainIcon)
@@ -328,18 +341,24 @@ function WorkEntry({ part, active, scope, onAgentFileOpen }: WorkEntryProps) {
 
 function WorkDetails({ part, active, scope, onAgentFileOpen }: WorkEntryProps) {
   const queryClient = useQueryClient()
-  const scrollKey = useMemo(() => ["chatActivityEntry", scope, part.id, "scroll"], [scope, part.id])
+  const scrollKey = useMemo(
+    () => ["chatActivityEntry", scope, part.key, "scroll"],
+    [scope, part.key]
+  )
   const nodeRef = useRef<HTMLDivElement>(null)
   const following = useRef(true)
   let output = ""
   if (part.type === "reasoning") output = part.text
-  if (part.type === "tool" && part.state.status === "completed") output = part.state.output
-  if (part.type === "tool" && part.state.status === "error") output = part.state.error
+  if (part.type === "tool" && part.state.status === "completed")
+    output = part.state.content
+      .flatMap((item) => (item.type === "text" ? [item.text] : []))
+      .join("\n")
+  if (part.type === "tool" && part.state.status === "error") output = part.state.error.message
   const diff =
     part.type === "tool" &&
-    (part.tool === "edit" || part.tool === "apply_patch") &&
-    part.state.status !== "pending"
-      ? toolText.safeParse(part.state.metadata?.diff)
+    (part.name === "edit" || part.name === "patch") &&
+    part.state.status !== "streaming"
+      ? fileDiffs.safeParse(part.state.metadata?.files)
       : undefined
   useLayoutEffect(() => {
     const node = nodeRef.current
@@ -369,12 +388,16 @@ function WorkDetails({ part, active, scope, onAgentFileOpen }: WorkEntryProps) {
       ) : (
         <>
           <pre className="font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-muted-foreground">
-            {part.tool === "bash"
-              ? (toolText.safeParse(part.state.input.command).data ??
-                JSON.stringify(part.state.input, null, 2))
-              : JSON.stringify(part.state.input, null, 2)}
+            {part.state.status === "streaming"
+              ? part.state.input
+              : part.name === "shell"
+                ? (toolText.safeParse(part.state.input.command).data ??
+                  JSON.stringify(part.state.input, null, 2))
+                : JSON.stringify(part.state.input, null, 2)}
           </pre>
-          {diff?.success ? <CodeBlock code={diff.data} language="diff" /> : null}
+          {diff?.success && diff.data.length ? (
+            <CodeBlock code={diff.data.map((file) => file.patch).join("\n")} language="diff" />
+          ) : null}
           {output ? (
             <pre
               className={cn(

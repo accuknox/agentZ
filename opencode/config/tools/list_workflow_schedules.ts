@@ -1,4 +1,5 @@
-import { tool } from "@opencode-ai/plugin"
+import type { Info } from "@opencode/plugin/promise/tool"
+import { z } from "zod"
 
 import { listAgentWorkflowSchedules, type WorkflowSchedule, zError } from "../lib/gateway"
 import { workflowAgentName, workflowErrorOutput } from "../lib/workflow"
@@ -11,24 +12,29 @@ Use this tool when you need to discover or review existing workflow schedules be
 This tool takes no arguments.
 `.trim()
 
-export default tool({
+const input = z.object({})
+
+export default {
+  name: "list_workflow_schedules",
   description,
-  args: {},
+  input,
+  options: { codemode: false },
   async execute(_, context) {
     const agentName = workflowAgentName()
     if (!agentName) {
-      context.metadata({
+      await context.progress({
         title: "Workflow schedule listing unavailable",
-        metadata: { reason: "missing_agent_name" },
+        reason: "missing_agent_name",
       })
-      return "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before using list_workflow_schedules."
+      return {
+        content:
+          "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before using list_workflow_schedules.",
+      }
     }
 
-    context.metadata({
+    await context.progress({
       title: `List workflow schedules for ${agentName}`,
-      metadata: {
-        agent_name: agentName,
-      },
+      agent_name: agentName,
     })
 
     const schedules: WorkflowSchedule[] = []
@@ -53,53 +59,52 @@ export default tool({
 
       const error = zError.safeParse(result.error)
       if (!error.success) {
-        context.metadata({
+        await context.progress({
           title: "Workflow schedule listing failed",
-          metadata: { agent_name: agentName, reason: "unexpected_error" },
+          agent_name: agentName,
+          reason: "unexpected_error",
         })
-        return (
-          `Workflow schedule listing failed for agent ${agentName}, and the ` +
-          "service returned an unexpected error shape."
-        )
+        return {
+          content:
+            `Workflow schedule listing failed for agent ${agentName}, and the ` +
+            "service returned an unexpected error shape.",
+        }
       }
 
-      context.metadata({
+      await context.progress({
         title: "Workflow schedule listing failed",
-        metadata: {
-          agent_name: agentName,
-          code: error.data.code,
-          errors: error.data.errors ?? [],
-        },
+        agent_name: agentName,
+        code: error.data.code,
+        errors: error.data.errors ?? [],
       })
-      return workflowErrorOutput(error.data)
+      return { content: workflowErrorOutput(error.data) }
     }
 
-    context.metadata({
+    await context.progress({
       title: `Listed workflow schedules for ${agentName}`,
-      metadata: {
-        agent_name: agentName,
-        workflow_schedule_count: schedules.length,
-      },
+      agent_name: agentName,
+      workflow_schedule_count: schedules.length,
     })
 
     if (schedules.length === 0) {
-      return `No saved workflow schedules exist for agent ${agentName}.`
+      return { content: `No saved workflow schedules exist for agent ${agentName}.` }
     }
 
-    return schedules
-      .map((schedule) => {
-        const inputs = JSON.stringify(schedule.inputs)
-        return [
-          `- name: ${schedule.name}`,
-          `workflow_name: ${schedule.workflow_name}`,
-          `schedule: ${schedule.schedule}`,
-          `time_zone: ${schedule.time_zone ?? "UTC"}`,
-          `timeout_seconds: ${schedule.timeout_seconds}`,
-          `successful_runs_history_limit: ${schedule.successful_runs_history_limit}`,
-          `failed_runs_history_limit: ${schedule.failed_runs_history_limit}`,
-          `inputs: ${inputs}`,
-        ].join(", ")
-      })
-      .join("\n")
+    return {
+      content: schedules
+        .map((schedule) =>
+          [
+            `- name: ${schedule.name}`,
+            `workflow_name: ${schedule.workflow_name}`,
+            `schedule: ${schedule.schedule}`,
+            `time_zone: ${schedule.time_zone ?? "UTC"}`,
+            `timeout_seconds: ${schedule.timeout_seconds}`,
+            `successful_runs_history_limit: ${schedule.successful_runs_history_limit}`,
+            `failed_runs_history_limit: ${schedule.failed_runs_history_limit}`,
+            `inputs: ${JSON.stringify(schedule.inputs)}`,
+          ].join(", ")
+        )
+        .join("\n"),
+    }
   },
-})
+} satisfies Info<typeof input>

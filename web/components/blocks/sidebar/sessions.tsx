@@ -2337,11 +2337,11 @@ function SessionCardView({
     mutationFn: async (change: UpdateChatSessionRequest | { title: string }) => {
       if ("title" in change) {
         const client = await createAgentOpencodeClient(session.agent_name, workspaceId)
-        const result = await client.session.update({
-          sessionID: session.session_id,
-          title: change.title,
-        })
-        if (result.error) throw new Error("Could not rename chat. Try again.")
+        await client.session
+          .update({ sessionID: session.session_id, title: change.title })
+          .catch(() => {
+            throw new Error("Could not rename chat. Try again.")
+          })
         return
       }
       const result = await updateChatSession({
@@ -2563,12 +2563,7 @@ function SessionCardView({
                 .then((info) => {
                   if (!info) return
                   return queryClient.prefetchInfiniteQuery(
-                    sessionMessagesQueryOptions(
-                      session.agent_name,
-                      workspaceId,
-                      session.session_id,
-                      info.directory
-                    )
+                    sessionMessagesQueryOptions(session.agent_name, workspaceId, session.session_id)
                   )
                 })
                 .catch(() => {

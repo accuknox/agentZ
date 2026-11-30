@@ -1,0 +1,119 @@
+package agent
+
+import (
+	"slices"
+	"strings"
+	"testing"
+
+	appsv1 "k8s.io/api/apps/v1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
+)
+
+// TestOpenCodeServerCredential runs every Agent behind a stable password that
+// only reaches OpenCode through its Secret.
+func TestOpenCodeServerCredential(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(appsv1.AddToScheme(scheme))
+	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
+	agt := &agentzv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: "tenant", UID: "agent-uid"},
+		Spec: agentzv1alpha1.AgentSpec{
+			Image: "agent:test",
+			Env: []corev1.EnvVar{
+				{Name: "OPENCODE_PASSWORD", Value: "chosen-by-user"},
+				{Name: "OPENCODE_DB", Value: "opencode-dev.db"},
+			},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agt).Build()
+	r := &Reconciler{Client: c, Scheme: scheme}
+
+	if err := r.reconcileOpenCodeSecret(t.Context(), agt); err != nil {
+		t.Fatal(err)
+	}
+	secret := &corev1.Secret{}
+	key := client.ObjectKey{Namespace: agt.Namespace, Name: agt.Name + agentzv1alpha1.OpenCodeSecretSuffix}
+	if err := c.Get(t.Context(), key, secret); err != nil {
+		t.Fatal(err)
+	}
+	password := string(secret.Data[agentzv1alpha1.OpenCodePasswordKey])
+	if len(password) < 26 {
+		t.Fatalf("password has %d characters, want at least 26", len(password))
+	}
+	if !metav1.IsControlledBy(secret, agt) {
+		t.Fatal("Secret is not controlled by its Agent")
+	}
+	if err := r.reconcileOpenCodeSecret(t.Context(), agt); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(t.Context(), key, secret); err != nil {
+		t.Fatal(err)
+	}
+	if string(secret.Data[agentzv1alpha1.OpenCodePasswordKey]) != password {
+		t.Fatal("reconcile rotated the password under a running pod")
+	}
+
+	if err := r.reconcileDeployment(t.Context(), agt, "hash", sandboxConfig{}, true); err != nil {
+		t.Fatal(err)
+	}
+	deployment := &appsv1.Deployment{}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(agt), deployment); err != nil {
+		t.Fatal(err)
+	}
+	opencode := deployment.Spec.Template.Spec.Containers[0]
+	env := map[string]corev1.EnvVar{}
+	for _, item := range opencode.Env {
+		if _, ok := env[item.Name]; ok {
+			t.Fatalf("%s is set twice", item.Name)
+		}
+		env[item.Name] = item
+	}
+	if got := env["OPENCODE_DB"].Value; got != "opencode.db" {
+		t.Fatalf("OPENCODE_DB = %q, want opencode.db", got)
+	}
+	ref := env["OPENCODE_PASSWORD"]
+	if ref.Value != "" || ref.ValueFrom == nil || ref.ValueFrom.SecretKeyRef == nil {
+		t.Fatalf("OPENCODE_PASSWORD = %+v, want a Secret reference", ref)
+	}
+	if ref.ValueFrom.SecretKeyRef.Name != key.Name || ref.ValueFrom.SecretKeyRef.Key != agentzv1alpha1.OpenCodePasswordKey {
+		t.Fatalf("OPENCODE_PASSWORD references %+v, want %s/%s", ref.ValueFrom.SecretKeyRef, key.Name, agentzv1alpha1.OpenCodePasswordKey)
+	}
+	for _, name := range []string{"OPENCODE_SERVER_PASSWORD", "OPENCODE_EXPERIMENTAL_PLAN_MODE", "OPENCODE_CLIENT", "OPENCODE_DISABLE_SHARE"} {
+		if _, ok := env[name]; ok {
+			t.Fatalf("%s is set, but OpenCode v2 does not read it", name)
+		}
+	}
+	if slices.ContainsFunc(append(opencode.Command, opencode.Args...), func(arg string) bool {
+		return strings.Contains(arg, password)
+	}) {
+		t.Fatal("password appears in the container command line")
+	}
+}
+
+// TestOpenCodeSecretRefusesForeignSecret keeps a pre-planted Secret from
+// choosing an Agent's password.
+func TestOpenCodeSecretRefusesForeignSecret(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
+	agt := &agentzv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: "tenant", UID: "agent-uid"}}
+	planted := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{Name: agt.Name + agentzv1alpha1.OpenCodeSecretSuffix, Namespace: agt.Namespace},
+		Data:       map[string][]byte{agentzv1alpha1.OpenCodePasswordKey: []byte("known")},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agt, planted).Build()
+	r := &Reconciler{Client: c, Scheme: scheme}
+	if err := r.reconcileOpenCodeSecret(t.Context(), agt); err == nil {
+		t.Fatal("adopted a Secret that the Agent does not control")
+	}
+}

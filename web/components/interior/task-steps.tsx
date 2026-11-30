@@ -1,6 +1,6 @@
 "use client"
 
-import type { Todo } from "@opencode-ai/sdk/v2"
+import type { Todo } from "@/components/blocks/chat/timeline"
 import { motion, useReducedMotion } from "motion/react"
 import { cn } from "@/lib/utils"
 

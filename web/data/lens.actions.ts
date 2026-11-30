@@ -59,6 +59,7 @@ import type {
 import { dayjs, formatDurationMs, formatRecentTimestamp } from "@/lib/format"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import { createAgentOpencodeClient } from "@/lib/opencode/server-client"
+import { opencodeStatus } from "@/components/blocks/chat/errors"
 import { readTraceRecording, readToolContent } from "@/lib/trace-recording"
 
 const maxChartPoints = 25
@@ -212,31 +213,36 @@ export async function listTraceSessionFilterAction(
     }
   }
 
-  const client = await createAgentOpencodeClient(agentName, { workspaceId })
-  const sessionListResult = await client.session.list().catch(() => undefined)
-  if (sessionListResult?.response.status === 403) {
-    return {
-      data: undefined,
-      error: {
-        code: "forbidden",
-        message: "You do not have access to this agent's conversations.",
-      },
+  const client = await createAgentOpencodeClient(agentName, workspaceId)
+  const sessions: TraceSessionFilterItem[] = []
+  let cursor: string | undefined
+  try {
+    do {
+      const page = await client.session.list({ limit: 50, cursor })
+      for (const session of page.data) {
+        sessions.push({ sessionId: session.id, title: session.title || session.id })
+      }
+      cursor = page.data.length === 50 ? (page.cursor.next ?? undefined) : undefined
+    } while (cursor)
+  } catch (error) {
+    const status = opencodeStatus(error)
+    if (status === 403) {
+      return {
+        data: undefined,
+        error: {
+          code: "forbidden",
+          message: "You do not have access to this agent's conversations.",
+        },
+      }
     }
-  }
-  if (!sessionListResult?.data) {
     return {
       data: undefined,
       error: {
-        code: sessionListResult?.response.status === 404 ? "not_found" : "agent_unavailable",
+        code: status === 404 ? "not_found" : "agent_unavailable",
         message: "This agent cannot respond right now. Contact the platform administrator.",
       },
     }
   }
-
-  const sessions: TraceSessionFilterItem[] = sessionListResult.data.map((session) => ({
-    sessionId: session.id,
-    title: session.title || session.id,
-  }))
 
   return { data: sessions, error: undefined }
 }

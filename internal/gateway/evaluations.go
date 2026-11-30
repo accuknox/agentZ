@@ -206,7 +206,7 @@ func (s *Service) validateEvaluationModels(ctx context.Context, namespace, agent
 		return nil, err
 	}
 	configs := append(slices.Clone(models), judge)
-	var providers []gatewayapi.OpencodeProvider
+	var catalog []gatewayapi.OpencodeModelInfo
 	variants := slices.ContainsFunc(configs, func(model gatewayapi.EvaluationModel) bool {
 		return model.Variant != nil && *model.Variant != ""
 	})
@@ -216,13 +216,12 @@ func (s *Service) validateEvaluationModels(ctx context.Context, namespace, agent
 			return nil, apiutil.NewError(503, "model_catalog_unavailable",
 				"Could not load the agent's model variants; try again", err)
 		}
-		catalog, err := upstream.ConfigProvidersWithResponse(ctx, agentName, nil)
-		unavailable := err != nil || catalog.JSON200 == nil || catalog.JSON200.Providers == nil
-		if unavailable {
+		response, err := upstream.ModelListWithResponse(ctx, agentName, nil)
+		if err != nil || response.JSON200 == nil {
 			return nil, apiutil.NewError(503, "model_catalog_unavailable",
 				"Could not load the agent's model variants; try again", err)
 		}
-		providers = catalog.JSON200.Providers
+		catalog = response.JSON200.Data
 	}
 	var fields []gatewayapi.FieldError
 	for i, model := range configs {
@@ -243,17 +242,12 @@ func (s *Service) validateEvaluationModels(ctx context.Context, namespace, agent
 		if model.Variant == nil || *model.Variant == "" {
 			continue
 		}
-		available = false
-		for _, provider := range providers {
-			if provider.Id != model.ProviderId {
-				continue
-			}
-			candidate := provider.Models[model.ModelId]
-			if candidate.Variants != nil {
-				_, available = (*candidate.Variants)[*model.Variant]
-			}
-			break
-		}
+		available = slices.ContainsFunc(catalog, func(candidate gatewayapi.OpencodeModelInfo) bool {
+			return candidate.ProviderID == model.ProviderId && candidate.Id == model.ModelId &&
+				slices.ContainsFunc(candidate.Variants, func(variant gatewayapi.OpencodeModelVariant) bool {
+					return variant.Id == *model.Variant
+				})
+		})
 		if !available {
 			fields = append(fields, gatewayapi.FieldError{
 				Field:   field,
@@ -850,12 +844,12 @@ func (s *Service) deleteEvaluation(ctx context.Context, job workflowdb.WorkflowR
 	if err != nil {
 		return err
 	}
-	params := gatewayapi.V2SessionListParams{
-		Limit:  new(float32(100)),
+	params := gatewayapi.SessionListParams{
+		Limit:  new("100"),
 		Search: new("Judge workflow execution"),
 	}
 	for {
-		page, err := upstream.V2SessionListWithResponse(ctx, job.AgentName, &params)
+		page, err := upstream.SessionListWithResponse(ctx, job.AgentName, &params)
 		if err != nil {
 			return err
 		}
@@ -863,7 +857,7 @@ func (s *Service) deleteEvaluation(ctx context.Context, job workflowdb.WorkflowR
 			return fmt.Errorf("list evaluation sessions: HTTP %d", page.StatusCode())
 		}
 		for _, item := range page.JSON200.Data {
-			session, err := upstream.SessionGetWithResponse(ctx, job.AgentName, item.Id, nil)
+			session, err := upstream.SessionGetWithResponse(ctx, job.AgentName, item.Id)
 			if err != nil {
 				return err
 			}
@@ -873,23 +867,23 @@ func (s *Service) deleteEvaluation(ctx context.Context, job workflowdb.WorkflowR
 			if session.JSON200 == nil {
 				return fmt.Errorf("read evaluation session: HTTP %d", session.StatusCode())
 			}
-			foreignSession := session.JSON200.Metadata == nil ||
-				(*session.JSON200.Metadata)["agentz.evaluation_id"] != job.ID.String()
+			foreignSession := session.JSON200.Data.Metadata == nil ||
+				(*session.JSON200.Data.Metadata)["agentz.evaluation_id"] != job.ID.String()
 			if foreignSession {
 				continue
 			}
-			stopped, err := upstream.SessionAbortWithResponse(ctx, job.AgentName, item.Id, nil)
+			stopped, err := upstream.SessionInterruptWithResponse(ctx, job.AgentName, item.Id, nil)
 			if err != nil {
 				return err
 			}
 			if stopped.StatusCode() != http.StatusOK && stopped.StatusCode() != http.StatusNotFound {
 				return fmt.Errorf("abort evaluation session: HTTP %d", stopped.StatusCode())
 			}
-			deleted, err := upstream.SessionDeleteWithResponse(ctx, job.AgentName, item.Id, nil)
+			deleted, err := upstream.SessionRemoveWithResponse(ctx, job.AgentName, item.Id)
 			if err != nil {
 				return err
 			}
-			if deleted.StatusCode() != http.StatusOK && deleted.StatusCode() != http.StatusNotFound {
+			if deleted.StatusCode() != http.StatusNoContent && deleted.StatusCode() != http.StatusNotFound {
 				return fmt.Errorf("delete evaluation session: HTTP %d", deleted.StatusCode())
 			}
 		}
@@ -947,10 +941,10 @@ func (s *Service) cancelEvaluation(ctx context.Context, job workflowdb.WorkflowR
 	return nil
 }
 
-// evaluationTaskMetadata follows the native task tool's metadata contract.
+// evaluationSubagentMetadata follows the native subagent tool's metadata contract.
 // The raw metadata is retained separately, including fields not used here.
-type evaluationTaskMetadata struct {
-	SessionID string `json:"sessionId"`
+type evaluationSubagentMetadata struct {
+	SessionID string `json:"sessionID"`
 }
 
 func (s *Service) collectEvaluationTranscript(ctx context.Context, namespace, agent string, execution *gatewayapi.EvaluationExecution) error {
@@ -960,74 +954,51 @@ func (s *Service) collectEvaluationTranscript(ctx context.Context, namespace, ag
 	if err != nil {
 		return err
 	}
-	statuses, err := upstream.SessionStatusWithResponse(ctx, agent, nil)
+	active, err := upstream.SessionActiveWithResponse(ctx, agent)
 	if err != nil {
 		return err
 	}
-	if statuses.JSON200 == nil {
-		return fmt.Errorf("read session status: HTTP %d", statuses.StatusCode())
+	if active.JSON200 == nil {
+		return fmt.Errorf("read session status: HTTP %d", active.StatusCode())
 	}
 	sessions := []string{*execution.SessionId}
 	seen := map[string]bool{*execution.SessionId: true}
 	transcript := []gatewayapi.EvaluationTranscriptSession{}
 	var tokens float64
 	var calls int
-	var started, completed int64
+	var started, completed float64
 	for index := 0; index < len(sessions); index++ {
 		id := sessions[index]
-		if status, exists := (*statuses.JSON200)[id]; exists {
-			kind, err := status.Discriminator()
-			if err != nil {
-				return err
-			}
-			if kind != "idle" {
-				return fmt.Errorf("session %s is still active", id)
-			}
+		if _, running := active.JSON200.Data[id]; running {
+			return fmt.Errorf("session %s is still active", id)
 		}
-		session, err := upstream.SessionGetWithResponse(ctx, agent, id, nil)
+		session, err := upstream.SessionGetWithResponse(ctx, agent, id)
 		if err != nil {
 			return err
 		}
 		if session.JSON200 == nil {
 			return fmt.Errorf("read session: HTTP %d", session.StatusCode())
 		}
-		children, err := upstream.SessionChildrenWithResponse(ctx, agent, id, nil)
+		messages, err := openCodeMessages(ctx, upstream, agent, id)
 		if err != nil {
 			return err
 		}
-		if children.JSON200 == nil {
-			return fmt.Errorf("read delegated sessions: HTTP %d", children.StatusCode())
-		}
-		for _, child := range *children.JSON200 {
-			if !seen[child.Id] {
-				seen[child.Id] = true
-				sessions = append(sessions, child.Id)
-			}
-		}
-		// Omitting limit retrieves all pages in the native session service.
-		messages, err := upstream.SessionMessagesWithResponse(ctx, agent, id, nil)
-		if err != nil {
-			return err
-		}
-		if messages.JSON200 == nil {
-			return fmt.Errorf("read transcript: HTTP %d", messages.StatusCode())
-		}
-		if len(*messages.JSON200) == 0 {
+		if len(messages) == 0 {
 			return fmt.Errorf("session %s has no transcript", id)
 		}
 		transcript = append(transcript, gatewayapi.EvaluationTranscriptSession{
 			SessionId: id,
-			Session:   *session.JSON200,
-			Messages:  *messages.JSON200,
+			Session:   session.JSON200.Data,
+			Messages:  messages,
 		})
 		answered := false
-		for _, message := range *messages.JSON200 {
-			role, err := message.Info.Discriminator()
+		for _, message := range messages {
+			kind, err := message.Discriminator()
 			if err != nil {
 				return err
 			}
-			if role == "user" && index == 0 {
-				user, err := message.Info.AsOpencodeUserMessage()
+			if kind == "user" && index == 0 {
+				user, err := message.AsOpencodeSessionMessageUser()
 				if err != nil {
 					return err
 				}
@@ -1035,10 +1006,10 @@ func (s *Service) collectEvaluationTranscript(ctx context.Context, namespace, ag
 					started = user.Time.Created
 				}
 			}
-			if role != "assistant" {
+			if kind != "assistant" {
 				continue
 			}
-			info, err := message.Info.AsOpencodeAssistantMessage()
+			info, err := message.AsOpencodeSessionMessageAssistant()
 			if err != nil {
 				return err
 			}
@@ -1046,24 +1017,24 @@ func (s *Service) collectEvaluationTranscript(ctx context.Context, namespace, ag
 				return errors.New("assistant response is incomplete")
 			}
 			answered = true
-			// A resumed task can have earlier history. Keep it as evidence without
+			// A resumed subagent can have earlier history. Keep it as evidence without
 			// charging this execution for work completed before its first prompt.
-			if int64(info.Time.Created) < started {
+			if info.Time.Created < started {
 				continue
 			}
-			completed = max(completed, int64(*info.Time.Completed))
-			tokens += float64(info.Tokens.Input) + float64(info.Tokens.Output) +
-				float64(info.Tokens.Reasoning) + float64(info.Tokens.Cache.Read) +
-				float64(info.Tokens.Cache.Write)
-			for _, part := range message.Parts {
-				kind, err := part.Discriminator()
+			completed = max(completed, *info.Time.Completed)
+			if usage := info.Tokens; usage != nil {
+				tokens += usage.Input + usage.Output + usage.Reasoning + usage.Cache.Read + usage.Cache.Write
+			}
+			for _, content := range info.Content {
+				kind, err := content.Discriminator()
 				if err != nil {
 					return err
 				}
 				if kind != "tool" {
 					continue
 				}
-				tool, err := part.AsOpencodeToolPart()
+				tool, err := content.AsOpencodeSessionMessageAssistantTool()
 				if err != nil {
 					return err
 				}
@@ -1072,23 +1043,24 @@ func (s *Service) collectEvaluationTranscript(ctx context.Context, namespace, ag
 					return err
 				}
 				if state != "completed" && state != "error" {
-					return fmt.Errorf("tool %s is incomplete", tool.CallID)
+					return fmt.Errorf("tool %s is incomplete", tool.Id)
 				}
-				if tool.Tool != "get_workflow" && tool.Tool != "set_workflowrun_status" {
+				// Workflow bookkeeping is not work the model chose to do.
+				if !slices.Contains([]string{"get_workflow", "set_workflowrun_status", "report_progress"}, tool.Name) {
 					calls++
 				}
-				if tool.Tool != "task" || state != "completed" {
+				if tool.Name != "subagent" || state != "completed" {
 					continue
 				}
-				task, err := tool.State.AsOpencodeToolStateCompleted()
+				subagent, err := tool.State.AsOpencodeSessionMessageToolStateCompleted()
 				if err != nil {
 					return err
 				}
-				raw, err := json.Marshal(task.Metadata)
+				raw, err := json.Marshal(subagent.Metadata)
 				if err != nil {
 					return err
 				}
-				var metadata evaluationTaskMetadata
+				var metadata evaluationSubagentMetadata
 				if err = json.Unmarshal(raw, &metadata); err != nil {
 					return err
 				}
@@ -1109,7 +1081,7 @@ func (s *Service) collectEvaluationTranscript(ctx context.Context, namespace, ag
 	// tokens cannot establish completeness, so leave that metric unavailable.
 	execution.Transcript = &transcript
 	execution.ToolCalls = &calls
-	execution.DurationSeconds = new(float64(completed-started) / 1000)
+	execution.DurationSeconds = new((completed - started) / 1000)
 	if tokens > 0 {
 		execution.Tokens = &tokens
 	}
@@ -1124,33 +1096,30 @@ type evaluationJudgeInput struct {
 
 type evaluationJudgePrompt struct {
 	Instructions string
+	Schema       string
 	Evidence     string
 }
 
 func (s *Service) judgeEvaluation(ctx context.Context, namespace string, evaluation *gatewayapi.WorkflowEvaluation, execution *gatewayapi.EvaluationExecution) error {
 	httpClient := *s.outboundHTTP
 	httpClient.Timeout = 110 * time.Second
-	upstream, err := s.agentClient(ctx, namespace, evaluation.Workflow.AgentName, &httpClient)
+	agent := evaluation.Workflow.AgentName
+	upstream, err := s.agentClient(ctx, namespace, agent, &httpClient)
 	if err != nil {
 		return err
 	}
 	judge := evaluation.Request.Judge
-	permissions := gatewayapi.OpencodePermissionRuleset{
-		{Permission: "*", Pattern: "*", Action: gatewayapi.OpencodePermissionActionDeny},
-		{
-			Permission: "StructuredOutput",
-			Pattern:    "*",
-			Action:     gatewayapi.OpencodePermissionActionAllow,
-		},
-	}
-	session, err := upstream.SessionCreateWithResponse(ctx, evaluation.Workflow.AgentName, nil, gatewayapi.SessionCreateJSONRequestBody{
+	session, err := upstream.SessionCreateWithResponse(ctx, agent, gatewayapi.SessionCreateJSONRequestBody{
 		Title:    new("Judge workflow execution"),
 		Metadata: &map[string]any{"agentz.evaluation_id": evaluation.Id.String()},
 		Model: &gatewayapi.OpencodeModelRef{
 			ProviderID: judge.ProviderId,
 			Id:         judge.ModelId,
+			Variant:    judge.Variant,
 		},
-		Permission: &permissions,
+		Permissions: &gatewayapi.OpencodePermissionRuleset{
+			{Action: "*", Resource: "*", Effect: gatewayapi.Deny},
+		},
 	})
 	if err != nil {
 		return err
@@ -1158,16 +1127,17 @@ func (s *Service) judgeEvaluation(ctx context.Context, namespace string, evaluat
 	if session.JSON200 == nil {
 		return fmt.Errorf("create judge session: HTTP %d", session.StatusCode())
 	}
+	sessionID := session.JSON200.Data.Id
 	defer func() {
 		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 10*time.Second)
 		defer cancel()
-		stopped, err := upstream.SessionAbortWithResponse(cleanup, evaluation.Workflow.AgentName, session.JSON200.Id, nil)
+		stopped, err := upstream.SessionInterruptWithResponse(cleanup, agent, sessionID, nil)
 		if err != nil || stopped.StatusCode() != http.StatusOK {
 			slog.WarnContext(cleanup, "abort judge session", "error", err)
 			return
 		}
-		deleted, err := upstream.SessionDeleteWithResponse(cleanup, evaluation.Workflow.AgentName, session.JSON200.Id, nil)
-		if err != nil || deleted.StatusCode() != http.StatusOK {
+		deleted, err := upstream.SessionRemoveWithResponse(cleanup, agent, sessionID)
+		if err != nil || deleted.StatusCode() != http.StatusNoContent {
 			slog.WarnContext(cleanup, "delete judge session", "error", err)
 		}
 	}()
@@ -1183,19 +1153,7 @@ func (s *Service) judgeEvaluation(ctx context.Context, namespace string, evaluat
 	if err != nil {
 		return err
 	}
-	var outputSchema gatewayapi.OpencodeJSONSchema
-	if err = json.Unmarshal(raw, &outputSchema); err != nil {
-		return err
-	}
-	var format gatewayapi.OpencodeOutputFormat
-	err = format.FromOpencodeOutputFormatJsonSchema(gatewayapi.OpencodeOutputFormatJsonSchema{
-		Type:       gatewayapi.OpencodeOutputFormatJsonSchemaTypeJsonSchema,
-		Schema:     outputSchema,
-		RetryCount: new(1),
-	})
-	if err != nil {
-		return err
-	}
+	data := evaluationJudgePrompt{Schema: string(raw)}
 	raw, err = json.Marshal(evaluationJudgeInput{
 		Workflow:  evaluation.Workflow,
 		Inputs:    evaluation.Request.Inputs,
@@ -1204,55 +1162,87 @@ func (s *Service) judgeEvaluation(ctx context.Context, namespace string, evaluat
 	if err != nil {
 		return err
 	}
-	var prompt bytes.Buffer
-	data := evaluationJudgePrompt{Evidence: string(raw)}
+	data.Evidence = string(raw)
 	if evaluation.Request.JudgeInstructions != nil {
 		data.Instructions = strings.TrimSpace(*evaluation.Request.JudgeInstructions)
 	}
+	var prompt bytes.Buffer
 	err = gatewayPrompts.ExecuteTemplate(&prompt, "workflow-evaluation.tmpl", data)
 	if err != nil {
 		return err
 	}
 
-	compacted := false
 	for attempt := range 2 {
-		var part gatewayapi.OpencodePromptPartInput
-		err = part.FromOpencodeTextPartInput(gatewayapi.OpencodeTextPartInput{
-			Type: gatewayapi.OpencodeTextPartInputTypeText,
+		messageID := fmt.Sprintf(
+			"msg_%012x%s", (time.Now().UnixMilli()<<12)&0xffffffffffff, rand.Text()[:14],
+		)
+		response, err := upstream.SessionPromptWithResponse(ctx, agent, sessionID, gatewayapi.SessionPromptJSONRequestBody{
+			Id:   &messageID,
 			Text: prompt.String(),
 		})
 		if err != nil {
 			return err
 		}
-		messageID := fmt.Sprintf(
-			"msg_%012x%s", (time.Now().UnixMilli()<<12)&0xffffffffffff, rand.Text()[:14],
-		)
-		response, err := upstream.SessionPromptWithResponse(
-			ctx, evaluation.Workflow.AgentName, session.JSON200.Id, nil,
-			gatewayapi.SessionPromptJSONRequestBody{
-				MessageID: &messageID,
-				Format:    &format,
-				Parts:     []gatewayapi.OpencodePromptPartInput{part},
-				Variant:   judge.Variant,
-				Model: &gatewayapi.OpencodePromptModel{
-					ProviderID: judge.ProviderId,
-					ModelID:    judge.ModelId,
-				},
-			},
-		)
+		if response.JSON200 == nil {
+			return fmt.Errorf("prompt judge: HTTP %d", response.StatusCode())
+		}
+		waited, err := upstream.ExperimentalSessionWaitWithResponse(ctx, agent, sessionID)
 		if err != nil {
 			return err
 		}
-		if response.JSON200 == nil || response.JSON200.Info.Error != nil {
-			return errors.New("judge returned no valid response")
+		if waited.StatusCode() != http.StatusNoContent {
+			return fmt.Errorf("wait for judge: HTTP %d", waited.StatusCode())
 		}
-		// Native compaction creates a new user message before replay or continuation.
-		// Retain this context detail without changing the judgment or its score.
-		compacted = compacted || response.JSON200.Info.ParentID != messageID
-		execution.JudgeContextCompacted = &compacted
-		if compacted && response.JSON200.Info.Structured == nil && attempt == 0 {
-			// Native continuation drops the structured-output format. Restore it in
-			// the same session so the judge can finish using its compacted context.
+		// Native compaction replays the conversation from a summary. Retain this
+		// context detail without changing the judgment or its score.
+		compactions, err := upstream.SessionMessageListWithResponse(ctx, agent, sessionID,
+			&gatewayapi.SessionMessageListParams{Limit: new("1"), Type: new("compaction")})
+		if err != nil {
+			return err
+		}
+		if compactions.JSON200 == nil {
+			return fmt.Errorf("read judge compactions: HTTP %d", compactions.StatusCode())
+		}
+		execution.JudgeContextCompacted = new(len(compactions.JSON200.Data) > 0)
+		replies, err := upstream.SessionMessageListWithResponse(ctx, agent, sessionID,
+			&gatewayapi.SessionMessageListParams{Limit: new("1"), Order: new("desc"), Type: new("assistant")})
+		if err != nil {
+			return err
+		}
+		if replies.JSON200 == nil || len(replies.JSON200.Data) == 0 {
+			return errors.New("judge returned no response")
+		}
+		reply, err := replies.JSON200.Data[0].AsOpencodeSessionMessageAssistant()
+		if err != nil {
+			return err
+		}
+		if reply.Error != nil {
+			return fmt.Errorf("judge failed: %s", reply.Error.Message)
+		}
+		var text strings.Builder
+		for _, content := range reply.Content {
+			kind, err := content.Discriminator()
+			if err != nil {
+				return err
+			}
+			if kind != "text" {
+				continue
+			}
+			part, err := content.AsOpencodeSessionMessageAssistantText()
+			if err != nil {
+				return err
+			}
+			text.WriteString(part.Text)
+		}
+		// kin-openapi validates decoded JSON values, not typed structs.
+		var structured any
+		err = json.Unmarshal([]byte(text.String()), &structured)
+		if err == nil {
+			err = schema.VisitJSON(structured)
+		}
+		if err != nil && attempt == 0 {
+			// Ask once more in the same session so a judge that answered in prose,
+			// or lost the format to compaction, can finish from its context.
 			prompt.Reset()
 			err = gatewayPrompts.ExecuteTemplate(&prompt, "workflow-evaluation-resume", data)
 			if err != nil {
@@ -1260,15 +1250,11 @@ func (s *Service) judgeEvaluation(ctx context.Context, namespace string, evaluat
 			}
 			continue
 		}
-		if err = schema.VisitJSON(response.JSON200.Info.Structured); err != nil {
+		if err != nil {
 			return fmt.Errorf("validate judgment: %w", err)
 		}
-		raw, err = json.Marshal(response.JSON200.Info.Structured)
-		if err != nil {
-			return err
-		}
 		var judgment gatewayapi.EvaluationJudgment
-		if err = json.Unmarshal(raw, &judgment); err != nil {
+		if err = json.Unmarshal([]byte(text.String()), &judgment); err != nil {
 			return err
 		}
 		execution.Judgment = &judgment

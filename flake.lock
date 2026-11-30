@@ -50,19 +50,19 @@
         "type": "github"
       }
     },
-    "nixpkgs-opencode-v1": {
+    "nixpkgs-opencode": {
       "locked": {
-        "lastModified": 1791734076,
-        "narHash": "sha256-i5qk1kLiit98rRbh1AXmWBNT9QXC/y4l5Wk/u5EdpDQ=",
+        "lastModified": 1795945168,
+        "narHash": "sha256-/G5u6LJsAUtZg03/5AQq27X5cHio8fqblGZETlVBXzI=",
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "7fd4004d0511991fff3a0524856a9be09e28c5f0",
+        "rev": "cc7b3085faa8afd50cde4251e4dba9fa86c0cedd",
         "type": "github"
       },
       "original": {
         "owner": "NixOS",
         "repo": "nixpkgs",
-        "rev": "7fd4004d0511991fff3a0524856a9be09e28c5f0",
+        "rev": "cc7b3085faa8afd50cde4251e4dba9fa86c0cedd",
         "type": "github"
       }
     },
@@ -71,7 +71,7 @@
         "flake-utils": "flake-utils",
         "nixpkgs": "nixpkgs",
         "nixpkgs-oapi-codegen": "nixpkgs-oapi-codegen",
-        "nixpkgs-opencode-v1": "nixpkgs-opencode-v1"
+        "nixpkgs-opencode": "nixpkgs-opencode"
       }
     },
     "systems": {

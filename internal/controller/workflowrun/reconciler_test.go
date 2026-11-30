@@ -1,0 +1,479 @@
+package workflowrun
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"strings"
+	"testing"
+	"time"
+
+	corev1 "k8s.io/api/core/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
+)
+
+const testNamespace = "ws-test"
+
+// v2Agent fakes the OpenCode v2 routes the gateway proxies for workflow runs.
+// Sessions never execute on their own: tests set active and outcomes.
+type v2Agent struct {
+	gatewayapi.ClientWithResponsesInterface
+	created     []gatewayapi.SessionCreateJSONRequestBody
+	admitted    map[string]string
+	prompts     int
+	loseNext    bool
+	active      map[string]bool
+	outcomes    map[string]gatewayapi.OpencodeSessionMessageIdle
+	listStatus  int
+	interrupted []string
+	removed     []string
+	jobs        map[string]gatewayapi.OpencodeJobSubagent
+	inbox       int
+	cancelled   []string
+}
+
+func reply(status int) *http.Response { return &http.Response{StatusCode: status} }
+
+func (a *v2Agent) SessionCreateWithResponse(_ context.Context, _ string, body gatewayapi.SessionCreateJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionCreateResp, error) {
+	a.created = append(a.created, body)
+	response := &gatewayapi.SessionCreateResp{HTTPResponse: reply(http.StatusOK)}
+	response.JSON200 = &struct {
+		Data gatewayapi.OpencodeSessionInfo `json:"data"`
+	}{Data: gatewayapi.OpencodeSessionInfo{Id: *body.Id}}
+	return response, nil
+}
+
+func (a *v2Agent) SessionPromptWithResponse(_ context.Context, _ string, sessionID gatewayapi.OpencodeSessionID, body gatewayapi.SessionPromptJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionPromptResp, error) {
+	a.prompts++
+	if _, ok := a.admitted[*body.Id]; !ok {
+		a.admitted[*body.Id] = sessionID
+	}
+	if a.loseNext {
+		a.loseNext = false
+		return nil, errors.New("connection reset")
+	}
+	response := &gatewayapi.SessionPromptResp{HTTPResponse: reply(http.StatusOK)}
+	response.JSON200 = &struct {
+		Data gatewayapi.OpencodeSessionInboxUser `json:"data"`
+	}{}
+	return response, nil
+}
+
+func (a *v2Agent) SessionActiveWithResponse(context.Context, string, ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionActiveResp, error) {
+	response := &gatewayapi.SessionActiveResp{HTTPResponse: reply(http.StatusOK)}
+	response.JSON200 = &struct {
+		Data map[string]gatewayapi.OpencodeSessionActive `json:"data"`
+	}{Data: map[string]gatewayapi.OpencodeSessionActive{}}
+	for id, running := range a.active {
+		if running {
+			response.JSON200.Data[id] = gatewayapi.OpencodeSessionActive{Type: "running"}
+		}
+	}
+	return response, nil
+}
+
+func (a *v2Agent) SessionMessageListWithResponse(_ context.Context, _ string, sessionID gatewayapi.OpencodeSessionID, params *gatewayapi.SessionMessageListParams, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionMessageListResp, error) {
+	if a.listStatus != 0 {
+		return &gatewayapi.SessionMessageListResp{HTTPResponse: reply(a.listStatus)}, nil
+	}
+	if params.Type == nil || *params.Type != "idle" {
+		return nil, errors.New("only idle messages are faked")
+	}
+	page := &gatewayapi.OpencodeSessionMessagesResponse{Data: []gatewayapi.OpencodeSessionMessageInfo{}}
+	if outcome, ok := a.outcomes[sessionID]; ok {
+		var message gatewayapi.OpencodeSessionMessageInfo
+		if err := message.FromOpencodeSessionMessageIdle(outcome); err != nil {
+			return nil, err
+		}
+		page.Data = append(page.Data, message)
+	}
+	return &gatewayapi.SessionMessageListResp{HTTPResponse: reply(http.StatusOK), JSON200: page}, nil
+}
+
+func (a *v2Agent) SessionInterruptWithResponse(_ context.Context, _ string, sessionID gatewayapi.OpencodeSessionID, _ *gatewayapi.SessionInterruptParams, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionInterruptResp, error) {
+	a.interrupted = append(a.interrupted, sessionID)
+	a.active[sessionID] = false
+	return &gatewayapi.SessionInterruptResp{
+		HTTPResponse: reply(http.StatusOK),
+		JSON200:      &gatewayapi.OpencodeSessionInterruptResponse{Interrupted: true},
+	}, nil
+}
+
+func (a *v2Agent) SessionRemoveWithResponse(_ context.Context, _ string, sessionID gatewayapi.OpencodeSessionID, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionRemoveResp, error) {
+	a.removed = append(a.removed, sessionID)
+	return &gatewayapi.SessionRemoveResp{HTTPResponse: reply(http.StatusNoContent)}, nil
+}
+
+func (a *v2Agent) ExperimentalJobListWithResponse(_ context.Context, _ string, params *gatewayapi.ExperimentalJobListParams, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.ExperimentalJobListResp, error) {
+	response := &gatewayapi.ExperimentalJobListResp{HTTPResponse: reply(http.StatusOK)}
+	response.JSON200 = &struct {
+		Data []gatewayapi.OpencodeJobInfo `json:"data"`
+	}{Data: []gatewayapi.OpencodeJobInfo{}}
+	for _, job := range a.jobs {
+		if params.Status != nil && string(job.Status) != *params.Status {
+			continue
+		}
+		var info gatewayapi.OpencodeJobInfo
+		if err := info.FromOpencodeJobSubagent(job); err != nil {
+			return nil, err
+		}
+		response.JSON200.Data = append(response.JSON200.Data, info)
+	}
+	return response, nil
+}
+
+// ExperimentalJobCancelWithResponse leaves a cancelled job's notice unconsumed.
+func (a *v2Agent) ExperimentalJobCancelWithResponse(_ context.Context, _ string, id string, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.ExperimentalJobCancelResp, error) {
+	a.cancelled = append(a.cancelled, id)
+	job := a.jobs[id]
+	job.Status = gatewayapi.OpencodeJobStatusCancelled
+	a.jobs[id] = job
+	return &gatewayapi.ExperimentalJobCancelResp{HTTPResponse: reply(http.StatusOK)}, nil
+}
+
+func (a *v2Agent) SessionInboxListWithResponse(context.Context, string, gatewayapi.OpencodeSessionID, ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionInboxListResp, error) {
+	response := &gatewayapi.SessionInboxListResp{HTTPResponse: reply(http.StatusOK)}
+	response.JSON200 = &struct {
+		Data []gatewayapi.OpencodeSessionInboxInfo `json:"data"`
+	}{Data: make([]gatewayapi.OpencodeSessionInboxInfo, a.inbox)}
+	return response, nil
+}
+
+func (a *v2Agent) DeliverWorkflowSessionWithResponse(context.Context, string, string, string, ...gatewayapi.RequestEditorFn) (*gatewayapi.DeliverWorkflowSessionResp, error) {
+	return &gatewayapi.DeliverWorkflowSessionResp{HTTPResponse: reply(http.StatusNoContent)}, nil
+}
+
+type harness struct {
+	t     *testing.T
+	agent *v2Agent
+	r     *Reconciler
+	key   client.ObjectKey
+}
+
+func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
+	run.Namespace, run.UID = testNamespace, "0f8e2a4c-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
+	run.CreationTimestamp = metav1.NewTime(time.Unix(1796061077, 0))
+	run.Spec.AgentName, run.Spec.WorkflowName = "agent", "triage"
+	objects := []client.Object{
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name:   testNamespace,
+			Labels: map[string]string{agentzv1alpha1.WorkspaceNameLabel: testNamespace},
+		}},
+		&agentzv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{Name: testNamespace},
+			Spec:       agentzv1alpha1.WorkspaceSpec{Type: agentzv1alpha1.WorkspaceTypeGeneral},
+		},
+		&agentzv1alpha1.Agent{
+			ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: testNamespace},
+			Spec: agentzv1alpha1.AgentSpec{SandboxRef: agentzv1alpha1.ResourceReference{
+				Name: "sandbox", Scope: agentzv1alpha1.ResourceScopeWorkspace,
+			}},
+		},
+		&agentzv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: testNamespace}},
+		run,
+	}
+	agent := &v2Agent{
+		admitted: map[string]string{},
+		active:   map[string]bool{},
+		outcomes: map[string]gatewayapi.OpencodeSessionMessageIdle{},
+		jobs:     map[string]gatewayapi.OpencodeJobSubagent{},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
+		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}).Build()
+	return &harness{
+		t:     t,
+		agent: agent,
+		r:     &Reconciler{Client: c, GatewayClient: agent, TokenPath: t.TempDir() + "/token"},
+		key:   client.ObjectKeyFromObject(run),
+	}
+}
+
+// reconcile runs one reconciliation and returns the stored run.
+func (h *harness) reconcile() (*agentzv1alpha1.WorkflowRun, error) {
+	h.t.Helper()
+	_, err := h.r.Reconcile(h.t.Context(), ctrl.Request{NamespacedName: h.key})
+	run := &agentzv1alpha1.WorkflowRun{}
+	if getErr := h.r.Get(h.t.Context(), h.key, run); getErr != nil {
+		return nil, getErr
+	}
+	return run, err
+}
+
+// start drives a new run until its session is admitted and prompted.
+func (h *harness) start() *agentzv1alpha1.WorkflowRun {
+	h.t.Helper()
+	for range 2 {
+		if _, err := h.reconcile(); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	run, err := h.reconcile()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
+		h.t.Fatalf("phase = %q, want Running: %s", run.Status.Phase, run.Status.Message)
+	}
+	return run
+}
+
+func (h *harness) subagent(status gatewayapi.OpencodeJobStatus) {
+	h.agent.jobs["job_child"] = gatewayapi.OpencodeJobSubagent{
+		Id: "job_child", Kind: "subagent", Status: status, SessionID: *h.agent.created[0].Id, ChildSessionID: "ses_child",
+	}
+}
+
+func (h *harness) idle(outcome gatewayapi.OpencodeSessionMessageIdleOutcome, failure *gatewayapi.OpencodeSessionStructuredError) {
+	session := h.agent.created[0].Id
+	h.agent.outcomes[*session] = gatewayapi.OpencodeSessionMessageIdle{Type: "idle", Outcome: outcome, Error: failure}
+}
+
+func TestRunOutcome(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name    string
+		outcome gatewayapi.OpencodeSessionMessageIdleOutcome
+		failure *gatewayapi.OpencodeSessionStructuredError
+		phase   agentzv1alpha1.WorkflowRunPhase
+		message string
+	}{
+		{
+			name:    "finished without reporting",
+			outcome: gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded,
+			phase:   agentzv1alpha1.WorkflowRunPhaseUnacked,
+			message: "workflow session completed without terminal status update",
+		},
+		{
+			name:    "provider error",
+			outcome: gatewayapi.OpencodeSessionMessageIdleOutcomeFailed,
+			failure: &gatewayapi.OpencodeSessionStructuredError{Message: "provider rejected the request", Status: new(400)},
+			phase:   agentzv1alpha1.WorkflowRunPhaseFailed,
+			message: "provider rejected the request (status 400)",
+		},
+		{
+			name:    "interrupted",
+			outcome: gatewayapi.OpencodeSessionMessageIdleOutcomeInterrupted,
+			phase:   agentzv1alpha1.WorkflowRunPhaseFailed,
+			message: "workflow session was interrupted",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+			h.start()
+			h.idle(tt.outcome, tt.failure)
+			run, err := h.reconcile()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if run.Status.Phase != tt.phase || run.Status.Message != tt.message {
+				t.Fatalf("status = %q %q, want %q %q", run.Status.Phase, run.Status.Message, tt.phase, tt.message)
+			}
+			if h.agent.prompts != 1 {
+				t.Fatalf("sent %d prompts, want 1", h.agent.prompts)
+			}
+		})
+	}
+}
+
+// TestReportedRunIsLeftAlone keeps a status reported by the agent's tool.
+func TestReportedRunIsLeftAlone(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	h.agent.active[run.Status.SessionID] = true
+	if err := h.r.patchStatus(t.Context(), run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded
+		status.Message = "Ticket triaged."
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := h.reconcile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
+	if ready.Reason != agentzv1alpha1.WorkflowRunReasonSucceeded || run.Status.CompletedAt == nil {
+		t.Fatalf("terminal status not synced: %+v", run.Status)
+	}
+	if len(h.agent.interrupted) != 0 {
+		t.Fatal("a reported run interrupted its session")
+	}
+}
+
+// TestSessionIsAdmittedOnce checks the identities that make start-up retry safe.
+func TestSessionIsAdmittedOnce(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "run"},
+		Spec: agentzv1alpha1.WorkflowRunSpec{
+			Model: &agentzv1alpha1.WorkflowRunModel{ProviderID: "provider", ModelID: "model", Variant: "high"},
+		},
+	})
+	h.agent.loseNext = true
+	run := h.start()
+	created := h.agent.created[0]
+	if run.Status.SessionID != "ses_aut_0f8e2a4c5b6d4e7f8a9b0c1d2e3f4a5b" || *created.Id != run.Status.SessionID {
+		t.Fatalf("session id = %q", run.Status.SessionID)
+	}
+	if created.Model.Id != "model" || *created.Model.Variant != "high" || created.Permissions == nil {
+		t.Fatalf("session settings not applied: %+v", created)
+	}
+	// The session links back to its run.
+	if tags := *created.Metadata; tags["agentz.dev/workflow"] != "triage" || tags["agentz.dev/workflow-run"] != "run" {
+		t.Fatalf("session metadata = %v", tags)
+	}
+	// The lost prompt is sent again under its id until the session runs.
+	for range 2 {
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if h.agent.prompts != 3 || len(h.agent.admitted) != 1 {
+		t.Fatalf("sent %d prompts with %d ids, want 3 with 1", h.agent.prompts, len(h.agent.admitted))
+	}
+	for id := range h.agent.admitted {
+		// OpenCode orders messages by id; the run's creation time leads it.
+		if !strings.HasPrefix(id, "msg_22d951e08000") {
+			t.Fatalf("prompt id = %q", id)
+		}
+	}
+	h.agent.active[run.Status.SessionID] = true
+	if _, err := h.reconcile(); err != nil {
+		t.Fatal(err)
+	}
+	if h.agent.prompts != 3 {
+		t.Fatal("a running session was prompted again")
+	}
+}
+
+// TestUnreadableOutcomeIsRetried never guesses an outcome it could not read.
+func TestUnreadableOutcomeIsRetried(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	h.start()
+	h.agent.listStatus = http.StatusBadGateway
+	run, err := h.reconcile()
+	if err == nil || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
+		t.Fatalf("phase = %q, err = %v", run.Status.Phase, err)
+	}
+}
+
+func TestTimeoutInterruptsSession(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "run"},
+		Spec:       agentzv1alpha1.WorkflowRunSpec{TimeoutSeconds: 60},
+	})
+	run := h.start()
+	// The session waits for a background subagent; interrupting it alone
+	// would leave the child running.
+	h.subagent(gatewayapi.OpencodeJobStatusRunning)
+	if err := h.r.patchStatus(t.Context(), run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		status.StartedAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := h.reconcile()
+	if err == nil || apimeta.IsStatusConditionTrue(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted) {
+		t.Fatal("cancellation confirmed while the cancelled job's notice is pending")
+	}
+	if len(h.agent.cancelled) != 1 {
+		t.Fatalf("cancelled jobs %v", h.agent.cancelled)
+	}
+	delete(h.agent.jobs, "job_child")
+	run, err = h.reconcile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
+	aborted := apimeta.IsStatusConditionTrue(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted)
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut || !aborted {
+		t.Fatalf("status = %+v", run.Status)
+	}
+	if len(h.agent.interrupted) != 2 || len(h.agent.cancelled) != 1 {
+		t.Fatalf("interrupted %v, cancelled %v", h.agent.interrupted, h.agent.cancelled)
+	}
+}
+
+// TestBackgroundWorkKeepsRunOpen waits for subagents and their reports: a v2
+// session goes idle while its background subagents still run.
+func TestBackgroundWorkKeepsRunOpen(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	h.start()
+	h.idle(gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded, nil)
+	stages := []func(){
+		func() { h.subagent(gatewayapi.OpencodeJobStatusRunning) },
+		func() { h.subagent(gatewayapi.OpencodeJobStatusCompleted) },
+		func() { delete(h.agent.jobs, "job_child"); h.agent.inbox = 1 },
+	}
+	for _, stage := range stages {
+		stage()
+		run, err := h.reconcile()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
+			t.Fatalf("phase = %q while background work is pending", run.Status.Phase)
+		}
+	}
+	h.agent.inbox = 0
+	run, err := h.reconcile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseUnacked {
+		t.Fatalf("phase = %q, want Unacked", run.Status.Phase)
+	}
+}
+
+// TestDeleteCleansSession removes owned sessions; a conversation keeps bound ones.
+func TestDeleteCleansSession(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		delivery *agentzv1alpha1.WorkflowDelivery
+		removed  int
+	}{
+		{name: "owned", removed: 1},
+		{name: "bound to a conversation", delivery: &agentzv1alpha1.WorkflowDelivery{SessionID: "ses_conversation"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, &agentzv1alpha1.WorkflowRun{
+				ObjectMeta: metav1.ObjectMeta{Name: "run"},
+				Spec:       agentzv1alpha1.WorkflowRunSpec{Delivery: tt.delivery},
+			})
+			run := h.start()
+			if tt.delivery != nil && *h.agent.created[0].ParentID != tt.delivery.SessionID {
+				t.Fatal("bound session is not a child of its conversation")
+			}
+			h.agent.active[run.Status.SessionID] = true
+			if err := h.r.Delete(t.Context(), run); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := h.reconcile(); err == nil {
+				t.Fatal("deleted run still exists")
+			}
+			if len(h.agent.interrupted) != 1 || len(h.agent.removed) != tt.removed {
+				t.Fatalf("interrupted %v, removed %v", h.agent.interrupted, h.agent.removed)
+			}
+		})
+	}
+}

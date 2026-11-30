@@ -4,20 +4,13 @@ import type { PromptInputFile } from "@/components/ai-elements/prompt-input"
 import { writeAgentFileRaw, type ChatAttachment } from "@/lib/gateway/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { formatByteSize } from "@/lib/format"
-import type { Part } from "@opencode-ai/sdk/v2"
 import { nanoid } from "nanoid"
-import * as z from "zod"
-import { zChatAttachment } from "@/lib/gateway/client/zod.gen"
 export type { ChatAttachment } from "@/lib/gateway/client"
 
 export const chatAttachmentConfig = {
   maxFileCount: 3,
   maxFileSizeBytes: 8 * 1024 * 1024,
 } as const
-
-const attachmentPartSchema = z.object({
-  agentz_attachment: zChatAttachment,
-})
 
 export function chatAttachmentErrorMessage(code: "max_file_size" | "max_files") {
   switch (code) {
@@ -90,31 +83,4 @@ export async function uploadChatAttachments(
       }
     })
   )
-}
-
-export function attachmentFromPart(
-  part: Extract<Part, { type: "text" }>
-): ChatAttachment | undefined {
-  if (part.synthetic !== true) return undefined
-
-  const result = attachmentPartSchema.safeParse(part.metadata)
-  if (!result.success) return undefined
-
-  return result.data.agentz_attachment
-}
-
-export function promptFileFromPart(
-  part: Extract<Part, { type: "text" }>
-): PromptInputFile | undefined {
-  const attachment = attachmentFromPart(part)
-  if (!attachment) return undefined
-
-  return {
-    filename: attachment.filename,
-    mediaType: attachment.mediaType,
-    path: attachment.path,
-    size: attachment.size,
-    source: "workspace",
-    type: "file",
-  }
 }

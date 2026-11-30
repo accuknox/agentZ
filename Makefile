@@ -61,7 +61,7 @@ generate:
 	$(YAMLFMT) openapi/gateway.yaml
 	$(MAKE) generate-codex
 	$(OAPI_CODEGEN) \
-		--include-tags guardrails,coding,agents,tenants,workspaces,event-trail,lens,secrets,sandboxes,inference,skills,mcp-connections,workflows,workflow-schedules,workflow-runs,workflow-webhooks,chat-sessions,session,sessions,event,global,config,project,permission,question,pty,dashboards \
+		--include-tags guardrails,coding,agents,tenants,workspaces,event-trail,lens,secrets,sandboxes,inference,skills,mcp-connections,workflows,workflow-schedules,workflow-runs,workflow-webhooks,chat-sessions,session,server,model,permission,form,pty,dashboards \
 		-config oapi-codegen.gateway.yaml openapi/gateway.yaml
 	$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="./pkg/apis/..."
 	$(CONTROLLER_GEN) rbac:roleName=manager-role crd:allowDangerousTypes=false webhook \
@@ -107,6 +107,7 @@ fmt-markdown lint-markdown:
 .PHONY: test
 test:
 	go test -race -shuffle=on $(GO_PKGS) -coverprofile cover.out
+	cd opencode/config && bun run test
 	cd opencode/browser && bun run test
 
 .PHONY: lint

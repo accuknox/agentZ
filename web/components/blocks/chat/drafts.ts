@@ -5,7 +5,7 @@ import { useEffect, useSyncExternalStore } from "react"
 import { toast } from "sonner"
 import type { PromptInputMessage } from "@/components/ai-elements/prompt-input"
 import type { ChatInput, CodingProject, CodingTextRequest } from "@/lib/gateway/client"
-import type { Session } from "@opencode-ai/sdk/v2"
+import type { SessionInfo } from "@opencode/client"
 
 export type SessionDraft = {
   id: string
@@ -13,10 +13,10 @@ export type SessionDraft = {
   projectId: CodingProject["id"]
   agentName: string
   createdAt?: number
-  sessionID?: Session["id"]
+  sessionID?: SessionInfo["id"]
   checkout: string
   model?: CodingTextRequest["model"]
-  mode?: Session["agent"]
+  mode?: SessionInfo["agent"]
   baseRef?: string
   message: PromptInputMessage
   submission?: PromptInputMessage

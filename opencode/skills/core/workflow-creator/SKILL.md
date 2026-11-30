@@ -148,14 +148,14 @@ Do not jump directly from this prose request to `create_workflow`.
       "instructions": "Reproduce or disprove the reported behavior with the available information.",
       "goal": "Confirm current behavior.",
       "done_criteria": "The bug is reproduced or ruled out.",
-      "preferred_tools": ["bash", "read"]
+      "preferred_tools": ["shell", "read"]
     },
     {
       "name": "fix",
       "instructions": "Implement and verify a safe fix once the bug is reproduced.",
       "goal": "Land a safe code change.",
       "done_criteria": "Checks are complete and the fix is verified.",
-      "preferred_tools": ["edit", "bash"]
+      "preferred_tools": ["edit", "shell"]
     },
     {
       "name": "clarify",

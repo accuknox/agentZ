@@ -75,6 +75,13 @@ const BrowserSecretSuffix = "-browser"
 // BrowserGatewayTokenKey identifies the credential for human browser requests.
 const BrowserGatewayTokenKey = "gateway-token"
 
+// OpenCodeSecretSuffix identifies the Agent-owned OpenCode server credential.
+const OpenCodeSecretSuffix = "-opencode"
+
+// OpenCodePasswordKey holds the password for OpenCode's HTTP Basic auth.
+// The username is always "opencode".
+const OpenCodePasswordKey = "password"
+
 // BrowserConfig enables the Agent's shared browser runtime.
 type BrowserConfig struct {
 	// Enabled starts a browser sidecar with persistent Agent-wide profiles.

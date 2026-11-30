@@ -37,6 +37,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -153,6 +154,8 @@ type Service struct {
 	catalog             *inference.Catalog
 	openAPI             *openapi3.T
 	outboundHTTP        *http.Client
+	openCodePasswordsMu sync.Mutex
+	openCodePasswords   map[types.UID]string
 }
 
 type statusRecorder struct {

@@ -79,8 +79,6 @@ const (
 	opencodeConfigSchema        = "https://opencode.ai/config.json"
 	agentHomeDir                = "/home/agentz"
 	opencodeImmutableSkillsPath = "/var/lib/agentz/skills/immutable"
-	opencodeWritableSkillsPath  = agentHomeDir + "/.agents/skills"
-	opencodeBundledSkillsPath   = "/etc/opencode/skills/core"
 	immutableSkillsBucketVolume = "immutable-skills-bucket"
 	immutableSkillsSecretMount  = "/var/run/secrets/agentz/immutable-skills-bucket"
 	immutableSkillsInitName     = "immutable-skills-init"
@@ -206,39 +204,24 @@ type opencodeInstructionFile struct {
 
 func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]byte, []opencodeInstructionFile, error) {
 	general := envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding
-	agent := opencodeAgentFile{
-		Prompt: "{file:" + opencodePhilosophyPath + "}\n\n{file:" + opencodeUnslopPath + "}",
-		Permission: map[string]map[string]opencodePermissionRule{
-			"skill": {
-				"customize-opencode": "deny",
-			},
-		},
-	}
+	var skills []opencodePermissionRule
 	if !general {
-		agent.Permission["skill"]["workflow-creator"] = "deny"
-		agent.Permission["skill"]["workflow-scheduler"] = "deny"
-		agent.Permission["skill"]["workflow-results"] = "deny"
-		agent.Permission["skill"]["dashboard-creator"] = "deny"
+		for _, name := range []string{"workflow-creator", "workflow-scheduler", "workflow-results", "dashboard-creator"} {
+			skills = append(skills, deny("skill", name))
+		}
 	}
-	cfg := opencodeConfigFile{
-		Schema: opencodeConfigSchema,
-		Agent: map[string]opencodeAgentFile{
-			"build":   agent,
-			"general": agent,
-			"plan":    agent,
-		},
-		Permission: map[string]opencodePermissionRule{
-			"*": "allow",
-		},
+	agent := opencodeAgentFile{
+		System:      "{file:" + opencodePhilosophyPath + "}\n\n{file:" + opencodeUnslopPath + "}",
+		Permissions: skills,
 	}
 	// Uploaded scripts can mutate the sandbox. Keep them out of Plan even
 	// though the global runtime policy permits their use during execution.
 	plan := agent
-	plan.Permission = maps.Clone(agent.Permission)
+	plan.Permissions = slices.Clone(skills)
 	browserNames := tool.BrowserNames()
 	legacyBrowserTools := make(map[string]bool)
 	for _, t := range agt.Spec.Tools {
-		plan.Permission[t.Name] = map[string]opencodePermissionRule{"*": "deny"}
+		plan.Permissions = append(plan.Permissions, deny(t.Name, "*"))
 		if slices.Contains(browserNames, t.Name) {
 			if agt.Spec.Browser.Enabled {
 				return nil, nil, fmt.Errorf("rename uploaded tool %q before enabling browser use", t.Name)
@@ -246,20 +229,36 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 			legacyBrowserTools[t.Name] = true
 		}
 	}
-	if !general {
-		// Restore Plan's native restrictions while allowing its document in
-		// the Git worktree. Agent rules follow the global allow rule.
-		plan.Permission["edit"] = map[string]opencodePermissionRule{
-			"*":                    "deny",
-			".opencode/plans/*.md": "allow",
-		}
-		plan.Permission["task"] = map[string]opencodePermissionRule{
-			"general": "deny",
-		}
+	// Plan can observe and navigate. Editing pages, evaluating scripts and
+	// answering dialogs require execution mode, as other mutation tools do.
+	for _, name := range []string{"preview_act", "preview_evaluate", "preview_dialog"} {
+		plan.Permissions = append(plan.Permissions, deny(name, "*"))
 	}
-	cfg.Agent["plan"] = plan
-	cfg.Model = envCfg.Model
-	cfg.SmallModel = envCfg.SmallModel
+	if !general {
+		// The global allow rule overrides Plan's native restrictions; restore them.
+		plan.Permissions = append(
+			plan.Permissions,
+			deny("edit", "*"),
+			opencodePermissionRule{Action: "edit", Resource: "~/.opencode/plan/*", Effect: "allow"},
+			deny("subagent", "general"),
+		)
+	}
+	cfg := opencodeConfigFile{
+		Schema: opencodeConfigSchema,
+		Agents: map[string]opencodeAgentFile{
+			"build":   agent,
+			"general": agent,
+			"plan":    plan,
+		},
+		Permissions: []opencodePermissionRule{{Action: "*", Resource: "*", Effect: "allow"}},
+		Model:       envCfg.Model,
+		SmallModel:  envCfg.SmallModel,
+		// Later skill sources win. OpenCode loads the bundled /etc/opencode/skills
+		// and writable ~/.agents/skills itself, before these attached immutable skills.
+		Skills:           []string{opencodeImmutableSkillsPath},
+		Provider:         envCfg.Providers,
+		EnabledProviders: slices.Sorted(maps.Keys(envCfg.Providers)),
+	}
 	instructionFiles, err := renderOpencodeInstructions(agt, envCfg.WorkspaceType)
 	if err != nil {
 		return nil, nil, err
@@ -267,50 +266,34 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	if strings.TrimSpace(agt.Spec.Instruction) != "" {
 		cfg.Instructions = []string{opencodeInstructionPath}
 	}
-	cfg.Skills = &opencodeSkillsFile{
-		Paths: []string{
-			opencodeBundledSkillsPath,
-			opencodeImmutableSkillsPath,
-			opencodeWritableSkillsPath,
-		},
+	// Tools are on by default. Workflow runs enable set_workflowrun_status per session.
+	disabled := map[string]bool{
+		"set_workflowrun_status":   true,
+		"create_workflow":          !general,
+		"create_workflow_schedule": !general,
+		"list_workflow_schedules":  !general,
+		"get_workflow":             !general,
+		"list_workflows":           !general,
+		"delete_workflows":         !general,
+		"delete_workflow_schedule": !general,
+		"update_workflow_schedule": !general,
+		"create_dashboard":         !general,
+		"get_dashboard":            !general,
+		"list_dashboards":          !general,
+		"delete_dashboard":         !general,
+		"publish_dashboard_data":   !general,
+		"memory":                   !general || !agt.Spec.Memory.Enabled,
+		"journal":                  !general || !agt.Spec.Memory.Enabled,
 	}
-	cfg.Provider = envCfg.Providers
-	cfg.EnabledProviders = make([]string, 0, len(envCfg.Providers))
-	for provider := range envCfg.Providers {
-		cfg.EnabledProviders = append(cfg.EnabledProviders, provider)
-	}
-	slices.Sort(cfg.EnabledProviders)
-	cfg.Tools = map[string]bool{
-		"report_progress":          true,
-		"create_workflow":          general,
-		"create_workflow_schedule": general,
-		"list_workflow_schedules":  general,
-		"get_workflow":             general,
-		"list_workflows":           general,
-		"delete_workflows":         general,
-		"delete_workflow_schedule": general,
-		"set_workflowrun_status":   false,
-		"update_workflow_schedule": general,
-		"create_dashboard":         general,
-		"get_dashboard":            general,
-		"list_dashboards":          general,
-		"delete_dashboard":         general,
-		"publish_dashboard_data":   general,
-		"skill":                    true,
-		"list_skills":              true,
-		"memory":                   general && agt.Spec.Memory.Enabled,
-		"journal":                  general && agt.Spec.Memory.Enabled,
-	}
-
 	for _, name := range browserNames {
 		if !legacyBrowserTools[name] {
-			cfg.Tools[name] = agt.Spec.Browser.Enabled
+			disabled[name] = !agt.Spec.Browser.Enabled
 		}
 	}
-	// Plan can observe and navigate. Editing pages, evaluating scripts and
-	// answering dialogs require execution mode, as other mutation tools do.
-	for _, name := range []string{"preview_act", "preview_evaluate", "preview_dialog"} {
-		plan.Permission[name] = map[string]opencodePermissionRule{"*": "deny"}
+	for _, name := range slices.Sorted(maps.Keys(disabled)) {
+		if disabled[name] {
+			cfg.Permissions = append(cfg.Permissions, deny(name, "*"))
+		}
 	}
 	if envCfg.MCPURL != "" {
 		cfg.MCP = map[string]opencodeMCPRemoteFile{
@@ -324,17 +307,21 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	if len(envCfg.MCPRefs) == 1 {
 		singleMCPConnectionName = envCfg.MCPRefs[0].Name
 	}
+	ask := func(permissionID string) {
+		cfg.Permissions = append(cfg.Permissions, opencodePermissionRule{
+			Action:   mcp.OpenCodeGatewayToolsetName + "_" + permissionID,
+			Resource: "*",
+			Effect:   "ask",
+		})
+	}
 	for _, permissionID := range envCfg.MCPConsentPermissionIDs {
-		cfg.Permission[mcp.OpenCodeGatewayToolsetName+"_"+permissionID] = "ask"
+		ask(permissionID)
 		if singleMCPConnectionName == "" {
 			continue
 		}
-		aliasPermissionID, ok := strings.CutPrefix(
-			permissionID,
-			singleMCPConnectionName+"_",
-		)
+		aliasPermissionID, ok := strings.CutPrefix(permissionID, singleMCPConnectionName+"_")
 		if ok && aliasPermissionID != "" {
-			cfg.Permission[mcp.OpenCodeGatewayToolsetName+"_"+aliasPermissionID] = "ask"
+			ask(aliasPermissionID)
 		}
 	}
 
@@ -345,31 +332,35 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	return append(data, '\n'), instructionFiles, nil
 }
 
+func deny(action, resource string) opencodePermissionRule {
+	return opencodePermissionRule{Action: action, Resource: resource, Effect: "deny"}
+}
+
+// opencodeConfigFile uses OpenCode v2's native agent, permission and skill keys.
 type opencodeConfigFile struct {
-	Schema           string                            `json:"$schema"`
-	Model            string                            `json:"model,omitempty"`
-	SmallModel       string                            `json:"small_model,omitempty"`
-	Agent            map[string]opencodeAgentFile      `json:"agent,omitempty"`
-	Instructions     []string                          `json:"instructions,omitempty"`
-	Skills           *opencodeSkillsFile               `json:"skills,omitempty"`
-	Provider         map[string]*opencodeProviderFile  `json:"provider,omitempty"`
-	EnabledProviders []string                          `json:"enabled_providers,omitempty"`
-	MCP              map[string]opencodeMCPRemoteFile  `json:"mcp,omitempty"`
-	Permission       map[string]opencodePermissionRule `json:"permission,omitempty"`
-	Tools            map[string]bool                   `json:"tools,omitempty"`
+	Schema           string                           `json:"$schema"`
+	Model            string                           `json:"model,omitempty"`
+	SmallModel       string                           `json:"small_model,omitempty"`
+	Agents           map[string]opencodeAgentFile     `json:"agents,omitempty"`
+	Instructions     []string                         `json:"instructions,omitempty"`
+	Skills           []string                         `json:"skills,omitempty"`
+	Provider         map[string]*opencodeProviderFile `json:"provider,omitempty"`
+	EnabledProviders []string                         `json:"enabled_providers,omitempty"`
+	MCP              map[string]opencodeMCPRemoteFile `json:"mcp,omitempty"`
+	Permissions      []opencodePermissionRule         `json:"permissions,omitempty"`
 }
 
 type opencodeAgentFile struct {
-	Prompt     string                                       `json:"prompt"`
-	Permission map[string]map[string]opencodePermissionRule `json:"permission"`
+	System      string                   `json:"system"`
+	Permissions []opencodePermissionRule `json:"permissions,omitempty"`
 }
 
-type opencodeSkillsFile struct {
-	Paths []string `json:"paths,omitempty"`
-	URLs  []string `json:"urls,omitempty"`
+// opencodePermissionRule is evaluated last-match-wins by OpenCode.
+type opencodePermissionRule struct {
+	Action   string `json:"action"`
+	Resource string `json:"resource"`
+	Effect   string `json:"effect"`
 }
-
-type opencodePermissionRule string
 
 type opencodeMCPRemoteFile struct {
 	Type string `json:"type"`

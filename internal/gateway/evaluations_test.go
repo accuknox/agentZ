@@ -3,6 +3,11 @@ package gateway
 import (
 	"fmt"
 	"math"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"slices"
+	"strings"
 	"testing"
 
 	"github.com/google/uuid"
@@ -371,5 +376,92 @@ func TestEvaluationDeletion(t *testing.T) {
 	job.WorkflowName = "other-workflow"
 	if err := service.deleteEvaluation(t.Context(), job); err == nil {
 		t.Fatal("cleanup accepted runs belonging to another workflow")
+	}
+}
+
+// v2 transcript fixtures: a run session that delegates to a subagent child.
+const (
+	evaluationRun = `[
+{"type":"user","id":"msg_1","text":"Execute the workflow","time":{"created":1000}},
+{"type":"assistant","id":"msg_2","agent":"build","model":{"id":"fake","providerID":"p"},
+ "time":{"created":1100,"completed":2000},"finish":"tool-calls",
+ "tokens":{"input":10,"output":5,"reasoning":0,"cache":{"read":0,"write":0}},
+ "content":[
+  {"type":"tool","id":"call_1","name":"set_workflowrun_status","state":{"status":"completed","input":{},"content":[],"metadata":{}}},
+  {"type":"tool","id":"call_2","name":"report_progress","state":{"status":"completed","input":{},"content":[],"metadata":{}}},
+  {"type":"tool","id":"call_3","name":"subagent","state":{"status":"completed","input":{},"content":[],"metadata":{"sessionID":"ses_child","status":"running"}}}]},
+{"type":"synthetic","id":"msg_3","text":"<background-result kind=\"subagent\">done</background-result>","time":{"created":4500}},
+{"type":"assistant","id":"msg_4","agent":"build","model":{"id":"fake","providerID":"p"},
+ "time":{"created":4600,"completed":5000},"finish":"stop",
+ "content":[{"type":"tool","id":"call_4","name":"shell","state":{"status":"%s","input":{},"content":[],"metadata":{}}}]},
+{"type":"idle","id":"msg_5","outcome":"succeeded","time":{"created":5000}}]`
+	evaluationChild = `[
+{"type":"user","id":"msg_6","text":"You are a subagent","time":{"created":2100}},
+{"type":"assistant","id":"msg_7","agent":"general","model":{"id":"fake","providerID":"p"},
+ "time":{"created":2200,"completed":4000},"finish":"stop",
+ "tokens":{"input":7,"output":3,"reasoning":0,"cache":{"read":0,"write":0}},
+ "content":[{"type":"tool","id":"call_5","name":"read","state":{"status":"error","input":{},"error":{"type":"unknown","message":"missing"},"metadata":{}}},
+  {"type":"text","text":"billing"}]},
+{"type":"idle","id":"msg_8","outcome":"succeeded","time":{"created":4000}}]`
+)
+
+// TestEvaluationTranscriptFollowsSubagents reads the run's v2 transcript and
+// the child sessions its subagent calls started, counting only chosen work.
+func TestEvaluationTranscriptFollowsSubagents(t *testing.T) {
+	tests := []struct {
+		name, lastTool string
+		ok             bool
+	}{
+		{name: "settled", lastTool: "completed", ok: true},
+		{name: "tool still running", lastTool: "running"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				switch r.URL.Path {
+				case "/api/session/active":
+					fmt.Fprint(w, `{"data":{}}`)
+				case "/api/session/ses_run", "/api/session/ses_child":
+					id := strings.TrimPrefix(r.URL.Path, "/api/session/")
+					fmt.Fprintf(w, `{"data":{"id":%q,"projectID":"p","cost":0,"time":{"created":1,"updated":1},"location":{"directory":"/home/agentz"}}}`, id)
+				case "/api/session/ses_run/message":
+					fmt.Fprintf(w, `{"data":`+evaluationRun+`,"cursor":{"next":null,"previous":null}}`, tt.lastTool)
+				case "/api/session/ses_child/message":
+					fmt.Fprint(w, `{"data":`+evaluationChild+`,"cursor":{"next":null,"previous":null}}`)
+				default:
+					http.NotFound(w, r)
+				}
+			}))
+			defer agent.Close()
+			target, err := url.Parse(agent.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service := proxyTestService(t, target.Host, "agent-uid")
+			service.outboundHTTP = agent.Client()
+			execution := gatewayapi.EvaluationExecution{SessionId: new("ses_run")}
+
+			err = service.collectEvaluationTranscript(t.Context(), testWorkspaceNS, "coder", &execution)
+			if !tt.ok {
+				if err == nil {
+					t.Fatal("collected a transcript with an unfinished tool call")
+				}
+				return
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			var sessions []string
+			for _, session := range *execution.Transcript {
+				sessions = append(sessions, session.SessionId)
+			}
+			if !slices.Equal(sessions, []string{"ses_run", "ses_child"}) {
+				t.Fatalf("transcript sessions = %v", sessions)
+			}
+			if *execution.ToolCalls != 3 || *execution.DurationSeconds != 4 || *execution.Tokens != 25 {
+				t.Fatalf("metrics = %d calls, %vs, %v tokens", *execution.ToolCalls, *execution.DurationSeconds, *execution.Tokens)
+			}
+		})
 	}
 }

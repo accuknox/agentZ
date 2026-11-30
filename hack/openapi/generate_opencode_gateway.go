@@ -20,10 +20,15 @@ const (
 	baseSpecPath      = "openapi/base.yaml"
 	outputSpecPath    = "openapi/gateway.yaml"
 	routeManifestPath = "internal/gateway/opencode.routes.gen.go"
-	upstreamSpecURL   = "https://raw.githubusercontent.com/anomalyco/opencode/a3647eb025c7615159d417dcc49fc39fdaeba65b/packages/sdk/openapi.json"
+	upstreamSpecURL   = "https://raw.githubusercontent.com/anomalyco/opencode/5b287daab0190091d5b88c9b2397d5def38cdef7/packages/protocol/openapi.json"
 	opencodePrefix    = "/api/opencode/{agentName}"
-	opencodeNS        = "Opencode"
 )
+
+// opencodeName namespaces upstream components. Effect suffixes alternate
+// encodings with _N, which would collide with generated union variant names.
+func opencodeName(name string) string {
+	return "Opencode" + strings.ReplaceAll(name, "_", "Alt")
+}
 
 type routeManifest struct {
 	Routes []routeSpec `json:"routes"`
@@ -318,9 +323,9 @@ func run() error {
 
 	// Evaluation evidence shares the pinned native session contract with the SDK.
 	externalRefs := make(map[string]string)
-	sessionContracts := []string{"Session", "Message", "Part", "ModelRef"}
+	sessionContracts := []string{"Session.Info", "Session.Message.Info"}
 	for _, name := range sessionContracts {
-		externalRefs[upstreamSpecURL+"#/components/schemas/"+name] = "#/components/schemas/Opencode" + name
+		externalRefs[upstreamSpecURL+"#/components/schemas/"+name] = "#/components/schemas/" + opencodeName(name)
 	}
 	rewriteRefs(base, externalRefs)
 	mergeSpec(base, rewritten)
@@ -381,7 +386,9 @@ func rewriteOpenCode(doc map[string]any) (map[string]any, routeManifest, error) 
 	manifest := routeManifest{Routes: make([]routeSpec, 0)}
 	for path, itemAny := range paths {
 		item, ok := itemAny.(map[string]any)
-		if !ok {
+		// Pairing mints tokens equivalent to the server password, which only
+		// the gateway may hold.
+		if !ok || path == "/api/pair" || path == "/auth/connect/{code}" {
 			continue
 		}
 
@@ -399,10 +406,13 @@ func rewriteOpenCode(doc map[string]any) (map[string]any, routeManifest, error) 
 			if !ok {
 				return nil, routeManifest{}, fmt.Errorf("%s %s has no operationId", method, path)
 			}
-			// Coding cleanup uses native disposal without generating clients for
-			// every unrelated endpoint tagged as an instance operation.
-			if operationID == "instance.dispose" {
-				op["tags"] = []any{"instance", "coding"}
+			// Generate clients for single operations without every unrelated
+			// endpoint under their tag.
+			switch operationID {
+			case "debug.location.evict": // coding cleanup evicts a checkout's services
+				op["tags"] = []any{"debug", "coding"}
+			case "experimental.job.list", "experimental.job.cancel": // workflow runs settle background jobs
+				op["tags"] = []any{"experimental", "session"}
 			}
 			operation, capability, err := opencodeOperation(operationID)
 			if err != nil {
@@ -499,22 +509,22 @@ func applyBaseCapabilities(doc map[string]any) error {
 
 func opencodeOperation(operationID string) (string, string, error) {
 	switch operationID {
-	case "v2.integration.attempt.status":
+	case "integration.oauth.status", "integration.command.status":
 		return "readSharedSecret", "agent.read_shared_secret", nil
-	case "auth.set",
-		"mcp.add",
-		"mcp.auth.start",
-		"mcp.auth.callback",
-		"mcp.auth.authenticate",
-		"provider.oauth.authorize",
-		"provider.oauth.callback",
-		"v2.integration.connect.key",
-		"v2.integration.connect.oauth",
-		"v2.integration.attempt.cancel",
-		"v2.integration.attempt.complete",
-		"v2.credential.update":
+	case "credential.create",
+		"credential.update",
+		"credential.activate",
+		"integration.connect.key",
+		"integration.connect.external",
+		"integration.oauth.connect",
+		"integration.oauth.cancel",
+		"integration.oauth.complete",
+		"integration.command.connect",
+		"integration.command.cancel",
+		"experimental.integration.wellknown.add",
+		"experimental.mcp.add":
 		return "writeSharedSecret", "agent.write_shared_secret", nil
-	case "auth.remove", "mcp.auth.remove", "v2.credential.remove":
+	case "credential.remove", "experimental.mcp.remove":
 		return "deleteSharedSecret", "agent.delete_shared_secret", nil
 	default:
 		if strings.TrimSpace(operationID) == "" {
@@ -541,7 +551,7 @@ func buildRefMap(components map[string]any) map[string]string {
 		items, _ := components[bucket].(map[string]any)
 		for name := range items {
 			oldRef := "#/components/" + bucket + "/" + name
-			newRef := "#/components/" + bucket + "/" + opencodeNS + name
+			newRef := "#/components/" + bucket + "/" + opencodeName(name)
 			out[oldRef] = newRef
 		}
 	}
@@ -683,7 +693,7 @@ func namespaceBucket(components map[string]any, key string) map[string]any {
 	bucket, _ := components[key].(map[string]any)
 	out := make(map[string]any, len(bucket))
 	for key, value := range bucket {
-		out[opencodeNS+key] = value
+		out[opencodeName(key)] = value
 	}
 	return out
 }
@@ -710,6 +720,10 @@ func prependAgentParameter(value any) []any {
 func rewriteOpenAPI31Keywords(value any) {
 	switch node := value.(type) {
 	case map[string]any:
+		// Nullable unions merge their variant into this node first, so its
+		// 3.1 keywords are rewritten below.
+		rewriteNullableSchema(node)
+		rewritePrimitiveUnion(node)
 		if raw, ok := node["exclusiveMinimum"]; ok {
 			if num, ok := raw.(float64); ok {
 				if _, exists := node["minimum"]; !exists {
@@ -738,9 +752,6 @@ func rewriteOpenAPI31Keywords(value any) {
 			}
 			delete(node, "patternProperties")
 		}
-		rewriteNullableSchema(node)
-		rewritePrimitiveUnion(node)
-
 		for _, child := range node {
 			rewriteOpenAPI31Keywords(child)
 		}
@@ -877,6 +888,10 @@ func samePrimitiveUnion(items []any) (string, bool) {
 	return primitiveType, true
 }
 
+// applyOAPICodegenFixups makes implicit wire contracts explicit for generated
+// clients: unions decode by their tag instead of by trial, JSON numbers keep
+// double precision so millisecond timestamps survive, and the location
+// selector shared by most routes gets one named type.
 func applyOAPICodegenFixups(doc map[string]any) error {
 	components, ok := doc["components"].(map[string]any)
 	if !ok {
@@ -886,218 +901,192 @@ func applyOAPICodegenFixups(doc map[string]any) error {
 	if !ok {
 		return fmt.Errorf("upstream spec has no schemas")
 	}
-	schemas["PromptPartInput"] = map[string]any{
-		"discriminator": map[string]any{
-			"propertyName": "type",
-			"mapping": map[string]any{
-				"text":    "#/components/schemas/TextPartInput",
-				"file":    "#/components/schemas/FilePartInput",
-				"agent":   "#/components/schemas/AgentPartInput",
-				"subtask": "#/components/schemas/SubtaskPartInput",
-			},
-		},
-		"oneOf": []any{
-			map[string]any{"$ref": "#/components/schemas/TextPartInput"},
-			map[string]any{"$ref": "#/components/schemas/FilePartInput"},
-			map[string]any{"$ref": "#/components/schemas/AgentPartInput"},
-			map[string]any{"$ref": "#/components/schemas/SubtaskPartInput"},
-		},
-	}
-	// Parts have mutually exclusive type tags; expose them to generated clients.
-	part, ok := schemas["Part"].(map[string]any)
-	if !ok {
-		return fmt.Errorf("upstream spec has no Part schema")
-	}
-	part["oneOf"] = part["anyOf"]
-	delete(part, "anyOf")
-	part["discriminator"] = map[string]any{
-		"propertyName": "type",
-		"mapping": map[string]any{
-			"text":        "#/components/schemas/TextPart",
-			"subtask":     "#/components/schemas/SubtaskPart",
-			"reasoning":   "#/components/schemas/ReasoningPart",
-			"file":        "#/components/schemas/FilePart",
-			"tool":        "#/components/schemas/ToolPart",
-			"step-start":  "#/components/schemas/StepStartPart",
-			"step-finish": "#/components/schemas/StepFinishPart",
-			"snapshot":    "#/components/schemas/SnapshotPart",
-			"patch":       "#/components/schemas/PatchPart",
-			"agent":       "#/components/schemas/AgentPart",
-			"retry":       "#/components/schemas/RetryPart",
-			"compaction":  "#/components/schemas/CompactionPart",
-		},
-	}
-	// Message roles and tool states are mutually exclusive wire discriminators.
-	discriminators := map[string]string{"Message": "role", "ToolState": "status"}
-	for name, field := range discriminators {
-		schema := schemas[name].(map[string]any)
-		mapping := make(map[string]any)
-		for _, variant := range schema["anyOf"].([]any) {
-			ref := variant.(map[string]any)["$ref"].(string)
-			variantSchema := schemas[strings.TrimPrefix(ref, "#/components/schemas/")].(map[string]any)
-			properties := variantSchema["properties"].(map[string]any)
-			tag := properties[field].(map[string]any)["enum"].([]any)[0].(string)
-			mapping[tag] = ref
-		}
-		schema["oneOf"] = schema["anyOf"]
-		delete(schema, "anyOf")
-		schema["discriminator"] = map[string]any{"propertyName": field, "mapping": mapping}
-	}
-	// Assistant errors have explicit names; do not decode them by trial.
-	assistant := schemas["AssistantMessage"].(map[string]any)["properties"].(map[string]any)
-	failure := assistant["error"].(map[string]any)
-	errorMapping := make(map[string]any)
-	for _, variant := range failure["anyOf"].([]any) {
-		ref := variant.(map[string]any)["$ref"].(string)
-		variantSchema := schemas[strings.TrimPrefix(ref, "#/components/schemas/")].(map[string]any)
-		properties := variantSchema["properties"].(map[string]any)
-		name := properties["name"].(map[string]any)["enum"].([]any)[0].(string)
-		errorMapping[name] = ref
-	}
-	failure["oneOf"] = failure["anyOf"]
-	delete(failure, "anyOf")
-	failure["discriminator"] = map[string]any{"propertyName": "name", "mapping": errorMapping}
-	// Event variants already carry a unique type. Generate discriminator access
-	// instead of making proxy consumers probe each possible JSON shape.
-	event := schemas["Event"].(map[string]any)
-	mapping := make(map[string]any)
-	for _, variant := range event["anyOf"].([]any) {
-		ref := variant.(map[string]any)["$ref"].(string)
-		schema := schemas[strings.TrimPrefix(ref, "#/components/schemas/")].(map[string]any)
-		properties := schema["properties"].(map[string]any)
-		tag := properties["type"].(map[string]any)
-		mapping[tag["enum"].([]any)[0].(string)] = ref
-	}
-	event["oneOf"] = event["anyOf"]
-	delete(event, "anyOf")
-	event["discriminator"] = map[string]any{"propertyName": "type", "mapping": mapping}
-	status := schemas["SessionStatus"].(map[string]any)
-	variants := status["anyOf"].([]any)
-	statuses := make(map[string]any)
-	for i, variant := range variants {
-		schema := variant.(map[string]any)
-		properties := schema["properties"].(map[string]any)
-		tag := properties["type"].(map[string]any)["enum"].([]any)[0].(string)
-		name := fmt.Sprintf("SessionStatus%d", i)
-		schemas[name] = schema
-		ref := "#/components/schemas/" + name
-		variants[i] = map[string]any{"$ref": ref}
-		statuses[tag] = ref
-	}
-	status["oneOf"] = variants
-	delete(status, "anyOf")
-	status["discriminator"] = map[string]any{"propertyName": "type", "mapping": statuses}
-	textPartInput, ok := schemas["TextPartInput"].(map[string]any)
-	if !ok {
-		return fmt.Errorf("upstream spec has no TextPartInput schema")
-	}
-	textPartProperties, ok := textPartInput["properties"].(map[string]any)
-	if !ok {
-		return fmt.Errorf("upstream TextPartInput schema has no properties")
-	}
-	textPartType, ok := textPartProperties["type"].(map[string]any)
-	if !ok {
-		return fmt.Errorf("upstream TextPartInput schema has no type property")
-	}
-	textPartType["x-enum-varnames"] = []any{"OpencodeTextPartInputTypeText"}
-
 	paths, ok := doc["paths"].(map[string]any)
 	if !ok {
 		return fmt.Errorf("upstream spec has no paths")
 	}
-	responseNames := map[string]string{
-		"/api/permission/request": "PermissionRequestsResponse",
-		"/api/question/request":   "QuestionRequestsResponse",
-	}
-	for path, name := range responseNames {
-		operation := paths[path].(map[string]any)["get"].(map[string]any)
-		response := operation["responses"].(map[string]any)["200"].(map[string]any)
-		body := response["content"].(map[string]any)["application/json"].(map[string]any)
-		schemas[name] = body["schema"]
-		body["schema"] = map[string]any{"$ref": "#/components/schemas/" + name}
-	}
-
-	// The legacy session API repeats ModelRef inline. Reuse its schema so
-	// callers can pass the same generated model type to both session APIs.
-	session := schemas["Session"].(map[string]any)
-	session["properties"].(map[string]any)["model"] = map[string]any{
-		"$ref": "#/components/schemas/ModelRef",
-	}
-	create := paths["/session"].(map[string]any)["post"].(map[string]any)
-	content := create["requestBody"].(map[string]any)["content"].(map[string]any)
-	body := content["application/json"].(map[string]any)["schema"].(map[string]any)
-	body["properties"].(map[string]any)["model"] = map[string]any{
-		"$ref": "#/components/schemas/ModelRef",
-	}
-	// Native message timestamps are Unix milliseconds; float32 loses minutes.
-	user := schemas["UserMessage"].(map[string]any)["properties"].(map[string]any)
-	userTime := user["time"].(map[string]any)["properties"].(map[string]any)
-	userTime["created"] = map[string]any{"type": "integer", "format": "int64"}
-
-	schemas["PromptModel"] = map[string]any{
-		"type":     "object",
-		"required": []any{"providerID", "modelID"},
-		"properties": map[string]any{
-			"providerID": map[string]any{"type": "string"},
-			"modelID":    map[string]any{"type": "string"},
-		},
-	}
-	promptPaths := []string{
-		"/session/{sessionID}/message",
-		"/session/{sessionID}/prompt_async",
-	}
-	for _, path := range promptPaths {
-		item, ok := paths[path].(map[string]any)
-		if !ok {
-			return fmt.Errorf("upstream spec has no %s path", path)
-		}
-		post, ok := item["post"].(map[string]any)
-		if !ok {
-			return fmt.Errorf("upstream spec has no POST %s operation", path)
-		}
-		requestBody, ok := post["requestBody"].(map[string]any)
-		if !ok {
-			return fmt.Errorf("upstream POST %s has no request body", path)
-		}
-		content, ok := requestBody["content"].(map[string]any)
-		if !ok {
-			return fmt.Errorf("upstream POST %s has no request content", path)
-		}
-		jsonBody, ok := content["application/json"].(map[string]any)
-		if !ok {
-			return fmt.Errorf("upstream POST %s has no JSON request body", path)
-		}
-		schema, ok := jsonBody["schema"].(map[string]any)
-		if !ok {
-			return fmt.Errorf("upstream POST %s has no request schema", path)
-		}
-		properties, ok := schema["properties"].(map[string]any)
-		if !ok {
-			return fmt.Errorf("upstream POST %s request has no properties", path)
-		}
-		properties["model"] = map[string]any{"$ref": "#/components/schemas/PromptModel"}
-		parts, ok := properties["parts"].(map[string]any)
-		if !ok {
-			return fmt.Errorf("upstream POST %s request has no parts", path)
-		}
-		parts["items"] = map[string]any{
-			"$ref": "#/components/schemas/PromptPartInput",
+	for _, item := range paths {
+		for _, method := range pathMethods(item.(map[string]any)) {
+			parameters, _ := item.(map[string]any)[method].(map[string]any)["parameters"].([]any)
+			for _, value := range parameters {
+				parameter := value.(map[string]any)
+				if parameter["name"] == "location" && parameter["in"] == "query" {
+					schemas["Location.Query"] = parameter["schema"]
+					parameter["schema"] = map[string]any{"$ref": "#/components/schemas/Location.Query"}
+				}
+			}
 		}
 	}
-
-	goNames := map[string]string{
-		"EventTuiCommandExecute": "OpencodeTUICommandExecuteEvent",
-		"EventTuiPromptAppend":   "OpencodeTUIPromptAppendEvent",
-		"EventTuiSessionSelect":  "OpencodeTUISessionSelectEvent",
-		"EventTuiToastShow":      "OpencodeTUIToastShowEvent",
-		"EventTuiToastShow1":     "OpencodeTUIToastShowAltEvent",
-	}
-	for name, goName := range goNames {
-		if schema, ok := schemas[name].(map[string]any); ok {
-			schema["x-go-name"] = goName
-		}
-	}
+	fixSchemas(doc, schemas)
 	return nil
+}
+
+func fixSchemas(value any, schemas map[string]any) {
+	switch node := value.(type) {
+	case map[string]any:
+		if node["type"] == "number" && node["format"] == nil {
+			node["format"] = "double"
+		}
+		if variants, ok := node["anyOf"].([]any); ok {
+			// A named string and a literal such as "null" are still one string.
+			resolved := make([]any, len(variants))
+			for i, variant := range variants {
+				ref, _ := variant.(map[string]any)["$ref"].(string)
+				resolved[i] = variant
+				if ref != "" {
+					resolved[i] = schemas[strings.TrimPrefix(ref, "#/components/schemas/")]
+				}
+			}
+			if primitive, ok := samePrimitiveUnion(resolved); ok {
+				delete(node, "anyOf")
+				node["type"] = primitive
+			} else if field, mapping, ok := discriminator(variants, schemas); ok {
+				node["oneOf"] = variants
+				delete(node, "anyOf")
+				node["discriminator"] = map[string]any{"propertyName": field, "mapping": mapping}
+			}
+		}
+		for _, child := range node {
+			fixSchemas(child, schemas)
+		}
+	case []any:
+		for _, child := range node {
+			fixSchemas(child, schemas)
+		}
+	}
+}
+
+// discriminator finds the property whose single required value tells every
+// referenced variant apart.
+func discriminator(variants []any, schemas map[string]any) (string, map[string]any, bool) {
+	var common map[string]string
+	values := make([]map[string]string, 0, len(variants))
+	for _, variant := range variants {
+		ref, _ := variant.(map[string]any)["$ref"].(string)
+		if ref == "" {
+			return "", nil, false
+		}
+		tags := variantTags(ref, schemas)
+		values = append(values, tags)
+		if common == nil {
+			common = maps.Clone(tags)
+		}
+		for field := range common {
+			if _, ok := tags[field]; !ok {
+				delete(common, field)
+			}
+		}
+	}
+	for _, field := range slices.Sorted(maps.Keys(common)) {
+		mapping := make(map[string]any, len(variants))
+		for i, variant := range variants {
+			mapping[values[i][field]] = variant.(map[string]any)["$ref"]
+		}
+		if len(mapping) != len(variants) {
+			continue
+		}
+		// Generated decoders set the tag on each member, which a nested union
+		// cannot hold. Merge such members into one object.
+		for _, ref := range mapping {
+			schema := schemas[strings.TrimPrefix(ref.(string), "#/components/schemas/")].(map[string]any)
+			if members := unionMembers(schema); members != nil {
+				flattenUnion(schema, members, schemas)
+			}
+		}
+		return field, mapping, true
+	}
+	return "", nil, false
+}
+
+func unionMembers(schema map[string]any) []any {
+	if members, ok := schema["anyOf"].([]any); ok {
+		return members
+	}
+	members, _ := schema["oneOf"].([]any)
+	return members
+}
+
+// flattenUnion keeps every member property and combines single-value enums,
+// so the merged object still accepts each member's tag.
+func flattenUnion(schema map[string]any, members []any, schemas map[string]any) {
+	properties := make(map[string]any)
+	counts := make(map[string]int)
+	for _, member := range members {
+		ref := member.(map[string]any)["$ref"].(string)
+		object := schemas[strings.TrimPrefix(ref, "#/components/schemas/")].(map[string]any)
+		for name, value := range object["properties"].(map[string]any) {
+			property := value.(map[string]any)
+			existing, ok := properties[name].(map[string]any)
+			if !ok {
+				properties[name] = maps.Clone(property)
+				continue
+			}
+			enum, ok := existing["enum"].([]any)
+			if !ok {
+				continue
+			}
+			tags, _ := property["enum"].([]any)
+			for _, tag := range tags {
+				if !slices.Contains(enum, tag) {
+					enum = append(enum, tag)
+				}
+			}
+			existing["enum"] = enum
+		}
+		for _, field := range object["required"].([]any) {
+			counts[field.(string)]++
+		}
+	}
+	required := make([]any, 0, len(counts))
+	for _, field := range slices.Sorted(maps.Keys(counts)) {
+		if counts[field] == len(members) {
+			required = append(required, field)
+		}
+	}
+	clear(schema)
+	schema["type"] = "object"
+	schema["properties"] = properties
+	schema["required"] = required
+	schema["additionalProperties"] = false
+}
+
+// variantTags returns required single-value properties. A nested union is
+// tagged by the values all of its members share.
+func variantTags(ref string, schemas map[string]any) map[string]string {
+	schema, _ := schemas[strings.TrimPrefix(ref, "#/components/schemas/")].(map[string]any)
+	if members := unionMembers(schema); members != nil {
+		var shared map[string]string
+		for _, member := range members {
+			memberRef, _ := member.(map[string]any)["$ref"].(string)
+			if memberRef == "" {
+				return nil
+			}
+			tags := variantTags(memberRef, schemas)
+			if shared == nil {
+				shared = tags
+				continue
+			}
+			for field, value := range shared {
+				if tags[field] != value {
+					delete(shared, field)
+				}
+			}
+		}
+		return shared
+	}
+	tags := make(map[string]string)
+	properties, _ := schema["properties"].(map[string]any)
+	required, _ := schema["required"].([]any)
+	for _, field := range required {
+		name, _ := field.(string)
+		property, _ := properties[name].(map[string]any)
+		if enum, _ := property["enum"].([]any); len(enum) == 1 {
+			if value, ok := enum[0].(string); ok {
+				tags[name] = value
+			}
+		}
+	}
+	return tags
 }
 
 func writeYAML(path string, doc map[string]any) error {

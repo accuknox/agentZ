@@ -1,4 +1,5 @@
-import { tool } from "@opencode-ai/plugin"
+import type { Info } from "@opencode/plugin/promise/tool"
+import { z } from "zod"
 
 import {
   gatewayErrorOutput,
@@ -7,10 +8,14 @@ import {
   zError,
 } from "../lib/gateway"
 
-export default tool({
+const input = z.object({})
+
+export default {
+  name: "list_dashboards",
   description:
     "List dashboards owned by this agent. Use this before creating a dashboard to avoid name conflicts.",
-  args: {},
+  input,
+  options: { codemode: false },
   async execute(_args, context) {
     const agentName = process.env.AGENTZ_AGENT_NAME?.trim() ?? ""
     if (!agentName) {
@@ -18,7 +23,7 @@ export default tool({
         "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before listing dashboards."
       )
     }
-    context.metadata({ title: "List dashboards", metadata: { agent_name: agentName } })
+    await context.progress({ title: "List dashboards", agent_name: agentName })
     const dashboards: DashboardSummary[] = []
     let pageToken: string | undefined
     do {
@@ -34,13 +39,11 @@ export default tool({
             `Listing dashboards for agent ${agentName} failed because the gateway returned an invalid error response.`
           )
         }
-        context.metadata({
+        await context.progress({
           title: "List dashboards failed",
-          metadata: {
-            agent_name: agentName,
-            code: error.data.code,
-            errors: error.data.errors ?? [],
-          },
+          agent_name: agentName,
+          code: error.data.code,
+          errors: error.data.errors ?? [],
         })
         throw new Error(
           `Listing dashboards for agent ${agentName} failed.\n${gatewayErrorOutput(error.data)}`
@@ -50,11 +53,14 @@ export default tool({
       pageToken = result.data.next_page_token || undefined
     } while (pageToken)
 
-    if (dashboards.length === 0) return "No dashboards exist for this agent."
-    return dashboards
-      .map(
-        (dashboard) => `- ${dashboard.name}: ${dashboard.title} (${dashboard.widget_count} widgets)`
-      )
-      .join("\n")
+    if (dashboards.length === 0) return { content: "No dashboards exist for this agent." }
+    return {
+      content: dashboards
+        .map(
+          (dashboard) =>
+            `- ${dashboard.name}: ${dashboard.title} (${dashboard.widget_count} widgets)`
+        )
+        .join("\n"),
+    }
   },
-})
+} satisfies Info<typeof input>

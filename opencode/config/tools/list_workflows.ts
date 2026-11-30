@@ -1,4 +1,5 @@
-import { tool } from "@opencode-ai/plugin"
+import type { Info } from "@opencode/plugin/promise/tool"
+import { z } from "zod"
 
 import { listWorkflowSummaries } from "../lib/gateway"
 import { zError } from "../lib/gateway"
@@ -14,25 +15,27 @@ Do NOT use this tool when you need the full workflow graph, nodes, edges, or exe
 This tool takes no arguments.
 `.trim()
 
-export default tool({
+const input = z.object({})
+
+export default {
+  name: "list_workflows",
   description,
-  args: {},
+  input,
+  options: { codemode: false },
   async execute(_, context) {
     const agentName = workflowAgentName()
     if (!agentName) {
-      context.metadata({
+      await context.progress({
         title: "Workflow listing unavailable",
-        metadata: { reason: "missing_agent_name" },
+        reason: "missing_agent_name",
       })
-      return "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before using list_workflows."
+      return {
+        content:
+          "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before using list_workflows.",
+      }
     }
 
-    context.metadata({
-      title: `List workflows for ${agentName}`,
-      metadata: {
-        agent_name: agentName,
-      },
-    })
+    await context.progress({ title: `List workflows for ${agentName}`, agent_name: agentName })
 
     const result = await listWorkflowSummaries({
       path: {
@@ -41,43 +44,44 @@ export default tool({
       throwOnError: false,
     })
     if (result.data) {
-      context.metadata({
+      await context.progress({
         title: `Listed workflows for ${agentName}`,
-        metadata: {
-          agent_name: agentName,
-          workflow_count: result.data.length,
-        },
+        agent_name: agentName,
+        workflow_count: result.data.length,
       })
 
       if (result.data.length === 0) {
-        return `No saved workflows exist for agent ${agentName}.`
+        return { content: `No saved workflows exist for agent ${agentName}.` }
       }
 
-      return result.data
-        .map(
-          (workflow) =>
-            `- name: ${workflow.workflow_name}, title: ${workflow.title}, locked: ${workflow.lock.locked}, summary: ${workflow.summary}`
-        )
-        .join("\n")
+      return {
+        content: result.data
+          .map(
+            (workflow) =>
+              `- name: ${workflow.workflow_name}, title: ${workflow.title}, locked: ${workflow.lock.locked}, summary: ${workflow.summary}`
+          )
+          .join("\n"),
+      }
     }
 
     const error = zError.safeParse(result.error)
     if (!error.success) {
-      context.metadata({
+      await context.progress({
         title: "Workflow listing failed",
-        metadata: { agent_name: agentName, reason: "unexpected_error" },
+        agent_name: agentName,
+        reason: "unexpected_error",
       })
-      return `Workflow listing failed for agent ${agentName}, and the service returned an unexpected error shape.`
+      return {
+        content: `Workflow listing failed for agent ${agentName}, and the service returned an unexpected error shape.`,
+      }
     }
 
-    context.metadata({
+    await context.progress({
       title: "Workflow listing failed",
-      metadata: {
-        agent_name: agentName,
-        code: error.data.code,
-        errors: error.data.errors ?? [],
-      },
+      agent_name: agentName,
+      code: error.data.code,
+      errors: error.data.errors ?? [],
     })
-    return workflowErrorOutput(error.data)
+    return { content: workflowErrorOutput(error.data) }
   },
-})
+} satisfies Info<typeof input>

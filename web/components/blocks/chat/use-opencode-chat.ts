@@ -1,18 +1,18 @@
 "use client"
 
 import type {
-  Event as StreamEvent,
-  Message,
-  Part,
+  FormInfo,
+  OpenCodeEvent,
   PermissionRequest,
-  QuestionRequest,
-  Session,
-  SessionMessagesResponse2,
-  SessionStatus,
-  SessionStatusResponse,
-  SnapshotFileDiff,
-  Todo,
-} from "@opencode-ai/sdk/v2"
+  SessionActiveOutput,
+  SessionInboxInfo,
+  SessionInfo,
+  SessionMessageAssistant,
+  SessionMessageAssistantReasoning,
+  SessionMessageAssistantText,
+  SessionMessageAssistantTool,
+  SessionMessageInfo,
+} from "@opencode/client"
 import {
   infiniteQueryOptions,
   queryOptions,
@@ -23,23 +23,22 @@ import {
   type Query,
   type InfiniteData,
 } from "@tanstack/react-query"
-import { useCallback, useEffectEvent, useEffect, useMemo, useState } from "react"
-import { toast } from "sonner"
+import { useCallback, useEffectEvent, useEffect, useMemo, useRef, useState } from "react"
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
-import { describeMessageError, opencodeErrorMessage } from "@/components/blocks/chat/errors"
+import { opencodeErrorMessage, opencodeUnavailable } from "@/components/blocks/chat/errors"
 import { chatCache } from "./cache"
 import { browserQueryOptions } from "./browser-query"
 
-type SessionMessageRecord = SessionMessagesResponse2[number]
-
 type SessionMessagePage = {
   cursor?: string
-  records: SessionMessageRecord[]
+  // Pages are chronological; only the newest page carries the inbox.
+  inbox: SessionInboxInfo[]
+  messages: SessionMessageInfo[]
   revision: number
 }
 
 type SessionMessagePageParam = {
-  before?: string
+  cursor?: string
   limit: number
 }
 
@@ -92,359 +91,415 @@ function readyAssistantText(text: string): string {
   return text.slice(0, boundary)
 }
 
-type OpencodeChatStore = {
-  part: Record<string, Part[]>
-  message: Record<string, Message[]>
-  // Todos are keyed by sessionID and cleared whenever the turn that produced
-  // them completes. Empty arrays collapse to "no todos" so the dock hides.
-  todos: Record<string, Todo[]>
+type ChatStore = {
+  messages: SessionMessageInfo[]
+  // Admitted prompts wait here until OpenCode delivers them into the turn.
+  inbox: SessionInboxInfo[]
 }
 
 type HitlStore = {
-  permissions: Record<string, PermissionRequest[]>
-  questions: Record<string, QuestionRequest[]>
-  sessions: Session[]
+  forms: FormInfo[]
+  permissions: PermissionRequest[]
+  sessions: Pick<SessionInfo, "id" | "parentID">[]
 }
 
-const emptyHitlStore: HitlStore = { permissions: {}, questions: {}, sessions: [] }
+const emptyHitlStore: HitlStore = { forms: [], permissions: [], sessions: [] }
 
-const idleSessionStatus: SessionStatus = { type: "idle" }
-function deriveSessionIsBusy(
-  messages: Message[],
-  sessionStatus: SessionStatus | undefined,
-  session: Session | undefined
-): boolean {
+function deriveSessionIsBusy(messages: SessionMessageInfo[], active: boolean | undefined) {
   // OpenCode owns the lifecycle. Message state only bridges bootstrap before
   // the first status snapshot arrives.
-  if (sessionStatus) return sessionStatus.type !== "idle"
-  if (session?.time.compacting) return true
-
+  if (active !== undefined) return active
   const last = messages.at(-1)
   if (!last) return false
-  if (last.role === "user") return true
-  return last.time.completed === undefined
+  if (last.type === "user" || last.type === "synthetic") return true
+  return last.type === "assistant" && last.time.completed === undefined
 }
 
-function upsertMessage(messages: Message[], next: Message) {
-  const index = messages.findIndex((message) => message.id === next.id)
-  if (index < 0) {
-    return [...messages, next].sort((x, y) => x.time.created - y.time.created)
-  }
+// Projected messages created by an event take its id with the message prefix.
+const eventMessageID = (eventID: string) => eventID.replace(/^evt_/, "msg_")
 
-  return messages.with(index, next)
+function inboxMessage(item: SessionInboxInfo, created: number): SessionMessageInfo | undefined {
+  if (item.type === "user") return { ...item.payload, id: item.id, type: "user", time: { created } }
+  if (item.type === "synthetic")
+    return { ...item.payload, id: item.id, type: "synthetic", time: { created } }
+  return undefined
 }
 
-function upsertPart(parts: Part[], next: Part) {
-  const index = parts.findIndex((part) => part.id === next.id)
-  if (index >= 0) return parts.with(index, next)
-  // Part ids are monotonic ascending, so insert at the sorted position to keep
-  // chronological order even if a late update arrives out of sequence.
-  const at = parts.findIndex((part) => part.id > next.id)
-  return at < 0 ? [...parts, next] : [...parts.slice(0, at), next, ...parts.slice(at)]
+function editAssistant(
+  store: ChatStore,
+  messageID: string,
+  edit: (assistant: SessionMessageAssistant) => SessionMessageAssistant
+): ChatStore {
+  const index = store.messages.findIndex((message) => message.id === messageID)
+  const message = store.messages[index]
+  if (message?.type !== "assistant") return store
+  return { ...store, messages: store.messages.with(index, edit(message)) }
 }
 
-function buildStore(sessionID: string, records: SessionMessageRecord[]) {
-  const store: OpencodeChatStore = {
-    part: {},
-    message: {},
-    todos: {},
-  }
-  store.message[sessionID] = records
-    .map((record) => record.info)
-    .sort((x, y) => x.time.created - y.time.created)
-
-  for (const record of records) {
-    store.part[record.info.id] = record.parts
-  }
-
-  return store
+// Streaming events target the latest content item of a kind.
+function editContent<T extends Content>(
+  store: ChatStore,
+  messageID: string,
+  match: (item: Content) => item is T,
+  edit: (item: T) => T
+): ChatStore {
+  return editAssistant(store, messageID, (assistant) => {
+    const index = assistant.content.findLastIndex(match)
+    const item = assistant.content[index]
+    if (!item || !match(item)) return assistant
+    return { ...assistant, content: assistant.content.with(index, edit(item)) }
+  })
 }
 
-function mergeHistoryPage(
-  store: OpencodeChatStore,
-  sessionID: string,
-  records: SessionMessageRecord[]
-) {
-  const known = new Set((store.message[sessionID] ?? []).map((message) => message.id))
-  const messages = [...(store.message[sessionID] ?? [])]
-  const part = { ...store.part }
+type Content = SessionMessageAssistant["content"][number]
+const textItem = (item: Content): item is SessionMessageAssistantText => item.type === "text"
+const reasoningItem = (item: Content): item is SessionMessageAssistantReasoning =>
+  item.type === "reasoning" && !item.time?.completed
+const toolItem =
+  (id: string) =>
+  (item: Content): item is SessionMessageAssistantTool =>
+    item.type === "tool" && item.id === id
 
-  for (const record of records) {
-    if (known.has(record.info.id)) continue
+function editActive(
+  store: ChatStore,
+  edit: (assistant: SessionMessageAssistant) => SessionMessageAssistant
+): ChatStore {
+  const active = store.messages.findLast(
+    (message) => message.type === "assistant" && !message.time.completed
+  )
+  return active ? editAssistant(store, active.id, edit) : store
+}
 
-    known.add(record.info.id)
-    messages.push(record.info)
-    part[record.info.id] = record.parts
-  }
+function appendMessage(store: ChatStore, message: SessionMessageInfo): ChatStore {
+  if (store.messages.some((item) => item.id === message.id)) return store
+  return { ...store, messages: [...store.messages, message] }
+}
 
-  messages.sort((x, y) => x.time.created - y.time.created)
-  return {
-    ...store,
-    message: { ...store.message, [sessionID]: messages },
-    part,
+// applyEvent mirrors OpenCode's message projector for one session, so live
+// events and history reads converge on the same transcript.
+function applyEvent(store: ChatStore, event: OpenCodeEvent): ChatStore {
+  switch (event.type) {
+    case "session.inbox.enqueued": {
+      const item = {
+        ...event.data.item,
+        id: event.data.inboxID,
+        sessionID: event.data.sessionID,
+        time: { created: event.created },
+      }
+      if (item.type !== "user" && item.type !== "synthetic") return store
+      return { ...store, inbox: [...store.inbox.filter((entry) => entry.id !== item.id), item] }
+    }
+    case "session.inbox.cancelled":
+      return { ...store, inbox: store.inbox.filter((item) => item.id !== event.data.inboxID) }
+    case "session.inbox.delivered": {
+      const item = store.inbox.find((entry) => entry.id === event.data.inboxID)
+      const inbox = store.inbox.filter((entry) => entry !== item)
+      const message = item && inboxMessage(item, event.created)
+      return message ? appendMessage({ ...store, inbox }, message) : { ...store, inbox }
+    }
+    case "session.synthetic":
+      return appendMessage(store, {
+        id: eventMessageID(event.id),
+        type: "synthetic",
+        text: event.data.text,
+        description: event.data.description,
+        metadata: event.data.metadata,
+        time: { created: event.created },
+      })
+    case "session.step.started": {
+      const { assistantMessageID: id, agent, model, started } = event.data
+      if (store.messages.some((message) => message.id === id))
+        return editAssistant(store, id, (assistant) => ({
+          ...assistant,
+          agent,
+          model,
+          content: assistant.content,
+          retry: undefined,
+          error: undefined,
+          finish: undefined,
+          time: { created: started },
+        }))
+      const settled = editActive(store, (assistant) => ({
+        ...assistant,
+        retry: undefined,
+        time: { ...assistant.time, completed: event.created },
+      }))
+      return appendMessage(settled, {
+        id,
+        type: "assistant",
+        agent,
+        model,
+        metadata: event.metadata,
+        content: [],
+        time: { created: started },
+      })
+    }
+    case "session.step.ended":
+      return editAssistant(store, event.data.assistantMessageID, (assistant) => ({
+        ...assistant,
+        finish: event.data.finish,
+        cost: event.data.cost,
+        tokens: event.data.tokens,
+        time: { ...assistant.time, completed: event.created },
+      }))
+    case "session.step.failed":
+      return editAssistant(store, event.data.assistantMessageID, (assistant) => ({
+        ...assistant,
+        error: event.data.error,
+        finish: event.data.finish ?? "error",
+        retry: undefined,
+        time: { ...assistant.time, completed: event.created },
+      }))
+    case "session.retry.scheduled":
+      return editAssistant(store, event.data.assistantMessageID, (assistant) => ({
+        ...assistant,
+        retry: { attempt: event.data.attempt, at: event.data.at, error: event.data.error },
+      }))
+    case "session.text.started":
+      return editAssistant(store, event.data.assistantMessageID, (assistant) => ({
+        ...assistant,
+        content: [...assistant.content, { type: "text", text: "" }],
+      }))
+    case "session.text.delta":
+      return editContent(store, event.data.assistantMessageID, textItem, (text) => ({
+        ...text,
+        text: text.text + event.data.delta,
+      }))
+    case "session.text.ended":
+      return editContent(store, event.data.assistantMessageID, textItem, (text) => ({
+        ...text,
+        text: event.data.text,
+      }))
+    case "session.reasoning.started":
+      return editAssistant(store, event.data.assistantMessageID, (assistant) => ({
+        ...assistant,
+        content: [
+          ...assistant.content,
+          { type: "reasoning", text: "", time: { created: event.created } },
+        ],
+      }))
+    case "session.reasoning.delta":
+      return editContent(store, event.data.assistantMessageID, reasoningItem, (reasoning) => ({
+        ...reasoning,
+        text: reasoning.text + event.data.delta,
+      }))
+    case "session.reasoning.ended":
+      return editContent(store, event.data.assistantMessageID, reasoningItem, (reasoning) => ({
+        ...reasoning,
+        text: event.data.text,
+        time: { created: reasoning.time?.created ?? event.created, completed: event.created },
+      }))
+    case "session.tool.input.started":
+      return editAssistant(store, event.data.assistantMessageID, (assistant) => ({
+        ...assistant,
+        content: [
+          ...assistant.content,
+          {
+            type: "tool",
+            id: event.data.id,
+            name: event.data.name,
+            state: { status: "streaming", input: "" },
+            time: { created: event.created },
+          },
+        ],
+      }))
+    case "session.tool.called":
+      return editContent(store, event.data.assistantMessageID, toolItem(event.data.id), (tool) => ({
+        ...tool,
+        state: { status: "running", input: event.data.input, metadata: {} },
+        time: { ...tool.time, ran: event.created },
+      }))
+    case "session.tool.progress":
+      return editContent(store, event.data.assistantMessageID, toolItem(event.data.id), (tool) =>
+        tool.state.status === "running"
+          ? { ...tool, state: { ...tool.state, metadata: event.data.metadata } }
+          : tool
+      )
+    case "session.tool.success":
+      return editContent(store, event.data.assistantMessageID, toolItem(event.data.id), (tool) =>
+        tool.state.status === "running"
+          ? {
+              ...tool,
+              state: {
+                status: "completed",
+                input: tool.state.input,
+                metadata: event.data.metadata,
+                content: event.data.content,
+              },
+              time: { ...tool.time, completed: event.created },
+            }
+          : tool
+      )
+    case "session.tool.failed":
+      return editContent(store, event.data.assistantMessageID, toolItem(event.data.id), (tool) =>
+        tool.state.status === "streaming" || tool.state.status === "running"
+          ? {
+              ...tool,
+              state: {
+                status: "error",
+                input: tool.state.status === "running" ? tool.state.input : {},
+                error: event.data.error,
+                metadata: event.data.metadata,
+                content: event.data.content,
+              },
+              time: { ...tool.time, completed: event.created },
+            }
+          : tool
+      )
+    case "session.execution.succeeded":
+    case "session.execution.failed":
+    case "session.execution.interrupted": {
+      const settled = editActive(store, (assistant) => ({ ...assistant, retry: undefined }))
+      // A shutdown keeps the execution and the resumed drain continues the turn.
+      if (event.type === "session.execution.interrupted" && event.data.reason === "shutdown")
+        return settled
+      return appendMessage(settled, {
+        id: eventMessageID(event.id),
+        type: "idle",
+        outcome:
+          event.type === "session.execution.succeeded"
+            ? "succeeded"
+            : event.type === "session.execution.failed"
+              ? "failed"
+              : "interrupted",
+        error: event.type === "session.execution.failed" ? event.data.error : undefined,
+        time: { created: event.created },
+      })
+    }
+    case "session.compaction.started":
+      return appendMessage(
+        { ...store, inbox: store.inbox.filter((item) => item.id !== event.data.inputID) },
+        {
+          id: event.data.inputID ?? eventMessageID(event.id),
+          type: "compaction",
+          status: "running",
+          reason: event.data.reason,
+          summary: "",
+          time: { created: event.created },
+        }
+      )
+    case "session.compaction.ended":
+    case "session.compaction.failed": {
+      const index = store.messages.findLastIndex(
+        (message) => message.type === "compaction" && message.status === "running"
+      )
+      const current = store.messages[index]
+      const id = current?.id ?? eventMessageID(event.id)
+      const time = current?.time ?? { created: event.created }
+      const message: SessionMessageInfo =
+        event.type === "session.compaction.ended"
+          ? {
+              id,
+              type: "compaction",
+              status: "completed",
+              reason: event.data.reason,
+              summary: event.data.text,
+              time,
+            }
+          : {
+              id,
+              type: "compaction",
+              status: "failed",
+              reason: event.data.reason,
+              error: event.data.error,
+              time,
+            }
+      return current
+        ? { ...store, messages: store.messages.with(index, message) }
+        : appendMessage(store, message)
+    }
+    case "session.revert.committed": {
+      const { to } = event.data
+      const index = store.messages.findIndex((message) => message.id === to)
+      const boundary = index < 0 ? store.messages.findIndex((message) => message.id >= to) : index
+      return {
+        inbox: store.inbox.filter((item) => item.id < to),
+        messages: boundary < 0 ? store.messages : store.messages.slice(0, boundary),
+      }
+    }
+    default:
+      return store
   }
 }
 
-function upsertRequest<T extends { id: string }>(items: T[], next: T) {
-  const index = items.findIndex((item) => item.id === next.id)
-  if (index < 0) {
-    return [...items, next]
+function applyHitlEvent(store: HitlStore, event: OpenCodeEvent): HitlStore {
+  switch (event.type) {
+    case "permission.asked":
+      return {
+        ...store,
+        permissions: [...store.permissions.filter((item) => item.id !== event.data.id), event.data],
+      }
+    case "permission.replied":
+      return {
+        ...store,
+        permissions: store.permissions.filter((item) => item.id !== event.data.requestID),
+      }
+    case "form.created":
+      return {
+        ...store,
+        forms: [...store.forms.filter((item) => item.id !== event.data.form.id), event.data.form],
+      }
+    case "form.replied":
+    case "form.cancelled":
+      return { ...store, forms: store.forms.filter((item) => item.id !== event.data.id) }
+    case "session.created":
+      return {
+        ...store,
+        sessions: [
+          ...store.sessions.filter((item) => item.id !== event.data.sessionID),
+          { id: event.data.sessionID, parentID: event.data.parentID },
+        ],
+      }
+    case "session.deleted":
+      return {
+        forms: store.forms.filter((item) => item.sessionID !== event.data.sessionID),
+        permissions: store.permissions.filter((item) => item.sessionID !== event.data.sessionID),
+        sessions: store.sessions.filter((item) => item.id !== event.data.sessionID),
+      }
+    default:
+      return store
   }
-
-  return items.with(index, next)
 }
 
-function buildRequestMap<T extends { sessionID: string }>(items: T[]) {
-  const result: Record<string, T[]> = {}
-
-  for (const item of items) {
-    const requests = (result[item.sessionID] ??= [])
-    requests.push(item)
-  }
-
-  return result
-}
-
-function visibleSessionIDs(sessions: Session[], sessionID: string) {
-  const childMap = new Map<string, string[]>()
-  for (const item of sessions) {
-    if (!item.parentID) continue
-    const list = childMap.get(item.parentID) ?? []
-    list.push(item.id)
-    childMap.set(item.parentID, list)
-  }
-
+// Sub-agents run in child sessions; their requests surface in the parent chat.
+function visibleSessionIDs(sessions: HitlStore["sessions"], sessionID: string) {
   const result = [sessionID]
-  const seen = new Set(result)
-
   for (const id of result) {
-    const children = childMap.get(id) ?? []
-    for (const childID of children) {
-      if (seen.has(childID)) continue
-      seen.add(childID)
-      result.push(childID)
+    for (const item of sessions) {
+      if (item.parentID === id && !result.includes(item.id)) result.push(item.id)
     }
   }
-
   return result
 }
 
 function firstVisibleRequest<T extends { sessionID: string }>(
-  requests: Record<string, T[]>,
-  sessions: Session[],
+  requests: T[],
+  sessions: HitlStore["sessions"],
   sessionID?: string
 ) {
   if (!sessionID) return undefined
-
-  for (const id of visibleSessionIDs(sessions, sessionID)) {
-    const request = requests[id]?.[0]
-    if (request) return request
-  }
-
-  return undefined
-}
-
-function applyEvent(store: OpencodeChatStore, event: StreamEvent): OpencodeChatStore {
-  switch (event.type) {
-    case "message.updated": {
-      const sessionID = event.properties.sessionID
-      const messages = store.message[sessionID] ?? []
-
-      return {
-        ...store,
-        message: {
-          ...store.message,
-          [sessionID]: upsertMessage(messages, event.properties.info),
-        },
-      }
-    }
-
-    case "message.removed": {
-      const sessionID = event.properties.sessionID
-      const messages = store.message[sessionID] ?? []
-      const part = { ...store.part }
-      delete part[event.properties.messageID]
-
-      return {
-        ...store,
-        part,
-        message: {
-          ...store.message,
-          [sessionID]: messages.filter((message) => message.id !== event.properties.messageID),
-        },
-      }
-    }
-
-    case "message.part.updated": {
-      const part = event.properties.part
-      const parts = store.part[part.messageID] ?? []
-      // A part update is an authoritative snapshot. Queued stream events can
-      // overlap a history read, so reset the delta base to this snapshot.
-      return {
-        ...store,
-        part: { ...store.part, [part.messageID]: upsertPart(parts, part) },
-      }
-    }
-
-    case "message.part.delta": {
-      const { delta, field, messageID, partID } = event.properties
-      const parts = store.part[messageID] ?? []
-      const part = parts.find((item) => item.id === partID)
-      // Only text/reasoning parts stream, and only via their `text` field.
-      if (field !== "text" || (part?.type !== "text" && part?.type !== "reasoning")) {
-        return store
-      }
-      const text = part.text + delta
-      return {
-        ...store,
-        part: {
-          ...store.part,
-          [messageID]: parts.map((item) => (item.id === partID ? { ...part, text } : item)),
-        },
-      }
-    }
-
-    case "message.part.removed": {
-      const { messageID, partID } = event.properties
-      return {
-        ...store,
-        part: {
-          ...store.part,
-          [messageID]: (store.part[messageID] ?? []).filter((part) => part.id !== partID),
-        },
-      }
-    }
-
-    case "todo.updated": {
-      // Empty todos means the agent finished; drop the key so the dock unmounts.
-      const sessionID = event.properties.sessionID
-      const nextTodos = { ...store.todos }
-      nextTodos[sessionID] = event.properties.todos
-      if (event.properties.todos.length === 0) {
-        delete nextTodos[sessionID]
-      }
-      return { ...store, todos: nextTodos }
-    }
-
-    default:
-      return store
-  }
-}
-
-function applyHitlEvent(store: HitlStore, event: StreamEvent): HitlStore {
-  switch (event.type) {
-    case "permission.asked": {
-      const sessionID = event.properties.sessionID
-      const current = store.permissions[sessionID] ?? []
-
-      return {
-        ...store,
-        permissions: {
-          ...store.permissions,
-          [sessionID]: upsertRequest(current, event.properties),
-        },
-      }
-    }
-
-    case "permission.replied": {
-      const sessionID = event.properties.sessionID
-      const current = store.permissions[sessionID] ?? []
-
-      return {
-        ...store,
-        permissions: {
-          ...store.permissions,
-          [sessionID]: current.filter((item) => item.id !== event.properties.requestID),
-        },
-      }
-    }
-
-    case "question.asked": {
-      const sessionID = event.properties.sessionID
-      const current = store.questions[sessionID] ?? []
-
-      return {
-        ...store,
-        questions: {
-          ...store.questions,
-          [sessionID]: upsertRequest(current, event.properties),
-        },
-      }
-    }
-
-    case "question.replied":
-    case "question.rejected": {
-      const sessionID = event.properties.sessionID
-      const current = store.questions[sessionID] ?? []
-
-      return {
-        ...store,
-        questions: {
-          ...store.questions,
-          [sessionID]: current.filter((item) => item.id !== event.properties.requestID),
-        },
-      }
-    }
-
-    case "session.created": {
-      const info = event.properties.info
-      const current = store.sessions.filter((item) => item.id !== info.id)
-      return {
-        ...store,
-        sessions: [...current, info],
-      }
-    }
-
-    case "session.updated": {
-      const info = event.properties.info
-      return {
-        ...store,
-        sessions: store.sessions.map((item) => {
-          if (item.id === info.id) return info
-          return item
-        }),
-      }
-    }
-
-    case "session.deleted":
-      return {
-        ...store,
-        permissions: Object.fromEntries(
-          Object.entries(store.permissions).filter(([id]) => id !== event.properties.info.id)
-        ),
-        questions: Object.fromEntries(
-          Object.entries(store.questions).filter(([id]) => id !== event.properties.info.id)
-        ),
-        sessions: store.sessions.filter((item) => item.id !== event.properties.info.id),
-      }
-
-    default:
-      return store
-  }
+  const visible = visibleSessionIDs(sessions, sessionID)
+  return requests.find((request) => visible.includes(request.sessionID))
 }
 
 export function sessionInfoQueryOptions(agentName: string, workspaceId: string, sessionID: string) {
   return queryOptions({
-    queryFn: async ({ signal, client: queryClient, queryKey }): Promise<Session | null> => {
+    queryFn: async ({ signal, client: queryClient, queryKey }): Promise<SessionInfo | null> => {
       const client = await createAgentOpencodeClient(agentName, workspaceId)
-      const result = await client.session.get({ sessionID }, { signal })
-      signal.throwIfAborted()
-
-      if (result.error || !result.data) {
-        // The SDK omits the response when fetch fails before receiving HTTP.
-        const status = result.response?.status
-        if (status === 401 || status === 403 || status === 404) {
+      let info: SessionInfo
+      try {
+        info = await client.session.get({ sessionID }, { signal })
+      } catch (error) {
+        signal.throwIfAborted()
+        if (opencodeUnavailable(error))
           await removeSessionState(queryClient, agentName, workspaceId, sessionID)
-        }
-        throw new Error(opencodeErrorMessage(result.error, "Failed to load session"))
+        throw new Error(opencodeErrorMessage(error, "Failed to load session"))
       }
 
       // An event may have advanced metadata while this snapshot was in flight.
-      const current = queryClient.getQueryData<Session | null>(queryKey)
-      if (current && current.time.updated > result.data.time.updated) {
-        return current
-      }
-      return result.data
+      const current = queryClient.getQueryData<SessionInfo | null>(queryKey)
+      if (current && current.time.updated > info.time.updated) return current
+      return info
     },
     queryKey: ["opencode", "sessionInfo", workspaceId, agentName, sessionID] as const,
     retry: false,
@@ -489,43 +544,44 @@ export async function removeSessionState(
   await chatCache.clear([workspaceId, agentName, sessionID])
 }
 
-// reconcileHistory preserves page boundaries while folding live records back
-// into cached history. Removed turns and their parts cannot reappear on return.
+// reconcileHistory preserves page boundaries while folding live messages back
+// into cached history. Removed turns cannot reappear on return.
 function reconcileHistory(
   history: InfiniteData<SessionMessagePage>,
-  sessionID: string,
-  store: OpencodeChatStore
+  store: ChatStore
 ): InfiniteData<SessionMessagePage> {
-  const records = new Map(
-    (store.message[sessionID] ?? []).map((info) => [
-      info.id,
-      { info, parts: store.part[info.id] ?? [] },
-    ])
-  )
+  const live = new Map(store.messages.map((message) => [message.id, message]))
   const older = new Set(
-    history.pages.slice(1).flatMap((page) => page.records.map(({ info }) => info.id))
+    history.pages.slice(1).flatMap((page) => page.messages.map((message) => message.id))
   )
   return {
     ...history,
     pages: history.pages.map((page, index) => ({
       ...page,
-      records:
+      inbox: index === 0 ? store.inbox : page.inbox,
+      messages:
         index === 0
-          ? [...records.values()].filter(({ info }) => !older.has(info.id))
-          : page.records.flatMap(({ info }) => {
-              const record = records.get(info.id)
-              return record ? [record] : []
+          ? store.messages.filter((message) => !older.has(message.id))
+          : page.messages.flatMap((message) => {
+              const current = live.get(message.id)
+              return current ? [current] : []
             }),
     })),
   }
 }
+
+// Pages arrive newest first; the transcript reads oldest first.
+const historyStore = (pages: SessionMessagePage[]): ChatStore => ({
+  inbox: pages[0]?.inbox ?? [],
+  messages: pages.toReversed().flatMap((page) => page.messages),
+})
 
 // Creation, stream events and revert responses all publish the same metadata.
 export async function updateSessionInfo(
   queryClient: QueryClient,
   agentName: string,
   workspaceId: string,
-  info: Session
+  info: SessionInfo
 ) {
   const { queryKey } = sessionInfoQueryOptions(agentName, workspaceId, info.id)
   await queryClient.cancelQueries({ queryKey, exact: true })
@@ -535,52 +591,24 @@ export async function updateSessionInfo(
   })
 }
 
-// OpenCode's session totals are placeholders; only message summaries contain
-// real diffs. Read backward so long sessions need only their latest turn.
+// The latest turn's file changes, compared from its first to last snapshot.
 export function sessionDiffQueryOptions(agentName: string, workspaceId: string, sessionID: string) {
   return queryOptions({
     queryKey: ["opencode", "sessionDiff", workspaceId, agentName, sessionID] as const,
-    queryFn: async ({
-      signal,
-    }): Promise<Pick<SnapshotFileDiff, "additions" | "deletions"> | null> => {
+    queryFn: async ({ signal }) => {
       const client = await createAgentOpencodeClient(agentName, workspaceId)
-      const session = await client.session.get({ sessionID }, { signal })
-      if (session.error || !session.data) {
-        throw new Error(opencodeErrorMessage(session.error, "Failed to load session"))
-      }
-
-      const boundary = session.data.revert?.messageID
-      const completed = new Set<string>()
-      let before: string | undefined
-      for (;;) {
-        const result = await client.session.messages({ sessionID, before, limit: 20 }, { signal })
-        if (result.error || !result.data) {
-          throw new Error(opencodeErrorMessage(result.error, "Failed to load session changes"))
-        }
-
-        for (const { info } of result.data.toReversed()) {
-          if (boundary && info.id >= boundary) continue
-          if (info.role === "assistant") {
-            if (
-              info.time.completed &&
-              (info.error || (info.finish && !["tool-calls", "unknown"].includes(info.finish)))
-            ) {
-              completed.add(info.parentID)
-            }
-            continue
-          }
-          if (!completed.has(info.id) || !info.summary) continue
-          return info.summary.diffs.reduce(
-            (total, diff) => ({
-              additions: total.additions + diff.additions,
-              deletions: total.deletions + diff.deletions,
-            }),
-            { additions: 0, deletions: 0 }
-          )
-        }
-
-        before = result.response.headers.get("X-Next-Cursor") ?? undefined
-        if (!before) return null
+      try {
+        const diffs = await client.session.diff({ sessionID, context: 0 }, { signal })
+        if (diffs.length === 0) return null
+        return diffs.reduce(
+          (total, diff) => ({
+            additions: total.additions + diff.additions,
+            deletions: total.deletions + diff.deletions,
+          }),
+          { additions: 0, deletions: 0 }
+        )
+      } catch (error) {
+        throw new Error(opencodeErrorMessage(error, "Failed to load session changes"))
       }
     },
     retry: false,
@@ -591,8 +619,7 @@ export function sessionDiffQueryOptions(agentName: string, workspaceId: string, 
 export function sessionMessagesQueryOptions(
   agentName: string,
   workspaceId: string,
-  sessionID: string,
-  directory: string
+  sessionID: string
 ) {
   return infiniteQueryOptions({
     initialPageParam: { limit: 20 } satisfies SessionMessagePageParam,
@@ -604,49 +631,35 @@ export function sessionMessagesQueryOptions(
       signal: AbortSignal
     }): Promise<SessionMessagePage> => {
       const client = await createAgentOpencodeClient(agentName, workspaceId)
-      const records: SessionMessageRecord[] = []
-      let before = pageParam.before
-      let limit = pageParam.limit
-
-      // OpenCode pages individual messages, while the timeline renders turns
-      // rooted at user prompts. Follow cursors when a page starts inside an
-      // assistant response.
-      for (;;) {
-        const result = await client.session.messages(
-          {
-            before,
-            directory,
-            limit,
-            sessionID,
-          },
-          { signal }
-        )
-
-        if (result.error || !result.data) {
-          throw new Error(opencodeErrorMessage(result.error, "Failed to load session messages"))
+      try {
+        const inbox = pageParam.cursor
+          ? Promise.resolve([])
+          : client.session.inbox.list({ sessionID }, { signal })
+        const messages: SessionMessageInfo[] = []
+        let { cursor, limit } = pageParam
+        // OpenCode pages individual messages, while the timeline renders turns
+        // rooted at prompts. Follow cursors when a page starts inside a turn.
+        for (;;) {
+          const page = await client.message.list(
+            cursor ? { sessionID, cursor, limit } : { sessionID, limit, order: "desc" },
+            { signal }
+          )
+          messages.unshift(...page.data.toReversed())
+          // OpenCode returns a cursor even from the last page.
+          cursor = page.data.length < limit ? undefined : (page.cursor.next ?? undefined)
+          const first = messages[0]
+          if (!cursor || first?.type === "user" || first?.type === "synthetic")
+            return { cursor, inbox: await inbox, messages, revision: ++historyRevision }
+          limit = historyMessagePageSize
         }
-
-        records.push(...result.data)
-        const cursor = result.response.headers.get("X-Next-Cursor") ?? undefined
-        if (!cursor || result.data[0]?.info.role !== "assistant") {
-          return { cursor, records, revision: ++historyRevision }
-        }
-
-        before = cursor
-        limit = historyMessagePageSize
+      } catch (error) {
+        throw new Error(opencodeErrorMessage(error, "Failed to load session messages"))
       }
     },
     getNextPageParam: (page): SessionMessagePageParam | undefined =>
-      page.cursor ? { before: page.cursor, limit: historyMessagePageSize } : undefined,
-    queryKey: [
-      "opencode",
-      "sessionMessages",
-      workspaceId,
-      agentName,
-      sessionID,
-      directory,
-    ] as const,
-    // The SSE connection owns reconciliation, including browser reconnects.
+      page.cursor ? { cursor: page.cursor, limit: historyMessagePageSize } : undefined,
+    queryKey: ["opencode", "sessionMessages", workspaceId, agentName, sessionID] as const,
+    // The event stream owns reconciliation, including browser reconnects.
     refetchOnMount: (query) => query.state.isInvalidated,
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
@@ -655,60 +668,73 @@ export function sessionMessagesQueryOptions(
   })
 }
 
-function sessionTreeQueryOptions(agentName: string, workspaceId: string, directory: string) {
+// Requests are listed per location, so Coding checkouts read their own.
+function sessionTreeQueryOptions(
+  agentName: string,
+  workspaceId: string,
+  sessionID: string,
+  directory: string
+) {
   return queryOptions({
-    queryFn: async ({ signal }) => {
-      const client = await createAgentOpencodeClient(agentName, workspaceId)
-      const [sessionResult, questionResult, permissionResult] = await Promise.all([
-        client.session.list({ directory, limit: 1000 }, { signal }),
-        client.question.list({ directory }, { signal }),
-        client.permission.list({ directory }, { signal }),
-      ])
-
-      if (sessionResult.error) {
-        throw new Error(opencodeErrorMessage(sessionResult.error, "Failed to load sessions"))
+    queryFn: async ({ signal }): Promise<HitlStore> => {
+      const client = await createAgentOpencodeClient(agentName, workspaceId, directory)
+      try {
+        const [sessions, forms, permissions] = await Promise.all([
+          client.session.list({ parentID: sessionID, limit: 100 }, { signal }),
+          client.form.list({}, { signal }),
+          client.permission.request.list({}, { signal }),
+        ])
+        return { forms: forms.data, permissions: permissions.data, sessions: sessions.data }
+      } catch (error) {
+        throw new Error(opencodeErrorMessage(error, "Failed to load pending requests"))
       }
-
-      if (questionResult.error) {
-        throw new Error(
-          opencodeErrorMessage(questionResult.error, "Failed to load pending questions")
-        )
-      }
-
-      if (permissionResult.error) {
-        throw new Error(
-          opencodeErrorMessage(permissionResult.error, "Failed to load pending permissions")
-        )
-      }
-
-      return {
-        permissions: buildRequestMap(permissionResult.data ?? []),
-        questions: buildRequestMap(questionResult.data ?? []),
-        sessions: sessionResult.data ?? [],
-      } satisfies HitlStore
     },
-    queryKey: ["opencode", "chatHitl", workspaceId, agentName, directory],
+    queryKey: ["opencode", "chatHitl", workspaceId, agentName, sessionID, directory],
     retry: false,
     staleTime: 5_000,
   })
 }
 
-function sessionStatusQueryOptions(agentName: string, workspaceId: string, directory: string) {
+function sessionStatusQueryOptions(agentName: string, workspaceId: string) {
   return queryOptions({
-    queryFn: async () => {
+    queryFn: async (): Promise<SessionActiveOutput> => {
       const client = await createAgentOpencodeClient(agentName, workspaceId)
-      const result = await client.session.status({ directory })
-
-      if (result.error || !result.data) {
-        throw new Error(opencodeErrorMessage(result.error, "Failed to load session status"))
+      try {
+        return await client.session.active()
+      } catch (error) {
+        throw new Error(opencodeErrorMessage(error, "Failed to load session status"))
       }
-
-      return result.data
     },
-    queryKey: ["opencode", "sessionStatus", workspaceId, agentName, directory] as const,
+    queryKey: ["opencode", "sessionStatus", workspaceId, agentName] as const,
     retry: false,
   })
 }
+
+const settledExecution = new Set([
+  "session.execution.succeeded",
+  "session.execution.failed",
+  "session.execution.interrupted",
+])
+const hitlEvents = new Set([
+  "permission.asked",
+  "permission.replied",
+  "form.created",
+  "form.replied",
+  "form.cancelled",
+  "session.created",
+  "session.deleted",
+])
+const sessionMetadataEvents = new Set([
+  "session.renamed",
+  "session.agent.selected",
+  "session.model.selected",
+  "session.metadata.updated",
+  "session.archived",
+  "session.unarchived",
+  "session.revert.staged",
+  "session.revert.cleared",
+  "session.revert.committed",
+])
 
 export function useOpencodeChat(
   agentName: string,
@@ -717,30 +743,19 @@ export function useOpencodeChat(
   userID?: string
 ) {
   const queryClient = useQueryClient()
-  const [liveStore, setLiveStore] = useState<{
-    store: OpencodeChatStore
-    version: object
-  }>()
+  const [liveStore, setLiveStore] = useState<{ store: ChatStore; version: object }>()
+  // Several event batches can arrive before React renders; each builds on the last.
+  const latestLive = useRef(liveStore)
   const [streamError, setStreamError] = useState<string>()
   const [streamEpoch, setStreamEpoch] = useState(0)
   const sessionOptions = sessionInfoQueryOptions(agentName, workspaceId, sessionID ?? "")
   const [openingSession] = useState(() => queryClient.getQueryState(sessionOptions.queryKey))
-  const session = useQuery({
-    ...sessionOptions,
-    enabled: Boolean(sessionID),
-  })
+  const session = useQuery({ ...sessionOptions, enabled: Boolean(sessionID) })
+  const authorized = session.data !== null && session.data !== undefined
   const previewKey = JSON.stringify([userID, workspaceId, agentName, sessionID])
-  const historyOptions = sessionMessagesQueryOptions(
-    agentName,
-    workspaceId,
-    sessionID ?? "",
-    session.data?.directory ?? ""
-  )
+  const historyOptions = sessionMessagesQueryOptions(agentName, workspaceId, sessionID ?? "")
   const [openingHistory] = useState(() => queryClient.getQueryState(historyOptions.queryKey))
-  const history = useInfiniteQuery({
-    ...historyOptions,
-    enabled: Boolean(sessionID && session.data?.directory),
-  })
+  const history = useInfiniteQuery({ ...historyOptions, enabled: Boolean(sessionID && authorized) })
   const preview = useQuery(
     queryOptions({
       queryKey: ["chatPreview", workspaceId, agentName, sessionID, previewKey],
@@ -751,49 +766,33 @@ export function useOpencodeChat(
     })
   )
   const { fetchNextPage: fetchNextHistoryPage } = history
-  const hitlOptions = sessionTreeQueryOptions(agentName, workspaceId, session.data?.directory ?? "")
-  const hitl = useQuery({
-    ...hitlOptions,
-    enabled: Boolean(sessionID && session.data?.directory),
-  })
+  const directory = session.data?.location.directory
+  const hitlOptions = sessionTreeQueryOptions(
+    agentName,
+    workspaceId,
+    sessionID ?? "",
+    directory ?? ""
+  )
+  const hitl = useQuery({ ...hitlOptions, enabled: Boolean(sessionID && authorized) })
   const refetchSession = session.refetch
   const refetchHistory = history.refetch
   const refetchHitl = hitl.refetch
-  const sessionStatusOptions = sessionStatusQueryOptions(
-    agentName,
-    workspaceId,
-    session.data?.directory ?? ""
-  )
-  const sessionStatusKey = sessionStatusOptions.queryKey
-  const status = useQuery({
-    ...sessionStatusOptions,
-    enabled: Boolean(sessionID && session.data?.directory),
-  })
+  const statusOptions = sessionStatusQueryOptions(agentName, workspaceId)
+  const status = useQuery({ ...statusOptions, enabled: Boolean(sessionID && authorized) })
   const refetchStatus = status.refetch
   const sessionUnavailable = session.data === null
-  const authorized = session.data !== null && session.data !== undefined
   const sessionReady =
     !openingSession?.isInvalidated || session.dataUpdatedAt !== openingSession.dataUpdatedAt
   const historyReady =
     !openingHistory?.isInvalidated || history.dataUpdatedAt !== openingHistory.dataUpdatedAt
-  const previewRecords =
+  const previewMessages =
     authorized && !history.data && !openingSession?.isInvalidated ? preview.data : undefined
-  const baseStore = useMemo(() => {
-    if (!sessionID || !authorized || !sessionReady || !historyReady) {
-      return {
-        part: {},
-        message: {},
-        todos: {},
-      }
-    }
-
-    const records = new Map<string, SessionMessageRecord>()
-    for (const record of previewRecords ?? []) records.set(record.info.id, record)
-    for (const page of history.data?.pages ?? []) {
-      for (const record of page.records) records.set(record.info.id, record)
-    }
-    return buildStore(sessionID, [...records.values()])
-  }, [authorized, history.data, historyReady, sessionID, sessionReady, previewRecords])
+  const baseStore = useMemo((): ChatStore => {
+    if (!sessionID || !authorized || !sessionReady || !historyReady)
+      return { inbox: [], messages: [] }
+    if (history.data) return historyStore(history.data.pages)
+    return { inbox: [], messages: previewMessages ?? [] }
+  }, [authorized, history.data, historyReady, sessionID, sessionReady, previewMessages])
   // Only server reads replace the live baseline. Publishing settled events
   // into the cache must not discard events arriving during that publication.
   const firstHistoryPage = history.data?.pages[0]
@@ -810,143 +809,79 @@ export function useOpencodeChat(
 
   const hitlStore = hitl.data ?? emptyHitlStore
 
-  const flushEvents = useEffectEvent((events: StreamEvent[]) => {
+  const flushEvents = useEffectEvent((events: OpenCodeEvent[]) => {
     if (!sessionID) return
 
-    const storeEvents: StreamEvent[] = []
+    const storeEvents: OpenCodeEvent[] = []
     let refreshSession = false
     let refreshBrowser = false
+    let refreshHistory = false
     const changedDiffs = new Set<string>()
-    const nextHitlEvents: StreamEvent[] = []
-    const inactive = new Map<string, StreamEvent[]>()
-    const removed = new Set<string>()
+    const nextHitlEvents: OpenCodeEvent[] = []
+    const inactive = new Map<string, OpenCodeEvent[]>()
 
     for (const event of events) {
-      if (!refreshBrowser && event.type === "message.part.updated") {
-        const { part, sessionID: caller } = event.properties
-        if (
-          part.type === "tool" &&
-          part.state.status === "completed" &&
-          (part.tool === "preview_open" || part.tool === "preview_close")
-        ) {
-          refreshBrowser = visibleSessionIDs(hitlStore.sessions, sessionID).includes(caller)
-        }
+      if (hitlEvents.has(event.type)) nextHitlEvents.push(event)
+      if (event.type === "server.connected" || !("sessionID" in event.data)) continue
+      const target = event.data.sessionID
+      if (event.type === "session.execution.started")
+        queryClient.setQueryData(
+          statusOptions.queryKey,
+          (current) => current && { ...current, [target]: { type: "running" } }
+        )
+      if (settledExecution.has(event.type)) {
+        queryClient.setQueryData(statusOptions.queryKey, (current) => {
+          if (!current) return current
+          const { [target]: _, ...rest } = current
+          return rest
+        })
+        changedDiffs.add(target)
       }
-      if (event.type === "message.removed" || event.type === "message.part.removed")
-        removed.add(event.properties.sessionID)
-      switch (event.type) {
-        case "message.updated":
-          if (
-            (event.properties.info.role === "user" && event.properties.info.summary) ||
-            (event.properties.info.role === "assistant" && event.properties.info.time.completed)
-          ) {
-            changedDiffs.add(event.properties.info.sessionID)
-          }
-          break
-        case "message.removed":
-        case "session.idle":
-          changedDiffs.add(event.properties.sessionID)
-          break
-        case "session.updated":
-          changedDiffs.add(event.properties.info.id)
-          break
+      if (sessionMetadataEvents.has(event.type)) {
+        if (target === sessionID) refreshSession = true
+        changedDiffs.add(target)
       }
-
-      // A provider-global error has no sessionID; still surface it here.
-      if (event.type === "session.error") {
-        const errorSessionID = event.properties.sessionID
-        if (!errorSessionID || errorSessionID === sessionID) {
-          const error = describeMessageError(event.properties.error)
-          if (!error.guardrail || !errorSessionID) {
-            toast.error(error.label, {
-              description: error.body,
-              id: `chat:${agentName}:${sessionID}:session-error`,
-            })
-          }
-        }
-      }
-
-      if (event.type === "session.status") {
-        queryClient.setQueryData<SessionStatusResponse>(sessionStatusKey, (current) => ({
-          ...current,
-          [event.properties.sessionID]: event.properties.status,
-        }))
-      }
-
-      if (event.type === "session.idle") {
-        queryClient.setQueryData<SessionStatusResponse>(sessionStatusKey, (current) => ({
-          ...current,
-          [event.properties.sessionID]: idleSessionStatus,
-        }))
-        if (event.properties.sessionID === sessionID) refreshSession = true
-      }
-
-      switch (event.type) {
-        case "message.updated":
-        case "message.removed":
-        case "message.part.updated":
-        case "message.part.delta":
-        case "message.part.removed":
-        case "todo.updated":
-          if (event.properties.sessionID === sessionID) storeEvents.push(event)
-          else if (event.type !== "todo.updated") {
-            const events = inactive.get(event.properties.sessionID) ?? []
-            events.push(event)
-            inactive.set(event.properties.sessionID, events)
-          }
-          break
-        default:
-          break
-      }
-
-      if (event.type === "session.created" || event.type === "session.updated") {
-        void updateSessionInfo(queryClient, agentName, workspaceId, event.properties.info)
-      }
+      if (
+        target === sessionID &&
+        event.type === "session.tool.success" &&
+        store.messages.some(
+          (message) =>
+            message.type === "assistant" &&
+            message.content.some(
+              (item) =>
+                item.type === "tool" &&
+                item.id === event.data.id &&
+                (item.name === "preview_open" || item.name === "preview_close")
+            )
+        )
+      )
+        // The tool result arrives before the next status poll and can reveal
+        // the tab immediately. Polling still discovers popups and missed events.
+        refreshBrowser = true
       if (event.type === "session.deleted") {
-        void removeSessionState(queryClient, agentName, workspaceId, event.properties.info.id)
+        void removeSessionState(queryClient, agentName, workspaceId, target)
+        void chatCache.clear([workspaceId, agentName, target])
       }
-
-      switch (event.type) {
-        case "permission.asked":
-        case "permission.replied":
-        case "question.asked":
-        case "question.replied":
-        case "question.rejected":
-        case "session.created":
-        case "session.updated":
-        case "session.deleted":
-          nextHitlEvents.push(event)
-          break
-        default:
-          break
-      }
+      if (target === sessionID) storeEvents.push(event)
+      else inactive.set(target, [...(inactive.get(target) ?? []), event])
     }
 
-    if (refreshBrowser) {
-      // The tool result arrives before the next status poll and can reveal
-      // the tab immediately. Polling still discovers popups and missed events.
+    if (refreshBrowser)
       void queryClient.invalidateQueries({
         queryKey: browserQueryOptions(workspaceId, agentName, sessionID).queryKey,
         exact: true,
       })
-    }
-
-    for (const id of removed) void chatCache.clear([workspaceId, agentName, id])
 
     for (const [id, events] of inactive) {
-      const queryKey = sessionMessagesQueryOptions(agentName, workspaceId, id, "").queryKey.slice(
-        0,
-        -1
-      )
+      const { queryKey } = sessionMessagesQueryOptions(agentName, workspaceId, id)
+      if (!queryClient.getQueryData(queryKey)) continue
       void queryClient.cancelQueries({ queryKey }).then(() => {
-        queryClient.setQueriesData<InfiniteData<SessionMessagePage>>({ queryKey }, (history) => {
-          if (!history) return history
-          const base = buildStore(
-            id,
-            history.pages.flatMap((page) => page.records)
-          )
-          return reconcileHistory(history, id, events.reduce(applyEvent, base))
-        })
+        queryClient.setQueryData<InfiniteData<SessionMessagePage>>(
+          queryKey,
+          (history) =>
+            history &&
+            reconcileHistory(history, events.reduce(applyEvent, historyStore(history.pages)))
+        )
       })
     }
 
@@ -960,13 +895,35 @@ export function useOpencodeChat(
     }
 
     if (storeEvents.length > 0) {
-      setLiveStore((current) => ({
-        store: storeEvents.reduce(
-          applyEvent,
-          current?.version === baseStoreVersion ? current.store : baseStore
-        ),
-        version: baseStoreVersion,
-      }))
+      let next =
+        latestLive.current?.version === baseStoreVersion ? latestLive.current.store : baseStore
+      for (const event of storeEvents) {
+        // Admitted before this view loaded its inbox: only history has the prompt.
+        if (
+          event.type === "session.inbox.delivered" &&
+          !next.inbox.some((item) => item.id === event.data.inboxID) &&
+          !next.messages.some((message) => message.id === event.data.inboxID)
+        )
+          refreshHistory = true
+        next = applyEvent(next, event)
+      }
+      latestLive.current = { store: next, version: baseStoreVersion }
+      setLiveStore(latestLive.current)
+      // Tools still running when execution ends were settled by a projection
+      // this view did not observe.
+      if (
+        storeEvents.some((event) => settledExecution.has(event.type)) &&
+        next.messages.some(
+          (message) =>
+            message.type === "assistant" &&
+            message.content.some(
+              (item) =>
+                item.type === "tool" &&
+                (item.state.status === "streaming" || item.state.status === "running")
+            )
+        )
+      )
+        refreshHistory = true
     }
 
     if (nextHitlEvents.length > 0) {
@@ -979,22 +936,22 @@ export function useOpencodeChat(
       })
     }
 
-    // SSE already supplies final parts and removals. Refetching a moving
-    // history page on completion replaces mounted turns and their geometry.
+    // Events supply final content and removals. Refetching a moving history
+    // page on completion replaces mounted turns and their geometry.
     if (refreshSession) void refetchSession()
+    if (refreshHistory) void refetchHistory()
   })
 
   useEffect(() => {
-    if (!sessionID || !session.data?.directory) return
+    if (!sessionID || !directory) return
 
-    const directory = session.data.directory
-    const { queryKey } = sessionDiffQueryOptions(agentName, workspaceId, sessionID)
     const sessionKey = sessionInfoQueryOptions(agentName, workspaceId, sessionID).queryKey.slice(
       0,
       -1
     )
+    const diffKey = sessionDiffQueryOptions(agentName, workspaceId, sessionID).queryKey
     const abortController = new AbortController()
-    const queue: StreamEvent[] = []
+    const queue: OpenCodeEvent[] = []
     let flushTimer: ReturnType<typeof setTimeout> | undefined
     let reconnectTimer: ReturnType<typeof setTimeout> | undefined
 
@@ -1004,39 +961,27 @@ export function useOpencodeChat(
         flushTimer = undefined
       }
       if (queue.length === 0) return
-      const events = queue.splice(0)
-      flushEvents(events)
+      flushEvents(queue.splice(0))
+    }
+
+    function reconnect(error: string) {
+      flushQueue()
+      if (abortController.signal.aborted) return
+      void queryClient.invalidateQueries({ queryKey: sessionKey, refetchType: "none" })
+      void refetchSession()
+      setStreamError(error)
+      reconnectTimer = setTimeout(() => setStreamEpoch((current) => current + 1), 1_000)
     }
 
     async function consume() {
       try {
-        const client = await createAgentOpencodeClient(agentName, workspaceId)
-        const result = await client.event.subscribe(
-          {
-            directory,
-          },
-          {
-            onSseError: () => {
-              if (abortController.signal.aborted) return
-              void queryClient.invalidateQueries({
-                queryKey: sessionKey,
-                refetchType: "none",
-              })
-              void refetchSession()
-              setStreamError("Connection lost. Reconnecting...")
-            },
-            signal: abortController.signal,
-          }
-        )
-
-        for await (const event of result.stream) {
+        const client = await createAgentOpencodeClient(agentName, workspaceId, directory)
+        for await (const event of client.event.subscribe({ signal: abortController.signal })) {
           if (abortController.signal.aborted) return
 
           if (event.type === "server.connected") {
             flushQueue()
-            void queryClient.invalidateQueries({
-              queryKey: queryKey.slice(0, -1),
-            })
+            void queryClient.invalidateQueries({ queryKey: diffKey })
             await Promise.all([refetchSession(), refetchHistory(), refetchHitl(), refetchStatus()])
             setStreamError(undefined)
             continue
@@ -1045,21 +990,16 @@ export function useOpencodeChat(
           // Bound raw delta processing; visible paragraphs are gated below.
           // Lifecycle events flush preceding text immediately, so approvals
           // and final output never wait. Only adjacent deltas can safely merge.
-          if (event.type === "message.part.delta" && event.properties.field === "text") {
+          if (event.type === "session.text.delta") {
             const previous = queue.at(-1)
             if (
-              previous?.type === "message.part.delta" &&
-              previous.properties.sessionID === event.properties.sessionID &&
-              previous.properties.messageID === event.properties.messageID &&
-              previous.properties.partID === event.properties.partID &&
-              previous.properties.field === event.properties.field
+              previous?.type === "session.text.delta" &&
+              previous.data.sessionID === event.data.sessionID &&
+              previous.data.assistantMessageID === event.data.assistantMessageID
             ) {
               queue[queue.length - 1] = {
                 ...event,
-                properties: {
-                  ...event.properties,
-                  delta: previous.properties.delta + event.properties.delta,
-                },
+                data: { ...event.data, delta: previous.data.delta + event.data.delta },
               }
             } else {
               queue.push(event)
@@ -1071,26 +1011,9 @@ export function useOpencodeChat(
           queue.push(event)
           flushQueue()
         }
-
-        flushQueue()
-        if (abortController.signal.aborted) return
-
-        void queryClient.invalidateQueries({
-          queryKey: sessionKey,
-          refetchType: "none",
-        })
-        void refetchSession()
-        setStreamError("Connection closed. Reconnecting...")
-        reconnectTimer = setTimeout(() => {
-          setStreamEpoch((current) => current + 1)
-        }, 1_000)
+        reconnect("Connection closed. Reconnecting...")
       } catch {
-        if (abortController.signal.aborted) return
-        flushQueue()
-        setStreamError("Failed to subscribe to session events. Reconnecting...")
-        reconnectTimer = setTimeout(() => {
-          setStreamEpoch((current) => current + 1)
-        }, 1_000)
+        reconnect("Connection lost. Reconnecting...")
       }
     }
 
@@ -1103,33 +1026,37 @@ export function useOpencodeChat(
     }
   }, [
     agentName,
+    directory,
     queryClient,
     refetchHistory,
     refetchHitl,
     refetchSession,
     refetchStatus,
-    session.data?.directory,
     sessionID,
     streamEpoch,
     workspaceId,
   ])
 
-  const messages = useMemo(() => {
-    return sessionID ? (store.message[sessionID] ?? []) : []
-  }, [sessionID, store.message])
-  const partsByMessage = store.part
+  const messages = store.messages
   const permissionRequest = firstVisibleRequest(
     hitlStore.permissions,
     hitlStore.sessions,
     sessionID
   )
-  const questionRequest =
+  const formRequest =
     permissionRequest === undefined
-      ? firstVisibleRequest(hitlStore.questions, hitlStore.sessions, sessionID)
+      ? firstVisibleRequest(hitlStore.forms, hitlStore.sessions, sessionID)
       : undefined
-  const sessionStatus =
-    sessionID && status.data ? (status.data[sessionID] ?? idleSessionStatus) : undefined
-  const isBusy = deriveSessionIsBusy(messages, sessionStatus, session.data ?? undefined)
+  const isBusy = deriveSessionIsBusy(
+    messages,
+    sessionID && status.data ? sessionID in status.data : undefined
+  )
+  const retry = isBusy
+    ? messages.findLast(
+        (message): message is SessionMessageAssistant =>
+          message.type === "assistant" && !message.time.completed
+      )?.retry
+    : undefined
   const publishHistory = useEffectEvent(async (leaving: boolean) => {
     if (
       !sessionID ||
@@ -1146,7 +1073,7 @@ export function useOpencodeChat(
     if (!queryClient.getQueryData(info.queryKey)) return
     queryClient.setQueryData<InfiniteData<SessionMessagePage>>(
       historyOptions.queryKey,
-      (current) => (current ? reconcileHistory(current, sessionID, liveStore.store) : current)
+      (current) => current && reconcileHistory(current, liveStore.store)
     )
   })
   useEffect(() => {
@@ -1161,11 +1088,7 @@ export function useOpencodeChat(
   useEffect(() => {
     if (!userID || !sessionID || !authorized || !history.data || session.error || isBusy) return
     // Persist settled live text without refetching or serializing each chunk.
-    const records = messages.slice(-40).map((info) => ({
-      info,
-      parts: store.part[info.id] ?? [],
-    }))
-    return chatCache.schedule(previewKey, [workspaceId, agentName, sessionID], records)
+    return chatCache.schedule(previewKey, [workspaceId, agentName, sessionID], messages)
   }, [
     userID,
     sessionID,
@@ -1174,26 +1097,25 @@ export function useOpencodeChat(
     session.error,
     isBusy,
     messages,
-    store.part,
     previewKey,
     workspaceId,
     agentName,
   ])
-  const bufferText =
-    isBusy && !permissionRequest && !questionRequest && sessionStatus?.type !== "retry"
-  const streamingParts = useMemo(
+  const bufferText = isBusy && !permissionRequest && !formRequest && !retry
+  // Text is final once a later item starts or the provider response ends.
+  const streamingText = useMemo(
     () =>
       bufferText
-        ? messages.flatMap((message) =>
-            message.role === "assistant" && !message.time.completed && !message.error
-              ? (store.part[message.id] ?? []).filter(
-                  (part): part is Extract<Part, { type: "text" }> =>
-                    part.type === "text" && part.time?.end === undefined
-                )
+        ? messages.flatMap((message) => {
+            if (message.type !== "assistant" || message.time.streamed || message.time.completed)
+              return []
+            const last = message.content.at(-1)
+            return last?.type === "text"
+              ? [{ key: `${message.id}:${message.content.length - 1}`, text: last.text }]
               : []
-          )
+          })
         : [],
-    [bufferText, messages, store.part]
+    [bufferText, messages]
   )
   const [publishedText, setPublishedText] = useState<Record<string, { text: string; at: number }>>(
     {}
@@ -1202,66 +1124,54 @@ export function useOpencodeChat(
     const now = performance.now()
     const next: typeof publishedText = {}
     let changed = false
-    for (const part of streamingParts) {
-      const previous = publishedText[part.id]
-      if (previous) next[part.id] = previous
+    for (const part of streamingText) {
+      const previous = publishedText[part.key]
+      if (previous) next[part.key] = previous
       if (previous && now - previous.at < 400) continue
       const text = readyAssistantText(part.text)
       if (!text || text === previous?.text) continue
-      next[part.id] = { text, at: now }
+      next[part.key] = { text, at: now }
       changed = true
     }
     if (changed) setPublishedText(next)
   })
   useEffect(() => {
-    if (streamingParts.length === 0) return
+    if (streamingText.length === 0) return
     const now = performance.now()
     const delay = Math.min(
-      ...streamingParts.map((part) =>
-        Math.max(0, 400 - (now - (publishedText[part.id]?.at ?? -400)))
+      ...streamingText.map((part) =>
+        Math.max(0, 400 - (now - (publishedText[part.key]?.at ?? -400)))
       )
     )
     const timer = setTimeout(publishParagraphs, delay)
     return () => clearTimeout(timer)
-  }, [streamingParts, publishedText])
+  }, [streamingText, publishedText])
   const textByPart = useMemo(() => {
     const text: Record<string, string> = {}
-    for (const part of streamingParts) {
-      const prefix = publishedText[part.id]?.text ?? ""
-      text[part.id] = part.text.startsWith(prefix) ? prefix : ""
+    for (const part of streamingText) {
+      const prefix = publishedText[part.key]?.text ?? ""
+      text[part.key] = part.text.startsWith(prefix) ? prefix : ""
     }
     return text
-  }, [streamingParts, publishedText])
-  const todos = useMemo(() => {
-    if (!sessionID) return []
-    return store.todos[sessionID] ?? []
-  }, [sessionID, store.todos])
+  }, [streamingText, publishedText])
+  // Undelivered prompts render after the transcript until OpenCode admits them.
+  const timelineMessages = useMemo(
+    () => [
+      ...messages,
+      ...store.inbox.flatMap((item) => inboxMessage(item, item.time.created) ?? []),
+    ],
+    [messages, store.inbox]
+  )
+  const pending = useMemo(() => store.inbox.map((item) => item.id), [store.inbox])
 
   const reload = useCallback(() => {
-    if (sessionID) {
-      void refetchSession()
-    }
-    if (sessionID && session.data?.directory) {
-      void refetchHistory()
-      void refetchHitl()
-      void refetchStatus()
-    }
-  }, [
-    refetchHistory,
-    refetchHitl,
-    refetchSession,
-    refetchStatus,
-    session.data?.directory,
-    sessionID,
-  ])
-
-  const updateSession = useCallback(
-    async (info: Session) => {
-      if (info.id !== sessionID) return
-      await updateSessionInfo(queryClient, agentName, workspaceId, info)
-    },
-    [queryClient, agentName, workspaceId, sessionID]
-  )
+    if (!sessionID) return
+    void refetchSession()
+    if (!authorized) return
+    void refetchHistory()
+    void refetchHitl()
+    void refetchStatus()
+  }, [authorized, refetchHistory, refetchHitl, refetchSession, refetchStatus, sessionID])
 
   const reconnectStream = useCallback(() => {
     setStreamError(undefined)
@@ -1274,19 +1184,21 @@ export function useOpencodeChat(
     const page = result.data?.pages.at(-1)
     if (!page) return
 
-    setLiveStore((current) => ({
-      store: mergeHistoryPage(
-        current?.version === baseStoreVersion ? current.store : baseStore,
-        sessionID,
-        page.records
-      ),
+    const current = latestLive.current
+    const base = current?.version === baseStoreVersion ? current.store : baseStore
+    const known = new Set(base.messages.map((message) => message.id))
+    latestLive.current = {
+      store: {
+        ...base,
+        messages: [...page.messages.filter((message) => !known.has(message.id)), ...base.messages],
+      },
       version: baseStoreVersion,
-    }))
+    }
+    setLiveStore(latestLive.current)
   }, [baseStore, baseStoreVersion, fetchNextHistoryPage, sessionID])
 
   return {
-    updateSession,
-    blocked: permissionRequest !== undefined || questionRequest !== undefined,
+    blocked: permissionRequest !== undefined || formRequest !== undefined,
     loadError:
       session.error?.message ??
       history.error?.message ??
@@ -1301,17 +1213,16 @@ export function useOpencodeChat(
       !sessionUnavailable &&
       (session.isPending || history.isPending || !sessionReady || !historyReady),
     loadEarlier,
-    messages,
-    partsByMessage,
+    messages: timelineMessages,
+    pending,
     permissionRequest,
-    questionRequest,
+    formRequest,
     reconnectStream,
     reload,
+    retry,
     session: session.data ?? undefined,
     sessionUnavailable,
-    sessionStatus,
     streamError,
     textByPart,
-    todos,
   }
 }

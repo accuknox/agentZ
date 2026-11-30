@@ -894,21 +894,15 @@ func (s *Service) enqueueWorkflowSession(ctx context.Context, access resourceAcc
 		if err != nil {
 			return err
 		}
-		status, err := client.SessionStatusWithResponse(ctx, run.Spec.AgentName, nil)
+		status, err := client.SessionActiveWithResponse(ctx, run.Spec.AgentName)
 		if err != nil {
 			return err
 		}
 		if status.JSON200 == nil {
 			return errors.New("cannot confirm workflow session completion")
 		}
-		if state, ok := (*status.JSON200)[run.Status.SessionID]; ok {
-			kind, err := state.Discriminator()
-			if err != nil {
-				return err
-			}
-			if kind != "idle" {
-				return nil
-			}
+		if _, running := status.JSON200.Data[run.Status.SessionID]; running {
+			return nil
 		}
 	}
 	condition := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)

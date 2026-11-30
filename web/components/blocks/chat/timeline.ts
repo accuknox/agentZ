@@ -1,20 +1,21 @@
 import type {
-  AssistantMessage,
-  Message,
-  Part,
-  FilePart,
-  UserMessage,
-  QuestionInfo,
-  QuestionAnswer,
-  ReasoningPart,
-  ToolPart,
-} from "@opencode-ai/sdk/v2"
+  SessionMessageAssistant,
+  SessionMessageAssistantReasoning,
+  SessionMessageAssistantTool,
+  SessionMessageInfo,
+  SessionMessageSynthetic,
+  SessionMessageUser,
+  SessionStructuredError,
+  ToolFileContent,
+} from "@opencode/client"
 import type { ChatBackground } from "@/lib/gateway/client"
-import { attachmentFromPart, type ChatAttachment } from "@/components/blocks/chat/attachments"
+import { zChatAttachment } from "@/lib/gateway/client/zod.gen"
+import type { ChatAttachment } from "@/components/blocks/chat/attachments"
 import { describeMessageError } from "@/components/blocks/chat/errors"
 import { z } from "zod"
 
 const inputIDSchema = z.uuid()
+const attachmentsSchema = z.array(zChatAttachment)
 
 const messageActorSchema = z
   .object({
@@ -25,24 +26,40 @@ const messageActorSchema = z
   })
   .strict()
 
-// Tool input and metadata are open JSON in the SDK. Read only the native
-// question contract; never turn its raw output into transcript markup.
+// Tool input and metadata are open JSON. Read only the native question and
+// todo contracts; never turn raw output into transcript markup.
 const questionResultSchema = z.object({
   input: z.object({ questions: z.array(z.object({ question: z.string() })) }),
   metadata: z.object({ answers: z.array(z.array(z.string())) }).optional(),
 })
+const todoSchema = z.object({
+  content: z.string(),
+  status: z.enum(["pending", "in_progress", "completed", "cancelled"]),
+})
+const todosSchema = z.object({ todos: z.array(todoSchema) })
 
+export type Todo = z.infer<typeof todoSchema>
 type MessageActor = z.infer<typeof messageActorSchema>
+type Turn = {
+  root?: SessionMessageUser | SessionMessageSynthetic
+  items: SessionMessageInfo[]
+}
+
+// Content items carry no ids; a key from the message position stays stable
+// while the message streams.
+export type WorkPart = (SessionMessageAssistantReasoning | SessionMessageAssistantTool) & {
+  key: string
+}
 
 type MessageEntry =
   | { content: string; key: string; type: "text" }
-  | { parts: (ReasoningPart | ToolPart)[]; key: string; type: "work" }
-  | { files: FilePart[]; key: string; type: "attachments" }
+  | { parts: WorkPart[]; key: string; type: "work" }
+  | { files: ToolFileContent[]; key: string; type: "attachments" }
   | {
       key: string
       type: "question"
-      questions: Pick<QuestionInfo, "question">[]
-      answers: QuestionAnswer[]
+      questions: { question: string }[]
+      answers: string[][]
       dismissed: boolean
     }
 
@@ -75,81 +92,73 @@ export type TimelineRow =
     }
   | { error: string; key: string; type: "failed-delivery" }
 
-function renderParts(
-  parts: Part[],
+const hiddenTools = new Set(["report_progress", "question"])
+const failedTool = (part?: WorkPart) => part?.type === "tool" && part.state.status === "error"
+
+// The gateway renders attachments as prompt blocks ahead of the typed text.
+// Metadata lists them, so the blocks never reach the transcript.
+export function userMessageContent(message: SessionMessageUser) {
+  const attachments = attachmentsSchema.safeParse(message.metadata?.["agentz.dev/attachments"])
+  if (!attachments.success) return { attachments: [], text: message.text }
+  return {
+    attachments: attachments.data,
+    text: message.text.replace(/^(?:<attached_file>[\s\S]*?<\/attached_file>\s*)+/, ""),
+  }
+}
+
+function renderContent(
+  assistant: SessionMessageAssistant,
   textByPart: Record<string, string>,
   showWork: boolean
 ): MessageEntry[] {
   const entries: MessageEntry[] = []
-  let text: string[] = []
-  let key = ""
-
-  function flushText() {
-    if (text.length > 0) {
-      entries.push({ content: text.join(""), key, type: "text" })
-      text = []
-      key = ""
+  assistant.content.forEach((item, index) => {
+    const key = `${assistant.id}:${index}`
+    if (item.type === "text") {
+      const content = textByPart[key] ?? item.text
+      if (!content.trim()) return
+      const previous = entries.at(-1)
+      if (previous?.type === "text") previous.content += content
+      else entries.push({ content, key, type: "text" })
+      return
     }
-  }
-
-  for (const part of parts) {
-    if (part.type === "text") {
-      if (part.synthetic || part.ignored) continue
-      const content = textByPart[part.id] ?? part.text
-      if (!content.trim()) continue
-      if (text.length === 0) key = part.id
-      text.push(content)
-      continue
-    }
-
-    flushText()
+    const part = { ...item, key }
     if (
       showWork &&
-      ((part.type === "reasoning" && part.text.trim().length > 0) ||
-        (part.type === "tool" && !["report_progress", "question", "plan_exit"].includes(part.tool)))
+      ((part.type === "reasoning" && part.text.trim()) ||
+        (part.type === "tool" && !hiddenTools.has(part.name)))
     ) {
       const previous = entries.at(-1)
-      const last = previous?.type === "work" ? previous.parts.at(-1) : undefined
-      const failed = part.type === "tool" && part.state.status === "error"
-      if (
-        previous?.type === "work" &&
-        !failed &&
-        !(last?.type === "tool" && last.state.status === "error")
-      ) {
+      if (previous?.type === "work" && !failedTool(part) && !failedTool(previous.parts.at(-1)))
         previous.parts.push(part)
-      } else {
-        entries.push({ type: "work", key: part.id, parts: [part] })
-      }
+      else entries.push({ type: "work", key, parts: [part] })
     }
-    if (part.type === "tool" && part.tool === "question") {
+    if (part.type !== "tool") return
+    if (part.name === "question") {
       const dismissed =
-        part.state.status === "error" && part.state.error === "The user dismissed this question"
-      if (part.state.status === "completed" || dismissed) {
-        const result = questionResultSchema.safeParse(part.state)
-        if (result.success && (dismissed || result.data.metadata)) {
-          entries.push({
-            type: "question",
-            key: part.id,
-            questions: result.data.input.questions,
-            answers: result.data.metadata?.answers ?? [],
-            dismissed,
-          })
-        }
-      }
+        part.state.status === "error" &&
+        part.state.error.message === "The user dismissed this question"
+      if (part.state.status !== "completed" && !dismissed) return
+      const result = questionResultSchema.safeParse(part.state)
+      if (result.success && (dismissed || result.data.metadata))
+        entries.push({
+          type: "question",
+          key,
+          questions: result.data.input.questions,
+          answers: result.data.metadata?.answers ?? [],
+          dismissed,
+        })
+      return
     }
-    if (part.type !== "tool" || part.state.status !== "completed") continue
-    const files = part.state.attachments
-    if (!files?.length) continue
-
+    if (part.state.status !== "completed") return
     // Keep automatic browser captures in the agent's tool context.
-    const visibleFiles = part.tool.startsWith("preview_")
-      ? files.filter((file) => file.mime !== "image/png" || file.filename !== "browser.png")
-      : files
-    if (visibleFiles.length) {
-      entries.push({ key: `attachments:${part.id}`, files: visibleFiles, type: "attachments" })
-    }
-  }
-  flushText()
+    const files = part.state.content.filter(
+      (content): content is ToolFileContent =>
+        content.type === "file" &&
+        !(part.name.startsWith("preview_") && content.name === "browser.png")
+    )
+    if (files.length) entries.push({ key: `attachments:${key}`, files, type: "attachments" })
+  })
   return entries
 }
 
@@ -158,241 +167,117 @@ type ProjectInput = {
   background?: ChatBackground[]
   classifyBackground?: boolean
   isBusy: boolean
-  isRetrying: boolean
-  messages: Message[]
-  partsByMessage: Record<string, Part[]>
-  // User turns at or after this id are rolled back: hidden from the transcript
+  messages: SessionMessageInfo[]
+  // Inbox items admitted but not yet delivered into the running turn.
+  pending?: string[]
+  // Messages at or after this id are rolled back: hidden from the transcript
   // and shown in the revert dock instead.
   revertMessageID?: string
-  textByPart: Record<string, string>
+  textByPart?: Record<string, string>
 }
 
 type RevertedMessage = { id: string; text: string }
 
-// Assistant messages replying to one user turn merge until an interruption,
-// which stays at the exact boundary where execution stopped.
-function projectTurn(input: {
-  showWork: boolean
-  assistants: AssistantMessage[]
-  compacted: boolean
-  out: TimelineRow[]
-  partsByMessage: Record<string, Part[]>
-  textByPart: Record<string, string>
-  turnKey: string
-  isActive: boolean
-  messageID: string
-  guardrailMessageID?: string
-}): string | undefined {
-  const { assistants, compacted, out, partsByMessage, textByPart, turnKey, isActive } = input
-
-  const interruption = compacted
-    ? undefined
-    : assistants.find((assistant) => assistant.error?.name === "MessageAbortedError")
-  let entries: MessageEntry[] = []
-  let createdAt = 0
-  let segment = 0
-  let error: ReturnType<typeof describeMessageError> | undefined
-
-  for (const assistant of assistants) {
-    if (entries.length === 0) createdAt = assistant.time.created
-    // Compaction summaries belong to the runtime context, not the conversation.
-    const next = assistant.summary
-      ? []
-      : renderParts(partsByMessage[assistant.id] ?? [], textByPart, input.showWork)
-    const previous = entries.at(-1)
-    const first = next[0]
-    const lastPart = previous?.type === "work" ? previous.parts.at(-1) : undefined
-    const firstPart = first?.type === "work" ? first.parts[0] : undefined
+// A turn starts at each prompt, including AgentZ deliveries. An idle marker
+// ends it, so work woken by background results renders as its own response.
+function groupTurns(messages: SessionMessageInfo[]) {
+  const turns: Turn[] = []
+  let turn: Turn | undefined
+  for (const message of messages) {
     if (
-      previous?.type === "work" &&
-      first?.type === "work" &&
-      !(lastPart?.type === "tool" && lastPart.state.status === "error") &&
-      !(firstPart?.type === "tool" && firstPart.state.status === "error")
+      message.type === "user" ||
+      (message.type === "synthetic" && message.metadata?.["agentz.dev/input-id"] !== undefined)
     ) {
-      previous.parts.push(...first.parts)
-      next.shift()
-    }
-    entries.push(...next)
-
-    if (assistant === interruption) {
-      if (entries.length > 0) {
-        out.push({
-          createdAt,
-          entries,
-          isStreaming: false,
-          key: `${turnKey}:${segment}`,
-          type: "assistant",
-        })
-        entries = []
-        segment += 1
-      }
-      out.push({
-        key: `checkpoint:interrupted:${assistant.id}`,
-        type: "checkpoint",
-        variant: "interrupted",
-      })
+      turn = { root: message, items: [] }
+      turns.push(turn)
       continue
     }
-
-    if (assistant.error && assistant.error.name !== "MessageAbortedError") {
-      error ??= describeMessageError(assistant.error)
+    if (message.type !== "assistant" && message.type !== "compaction" && message.type !== "idle")
+      continue
+    if (!turn) {
+      if (message.type === "idle") continue
+      turn = { items: [] }
+      turns.push(turn)
     }
+    turn.items.push(message)
+    if (message.type === "idle") turn = undefined
   }
-
-  if (entries.length > 0) {
-    out.push({
-      createdAt,
-      entries,
-      isStreaming: isActive && !error,
-      key: interruption ? `${turnKey}:${segment}` : turnKey,
-      type: "assistant",
-    })
-  }
-
-  const revertMessageID = error?.guardrail
-    ? (input.guardrailMessageID ?? input.messageID)
-    : undefined
-  if (error) {
-    out.push({
-      body: error.body,
-      key: `assistant-error:${assistants.at(-1)?.id ?? "x"}`,
-      label: error.label,
-      revertMessageID,
-      type: "assistant-error",
-      partialOutput: entries.some((entry) => entry.type === "text"),
-    })
-  }
-  return revertMessageID
+  return turns
 }
 
+const turnID = (turn: Turn) => turn.root?.id ?? turn.items[0]?.id ?? ""
+const running = (message: SessionMessageInfo) =>
+  message.type === "assistant" && !message.time.completed && !message.error
+
+type Activity = { text?: string; thinking: boolean; responding: boolean }
+
 export function projectTimeline(input: ProjectInput): {
-  activity?: { text?: string; thinking: boolean; responding: boolean }
+  activity?: Activity
   guardrailMessageID?: string
   reverted: RevertedMessage[]
   rows: TimelineRow[]
+  todos: Todo[]
 } {
   const out: TimelineRow[] = []
+  const textByPart = input.textByPart ?? {}
+  const pending = new Set(input.pending)
   const backgroundByMessage = new Map(input.background?.map((item) => [item.message_id, item]))
 
-  const userText = (messageID: string) =>
-    (input.partsByMessage[messageID] ?? [])
-      .filter((part): part is Extract<Part, { type: "text" }> => part.type === "text")
-      .filter((part) => part.synthetic !== true)
-      .map((part) => input.textByPart[part.id] ?? part.text)
-      .join("")
-
-  // Group the server messages into turns by parentID so rendering does not
-  // depend on assistants staying adjacent to their user prompt.
-  const turns: { assistants: AssistantMessage[]; user: UserMessage }[] = []
-  const turnsByUserID = new Map<string, (typeof turns)[number]>()
-  let backgroundTurn: (typeof turns)[number] | undefined
-  let compactionID: string | undefined
-  let compacted = false
-  for (const message of input.messages) {
-    if (message.role === "user") {
-      const parts = input.partsByMessage[message.id] ?? []
-      if (backgroundTurn) {
-        const background = backgroundByMessage.get(backgroundTurn.user.id)
-        const original = input.partsByMessage[backgroundTurn.user.id]?.find(
-          (part) => part.id === background?.part_id
-        )
-        const inputID =
-          original?.type === "text" ? original.metadata?.["agentz.dev/input-id"] : undefined
-        const continuation = parts.some(
-          (part) =>
-            part.type === "text" &&
-            part.synthetic &&
-            (part.metadata?.compaction_continue === true ||
-              (inputID !== undefined && part.metadata?.["agentz.dev/input-id"] === inputID))
-        )
-        if (parts.some((part) => part.type === "compaction" && part.auto)) {
-          compactionID = message.id
-          compacted = false
-          turnsByUserID.set(message.id, backgroundTurn)
-          continue
-        }
-        if (compacted && continuation) {
-          backgroundTurn.assistants = backgroundTurn.assistants.filter(
-            (assistant) => !assistant.error
+  // Revert boundaries split by position: queued prompts keep their admission
+  // ids, which can precede responses delivered before them.
+  const revertID = input.revertMessageID
+  let boundary = revertID ? input.messages.findIndex((message) => message.id === revertID) : -1
+  if (revertID && boundary < 0)
+    boundary = input.messages.findIndex((message) => message.id >= revertID)
+  const visible = groupTurns(boundary < 0 ? input.messages : input.messages.slice(0, boundary))
+  const reverted: RevertedMessage[] =
+    boundary < 0
+      ? []
+      : input.messages
+          .slice(boundary)
+          .flatMap((message) =>
+            message.type === "user"
+              ? [{ id: message.id, text: userMessageContent(message).text }]
+              : []
           )
-          turnsByUserID.set(message.id, backgroundTurn)
-          compactionID = undefined
-          compacted = false
-          continue
-        }
-      }
-      const turn = { assistants: [], user: message }
-      turns.push(turn)
-      turnsByUserID.set(message.id, turn)
-      const pendingBackground =
-        input.classifyBackground &&
-        parts.some(
-          (part) => part.type === "text" && part.synthetic && part.metadata?.["agentz.dev/input-id"]
-        )
-      backgroundTurn = backgroundByMessage.has(message.id) || pendingBackground ? turn : undefined
-      compactionID = undefined
-      compacted = false
-      continue
-    }
-    if (backgroundTurn && message.summary && message.parentID === compactionID) {
-      compacted = !!message.time.completed && !message.error
-      continue
-    }
-    const turn = turnsByUserID.get(message.parentID)
-    if (turn) {
-      turn.assistants.push(message)
-    }
-  }
 
-  // Message ids are monotonic, so a revert point cleaves the transcript: every
-  // turn at or after it is rolled back and belongs to the dock, not the rows.
-  const reverted: RevertedMessage[] = []
-  const visible = turns.filter((turn) => {
-    if (input.revertMessageID && turn.user.id >= input.revertMessageID) {
-      if (!backgroundByMessage.has(turn.user.id))
-        reverted.push({ id: turn.user.id, text: userText(turn.user.id) })
-      return false
-    }
-    return true
-  })
-
-  // Steering persists a new user message before the current model step ends.
-  // Keep that step active until its own completion event arrives.
-  const runningIndex = visible.findLastIndex((turn) =>
-    turn.assistants.some((assistant) => !assistant.time.completed && !assistant.error)
-  )
+  // Steering persists a new prompt before the current model step ends. Keep
+  // that step active until its own completion arrives.
+  const runningIndex = visible.findLastIndex((turn) => turn.items.some(running))
   const activeIndex = input.isBusy ? (runningIndex < 0 ? visible.length - 1 : runningIndex) : -1
-  let activity: { text?: string; thinking: boolean; responding: boolean } | undefined
   const activeTurn = visible[activeIndex]
-  if (activeTurn) {
-    activity = { thinking: false, responding: false }
-    for (const message of activeTurn.assistants) {
-      for (const part of input.partsByMessage[message.id] ?? []) {
+  const activity: Activity | undefined = activeTurn && { thinking: false, responding: false }
+  let todos: Todo[] = []
+  if (activeTurn && activity) {
+    for (const message of activeTurn.items) {
+      if (message.type !== "assistant") continue
+      message.content.forEach((part, index) => {
         if (part.type === "reasoning") {
           activity.thinking = true
           activity.responding = false
+          return
         }
-        if (
-          part.type === "text" &&
-          !part.synthetic &&
-          (input.textByPart[part.id] ?? part.text).trim()
-        ) {
-          activity.responding = true
+        if (part.type === "text") {
+          if ((textByPart[`${message.id}:${index}`] ?? part.text).trim()) activity.responding = true
+          return
         }
-        if (part.type !== "tool") continue
         activity.responding = false
         activity.thinking = false
-        if (part.tool !== "report_progress") continue
-        if (part.state.status === "completed" || part.state.status === "running") {
-          activity.text = part.state.title || activity.text
+        if (part.name === "todowrite") {
+          const result = todosSchema.safeParse(part.state.input)
+          if (result.success) todos = result.data.todos
         }
-      }
+        if (part.name !== "report_progress" || part.state.status === "streaming") return
+        const title = z.string().safeParse(part.state.metadata?.title)
+        if (title.success && title.data) activity.text = title.data
+      })
     }
   }
+
   let guardrailMessageID: string | undefined
   visible.forEach((turn, index) => {
-    const userParts = input.partsByMessage[turn.user.id] ?? []
-    const background = backgroundByMessage.get(turn.user.id)
+    const root = turn.root
+    const background = root && backgroundByMessage.get(root.id)
     if (background) {
       if (
         !background.completed ||
@@ -404,100 +289,135 @@ export function projectTimeline(input: ProjectInput): {
         if (background.error)
           out.push({
             type: "failed-delivery",
-            key: `background-error:${turn.user.id}`,
+            key: `background-error:${root.id}`,
             error: background.error,
           })
         return
       }
     }
-    // Wait for the server's classification before showing a newly arrived synthetic turn.
+    // Wait for the server's classification before showing a delivery.
     // Client metadata never supplies trusted origin or completion status.
-    if (
-      !background &&
-      input.classifyBackground &&
-      userParts.every((part) => part.type !== "text" || part.synthetic) &&
-      userParts.some(
-        (part) => part.type === "text" && part.synthetic && part.metadata?.["agentz.dev/input-id"]
-      )
-    )
-      return
-    const attachments = userParts
-      .filter((part): part is Extract<Part, { type: "text" }> => part.type === "text")
-      .flatMap((part) => {
-        const attachment = attachmentFromPart(part)
-        return attachment ? [attachment] : []
+    if (root?.type === "synthetic" && !background && input.classifyBackground) return
+
+    if (root?.type === "user") {
+      const { attachments, text } = userMessageContent(root)
+      const actor = messageActorSchema.safeParse(root.metadata?.["agentz.dev/actor"])
+      const inputID = inputIDSchema.safeParse(root.metadata?.["agentz.dev/input-id"])
+      if (text || attachments.length)
+        out.push({
+          actor: actor.success ? actor.data : undefined,
+          attachments,
+          createdAt: root.time.created,
+          // Gateway delivery preserves the submission ID through the event echo.
+          key: inputID.success ? `input:${inputID.data}` : `user:${root.id}`,
+          messageID: root.id,
+          isWaiting: pending.has(root.id),
+          text,
+          type: "user",
+        })
+    }
+
+    const isActive = index === activeIndex
+    const turnKey = `assistant:${turnID(turn)}`
+    let entries: MessageEntry[] = []
+    let createdAt = 0
+    let segment = 0
+    let error: SessionStructuredError | undefined
+    let retrying = false
+    let completed = false
+    const flush = () => {
+      if (entries.length === 0) return
+      out.push({
+        createdAt,
+        entries,
+        isStreaming: false,
+        key: segment === 0 ? turnKey : `${turnKey}:${segment}`,
+        type: "assistant",
       })
-    const compacted = userParts.some((part) => part.type === "compaction")
-    let actor: MessageActor | undefined
-    let inputID: string | undefined
-    for (const part of userParts) {
-      if (part.type !== "text") {
+      entries = []
+      segment += 1
+    }
+    for (const message of turn.items) {
+      if (message.type === "compaction") {
+        flush()
+        if (message.status === "failed") error ??= message.error
+        else
+          out.push({
+            key: `checkpoint:compaction:${message.id}`,
+            type: "checkpoint",
+            variant: "compaction",
+          })
         continue
       }
-      const parsed = messageActorSchema.safeParse(part.metadata?.["agentz.dev/actor"])
-      if (parsed.success) {
-        actor = parsed.data
+      if (message.type === "idle") {
+        if (message.outcome === "interrupted") {
+          flush()
+          out.push({
+            key: `checkpoint:interrupted:${message.id}`,
+            type: "checkpoint",
+            variant: "interrupted",
+          })
+        }
+        error ??= message.error
+        continue
       }
-      const input = inputIDSchema.safeParse(part.metadata?.["agentz.dev/input-id"])
-      if (input.success) inputID = input.data
-      if (actor && inputID) break
+      if (message.type !== "assistant") continue
+      if (entries.length === 0) createdAt = message.time.created
+      const next = renderContent(message, textByPart, input.showWork ?? false)
+      const previous = entries.at(-1)
+      const first = next[0]
+      if (
+        previous?.type === "work" &&
+        first?.type === "work" &&
+        !failedTool(previous.parts.at(-1)) &&
+        !failedTool(first.parts[0])
+      ) {
+        previous.parts.push(...first.parts)
+        next.shift()
+      }
+      entries.push(...next)
+      if (message.error?.type !== "aborted") error ??= message.error
+      retrying = !!message.retry
+      completed ||= !!message.time.completed && !message.error
     }
+    const lastSegment = entries.length > 0
+    flush()
+    const response = out.at(-1)
+    if (lastSegment && response?.type === "assistant")
+      response.isStreaming = isActive && !error && !retrying
 
-    const text = userText(turn.user.id)
-    if (!background && (text || attachments.length > 0)) {
+    const described = error && describeMessageError(error)
+    const revertMessageID = described?.guardrail ? (guardrailMessageID ?? root?.id) : undefined
+    if (described) {
       out.push({
-        actor,
-        attachments,
-        createdAt: turn.user.time.created,
-        // Gateway delivery preserves the submission ID through the SSE echo.
-        key: inputID ? `input:${inputID}` : `user:${turn.user.id}`,
-        messageID: turn.user.id,
-        isWaiting: input.isBusy && index > activeIndex,
-        text,
-        type: "user",
+        body: described.body,
+        key: `assistant-error:${turn.items.at(-1)?.id ?? turnID(turn)}`,
+        label: described.label,
+        revertMessageID,
+        type: "assistant-error",
+        partialOutput:
+          lastSegment &&
+          response?.type === "assistant" &&
+          response.entries.some((entry) => entry.type === "text"),
       })
     }
-
-    if (compacted) {
-      out.push({
-        key: `checkpoint:compaction:${turn.user.id}`,
-        type: "checkpoint",
-        variant: "compaction",
-      })
-    }
-
-    const blockedMessageID = projectTurn({
-      showWork: input.showWork ?? false,
-      assistants: turn.assistants,
-      compacted,
-      isActive: index === activeIndex && !input.isRetrying,
-      out,
-      partsByMessage: input.partsByMessage,
-      textByPart: input.textByPart,
-      turnKey: `assistant:${turn.user.id}`,
-      messageID: turn.user.id,
-      guardrailMessageID,
-    })
-    if (blockedMessageID) {
-      // Later requests include the rejected prompt. Reverting only the newest
-      // failure would leave the original blocked message in the conversation.
-      guardrailMessageID = blockedMessageID
-    } else if (turn.assistants.some((assistant) => assistant.time.completed && !assistant.error)) {
-      // A successful request can follow a policy change. Its old rejection
-      // must not become the recovery target for an unrelated future failure.
-      guardrailMessageID = undefined
-    }
+    // Later requests include the rejected prompt. Reverting only the newest
+    // failure would leave the original blocked message in the conversation.
+    if (revertMessageID) guardrailMessageID = revertMessageID
+    // A successful request can follow a policy change. Its old rejection must
+    // not become the recovery target for an unrelated future failure.
+    else if (completed) guardrailMessageID = undefined
   })
 
   for (const background of input.background ?? []) {
     if (background.outcome !== "failed" || !background.error) continue
-    if (turnsByUserID.has(background.message_id)) continue
+    if (input.messages.some((message) => message.id === background.message_id)) continue
     out.push({
       type: "failed-delivery",
-      key: `background-error:${background.part_id}`,
+      key: `background-error:${background.message_id}`,
       error: background.error,
     })
   }
 
-  return { activity, guardrailMessageID, reverted, rows: out }
+  return { activity, guardrailMessageID, reverted, rows: out, todos }
 }

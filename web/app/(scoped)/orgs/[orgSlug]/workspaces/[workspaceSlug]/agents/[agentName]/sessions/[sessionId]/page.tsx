@@ -6,6 +6,8 @@ import { cache, Suspense } from "react"
 import { ChatShell } from "@/components/blocks/chat/chat-shell"
 import { getWorkspaceScope } from "@/data/workspaces"
 import { createAgentOpencodeClient } from "@/lib/opencode/server-client"
+import { isSessionNotFoundError } from "@opencode/client"
+import { opencodeStatus } from "@/components/blocks/chat/errors"
 import { AgentUnavailable, RequestError } from "@/components/request-error"
 
 type ChatPageParams = Promise<{
@@ -41,24 +43,22 @@ const loadChat = cache(
         : undefined
     if (coding?.response?.status === 404) return missingRoute()
     if (coding?.error) return { error: coding.error }
-    const client = await createAgentOpencodeClient(agentName, { workspaceId })
-    // The OpenCode SDK rejects on transport errors, unlike the gateway SDK.
-    const session = await client.session.get({ path: { id: sessionId } }).catch(() => undefined)
-    if (session?.response.status === 404 && session.error?.name === "NotFoundError") {
-      return missingRoute()
-    }
-    if (session?.response.status === 403) {
-      return {
-        error: { code: "forbidden", message: "You no longer have access to this conversation." },
+    const client = await createAgentOpencodeClient(agentName, workspaceId)
+    try {
+      const session = await client.session.get({ sessionID: sessionId })
+      return { coding: coding?.data, title: session.title?.trim() || sessionId }
+    } catch (error) {
+      if (isSessionNotFoundError(error)) return missingRoute()
+      if (opencodeStatus(error) === 403) {
+        return {
+          error: { code: "forbidden", message: "You no longer have access to this conversation." },
+        }
       }
-    }
-    if (!session?.data) {
       return {
         agent,
         error: { code: "agent_unavailable", message: "The agent could not be reached." },
       }
     }
-    return { coding: coding?.data, title: session.data.title?.trim() || sessionId }
   }
 )
 

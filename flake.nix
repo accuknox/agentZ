@@ -2,11 +2,11 @@
   description = "Zero-trust agentic AI platform. Secure by design.";
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-    nixpkgs-opencode-v1.url = "github:NixOS/nixpkgs/7fd4004d0511991fff3a0524856a9be09e28c5f0"; # pin OpenCode to v1.19.0 until we upgrade to v2
+    nixpkgs-opencode.url = "github:NixOS/nixpkgs/cc7b3085faa8afd50cde4251e4dba9fa86c0cedd";
     nixpkgs-oapi-codegen.url = "github:NixOS/nixpkgs/e7a3ca8092b61ff85b6a45bf863ea2b2d6a661b3";
     flake-utils.url = "github:numtide/flake-utils";
   };
-  outputs = { nixpkgs, nixpkgs-opencode-v1, nixpkgs-oapi-codegen, flake-utils, ... }:
+  outputs = { nixpkgs, nixpkgs-opencode, nixpkgs-oapi-codegen, flake-utils, ... }:
     flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" ]
       (system:
         let
@@ -20,8 +20,15 @@
           };
           otel = pkgs.callPackage ./opencode/plugin-otel/default.nix { };
           agentgateway = pkgs.callPackage ./hack/agentgateway/default.nix { };
-          opencode = nixpkgs-opencode-v1.legacyPackages.${system}.opencode.overrideAttrs (old: {
-            patches = (old.patches or [ ]) ++ [ ./opencode/patches/guardrails.patch ];
+          # OpenCode ships breaking changes in minor releases; pin the exact version.
+          opencode = nixpkgs-opencode.legacyPackages.${system}.opencode.overrideAttrs (finalAttrs: old: {
+            version = "2.4.3";
+            src = old.src.override {
+              tag = "v${finalAttrs.version}";
+              hash = "sha256-pNxwS2rlG+P3513tUl2XojZBLzbMfaO3gr/EkgYZgfA=";
+            };
+            node_modules = old.node_modules.overrideAttrs { outputHash = "sha256-9xt5sfN+IaNltITuhitVM2ffRZZgFcwDLlxTu1H7bWY="; };
+            patches = (old.patches or [ ]) ++ [ ./opencode/patches/server-password.patch ];
           });
           cli = pkgs.buildGo127Module {
             pname = "agentz";
@@ -53,7 +60,8 @@
 
               export HOME="$TMPDIR"
               export BUN_INSTALL_CACHE_DIR="$(mktemp -d)"
-              bun install --frozen-lockfile --ignore-scripts
+              # Plugins import the OpenCode SDK for types only; the host supplies it at runtime.
+              bun install --frozen-lockfile --ignore-scripts --production
 
               runHook postBuild
             '';
@@ -71,7 +79,7 @@
             # Optional native packages differ by platform; sharing a hash
             # would let an Arm build reuse x64 node_modules from the cache.
             outputHash = {
-              x86_64-linux = "sha256-tF4ol4BZm8X+hVKZcgMMCYa4dvkozWlmaEo0BKedAIs=";
+              x86_64-linux = "sha256-xOZXlc+f8wHBEpwhBCP81+8Bxny0hEWwTqOZNVBQSmQ=";
               aarch64-linux = "sha256-0lYrEDS9S8aFto1Wodu+fTP7tUeTo4eUc3t8ShkCK+4=";
             }.${system};
           };
@@ -94,32 +102,13 @@
             cp ${./opencode/config/openapi-ts.config.mjs} "$out/openapi-ts.config.mjs"
             cp ${./opencode/config/tsconfig.json} "$out/tsconfig.json"
 
+            # OpenCode v2 loads /etc/opencode as managed configuration above
+            # every other source and discovers its plugins/ entries itself.
+            # Keep Agent-specific settings in the rendered per-Agent file.
             cat > "$out/opencode.json" <<'EOF'
             {
               "$schema": "https://opencode.ai/config.json",
-              "plugin": [
-                "./plugins/opencode-plugin-otel",
-                "./plugins/file-analysis.ts",
-                "./plugins/sender-context.ts",
-                "./plugins/script-tools.ts",
-                "./plugins/browser.ts"
-              ],
-              "share": "disabled",
-              "tools": {
-                "create_workflow": true,
-                "create_workflow_schedule": true,
-                "list_workflows": true,
-                "skill": true,
-                "list_skills": true,
-                "memory": false,
-                "journal": false,
-                "list_workflow_schedules": true,
-                "get_workflow": true,
-                "delete_workflows": true,
-                "delete_workflow_schedule": true,
-                "update_workflow_schedule": true,
-                "set_workflowrun_status": false
-              }
+              "share": "disabled"
             }
             EOF
           '';
@@ -160,7 +149,6 @@
                   fi
                   export OPENCODE_DISABLE_PROJECT_CONFIG=1
                   export OPENCODE_DISABLE_MODELS_FETCH=1
-                  export OPENCODE_DISABLE_SHARE=1
                   export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ]}"
                   exec ${opencode}/bin/opencode "$@"
                 '')

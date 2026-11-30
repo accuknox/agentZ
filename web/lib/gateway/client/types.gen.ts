@@ -482,7 +482,6 @@ export type ChatBackgroundList = Array<ChatBackground>
 
 export type ChatBackground = {
   message_id: string
-  part_id: string
   completed: boolean
   outcome?: "quiet" | "update" | "failed" | "canceled"
   error: string
@@ -1699,11 +1698,8 @@ export type EvaluationExecution = {
 
 export type EvaluationTranscriptSession = {
   session_id: string
-  session: Session
-  messages: Array<{
-    info: Message
-    parts: Array<Part>
-  }>
+  session: SessionInfo
+  messages: Array<SessionMessageInfo>
 }
 
 export type EvaluationReferences = {
@@ -3585,493 +3581,498 @@ export type ListGuardrailEventsResponse = {
   next_cursor?: string
 }
 
-export type ApiError = {
-  name: "APIError"
-  data: {
-    message: string
-    statusCode?: number
-    isRetryable: boolean
-    responseHeaders?: {
-      [key: string]: string
-    }
-    responseBody?: string
-    metadata?: {
-      [key: string]: string
-    }
-  }
+export type AbsolutePath = string
+
+export type AgentId = string
+
+export type FileDiffInfo = {
+  file: string
+  patch: string
+  additions: number
+  deletions: number
+  status: "added" | "deleted" | "modified"
+  more?: true
 }
 
-export type AgentPart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "agent"
-  name: string
-  source?: {
-    value: string
-    start: number
-    end: number
-  }
+export type LocationPublicRef = {
+  directory: AbsolutePath
 }
 
-export type AssistantMessage = {
+export type ModelRef = {
   id: string
-  sessionID: string
-  role: "assistant"
-  time: {
-    created: number
-    completed?: number
-  }
-  error?:
-    | ProviderAuthError
-    | UnknownError
-    | MessageOutputLengthError
-    | MessageAbortedError
-    | StructuredOutputError
-    | ContextOverflowError
-    | ContentFilterError
-    | ApiError
-  parentID: string
-  modelID: string
-  providerID: string
-  mode: string
-  agent: string
-  path: {
-    cwd: string
-    root: string
-  }
-  summary?: boolean
-  cost: number
-  tokens: {
-    total?: number
-    input: number
-    output: number
-    reasoning: number
-    cache: {
-      read: number
-      write: number
-    }
-  }
-  structured?: unknown
+  providerID: ProviderId
   variant?: string
-  finish?: string
 }
 
-export type CompactionPart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "compaction"
-  auto: boolean
-  overflow?: boolean
-  tail_start_id?: string
-}
+export type MoneyUsd = number
 
-export type ContentFilterError = {
-  name: "ContentFilterError"
-  data: {
-    message: string
-  }
-}
-
-export type ContextOverflowError = {
-  name: "ContextOverflowError"
-  data: {
-    message: string
-    responseBody?: string
-  }
-}
-
-export type FilePart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "file"
-  mime: string
-  filename?: string
-  url: string
-  source?: FilePartSource
-}
-
-export type FilePartSource = FileSource | SymbolSource | ResourceSource
-
-export type FilePartSourceText = {
-  value: string
-  start: number
-  end: number
-}
-
-export type FileSource = {
-  text: FilePartSourceText
-  type: "file"
-  path: string
-}
-
-export type JsonSchema = {
-  [key: string]: unknown
-}
-
-export type Message = UserMessage | AssistantMessage
-
-export type MessageAbortedError = {
-  name: "MessageAbortedError"
-  data: {
-    message: string
-  }
-}
-
-export type MessageOutputLengthError = {
-  name: "MessageOutputLengthError"
-  data: {
-    [key: string]: unknown
-  }
-}
-
-export type OutputFormat = OutputFormatText | OutputFormatJsonSchema
-
-export type OutputFormatJsonSchema = {
-  type: "json_schema"
-  schema: JsonSchema
-  retryCount?: number
-}
-
-export type OutputFormatText = {
-  type: "text"
-}
-
-export type Part =
-  | TextPart
-  | SubtaskPart
-  | ReasoningPart
-  | FilePart
-  | ToolPart
-  | StepStartPart
-  | StepFinishPart
-  | SnapshotPart
-  | PatchPart
-  | AgentPart
-  | RetryPart
-  | CompactionPart
-
-export type PatchPart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "patch"
-  hash: string
-  files: Array<string>
-}
-
-export type PermissionAction = "allow" | "deny" | "ask"
+export type PermissionEffect = "allow" | "deny" | "ask"
 
 export type PermissionRule = {
-  permission: string
-  pattern: string
-  action: PermissionAction
+  action: string
+  resource: string
+  effect: PermissionEffect
 }
 
 export type PermissionRuleset = Array<PermissionRule>
 
-export type ProviderAuthError = {
-  name: "ProviderAuthError"
-  data: {
-    providerID: string
-    message: string
-  }
+export type ProjectId = string
+
+/**
+ * An agent @-mentioned in the prompt, such as @explore, to suggest the model use it. Only the @name in text reaches the model; this records which agent it names and doesn't change the session's own agent.
+ */
+export type PromptAgentAttachment = {
+  name: string
+  mention?: PromptMention
 }
 
-export type Range = {
-  start: {
-    line: number
-    character: number
-  }
-  end: {
-    line: number
-    character: number
-  }
+export type PromptBase64 = string
+
+export type PromptFileAttachment = {
+  data: PromptBase64
+  mime: string
+  source: PromptFileSource
+  name?: string
+  description?: string
+  mention?: PromptMention
 }
 
-export type ReasoningPart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "reasoning"
-  text: string
-  metadata?: {
-    [key: string]: unknown
-  }
-  time: {
-    start: number
-    end?: number
-  }
-}
-
-export type ResourceSource = {
-  text: FilePartSourceText
-  type: "resource"
-  clientName: string
-  uri: string
-}
-
-export type RetryPart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "retry"
-  attempt: number
-  error: ApiError
-  time: {
-    created: number
-  }
-}
-
-export type Session = {
-  id: string
-  slug: string
-  projectID: string
-  workspaceID?: string
-  directory: string
-  path?: string
-  parentID?: string
-  summary?: {
-    additions: number
-    deletions: number
-    files: number
-    diffs?: Array<SnapshotFileDiff>
-  }
-  cost?: number
-  tokens?: {
-    input: number
-    output: number
-    reasoning: number
-    cache: {
-      read: number
-      write: number
+export type PromptFileSource =
+  | {
+      type: "inline"
     }
+  | {
+      type: "uri"
+      uri: string
+    }
+
+export type PromptMention = {
+  start: number
+  end: number
+  text: string
+}
+
+export type PromptSkillAttachment = {
+  id: SkillId
+  name: SkillName2
+  text?: string
+  mention?: PromptMention
+}
+
+export type ProviderId = string
+
+export type RelativePath = string
+
+export type SessionForkBoundary =
+  | {
+      type: "before"
+      messageID: SessionMessageId
+    }
+  | {
+      type: "through"
+      messageID: SessionMessageId
+    }
+
+export type SessionId = string
+
+export type SessionInfo = {
+  id: SessionId
+  parentID?: SessionId
+  fork?: {
+    sessionID: SessionId
+    boundary: SessionForkBoundary
   }
-  share?: {
-    url: string
-  }
-  title: string
-  agent?: string
-  model?: {
-    id: string
-    providerID: string
-    variant?: string
-  }
-  version: string
-  metadata?: {
-    [key: string]: unknown
-  }
+  projectID: ProjectId
+  agent?: AgentId
+  model?: ModelRef
+  cost: MoneyUsd
+  tokens: TokenUsageInfo
+  outcome?: "succeeded" | "failed" | "interrupted"
   time: {
     created: number
     updated: number
-    compacting?: number
+    busy?: number
+    idle?: number
+    viewed?: number
     archived?: number
   }
-  permission?: PermissionRuleset
-  revert?: {
-    messageID: string
-    partID?: string
-    snapshot?: string
-    diff?: string
+  title?: string
+  subpath?: RelativePath
+  metadata?: SessionMetadata
+  permissions?: PermissionRuleset
+  revert?: SessionRevert
+  location: LocationPublicRef
+}
+
+export type SessionMessageAgentSelected = {
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  type: "agent-switched"
+  agent: AgentId
+  previous?: AgentId
+}
+
+export type SessionMessageAssistant = {
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+    firstToken?: number
+    streamed?: number
+    completed?: number
+  }
+  type: "assistant"
+  agent: AgentId
+  model: ModelRef
+  content: Array<
+    SessionMessageAssistantText | SessionMessageAssistantReasoning | SessionMessageAssistantTool
+  >
+  snapshot?: {
+    start?: SnapshotId
+    end?: SnapshotId
+    files?: Array<RelativePath>
+  }
+  finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
+  rawFinish?: string
+  native?: SessionMessageNative
+  cost?: MoneyUsd
+  tokens?: TokenUsageInfo
+  error?: SessionStructuredError
+  retry?: SessionMessageAssistantRetry
+}
+
+export type SessionMessageAssistantReasoning = {
+  type: "reasoning"
+  text: string
+  native?: SessionMessageNative
+  time?: {
+    created: number
+    completed?: number
   }
 }
 
-export type SnapshotFileDiff = {
-  file?: string
-  patch?: string
-  additions: number
-  deletions: number
-  status?: "added" | "deleted" | "modified"
+export type SessionMessageAssistantRetry = {
+  attempt: number
+  at: number
+  error: SessionStructuredError
 }
 
-export type SnapshotPart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "snapshot"
-  snapshot: string
-}
-
-export type StepFinishPart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "step-finish"
-  reason: string
-  snapshot?: string
-  cost: number
-  tokens: {
-    total?: number
-    input: number
-    output: number
-    reasoning: number
-    cache: {
-      read: number
-      write: number
-    }
-  }
-}
-
-export type StepStartPart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "step-start"
-  snapshot?: string
-}
-
-export type StructuredOutputError = {
-  name: "StructuredOutputError"
-  data: {
-    message: string
-    retries: number
-  }
-}
-
-export type SubtaskPart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "subtask"
-  prompt: string
-  description: string
-  agent: string
-  model?: {
-    providerID: string
-    modelID: string
-  }
-  command?: string
-}
-
-export type SymbolSource = {
-  text: FilePartSourceText
-  type: "symbol"
-  path: string
-  range: Range
-  name: string
-  kind: number
-}
-
-export type TextPart = {
-  id: string
-  sessionID: string
-  messageID: string
+export type SessionMessageAssistantText = {
   type: "text"
   text: string
-  synthetic?: boolean
-  ignored?: boolean
-  time?: {
-    start: number
-    end?: number
-  }
-  metadata?: {
-    [key: string]: unknown
-  }
+  native?: SessionMessageNative
 }
 
-export type ToolPart = {
-  id: string
-  sessionID: string
-  messageID: string
+export type SessionMessageAssistantTool = {
   type: "tool"
-  callID: string
-  tool: string
-  state: ToolState
-  metadata?: {
-    [key: string]: unknown
+  id: string
+  name: string
+  executed?: boolean
+  native?: SessionMessageNative
+  state:
+    | SessionMessageToolStateStreaming
+    | SessionMessageToolStateRunning
+    | SessionMessageToolStateCompleted
+    | SessionMessageToolStateError
+  time: {
+    created: number
+    ran?: number
+    completed?: number
   }
 }
 
-export type ToolState = ToolStatePending | ToolStateRunning | ToolStateCompleted | ToolStateError
+export type SessionMessageCompaction =
+  | SessionMessageCompactionRunning
+  | SessionMessageCompactionCompleted
+  | SessionMessageCompactionFailed
 
-export type ToolStateCompleted = {
+export type SessionMessageCompactionCompleted = {
+  type: "compaction"
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  status: "completed"
+  reason: "auto" | "manual"
+  model?: ModelRef
+  native?: SessionMessageNative
+  summary: string
+  cost?: MoneyUsd
+  tokens?: TokenUsageInfo
+}
+
+export type SessionMessageCompactionFailed = {
+  type: "compaction"
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  status: "failed"
+  reason: "auto" | "manual"
+  error: SessionStructuredError
+  cost?: MoneyUsd
+  tokens?: TokenUsageInfo
+}
+
+export type SessionMessageCompactionRunning = {
+  type: "compaction"
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  status: "running"
+  reason: "auto" | "manual"
+  summary: string
+}
+
+export type SessionMessageId = string
+
+export type SessionMessageIdle = {
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  type: "idle"
+  outcome: "succeeded" | "failed" | "interrupted"
+  error?: SessionStructuredError
+}
+
+export type SessionMessageInfo =
+  | SessionMessageAgentSelected
+  | SessionMessageModelSelected
+  | SessionMessageLocationSwitched
+  | SessionMessageUser
+  | SessionMessageSynthetic
+  | SessionMessageSystem
+  | SessionMessageSkill
+  | SessionMessageShell
+  | SessionMessageAssistant
+  | SessionMessageCompaction
+  | SessionMessageIdle
+
+export type SessionMessageLocationSwitched = {
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  type: "location-switched"
+  projectID?: ProjectId
+  subpath?: RelativePath
+  location: LocationPublicRef
+  previous?:
+    | {
+        location: LocationPublicRef
+        projectID?: ProjectId
+        subpath?: RelativePath
+      }
+    | unknown
+}
+
+export type SessionMessageModelSelected = {
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  type: "model-switched"
+  model: ModelRef
+  previous?: ModelRef
+}
+
+export type SessionMessageNative = {
+  [key: string]: unknown
+}
+
+export type SessionMessageShell = {
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+    completed?: number
+  }
+  type: "shell"
+  shellID: ShellId
+  command: string
+  status: "running" | "exited" | "timeout" | "killed"
+  exit?: number | "Infinity" | "-Infinity" | "NaN"
+  output?: {
+    output: string
+    cursor: number
+    size: number
+    truncated: boolean
+  }
+}
+
+export type SessionMessageSkill = {
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  type: "skill"
+  skill: SkillId
+  name: SkillName2
+  text: string
+}
+
+export type SessionMessageSynthetic = {
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  text: string
+  description?: string
+  type: "synthetic"
+}
+
+export type SessionMessageSystem = {
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  type: "system"
+  text: string
+  description?: string
+}
+
+export type SessionMessageToolStateCompleted = {
   status: "completed"
   input: {
     [key: string]: unknown
   }
-  output: string
-  title: string
-  metadata: {
+  content: Array<ToolContent>
+  metadata?: {
     [key: string]: unknown
   }
-  time: {
-    start: number
-    end: number
-    compacted?: number
-  }
-  attachments?: Array<FilePart>
 }
 
-export type ToolStateError = {
+export type SessionMessageToolStateError = {
   status: "error"
   input: {
     [key: string]: unknown
   }
-  error: string
+  error: SessionStructuredError
+  content?: Array<ToolContent>
   metadata?: {
     [key: string]: unknown
   }
-  time: {
-    start: number
-    end: number
-  }
 }
 
-export type ToolStatePending = {
-  status: "pending"
-  input: {
-    [key: string]: unknown
-  }
-  raw: string
-}
-
-export type ToolStateRunning = {
+export type SessionMessageToolStateRunning = {
   status: "running"
   input: {
     [key: string]: unknown
   }
-  title?: string
+  metadata: {
+    [key: string]: unknown
+  }
+}
+
+export type SessionMessageToolStateStreaming = {
+  status: "streaming"
+  input: string
+}
+
+export type SessionMessageUser = {
+  id: SessionMessageId
   metadata?: {
     [key: string]: unknown
   }
   time: {
-    start: number
-  }
-}
-
-export type UnknownError = {
-  name: "UnknownError"
-  data: {
-    message: string
-    ref?: string
-  }
-}
-
-export type UserMessage = {
-  id: string
-  sessionID: string
-  role: "user"
-  time: {
     created: number
   }
-  format?: OutputFormat
-  summary?: {
-    title?: string
-    body?: string
-    diffs: Array<SnapshotFileDiff>
+  text: string
+  files?: Array<PromptFileAttachment>
+  agents?: Array<PromptAgentAttachment>
+  skills?: Array<PromptSkillAttachment>
+  type: "user"
+}
+
+export type SessionMetadata = {
+  [key: string]: unknown
+}
+
+export type SessionRevert = {
+  messageID: SessionMessageId
+  partID?: string
+  snapshot?: SnapshotId
+  files?: Array<FileDiffInfo>
+}
+
+export type SessionStructuredError = {
+  type: string
+  message: string
+  status?: number
+  response?: {
+    body: string
   }
-  agent: string
-  model: {
-    providerID: string
-    modelID: string
-    variant?: string
+  retryAfterMs?: number
+}
+
+export type ShellId = string
+
+export type SkillId = string
+
+export type SkillName2 = string
+
+export type SnapshotId = string
+
+export type TokenUsageInfo = {
+  input: number
+  output: number
+  reasoning: number
+  cache: {
+    read: number
+    write: number
   }
-  system?: string
-  tools?: {
-    [key: string]: boolean
-  }
+}
+
+export type ToolContent = ToolTextContent | ToolFileContent
+
+export type ToolFileContent = {
+  type: "file"
+  uri: string
+  mime: string
+  name?: string | unknown
+}
+
+export type ToolTextContent = {
+  type: "text"
+  text: string
 }
 
 export type GuardrailConnectionInputWritable = {

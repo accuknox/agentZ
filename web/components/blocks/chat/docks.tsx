@@ -8,30 +8,17 @@ import {
   MessageCircleQuestionIcon,
   PencilIcon,
   ChevronRightIcon,
-  HammerIcon,
-  PencilRulerIcon,
   Redo2Icon,
-  CircleAlert,
 } from "lucide-react"
 import { cn } from "@/lib/utils"
-import { createAgentOpencodeClient } from "@/lib/opencode/client"
-import { MessageResponse } from "@/components/ai-elements/message"
 import { Button } from "@/components/ui/button"
-import { CopyButton } from "@/components/interior/copy-button"
 import { FieldSet, FieldLegend } from "@/components/ui/field"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
-import { Spinner } from "@/components/ui/spinner"
 import { Textarea } from "@/components/ui/textarea"
-import type {
-  PermissionRequest,
-  QuestionAnswer,
-  QuestionRequest,
-  Session,
-  Todo,
-} from "@opencode-ai/sdk/v2"
-import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query"
+import type { FormInfo, PermissionRequest, SessionFormReplyInput } from "@opencode/client"
+import type { Todo } from "./timeline"
+import { useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
-import { Alert, AlertDescription } from "@/components/ui/alert"
 import { sessionInfoQueryOptions } from "./use-opencode-chat"
 
 const CUSTOM_ANSWER_KEY = "__custom__"
@@ -43,96 +30,6 @@ type QuestionDraft = {
   answers: Record<number, string[]>
   custom: Record<number, string>
   tab: number
-}
-
-export function PlanDock({
-  agentName,
-  workspaceId,
-  session,
-  request,
-  pending,
-  onSubmit,
-}: {
-  agentName: string
-  workspaceId: string
-  session: Session
-  request: QuestionRequest
-  pending: boolean
-  onSubmit: (answers: QuestionAnswer[]) => void
-}) {
-  // OpenCode's Session.plan names coding-worktree plans from session metadata.
-  // Each approval request gets a fresh read, including after plan revisions.
-  const path = `.opencode/plans/${session.time.created}-${session.slug}.md`
-  const plan = useQuery(
-    queryOptions({
-      queryKey: ["opencode-plan", workspaceId, agentName, session.directory, path, request.id],
-      queryFn: async ({ signal }) => {
-        const client = await createAgentOpencodeClient(agentName, workspaceId)
-        const { data } = await client.file.read(
-          { directory: session.directory, path },
-          { signal, throwOnError: true }
-        )
-        if (!data.content.trim()) throw new Error("The plan file is empty or missing.")
-        return data.content
-      },
-      refetchOnWindowFocus: false,
-      retry: false,
-    })
-  )
-
-  return (
-    <section aria-label="Plan review" className="overflow-hidden rounded-xl border bg-card">
-      <div className="flex items-center justify-between gap-3 border-b px-4 py-3">
-        <h3 className="flex items-center gap-2 text-sm font-medium">
-          <PencilRulerIcon className="size-4 text-muted-foreground" />
-          Review plan
-        </h3>
-        {plan.data ? <CopyButton content={plan.data} label="Copy plan" /> : null}
-      </div>
-      <div
-        aria-label="Plan content"
-        className="max-h-[min(24rem,45svh)] overflow-auto overscroll-contain px-4 py-4 sm:px-5"
-        role="region"
-        tabIndex={0}
-      >
-        {plan.isPending ? (
-          <div className="flex items-center gap-2 text-sm text-muted-foreground" role="status">
-            <Spinner className="size-4" />
-            Loading plan...
-          </div>
-        ) : plan.isError ? (
-          <Alert variant="destructive">
-            <CircleAlert aria-hidden="true" />
-            <AlertDescription>Could not load the plan.</AlertDescription>
-            <Button
-              disabled={plan.isFetching}
-              onClick={() => void plan.refetch()}
-              size="sm"
-              variant="outline"
-            >
-              Retry
-            </Button>
-          </Alert>
-        ) : (
-          <MessageResponse mode="static">{plan.data}</MessageResponse>
-        )}
-      </div>
-      <div className="flex flex-wrap items-center justify-end gap-2 border-t px-4 py-3">
-        <Button disabled={pending} onClick={() => onSubmit([["No"]])} size="sm" variant="ghost">
-          Keep planning
-        </Button>
-        <LoadingButton
-          pending={pending}
-          disabled={pending || plan.isFetching || plan.isError || !plan.data}
-          onClick={() => onSubmit([["Yes"]])}
-          size="sm"
-        >
-          <HammerIcon />
-          Implement plan
-        </LoadingButton>
-      </div>
-    </section>
-  )
 }
 
 export function QuestionDock({
@@ -148,9 +45,9 @@ export function QuestionDock({
   workspaceId: string
   userID: string
   onReject: () => Promise<void>
-  onSubmit: (answers: QuestionAnswer[]) => Promise<void>
+  onSubmit: (answer: SessionFormReplyInput["answer"]) => Promise<void>
   pending: boolean
-  request: QuestionRequest
+  request: FormInfo
 }) {
   const queryClient = useQueryClient()
   const draftKey = useMemo(
@@ -166,7 +63,21 @@ export function QuestionDock({
   const customOption = useRef<HTMLInputElement>(null)
   const customText = useRef<HTMLTextAreaElement>(null)
   const id = useId()
-  const { questions } = request
+  // The question tool asks through a form with one choice field per question.
+  const questions = request.fields.flatMap((field) =>
+    field.type === "string" || field.type === "multiselect"
+      ? [
+          {
+            key: field.key,
+            header: field.title ?? "",
+            question: field.description ?? field.title ?? "",
+            options: field.options ?? [],
+            multiple: field.type === "multiselect",
+            custom: field.custom,
+          },
+        ]
+      : []
+  )
   const tab = Math.min(entry.tab, questions.length - 1)
   const question = questions[tab]
   const selected = entry.answers[tab] ?? []
@@ -206,7 +117,14 @@ export function QuestionDock({
       return
     }
     try {
-      await onSubmit(answers)
+      await onSubmit(
+        Object.fromEntries(
+          questions.map((item, index) => [
+            item.key,
+            item.multiple ? (answers[index] ?? []) : (answers[index]?.[0] ?? ""),
+          ])
+        )
+      )
       replied.current = true
       queryClient.removeQueries({ queryKey: draftKey, exact: true })
     } catch {
@@ -226,7 +144,7 @@ export function QuestionDock({
   if (!question) return null
   const options =
     question.custom !== false
-      ? [...question.options, { label: CUSTOM_ANSWER_KEY, description: "" }]
+      ? [...question.options, { value: CUSTOM_ANSWER_KEY, label: "", description: "" }]
       : question.options
   const select = (value: string) => {
     if (pending) return
@@ -274,7 +192,7 @@ export function QuestionDock({
           const option = options.find((_, index) => index < 9 && event.key === `${index + 1}`)
           if (option) {
             event.preventDefault()
-            select(option.label)
+            select(option.value)
           }
         }}
       >
@@ -335,11 +253,11 @@ export function QuestionDock({
               className="min-w-0 space-y-1"
             >
               {options.map((option, index) => {
-                const custom = option.label === CUSTOM_ANSWER_KEY
-                const checked = selected.includes(option.label)
+                const custom = option.value === CUSTOM_ANSWER_KEY
+                const checked = selected.includes(option.value)
                 return (
                   <div
-                    key={`${tab}:${option.label}`}
+                    key={`${tab}:${option.value}`}
                     className={cn(
                       "rounded-lg transition-colors has-focus-visible:ring-1 has-focus-visible:ring-primary/30 has-focus-visible:ring-inset",
                       checked ? "bg-primary/5" : "hover:bg-muted/50",
@@ -357,9 +275,9 @@ export function QuestionDock({
                         name={`${id}-${tab}`}
                         type={question.multiple ? "checkbox" : "radio"}
                         checked={checked}
-                        onChange={() => select(option.label)}
+                        onChange={() => select(option.value)}
                         ref={custom ? customOption : undefined}
-                        value={option.label}
+                        value={option.value}
                       />
                       <span className="min-w-0 flex-1">
                         <span className={cn("block text-sm", checked && "font-medium")}>
@@ -458,61 +376,19 @@ export function QuestionDock({
   )
 }
 
-function permissionTitle(request: PermissionRequest): string {
-  switch (request.permission) {
-    case "edit":
-      return "Edit files"
-    case "read":
-      return "Read files"
-    case "glob":
-      return "Match files"
-    case "grep":
-      return "Search file contents"
-    case "list":
-      return "List directory contents"
-    case "task":
-      return "Spawn subagent task"
-    case "webfetch":
-      return "Fetch web page"
-    case "websearch":
-      return "Search the web"
-    case "external_directory":
-      return "Access external directory"
-    case "doom_loop":
-      return "Continue after repeated failures"
-    default:
-      return `Call tool ${request.permission}`
-  }
-}
-
-function permissionDescription(request: PermissionRequest): string {
-  const meta = request.metadata ?? {}
-  switch (request.permission) {
-    case "edit":
-      return typeof meta.filepath === "string" ? `Target: ${meta.filepath}` : "Modify files"
-    case "read":
-      return typeof meta.filepath === "string" ? `Path: ${meta.filepath}` : "Read a file"
-    case "glob":
-      return request.patterns[0] ? `Pattern: ${request.patterns[0]}` : "Match files by glob"
-    case "grep":
-      return request.patterns[0] ? `Pattern: ${request.patterns[0]}` : "Search file contents"
-    case "list":
-      return request.patterns[0] ? `Path: ${request.patterns[0]}` : "List directory contents"
-    case "task":
-      return typeof meta.description === "string" ? meta.description : "Delegate work to a subagent"
-    case "webfetch":
-      return request.patterns[0] ? `URL: ${request.patterns[0]}` : "Fetch a web page"
-    case "websearch":
-      return request.patterns[0] ? `Query: ${request.patterns[0]}` : "Search the web"
-    case "external_directory":
-      return request.patterns[0]
-        ? `Pattern: ${request.patterns[0]}`
-        : "Access a directory outside the workspace"
-    case "doom_loop":
-      return "Keep the run going despite repeated failures"
-    default:
-      return `Permission: ${request.permission}`
-  }
+const permissions: Record<string, { title: string; description: string }> = {
+  edit: { title: "Edit files", description: "Modify files" },
+  read: { title: "Read files", description: "Read a file" },
+  glob: { title: "Match files", description: "Match files by glob" },
+  grep: { title: "Search file contents", description: "Search file contents" },
+  shell: { title: "Run a command", description: "Run a shell command" },
+  subagent: { title: "Start a sub-agent", description: "Delegate work to a sub-agent" },
+  webfetch: { title: "Fetch web page", description: "Fetch a web page" },
+  websearch: { title: "Search the web", description: "Search the web" },
+  external_directory: {
+    title: "Access external directory",
+    description: "Access a directory outside the workspace",
+  },
 }
 
 export type PermissionDecision = "always" | "once" | "reject"
@@ -539,14 +415,20 @@ export function PermissionDock({
       <div className="py-3">
         <div className="flex flex-col gap-4">
           <div className="flex flex-col gap-1">
-            <div className="text-sm font-medium text-foreground">{permissionTitle(request)}</div>
-            <div className="text-sm text-muted-foreground">{permissionDescription(request)}</div>
+            <div className="text-sm font-medium text-foreground">
+              {permissions[request.action]?.title ?? `Call tool ${request.action}`}
+            </div>
+            <div className="text-sm text-muted-foreground">
+              {request.message ??
+                permissions[request.action]?.description ??
+                `Permission: ${request.action}`}
+            </div>
           </div>
-          {request.patterns.length > 0 ? (
+          {request.resources.some((resource) => resource !== "*") ? (
             <FieldSet>
-              <FieldLegend>Patterns</FieldLegend>
+              <FieldLegend>Resources</FieldLegend>
               <div className="flex flex-col gap-1">
-                {request.patterns.map((pattern) => (
+                {request.resources.map((pattern) => (
                   <code
                     className="w-fit max-w-full rounded border-border bg-muted/40 px-1.5 py-0.5 font-mono text-xs wrap-break-word"
                     key={pattern}

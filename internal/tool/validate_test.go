@@ -32,7 +32,7 @@ func TestValidate(t *testing.T) {
 	}
 	cases := []invalidToolCase{
 		{"name", func(t *agentzv1alpha1.AgentTool) { t.Name = "../tool" }},
-		{"builtin", func(t *agentzv1alpha1.AgentTool) { t.Name = "bash" }},
+		{"builtin", func(t *agentzv1alpha1.AgentTool) { t.Name = "shell" }},
 		{"platform", func(t *agentzv1alpha1.AgentTool) { t.Name = "memory" }},
 		{"MCP", func(t *agentzv1alpha1.AgentTool) { t.Name = "gateway_future_tool" }},
 		{"blank description", func(t *agentzv1alpha1.AgentTool) { t.Description = " " }},

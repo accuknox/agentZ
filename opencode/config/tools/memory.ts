@@ -1,28 +1,29 @@
-import { tool } from "@opencode-ai/plugin"
+import type { Info } from "@opencode/plugin/promise/tool"
+import { z } from "zod"
 
 import { memory } from "../lib/memory"
 
-const target = tool.schema
+const target = z
   .enum(["profile", "memory"])
   .describe('Use "profile" for user facts and "memory" for project or environment facts.')
-const action = tool.schema.enum(["list", "add", "replace", "remove"])
-const text = tool.schema
+const action = z.enum(["list", "add", "replace", "remove"])
+const text = z
   .string()
   .min(1)
   .refine((value) => value.trim().length > 0, "value cannot be blank")
 const content = text.describe("Fact to add or replacement fact.")
 const oldText = text.describe("Unique substring of the entry to replace or remove.")
 
-const request = tool.schema.discriminatedUnion("action", [
-  tool.schema.object({ target, action: tool.schema.literal("list") }),
-  tool.schema.object({ target, action: tool.schema.literal("add"), content }),
-  tool.schema.object({
+const request = z.discriminatedUnion("action", [
+  z.object({ target, action: z.literal("list") }),
+  z.object({ target, action: z.literal("add"), content }),
+  z.object({
     target,
-    action: tool.schema.literal("replace"),
+    action: z.literal("replace"),
     content,
     old_text: oldText,
   }),
-  tool.schema.object({ target, action: tool.schema.literal("remove"), old_text: oldText }),
+  z.object({ target, action: z.literal("remove"), old_text: oldText }),
 ])
 
 const description = `
@@ -41,40 +42,63 @@ HOW: exact duplicate adds are no-ops. Replace and remove require a substring mat
 Memory is frozen when a session starts. Writes are durable immediately and appear in new sessions only.
 `.trim()
 
-export default tool({
+const input = z.object({
+  target,
+  action,
+  content: content.optional(),
+  old_text: oldText.optional(),
+})
+
+export default {
+  name: "memory",
   description,
-  args: {
-    target,
-    action,
-    content: content.optional(),
-    old_text: oldText.optional(),
-  },
+  input,
+  options: { codemode: false },
   async execute(args, context) {
     const parsed = request.safeParse(args)
     if (!parsed.success) {
-      throw new Error(`invalid memory request: ${tool.schema.prettifyError(parsed.error)}`)
+      throw new Error(`invalid memory request: ${z.prettifyError(parsed.error)}`)
     }
-    const input = parsed.data
-    context.metadata({
-      title: `${input.action} ${input.target}`,
-      metadata: { action: input.action, target: input.target },
+    const operation = parsed.data
+    await context.progress({
+      title: `${operation.action} ${operation.target}`,
+      action: operation.action,
+      target: operation.target,
     })
 
-    switch (input.action) {
+    switch (operation.action) {
       case "list":
-        return JSON.stringify(await memory.list(input.target))
+        return { content: JSON.stringify(await memory.list(operation.target)) }
       case "add": {
-        const result = await memory.change(input.target, [input])
-        return JSON.stringify({ changed: result.changed, used: result.used, limit: result.limit })
+        const result = await memory.change(operation.target, [operation])
+        return {
+          content: JSON.stringify({
+            changed: result.changed,
+            used: result.used,
+            limit: result.limit,
+          }),
+        }
       }
       case "replace": {
-        const result = await memory.change(input.target, [input])
-        return JSON.stringify({ changed: result.changed, used: result.used, limit: result.limit })
+        const result = await memory.change(operation.target, [operation])
+        return {
+          content: JSON.stringify({
+            changed: result.changed,
+            used: result.used,
+            limit: result.limit,
+          }),
+        }
       }
       case "remove": {
-        const result = await memory.change(input.target, [input])
-        return JSON.stringify({ changed: result.changed, used: result.used, limit: result.limit })
+        const result = await memory.change(operation.target, [operation])
+        return {
+          content: JSON.stringify({
+            changed: result.changed,
+            used: result.used,
+            limit: result.limit,
+          }),
+        }
       }
     }
   },
-})
+} satisfies Info<typeof input>

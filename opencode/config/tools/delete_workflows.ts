@@ -1,13 +1,15 @@
-import { tool } from "@opencode-ai/plugin"
+import type { Plugin } from "@opencode/plugin"
+import type { Info } from "@opencode/plugin/promise/tool"
+import { z } from "zod"
 
-import { deleteWorkflows, type DeleteWorkflowsRequest } from "../lib/gateway"
-import { zError } from "../lib/gateway"
+import { deleteWorkflows, type DeleteWorkflowsRequest, zError } from "../lib/gateway"
+import { ask } from "../lib/permission"
 import { workflowAgentName, workflowErrorOutput } from "../lib/workflow"
 
-const deleteWorkflowsArgs = {
-  workflow_names: tool.schema
+const input = z.object({
+  workflow_names: z
     .array(
-      tool.schema
+      z
         .string()
         .min(1)
         .max(32)
@@ -15,14 +17,14 @@ const deleteWorkflowsArgs = {
     )
     .min(1)
     .describe("Exact saved workflow names to delete. Multiple names are allowed."),
-  confirmed: tool.schema
+  confirmed: z
     .boolean()
     .default(false)
     .describe(
       "Set to true only when the user explicitly asked to delete these workflows in the current conversation. " +
         "Leave false to surface a confirmation prompt before deletion."
     ),
-}
+})
 
 const description = `
 Delete one or more workflows.
@@ -41,87 +43,87 @@ The user says "delete the repo-triage and incident-intake workflows". Call delet
 - confirmed: true
 `.trim()
 
-type DeleteWorkflowsToolInput = {
-  workflow_names: DeleteWorkflowsRequest["workflow_names"]
-  confirmed: boolean
-}
+export default (ctx: Plugin.Context) =>
+  ({
+    name: "delete_workflows",
+    description,
+    input,
+    options: { codemode: false },
+    async execute(args, context) {
+      const agentName = workflowAgentName()
+      if (!agentName) {
+        await context.progress({
+          title: "Workflow deletion unavailable",
+          reason: "missing_agent_name",
+        })
+        return {
+          content:
+            "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before using delete_workflows.",
+        }
+      }
 
-export default tool({
-  description,
-  args: deleteWorkflowsArgs,
-  async execute(args: DeleteWorkflowsToolInput, context) {
-    const agentName = workflowAgentName()
-    if (!agentName) {
-      context.metadata({
-        title: "Workflow deletion unavailable",
-        metadata: { reason: "missing_agent_name" },
-      })
-      return "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before using delete_workflows."
-    }
+      const workflowNames = Array.from(new Set(args.workflow_names))
 
-    const workflowNames = Array.from(new Set(args.workflow_names))
-
-    context.metadata({
-      title: `Delete workflows for ${agentName}`,
-      metadata: {
+      await context.progress({
+        title: `Delete workflows for ${agentName}`,
         agent_name: agentName,
         workflow_names: workflowNames,
-      },
-    })
-
-    if (!args.confirmed) {
-      await context.ask({
-        permission: "delete_workflows",
-        patterns: workflowNames,
-        always: [],
-        metadata: {
-          agent_name: agentName,
-          workflow_names: workflowNames,
-        },
       })
-    }
 
-    const body = {
-      workflow_names: workflowNames,
-    } satisfies DeleteWorkflowsRequest
+      if (!args.confirmed) {
+        await ask(ctx, context, {
+          action: "delete_workflows",
+          resources: workflowNames,
+          save: [],
+          metadata: {
+            agent_name: agentName,
+            workflow_names: workflowNames,
+          },
+        })
+      }
 
-    const result = await deleteWorkflows({
-      path: {
-        agentName,
-      },
-      body,
-      throwOnError: false,
-    })
-    if (!result.error) {
-      context.metadata({
-        title: "Workflows deleted",
-        metadata: {
+      const body = {
+        workflow_names: workflowNames,
+      } satisfies DeleteWorkflowsRequest
+
+      const result = await deleteWorkflows({
+        path: {
+          agentName,
+        },
+        body,
+        throwOnError: false,
+      })
+      if (!result.error) {
+        await context.progress({
+          title: "Workflows deleted",
           agent_name: agentName,
           workflow_names: workflowNames,
           deleted_count: workflowNames.length,
-        },
-      })
-      return `Deleted workflows ${workflowNames.map((name) => `"${name}"`).join(", ")} for agent ${agentName}.`
-    }
+        })
+        return {
+          content: `Deleted workflows ${workflowNames.map((name) => `"${name}"`).join(", ")} for agent ${agentName}.`,
+        }
+      }
 
-    const error = zError.safeParse(result.error)
-    if (!error.success) {
-      context.metadata({
+      const error = zError.safeParse(result.error)
+      if (!error.success) {
+        await context.progress({
+          title: "Workflow deletion failed",
+          agent_name: agentName,
+          reason: "unexpected_error",
+        })
+        return {
+          content: `Workflow deletion failed for agent ${agentName}, and the service returned an unexpected error shape.`,
+        }
+      }
+
+      await context.progress({
         title: "Workflow deletion failed",
-        metadata: { agent_name: agentName, reason: "unexpected_error" },
-      })
-      return `Workflow deletion failed for agent ${agentName}, and the service returned an unexpected error shape.`
-    }
-
-    context.metadata({
-      title: "Workflow deletion failed",
-      metadata: {
         agent_name: agentName,
         workflow_names: workflowNames,
         code: error.data.code,
         errors: error.data.errors ?? [],
-      },
-    })
-    return workflowErrorOutput(error.data)
-  },
-})
+      })
+      return { content: workflowErrorOutput(error.data) }
+    },
+  }) satisfies Info<typeof input>

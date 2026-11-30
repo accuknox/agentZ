@@ -7331,10 +7331,9 @@ components:
     ChatBackground:
       type: object
       additionalProperties: false
-      required: [message_id, part_id, completed, error]
+      required: [message_id, completed, error]
       properties:
         message_id: {type: string}
-        part_id: {type: string}
         completed: {type: boolean}
         outcome: {type: string, enum: [quiet, update, failed, canceled]}
         error: {type: string}
@@ -10091,17 +10090,10 @@ components:
       required: [session_id, session, messages]
       properties:
         session_id: {type: string}
-        session: {$ref: 'https://raw.githubusercontent.com/anomalyco/opencode/a3647eb025c7615159d417dcc49fc39fdaeba65b/packages/sdk/openapi.json#/components/schemas/Session'}
+        session: {$ref: 'https://raw.githubusercontent.com/anomalyco/opencode/5b287daab0190091d5b88c9b2397d5def38cdef7/packages/protocol/openapi.json#/components/schemas/Session.Info'}
         messages:
           type: array
-          items:
-            type: object
-            required: [info, parts]
-            properties:
-              info: {$ref: 'https://raw.githubusercontent.com/anomalyco/opencode/a3647eb025c7615159d417dcc49fc39fdaeba65b/packages/sdk/openapi.json#/components/schemas/Message'}
-              parts:
-                type: array
-                items: {$ref: 'https://raw.githubusercontent.com/anomalyco/opencode/a3647eb025c7615159d417dcc49fc39fdaeba65b/packages/sdk/openapi.json#/components/schemas/Part'}
+          items: {$ref: 'https://raw.githubusercontent.com/anomalyco/opencode/5b287daab0190091d5b88c9b2397d5def38cdef7/packages/protocol/openapi.json#/components/schemas/Session.Message.Info'}
     EvaluationReferences:
       type: object
       required: [tokens, tool_calls]

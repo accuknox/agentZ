@@ -18,6 +18,7 @@ package agent
 
 import (
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -148,6 +149,30 @@ func (r *Reconciler) reconcileImmutableSkillsBucketSecret(ctx context.Context, a
 	)
 	if err != nil {
 		return fmt.Errorf("create or patch immutable skills bucket secret: %w", err)
+	}
+	return nil
+}
+
+// reconcileOpenCodeSecret keeps an existing password so that the running pod
+// and the gateway never disagree.
+func (r *Reconciler) reconcileOpenCodeSecret(ctx context.Context, agt *agentzv1alpha1.Agent) error {
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      agt.Name + agentzv1alpha1.OpenCodeSecretSuffix,
+			Namespace: agt.Namespace,
+		},
+	}
+	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, secret, func() error {
+		if secret.ResourceVersion != "" && !metav1.IsControlledBy(secret, agt) {
+			return fmt.Errorf("secret %q already exists and is not controlled by this Agent", secret.Name)
+		}
+		if len(secret.Data[agentzv1alpha1.OpenCodePasswordKey]) == 0 {
+			secret.Data = map[string][]byte{agentzv1alpha1.OpenCodePasswordKey: []byte(rand.Text())}
+		}
+		return ctrl.SetControllerReference(agt, secret, r.Scheme)
+	})
+	if err != nil {
+		return fmt.Errorf("reconcile opencode credential: %w", err)
 	}
 	return nil
 }
@@ -637,13 +662,16 @@ func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, m
 	telemetryEndpoint := strings.TrimPrefix(agt.Spec.Telemetry.TraceEndpoint, "https://")
 	telemetryEndpoint = strings.TrimPrefix(telemetryEndpoint, "http://")
 
-	var forced []corev1.EnvVar
-	if envCfg.WorkspaceType == agentzv1alpha1.WorkspaceTypeCoding {
-		// OpenCode registers native plan approval only for the CLI client.
-		forced = append(forced,
-			corev1.EnvVar{Name: "OPENCODE_EXPERIMENTAL_PLAN_MODE", Value: "true"},
-			corev1.EnvVar{Name: "OPENCODE_CLIENT", Value: "cli"},
-		)
+	forced := []corev1.EnvVar{
+		// Pinned so that a build channel change cannot start the Agent on an empty database.
+		{Name: "OPENCODE_DB", Value: "opencode.db"},
+		{
+			Name: "OPENCODE_PASSWORD",
+			ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+				LocalObjectReference: corev1.LocalObjectReference{Name: agt.Name + agentzv1alpha1.OpenCodeSecretSuffix},
+				Key:                  agentzv1alpha1.OpenCodePasswordKey,
+			}},
+		},
 	}
 	noProxy := r.agentNoProxyHosts(agt)
 	if mountConfig {
@@ -666,7 +694,6 @@ func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, m
 		corev1.EnvVar{Name: "REQUESTS_CA_BUNDLE", Value: r.Config.AgentCABundlePath},
 		corev1.EnvVar{Name: "CURL_CA_BUNDLE", Value: r.Config.AgentCABundlePath},
 		corev1.EnvVar{Name: "NODE_EXTRA_CA_CERTS", Value: r.Config.AgentCABundlePath},
-		corev1.EnvVar{Name: "OPENCODE_DISABLE_SHARE", Value: "1"},
 		corev1.EnvVar{
 			Name:  "AGENTZ_IMMUTABLE_SKILLS_PATH",
 			Value: opencodeImmutableSkillsPath,

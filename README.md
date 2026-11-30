@@ -75,12 +75,17 @@ packages your agents have access to.
 There are dozens of AI agents out there. We did not want to reinvent our own. We believe
 meta-harness is the right way to go.
 
-The Gateway's OpenCode API is interoperable with the OpenCode TUI client. You can connect to the
-agent using:
+The Gateway's OpenCode API is interoperable with the OpenCode v2 client. Create an OpenCode API key
+for the agent, then point the client at the agent's gateway URL. OpenCode sends the key as its
+server password:
 
 ```
-opencode attach https://agentzharness.ai/api/opencode/{AGENT_NAME}/
+export OPENCODE_PASSWORD={API_KEY}
+opencode --server https://agentzharness.ai/api/opencode/{AGENT_NAME}
+opencode run --server https://agentzharness.ai/api/opencode/{AGENT_NAME} "Summarize the open tasks"
 ```
+
+Conversations run in the agent's home directory, whatever directory you start the client in.
 
 ## Open-Source Projects
 

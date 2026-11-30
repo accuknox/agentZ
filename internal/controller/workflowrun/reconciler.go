@@ -23,7 +23,6 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
-	"slices"
 	"strings"
 	"text/template"
 	"time"
@@ -70,7 +69,7 @@ type promptTemplateData struct {
 // Reconciler reconciles a WorkflowRun object.
 type Reconciler struct {
 	client.Client
-	GatewayClient   *gatewayapi.ClientWithResponses
+	GatewayClient   gatewayapi.ClientWithResponsesInterface
 	OrphanRetention time.Duration
 	TokenPath       string
 }
@@ -105,11 +104,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 				return ctrl.Result{}, err
 			}
 			if run.Status.SessionID != "" {
-				idle, err := r.sessionIdle(ctx, run)
+				settled, err := r.sessionSettled(ctx, run)
 				if err != nil {
 					return ctrl.Result{}, err
 				}
-				if !idle {
+				if !settled {
 					return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 				}
 			}
@@ -294,17 +293,16 @@ func (r *Reconciler) finalizeRun(ctx context.Context, run *agentzv1alpha1.Workfl
 		}
 		// The conversation owns bound execution history; deleting its root removes descendants.
 		if run.Spec.Delivery == nil {
-			resp, err := r.GatewayClient.SessionDeleteWithResponse(
+			resp, err := r.GatewayClient.SessionRemoveWithResponse(
 				ctx,
 				run.Spec.AgentName,
 				run.Status.SessionID,
-				nil,
 				gwreq.RequestEditor(r.TokenPath, run.Namespace),
 			)
 			if err != nil {
 				return fmt.Errorf("delete workflow session: %w", err)
 			}
-			if resp.StatusCode() != http.StatusOK && resp.StatusCode() != http.StatusNotFound {
+			if resp.StatusCode() != http.StatusNoContent && resp.StatusCode() != http.StatusNotFound {
 				return fmt.Errorf(
 					"delete workflow session returned status %d",
 					resp.StatusCode(),
@@ -356,7 +354,7 @@ func (r *Reconciler) reconcilePending(ctx context.Context, run *agentzv1alpha1.W
 }
 
 func (r *Reconciler) reconcileRunning(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (ctrl.Result, error) {
-	done, err := r.sessionIdle(ctx, run)
+	done, err := r.sessionSettled(ctx, run)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("inspect workflow session status: %w", err)
 	}
@@ -364,20 +362,28 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, run *agentzv1alpha1.W
 		return ctrl.Result{RequeueAfter: runRequeueInterval}, nil
 	}
 
-	message, err := r.sessionTerminalMessage(ctx, run)
+	outcome, err := r.sessionOutcome(ctx, run)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("inspect workflow session messages: %w", err)
+		return ctrl.Result{}, fmt.Errorf("inspect workflow session outcome: %w", err)
 	}
-	failed := message != ""
-	if message == "" {
-		// on a fresh agent pod, OpenCode may briefly show no terminal message
-		// while the first async prompt is still starting up.
+	if outcome == nil {
+		// The prompt has not run yet: it may still be starting or have been
+		// lost. Its id makes sending it again safe.
 		starting := run.Status.StartedAt != nil &&
 			time.Since(run.Status.StartedAt.Time) < sessionStartupGrace
 		if starting {
-			return ctrl.Result{RequeueAfter: runRequeueInterval}, nil
+			return ctrl.Result{RequeueAfter: runRequeueInterval}, r.promptRun(ctx, run)
 		}
-		message = "workflow session completed without terminal status update"
+	}
+	failed := outcome != nil && outcome.Outcome != gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded
+	message := "workflow session completed without terminal status update"
+	switch {
+	case failed && outcome.Error != nil && outcome.Error.Status != nil:
+		message = fmt.Sprintf("%s (status %d)", outcome.Error.Message, *outcome.Error.Status)
+	case failed && outcome.Error != nil:
+		message = outcome.Error.Message
+	case failed:
+		message = "workflow session was interrupted"
 	}
 
 	now := metav1.Now()
@@ -407,24 +413,6 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, run *agentzv1alpha1.W
 func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
 	if r.GatewayClient == nil {
 		return fmt.Errorf("gateway client is not configured")
-	}
-
-	permission := gatewayapi.OpencodePermissionRuleset{
-		{
-			Action:     gatewayapi.OpencodePermissionActionDeny,
-			Permission: "question",
-			Pattern:    "*",
-		},
-		{
-			Action:     gatewayapi.OpencodePermissionActionDeny,
-			Permission: "plan_enter",
-			Pattern:    "*",
-		},
-		{
-			Action:     gatewayapi.OpencodePermissionActionDeny,
-			Permission: "plan_exit",
-			Pattern:    "*",
-		},
 	}
 
 	agt := &agentzv1alpha1.Agent{}
@@ -457,26 +445,12 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		)
 	}
 
-	for _, ref := range sandbox.Spec.MCPConnectionRefs {
-		for _, tool := range ref.Tools {
-			if !tool.RequireConsent {
-				continue
-			}
-			permission = append(
-				permission,
-				gatewayapi.OpencodePermissionRule{
-					Action:     gatewayapi.OpencodePermissionActionAllow,
-					Permission: ref.Name + "_" + tool.Name,
-					Pattern:    "*",
-				},
-			)
-		}
-	}
+	permission := sessionPermissions(run, sandbox.Spec.MCPConnectionRefs)
 
-	prompt, err := buildPromptRequest(run)
-	if err != nil {
-		return err
-	}
+	// OpenCode reports a child session's completion into its parent as a
+	// subagent result unless the child is an automation run (ses_aut_ prefix).
+	// A conversation receives its bound run's result through AgentZ instead.
+	id := "ses_aut_" + strings.ReplaceAll(string(run.UID), "-", "")
 	title := "workflowrun/" + run.Namespace + "/" + run.Name
 	// The workflow and run names let the session link back to its run.
 	metadata := map[string]any{
@@ -491,15 +465,26 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		parentID = &run.Spec.Delivery.SessionID
 		metadata["agentz.dev/workflow-uid"] = string(run.UID)
 	}
+	var model *gatewayapi.OpencodeModelRef
+	if run.Spec.Model != nil {
+		model = &gatewayapi.OpencodeModelRef{
+			Id:         run.Spec.Model.ModelID,
+			ProviderID: run.Spec.Model.ProviderID,
+		}
+		if run.Spec.Model.Variant != "" {
+			model.Variant = &run.Spec.Model.Variant
+		}
+	}
 	createResp, err := r.GatewayClient.SessionCreateWithResponse(
 		ctx,
 		run.Spec.AgentName,
-		nil,
 		gatewayapi.SessionCreateJSONRequestBody{
-			ParentID:   parentID,
-			Title:      &title,
-			Permission: &permission,
-			Metadata:   &metadata,
+			Id:          &id,
+			ParentID:    parentID,
+			Title:       &title,
+			Model:       model,
+			Permissions: &permission,
+			Metadata:    &metadata,
 		},
 		gwreq.RequestEditor(r.TokenPath, run.Namespace),
 	)
@@ -510,7 +495,7 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		return fmt.Errorf("create session returned status %d", createResp.StatusCode())
 	}
 
-	sessionID := createResp.JSON200.Id
+	sessionID := createResp.JSON200.Data.Id
 
 	// Persist admission before submitting work. Retrying an ambiguous prompt
 	// response can repeat live tool effects; recovery inspects this same session.
@@ -544,8 +529,8 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		return nil
 	})
 	if err != nil {
-		_, cleanupErr := r.GatewayClient.SessionDeleteWithResponse(
-			ctx, run.Spec.AgentName, sessionID, nil,
+		_, cleanupErr := r.GatewayClient.SessionRemoveWithResponse(
+			ctx, run.Spec.AgentName, sessionID,
 			gwreq.RequestEditor(r.TokenPath, run.Namespace),
 		)
 		if cleanupErr != nil {
@@ -553,18 +538,27 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		}
 		return fmt.Errorf("persist workflow session admission: %w", err)
 	}
-	promptResp, err := r.GatewayClient.SessionPromptAsyncWithResponse(
-		ctx, run.Spec.AgentName, sessionID, nil, prompt,
+	return r.promptRun(ctx, run)
+}
+
+// promptRun sends the run instructions. OpenCode keeps the first admission of
+// a message id, so a prompt whose response was lost can be sent again.
+func (r *Reconciler) promptRun(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
+	prompt, err := buildPromptRequest(run)
+	if err != nil {
+		return err
+	}
+	resp, err := r.GatewayClient.SessionPromptWithResponse(
+		ctx, run.Spec.AgentName, run.Status.SessionID, prompt,
 		gwreq.RequestEditor(r.TokenPath, run.Namespace),
 	)
 	if err != nil {
-		// The request may have reached OpenCode. The running reconciler observes
-		// its evidence and timeout; it must not submit a replacement prompt.
+		// The running reconciler sends it again while the session has not run.
 		slog.WarnContext(ctx, "workflow prompt admission uncertain", "run", run.Name, "error", err)
 		return nil
 	}
-	if promptResp.StatusCode() != http.StatusNoContent {
-		return fmt.Errorf("send workflow prompt returned status %d", promptResp.StatusCode())
+	if resp.JSON200 == nil {
+		return fmt.Errorf("send workflow prompt returned status %d", resp.StatusCode())
 	}
 	return nil
 }
@@ -672,7 +666,7 @@ func (r *Reconciler) abortRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	if r.GatewayClient == nil {
 		return errors.New("gateway client is not configured")
 	}
-	resp, err := r.GatewayClient.SessionAbortWithResponse(
+	resp, err := r.GatewayClient.SessionInterruptWithResponse(
 		ctx, run.Spec.AgentName, run.Status.SessionID, nil,
 		gwreq.RequestEditor(r.TokenPath, run.Namespace),
 	)
@@ -685,11 +679,46 @@ func (r *Reconciler) abortRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	if resp.StatusCode() == http.StatusNotFound {
 		return nil
 	}
-	idle, err := r.sessionIdle(ctx, run)
+	// Interrupting an idle session leaves the background work it started
+	// running. A cancelled job can wake the session again, so retries
+	// interrupt until the session settles.
+	jobs, err := r.sessionJobs(ctx, run, new(string(gatewayapi.OpencodeJobStatusRunning)))
 	if err != nil {
 		return err
 	}
-	if !idle {
+	for _, job := range jobs {
+		value, err := job.ValueByDiscriminator()
+		if err != nil {
+			return fmt.Errorf("decode background job: %w", err)
+		}
+		var id string
+		switch job := value.(type) {
+		case gatewayapi.OpencodeJobSubagent:
+			id = job.Id
+		case gatewayapi.OpencodeJobShell:
+			id = job.Id
+		case gatewayapi.OpencodeJobCodeMode:
+			id = job.Id
+		case gatewayapi.OpencodeJobImage:
+			id = job.Id
+		case gatewayapi.OpencodeJobVideo:
+			id = job.Id
+		}
+		cancelled, err := r.GatewayClient.ExperimentalJobCancelWithResponse(
+			ctx, run.Spec.AgentName, id, gwreq.RequestEditor(r.TokenPath, run.Namespace),
+		)
+		if err != nil {
+			return fmt.Errorf("cancel background job %s: %w", id, err)
+		}
+		if cancelled.StatusCode() >= http.StatusBadRequest && cancelled.StatusCode() != http.StatusNotFound {
+			return fmt.Errorf("cancel background job %s returned status %d", id, cancelled.StatusCode())
+		}
+	}
+	settled, err := r.sessionSettled(ctx, run)
+	if err != nil {
+		return err
+	}
+	if !settled {
 		return errors.New("workflow session cancellation is still pending")
 	}
 	return nil
@@ -736,8 +765,8 @@ func (r *Reconciler) setActiveConditions(status *agentzv1alpha1.WorkflowRunStatu
 	})
 }
 
-func buildPromptRequest(run *agentzv1alpha1.WorkflowRun) (gatewayapi.SessionPromptAsyncJSONRequestBody, error) {
-	var body gatewayapi.SessionPromptAsyncJSONRequestBody
+func buildPromptRequest(run *agentzv1alpha1.WorkflowRun) (gatewayapi.SessionPromptJSONRequestBody, error) {
+	var body gatewayapi.SessionPromptJSONRequestBody
 	inputs := "null"
 	if len(run.Spec.Inputs.Raw) > 0 {
 		inputs = string(run.Spec.Inputs.Raw)
@@ -746,15 +775,6 @@ func buildPromptRequest(run *agentzv1alpha1.WorkflowRun) (gatewayapi.SessionProm
 	var definition string
 	if run.Spec.Definition != nil {
 		definition = string(run.Spec.Definition.Raw)
-	}
-	if run.Spec.Model != nil {
-		body.Model = &gatewayapi.OpencodePromptModel{
-			ProviderID: run.Spec.Model.ProviderID,
-			ModelID:    run.Spec.Model.ModelID,
-		}
-		if run.Spec.Model.Variant != "" {
-			body.Variant = &run.Spec.Model.Variant
-		}
 	}
 	var prompt strings.Builder
 	err := promptTemplate.Execute(
@@ -770,131 +790,119 @@ func buildPromptRequest(run *agentzv1alpha1.WorkflowRun) (gatewayapi.SessionProm
 	if err != nil {
 		return body, fmt.Errorf("render session prompt: %w", err)
 	}
-
-	var part gatewayapi.OpencodePromptPartInput
-	err = part.FromOpencodeTextPartInput(gatewayapi.OpencodeTextPartInput{
-		Type: gatewayapi.OpencodeTextPartInputTypeText,
-		Text: prompt.String(),
-	})
-	if err != nil {
-		return body, fmt.Errorf("encode workflow prompt part: %w", err)
-	}
-	body.Parts = []gatewayapi.OpencodePromptPartInput{part}
-	body.Tools = &map[string]bool{
-		"get_workflow":           run.Spec.Definition == nil,
-		"question":               false,
-		"set_workflowrun_status": true,
-	}
+	body.Text = prompt.String()
+	// OpenCode orders messages by id; the run's creation precedes its execution.
+	id := fmt.Sprintf(
+		"msg_%012x%s",
+		(run.CreationTimestamp.UnixMilli()<<12)&0xffffffffffff,
+		strings.ReplaceAll(string(run.UID), "-", ""),
+	)
+	body.Id = &id
 	return body, nil
 }
 
-func (r *Reconciler) sessionIdle(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (bool, error) {
+// sessionPermissions is the OpenCode v2 ruleset a workflow run session applies
+// on top of its Agent's rules. Each rule names a v2 tool (the rule's
+// Permission), a resource pattern and an effect; the last matching rule wins.
+func sessionPermissions(run *agentzv1alpha1.WorkflowRun, refs []agentzv1alpha1.MCPConnectionRef) gatewayapi.OpencodePermissionRuleset {
+	rule := func(tool string, effect gatewayapi.OpencodePermissionEffect) gatewayapi.OpencodePermissionRule {
+		return gatewayapi.OpencodePermissionRule{Action: tool, Resource: "*", Effect: effect}
+	}
+	rules := gatewayapi.OpencodePermissionRuleset{
+		rule("question", gatewayapi.Deny),
+		rule("set_workflowrun_status", gatewayapi.Allow),
+	}
+	if run.Spec.Definition != nil {
+		rules = append(rules, rule("get_workflow", gatewayapi.Deny))
+	}
+	// Nobody can answer consent prompts during an unattended run.
+	for _, ref := range refs {
+		for _, tool := range ref.Tools {
+			if tool.RequireConsent {
+				rules = append(rules, rule(ref.Name+"_"+tool.Name, gatewayapi.Allow))
+			}
+		}
+	}
+	return rules
+}
+
+// sessionSettled reports whether the session and the background work it
+// started have finished. Work moves from a job to the session's inbox to its
+// execution, so reading them in that order cannot miss work in flight.
+func (r *Reconciler) sessionSettled(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (bool, error) {
 	if run.Status.SessionID == "" {
 		return false, nil
 	}
 	if r.GatewayClient == nil {
 		return false, fmt.Errorf("gateway client is not configured")
 	}
-
-	resp, err := r.GatewayClient.SessionStatusWithResponse(
-		ctx,
-		run.Spec.AgentName,
-		nil,
-		gwreq.RequestEditor(r.TokenPath, run.Namespace),
-	)
+	jobs, err := r.sessionJobs(ctx, run, nil)
+	if err != nil || len(jobs) > 0 {
+		return false, err
+	}
+	editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
+	inbox, err := r.GatewayClient.SessionInboxListWithResponse(ctx, run.Spec.AgentName, run.Status.SessionID, editor)
+	if err != nil {
+		return false, fmt.Errorf("list session inbox: %w", err)
+	}
+	if inbox.JSON200 == nil {
+		return false, fmt.Errorf("list session inbox returned status %d", inbox.StatusCode())
+	}
+	if len(inbox.JSON200.Data) > 0 {
+		return false, nil
+	}
+	resp, err := r.GatewayClient.SessionActiveWithResponse(ctx, run.Spec.AgentName, editor)
 	if err != nil {
 		return false, fmt.Errorf("get session status: %w", err)
 	}
 	if resp.JSON200 == nil {
 		return false, nil
 	}
-
-	status, ok := (*resp.JSON200)[run.Status.SessionID]
-	if !ok {
-		// openCode omits idle sessions from the status map, so a missing entry
-		// means "not busy anymore" rather than "unknown session".
-		return true, nil
-	}
-	kind, err := status.Discriminator()
-	return err == nil && kind == "idle", nil
+	_, active := resp.JSON200.Data[run.Status.SessionID]
+	return !active, nil
 }
 
-func (r *Reconciler) sessionTerminalMessage(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (string, error) {
-	if run.Status.SessionID == "" {
-		return "", nil
-	}
-	if r.GatewayClient == nil {
-		return "", fmt.Errorf("gateway client is not configured")
-	}
-
-	limit := 20
-	resp, err := r.GatewayClient.SessionMessagesWithResponse(
+// sessionJobs lists unconsumed background jobs of the session and its
+// descendants, optionally only those with status.
+func (r *Reconciler) sessionJobs(ctx context.Context, run *agentzv1alpha1.WorkflowRun, status *string) ([]gatewayapi.OpencodeJobInfo, error) {
+	resp, err := r.GatewayClient.ExperimentalJobListWithResponse(
 		ctx,
 		run.Spec.AgentName,
-		run.Status.SessionID,
-		&gatewayapi.SessionMessagesParams{
-			Limit: &limit,
-		},
+		&gatewayapi.ExperimentalJobListParams{SessionID: &run.Status.SessionID, Status: status, Descendants: new("true")},
 		gwreq.RequestEditor(r.TokenPath, run.Namespace),
 	)
 	if err != nil {
-		return "", fmt.Errorf("list session messages: %w", err)
+		return nil, fmt.Errorf("list background jobs: %w", err)
 	}
 	if resp.JSON200 == nil {
-		return "", nil
+		return nil, fmt.Errorf("list background jobs returned status %d", resp.StatusCode())
 	}
-
-	for _, msg := range slices.Backward(*resp.JSON200) {
-		role, err := msg.Info.Discriminator()
-		if err != nil || role != "assistant" {
-			continue
-		}
-		assistant, err := msg.Info.AsOpencodeAssistantMessage()
-		if err != nil {
-			continue
-		}
-		if assistant.Error == nil {
-			if assistant.Finish == nil {
-				continue
-			}
-			if *assistant.Finish == "tool-calls" || *assistant.Finish == "stop" {
-				return "", nil
-			}
-		}
-		return assistantFailure(assistant), nil
-	}
-	return "", nil
+	return resp.JSON200.Data, nil
 }
 
-func assistantFailure(assistant gatewayapi.OpencodeAssistantMessage) string {
-	if assistant.Error == nil {
-		return ""
-	}
-	value, err := assistant.Error.ValueByDiscriminator()
+// sessionOutcome returns how the session's latest execution ended, or nil
+// before it has run.
+func (r *Reconciler) sessionOutcome(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (*gatewayapi.OpencodeSessionMessageIdle, error) {
+	limit, order, kind := "1", "desc", "idle"
+	resp, err := r.GatewayClient.SessionMessageListWithResponse(
+		ctx,
+		run.Spec.AgentName,
+		run.Status.SessionID,
+		&gatewayapi.SessionMessageListParams{Limit: &limit, Order: &order, Type: &kind},
+		gwreq.RequestEditor(r.TokenPath, run.Namespace),
+	)
 	if err != nil {
-		return "workflow session failed"
+		return nil, fmt.Errorf("list session messages: %w", err)
 	}
-	switch failure := value.(type) {
-	case gatewayapi.OpencodeProviderAuthError:
-		if failure.Data.ProviderID != "" {
-			return failure.Data.ProviderID + ": " + failure.Data.Message
-		}
-		return failure.Data.Message
-	case gatewayapi.OpencodeAPIError:
-		if failure.Data.StatusCode == nil {
-			return failure.Data.Message
-		}
-		return fmt.Sprintf("%s (status %d)", failure.Data.Message, *failure.Data.StatusCode)
-	case gatewayapi.OpencodeUnknownError:
-		return failure.Data.Message
-	case gatewayapi.OpencodeMessageAbortedError:
-		return failure.Data.Message
-	case gatewayapi.OpencodeContextOverflowError:
-		return failure.Data.Message
-	case gatewayapi.OpencodeStructuredOutputError:
-		return failure.Data.Message
-	case gatewayapi.OpencodeMessageOutputLengthError:
-		return "workflow response exceeded the output limit"
+	if resp.JSON200 == nil {
+		return nil, fmt.Errorf("list session messages returned status %d", resp.StatusCode())
 	}
-	return "workflow session failed"
+	if len(resp.JSON200.Data) == 0 {
+		return nil, nil
+	}
+	idle, err := resp.JSON200.Data[0].AsOpencodeSessionMessageIdle()
+	if err != nil {
+		return nil, fmt.Errorf("decode idle message: %w", err)
+	}
+	return &idle, nil
 }

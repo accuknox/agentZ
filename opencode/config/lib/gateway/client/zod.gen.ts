@@ -184,7 +184,6 @@ export const zChatSessionParticipant = z.object({
 
 export const zChatBackground = z.object({
   message_id: z.string(),
-  part_id: z.string(),
   completed: z.boolean(),
   outcome: z.enum(["quiet", "update", "failed", "canceled"]).optional(),
   error: z.string(),
@@ -3980,499 +3979,486 @@ export const zListGuardrailEventsResponse = z.object({
   next_cursor: z.string().optional(),
 })
 
-export const zApiError = z.object({
-  name: z.enum(["APIError"]),
-  data: z.object({
-    message: z.string(),
-    statusCode: z.int().gte(0).optional(),
-    isRetryable: z.boolean(),
-    responseHeaders: z.record(z.string(), z.string()).optional(),
-    responseBody: z.string().optional(),
-    metadata: z.record(z.string(), z.string()).optional(),
-  }),
+export const zAbsolutePath = z.string()
+
+export const zAgentId = z.string()
+
+export const zFileDiffInfo = z.object({
+  file: z.string(),
+  patch: z.string(),
+  additions: z.int().gte(0).lte(9007199254740991),
+  deletions: z.int().gte(0).lte(9007199254740991),
+  status: z.enum(["added", "deleted", "modified"]),
+  more: z.literal(true).optional(),
 })
 
-export const zAgentPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["agent"]),
-  name: z.string(),
-  source: z
-    .object({
-      value: z.string(),
-      start: z.int().gte(0),
-      end: z.int().gte(0),
-    })
-    .optional(),
+export const zLocationPublicRef = z.object({
+  directory: zAbsolutePath,
 })
 
-export const zCompactionPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["compaction"]),
-  auto: z.boolean(),
-  overflow: z.boolean().optional(),
-  tail_start_id: z.string().regex(/^msg/).optional(),
-})
+export const zMoneyUsd = z.number()
 
-export const zContentFilterError = z.object({
-  name: z.enum(["ContentFilterError"]),
-  data: z.object({
-    message: z.string(),
-  }),
-})
-
-export const zContextOverflowError = z.object({
-  name: z.enum(["ContextOverflowError"]),
-  data: z.object({
-    message: z.string(),
-    responseBody: z.string().optional(),
-  }),
-})
-
-export const zFilePartSourceText = z.object({
-  value: z.string(),
-  start: z.number(),
-  end: z.number(),
-})
-
-export const zFileSource = z.object({
-  text: zFilePartSourceText,
-  type: z.enum(["file"]),
-  path: z.string(),
-})
-
-export const zJsonSchema = z.record(z.string(), z.unknown())
-
-export const zMessageAbortedError = z.object({
-  name: z.enum(["MessageAbortedError"]),
-  data: z.object({
-    message: z.string(),
-  }),
-})
-
-export const zMessageOutputLengthError = z.object({
-  name: z.enum(["MessageOutputLengthError"]),
-  data: z.record(z.string(), z.unknown()),
-})
-
-export const zOutputFormatJsonSchema = z.object({
-  type: z.enum(["json_schema"]),
-  schema: zJsonSchema,
-  retryCount: z.int().gte(0).optional(),
-})
-
-export const zOutputFormatText = z.object({
-  type: z.enum(["text"]),
-})
-
-export const zOutputFormat = z.union([zOutputFormatText, zOutputFormatJsonSchema])
-
-export const zPatchPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["patch"]),
-  hash: z.string(),
-  files: z.array(z.string()),
-})
-
-export const zPermissionAction = z.enum(["allow", "deny", "ask"])
+export const zPermissionEffect = z.enum(["allow", "deny", "ask"])
 
 export const zPermissionRule = z.object({
-  permission: z.string(),
-  pattern: z.string(),
-  action: zPermissionAction,
+  action: z.string(),
+  resource: z.string(),
+  effect: zPermissionEffect,
 })
 
 export const zPermissionRuleset = z.array(zPermissionRule)
 
-export const zProviderAuthError = z.object({
-  name: z.enum(["ProviderAuthError"]),
-  data: z.object({
-    providerID: z.string(),
-    message: z.string(),
-  }),
-})
+export const zProjectId = z.string()
 
-export const zRange = z.object({
-  start: z.object({
-    line: z.int().gte(0),
-    character: z.int().gte(0),
-  }),
-  end: z.object({
-    line: z.int().gte(0),
-    character: z.int().gte(0),
-  }),
-})
+export const zPromptBase64 = z
+  .string()
+  .regex(/^(?:[A-Za-z0-9+\/]{4})*(?:[A-Za-z0-9+\/]{2}==|[A-Za-z0-9+\/]{3}=)?$/)
 
-export const zReasoningPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["reasoning"]),
+export const zPromptFileSource = z.union([
+  z.object({
+    type: z.enum(["inline"]),
+  }),
+  z.object({
+    type: z.enum(["uri"]),
+    uri: z.string(),
+  }),
+])
+
+export const zPromptMention = z.object({
+  start: z.number(),
+  end: z.number(),
   text: z.string(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
-  time: z.object({
-    start: z.int().gte(0),
-    end: z.int().gte(0).optional(),
-  }),
 })
 
-export const zResourceSource = z.object({
-  text: zFilePartSourceText,
-  type: z.enum(["resource"]),
-  clientName: z.string(),
-  uri: z.string(),
-})
-
-export const zRetryPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["retry"]),
-  attempt: z.int().gte(0),
-  error: zApiError,
-  time: z.object({
-    created: z.int().gte(0),
-  }),
-})
-
-export const zSnapshotFileDiff = z.object({
-  file: z.string().optional(),
-  patch: z.string().optional(),
-  additions: z.number(),
-  deletions: z.number(),
-  status: z.enum(["added", "deleted", "modified"]).optional(),
-})
-
-export const zSession = z.object({
-  id: z.string().regex(/^ses/),
-  slug: z.string(),
-  projectID: z.string(),
-  workspaceID: z.string().regex(/^wrk/).optional(),
-  directory: z.string(),
-  path: z.string().optional(),
-  parentID: z.string().regex(/^ses/).optional(),
-  summary: z
-    .object({
-      additions: z.number(),
-      deletions: z.number(),
-      files: z.number(),
-      diffs: z.array(zSnapshotFileDiff).optional(),
-    })
-    .optional(),
-  cost: z.number().optional(),
-  tokens: z
-    .object({
-      input: z.number(),
-      output: z.number(),
-      reasoning: z.number(),
-      cache: z.object({
-        read: z.number(),
-        write: z.number(),
-      }),
-    })
-    .optional(),
-  share: z
-    .object({
-      url: z.string(),
-    })
-    .optional(),
-  title: z.string(),
-  agent: z.string().optional(),
-  model: z
-    .object({
-      id: z.string(),
-      providerID: z.string(),
-      variant: z.string().optional(),
-    })
-    .optional(),
-  version: z.string(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
-  time: z.object({
-    created: z.int().gte(0),
-    updated: z.int().gte(0),
-    compacting: z.int().gte(0).optional(),
-    archived: z.number().optional(),
-  }),
-  permission: zPermissionRuleset.optional(),
-  revert: z
-    .object({
-      messageID: z.string().regex(/^msg/),
-      partID: z.string().regex(/^prt/).optional(),
-      snapshot: z.string().optional(),
-      diff: z.string().optional(),
-    })
-    .optional(),
-})
-
-export const zSnapshotPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["snapshot"]),
-  snapshot: z.string(),
-})
-
-export const zStepFinishPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["step-finish"]),
-  reason: z.string(),
-  snapshot: z.string().optional(),
-  cost: z.number(),
-  tokens: z.object({
-    total: z.number().optional(),
-    input: z.number(),
-    output: z.number(),
-    reasoning: z.number(),
-    cache: z.object({
-      read: z.number(),
-      write: z.number(),
-    }),
-  }),
-})
-
-export const zStepStartPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["step-start"]),
-  snapshot: z.string().optional(),
-})
-
-export const zStructuredOutputError = z.object({
-  name: z.enum(["StructuredOutputError"]),
-  data: z.object({
-    message: z.string(),
-    retries: z.int().gte(0),
-  }),
-})
-
-export const zSubtaskPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["subtask"]),
-  prompt: z.string(),
-  description: z.string(),
-  agent: z.string(),
-  model: z
-    .object({
-      providerID: z.string(),
-      modelID: z.string(),
-    })
-    .optional(),
-  command: z.string().optional(),
-})
-
-export const zSymbolSource = z.object({
-  text: zFilePartSourceText,
-  type: z.enum(["symbol"]),
-  path: z.string(),
-  range: zRange,
+/**
+ * An agent @-mentioned in the prompt, such as @explore, to suggest the model use it. Only the @name in text reaches the model; this records which agent it names and doesn't change the session's own agent.
+ */
+export const zPromptAgentAttachment = z.object({
   name: z.string(),
-  kind: z.int().gte(0),
+  mention: zPromptMention.optional(),
 })
 
-export const zFilePartSource = z.union([zFileSource, zSymbolSource, zResourceSource])
-
-export const zFilePart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["file"]),
+export const zPromptFileAttachment = z.object({
+  data: zPromptBase64,
   mime: z.string(),
-  filename: z.string().optional(),
-  url: z.string(),
-  source: zFilePartSource.optional(),
+  source: zPromptFileSource,
+  name: z.string().optional(),
+  description: z.string().optional(),
+  mention: zPromptMention.optional(),
 })
 
-export const zTextPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["text"]),
-  text: z.string(),
-  synthetic: z.boolean().optional(),
-  ignored: z.boolean().optional(),
-  time: z
-    .object({
-      start: z.int().gte(0),
-      end: z.int().gte(0).optional(),
-    })
-    .optional(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
+export const zProviderId = z.string()
+
+export const zModelRef = z.object({
+  id: z.string(),
+  providerID: zProviderId,
+  variant: z.string().optional(),
 })
 
-export const zToolStateCompleted = z.object({
-  status: z.enum(["completed"]),
-  input: z.record(z.string(), z.unknown()),
-  output: z.string(),
-  title: z.string(),
-  metadata: z.record(z.string(), z.unknown()),
-  time: z.object({
-    start: z.int().gte(0),
-    end: z.int().gte(0),
-    compacted: z.int().gte(0).optional(),
+export const zRelativePath = z.string()
+
+export const zSessionId = z.string().regex(/^ses/)
+
+export const zSessionMessageId = z.string().regex(/^msg_/)
+
+export const zSessionForkBoundary = z.union([
+  z.object({
+    type: z.enum(["before"]),
+    messageID: zSessionMessageId,
   }),
-  attachments: z.array(zFilePart).optional(),
-})
+  z.object({
+    type: z.enum(["through"]),
+    messageID: zSessionMessageId,
+  }),
+])
 
-export const zToolStateError = z.object({
-  status: z.enum(["error"]),
-  input: z.record(z.string(), z.unknown()),
-  error: z.string(),
+export const zSessionMessageAgentSelected = z.object({
+  id: zSessionMessageId,
   metadata: z.record(z.string(), z.unknown()).optional(),
   time: z.object({
-    start: z.int().gte(0),
-    end: z.int().gte(0),
+    created: z.number(),
   }),
+  type: z.enum(["agent-switched"]),
+  agent: zAgentId,
+  previous: zAgentId.optional(),
 })
 
-export const zToolStatePending = z.object({
-  status: z.enum(["pending"]),
-  input: z.record(z.string(), z.unknown()),
-  raw: z.string(),
-})
-
-export const zToolStateRunning = z.object({
+export const zSessionMessageCompactionRunning = z.object({
+  type: z.enum(["compaction"]),
+  id: zSessionMessageId,
+  metadata: z.record(z.string(), z.unknown()).optional(),
+  time: z.object({
+    created: z.number(),
+  }),
   status: z.enum(["running"]),
-  input: z.record(z.string(), z.unknown()),
-  title: z.string().optional(),
+  reason: z.enum(["auto", "manual"]),
+  summary: z.string(),
+})
+
+export const zSessionMessageLocationSwitched = z.object({
+  id: zSessionMessageId,
   metadata: z.record(z.string(), z.unknown()).optional(),
   time: z.object({
-    start: z.int().gte(0),
+    created: z.number(),
   }),
-})
-
-export const zToolState = z.union([
-  zToolStatePending,
-  zToolStateRunning,
-  zToolStateCompleted,
-  zToolStateError,
-])
-
-export const zToolPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["tool"]),
-  callID: z.string(),
-  tool: z.string(),
-  state: zToolState,
-  metadata: z.record(z.string(), z.unknown()).optional(),
-})
-
-export const zPart = z.union([
-  zTextPart,
-  zSubtaskPart,
-  zReasoningPart,
-  zFilePart,
-  zToolPart,
-  zStepStartPart,
-  zStepFinishPart,
-  zSnapshotPart,
-  zPatchPart,
-  zAgentPart,
-  zRetryPart,
-  zCompactionPart,
-])
-
-export const zUnknownError = z.object({
-  name: z.enum(["UnknownError"]),
-  data: z.object({
-    message: z.string(),
-    ref: z.string().optional(),
-  }),
-})
-
-export const zAssistantMessage = z.object({
-  id: z.string().regex(/^msg/),
-  sessionID: z.string().regex(/^ses/),
-  role: z.enum(["assistant"]),
-  time: z.object({
-    created: z.int().gte(0),
-    completed: z.int().gte(0).optional(),
-  }),
-  error: z
+  type: z.enum(["location-switched"]),
+  projectID: zProjectId.optional(),
+  subpath: zRelativePath.optional(),
+  location: zLocationPublicRef,
+  previous: z
     .union([
-      zProviderAuthError,
-      zUnknownError,
-      zMessageOutputLengthError,
-      zMessageAbortedError,
-      zStructuredOutputError,
-      zContextOverflowError,
-      zContentFilterError,
-      zApiError,
+      z.object({
+        location: zLocationPublicRef,
+        projectID: zProjectId.optional(),
+        subpath: zRelativePath.optional(),
+      }),
+      z.unknown(),
     ])
     .optional(),
-  parentID: z.string().regex(/^msg/),
-  modelID: z.string(),
-  providerID: z.string(),
-  mode: z.string(),
-  agent: z.string(),
-  path: z.object({
-    cwd: z.string(),
-    root: z.string(),
-  }),
-  summary: z.boolean().optional(),
-  cost: z.number(),
-  tokens: z.object({
-    total: z.number().optional(),
-    input: z.number(),
-    output: z.number(),
-    reasoning: z.number(),
-    cache: z.object({
-      read: z.number(),
-      write: z.number(),
-    }),
-  }),
-  structured: z.unknown().optional(),
-  variant: z.string().optional(),
-  finish: z.string().optional(),
 })
 
-export const zUserMessage = z.object({
-  id: z.string().regex(/^msg/),
-  sessionID: z.string().regex(/^ses/),
-  role: z.enum(["user"]),
+export const zSessionMessageModelSelected = z.object({
+  id: zSessionMessageId,
+  metadata: z.record(z.string(), z.unknown()).optional(),
   time: z.object({
-    created: z.number().gte(0),
+    created: z.number(),
   }),
-  format: zOutputFormat.optional(),
-  summary: z
+  type: z.enum(["model-switched"]),
+  model: zModelRef,
+  previous: zModelRef.optional(),
+})
+
+export const zSessionMessageNative = z.record(z.string(), z.unknown())
+
+export const zSessionMessageAssistantReasoning = z.object({
+  type: z.enum(["reasoning"]),
+  text: z.string(),
+  native: zSessionMessageNative.optional(),
+  time: z
     .object({
-      title: z.string().optional(),
-      body: z.string().optional(),
-      diffs: z.array(zSnapshotFileDiff),
+      created: z.number(),
+      completed: z.number().optional(),
     })
     .optional(),
-  agent: z.string(),
-  model: z.object({
-    providerID: z.string(),
-    modelID: z.string(),
-    variant: z.string().optional(),
-  }),
-  system: z.string().optional(),
-  tools: z.record(z.string(), z.boolean()).optional(),
 })
 
-export const zMessage = z.union([zUserMessage, zAssistantMessage])
+export const zSessionMessageAssistantText = z.object({
+  type: z.enum(["text"]),
+  text: z.string(),
+  native: zSessionMessageNative.optional(),
+})
+
+export const zSessionMessageSynthetic = z.object({
+  id: zSessionMessageId,
+  metadata: z.record(z.string(), z.unknown()).optional(),
+  time: z.object({
+    created: z.number(),
+  }),
+  text: z.string(),
+  description: z.string().optional(),
+  type: z.enum(["synthetic"]),
+})
+
+export const zSessionMessageSystem = z.object({
+  id: zSessionMessageId,
+  metadata: z.record(z.string(), z.unknown()).optional(),
+  time: z.object({
+    created: z.number(),
+  }),
+  type: z.enum(["system"]),
+  text: z.string(),
+  description: z.string().optional(),
+})
+
+export const zSessionMessageToolStateRunning = z.object({
+  status: z.enum(["running"]),
+  input: z.record(z.string(), z.unknown()),
+  metadata: z.record(z.string(), z.unknown()),
+})
+
+export const zSessionMessageToolStateStreaming = z.object({
+  status: z.enum(["streaming"]),
+  input: z.string(),
+})
+
+export const zSessionMetadata = z.record(z.string(), z.unknown())
+
+export const zSessionStructuredError = z.object({
+  type: z.string(),
+  message: z.string(),
+  status: z.int().gte(100).lte(599).optional(),
+  response: z
+    .object({
+      body: z.string(),
+    })
+    .optional(),
+  retryAfterMs: z.int().gte(0).lte(9007199254740991).optional(),
+})
+
+export const zSessionMessageAssistantRetry = z.object({
+  attempt: z.int().lte(9007199254740991),
+  at: z.number(),
+  error: zSessionStructuredError,
+})
+
+export const zSessionMessageIdle = z.object({
+  id: zSessionMessageId,
+  metadata: z.record(z.string(), z.unknown()).optional(),
+  time: z.object({
+    created: z.number(),
+  }),
+  type: z.enum(["idle"]),
+  outcome: z.enum(["succeeded", "failed", "interrupted"]),
+  error: zSessionStructuredError.optional(),
+})
+
+export const zShellId = z.string().regex(/^sh_/)
+
+export const zSessionMessageShell = z.object({
+  id: zSessionMessageId,
+  metadata: z.record(z.string(), z.unknown()).optional(),
+  time: z.object({
+    created: z.number(),
+    completed: z.number().optional(),
+  }),
+  type: z.enum(["shell"]),
+  shellID: zShellId,
+  command: z.string(),
+  status: z.enum(["running", "exited", "timeout", "killed"]),
+  exit: z.union([z.number(), z.enum(["Infinity", "-Infinity", "NaN"])]).optional(),
+  output: z
+    .object({
+      output: z.string(),
+      cursor: z.int().gte(0).lte(9007199254740991),
+      size: z.int().gte(0).lte(9007199254740991),
+      truncated: z.boolean(),
+    })
+    .optional(),
+})
+
+export const zSkillId = z.string()
+
+export const zSkillName2 = z.string()
+
+export const zPromptSkillAttachment = z.object({
+  id: zSkillId,
+  name: zSkillName2,
+  text: z.string().optional(),
+  mention: zPromptMention.optional(),
+})
+
+export const zSessionMessageSkill = z.object({
+  id: zSessionMessageId,
+  metadata: z.record(z.string(), z.unknown()).optional(),
+  time: z.object({
+    created: z.number(),
+  }),
+  type: z.enum(["skill"]),
+  skill: zSkillId,
+  name: zSkillName2,
+  text: z.string(),
+})
+
+export const zSessionMessageUser = z.object({
+  id: zSessionMessageId,
+  metadata: z.record(z.string(), z.unknown()).optional(),
+  time: z.object({
+    created: z.number(),
+  }),
+  text: z.string(),
+  files: z.array(zPromptFileAttachment).optional(),
+  agents: z.array(zPromptAgentAttachment).optional(),
+  skills: z.array(zPromptSkillAttachment).optional(),
+  type: z.enum(["user"]),
+})
+
+export const zSnapshotId = z.string()
+
+export const zSessionRevert = z.object({
+  messageID: zSessionMessageId,
+  partID: z.string().optional(),
+  snapshot: zSnapshotId.optional(),
+  files: z.array(zFileDiffInfo).optional(),
+})
+
+export const zTokenUsageInfo = z.object({
+  input: z.number(),
+  output: z.number(),
+  reasoning: z.number(),
+  cache: z.object({
+    read: z.number(),
+    write: z.number(),
+  }),
+})
+
+export const zSessionInfo = z.object({
+  id: zSessionId,
+  parentID: zSessionId.optional(),
+  fork: z
+    .object({
+      sessionID: zSessionId,
+      boundary: zSessionForkBoundary,
+    })
+    .optional(),
+  projectID: zProjectId,
+  agent: zAgentId.optional(),
+  model: zModelRef.optional(),
+  cost: zMoneyUsd,
+  tokens: zTokenUsageInfo,
+  outcome: z.enum(["succeeded", "failed", "interrupted"]).optional(),
+  time: z.object({
+    created: z.number(),
+    updated: z.number(),
+    busy: z.number().optional(),
+    idle: z.number().optional(),
+    viewed: z.number().optional(),
+    archived: z.number().optional(),
+  }),
+  title: z.string().optional(),
+  subpath: zRelativePath.optional(),
+  metadata: zSessionMetadata.optional(),
+  permissions: zPermissionRuleset.optional(),
+  revert: zSessionRevert.optional(),
+  location: zLocationPublicRef,
+})
+
+export const zSessionMessageCompactionCompleted = z.object({
+  type: z.enum(["compaction"]),
+  id: zSessionMessageId,
+  metadata: z.record(z.string(), z.unknown()).optional(),
+  time: z.object({
+    created: z.number(),
+  }),
+  status: z.enum(["completed"]),
+  reason: z.enum(["auto", "manual"]),
+  model: zModelRef.optional(),
+  native: zSessionMessageNative.optional(),
+  summary: z.string(),
+  cost: zMoneyUsd.optional(),
+  tokens: zTokenUsageInfo.optional(),
+})
+
+export const zSessionMessageCompactionFailed = z.object({
+  type: z.enum(["compaction"]),
+  id: zSessionMessageId,
+  metadata: z.record(z.string(), z.unknown()).optional(),
+  time: z.object({
+    created: z.number(),
+  }),
+  status: z.enum(["failed"]),
+  reason: z.enum(["auto", "manual"]),
+  error: zSessionStructuredError,
+  cost: zMoneyUsd.optional(),
+  tokens: zTokenUsageInfo.optional(),
+})
+
+export const zSessionMessageCompaction = z.union([
+  zSessionMessageCompactionRunning,
+  zSessionMessageCompactionCompleted,
+  zSessionMessageCompactionFailed,
+])
+
+export const zToolFileContent = z.object({
+  type: z.enum(["file"]),
+  uri: z.string(),
+  mime: z.string(),
+  name: z.union([z.string(), z.unknown()]).optional(),
+})
+
+export const zToolTextContent = z.object({
+  type: z.enum(["text"]),
+  text: z.string(),
+})
+
+export const zToolContent = z.union([zToolTextContent, zToolFileContent])
+
+export const zSessionMessageToolStateCompleted = z.object({
+  status: z.enum(["completed"]),
+  input: z.record(z.string(), z.unknown()),
+  content: z.array(zToolContent).min(1),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+})
+
+export const zSessionMessageToolStateError = z.object({
+  status: z.enum(["error"]),
+  input: z.record(z.string(), z.unknown()),
+  error: zSessionStructuredError,
+  content: z.array(zToolContent).min(1).optional(),
+  metadata: z.record(z.string(), z.unknown()).optional(),
+})
+
+export const zSessionMessageAssistantTool = z.object({
+  type: z.enum(["tool"]),
+  id: z.string(),
+  name: z.string(),
+  executed: z.boolean().optional(),
+  native: zSessionMessageNative.optional(),
+  state: z.union([
+    zSessionMessageToolStateStreaming,
+    zSessionMessageToolStateRunning,
+    zSessionMessageToolStateCompleted,
+    zSessionMessageToolStateError,
+  ]),
+  time: z.object({
+    created: z.number(),
+    ran: z.number().optional(),
+    completed: z.number().optional(),
+  }),
+})
+
+export const zSessionMessageAssistant = z.object({
+  id: zSessionMessageId,
+  metadata: z.record(z.string(), z.unknown()).optional(),
+  time: z.object({
+    created: z.number(),
+    firstToken: z.number().optional(),
+    streamed: z.number().optional(),
+    completed: z.number().optional(),
+  }),
+  type: z.enum(["assistant"]),
+  agent: zAgentId,
+  model: zModelRef,
+  content: z.array(
+    z.union([
+      zSessionMessageAssistantText,
+      zSessionMessageAssistantReasoning,
+      zSessionMessageAssistantTool,
+    ])
+  ),
+  snapshot: z
+    .object({
+      start: zSnapshotId.optional(),
+      end: zSnapshotId.optional(),
+      files: z.array(zRelativePath).optional(),
+    })
+    .optional(),
+  finish: z.enum(["stop", "length", "tool-calls", "content-filter", "error", "unknown"]).optional(),
+  rawFinish: z.string().optional(),
+  native: zSessionMessageNative.optional(),
+  cost: zMoneyUsd.optional(),
+  tokens: zTokenUsageInfo.optional(),
+  error: zSessionStructuredError.optional(),
+  retry: zSessionMessageAssistantRetry.optional(),
+})
+
+export const zSessionMessageInfo = z.union([
+  zSessionMessageAgentSelected,
+  zSessionMessageModelSelected,
+  zSessionMessageLocationSwitched,
+  zSessionMessageUser,
+  zSessionMessageSynthetic,
+  zSessionMessageSystem,
+  zSessionMessageSkill,
+  zSessionMessageShell,
+  zSessionMessageAssistant,
+  zSessionMessageCompaction,
+  zSessionMessageIdle,
+])
 
 export const zEvaluationTranscriptSession = z.object({
   session_id: z.string(),
-  session: zSession,
-  messages: z.array(
-    z.object({
-      info: zMessage,
-      parts: z.array(zPart),
-    })
-  ),
+  session: zSessionInfo,
+  messages: z.array(zSessionMessageInfo),
 })
 
 export const zEvaluationExecution = z.object({

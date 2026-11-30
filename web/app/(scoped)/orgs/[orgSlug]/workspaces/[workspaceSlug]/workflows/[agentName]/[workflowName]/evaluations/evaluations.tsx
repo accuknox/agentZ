@@ -155,30 +155,29 @@ export function Evaluations({
       staleTime: 60_000,
       queryFn: async () => {
         const client = await createAgentOpencodeClient(workflow.agent_name, workspaceId)
-        const { data } = await client.config.providers({}, { throwOnError: true })
-        return data.providers.flatMap((provider) =>
-          Object.values(provider.models)
-            .filter((model) => model.capabilities.toolcall)
-            .flatMap((model) => {
-              const base: EvaluationModel = {
-                provider_id: provider.id,
-                model_id: model.id,
-                label: model.name,
-              }
-              return [
-                base,
-                ...Object.keys(model.variants ?? {}).map((variant) => ({
-                  ...base,
-                  variant,
-                  label: `${model.name} · ${variant}`,
-                })),
-              ].map((model) => ({
-                model,
-                group: provider.name,
-                key: JSON.stringify([model.provider_id, model.model_id, model.variant]),
-              }))
-            })
-        )
+        const [models, providers] = await Promise.all([client.model.list(), client.provider.list()])
+        const names = new Map(providers.data.map((provider) => [provider.id, provider.name]))
+        return models.data
+          .filter((model) => model.capabilities.tools)
+          .flatMap((model) => {
+            const base: EvaluationModel = {
+              provider_id: model.providerID,
+              model_id: model.id,
+              label: model.name,
+            }
+            return [
+              base,
+              ...model.variants.map((variant) => ({
+                ...base,
+                variant: variant.id,
+                label: `${model.name} · ${variant.id}`,
+              })),
+            ].map((item) => ({
+              model: item,
+              group: names.get(model.providerID) ?? model.providerID,
+              key: JSON.stringify([item.provider_id, item.model_id, item.variant]),
+            }))
+          })
       },
     })
   )

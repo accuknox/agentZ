@@ -3,7 +3,7 @@
 import { LoadingButton } from "@/components/interior/loading-button"
 import { useEffect, useEffectEvent, useRef, useState } from "react"
 import { queryOptions, skipToken, useQuery, useQueryClient } from "@tanstack/react-query"
-import type { Event, Pty } from "@opencode-ai/sdk/v2"
+import { isPtyNotFoundError, type OpenCodeEvent, type Pty } from "@opencode/client"
 import { Tabs as TabsPrimitive } from "radix-ui"
 import { useTheme } from "next-themes"
 import { Terminal, type ITheme } from "@xterm/xterm"
@@ -87,12 +87,12 @@ export function CodingTerminal({
     if (!signal || signal.aborted) return Promise.resolve(undefined)
     const request = (async (): Promise<Pty[] | undefined> => {
       try {
-        const client = await createAgentOpencodeClient(agentName, workspaceId)
+        const client = await createAgentOpencodeClient(agentName, workspaceId, directory)
         // A membership event during a list request makes that snapshot stale.
         // Read again before committing it so a late response cannot revive a tab.
         while (!signal.aborted) {
           const version = revision.current
-          const { data } = await client.pty.list({ directory }, { signal, throwOnError: true })
+          const { data } = await client.pty.list(undefined, { signal })
           if (signal.aborted) return
           if (version !== revision.current) continue
           const running = data.filter(
@@ -143,18 +143,17 @@ export function CodingTerminal({
       // A close while activation is pending consumes that activation.
       if (version !== dismissed.current) return
       if (!add && running.length > 0) return
-      const client = await createAgentOpencodeClient(agentName, workspaceId)
+      const client = await createAgentOpencodeClient(agentName, workspaceId, directory)
       if (signal.aborted) return
       let number = running.length + 1
       while (running.some((pty) => pty.title === `${title} · Terminal ${number}`)) number++
       const { data: pty } = await client.pty.create(
         {
-          directory,
           cwd: directory,
           title: `${title} · Terminal ${number}`,
           env: { COLORTERM: "truecolor" },
         },
-        { signal, throwOnError: true }
+        { signal }
       )
       if (signal.aborted || closed.current.has(pty.id)) return
       revision.current++
@@ -178,15 +177,11 @@ export function CodingTerminal({
     closing.current.add(ptyID)
     setCloseError(undefined)
     try {
-      const client = await createAgentOpencodeClient(agentName, workspaceId)
-      const { error, response } = await client.pty.remove({ ptyID, directory }, { signal })
+      const client = await createAgentOpencodeClient(agentName, workspaceId, directory)
+      await client.pty.remove({ ptyID }, { signal }).catch((error) => {
+        if (!isPtyNotFoundError(error)) throw error
+      })
       if (signal.aborted) return
-      if (
-        error &&
-        !(response.status === 404 && "_tag" in error && error._tag === "PtyNotFoundError")
-      ) {
-        throw error
-      }
       removeTabs([ptyID])
     } catch {
       if (!signal.aborted && !closed.current.has(ptyID)) setCloseError(ptyID)
@@ -195,17 +190,17 @@ export function CodingTerminal({
     }
   }
 
-  const handleEvent = useEffectEvent((event: Event) => {
+  const handleEvent = useEffectEvent((event: OpenCodeEvent) => {
     if (event.type === "server.connected") {
       setStreamError(false)
       void refresh()
     }
     if (event.type === "pty.exited" || event.type === "pty.deleted") {
       const current = queryClient.getQueryData<Pty[]>(queryKey) ?? []
-      if (current.some((pty) => pty.id === event.properties.id)) removeTabs([event.properties.id])
+      if (current.some((pty) => pty.id === event.data.id)) removeTabs([event.data.id])
     }
     if (event.type === "pty.created" || event.type === "pty.updated") {
-      const pty = event.properties.info
+      const pty = event.data.info
       if (pty.title !== title && !pty.title.startsWith(`${title} · `)) return
       if (pty.status === "exited") {
         removeTabs([pty.id])
@@ -234,15 +229,12 @@ export function CodingTerminal({
     let timer: ReturnType<typeof setTimeout> | undefined
     async function subscribe() {
       try {
-        const client = await createAgentOpencodeClient(agentName, workspaceId)
-        const { stream } = await client.event.subscribe(
-          { directory },
-          {
-            signal: controller.signal,
-            sseMaxRetryAttempts: 1,
-          }
-        )
-        for await (const event of stream) {
+        const client = await createAgentOpencodeClient(agentName, workspaceId, directory)
+        const events = client.event.subscribe({
+          types: ["pty.created", "pty.updated", "pty.exited", "pty.deleted"],
+          signal: controller.signal,
+        })
+        for await (const event of events) {
           if (controller.signal.aborted) return
           handleEvent(event)
         }
@@ -473,22 +465,22 @@ function TerminalSession({
       await document.fonts.load(`13px ${terminal.options.fontFamily}`)
       if (signal.aborted) return
       terminal.open(container)
-      const client = await createAgentOpencodeClient(agentName, workspaceId)
+      const client = await createAgentOpencodeClient(agentName, workspaceId, directory)
       if (signal.aborted) return
       const [{ data: ticket }, base, token] = await Promise.all([
-        client.pty.connectToken(
-          { ptyID, directory },
-          { signal, headers: { "x-opencode-ticket": "1" }, throwOnError: true }
+        client.pty.connect.token(
+          { ptyID, "x-opencode-ticket": "1" },
+          { signal }
         ),
         getGatewayBaseURL(),
         getGatewayToken(workspaceId),
       ])
       if (signal.aborted) return
       const url = new URL(
-        `${base}/api/opencode/${encodeURIComponent(agentName)}/pty/${encodeURIComponent(ptyID)}/connect`
+        `${base}/api/opencode/${encodeURIComponent(agentName)}/api/pty/${encodeURIComponent(ptyID)}/connect`
       )
       url.protocol = url.protocol === "https:" ? "wss:" : "ws:"
-      url.searchParams.set("directory", directory)
+      url.searchParams.set("location[directory]", directory)
       url.searchParams.set("ticket", ticket.ticket)
       // Recreating the emulator on reconnect requires replaying the PTY buffer.
       url.searchParams.set("cursor", "0")
@@ -516,8 +508,8 @@ function TerminalSession({
         fit.fit()
         void client.pty
           .update(
-            { ptyID, directory, size: { rows: terminal.rows, cols: terminal.cols } },
-            { signal, throwOnError: true }
+            { ptyID, size: { rows: terminal.rows, cols: terminal.cols } },
+            { signal }
           )
           .catch(() => {
             if (!signal.aborted) setStatus("Could not resize terminal")

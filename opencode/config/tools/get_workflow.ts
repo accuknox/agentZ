@@ -1,17 +1,18 @@
-import { tool } from "@opencode-ai/plugin"
+import type { Info } from "@opencode/plugin/promise/tool"
+import { z } from "zod"
 
 import { getWorkflow, type Workflow, type WorkflowEdge, type WorkflowNode } from "../lib/gateway"
 import { zError } from "../lib/gateway"
 import { workflowAgentName, workflowErrorOutput } from "../lib/workflow"
 
-const getWorkflowArgs = {
-  workflow_name: tool.schema
+const input = z.object({
+  workflow_name: z
     .string()
     .min(1)
     .max(32)
     .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
     .describe("Stable DNS-label workflow identifier, for example triage-review"),
-}
+})
 
 const description = `
 Retrieve a reusable workflow DAG as a detailed execution playbook in markdown.
@@ -31,25 +32,28 @@ The tool returns:
 Example, if the user asks "Use the repo-triage workflow", call this tool with workflow_name "repo-triage"
 `.trim()
 
-export default tool({
+export default {
+  name: "get_workflow",
   description,
-  args: getWorkflowArgs,
+  input,
+  options: { codemode: false },
   async execute(args, context) {
     const agentName = workflowAgentName()
     if (!agentName) {
-      context.metadata({
+      await context.progress({
         title: "Workflow retrieval unavailable",
-        metadata: { reason: "missing_agent_name" },
+        reason: "missing_agent_name",
       })
-      return "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before using get_workflow."
+      return {
+        content:
+          "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before using get_workflow.",
+      }
     }
 
-    context.metadata({
+    await context.progress({
       title: `Get workflow ${args.workflow_name}`,
-      metadata: {
-        agent_name: agentName,
-        workflow_name: args.workflow_name,
-      },
+      agent_name: agentName,
+      workflow_name: args.workflow_name,
     })
 
     const result = await getWorkflow({
@@ -60,44 +64,45 @@ export default tool({
       throwOnError: false,
     })
     if (result.data) {
-      context.metadata({
+      await context.progress({
         title: `Workflow ${result.data.workflow_name} loaded`,
-        metadata: {
-          agent_name: result.data.agent_name,
-          workflow_name: result.data.workflow_name,
-          node_count: result.data.nodes.length,
-          edge_count: result.data.edges.length,
-        },
+        agent_name: result.data.agent_name,
+        workflow_name: result.data.workflow_name,
+        node_count: result.data.nodes.length,
+        edge_count: result.data.edges.length,
       })
-      return workflowToMarkdown(result.data)
+      return { content: workflowToMarkdown(result.data) }
     }
 
     const error = zError.safeParse(result.error)
     if (!error.success) {
-      context.metadata({
+      await context.progress({
         title: "Workflow retrieval failed",
-        metadata: { agent_name: agentName, reason: "unexpected_error" },
+        agent_name: agentName,
+        reason: "unexpected_error",
       })
-      return `Workflow retrieval failed for agent ${agentName}, and the service returned an unexpected error shape.`
+      return {
+        content: `Workflow retrieval failed for agent ${agentName}, and the service returned an unexpected error shape.`,
+      }
     }
 
-    context.metadata({
+    await context.progress({
       title: "Workflow retrieval failed",
-      metadata: {
-        agent_name: agentName,
-        workflow_name: args.workflow_name,
-        code: error.data.code,
-        errors: error.data.errors ?? [],
-      },
+      agent_name: agentName,
+      workflow_name: args.workflow_name,
+      code: error.data.code,
+      errors: error.data.errors ?? [],
     })
 
     if (error.data.code === "not_found") {
-      return `Workflow ${args.workflow_name} was not found for agent ${agentName}. Create it first or verify the workflow_name before retrying.`
+      return {
+        content: `Workflow ${args.workflow_name} was not found for agent ${agentName}. Create it first or verify the workflow_name before retrying.`,
+      }
     }
 
-    return workflowErrorOutput(error.data)
+    return { content: workflowErrorOutput(error.data) }
   },
-})
+} satisfies Info<typeof input>
 
 function workflowToMarkdown(workflow: Workflow) {
   const nodeIndex = new Map<string, number>()

@@ -78,6 +78,7 @@ export function createSimulation({
     created_at: iso(start),
     started_at: iso(start),
     node_statuses: [],
+    step_counts: { total: 0, running: 0, succeeded: 0, failed: 0 },
   }
   const batches: RunBatch[] = []
   const steps = new Map<string, RunStep>()

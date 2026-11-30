@@ -754,7 +754,7 @@ func (s *Service) advanceEvaluationRuns(ctx context.Context, job workflowdb.Work
 				ObjectMeta: metav1.ObjectMeta{
 					Name:      execution.RunName,
 					Namespace: job.TenantNamespace,
-					Labels:    map[string]string{"agentz.accuknox.com/evaluation": result.Id.String()},
+					Labels:    map[string]string{agentzv1alpha1.WorkflowRunLabelEvaluation: result.Id.String()},
 				},
 				Spec: agentzv1alpha1.WorkflowRunSpec{
 					AgentName:      job.AgentName,
@@ -780,7 +780,7 @@ func (s *Service) advanceEvaluationRuns(ctx context.Context, job workflowdb.Work
 		if err != nil {
 			return err
 		}
-		owned := run.Labels["agentz.accuknox.com/evaluation"] == result.Id.String()
+		owned := run.Labels[agentzv1alpha1.WorkflowRunLabelEvaluation] == result.Id.String()
 		matches := run.Spec.AgentName == job.AgentName && run.Spec.WorkflowName == job.WorkflowName
 		if !owned || !matches {
 			execution.State = gatewayapi.EvaluationExecutionStateError
@@ -827,7 +827,7 @@ func (s *Service) advanceEvaluationRuns(ctx context.Context, job workflowdb.Work
 func (s *Service) deleteEvaluation(ctx context.Context, job workflowdb.WorkflowRunEvaluation) error {
 	var runs agentzv1alpha1.WorkflowRunList
 	err := s.k8sClient.List(ctx, &runs, client.InNamespace(job.TenantNamespace), client.MatchingLabels{
-		"agentz.accuknox.com/evaluation": job.ID.String(),
+		agentzv1alpha1.WorkflowRunLabelEvaluation: job.ID.String(),
 	})
 	if err != nil {
 		return err
@@ -929,7 +929,7 @@ func (s *Service) cancelEvaluation(ctx context.Context, job workflowdb.WorkflowR
 		if err != nil {
 			return err
 		}
-		owned := run.Labels["agentz.accuknox.com/evaluation"] == result.Id.String()
+		owned := run.Labels[agentzv1alpha1.WorkflowRunLabelEvaluation] == result.Id.String()
 		matches := run.Spec.AgentName == job.AgentName && run.Spec.WorkflowName == job.WorkflowName
 		if !owned || !matches {
 			execution.State = gatewayapi.EvaluationExecutionStateError

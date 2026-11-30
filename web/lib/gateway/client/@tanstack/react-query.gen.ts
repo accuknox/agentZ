@@ -4948,7 +4948,7 @@ export const listWorkflowRunsQueryKey = (options: Options<ListWorkflowRunsData>)
 /**
  * List workflow runs for a workflow.
  *
- * Lists paginated WorkflowRuns for an agent-workflow pair. Optional trigger filters narrow the results to schedule-triggered or webhook-triggered runs.
+ * Lists paginated WorkflowRuns for an agent-workflow pair, newest first, including evaluation runs. Optional trigger filters narrow the results to schedule-, webhook- or evaluation-triggered runs.
  *
  */
 export const listWorkflowRunsOptions = (options: Options<ListWorkflowRunsData>) =>

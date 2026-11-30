@@ -1,6 +1,7 @@
 import { NextResponse, type NextRequest } from "next/server"
 import { getSessionCookie } from "better-auth/cookies"
 import { signInURL } from "@/lib/sign-in-redirect"
+import { legacyWorkflowURL } from "@/lib/workflow-routes"
 
 /**
  * proxy is the Next.js 16 request gate. Checks for a session cookie on
@@ -43,6 +44,9 @@ export function proxy(request: NextRequest) {
     }
     return NextResponse.next()
   }
+
+  const workflowURL = legacyWorkflowURL(request.nextUrl)
+  if (workflowURL) return NextResponse.redirect(new URL(workflowURL, request.url))
 
   if (getSessionCookie(request)) {
     const requestHeaders = new Headers(request.headers)

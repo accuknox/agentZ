@@ -1718,13 +1718,26 @@ export type EvaluationEvidenceReference = {
 
 export type WorkflowRunInputs = JsonValue
 
-export type WorkflowRunTriggerType = "Schedule" | "Webhook"
+export type WorkflowRunTriggerType = "Schedule" | "Webhook" | "Evaluation"
+
+/**
+ * Step progress. Until a run has orchestrated steps, each workflow node the run reached counts as one step; skipped nodes are not counted.
+ *
+ */
+export type WorkflowRunStepCounts = {
+  total: number
+  running: number
+  succeeded: number
+  failed: number
+}
 
 export type WorkflowRunSummary = {
   name: WorkflowRunName
   workflow_name: WorkflowName
   trigger_type: WorkflowRunTriggerType
   schedule_name?: WorkflowScheduleName
+  webhook_api_key_id?: ApiKeyId
+  step_counts: WorkflowRunStepCounts
   timeout_seconds: number
   status: WorkflowRunStatus
   reason: string
@@ -1740,6 +1753,8 @@ export type WorkflowRunDetail = {
   workflow_name: WorkflowName
   trigger_type: WorkflowRunTriggerType
   schedule_name?: WorkflowScheduleName
+  webhook_api_key_id?: ApiKeyId
+  step_counts: WorkflowRunStepCounts
   inputs: JsonValue
   timeout_seconds: number
   status: WorkflowRunStatus

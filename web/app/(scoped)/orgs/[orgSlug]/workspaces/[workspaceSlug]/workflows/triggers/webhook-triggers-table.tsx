@@ -7,6 +7,7 @@ import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-g
 import { TokenTablePagination } from "@/components/table-pagination"
 import { Badge } from "@/components/ui/badge"
 import { RelativeDateTime } from "@/components/ui/table"
+import { workflowPath } from "@/lib/workflow-routes"
 
 export type WebhookTriggerRow = {
   apiKeyID: string
@@ -83,7 +84,7 @@ export function WebhookTriggersTable({
       layout={layout}
       pagination={<TokenTablePagination hasNextPage={hasNextPage} nextPageToken={nextPageToken} />}
       rowHref={(row) =>
-        `${basePath}/workflows/triggers/runs?agent_name=${encodeURIComponent(agentName)}&type=webhook&workflow_name=${encodeURIComponent(row.workflowName)}&webhook_api_key_id=${encodeURIComponent(row.apiKeyID)}` as Route
+        `${workflowPath(basePath, agentName, row.workflowName)}/runs?trigger_type=Webhook&webhook_api_key_id=${encodeURIComponent(row.apiKeyID)}` as Route
       }
       rows={rows}
       table={table}

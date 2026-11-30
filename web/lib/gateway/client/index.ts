@@ -1725,6 +1725,7 @@ export type {
   WorkflowRunNodePhase,
   WorkflowRunNodeStatus,
   WorkflowRunStatus,
+  WorkflowRunStepCounts,
   WorkflowRunSummary,
   WorkflowRunTerminalPhase,
   WorkflowRunTriggerType,

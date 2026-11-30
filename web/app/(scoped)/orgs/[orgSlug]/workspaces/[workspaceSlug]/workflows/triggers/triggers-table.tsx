@@ -48,6 +48,7 @@ import type {
 import type { TriggerWorkflowRunActionState } from "@/data/workflow-run.actions"
 import { ScheduleSheet } from "./schedule-sheet"
 import { useServerSorting } from "@/lib/use-token-pagination"
+import { workflowPath } from "@/lib/workflow-routes"
 
 const layout: Record<string, AdminColumnLayout> = {
   name: { minWidth: 192, contentMaxWidth: 288 },
@@ -154,7 +155,7 @@ export function ScheduleTriggersTable({
       layout={layout}
       pagination={<TokenTablePagination hasNextPage={hasNextPage} nextPageToken={nextPageToken} />}
       rowHref={(schedule) =>
-        `${basePath}/workflows/triggers/runs?agent_name=${encodeURIComponent(agentName)}&type=schedule&workflow_name=${encodeURIComponent(schedule.workflow_name)}&schedule_name=${encodeURIComponent(schedule.name)}` as Route
+        `${workflowPath(basePath, agentName, schedule.workflow_name)}/runs?trigger_type=Schedule&schedule_name=${encodeURIComponent(schedule.name)}` as Route
       }
       rows={workflowSchedules}
       table={table}

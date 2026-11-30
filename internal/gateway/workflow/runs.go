@@ -159,7 +159,7 @@ func ValidateRunListFilters(params gatewayapi.ListWorkflowRunsParams) []gatewaya
 
 	if params.TriggerType != nil {
 		switch *params.TriggerType {
-		case gatewayapi.Schedule, gatewayapi.Webhook:
+		case gatewayapi.Schedule, gatewayapi.Webhook, gatewayapi.Evaluation:
 		default:
 			fields = append(
 				fields,
@@ -645,17 +645,10 @@ func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtNa
 		if run.Spec.WorkflowName != wfName {
 			continue
 		}
-		if _, evaluation := run.Labels["agentz.accuknox.com/evaluation"]; evaluation {
-			continue
-		}
 		if params.Status != nil && string(*params.Status) != string(run.Status.Phase) {
 			continue
 		}
-		trigger := params.TriggerType
-		if trigger != nil && *trigger == gatewayapi.Schedule && run.Spec.ScheduleRef == nil {
-			continue
-		}
-		if trigger != nil && *trigger == gatewayapi.Webhook && run.Spec.ScheduleRef != nil {
+		if params.TriggerType != nil && *params.TriggerType != workflowRunTriggerType(run) {
 			continue
 		}
 		differentSchedule := scheduleName != "" &&
@@ -750,6 +743,7 @@ func runSummaryFromCRD(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunSu
 		Name:           run.Name,
 		WorkflowName:   run.Spec.WorkflowName,
 		TriggerType:    workflowRunTriggerType(run),
+		StepCounts:     workflowRunStepCounts(run),
 		TimeoutSeconds: run.Spec.TimeoutSeconds,
 		Status:         workflowRunStatus(run.Status.Phase),
 		Reason:         workflowRunReason(run),
@@ -757,6 +751,9 @@ func runSummaryFromCRD(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunSu
 	}
 	if run.Spec.ScheduleRef != nil {
 		summary.ScheduleName = &run.Spec.ScheduleRef.Name
+	}
+	if keyID := run.Annotations[agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID]; keyID != "" {
+		summary.WebhookApiKeyId = &keyID
 	}
 	if run.Status.StartedAt != nil {
 		summary.StartedAt = &run.Status.StartedAt.Time
@@ -785,6 +782,7 @@ func RunDetail(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunDetail {
 		AgentName:      run.Spec.AgentName,
 		WorkflowName:   run.Spec.WorkflowName,
 		TriggerType:    workflowRunTriggerType(run),
+		StepCounts:     workflowRunStepCounts(run),
 		Inputs:         &inputs,
 		TimeoutSeconds: run.Spec.TimeoutSeconds,
 		Status:         workflowRunStatus(run.Status.Phase),
@@ -794,6 +792,9 @@ func RunDetail(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunDetail {
 	}
 	if run.Spec.ScheduleRef != nil {
 		detail.ScheduleName = &run.Spec.ScheduleRef.Name
+	}
+	if keyID := run.Annotations[agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID]; keyID != "" {
+		detail.WebhookApiKeyId = &keyID
 	}
 	if run.Status.SessionID != "" {
 		detail.SessionId = &run.Status.SessionID
@@ -895,10 +896,31 @@ func workflowRunReason(run *agentzv1alpha1.WorkflowRun) string {
 }
 
 func workflowRunTriggerType(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunTriggerType {
-	if run != nil && run.Spec.ScheduleRef != nil {
+	if _, evaluation := run.Labels[agentzv1alpha1.WorkflowRunLabelEvaluation]; evaluation {
+		return gatewayapi.Evaluation
+	}
+	if run.Spec.ScheduleRef != nil {
 		return gatewayapi.Schedule
 	}
 	return gatewayapi.Webhook
+}
+
+func workflowRunStepCounts(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunStepCounts {
+	var counts gatewayapi.WorkflowRunStepCounts
+	for _, node := range run.Status.Nodes {
+		switch node.Phase {
+		case agentzv1alpha1.WorkflowRunNodePhaseDisabled:
+			continue
+		case agentzv1alpha1.WorkflowRunNodePhaseRunning:
+			counts.Running++
+		case agentzv1alpha1.WorkflowRunNodePhaseSucceeded:
+			counts.Succeeded++
+		case agentzv1alpha1.WorkflowRunNodePhaseFailed:
+			counts.Failed++
+		}
+		counts.Total++
+	}
+	return counts
 }
 
 func getSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, schName string) (*agentzv1alpha1.WorkflowSchedule, error) {

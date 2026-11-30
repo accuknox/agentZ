@@ -1,6 +1,11 @@
 import { cacheLife, cacheTag } from "next/cache"
-import { listAgentWorkflowSchedules } from "@/lib/gateway/client"
-import type { Error, ListAgentWorkflowSchedulesData, WorkflowSchedule } from "@/lib/gateway/client"
+import { listAgentWorkflowSchedules, listWorkflowSchedules } from "@/lib/gateway/client"
+import type {
+  Error,
+  ListAgentWorkflowSchedulesData,
+  ListWorkflowSchedulesData,
+  WorkflowSchedule,
+} from "@/lib/gateway/client"
 import { agentWorkflowsTag, workflowsTag } from "@/data/cache"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 
@@ -18,7 +23,7 @@ export type ListWorkflowSchedulesQueryResult =
       error: Error
     }
 
-export async function listWorkflowSchedulesCachedQuery(
+export async function listAgentWorkflowSchedulesCachedQuery(
   agentName: ListAgentWorkflowSchedulesData["path"]["agentName"],
   workspaceId: string,
   query?: ListAgentWorkflowSchedulesData["query"]
@@ -49,6 +54,32 @@ export async function listWorkflowSchedulesCachedQuery(
     workflowSchedules,
     nextPageToken,
     hasNextPage,
+    error: undefined,
+  }
+}
+
+export async function listWorkflowSchedulesCachedQuery(
+  agentName: ListWorkflowSchedulesData["path"]["agentName"],
+  workflowName: ListWorkflowSchedulesData["path"]["workflowName"],
+  workspaceId: string,
+  query?: ListWorkflowSchedulesData["query"]
+): Promise<ListWorkflowSchedulesQueryResult> {
+  "use cache: private"
+
+  cacheLife("minutes")
+  cacheTag(workflowsTag, `${agentWorkflowsTag(agentName)}:${workspaceId}`)
+
+  const { data, error } = await listWorkflowSchedules({
+    client: getGatewayServerClient(workspaceId),
+    headers: { "X-AgentZ-Workspace-ID": workspaceId },
+    path: { agentName, workflowName },
+    query,
+  })
+  if (error) return { workflowSchedules: undefined, error }
+  return {
+    workflowSchedules: data.workflow_schedules,
+    nextPageToken: data.next_page_token,
+    hasNextPage: data.next_page_token.length > 0,
     error: undefined,
   }
 }

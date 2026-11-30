@@ -4693,9 +4693,9 @@ paths:
       operationId: listWorkflowRuns
       summary: List workflow runs for a workflow.
       description: >
-        Lists paginated WorkflowRuns for an agent-workflow pair. Optional
-        trigger filters narrow the results to schedule-triggered or
-        webhook-triggered runs.
+        Lists paginated WorkflowRuns for an agent-workflow pair, newest first,
+        including evaluation runs. Optional trigger filters narrow the results
+        to schedule-, webhook- or evaluation-triggered runs.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -10051,6 +10051,20 @@ components:
       enum:
       - Schedule
       - Webhook
+      - Evaluation
+
+    WorkflowRunStepCounts:
+      type: object
+      additionalProperties: false
+      description: >
+        Step progress. Until a run has orchestrated steps, each workflow node
+        the run reached counts as one step; skipped nodes are not counted.
+      properties:
+        total: {type: integer, format: int32, minimum: 0}
+        running: {type: integer, format: int32, minimum: 0}
+        succeeded: {type: integer, format: int32, minimum: 0}
+        failed: {type: integer, format: int32, minimum: 0}
+      required: [total, running, succeeded, failed]
 
     WorkflowRunSummary:
       type: object
@@ -10064,6 +10078,10 @@ components:
           $ref: '#/components/schemas/WorkflowRunTriggerType'
         schedule_name:
           $ref: '#/components/schemas/WorkflowScheduleName'
+        webhook_api_key_id:
+          $ref: '#/components/schemas/APIKeyID'
+        step_counts:
+          $ref: '#/components/schemas/WorkflowRunStepCounts'
         timeout_seconds:
           type: integer
           format: int32
@@ -10090,6 +10108,7 @@ components:
       - name
       - workflow_name
       - trigger_type
+      - step_counts
       - timeout_seconds
       - status
       - reason
@@ -10109,6 +10128,10 @@ components:
           $ref: '#/components/schemas/WorkflowRunTriggerType'
         schedule_name:
           $ref: '#/components/schemas/WorkflowScheduleName'
+        webhook_api_key_id:
+          $ref: '#/components/schemas/APIKeyID'
+        step_counts:
+          $ref: '#/components/schemas/WorkflowRunStepCounts'
         inputs:
           $ref: '#/components/schemas/JSONValue'
         timeout_seconds:
@@ -10146,6 +10169,7 @@ components:
       - agent_name
       - workflow_name
       - trigger_type
+      - step_counts
       - inputs
       - timeout_seconds
       - status

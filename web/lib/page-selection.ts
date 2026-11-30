@@ -4,11 +4,7 @@ import { z } from "zod"
 export const selectionCookie = "agentz-selection-v1"
 
 export const selectionPages = [
-  "workflows/graphs",
-  "workflows/evaluations",
   "workflows/triggers",
-  "workflows/triggers/runs",
-  "workflows/triggers/runs/graph",
   "lens/traces",
   "lens/mcp",
   "lens/runtime-telemetry",
@@ -22,11 +18,7 @@ export type SelectionPage = (typeof selectionPages)[number]
 const selectionSchema = z.object({
   agent_name: z.string().optional(),
   app_client_id: z.string().optional(),
-  workflow_name: z.string().optional(),
   type: z.string().optional(),
-  schedule_name: z.string().optional(),
-  webhook_api_key_id: z.string().optional(),
-  run_name: z.string().optional(),
   session_id: z.string().optional(),
 })
 
@@ -34,7 +26,14 @@ export type PageSelection = z.infer<typeof selectionSchema>
 export type SelectionField = keyof PageSelection
 export const selectionFields = selectionSchema.keyof().options
 
-const historySchema = z.array(z.tuple([z.string(), z.enum(selectionPages), selectionSchema]))
+const entrySchema = z.tuple([z.string(), z.enum(selectionPages), selectionSchema])
+// Entries for retired pages are dropped without discarding the rest of the history.
+const historySchema = z.array(z.unknown()).transform((entries) =>
+  entries.flatMap((entry) => {
+    const { data } = entrySchema.safeParse(entry)
+    return data ? [data] : []
+  })
+)
 export type SelectionHistory = z.infer<typeof historySchema>
 
 /** Remove a missing resource and its descendants without losing other parents. */
@@ -46,7 +45,7 @@ export function invalidateSelections(
   return history.flatMap(([key, page, saved]): SelectionHistory => {
     if (key !== scope) return [[key, page, saved]]
     const next = { ...saved }
-    const groups = selectionGroups(page, saved)
+    const groups = selectionGroups(page)
     for (const resource of missing) {
       const fields = selectionFields.filter((field) => resource[field] !== undefined)
       if (!fields.length || !fields.every((field) => saved[field] === resource[field])) continue
@@ -68,23 +67,10 @@ export function readSelectionHistory(value: string | undefined): SelectionHistor
 }
 
 /** Groups keep composite identities together and children under their own parent. */
-export function selectionGroups(page: SelectionPage, selection: PageSelection): SelectionField[][] {
+export function selectionGroups(page: SelectionPage): SelectionField[][] {
   switch (page) {
-    case "workflows/graphs":
-    case "workflows/evaluations":
-      return [["agent_name"], ["workflow_name"]]
     case "workflows/triggers":
       return [["agent_name"], ["type"]]
-    case "workflows/triggers/runs":
-      return [
-        ["agent_name"],
-        ["type"],
-        selection.type === "webhook"
-          ? ["workflow_name", "webhook_api_key_id"]
-          : ["schedule_name", "workflow_name"],
-      ]
-    case "workflows/triggers/runs/graph":
-      return [["agent_name"], ["workflow_name"], ["run_name"]]
     case "lens/traces":
     case "lens/mcp":
       return [["agent_name", "app_client_id"], ["session_id"]]
@@ -102,16 +88,7 @@ export function restoreSelection(
 ): PageSelection {
   const selection: PageSelection = { ...requested }
   let candidates = history.filter(([key, route]) => key === scope && route === page)
-  // Resolve type before choosing the schedule/webhook identity group.
-  const groups = selectionGroups(page, {
-    ...selection,
-    type:
-      selection.type ??
-      candidates.find(
-        ([, , value]) => !selection.agent_name || value.agent_name === selection.agent_name
-      )?.[2].type,
-  })
-  for (const fields of groups) {
+  for (const fields of selectionGroups(page)) {
     if (!fields.some((field) => selection[field] !== undefined)) {
       const saved = candidates[0]?.[2]
       for (const field of fields) selection[field] = saved?.[field]
@@ -131,11 +108,11 @@ export function rememberSelection(
   selected: PageSelection,
   requested: PageSelection
 ): SelectionHistory {
-  const groups = selectionGroups(page, requested)
+  const groups = selectionGroups(page)
   const invalid = groups.findIndex((fields) =>
     fields.some((field) => requested[field] !== undefined && requested[field] !== selected[field])
   )
-  const parents = selectionGroups(page, selected).slice(0, -1).flat()
+  const parents = selectionGroups(page).slice(0, -1).flat()
   const retained = history.filter(([key, route, saved]) => {
     if (key !== scope || route !== page) return true
     if (

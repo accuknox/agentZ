@@ -485,7 +485,7 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	}
 	title := "workflowrun/" + run.Namespace + "/" + run.Name
 	var metadata *map[string]any
-	if evaluation := run.Labels["agentz.accuknox.com/evaluation"]; evaluation != "" {
+	if evaluation := run.Labels[agentzv1alpha1.WorkflowRunLabelEvaluation]; evaluation != "" {
 		metadata = &map[string]any{"agentz.evaluation_id": evaluation}
 	}
 	var parentID *string

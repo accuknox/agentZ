@@ -178,7 +178,7 @@ export function RememberPageSelection({
       return
     }
     if (error) return
-    const changed = selectionGroups(page, requested)
+    const changed = selectionGroups(page)
       .flat()
       .some((key) => requested[key] !== selected[key])
     const href = selectionURL(pathname, search, selected, changed) + location.hash
@@ -209,9 +209,7 @@ export function SelectionLink<T extends string>({
     const page = selectionPages.find((page) => url.pathname === `${context.basePath}/${page}`)
     if (!page) return href
     const requested: PageSelection = {}
-    for (const field of selectionGroups(page, {
-      type: url.searchParams.get("type") ?? undefined,
-    }).flat()) {
+    for (const field of selectionGroups(page).flat()) {
       const value = url.searchParams.get(field)
       if (value !== null) requested[field] = value
     }

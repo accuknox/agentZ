@@ -3,75 +3,38 @@ import { RememberRoute } from "@/data/route-memory"
 import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import { Suspense } from "react"
-import * as z from "zod"
 import Workflow from "@/components/blocks/workflow/workflow"
 import { Skeleton } from "@/components/ui/skeleton"
-import { resolvePageSelection, type ResolvedPageSelection } from "@/data/page-selection"
-import { RememberPageSelection } from "@/components/page-selection"
+import { getWorkflowCachedQuery } from "@/data/workflow.queries"
 import { getWorkspaceScope } from "@/data/workspaces"
-import { searchParamStringSchema } from "@/lib/search-params"
 
-export const metadata: Metadata = {
-  title: "Workflow Graphs",
-}
+export const metadata: Metadata = { title: "Graph" }
 
-const workflowsSearchParamsSchema = z.object({
-  agent_name: searchParamStringSchema,
-  workflow_name: searchParamStringSchema,
-})
+type Props =
+  PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/workflows/[agentName]/[workflowName]">
 
-export default function WorkflowsPage(
-  props: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/workflows/graphs">
-) {
+export default function WorkflowGraphPage(props: Props) {
   return (
     <Suspense fallback={<CanvasSkeleton />}>
-      <WorkspaceWorkflows {...props} />
+      <Graph {...props} />
     </Suspense>
   )
 }
 
-async function WorkspaceWorkflows({
-  params,
-  searchParams,
-}: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/workflows/graphs">) {
-  const [route, search] = await Promise.all([params, searchParams])
-  const workspace = await getWorkspaceScope(route.orgSlug, route.workspaceSlug)
-  if (workspace.kind === "error")
-    return <RequestError title="Could not load this workspace" error={workspace.error} />
-  if (workspace.kind !== "ready" || workspace.workspace.type === "coding") {
-    notFound()
-  }
-  const parsed = workflowsSearchParamsSchema.parse(search)
-  const selection = resolvePageSelection(workspace, "workflows/graphs", parsed)
-
-  return (
-    <Suspense fallback={<CanvasSkeleton />}>
-      <WorkflowContent selection={selection} />
-    </Suspense>
+async function Graph({ params }: Props) {
+  const { orgSlug, workspaceSlug, agentName, workflowName } = await params
+  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  if (scope.kind !== "ready") notFound()
+  const { workflow, error } = await getWorkflowCachedQuery(
+    agentName,
+    workflowName,
+    scope.workspace.id
   )
-}
-
-async function WorkflowContent({ selection }: { selection: Promise<ResolvedPageSelection> }) {
-  const state = await selection
-  const { selected, workflow, error } = state
-  if (error)
-    return (
-      <>
-        <RememberPageSelection {...state} />
-        <RequestError title="Could not load workflows" error={error} />
-      </>
-    )
+  if (error) return <RequestError title="Could not load workflow" error={error} />
   return (
     <>
       <RememberRoute />
-      <RememberPageSelection {...state} />
-      {!selected.agent_name ? (
-        <EmptyState message="No agents available" />
-      ) : !workflow ? (
-        <EmptyState message={`No workflows available for ${selected.agent_name}`} />
-      ) : (
-        <Workflow key={`${selected.agent_name}:${selected.workflow_name}`} workflow={workflow} />
-      )}
+      <Workflow workflow={workflow} />
     </>
   )
 }
@@ -133,14 +96,6 @@ function WorkflowNodeSkeleton({ isLast = false }: { isLast?: boolean }) {
           </div>
         </div>
       </div>
-    </div>
-  )
-}
-
-function EmptyState({ message }: { message: string }) {
-  return (
-    <div className="flex h-48 items-center justify-center text-sm text-muted-foreground">
-      {message}
     </div>
   )
 }

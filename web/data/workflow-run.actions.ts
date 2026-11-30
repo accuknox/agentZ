@@ -1,11 +1,11 @@
 "use server"
 
-import { invalidateResource } from "@/data/page-selection"
 import type { Route } from "next"
 import { updateTag } from "next/cache"
 import * as z from "zod"
 import { createWorkflowRun, deleteWorkflowRun, type Error } from "@/lib/gateway/client"
 import { workflowRunsTag } from "@/data/cache"
+import { workflowPath } from "@/lib/workflow-routes"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import type { WorkflowActionScope } from "@/data/types"
 
@@ -69,11 +69,6 @@ export async function deleteWorkflowRunAction(
     }
   }
 
-  await invalidateResource(scope.workspaceId, {
-    agent_name: agentName,
-    workflow_name: workflowName,
-    run_name: parsed.data.run_name,
-  })
   updateTag(workflowRunsTag)
 
   return {
@@ -123,6 +118,6 @@ export async function triggerWorkflowRunAction(
   updateTag(workflowRunsTag)
   return {
     success: true,
-    href: `${scope.basePath}/workflows/triggers/runs?agent_name=${encodeURIComponent(agentName)}&type=schedule&workflow_name=${encodeURIComponent(workflowName)}&schedule_name=${encodeURIComponent(scheduleName)}` as Route,
+    href: `${workflowPath(scope.basePath, agentName, workflowName)}/runs/${encodeURIComponent(result.data.name)}` as Route,
   }
 }

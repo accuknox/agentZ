@@ -14,7 +14,7 @@ import {
   getWorkflowInputContractAction,
   updateWorkflowScheduleFormAction,
 } from "@/data/workflow-schedule.actions"
-import { listWorkflowSchedulesCachedQuery } from "@/data/workflow-schedule.queries"
+import { listAgentWorkflowSchedulesCachedQuery } from "@/data/workflow-schedule.queries"
 import { listWorkflowWebhookTriggersCachedQuery } from "@/data/workflow-trigger.queries"
 import { resolvePageSelection, type ResolvedPageSelection } from "@/data/page-selection"
 import { RememberPageSelection } from "@/components/page-selection"
@@ -168,7 +168,7 @@ async function Triggers({
     )
   }
 
-  const schedulesResult = await listWorkflowSchedulesCachedQuery(
+  const schedulesResult = await listAgentWorkflowSchedulesCachedQuery(
     selected.agent_name,
     actionScope.workspaceId,
     {

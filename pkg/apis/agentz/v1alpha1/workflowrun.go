@@ -91,6 +91,9 @@ const WorkflowRunAnnotationTriggerFailure = "agentz.accuknox.com/trigger-failure
 // created one webhook-triggered run.
 const WorkflowRunAnnotationWebhookAPIKeyID = "agentz.accuknox.com/webhook-api-key-id"
 
+// WorkflowRunLabelEvaluation stores the ID of the evaluation that created one run.
+const WorkflowRunLabelEvaluation = "agentz.accuknox.com/evaluation"
+
 // WorkflowRunPhase identifies the lifecycle state of a WorkflowRun.
 type WorkflowRunPhase string
 

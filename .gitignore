@@ -24,9 +24,6 @@ bin/
 # Go workspace file
 go.work
 
-.codex
-.ref
-agentz.yaml
-node_modules
-
-/opencode/browser/dist/
+.ref/
+node_modules/
+dist/

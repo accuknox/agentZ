@@ -99,7 +99,7 @@ fmt:
 .PHONY: fmt-markdown lint-markdown
 fmt-markdown lint-markdown:
 	git ls-files -z --cached --others --exclude-standard -- '*.md' \
-		':!:internal/launcher/codex_prompt.gen.md' | \
+		':!:CLAUDE.md' ':!:internal/launcher/codex_prompt.gen.md' | \
 		xargs -0 bun opencode/config/node_modules/prettier/bin/prettier.cjs \
 		--config opencode/config/prettier.config.mjs \
 		$(if $(filter fmt-markdown,$@),--write,--check)

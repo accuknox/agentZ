@@ -20,6 +20,7 @@ import {
   FlaskConical,
   MessageCircle,
   MoreHorizontal,
+  Play,
   Trash2,
   Webhook,
   type LucideIcon,
@@ -70,6 +71,7 @@ export const triggerIcons = {
   Schedule: CalendarSync,
   Webhook: Webhook,
   Evaluation: FlaskConical,
+  Manual: Play,
 } satisfies Record<WorkflowRunTriggerType, LucideIcon>
 
 type DeleteAction = (

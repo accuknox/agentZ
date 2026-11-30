@@ -3,8 +3,14 @@
 import type { Route } from "next"
 import { updateTag } from "next/cache"
 import * as z from "zod"
-import { createWorkflowRun, deleteWorkflowRun, type Error } from "@/lib/gateway/client"
+import {
+  createWorkflowRun,
+  deleteWorkflowRun,
+  startWorkflowRun,
+  type Error,
+} from "@/lib/gateway/client"
 import { workflowRunsTag } from "@/data/cache"
+import { workflowScheduleArbitraryJSONSchema } from "@/data/workflow-schedule.schema"
 import { workflowPath } from "@/lib/workflow-routes"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import type { WorkflowActionScope } from "@/data/types"
@@ -19,6 +25,8 @@ export type TriggerWorkflowRunActionState = {
   error?: Error
   href?: Route
 }
+
+const startWorkflowRunFormSchema = z.object({ inputs: workflowScheduleArbitraryJSONSchema })
 
 const deleteWorkflowRunFormSchema = z.object({
   run_name: z
@@ -107,6 +115,47 @@ export async function triggerWorkflowRunAction(
       workflowName,
       scheduleName,
     },
+  })
+  if (result.error) {
+    return {
+      success: false,
+      error: result.error,
+    }
+  }
+
+  updateTag(workflowRunsTag)
+  return {
+    success: true,
+    href: `${workflowPath(scope.basePath, agentName, workflowName)}/runs/${encodeURIComponent(result.data.name)}` as Route,
+  }
+}
+
+/**
+ * startWorkflowRunAction starts one manual run of a workflow with the submitted JSON inputs.
+ */
+export async function startWorkflowRunAction(
+  scope: WorkflowActionScope,
+  agentName: string,
+  workflowName: string,
+  _: TriggerWorkflowRunActionState,
+  formData: FormData
+): Promise<TriggerWorkflowRunActionState> {
+  const parsed = startWorkflowRunFormSchema.safeParse(Object.fromEntries(formData))
+  if (!parsed.success) {
+    return {
+      success: false,
+      error: {
+        code: "INVALID_FORM",
+        message: "Workflow inputs must be valid JSON",
+      },
+    }
+  }
+
+  const result = await startWorkflowRun({
+    client: getGatewayServerClient(scope.workspaceId),
+    headers: { "X-AgentZ-Workspace-ID": scope.workspaceId },
+    path: { agentName, workflowName },
+    body: { inputs: parsed.data.inputs },
   })
   if (result.error) {
     return {

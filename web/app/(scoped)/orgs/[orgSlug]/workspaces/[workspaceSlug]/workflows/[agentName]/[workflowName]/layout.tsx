@@ -16,10 +16,16 @@ import {
 } from "@/components/ui/breadcrumb"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { Skeleton } from "@/components/ui/skeleton"
+import { RelativeDateTime } from "@/components/ui/table"
 import { listAgentsCachedQuery } from "@/data/agent.queries"
+import { startWorkflowRunAction } from "@/data/workflow-run.actions"
+import { listWorkflowRunsCachedQuery } from "@/data/workflow-run.queries"
+import { listWorkflowSchedulesCachedQuery } from "@/data/workflow-schedule.queries"
 import { getWorkflowCachedQuery } from "@/data/workflow.queries"
 import { getWorkspaceScope } from "@/data/workspaces"
 import { workflowPath } from "@/lib/workflow-routes"
+import { LastRun } from "./last-run"
+import { RunNow } from "./run-now"
 import { WorkflowLock } from "./workflow-lock"
 
 type Props =
@@ -47,15 +53,24 @@ async function Header({ params }: Pick<Props, "params">) {
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.kind !== "ready" || scope.workspace.type === "coding") notFound()
-  const [result, agents] = await Promise.all([
-    getWorkflowCachedQuery(agentName, workflowName, scope.workspace.id),
-    listAgentsCachedQuery({ agent_name: [agentName], limit: 1 }, scope.workspace.id),
+  const workspaceId = scope.workspace.id
+  const [result, agents, runs, schedules] = await Promise.all([
+    getWorkflowCachedQuery(agentName, workflowName, workspaceId),
+    listAgentsCachedQuery({ agent_name: [agentName], limit: 1 }, workspaceId),
+    listWorkflowRunsCachedQuery(agentName, workflowName, workspaceId, { limit: 1 }),
+    listWorkflowSchedulesCachedQuery(agentName, workflowName, workspaceId, { limit: 200 }),
   ])
   if (result.error?.code === "not_found") return missingRoute()
   if (result.error) return <RequestError title="Could not load workflow" error={result.error} />
   const { workflow } = result
   const workspacePath = `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`
   const root = workflowPath(workspacePath, agentName, workflowName)
+  const canUse = agents.agents?.[0]?.capabilities.use ?? false
+  const lastRun = runs.workflowRuns?.[0]
+  const nextRunAt = schedules.workflowSchedules
+    ?.flatMap((schedule) => schedule.next_run_at ?? [])
+    .sort()
+    .at(0)
 
   return (
     <header className="flex min-w-0 flex-col gap-3 px-4 pt-4 pb-3 md:px-6 md:pt-6">
@@ -103,14 +118,46 @@ async function Header({ params }: Pick<Props, "params">) {
               {workflow.summary}
             </p>
           ) : null}
+          <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+            {lastRun ? (
+              <LastRun
+                key={lastRun.name}
+                run={lastRun}
+                runsPath={`${root}/runs`}
+                agentName={agentName}
+                workspaceId={workspaceId}
+              />
+            ) : runs.workflowRuns ? (
+              <span className="text-muted-foreground">No runs yet</span>
+            ) : null}
+            {nextRunAt ? (
+              <span className="flex items-center gap-1.5">
+                <span className="text-muted-foreground">Next run</span>
+                <RelativeDateTime value={nextRunAt} className="text-foreground" />
+              </span>
+            ) : null}
+          </p>
         </div>
-        <WorkflowLock
-          agentName={agentName}
-          workflowName={workflowName}
-          lock={workflow.lock}
-          workspaceId={scope.workspace.id}
-          disabled={!agents.agents?.[0]?.capabilities.use}
-        />
+        <div className="flex shrink-0 items-center gap-2">
+          <WorkflowLock
+            agentName={agentName}
+            workflowName={workflowName}
+            lock={workflow.lock}
+            workspaceId={workspaceId}
+            disabled={!canUse}
+          />
+          <RunNow
+            title={workflow.title || workflow.workflow_name}
+            contract={{ inputs: workflow.inputs ?? {}, arbitrary_json: workflow.arbitrary_json }}
+            disabled={!canUse}
+            startWorkflowRunAction={startWorkflowRunAction.bind(
+              null,
+              { basePath: workspacePath, workspaceId },
+              agentName,
+              workflowName
+            )}
+          />
+        </div>
       </div>
       <RouteTabs
         label="Workflow views"

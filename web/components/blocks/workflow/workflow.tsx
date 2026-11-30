@@ -3,7 +3,7 @@
 import * as React from "react"
 import dagre from "@dagrejs/dagre"
 import type { GraphLabel as DagreGraphLabel, NodeLabel as DagreNodeLabel } from "@dagrejs/dagre"
-import { CornerDownLeftIcon, HammerIcon, ScrollTextIcon, XIcon } from "lucide-react"
+import { HammerIcon, ScrollTextIcon, XIcon } from "lucide-react"
 import {
   Handle,
   Panel,
@@ -19,7 +19,6 @@ import {
 } from "@xyflow/react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Canvas } from "@/components/ai-elements/canvas"
 import { Controls } from "@/components/ai-elements/controls"
 import { GraphEdge } from "@/components/ai-elements/edge"
@@ -51,13 +50,7 @@ type WorkflowNodeData = {
 
 type WorkflowCanvasNode = FlowNode<WorkflowNodeData, "workflow">
 
-type WorkflowCanvasEdge = FlowEdge<
-  {
-    branchLabel: string
-    conditionSummary: string
-  },
-  "animated" | "static"
->
+type WorkflowCanvasEdge = FlowEdge<Record<string, never>, "static">
 
 type DagrePositionedNode = DagreNodeLabel & { x: number; y: number }
 
@@ -68,9 +61,10 @@ const nodeMarginY = 28
 const rankSep = 136
 const nodeSep = 88
 const fitViewPadding = 0.05
+// Branch labels sit at edge midpoints, so ranks spread to fit the label's max width (12rem).
+const labeledRankSep = 232
 
 const workflowEdgeTypes = {
-  animated: GraphEdge,
   static: GraphEdge,
 } satisfies EdgeTypes
 
@@ -82,7 +76,7 @@ export default function Workflow({ run, workflow }: WorkflowProps) {
   const nodeStatuses = React.useMemo(() => {
     return new Map(run?.node_statuses.map((status) => [status.name, status]) ?? [])
   }, [run?.node_statuses])
-  const edges = React.useMemo(() => toCanvasEdges(workflow, nodeStatuses), [nodeStatuses, workflow])
+  const edges = React.useMemo(() => toCanvasEdges(workflow), [workflow])
   const initialNodes = React.useMemo(
     () => toCanvasNodes(workflow, nodeStatuses),
     [nodeStatuses, workflow]
@@ -136,53 +130,31 @@ export default function Workflow({ run, workflow }: WorkflowProps) {
       >
         <WorkflowAutoLayout setNodes={setNodes} workflow={workflow} />
         <Controls position="bottom-left" showInteractive={false} />
-        <Panel
-          position="top-left"
-          className="m-4 w-[calc(100vw-2rem)] max-w-sm overflow-hidden rounded-md border border-border/70 bg-card/88 p-0 shadow-lg shadow-black/5 backdrop-blur-md supports-backdrop-filter:bg-card/72 sm:w-sm"
-        >
-          <Collapsible defaultOpen={false} className="group/workflow-summary">
-            <CollapsibleTrigger asChild>
-              <button
-                type="button"
-                className="flex w-full items-center gap-2 px-3 py-2.5 text-left outline-hidden transition-colors hover:bg-muted/35 focus-visible:ring-2 focus-visible:ring-ring/60"
-                aria-label="Toggle workflow summary"
-              >
-                <div className="min-w-0 flex-1">
-                  <h2 className="truncate text-sm font-medium">{workflow.title}</h2>
-                </div>
-                <CornerDownLeftIcon className="size-4 shrink-0 text-muted-foreground" />
-              </button>
-            </CollapsibleTrigger>
-            {run ? (
-              <dl className="flex flex-wrap gap-x-6 gap-y-2 px-3 py-2 text-xs">
-                <div className="flex gap-1.5">
-                  <dt className="text-muted-foreground">Status</dt>
-                  <dd>
-                    <Status {...statuses.run[run.status]} message={run.reason} />
-                  </dd>
-                </div>
-                <div className="flex gap-1.5">
-                  <dt className="text-muted-foreground">Elapsed</dt>
-                  <dd>
-                    <RunElapsed key={run.name} {...run} />
-                  </dd>
-                </div>
-                <div className="flex gap-1.5">
-                  <dt className="text-muted-foreground">Max time</dt>
-                  <dd className="tabular-nums">{formatDurationSeconds(run.timeout_seconds)}</dd>
-                </div>
-              </dl>
-            ) : null}
-            <CollapsibleContent className="border-t px-3 py-2">
-              <div className="flex flex-col gap-2">
-                <p className="text-sm text-muted-foreground">{workflow.summary}</p>
-                <p className="text-xs tracking-wide text-muted-foreground">
-                  Inputs: {workflowInputSummary(workflow)}
-                </p>
+        {run ? (
+          <Panel
+            position="top-left"
+            className="m-4 rounded-md border border-border/70 bg-card/88 p-0 shadow-lg shadow-black/5 backdrop-blur-md supports-backdrop-filter:bg-card/72"
+          >
+            <dl className="flex flex-wrap gap-x-6 gap-y-2 px-3 py-2 text-xs">
+              <div className="flex gap-1.5">
+                <dt className="text-muted-foreground">Status</dt>
+                <dd>
+                  <Status {...statuses.run[run.status]} message={run.reason} />
+                </dd>
               </div>
-            </CollapsibleContent>
-          </Collapsible>
-        </Panel>
+              <div className="flex gap-1.5">
+                <dt className="text-muted-foreground">Elapsed</dt>
+                <dd>
+                  <RunElapsed key={run.name} {...run} />
+                </dd>
+              </div>
+              <div className="flex gap-1.5">
+                <dt className="text-muted-foreground">Max time</dt>
+                <dd className="tabular-nums">{formatDurationSeconds(run.timeout_seconds)}</dd>
+              </div>
+            </dl>
+          </Panel>
+        ) : null}
         {selectedWorkflowNode ? (
           <Panel
             position="top-right"
@@ -227,14 +199,6 @@ export default function Workflow({ run, workflow }: WorkflowProps) {
       </Canvas>
     </div>
   )
-}
-
-function workflowInputSummary(workflow: WorkflowDefinition) {
-  if (workflow.arbitrary_json) {
-    return "arbitrary JSON"
-  }
-
-  return workflow.inputs ? Object.keys(workflow.inputs).length : 0
 }
 
 function WorkflowAutoLayout({
@@ -426,27 +390,24 @@ function toCanvasNodes(
   )
 }
 
-function toCanvasEdges(
-  workflow: WorkflowDefinition,
-  nodeStatuses: Map<string, WorkflowRunNodeStatus>
-): WorkflowCanvasEdge[] {
-  return workflow.edges.map((edge, index) => {
-    const sourcePhase = nodeStatuses.get(edge.source)?.phase
-    const targetPhase = nodeStatuses.get(edge.target)?.phase
-    const type = sourcePhase === "Disabled" || targetPhase === "Disabled" ? "static" : "animated"
-
-    return {
-      data: {
-        branchLabel: edge.branch_label,
-        conditionSummary: edge.condition_summary,
-      },
-      id: `${edge.source}->${edge.target}:${index}`,
-      label: edge.branch_label,
-      source: edge.source,
-      target: edge.target,
-      type,
-    } satisfies WorkflowCanvasEdge
-  })
+function toCanvasEdges(workflow: WorkflowDefinition): WorkflowCanvasEdge[] {
+  return workflow.edges.map((edge, index) => ({
+    id: `${edge.source}->${edge.target}:${index}`,
+    label:
+      edge.branch_label || edge.condition_summary ? (
+        <span className="flex max-w-48 flex-col gap-0.5 text-left">
+          {edge.branch_label ? (
+            <span className="font-medium text-foreground">{edge.branch_label}</span>
+          ) : null}
+          {edge.condition_summary ? (
+            <span className="line-clamp-3">{edge.condition_summary}</span>
+          ) : null}
+        </span>
+      ) : undefined,
+    source: edge.source,
+    target: edge.target,
+    type: "static",
+  }))
 }
 
 function applyWorkflowLayout(
@@ -463,7 +424,9 @@ function applyWorkflowLayout(
     align: "UL",
     nodesep: nodeSep,
     rankdir: "LR",
-    ranksep: rankSep,
+    ranksep: workflow.edges.some((edge) => edge.branch_label || edge.condition_summary)
+      ? labeledRankSep
+      : rankSep,
   })
 
   for (const node of workflow.nodes) {

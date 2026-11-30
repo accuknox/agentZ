@@ -6,32 +6,10 @@ import Link from "next/link"
 import { useParams } from "next/navigation"
 import { toast } from "sonner"
 import { zodResolver } from "@hookform/resolvers/zod"
-import {
-  Controller,
-  useForm,
-  useWatch,
-  type Control,
-  type FieldPath,
-  type Resolver,
-} from "react-hook-form"
-import {
-  CalendarCheck,
-  ChevronsUpDown,
-  CircleAlert,
-  ListFilter,
-  MinusCircle,
-  Workflow,
-} from "lucide-react"
-import * as z from "zod"
-import type {
-  JsonValue,
-  WorkflowArbitraryJson,
-  WorkflowInputSchema,
-  WorkflowSchedule,
-  WorkflowSummary,
-} from "@/lib/gateway/client"
+import { Controller, useForm, useWatch } from "react-hook-form"
+import { CalendarCheck, ChevronsUpDown, CircleAlert, Workflow } from "lucide-react"
+import type { WorkflowSchedule, WorkflowSummary } from "@/lib/gateway/client"
 import { Alert, AlertDescription } from "@/components/ui/alert"
-import { Checkbox } from "@/components/ui/checkbox"
 import { Button } from "@/components/ui/button"
 import {
   Command,
@@ -41,18 +19,9 @@ import {
   CommandItem,
   CommandList,
 } from "@/components/ui/command"
-import {
-  Field,
-  FieldDescription,
-  FieldError,
-  FieldGroup,
-  FieldLabel,
-  RequiredIndicator,
-} from "@/components/ui/field"
+import { Field, FieldDescription, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
-import { InputGroup, InputGroupInput } from "@/components/ui/input-group"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import { Textarea } from "@/components/ui/textarea"
 import {
   Select,
   SelectContent,
@@ -68,8 +37,14 @@ import {
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
-import { Skeleton } from "@/components/ui/skeleton"
 import { SliderDetents } from "@/components/interior/slider-detents"
+import {
+  jsonText,
+  setWorkflowInputErrors,
+  useWorkflowInputsForm,
+  workflowInputFormDefaults,
+  WorkflowInputsFields,
+} from "@/components/blocks/workflow/workflow-inputs-form"
 import { dayjs } from "@/lib/format"
 import type {
   CreateWorkflowScheduleFormState,
@@ -77,32 +52,21 @@ import type {
   WorkflowInputContractResult,
 } from "@/data/types"
 import {
-  buildWorkflowScheduleFormSchema,
-  type CreateWorkflowScheduleFormValues,
   type WorkflowInputContract,
+  type WorkflowInputFormValues,
   workflowInputDefaultValues,
+  workflowScheduleFormSchema,
+  type WorkflowScheduleFormValues,
   workflowScheduleInputsSchema,
 } from "@/data/workflow-schedule.schema"
 
 const historyLimitDefault = 3
 const timeoutSecondsDefault = 3600
 const timeZones = dayjs.tz.names()
-const scheduleServerFieldSchema = z.enum([
-  "name",
-  "workflow_name",
-  "schedule",
-  "time_zone",
-  "timeout_seconds",
-  "successful_runs_history_limit",
-  "failed_runs_history_limit",
-  "arbitrary_json",
-])
-const scheduleInputServerFieldSchema = z.templateLiteral([
-  "inputs.",
-  z.string({ error: "Workflow input name is required" }).min(1, "Workflow input name is required"),
-])
+const scheduleServerFieldSchema = workflowScheduleFormSchema.keyof()
+const scheduleResolver = zodResolver(workflowScheduleFormSchema)
 
-const createDefaults: CreateWorkflowScheduleFormValues = {
+const createDefaults: WorkflowScheduleFormValues = {
   name: "",
   workflow_name: "",
   schedule: "",
@@ -110,8 +74,6 @@ const createDefaults: CreateWorkflowScheduleFormValues = {
   timeout_seconds: timeoutSecondsDefault,
   successful_runs_history_limit: historyLimitDefault,
   failed_runs_history_limit: historyLimitDefault,
-  inputs: {},
-  arbitrary_json: "",
 }
 
 type ScheduleSheetActionState = CreateWorkflowScheduleFormState | UpdateWorkflowScheduleFormState
@@ -121,12 +83,6 @@ type ScheduleSheetAction = (
   state: ScheduleSheetActionState,
   formData: FormData
 ) => Promise<ScheduleSheetActionState>
-
-type ScheduleFormControl = Control<
-  CreateWorkflowScheduleFormValues,
-  unknown,
-  CreateWorkflowScheduleFormValues
->
 
 type ScheduleSheetCreateProps = {
   agentName: string
@@ -169,39 +125,26 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
   const [schemaPending, startSchemaTransition] = React.useTransition()
   const [timeZoneOpen, setTimeZoneOpen] = React.useState(false)
   const schemaRequestRef = React.useRef(0)
-  const formSchema = React.useMemo(
-    () => buildWorkflowScheduleFormSchema(workflowInputContract),
-    [workflowInputContract]
-  )
-  const resolver = React.useMemo<Resolver<CreateWorkflowScheduleFormValues>>(
-    () => zodResolver(formSchema),
-    [formSchema]
-  )
-  const initialValues = React.useMemo<CreateWorkflowScheduleFormValues>(() => {
-    if (mode === "create") {
-      const firstWorkflowName = workflows[0]?.workflow_name ?? ""
-      return {
-        ...createDefaults,
-        workflow_name: firstWorkflowName,
-        time_zone: dayjs.tz.guess(),
-      }
-    }
-
+  const initialValues = React.useMemo<WorkflowScheduleFormValues>(() => {
     if (scheduleItem) {
       return scheduleValuesFromItem(scheduleItem)
     }
 
-    return createDefaults
-  }, [mode, scheduleItem, workflows])
-  const form = useForm<CreateWorkflowScheduleFormValues>({
-    resolver,
+    return {
+      ...createDefaults,
+      workflow_name: workflows[0]?.workflow_name ?? "",
+      time_zone: dayjs.tz.guess(),
+    }
+  }, [scheduleItem, workflows])
+  const form = useForm<WorkflowScheduleFormValues>({
+    resolver: scheduleResolver,
     mode: "onBlur",
     defaultValues: createDefaults,
     values: initialValues,
   })
+  const inputsForm = useWorkflowInputsForm(workflowInputContract)
   const {
     clearErrors,
-    reset,
     setError,
     formState: { errors },
   } = form
@@ -220,18 +163,14 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
     {}
   )
   const loadWorkflowInputContract = React.useCallback(
-    async (workflowName: string, values: CreateWorkflowScheduleFormValues) => {
+    async (workflowName: string, currentInputs: WorkflowInputFormValues) => {
       const requestId = schemaRequestRef.current + 1
       schemaRequestRef.current = requestId
 
       if (!workflowName) {
         setWorkflowInputContract({ inputs: {} })
         setSchemaError(undefined)
-        reset({
-          ...values,
-          inputs: {},
-          arbitrary_json: "",
-        })
+        inputsForm.reset({ inputs: {}, arbitrary_json: "" })
         return
       }
 
@@ -243,12 +182,7 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
       if (!result.ok) {
         setWorkflowInputContract({ inputs: {} })
         setSchemaError(result.error.message)
-        reset({
-          ...values,
-          workflow_name: workflowName,
-          inputs: {},
-          arbitrary_json: "",
-        })
+        inputsForm.reset({ inputs: {}, arbitrary_json: "" })
         return
       }
 
@@ -256,26 +190,20 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
         inputs: result.inputs,
         arbitrary_json: result.arbitrary_json,
       }
-      const inputs =
-        contract.arbitrary_json || mode === "create"
-          ? workflowInputDefaultValues(result.inputs)
-          : mergeWorkflowInputValues(result.inputs, values.inputs)
-      const arbitraryJSON = contract.arbitrary_json
-        ? mode === "create"
-          ? workflowArbitraryJSONDefaultValue(contract.arbitrary_json)
-          : values.arbitrary_json
-        : ""
-
       setWorkflowInputContract(contract)
       setSchemaError(undefined)
-      reset({
-        ...values,
-        workflow_name: workflowName,
-        inputs,
-        arbitrary_json: arbitraryJSON,
-      })
+      inputsForm.reset(
+        mode === "create"
+          ? workflowInputFormDefaults(contract)
+          : {
+              inputs: contract.arbitrary_json
+                ? {}
+                : mergeWorkflowInputValues(contract.inputs, currentInputs.inputs),
+              arbitrary_json: contract.arbitrary_json ? currentInputs.arbitrary_json : "",
+            }
+      )
     },
-    [agentName, getWorkflowInputContractAction, mode, reset]
+    [agentName, getWorkflowInputContractAction, inputsForm, mode]
   )
 
   React.useEffect(() => {
@@ -284,43 +212,30 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
     }
 
     startSchemaTransition(() => {
-      void loadWorkflowInputContract(initialValues.workflow_name, initialValues)
+      void loadWorkflowInputContract(
+        initialValues.workflow_name,
+        scheduleItem
+          ? scheduleInputValuesFromItem(scheduleItem)
+          : { inputs: {}, arbitrary_json: "" }
+      )
     })
-  }, [initialValues, loadWorkflowInputContract, open])
+  }, [initialValues, loadWorkflowInputContract, open, scheduleItem])
 
   React.useEffect(() => {
     if (!state.error) return
     clearErrors("root")
-    const messages = new Map<FieldPath<CreateWorkflowScheduleFormValues>, string[]>()
     const generalErrors: string[] = []
-    for (const err of state.error.errors ?? []) {
-      const field =
-        workflowInputContract.arbitrary_json &&
-        (err.field === "inputs" || err.field.startsWith("inputs."))
-          ? "arbitrary_json"
-          : err.field
-
-      const inputField = scheduleInputServerFieldSchema.safeParse(field)
-      if (
-        inputField.success &&
-        Object.hasOwn(workflowInputContract.inputs, field.slice("inputs.".length))
-      ) {
-        messages.set(inputField.data, [...(messages.get(inputField.data) ?? []), err.message])
-        continue
-      }
-
-      const scheduleField = scheduleServerFieldSchema.safeParse(field)
-      if (
-        scheduleField.success &&
-        (field !== "arbitrary_json" || workflowInputContract.arbitrary_json)
-      ) {
-        messages.set(scheduleField.data, [...(messages.get(scheduleField.data) ?? []), err.message])
+    for (const err of setWorkflowInputErrors(
+      inputsForm.setError,
+      workflowInputContract,
+      state.error.errors ?? []
+    )) {
+      const scheduleField = scheduleServerFieldSchema.safeParse(err.field)
+      if (scheduleField.success) {
+        setError(scheduleField.data, { type: "server", message: err.message })
         continue
       }
       generalErrors.push(`${err.field}: ${err.message}`)
-    }
-    for (const [field, errors] of messages) {
-      setError(field, { type: "server", message: errors[0], types: { server: errors } })
     }
     if (!state.error.errors?.length || generalErrors.length) {
       setError("root", {
@@ -328,32 +243,28 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
         message: [state.error.message, ...generalErrors].join("\n"),
       })
     }
-  }, [clearErrors, setError, state.error, workflowInputContract])
+  }, [clearErrors, inputsForm.setError, setError, state.error, workflowInputContract])
 
   const workflowName = useWatch({ control: form.control, name: "workflow_name" })
   const generalErrorMessage = schemaError ?? errors.root?.message
 
   async function submitAction(formData: FormData) {
-    const isValid = await form.trigger()
-    if (!isValid) {
+    const [scheduleValid, inputsValid] = await Promise.all([form.trigger(), inputsForm.trigger()])
+    if (!scheduleValid || !inputsValid) {
       return
     }
 
-    const values = form.getValues()
-    formData.set("time_zone", values.time_zone)
+    const values = inputsForm.getValues()
+    formData.set("time_zone", form.getValues("time_zone"))
     if (workflowInputContract.arbitrary_json) {
       formData.set("arbitrary_json", values.arbitrary_json)
-      React.startTransition(() => {
-        action(formData)
-      })
-      return
-    }
-
-    for (const [name, value] of Object.entries(values.inputs)) {
-      if (value === undefined || value === "") {
-        continue
+    } else {
+      for (const [name, value] of Object.entries(values.inputs)) {
+        if (value === undefined || value === "") {
+          continue
+        }
+        formData.set(`input:${name}`, JSON.stringify(value))
       }
-      formData.set(`input:${name}`, JSON.stringify(value))
     }
 
     React.startTransition(() => {
@@ -380,11 +291,7 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
     })
 
     startSchemaTransition(() => {
-      const currentValues = form.getValues()
-      void loadWorkflowInputContract(nextWorkflowName, {
-        ...currentValues,
-        workflow_name: nextWorkflowName,
-      })
+      void loadWorkflowInputContract(nextWorkflowName, inputsForm.getValues())
     })
   }
 
@@ -699,8 +606,8 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
               )}
             />
             {workflowName ? (
-              <WorkflowInputsSection
-                control={form.control}
+              <WorkflowInputsFields
+                control={inputsForm.control}
                 contract={workflowInputContract}
                 pending={schemaPending}
               />
@@ -731,268 +638,7 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
   )
 }
 
-function WorkflowInputsSection({
-  control,
-  contract,
-  pending,
-}: {
-  control: ScheduleFormControl
-  contract: WorkflowInputContract
-  pending: boolean
-}) {
-  if (pending) {
-    return (
-      <Field>
-        <FieldLabel>Inputs</FieldLabel>
-        <WorkflowInputsSkeleton />
-      </Field>
-    )
-  }
-
-  if (contract.arbitrary_json) {
-    return <WorkflowArbitraryJSONField control={control} input={contract.arbitrary_json} />
-  }
-
-  const entries = Object.entries(contract.inputs)
-
-  if (entries.length === 0) {
-    return (
-      <Field>
-        <FieldLabel>Inputs</FieldLabel>
-        <div className="text-sm text-muted-foreground">No runtime inputs</div>
-      </Field>
-    )
-  }
-
-  return (
-    <Field>
-      <FieldLabel>Inputs</FieldLabel>
-      <FieldGroup>
-        {entries.map(([name, input]) => (
-          <WorkflowInputField key={name} name={name} input={input} control={control} />
-        ))}
-      </FieldGroup>
-    </Field>
-  )
-}
-
-function WorkflowArbitraryJSONField({
-  control,
-  input,
-}: {
-  control: ScheduleFormControl
-  input: WorkflowArbitraryJson
-}) {
-  return (
-    <Controller
-      name="arbitrary_json"
-      control={control}
-      render={({ field, fieldState }) => (
-        <Field data-invalid={fieldState.invalid}>
-          <FieldLabel htmlFor="input-arbitrary-json">Arbitrary JSON</FieldLabel>
-          <Textarea
-            id="input-arbitrary-json"
-            name={field.name}
-            ref={field.ref}
-            value={field.value}
-            onBlur={field.onBlur}
-            onChange={field.onChange}
-            placeholder={input.description ?? "Enter JSON"}
-            className="min-h-48 resize-y font-mono"
-            spellCheck={false}
-            aria-invalid={fieldState.invalid}
-            aria-describedby="input-arbitrary-json-error"
-          />
-          {fieldState.invalid ? (
-            <FieldError errors={[fieldState.error]} id="input-arbitrary-json-error" />
-          ) : null}
-        </Field>
-      )}
-    />
-  )
-}
-
-function WorkflowInputField({
-  name,
-  input,
-  control,
-}: {
-  name: string
-  input: WorkflowInputSchema
-  control: ScheduleFormControl
-}) {
-  const enumValues = input.enum
-
-  if (enumValues && enumValues.length > 0) {
-    const unsetValue = input.required ? "" : "__empty__"
-
-    return (
-      <Controller
-        name={`inputs.${name}` as const}
-        control={control}
-        render={({ field, fieldState }) => (
-          <Field data-invalid={fieldState.invalid}>
-            <input
-              type="hidden"
-              name={field.name}
-              value={field.value === undefined ? "" : JSON.stringify(field.value)}
-              ref={field.ref}
-            />
-            <div className="flex flex-col gap-2">
-              <div className="flex flex-col gap-0.5">
-                <div className="flex items-center gap-1 font-mono text-sm text-foreground">
-                  <span>{name}</span>
-                  {input.required ? <RequiredIndicator className="text-xs" /> : null}
-                </div>
-                {input.description ? (
-                  <div className="text-sm text-muted-foreground">{input.description}</div>
-                ) : null}
-              </div>
-              <Select
-                value={field.value === undefined ? unsetValue : JSON.stringify(field.value)}
-                onValueChange={(value) => {
-                  field.onChange(
-                    value === "__empty__"
-                      ? undefined
-                      : enumValues.find((enumValue) => JSON.stringify(enumValue) === value)
-                  )
-                }}
-              >
-                <SelectTrigger
-                  id={`input-${name}`}
-                  className="w-full"
-                  aria-invalid={fieldState.invalid}
-                  aria-required={input.required}
-                >
-                  <SelectValue placeholder={input.required ? "Select a value" : "Optional"} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {!input.required ? (
-                      <SelectItem value="__empty__">
-                        <MinusCircle /> Unset
-                      </SelectItem>
-                    ) : null}
-                    {enumValues.map((value) => {
-                      const serialized = JSON.stringify(value)
-                      return (
-                        <SelectItem key={serialized} value={serialized}>
-                          <ListFilter />
-                          {value.toString()}
-                        </SelectItem>
-                      )
-                    })}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </div>
-            {fieldState.invalid ? <FieldError errors={[fieldState.error]} /> : null}
-          </Field>
-        )}
-      />
-    )
-  }
-
-  if (input.type === "boolean") {
-    return (
-      <Controller
-        name={`inputs.${name}` as const}
-        control={control}
-        render={({ field, fieldState }) => (
-          <Field data-invalid={fieldState.invalid}>
-            <input
-              type="hidden"
-              name={field.name}
-              value={field.value === undefined ? "" : JSON.stringify(field.value)}
-              ref={field.ref}
-            />
-            <div className="flex flex-col gap-2">
-              <div className="flex flex-col gap-0.5">
-                <div className="flex items-center gap-1 font-mono text-sm text-foreground">
-                  <span>{name}</span>
-                  {input.required ? <RequiredIndicator className="text-xs" /> : null}
-                </div>
-                {input.description ? (
-                  <div className="text-sm text-muted-foreground">{input.description}</div>
-                ) : null}
-              </div>
-              <InputGroup className="h-9">
-                <div className="flex items-center gap-3 px-2.5">
-                  <Checkbox
-                    id={`input-${name}`}
-                    checked={Boolean(field.value)}
-                    onCheckedChange={(checked) => field.onChange(Boolean(checked))}
-                    aria-invalid={fieldState.invalid}
-                    aria-required={input.required}
-                  />
-                  <span className="text-sm text-muted-foreground">
-                    {input.required ? "Required" : "Optional"}
-                  </span>
-                </div>
-              </InputGroup>
-            </div>
-            {fieldState.invalid ? <FieldError errors={[fieldState.error]} /> : null}
-          </Field>
-        )}
-      />
-    )
-  }
-
-  const inputType = resolveInputType(input)
-  const step = input.type === "integer" ? 1 : "any"
-
-  return (
-    <Controller
-      name={`inputs.${name}` as const}
-      control={control}
-      render={({ field, fieldState }) => (
-        <Field data-invalid={fieldState.invalid}>
-          <div className="flex flex-col gap-2">
-            <div className="flex flex-col gap-0.5">
-              <div className="flex items-center gap-1 font-mono text-sm text-foreground">
-                <span>{name}</span>
-                {input.required ? <RequiredIndicator className="text-xs" /> : null}
-              </div>
-              {input.description ? (
-                <div className="text-sm text-muted-foreground">{input.description}</div>
-              ) : null}
-            </div>
-            <InputGroup>
-              <InputGroupInput
-                id={`input-${name}`}
-                name={field.name}
-                ref={field.ref}
-                type={inputType}
-                step={inputType === "number" ? step : undefined}
-                min={input.minimum ?? input.exclusiveMinimum}
-                max={input.maximum ?? input.exclusiveMaximum}
-                value={field.value === undefined ? "" : field.value.toString()}
-                onBlur={field.onBlur}
-                onChange={(event) => {
-                  if (input.type === "integer" || input.type === "number") {
-                    const nextValue = event.target.value
-                    field.onChange(nextValue === "" ? undefined : Number(nextValue))
-                    return
-                  }
-
-                  field.onChange(event.target.value)
-                }}
-                className="font-mono"
-                aria-invalid={fieldState.invalid}
-                aria-required={input.required}
-              />
-            </InputGroup>
-          </div>
-          {fieldState.invalid ? <FieldError errors={[fieldState.error]} /> : null}
-        </Field>
-      )}
-    />
-  )
-}
-
-function scheduleValuesFromItem(item: WorkflowSchedule): CreateWorkflowScheduleFormValues {
-  const inputs = workflowScheduleInputsSchema.catch({}).parse(item.inputs)
-
+function scheduleValuesFromItem(item: WorkflowSchedule): WorkflowScheduleFormValues {
   return {
     name: item.name,
     workflow_name: item.workflow_name,
@@ -1001,77 +647,26 @@ function scheduleValuesFromItem(item: WorkflowSchedule): CreateWorkflowScheduleF
     timeout_seconds: item.timeout_seconds,
     successful_runs_history_limit: item.successful_runs_history_limit,
     failed_runs_history_limit: item.failed_runs_history_limit,
-    inputs,
+  }
+}
+
+function scheduleInputValuesFromItem(item: WorkflowSchedule): WorkflowInputFormValues {
+  return {
+    inputs: workflowScheduleInputsSchema.catch({}).parse(item.inputs),
     arbitrary_json: jsonText(item.inputs),
   }
 }
 
 function mergeWorkflowInputValues(
   inputSchema: WorkflowInputContract["inputs"],
-  currentInputs: CreateWorkflowScheduleFormValues["inputs"]
+  currentInputs: WorkflowInputFormValues["inputs"]
 ) {
   const defaults = workflowInputDefaultValues(inputSchema)
-  const nextInputs: CreateWorkflowScheduleFormValues["inputs"] = {}
+  const nextInputs: WorkflowInputFormValues["inputs"] = {}
 
   for (const name of Object.keys(inputSchema)) {
     nextInputs[name] = currentInputs[name] ?? defaults[name]
   }
 
   return nextInputs
-}
-
-function workflowArbitraryJSONDefaultValue(input: WorkflowArbitraryJson) {
-  if (!("default_payload" in input)) {
-    return ""
-  }
-
-  return jsonText(input.default_payload)
-}
-
-function jsonText(value: JsonValue | undefined) {
-  if (value === undefined) {
-    return ""
-  }
-
-  return JSON.stringify(value, null, 2)
-}
-
-function resolveInputType(input: WorkflowInputSchema) {
-  if (input.type === "integer" || input.type === "number") {
-    return "number"
-  }
-
-  if (input.format === "date") {
-    return "date"
-  }
-
-  if (input.format === "date-time") {
-    return "datetime-local"
-  }
-
-  if (input.format === "email") {
-    return "email"
-  }
-
-  if (input.format === "uri") {
-    return "url"
-  }
-
-  return "text"
-}
-
-function WorkflowInputsSkeleton() {
-  return (
-    <FieldGroup>
-      <div className="flex flex-col gap-2">
-        <Skeleton className="h-18 w-full rounded-lg" />
-      </div>
-      <div className="flex flex-col gap-2">
-        <Skeleton className="h-18 w-full rounded-lg" />
-      </div>
-      <div className="flex flex-col gap-2">
-        <Skeleton className="h-18 w-full rounded-lg" />
-      </div>
-    </FieldGroup>
-  )
 }

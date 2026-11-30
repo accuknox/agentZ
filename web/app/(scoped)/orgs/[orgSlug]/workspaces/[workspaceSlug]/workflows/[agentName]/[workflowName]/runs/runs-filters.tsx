@@ -79,6 +79,11 @@ export function RunsFilters({
       icon: triggerIcons.Evaluation,
       options: [{ label: "Any evaluation", filters: { trigger_type: "Evaluation" } }],
     },
+    {
+      label: "Manual",
+      icon: triggerIcons.Manual,
+      options: [{ label: "Started manually", filters: { trigger_type: "Manual" } }],
+    },
   ]
   const options = groups.flatMap((group) => group.options)
 

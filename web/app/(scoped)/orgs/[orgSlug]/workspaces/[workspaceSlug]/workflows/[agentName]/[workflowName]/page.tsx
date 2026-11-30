@@ -7,15 +7,30 @@ import Workflow from "@/components/blocks/workflow/workflow"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getWorkflowCachedQuery } from "@/data/workflow.queries"
 import { getWorkspaceScope } from "@/data/workspaces"
+import type { Workflow as WorkflowDefinition, WorkflowInputSchema } from "@/lib/gateway/client"
 
 export const metadata: Metadata = { title: "Graph" }
+
+const graphLayout = "flex min-h-0 flex-1 flex-col md:flex-row"
+const asideLayout = "max-h-56 shrink-0 overflow-y-auto border-t md:max-h-none md:w-72 md:border-r"
 
 type Props =
   PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/workflows/[agentName]/[workflowName]">
 
 export default function WorkflowGraphPage(props: Props) {
   return (
-    <Suspense fallback={<CanvasSkeleton />}>
+    <Suspense
+      fallback={
+        <div className={graphLayout}>
+          <div className={`${asideLayout} flex flex-col gap-3 px-4 py-3`}>
+            <Skeleton className="h-4 w-24" />
+            <Skeleton className="h-12 w-full" />
+            <Skeleton className="h-12 w-full" />
+          </div>
+          <CanvasSkeleton />
+        </div>
+      }
+    >
       <Graph {...props} />
     </Suspense>
   )
@@ -32,11 +47,88 @@ async function Graph({ params }: Props) {
   )
   if (error) return <RequestError title="Could not load workflow" error={error} />
   return (
-    <>
+    <div className={graphLayout}>
       <RememberRoute />
+      <aside aria-labelledby="workflow-inputs" className={asideLayout}>
+        <div className="flex items-baseline gap-2 px-4 py-3">
+          <h2 id="workflow-inputs" className="text-sm font-medium">
+            Inputs
+          </h2>
+          <span className="text-xs text-muted-foreground">{inputCount(workflow)}</span>
+        </div>
+        <InputSchema workflow={workflow} />
+      </aside>
       <Workflow workflow={workflow} />
-    </>
+    </div>
   )
+}
+
+function inputCount(workflow: WorkflowDefinition) {
+  if (workflow.arbitrary_json) return "Any JSON"
+  const count = Object.keys(workflow.inputs ?? {}).length
+  if (count === 0) return "None"
+  return count === 1 ? "1 input" : `${count} inputs`
+}
+
+function InputSchema({ workflow }: { workflow: WorkflowDefinition }) {
+  const arbitrary = workflow.arbitrary_json
+  if (arbitrary) {
+    return (
+      <div className="flex flex-col gap-2 px-4 pb-3 text-sm">
+        <p className="text-muted-foreground">{arbitrary.description ?? "Takes one JSON value."}</p>
+        {arbitrary.default_payload === undefined ? null : (
+          <pre className="max-h-40 overflow-auto rounded-sm bg-muted/50 p-2 font-mono text-xs">
+            {JSON.stringify(arbitrary.default_payload, null, 2)}
+          </pre>
+        )}
+      </div>
+    )
+  }
+
+  const entries = Object.entries(workflow.inputs ?? {})
+  if (entries.length === 0) {
+    return <p className="px-4 pb-3 text-sm text-muted-foreground">Takes no inputs.</p>
+  }
+
+  return (
+    <dl className="divide-y divide-border/70 border-t border-border/70">
+      {entries.map(([name, input]) => {
+        const constraints = inputConstraints(input)
+        return (
+          <div key={name} className="flex flex-col gap-0.5 px-4 py-2.5">
+            <dt className="flex items-baseline gap-2">
+              <span className="font-mono text-sm">{name}</span>
+              <span className="text-xs text-muted-foreground">
+                {input.format ?? input.type}
+                {input.required ? "" : ", optional"}
+              </span>
+            </dt>
+            {input.description ? (
+              <dd className="text-sm text-muted-foreground">{input.description}</dd>
+            ) : null}
+            {constraints.length > 0 ? (
+              <dd className="font-mono text-xs text-muted-foreground">{constraints.join(" · ")}</dd>
+            ) : null}
+          </div>
+        )
+      })}
+    </dl>
+  )
+}
+
+function inputConstraints(input: WorkflowInputSchema) {
+  return [
+    input.enum ? `one of ${input.enum.map((value) => JSON.stringify(value)).join(", ")}` : null,
+    input.default === undefined ? null : `default ${JSON.stringify(input.default)}`,
+    input.minimum === undefined ? null : `≥ ${input.minimum}`,
+    input.exclusiveMinimum === undefined ? null : `> ${input.exclusiveMinimum}`,
+    input.maximum === undefined ? null : `≤ ${input.maximum}`,
+    input.exclusiveMaximum === undefined ? null : `< ${input.exclusiveMaximum}`,
+    input.multipleOf === undefined ? null : `multiple of ${input.multipleOf}`,
+    input.minLength === undefined ? null : `min length ${input.minLength}`,
+    input.maxLength === undefined ? null : `max length ${input.maxLength}`,
+    input.pattern === undefined ? null : `matches /${input.pattern}/`,
+  ].filter((constraint) => constraint !== null)
 }
 
 function CanvasSkeleton() {

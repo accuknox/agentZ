@@ -1633,7 +1633,7 @@ export const zEvaluationJudgment = z.object({
   references: z.array(zEvaluationEvidenceReference).max(16).optional(),
 })
 
-export const zWorkflowRunTriggerType = z.enum(["Schedule", "Webhook", "Evaluation"])
+export const zWorkflowRunTriggerType = z.enum(["Schedule", "Webhook", "Evaluation", "Manual"])
 
 /**
  * Step progress. Until a run has orchestrated steps, each workflow node the run reached counts as one step; skipped nodes are not counted.
@@ -2270,6 +2270,7 @@ export const zWorkflowSchedule = z.object({
   successful_runs_history_limit: z.int().gte(1).lte(10),
   failed_runs_history_limit: z.int().gte(1).lte(10),
   created_at: z.iso.datetime({ offset: true }),
+  next_run_at: z.iso.datetime({ offset: true }).optional(),
 })
 
 export const zListWorkflowSchedulesResponse = z.object({
@@ -2314,6 +2315,11 @@ export const zWorkflowRunDetail = z.object({
     })
     .optional(),
   node_statuses: z.array(zWorkflowRunNodeStatus),
+})
+
+export const zStartWorkflowRunRequest = z.object({
+  inputs: zJsonValue.optional(),
+  timeout_seconds: z.int().gte(1).lte(604800).optional().default(3600),
 })
 
 export const zCreateWorkflowScheduleRequest = z.object({
@@ -5720,6 +5726,11 @@ export const zUpdateWorkflowEvaluationResponse = zWorkflowEvaluation
  * Paginated workflow runs for a workflow.
  */
 export const zListWorkflowRunsResponse2 = zListWorkflowRunsResponse
+
+/**
+ * Workflow run accepted.
+ */
+export const zStartWorkflowRunResponse = zWorkflowRunSummary
 
 /**
  * Stream of workflow run updates.

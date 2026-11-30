@@ -4695,7 +4695,7 @@ paths:
       description: >
         Lists paginated WorkflowRuns for an agent-workflow pair, newest first,
         including evaluation runs. Optional trigger filters narrow the results
-        to schedule-, webhook- or evaluation-triggered runs.
+        to schedule-, webhook-, evaluation- or manually triggered runs.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -4747,6 +4747,45 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: startWorkflowRun
+      summary: Start a workflow run now.
+      description: >
+        Validates the inputs against the saved workflow input contract, then
+        creates a manually triggered WorkflowRun for the addressed agent and
+        workflow.
+      tags: [workflow-runs]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - name: workflowName
+        in: path
+        required: true
+        description: Workflow name scoped to an agent.
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartWorkflowRunRequest'
+      responses:
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '202':
+          description: Workflow run accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRunSummary'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -9881,6 +9920,10 @@ components:
         created_at:
           type: string
           format: date-time
+        next_run_at:
+          type: string
+          format: date-time
+          description: Next time the schedule fires. Absent while suspended.
       required:
       - name
       - agent_name
@@ -10052,6 +10095,7 @@ components:
       - Schedule
       - Webhook
       - Evaluation
+      - Manual
 
     WorkflowRunStepCounts:
       type: object
@@ -10214,6 +10258,19 @@ components:
       - workflow_name
       - api_key_id
       - last_triggered_at
+
+    StartWorkflowRunRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        inputs:
+          $ref: '#/components/schemas/JSONValue'
+        timeout_seconds:
+          type: integer
+          format: int32
+          minimum: 1
+          maximum: 604800
+          default: 3600
 
     CreateWorkflowScheduleRequest:
       type: object

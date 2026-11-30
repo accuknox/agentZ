@@ -24,7 +24,7 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-const defaultWebhookTimeoutSeconds int32 = 3600
+const defaultRunTimeoutSeconds int32 = 3600
 
 type workflowResultPromptData struct {
 	Run      *agentzv1alpha1.WorkflowRun
@@ -232,12 +232,6 @@ func (s *Service) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Requ
 
 // InvokeWorkflowWebhook handles POST /api/workflow/{agentName}/{workflowName}/webhook.
 func (s *Service) InvokeWorkflowWebhook(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, params gatewayapi.InvokeWorkflowWebhookParams) {
-	ns, err := tenantNamespace(r.Context())
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-
 	var req gatewayapi.InvokeWorkflowWebhookJSONRequestBody
 	if !decodeJSONBody(w, r, &req, true) {
 		return
@@ -254,13 +248,33 @@ func (s *Service) InvokeWorkflowWebhook(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	agentName := strings.TrimSpace(agtName)
+	s.startDirectRun(w, r, agtName, workflowName, &req, params.TimeoutSeconds, auth.apiKeyID)
+}
+
+// StartWorkflowRun handles POST /api/workflow/{agentName}/{workflowName}/run.
+func (s *Service) StartWorkflowRun(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName) {
+	var req gatewayapi.StartWorkflowRunRequest
+	if !decodeJSONBody(w, r, &req, false) {
+		return
+	}
+	s.startDirectRun(w, r, agtName, workflowName, req.Inputs, req.TimeoutSeconds, "")
+}
+
+func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentName string, workflowName string, inputs *gatewayapi.JSONValue, timeout *int32, apiKeyID string) {
+	ns, err := tenantNamespace(r.Context())
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+
+	timeoutSeconds := defaultRunTimeoutSeconds
+	if timeout != nil {
+		timeoutSeconds = *timeout
+	}
+
+	agentName = strings.TrimSpace(agentName)
 	workflowName = strings.TrimSpace(workflowName)
 	fields := workflow.ValidateLookupRequest(agentName, workflowName)
-	timeoutSeconds := defaultWebhookTimeoutSeconds
-	if params.TimeoutSeconds != nil {
-		timeoutSeconds = *params.TimeoutSeconds
-	}
 	if timeoutSeconds < 1 || timeoutSeconds > 604800 {
 		fields = append(
 			fields,
@@ -281,9 +295,9 @@ func (s *Service) InvokeWorkflowWebhook(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	rawInputs, err := json.Marshal(req)
+	rawInputs, err := json.Marshal(inputs)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("marshal webhook inputs: %w", err))
+		apiutil.WriteInternalError(w, r, fmt.Errorf("marshal workflow run inputs: %w", err))
 		return
 	}
 
@@ -319,7 +333,7 @@ func (s *Service) InvokeWorkflowWebhook(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	resp, err := workflow.CreateWebhookRun(
+	resp, err := workflow.CreateDirectRun(
 		r.Context(),
 		s.k8sClient,
 		ns,
@@ -327,10 +341,10 @@ func (s *Service) InvokeWorkflowWebhook(w http.ResponseWriter, r *http.Request, 
 		workflowName,
 		rawInputs,
 		timeoutSeconds,
-		auth.apiKeyID,
+		apiKeyID,
 	)
 	if err != nil {
-		apiutil.WriteError(w, r, mapKubeHTTPError("invoke workflow webhook", err))
+		apiutil.WriteError(w, r, mapKubeHTTPError("start workflow run", err))
 		return
 	}
 

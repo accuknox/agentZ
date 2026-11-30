@@ -1592,6 +1592,10 @@ export type WorkflowSchedule = {
   successful_runs_history_limit: number
   failed_runs_history_limit: number
   created_at: string
+  /**
+   * Next time the schedule fires. Absent while suspended.
+   */
+  next_run_at?: string
 }
 
 /**
@@ -1718,7 +1722,7 @@ export type EvaluationEvidenceReference = {
 
 export type WorkflowRunInputs = JsonValue
 
-export type WorkflowRunTriggerType = "Schedule" | "Webhook" | "Evaluation"
+export type WorkflowRunTriggerType = "Schedule" | "Webhook" | "Evaluation" | "Manual"
 
 /**
  * Step progress. Until a run has orchestrated steps, each workflow node the run reached counts as one step; skipped nodes are not counted.
@@ -1780,6 +1784,11 @@ export type WorkflowWebhookTrigger = {
   workflow_name: WorkflowName
   api_key_id: ApiKeyId
   last_triggered_at: string
+}
+
+export type StartWorkflowRunRequest = {
+  inputs?: JsonValue
+  timeout_seconds?: number
 }
 
 export type CreateWorkflowScheduleRequest = {
@@ -12256,6 +12265,58 @@ export type ListWorkflowRunsResponses = {
 }
 
 export type ListWorkflowRunsResponse2 = ListWorkflowRunsResponses[keyof ListWorkflowRunsResponses]
+
+export type StartWorkflowRunData = {
+  body: StartWorkflowRunRequest
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    /**
+     * Workflow name scoped to an agent.
+     */
+    workflowName: WorkflowName
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run"
+}
+
+export type StartWorkflowRunErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type StartWorkflowRunError = StartWorkflowRunErrors[keyof StartWorkflowRunErrors]
+
+export type StartWorkflowRunResponses = {
+  /**
+   * Workflow run accepted.
+   */
+  202: WorkflowRunSummary
+}
+
+export type StartWorkflowRunResponse = StartWorkflowRunResponses[keyof StartWorkflowRunResponses]
 
 export type WatchWorkflowRunsData = {
   body?: WatchWorkflowRunsRequest

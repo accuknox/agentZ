@@ -8,8 +8,10 @@ import (
 	"fmt"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5"
+	"github.com/robfig/cron/v3"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
@@ -385,6 +387,13 @@ func scheduleViewFromCRD(schedule *agentzv1alpha1.WorkflowSchedule) (gatewayapi.
 	}
 	if schedule.Spec.FailedRunsHistoryLimit != nil {
 		view.FailedRunsHistoryLimit = *schedule.Spec.FailedRunsHistoryLimit
+	}
+	// Kubernetes CronJobs parse with cron.ParseStandard and default to UTC.
+	cronSchedule, cronErr := cron.ParseStandard(schedule.Spec.Schedule)
+	location, locationErr := time.LoadLocation(schedule.Spec.TimeZone)
+	if !schedule.Spec.Suspend && cronErr == nil && locationErr == nil {
+		next := cronSchedule.Next(time.Now().In(location))
+		view.NextRunAt = &next
 	}
 	return view, nil
 }

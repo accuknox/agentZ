@@ -491,6 +491,9 @@ import type {
   StartCodingOperationData,
   StartCodingOperationErrors,
   StartCodingOperationResponses,
+  StartWorkflowRunData,
+  StartWorkflowRunErrors,
+  StartWorkflowRunResponses,
   StatAgentFileData,
   StatAgentFileErrors,
   StatAgentFileResponses,
@@ -3287,7 +3290,7 @@ export const updateWorkflowEvaluation = <ThrowOnError extends boolean = false>(
 /**
  * List workflow runs for a workflow.
  *
- * Lists paginated WorkflowRuns for an agent-workflow pair, newest first, including evaluation runs. Optional trigger filters narrow the results to schedule-, webhook- or evaluation-triggered runs.
+ * Lists paginated WorkflowRuns for an agent-workflow pair, newest first, including evaluation runs. Optional trigger filters narrow the results to schedule-, webhook-, evaluation- or manually triggered runs.
  *
  */
 export const listWorkflowRuns = <ThrowOnError extends boolean = false>(
@@ -3297,6 +3300,25 @@ export const listWorkflowRuns = <ThrowOnError extends boolean = false>(
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/workflow/{agentName}/{workflowName}/run",
     ...options,
+  })
+
+/**
+ * Start a workflow run now.
+ *
+ * Validates the inputs against the saved workflow input contract, then creates a manually triggered WorkflowRun for the addressed agent and workflow.
+ *
+ */
+export const startWorkflowRun = <ThrowOnError extends boolean = false>(
+  options: Options<StartWorkflowRunData, ThrowOnError>
+) =>
+  (options.client ?? client).post<StartWorkflowRunResponses, StartWorkflowRunErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow/{agentName}/{workflowName}/run",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
   })
 
 /**

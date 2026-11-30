@@ -171,6 +171,7 @@ import {
   runCodingGit,
   setWorkflowLock,
   startCodingOperation,
+  startWorkflowRun,
   statAgentFile,
   streamBrowser,
   submitChatInput,
@@ -681,6 +682,9 @@ import type {
   StartCodingOperationData,
   StartCodingOperationError,
   StartCodingOperationResponse,
+  StartWorkflowRunData,
+  StartWorkflowRunError,
+  StartWorkflowRunResponse,
   StatAgentFileData,
   StatAgentFileError,
   StatAgentFileResponse,
@@ -4948,7 +4952,7 @@ export const listWorkflowRunsQueryKey = (options: Options<ListWorkflowRunsData>)
 /**
  * List workflow runs for a workflow.
  *
- * Lists paginated WorkflowRuns for an agent-workflow pair, newest first, including evaluation runs. Optional trigger filters narrow the results to schedule-, webhook- or evaluation-triggered runs.
+ * Lists paginated WorkflowRuns for an agent-workflow pair, newest first, including evaluation runs. Optional trigger filters narrow the results to schedule-, webhook-, evaluation- or manually triggered runs.
  *
  */
 export const listWorkflowRunsOptions = (options: Options<ListWorkflowRunsData>) =>
@@ -4969,6 +4973,36 @@ export const listWorkflowRunsOptions = (options: Options<ListWorkflowRunsData>) 
     },
     queryKey: listWorkflowRunsQueryKey(options),
   })
+
+/**
+ * Start a workflow run now.
+ *
+ * Validates the inputs against the saved workflow input contract, then creates a manually triggered WorkflowRun for the addressed agent and workflow.
+ *
+ */
+export const startWorkflowRunMutation = (
+  options?: Partial<Options<StartWorkflowRunData>>
+): UseMutationOptions<
+  StartWorkflowRunResponse,
+  StartWorkflowRunError,
+  Options<StartWorkflowRunData>
+> => {
+  const mutationOptions: UseMutationOptions<
+    StartWorkflowRunResponse,
+    StartWorkflowRunError,
+    Options<StartWorkflowRunData>
+  > = {
+    mutationFn: async (fnOptions) => {
+      const { data } = await startWorkflowRun({
+        ...options,
+        ...fnOptions,
+        throwOnError: true,
+      })
+      return data
+    },
+  }
+  return mutationOptions
+}
 
 /**
  * Delete a workflow run.

@@ -27375,6 +27375,18 @@ components:
       - payload
       - tool_error
       type: object
+    StartWorkflowRunRequest:
+      additionalProperties: false
+      properties:
+        inputs:
+          $ref: '#/components/schemas/JSONValue'
+        timeout_seconds:
+          default: 3600
+          format: int32
+          maximum: 604800
+          minimum: 1
+          type: integer
+      type: object
     Tenant:
       properties:
         allow_claude_subscription:
@@ -28628,6 +28640,7 @@ components:
       - Schedule
       - Webhook
       - Evaluation
+      - Manual
       type: string
     WorkflowSchedule:
       additionalProperties: false
@@ -28648,6 +28661,10 @@ components:
           $ref: '#/components/schemas/JSONValue'
         name:
           $ref: '#/components/schemas/WorkflowScheduleName'
+        next_run_at:
+          description: Next time the schedule fires. Absent while suspended.
+          format: date-time
+          type: string
         schedule:
           minLength: 1
           type: string
@@ -47179,7 +47196,7 @@ paths:
   /api/workflow/{agentName}/{workflowName}/run:
     get:
       description: |
-        Lists paginated WorkflowRuns for an agent-workflow pair, newest first, including evaluation runs. Optional trigger filters narrow the results to schedule-, webhook- or evaluation-triggered runs.
+        Lists paginated WorkflowRuns for an agent-workflow pair, newest first, including evaluation runs. Optional trigger filters narrow the results to schedule-, webhook-, evaluation- or manually triggered runs.
       operationId: listWorkflowRuns
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -47236,6 +47253,47 @@ paths:
       - GatewayBearer:
         - agent.use_shared
       summary: List workflow runs for a workflow.
+      tags:
+      - workflow-runs
+    post:
+      description: |
+        Validates the inputs against the saved workflow input contract, then creates a manually triggered WorkflowRun for the addressed agent and workflow.
+      operationId: startWorkflowRun
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - description: Workflow name scoped to an agent.
+        in: path
+        name: workflowName
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartWorkflowRunRequest'
+        required: true
+      responses:
+        "202":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRunSummary'
+          description: Workflow run accepted.
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+      - GatewayBearer:
+        - agent.use_shared
+      summary: Start a workflow run now.
       tags:
       - workflow-runs
   /api/workflow/{agentName}/{workflowName}/run/{runName}:

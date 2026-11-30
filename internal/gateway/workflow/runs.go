@@ -159,7 +159,10 @@ func ValidateRunListFilters(params gatewayapi.ListWorkflowRunsParams) []gatewaya
 
 	if params.TriggerType != nil {
 		switch *params.TriggerType {
-		case gatewayapi.Schedule, gatewayapi.Webhook, gatewayapi.Evaluation:
+		case gatewayapi.WorkflowRunTriggerTypeSchedule,
+			gatewayapi.WorkflowRunTriggerTypeWebhook,
+			gatewayapi.WorkflowRunTriggerTypeEvaluation,
+			gatewayapi.WorkflowRunTriggerTypeManual:
 		default:
 			fields = append(
 				fields,
@@ -191,7 +194,7 @@ func ValidateRunListFilters(params gatewayapi.ListWorkflowRunsParams) []gatewaya
 				},
 			)
 		}
-		if params.TriggerType == nil || *params.TriggerType != gatewayapi.Schedule {
+		if params.TriggerType == nil || *params.TriggerType != gatewayapi.WorkflowRunTriggerTypeSchedule {
 			fields = append(
 				fields,
 				gatewayapi.FieldError{
@@ -213,7 +216,7 @@ func ValidateRunListFilters(params gatewayapi.ListWorkflowRunsParams) []gatewaya
 				},
 			)
 		}
-		if params.TriggerType == nil || *params.TriggerType != gatewayapi.Webhook {
+		if params.TriggerType == nil || *params.TriggerType != gatewayapi.WorkflowRunTriggerTypeWebhook {
 			fields = append(
 				fields,
 				gatewayapi.FieldError{
@@ -505,8 +508,9 @@ func CreateScheduledRun(ctx context.Context, k8sClient ctrlclient.Client, ns str
 	return createRun(ctx, k8sClient, inputworkflow.ScheduledRun(schedule, name))
 }
 
-// CreateWebhookRun creates one direct workflow run from a webhook request.
-func CreateWebhookRun(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, inputs []byte, timeoutSeconds int32, apiKeyID string) (gatewayapi.WorkflowRunSummary, error) {
+// CreateDirectRun creates one workflow run outside any schedule. apiKeyID
+// names the webhook key that started it; empty means a person started it.
+func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, inputs []byte, timeoutSeconds int32, apiKeyID string) (gatewayapi.WorkflowRunSummary, error) {
 	agent := &agentzv1alpha1.Agent{}
 	agentKey := ctrlclient.ObjectKey{Name: agtName, Namespace: ns}
 	if err := k8sClient.Get(ctx, agentKey, agent); err != nil {
@@ -530,9 +534,6 @@ func CreateWebhookRun(ctx context.Context, k8sClient ctrlclient.Client, ns strin
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      name,
 			Namespace: ns,
-			Annotations: map[string]string{
-				agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID: apiKeyID,
-			},
 			OwnerReferences: []metav1.OwnerReference{
 				*metav1.NewControllerRef(
 					agent,
@@ -546,6 +547,12 @@ func CreateWebhookRun(ctx context.Context, k8sClient ctrlclient.Client, ns strin
 			Inputs:         apiextensionsv1.JSON{Raw: inputs},
 			TimeoutSeconds: timeoutSeconds,
 		},
+	}
+
+	if apiKeyID != "" {
+		run.Annotations = map[string]string{
+			agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID: apiKeyID,
+		}
 	}
 
 	return createRun(ctx, k8sClient, run)
@@ -897,12 +904,15 @@ func workflowRunReason(run *agentzv1alpha1.WorkflowRun) string {
 
 func workflowRunTriggerType(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunTriggerType {
 	if _, evaluation := run.Labels[agentzv1alpha1.WorkflowRunLabelEvaluation]; evaluation {
-		return gatewayapi.Evaluation
+		return gatewayapi.WorkflowRunTriggerTypeEvaluation
 	}
 	if run.Spec.ScheduleRef != nil {
-		return gatewayapi.Schedule
+		return gatewayapi.WorkflowRunTriggerTypeSchedule
 	}
-	return gatewayapi.Webhook
+	if run.Annotations[agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID] != "" {
+		return gatewayapi.WorkflowRunTriggerTypeWebhook
+	}
+	return gatewayapi.WorkflowRunTriggerTypeManual
 }
 
 func workflowRunStepCounts(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunStepCounts {

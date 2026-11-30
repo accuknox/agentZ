@@ -50,6 +50,7 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 		run("triage-eval", time.Minute, func(run *agentzv1alpha1.WorkflowRun) {
 			run.Labels = map[string]string{agentzv1alpha1.WorkflowRunLabelEvaluation: "evaluation-1"}
 		}),
+		run("triage-manual", 30*time.Second, func(*agentzv1alpha1.WorkflowRun) {}),
 		run("other-workflow", 0, func(run *agentzv1alpha1.WorkflowRun) {
 			run.Spec.WorkflowName = "other"
 		}),
@@ -69,7 +70,12 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 	for _, item := range all {
 		got = append(got, item.Name+":"+string(item.TriggerType))
 	}
-	want := []string{"triage-eval:Evaluation", "triage-hook:Webhook", "nightly-1:Schedule"}
+	want := []string{
+		"triage-manual:Manual",
+		"triage-eval:Evaluation",
+		"triage-hook:Webhook",
+		"nightly-1:Schedule",
+	}
 	if len(got) != len(want) {
 		t.Fatalf("runs = %v, want %v", got, want)
 	}
@@ -79,20 +85,21 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 		}
 	}
 
-	if hook := all[1]; hook.WebhookApiKeyId == nil || *hook.WebhookApiKeyId != "key-1" {
+	if hook := all[2]; hook.WebhookApiKeyId == nil || *hook.WebhookApiKeyId != "key-1" {
 		t.Fatalf("webhook run key = %v, want key-1", hook.WebhookApiKeyId)
 	}
-	if counts := all[2].StepCounts; counts != (gatewayapi.WorkflowRunStepCounts{Total: 2, Succeeded: 1, Failed: 1}) {
+	if counts := all[3].StepCounts; counts != (gatewayapi.WorkflowRunStepCounts{Total: 2, Succeeded: 1, Failed: 1}) {
 		t.Fatalf("scheduled step counts = %+v", counts)
 	}
-	if counts := all[1].StepCounts; counts != (gatewayapi.WorkflowRunStepCounts{Total: 1, Running: 1}) {
+	if counts := all[2].StepCounts; counts != (gatewayapi.WorkflowRunStepCounts{Total: 1, Running: 1}) {
 		t.Fatalf("webhook step counts = %+v", counts)
 	}
 
 	for trigger, name := range map[gatewayapi.WorkflowRunTriggerType]string{
-		gatewayapi.Schedule:   "nightly-1",
-		gatewayapi.Webhook:    "triage-hook",
-		gatewayapi.Evaluation: "triage-eval",
+		gatewayapi.WorkflowRunTriggerTypeSchedule:   "nightly-1",
+		gatewayapi.WorkflowRunTriggerTypeWebhook:    "triage-hook",
+		gatewayapi.WorkflowRunTriggerTypeEvaluation: "triage-eval",
+		gatewayapi.WorkflowRunTriggerTypeManual:     "triage-manual",
 	} {
 		items := list(gatewayapi.ListWorkflowRunsParams{TriggerType: &trigger})
 		if len(items) != 1 || items[0].Name != name {

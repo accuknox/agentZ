@@ -478,18 +478,18 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		return err
 	}
 	title := "workflowrun/" + run.Namespace + "/" + run.Name
-	var metadata *map[string]any
+	// The workflow and run names let the session link back to its run.
+	metadata := map[string]any{
+		"agentz.dev/workflow":     run.Spec.WorkflowName,
+		"agentz.dev/workflow-run": run.Name,
+	}
 	if evaluation := run.Labels[agentzv1alpha1.WorkflowRunLabelEvaluation]; evaluation != "" {
-		metadata = &map[string]any{"agentz.evaluation_id": evaluation}
+		metadata["agentz.evaluation_id"] = evaluation
 	}
 	var parentID *string
 	if run.Spec.Delivery != nil {
 		parentID = &run.Spec.Delivery.SessionID
-		if metadata == nil {
-			metadata = &map[string]any{}
-		}
-		(*metadata)["agentz.dev/workflow-run"] = run.Name
-		(*metadata)["agentz.dev/workflow-uid"] = string(run.UID)
+		metadata["agentz.dev/workflow-uid"] = string(run.UID)
 	}
 	createResp, err := r.GatewayClient.SessionCreateWithResponse(
 		ctx,
@@ -499,7 +499,7 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 			ParentID:   parentID,
 			Title:      &title,
 			Permission: &permission,
-			Metadata:   metadata,
+			Metadata:   &metadata,
 		},
 		gwreq.RequestEditor(r.TokenPath, run.Namespace),
 	)

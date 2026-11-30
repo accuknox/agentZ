@@ -178,7 +178,7 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 	}
 	for i := range result.Executions {
 		if run := result.Executions[i].Run; run != nil {
-			result.Executions[i].RunReason = new(run.Reason)
+			result.Executions[i].RunReason = new(run.Message)
 		}
 		result.Executions[i].Transcript = nil
 		result.Executions[i].Run = nil
@@ -454,7 +454,7 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 	}
 	for i := range result.Executions {
 		if run := result.Executions[i].Run; run != nil {
-			result.Executions[i].RunReason = new(run.Reason)
+			result.Executions[i].RunReason = new(run.Message)
 		}
 		result.Executions[i].Transcript = nil
 		result.Executions[i].Run = nil
@@ -795,7 +795,7 @@ func (s *Service) advanceEvaluationRuns(ctx context.Context, job workflowdb.Work
 		}
 		detail := workflow.RunDetail(&run)
 		execution.Run = &detail
-		execution.RunReason = new(detail.Reason)
+		execution.RunReason = new(detail.Message)
 		if run.Status.SessionID == "" {
 			execution.State = gatewayapi.EvaluationExecutionStateError
 			active--

@@ -4902,6 +4902,42 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/workflow/{agentName}/{workflowName}/run/{runName}/cancel:
+    post:
+      operationId: cancelWorkflowRun
+      summary: Cancel a workflow run.
+      description: >
+        Fails an active WorkflowRun with reason Canceled. The controller then
+        aborts its session. Canceling an already canceled run succeeds.
+      tags: [workflow-runs]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - name: workflowName
+        in: path
+        required: true
+        description: Workflow name scoped to an agent.
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      - name: runName
+        in: path
+        required: true
+        description: WorkflowRun resource name.
+        schema:
+          $ref: '#/components/schemas/WorkflowRunName'
+      responses:
+        '204':
+          description: WorkflowRun canceled.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/workflow/{agentName}/{workflowName}/run/{runName}/session/deliver:
     post:
       operationId: deliverWorkflowSession
@@ -8994,6 +9030,20 @@ components:
       - Failed
       - Unacked
 
+    WorkflowRunReason:
+      x-enum-varnames: [WorkflowRunReasonPending, WorkflowRunReasonSessionRunning, WorkflowRunReasonSucceeded, WorkflowRunReasonFailed, WorkflowRunReasonUnacked, WorkflowRunReasonCanceled, WorkflowRunReasonTimedOut, WorkflowRunReasonGatewayError]
+      description: Why the run is in its current status. `message` explains it in words.
+      type: string
+      enum:
+      - Pending
+      - SessionRunning
+      - Succeeded
+      - Failed
+      - Unacked
+      - Canceled
+      - TimedOut
+      - GatewayError
+
     PatchWorkflowRunStatusRequest:
       type: object
       additionalProperties: false
@@ -10134,6 +10184,8 @@ components:
         status:
           $ref: '#/components/schemas/WorkflowRunStatus'
         reason:
+          $ref: '#/components/schemas/WorkflowRunReason'
+        message:
           type: string
         created_at:
           type: string
@@ -10156,6 +10208,7 @@ components:
       - timeout_seconds
       - status
       - reason
+      - message
       - created_at
 
     WorkflowRunDetail:
@@ -10186,7 +10239,7 @@ components:
         status:
           $ref: '#/components/schemas/WorkflowRunStatus'
         reason:
-          type: string
+          $ref: '#/components/schemas/WorkflowRunReason'
         message:
           type: string
         session_id:

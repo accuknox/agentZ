@@ -1312,6 +1312,20 @@ export const zWorkflowRunNodePatchPhase = z.enum(["Running", "Succeeded", "Faile
 
 export const zWorkflowRunStatus = z.enum(["Pending", "Running", "Succeeded", "Failed", "Unacked"])
 
+/**
+ * Why the run is in its current status. `message` explains it in words.
+ */
+export const zWorkflowRunReason = z.enum([
+  "Pending",
+  "SessionRunning",
+  "Succeeded",
+  "Failed",
+  "Unacked",
+  "Canceled",
+  "TimedOut",
+  "GatewayError",
+])
+
 export const zPatchWorkflowRunStatusRequest = z.object({
   phase: zWorkflowRunTerminalPhase,
   message: z.string().max(4096).optional(),
@@ -1667,7 +1681,8 @@ export const zWorkflowRunSummary = z.object({
   step_counts: zWorkflowRunStepCounts,
   timeout_seconds: z.int().gte(1).lte(604800),
   status: zWorkflowRunStatus,
-  reason: z.string(),
+  reason: zWorkflowRunReason,
+  message: z.string(),
   created_at: z.iso.datetime({ offset: true }),
   started_at: z.iso.datetime({ offset: true }).optional(),
   completed_at: z.iso.datetime({ offset: true }).optional(),
@@ -2301,7 +2316,7 @@ export const zWorkflowRunDetail = z.object({
   inputs: zJsonValue,
   timeout_seconds: z.int().gte(1).lte(604800),
   status: zWorkflowRunStatus,
-  reason: z.string(),
+  reason: zWorkflowRunReason,
   message: z.string(),
   session_id: z.string().optional(),
   created_at: z.iso.datetime({ offset: true }),
@@ -5746,6 +5761,11 @@ export const zDeleteWorkflowRunResponse = z.void()
  * Workflow run details.
  */
 export const zGetWorkflowRunResponse = zWorkflowRunDetail
+
+/**
+ * WorkflowRun canceled.
+ */
+export const zCancelWorkflowRunResponse = z.void()
 
 /**
  * The delivery binding or completion receipt is reconciled.

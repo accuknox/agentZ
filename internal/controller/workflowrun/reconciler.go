@@ -395,13 +395,7 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, run *agentzv1alpha1.W
 				reason = agentzv1alpha1.WorkflowRunReasonFailed
 			}
 			status.Message = message
-			r.setTerminalStatus(
-				status,
-				run.Generation,
-				reason,
-				message,
-				&now,
-			)
+			status.Finish(run.Generation, reason, message, &now)
 		},
 	)
 	if err != nil {
@@ -583,21 +577,7 @@ func (r *Reconciler) failRun(ctx context.Context, run *agentzv1alpha1.WorkflowRu
 		ctx,
 		run,
 		func(status *agentzv1alpha1.WorkflowRunStatus) {
-			if status.Phase.Terminal() || status.CompletedAt != nil {
-				return
-			}
-			status.Phase = agentzv1alpha1.WorkflowRunPhaseFailed
-			status.Message = message
-			r.setTerminalStatus(status, run.Generation, reason, message, &now)
-			if status.SessionID != "" {
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.WorkflowRunConditionSessionAborted,
-					Status:             metav1.ConditionFalse,
-					ObservedGeneration: run.Generation,
-					Reason:             reason,
-					Message:            "workflow session cancellation is pending",
-				})
-			}
+			status.Fail(run.Generation, reason, message, now)
 		},
 	)
 	if err != nil {
@@ -653,7 +633,7 @@ func (r *Reconciler) syncTerminalStatus(ctx context.Context, run *agentzv1alpha1
 				now := metav1.Now()
 				completedAt = &now
 			}
-			r.setTerminalStatus(status, run.Generation, reason, status.Message, completedAt)
+			status.Finish(run.Generation, reason, status.Message, completedAt)
 		},
 	)
 	if err != nil {
@@ -750,34 +730,6 @@ func (r *Reconciler) setActiveConditions(status *agentzv1alpha1.WorkflowRunStatu
 	status.SetCondition(metav1.Condition{
 		Type:               agentzv1alpha1.WorkflowRunConditionProgressing,
 		Status:             metav1.ConditionTrue,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: generation,
-	})
-}
-
-func (r *Reconciler) setTerminalStatus(status *agentzv1alpha1.WorkflowRunStatus, generation int64, reason string, message string, completedAt *metav1.Time) {
-	status.ObservedGeneration = generation
-	if status.CompletedAt == nil {
-		status.CompletedAt = completedAt
-	}
-	for i := range status.Nodes {
-		if status.Nodes[i].Phase != agentzv1alpha1.WorkflowRunNodePhaseRunning {
-			continue
-		}
-		status.Nodes[i].Phase = agentzv1alpha1.WorkflowRunNodePhaseUnacked
-		status.Nodes[i].CompletedAt = completedAt
-	}
-	status.SetCondition(metav1.Condition{
-		Type:               agentzv1alpha1.WorkflowRunConditionReady,
-		Status:             metav1.ConditionTrue,
-		Reason:             reason,
-		Message:            message,
-		ObservedGeneration: generation,
-	})
-	status.SetCondition(metav1.Condition{
-		Type:               agentzv1alpha1.WorkflowRunConditionProgressing,
-		Status:             metav1.ConditionFalse,
 		Reason:             reason,
 		Message:            message,
 		ObservedGeneration: generation,

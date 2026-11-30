@@ -2,6 +2,7 @@
 
 export {
   adoptCodingWorktree,
+  cancelWorkflowRun,
   createAgent,
   createAgentDirectory,
   createAgentFile,
@@ -275,6 +276,11 @@ export type {
   BrowserStreamEvent,
   BrowserTab,
   BrowserViewerState,
+  CancelWorkflowRunData,
+  CancelWorkflowRunError,
+  CancelWorkflowRunErrors,
+  CancelWorkflowRunResponse,
+  CancelWorkflowRunResponses,
   ChatAttachment,
   ChatBackground,
   ChatBackgroundList,
@@ -1731,6 +1737,7 @@ export type {
   WorkflowRunNodePatchPhase,
   WorkflowRunNodePhase,
   WorkflowRunNodeStatus,
+  WorkflowRunReason,
   WorkflowRunStatus,
   WorkflowRunStepCounts,
   WorkflowRunSummary,

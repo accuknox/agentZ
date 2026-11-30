@@ -240,6 +240,55 @@ func (s *WorkflowRunStatus) SetCondition(cond metav1.Condition) {
 	apimeta.SetStatusCondition(&s.Conditions, cond)
 }
 
+// Fail ends an active run. A started session stays marked for abort until
+// the controller confirms it, so the cancellation survives restarts.
+func (s *WorkflowRunStatus) Fail(generation int64, reason string, message string, now metav1.Time) {
+	if s.Phase.Terminal() || s.CompletedAt != nil {
+		return
+	}
+	s.Phase = WorkflowRunPhaseFailed
+	s.Message = message
+	s.Finish(generation, reason, message, &now)
+	if s.SessionID != "" {
+		s.SetCondition(metav1.Condition{
+			Type:               WorkflowRunConditionSessionAborted,
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: generation,
+			Reason:             reason,
+			Message:            "workflow session cancellation is pending",
+		})
+	}
+}
+
+// Finish records the terminal conditions and closes nodes left running.
+func (s *WorkflowRunStatus) Finish(generation int64, reason string, message string, completedAt *metav1.Time) {
+	s.ObservedGeneration = generation
+	if s.CompletedAt == nil {
+		s.CompletedAt = completedAt
+	}
+	for i := range s.Nodes {
+		if s.Nodes[i].Phase != WorkflowRunNodePhaseRunning {
+			continue
+		}
+		s.Nodes[i].Phase = WorkflowRunNodePhaseUnacked
+		s.Nodes[i].CompletedAt = completedAt
+	}
+	s.SetCondition(metav1.Condition{
+		Type:               WorkflowRunConditionReady,
+		Status:             metav1.ConditionTrue,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: generation,
+	})
+	s.SetCondition(metav1.Condition{
+		Type:               WorkflowRunConditionProgressing,
+		Status:             metav1.ConditionFalse,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: generation,
+	})
+}
+
 // +genclient
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:object:root=true

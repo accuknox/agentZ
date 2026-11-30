@@ -313,6 +313,27 @@ func PatchRunStatus(ctx context.Context, k8sClient ctrlclient.Client, ns string,
 	return resultErr
 }
 
+// CancelRun fails one active workflow run as canceled. Repeating it on a
+// canceled run succeeds, so lost responses can be retried.
+func CancelRun(ctx context.Context, k8sClient ctrlclient.Client, ns string, runName string, msg string) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &agentzv1alpha1.WorkflowRun{}
+		if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: runName}, current); err != nil {
+			return err
+		}
+		if current.Status.Phase.Terminal() {
+			ready := apimeta.FindStatusCondition(current.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
+			if ready != nil && ready.Reason == agentzv1alpha1.WorkflowRunReasonCanceled {
+				return nil
+			}
+			return ErrWorkflowRunTerminal
+		}
+		patch := ctrlclient.MergeFromWithOptions(current.DeepCopy(), ctrlclient.MergeFromWithOptimisticLock{})
+		current.Status.Fail(current.Generation, agentzv1alpha1.WorkflowRunReasonCanceled, msg, metav1.Now())
+		return k8sClient.Status().Patch(ctx, current, patch)
+	})
+}
+
 // PatchRunNodeStatus updates one workflow run node phase.
 func PatchRunNodeStatus(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, runName string, nodeName string, req gatewayapi.PatchWorkflowRunNodeStatusRequest, msg string) error {
 	key := types.NamespacedName{Namespace: ns, Name: strings.TrimSpace(runName)}
@@ -754,6 +775,7 @@ func runSummaryFromCRD(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunSu
 		TimeoutSeconds: run.Spec.TimeoutSeconds,
 		Status:         workflowRunStatus(run.Status.Phase),
 		Reason:         workflowRunReason(run),
+		Message:        workflowRunMessage(run),
 		CreatedAt:      run.CreationTimestamp.Time,
 	}
 	if run.Spec.ScheduleRef != nil {
@@ -794,7 +816,7 @@ func RunDetail(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunDetail {
 		TimeoutSeconds: run.Spec.TimeoutSeconds,
 		Status:         workflowRunStatus(run.Status.Phase),
 		Reason:         workflowRunReason(run),
-		Message:        run.Status.Message,
+		Message:        workflowRunMessage(run),
 		CreatedAt:      run.CreationTimestamp.Time,
 	}
 	if run.Spec.ScheduleRef != nil {
@@ -855,11 +877,22 @@ func workflowRunStatus(phase agentzv1alpha1.WorkflowRunPhase) gatewayapi.Workflo
 	}
 }
 
-func workflowRunReason(run *agentzv1alpha1.WorkflowRun) string {
-	if run == nil {
-		return ""
+// workflowRunReason trusts the Ready condition only once it agrees with the
+// phase: the agent's terminal report lands before the controller's conditions.
+func workflowRunReason(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunReason {
+	terminal := run.Status.Phase.Terminal()
+	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
+	switch {
+	case ready != nil && (ready.Status == metav1.ConditionTrue) == terminal:
+		return gatewayapi.WorkflowRunReason(ready.Reason)
+	case terminal:
+		return gatewayapi.WorkflowRunReason(run.Status.Phase)
+	default:
+		return gatewayapi.WorkflowRunReasonPending
 	}
+}
 
+func workflowRunMessage(run *agentzv1alpha1.WorkflowRun) string {
 	if run.Status.Phase.Terminal() {
 		cond := apimeta.FindStatusCondition(
 			run.Status.Conditions,

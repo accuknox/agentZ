@@ -10,6 +10,7 @@ import {
 import { client } from "../client.gen"
 import {
   adoptCodingWorktree,
+  cancelWorkflowRun,
   createAgent,
   createAgentDirectory,
   createAgentFile,
@@ -203,6 +204,9 @@ import type {
   AdoptCodingWorktreeData,
   AdoptCodingWorktreeError,
   AdoptCodingWorktreeResponse,
+  CancelWorkflowRunData,
+  CancelWorkflowRunError,
+  CancelWorkflowRunResponse,
   CreateAgentData,
   CreateAgentDirectoryData,
   CreateAgentDirectoryError,
@@ -5061,6 +5065,36 @@ export const getWorkflowRunOptions = (options: Options<GetWorkflowRunData>) =>
     },
     queryKey: getWorkflowRunQueryKey(options),
   })
+
+/**
+ * Cancel a workflow run.
+ *
+ * Fails an active WorkflowRun with reason Canceled. The controller then aborts its session. Canceling an already canceled run succeeds.
+ *
+ */
+export const cancelWorkflowRunMutation = (
+  options?: Partial<Options<CancelWorkflowRunData>>
+): UseMutationOptions<
+  CancelWorkflowRunResponse,
+  CancelWorkflowRunError,
+  Options<CancelWorkflowRunData>
+> => {
+  const mutationOptions: UseMutationOptions<
+    CancelWorkflowRunResponse,
+    CancelWorkflowRunError,
+    Options<CancelWorkflowRunData>
+  > = {
+    mutationFn: async (fnOptions) => {
+      const { data } = await cancelWorkflowRun({
+        ...options,
+        ...fnOptions,
+        throwOnError: true,
+      })
+      return data
+    },
+  }
+  return mutationOptions
+}
 
 /**
  * Deliver a completed workflow's OpenCode session reference.

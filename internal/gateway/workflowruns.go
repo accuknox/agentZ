@@ -773,6 +773,37 @@ func (s *Service) DeleteWorkflowRun(w http.ResponseWriter, r *http.Request, agtN
 	w.WriteHeader(http.StatusNoContent)
 }
 
+// CancelWorkflowRun handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/cancel.
+func (s *Service) CancelWorkflowRun(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
+	ns, err := tenantNamespace(r.Context())
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	if _, err := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, runName); err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("get workflow run", err))
+		return
+	}
+	if _, apiErr := s.resolveAgentAccess(r.Context(), agentName, authorization.OperationUseSharedAgent); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	message := "Canceled"
+	if auth, ok := requestAuthState(r.Context()); ok && auth.actorName != "" {
+		message += " by " + auth.actorName
+	}
+	err = workflow.CancelRun(r.Context(), s.k8sClient, ns, runName, message)
+	if errors.Is(err, workflow.ErrWorkflowRunTerminal) {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "workflow run already finished", err))
+		return
+	}
+	if err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("cancel workflow run", err))
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
 func (s *Service) getWorkflowRun(ctx context.Context, namespace, agent, workflowName, name string) (*agentzv1alpha1.WorkflowRun, error) {
 	run := &agentzv1alpha1.WorkflowRun{}
 	err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Namespace: namespace, Name: name}, run)

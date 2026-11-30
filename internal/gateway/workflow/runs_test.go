@@ -2,12 +2,15 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
@@ -105,5 +108,55 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 		if len(items) != 1 || items[0].Name != name {
 			t.Errorf("trigger %s lists %+v, want only %s", trigger, items, name)
 		}
+	}
+}
+
+func TestCancelRun(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	run := func(name string, phase agentzv1alpha1.WorkflowRunPhase) *agentzv1alpha1.WorkflowRun {
+		return &agentzv1alpha1.WorkflowRun{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "tenant"},
+			Spec:       agentzv1alpha1.WorkflowRunSpec{AgentName: "agent", WorkflowName: "triage"},
+			Status: agentzv1alpha1.WorkflowRunStatus{
+				Phase:     phase,
+				SessionID: "session-" + name,
+				Nodes: []agentzv1alpha1.WorkflowRunNodeStatus{
+					{Name: "classify", Phase: agentzv1alpha1.WorkflowRunNodePhaseRunning},
+				},
+			},
+		}
+	}
+	k8s := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}).
+		WithObjects(run("active", agentzv1alpha1.WorkflowRunPhaseRunning), run("done", agentzv1alpha1.WorkflowRunPhaseSucceeded)).
+		Build()
+	ctx := context.Background()
+
+	for range 2 {
+		if err := CancelRun(ctx, k8s, "tenant", "active", "Canceled by Ada"); err != nil {
+			t.Fatalf("cancel active run: %v", err)
+		}
+	}
+	canceled := &agentzv1alpha1.WorkflowRun{}
+	if err := k8s.Get(ctx, types.NamespacedName{Namespace: "tenant", Name: "active"}, canceled); err != nil {
+		t.Fatal(err)
+	}
+	detail := RunDetail(canceled)
+	if detail.Status != gatewayapi.WorkflowRunStatusFailed ||
+		detail.Reason != gatewayapi.WorkflowRunReasonCanceled ||
+		detail.Message != "Canceled by Ada" ||
+		detail.NodeStatuses[0].Phase != gatewayapi.WorkflowRunNodePhaseUnacked {
+		t.Fatalf("canceled run = %+v", detail)
+	}
+	if !apimeta.IsStatusConditionFalse(canceled.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted) {
+		t.Fatalf("session abort is not pending: %+v", canceled.Status.Conditions)
+	}
+
+	if err := CancelRun(ctx, k8s, "tenant", "done", "Canceled by Ada"); !errors.Is(err, ErrWorkflowRunTerminal) {
+		t.Fatalf("cancel finished run: %v, want ErrWorkflowRunTerminal", err)
 	}
 }

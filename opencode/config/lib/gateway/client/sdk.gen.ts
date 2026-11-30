@@ -11,6 +11,9 @@ import type {
   AdoptCodingWorktreeData,
   AdoptCodingWorktreeErrors,
   AdoptCodingWorktreeResponses,
+  CancelWorkflowRunData,
+  CancelWorkflowRunErrors,
+  CancelWorkflowRunResponses,
   CreateAgentData,
   CreateAgentDirectoryData,
   CreateAgentDirectoryErrors,
@@ -3375,6 +3378,25 @@ export const getWorkflowRun = <ThrowOnError extends boolean = false>(
   (options.client ?? client).get<GetWorkflowRunResponses, GetWorkflowRunErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/workflow/{agentName}/{workflowName}/run/{runName}",
+    ...options,
+  })
+
+/**
+ * Cancel a workflow run.
+ *
+ * Fails an active WorkflowRun with reason Canceled. The controller then aborts its session. Canceling an already canceled run succeeds.
+ *
+ */
+export const cancelWorkflowRun = <ThrowOnError extends boolean = false>(
+  options: Options<CancelWorkflowRunData, ThrowOnError>
+) =>
+  (options.client ?? client).post<
+    CancelWorkflowRunResponses,
+    CancelWorkflowRunErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/cancel",
     ...options,
   })
 

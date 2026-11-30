@@ -95,6 +95,7 @@ var baseOperationCapabilities = map[string][]string{
 		"deleteAgentEntry",
 		"deleteAgentMutableSkills",
 		"deleteAgentShare",
+		"cancelWorkflowRun",
 		"deleteWorkflowRun",
 		"deleteWorkflows",
 		"deleteWorkflowSchedule",

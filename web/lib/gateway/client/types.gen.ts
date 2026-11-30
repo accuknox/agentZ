@@ -1225,6 +1225,19 @@ export type WorkflowRunNodePatchPhase = "Running" | "Succeeded" | "Failed"
 
 export type WorkflowRunStatus = "Pending" | "Running" | "Succeeded" | "Failed" | "Unacked"
 
+/**
+ * Why the run is in its current status. `message` explains it in words.
+ */
+export type WorkflowRunReason =
+  | "Pending"
+  | "SessionRunning"
+  | "Succeeded"
+  | "Failed"
+  | "Unacked"
+  | "Canceled"
+  | "TimedOut"
+  | "GatewayError"
+
 export type PatchWorkflowRunStatusRequest = {
   phase: WorkflowRunTerminalPhase
   message?: string
@@ -1744,7 +1757,8 @@ export type WorkflowRunSummary = {
   step_counts: WorkflowRunStepCounts
   timeout_seconds: number
   status: WorkflowRunStatus
-  reason: string
+  reason: WorkflowRunReason
+  message: string
   created_at: string
   started_at?: string
   completed_at?: string
@@ -1762,7 +1776,7 @@ export type WorkflowRunDetail = {
   inputs: JsonValue
   timeout_seconds: number
   status: WorkflowRunStatus
-  reason: string
+  reason: WorkflowRunReason
   message: string
   session_id?: string
   created_at: string
@@ -12474,6 +12488,62 @@ export type GetWorkflowRunResponses = {
 }
 
 export type GetWorkflowRunResponse = GetWorkflowRunResponses[keyof GetWorkflowRunResponses]
+
+export type CancelWorkflowRunData = {
+  body?: never
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    /**
+     * Workflow name scoped to an agent.
+     */
+    workflowName: WorkflowName
+    /**
+     * WorkflowRun resource name.
+     */
+    runName: WorkflowRunName
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/cancel"
+}
+
+export type CancelWorkflowRunErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type CancelWorkflowRunError = CancelWorkflowRunErrors[keyof CancelWorkflowRunErrors]
+
+export type CancelWorkflowRunResponses = {
+  /**
+   * WorkflowRun canceled.
+   */
+  204: void
+}
+
+export type CancelWorkflowRunResponse = CancelWorkflowRunResponses[keyof CancelWorkflowRunResponses]
 
 export type DeliverWorkflowSessionData = {
   body?: never

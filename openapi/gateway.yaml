@@ -28458,7 +28458,7 @@ components:
             $ref: '#/components/schemas/WorkflowRunNodeStatus'
           type: array
         reason:
-          type: string
+          $ref: '#/components/schemas/WorkflowRunReason'
         schedule_name:
           $ref: '#/components/schemas/WorkflowScheduleName'
         session_id:
@@ -28539,6 +28539,27 @@ components:
       - phase
       - message
       type: object
+    WorkflowRunReason:
+      description: Why the run is in its current status. `message` explains it in words.
+      enum:
+      - Pending
+      - SessionRunning
+      - Succeeded
+      - Failed
+      - Unacked
+      - Canceled
+      - TimedOut
+      - GatewayError
+      type: string
+      x-enum-varnames:
+      - WorkflowRunReasonPending
+      - WorkflowRunReasonSessionRunning
+      - WorkflowRunReasonSucceeded
+      - WorkflowRunReasonFailed
+      - WorkflowRunReasonUnacked
+      - WorkflowRunReasonCanceled
+      - WorkflowRunReasonTimedOut
+      - WorkflowRunReasonGatewayError
     WorkflowRunStatus:
       enum:
       - Pending
@@ -28593,10 +28614,12 @@ components:
           format: int64
           minimum: 0
           type: integer
+        message:
+          type: string
         name:
           $ref: '#/components/schemas/WorkflowRunName'
         reason:
-          type: string
+          $ref: '#/components/schemas/WorkflowRunReason'
         schedule_name:
           $ref: '#/components/schemas/WorkflowScheduleName'
         started_at:
@@ -28625,6 +28648,7 @@ components:
       - timeout_seconds
       - status
       - reason
+      - message
       - created_at
       type: object
     WorkflowRunTerminalPhase:
@@ -47369,6 +47393,44 @@ paths:
       - GatewayBearer:
         - agent.use_shared
       summary: Get a workflow run.
+      tags:
+      - workflow-runs
+  /api/workflow/{agentName}/{workflowName}/run/{runName}/cancel:
+    post:
+      description: |
+        Fails an active WorkflowRun with reason Canceled. The controller then aborts its session. Canceling an already canceled run succeeds.
+      operationId: cancelWorkflowRun
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - description: Workflow name scoped to an agent.
+        in: path
+        name: workflowName
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      - description: WorkflowRun resource name.
+        in: path
+        name: runName
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowRunName'
+      responses:
+        "204":
+          description: WorkflowRun canceled.
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+      - GatewayBearer:
+        - agent.use_shared
+      summary: Cancel a workflow run.
       tags:
       - workflow-runs
   /api/workflow/{agentName}/{workflowName}/run/{runName}/nodes/{nodeName}/status:

@@ -14,8 +14,8 @@ NAME_LABEL=app.kubernetes.io/name=$STATE
 AGENT_LABEL=app.kubernetes.io/name=agentz-agent
 here=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 
-MIGRATE=(suspend stop migrate postgres crds release resnapshot resume)
-ROLLBACK=(suspend stop restore revert_postgres downgrade resume)
+MIGRATE=(suspend stop migrate postgres skipped crds release resnapshot resume)
+ROLLBACK=(suspend stop restore revert_postgres revert_skipped downgrade resume)
 
 log() { printf '%s %s\n' "$(date -u +%FT%TZ)" "$*" >&2; }
 die() { log "$*"; exit 1; }
@@ -67,16 +67,24 @@ phase_stop() {
   # With the manager and its admission webhooks gone, no Agent can appear or change.
   live=$(kubectl get agents -A -o json | jq -r '.items[] | "\(.metadata.namespace) \(.metadata.name) \(.spec.image)"')
   [[ -n $(state agents) ]] || record agents "$live"
-  # Fence: no long-running pod may start in Agent namespaces until the platform is
-  # back on the right image. Job pods set a deadline, so the quota does not count them.
-  for ns in $(rows "$live" | cut -d' ' -f1 | sort -u); do
-    kubectl apply -f - >/dev/null <<EOF
-apiVersion: v1
-kind: ResourceQuota
-metadata: {name: $STATE, namespace: $ns, labels: {${NAME_LABEL/=/: }}}
-spec: {hard: {pods: "0"}, scopes: [NotTerminating]}
+  # Fence: no Agent pod may start until the platform is back on the right image.
+  # Every other pod, such as the manager's package Jobs, stays free to run.
+  kubectl apply -f - >/dev/null <<EOF
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata: {name: $STATE, labels: {${NAME_LABEL/=/: }}}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules: [{apiGroups: [""], apiVersions: [v1], operations: [CREATE], resources: [pods]}]
+    objectSelector: {matchLabels: {${AGENT_LABEL/=/: }}}
+  validations: [{expression: "false", message: "Agents are fenced by the OpenCode v2 migration"}]
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata: {name: $STATE, labels: {${NAME_LABEL/=/: }}}
+spec: {policyName: $STATE, validationActions: [Deny]}
 EOF
-  done
   deployments=$(kubectl get deployments -A -l "$AGENT_LABEL" -o jsonpath='{range .items[*]}{.metadata.namespace} {.metadata.name}{"\n"}{end}')
   while read -r ns name; do
     kubectl -n "$ns" scale deployment "$name" --replicas=0 >/dev/null
@@ -125,7 +133,6 @@ spec:
       labels: {${NAME_LABEL/=/: }, $key: $agent}
     spec:
       restartPolicy: Never
-      activeDeadlineSeconds: $DEADLINE
       automountServiceAccountToken: false
       enableServiceLinks: false
       securityContext: {runAsUser: 1000, runAsGroup: 1000, runAsNonRoot: true, seccompProfile: {type: RuntimeDefault}}
@@ -198,6 +205,27 @@ phase_restore() { run_jobs restore restore; }
 phase_postgres() { sql < "$here/postgres.sql"; }
 phase_revert_postgres() { sql < "$here/postgres-rollback.sql"; }
 phase_crds() { helm show crds "$CHART" | kubectl apply --server-side --force-conflicts -f - >/dev/null; }
+phase_skipped() { rename_node_phase Disabled Skipped; }
+phase_revert_skipped() { rename_node_phase Skipped Disabled; }
+
+NODE_PHASES=.spec.versions[].schema.openAPIV3Schema.properties.status.properties.nodes.items.properties.phase.enum
+
+# Renames stored WorkflowRun node phase $1 to $2 through the status subresource,
+# which no webhook intercepts. The live CRD accepts $2 before the first patch,
+# and only the release CRDs drop Disabled, so no stored WorkflowRun is ever
+# invalid. A patch that raced another writer fails on its resourceVersion; rerun.
+rename_node_phase() {
+  local crd runs ns name patch
+  crd=$(kubectl get crd workflowruns.agentz.accuknox.com -o json)
+  jq --arg phase "$2" "$NODE_PHASES |= . + ([\$phase] - .)" <<< "$crd" | kubectl replace -f - >/dev/null
+  runs=$(kubectl get workflowruns -A -o json | jq -r --arg from "$1" --arg to "$2" '.items[]
+    | select(any(.status.nodes[]?; .phase == $from))
+    | [.metadata.namespace, .metadata.name, ({metadata: {resourceVersion: .metadata.resourceVersion},
+        status: {nodes: [.status.nodes[] | if .phase == $from then .phase = $to else . end]}} | tojson)] | @tsv')
+  while IFS=$'\t' read -r ns name patch; do
+    kubectl -n "$ns" patch workflowrun "$name" --subresource=status --type=merge -p "$patch" >/dev/null
+  done < <(rows "$runs")
+}
 
 # True once the manager has reconciled an Agent's spec and its Deployment rolls
 # out the image: a reconcile that read the Agent before a patch may briefly
@@ -228,7 +256,7 @@ start() {
     done
     die "$ns/$name did not settle on ${AGENT_IMAGE:-$image}"
   done < <(rows "$agents")
-  kubectl delete resourcequota -A -l "$NAME_LABEL" >/dev/null
+  kubectl delete validatingadmissionpolicybindings,validatingadmissionpolicies -l "$NAME_LABEL" >/dev/null
   while read -r ns name _; do
     kubectl -n "$ns" wait agent "$name" --for=condition=Ready --timeout=15m >/dev/null
     kubectl -n "$ns" rollout status deployment "$name" --timeout=15m >/dev/null

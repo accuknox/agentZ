@@ -84,10 +84,14 @@ backfill() {
   local report problems
   IFS=$'\t' read -r report problems < <(sql "$db" "$(cat <<'SQL'
 WITH attributed AS (
-  SELECT DISTINCT message_id AS id FROM part
+  SELECT message_id AS id, data -> '$.metadata."agentz.dev/actor"' AS actor,
+    data -> '$.metadata."agentz.dev/input-id"' AS input_id
+  FROM part
   WHERE json_extract(data, '$.type') = 'text'
     AND (json_type(data, '$.metadata."agentz.dev/actor"') IS NOT NULL
       OR json_type(data, '$.metadata."agentz.dev/input-id"') IS NOT NULL)
+), attached AS (
+  SELECT DISTINCT message_id AS id FROM part WHERE json_type(data, '$.metadata.agentz_attachment') = 'object'
 ), counts AS (
   SELECT
     (SELECT count(*) FROM session_v2) AS sessions,
@@ -95,15 +99,19 @@ WITH attributed AS (
     (SELECT count(*) FROM session s WHERE NOT EXISTS (SELECT 1 FROM session_v2 v WHERE v.id = s.id)) AS missing_sessions,
     (SELECT count(*) FROM message m WHERE NOT EXISTS (SELECT 1 FROM session_message v WHERE v.id = m.id)) AS missing_messages,
     (SELECT count(*) FROM session s JOIN session_v2 v USING (id) WHERE v.parent_id IS NOT s.parent_id) AS parent_mismatches,
-    (SELECT count(*) FROM attributed) AS legacy_attributed,
-    (SELECT count(*) FROM session_message v JOIN attributed USING (id)
-      WHERE json_type(v.data, '$.metadata."agentz.dev/actor"') IS NOT NULL
-         OR json_type(v.data, '$.metadata."agentz.dev/input-id"') IS NOT NULL) AS attributed
+    (SELECT count(DISTINCT id) FROM attributed) AS legacy_attributed,
+    (SELECT count(DISTINCT id) FROM session_message v JOIN attributed a USING (id)
+      WHERE v.data -> '$.metadata."agentz.dev/actor"' IS a.actor
+        AND v.data -> '$.metadata."agentz.dev/input-id"' IS a.input_id) AS attributed,
+    (SELECT count(*) FROM attached) AS legacy_attachments,
+    (SELECT count(*) FROM session_message v JOIN attached USING (id)
+      WHERE json_type(v.data, '$.metadata."agentz.dev/attachments"') = 'array') AS attachments
 )
 SELECT json_object('database', json('true'), 'sessions', sessions, 'messages', messages,
     'missingSessions', missing_sessions, 'missingMessages', missing_messages,
-    'parentMismatches', parent_mismatches, 'attributed', attributed, 'legacyAttributed', legacy_attributed),
-  missing_sessions + missing_messages + parent_mismatches + legacy_attributed - attributed
+    'parentMismatches', parent_mismatches, 'attributed', attributed, 'legacyAttributed', legacy_attributed,
+    'attachments', attachments, 'legacyAttachments', legacy_attachments),
+  missing_sessions + missing_messages + parent_mismatches + legacy_attributed - attributed + legacy_attachments - attachments
 FROM counts
 SQL
 )")

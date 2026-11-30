@@ -217,7 +217,7 @@ export function createSimulation({
     },
     (now) => {
       setNode("report", "Succeeded", now)
-      setNode("notify", "Disabled", now, "No critical findings today.")
+      setNode("notify", "Skipped", now, "No critical findings today.")
       emitRun({
         status: "Succeeded",
         reason: "Succeeded",

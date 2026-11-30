@@ -1300,14 +1300,14 @@ export const zFieldError = z.object({
 export const zWorkflowRunTerminalPhase = z.enum(["Succeeded", "Failed"])
 
 export const zWorkflowRunNodePhase = z.enum([
-  "Disabled",
+  "Skipped",
   "Running",
   "Unacked",
   "Succeeded",
   "Failed",
 ])
 
-export const zWorkflowRunNodePatchPhase = z.enum(["Running", "Succeeded", "Failed"])
+export const zWorkflowRunNodePatchPhase = z.enum(["Skipped", "Running", "Succeeded", "Failed"])
 
 export const zWorkflowRunStatus = z.enum(["Pending", "Running", "Succeeded", "Failed", "Unacked"])
 

@@ -9006,7 +9006,7 @@ components:
     WorkflowRunNodePhase:
       type: string
       enum:
-      - Disabled
+      - Skipped
       - Running
       - Unacked
       - Succeeded
@@ -9015,6 +9015,7 @@ components:
     WorkflowRunNodePatchPhase:
       type: string
       enum:
+      - Skipped
       - Running
       - Succeeded
       - Failed

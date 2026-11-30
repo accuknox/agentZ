@@ -3,10 +3,12 @@ package workflow
 import (
 	"context"
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -40,7 +42,7 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 			run.Spec.ScheduleRef = &corev1.LocalObjectReference{Name: "nightly"}
 			run.Status.Nodes = []agentzv1alpha1.WorkflowRunNodeStatus{
 				{Name: "fetch", Phase: agentzv1alpha1.WorkflowRunNodePhaseSucceeded},
-				{Name: "branch", Phase: agentzv1alpha1.WorkflowRunNodePhaseDisabled},
+				{Name: "branch", Phase: agentzv1alpha1.WorkflowRunNodePhaseSkipped},
 				{Name: "report", Phase: agentzv1alpha1.WorkflowRunNodePhaseFailed},
 			}
 		}),
@@ -158,5 +160,62 @@ func TestCancelRun(t *testing.T) {
 
 	if err := CancelRun(ctx, k8s, "tenant", "done", "Canceled by Ada"); !errors.Is(err, ErrWorkflowRunTerminal) {
 		t.Fatalf("cancel finished run: %v, want ErrWorkflowRunTerminal", err)
+	}
+}
+
+func TestPatchRunNodeStatusSkipped(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	run := &agentzv1alpha1.WorkflowRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "triage-1", Namespace: "tenant"},
+		Spec: agentzv1alpha1.WorkflowRunSpec{
+			AgentName:    "agent",
+			WorkflowName: "triage",
+			Definition:   &apiextensionsv1.JSON{Raw: []byte(`{"nodes":[{"name":"classify"},{"name":"escalate"},{"name":"reply"}]}`)},
+		},
+		Status: agentzv1alpha1.WorkflowRunStatus{Phase: agentzv1alpha1.WorkflowRunPhaseRunning},
+	}
+	k8s := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(run).WithObjects(run).Build()
+	ctx := context.Background()
+	patch := func(node string, phase gatewayapi.WorkflowRunNodePatchPhase) error {
+		return PatchRunNodeStatus(ctx, nil, k8s, "tenant", "agent", "triage", "triage-1", node,
+			gatewayapi.PatchWorkflowRunNodeStatusRequest{Phase: phase}, "")
+	}
+
+	for _, step := range []struct {
+		node     string
+		phase    gatewayapi.WorkflowRunNodePatchPhase
+		conflict bool
+	}{
+		{node: "classify", phase: gatewayapi.WorkflowRunNodePatchPhaseRunning},
+		{node: "classify", phase: gatewayapi.WorkflowRunNodePatchPhaseSucceeded},
+		{node: "escalate", phase: gatewayapi.WorkflowRunNodePatchPhaseSkipped},
+		{node: "escalate", phase: gatewayapi.WorkflowRunNodePatchPhaseSkipped},
+		{node: "escalate", phase: gatewayapi.WorkflowRunNodePatchPhaseRunning, conflict: true},
+		{node: "reply", phase: gatewayapi.WorkflowRunNodePatchPhaseRunning},
+		{node: "reply", phase: gatewayapi.WorkflowRunNodePatchPhaseSkipped, conflict: true},
+	} {
+		var conflict *NodePhaseConflictError
+		if err := patch(step.node, step.phase); step.conflict != errors.As(err, &conflict) || (!step.conflict && err != nil) {
+			t.Fatalf("%s %s: %v", step.node, step.phase, err)
+		}
+	}
+
+	current := &agentzv1alpha1.WorkflowRun{}
+	if err := k8s.Get(ctx, types.NamespacedName{Namespace: "tenant", Name: "triage-1"}, current); err != nil {
+		t.Fatal(err)
+	}
+	detail := RunDetail(current)
+	phases := make([]string, 0, len(detail.NodeStatuses))
+	for _, node := range detail.NodeStatuses {
+		phases = append(phases, node.Name+":"+string(node.Phase))
+	}
+	if got, want := strings.Join(phases, " "), "classify:Succeeded escalate:Skipped reply:Running"; got != want {
+		t.Fatalf("nodes = %s, want %s", got, want)
+	}
+	if detail.StepCounts != (gatewayapi.WorkflowRunStepCounts{Total: 2, Running: 1, Succeeded: 1}) {
+		t.Fatalf("step counts = %+v", detail.StepCounts)
 	}
 }

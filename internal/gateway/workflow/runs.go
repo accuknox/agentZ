@@ -390,10 +390,7 @@ func PatchRunNodeStatus(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlc
 					resultErr = ErrWorkflowRunNodeNotFound
 					return nil
 				}
-				nodes = append(nodes, agentzv1alpha1.WorkflowRunNodeStatus{
-					Name:  nodeName,
-					Phase: agentzv1alpha1.WorkflowRunNodePhaseDisabled,
-				})
+				nodes = append(nodes, agentzv1alpha1.WorkflowRunNodeStatus{Name: nodeName})
 			}
 			now := metav1.Now()
 			nodes, changed, err := applyNodeStatusPatch(
@@ -457,7 +454,8 @@ func applyNodeStatusPatch(nodes []agentzv1alpha1.WorkflowRunNodeStatus, nodeName
 	current := next[target]
 
 	switch phase {
-	case agentzv1alpha1.WorkflowRunNodePhaseRunning,
+	case agentzv1alpha1.WorkflowRunNodePhaseSkipped,
+		agentzv1alpha1.WorkflowRunNodePhaseRunning,
 		agentzv1alpha1.WorkflowRunNodePhaseSucceeded,
 		agentzv1alpha1.WorkflowRunNodePhaseFailed:
 	default:
@@ -472,19 +470,14 @@ func applyNodeStatusPatch(nodes []agentzv1alpha1.WorkflowRunNodeStatus, nodeName
 		return next, changed, nil
 	}
 
-	var hasProgressedLaterNode bool
-	for _, node := range next[target+1:] {
-		if node.Phase == agentzv1alpha1.WorkflowRunNodePhaseDisabled {
-			continue
-		}
-		hasProgressedLaterNode = true
-		break
-	}
-
-	if !hasProgressedLaterNode {
+	// Nodes are stored in report order, and a node without a phase has not
+	// been reported yet. A node reported after this one means the agent went
+	// back, so any transition goes.
+	if target == len(next)-1 {
 		switch phase {
-		case agentzv1alpha1.WorkflowRunNodePhaseRunning:
-			if current.Phase != agentzv1alpha1.WorkflowRunNodePhaseDisabled {
+		case agentzv1alpha1.WorkflowRunNodePhaseSkipped,
+			agentzv1alpha1.WorkflowRunNodePhaseRunning:
+			if current.Phase != "" {
 				return nil, false, &NodePhaseConflictError{
 					Node:    nodeName,
 					Current: current.Phase,
@@ -952,7 +945,7 @@ func workflowRunStepCounts(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowR
 	var counts gatewayapi.WorkflowRunStepCounts
 	for _, node := range run.Status.Nodes {
 		switch node.Phase {
-		case agentzv1alpha1.WorkflowRunNodePhaseDisabled:
+		case agentzv1alpha1.WorkflowRunNodePhaseSkipped:
 			continue
 		case agentzv1alpha1.WorkflowRunNodePhaseRunning:
 			counts.Running++

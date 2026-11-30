@@ -42,8 +42,8 @@ const (
 )
 
 const (
-	// WorkflowRunNodePhaseDisabled means the node has not started execution.
-	WorkflowRunNodePhaseDisabled WorkflowRunNodePhase = "Disabled"
+	// WorkflowRunNodePhaseSkipped means the agent did not take the node.
+	WorkflowRunNodePhaseSkipped WorkflowRunNodePhase = "Skipped"
 	// WorkflowRunNodePhaseRunning means the agent is executing the node.
 	WorkflowRunNodePhaseRunning WorkflowRunNodePhase = "Running"
 	// WorkflowRunNodePhaseUnacked means the agent advanced past the node
@@ -219,7 +219,7 @@ type WorkflowRunNodeStatus struct {
 	Name string `json:"name"`
 
 	// Phase is the lifecycle state tracked by the executing agent.
-	// +kubebuilder:validation:Enum=Disabled;Running;Unacked;Succeeded;Failed
+	// +kubebuilder:validation:Enum=Skipped;Running;Unacked;Succeeded;Failed
 	Phase WorkflowRunNodePhase `json:"phase"`
 
 	// Message contains current node context or failure details.

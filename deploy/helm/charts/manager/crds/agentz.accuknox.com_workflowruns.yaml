@@ -230,7 +230,7 @@ spec:
                       description: Phase is the lifecycle state tracked by the executing
                         agent.
                       enum:
-                      - Disabled
+                      - Skipped
                       - Running
                       - Unacked
                       - Succeeded

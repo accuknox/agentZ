@@ -23513,13 +23513,14 @@ components:
       type: string
     WorkflowRunNodePatchPhase:
       enum:
+      - Skipped
       - Running
       - Succeeded
       - Failed
       type: string
     WorkflowRunNodePhase:
       enum:
-      - Disabled
+      - Skipped
       - Running
       - Unacked
       - Succeeded

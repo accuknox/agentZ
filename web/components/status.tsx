@@ -82,7 +82,7 @@ export const statuses = {
     Unacked: { status: "unacked", label: "Unacked" },
   } satisfies Record<WorkflowRunStatus, StatusEntry>,
   node: {
-    Disabled: { status: "skipped", label: "Skipped" },
+    Skipped: { status: "skipped", label: "Skipped" },
     Running: { status: "running", label: "Running" },
     Succeeded: { status: "succeeded", label: "Succeeded" },
     Failed: { status: "failed", label: "Failed" },

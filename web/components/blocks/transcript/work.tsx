@@ -1,6 +1,5 @@
 "use client"
 
-import type { SessionMessageAssistantTool } from "@opencode/client"
 import { LegendList, type LegendListRef } from "@legendapp/list/react"
 import { queryOptions, useQueryClient } from "@tanstack/react-query"
 import { useMemo, useLayoutEffect, useRef, useState, type ReactNode } from "react"
@@ -15,84 +14,47 @@ import {
   WrenchIcon,
   CircleAlertIcon,
 } from "lucide-react"
-import { z } from "zod"
 import { fromMarkdown } from "mdast-util-from-markdown"
 import { toString } from "mdast-util-to-string"
 import { MessageResponse } from "@/components/ai-elements/message"
 import { CodeBlock } from "@/components/ai-elements/code-block"
 import { Shimmer } from "@/components/ai-elements/shimmer"
+import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
-import type { WorkPart } from "./timeline"
+import { toolKinds, type ToolCall, type WorkPart } from "./timeline"
 
-type ToolPart = Extract<WorkPart, SessionMessageAssistantTool>
-
-const toolText = z.string()
-const fileDiffs = z.array(z.object({ patch: z.string() }))
-const tools: Record<
-  string,
-  { icon: typeof WrenchIcon; action: string; past: string; noun: string; field: string }
-> = {
-  shell: { icon: TerminalIcon, action: "command", past: "Ran", noun: "command", field: "command" },
-  read: { icon: FileTextIcon, action: "read", past: "Read", noun: "file", field: "path" },
-  edit: { icon: PencilIcon, action: "edit", past: "Changed", noun: "file", field: "path" },
-  write: { icon: PencilIcon, action: "edit", past: "Changed", noun: "file", field: "path" },
-  patch: {
-    icon: PencilIcon,
-    action: "edit",
-    past: "Changed",
-    noun: "patch",
-    field: "patchText",
-  },
-  grep: { icon: SearchIcon, action: "search", past: "Searched", noun: "pattern", field: "pattern" },
-  glob: { icon: SearchIcon, action: "search", past: "Searched", noun: "pattern", field: "pattern" },
-  websearch: {
-    icon: SearchIcon,
-    action: "search",
-    past: "Searched",
-    noun: "query",
-    field: "query",
-  },
-  webfetch: { icon: SearchIcon, action: "search", past: "Fetched", noun: "page", field: "url" },
-  subagent: {
-    icon: BotIcon,
-    action: "delegate",
-    past: "Delegated",
-    noun: "task",
-    field: "description",
-  },
+const actionIcons: Record<string, typeof WrenchIcon> = {
+  command: TerminalIcon,
+  read: FileTextIcon,
+  edit: PencilIcon,
+  search: SearchIcon,
+  delegate: BotIcon,
+}
+function WorkIcon({ part, className }: { part?: WorkPart; className: string }) {
+  if (part?.type !== "tool") return <BrainIcon aria-hidden="true" className={className} />
+  const Icon = actionIcons[toolKinds[part.name]?.action ?? ""] ?? WrenchIcon
+  return <Icon aria-hidden="true" className={className} />
 }
 
-function toolPresentation(part: ToolPart) {
-  // Native tools own these input fields. Custom tool titles can be empty.
-  const known = tools[part.name]
-  const input = part.state.status === "streaming" ? {} : part.state.input
-  const target = known ? toolText.safeParse(input[known.field]) : undefined
-  const name = part.name.replaceAll("_", " ")
-  const title = part.state.status === "streaming" ? undefined : part.state.metadata?.title
-  return {
-    icon: known?.icon ?? WrenchIcon,
-    action: known?.action ?? "other",
-    past: known?.past ?? "Used",
-    noun: known?.noun ?? "tool",
-    label:
-      target?.success && part.name !== "patch"
-        ? `${known?.past} ${target.data}`
-        : (typeof title === "string" && title.trim()) ||
-          name.charAt(0).toUpperCase() + name.slice(1),
-  }
+export const isSelected = (key: string, selected?: string) =>
+  selected !== undefined && (key === selected || key.startsWith(`${selected}:`))
+export const selectedClass =
+  "scroll-mt-4 rounded-md outline-2 outline-offset-2 outline-primary outline-dashed"
+
+type WorkProps = {
+  active: boolean
+  scope: string
+  selected?: string
+  onAgentFileOpen?: (path: string, name: string) => void
 }
 
 export function WorkGroup({
   parts,
   active,
   scope,
+  selected,
   onAgentFileOpen,
-}: {
-  parts: WorkPart[]
-  active: boolean
-  scope: string
-  onAgentFileOpen: (path: string, name: string) => void
-}) {
+}: WorkProps & { parts: WorkPart[] }) {
   const queryClient = useQueryClient()
   const listRef = useRef<LegendListRef>(null)
   const [expandedHeight, setExpandedHeight] = useState(0)
@@ -100,31 +62,38 @@ export function WorkGroup({
   const anchor = parts[0]?.key
   const key = useMemo(() => ["chatActivityView", scope, anchor], [scope, anchor])
   const single = parts.length === 1 ? parts[0] : undefined
-  const [expanded, setExpanded] = useState(() => queryClient.getQueryData<boolean>(key) ?? false)
-  const tools = parts.filter((part): part is ToolPart => part.type === "tool")
+  // A selected tool opens to its details; a selected model call only marks its work.
+  const holdsSelection = parts.some((part) => part.key === selected)
+  const marked = single
+    ? isSelected(single.key, selected)
+    : !holdsSelection && parts.some((part) => isSelected(part.key, selected))
+  const [expanded, setExpanded] = useState(
+    () => holdsSelection || (queryClient.getQueryData<boolean>(key) ?? false)
+  )
+  const [revealed, setRevealed] = useState(holdsSelection)
+  if (holdsSelection !== revealed) {
+    setRevealed(holdsSelection)
+    if (holdsSelection) setExpanded(true)
+  }
+  const tools = parts.filter((part) => part.type === "tool")
   const thought = parts.findLast((part) => part.type === "reasoning" && part.text.trim())
   const running = active
-    ? parts.findLast((part) =>
-        part.type === "tool"
-          ? part.state.status === "streaming" || part.state.status === "running"
-          : !part.time?.completed
-      )
+    ? parts.findLast((part) => (part.type === "tool" ? part.status === "running" : !part.done))
     : undefined
   const latest = running ?? parts.at(-1)
-  const failed = tools.some((part) => part.state.status === "error")
-  const presentations = tools.map(toolPresentation)
-  const first = presentations[0]
+  const failed = tools.some((part) => part.status === "error")
+  const kinds = tools.map((tool) => toolKinds[tool.name])
+  const first = kinds[0]
   const same =
-    first && presentations.every((item) => item.action === first.action && item.noun === first.noun)
+    !!first && kinds.every((kind) => kind?.action === first.action && kind.noun === first.noun)
   let label = "Thought"
   if (tools.length)
-    label = same
-      ? `${first.past} ${tools.length} ${first.noun}${tools.length === 1 ? "" : "s"}`
-      : `Used ${tools.length} ${tools.length === 1 ? "tool" : "tools"}`
-  if (single?.type === "tool") label = toolPresentation(single).label
-  if (active && latest)
-    label = latest.type === "reasoning" ? "Thinking" : toolPresentation(latest).label
-  const Icon = latest?.type === "tool" ? toolPresentation(latest).icon : BrainIcon
+    label =
+      same && first
+        ? `${first.past} ${tools.length} ${first.noun}${tools.length === 1 ? "" : "s"}`
+        : `Used ${tools.length} ${tools.length === 1 ? "tool" : "tools"}`
+  if (single?.type === "tool") label = single.label
+  if (active && latest) label = latest.type === "reasoning" ? "Thinking" : latest.label
   const scrollRef = useRef<HTMLDivElement>(null)
   const follow = useRef(true)
   const scrollKey = useMemo(() => [...key, "scroll"], [key])
@@ -147,17 +116,10 @@ export function WorkGroup({
       queryClient.setQueryData(entry.queryKey, !expanded)
     }
   }
+  const work = { active, scope, selected, onAgentFileOpen }
   let content: ReactNode = null
   if (expanded) {
-    if (single?.type === "tool")
-      content = (
-        <WorkDetails
-          part={single}
-          active={active}
-          scope={scope}
-          onAgentFileOpen={onAgentFileOpen}
-        />
-      )
+    if (single?.type === "tool") content = <WorkDetails part={single} {...work} />
     else if (tools.length === 0)
       content = (
         <div
@@ -208,33 +170,24 @@ export function WorkGroup({
             setExpandedHeight(extra)
           }}
           recycleItems={false}
-          renderItem={({ item }) => (
-            <WorkEntry
-              part={item}
-              active={active}
-              scope={scope}
-              onAgentFileOpen={onAgentFileOpen}
-            />
-          )}
+          renderItem={({ item }) => <WorkEntry part={item} {...work} />}
         />
       )
     else
       content = (
         <div>
           {parts.map((part) => (
-            <WorkEntry
-              key={part.key}
-              part={part}
-              active={active}
-              scope={scope}
-              onAgentFileOpen={onAgentFileOpen}
-            />
+            <WorkEntry key={part.key} part={part} {...work} />
           ))}
         </div>
       )
   }
   return (
-    <section aria-label="Work log" className="py-1 text-sm">
+    <section
+      aria-label="Work log"
+      data-selected={marked || undefined}
+      className={cn("py-1 text-sm", marked && selectedClass)}
+    >
       {!expanded && active && thought?.type === "reasoning" ? (
         <div className="mb-0.5 flex gap-1.5 text-muted-foreground">
           <BrainIcon aria-hidden="true" className="mt-1 size-4 shrink-0" />
@@ -257,10 +210,11 @@ export function WorkGroup({
         onClick={toggle}
         className="flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-md text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70"
       >
-        <Icon aria-hidden="true" className="size-4 shrink-0" />
+        <WorkIcon part={latest} className="size-4 shrink-0" />
         <span className="min-w-0 flex-1 truncate">
           {active && !failed ? <Shimmer>{label}</Shimmer> : label}
         </span>
+        {single?.type === "tool" ? <Verdict tool={single} /> : null}
         {failed ? (
           <CircleAlertIcon aria-label="Tool call failed" className="size-3.5 text-destructive" />
         ) : null}
@@ -277,26 +231,28 @@ export function WorkGroup({
   )
 }
 
-type WorkEntryProps = {
-  part: WorkPart
-  active: boolean
-  scope: string
-  onAgentFileOpen: (path: string, name: string) => void
+function Verdict({ tool }: { tool: ToolCall }) {
+  if (tool.verdict === "allowed") return <Badge variant="secondary">Allowed</Badge>
+  if (tool.verdict === "blocked") return <Badge variant="destructive">Blocked</Badge>
+  return null
 }
 
-function WorkEntry({ part, active, scope, onAgentFileOpen }: WorkEntryProps) {
+function WorkEntry({ part, ...work }: WorkProps & { part: WorkPart }) {
+  const { active, scope, selected } = work
   const queryClient = useQueryClient()
   const key = ["chatActivityEntry", scope, part.key]
-  const [expanded, setExpanded] = useState(() => queryClient.getQueryData<boolean>(key) ?? false)
-  const running =
-    active &&
-    (part.type === "reasoning"
-      ? !part.time?.completed
-      : part.state.status === "running" || part.state.status === "streaming")
-  const failed = part.type === "tool" && part.state.status === "error"
-  const presentation = part.type === "tool" ? toolPresentation(part) : undefined
-  const Icon = failed ? CircleAlertIcon : (presentation?.icon ?? BrainIcon)
-  let label = presentation?.label ?? (running ? "Thinking" : "Thought")
+  const marked = part.key === selected
+  const [expanded, setExpanded] = useState(
+    () => marked || (queryClient.getQueryData<boolean>(key) ?? false)
+  )
+  const [revealed, setRevealed] = useState(marked)
+  if (marked !== revealed) {
+    setRevealed(marked)
+    if (marked) setExpanded(true)
+  }
+  const running = active && (part.type === "reasoning" ? !part.done : part.status === "running")
+  const failed = part.type === "tool" && part.status === "error"
+  let label = part.type === "tool" ? part.label : running ? "Thinking" : "Thought"
   if (!expanded && part.type === "reasoning") {
     const text =
       part.text
@@ -307,8 +263,9 @@ function WorkEntry({ part, active, scope, onAgentFileOpen }: WorkEntryProps) {
   }
   return (
     <div
-      className="text-sm"
-      data-tool-status={part.type === "tool" ? part.state.status : undefined}
+      className={cn("text-sm", marked && selectedClass)}
+      data-selected={marked || undefined}
+      data-tool-status={part.type === "tool" ? part.status : undefined}
     >
       <button
         type="button"
@@ -319,10 +276,15 @@ function WorkEntry({ part, active, scope, onAgentFileOpen }: WorkEntryProps) {
         }}
         className="flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-md px-0.5 text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70"
       >
-        <Icon aria-hidden="true" className={cn("size-4 shrink-0", failed && "text-destructive")} />
+        {failed ? (
+          <CircleAlertIcon aria-hidden="true" className="size-4 shrink-0 text-destructive" />
+        ) : (
+          <WorkIcon part={part} className="size-4 shrink-0" />
+        )}
         <span className="min-w-0 flex-1 truncate">
           {running ? <Shimmer>{label}</Shimmer> : label}
         </span>
+        {part.type === "tool" ? <Verdict tool={part} /> : null}
         {failed ? <span className="sr-only">Tool call failed</span> : null}
         <ChevronRightIcon
           aria-hidden="true"
@@ -332,14 +294,12 @@ function WorkEntry({ part, active, scope, onAgentFileOpen }: WorkEntryProps) {
           )}
         />
       </button>
-      {expanded ? (
-        <WorkDetails part={part} active={active} scope={scope} onAgentFileOpen={onAgentFileOpen} />
-      ) : null}
+      {expanded ? <WorkDetails part={part} {...work} /> : null}
     </div>
   )
 }
 
-function WorkDetails({ part, active, scope, onAgentFileOpen }: WorkEntryProps) {
+function WorkDetails({ part, active, scope, onAgentFileOpen }: WorkProps & { part: WorkPart }) {
   const queryClient = useQueryClient()
   const scrollKey = useMemo(
     () => ["chatActivityEntry", scope, part.key, "scroll"],
@@ -347,19 +307,7 @@ function WorkDetails({ part, active, scope, onAgentFileOpen }: WorkEntryProps) {
   )
   const nodeRef = useRef<HTMLDivElement>(null)
   const following = useRef(true)
-  let output = ""
-  if (part.type === "reasoning") output = part.text
-  if (part.type === "tool" && part.state.status === "completed")
-    output = part.state.content
-      .flatMap((item) => (item.type === "text" ? [item.text] : []))
-      .join("\n")
-  if (part.type === "tool" && part.state.status === "error") output = part.state.error.message
-  const diff =
-    part.type === "tool" &&
-    (part.name === "edit" || part.name === "patch") &&
-    part.state.status !== "streaming"
-      ? fileDiffs.safeParse(part.state.metadata?.files)
-      : undefined
+  const output = part.type === "reasoning" ? part.text : part.output
   useLayoutEffect(() => {
     const node = nodeRef.current
     if (!node) return
@@ -384,28 +332,21 @@ function WorkDetails({ part, active, scope, onAgentFileOpen }: WorkEntryProps) {
       className="ms-6 max-h-96 overflow-auto py-1 select-text"
     >
       {part.type === "reasoning" ? (
-        <MessageResponse onAgentFileOpen={onAgentFileOpen}>{output}</MessageResponse>
+        <MessageResponse onAgentFileOpen={onAgentFileOpen}>{part.text}</MessageResponse>
       ) : (
         <>
           <pre className="font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-muted-foreground">
-            {part.state.status === "streaming"
-              ? part.state.input
-              : part.name === "shell"
-                ? (toolText.safeParse(part.state.input.command).data ??
-                  JSON.stringify(part.state.input, null, 2))
-                : JSON.stringify(part.state.input, null, 2)}
+            {part.input}
           </pre>
-          {diff?.success && diff.data.length ? (
-            <CodeBlock code={diff.data.map((file) => file.patch).join("\n")} language="diff" />
-          ) : null}
-          {output ? (
+          {part.diff ? <CodeBlock code={part.diff} language="diff" /> : null}
+          {part.output ? (
             <pre
               className={cn(
                 "mt-2 font-mono text-xs leading-relaxed break-words whitespace-pre-wrap text-muted-foreground",
-                part.state.status === "error" && "text-destructive"
+                part.status === "error" && "text-destructive"
               )}
             >
-              {output}
+              {part.output}
             </pre>
           ) : null}
         </>

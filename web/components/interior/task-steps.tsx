@@ -1,6 +1,6 @@
 "use client"
 
-import type { Todo } from "@/components/blocks/chat/timeline"
+import type { Todo } from "@/components/blocks/transcript/timeline"
 import { motion, useReducedMotion } from "motion/react"
 import { cn } from "@/lib/utils"
 

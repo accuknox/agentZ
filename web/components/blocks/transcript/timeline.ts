@@ -1,14 +1,13 @@
 import type {
+  ChatBackground,
   SessionMessageAssistant,
-  SessionMessageAssistantReasoning,
   SessionMessageAssistantTool,
   SessionMessageInfo,
   SessionMessageSynthetic,
   SessionMessageUser,
   SessionStructuredError,
   ToolFileContent,
-} from "@opencode/client"
-import type { ChatBackground } from "@/lib/gateway/client"
+} from "@/lib/gateway/client"
 import { zChatAttachment } from "@/lib/gateway/client/zod.gen"
 import type { ChatAttachment } from "@/components/blocks/chat/attachments"
 import { describeMessageError } from "@/components/blocks/chat/errors"
@@ -45,11 +44,38 @@ type Turn = {
   items: SessionMessageInfo[]
 }
 
+// Native tools own these input fields; the renderer picks icons by action.
+export const toolKinds: Record<
+  string,
+  { action: string; past: string; noun: string; field: string }
+> = {
+  shell: { action: "command", past: "Ran", noun: "command", field: "command" },
+  read: { action: "read", past: "Read", noun: "file", field: "path" },
+  edit: { action: "edit", past: "Changed", noun: "file", field: "path" },
+  write: { action: "edit", past: "Changed", noun: "file", field: "path" },
+  patch: { action: "edit", past: "Changed", noun: "patch", field: "patchText" },
+  grep: { action: "search", past: "Searched", noun: "pattern", field: "pattern" },
+  glob: { action: "search", past: "Searched", noun: "pattern", field: "pattern" },
+  websearch: { action: "search", past: "Searched", noun: "query", field: "query" },
+  webfetch: { action: "search", past: "Fetched", noun: "page", field: "url" },
+  subagent: { action: "delegate", past: "Delegated", noun: "task", field: "description" },
+}
+
+export type ToolCall = {
+  type: "tool"
+  key: string
+  name: string
+  label: string
+  status: "running" | "completed" | "error"
+  input: string
+  output?: string
+  diff?: string
+  verdict?: "allowed" | "blocked"
+}
+
 // Content items carry no ids; a key from the message position stays stable
 // while the message streams.
-export type WorkPart = (SessionMessageAssistantReasoning | SessionMessageAssistantTool) & {
-  key: string
-}
+export type WorkPart = { type: "reasoning"; key: string; text: string; done: boolean } | ToolCall
 
 type MessageEntry =
   | { content: string; key: string; type: "text" }
@@ -72,6 +98,8 @@ export type TimelineRow =
       messageID: string
       isWaiting: boolean
       text: string
+      // Text the client sent with the prompt that the person did not write.
+      context?: string[]
       type: "user"
     }
   | {
@@ -93,7 +121,49 @@ export type TimelineRow =
   | { error: string; key: string; type: "failed-delivery" }
 
 const hiddenTools = new Set(["report_progress", "question"])
-const failedTool = (part?: WorkPart) => part?.type === "tool" && part.state.status === "error"
+const failedTool = (part?: WorkPart) => part?.type === "tool" && part.status === "error"
+const toolText = z.string()
+const fileDiffs = z.array(z.object({ patch: z.string() }))
+
+// Live updates replace only the parts that changed, so unchanged calls are
+// not serialized again on every streamed event.
+const toolCalls = new WeakMap<SessionMessageAssistantTool, ToolCall>()
+
+function toolCall(tool: SessionMessageAssistantTool, key: string): ToolCall {
+  let call = toolCalls.get(tool)
+  if (!call) toolCalls.set(tool, (call = describeTool(tool, key)))
+  return call
+}
+
+function describeTool({ name, state }: SessionMessageAssistantTool, key: string): ToolCall {
+  const humanized = name.replaceAll("_", " ")
+  const call: ToolCall = {
+    type: "tool",
+    key,
+    name,
+    label: humanized.charAt(0).toUpperCase() + humanized.slice(1),
+    status: "running",
+    input: "",
+  }
+  if (state.status === "streaming") return { ...call, input: state.input }
+  const kind = toolKinds[name]
+  const target = kind && name !== "patch" ? toolText.safeParse(state.input[kind.field]) : undefined
+  const title = toolText.safeParse(state.metadata?.title)
+  const command = name === "shell" ? toolText.safeParse(state.input.command) : undefined
+  if (target?.success && kind) call.label = `${kind.past} ${target.data}`
+  else if (title.success && title.data.trim()) call.label = title.data.trim()
+  call.status = state.status
+  call.input = command?.success ? command.data : JSON.stringify(state.input, null, 2)
+  if (state.status === "error") call.output = state.error.message
+  if (state.status === "completed") {
+    const output = state.content.flatMap((item) => (item.type === "text" ? [item.text] : []))
+    if (output.length) call.output = output.join("\n")
+  }
+  const diff =
+    name === "edit" || name === "patch" ? fileDiffs.safeParse(state.metadata?.files) : undefined
+  if (diff?.success && diff.data.length) call.diff = diff.data.map((file) => file.patch).join("\n")
+  return call
+}
 
 // The gateway renders attachments as prompt blocks ahead of the typed text.
 // Metadata lists them, so the blocks never reach the transcript.
@@ -122,24 +192,23 @@ function renderContent(
       else entries.push({ content, key, type: "text" })
       return
     }
-    const part = { ...item, key }
-    if (
-      showWork &&
-      ((part.type === "reasoning" && part.text.trim()) ||
-        (part.type === "tool" && !hiddenTools.has(part.name)))
-    ) {
+    if (showWork && (item.type === "tool" ? !hiddenTools.has(item.name) : item.text.trim())) {
+      const part: WorkPart =
+        item.type === "tool"
+          ? toolCall(item, key)
+          : { type: "reasoning", key, text: item.text, done: !!item.time?.completed }
       const previous = entries.at(-1)
       if (previous?.type === "work" && !failedTool(part) && !failedTool(previous.parts.at(-1)))
         previous.parts.push(part)
       else entries.push({ type: "work", key, parts: [part] })
     }
-    if (part.type !== "tool") return
-    if (part.name === "question") {
+    if (item.type !== "tool") return
+    if (item.name === "question") {
       const dismissed =
-        part.state.status === "error" &&
-        part.state.error.message === "The user dismissed this question"
-      if (part.state.status !== "completed" && !dismissed) return
-      const result = questionResultSchema.safeParse(part.state)
+        item.state.status === "error" &&
+        item.state.error.message === "The user dismissed this question"
+      if (item.state.status !== "completed" && !dismissed) return
+      const result = questionResultSchema.safeParse(item.state)
       if (result.success && (dismissed || result.data.metadata))
         entries.push({
           type: "question",
@@ -150,12 +219,12 @@ function renderContent(
         })
       return
     }
-    if (part.state.status !== "completed") return
+    if (item.state.status !== "completed") return
     // Keep automatic browser captures in the agent's tool context.
-    const files = part.state.content.filter(
+    const files = item.state.content.filter(
       (content): content is ToolFileContent =>
         content.type === "file" &&
-        !(part.name.startsWith("preview_") && content.name === "browser.png")
+        !(item.name.startsWith("preview_") && content.name === "browser.png")
     )
     if (files.length) entries.push({ key: `attachments:${key}`, files, type: "attachments" })
   })

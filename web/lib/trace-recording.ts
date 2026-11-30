@@ -1,5 +1,6 @@
 import { z } from "zod"
 import type { AppOperationResponse, AppSpan, Span, SpanRecording } from "@/lib/gateway/client"
+import type { TimelineRow, ToolCall } from "@/components/blocks/transcript/timeline"
 
 // Captured provider payloads can be truncated or contain non-JSON errors.
 const capturedJSON = z.string().transform((raw, ctx): unknown => {
@@ -71,17 +72,10 @@ type RecordedContent = { format: "json" | "text"; text: string }
 
 export type RecordedStep = {
   key: string
+  kind: "prompt" | "response" | "tool"
   span: AppSpan | Span
-} & (
-  | { kind: "prompt"; text: string; context: string[] }
-  | { kind: "response"; text: string }
-  | {
-      kind: "tool"
-      arguments: RecordedContent
-      result?: RecordedContent
-      error?: RecordedContent
-    }
-)
+  rows: TimelineRow[]
+}
 
 /**
  * readTraceRecording uses observed responses as new activity. Repeated request
@@ -94,16 +88,39 @@ export function readTraceRecording(
 
   for (const operation of operations) {
     const { span, payload } = operation
+    const createdAt = Date.parse(span.start_time)
 
     if (span.span_class === "tool") {
-      const args = readToolContent(payload.tool_arguments, "arguments")
+      const key = `tool:${span.id}`
+      const result = readToolContent(payload.tool_result, "result")?.text
+      const error = readToolContent(operation.tool_error, "error")?.text || span.error_message
+      const failed = !!error || span.status_code === "ERROR"
+      const name = span.tool_name || span.name
+      const tool: ToolCall = {
+        type: "tool",
+        key,
+        name,
+        label: name,
+        status: failed ? "error" : "completed",
+        input: readToolContent(payload.tool_arguments, "arguments")?.text ?? "",
+      }
+      const output = [result, error].filter(Boolean).join("\n\n")
+      if (output) tool.output = output
+      if (span.operation_name === "allow_tool") tool.verdict = "allowed"
+      if (span.operation_name === "block_tool") tool.verdict = "blocked"
       steps.push({
-        key: `tool:${span.id}`,
+        key,
         kind: "tool",
         span,
-        arguments: args ?? { format: "text", text: "_" },
-        result: readToolContent(payload.tool_result, "result"),
-        error: readToolContent(operation.tool_error, "error"),
+        rows: [
+          {
+            type: "assistant",
+            key,
+            createdAt,
+            isStreaming: false,
+            entries: [{ type: "work", key, parts: [tool] }],
+          },
+        ],
       })
       continue
     }
@@ -127,19 +144,52 @@ export function readTraceRecording(
           visible.push(text)
         }
         const text = visible.join("\n\n").trim()
+        const key = `prompt:${span.id}`
         if (text || context.length)
-          steps.push({ key: `prompt:${span.id}`, kind: "prompt", span, text, context })
+          steps.push({
+            key,
+            kind: "prompt",
+            span,
+            rows: [
+              {
+                type: "user",
+                key,
+                messageID: span.span_id,
+                createdAt,
+                text,
+                context,
+                attachments: [],
+                isWaiting: false,
+              },
+            ],
+          })
       }
     }
 
     if (span.operation_name === "observe_context") continue
     const output = response.safeParse(payload.output_messages)
-    steps.push({
-      key: `response:${span.id}`,
-      kind: "response",
-      span,
-      text: output.success ? output.data.filter(Boolean).join("\n\n") : "",
-    })
+    const text = output.success ? output.data.filter(Boolean).join("\n\n") : ""
+    const failed = span.status_code === "ERROR"
+    if (!text && !failed) continue
+    const key = `response:${span.id}`
+    const rows: TimelineRow[] = [
+      {
+        type: "assistant",
+        key,
+        createdAt,
+        isStreaming: false,
+        entries: text ? [{ type: "text", key, content: text }] : [],
+      },
+    ]
+    if (failed)
+      rows.push({
+        type: "assistant-error",
+        key: `${key}:error`,
+        label: "Model request failed",
+        body: span.error_message || span.error_type,
+        partialOutput: false,
+      })
+    steps.push({ key, kind: "response", span, rows })
   }
   return steps
 }

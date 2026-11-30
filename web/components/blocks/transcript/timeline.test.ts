@@ -10,8 +10,8 @@ import type {
   SessionStructuredError,
 } from "@opencode/client"
 import { projectTimeline } from "./timeline"
-import { describeMessageError } from "./errors"
-import type { GuardrailContext } from "@/lib/gateway/client"
+import { describeMessageError } from "@/components/blocks/chat/errors"
+import type { EvaluationTranscriptSession, GuardrailContext } from "@/lib/gateway/client"
 
 const actor = { version: 1, type: "user", id: "user-a", name: "Ada" }
 const user: SessionMessageUser = {
@@ -131,6 +131,120 @@ test("tool calls and reasoning group into one work entry and failures stand alon
       entry.type === "work" ? entry.parts.map((part) => part.key) : entry.type
     ),
     [[`${assistant.id}:0`, `${assistant.id}:1`], [`${assistant.id}:2`], "text"]
+  )
+})
+
+test("tool calls read as actions with their input, result and changes", () => {
+  const parts = [
+    tool("call-shell", "shell", {
+      status: "completed",
+      input: { command: "ls -la" },
+      content: [
+        { type: "text", text: "total 0" },
+        { type: "text", text: "README.md" },
+      ],
+    }),
+    tool("call-read", "read", {
+      status: "running",
+      input: { path: "README.md" },
+      metadata: {},
+    }),
+    tool("call-patch", "patch", {
+      status: "completed",
+      input: { patchText: "*** Begin Patch" },
+      content: [{ type: "text", text: "Applied" }],
+      metadata: { title: "Apply patch", files: [{ patch: "-a" }, { patch: "+b" }] },
+    }),
+    tool("call-custom", "send_mail", {
+      status: "error",
+      input: { to: "ops" },
+      error: { type: "tool.execution", message: "SMTP down" },
+    }),
+    tool("call-streaming", "write", { status: "streaming", input: '{"path":"a' }),
+  ]
+  const { rows } = project([user, { ...assistant, content: parts }])
+  const reply = rows.find((row) => row.type === "assistant")
+  assert.deepEqual(
+    reply?.entries.flatMap((entry) => (entry.type === "work" ? entry.parts : [])),
+    [
+      {
+        type: "tool",
+        key: `${assistant.id}:0`,
+        name: "shell",
+        label: "Ran ls -la",
+        status: "completed",
+        input: "ls -la",
+        output: "total 0\nREADME.md",
+      },
+      {
+        type: "tool",
+        key: `${assistant.id}:1`,
+        name: "read",
+        label: "Read README.md",
+        status: "running",
+        input: JSON.stringify({ path: "README.md" }, null, 2),
+      },
+      {
+        type: "tool",
+        key: `${assistant.id}:2`,
+        name: "patch",
+        label: "Apply patch",
+        status: "completed",
+        input: JSON.stringify({ patchText: "*** Begin Patch" }, null, 2),
+        output: "Applied",
+        diff: "-a\n+b",
+      },
+      {
+        type: "tool",
+        key: `${assistant.id}:3`,
+        name: "send_mail",
+        label: "Send mail",
+        status: "error",
+        input: JSON.stringify({ to: "ops" }, null, 2),
+        output: "SMTP down",
+      },
+      {
+        type: "tool",
+        key: `${assistant.id}:4`,
+        name: "write",
+        label: "Write",
+        status: "running",
+        input: '{"path":"a',
+      },
+    ]
+  )
+})
+
+test("reasoning records whether the model finished thinking", () => {
+  const { rows } = project([
+    user,
+    {
+      ...assistant,
+      content: [
+        { type: "reasoning", text: "First", time: { created: 2, completed: 3 } },
+        { type: "reasoning", text: "Second" },
+      ],
+    },
+  ])
+  const reply = rows.find((row) => row.type === "assistant")
+  assert.deepEqual(
+    reply?.entries.flatMap((entry) => (entry.type === "work" ? entry.parts : [])),
+    [
+      { type: "reasoning", key: `${assistant.id}:0`, text: "First", done: true },
+      { type: "reasoning", key: `${assistant.id}:1`, text: "Second", done: false },
+    ]
+  )
+})
+
+test("an evaluation transcript read through the gateway projects like a chat", () => {
+  const messages: EvaluationTranscriptSession["messages"] = [
+    { ...user, metadata: undefined },
+    { ...assistant, time: { created: 2, completed: 3 } },
+    idle("msg_03", "succeeded"),
+  ]
+  assert.deepEqual(
+    projectTimeline({ messages, isBusy: false, showWork: true }).rows.map((row) => row.key),
+    [`user:${user.id}`, `assistant:${user.id}`]
   )
 })
 
@@ -355,7 +469,9 @@ test("a failed delivery whose message never reached the agent still reports its 
       { message_id: "msg_quiet", completed: true, outcome: "quiet", error: "" },
     ],
   })
-  assert.deepEqual(rows, [{ type: "failed-delivery", key: "background-error:msg_gone", error: "boom" }])
+  assert.deepEqual(rows, [
+    { type: "failed-delivery", key: "background-error:msg_gone", error: "boom" },
+  ])
 })
 
 const blocked: SessionStructuredError = {

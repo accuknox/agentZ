@@ -7,9 +7,9 @@ import type {
   EvaluationTranscriptSession,
   SessionMessageAssistantTool,
   SessionMessageInfo,
-  SessionStructuredError,
 } from "@/lib/gateway/client"
-import { describeMessageError } from "@/components/blocks/chat/errors"
+import { projectTimeline } from "@/components/blocks/transcript/timeline"
+import { Transcript as Conversation } from "@/components/blocks/transcript/transcript"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import {
   Select,
@@ -25,12 +25,13 @@ import {
   TraceInspectorRow,
   TraceInspectorDetail,
   TraceTokenMeter,
-  TraceContentPanel,
 } from "@/components/trace-inspector"
 import { formatDurationMs, formatRecentTimestamp } from "@/lib/format"
 
 type TranscriptStep = {
   id: string
+  // The conversation's key for this step, matched by the transcript renderer.
+  key: string
   message: SessionMessageInfo
   tool?: SessionMessageAssistantTool
   label: string
@@ -39,13 +40,10 @@ type TranscriptStep = {
   tokens: number
 }
 
-// Session markers (idle, agent and model switches, instruction updates) carry
-// no evidence; the inspector shows inputs, model calls and their tools.
+// Steps follow what the conversation shows: inputs, model calls, their tools
+// and compactions.
 const labels: Partial<Record<SessionMessageInfo["type"], string>> = {
   user: "Input",
-  synthetic: "Synthetic input",
-  skill: "Skill",
-  shell: "Shell",
   assistant: "Model call",
   compaction: "Compaction",
 }
@@ -70,6 +68,7 @@ export function Transcript({
     const start = message.time.created
     const step = {
       id: message.id,
+      key: message.type === "compaction" ? `checkpoint:compaction:${message.id}` : message.id,
       message,
       label,
       start,
@@ -87,19 +86,25 @@ export function Transcript({
           ? tokens.input + tokens.output + tokens.reasoning + tokens.cache.read + tokens.cache.write
           : 0,
       },
-      ...message.content
-        .filter((item) => item.type === "tool")
-        .map((tool) => ({
-          id: tool.id,
-          message,
-          tool,
-          label: tool.name,
-          tokens: 0,
-          start: tool.time.ran ?? tool.time.created,
-          end: tool.time.completed ?? end,
-        })),
+      ...message.content.flatMap((item, index) =>
+        item.type === "tool"
+          ? [
+              {
+                id: item.id,
+                key: `${message.id}:${index}`,
+                message,
+                tool: item,
+                label: item.name,
+                tokens: 0,
+                start: item.time.ran ?? item.time.created,
+                end: item.time.completed ?? end,
+              },
+            ]
+          : []
+      ),
     ]
   })
+  const { rows } = projectTimeline({ messages: session.messages, isBusy: false, showWork: true })
   const selected =
     steps.find((step) => step.id === selection.stepId) ??
     steps.find((step) => step.message.type === "assistant") ??
@@ -113,7 +118,6 @@ export function Transcript({
   const end = steps.reduce((end, step) => Math.max(end, step.end), start)
   const duration = Math.max(end - start, 1)
   const assistant = selected?.message.type === "assistant" ? selected.message : undefined
-  const toolCalls = assistant?.content.filter((item) => item.type === "tool") ?? []
   const missingReference =
     reference &&
     !sessions.some(
@@ -188,8 +192,7 @@ export function Transcript({
                   step.tool
                     ? step.tool.state.status === "error"
                     : (step.message.type === "assistant" && !!step.message.error) ||
-                      (step.message.type === "compaction" && step.message.status === "failed") ||
-                      (step.message.type === "idle" && !!step.message.error)
+                      (step.message.type === "compaction" && step.message.status === "failed")
                 }
                 timelineClass={step.tool ? "bg-chart-4" : "bg-chart-1"}
                 durationPercent={(Math.max(step.end - step.start, 0) / duration) * 100}
@@ -232,150 +235,12 @@ export function Transcript({
             ]}
           />
         ) : null}
-        <div className="flex flex-col gap-5">
-          {selected?.tool ? (
-            <TranscriptTool tool={selected.tool} />
-          ) : selected ? (
-            <TranscriptMessage message={selected.message} />
-          ) : null}
-          {!selected?.tool && toolCalls.length > 0 ? (
-            <TraceContentPanel
-              title="Tool calls"
-              code={JSON.stringify(
-                toolCalls.map((tool) => ({
-                  id: tool.id,
-                  name: tool.name,
-                  arguments: tool.state.input,
-                })),
-                null,
-                2
-              )}
-            />
-          ) : null}
-          {selected ? (
-            <TraceContentPanel
-              title="Usage"
-              code={JSON.stringify(
-                {
-                  "session.id": session.session_id,
-                  "message.id": selected.message.id,
-                  "part.id": selected.tool?.id,
-                  status: selected.tool?.state.status,
-                  model: selected.tool ? undefined : assistant?.model,
-                  finish: selected.tool ? undefined : assistant?.finish,
-                  tokens: selected.tool ? undefined : assistant?.tokens,
-                },
-                null,
-                2
-              )}
-            />
-          ) : null}
-        </div>
+        <Conversation
+          rows={rows}
+          scope={`evaluation:${session.session_id}`}
+          selected={selected?.key}
+        />
       </TraceInspectorDetail>
     </TraceInspectorLayout>
-  )
-}
-
-function TranscriptError({ error }: { error: SessionStructuredError }) {
-  const { body, label } = describeMessageError(error)
-  return <TraceContentPanel title="Error" text={`${label}: ${body}`} />
-}
-
-function TranscriptMessage({ message }: { message: SessionMessageInfo }) {
-  switch (message.type) {
-    case "user":
-      return (
-        <>
-          <TraceContentPanel title="Input" text={message.text} />
-          {message.files?.length ? (
-            <TraceContentPanel
-              title="Attachments"
-              code={JSON.stringify(
-                message.files.map((file) => ({ name: file.name, mime: file.mime })),
-                null,
-                2
-              )}
-            />
-          ) : null}
-        </>
-      )
-    case "synthetic":
-    case "system":
-      return (
-        <TraceContentPanel title={message.description ?? "Synthetic input"} text={message.text} />
-      )
-    case "skill":
-      return <TraceContentPanel title={`Skill ${message.name}`} text={message.text} />
-    case "shell":
-      return <TraceContentPanel title={message.command} text={message.output?.output ?? ""} />
-    case "assistant":
-      return (
-        <>
-          {message.error ? <TranscriptError error={message.error} /> : null}
-          {message.content.map((item, index) =>
-            item.type === "tool" ? null : (
-              <TraceContentPanel
-                key={index}
-                title={item.type === "text" ? "Output" : "Reasoning"}
-                text={item.text}
-              />
-            )
-          )}
-        </>
-      )
-    case "compaction":
-      return message.status === "failed" ? (
-        <TranscriptError error={message.error} />
-      ) : (
-        <TraceContentPanel title="Context compacted" text={message.summary} />
-      )
-    case "idle":
-      return message.error ? (
-        <TranscriptError error={message.error} />
-      ) : (
-        <p className="text-sm text-muted-foreground">Run {message.outcome}.</p>
-      )
-    case "agent-switched":
-      return <TraceContentPanel title="Agent" text={message.agent} />
-    case "model-switched":
-      return (
-        <TraceContentPanel title="Model" text={`${message.model.providerID}/${message.model.id}`} />
-      )
-    case "location-switched":
-      return <TraceContentPanel title="Location" text={message.location.directory} />
-  }
-}
-
-function TranscriptTool({ tool: { state } }: { tool: SessionMessageAssistantTool }) {
-  if (state.status === "streaming" || state.status === "running") {
-    return (
-      <>
-        <TraceContentPanel
-          title="Tool arguments"
-          code={state.status === "streaming" ? state.input : JSON.stringify(state.input, null, 2)}
-        />
-        <p className="text-sm text-muted-foreground">Tool {state.status} when recorded.</p>
-      </>
-    )
-  }
-  const content = state.content ?? []
-  const text = content.flatMap((item) => (item.type === "text" ? [item.text] : [])).join("\n")
-  const files = content.filter((item) => item.type === "file")
-  return (
-    <>
-      <TraceContentPanel title="Tool arguments" code={JSON.stringify(state.input, null, 2)} />
-      {text ? <TraceContentPanel title="Tool result" text={text} /> : null}
-      {files.length ? (
-        <TraceContentPanel
-          title="Attachments"
-          code={JSON.stringify(
-            files.map((file) => ({ name: file.name, mime: file.mime })),
-            null,
-            2
-          )}
-        />
-      ) : null}
-      {state.status === "error" ? <TranscriptError error={state.error} /> : null}
-    </>
   )
 }

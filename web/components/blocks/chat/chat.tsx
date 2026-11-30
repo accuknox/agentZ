@@ -3,7 +3,6 @@
 import { chatSessionWatchOptions, threadStateOptions } from "./thread"
 
 import styles from "./composer.module.css"
-import { WorkGroup } from "./activity"
 import { ChatActivityContext, ChatFollowUpContext } from "./display"
 import { LegendList, type LegendListRef } from "@legendapp/list/react"
 import { getImageProps } from "next/image"
@@ -17,7 +16,6 @@ import {
 } from "@/components/ai-elements/attachments"
 import { ChatMessage, MessageResponse } from "@/components/ai-elements/message"
 import { AgentGettingReady, AgentIcon, useAgentReadiness } from "@/components/agent-readiness"
-import { Separator } from "@/components/ui/separator"
 import { AgentPresence } from "@/components/interior/agent-presence"
 import { ProviderIcons } from "@/app/(app)/inference/providers/provider-shared"
 import { Shimmer } from "@/components/ai-elements/shimmer"
@@ -51,7 +49,6 @@ import { InputGroupAddon } from "@/components/ui/input-group"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Status, statuses } from "@/components/status"
 import { useChatModelStorage } from "@/components/blocks/chat/use-chat-model-storage"
 import { useFileWorkspace } from "@/components/blocks/chat/file-workspace-store"
 import { NewSessionGreeting } from "@/components/blocks/chat/new-session-greeting"
@@ -70,15 +67,14 @@ import {
   TodoDock,
 } from "@/components/blocks/chat/docks"
 import { NewItemsPill } from "@/components/interior/new-items-pill"
-import { CopyButton } from "@/components/interior/copy-button"
 import {
   projectTimeline,
   userMessageContent,
   type TimelineRow,
-} from "@/components/blocks/chat/timeline"
+} from "@/components/blocks/transcript/timeline"
+import { TranscriptRow } from "@/components/blocks/transcript/transcript"
 import { describeMessageError, opencodeErrorMessage } from "@/components/blocks/chat/errors"
 import {
-  type ChatAttachment,
   chatAttachmentConfig,
   chatAttachmentErrorMessage,
   uploadChatAttachments,
@@ -88,13 +84,8 @@ import type { ChatInput, ChatSessionPreference, CodingTextRequest } from "@/lib/
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { listChatBackground, updateChatSessionPreference } from "@/lib/gateway/client"
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
-import {
-  listAgentModelCatalogOptions,
-  readAgentFileRawOptions,
-} from "@/lib/gateway/client/@tanstack/react-query.gen"
+import { listAgentModelCatalogOptions } from "@/lib/gateway/client/@tanstack/react-query.gen"
 import { formatByteSize } from "@/lib/format"
-import { RelativeDateTime } from "@/components/relative-date-time"
-import { useObjectURL } from "@/hooks/use-object-url"
 import { authClient } from "@/lib/auth-client"
 import { cn } from "@/lib/utils"
 import {
@@ -126,7 +117,6 @@ import {
   Settings2Icon,
   Undo2Icon,
   CircleAlert,
-  BookmarkIcon,
 } from "lucide-react"
 import {
   type ReactNode,
@@ -557,42 +547,6 @@ function PromptInputAttachmentButton({ disabled }: { disabled?: boolean }) {
     >
       <PaperclipIcon aria-hidden="true" />
     </PromptInputButton>
-  )
-}
-
-function StoredAttachment({
-  agentName,
-  attachment,
-  onOpen,
-  workspaceId,
-}: {
-  agentName: string
-  attachment: ChatAttachment
-  onOpen: (path: string, name: string) => void
-  workspaceId: string
-}) {
-  const data = { ...attachment, type: "file" as const }
-  const isImage = getAttachmentMediaCategory(data) === "image"
-  const previewQuery = useQuery({
-    ...readAgentFileRawOptions({
-      headers: { "X-AgentZ-Workspace-ID": workspaceId },
-      parseAs: "blob",
-      path: { agentName },
-      query: { path: attachment.path },
-    }),
-    enabled: isImage,
-    gcTime: 0,
-  })
-  const previewURL = useObjectURL(isImage ? previewQuery.data : undefined)
-
-  return (
-    <Attachment
-      data={previewURL ? { ...data, url: previewURL } : data}
-      onOpen={() => onOpen(attachment.path, attachment.filename)}
-      title={`Preview ${attachment.filename}`}
-    >
-      <AttachmentPreview />
-    </Attachment>
   )
 }
 
@@ -2710,225 +2664,72 @@ function TimelineRowView({
   workspaceId: string
 }) {
   const { previewFile } = useFileWorkspace()
-  const openAgentFile = useCallback(
-    (path: string, name: string) => {
-      previewFile(agentName, { name, path })
-    },
-    [agentName, previewFile]
-  )
-
-  switch (row.type) {
-    case "pending":
-    case "user": {
-      const actor = row.type === "pending" ? row.author : row.actor
-      const user = row.type === "pending" || row.actor?.type === "user"
-      const profile = user && actor ? actorProfiles.get(actor.id) : undefined
-      const name = profile?.name ?? actor?.name
-      const kind = user ? "User" : row.actor?.type === "api_key" ? "API key" : "System"
-      const label = actor ? `${name} · ${kind}` : undefined
-      let image = row.type === "pending" ? row.author?.image : undefined
-      if (profile) image = profile.image
-
-      return (
-        <ChatMessage
-          from="user"
-          aria-label={row.type === "pending" ? "Pending message" : undefined}
-          avatar={
-            name && label ? <UserMessageAvatar image={image} label={label} name={name} /> : null
-          }
-          footer={
-            <>
-              {row.type === "pending" ? (
-                <div className="flex h-6 w-full max-w-[80%] items-center justify-end pe-11 text-xs text-muted-foreground">
-                  {row.progress ? <span role="status">{row.progress}</span> : null}
-                </div>
-              ) : row.isWaiting ? (
-                <div role="status" className="pe-11 text-xs text-muted-foreground">
-                  Waiting for the current step...
-                </div>
-              ) : null}
-              {row.type === "user" ? (
-                <div className="flex w-full max-w-[80%] items-center justify-end gap-2 pe-11 text-xs tabular-nums opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100">
-                  <RelativeDateTime value={row.createdAt} />
-                  <div className="flex items-center gap-0.5">
-                    <CopyButton content={row.text} />
-                    <Button
-                      aria-label="Revert to here"
-                      className="size-6"
-                      disabled={revertDisabled}
-                      onClick={() => onRevert(row.messageID)}
-                      size="icon"
-                      variant="ghost"
-                    >
-                      <Undo2Icon />
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
-            </>
-          }
-        >
-          {row.type === "pending" ? (
-            row.files.map((file, index) => (
-              <div key={index} className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <PaperclipIcon className="size-3.5" />
-                {file.filename}
-              </div>
-            ))
-          ) : row.attachments.length > 0 ? (
-            <Attachments className="gap-[6px]" variant="composer">
-              {row.attachments.map((attachment) => (
-                <StoredAttachment
-                  agentName={agentName}
-                  attachment={attachment}
-                  key={attachment.id}
-                  onOpen={openAgentFile}
-                  workspaceId={workspaceId}
-                />
-              ))}
-            </Attachments>
-          ) : null}
-          {row.text.length > 0 ? <MessageResponse>{row.text}</MessageResponse> : null}
-        </ChatMessage>
-      )
-    }
-
-    case "assistant": {
-      const showMeta = !row.isStreaming
-      const copyText = row.entries
-        .filter((entry) => entry.type === "text")
-        .map((entry) => entry.content)
-        .join("\n\n")
-      return (
-        <ChatMessage
-          from="assistant"
-          footer={
-            <div className="mt-1.5 flex min-h-6 items-center gap-1 px-1 opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100">
-              {showMeta ? (
-                <>
-                  <RelativeDateTime className="text-xs" value={row.createdAt} />
-                  {copyText.length > 0 ? <CopyButton content={copyText} /> : null}
-                </>
-              ) : null}
-            </div>
-          }
-        >
-          {row.entries.map((entry) => {
-            if (entry.type === "work")
-              return (
-                <WorkGroup
-                  key={entry.key}
-                  parts={entry.parts}
-                  active={workActive && row.isStreaming && row.entries.at(-1) === entry}
-                  scope={`${workspaceId}:${agentName}:${row.key}`}
-                  onAgentFileOpen={openAgentFile}
-                />
-              )
-            if (entry.type === "text")
-              return (
-                <MessageResponse
-                  key={entry.key}
-                  agentName={agentName}
-                  onAgentFileOpen={openAgentFile}
-                  workspaceId={workspaceId}
-                >
-                  {entry.content}
-                </MessageResponse>
-              )
-            if (entry.type === "question")
-              return (
-                <div className="my-4 space-y-3 text-sm" key={entry.key}>
-                  {entry.questions.map(({ question }, index) => (
-                    <div className="space-y-1" key={index}>
-                      <p className="text-muted-foreground">{question}</p>
-                      <p className="flex items-start gap-2">
-                        {!entry.dismissed && entry.answers[index]?.length ? (
-                          <CheckIcon
-                            aria-hidden="true"
-                            className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-                          />
-                        ) : null}
-                        <span>
-                          {entry.dismissed
-                            ? "Question dismissed"
-                            : entry.answers[index]?.length
-                              ? `User answered: ${entry.answers[index].join(", ")}`
-                              : "Question skipped"}
-                        </span>
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              )
-            return (
-              <Attachments key={entry.key} variant="grid">
-                {entry.files.map((file, index) => (
-                  <Attachment
-                    key={index}
-                    data={{
-                      id: `${entry.key}:${index}`,
-                      type: "file",
-                      filename: file.name ?? "File",
-                      mediaType: file.mime,
-                      url: file.uri,
-                    }}
-                    onOpen={() => {
-                      if (file.uri.startsWith("file://"))
-                        openAgentFile(
-                          decodeURIComponent(new URL(file.uri).pathname),
-                          file.name ?? "File"
-                        )
-                      else window.open(file.uri, "_blank", "noopener,noreferrer")
-                    }}
-                  >
-                    <AttachmentPreview />
-                  </Attachment>
-                ))}
-              </Attachments>
-            )
-          })}
-        </ChatMessage>
-      )
-    }
-
-    case "checkpoint": {
-      return (
-        <div className="flex flex-col gap-2 text-muted-foreground">
-          <div className="flex items-center gap-0.5">
-            <BookmarkIcon className="size-4 shrink-0" />
-            <span className="text-xs">
-              {row.variant === "compaction" ? "Context compacted" : "Interrupted"}
-            </span>
-          </div>
-          <Separator />
-        </div>
-      )
-    }
-
-    case "assistant-error": {
-      return (
-        <Alert className="mx-auto w-fit max-w-full" variant="destructive">
-          <CircleAlert aria-hidden="true" />
-          <AlertTitle>{row.label}</AlertTitle>
-          {row.body || row.partialOutput ? (
-            <AlertDescription>
-              <p>
-                {row.body}
-                {row.partialOutput ? " The response above is incomplete." : null}
-              </p>
-            </AlertDescription>
-          ) : null}
-        </Alert>
-      )
-    }
-
-    case "failed-delivery": {
-      return (
-        <p className="mx-auto flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-          <Status {...statuses.delivery.failed} className="text-sm" />
-          <span className="text-muted-foreground">{row.error}</span>
-        </p>
-      )
-    }
+  const agent = {
+    name: agentName,
+    workspaceId,
+    openFile: (path: string, name: string) => previewFile(agentName, { name, path }),
   }
+  if (row.type !== "pending" && row.type !== "user")
+    return (
+      <TranscriptRow
+        row={row}
+        scope={`${workspaceId}:${agentName}`}
+        active={workActive}
+        agent={agent}
+      />
+    )
+
+  const actor = row.type === "pending" ? row.author : row.actor
+  const user = row.type === "pending" || row.actor?.type === "user"
+  const profile = user && actor ? actorProfiles.get(actor.id) : undefined
+  const name = profile?.name ?? actor?.name
+  const kind = user ? "User" : row.actor?.type === "api_key" ? "API key" : "System"
+  const label = actor ? `${name} · ${kind}` : undefined
+  let image = row.type === "pending" ? row.author?.image : undefined
+  if (profile) image = profile.image
+  const avatar =
+    name && label ? <UserMessageAvatar image={image} label={label} name={name} /> : null
+
+  if (row.type === "user")
+    return (
+      <TranscriptRow
+        row={row}
+        scope={`${workspaceId}:${agentName}`}
+        agent={agent}
+        avatar={avatar}
+        actions={
+          <Button
+            aria-label="Revert to here"
+            className="size-6"
+            disabled={revertDisabled}
+            onClick={() => onRevert(row.messageID)}
+            size="icon"
+            variant="ghost"
+          >
+            <Undo2Icon />
+          </Button>
+        }
+      />
+    )
+
+  return (
+    <ChatMessage
+      from="user"
+      aria-label="Pending message"
+      avatar={avatar}
+      footer={
+        <div className="flex h-6 w-full max-w-[80%] items-center justify-end pe-11 text-xs text-muted-foreground">
+          {row.progress ? <span role="status">{row.progress}</span> : null}
+        </div>
+      }
+    >
+      {row.files.map((file, index) => (
+        <div key={index} className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <PaperclipIcon className="size-3.5" />
+          {file.filename}
+        </div>
+      ))}
+      {row.text.length > 0 ? <MessageResponse>{row.text}</MessageResponse> : null}
+    </ChatMessage>
+  )
 }

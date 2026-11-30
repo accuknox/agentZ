@@ -70,6 +70,13 @@ test("every backend phase and state maps to one shared status", () => {
       Degraded: "failed",
       Error: "failed",
     },
+    step: {
+      Queued: "queued",
+      Running: "running",
+      Succeeded: "succeeded",
+      Failed: "failed",
+      Canceled: "canceled",
+    },
   })
 })
 

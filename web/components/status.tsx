@@ -15,6 +15,7 @@ import type {
   WorkflowRunStatus,
   WorkspaceState,
 } from "@/lib/gateway/client"
+import type { StepStatus } from "@/components/blocks/workflow/run-view"
 import { cn } from "@/lib/utils"
 
 const ring = <circle cx="8" cy="8" r="6" />
@@ -154,6 +155,13 @@ export const statuses = {
     Degraded: { status: "failed", label: "Degraded" },
     Error: { status: "failed", label: "Error" },
   } satisfies Record<ResourceLifecycle, StatusEntry>,
+  step: {
+    Queued: { status: "queued", label: "Queued" },
+    Running: { status: "running", label: "Running" },
+    Succeeded: { status: "succeeded", label: "Succeeded" },
+    Failed: { status: "failed", label: "Failed" },
+    Canceled: { status: "canceled", label: "Canceled" },
+  } satisfies Record<StepStatus, StatusEntry>,
 }
 
 export function Status({

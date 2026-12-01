@@ -702,7 +702,8 @@ func (r *Reconciler) syncTerminalStatus(ctx context.Context, run *agentzv1alpha1
 			case agentzv1alpha1.WorkflowRunPhaseCanceled:
 				reason = agentzv1alpha1.WorkflowRunReasonCanceled
 			case agentzv1alpha1.WorkflowRunPhaseUnacked:
-				reason = agentzv1alpha1.WorkflowRunReasonUnacked
+				status.Phase = agentzv1alpha1.WorkflowRunPhaseFailed
+				reason = agentzv1alpha1.WorkflowRunReasonFailed
 			}
 			if status.Message == "" {
 				status.Message = "workflow run completed"

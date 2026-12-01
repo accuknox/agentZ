@@ -1330,14 +1330,7 @@ export const zWorkflowRunNodePhase = z.enum([
 
 export const zWorkflowRunNodePatchPhase = z.enum(["Skipped", "Running", "Succeeded", "Failed"])
 
-export const zWorkflowRunStatus = z.enum([
-  "Pending",
-  "Running",
-  "Succeeded",
-  "Failed",
-  "Canceled",
-  "Unacked",
-])
+export const zWorkflowRunStatus = z.enum(["Pending", "Running", "Succeeded", "Failed", "Canceled"])
 
 /**
  * Why the run is in its current status. `message` explains it in words.
@@ -1347,7 +1340,6 @@ export const zWorkflowRunReason = z.enum([
   "SessionRunning",
   "Succeeded",
   "Failed",
-  "Unacked",
   "Canceled",
   "TimedOut",
   "GatewayError",

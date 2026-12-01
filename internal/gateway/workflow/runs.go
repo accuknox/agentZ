@@ -146,8 +146,7 @@ func ValidateRunListStatus(status *gatewayapi.WorkflowRunStatus) []gatewayapi.Fi
 		gatewayapi.WorkflowRunStatusRunning,
 		gatewayapi.WorkflowRunStatusSucceeded,
 		gatewayapi.WorkflowRunStatusFailed,
-		gatewayapi.WorkflowRunStatusCanceled,
-		gatewayapi.WorkflowRunStatusUnacked:
+		gatewayapi.WorkflowRunStatusCanceled:
 		return nil
 	default:
 		return []gatewayapi.FieldError{{
@@ -945,8 +944,6 @@ func workflowRunStatus(phase agentzv1alpha1.WorkflowRunPhase) gatewayapi.Workflo
 		return gatewayapi.WorkflowRunStatusFailed
 	case agentzv1alpha1.WorkflowRunPhaseCanceled:
 		return gatewayapi.WorkflowRunStatusCanceled
-	case agentzv1alpha1.WorkflowRunPhaseUnacked:
-		return gatewayapi.WorkflowRunStatusUnacked
 	default:
 		return gatewayapi.WorkflowRunStatusPending
 	}
@@ -969,8 +966,6 @@ func workflowRunReason(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunRe
 		return gatewayapi.WorkflowRunReasonFailed
 	case agentzv1alpha1.WorkflowRunPhaseCanceled:
 		return gatewayapi.WorkflowRunReasonCanceled
-	case agentzv1alpha1.WorkflowRunPhaseUnacked:
-		return gatewayapi.WorkflowRunReasonUnacked
 	}
 	return gatewayapi.WorkflowRunReasonPending
 }
@@ -981,7 +976,6 @@ var runReasons = map[string]gatewayapi.WorkflowRunReason{
 	agentzv1alpha1.WorkflowRunReasonSessionRunning: gatewayapi.WorkflowRunReasonSessionRunning,
 	agentzv1alpha1.WorkflowRunReasonSucceeded:      gatewayapi.WorkflowRunReasonSucceeded,
 	agentzv1alpha1.WorkflowRunReasonFailed:         gatewayapi.WorkflowRunReasonFailed,
-	agentzv1alpha1.WorkflowRunReasonUnacked:        gatewayapi.WorkflowRunReasonUnacked,
 	agentzv1alpha1.WorkflowRunReasonCanceled:       gatewayapi.WorkflowRunReasonCanceled,
 	agentzv1alpha1.WorkflowRunReasonTimedOut:       gatewayapi.WorkflowRunReasonTimedOut,
 	agentzv1alpha1.WorkflowRunReasonGatewayError:   gatewayapi.WorkflowRunReasonGatewayError,

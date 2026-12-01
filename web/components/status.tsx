@@ -80,11 +80,6 @@ export const statuses = {
     Succeeded: { status: "succeeded", label: "Succeeded" },
     Failed: { status: "failed", label: "Failed" },
     Canceled: { status: "canceled", label: "Canceled" },
-    Unacked: {
-      status: "unacked",
-      label: "Unreported",
-      hint: "The agent stopped without reporting how the run ended. Its session shows what happened.",
-    },
   } satisfies Record<WorkflowRunStatus, StatusEntry>,
   node: {
     Skipped: { status: "skipped", label: "Skipped" },
@@ -94,8 +89,8 @@ export const statuses = {
     Canceled: { status: "canceled", label: "Canceled" },
     Unacked: {
       status: "unacked",
-      label: "Unreported",
-      hint: "The run ended before the agent reported how this stage went.",
+      label: "No result",
+      hint: "The agent moved on without reporting how this stage went.",
     },
   } satisfies Record<WorkflowRunNodePhase, StatusEntry>,
   evaluation: {

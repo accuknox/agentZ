@@ -148,27 +148,6 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 		)
 		return nil
 	}
-	if run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseUnacked {
-		msg := run.Status.Message
-		if msg == "" {
-			msg = "workflow run completed without terminal status update"
-		}
-		slog.InfoContext(
-			ctx,
-			"workflow run completed without terminal status update",
-			"namespace",
-			run.Namespace,
-			"schedule",
-			cfg.ScheduleName,
-			"workflowRun",
-			run.Name,
-			"phase",
-			run.Status.Phase,
-			"message",
-			msg,
-		)
-		return nil
-	}
 
 	msg := run.Status.Message
 	if msg == "" {

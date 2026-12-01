@@ -1243,21 +1243,13 @@ export type WorkflowRunNodePhase =
 
 export type WorkflowRunNodePatchPhase = "Skipped" | "Running" | "Succeeded" | "Failed"
 
-export type WorkflowRunStatus =
-  "Pending" | "Running" | "Succeeded" | "Failed" | "Canceled" | "Unacked"
+export type WorkflowRunStatus = "Pending" | "Running" | "Succeeded" | "Failed" | "Canceled"
 
 /**
  * Why the run is in its current status. `message` explains it in words.
  */
 export type WorkflowRunReason =
-  | "Pending"
-  | "SessionRunning"
-  | "Succeeded"
-  | "Failed"
-  | "Unacked"
-  | "Canceled"
-  | "TimedOut"
-  | "GatewayError"
+  "Pending" | "SessionRunning" | "Succeeded" | "Failed" | "Canceled" | "TimedOut" | "GatewayError"
 
 export type PatchWorkflowRunStatusRequest = {
   phase: WorkflowRunTerminalPhase

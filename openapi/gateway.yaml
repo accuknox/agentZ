@@ -24042,7 +24042,6 @@ components:
       - SessionRunning
       - Succeeded
       - Failed
-      - Unacked
       - Canceled
       - TimedOut
       - GatewayError
@@ -24052,7 +24051,6 @@ components:
       - WorkflowRunReasonSessionRunning
       - WorkflowRunReasonSucceeded
       - WorkflowRunReasonFailed
-      - WorkflowRunReasonUnacked
       - WorkflowRunReasonCanceled
       - WorkflowRunReasonTimedOut
       - WorkflowRunReasonGatewayError
@@ -24095,7 +24093,6 @@ components:
       - Succeeded
       - Failed
       - Canceled
-      - Unacked
       type: string
       x-enum-varnames:
       - WorkflowRunStatusPending
@@ -24103,7 +24100,6 @@ components:
       - WorkflowRunStatusSucceeded
       - WorkflowRunStatusFailed
       - WorkflowRunStatusCanceled
-      - WorkflowRunStatusUnacked
     WorkflowRunSummary:
       additionalProperties: false
       properties:

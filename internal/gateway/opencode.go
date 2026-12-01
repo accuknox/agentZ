@@ -76,13 +76,6 @@ type opencodeRouteMatch struct {
 	Params    map[string]string
 }
 
-type opencodeMessageActor struct {
-	Version int              `json:"version"`
-	Type    requestActorType `json:"type"`
-	ID      string           `json:"id"`
-	Name    string           `json:"name"`
-}
-
 // handleOpenCodeProxy resolves and proxies supported OpenCode requests.
 func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	agentName, ok := validAgentName(w, r, chi.URLParam(r, "agentName"), "agentName")
@@ -696,22 +689,22 @@ func attributeOpenCodePrompt(r *http.Request, route *opencodeRouteMatch, auth re
 	return nil
 }
 
-func requestMessageActor(auth requestAuth) opencodeMessageActor {
+func requestMessageActor(auth requestAuth) gatewayapi.MessageActor {
 	name := auth.actorName
 	if name == "" {
 		name = auth.actorID
 	}
-	actor := opencodeMessageActor{
-		Version: 1,
+	actor := gatewayapi.MessageActor{
+		Version: gatewayapi.MessageActorVersion1,
 		Type:    auth.actorType,
-		ID:      auth.actorID,
+		Id:      auth.actorID,
 		Name:    name,
 	}
 	// API keys identify their creator to the agent and other participants.
 	// The request still retains the key actor for audit attribution.
 	if auth.userID != "" && auth.actorType != requestActorSystem {
 		actor.Type = requestActorUser
-		actor.ID = auth.userID
+		actor.Id = auth.userID
 		actor.Name = auth.userName
 	}
 	return actor

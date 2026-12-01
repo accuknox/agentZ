@@ -99,9 +99,9 @@ type final struct{ error }
 
 func (p *Plugin) retry(ctx context.Context, transfer func() error) error {
 	wait := p.Backoff
-	var err error
-	for range attempts {
-		if err = transfer(); err == nil || errors.As(err, new(final)) {
+	for attempt := 1; ; attempt++ {
+		err := transfer()
+		if err == nil || errors.As(err, new(final)) || attempt == attempts {
 			return err
 		}
 		select {
@@ -111,7 +111,6 @@ func (p *Plugin) retry(ctx context.Context, transfer func() error) error {
 		}
 		wait *= 2
 	}
-	return err
 }
 
 // presign asks the gateway for a URL valid for this one transfer.

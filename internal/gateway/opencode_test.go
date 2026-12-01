@@ -272,7 +272,7 @@ func TestPromptAttribution(t *testing.T) {
 	if _, forged := metadata[opencodeInputMetadataKey]; forged || metadata["client"] != "tui" {
 		t.Fatalf("metadata = %v", metadata)
 	}
-	if actor := messageActor(t, metadata); actor != (opencodeMessageActor{Version: 1, Type: requestActorUser, ID: "user_test", Name: "Terminal user"}) {
+	if actor := messageActor(t, metadata); actor != (gatewayapi.MessageActor{Version: gatewayapi.MessageActorVersion1, Type: requestActorUser, Id: "user_test", Name: "Terminal user"}) {
 		t.Fatalf("prompt actor = %+v", actor)
 	}
 }
@@ -305,7 +305,7 @@ func TestChatInputRecoveryKeepsMessageID(t *testing.T) {
 		if *prompt.Id != "msg_test" || metadata[opencodeInputMetadataKey] != row.ID.String() {
 			t.Fatalf("resend used id %s, metadata %v", *prompt.Id, metadata)
 		}
-		if actor := messageActor(t, metadata); actor.ID != "author" || actor.Type != requestActorUser {
+		if actor := messageActor(t, metadata); actor.Id != "author" || actor.Type != requestActorUser {
 			t.Fatalf("message actor = %+v", actor)
 		}
 	}
@@ -353,7 +353,7 @@ func TestWorkflowResultIsSynthetic(t *testing.T) {
 	if !strings.HasSuffix(result.Text, "Report ready") || *result.Delivery != "queue" {
 		t.Fatalf("synthetic = %q via %v", result.Text, *result.Delivery)
 	}
-	if actor := messageActor(t, *result.Metadata); actor.Type != requestActorSystem || actor.ID != "workflow_result" {
+	if actor := messageActor(t, *result.Metadata); actor.Type != requestActorSystem || actor.Id != "workflow_result" {
 		t.Fatalf("result actor = %+v", actor)
 	}
 }
@@ -378,13 +378,13 @@ func chatInputRow(t *testing.T, origin gatewaydb.ChatInputOrigin) gatewaydb.Chat
 	}
 }
 
-func messageActor(t *testing.T, metadata map[string]any) opencodeMessageActor {
+func messageActor(t *testing.T, metadata map[string]any) gatewayapi.MessageActor {
 	t.Helper()
 	raw, err := json.Marshal(metadata[opencodeActorMetadataKey])
 	if err != nil {
 		t.Fatal(err)
 	}
-	var actor opencodeMessageActor
+	var actor gatewayapi.MessageActor
 	if err := json.Unmarshal(raw, &actor); err != nil {
 		t.Fatal(err)
 	}

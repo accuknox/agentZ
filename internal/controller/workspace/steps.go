@@ -39,8 +39,8 @@ import (
 // only; it may report task results and nothing else.
 func (r *Reconciler) reconcileStepExecutor(ctx context.Context, workspace *agentzv1alpha1.Workspace, labels map[string]string) error {
 	name := agentzv1alpha1.StepExecutorServiceAccount
-	reconcile := func(obj client.Object, name string, mutate func()) error {
-		obj.SetName(name)
+	reconcile := func(obj client.Object, objectName string, mutate func()) error {
+		obj.SetName(objectName)
 		obj.SetNamespace(workspace.Name)
 		_, err := controllerutil.CreateOrPatch(ctx, r.Direct, obj, func() error {
 			obj.SetLabels(maps.Clone(labels))

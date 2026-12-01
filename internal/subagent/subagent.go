@@ -30,6 +30,12 @@ type Config struct {
 	Outputs string
 }
 
+// runEvent is the part of each `opencode run --format json` event Run reads:
+// the session it belongs to.
+type runEvent struct {
+	SessionID string `json:"sessionID"`
+}
+
 // Run runs the prompt to completion in a private OpenCode server, then
 // exports the session. Permission requests are approved, as in any
 // unattended workflow run; questions cannot be answered and are cancelled.
@@ -57,9 +63,7 @@ func Run(ctx context.Context, cfg Config) error {
 	for lines.Scan() {
 		fmt.Println(lines.Text())
 		if session == "" {
-			var event struct {
-				SessionID string `json:"sessionID"`
-			}
+			var event runEvent
 			if json.Unmarshal(lines.Bytes(), &event) == nil {
 				session = event.SessionID
 			}

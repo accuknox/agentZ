@@ -33,12 +33,12 @@ type authContextKey struct{}
 
 type tenantContextKey struct{}
 
-type requestActorType string
+type requestActorType = gatewayapi.EventTrailActorType
 
 const (
-	requestActorUser   requestActorType = "user"
-	requestActorAPIKey requestActorType = "api_key"
-	requestActorSystem requestActorType = "system"
+	requestActorUser   = gatewayapi.EventTrailActorTypeUser
+	requestActorAPIKey = gatewayapi.EventTrailActorTypeApiKey
+	requestActorSystem = gatewayapi.EventTrailActorTypeSystem
 )
 
 type requestAuth struct {

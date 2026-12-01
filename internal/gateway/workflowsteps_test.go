@@ -141,9 +141,11 @@ var helperAgent = requestAuth{actorType: requestActorSystem, actorName: "helper"
 // without a database.
 var helperUser = requestAuth{actorType: requestActorUser, apiKeyID: "key", tenantNamespace: testWorkspaceNS}
 
-var helperQueue = &kueue.LocalQueue{
-	ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: testWorkspaceNS},
-	Spec:       kueue.LocalQueueSpec{ClusterQueue: "acme"},
+func helperQueue() *kueue.LocalQueue {
+	return &kueue.LocalQueue{
+		ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: testWorkspaceNS},
+		Spec:       kueue.LocalQueueSpec{ClusterQueue: "acme"},
+	}
 }
 
 func deleting(queue *kueue.ClusterQueue) *kueue.ClusterQueue {
@@ -179,7 +181,7 @@ func subagentStep(model string) string {
 
 func TestSubmitStepsIsIdempotent(t *testing.T) {
 	t.Parallel()
-	g := newStepsGateway(t, helperAgent, helperQueue, tenantQueue("4"))
+	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
 
 	code, first := g.do(t, http.MethodPost, "batches", threeSteps)
 	if code != http.StatusOK {
@@ -222,7 +224,7 @@ func TestSubmitStepsIsIdempotent(t *testing.T) {
 func TestSubmitStepsRejects(t *testing.T) {
 	t.Parallel()
 	quota := func(cpu string) []ctrlclient.Object {
-		return []ctrlclient.Object{helperQueue.DeepCopy(), tenantQueue(cpu)}
+		return []ctrlclient.Object{helperQueue(), tenantQueue(cpu)}
 	}
 	tests := []struct {
 		name    string
@@ -240,8 +242,8 @@ func TestSubmitStepsRejects(t *testing.T) {
 		{"a missing definition", helperAgent, quota("4"), `{"batch_key":"k","rationale":"r","steps":[{"name":"a"}]}`, http.StatusBadRequest, "steps.0.node_name"},
 		{"a retry of an unknown step", helperAgent, quota("4"), `{"batch_key":"k","rationale":"r","steps":[{"retry_of":"steps-0.a"}]}`, http.StatusBadRequest, "steps.0.retry_of"},
 		{"no LocalQueue", helperAgent, nil, threeSteps, http.StatusConflict, "no quota configured"},
-		{"no ClusterQueue", helperAgent, []ctrlclient.Object{helperQueue.DeepCopy()}, threeSteps, http.StatusConflict, "no quota configured"},
-		{"a ClusterQueue being deleted", helperAgent, []ctrlclient.Object{helperQueue.DeepCopy(), deleting(tenantQueue("4"))}, threeSteps, http.StatusConflict, "no quota configured"},
+		{"no ClusterQueue", helperAgent, []ctrlclient.Object{helperQueue()}, threeSteps, http.StatusConflict, "no quota configured"},
+		{"a ClusterQueue being deleted", helperAgent, []ctrlclient.Object{helperQueue(), deleting(tenantQueue("4"))}, threeSteps, http.StatusConflict, "no quota configured"},
 		{"a step larger than the whole quota", helperAgent, quota("200m"), threeSteps, http.StatusConflict, "exceeds_quota"},
 		{"the Agent's worker", requestAuth{actorType: requestActorSystem, actorName: "helper-worker", tenantNamespace: testWorkspaceNS}, quota("4"), threeSteps, http.StatusForbidden, "only the run's Agent"},
 		{"a model outside the sandbox", helperAgent, quota("4"), subagentStep(`,"model":"openai/gpt-5"`), http.StatusBadRequest, `steps.0.subagent.model`},
@@ -265,7 +267,7 @@ func TestSubmitStepsRejects(t *testing.T) {
 
 func TestOrchestrationNeedsTheRunSession(t *testing.T) {
 	t.Parallel()
-	g := newStepsGateway(t, helperAgent, helperQueue, tenantQueue("4"))
+	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
 	for _, session := range []string{"", "ses_chat"} {
 		g.session = session
 		if code, body := g.do(t, http.MethodGet, "steps", ""); code != http.StatusForbidden || !strings.Contains(body, "own session") {
@@ -310,7 +312,7 @@ func (g stepsGateway) deliveries(t *testing.T) []agentzv1alpha1.StepDelivery {
 // notification claimed them first, even when it claims them mid-request.
 func TestReceiveStepsClaimsFinishedSteps(t *testing.T) {
 	t.Parallel()
-	g := newStepsGateway(t, helperAgent, helperQueue, tenantQueue("4"))
+	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
 	batch := g.submit(t, map[string]wfv1.NodePhase{"a": wfv1.NodeSucceeded, "b": wfv1.NodeFailed})
 	// The reconciler claims b for a notification while the request runs.
 	raced := false
@@ -363,7 +365,7 @@ func TestReceiveStepsClaimsFinishedSteps(t *testing.T) {
 // unfinished steps contradict.
 func TestNodeSucceededWaitsForSteps(t *testing.T) {
 	t.Parallel()
-	g := newStepsGateway(t, helperAgent, helperQueue, tenantQueue("4"))
+	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
 	batch := g.submit(t, map[string]wfv1.NodePhase{"a": wfv1.NodeSucceeded, "b": wfv1.NodeRunning})
 	node := func(name, phase string) (int, string) {
 		return g.do(t, http.MethodPatch, "nodes/"+name+"/status", `{"phase":"`+phase+`"}`)
@@ -425,7 +427,7 @@ func TestRedoStep(t *testing.T) {
 			Name: "a", TemplateRef: &wfv1.TemplateRef{Name: "helper-steps", Template: "script"},
 		}}}}}},
 	}
-	g := newStepsGateway(t, helperAgent, helperQueue, tenantQueue("4"), foreign)
+	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"), foreign)
 	first := g.post(t, threeSteps)
 	original := first.BatchId + ".c"
 	before := &wfv1.Workflow{}
@@ -490,7 +492,7 @@ func TestRedoStep(t *testing.T) {
 // or Kueue workload of it remains, and cancelling again repeats the answer.
 func TestCancelStepBatch(t *testing.T) {
 	t.Parallel()
-	g := newStepsGateway(t, helperAgent, helperQueue, tenantQueue("4"))
+	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
 	batch := g.post(t, threeSteps)
 	wf := &wfv1.Workflow{}
 	key := ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: batch.BatchId}
@@ -627,7 +629,7 @@ func TestCancelStepBatchRejects(t *testing.T) {
 // the step Argo moved on.
 func TestWatchWorkflowRun(t *testing.T) {
 	t.Parallel()
-	g := newStepsGateway(t, helperAgent, helperQueue, tenantQueue("4"))
+	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
 	g.svc.resolver = &resolver{runWatchers: map[chan workflowRunWatchEvent]struct{}{}}
 	batch := g.post(t, threeSteps)
 	*g.caller = helperUser

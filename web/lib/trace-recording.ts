@@ -96,13 +96,14 @@ export function readTraceRecording(
       const error = readToolContent(operation.tool_error, "error")?.text || span.error_message
       const failed = !!error || span.status_code === "ERROR"
       const name = span.tool_name || span.name
+      const input = readToolContent(payload.tool_arguments, "arguments")?.text ?? ""
       const tool: ToolCall = {
         type: "tool",
         key,
         name,
-        label: name,
+        label: input ? `${name} ${input.slice(0, 300)}` : name,
         status: failed ? "error" : "completed",
-        input: readToolContent(payload.tool_arguments, "arguments")?.text ?? "",
+        input,
       }
       const output = [result, error].filter(Boolean).join("\n\n")
       if (output) tool.output = output

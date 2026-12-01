@@ -45,7 +45,7 @@ export function Transcript({
 }: RowProps & { rows: TimelineRow[]; actions?: (row: TimelineRow) => ReactNode }) {
   const ref = useRef<HTMLDivElement>(null)
   useEffect(() => {
-    ref.current?.querySelector("[data-selected]")?.scrollIntoView({ block: "nearest" })
+    ref.current?.querySelector("[data-selected]")?.scrollIntoView({ block: "start" })
   }, [props.selected])
   return (
     <div ref={ref} className="flex min-w-0 flex-col">

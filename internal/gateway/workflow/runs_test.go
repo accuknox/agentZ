@@ -223,7 +223,7 @@ func TestCancelRun(t *testing.T) {
 	ctx := context.Background()
 
 	for range 2 {
-		if err := CancelRun(ctx, k8s, "tenant", "active", "Canceled by Ada"); err != nil {
+		if err := CancelRun(ctx, k8s, "tenant", "active", "ada", "Canceled by Ada"); err != nil {
 			t.Fatalf("cancel active run: %v", err)
 		}
 	}
@@ -235,6 +235,7 @@ func TestCancelRun(t *testing.T) {
 	if detail.Status != gatewayapi.WorkflowRunStatusCanceled ||
 		detail.Reason != gatewayapi.WorkflowRunReasonCanceled ||
 		detail.Message != "Canceled by Ada" ||
+		detail.CanceledBy == nil || detail.CanceledBy.Id != "ada" ||
 		detail.NodeStatuses[0].Phase != gatewayapi.WorkflowRunNodePhaseUnacked {
 		t.Fatalf("canceled run = %+v", detail)
 	}
@@ -242,7 +243,7 @@ func TestCancelRun(t *testing.T) {
 		t.Fatalf("session abort is not pending: %+v", canceled.Status.Conditions)
 	}
 
-	if err := CancelRun(ctx, k8s, "tenant", "done", "Canceled by Ada"); !errors.Is(err, ErrWorkflowRunTerminal) {
+	if err := CancelRun(ctx, k8s, "tenant", "done", "ada", "Canceled by Ada"); !errors.Is(err, ErrWorkflowRunTerminal) {
 		t.Fatalf("cancel finished run: %v, want ErrWorkflowRunTerminal", err)
 	}
 }

@@ -136,6 +136,9 @@ spec:
           status:
             description: status defines the observed state of WorkflowRun.
             properties:
+              canceledBy:
+                description: CanceledBy is the ID of the user who canceled the run.
+                type: string
               completedAt:
                 description: CompletedAt is when the run reached a terminal state.
                 format: date-time

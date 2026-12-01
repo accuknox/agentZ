@@ -5,6 +5,7 @@ import {
   Handle,
   Position,
   type Edge,
+  type EdgeTypes,
   type Node,
   type NodeProps,
   type NodeTypes,
@@ -14,10 +15,12 @@ import {
 import { useReducedMotion } from "motion/react"
 import { Canvas } from "@/components/ai-elements/canvas"
 import { Controls } from "@/components/ai-elements/controls"
-import type { RunView } from "@/components/blocks/workflow/run-view"
+import { GraphEdge } from "@/components/ai-elements/edge"
+import type { BatchView, RunView } from "@/components/blocks/workflow/run-view"
 import { Status, statuses } from "@/components/status"
-import type { RunStep, StepStatus } from "@/lib/gateway/client"
+import type { RunStep, StepStatus, WorkflowEdge } from "@/lib/gateway/client"
 import { cn } from "@/lib/utils"
+import { stageStatus } from "./run-steps"
 
 type StepCardData = {
   name: string
@@ -28,145 +31,263 @@ type StepCardData = {
   entering: boolean
 }
 type StepNode = Node<StepCardData, "step">
-type LabelNode = Node<{ title: string; detail: string }, "label">
+type StageNode = Node<
+  {
+    name: string
+    status: ReturnType<typeof stageStatus>
+    steps: number
+    width: number
+    selected: boolean
+  },
+  "stage"
+>
+type BatchNode = Node<{ label: string; rationale: string; width: number }, "batch">
+type GraphNode = StepNode | StageNode | BatchNode
 
 const nodeWidth = 176
 const nodeHeight = 44
 const rowGap = 8
 const columnGap = 24
-const batchGap = 64
+const batchGap = 40
 const maxRows = 16
-const top = 64
+const stageWidth = 240
+const stageHeight = 36
+const batchTop = stageHeight + 16
+const stepsTop = batchTop + 24
+const stageGap = 40
+// Branch labels sit at edge midpoints, so labelled workflows spread their ranks.
+const rankGap = { plain: 96, labelled: 176 }
 
-const nodeTypes = { step: StepCard, label: Label } satisfies NodeTypes
+const nodeTypes = { step: StepCard, stage: StageCard, batch: BatchLabel } satisfies NodeTypes
+const edgeTypes = { stage: GraphEdge } satisfies EdgeTypes
 
-// Model-order layout: columns follow batch creation order, so a node's position
-// depends only on batches before it and never moves when the run grows.
-// Unchanged steps keep their node object, so xyflow re-renders only the frontier.
+function stepColumns({ rows }: BatchView) {
+  const steps = rows.flatMap((row) => (row.type === "step" ? [row.step] : row.steps))
+  const byName = new Map(steps.map((step) => [step.name, step]))
+  const depth = new Map<string, number>()
+  for (const step of steps) {
+    depth.set(
+      step.id,
+      Math.max(
+        0,
+        ...step.depends_on.map((name) => (depth.get(byName.get(name)?.id ?? "") ?? -1) + 1)
+      )
+    )
+  }
+  const columns: RunStep[][] = []
+  for (const step of steps) {
+    const level = columns.filter((column) => depth.get(column[0]?.id ?? "") === depth.get(step.id))
+    const last = level.at(-1)
+    if (last && last.length < maxRows) last.push(step)
+    else columns.push([step])
+  }
+  return { byName, columns }
+}
+
+// Stages sit in columns by their depth in the workflow, each above its batches.
+// Batches and steps keep model order, so a node only moves when work grows a
+// stage before it: the past stays put and only stages yet to run make room.
+// Unchanged nodes keep their object, so xyflow re-renders only the frontier.
 function layout(
   view: RunView,
+  workflowEdges: readonly WorkflowEdge[],
   entering: ReadonlySet<string>,
-  selected: string | undefined,
-  cache: Map<string, { key: string; node: StepNode | LabelNode }>,
-  edgeCache: Map<string, Edge>
+  selectedStage: string | undefined,
+  selectedStep: string | undefined,
+  cache: Map<string, { key: string; node: GraphNode }>,
+  edgeCache: Map<string, { key: string; edge: Edge }>
 ) {
-  const cached = <T extends StepNode | LabelNode>(key: string, node: T) => {
+  const cached = <T extends GraphNode>(node: T, key = JSON.stringify(node)) => {
     const hit = cache.get(node.id)
     if (hit?.key === key) return hit.node
     cache.set(node.id, { key, node })
     return node
   }
-  const edge = (id: string, source: string, target: string, dashed = false) => {
-    let hit = edgeCache.get(id)
-    if (!hit) {
-      hit = { id, source, target, ...(dashed ? { style: { strokeDasharray: "4 3" } } : {}) }
-      edgeCache.set(id, hit)
-    }
-    edges.push(hit)
-  }
-  const nodes: (StepNode | LabelNode)[] = []
+  const nodes: GraphNode[] = []
   const edges: Edge[] = []
-  const batches = view.stages
-    .flatMap((stage) => stage.batches.map((batch) => ({ stage: stage.node.name, ...batch })))
-    .sort((a, b) => a.number - b.number)
+  const edge = (next: Edge) => {
+    const key = JSON.stringify(next)
+    let hit = edgeCache.get(next.id)
+    if (hit?.key !== key) {
+      hit = { key, edge: next }
+      edgeCache.set(next.id, hit)
+    }
+    edges.push(hit.edge)
+  }
+
+  // A stage's depth is its longest path from an entry stage. One relaxation
+  // pass per stage settles any acyclic workflow and bounds a cyclic one.
+  const rank = new Map(view.stages.map((stage) => [stage.node.name, 0]))
+  for (const _ of view.stages) {
+    for (const { source, target } of workflowEdges) {
+      const next = (rank.get(source) ?? 0) + 1
+      if (next > (rank.get(target) ?? next)) rank.set(target, next)
+    }
+  }
+  const blocks = view.stages.map((stage) => {
+    let width = 0
+    let rows = 0
+    const batches = stage.batches.map((batch) => {
+      const { byName, columns } = stepColumns(batch)
+      const placed = { batch, byName, columns, x: width ? width + batchGap : 0 }
+      width = placed.x + columns.length * (nodeWidth + columnGap) - columnGap
+      rows = Math.max(rows, ...columns.map((column) => column.length))
+      return placed
+    })
+    return {
+      stage,
+      batches,
+      width: Math.max(stageWidth, width),
+      height: rows ? stepsTop + rows * (nodeHeight + rowGap) - rowGap : stageHeight,
+    }
+  })
+
+  const gap = workflowEdges.some((edge) => edge.branch_label) ? rankGap.labelled : rankGap.plain
   let x = 0
-  let previousStage: string | undefined
-  for (const { stage, batch, number, rows } of batches) {
-    const steps = rows.flatMap((row) => (row.type === "step" ? [row.step] : row.steps))
-    const byName = new Map(steps.map((step) => [step.name, step]))
-    const depth = new Map<string, number>()
-    for (const step of steps) {
-      depth.set(
-        step.id,
-        Math.max(
-          0,
-          ...step.depends_on.map((name) => (depth.get(byName.get(name)?.id ?? "") ?? -1) + 1)
+  for (const level of [...new Set(rank.values())].sort((a, b) => a - b)) {
+    let y = 0
+    let width = 0
+    for (const block of blocks.filter((block) => rank.get(block.stage.node.name) === level)) {
+      const { stage } = block
+      nodes.push(
+        cached({
+          id: `stage:${stage.node.name}`,
+          type: "stage",
+          position: { x, y },
+          data: {
+            name: stage.node.name,
+            status: stageStatus(stage),
+            steps: stage.steps,
+            width: block.width,
+            selected: stage.node.name === selectedStage && !selectedStep,
+          },
+        })
+      )
+      for (const { batch, byName, columns, x: offset } of block.batches) {
+        nodes.push(
+          cached({
+            id: `batch:${batch.batch.id}:${stage.node.name}`,
+            type: "batch",
+            position: { x: x + offset, y: y + batchTop },
+            data: {
+              label: `Batch ${batch.number}`,
+              rationale: batch.batch.rationale,
+              width: columns.length * (nodeWidth + columnGap) - columnGap,
+            },
+            selectable: false,
+          })
         )
-      )
+        columns.forEach((column, index) =>
+          column.forEach((step, row) => {
+            const data: StepCardData = {
+              name: step.name,
+              status: step.status,
+              reason: step.reason,
+              superseded: view.supersededBy.has(step.id),
+              selected: step.id === selectedStep,
+              entering: entering.has(step.id),
+            }
+            const position = {
+              x: x + offset + index * (nodeWidth + columnGap),
+              y: y + stepsTop + row * (nodeHeight + rowGap),
+            }
+            nodes.push(
+              cached(
+                { id: step.id, type: "step", position, data },
+                JSON.stringify([position, data])
+              )
+            )
+            for (const name of step.depends_on) {
+              const source = byName.get(name)
+              if (source)
+                edge({ id: `${source.id}>${step.id}`, source: source.id, target: step.id })
+            }
+            if (step.retry_of) {
+              edge({
+                id: `${step.retry_of}~${step.id}`,
+                source: step.retry_of,
+                target: step.id,
+                style: { strokeDasharray: "4 3" },
+              })
+            }
+          })
+        )
+      }
+      y += block.height + stageGap
+      width = Math.max(width, block.width)
     }
-    const columns: RunStep[][] = []
-    for (const step of steps) {
-      const level = columns.filter(
-        (column) => depth.get(column[0]?.id ?? "") === depth.get(step.id)
-      )
-      const last = level.at(-1)
-      if (last && last.length < maxRows) last.push(step)
-      else columns.push([step])
-    }
-    const title = stage === previousStage ? "" : stage
-    nodes.push(
-      cached(`${x}:${title}`, {
-        id: `label:${batch.id}:${stage}`,
-        type: "label",
-        position: { x, y: 0 },
-        data: { title, detail: `Batch ${number}` },
-        selectable: false,
-      })
-    )
-    previousStage = stage
-    columns.forEach((column, index) =>
-      column.forEach((step, row) => {
-        const data: StepCardData = {
-          name: step.name,
-          status: step.status,
-          reason: step.reason,
-          superseded: view.supersededBy.has(step.id),
-          selected: step.id === selected,
-          entering: entering.has(step.id),
-        }
-        const position = {
-          x: x + index * (nodeWidth + columnGap),
-          y: top + row * (nodeHeight + rowGap),
-        }
-        nodes.push(cached(JSON.stringify(data), { id: step.id, type: "step", position, data }))
-        for (const name of step.depends_on) {
-          const source = byName.get(name)
-          if (source) edge(`${source.id}>${step.id}`, source.id, step.id)
-        }
-        if (step.retry_of) edge(`${step.retry_of}~${step.id}`, step.retry_of, step.id, true)
-      })
-    )
-    x += columns.length * (nodeWidth + columnGap) - columnGap + batchGap
+    x += width + gap
+  }
+
+  const phases = new Map(view.stages.map((stage) => [stage.node.name, stage.status?.phase]))
+  for (const { source, target, branch_label } of workflowEdges) {
+    if (!phases.has(source) || !phases.has(target)) continue
+    edge({
+      id: `stage:${source}>${target}`,
+      type: "stage",
+      source: `stage:${source}`,
+      target: `stage:${target}`,
+      label: branch_label || undefined,
+      ...(phases.get(target) === "Skipped" ? { style: { strokeOpacity: 0.2 } } : {}),
+    })
   }
   return { nodes, edges }
 }
 
 export default function RunGraph({
   view,
+  edges: workflowEdges,
   entering,
-  selected,
-  onSelect,
+  selectedStage,
+  selectedStep,
+  onSelectStage,
+  onSelectStep,
 }: {
   view: RunView
+  edges: readonly WorkflowEdge[]
   entering: ReadonlySet<string>
-  selected?: string
-  onSelect: (step: string) => void
+  selectedStage?: string
+  selectedStep?: string
+  onSelectStage: (stage: string) => void
+  onSelectStep: (step: string) => void
 }) {
-  const [cache] = React.useState(
-    () => new Map<string, { key: string; node: StepNode | LabelNode }>()
-  )
-  const [edgeCache] = React.useState(() => new Map<string, Edge>())
+  const [cache] = React.useState(() => new Map<string, { key: string; node: GraphNode }>())
+  const [edgeCache] = React.useState(() => new Map<string, { key: string; edge: Edge }>())
   const { nodes, edges } = React.useMemo(
-    () => layout(view, entering, selected, cache, edgeCache),
-    [view, entering, selected, cache, edgeCache]
+    () => layout(view, workflowEdges, entering, selectedStage, selectedStep, cache, edgeCache),
+    [view, workflowEdges, entering, selectedStage, selectedStep, cache, edgeCache]
   )
-  // A step selected before the graph opened keeps the viewport; otherwise it follows the run.
-  const [focus] = React.useState(selected)
+  // A selection made before the graph opened keeps the viewport; otherwise it follows the run.
+  const [focus] = React.useState(
+    selectedStep ?? (selectedStage ? `stage:${selectedStage}` : undefined)
+  )
   const [following, setFollowing] = React.useState(!focus)
   const moveStart = React.useRef<Viewport>({ x: 0, y: 0, zoom: 1 })
-  const frontier = view.stages
-    .flatMap((stage) => stage.batches)
+  const batches = view.stages
+    .flatMap((stage) => stage.batches.map((batch) => ({ stage: stage.node.name, ...batch })))
     .sort((a, b) => a.number - b.number)
-    .slice(-2)
-    .flatMap(({ rows }) => rows.flatMap((row) => (row.type === "step" ? [row.step] : row.steps)))
-    .map((step) => step.id)
-    .join(" ")
+  // The two newest batches under their stages, else the stages at work, else the whole run.
+  const frontier = (
+    batches.length
+      ? batches
+          .slice(-2)
+          .flatMap(({ stage, rows }) => [
+            `stage:${stage}`,
+            ...rows.flatMap((row) =>
+              row.type === "step" ? [row.step.id] : row.steps.map((step) => step.id)
+            ),
+          ])
+      : view.stages
+          .filter((stage) => stage.status?.phase === "Running")
+          .map((stage) => `stage:${stage.node.name}`)
+  ).join(" ")
   return (
     <div className="h-full min-h-[32rem]" data-testid="run-graph">
       <Canvas
         nodes={nodes}
         edges={edges}
         nodeTypes={nodeTypes}
+        edgeTypes={edgeTypes}
         deleteKeyCode={null}
         nodesDraggable={false}
         nodesConnectable={false}
@@ -181,7 +302,8 @@ export default function RunGraph({
         }}
         defaultEdgeOptions={{ style: { stroke: "var(--muted-foreground)", strokeOpacity: 0.5 } }}
         onNodeClick={(_, node) => {
-          if (node.type === "step") onSelect(node.id)
+          if (node.type === "step") onSelectStep(node.id)
+          if (node.type === "stage") onSelectStage(node.data.name)
         }}
         onMoveStart={(_, viewport) => {
           moveStart.current = viewport
@@ -208,7 +330,7 @@ function FollowFrontier({ frontier }: { frontier: string }) {
   React.useEffect(() => {
     const frame = requestAnimationFrame(() => {
       void flow.fitView({
-        nodes: frontier.split(" ").map((id) => ({ id })),
+        nodes: frontier ? frontier.split(" ").map((id) => ({ id })) : undefined,
         duration: reduced ? 0 : 200,
         minZoom: 0.6,
         maxZoom: 1,
@@ -246,11 +368,39 @@ function StepCard({
   )
 }
 
-function Label({ data }: NodeProps<LabelNode>) {
+function StageCard({ data: { name, status, steps, width, selected } }: NodeProps<StageNode>) {
+  const idle = status.status === "pending" || status.status === "skipped"
   return (
-    <div className="pointer-events-none w-[176px] text-xs">
-      <p className="h-4 font-semibold">{data.title}</p>
-      <p className="text-muted-foreground">{data.detail}</p>
+    <div
+      className={cn(
+        "flex h-[36px] cursor-pointer items-center gap-3 rounded-md border bg-background px-2.5 text-xs",
+        idle && "text-muted-foreground",
+        selected && "border-primary ring-1 ring-primary/40"
+      )}
+      style={{ width }}
+    >
+      <Handle type="target" position={Position.Left} className="opacity-0!" isConnectable={false} />
+      <span className="truncate text-sm font-semibold">{name}</span>
+      <Status {...status} />
+      {steps ? (
+        <span className="ml-auto shrink-0 text-muted-foreground tabular-nums">
+          {steps} {steps === 1 ? "step" : "steps"}
+        </span>
+      ) : null}
+      <Handle
+        type="source"
+        position={Position.Right}
+        className="opacity-0!"
+        isConnectable={false}
+      />
     </div>
+  )
+}
+
+function BatchLabel({ data: { label, rationale, width } }: NodeProps<BatchNode>) {
+  return (
+    <p className="pointer-events-none truncate text-xs text-muted-foreground" style={{ width }}>
+      <span className="font-medium">{label}</span> · {rationale}
+    </p>
   )
 }

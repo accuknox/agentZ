@@ -21,11 +21,13 @@ import {
   type RunView,
   type StageView,
 } from "@/components/blocks/workflow/run-view"
-import { RunElapsed } from "@/components/blocks/workflow/run-elapsed"
+import { RunElapsed, useNow } from "@/components/blocks/workflow/run-elapsed"
 import { useLiveRun } from "@/components/blocks/workflow/use-live-run"
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 import { ValueFlash } from "@/components/interior/value-flash"
+import { RelativeDateTime } from "@/components/relative-date-time"
 import { Status, statuses } from "@/components/status"
+import { UserAvatar } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
@@ -36,6 +38,7 @@ import type {
   StepKind,
   Workflow,
   WorkflowRunDetail,
+  WorkflowRunNodePhase,
 } from "@/lib/gateway/client"
 import { useIsMobile } from "@/hooks/use-mobile"
 import { dayjs, elapsedSeconds, formatCompactNumber, formatDurationSeconds } from "@/lib/format"
@@ -97,12 +100,17 @@ export function RunDetail({
   const stage = view.stages.find(
     (stage) => stage.node.name === (step?.node_name ?? stageParam ?? fallback?.stage)
   )
-  const graph = state.batches.size > 0 && searchParams.get("view") === "graph"
+  const graph = searchParams.get("view") === "graph"
   const navigate = (edit: (params: URLSearchParams) => void) => {
     const params = new URLSearchParams(window.location.search)
     edit(params)
     window.history.pushState(null, "", `?${params}`)
   }
+  const selectStage = (name: string) =>
+    navigate((params) => {
+      params.set("stage", name)
+      params.delete("step")
+    })
   const selectStep = (id: string) =>
     navigate((params) => {
       params.set("stage", view.steps.get(id)?.node_name ?? "")
@@ -144,41 +152,43 @@ export function RunDetail({
           className={cn("flex min-w-0 flex-1 flex-col", covered && "hidden")}
           data-testid="run-body"
         >
-          {state.batches.size ? (
-            <Tabs
-              value={graph ? "graph" : "steps"}
-              onValueChange={(value) =>
-                navigate((params) =>
-                  value === "graph" ? params.set("view", value) : params.delete("view")
-                )
-              }
-              className="shrink-0 gap-0 border-b px-2 md:px-4"
-            >
-              <TabsList variant="line" className="h-9">
-                <TabsTrigger value="steps">Steps</TabsTrigger>
-                <TabsTrigger value="graph">Graph</TabsTrigger>
-              </TabsList>
-            </Tabs>
-          ) : null}
+          <Tabs
+            value={graph ? "graph" : "steps"}
+            onValueChange={(value) =>
+              navigate((params) =>
+                value === "graph" ? params.set("view", value) : params.delete("view")
+              )
+            }
+            className="shrink-0 gap-0 border-b px-2 md:px-4"
+          >
+            <TabsList variant="line" className="h-9">
+              <TabsTrigger value="steps">Steps</TabsTrigger>
+              <TabsTrigger value="graph">Graph</TabsTrigger>
+            </TabsList>
+          </Tabs>
           {graph ? (
             <div className="min-h-0 flex-1">
-              <RunGraph view={view} entering={entering} selected={step?.id} onSelect={selectStep} />
+              <RunGraph
+                view={view}
+                edges={workflow.edges}
+                entering={entering}
+                selectedStage={stage?.node.name}
+                selectedStep={step?.id}
+                onSelectStage={selectStage}
+                onSelectStep={selectStep}
+              />
             </div>
           ) : (
             <div className="min-h-0 flex-1 overflow-y-auto">
               <StageSpine
                 stages={view.stages}
+                timeoutSeconds={run.timeout_seconds}
                 selectedStage={stage?.node.name}
                 selectedStep={step?.id}
                 supersededBy={view.supersededBy}
                 entering={entering}
                 changed={changed}
-                onSelectStage={(name) =>
-                  navigate((params) => {
-                    params.set("stage", name)
-                    params.delete("step")
-                  })
-                }
+                onSelectStage={selectStage}
                 onSelectStep={selectStep}
                 cancelBatchAction={cancelBatchAction}
               />
@@ -214,7 +224,7 @@ export function RunDetail({
 }
 
 function RunHeader({
-  view: { run, counts, tokens, activity, detail },
+  view: { run, stages, counts, redone, tokens, activity, detail },
   reconnecting,
   trigger,
   sessionHref,
@@ -232,9 +242,9 @@ function RunHeader({
   const shownDetail = useSettled(detail)
   const waiting = useSettled(activity === "waiting-for-capacity")
   const TriggerIcon = triggerIcons[run.trigger_type]
-  const stages = run.step_counts
+  const phases = Map.groupBy(stages, (stage) => stage.status?.phase)
+  const stagesIn = (phase: WorkflowRunNodePhase) => phases.get(phase)?.length ?? 0
   const steps = Object.values(counts).reduce((sum, count) => sum + count, 0)
-  const done = counts.Succeeded + counts.Failed + counts.Canceled
   const finished = !active(run)
 
   return (
@@ -243,10 +253,21 @@ function RunHeader({
         <h2 className="min-w-0 truncate font-mono text-base font-semibold">{run.name}</h2>
         <span className="inline-flex items-center gap-1.5 text-sm" data-testid="run-status">
           <Status {...statuses.run[run.status]} className="text-sm" />
-          {shownDetail ? <span className="text-muted-foreground">· {shownDetail}</span> : null}
+          {shownDetail ? (
+            <span
+              className="text-muted-foreground"
+              title={
+                waiting
+                  ? `Every outstanding step is waiting for your organisation's quota. Queue time doesn't count toward the ${formatDurationSeconds(run.timeout_seconds)} timeout.`
+                  : undefined
+              }
+            >
+              · {shownDetail}
+            </span>
+          ) : null}
         </span>
-        {finished ? null : <LiveIndicator reconnecting={reconnecting} />}
         <div className="ml-auto flex items-center gap-1">
+          {finished ? null : <LiveIndicator reconnecting={reconnecting} />}
           {files}
           {sessionHref ? (
             <Button asChild size="sm" variant="ghost">
@@ -299,25 +320,34 @@ function RunHeader({
             <RunElapsed {...run} />
           </dd>
         </div>
-        {stages.total ? (
-          <div>
-            <dt>Stages</dt>
-            <dd className="tabular-nums">
-              {stages.succeeded}/{stages.total}
-              {stages.failed ? (
-                <span className="text-destructive"> · {stages.failed} failed</span>
-              ) : null}
+        {run.canceled_by ? (
+          <div data-testid="run-canceled-by">
+            <dt>Canceled by</dt>
+            <dd className="flex min-w-0 items-center gap-1.5">
+              <UserAvatar {...run.canceled_by} className="size-5" />
+              <span className="truncate">
+                {run.canceled_by.name ?? run.canceled_by.email ?? run.canceled_by.id}
+              </span>
+              {run.completed_at ? <RelativeDateTime value={run.completed_at} /> : null}
             </dd>
           </div>
         ) : null}
+        <div data-testid="run-stages">
+          <dt>Stages</dt>
+          <dd className="tabular-nums">
+            <ValueFlash value={stagesIn("Succeeded") + stagesIn("Skipped")} />/{stages.length}
+            <Tally count={stagesIn("Failed")} label="failed" className="text-destructive" />
+            <Tally count={stagesIn("Skipped")} label="skipped" />
+          </dd>
+        </div>
         {steps ? (
-          <div data-testid="run-steps">
+          <div data-testid="run-steps" title="Each step counts once, by its latest attempt">
             <dt>Steps</dt>
             <dd className="tabular-nums">
-              <ValueFlash value={done} />/{steps}
-              {counts.Failed ? (
-                <span className="text-destructive"> · {counts.Failed} failed</span>
-              ) : null}
+              <ValueFlash value={counts.Succeeded} />/{steps}
+              <Tally count={counts.Failed} label="failed" className="text-destructive" />
+              <Tally count={counts.Canceled} label="canceled" />
+              <Tally count={redone} label="redone" />
             </dd>
           </div>
         ) : null}
@@ -335,13 +365,7 @@ function RunHeader({
         </div>
       </dl>
       <Inputs inputs={run.inputs} />
-      {waiting ? (
-        <p className="text-xs text-muted-foreground" data-testid="waiting-for-capacity">
-          Every outstanding step is waiting for your organisation&apos;s quota. Queue time
-          doesn&apos;t count toward the {formatDurationSeconds(run.timeout_seconds)} timeout.
-        </p>
-      ) : null}
-      {finished && run.message ? (
+      {finished && run.message && run.message !== run.status && !run.canceled_by ? (
         <p
           className={cn(
             "text-sm text-pretty",
@@ -355,6 +379,16 @@ function RunHeader({
         </p>
       ) : null}
     </header>
+  )
+}
+
+function Tally({ count, label, className }: { count: number; label: string; className?: string }) {
+  if (!count) return null
+  return (
+    <span className={className ?? "text-muted-foreground"}>
+      {" "}
+      · {count} {label}
+    </span>
   )
 }
 
@@ -568,8 +602,10 @@ const time = (value?: string) =>
     "—"
   )
 
-const span = (from?: string, to?: string) =>
-  from && to ? formatDurationSeconds(elapsedSeconds(Date.parse(to) - Date.parse(from))) : "—"
+const span = (from?: string, to?: number) =>
+  from && to ? formatDurationSeconds(elapsedSeconds(to - Date.parse(from))) : "—"
+
+const instant = (time?: string) => (time ? Date.parse(time) : undefined)
 
 const definitions =
   "grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-1.5 text-xs [&_dt]:text-muted-foreground"
@@ -590,6 +626,8 @@ function StepOverview({
   }
   const batch = batchOf(step.id)
   const supersededBy = view.supersededBy.get(step.id)
+  // While a step waits or runs, its open span counts up on the shared clock.
+  const now = useNow(step.status === "Queued" || step.status === "Running") || undefined
   const link = (id: string, label: string) => (
     <button
       key={id}
@@ -641,9 +679,20 @@ function StepOverview({
           </>
         ) : null}
         <dt>Queued for</dt>
-        <dd className="tabular-nums">{span(step.created_at, step.started_at)}</dd>
+        <dd className="tabular-nums">
+          {span(
+            step.created_at,
+            instant(step.started_at) ??
+              (step.status === "Queued" ? now : instant(step.completed_at))
+          )}
+        </dd>
         <dt>Ran for</dt>
-        <dd className="tabular-nums">{span(step.started_at, step.completed_at)}</dd>
+        <dd className="tabular-nums">
+          {span(
+            step.started_at,
+            instant(step.completed_at) ?? (step.status === "Running" ? now : undefined)
+          )}
+        </dd>
         <dt>Started</dt>
         <dd className="tabular-nums">{time(step.started_at)}</dd>
         <dt>Completed</dt>

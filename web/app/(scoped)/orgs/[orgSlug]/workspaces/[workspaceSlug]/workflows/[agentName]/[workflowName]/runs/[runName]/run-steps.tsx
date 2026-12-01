@@ -56,6 +56,7 @@ export function useSettled<T>(value: T, showDelay = 300, minVisible = 500) {
 }
 
 type SpineProps = {
+  timeoutSeconds: number
   entering: ReadonlySet<string>
   changed: ReadonlySet<string>
   supersededBy: ReadonlyMap<string, string>
@@ -113,11 +114,7 @@ function Stage({
   const message = stage.status?.message
   const failed = stage.status?.phase === "Failed"
   const selected = props.selectedStage === stage.node.name && !props.selectedStep
-  const steps = stage.batches.reduce(
-    (sum, { rows }) =>
-      sum + rows.reduce((n, row) => n + (row.type === "step" ? 1 : row.steps.length), 0),
-    0
-  )
+  const { steps } = stage
   const expandable = Boolean(message) || steps > 0 || planning
 
   return (
@@ -211,19 +208,23 @@ function Stage({
 const entrance =
   "duration-180 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1"
 
-// Stepped so finished bars only rescale when the batch outgrows its bucket.
-const timeScales = [10, 20, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200, 21600, 86400].map(
-  (seconds) => seconds * 1000
-)
+// Bars place time since their batch began on a log scale that ends at the run's
+// timeout. The scale never changes, so nothing rescales: finished bars stay put
+// and live ones only grow, slowing as they near the end.
+const scaleStart = 10_000
+const position = (elapsed: number, horizon: number) =>
+  Math.min(
+    100,
+    (100 * Math.log1p(Math.max(0, elapsed) / scaleStart)) / Math.log1p(horizon / scaleStart)
+  )
 
-function stepEnd(step: RunStep, now: number) {
-  const end =
-    step.completed_at ?? (finished(step) ? (step.started_at ?? step.created_at) : undefined)
-  return end ? Date.parse(end) : now
-}
+const reportDelay = 30_000
+
+const stepEnd = (step: RunStep) => step.completed_at ?? step.started_at ?? step.created_at
 
 function Batch({
   batch,
+  timeoutSeconds,
   supersededBy,
   selectedStep,
   entering,
@@ -234,13 +235,9 @@ function Batch({
   const outstanding = batch.queued + batch.running > 0
   const now = useNow(outstanding)
   const origin = Date.parse(batch.batch.created_at)
-  const steps = batch.rows.flatMap((row) => (row.type === "step" ? [row.step] : row.steps))
-  const end = Math.max(origin, ...steps.map((step) => stepEnd(step, now)))
-  const span = timeScales.find((span) => span >= end - origin) ?? end - origin
+  const at = (time: number) => position(time - origin, timeoutSeconds * 1000)
   // Live bar ends read --now, so the shared clock re-renders the batch, never its rows.
-  const style: React.CSSProperties & { "--now": number } = {
-    "--now": Math.min(100, Math.max(0, ((now - origin) / span) * 100)),
-  }
+  const style: React.CSSProperties & { "--now": number } = { "--now": at(now) }
   const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(
     () => new Set(selectedStep ? [selectedStep] : [])
   )
@@ -253,8 +250,7 @@ function Batch({
       selected={selectedStep === step.id}
       entering={entering.has(step.id)}
       changed={changed.has(step.id)}
-      origin={origin}
-      span={span}
+      at={at}
       onSelect={onSelectStep}
     />
   )
@@ -290,8 +286,7 @@ function Batch({
               open={open}
               entering={entering.has(row.id)}
               changed={changed.has(row.id)}
-              origin={origin}
-              span={span}
+              at={at}
               onToggle={() => {
                 const next = new Set(expanded)
                 for (const step of row.steps) {
@@ -365,16 +360,14 @@ function GroupLine({
   open,
   entering,
   changed,
-  origin,
-  span,
+  at,
   onToggle,
 }: {
   row: Extract<StepRow, { type: "group" }>
   open: boolean
   entering: boolean
   changed: boolean
-  origin: number
-  span: number
+  at: (time: number) => number
   onToggle: () => void
 }) {
   return (
@@ -397,7 +390,7 @@ function GroupLine({
       <span className="truncate text-right text-xs text-muted-foreground tabular-nums">
         {groupTiming(row.steps)}
       </span>
-      <DurationBar steps={row.steps} status={row.status} origin={origin} span={span} />
+      <DurationBar steps={row.steps} status={row.status} at={at} />
     </button>
   )
 }
@@ -423,8 +416,7 @@ function StepLine({
   selected,
   entering,
   changed,
-  origin,
-  span,
+  at,
   onSelect,
 }: {
   step: RunStep
@@ -433,8 +425,7 @@ function StepLine({
   selected: boolean
   entering: boolean
   changed: boolean
-  origin: number
-  span: number
+  at: (time: number) => number
   onSelect: (step: string) => void
 }) {
   return (
@@ -477,7 +468,7 @@ function StepLine({
       </span>
       <StatusCell status={step.status} changed={changed} message={step.reason} />
       <StepTiming step={step} />
-      <DurationBar steps={[step]} status={step.status} origin={origin} span={span} />
+      <DurationBar steps={[step]} status={step.status} at={at} />
     </div>
   )
 }
@@ -534,7 +525,9 @@ function StepTiming({ step }: { step: RunStep }) {
   if (step.status === "Queued") {
     text = step.queue_position ? `#${step.queue_position} in queue` : step.reason
   } else if (step.started_at && (now || step.status !== "Running")) {
-    text = duration(stepEnd(step, now) - Date.parse(step.started_at))
+    text = duration(
+      (finished(step) ? Date.parse(stepEnd(step)) : now) - Date.parse(step.started_at)
+    )
   }
   return (
     <span className="truncate text-right text-xs text-muted-foreground tabular-nums" title={text}>
@@ -546,25 +539,24 @@ function StepTiming({ step }: { step: RunStep }) {
 function DurationBar({
   steps,
   status,
-  origin,
-  span,
+  at,
 }: {
   steps: RunStep[]
   status: StepStatus
-  origin: number
-  span: number
+  at: (time: number) => number
 }) {
-  const at = (time: number) => `${Math.min(100, Math.max(0, ((time - origin) / span) * 100))}%`
   const times = (pick: (step: RunStep) => string | undefined) =>
-    steps.flatMap((step) => {
-      const time = pick(step)
-      return time ? [Date.parse(time)] : []
-    })
+    steps.flatMap((step) => pick(step) ?? []).map(Date.parse)
   const created = at(Math.min(...times((step) => step.created_at)))
   const starts = times((step) => step.started_at)
-  const ends = steps.filter(finished).map((step) => stepEnd(step, 0))
   const started = starts.length ? at(Math.min(...starts)) : undefined
-  const end = ends.length === steps.length ? at(Math.max(...ends)) : "calc(var(--now) * 1%)"
+  const live = !steps.every(finished)
+  // A finish reaches the page seconds after it happens. A bar seen running keeps
+  // the length the clock gave it, within that delay, instead of pulling back.
+  const [seenUntil, setSeenUntil] = React.useState(0)
+  React.useEffect(() => (live ? () => setSeenUntil(Date.now()) : undefined), [live])
+  const reported = Math.max(...times(stepEnd))
+  const end = live ? 100 : at(Math.max(reported, Math.min(seenUntil, reported + reportDelay)))
   return (
     <span
       aria-hidden
@@ -572,7 +564,7 @@ function DurationBar({
     >
       <span
         className="absolute inset-y-0 bg-[repeating-linear-gradient(135deg,var(--muted-foreground)_0_1.5px,transparent_1.5px_4px)] opacity-50"
-        style={{ left: created, width: `calc(${started ?? end} - ${created})` }}
+        style={{ left: `${created}%`, right: `${100 - (started ?? end)}%` }}
       />
       {started !== undefined ? (
         <span
@@ -583,8 +575,12 @@ function DurationBar({
             status === "Failed" && "bg-destructive",
             status === "Canceled" && "bg-muted-foreground/40"
           )}
-          style={{ left: started, width: `max(1%, calc(${end} - ${started}))` }}
+          style={{ left: `${started}%`, width: `max(1%, ${end - started}%)` }}
         />
+      ) : null}
+      {live ? (
+        // A curtain the track's colour slides right with the clock, uncovering the live end.
+        <span className="absolute inset-0 translate-x-[calc(var(--now)*1%)] bg-muted transition-transform duration-1000 ease-linear motion-reduce:transition-none" />
       ) : null}
     </span>
   )

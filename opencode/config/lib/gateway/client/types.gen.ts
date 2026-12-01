@@ -2027,6 +2027,7 @@ export type WorkflowRunDetail = {
   status: WorkflowRunStatus
   reason: WorkflowRunReason
   message: string
+  canceled_by?: ResourceActor
   session_id?: string
   created_at: string
   started_at?: string

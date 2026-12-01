@@ -2527,6 +2527,7 @@ export const zWorkflowRunDetail = z.object({
   status: zWorkflowRunStatus,
   reason: zWorkflowRunReason,
   message: z.string(),
+  canceled_by: zResourceActor.optional(),
   session_id: z.string().optional(),
   created_at: z.iso.datetime({ offset: true }),
   started_at: z.iso.datetime({ offset: true }).optional(),

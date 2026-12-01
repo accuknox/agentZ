@@ -207,8 +207,12 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 			sent[key] = string(raw)
 			return true
 		}
-		if detail := workflow.RunDetail(run); changed("run", detail) {
-			event.Run = &detail
+		details := []gatewayapi.WorkflowRunDetail{workflow.RunDetail(run)}
+		if err := s.resolveCanceledBy(ctx, details); err != nil {
+			return err
+		}
+		if changed("run", details[0]) {
+			event.Run = &details[0]
 		}
 		for _, batch := range status.Batches {
 			if changed(batch.Id, batch) {

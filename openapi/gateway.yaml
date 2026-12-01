@@ -23928,6 +23928,8 @@ components:
       properties:
         agent_name:
           $ref: '#/components/schemas/AgentName'
+        canceled_by:
+          $ref: '#/components/schemas/ResourceActor'
         completed_at:
           format: date-time
           type: string

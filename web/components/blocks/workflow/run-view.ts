@@ -43,6 +43,8 @@ export type StageView = {
   node: WorkflowNode
   status?: WorkflowRunNodeStatus
   batches: BatchView[]
+  /** Steps in the stage, each counted once however often it was redone. */
+  steps: number
   planning: boolean
 }
 
@@ -55,7 +57,10 @@ export type RunView = {
   stages: StageView[]
   steps: ReadonlyMap<string, RunStep>
   supersededBy: ReadonlyMap<string, string>
+  /** Statuses of each step's latest attempt. */
   counts: Record<StepStatus, number>
+  /** Attempts a redo replaced. */
+  redone: number
   tokens: number
   firstFailure?: RunSelection
 }
@@ -132,9 +137,9 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
     const next = state.steps.get(supersededBy.get(step.id) ?? "")
     return next ? latest(next) : step
   }
-  const counts = countStatuses(
-    [...state.steps.values()].filter((step) => !supersededBy.has(step.id))
-  )
+  const current = [...state.steps.values()].filter((step) => !supersededBy.has(step.id))
+  const counts = countStatuses(current)
+  const currentByNode = Map.groupBy(current, (step) => step.node_name)
   const activity: RunActivity | undefined =
     run.status !== "Running" || !batches.length || counts.Running
       ? undefined
@@ -147,6 +152,7 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
     return {
       node,
       status,
+      steps: currentByNode.get(node.name)?.length ?? 0,
       planning: activity === "planning" && status?.phase === "Running",
       batches: batches.flatMap((batch, index) => {
         const steps = (stepsByBatch.get(batch.id) ?? []).filter(
@@ -172,11 +178,16 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
   return {
     run,
     activity,
-    detail: activity ? activityLabels[activity] : reasonLabels[run.reason],
+    detail: activity
+      ? activityLabels[activity]
+      : run.reason === run.status
+        ? undefined
+        : reasonLabels[run.reason],
     stages,
     steps: state.steps,
     supersededBy,
     counts,
+    redone: supersededBy.size,
     tokens: state.steps.values().reduce((sum, step) => sum + (step.tokens ?? 0), 0),
     firstFailure: firstFailure(stages, supersededBy),
   }

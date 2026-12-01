@@ -317,9 +317,10 @@ func PatchRunStatus(ctx context.Context, k8sClient ctrlclient.Client, ns string,
 	return resultErr
 }
 
-// CancelRun fails one active workflow run as canceled. Repeating it on a
-// canceled run succeeds, so lost responses can be retried.
-func CancelRun(ctx context.Context, k8sClient ctrlclient.Client, ns string, runName string, msg string) error {
+// CancelRun fails one active workflow run as canceled, by userID when a person
+// canceled it. Repeating it on a canceled run succeeds, so lost responses can
+// be retried.
+func CancelRun(ctx context.Context, k8sClient ctrlclient.Client, ns string, runName string, userID string, msg string) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current := &agentzv1alpha1.WorkflowRun{}
 		if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: runName}, current); err != nil {
@@ -333,6 +334,7 @@ func CancelRun(ctx context.Context, k8sClient ctrlclient.Client, ns string, runN
 		}
 		patch := ctrlclient.MergeFromWithOptions(current.DeepCopy(), ctrlclient.MergeFromWithOptimisticLock{})
 		current.Status.Fail(current.Generation, agentzv1alpha1.WorkflowRunReasonCanceled, msg, metav1.Now())
+		current.Status.CanceledBy = userID
 		return k8sClient.Status().Patch(ctx, current, patch)
 	})
 }
@@ -895,6 +897,9 @@ func RunDetail(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunDetail {
 	}
 	if run.Status.SessionID != "" {
 		detail.SessionId = &run.Status.SessionID
+	}
+	if run.Status.CanceledBy != "" {
+		detail.CanceledBy = &gatewayapi.ResourceActor{Id: run.Status.CanceledBy}
 	}
 	if run.Status.StartedAt != nil {
 		startedAt := run.Status.StartedAt.Time

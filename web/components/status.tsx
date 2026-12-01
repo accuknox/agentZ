@@ -71,7 +71,7 @@ const kinds = {
   },
 } satisfies Record<string, { className: string; shape: React.ReactNode }>
 
-type StatusEntry = { status: keyof typeof kinds; label: string }
+type StatusEntry = { status: keyof typeof kinds; label: string; hint?: string }
 
 export const statuses = {
   run: {
@@ -80,14 +80,22 @@ export const statuses = {
     Succeeded: { status: "succeeded", label: "Succeeded" },
     Failed: { status: "failed", label: "Failed" },
     Canceled: { status: "canceled", label: "Canceled" },
-    Unacked: { status: "unacked", label: "Unacked" },
+    Unacked: {
+      status: "unacked",
+      label: "Unreported",
+      hint: "The agent stopped without reporting how the run ended. Its session shows what happened.",
+    },
   } satisfies Record<WorkflowRunStatus, StatusEntry>,
   node: {
     Skipped: { status: "skipped", label: "Skipped" },
     Running: { status: "running", label: "Running" },
     Succeeded: { status: "succeeded", label: "Succeeded" },
     Failed: { status: "failed", label: "Failed" },
-    Unacked: { status: "unacked", label: "Unacked" },
+    Unacked: {
+      status: "unacked",
+      label: "Unreported",
+      hint: "The run ended before the agent reported how this stage went.",
+    },
   } satisfies Record<WorkflowRunNodePhase, StatusEntry>,
   evaluation: {
     queued: { status: "queued", label: "Queued" },
@@ -186,12 +194,12 @@ export const statuses = {
 export function Status({
   status,
   label,
+  hint,
   message,
   className,
 }: StatusEntry & { message?: string; className?: string }) {
   const kind = kinds[status]
   const detail = message?.trim()
-  const unacked = status === "unacked"
   const body = (
     <span
       className={cn(
@@ -200,7 +208,7 @@ export function Status({
         className
       )}
       data-status={status}
-      tabIndex={detail || unacked ? 0 : undefined}
+      tabIndex={detail || hint ? 0 : undefined}
     >
       <svg
         aria-hidden
@@ -217,12 +225,12 @@ export function Status({
       {label}
     </span>
   )
-  if (!detail && !unacked) return body
+  if (!detail && !hint) return body
   return (
     <Tooltip>
       <TooltipTrigger asChild>{body}</TooltipTrigger>
       <TooltipContent className="flex-col items-start wrap-break-word whitespace-pre-line">
-        {unacked ? <p>The agent moved on without reporting a final status.</p> : null}
+        {hint ? <p>{hint}</p> : null}
         {detail ? <p>{detail}</p> : null}
       </TooltipContent>
     </Tooltip>

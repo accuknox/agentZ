@@ -11082,6 +11082,8 @@ components:
           $ref: '#/components/schemas/WorkflowRunReason'
         message:
           type: string
+        canceled_by:
+          $ref: '#/components/schemas/ResourceActor'
         session_id:
           type: string
         created_at:

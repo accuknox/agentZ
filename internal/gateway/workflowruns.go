@@ -631,6 +631,10 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 
 			items = append(items, workflow.RunDetail(run))
 		}
+		if err := s.resolveCanceledBy(r.Context(), items); err != nil {
+			apiutil.RecordRequestError(w, "internal_error", err)
+			return false
+		}
 
 		changed := make([]gatewayapi.WorkflowRunDetail, 0, len(items))
 		for _, item := range items {
@@ -736,7 +740,33 @@ func (s *Service) GetWorkflowRun(w http.ResponseWriter, r *http.Request, agtName
 		return
 	}
 
-	apiutil.WriteJSON(w, http.StatusOK, workflow.RunDetail(run))
+	details := []gatewayapi.WorkflowRunDetail{workflow.RunDetail(run)}
+	if err := s.resolveCanceledBy(r.Context(), details); err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	apiutil.WriteJSON(w, http.StatusOK, details[0])
+}
+
+// resolveCanceledBy fills in the people who canceled runs.
+func (s *Service) resolveCanceledBy(ctx context.Context, details []gatewayapi.WorkflowRunDetail) error {
+	var ids []string
+	for _, detail := range details {
+		if detail.CanceledBy != nil {
+			ids = append(ids, detail.CanceledBy.Id)
+		}
+	}
+	actors, err := s.resourceActors(ctx, ids...)
+	if err != nil {
+		return err
+	}
+	for i, detail := range details {
+		if detail.CanceledBy != nil {
+			actor := actors[detail.CanceledBy.Id]
+			details[i].CanceledBy = &actor
+		}
+	}
+	return nil
 }
 
 // DeleteWorkflowRun handles DELETE /api/workflow/{agentName}/{workflowName}/run/{runName}.
@@ -813,10 +843,16 @@ func (s *Service) CancelWorkflowRun(w http.ResponseWriter, r *http.Request, agen
 		return
 	}
 	message := "Canceled"
-	if auth, ok := requestAuthState(r.Context()); ok && auth.actorName != "" {
-		message += " by " + auth.actorName
+	var userID string
+	if auth, ok := requestAuthState(r.Context()); ok {
+		if auth.actorName != "" {
+			message += " by " + auth.actorName
+		}
+		if auth.actorType == requestActorUser {
+			userID = auth.actorID
+		}
 	}
-	err = workflow.CancelRun(r.Context(), s.k8sClient, ns, runName, message)
+	err = workflow.CancelRun(r.Context(), s.k8sClient, ns, runName, userID, message)
 	if errors.Is(err, workflow.ErrWorkflowRunTerminal) {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "workflow run already finished", err))
 		return

@@ -206,6 +206,10 @@ type WorkflowRunStatus struct {
 	// +optional
 	Message string `json:"message,omitempty"`
 
+	// CanceledBy is the ID of the user who canceled the run.
+	// +optional
+	CanceledBy string `json:"canceledBy,omitempty"`
+
 	// Nodes tracks execution status for each node in the workflow graph.
 	// +listType=map
 	// +listMapKey=name

@@ -319,6 +319,11 @@ test("the run explains why it is waiting, and why it ended", () => {
     "Canceled"
   )
   assert.deepEqual(derive({ status: "Failed", reason: "Failed" }, ["Failed"]).detail, undefined)
+  assert.deepEqual(
+    derive({ status: "Canceled", reason: "Canceled" }, ["Canceled"]).detail,
+    undefined,
+    "the status already says it"
+  )
 })
 
 const repaired = steps({
@@ -346,6 +351,34 @@ test("only the latest attempt of a redone step counts, and each earlier one link
       ["a-redo", "a-redo-2"],
     ]
   )
+})
+
+test("a redo never shrinks the step count: each step counts once, its replaced attempts as redone", () => {
+  const failed = steps({
+    batches: [batch("b1", "2026-11-30T00:01:00Z")],
+    steps: [step("a", { status: "Failed" }), step("b")],
+  })
+  const before = projectRun(workflow, createRunState(run, failed))
+  const after = projectRun(
+    workflow,
+    applyRunEvents(createRunState(run, failed), [
+      steps({
+        batches: [batch("b2", "2026-11-30T00:02:00Z")],
+        steps: [
+          step("a", { status: "Failed", retried_by: ["a-redo"] }),
+          step("a-redo", { batch_id: "b2", status: "Queued", retry_of: "a" }),
+        ],
+      }),
+    ])
+  )
+  const tally = (view: RunView) => ({
+    stage: view.stages[0]?.steps,
+    succeeded: view.counts.Succeeded,
+    failed: view.counts.Failed,
+    redone: view.redone,
+  })
+  assert.deepEqual(tally(before), { stage: 2, succeeded: 1, failed: 1, redone: 0 })
+  assert.deepEqual(tally(after), { stage: 2, succeeded: 1, failed: 0, redone: 1 })
 })
 
 test("a redo is superseded by a later redo of the same step", () => {

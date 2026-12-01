@@ -49,3 +49,18 @@ test("a hidden page closes its stream and reopens it once shown, without an outa
   assert.equal((await events.next()).done, true)
   assert.equal(connections[1]?.aborted, true)
 })
+
+test("a stream stopped while its page is hidden never opens", async () => {
+  const show = page()
+  show(true)
+  const controller = new AbortController()
+  let opened = 0
+  const events = follow(controller.signal, async (signal) => {
+    opened++
+    return held(signal, ["event"])
+  })
+  const next = events.next()
+  controller.abort()
+  assert.equal((await next).done, true)
+  assert.equal(opened, 0)
+})

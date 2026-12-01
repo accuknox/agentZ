@@ -22,6 +22,7 @@ export async function* follow<T>(
   try {
     while (!signal.aborted) {
       await shown(signal)
+      if (signal.aborted) return
       const connection = new AbortController()
       const hide = () => {
         if (document.hidden) connection.abort()

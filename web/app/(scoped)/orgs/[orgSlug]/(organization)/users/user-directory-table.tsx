@@ -1,9 +1,14 @@
 "use client"
 
 import type { Route } from "next"
-import { type ColumnDef, getCoreRowModel, useReactTable } from "@tanstack/react-table"
+import { type ColumnDef, type RowData, type Table, useTable } from "@tanstack/react-table"
 import { type ReactNode, useMemo } from "react"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { Badge } from "@/components/ui/badge"
 import { UserIdentity } from "@/components/ui/avatar"
@@ -61,7 +66,7 @@ function MemberTable({
   "use no memo"
 
   const members = disabled ? data.disabled : data.active
-  const columns = useMemo<ColumnDef<ActiveMember>[]>(
+  const columns = useMemo<ColumnDef<AdminTableFeatures, ActiveMember>[]>(
     () => [
       {
         id: "user",
@@ -113,7 +118,7 @@ function MemberTable({
                   orgSlug={orgSlug}
                 />
               ),
-            } satisfies ColumnDef<ActiveMember>,
+            } satisfies ColumnDef<AdminTableFeatures, ActiveMember>,
           ]
         : [
             {
@@ -126,17 +131,15 @@ function MemberTable({
                   orgSlug={orgSlug}
                 />
               ),
-            } satisfies ColumnDef<ActiveMember>,
+            } satisfies ColumnDef<AdminTableFeatures, ActiveMember>,
           ]),
     ],
     [disabled, orgSlug]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     columns,
     data: members,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
   })
   return (
     <DirectoryTable
@@ -156,7 +159,7 @@ function MemberTable({
 function InvitationTable({ data, orgSlug }: { data: MemberDirectory; orgSlug: string }) {
   "use no memo"
 
-  const columns = useMemo<ColumnDef<InvitationRow>[]>(
+  const columns = useMemo<ColumnDef<AdminTableFeatures, InvitationRow>[]>(
     () => [
       {
         accessorKey: "createdAt",
@@ -206,12 +209,10 @@ function InvitationTable({ data, orgSlug }: { data: MemberDirectory; orgSlug: st
     ],
     [orgSlug]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     columns,
     data: data.invited,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
   })
   return (
     <DirectoryTable
@@ -224,7 +225,7 @@ function InvitationTable({ data, orgSlug }: { data: MemberDirectory; orgSlug: st
   )
 }
 
-function DirectoryTable<T>({
+function DirectoryTable<T extends RowData>({
   ariaLabel,
   emptyState,
   layout,
@@ -239,7 +240,7 @@ function DirectoryTable<T>({
   nextPageToken: string
   rowHref?: (row: T) => Route
   rows: T[]
-  table: ReturnType<typeof useReactTable<T>>
+  table: Table<AdminTableFeatures, T>
 }) {
   return (
     <AdminDataGrid

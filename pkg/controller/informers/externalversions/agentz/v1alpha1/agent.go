@@ -33,11 +33,39 @@ import (
 )
 
 // AgentInformer provides access to a shared informer and lister for
-// Agents.
+// Agents. Prefer using the type-safe variant (see [TypedAgentInformer]).
 type AgentInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() agentzv1alpha1.AgentLister
 }
+
+// TypedAgentInformer provides access to a shared informer and lister for
+// Agents, including the type-safe TypedInformer variant.
+// It is a superset of AgentInformer.
+type TypedAgentInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() AgentIndexInformer
+	Lister() agentzv1alpha1.AgentLister
+}
+
+// AgentIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type AgentIndexInformer cache.TypedSharedIndexInformer[*apisagentzv1alpha1.Agent]
+
+// AgentHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for Agent.
+type AgentHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*apisagentzv1alpha1.Agent]
+
+// AgentDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for Agent.
+type AgentDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*apisagentzv1alpha1.Agent]
+
+// AgentFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for Agent.
+type AgentFilteringHandler = cache.TypedFilteringResourceEventHandler[*apisagentzv1alpha1.Agent]
+
+// AgentIndexers is a specialization of [cache.TypedIndexers] for Agent.
+type AgentIndexers = cache.TypedIndexers[*apisagentzv1alpha1.Agent]
+
+// DeletedAgent is a specialization of [cache.DeletedObject] for Agent.
+type DeletedAgent = cache.DeletedObject[*apisagentzv1alpha1.Agent]
 
 type agentInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -48,25 +76,49 @@ type agentInformer struct {
 // NewAgentInformer constructs a new informer for Agent type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedAgentInformer]).
 func NewAgentInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
 	return NewAgentInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedAgentInformer constructs a new informer for Agent type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedAgentInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers AgentIndexers) AgentIndexInformer {
+	return NewTypedAgentInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredAgentInformer constructs a new informer for Agent type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredAgentInformer]).
 func NewFilteredAgentInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return NewAgentInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+	return NewTypedAgentInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredAgentInformer constructs a new informer for Agent type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredAgentInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers AgentIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) AgentIndexInformer {
+	return NewTypedAgentInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
 }
 
 // NewAgentInformerWithOptions constructs a new informer for Agent type with additional options.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedAgentInformerWithOptions]).
 func NewAgentInformerWithOptions(client versioned.Interface, namespace string, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedAgentInformerWithOptions(client, namespace, options)
+}
+
+// NewTypedAgentInformerWithOptions constructs a new informer for Agent type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedAgentInformerWithOptions(client versioned.Interface, namespace string, options internalinterfaces.InformerOptions) AgentIndexInformer {
 	gvr := schema.GroupVersionResource{Group: "agentz", Version: "v1alpha1", Resource: "agents"}
 	identifier := options.InformerName.WithResource(gvr)
 	tweakListOptions := options.TweakListOptions
-	return cache.NewSharedIndexInformerWithOptions(
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.Agent](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
 			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
@@ -99,17 +151,57 @@ func NewAgentInformerWithOptions(client versioned.Interface, namespace string, o
 			Indexers:     options.Indexers,
 			Identifier:   identifier,
 		},
-	)
+	))
 }
 
 func (f *agentInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewAgentInformerWithOptions(client, f.namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
+	return NewTypedAgentInformerWithOptions(client, f.namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *agentInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apisagentzv1alpha1.Agent{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *agentInformer) TypedInformer() AgentIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.Agent](f.factory.InformerFor(&apisagentzv1alpha1.Agent{}, f.defaultInformer))
 }
 
 func (f *agentInformer) Lister() agentzv1alpha1.AgentLister {
 	return agentzv1alpha1.NewAgentLister(f.Informer().GetIndexer())
+}
+
+// ToTypedAgentInformer converts an untyped informer into a TypedAgentInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *Agent. If that is not the case, calling type-safe methods of the returned
+// TypedAgentInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedAgentInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedAgentInformer(informer AgentInformer) TypedAgentInformer {
+	if informer, ok := informer.(TypedAgentInformer); ok {
+		return informer
+	}
+	return &agentTypedInformerAdapter{informer}
+}
+
+type agentTypedInformerAdapter struct {
+	AgentInformer
+}
+
+func (a *agentTypedInformerAdapter) TypedInformer() AgentIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.Agent](a.Informer())
+}
+
+// ToAgentIndexInformer converts an untyped informer into a AgentIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *Agent. If that is not the case, calling type-safe methods of the returned
+// AgentIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a AgentIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToAgentIndexInformer(informer cache.SharedIndexInformer) AgentIndexInformer {
+	if informer, ok := informer.(AgentIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.Agent](informer)
 }

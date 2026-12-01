@@ -118,7 +118,8 @@ export default {
               includeRawContent: false,
               ocr: false,
             })
-            return { metadata, content: extractedText(document.toText(), args.offset ?? 1) }
+            const { value } = await document.to("text")
+            return { metadata, content: extractedText(value, args.offset ?? 1) }
           }
 
           if (extension === ".xls") {

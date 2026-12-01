@@ -4,12 +4,7 @@ import { useMemo, useState, useTransition } from "react"
 import { Controller, useForm, useWatch } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import type { z } from "zod"
-import {
-  type ColumnDef,
-  type ExpandedState,
-  getCoreRowModel,
-  useReactTable,
-} from "@tanstack/react-table"
+import { type ColumnDef, type ExpandedState, useTable } from "@tanstack/react-table"
 import {
   experimental_streamedQuery as streamedQuery,
   queryOptions,
@@ -41,7 +36,12 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { LensSourceIcon } from "@/components/lens-source-options"
 import { UserAvatar, UserIdentity } from "@/components/ui/avatar"
 import { TruncatedText } from "@/components/ui/tooltip"
@@ -252,7 +252,7 @@ export function ExternalAgents({
     }),
     [pending]
   )
-  const columns = useMemo<ColumnDef<ExternalAgentRow>[]>(
+  const columns = useMemo<ColumnDef<AdminTableFeatures, ExternalAgentRow>[]>(
     () => [
       {
         id: "name",
@@ -465,11 +465,10 @@ export function ExternalAgents({
     ],
     [agentActions, orgSlug, workspaceSlug, queryClient]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     columns,
     data: rows,
-    getCoreRowModel: getCoreRowModel(),
+    features: adminTableFeatures,
     getRowId: (row) =>
       row.kind === "agent" ? row.agent.clientId : `copilot-studio:${row.environment.id}`,
     getRowCanExpand: (row) => row.original.kind === "copilot-studio",
@@ -807,7 +806,7 @@ function CopilotStudioAgents({
   )
   const agents = query.data?.agents ?? []
   const loading = query.isLoading || query.isPlaceholderData
-  const columns = useMemo<ColumnDef<ExternalAgent>[]>(
+  const columns = useMemo<ColumnDef<AdminTableFeatures, ExternalAgent>[]>(
     () => [
       {
         id: "name",
@@ -867,13 +866,11 @@ function CopilotStudioAgents({
     ],
     [actions]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     columns,
     data: agents,
     getRowId: (agent) => agent.clientId,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
   })
   if (query.error)
     return (

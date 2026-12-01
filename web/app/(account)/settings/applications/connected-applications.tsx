@@ -2,10 +2,15 @@
 
 import { LoadingButton } from "@/components/interior/loading-button"
 import { useMemo, useState, useTransition } from "react"
-import { type ColumnDef, getCoreRowModel, useReactTable } from "@tanstack/react-table"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
 import { AppWindow, Eye, MoreHorizontal, Unplug } from "lucide-react"
 import { toast } from "sonner"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -64,7 +69,7 @@ export function ConnectedApplications({
   const [details, setDetails] = useState<ConnectedApplication>()
   const [selected, setSelected] = useState<ConnectedApplication>()
   const [pending, startTransition] = useTransition()
-  const columns = useMemo<ColumnDef<ConnectedApplication>[]>(
+  const columns = useMemo<ColumnDef<AdminTableFeatures, ConnectedApplication>[]>(
     () => [
       {
         id: "name",
@@ -153,12 +158,11 @@ export function ConnectedApplications({
     [pending]
   )
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: applications,
     columns,
     getRowId: (application) => application.clientId,
-    getCoreRowModel: getCoreRowModel(),
+    features: adminTableFeatures,
   })
 
   return (

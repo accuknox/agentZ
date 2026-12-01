@@ -6,8 +6,13 @@ import { useRouter } from "next/navigation"
 import { MoreHorizontal, Trash2, CircleAlert } from "lucide-react"
 import { toast } from "sonner"
 import type { ColumnDef } from "@tanstack/react-table"
-import { getCoreRowModel, useReactTable } from "@tanstack/react-table"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import { useTable } from "@tanstack/react-table"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { AlertDescription, Alert } from "@/components/ui/alert"
 import { Status, statuses } from "@/components/status"
@@ -58,7 +63,7 @@ export function APIKeysTable({
 }) {
   "use no memo"
 
-  const columns = React.useMemo<ColumnDef<UserAPIKey>[]>(
+  const columns = React.useMemo<ColumnDef<AdminTableFeatures, UserAPIKey>[]>(
     () => [
       {
         id: "name",
@@ -123,8 +128,7 @@ export function APIKeysTable({
     [canDelete, deleteAPIKeyAction]
   )
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({ data: keys, columns, getCoreRowModel: getCoreRowModel() })
+  const table = useTable({ data: keys, columns, features: adminTableFeatures })
 
   return (
     <AdminDataGrid

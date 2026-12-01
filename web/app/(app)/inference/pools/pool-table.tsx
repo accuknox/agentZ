@@ -8,7 +8,7 @@ import {
   queryOptions,
   useQuery,
 } from "@tanstack/react-query"
-import { getCoreRowModel, type ColumnDef, useReactTable } from "@tanstack/react-table"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
 import type { Route } from "next"
 import Link from "next/link"
 import {
@@ -23,7 +23,12 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { Badge } from "@/components/ui/badge"
 import { Status, statuses } from "@/components/status"
@@ -143,7 +148,7 @@ export function InferencePoolTable({
     () => new Map(providers.map((provider) => [provider.id, provider])),
     [providers]
   )
-  const columns = React.useMemo<ColumnDef<InferencePool>[]>(
+  const columns = React.useMemo<ColumnDef<AdminTableFeatures, InferencePool>[]>(
     () => [
       {
         accessorKey: "display_name",
@@ -252,12 +257,10 @@ export function InferencePoolTable({
     [providerByID, scope]
   )
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: watched,
     columns,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
   })
 
   return (

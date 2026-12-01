@@ -14,12 +14,7 @@ import {
   useQuery,
   useQueryClient,
 } from "@tanstack/react-query"
-import {
-  type ColumnDef,
-  getCoreRowModel,
-  type SortingState,
-  useReactTable,
-} from "@tanstack/react-table"
+import { type ColumnDef, type SortingState, useTable } from "@tanstack/react-table"
 import {
   ChartArea,
   ChartBar,
@@ -48,7 +43,12 @@ import {
   type DashboardWidgetQueryResult,
   type QueryDashboardResponse,
 } from "@/lib/gateway/client"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { TablePagination } from "@/components/table-pagination"
 import { Button } from "@/components/ui/button"
 import { DateRangePicker } from "@/components/ui/calendar"
@@ -433,7 +433,7 @@ function DashboardTable({
     })
   )
 
-  const columns = React.useMemo<ColumnDef<DashboardTableRow>[]>(
+  const columns = React.useMemo<ColumnDef<AdminTableFeatures, DashboardTableRow>[]>(
     () =>
       widget.columns.map((column, index) => ({
         id: column.name,
@@ -475,13 +475,11 @@ function DashboardTable({
     [widget.columns]
   )
   const rows = React.useMemo(() => query.data?.rows ?? [], [query.data?.rows])
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     columns,
     data: rows,
     enableMultiSort: true,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
     manualSorting: true,
     maxMultiSortColCount: 3,
     onSortingChange: (update) => {

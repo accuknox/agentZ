@@ -2,8 +2,13 @@
 
 import * as React from "react"
 import type { Route } from "next"
-import { getCoreRowModel, type ColumnDef, useReactTable } from "@tanstack/react-table"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { TokenTablePagination } from "@/components/table-pagination"
 import { Badge } from "@/components/ui/badge"
@@ -43,7 +48,7 @@ export function WebhookTriggersTable({
 }) {
   "use no memo"
 
-  const columns = React.useMemo<ColumnDef<WebhookTriggerRow>[]>(
+  const columns = React.useMemo<ColumnDef<AdminTableFeatures, WebhookTriggerRow>[]>(
     () => [
       {
         id: "api_key",
@@ -73,12 +78,10 @@ export function WebhookTriggersTable({
     ],
     []
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: rows,
     columns,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
     state: { columnVisibility: { workflow_name: !scoped } },
   })
 

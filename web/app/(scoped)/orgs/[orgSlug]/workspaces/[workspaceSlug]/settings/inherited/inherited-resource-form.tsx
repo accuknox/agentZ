@@ -5,18 +5,18 @@ import Link from "next/link"
 import * as React from "react"
 import { toast } from "sonner"
 import { CircleAlert, ListTree } from "lucide-react"
-import {
-  getCoreRowModel,
-  type ColumnDef,
-  type SortingState,
-  useReactTable,
-} from "@tanstack/react-table"
+import { type ColumnDef, type SortingState, useTable } from "@tanstack/react-table"
 import {
   replaceWorkspaceInheritanceAction,
   type WorkspaceInheritanceFormState,
 } from "@/app/(scoped)/orgs/actions"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Status, statuses } from "@/components/status"
 import type {
@@ -98,7 +98,7 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
     if (result.saved) toast.success("Inherited resources updated")
     return result
   }, {})
-  const columns = React.useMemo<ColumnDef<WorkspaceInheritedResource>[]>(
+  const columns = React.useMemo<ColumnDef<AdminTableFeatures, WorkspaceInheritedResource>[]>(
     () => [
       {
         id: "selected",
@@ -221,11 +221,10 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
     ],
     [displayNames, icons, orgSlug, pending, selected, workspaceSlug]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: resources,
     columns,
-    getCoreRowModel: getCoreRowModel(),
+    features: adminTableFeatures,
     manualSorting: true,
     onSortingChange,
     state: { sorting },

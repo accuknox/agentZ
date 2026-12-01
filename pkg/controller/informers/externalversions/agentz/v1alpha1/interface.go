@@ -24,25 +24,29 @@ import (
 // Interface provides access to all the informers in this group version.
 type Interface interface {
 	// Agents returns a AgentInformer.
-	Agents() AgentInformer
+	Agents() TypedAgentInformer
+	// GuardrailConnections returns a GuardrailConnectionInformer.
+	GuardrailConnections() TypedGuardrailConnectionInformer
+	// GuardrailPolicies returns a GuardrailPolicyInformer.
+	GuardrailPolicies() TypedGuardrailPolicyInformer
 	// InferencePools returns a InferencePoolInformer.
-	InferencePools() InferencePoolInformer
+	InferencePools() TypedInferencePoolInformer
 	// InferenceProviders returns a InferenceProviderInformer.
-	InferenceProviders() InferenceProviderInformer
+	InferenceProviders() TypedInferenceProviderInformer
 	// MCPConnections returns a MCPConnectionInformer.
-	MCPConnections() MCPConnectionInformer
+	MCPConnections() TypedMCPConnectionInformer
 	// Sandboxes returns a SandboxInformer.
-	Sandboxes() SandboxInformer
+	Sandboxes() TypedSandboxInformer
 	// Secrets returns a SecretInformer.
-	Secrets() SecretInformer
+	Secrets() TypedSecretInformer
 	// Tenants returns a TenantInformer.
-	Tenants() TenantInformer
+	Tenants() TypedTenantInformer
 	// WorkflowRuns returns a WorkflowRunInformer.
-	WorkflowRuns() WorkflowRunInformer
+	WorkflowRuns() TypedWorkflowRunInformer
 	// WorkflowSchedules returns a WorkflowScheduleInformer.
-	WorkflowSchedules() WorkflowScheduleInformer
+	WorkflowSchedules() TypedWorkflowScheduleInformer
 	// Workspaces returns a WorkspaceInformer.
-	Workspaces() WorkspaceInformer
+	Workspaces() TypedWorkspaceInformer
 }
 
 type version struct {
@@ -56,52 +60,62 @@ func New(f internalinterfaces.SharedInformerFactory, namespace string, tweakList
 	return &version{factory: f, namespace: namespace, tweakListOptions: tweakListOptions}
 }
 
-// Agents returns a AgentInformer.
-func (v *version) Agents() AgentInformer {
+// Agents returns a TypedAgentInformer.
+func (v *version) Agents() TypedAgentInformer {
 	return &agentInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
-// InferencePools returns a InferencePoolInformer.
-func (v *version) InferencePools() InferencePoolInformer {
+// GuardrailConnections returns a TypedGuardrailConnectionInformer.
+func (v *version) GuardrailConnections() TypedGuardrailConnectionInformer {
+	return &guardrailConnectionInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
+}
+
+// GuardrailPolicies returns a TypedGuardrailPolicyInformer.
+func (v *version) GuardrailPolicies() TypedGuardrailPolicyInformer {
+	return &guardrailPolicyInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
+}
+
+// InferencePools returns a TypedInferencePoolInformer.
+func (v *version) InferencePools() TypedInferencePoolInformer {
 	return &inferencePoolInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
-// InferenceProviders returns a InferenceProviderInformer.
-func (v *version) InferenceProviders() InferenceProviderInformer {
+// InferenceProviders returns a TypedInferenceProviderInformer.
+func (v *version) InferenceProviders() TypedInferenceProviderInformer {
 	return &inferenceProviderInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
-// MCPConnections returns a MCPConnectionInformer.
-func (v *version) MCPConnections() MCPConnectionInformer {
+// MCPConnections returns a TypedMCPConnectionInformer.
+func (v *version) MCPConnections() TypedMCPConnectionInformer {
 	return &mCPConnectionInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
-// Sandboxes returns a SandboxInformer.
-func (v *version) Sandboxes() SandboxInformer {
+// Sandboxes returns a TypedSandboxInformer.
+func (v *version) Sandboxes() TypedSandboxInformer {
 	return &sandboxInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
-// Secrets returns a SecretInformer.
-func (v *version) Secrets() SecretInformer {
+// Secrets returns a TypedSecretInformer.
+func (v *version) Secrets() TypedSecretInformer {
 	return &secretInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
-// Tenants returns a TenantInformer.
-func (v *version) Tenants() TenantInformer {
+// Tenants returns a TypedTenantInformer.
+func (v *version) Tenants() TypedTenantInformer {
 	return &tenantInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }
 
-// WorkflowRuns returns a WorkflowRunInformer.
-func (v *version) WorkflowRuns() WorkflowRunInformer {
+// WorkflowRuns returns a TypedWorkflowRunInformer.
+func (v *version) WorkflowRuns() TypedWorkflowRunInformer {
 	return &workflowRunInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
-// WorkflowSchedules returns a WorkflowScheduleInformer.
-func (v *version) WorkflowSchedules() WorkflowScheduleInformer {
+// WorkflowSchedules returns a TypedWorkflowScheduleInformer.
+func (v *version) WorkflowSchedules() TypedWorkflowScheduleInformer {
 	return &workflowScheduleInformer{factory: v.factory, namespace: v.namespace, tweakListOptions: v.tweakListOptions}
 }
 
-// Workspaces returns a WorkspaceInformer.
-func (v *version) Workspaces() WorkspaceInformer {
+// Workspaces returns a TypedWorkspaceInformer.
+func (v *version) Workspaces() TypedWorkspaceInformer {
 	return &workspaceInformer{factory: v.factory, tweakListOptions: v.tweakListOptions}
 }

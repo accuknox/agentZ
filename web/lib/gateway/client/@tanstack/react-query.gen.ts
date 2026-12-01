@@ -1458,8 +1458,8 @@ export const listCodingRepositoriesInfiniteQueryKey = (
 
 export const listCodingRepositoriesInfiniteOptions = (
   options?: Options<ListCodingRepositoriesData>
-) =>
-  infiniteQueryOptions<
+) => {
+  const opts = infiniteQueryOptions<
     ListCodingRepositoriesResponse,
     ListCodingRepositoriesError,
     InfiniteData<ListCodingRepositoriesResponse>,
@@ -1494,6 +1494,8 @@ export const listCodingRepositoriesInfiniteOptions = (
       queryKey: listCodingRepositoriesInfiniteQueryKey(options),
     }
   )
+  return opts as Omit<typeof opts, "initialData">
+}
 
 export const listCodingRefsQueryKey = (options: Options<ListCodingRefsData>) =>
   createQueryKey("listCodingRefs", options)
@@ -1521,8 +1523,8 @@ export const listCodingRefsInfiniteQueryKey = (
   options: Options<ListCodingRefsData>
 ): QueryKey<Options<ListCodingRefsData>> => createQueryKey("listCodingRefs", options, true)
 
-export const listCodingRefsInfiniteOptions = (options: Options<ListCodingRefsData>) =>
-  infiniteQueryOptions<
+export const listCodingRefsInfiniteOptions = (options: Options<ListCodingRefsData>) => {
+  const opts = infiniteQueryOptions<
     ListCodingRefsResponse,
     ListCodingRefsError,
     InfiniteData<ListCodingRefsResponse>,
@@ -1556,6 +1558,8 @@ export const listCodingRefsInfiniteOptions = (options: Options<ListCodingRefsDat
       queryKey: listCodingRefsInfiniteQueryKey(options),
     }
   )
+  return opts as Omit<typeof opts, "initialData">
+}
 
 export const refreshCodingRepositoryMutation = (
   options?: Partial<Options<RefreshCodingRepositoryData>>
@@ -6013,8 +6017,8 @@ export const listGuardrailEventsInfiniteQueryKey = (
 /**
  * List guardrail interventions in the authorized scope.
  */
-export const listGuardrailEventsInfiniteOptions = (options?: Options<ListGuardrailEventsData>) =>
-  infiniteQueryOptions<
+export const listGuardrailEventsInfiniteOptions = (options?: Options<ListGuardrailEventsData>) => {
+  const opts = infiniteQueryOptions<
     ListGuardrailEventsResponse2,
     ListGuardrailEventsError,
     InfiniteData<ListGuardrailEventsResponse2>,
@@ -6049,6 +6053,8 @@ export const listGuardrailEventsInfiniteOptions = (options?: Options<ListGuardra
       queryKey: listGuardrailEventsInfiniteQueryKey(options),
     }
   )
+  return opts as Omit<typeof opts, "initialData">
+}
 
 export const getGuardrailEventChartQueryKey = (options?: Options<GetGuardrailEventChartData>) =>
   createQueryKey("getGuardrailEventChart", options)

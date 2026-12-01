@@ -4,6 +4,7 @@ import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 
 import * as React from "react"
 import type { ColumnDef } from "@tanstack/react-table"
+import { type AdminTableFeatures } from "@/components/admin-data-grid"
 import { MoreHorizontal, Trash2, CircleAlert } from "lucide-react"
 import type { SecretListItem } from "@/lib/gateway/client"
 import { AlertDescription, Alert } from "@/components/ui/alert"
@@ -33,8 +34,8 @@ export function createSecretColumns(
   agentName: string,
   deleteSecretAction: DeleteSecretFormAction,
   canDelete: boolean
-): ColumnDef<SecretListItem>[] {
-  const columns: ColumnDef<SecretListItem>[] = [
+): ColumnDef<AdminTableFeatures, SecretListItem>[] {
+  const columns: ColumnDef<AdminTableFeatures, SecretListItem>[] = [
     {
       accessorKey: "key",
       enableSorting: true,

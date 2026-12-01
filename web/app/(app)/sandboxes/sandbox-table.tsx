@@ -1,10 +1,14 @@
 "use client"
 
 import * as React from "react"
-import { getCoreRowModel, type SortingState, useReactTable } from "@tanstack/react-table"
+import { type SortingState, useTable } from "@tanstack/react-table"
 import type { ResourceSortByQuery, Sandbox, SortOrderQuery } from "@/lib/gateway/client"
 import { createSandboxColumns } from "./sandbox-columns"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+} from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { TokenTablePagination } from "@/components/table-pagination"
 import type { DeleteSandboxFormState } from "@/data/types"
@@ -66,12 +70,10 @@ export function SandboxTable({
     () => createSandboxColumns(basePath, deleteSandboxAction, showOrganization),
     [basePath, deleteSandboxAction, showOrganization]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: sandboxes,
     columns,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
     manualSorting: true,
     onSortingChange,
     state: { sorting },

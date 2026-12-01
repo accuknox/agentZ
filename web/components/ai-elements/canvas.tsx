@@ -20,6 +20,7 @@ export const Canvas = <NodeType extends Node = Node, EdgeType extends Edge = Edg
   <ReactFlow
     deleteKeyCode={null}
     fitView
+    forceColorMode="light"
     panOnDrag
     panOnScroll
     proOptions={reactFlowProOptions}

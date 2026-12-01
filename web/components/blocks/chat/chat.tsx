@@ -386,8 +386,6 @@ function getAssistantUsage(
           reasoningTokens: message.tokens.reasoning,
           textTokens: message.tokens.output,
         },
-        cachedInputTokens: message.tokens.cache.read,
-        reasoningTokens: message.tokens.reasoning,
         totalTokens: total,
       },
     }

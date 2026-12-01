@@ -1,14 +1,14 @@
 "use client"
 
 import { useMemo, useState } from "react"
-import {
-  type CellContext,
-  type ColumnDef,
-  getCoreRowModel,
-  useReactTable,
-} from "@tanstack/react-table"
+import { type CellContext, type ColumnDef, useTable } from "@tanstack/react-table"
 import { AdministrationPageHeader } from "@/components/administration"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { EventsChart } from "@/components/events-chart"
 import { TokenTablePagination } from "@/components/table-pagination"
 import { CodeBlock } from "@/components/ai-elements/code-block"
@@ -53,7 +53,7 @@ export function EventTrailEvents({
   "use no memo"
 
   const [selected, setSelected] = useState<EventTrailEvent>()
-  const columns = useMemo<ColumnDef<EventTrailEvent>[]>(
+  const columns = useMemo<ColumnDef<AdminTableFeatures, EventTrailEvent>[]>(
     () => [
       {
         accessorKey: "created_at",
@@ -110,7 +110,7 @@ export function EventTrailEvents({
             {
               id: "workspace",
               header: "Workspace",
-              cell: ({ row }: CellContext<EventTrailEvent, unknown>) => (
+              cell: ({ row }: CellContext<AdminTableFeatures, EventTrailEvent, unknown>) => (
                 <span
                   className="block truncate"
                   title={row.original.workspace?.name ?? row.original.workspace?.id}
@@ -118,7 +118,7 @@ export function EventTrailEvents({
                   {row.original.workspace?.name ?? row.original.workspace?.id ?? "Organization"}
                 </span>
               ),
-            } satisfies ColumnDef<EventTrailEvent>,
+            } satisfies ColumnDef<AdminTableFeatures, EventTrailEvent>,
           ]
         : []),
       {
@@ -129,12 +129,10 @@ export function EventTrailEvents({
     ],
     [actorImages, workspace]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     columns,
     data: eventTrail.events,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
   })
 
   return (

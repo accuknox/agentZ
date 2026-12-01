@@ -55,8 +55,13 @@ import {
   SheetFooter,
 } from "@/components/ui/sheet"
 import { Checkbox } from "@/components/ui/checkbox"
-import { type ColumnDef, getCoreRowModel, useReactTable } from "@tanstack/react-table"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import {
   DropdownMenu,
@@ -174,7 +179,7 @@ export function Applications({
     { client: Application; operation: "delete" | "rotate" | "disable" } | "delegation"
   >()
 
-  const columns = useMemo<ColumnDef<Application>[]>(
+  const columns = useMemo<ColumnDef<AdminTableFeatures, Application>[]>(
     () => [
       {
         accessorKey: "name",
@@ -321,8 +326,7 @@ export function Applications({
     ],
     [organizationId, pending]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({ columns, data: clients, getCoreRowModel: getCoreRowModel() })
+  const table = useTable({ columns, data: clients, features: adminTableFeatures })
 
   let confirmationTitle = "Disable application?"
   let confirmationDescription =

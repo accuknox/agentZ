@@ -1,9 +1,14 @@
 "use client"
 
 import type { Route } from "next"
-import { type ColumnDef, getCoreRowModel, useReactTable } from "@tanstack/react-table"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
 import { useMemo } from "react"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { Status, statuses } from "@/components/status"
 import { TokenTablePagination } from "@/components/table-pagination"
@@ -35,7 +40,7 @@ export function WorkspaceTable({
   "use no memo"
 
   const root = `/orgs/${orgSlug}`
-  const columns = useMemo<ColumnDef<Workspace>[]>(
+  const columns = useMemo<ColumnDef<AdminTableFeatures, Workspace>[]>(
     () => [
       {
         accessorKey: "name",
@@ -72,12 +77,10 @@ export function WorkspaceTable({
     ],
     [orgSlug]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     columns,
     data: workspaces,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
   })
 
   return (

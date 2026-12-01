@@ -2,7 +2,7 @@
 
 import type { Route } from "next"
 import { useQuery } from "@tanstack/react-query"
-import { getCoreRowModel, type SortingState, useReactTable } from "@tanstack/react-table"
+import { type SortingState, useTable } from "@tanstack/react-table"
 import type {
   Agent,
   ResourceSortByQuery,
@@ -11,7 +11,11 @@ import type {
   SortOrderQuery,
 } from "@/lib/gateway/client"
 import { agentColumns, AgentTableContext } from "@/app/agent-columns"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+} from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { watchAgentsQueryOptions } from "@/components/agent-readiness"
 import { TokenTablePagination } from "@/components/table-pagination"
@@ -81,13 +85,11 @@ export function AgentTable({
   })
   const rows = query.data ?? agents
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: rows,
     columns: agentColumns,
     getRowId: (agent) => agent.name,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
     manualSorting: true,
     onSortingChange,
     state: {

@@ -6,6 +6,7 @@ import Link from "next/link"
 import type { Route } from "next"
 import * as React from "react"
 import type { ColumnDef } from "@tanstack/react-table"
+import { type AdminTableFeatures } from "@/components/admin-data-grid"
 import { MoreHorizontal, Pencil, Trash2, CircleAlert } from "lucide-react"
 import type { Sandbox } from "@/lib/gateway/client"
 import { AlertDescription, Alert } from "@/components/ui/alert"
@@ -41,7 +42,7 @@ export function createSandboxColumns(
   basePath: string,
   deleteSandboxAction: DeleteSandboxAction,
   showOrganization: boolean
-): ColumnDef<Sandbox>[] {
+): ColumnDef<AdminTableFeatures, Sandbox>[] {
   return [
     {
       accessorKey: "name",

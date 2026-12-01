@@ -5,6 +5,7 @@ import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 import * as React from "react"
 import { RelativeDateTime } from "@/components/ui/table"
 import type { ColumnDef } from "@tanstack/react-table"
+import { type AdminTableFeatures } from "@/components/admin-data-grid"
 import { Eye, MoreHorizontal, Trash2, CircleAlert } from "lucide-react"
 import type { McpConnectionSummary } from "@/lib/gateway/client"
 import { AlertDescription, Alert } from "@/components/ui/alert"
@@ -40,7 +41,7 @@ export function createMcpColumns(actions: {
     state: DeleteMcpFormState,
     formData: FormData
   ) => Promise<DeleteMcpFormState>
-}): ColumnDef<McpConnectionSummary>[] {
+}): ColumnDef<AdminTableFeatures, McpConnectionSummary>[] {
   return [
     {
       accessorKey: "name",

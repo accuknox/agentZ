@@ -8,7 +8,7 @@ import { useSearchParams } from "next/navigation"
 import type { UrlObject } from "node:url"
 import { queryOptions, useQuery } from "@tanstack/react-query"
 import type { ColumnDef, SortingState } from "@tanstack/react-table"
-import { getCoreRowModel, useReactTable } from "@tanstack/react-table"
+import { useTable } from "@tanstack/react-table"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { defineStepper } from "@stepperize/react"
 import {
@@ -37,7 +37,12 @@ import { toast } from "sonner"
 import { Controller, useForm, useWatch } from "react-hook-form"
 import { formatCompactNumber } from "@/lib/format"
 import { WizardShell } from "@/components/blocks/wizard/shell"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { TablePagination } from "@/components/table-pagination"
 import {
   Accordion,
@@ -411,7 +416,7 @@ const steps = [
   },
 ] as const
 
-const { Stepper } = defineStepper(...steps)
+const { Stepper } = defineStepper(steps)
 
 function IdentityForm({
   defaultValues,
@@ -551,7 +556,7 @@ function createMcpSelectionColumns({
   selectedReferences: ReadonlySet<string>
   onExpandedChange: (reference: string) => void
   onSelectedChange: (connection: McpConnectionSummary, checked: boolean) => void
-}): ColumnDef<McpConnectionSummary>[] {
+}): ColumnDef<AdminTableFeatures, McpConnectionSummary>[] {
   return [
     {
       accessorKey: "name",
@@ -638,7 +643,7 @@ function createSkillSelectionColumns({
 }: {
   selectedReferences: ReadonlySet<string>
   onSelectedChange: (skill: Skill, checked: boolean) => void
-}): ColumnDef<Skill>[] {
+}): ColumnDef<AdminTableFeatures, Skill>[] {
   return [
     {
       accessorKey: "name",
@@ -1023,12 +1028,10 @@ function McpStep({
     [expandedReferenceSet, selectedReferences, setSelected, toggleExpandedReference]
   )
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: page.rows,
     columns,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
     manualSorting: true,
     onSortingChange,
     state: { sorting },
@@ -1195,12 +1198,10 @@ function SkillsStep({
     [selectedReferences, setSelected]
   )
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: page.rows,
     columns,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
     manualSorting: true,
     onSortingChange,
     state: { sorting },
@@ -2217,52 +2218,39 @@ export function SandboxWizard({
   const [direction, setDirection] = useState(1)
   const pendingNavigationRef = useRef<NavigationRequest | undefined>(undefined)
   const initialIdentity = { name: initialName }
+  const [data, setData] = useState<SandboxWizardData>({
+    identity: initialName ? initialIdentity : undefined,
+    packages: initialPackages,
+    mcps: initialMcpConnectionRefs,
+    skills: initialSkills,
+    inference: initialInference,
+    guardrails: initialGuardrails,
+    allowedHosts: { allowedHosts: initialAllowedHosts, draft: "" },
+  })
 
   return (
-    <Stepper.Root
-      className="flex min-h-0 w-full flex-1"
-      initialMetadata={{
-        identity: initialName ? initialIdentity : undefined,
-        packages: initialPackages,
-        mcps: initialMcpConnectionRefs,
-        skills: initialSkills,
-        models: initialInference ?? null,
-        guardrails: initialGuardrails,
-        allowedHosts: {
-          allowedHosts: initialAllowedHosts,
-          draft: "",
-        } satisfies AllowedHostsDraft,
-      }}
-      orientation="horizontal"
-    >
-      {({ stepper }) => {
-        const data: SandboxWizardData = {
-          guardrails: stepper.metadata.get<GuardrailAssignment>("guardrails") ?? initialGuardrails,
-          identity: stepper.metadata.get<SandboxIdentity>("identity") ?? undefined,
-          packages: stepper.metadata.get<string[]>("packages") ?? undefined,
-          mcps: stepper.metadata.get<SelectedMcpConnectionRef[]>("mcps") ?? undefined,
-          skills: stepper.metadata.get<ResourceReference[]>("skills") ?? undefined,
-          inference: stepper.metadata.get<SandboxInference>("models") ?? undefined,
-          allowedHosts: stepper.metadata.get<AllowedHostsDraft>("allowedHosts") ?? undefined,
-        }
-        const currentIndex = stepper.state.current.index
-        const currentStepId = stepper.state.current.data.id
+    <Stepper.Root className="flex min-h-0 w-full flex-1" orientation="horizontal">
+      {(stepper) => {
+        const currentIndex = stepper.index
+        const currentStepId = stepper.current.id
 
         const completeNavigation = (request?: NavigationRequest) => {
           if (!request) {
             setDirection(1)
-            stepper.navigation.next()
+            void stepper.next()
             return
           }
 
           if (request.kind === "prev") {
+            const previous = steps[currentIndex - 1]
+            if (!previous) return
             setDirection(-1)
-            stepper.navigation.prev()
+            void stepper.goTo(previous.id)
             return
           }
 
           setDirection(request.index >= currentIndex ? 1 : -1)
-          stepper.navigation.goTo(request.step)
+          void stepper.goTo(request.step)
         }
 
         const requestNavigation = (request: NavigationRequest) => {
@@ -2314,7 +2302,7 @@ export function SandboxWizard({
               requestNavigation({ kind: "step", step: step.id, index })
             }}
           >
-            {stepper.flow.switch({
+            {stepper.match({
               identity: () => (
                 <IdentityForm
                   defaultValues={data.identity ?? initialIdentity}
@@ -2323,7 +2311,7 @@ export function SandboxWizard({
                     pendingNavigationRef.current = undefined
                   }}
                   onNext={(identity) => {
-                    stepper.metadata.set("identity", identity)
+                    setData((current) => ({ ...current, identity }))
                     completeNavigation(pendingNavigationRef.current)
                     pendingNavigationRef.current = undefined
                   }}
@@ -2338,7 +2326,7 @@ export function SandboxWizard({
                   }}
                   onPrev={() => requestNavigation({ kind: "prev" })}
                   onNext={(packages) => {
-                    stepper.metadata.set("packages", packages)
+                    setData((current) => ({ ...current, packages }))
                     completeNavigation(pendingNavigationRef.current)
                     pendingNavigationRef.current = undefined
                   }}
@@ -2355,7 +2343,7 @@ export function SandboxWizard({
                   }}
                   onPrev={() => requestNavigation({ kind: "prev" })}
                   onNext={(mcpConnectionRefs) => {
-                    stepper.metadata.set("mcps", mcpConnectionRefs)
+                    setData((current) => ({ ...current, mcps: mcpConnectionRefs }))
                     completeNavigation(pendingNavigationRef.current)
                     pendingNavigationRef.current = undefined
                   }}
@@ -2372,7 +2360,7 @@ export function SandboxWizard({
                   }}
                   onPrev={() => requestNavigation({ kind: "prev" })}
                   onNext={(skills) => {
-                    stepper.metadata.set("skills", skills)
+                    setData((current) => ({ ...current, skills }))
                     completeNavigation(pendingNavigationRef.current)
                     pendingNavigationRef.current = undefined
                   }}
@@ -2389,7 +2377,7 @@ export function SandboxWizard({
                     pendingNavigationRef.current = undefined
                   }}
                   onChangeAction={(inference) => {
-                    stepper.metadata.set("models", inference ?? null)
+                    setData((current) => ({ ...current, inference }))
                   }}
                   onPrev={() => requestNavigation({ kind: "prev" })}
                   onNext={() => {
@@ -2412,7 +2400,7 @@ export function SandboxWizard({
                     assignment={data.guardrails ?? initialGuardrails}
                     policies={guardrailPolicies}
                     settings={guardrailSettings}
-                    onChange={(assignment) => stepper.metadata.set("guardrails", assignment)}
+                    onChange={(guardrails) => setData((current) => ({ ...current, guardrails }))}
                   />
                   <StepActions>
                     <Button
@@ -2445,7 +2433,7 @@ export function SandboxWizard({
                     scope={scope}
                     secretHostSuggestions={secretHostSuggestions}
                     onAllowedHostsChangeAction={(nextData) => {
-                      stepper.metadata.set("allowedHosts", nextData)
+                      setData((current) => ({ ...current, allowedHosts: nextData }))
                     }}
                     onPrev={() => requestNavigation({ kind: "prev" })}
                   />

@@ -66,7 +66,7 @@ type DagrePositionedNode = DagreNodeLabel & { x: number; y: number }
 
 const fallbackNodeWidth = 184
 const fallbackNodeHeight = 128
-const fitViewPadding = 0.12
+const fitViewPadding = "5.4%"
 const nodeMarginX = 20
 const nodeMarginY = 20
 const nodeSep = 52

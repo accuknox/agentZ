@@ -44,7 +44,7 @@
             };
             subPackages = [ "cmd/agentz" ];
             ldflags = [ "-s" "-w" ];
-            vendorHash = "sha256-15QJA1V+ZSsRpzwqnTJyZFqH37lcpGAU4lkxma2QfBE=";
+            vendorHash = "sha256-q423KPJFUgG9h9Og/P0O1Y/CJtQqz62nv5YiVWorWow=";
           };
           nodeModules = pkgs.stdenvNoCC.mkDerivation {
             pname = "opencode-config-node_modules";
@@ -78,8 +78,8 @@
             # Optional native packages differ by platform; sharing a hash
             # would let an Arm build reuse x64 node_modules from the cache.
             outputHash = {
-              x86_64-linux = "sha256-xOZXlc+f8wHBEpwhBCP81+8Bxny0hEWwTqOZNVBQSmQ=";
-              aarch64-linux = "sha256-0lYrEDS9S8aFto1Wodu+fTP7tUeTo4eUc3t8ShkCK+4=";
+              x86_64-linux = "sha256-Zuls5PNn+6qKz3Ie72J9SrzlVkCvovvPFjjEkSXF+Aw=";
+              aarch64-linux = "sha256-lzUmDhBoFVrSuntORS1DxP6yft6ASR5vZZEk1Muvjpk=";
             }.${system};
           };
           cfg = pkgs.runCommand "opencode-config" { } ''

@@ -1,16 +1,16 @@
 "use client"
 
 import * as React from "react"
-import {
-  getCoreRowModel,
-  type ColumnDef,
-  type SortingState,
-  useReactTable,
-} from "@tanstack/react-table"
+import { type ColumnDef, type SortingState, useTable } from "@tanstack/react-table"
 import { Download, MoreHorizontal, Pencil, Trash2, CircleAlert } from "lucide-react"
 import { useServerSorting, useTokenPagination } from "@/lib/use-token-pagination"
 import { AgentGettingReady } from "@/components/agent-readiness"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { TablePagination } from "@/components/table-pagination"
 import { Button } from "@/components/ui/button"
 import { UserAvatar } from "@/components/ui/avatar"
@@ -134,15 +134,13 @@ export function SkillTable({
 
   const rows = disabled || loading || error ? [] : data
   const rowSelection = React.useMemo(
-    () => Object.fromEntries(Array.from(selected, (key) => [key, true])),
+    () => Object.fromEntries<true>(Array.from(selected, (key) => [key, true])),
     [selected]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: rows,
     columns,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
     getRowId: (row) => row.key,
     manualSorting: true,
     onSortingChange,
@@ -216,8 +214,8 @@ function createSkillColumns({
   onDelete: (key: string) => void
   onEdit: (skill: ImmutableSkill) => void
   onExport: (key: string) => void
-}): ColumnDef<Skill>[] {
-  const columns: ColumnDef<Skill>[] = [
+}): ColumnDef<AdminTableFeatures, Skill>[] {
+  const columns: ColumnDef<AdminTableFeatures, Skill>[] = [
     {
       id: "select",
       header: ({ table }) => {

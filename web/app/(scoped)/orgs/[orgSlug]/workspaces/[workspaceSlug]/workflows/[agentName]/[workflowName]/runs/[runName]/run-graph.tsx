@@ -298,7 +298,7 @@ export default function RunGraph({
           nodes: focus ? [{ id: focus }] : undefined,
           minZoom: 0.6,
           maxZoom: 1,
-          padding: 0.1,
+          padding: "4.5%",
         }}
         defaultEdgeOptions={{ style: { stroke: "var(--muted-foreground)", strokeOpacity: 0.5 } }}
         onNodeClick={(_, node) => {
@@ -334,7 +334,7 @@ function FollowFrontier({ frontier }: { frontier: string }) {
         duration: reduced ? 0 : 200,
         minZoom: 0.6,
         maxZoom: 1,
-        padding: 0.1,
+        padding: "4.5%",
       })
     })
     return () => cancelAnimationFrame(frame)

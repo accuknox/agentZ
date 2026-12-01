@@ -1,9 +1,13 @@
 "use client"
 
 import { CircleAlert } from "lucide-react"
-import { getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table"
+import { useTable, type ColumnDef } from "@tanstack/react-table"
 import type { GuardrailAssignment, GuardrailPolicy, GuardrailSettings } from "@/lib/gateway/client"
-import { AdminDataGrid } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { Alert, AlertAction, AlertDescription } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Switch } from "@/components/ui/switch"
@@ -28,7 +32,7 @@ export function GuardrailSelection({
   const missingRequired = settings.mandatoryPolicies.filter(
     (name) => !policies.some((policy) => policy.scope === "Organisation" && policy.name === name)
   )
-  const columns: ColumnDef<GuardrailPolicy>[] = [
+  const columns: ColumnDef<AdminTableFeatures, GuardrailPolicy>[] = [
     {
       accessorKey: "displayName",
       header: "Name",
@@ -78,8 +82,7 @@ export function GuardrailSelection({
     },
   ]
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({ data: policies, columns, getCoreRowModel: getCoreRowModel() })
+  const table = useTable({ data: policies, columns, features: adminTableFeatures })
 
   return (
     <div className="flex min-w-0 flex-col gap-4">

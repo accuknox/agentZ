@@ -7,7 +7,7 @@ import { toast } from "sonner"
 import type { Route } from "next"
 import Link from "next/link"
 import { useRouter } from "@bprogress/next/app"
-import { getCoreRowModel, type ColumnDef, useReactTable } from "@tanstack/react-table"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
 import {
   experimental_streamedQuery as streamedQuery,
   queryOptions,
@@ -38,7 +38,12 @@ import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { follow } from "@/lib/stream"
 import { workflowRunPath } from "@/lib/workflow-routes"
 import { TokenTablePagination } from "@/components/table-pagination"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { useTokenPagination } from "@/lib/use-token-pagination"
 import { Status, statuses } from "@/components/status"
 import { AlertDescription, Alert } from "@/components/ui/alert"
@@ -188,7 +193,7 @@ export function RunsTable({
     pageTokenKey: "page_token",
     tokenStackKey: "token_stack",
   })
-  const columns = React.useMemo<ColumnDef<WorkflowRunSummary>[]>(
+  const columns = React.useMemo<ColumnDef<AdminTableFeatures, WorkflowRunSummary>[]>(
     () => [
       {
         id: "name",
@@ -275,12 +280,10 @@ export function RunsTable({
     ]
   )
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: visible,
     columns,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
   })
 
   return (

@@ -16,7 +16,7 @@ import (
 	"strings"
 	"time"
 
-	"github.com/cenkalti/backoff/v5"
+	"github.com/cenkalti/backoff/v7"
 	"github.com/cli/browser"
 	"github.com/gofrs/flock"
 	"github.com/golang-jwt/jwt/v5"

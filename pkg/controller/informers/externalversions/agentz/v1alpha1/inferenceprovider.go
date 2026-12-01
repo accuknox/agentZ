@@ -33,11 +33,39 @@ import (
 )
 
 // InferenceProviderInformer provides access to a shared informer and lister for
-// InferenceProviders.
+// InferenceProviders. Prefer using the type-safe variant (see [TypedInferenceProviderInformer]).
 type InferenceProviderInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() agentzv1alpha1.InferenceProviderLister
 }
+
+// TypedInferenceProviderInformer provides access to a shared informer and lister for
+// InferenceProviders, including the type-safe TypedInformer variant.
+// It is a superset of InferenceProviderInformer.
+type TypedInferenceProviderInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() InferenceProviderIndexInformer
+	Lister() agentzv1alpha1.InferenceProviderLister
+}
+
+// InferenceProviderIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type InferenceProviderIndexInformer cache.TypedSharedIndexInformer[*apisagentzv1alpha1.InferenceProvider]
+
+// InferenceProviderHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for InferenceProvider.
+type InferenceProviderHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*apisagentzv1alpha1.InferenceProvider]
+
+// InferenceProviderDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for InferenceProvider.
+type InferenceProviderDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*apisagentzv1alpha1.InferenceProvider]
+
+// InferenceProviderFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for InferenceProvider.
+type InferenceProviderFilteringHandler = cache.TypedFilteringResourceEventHandler[*apisagentzv1alpha1.InferenceProvider]
+
+// InferenceProviderIndexers is a specialization of [cache.TypedIndexers] for InferenceProvider.
+type InferenceProviderIndexers = cache.TypedIndexers[*apisagentzv1alpha1.InferenceProvider]
+
+// DeletedInferenceProvider is a specialization of [cache.DeletedObject] for InferenceProvider.
+type DeletedInferenceProvider = cache.DeletedObject[*apisagentzv1alpha1.InferenceProvider]
 
 type inferenceProviderInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -48,25 +76,49 @@ type inferenceProviderInformer struct {
 // NewInferenceProviderInformer constructs a new informer for InferenceProvider type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedInferenceProviderInformer]).
 func NewInferenceProviderInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
 	return NewInferenceProviderInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedInferenceProviderInformer constructs a new informer for InferenceProvider type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedInferenceProviderInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers InferenceProviderIndexers) InferenceProviderIndexInformer {
+	return NewTypedInferenceProviderInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredInferenceProviderInformer constructs a new informer for InferenceProvider type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredInferenceProviderInformer]).
 func NewFilteredInferenceProviderInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return NewInferenceProviderInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+	return NewTypedInferenceProviderInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredInferenceProviderInformer constructs a new informer for InferenceProvider type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredInferenceProviderInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers InferenceProviderIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) InferenceProviderIndexInformer {
+	return NewTypedInferenceProviderInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
 }
 
 // NewInferenceProviderInformerWithOptions constructs a new informer for InferenceProvider type with additional options.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedInferenceProviderInformerWithOptions]).
 func NewInferenceProviderInformerWithOptions(client versioned.Interface, namespace string, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedInferenceProviderInformerWithOptions(client, namespace, options)
+}
+
+// NewTypedInferenceProviderInformerWithOptions constructs a new informer for InferenceProvider type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedInferenceProviderInformerWithOptions(client versioned.Interface, namespace string, options internalinterfaces.InformerOptions) InferenceProviderIndexInformer {
 	gvr := schema.GroupVersionResource{Group: "agentz", Version: "v1alpha1", Resource: "inferenceproviders"}
 	identifier := options.InformerName.WithResource(gvr)
 	tweakListOptions := options.TweakListOptions
-	return cache.NewSharedIndexInformerWithOptions(
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.InferenceProvider](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
 			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
@@ -99,17 +151,57 @@ func NewInferenceProviderInformerWithOptions(client versioned.Interface, namespa
 			Indexers:     options.Indexers,
 			Identifier:   identifier,
 		},
-	)
+	))
 }
 
 func (f *inferenceProviderInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewInferenceProviderInformerWithOptions(client, f.namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
+	return NewTypedInferenceProviderInformerWithOptions(client, f.namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *inferenceProviderInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apisagentzv1alpha1.InferenceProvider{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *inferenceProviderInformer) TypedInformer() InferenceProviderIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.InferenceProvider](f.factory.InformerFor(&apisagentzv1alpha1.InferenceProvider{}, f.defaultInformer))
 }
 
 func (f *inferenceProviderInformer) Lister() agentzv1alpha1.InferenceProviderLister {
 	return agentzv1alpha1.NewInferenceProviderLister(f.Informer().GetIndexer())
+}
+
+// ToTypedInferenceProviderInformer converts an untyped informer into a TypedInferenceProviderInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *InferenceProvider. If that is not the case, calling type-safe methods of the returned
+// TypedInferenceProviderInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedInferenceProviderInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedInferenceProviderInformer(informer InferenceProviderInformer) TypedInferenceProviderInformer {
+	if informer, ok := informer.(TypedInferenceProviderInformer); ok {
+		return informer
+	}
+	return &inferenceProviderTypedInformerAdapter{informer}
+}
+
+type inferenceProviderTypedInformerAdapter struct {
+	InferenceProviderInformer
+}
+
+func (a *inferenceProviderTypedInformerAdapter) TypedInformer() InferenceProviderIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.InferenceProvider](a.Informer())
+}
+
+// ToInferenceProviderIndexInformer converts an untyped informer into a InferenceProviderIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *InferenceProvider. If that is not the case, calling type-safe methods of the returned
+// InferenceProviderIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a InferenceProviderIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToInferenceProviderIndexInformer(informer cache.SharedIndexInformer) InferenceProviderIndexInformer {
+	if informer, ok := informer.(InferenceProviderIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.InferenceProvider](informer)
 }

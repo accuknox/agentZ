@@ -7,12 +7,7 @@ import * as React from "react"
 import type { Route } from "next"
 import { toast } from "sonner"
 import { useRouter } from "@bprogress/next/app"
-import {
-  getCoreRowModel,
-  type ColumnDef,
-  type SortingState,
-  useReactTable,
-} from "@tanstack/react-table"
+import { type ColumnDef, type SortingState, useTable } from "@tanstack/react-table"
 import { MoreHorizontal, Pencil, Play, Trash2, CircleAlert } from "lucide-react"
 import type {
   SortOrderQuery,
@@ -21,7 +16,12 @@ import type {
   WorkflowSummary,
 } from "@/lib/gateway/client"
 import { TokenTablePagination } from "@/components/table-pagination"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { AlertDescription, Alert } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
@@ -121,7 +121,7 @@ export function ScheduleTriggersTable({
     tokenStackKey: "token_stack",
   })
 
-  const columns = React.useMemo<ColumnDef<WorkflowSchedule>[]>(
+  const columns = React.useMemo<ColumnDef<AdminTableFeatures, WorkflowSchedule>[]>(
     () =>
       createColumns(
         agentName,
@@ -141,12 +141,10 @@ export function ScheduleTriggersTable({
     ]
   )
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: workflowSchedules,
     columns,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
     manualSorting: true,
     onSortingChange,
     state: { sorting, columnVisibility: { workflow_name: !scoped } },
@@ -197,7 +195,7 @@ function createColumns(
     state: UpdateWorkflowScheduleFormState,
     formData: FormData
   ) => Promise<UpdateWorkflowScheduleFormState>
-): ColumnDef<WorkflowSchedule>[] {
+): ColumnDef<AdminTableFeatures, WorkflowSchedule>[] {
   return [
     {
       accessorKey: "name",

@@ -2,7 +2,7 @@
 
 import { useEffect, useState, useTransition, type ReactNode } from "react"
 import { useRouter, useSelectedLayoutSegments } from "next/navigation"
-import { createColumnHelper, getCoreRowModel, useReactTable } from "@tanstack/react-table"
+import { createColumnHelper, useTable } from "@tanstack/react-table"
 import {
   Eye,
   LockKeyhole,
@@ -26,7 +26,11 @@ import {
   deleteGuardrailPolicyAction,
   type GuardrailActionScope,
 } from "@/data/guardrail.actions"
-import { AdminDataGrid } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
@@ -51,8 +55,8 @@ import { Status, statuses } from "@/components/status"
 import { ConnectionSheet } from "./connection-sheet"
 import { GuardrailProviderIcon, guardrailProviderLabels } from "./provider-shared"
 
-const policyColumn = createColumnHelper<GuardrailPolicy>()
-const connectionColumn = createColumnHelper<GuardrailConnection>()
+const policyColumn = createColumnHelper<AdminTableFeatures, GuardrailPolicy>()
+const connectionColumn = createColumnHelper<AdminTableFeatures, GuardrailConnection>()
 
 type NewGuardrailPolicyButtonProps = {
   scope: GuardrailActionScope
@@ -132,11 +136,10 @@ export function GuardrailPolicyList(props: GuardrailPolicyListProps) {
 
   const [editing, setEditing] = useState<GuardrailPolicy>()
   const [deleting, setDeleting] = useState<GuardrailPolicy>()
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: policies,
-    getCoreRowModel: getCoreRowModel(),
-    columns: [
+    features: adminTableFeatures,
+    columns: policyColumn.columns([
       policyColumn.accessor("displayName", {
         header: "Name",
         cell: ({ row }) => (
@@ -222,7 +225,7 @@ export function GuardrailPolicyList(props: GuardrailPolicyListProps) {
           </div>
         ),
       }),
-    ],
+    ]),
   })
   return (
     <>
@@ -281,11 +284,10 @@ export function GuardrailConnectionList(props: GuardrailConnectionListProps) {
 
   const [editing, setEditing] = useState<GuardrailConnection>()
   const [deleting, setDeleting] = useState<GuardrailConnection>()
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: connections,
-    getCoreRowModel: getCoreRowModel(),
-    columns: [
+    features: adminTableFeatures,
+    columns: connectionColumn.columns([
       connectionColumn.accessor("displayName", {
         header: "Name",
         cell: ({ row }) => (
@@ -360,7 +362,7 @@ export function GuardrailConnectionList(props: GuardrailConnectionListProps) {
           </div>
         ),
       }),
-    ],
+    ]),
   })
   return (
     <>

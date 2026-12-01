@@ -19,7 +19,7 @@ import {
   Panel,
   Position,
   useReactFlow,
-  useStore,
+  useViewportStore,
   type Edge as FlowEdge,
   type EdgeTypes,
   type Node as FlowNode,
@@ -110,8 +110,8 @@ export default function Workflow({ workflow }: { workflow: WorkflowDefinition })
 
 /** Fits a graph that stays readable; otherwise opens at readable zoom on its entry. */
 function InitialViewport({ layout, onPositioned }: { layout: Layout; onPositioned: () => void }) {
-  const width = useStore((state) => state.width)
-  const height = useStore((state) => state.height)
+  const width = useViewportStore((state) => state.width)
+  const height = useViewportStore((state) => state.height)
   const { setViewport } = useReactFlow()
   const done = React.useRef(false)
 

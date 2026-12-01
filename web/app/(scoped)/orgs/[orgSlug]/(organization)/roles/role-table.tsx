@@ -1,10 +1,15 @@
 "use client"
 
 import type { Route } from "next"
-import { type ColumnDef, getCoreRowModel, useReactTable } from "@tanstack/react-table"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
 import { useMemo } from "react"
 import { Badge } from "@/components/ui/badge"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { AdministrationState, ScopeBadge } from "@/components/administration"
 import { TokenTablePagination } from "@/components/table-pagination"
 import type { OrganizationRoleSummary } from "@/data/roles"
@@ -39,7 +44,7 @@ export function RoleTable({
   const root = workspaceSlug
     ? `/orgs/${orgSlug}/workspaces/${workspaceSlug}/roles`
     : `/orgs/${orgSlug}/roles`
-  const columns = useMemo<ColumnDef<OrganizationRoleSummary>[]>(
+  const columns = useMemo<ColumnDef<AdminTableFeatures, OrganizationRoleSummary>[]>(
     () => [
       {
         accessorKey: "name",
@@ -56,7 +61,7 @@ export function RoleTable({
               id: "scope",
               header: "Scope",
               cell: () => <ScopeBadge scope="Workspace" />,
-            } satisfies ColumnDef<OrganizationRoleSummary>,
+            } satisfies ColumnDef<AdminTableFeatures, OrganizationRoleSummary>,
           ]
         : []),
       {
@@ -105,18 +110,16 @@ export function RoleTable({
                   roleId={row.original.id}
                 />
               ),
-            } satisfies ColumnDef<OrganizationRoleSummary>,
+            } satisfies ColumnDef<AdminTableFeatures, OrganizationRoleSummary>,
           ]
         : []),
     ],
     [orgSlug, workspaceSlug]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     columns,
     data: roles,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
   })
 
   return (

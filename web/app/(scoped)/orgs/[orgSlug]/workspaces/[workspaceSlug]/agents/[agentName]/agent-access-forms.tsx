@@ -14,7 +14,7 @@ import {
   UserRound,
   UsersRound,
 } from "lucide-react"
-import { type ColumnDef, getCoreRowModel, useReactTable } from "@tanstack/react-table"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
 import {
   deleteAgentShareFormAction,
   transferAgentOwnerFormAction,
@@ -26,7 +26,12 @@ import {
 import type { AgentShareRow, AgentShareTarget } from "@/data/agent.queries"
 import type { AgentShareCapability } from "@/lib/gateway/client"
 import { AccessSourceChip } from "@/components/administration"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { TokenTablePagination } from "@/components/table-pagination"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Avatar, AvatarFallback, AvatarImage, UserIdentity } from "@/components/ui/avatar"
@@ -422,7 +427,7 @@ export function AgentSharesTable({
 }) {
   "use no memo"
 
-  const columns = useMemo<ColumnDef<AgentShareRow>[]>(
+  const columns = useMemo<ColumnDef<AdminTableFeatures, AgentShareRow>[]>(
     () => [
       {
         accessorKey: "target_label",
@@ -504,12 +509,10 @@ export function AgentSharesTable({
     ],
     [actionScope, agentName, teams, users]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     columns,
     data: shares,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
   })
 
   return (

@@ -5,6 +5,7 @@ import { AgentAvatar } from "@/components/interior/agent-presence"
 
 import * as React from "react"
 import type { CellContext, ColumnDef } from "@tanstack/react-table"
+import { type AdminTableFeatures } from "@/components/admin-data-grid"
 import Link from "next/link"
 import { MoreHorizontal, Pencil, Settings, Trash2, CircleAlert } from "lucide-react"
 import type { Agent, Sandbox, Skill } from "@/lib/gateway/client"
@@ -49,7 +50,7 @@ export const AgentTableContext = React.createContext<{
 } | null>(null)
 
 // Stable cell components preserve open dialogs when server data refreshes.
-export const agentColumns: ColumnDef<Agent>[] = [
+export const agentColumns: ColumnDef<AdminTableFeatures, Agent>[] = [
   {
     accessorKey: "name",
     enableSorting: true,
@@ -89,7 +90,7 @@ export const agentColumns: ColumnDef<Agent>[] = [
   { id: "actions", cell: AgentActions },
 ]
 
-function AgentActions({ row }: CellContext<Agent, unknown>) {
+function AgentActions({ row }: CellContext<AdminTableFeatures, Agent, unknown>) {
   const context = React.useContext(AgentTableContext)
   if (!context) throw new Error("AgentTableContext is missing")
   const {

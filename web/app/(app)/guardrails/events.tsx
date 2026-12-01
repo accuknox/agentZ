@@ -2,7 +2,7 @@
 
 import { useSearchParams } from "next/navigation"
 import { queryOptions, useQuery } from "@tanstack/react-query"
-import { createColumnHelper, getCoreRowModel, useReactTable } from "@tanstack/react-table"
+import { createColumnHelper, useTable } from "@tanstack/react-table"
 import {
   BrickWallShield,
   MessagesSquare,
@@ -19,7 +19,11 @@ import type {
 import { getGuardrailEvent } from "@/lib/gateway/client"
 import { getGuardrailEventOptions } from "@/lib/gateway/client/@tanstack/react-query.gen"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
-import { AdminDataGrid } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { LensSourceIcon } from "@/components/lens-source-options"
 import { AgentIcon } from "@/components/agent-readiness"
 import { AdministrationState } from "@/components/administration"
@@ -32,7 +36,7 @@ import { GuardrailEventDetail, GuardrailEventSkeleton } from "./guardrail-event-
 import { contentScopes, detectorProviders, detectors, verdicts } from "./event-shared"
 import { GuardrailProviderIcon } from "./provider-shared"
 
-const column = createColumnHelper<GuardrailEvent>()
+const column = createColumnHelper<AdminTableFeatures, GuardrailEvent>()
 
 type GuardrailEventsProps = {
   data: ListGuardrailEventsResponse
@@ -76,11 +80,10 @@ export function GuardrailEvents({ data, apps, basePath, workspaceId }: Guardrail
     else window.history.replaceState(null, "", url)
   }
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table manages its own row model.
-  const table = useReactTable({
+  const table = useTable({
     data: data.events,
-    getCoreRowModel: getCoreRowModel(),
-    columns: [
+    features: adminTableFeatures,
+    columns: column.columns([
       column.accessor("occurred_at", {
         header: "Time",
         cell: ({ row, getValue }) => (
@@ -181,7 +184,7 @@ export function GuardrailEvents({ data, apps, basePath, workspaceId }: Guardrail
           )
         },
       }),
-    ],
+    ]),
   })
 
   return (

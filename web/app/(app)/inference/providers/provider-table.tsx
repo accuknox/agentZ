@@ -8,11 +8,16 @@ import {
   queryOptions,
   useQuery,
 } from "@tanstack/react-query"
-import { getCoreRowModel, type ColumnDef, useReactTable } from "@tanstack/react-table"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
 import { CircleAlert, MoreHorizontal, Pencil, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { AlertDescription, AlertTitle, Alert } from "@/components/ui/alert"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -122,7 +127,7 @@ export function InferenceProviderTable({
 
   const watched = useQuery(watchProvidersQueryOptions(providers, scope)).data ?? providers
   const [editing, setEditing] = React.useState<InferenceProvider>()
-  const columns = React.useMemo<ColumnDef<InferenceProvider>[]>(
+  const columns = React.useMemo<ColumnDef<AdminTableFeatures, InferenceProvider>[]>(
     () => [
       {
         accessorKey: "display_name",
@@ -186,12 +191,10 @@ export function InferenceProviderTable({
     [scope]
   )
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: watched,
     columns,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
   })
 
   return (

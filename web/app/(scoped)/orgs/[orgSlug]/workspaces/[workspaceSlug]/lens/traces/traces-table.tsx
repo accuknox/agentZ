@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { useSearchParams } from "next/navigation"
-import { getCoreRowModel, type ColumnDef, useReactTable } from "@tanstack/react-table"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
 import {
   Brain,
   CircleAlert,
@@ -41,7 +41,12 @@ import type {
 import { Badge } from "@/components/ui/badge"
 import { EmptyValue, RelativeDateTime } from "@/components/ui/table"
 import { Alert, AlertDescription } from "@/components/ui/alert"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { RequestError } from "@/components/request-error"
 import { TablePagination, TokenTablePagination } from "@/components/table-pagination"
 import { Progress } from "@/components/interior/progress-bar"
@@ -128,7 +133,7 @@ export function TracesTable({
     }
   }, [initialTrace, workspaceId, startTransition])
 
-  const columns = React.useMemo<ColumnDef<TraceListItem>[]>(
+  const columns = React.useMemo<ColumnDef<AdminTableFeatures, TraceListItem>[]>(
     () => [
       {
         id: "trace",
@@ -225,12 +230,10 @@ export function TracesTable({
     [copilotStudio]
   )
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: data?.traces ?? [],
     columns,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
     state: {
       columnVisibility: {
         duration: !copilotStudio,

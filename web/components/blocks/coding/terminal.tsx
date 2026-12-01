@@ -468,10 +468,7 @@ function TerminalSession({
       const client = await createAgentOpencodeClient(agentName, workspaceId, directory)
       if (signal.aborted) return
       const [{ data: ticket }, base, token] = await Promise.all([
-        client.pty.connect.token(
-          { ptyID, "x-opencode-ticket": "1" },
-          { signal }
-        ),
+        client.pty.connect.token({ ptyID, "x-opencode-ticket": "1" }, { signal }),
         getGatewayBaseURL(),
         getGatewayToken(workspaceId),
       ])
@@ -507,10 +504,7 @@ function TerminalSession({
         if (container.clientWidth === 0 || container.clientHeight === 0) return
         fit.fit()
         void client.pty
-          .update(
-            { ptyID, size: { rows: terminal.rows, cols: terminal.cols } },
-            { signal }
-          )
+          .update({ ptyID, size: { rows: terminal.rows, cols: terminal.cols } }, { signal })
           .catch(() => {
             if (!signal.aborted) setStatus("Could not resize terminal")
           })

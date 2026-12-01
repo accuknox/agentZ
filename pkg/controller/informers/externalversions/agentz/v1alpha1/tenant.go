@@ -33,11 +33,39 @@ import (
 )
 
 // TenantInformer provides access to a shared informer and lister for
-// Tenants.
+// Tenants. Prefer using the type-safe variant (see [TypedTenantInformer]).
 type TenantInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() agentzv1alpha1.TenantLister
 }
+
+// TypedTenantInformer provides access to a shared informer and lister for
+// Tenants, including the type-safe TypedInformer variant.
+// It is a superset of TenantInformer.
+type TypedTenantInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() TenantIndexInformer
+	Lister() agentzv1alpha1.TenantLister
+}
+
+// TenantIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type TenantIndexInformer cache.TypedSharedIndexInformer[*apisagentzv1alpha1.Tenant]
+
+// TenantHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for Tenant.
+type TenantHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*apisagentzv1alpha1.Tenant]
+
+// TenantDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for Tenant.
+type TenantDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*apisagentzv1alpha1.Tenant]
+
+// TenantFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for Tenant.
+type TenantFilteringHandler = cache.TypedFilteringResourceEventHandler[*apisagentzv1alpha1.Tenant]
+
+// TenantIndexers is a specialization of [cache.TypedIndexers] for Tenant.
+type TenantIndexers = cache.TypedIndexers[*apisagentzv1alpha1.Tenant]
+
+// DeletedTenant is a specialization of [cache.DeletedObject] for Tenant.
+type DeletedTenant = cache.DeletedObject[*apisagentzv1alpha1.Tenant]
 
 type tenantInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -47,25 +75,49 @@ type tenantInformer struct {
 // NewTenantInformer constructs a new informer for Tenant type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedTenantInformer]).
 func NewTenantInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
 	return NewTenantInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedTenantInformer constructs a new informer for Tenant type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedTenantInformer(client versioned.Interface, resyncPeriod time.Duration, indexers TenantIndexers) TenantIndexInformer {
+	return NewTypedTenantInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredTenantInformer constructs a new informer for Tenant type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredTenantInformer]).
 func NewFilteredTenantInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return NewTenantInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+	return NewTypedTenantInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredTenantInformer constructs a new informer for Tenant type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredTenantInformer(client versioned.Interface, resyncPeriod time.Duration, indexers TenantIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) TenantIndexInformer {
+	return NewTypedTenantInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
 }
 
 // NewTenantInformerWithOptions constructs a new informer for Tenant type with additional options.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedTenantInformerWithOptions]).
 func NewTenantInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedTenantInformerWithOptions(client, options)
+}
+
+// NewTypedTenantInformerWithOptions constructs a new informer for Tenant type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedTenantInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) TenantIndexInformer {
 	gvr := schema.GroupVersionResource{Group: "agentz", Version: "v1alpha1", Resource: "tenants"}
 	identifier := options.InformerName.WithResource(gvr)
 	tweakListOptions := options.TweakListOptions
-	return cache.NewSharedIndexInformerWithOptions(
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.Tenant](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
 			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
@@ -98,17 +150,57 @@ func NewTenantInformerWithOptions(client versioned.Interface, options internalin
 			Indexers:     options.Indexers,
 			Identifier:   identifier,
 		},
-	)
+	))
 }
 
 func (f *tenantInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewTenantInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
+	return NewTypedTenantInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *tenantInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apisagentzv1alpha1.Tenant{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *tenantInformer) TypedInformer() TenantIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.Tenant](f.factory.InformerFor(&apisagentzv1alpha1.Tenant{}, f.defaultInformer))
 }
 
 func (f *tenantInformer) Lister() agentzv1alpha1.TenantLister {
 	return agentzv1alpha1.NewTenantLister(f.Informer().GetIndexer())
+}
+
+// ToTypedTenantInformer converts an untyped informer into a TypedTenantInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *Tenant. If that is not the case, calling type-safe methods of the returned
+// TypedTenantInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedTenantInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedTenantInformer(informer TenantInformer) TypedTenantInformer {
+	if informer, ok := informer.(TypedTenantInformer); ok {
+		return informer
+	}
+	return &tenantTypedInformerAdapter{informer}
+}
+
+type tenantTypedInformerAdapter struct {
+	TenantInformer
+}
+
+func (a *tenantTypedInformerAdapter) TypedInformer() TenantIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.Tenant](a.Informer())
+}
+
+// ToTenantIndexInformer converts an untyped informer into a TenantIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *Tenant. If that is not the case, calling type-safe methods of the returned
+// TenantIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a TenantIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTenantIndexInformer(informer cache.SharedIndexInformer) TenantIndexInformer {
+	if informer, ok := informer.(TenantIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.Tenant](informer)
 }

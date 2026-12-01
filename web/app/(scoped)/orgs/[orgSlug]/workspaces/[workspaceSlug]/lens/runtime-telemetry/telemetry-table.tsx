@@ -1,8 +1,13 @@
 "use client"
 
 import * as React from "react"
-import { getCoreRowModel, type ColumnDef, useReactTable } from "@tanstack/react-table"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { Badge } from "@/components/ui/badge"
 import { TablePagination } from "@/components/table-pagination"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
@@ -40,7 +45,7 @@ export function TelemetryTable<T extends { [key: string]: unknown }>({
 }: TelemetryTableProps<T>) {
   "use no memo"
 
-  const tableColumns = React.useMemo<ColumnDef<T>[]>(
+  const tableColumns = React.useMemo<ColumnDef<AdminTableFeatures, T>[]>(
     () =>
       columns.map((column) => ({
         id: column.key,
@@ -49,12 +54,10 @@ export function TelemetryTable<T extends { [key: string]: unknown }>({
       })),
     [columns]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data,
     columns: tableColumns,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
   })
   const layout = columns.reduce<Record<string, AdminColumnLayout>>((result, column) => {
     result[column.key] = column.layout

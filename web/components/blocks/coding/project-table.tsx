@@ -2,17 +2,15 @@
 
 import { useMemo, useState, type ReactNode } from "react"
 import type { Route } from "next"
-import {
-  getCoreRowModel,
-  // eslint-disable-next-line no-restricted-imports -- Projects uses a complete-list endpoint with client-side sorting.
-  getSortedRowModel,
-  useReactTable,
-  type ColumnDef,
-  type SortingState,
-} from "@tanstack/react-table"
+import { useTable, type ColumnDef, type SortingState } from "@tanstack/react-table"
 import { Ellipsis, Pencil, Trash2 } from "lucide-react"
 import { GitHubDark, GitHubLight } from "@ridemountainpig/svgl-react"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -33,7 +31,7 @@ const columnLayout = {
   actions: { align: "end", minWidth: 64, width: 64 },
 } satisfies Record<string, AdminColumnLayout>
 
-const columns: ColumnDef<CodingProject>[] = [
+const columns: ColumnDef<AdminTableFeatures, CodingProject>[] = [
   {
     accessorKey: "name",
     header: "Name",
@@ -97,7 +95,7 @@ export function ProjectTable({
   "use no memo"
 
   const [sorting, setSorting] = useState<SortingState>([{ id: "age", desc: true }])
-  const tableColumns = useMemo<ColumnDef<CodingProject>[]>(
+  const tableColumns = useMemo<ColumnDef<AdminTableFeatures, CodingProject>[]>(
     () => [
       ...columns,
       {
@@ -139,13 +137,11 @@ export function ProjectTable({
     ],
     [onProjectAction, pending]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: projects,
     columns: tableColumns,
     getRowId: (project) => project.id,
-    getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
+    features: adminTableFeatures,
     onSortingChange: setSorting,
     state: { sorting },
   })

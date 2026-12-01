@@ -33,11 +33,39 @@ import (
 )
 
 // MCPConnectionInformer provides access to a shared informer and lister for
-// MCPConnections.
+// MCPConnections. Prefer using the type-safe variant (see [TypedMCPConnectionInformer]).
 type MCPConnectionInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() agentzv1alpha1.MCPConnectionLister
 }
+
+// TypedMCPConnectionInformer provides access to a shared informer and lister for
+// MCPConnections, including the type-safe TypedInformer variant.
+// It is a superset of MCPConnectionInformer.
+type TypedMCPConnectionInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() MCPConnectionIndexInformer
+	Lister() agentzv1alpha1.MCPConnectionLister
+}
+
+// MCPConnectionIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type MCPConnectionIndexInformer cache.TypedSharedIndexInformer[*apisagentzv1alpha1.MCPConnection]
+
+// MCPConnectionHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for MCPConnection.
+type MCPConnectionHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*apisagentzv1alpha1.MCPConnection]
+
+// MCPConnectionDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for MCPConnection.
+type MCPConnectionDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*apisagentzv1alpha1.MCPConnection]
+
+// MCPConnectionFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for MCPConnection.
+type MCPConnectionFilteringHandler = cache.TypedFilteringResourceEventHandler[*apisagentzv1alpha1.MCPConnection]
+
+// MCPConnectionIndexers is a specialization of [cache.TypedIndexers] for MCPConnection.
+type MCPConnectionIndexers = cache.TypedIndexers[*apisagentzv1alpha1.MCPConnection]
+
+// DeletedMCPConnection is a specialization of [cache.DeletedObject] for MCPConnection.
+type DeletedMCPConnection = cache.DeletedObject[*apisagentzv1alpha1.MCPConnection]
 
 type mCPConnectionInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -48,25 +76,49 @@ type mCPConnectionInformer struct {
 // NewMCPConnectionInformer constructs a new informer for MCPConnection type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedMCPConnectionInformer]).
 func NewMCPConnectionInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
 	return NewMCPConnectionInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedMCPConnectionInformer constructs a new informer for MCPConnection type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedMCPConnectionInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers MCPConnectionIndexers) MCPConnectionIndexInformer {
+	return NewTypedMCPConnectionInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredMCPConnectionInformer constructs a new informer for MCPConnection type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredMCPConnectionInformer]).
 func NewFilteredMCPConnectionInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return NewMCPConnectionInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+	return NewTypedMCPConnectionInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredMCPConnectionInformer constructs a new informer for MCPConnection type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredMCPConnectionInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers MCPConnectionIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) MCPConnectionIndexInformer {
+	return NewTypedMCPConnectionInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
 }
 
 // NewMCPConnectionInformerWithOptions constructs a new informer for MCPConnection type with additional options.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedMCPConnectionInformerWithOptions]).
 func NewMCPConnectionInformerWithOptions(client versioned.Interface, namespace string, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedMCPConnectionInformerWithOptions(client, namespace, options)
+}
+
+// NewTypedMCPConnectionInformerWithOptions constructs a new informer for MCPConnection type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedMCPConnectionInformerWithOptions(client versioned.Interface, namespace string, options internalinterfaces.InformerOptions) MCPConnectionIndexInformer {
 	gvr := schema.GroupVersionResource{Group: "agentz", Version: "v1alpha1", Resource: "mcpconnections"}
 	identifier := options.InformerName.WithResource(gvr)
 	tweakListOptions := options.TweakListOptions
-	return cache.NewSharedIndexInformerWithOptions(
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.MCPConnection](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
 			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
@@ -99,17 +151,57 @@ func NewMCPConnectionInformerWithOptions(client versioned.Interface, namespace s
 			Indexers:     options.Indexers,
 			Identifier:   identifier,
 		},
-	)
+	))
 }
 
 func (f *mCPConnectionInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewMCPConnectionInformerWithOptions(client, f.namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
+	return NewTypedMCPConnectionInformerWithOptions(client, f.namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *mCPConnectionInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apisagentzv1alpha1.MCPConnection{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *mCPConnectionInformer) TypedInformer() MCPConnectionIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.MCPConnection](f.factory.InformerFor(&apisagentzv1alpha1.MCPConnection{}, f.defaultInformer))
 }
 
 func (f *mCPConnectionInformer) Lister() agentzv1alpha1.MCPConnectionLister {
 	return agentzv1alpha1.NewMCPConnectionLister(f.Informer().GetIndexer())
+}
+
+// ToTypedMCPConnectionInformer converts an untyped informer into a TypedMCPConnectionInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *MCPConnection. If that is not the case, calling type-safe methods of the returned
+// TypedMCPConnectionInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedMCPConnectionInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedMCPConnectionInformer(informer MCPConnectionInformer) TypedMCPConnectionInformer {
+	if informer, ok := informer.(TypedMCPConnectionInformer); ok {
+		return informer
+	}
+	return &mCPConnectionTypedInformerAdapter{informer}
+}
+
+type mCPConnectionTypedInformerAdapter struct {
+	MCPConnectionInformer
+}
+
+func (a *mCPConnectionTypedInformerAdapter) TypedInformer() MCPConnectionIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.MCPConnection](a.Informer())
+}
+
+// ToMCPConnectionIndexInformer converts an untyped informer into a MCPConnectionIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *MCPConnection. If that is not the case, calling type-safe methods of the returned
+// MCPConnectionIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a MCPConnectionIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToMCPConnectionIndexInformer(informer cache.SharedIndexInformer) MCPConnectionIndexInformer {
+	if informer, ok := informer.(MCPConnectionIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.MCPConnection](informer)
 }

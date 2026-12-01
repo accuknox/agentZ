@@ -25,7 +25,7 @@ import (
 	"unicode"
 
 	"github.com/blang/semver/v4"
-	"github.com/cenkalti/backoff/v5"
+	"github.com/cenkalti/backoff/v7"
 	"github.com/gofrs/flock"
 	"github.com/shirou/gopsutil/v4/process"
 	"github.com/urfave/cli/v3"

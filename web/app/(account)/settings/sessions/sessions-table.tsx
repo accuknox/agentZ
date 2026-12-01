@@ -21,7 +21,7 @@ import {
   Windows,
 } from "@ridemountainpig/svgl-react"
 import type { ColumnDef, SortingState } from "@tanstack/react-table"
-import { getCoreRowModel, useReactTable } from "@tanstack/react-table"
+import { useTable } from "@tanstack/react-table"
 import { Globe, LogOut, Monitor, MoreHorizontal, CircleAlert } from "lucide-react"
 import { formatTimestampWithAge } from "@/lib/format"
 import type { DeleteSessionFormState } from "@/data/types"
@@ -45,7 +45,12 @@ import {
 } from "@/components/ui/dropdown-menu"
 import type { SVGProps } from "react"
 import type { Auth } from "@/lib/auth"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { useServerSorting } from "@/lib/use-token-pagination"
 
 type SessionRow = Awaited<ReturnType<Auth["api"]["listSessions"]>>[number]
@@ -114,7 +119,7 @@ export function SessionsTable({
     sorting,
   })
 
-  const columns = React.useMemo<ColumnDef<SessionRow>[]>(
+  const columns = React.useMemo<ColumnDef<AdminTableFeatures, SessionRow>[]>(
     () => [
       {
         id: "current",
@@ -176,11 +181,10 @@ export function SessionsTable({
     [currentToken, deleteSessionAction]
   )
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: sessions,
     columns,
-    getCoreRowModel: getCoreRowModel(),
+    features: adminTableFeatures,
     manualSorting: true,
     onSortingChange,
     state: { sorting },

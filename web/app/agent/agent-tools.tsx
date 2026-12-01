@@ -7,7 +7,7 @@ import { useEffect, useMemo, useRef, useState, useTransition } from "react"
 import { Controller, useFieldArray, useForm, useWatch } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query"
-import { getCoreRowModel, useReactTable, type ColumnDef } from "@tanstack/react-table"
+import { useTable, type ColumnDef } from "@tanstack/react-table"
 import {
   Braces,
   CircleAlert,
@@ -26,7 +26,12 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { Button } from "@/components/ui/button"
 import { Switch } from "@/components/ui/switch"
 import {
@@ -164,7 +169,7 @@ export function AgentTools({
   const [pending, startTransition] = useTransition()
 
   // Stable cells keep an open action menu mounted during status polling.
-  const columns = useMemo<ColumnDef<AgentTool>[]>(
+  const columns = useMemo<ColumnDef<AdminTableFeatures, AgentTool>[]>(
     () => [
       {
         accessorKey: "name",
@@ -243,11 +248,10 @@ export function AgentTools({
     ],
     [config.resource_version]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: config.tools,
     columns,
-    getCoreRowModel: getCoreRowModel(),
+    features: adminTableFeatures,
     getRowId: (tool) => tool.name,
     enableSorting: false,
   })

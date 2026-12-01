@@ -381,6 +381,11 @@ func Serve(ctx context.Context, cfg Config) error {
 	if err := inference.IndexPools(ctx, kubeCache); err != nil {
 		return fmt.Errorf("index inference pool references: %w", err)
 	}
+	for _, obj := range []ctrlclient.Object{&wfv1.Workflow{}, &corev1.Pod{}} {
+		if _, err := kubeCache.GetInformer(ctx, obj); err != nil {
+			return fmt.Errorf("watch %T: %w", obj, err)
+		}
+	}
 	runCtx, stopRun := context.WithCancel(ctx)
 	defer stopRun()
 	cacheErrCh := make(chan error, 1)

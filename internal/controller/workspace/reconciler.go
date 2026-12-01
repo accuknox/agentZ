@@ -199,6 +199,23 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			"workspace scoped access is not ready",
 		)
 	}
+	if workspace.Spec.Type != agentzv1alpha1.WorkspaceTypeCoding {
+		err := r.reconcileStepExecutor(ctx, &workspace, map[string]string{
+			agentzv1alpha1.TenantManagedByLabel:      agentzv1alpha1.TenantManagedByValue,
+			agentzv1alpha1.WorkspaceNameLabel:        workspace.Name,
+			agentzv1alpha1.TenantOrganizationIDLabel: tenant.Name,
+		})
+		if err != nil {
+			return ctrl.Result{RequeueAfter: 2 * time.Second}, r.markPending(
+				ctx,
+				&workspace,
+				attempt,
+				terminalReported,
+				agentzv1alpha1.WorkspaceReasonProvisioning,
+				"workspace step executor is not ready",
+			)
+		}
+	}
 	if err := r.reconcileNixStorePVC(ctx, &workspace, tenant); err != nil {
 		if errors.Is(err, errStorageConflict) {
 			return r.failWorkspace(
@@ -351,6 +368,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&cmapi.Certificate{}).
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
+		Owns(&corev1.ServiceAccount{}).
 		Named("workspace").
 		Complete(r)
 }
@@ -628,6 +646,17 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 		},
 	}
 	agentRule := networkpolicy.AgentIngress(isolation.Spec, r.GatewayServiceAccountNamespace, r.GatewayServiceAccountName)
+	stepRule := &ciliumpolicyapi.Rule{
+		Description: "Let Argo's executor in WorkflowRun step pods reach the Kubernetes API.",
+		EndpointSelector: ciliumpolicyapi.NewESFromK8sLabelSelector(
+			ciliumlabels.LabelSourceK8sKeyPrefix,
+			&slimv1.LabelSelector{MatchExpressions: []slimv1.LabelSelectorRequirement{{
+				Key:      argoWorkflowLabel,
+				Operator: slimv1.LabelSelectorOpExists,
+			}}},
+		),
+		Egress: []ciliumpolicyapi.EgressRule{networkpolicy.KubeAPIServerEgress()},
+	}
 	policies := []*ciliumv2.CiliumNetworkPolicy{
 		// Install Agent ingress before the existing policy stops selecting Agents.
 		{
@@ -645,6 +674,12 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 			},
 			Spec: packageRule,
 		},
+	}
+	if workspace.Spec.Type != agentzv1alpha1.WorkspaceTypeCoding {
+		policies = append(policies, &ciliumv2.CiliumNetworkPolicy{
+			ObjectMeta: metav1.ObjectMeta{Name: agentzv1alpha1.StepPolicyName, Namespace: workspace.Name},
+			Spec:       stepRule,
+		})
 	}
 
 	for _, policy := range policies {

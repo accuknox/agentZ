@@ -26,12 +26,13 @@ import (
 type WebhookConfig struct {
 	AgentQuota     agentzv1alpha1.AgentQuota
 	DashboardQuota agentzv1alpha1.DashboardQuota
+	StepQuota      agentzv1alpha1.StepQuota
 }
 
 // RegisterWithManager registers the Tenant webhook with the manager.
 func RegisterWithManager(mgr ctrl.Manager, cfg WebhookConfig) error {
 	return ctrl.NewWebhookManagedBy(mgr, &agentzv1alpha1.Tenant{}).
 		WithValidator(&Validator{reader: mgr.GetAPIReader()}).
-		WithDefaulter(NewDefaulter(cfg.AgentQuota, cfg.DashboardQuota)).
+		WithDefaulter(NewDefaulter(cfg)).
 		Complete()
 }

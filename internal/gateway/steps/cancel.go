@@ -1,0 +1,77 @@
+package steps
+
+import (
+	"context"
+	"time"
+
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+)
+
+// A batch is cancelled in two recorded stages: the intent, persisted together
+// with stopping its Workflow, then the manager's confirmation once no pod or
+// Kueue workload of the batch remains. Only a confirmed batch is reported
+// cancelled.
+const (
+	cancelRequestedAnnotation = "agentz.accuknox.com/cancel-requested-at"
+	canceledAnnotation        = "agentz.accuknox.com/canceled-at"
+	// WorkflowLabel names the batch Workflow on each of its pods.
+	WorkflowLabel = "workflows.argoproj.io/workflow"
+)
+
+// Cancel persists the intent to cancel a batch and stops its Workflow, so no
+// step starts afterwards. Repeating it changes nothing.
+func Cancel(ctx context.Context, c ctrlclient.Client, wf *wfv1.Workflow) error {
+	if _, ok := cancelRequested(wf); ok && wf.Spec.Shutdown == wfv1.ShutdownStrategyStop {
+		return nil
+	}
+	patch := ctrlclient.MergeFrom(wf.DeepCopy())
+	if _, ok := cancelRequested(wf); !ok {
+		mark(wf, cancelRequestedAnnotation)
+	}
+	wf.Spec.Shutdown = wfv1.ShutdownStrategyStop
+	return c.Patch(ctx, wf, patch)
+}
+
+// Canceling reports whether a batch is being cancelled but its cleanup is not
+// confirmed yet.
+func Canceling(wf *wfv1.Workflow) bool {
+	_, requested := cancelRequested(wf)
+	return requested && !Canceled(wf)
+}
+
+// Canceled reports whether a batch's cancellation is confirmed.
+func Canceled(wf *wfv1.Workflow) bool {
+	_, ok := wf.Annotations[canceledAnnotation]
+	return ok
+}
+
+// ConfirmCanceled records that a cancelled batch left nothing behind.
+func ConfirmCanceled(ctx context.Context, c ctrlclient.Client, wf *wfv1.Workflow) error {
+	patch := ctrlclient.MergeFrom(wf.DeepCopy())
+	mark(wf, canceledAnnotation)
+	return c.Patch(ctx, wf, patch)
+}
+
+// Settled reports whether a batch holds no more quota and starts no more
+// pods: it finished on its own, or its cancellation is confirmed.
+func Settled(wf *wfv1.Workflow) bool {
+	_, requested := cancelRequested(wf)
+	return Canceled(wf) || !requested && wf.Status.Phase.Completed()
+}
+
+func cancelRequested(wf *wfv1.Workflow) (time.Time, bool) {
+	value, ok := wf.Annotations[cancelRequestedAnnotation]
+	if !ok {
+		return time.Time{}, false
+	}
+	at, err := time.Parse(time.RFC3339, value)
+	return at, err == nil
+}
+
+func mark(wf *wfv1.Workflow, annotation string) {
+	if wf.Annotations == nil {
+		wf.Annotations = map[string]string{}
+	}
+	wf.Annotations[annotation] = time.Now().UTC().Format(time.RFC3339)
+}

@@ -1,6 +1,9 @@
 import type { Plugin } from "@opencode/plugin"
 import type { Info, Metadata } from "@opencode/plugin/promise/tool"
 
+import artifactGet from "../tools/artifact_get"
+import artifactPut from "../tools/artifact_put"
+import cancelSteps from "../tools/cancel_steps"
 import createDashboard from "../tools/create_dashboard"
 import createWorkflow from "../tools/create_workflow"
 import createWorkflowSchedule from "../tools/create_workflow_schedule"
@@ -8,6 +11,7 @@ import deleteDashboard from "../tools/delete_dashboard"
 import deleteWorkflowSchedule from "../tools/delete_workflow_schedule"
 import deleteWorkflows from "../tools/delete_workflows"
 import getDashboard from "../tools/get_dashboard"
+import getSteps from "../tools/get_steps"
 import getWorkflow from "../tools/get_workflow"
 import journal from "../tools/journal"
 import listDashboards from "../tools/list_dashboards"
@@ -17,7 +21,9 @@ import memory from "../tools/memory"
 import publishDashboardData from "../tools/publish_dashboard_data"
 import reportProgress from "../tools/report_progress"
 import setWorkflowRunStatus from "../tools/set_workflowrun_status"
+import submitSteps from "../tools/submit_steps"
 import updateWorkflowSchedule from "../tools/update_workflow_schedule"
+import waitForSteps from "../tools/wait_for_steps"
 
 // OpenCode keeps progress metadata only on failed calls. Keep the latest
 // update on completed calls too, so their titles survive a reload.
@@ -49,6 +55,12 @@ export default {
       listWorkflows,
       deleteWorkflows(ctx),
       setWorkflowRunStatus,
+      submitSteps,
+      getSteps,
+      waitForSteps,
+      artifactGet(ctx),
+      artifactPut(ctx),
+      cancelSteps,
       createWorkflowSchedule,
       updateWorkflowSchedule,
       deleteWorkflowSchedule(ctx),

@@ -314,6 +314,51 @@ spec:
                 x-kubernetes-validations:
                 - message: organizationID is immutable
                   rule: self == oldSelf
+              stepQuota:
+                description: |-
+                  StepQuota is the pool Kueue admits workflow step pods against. Steps
+                  queue when the pool is exhausted and are never preempted.
+                properties:
+                  resources:
+                    description: Resources is the aggregate CPU and memory requested
+                      by running steps.
+                    properties:
+                      cpu:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: CPU is measured in Kubernetes CPU units.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                      memory:
+                        anyOf:
+                        - type: integer
+                        - type: string
+                        description: Memory is measured in bytes using Kubernetes
+                          quantity syntax.
+                        pattern: ^(\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))(([KMGTPE]i)|[numkMGTPE]|([eE](\+|-)?(([0-9]+(\.[0-9]*)?)|(\.[0-9]+))))?$
+                        x-kubernetes-int-or-string: true
+                    required:
+                    - cpu
+                    - memory
+                    type: object
+                  scriptPods:
+                    description: ScriptPods is the maximum number of running script
+                      steps.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                  subAgentSessions:
+                    description: SubAgentSessions is the maximum number of running
+                      sub-agent steps.
+                    format: int32
+                    minimum: 0
+                    type: integer
+                required:
+                - resources
+                - scriptPods
+                - subAgentSessions
+                type: object
             required:
             - organizationID
             type: object

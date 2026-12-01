@@ -1,0 +1,326 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"slices"
+	"strings"
+	"time"
+
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	jwtrequest "github.com/golang-jwt/jwt/v5/request"
+	"gocloud.dev/blob"
+	authenticationv1 "k8s.io/api/authentication/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime/schema"
+	"k8s.io/apimachinery/pkg/types"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/accuknox/agentz/internal/gateway/apiutil"
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/gateway/steps"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
+)
+
+// artifactURLTTL bounds how long a leaked presigned URL stays usable. A
+// transfer only has to start within it.
+const artifactURLTTL = 10 * time.Minute
+
+// stepArtifact mints the presigned URL a step pod's artifact plugin moves
+// one file with; the bytes never pass through the gateway. The caller must
+// be the exact pod its gateway-audience token was issued to, that pod must
+// run a step of a WorkflowRun batch, and the step must have declared the
+// file.
+func (s *Service) stepArtifact(w http.ResponseWriter, r *http.Request) {
+	ctx := r.Context()
+	token, err := jwtrequest.BearerExtractor{}.ExtractToken(r)
+	if err != nil {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token", err))
+		return
+	}
+	var req steps.ArtifactRequest
+	if !decodeJSONBody(w, r, &req, false) {
+		return
+	}
+	review, err := s.reviewServiceAccountToken(ctx, token)
+	var apiErr *apiutil.APIError
+	if errors.As(err, &apiErr) {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	key, apiErr := s.stepArtifactKey(ctx, review.Status.User, req)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	url, err := s.signArtifact(ctx, key, req.Save, req.Size)
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	slog.InfoContext(ctx, "minted step artifact URL", "key", key, "save", req.Save, "size", req.Size)
+	apiutil.WriteJSON(w, http.StatusOK, url)
+}
+
+// stepArtifactKey authorizes a plugin request against the records of the
+// pod named in its token: pod UID, then the pod's Workflow, then the
+// Workflow's WorkflowRun. The returned key lies in that run's prefix.
+func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.UserInfo, req steps.ArtifactRequest) (string, *apiutil.APIError) {
+	forbidden := func(reason string) *apiutil.APIError {
+		return apiutil.NewError(http.StatusForbidden, "forbidden", "this pod may not transfer this file", errors.New(reason))
+	}
+	podName := user.Extra["authentication.kubernetes.io/pod-name"]
+	podUID := user.Extra["authentication.kubernetes.io/pod-uid"]
+	if len(podName) != 1 || len(podUID) != 1 {
+		return "", forbidden("token is not bound to a pod")
+	}
+	account, err := serviceAccountUser(user.Username)
+	if err != nil {
+		return "", forbidden(err.Error())
+	}
+	ns := account.namespace
+
+	// Only a missing record denies; failing to read one is the gateway's fault.
+	unreadable := func(err error) *apiutil.APIError {
+		return apiutil.NewError(http.StatusInternalServerError, "internal_error", "unexpected server error", err)
+	}
+	pod := &corev1.Pod{}
+	err = s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Namespace: ns, Name: podName[0]}, pod)
+	if err != nil && !apierrors.IsNotFound(err) {
+		return "", unreadable(err)
+	}
+	if err != nil || pod.UID != types.UID(podUID[0]) {
+		return "", forbidden("token pod is gone")
+	}
+	wf := &wfv1.Workflow{}
+	ok, err := s.owned(ctx, pod, wfv1.WorkflowSchemaGroupVersionKind, wf)
+	if err != nil {
+		return "", unreadable(err)
+	}
+	if !ok {
+		return "", forbidden("pod is not a step of a batch")
+	}
+	run := &agentzv1alpha1.WorkflowRun{}
+	ok, err = s.owned(ctx, wf, agentzv1alpha1.SchemeGroupVersion.WithKind("WorkflowRun"), run)
+	if err != nil {
+		return "", unreadable(err)
+	}
+	if !ok || wf.Labels[agentzv1alpha1.WorkflowRunUIDLabel] != string(run.UID) {
+		return "", forbidden("batch belongs to no WorkflowRun")
+	}
+	task, ok := strings.CutPrefix(pod.Annotations["workflows.argoproj.io/node-name"], wf.Name+".")
+	if !ok || !steps.Permits(wf, task, req.Save, req.Key) {
+		return "", forbidden(fmt.Sprintf("step %q did not declare %q", task, req.Key))
+	}
+	if req.Save && (req.Size < 0 || req.Size > steps.MaxArtifactSize) {
+		return "", apiutil.NewError(http.StatusRequestEntityTooLarge, "too_large",
+			fmt.Sprintf("a step file holds at most 5 GiB; %s is %d bytes", req.Key, req.Size), errBadRequest)
+	}
+	prefix, err := s.runPrefix(ctx, run)
+	if err != nil {
+		return "", mapKubeHTTPError("workflow run", err)
+	}
+	return prefix + req.Key, nil
+}
+
+// owned reads into owner the controller of obj, if it is of kind gvk and
+// still has the UID obj references.
+func (s *Service) owned(ctx context.Context, obj metav1.Object, gvk schema.GroupVersionKind, owner ctrlclient.Object) (bool, error) {
+	ref := metav1.GetControllerOf(obj)
+	if ref == nil || ref.APIVersion != gvk.GroupVersion().String() || ref.Kind != gvk.Kind {
+		return false, nil
+	}
+	err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Namespace: obj.GetNamespace(), Name: ref.Name}, owner)
+	if apierrors.IsNotFound(err) {
+		return false, nil
+	}
+	return err == nil && owner.GetUID() == ref.UID, err
+}
+
+func (s *Service) runPrefix(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (string, error) {
+	ns := &corev1.Namespace{}
+	if err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: run.Namespace}, ns); err != nil {
+		return "", err
+	}
+	tenant := ns.Labels[agentzv1alpha1.TenantOrganizationIDLabel]
+	if tenant == "" {
+		return "", fmt.Errorf("namespace %s belongs to no Tenant", ns.Name)
+	}
+	return steps.RunPrefix(tenant, run.Namespace, run.UID), nil
+}
+
+func (s *Service) signArtifact(ctx context.Context, key string, put bool, size int64) (gatewayapi.ArtifactURL, error) {
+	opts := &blob.SignedURLOptions{Expiry: artifactURLTTL, Method: http.MethodGet}
+	if put {
+		opts.Method = http.MethodPut
+		// S3 signs the length, so the upload must be exactly the size
+		// checked against the cap.
+		opts.BeforeSign = func(as func(any) bool) error {
+			var in *s3.PutObjectInput
+			if as(&in) {
+				in.ContentLength = &size
+			}
+			return nil
+		}
+	}
+	expires := time.Now().Add(artifactURLTTL)
+	url, err := s.files.SignedURL(ctx, key, opts)
+	if err != nil {
+		return gatewayapi.ArtifactURL{}, fmt.Errorf("sign %s: %w", key, err)
+	}
+	return gatewayapi.ArtifactURL{Url: url, ExpiresAt: expires, Type: gatewayapi.StepOutputTypeFile}, nil
+}
+
+// CreateArtifactDownload handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/download.
+func (s *Service) CreateArtifactDownload(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
+	ctx := r.Context()
+	run, apiErr := s.orchestratedRun(r, agentName, workflowName, runName, false)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	var ref gatewayapi.ArtifactRef
+	if !decodeJSONBody(w, r, &ref, false) {
+		return
+	}
+	batches := &wfv1.WorkflowList{}
+	if err := s.k8sClient.List(ctx, batches, ofRun(run)...); err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	file, err := steps.Locate(ref, batches.Items)
+	if err != nil {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", err.Error(), errBadRequest))
+		return
+	}
+	s.writeArtifactURL(w, r, run, file, false, 0)
+}
+
+// CreateArtifactUpload handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/upload.
+func (s *Service) CreateArtifactUpload(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
+	run, apiErr := s.orchestratedRun(r, agentName, workflowName, runName, false)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	var req gatewayapi.ArtifactUploadRequest
+	if !decodeJSONBody(w, r, &req, false) {
+		return
+	}
+	file, _ := steps.Locate(gatewayapi.ArtifactRef{Upload: &req.Name}, nil)
+	s.writeArtifactURL(w, r, run, file, true, req.Size)
+}
+
+func (s *Service) writeArtifactURL(w http.ResponseWriter, r *http.Request, run *agentzv1alpha1.WorkflowRun, file steps.File, put bool, size int64) {
+	prefix, err := s.runPrefix(r.Context(), run)
+	if err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("workflow run", err))
+		return
+	}
+	url, err := s.signArtifact(r.Context(), prefix+file.Key, put, size)
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	url.Type = file.Type
+	apiutil.WriteJSON(w, http.StatusOK, url)
+}
+
+// runStepFileCleanup deletes the files of WorkflowRuns that no longer
+// exist. Sweeping rather than reacting to deletions also removes the files
+// of runs deleted while no gateway ran, deleted with their namespace, or
+// written by a pod that outlived its run.
+func (s *Service) runStepFileCleanup(ctx context.Context) {
+	ticker := time.NewTicker(time.Minute)
+	defer ticker.Stop()
+	for {
+		if err := s.sweepStepFiles(ctx); err != nil && ctx.Err() == nil {
+			slog.ErrorContext(ctx, "sweep step files", slog.Any("err", err))
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+		}
+	}
+}
+
+func (s *Service) sweepStepFiles(ctx context.Context) error {
+	tenants, err := s.subdirs(ctx, steps.RunsDir)
+	if err != nil {
+		return err
+	}
+	for _, tenant := range tenants {
+		workspaces, err := s.subdirs(ctx, tenant)
+		if err != nil {
+			return err
+		}
+		for _, workspace := range workspaces {
+			runs := &agentzv1alpha1.WorkflowRunList{}
+			namespace := strings.TrimSuffix(strings.TrimPrefix(workspace, tenant), "/")
+			if err := s.k8sClient.List(ctx, runs, ctrlclient.InNamespace(namespace)); err != nil {
+				return fmt.Errorf("list WorkflowRuns in %s: %w", namespace, err)
+			}
+			prefixes, err := s.subdirs(ctx, workspace)
+			if err != nil {
+				return err
+			}
+			for _, prefix := range prefixes {
+				live := slices.ContainsFunc(runs.Items, func(run agentzv1alpha1.WorkflowRun) bool {
+					return prefix == workspace+string(run.UID)+"/"
+				})
+				if !live {
+					if err := s.deletePrefix(ctx, prefix); err != nil {
+						return err
+					}
+					slog.InfoContext(ctx, "deleted files of a deleted WorkflowRun", "prefix", prefix)
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func (s *Service) subdirs(ctx context.Context, prefix string) ([]string, error) {
+	var dirs []string
+	iter := s.files.List(&blob.ListOptions{Prefix: prefix, Delimiter: "/"})
+	for {
+		obj, err := iter.Next(ctx)
+		if errors.Is(err, io.EOF) {
+			return dirs, nil
+		}
+		if err != nil {
+			return nil, fmt.Errorf("list %s: %w", prefix, err)
+		}
+		if obj.IsDir {
+			dirs = append(dirs, obj.Key)
+		}
+	}
+}
+
+func (s *Service) deletePrefix(ctx context.Context, prefix string) error {
+	iter := s.files.List(&blob.ListOptions{Prefix: prefix})
+	for {
+		obj, err := iter.Next(ctx)
+		if errors.Is(err, io.EOF) {
+			return nil
+		}
+		if err != nil {
+			return fmt.Errorf("list %s: %w", prefix, err)
+		}
+		if err := s.files.Delete(ctx, obj.Key); err != nil {
+			return fmt.Errorf("delete %s: %w", obj.Key, err)
+		}
+	}
+}

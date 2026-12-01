@@ -1,0 +1,208 @@
+package workflowrun
+
+import (
+	"testing"
+
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
+
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/gateway/steps"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
+)
+
+// gatedBatch submits a running one-step batch for the harness run with a pod and
+// Kueue workload per given task, as Argo and Kueue would.
+func (h *harness) gatedBatch(key string, tasks ...string) client.ObjectKey {
+	h.t.Helper()
+	ctx := h.t.Context()
+	run := &agentzv1alpha1.WorkflowRun{}
+	if err := h.r.Get(ctx, h.key, run); err != nil {
+		h.t.Fatal(err)
+	}
+	b := steps.Batch{Key: key, Rationale: key}
+	for _, task := range tasks {
+		b.Steps = append(b.Steps, steps.Step{Name: task, Node: "collect", Kind: gatewayapi.Script, Timeout: 60,
+			Script: gatewayapi.StepScript{Interpreter: "bash", Source: "true"}})
+	}
+	wf := steps.Compile(run, b, &wfv1.Template{Name: agentzv1alpha1.StepTemplateScript}, "")
+	wf.Status.Phase = wfv1.WorkflowRunning
+	if err := h.r.Create(ctx, wf); err != nil {
+		h.t.Fatal(err)
+	}
+	for _, task := range tasks {
+		pod := &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Name: wf.Name + "-script-" + task, Namespace: testNamespace, UID: types.UID(wf.Name + task),
+				Labels: map[string]string{steps.WorkflowLabel: wf.Name},
+			},
+			Spec:   corev1.PodSpec{SchedulingGates: []corev1.PodSchedulingGate{{Name: "kueue.x-k8s.io/admission"}}},
+			Status: corev1.PodStatus{Phase: corev1.PodPending},
+		}
+		workload := &kueue.Workload{ObjectMeta: metav1.ObjectMeta{
+			Name: "pod-" + pod.Name, Namespace: testNamespace,
+			OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: "Pod", Name: pod.Name, UID: pod.UID, Controller: new(true)}},
+		}}
+		for _, obj := range []client.Object{pod, workload} {
+			if err := h.r.Create(ctx, obj); err != nil {
+				h.t.Fatal(err)
+			}
+		}
+	}
+	return client.ObjectKeyFromObject(wf)
+}
+
+// argoAndKueue finish a stopped batch: its workloads go with its pods and
+// Argo fails the Workflow.
+func (h *harness) argoAndKueue(key client.ObjectKey) {
+	h.t.Helper()
+	ctx := h.t.Context()
+	if err := h.r.DeleteAllOf(ctx, &kueue.Workload{}, client.InNamespace(testNamespace)); err != nil {
+		h.t.Fatal(err)
+	}
+	wf := &wfv1.Workflow{}
+	if err := h.r.Get(ctx, key, wf); err != nil {
+		h.t.Fatal(err)
+	}
+	wf.Status.Phase = wfv1.WorkflowFailed
+	if err := h.r.Update(ctx, wf); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *harness) batches() *BatchReconciler {
+	return &BatchReconciler{Client: h.r.Client, APIReader: h.r.Client}
+}
+
+func (h *harness) reconcileBatch(key client.ObjectKey) (ctrl.Result, *wfv1.Workflow) {
+	h.t.Helper()
+	result, err := h.batches().Reconcile(h.t.Context(), ctrl.Request{NamespacedName: key})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	wf := &wfv1.Workflow{}
+	if err := h.r.Get(h.t.Context(), key, wf); err != nil {
+		h.t.Fatal(err)
+	}
+	return result, wf
+}
+
+func (h *harness) pods() []corev1.Pod {
+	h.t.Helper()
+	pods := &corev1.PodList{}
+	if err := h.r.List(h.t.Context(), pods, client.InNamespace(testNamespace)); err != nil {
+		h.t.Fatal(err)
+	}
+	return pods.Items
+}
+
+func TestRunningRunKeepsItsBatches(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	h.start()
+	key := h.gatedBatch("fetch", "a")
+	if _, wf := h.reconcileBatch(key); wf.Spec.Shutdown != "" || len(h.pods()) != 1 {
+		t.Fatalf("a running run's batch was stopped: %q, %d pods", wf.Spec.Shutdown, len(h.pods()))
+	}
+}
+
+// TestEndedRunCancelsBatches cascades cancellation from a run that ended for
+// any reason, here a person cancelling it.
+func TestEndedRunCancelsBatches(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	key := h.gatedBatch("fetch", "a", "b")
+	done := h.gatedBatch("done", "c")
+	finished := &wfv1.Workflow{}
+	if err := h.r.Get(t.Context(), done, finished); err != nil {
+		t.Fatal(err)
+	}
+	finished.Status.Phase = wfv1.WorkflowSucceeded
+	if err := h.r.Update(t.Context(), finished); err != nil {
+		t.Fatal(err)
+	}
+
+	run.Status.Phase = agentzv1alpha1.WorkflowRunPhaseFailed
+	run.Status.Message = "Canceled by someone"
+	if err := h.r.Status().Update(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	result, wf := h.reconcileBatch(key)
+	if wf.Spec.Shutdown != wfv1.ShutdownStrategyStop || !steps.Canceling(wf) || result.RequeueAfter == 0 {
+		t.Fatalf("batch of an ended run: shutdown %q, annotations %v, %+v", wf.Spec.Shutdown, wf.Annotations, result)
+	}
+	if pods := h.pods(); len(pods) != 1 || pods[0].Labels[steps.WorkflowLabel] != done.Name {
+		t.Fatalf("pods left: %+v", pods)
+	}
+	h.argoAndKueue(key)
+	if result, wf := h.reconcileBatch(key); result.RequeueAfter != 0 || !steps.Canceled(wf) {
+		t.Fatalf("cleaned batch not confirmed: %+v %v", result, wf.Annotations)
+	}
+	if _, wf := h.reconcileBatch(done); wf.Spec.Shutdown != "" {
+		t.Fatal("a batch that had already finished was stopped")
+	}
+}
+
+// TestDeletedRunWaitsForBatchCleanup keeps a deleted run until every batch is
+// cleaned up, even across a manager restart in between.
+func TestDeletedRunWaitsForBatchCleanup(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	key := h.gatedBatch("fetch", "a")
+	if err := h.r.Delete(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.reconcile(); err != nil {
+		t.Fatalf("run gone before its batch was cancelled: %v", err)
+	}
+	h.reconcileBatch(key)
+	// A restarted manager starts from the stored records alone.
+	h.r = &Reconciler{Client: h.r.Client, APIReader: h.r.APIReader, GatewayClient: h.agent, TokenPath: h.r.TokenPath}
+	if _, err := h.reconcile(); err != nil {
+		t.Fatalf("run gone before its batch was cleaned up: %v", err)
+	}
+	h.argoAndKueue(key)
+	h.reconcileBatch(key)
+	if _, err := h.reconcile(); err == nil {
+		t.Fatal("deleted run kept after its batches were cleaned up")
+	}
+}
+
+func TestInadmissibleStepFails(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	h.start()
+	key := h.gatedBatch("fetch", "big", "waiting")
+	condition := func(task, reason, message string) {
+		workload := &kueue.Workload{}
+		if err := h.r.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "pod-" + key.Name + "-script-" + task}, workload); err != nil {
+			t.Fatal(err)
+		}
+		workload.Status.Conditions = []metav1.Condition{{Type: kueue.WorkloadQuotaReserved, Status: metav1.ConditionFalse, Reason: reason, Message: message}}
+		if err := h.r.Update(t.Context(), workload); err != nil {
+			t.Fatal(err)
+		}
+	}
+	condition("big", kueue.WorkloadQuotaReservedReasonExceedsMaxQuota, "insufficient quota for cpu in flavor agentz-step, request > maximum capacity")
+	condition("waiting", kueue.WorkloadQuotaReservedReasonWaitingForQuota, "insufficient unused quota for cpu in flavor agentz-step")
+	h.reconcileBatch(key)
+	for _, pod := range h.pods() {
+		switch pod.Name {
+		case key.Name + "-script-big":
+			if pod.Status.Phase != corev1.PodFailed || pod.Status.Message != "this step can never be admitted: insufficient quota for cpu in flavor agentz-step, request > maximum capacity" {
+				t.Fatalf("inadmissible pod = %s %q", pod.Status.Phase, pod.Status.Message)
+			}
+		default:
+			if pod.Status.Phase != corev1.PodPending {
+				t.Fatalf("a step waiting for quota was failed: %s", pod.Status.Message)
+			}
+		}
+	}
+}

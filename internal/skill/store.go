@@ -162,6 +162,15 @@ func (c Config) Validate() error {
 
 // New creates an object storage client.
 func New(ctx context.Context, c Config) (*Client, error) {
+	client, err := c.S3(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return &Client{bucket: c.Bucket, s3: client}, nil
+}
+
+// S3 creates a client for the configured S3-compatible store.
+func (c Config) S3(ctx context.Context) (*s3.Client, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
@@ -177,16 +186,13 @@ func New(ctx context.Context, c Config) (*Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load s3 config: %w", err)
 	}
-	return &Client{
-		bucket: c.Bucket,
-		s3: s3.NewFromConfig(
-			cfg,
-			func(o *s3.Options) {
-				o.BaseEndpoint = aws.String(c.Endpoint)
-				o.UsePathStyle = true
-			},
-		),
-	}, nil
+	return s3.NewFromConfig(
+		cfg,
+		func(o *s3.Options) {
+			o.BaseEndpoint = aws.String(c.Endpoint)
+			o.UsePathStyle = true
+		},
+	), nil
 }
 
 // The namespace is a typed stable-ID scope, so names and slugs never enter S3 keys.

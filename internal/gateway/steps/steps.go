@@ -1,0 +1,394 @@
+// Package steps compiles WorkflowRun step batches into Argo Workflows and
+// derives step status from Argo and Kueue.
+package steps
+
+import (
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"fmt"
+	"slices"
+	"strconv"
+	"strings"
+
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
+
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
+)
+
+// Step is a fully defined step of a batch.
+type Step struct {
+	Name      string
+	Node      string
+	Kind      gatewayapi.StepKind
+	Script    gatewayapi.StepScript
+	DependsOn []string
+	Inputs    []Input
+	Outputs   []gatewayapi.StepOutput
+	Timeout   int
+	RetryOf   string
+}
+
+// Input is a step input and the run's file it reads.
+type Input struct {
+	Name string
+	File File
+}
+
+// Batch is a validated batch of steps.
+type Batch struct {
+	Key       string
+	Rationale string
+	Steps     []Step
+}
+
+// Resolve completes and validates a batch. A step with retry_of starts from a
+// copy of that earlier step of the run, without its dependencies, and every
+// field it gives replaces the copy's. Resolve then checks what the request
+// schema cannot express: step, input and output names are unique, every node
+// exists in the run's workflow, inputs name succeeded steps' files of earlier
+// batches, and dependencies form a DAG inside the batch.
+func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.Workflow) (Batch, []gatewayapi.FieldError) {
+	var errs []gatewayapi.FieldError
+	fail := func(field, format string, args ...any) {
+		errs = append(errs, gatewayapi.FieldError{Field: field, Message: fmt.Sprintf(format, args...)})
+	}
+	batch := Batch{Key: req.BatchKey, Rationale: req.Rationale, Steps: make([]Step, len(req.Steps))}
+	for i, def := range req.Steps {
+		step := &batch.Steps[i]
+		if def.RetryOf != nil {
+			original, ok := lookup(earlier, *def.RetryOf)
+			if !ok {
+				fail(fmt.Sprintf("steps.%d.retry_of", i), "no step %q in this run", *def.RetryOf)
+				continue
+			}
+			*step = original
+			step.DependsOn = nil
+			step.RetryOf = *def.RetryOf
+		}
+		override(&step.Name, def.Name)
+		override(&step.Node, def.NodeName)
+		override(&step.Kind, def.Kind)
+		override(&step.Script, def.Script)
+		override(&step.DependsOn, def.DependsOn)
+		override(&step.Outputs, def.Outputs)
+		override(&step.Timeout, def.TimeoutSeconds)
+		if def.Inputs != nil {
+			step.Inputs = make([]Input, 0, len(*def.Inputs))
+			for j, input := range *def.Inputs {
+				file, err := Locate(input.From, earlier)
+				if err == nil && input.From.StepId != nil && !succeeded(earlier, *input.From.StepId) {
+					err = fmt.Errorf("step %s has not succeeded", *input.From.StepId)
+				}
+				if err != nil {
+					fail(fmt.Sprintf("steps.%d.inputs.%d.from", i, j), "%s", err)
+					continue
+				}
+				step.Inputs = append(step.Inputs, Input{Name: input.Name, File: file})
+			}
+		}
+		for field, missing := range map[string]bool{
+			"name": step.Name == "", "node_name": step.Node == "", "kind": step.Kind == "",
+			"script": step.Script.Source == "", "timeout_seconds": step.Timeout == 0,
+		} {
+			if missing {
+				fail(fmt.Sprintf("steps.%d.%s", i, field), "required unless retry_of names an earlier step")
+			}
+		}
+	}
+	if len(errs) > 0 {
+		slices.SortFunc(errs, func(a, b gatewayapi.FieldError) int { return strings.Compare(a.Field, b.Field) })
+		return Batch{}, errs
+	}
+
+	index := make(map[string]int, len(batch.Steps))
+	for i, step := range batch.Steps {
+		if _, ok := index[step.Name]; ok {
+			fail(fmt.Sprintf("steps.%d.name", i), "duplicate step name %q", step.Name)
+			continue
+		}
+		index[step.Name] = i
+	}
+	for i, step := range batch.Steps {
+		if !slices.Contains(nodes, step.Node) {
+			fail(fmt.Sprintf("steps.%d.node_name", i), "workflow has no node %q; nodes are %s", step.Node, strings.Join(nodes, ", "))
+		}
+		inputs := make([]string, len(step.Inputs))
+		for j, input := range step.Inputs {
+			inputs[j] = input.Name
+		}
+		outputs := make([]string, len(step.Outputs))
+		for j, output := range step.Outputs {
+			outputs[j] = output.Name
+		}
+		errs = append(errs, duplicates(fmt.Sprintf("steps.%d.inputs", i), "input", inputs)...)
+		errs = append(errs, duplicates(fmt.Sprintf("steps.%d.outputs", i), "output", outputs)...)
+		for j, dep := range step.DependsOn {
+			if _, ok := index[dep]; !ok {
+				fail(fmt.Sprintf("steps.%d.depends_on.%d", i, j), "no step %q in this batch", dep)
+			}
+		}
+	}
+	if name, ok := cycle(batch.Steps, index); ok {
+		fail(fmt.Sprintf("steps.%d.depends_on", index[name]), "dependencies form a cycle through %s", name)
+	}
+	return batch, errs
+}
+
+func duplicates(field, kind string, names []string) []gatewayapi.FieldError {
+	var errs []gatewayapi.FieldError
+	for j, name := range names {
+		if slices.Contains(names[:j], name) {
+			errs = append(errs, gatewayapi.FieldError{
+				Field:   fmt.Sprintf("%s.%d.name", field, j),
+				Message: fmt.Sprintf("duplicate %s %q", kind, name),
+			})
+		}
+	}
+	return errs
+}
+
+func override[T any](field *T, given *T) {
+	if given != nil {
+		*field = *given
+	}
+}
+
+// lookup reads back the definition of a step the run already submitted.
+func lookup(wfs []wfv1.Workflow, id string) (Step, bool) {
+	for i := range wfs {
+		wf := &wfs[i]
+		for _, task := range wf.Spec.Templates[0].DAG.Tasks {
+			if stepID(wf, task.Name) == id {
+				return stored(wf, task), true
+			}
+		}
+	}
+	return Step{}, false
+}
+
+// stored reads a step's definition back from its task parameters and the
+// files of its template.
+func stored(wf *wfv1.Workflow, task wfv1.DAGTask) Step {
+	param := func(name string) string { return task.Arguments.GetParameterByName(name).Value.String() }
+	timeout, _ := strconv.Atoi(param(agentzv1alpha1.StepParamTimeout))
+	var retries map[string]string
+	_ = json.Unmarshal([]byte(wf.Annotations[retryOfAnnotation]), &retries)
+	tmpl := wf.GetTemplateByName(task.Template)
+	inputs := make([]Input, len(tmpl.Inputs.Artifacts))
+	for i, art := range tmpl.Inputs.Artifacts {
+		inputs[i] = Input{Name: art.Name, File: File{Key: art.Plugin.Key, Type: fileType(art)}}
+	}
+	outputs := make([]gatewayapi.StepOutput, len(tmpl.Outputs.Artifacts))
+	for i, art := range tmpl.Outputs.Artifacts {
+		outputs[i] = gatewayapi.StepOutput{Name: art.Name, Type: fileType(art)}
+	}
+	return Step{
+		Name:      task.Name,
+		Node:      param(agentzv1alpha1.StepParamNode),
+		Kind:      gatewayapi.StepKind(tmpl.Metadata.Labels[agentzv1alpha1.StepKindTaintKey]),
+		Script:    gatewayapi.StepScript{Interpreter: param(agentzv1alpha1.StepParamInterpreter), Source: param(agentzv1alpha1.StepParamSource)},
+		DependsOn: append([]string{}, task.Dependencies...),
+		Inputs:    inputs,
+		Outputs:   outputs,
+		Timeout:   timeout,
+		RetryOf:   retries[task.Name],
+	}
+}
+
+// cycle returns a step on a dependency cycle, if there is one.
+func cycle(steps []Step, index map[string]int) (string, bool) {
+	const (
+		visiting = 1
+		done     = 2
+	)
+	state := make(map[string]int, len(steps))
+	var visit func(name string) (string, bool)
+	visit = func(name string) (string, bool) {
+		state[name] = visiting
+		for _, dep := range steps[index[name]].DependsOn {
+			if _, ok := index[dep]; !ok {
+				continue
+			}
+			switch state[dep] {
+			case visiting:
+				return dep, true
+			case 0:
+				if found, ok := visit(dep); ok {
+					return found, true
+				}
+			}
+		}
+		state[name] = done
+		return "", false
+	}
+	for _, step := range steps {
+		if state[step.Name] == 0 {
+			if found, ok := visit(step.Name); ok {
+				return found, true
+			}
+		}
+	}
+	return "", false
+}
+
+const (
+	specHashAnnotation  = "agentz.accuknox.com/spec-hash"
+	batchKeyAnnotation  = "agentz.accuknox.com/batch-key"
+	rationaleAnnotation = "agentz.accuknox.com/rationale"
+	retryOfAnnotation   = "agentz.accuknox.com/retry-of"
+	queueNameLabel      = "kueue.x-k8s.io/queue-name"
+	entrypoint          = "steps"
+)
+
+// Compile turns a resolved batch into the Argo Workflow that runs it. The
+// name is derived from the run and batch key, so a resubmission collides with
+// the first submission instead of starting duplicate work. Each step runs a
+// copy of the Agent's script template.
+func Compile(run *agentzv1alpha1.WorkflowRun, batch Batch, script *wfv1.Template, audience string) *wfv1.Workflow {
+	agent := run.Spec.AgentName
+	hash := sha256.Sum256([]byte(string(run.UID) + "\n" + batch.Key))
+	name := "steps-" + hex.EncodeToString(hash[:10])
+	steps, _ := json.Marshal(batch.Steps)
+	spec := sha256.Sum256(steps)
+	annotations := map[string]string{
+		specHashAnnotation:  hex.EncodeToString(spec[:]),
+		batchKeyAnnotation:  batch.Key,
+		rationaleAnnotation: batch.Rationale,
+	}
+
+	tasks := make([]wfv1.DAGTask, len(batch.Steps))
+	templates := make([]wfv1.Template, 1, len(batch.Steps)+1)
+	retries := map[string]string{}
+	for i, step := range batch.Steps {
+		tmpl := script.DeepCopy()
+		tmpl.Name = templatePrefix + step.Name
+		addFiles(tmpl, step, name+"/"+step.Name, audience)
+		templates = append(templates, *tmpl)
+		param := func(name, value string) wfv1.Parameter {
+			return wfv1.Parameter{Name: name, Value: wfv1.AnyStringPtr(value)}
+		}
+		tasks[i] = wfv1.DAGTask{
+			Name:         step.Name,
+			Template:     tmpl.Name,
+			Dependencies: step.DependsOn,
+			Arguments: wfv1.Arguments{Parameters: []wfv1.Parameter{
+				param(agentzv1alpha1.StepParamName, step.Name),
+				param(agentzv1alpha1.StepParamNode, step.Node),
+				param(agentzv1alpha1.StepParamInterpreter, step.Script.Interpreter),
+				param(agentzv1alpha1.StepParamSource, step.Script.Source),
+				param(agentzv1alpha1.StepParamTimeout, strconv.Itoa(step.Timeout)),
+			}},
+		}
+		if step.RetryOf != "" {
+			retries[step.Name] = step.RetryOf
+		}
+	}
+	if len(retries) > 0 {
+		lineage, _ := json.Marshal(retries)
+		annotations[retryOfAnnotation] = string(lineage)
+	}
+	templates[0] = wfv1.Template{Name: entrypoint, DAG: &wfv1.DAGTemplate{FailFast: new(false), Tasks: tasks}}
+
+	return &wfv1.Workflow{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name,
+			Namespace: run.Namespace,
+			Labels: map[string]string{
+				agentzv1alpha1.ArgoInstanceIDLabel: agentzv1alpha1.ArgoInstanceID,
+				agentzv1alpha1.AgentLabel:          agent,
+				agentzv1alpha1.WorkflowRunUIDLabel: string(run.UID),
+			},
+			Annotations: annotations,
+			// Not blocking owner deletion: the gateway may not update WorkflowRun finalizers.
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: agentzv1alpha1.SchemeGroupVersion.String(),
+				Kind:       "WorkflowRun",
+				Name:       run.Name,
+				UID:        run.UID,
+				Controller: new(true),
+			}},
+		},
+		Spec: wfv1.WorkflowSpec{
+			Entrypoint: entrypoint,
+			// Step containers get no Kubernetes credential; only Argo's
+			// executor containers get the executor's narrow token, and only
+			// the artifact plugin a token of the verb-less worker account.
+			ServiceAccountName:           agent + agentzv1alpha1.StepWorkerSuffix,
+			AutomountServiceAccountToken: new(false),
+			Executor:                     &wfv1.ExecutorConfig{ServiceAccountName: agentzv1alpha1.StepExecutorServiceAccount},
+			PodMetadata: &wfv1.Metadata{Labels: map[string]string{
+				queueNameLabel:                     agent,
+				agentzv1alpha1.AgentLabel:          agent,
+				agentzv1alpha1.WorkspaceNameLabel:  run.Namespace,
+				agentzv1alpha1.WorkflowRunUIDLabel: string(run.UID),
+			}},
+			Templates: templates,
+		},
+	}
+}
+
+// SameSteps reports whether two compilations of a batch key ran the same steps.
+func SameSteps(a, b *wfv1.Workflow) bool {
+	return a.Annotations[specHashAnnotation] == b.Annotations[specHashAnnotation]
+}
+
+// Submitted lists the ids of a batch's steps.
+func Submitted(wf *wfv1.Workflow) gatewayapi.SubmitStepsResponse {
+	tasks := wf.Spec.Templates[0].DAG.Tasks
+	steps := make([]gatewayapi.SubmittedStep, len(tasks))
+	for i, task := range tasks {
+		steps[i] = gatewayapi.SubmittedStep{Id: stepID(wf, task.Name), Name: task.Name}
+	}
+	return gatewayapi.SubmitStepsResponse{BatchId: wf.Name, Steps: steps}
+}
+
+// stepID equals the Argo node name of the step's task.
+func stepID(wf *wfv1.Workflow, task string) string {
+	return wf.Name + "." + task
+}
+
+// OverQuota explains why Kueue could never admit a step of the batch: it
+// requests more than the Organisation's whole quota. It is empty when every
+// step fits.
+func OverQuota(batch Batch, queue *kueue.ClusterQueue) string {
+	for _, step := range batch.Steps {
+		flavors := []kueue.ResourceFlavorReference{
+			agentzv1alpha1.StepComputeFlavor,
+			kueue.ResourceFlavorReference(agentzv1alpha1.StepFlavorPrefix + string(step.Kind)),
+		}
+		requests := []struct {
+			name     corev1.ResourceName
+			quantity resource.Quantity
+		}{
+			{corev1.ResourceCPU, resource.MustParse(agentzv1alpha1.StepCPURequest)},
+			{corev1.ResourceMemory, resource.MustParse(agentzv1alpha1.StepMemoryRequest)},
+			{corev1.ResourcePods, resource.MustParse("1")},
+		}
+		for _, request := range requests {
+			var capacity resource.Quantity
+			for _, group := range queue.Spec.ResourceGroups {
+				for _, flavor := range group.Flavors {
+					if !slices.Contains(flavors, flavor.Name) {
+						continue
+					}
+					for _, quota := range flavor.Resources {
+						if quota.Name == request.name && quota.NominalQuota.Cmp(capacity) > 0 {
+							capacity = quota.NominalQuota
+						}
+					}
+				}
+			}
+			if request.quantity.Cmp(capacity) > 0 {
+				return fmt.Sprintf("%s steps need %s %s each, but this Organisation's whole step quota allows %s; ask an administrator to raise it",
+					step.Kind, request.quantity.String(), request.name, capacity.String())
+			}
+		}
+	}
+	return ""
+}

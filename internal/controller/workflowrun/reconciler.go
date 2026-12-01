@@ -27,6 +27,7 @@ import (
 	"text/template"
 	"time"
 
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -37,8 +38,10 @@ import (
 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/gateway/steps"
 	"github.com/accuknox/agentz/internal/gwreq"
 	"github.com/accuknox/agentz/internal/scope"
+	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -69,6 +72,8 @@ type promptTemplateData struct {
 // Reconciler reconciles a WorkflowRun object.
 type Reconciler struct {
 	client.Client
+	// APIReader reads step batches and pods past the cache.
+	APIReader       client.Reader
 	GatewayClient   gatewayapi.ClientWithResponsesInterface
 	OrphanRetention time.Duration
 	TokenPath       string
@@ -87,6 +92,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	if !run.DeletionTimestamp.IsZero() {
+		// The batch controller cancels every batch of a deleted run; keep the
+		// run until they are cleaned up.
+		settled, err := r.batchesSettled(ctx, run)
+		if err != nil || !settled {
+			return ctrl.Result{RequeueAfter: cleanupPoll}, err
+		}
 		err = r.finalizeRun(ctx, run)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("finalize workflow run: %w", err)
@@ -130,8 +141,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 		}
 		if deliveryErr != nil {
-			expired := run.Status.StartedAt != nil && run.Spec.TimeoutSeconds > 0 && !run.Status.Phase.Terminal()
-			if expired && time.Since(run.Status.StartedAt.Time) > time.Duration(run.Spec.TimeoutSeconds)*time.Second {
+			if !run.Status.Phase.Terminal() && timedOut(run) {
 				failErr := r.failRun(ctx, run, agentzv1alpha1.WorkflowRunReasonTimedOut, "workflow run timed out")
 				return ctrl.Result{}, errors.Join(deliveryErr, failErr)
 			}
@@ -187,20 +197,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 	}
 
-	if run.Status.StartedAt != nil && run.Spec.TimeoutSeconds > 0 {
-		deadline := run.Status.StartedAt.Add(time.Duration(run.Spec.TimeoutSeconds) * time.Second)
-		if time.Now().After(deadline) {
-			err = r.failRun(
-				ctx,
-				run,
-				agentzv1alpha1.WorkflowRunReasonTimedOut,
-				"workflow run timed out",
-			)
-			if err != nil {
-				return ctrl.Result{}, err
-			}
-			return ctrl.Result{}, nil
+	if timedOut(run) {
+		err = r.failRun(
+			ctx,
+			run,
+			agentzv1alpha1.WorkflowRunReasonTimedOut,
+			"workflow run timed out",
+		)
+		if err != nil {
+			return ctrl.Result{}, err
 		}
+		return ctrl.Result{}, nil
 	}
 
 	switch run.Status.Phase {
@@ -262,6 +269,20 @@ func (r *Reconciler) pruneOrphanRuns(ctx context.Context, run *agentzv1alpha1.Wo
 	}
 
 	return nil
+}
+
+func (r *Reconciler) batchesSettled(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (bool, error) {
+	batches := &wfv1.WorkflowList{}
+	err := r.List(ctx, batches, client.InNamespace(run.Namespace), client.MatchingLabels{agentzv1alpha1.WorkflowRunUIDLabel: string(run.UID)})
+	if err != nil {
+		return false, fmt.Errorf("list step batches: %w", err)
+	}
+	for i := range batches.Items {
+		if !steps.Settled(&batches.Items[i]) {
+			return false, nil
+		}
+	}
+	return true, nil
 }
 
 func (r *Reconciler) addFinalizer(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
@@ -354,11 +375,24 @@ func (r *Reconciler) reconcilePending(ctx context.Context, run *agentzv1alpha1.W
 }
 
 func (r *Reconciler) reconcileRunning(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (ctrl.Result, error) {
+	// Read the session before the steps: a batch submitted before the
+	// session settled is then always seen.
 	done, err := r.sessionSettled(ctx, run)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("inspect workflow session status: %w", err)
 	}
-	if !done {
+	all, err := r.runSteps(ctx, run)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if err := r.trackQueue(ctx, run, all); err != nil {
+		return ctrl.Result{}, fmt.Errorf("track queued steps: %w", err)
+	}
+	outstanding, err := r.notify(ctx, run, all, done)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	if !done || outstanding {
 		return ctrl.Result{RequeueAfter: runRequeueInterval}, nil
 	}
 
@@ -811,6 +845,12 @@ func sessionPermissions(run *agentzv1alpha1.WorkflowRun, refs []agentzv1alpha1.M
 	rules := gatewayapi.OpencodePermissionRuleset{
 		rule("question", gatewayapi.Deny),
 		rule("set_workflowrun_status", gatewayapi.Allow),
+		rule("submit_steps", gatewayapi.Allow),
+		rule("get_steps", gatewayapi.Allow),
+		rule("wait_for_steps", gatewayapi.Allow),
+		rule("artifact_get", gatewayapi.Allow),
+		rule("artifact_put", gatewayapi.Allow),
+		rule("cancel_steps", gatewayapi.Allow),
 	}
 	if run.Spec.Definition != nil {
 		rules = append(rules, rule("get_workflow", gatewayapi.Deny))
@@ -826,9 +866,8 @@ func sessionPermissions(run *agentzv1alpha1.WorkflowRun, refs []agentzv1alpha1.M
 	return rules
 }
 
-// sessionSettled reports whether the session and the background work it
-// started have finished. Work moves from a job to the session's inbox to its
-// execution, so reading them in that order cannot miss work in flight.
+// sessionSettled reports whether the run's session and the background work
+// it started have finished.
 func (r *Reconciler) sessionSettled(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (bool, error) {
 	if run.Status.SessionID == "" {
 		return false, nil
@@ -836,30 +875,10 @@ func (r *Reconciler) sessionSettled(ctx context.Context, run *agentzv1alpha1.Wor
 	if r.GatewayClient == nil {
 		return false, fmt.Errorf("gateway client is not configured")
 	}
-	jobs, err := r.sessionJobs(ctx, run, nil)
-	if err != nil || len(jobs) > 0 {
-		return false, err
-	}
-	editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
-	inbox, err := r.GatewayClient.SessionInboxListWithResponse(ctx, run.Spec.AgentName, run.Status.SessionID, editor)
-	if err != nil {
-		return false, fmt.Errorf("list session inbox: %w", err)
-	}
-	if inbox.JSON200 == nil {
-		return false, fmt.Errorf("list session inbox returned status %d", inbox.StatusCode())
-	}
-	if len(inbox.JSON200.Data) > 0 {
-		return false, nil
-	}
-	resp, err := r.GatewayClient.SessionActiveWithResponse(ctx, run.Spec.AgentName, editor)
-	if err != nil {
-		return false, fmt.Errorf("get session status: %w", err)
-	}
-	if resp.JSON200 == nil {
-		return false, nil
-	}
-	_, active := resp.JSON200.Data[run.Status.SessionID]
-	return !active, nil
+	return workflow.SessionSettled(
+		ctx, r.GatewayClient, run.Spec.AgentName, run.Status.SessionID,
+		gwreq.RequestEditor(r.TokenPath, run.Namespace),
+	)
 }
 
 // sessionJobs lists unconsumed background jobs of the session and its

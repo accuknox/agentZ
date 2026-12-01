@@ -32,6 +32,12 @@ rules:
   - update
   - watch
 - apiGroups:
+  - ""
+  resources:
+  - pods/status
+  verbs:
+  - patch
+- apiGroups:
   - agentgateway.dev
   resources:
   - agentgatewaybackends
@@ -50,6 +56,7 @@ rules:
   resources:
   - agents
   verbs:
+  - cancel-steps
   - create
   - create-dashboard
   - create-workflow
@@ -59,7 +66,9 @@ rules:
   - delete-workflow-schedule
   - delete-workflows
   - get
+  - get-artifact
   - get-dashboard
+  - get-steps
   - get-workflow
   - list
   - list-dashboards
@@ -67,7 +76,10 @@ rules:
   - list-workflows
   - patch
   - publish-dashboard-data
+  - put-artifact
+  - receive-steps
   - set-workflowrun-status
+  - submit-steps
   - update
   - update-workflow-schedule
   - watch
@@ -189,6 +201,35 @@ rules:
   verbs:
   - get
 - apiGroups:
+  - argoproj.io
+  resources:
+  - workflows
+  verbs:
+  - create
+  - get
+  - list
+  - patch
+  - watch
+- apiGroups:
+  - argoproj.io
+  resources:
+  - workflowtaskresults
+  verbs:
+  - create
+  - patch
+- apiGroups:
+  - argoproj.io
+  resources:
+  - workflowtemplates
+  verbs:
+  - create
+  - delete
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
   - batch
   resources:
   - cronjobs
@@ -270,6 +311,27 @@ rules:
   - update
   - watch
 - apiGroups:
+  - kueue.x-k8s.io
+  resources:
+  - clusterqueues
+  - localqueues
+  - resourceflavors
+  verbs:
+  - create
+  - get
+  - list
+  - patch
+  - update
+  - watch
+- apiGroups:
+  - kueue.x-k8s.io
+  resources:
+  - workloads
+  verbs:
+  - get
+  - list
+  - watch
+- apiGroups:
   - rbac.authorization.k8s.io
   resources:
   - clusterrolebindings
@@ -284,3 +346,9 @@ rules:
   - patch
   - update
   - watch
+- apiGroups:
+  - visibility.kueue.x-k8s.io
+  resources:
+  - localqueues/pendingworkloads
+  verbs:
+  - get

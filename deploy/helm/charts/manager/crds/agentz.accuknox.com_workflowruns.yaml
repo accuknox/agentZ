@@ -201,6 +201,39 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              deliveries:
+                description: |-
+                  Deliveries records how each finished step's result reached the
+                  orchestrator, so each one reaches it exactly once.
+                items:
+                  description: StepDelivery is one finished step's entry in the delivery
+                    ledger.
+                  properties:
+                    message:
+                      description: |-
+                        Message is the notification's OpenCode message id. Steps notified
+                        together share it, and resending under it cannot duplicate the message.
+                      type: string
+                    state:
+                      description: State is how the result reaches the orchestrator.
+                      enum:
+                      - Inline
+                      - Pending
+                      - Notified
+                      type: string
+                    step:
+                      description: Step is the step id.
+                      maxLength: 128
+                      minLength: 1
+                      type: string
+                  required:
+                  - state
+                  - step
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - step
+                x-kubernetes-list-type: map
               message:
                 description: Message contains the current error or completion summary.
                 type: string
@@ -262,6 +295,17 @@ spec:
                 - Unacked
                 - Succeeded
                 - Failed
+                type: string
+              queued:
+                description: |-
+                  Queued is the earlier time every outstanding step spent waiting in the
+                  queue. The timeout excludes it.
+                type: string
+              queuedSince:
+                description: |-
+                  QueuedSince is when every outstanding step last began waiting in the
+                  queue. The timeout excludes the time since then.
+                format: date-time
                 type: string
               sessionID:
                 description: SessionID is the OpenCode session created for this run.

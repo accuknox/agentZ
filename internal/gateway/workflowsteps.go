@@ -1,0 +1,312 @@
+package gateway
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"net/http"
+	"slices"
+	"time"
+
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
+	visibility "sigs.k8s.io/kueue/apis/visibility/v1beta2"
+
+	"github.com/accuknox/agentz/internal/authorization"
+	"github.com/accuknox/agentz/internal/gateway/apiutil"
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/gateway/steps"
+	"github.com/accuknox/agentz/internal/gateway/workflow"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
+)
+
+// SubmitSteps handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/batches.
+func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
+	ctx := r.Context()
+	run, apiErr := s.orchestratedRun(r, agentName, workflowName, runName, false)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	var req gatewayapi.SubmitStepsRequest
+	if !decodeJSONBody(w, r, &req, false) {
+		return
+	}
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict",
+			fmt.Sprintf("workflow run is %s; steps can only be submitted while it is Running", run.Status.Phase), nil))
+		return
+	}
+	definition, err := workflow.RunDefinition(ctx, s.db, run)
+	if err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("get workflow definition", err))
+		return
+	}
+	nodes := make([]string, len(definition.Nodes))
+	for i, node := range definition.Nodes {
+		nodes[i] = node.Name
+	}
+	var earlier wfv1.WorkflowList
+	if err := s.k8sClient.List(ctx, &earlier, ofRun(run)...); err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	batch, fields := steps.Resolve(req, nodes, earlier.Items)
+	if len(fields) > 0 {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request",
+			"steps are invalid; correct the listed fields and retry", errBadRequest, fields...))
+		return
+	}
+	// Without the Agent's LocalQueue and the Organisation's ClusterQueue no
+	// step pod could ever be admitted.
+	local := &kueue.LocalQueue{}
+	err = s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Namespace: run.Namespace, Name: agentName}, local)
+	queue := &kueue.ClusterQueue{}
+	if err == nil {
+		err = s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: string(local.Spec.ClusterQueue)}, queue)
+	}
+	if err == nil && !queue.DeletionTimestamp.IsZero() {
+		err = apierrors.NewNotFound(kueue.SchemeGroupVersion.WithResource("clusterqueues").GroupResource(), queue.Name)
+	}
+	if apierrors.IsNotFound(err) {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "no_quota", "no quota configured for this Organisation", err))
+		return
+	}
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	if reason := steps.OverQuota(batch, queue); reason != "" {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "exceeds_quota", reason, nil))
+		return
+	}
+
+	stepTemplate := &wfv1.WorkflowTemplate{}
+	err = s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Namespace: run.Namespace, Name: agentName + agentzv1alpha1.StepTemplateSuffix}, stepTemplate)
+	script := stepTemplate.GetTemplateByName(agentzv1alpha1.StepTemplateScript)
+	if apierrors.IsNotFound(err) || err == nil && script == nil {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "the Agent is not ready to run steps yet; retry shortly", err))
+		return
+	}
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	wf := steps.Compile(run, batch, script, s.cfg.InternalK8sTokenAudience)
+	err = s.k8sClient.Create(ctx, wf)
+	if apierrors.IsAlreadyExists(err) {
+		submitted := &wfv1.Workflow{}
+		err = s.k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(wf), submitted)
+		if err == nil && !steps.SameSteps(submitted, wf) {
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "batch_key_conflict",
+				fmt.Sprintf("batch_key %q was already submitted with different steps; choose a new batch_key", req.BatchKey), nil))
+			return
+		}
+		wf = submitted
+	}
+	if err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("submit steps", err))
+		return
+	}
+	apiutil.WriteJSON(w, http.StatusOK, steps.Submitted(wf))
+}
+
+// GetSteps handles GET /api/workflow/{agentName}/{workflowName}/run/{runName}/steps.
+func (s *Service) GetSteps(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, params gatewayapi.GetStepsParams) {
+	ctx := r.Context()
+	run, apiErr := s.orchestratedRun(r, agentName, workflowName, runName, false)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	status, err := s.stepStatus(ctx, run)
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	if params.StepId != nil {
+		status.Steps = slices.DeleteFunc(status.Steps, func(step gatewayapi.RunStep) bool {
+			return !slices.Contains(*params.StepId, step.Id)
+		})
+	}
+	apiutil.WriteJSON(w, http.StatusOK, status)
+}
+
+// ReceiveSteps handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/steps/receive.
+func (s *Service) ReceiveSteps(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
+	ctx := r.Context()
+	run, apiErr := s.orchestratedRun(r, agentName, workflowName, runName, false)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	var req gatewayapi.ReceiveStepsRequest
+	if !decodeJSONBody(w, r, &req, false) {
+		return
+	}
+	status, err := s.stepStatus(ctx, run)
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	received := gatewayapi.ReceiveStepsResponse{Steps: []gatewayapi.RunStep{}, Notified: []gatewayapi.StepID{}}
+	for _, step := range status.Steps {
+		if slices.Contains(req.StepIds, step.Id) {
+			received.Steps = append(received.Steps, step)
+		}
+	}
+	// A step finished in this read stays finished. Claiming it is a
+	// compare-and-swap on the run's ledger, which the reconciler's
+	// notification claim races against.
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &agentzv1alpha1.WorkflowRun{}
+		if err := s.k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(run), current); err != nil {
+			return err
+		}
+		patch := ctrlclient.MergeFromWithOptions(current.DeepCopy(), ctrlclient.MergeFromWithOptimisticLock{})
+		claimed := len(current.Status.Deliveries)
+		received.Notified = received.Notified[:0]
+		for _, step := range received.Steps {
+			if !steps.Finished(step.Status) {
+				continue
+			}
+			i := slices.IndexFunc(current.Status.Deliveries, func(d agentzv1alpha1.StepDelivery) bool { return d.Step == step.Id })
+			switch {
+			case i < 0:
+				current.Status.Deliveries = append(current.Status.Deliveries, agentzv1alpha1.StepDelivery{
+					Step: step.Id, State: agentzv1alpha1.StepDeliveryInline,
+				})
+			case current.Status.Deliveries[i].State != agentzv1alpha1.StepDeliveryInline:
+				received.Notified = append(received.Notified, step.Id)
+			}
+		}
+		if len(current.Status.Deliveries) == claimed {
+			return nil
+		}
+		return s.k8sClient.Status().Patch(ctx, current, patch)
+	})
+	if err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("receive steps", err))
+		return
+	}
+	apiutil.WriteJSON(w, http.StatusOK, received)
+}
+
+// stepStatus derives the run's batches and steps from Argo and Kueue.
+func (s *Service) stepStatus(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (gatewayapi.GetStepsResponse, error) {
+	batches := &wfv1.WorkflowList{}
+	if err := s.k8sClient.List(ctx, batches, ofRun(run)...); err != nil {
+		return gatewayapi.GetStepsResponse{}, err
+	}
+	pods := &corev1.PodList{}
+	if err := s.k8sClient.List(ctx, pods, ofRun(run)...); err != nil {
+		return gatewayapi.GetStepsResponse{}, err
+	}
+	pending := &visibility.PendingWorkloadsSummary{}
+	gated := slices.ContainsFunc(pods.Items, func(pod corev1.Pod) bool { return len(pod.Spec.SchedulingGates) > 0 })
+	if gated {
+		var err error
+		// Positions are advisory; a Kueue outage must not hide step status.
+		pending, err = s.queues.LocalQueues(run.Namespace).GetPendingWorkloadsSummary(ctx, run.Spec.AgentName, metav1.GetOptions{})
+		if err != nil {
+			slog.WarnContext(ctx, "read Kueue queue positions", "namespace", run.Namespace, "queue", run.Spec.AgentName, "error", err)
+			pending = &visibility.PendingWorkloadsSummary{}
+		}
+	}
+
+	return steps.Status(batches.Items, pods.Items, pending.Items), nil
+}
+
+// batchCancelWait bounds how long cancelling a batch waits for its cleanup;
+// about ten seconds is usual.
+const batchCancelWait = time.Minute
+
+// CancelStepBatch handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/batches/{batchId}/cancel.
+// It persists the cancellation and stops the batch, then waits a while for
+// the manager to confirm that nothing of the batch is left.
+func (s *Service) CancelStepBatch(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, batchID gatewayapi.StepBatchID) {
+	ctx := r.Context()
+	run, apiErr := s.orchestratedRun(r, agentName, workflowName, runName, true)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	wf := &wfv1.Workflow{}
+	err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Namespace: run.Namespace, Name: batchID}, wf)
+	if err == nil && wf.Labels[agentzv1alpha1.WorkflowRunUIDLabel] != string(run.UID) {
+		err = apierrors.NewNotFound(wfv1.Resource("workflows"), batchID)
+	}
+	if err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("step batch", err))
+		return
+	}
+	if !steps.Settled(wf) {
+		if err := steps.Cancel(ctx, s.k8sClient, wf); err != nil {
+			apiutil.WriteError(w, r, mapKubeHTTPError("cancel step batch", err))
+			return
+		}
+	}
+	confirm, stop := context.WithTimeout(ctx, batchCancelWait)
+	defer stop()
+	for steps.Canceling(wf) && confirm.Err() == nil {
+		select {
+		case <-confirm.Done():
+		case <-time.After(time.Second):
+			if err := s.k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(wf), wf); err != nil {
+				apiutil.WriteError(w, r, mapKubeHTTPError("step batch", err))
+				return
+			}
+		}
+	}
+	response := gatewayapi.CancelStepBatchResponse{BatchId: wf.Name, Steps: []gatewayapi.StepID{}}
+	for _, step := range steps.Status([]wfv1.Workflow{*wf}, nil, nil).Steps {
+		if step.Status == gatewayapi.StepStatusCanceled {
+			response.Steps = append(response.Steps, step.Id)
+		}
+	}
+	code := http.StatusOK
+	if steps.Canceling(wf) {
+		code = http.StatusAccepted
+	}
+	apiutil.WriteJSON(w, code, response)
+}
+
+// ofRun selects a WorkflowRun's batches and their pods.
+func ofRun(run *agentzv1alpha1.WorkflowRun) []ctrlclient.ListOption {
+	return []ctrlclient.ListOption{
+		ctrlclient.InNamespace(run.Namespace),
+		ctrlclient.MatchingLabels{agentzv1alpha1.WorkflowRunUIDLabel: string(run.UID)},
+	}
+}
+
+// orchestratedRun resolves a WorkflowRun for its own Agent, whose
+// ServiceAccount token alone reaches orchestration routes. Where people may
+// act too, it admits those who may use the Agent.
+func (s *Service) orchestratedRun(r *http.Request, agentName, workflowName, runName string, people bool) (*agentzv1alpha1.WorkflowRun, *apiutil.APIError) {
+	auth, _ := requestAuthState(r.Context())
+	switch {
+	case auth.actorType == requestActorSystem && auth.actorName == agentName:
+	case people && auth.actorType == requestActorUser:
+		if _, apiErr := s.resolveAgentAccess(r.Context(), agentName, authorization.OperationUseSharedAgent); apiErr != nil {
+			return nil, apiErr
+		}
+	default:
+		return nil, apiutil.NewError(http.StatusForbidden, "forbidden",
+			"only the run's Agent can orchestrate its steps", errors.New("caller is not the Agent ServiceAccount"))
+	}
+	ns, err := tenantNamespace(r.Context())
+	if err != nil {
+		return nil, apiutil.NewError(http.StatusInternalServerError, "internal_error", "unexpected server error", err)
+	}
+	run, err := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, runName)
+	if err != nil {
+		return nil, mapKubeHTTPError("workflow run", err)
+	}
+	return run, nil
+}

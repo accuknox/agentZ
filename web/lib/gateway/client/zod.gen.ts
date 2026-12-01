@@ -1335,6 +1335,167 @@ export const zPatchWorkflowRunNodeStatusRequest = z.object({
   message: z.string().max(4096).optional(),
 })
 
+/**
+ * Step name, unique within its batch.
+ */
+export const zStepName = z
+  .string()
+  .min(1)
+  .max(63)
+  .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
+
+/**
+ * Stable step identifier returned by submit_steps.
+ */
+export const zStepId = z.string().min(1).max(128)
+
+export const zStepKind = z.enum(["script"])
+
+/**
+ * Name of a step input, step output or uploaded file.
+ */
+export const zStepFileName = z
+  .string()
+  .min(1)
+  .max(63)
+  .regex(/^[A-Za-z0-9_][-A-Za-z0-9_]*$/)
+
+/**
+ * A directory is stored and downloaded as one gzip-compressed tar archive.
+ */
+export const zStepOutputType = z.enum(["file", "directory"])
+
+export const zStepOutput = z.object({
+  name: zStepFileName,
+  type: zStepOutputType,
+})
+
+/**
+ * A file of this run: an uploaded file (upload), a declared output of a step (step_id and output), or a step's archived log (step_id and log).
+ *
+ */
+export const zArtifactRef = z.object({
+  upload: zStepFileName.optional(),
+  step_id: zStepId.optional(),
+  output: zStepFileName.optional(),
+  log: z.boolean().optional(),
+})
+
+export const zStepInput = z.object({
+  name: zStepFileName,
+  from: zArtifactRef,
+})
+
+export const zArtifactUploadRequest = z.object({
+  name: zStepFileName,
+  size: z.coerce.bigint().gte(BigInt(0)).lte(BigInt(5368709120)),
+})
+
+export const zArtifactUrl = z.object({
+  url: z.string(),
+  expires_at: z.iso.datetime({ offset: true }),
+  type: zStepOutputType,
+})
+
+/**
+ * Stable batch identifier returned by submit_steps.
+ */
+export const zStepBatchId = z.string().min(1).max(63)
+
+/**
+ * Queued until the step holds quota and its dependencies succeeded, Running once admitted, then Succeeded or Failed. Steps never retry. Canceled when its batch was cancelled before it finished.
+ *
+ */
+export const zStepStatus = z.enum(["Queued", "Running", "Succeeded", "Failed", "Canceled"])
+
+export const zStepScript = z.object({
+  interpreter: z
+    .string()
+    .min(1)
+    .max(64)
+    .regex(/^[A-Za-z0-9._+-]+$/),
+  source: z.string().min(1).max(16384),
+})
+
+/**
+ * A step. name, node_name, kind, script and timeout_seconds are required unless retry_of is set: a retry starts from the original step's definition, inputs and outputs included, without its depends_on, and every field given replaces the original's.
+ *
+ */
+export const zStepDefinition = z.object({
+  retry_of: zStepId.optional(),
+  name: zStepName.optional(),
+  node_name: zWorkflowNodeName.optional(),
+  kind: zStepKind.optional(),
+  script: zStepScript.optional(),
+  depends_on: z.array(zStepName).max(50).optional(),
+  inputs: z.array(zStepInput).max(20).optional(),
+  outputs: z.array(zStepOutput).max(20).optional(),
+  timeout_seconds: z.int().gte(1).lte(86400).optional(),
+})
+
+export const zSubmitStepsRequest = z.object({
+  batch_key: z.string().min(1).max(128),
+  rationale: z.string().min(1).max(500),
+  steps: z.array(zStepDefinition).min(1).max(50),
+})
+
+export const zCancelStepBatchResponse = z.object({
+  batch_id: zStepBatchId,
+  steps: z.array(zStepId),
+})
+
+export const zSubmittedStep = z.object({
+  id: zStepId,
+  name: zStepName,
+})
+
+export const zSubmitStepsResponse = z.object({
+  batch_id: zStepBatchId,
+  steps: z.array(zSubmittedStep),
+})
+
+export const zRunBatch = z.object({
+  id: z.string(),
+  batch_key: z.string(),
+  rationale: z.string(),
+  created_at: z.iso.datetime({ offset: true }),
+})
+
+export const zRunStep = z.object({
+  id: zStepId,
+  batch_id: z.string(),
+  name: zStepName,
+  node_name: zWorkflowNodeName,
+  kind: zStepKind,
+  status: zStepStatus,
+  reason: z.string().optional(),
+  queue_position: z.int().gte(1).optional(),
+  depends_on: z.array(zStepName),
+  outputs: z.array(zStepOutput),
+  result: z.string().optional(),
+  timeout_seconds: z.int(),
+  exit_code: z.int().optional(),
+  retry_of: zStepId.optional(),
+  retried_by: z.array(zStepId).optional(),
+  created_at: z.iso.datetime({ offset: true }),
+  started_at: z.iso.datetime({ offset: true }).optional(),
+  completed_at: z.iso.datetime({ offset: true }).optional(),
+})
+
+export const zGetStepsResponse = z.object({
+  batches: z.array(zRunBatch),
+  steps: z.array(zRunStep),
+})
+
+export const zReceiveStepsRequest = z.object({
+  step_ids: z.array(zStepId).min(1).max(100),
+})
+
+export const zReceiveStepsResponse = z.object({
+  steps: z.array(zRunStep),
+  notified: z.array(zStepId),
+})
+
 export const zToolName = z
   .string()
   .min(1)
@@ -5767,6 +5928,36 @@ export const zPatchWorkflowRunStatusResponse = z.void()
  * WorkflowRun node status updated.
  */
 export const zPatchWorkflowRunNodeStatusResponse = z.void()
+
+/**
+ * The batch was submitted, or had already been submitted with the same steps.
+ */
+export const zSubmitStepsResponse2 = zSubmitStepsResponse
+
+/**
+ * The batch is cancelled and cleaned up.
+ */
+export const zCancelStepBatchResponse2 = zCancelStepBatchResponse
+
+/**
+ * Batches and step statuses.
+ */
+export const zGetStepsResponse2 = zGetStepsResponse
+
+/**
+ * Step statuses.
+ */
+export const zReceiveStepsResponse2 = zReceiveStepsResponse
+
+/**
+ * Presigned download URL.
+ */
+export const zCreateArtifactDownloadResponse = zArtifactUrl
+
+/**
+ * Presigned upload URL.
+ */
+export const zCreateArtifactUploadResponse = zArtifactUrl
 
 /**
  * One page of dashboard summaries.

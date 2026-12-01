@@ -35,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/sandboxutil"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -132,19 +133,25 @@ func (r *Reconciler) reconcileGatewayAccess(ctx context.Context, agt *agentzv1al
 				Resources:     []string{"agents"},
 				ResourceNames: []string{agt.Name},
 				Verbs: []string{
+					"cancel-steps",
 					"create-dashboard",
 					"create-workflow",
 					"create-workflow-schedule",
 					"delete-dashboard",
 					"delete-workflow-schedule",
 					"delete-workflows",
+					"get-artifact",
 					"get-dashboard",
+					"get-steps",
 					"get-workflow",
 					"list-dashboards",
 					"list-workflow-schedules",
 					"list-workflows",
 					"publish-dashboard-data",
+					"put-artifact",
+					"receive-steps",
 					"set-workflowrun-status",
+					"submit-steps",
 					"update-workflow-schedule",
 				},
 			}}
@@ -314,7 +321,7 @@ func (r *Reconciler) reconcileSinjectorPolicy(ctx context.Context, agt *agentzv1
 	dnsHosts = append(dnsHosts, dnsHostForEndpoint(r.Config.OpenBaoAddr)...)
 	egress := buildHostEgressRules(uniqueHosts(hosts), uniqueHosts(dnsHosts))
 	egress = append(egress, openBaoEgressRule())
-	egress = append(egress, kubeAPIServerEgressRule())
+	egress = append(egress, networkpolicy.KubeAPIServerEgress())
 	current := &ciliumv2.CiliumNetworkPolicy{}
 	current.Name = sinjectorName(agt)
 	current.Namespace = agt.Namespace
@@ -335,24 +342,10 @@ func (r *Reconciler) reconcileSinjectorPolicy(ctx context.Context, agt *agentzv1
 				),
 				Ingress: []ciliumapi.IngressRule{{
 					IngressCommonRule: ciliumapi.IngressCommonRule{
+						// The Agent and its step pods, which run as its worker.
 						FromEndpoints: []ciliumapi.EndpointSelector{
-							ciliumapi.NewESFromLabels(
-								ciliumlabels.NewLabel(
-									"io.kubernetes.pod.namespace",
-									agt.Namespace,
-									ciliumlabels.LabelSourceK8s,
-								),
-								ciliumlabels.NewLabel(
-									"io.cilium.k8s.policy.serviceaccount",
-									agt.Name,
-									ciliumlabels.LabelSourceK8s,
-								),
-								ciliumlabels.NewLabel(
-									"agentz.accuknox.com/agent",
-									agt.Name,
-									ciliumlabels.LabelSourceK8s,
-								),
-							),
+							agentPods(agt, agt.Name),
+							agentPods(agt, agt.Name+agentzv1alpha1.StepWorkerSuffix),
 						},
 					},
 					ToPorts: ciliumapi.PortRules{{
@@ -406,28 +399,6 @@ func openBaoEgressRule() ciliumapi.EgressRule {
 				Port:     "8200",
 				Protocol: ciliumapi.ProtoTCP,
 			}},
-		}},
-	}
-}
-
-func kubeAPIServerEgressRule() ciliumapi.EgressRule {
-	return ciliumapi.EgressRule{
-		EgressCommonRule: ciliumapi.EgressCommonRule{
-			ToEntities: ciliumapi.EntitySlice{
-				ciliumapi.EntityKubeAPIServer,
-			},
-		},
-		ToPorts: ciliumapi.PortRules{{
-			Ports: []ciliumapi.PortProtocol{
-				{
-					Port:     "443",
-					Protocol: ciliumapi.ProtoTCP,
-				},
-				{
-					Port:     "6443",
-					Protocol: ciliumapi.ProtoTCP,
-				},
-			},
 		}},
 	}
 }
@@ -528,4 +499,12 @@ func (r *Reconciler) sinjectorReady(ctx context.Context, agt *agentzv1alpha1.Age
 		return false, client.IgnoreNotFound(err)
 	}
 	return dep.Status.ReadyReplicas > 0, nil
+}
+
+func agentPods(agt *agentzv1alpha1.Agent, serviceAccount string) ciliumapi.EndpointSelector {
+	return ciliumapi.NewESFromLabels(
+		ciliumlabels.NewLabel("io.kubernetes.pod.namespace", agt.Namespace, ciliumlabels.LabelSourceK8s),
+		ciliumlabels.NewLabel("io.cilium.k8s.policy.serviceaccount", serviceAccount, ciliumlabels.LabelSourceK8s),
+		ciliumlabels.NewLabel("agentz.accuknox.com/agent", agt.Name, ciliumlabels.LabelSourceK8s),
+	)
 }

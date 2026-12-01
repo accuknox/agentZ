@@ -31,6 +31,9 @@ export function gatewayErrorOutput(error: GatewayError): string {
 }
 
 export {
+  cancelStepBatch,
+  createArtifactDownload,
+  createArtifactUpload,
   createDashboard,
   createWorkflow,
   createWorkflowSchedule,
@@ -38,6 +41,7 @@ export {
   deleteWorkflows,
   deleteWorkflowSchedule,
   getDashboard,
+  getSteps,
   getWorkflow,
   listAgentDashboards,
   listAgentWorkflowSchedules,
@@ -45,6 +49,8 @@ export {
   patchWorkflowRunNodeStatus,
   patchWorkflowRunStatus,
   publishDashboardData,
+  receiveSteps,
+  submitSteps,
   updateWorkflowSchedule,
   type CreateWorkflowScheduleRequest,
   type CreateWorkflowRequest,
@@ -61,9 +67,12 @@ export {
   type WorkflowSummary,
 } from "./client"
 export {
+  zArtifactRef,
   zCreateDashboardRequest,
   zDashboardName,
   zDashboardWidgetName,
   zError,
   zPublishDashboardDataRequest,
+  zStepFileName,
+  zSubmitStepsRequest,
 } from "./client/zod.gen"

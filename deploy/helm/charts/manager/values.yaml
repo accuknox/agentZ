@@ -226,9 +226,23 @@ config:
       responseBytes: 2Mi
       pointsPerSeries: 500
       timeout: 5s
+  # tenantStepQuota is copied to new tenants: the pool Kueue admits workflow
+  # step pods against.
+  tenantStepQuota:
+    resources:
+      cpu: "2"
+      memory: 4Gi
+    subAgentSessions: 2
+    scriptPods: 4
   # watchNamespace accepts one namespace or a comma-separated list.
   watchNamespace: ""
   enableWebhooks: true
+
+# kueue identifies the Kueue controller, the only identity allowed to remove
+# Kueue's admission scheduling gate from pods in Workspace namespaces.
+kueue:
+  serviceAccountName: kueue-controller-manager
+  serviceAccountNamespace: kueue-system
 
 certManager:
   # enabled creates cert-manager resources for the admission webhooks.

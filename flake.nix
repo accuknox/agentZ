@@ -45,7 +45,7 @@
             };
             subPackages = [ "cmd/agentz" ];
             ldflags = [ "-s" "-w" ];
-            vendorHash = "sha256-2E3xOuVbMkfokv1EeWpj51DHoCLQU06YjAhsRNkrgfA=";
+            vendorHash = "sha256-15QJA1V+ZSsRpzwqnTJyZFqH37lcpGAU4lkxma2QfBE=";
           };
           nodeModules = pkgs.stdenvNoCC.mkDerivation {
             pname = "opencode-config-node_modules";

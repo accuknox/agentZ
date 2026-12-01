@@ -1247,6 +1247,206 @@ export type PatchWorkflowRunNodeStatusRequest = {
   message?: string
 }
 
+/**
+ * Step name, unique within its batch.
+ */
+export type StepName = string
+
+/**
+ * Stable step identifier returned by submit_steps.
+ */
+export type StepId = string
+
+export type StepKind = "script"
+
+/**
+ * Name of a step input, step output or uploaded file.
+ */
+export type StepFileName = string
+
+/**
+ * A directory is stored and downloaded as one gzip-compressed tar archive.
+ */
+export type StepOutputType = "file" | "directory"
+
+export type StepOutput = {
+  name: StepFileName
+  type: StepOutputType
+}
+
+/**
+ * A file of this run: an uploaded file (upload), a declared output of a step (step_id and output), or a step's archived log (step_id and log).
+ *
+ */
+export type ArtifactRef = {
+  upload?: StepFileName
+  step_id?: StepId
+  output?: StepFileName
+  log?: boolean
+}
+
+export type StepInput = {
+  name: StepFileName
+  from: ArtifactRef
+}
+
+export type ArtifactUploadRequest = {
+  name: StepFileName
+  /**
+   * Exact size in bytes, at most 5 GiB. The upload must send this Content-Length.
+   */
+  size: number
+}
+
+export type ArtifactUrl = {
+  /**
+   * Presigned URL for one object. Download with GET, upload with PUT.
+   */
+  url: string
+  expires_at: string
+  type: StepOutputType
+}
+
+/**
+ * Stable batch identifier returned by submit_steps.
+ */
+export type StepBatchId = string
+
+/**
+ * Queued until the step holds quota and its dependencies succeeded, Running once admitted, then Succeeded or Failed. Steps never retry. Canceled when its batch was cancelled before it finished.
+ *
+ */
+export type StepStatus = "Queued" | "Running" | "Succeeded" | "Failed" | "Canceled"
+
+export type StepScript = {
+  /**
+   * Executable on the Agent's PATH that runs the source file, for example bash or python3.
+   */
+  interpreter: string
+  /**
+   * Inline script body.
+   */
+  source: string
+}
+
+/**
+ * A step. name, node_name, kind, script and timeout_seconds are required unless retry_of is set: a retry starts from the original step's definition, inputs and outputs included, without its depends_on, and every field given replaces the original's.
+ *
+ */
+export type StepDefinition = {
+  retry_of?: StepId
+  name?: StepName
+  node_name?: WorkflowNodeName
+  kind?: StepKind
+  script?: StepScript
+  /**
+   * Names of steps in the same batch that must succeed first.
+   */
+  depends_on?: Array<StepName>
+  /**
+   * Files placed at $AGENTZ_INPUTS/<name> before the script starts; a directory output arrives extracted.
+   */
+  inputs?: Array<StepInput>
+  /**
+   * Files or directories the script writes to $AGENTZ_OUTPUTS/<name>. Each is stored even if the step fails; a missing output fails the step.
+   */
+  outputs?: Array<StepOutput>
+  /**
+   * Running time limit. Time spent queued for quota does not count.
+   */
+  timeout_seconds?: number
+}
+
+export type SubmitStepsRequest = {
+  /**
+   * Caller-chosen idempotency key, unique per batch within the run.
+   */
+  batch_key: string
+  /**
+   * One line on why this batch exists.
+   */
+  rationale: string
+  steps: Array<StepDefinition>
+}
+
+export type SubmitStepsResponse = {
+  batch_id: StepBatchId
+  steps: Array<SubmittedStep>
+}
+
+export type CancelStepBatchResponse = {
+  batch_id: StepBatchId
+  /**
+   * Steps the cancellation stopped before they finished.
+   */
+  steps: Array<StepId>
+}
+
+export type SubmittedStep = {
+  id: StepId
+  name: StepName
+}
+
+export type RunBatch = {
+  id: string
+  batch_key: string
+  rationale: string
+  created_at: string
+}
+
+export type RunStep = {
+  id: StepId
+  batch_id: string
+  name: StepName
+  node_name: WorkflowNodeName
+  kind: StepKind
+  status: StepStatus
+  /**
+   * Why the step is queued, failed or canceled.
+   */
+  reason?: string
+  /**
+   * Position in the Organisation's quota queue while waiting for quota; 1 is admitted next.
+   */
+  queue_position?: number
+  depends_on: Array<StepName>
+  outputs: Array<StepOutput>
+  /**
+   * Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB.
+   */
+  result?: string
+  timeout_seconds: number
+  exit_code?: number
+  retry_of?: StepId
+  /**
+   * Later steps that redo this one.
+   */
+  retried_by?: Array<StepId>
+  created_at: string
+  started_at?: string
+  completed_at?: string
+}
+
+export type GetStepsResponse = {
+  batches: Array<RunBatch>
+  steps: Array<RunStep>
+}
+
+export type ReceiveStepsRequest = {
+  step_ids: Array<StepId>
+}
+
+export type ReceiveStepsResponse = {
+  /**
+   * The listed steps that exist.
+   */
+  steps: Array<RunStep>
+  /**
+   * Finished steps whose result reaches the run's session as a notification instead.
+   */
+  notified: Array<StepId>
+}
+
 export type ListAgentsResponse = {
   agents: Array<Agent>
   next_page_token: string
@@ -12726,6 +12926,326 @@ export type PatchWorkflowRunNodeStatusResponses = {
 
 export type PatchWorkflowRunNodeStatusResponse =
   PatchWorkflowRunNodeStatusResponses[keyof PatchWorkflowRunNodeStatusResponses]
+
+export type SubmitStepsData = {
+  body: SubmitStepsRequest
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    workflowName: WorkflowName
+    runName: WorkflowRunName
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/batches"
+}
+
+export type SubmitStepsErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type SubmitStepsError = SubmitStepsErrors[keyof SubmitStepsErrors]
+
+export type SubmitStepsResponses = {
+  /**
+   * The batch was submitted, or had already been submitted with the same steps.
+   */
+  200: SubmitStepsResponse
+}
+
+export type SubmitStepsResponse2 = SubmitStepsResponses[keyof SubmitStepsResponses]
+
+export type CancelStepBatchData = {
+  body?: never
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    workflowName: WorkflowName
+    runName: WorkflowRunName
+    batchId: StepBatchId
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/batches/{batchId}/cancel"
+}
+
+export type CancelStepBatchErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type CancelStepBatchError = CancelStepBatchErrors[keyof CancelStepBatchErrors]
+
+export type CancelStepBatchResponses = {
+  /**
+   * The batch is cancelled and cleaned up.
+   */
+  200: CancelStepBatchResponse
+  /**
+   * The batch is cancelled; its cleanup is still under way.
+   */
+  202: CancelStepBatchResponse
+}
+
+export type CancelStepBatchResponse2 = CancelStepBatchResponses[keyof CancelStepBatchResponses]
+
+export type GetStepsData = {
+  body?: never
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    workflowName: WorkflowName
+    runName: WorkflowRunName
+  }
+  query?: {
+    /**
+     * Only return these steps. Omit to return every step.
+     */
+    step_id?: Array<StepId>
+  }
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/steps"
+}
+
+export type GetStepsErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type GetStepsError = GetStepsErrors[keyof GetStepsErrors]
+
+export type GetStepsResponses = {
+  /**
+   * Batches and step statuses.
+   */
+  200: GetStepsResponse
+}
+
+export type GetStepsResponse2 = GetStepsResponses[keyof GetStepsResponses]
+
+export type ReceiveStepsData = {
+  body: ReceiveStepsRequest
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    workflowName: WorkflowName
+    runName: WorkflowRunName
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/steps/receive"
+}
+
+export type ReceiveStepsErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type ReceiveStepsError = ReceiveStepsErrors[keyof ReceiveStepsErrors]
+
+export type ReceiveStepsResponses = {
+  /**
+   * Step statuses.
+   */
+  200: ReceiveStepsResponse
+}
+
+export type ReceiveStepsResponse2 = ReceiveStepsResponses[keyof ReceiveStepsResponses]
+
+export type CreateArtifactDownloadData = {
+  body: ArtifactRef
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    workflowName: WorkflowName
+    runName: WorkflowRunName
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/download"
+}
+
+export type CreateArtifactDownloadErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type CreateArtifactDownloadError =
+  CreateArtifactDownloadErrors[keyof CreateArtifactDownloadErrors]
+
+export type CreateArtifactDownloadResponses = {
+  /**
+   * Presigned download URL.
+   */
+  200: ArtifactUrl
+}
+
+export type CreateArtifactDownloadResponse =
+  CreateArtifactDownloadResponses[keyof CreateArtifactDownloadResponses]
+
+export type CreateArtifactUploadData = {
+  body: ArtifactUploadRequest
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    workflowName: WorkflowName
+    runName: WorkflowRunName
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/upload"
+}
+
+export type CreateArtifactUploadErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type CreateArtifactUploadError = CreateArtifactUploadErrors[keyof CreateArtifactUploadErrors]
+
+export type CreateArtifactUploadResponses = {
+  /**
+   * Presigned upload URL.
+   */
+  200: ArtifactUrl
+}
+
+export type CreateArtifactUploadResponse =
+  CreateArtifactUploadResponses[keyof CreateArtifactUploadResponses]
 
 export type ListDashboardsData = {
   body?: never

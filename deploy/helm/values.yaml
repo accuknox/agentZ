@@ -383,6 +383,14 @@ manager:
         responseBytes: 2Mi
         pointsPerSeries: 500
         timeout: 5s
+    # Pool Kueue admits workflow step pods against, copied to each new Tenant
+    # CR. Helm upgrades do not rewrite existing Tenant quotas.
+    tenantStepQuota:
+      resources:
+        cpu: "2"
+        memory: 4Gi
+      subAgentSessions: 2
+      scriptPods: 4
 
     # Namespace or comma-separated namespaces watched by the manager.
     watchNamespace: ""
@@ -390,6 +398,12 @@ manager:
     # Enable admission webhooks in the manager process and render the related
     # Helm webhook resources.
     enableWebhooks: true
+
+  # Kueue controller identity. Only it may remove Kueue's admission scheduling
+  # gate from pods in Workspace namespaces.
+  kueue:
+    serviceAccountName: kueue-controller-manager
+    serviceAccountNamespace: kueue-system
 
   certManager:
     # Render cert-manager resources for manager webhook TLS.

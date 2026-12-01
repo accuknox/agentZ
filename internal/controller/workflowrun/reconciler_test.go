@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -16,6 +17,7 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -39,6 +41,10 @@ type v2Agent struct {
 	jobs        map[string]gatewayapi.OpencodeJobSubagent
 	inbox       int
 	cancelled   []string
+
+	synthetics    int
+	notifications []notification
+	loseSynthetic bool
 }
 
 func reply(status int) *http.Response { return &http.Response{StatusCode: status} }
@@ -164,6 +170,8 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 	scheme := runtime.NewScheme()
 	utilruntime.Must(corev1.AddToScheme(scheme))
 	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(wfv1.AddToScheme(scheme))
+	utilruntime.Must(kueue.AddToScheme(scheme))
 	run.Namespace, run.UID = testNamespace, "0f8e2a4c-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
 	run.CreationTimestamp = metav1.NewTime(time.Unix(1796061077, 0))
 	run.Spec.AgentName, run.Spec.WorkflowName = "agent", "triage"
@@ -192,11 +200,11 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 		jobs:     map[string]gatewayapi.OpencodeJobSubagent{},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
-		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}).Build()
+		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}, &corev1.Pod{}).Build()
 	return &harness{
 		t:     t,
 		agent: agent,
-		r:     &Reconciler{Client: c, GatewayClient: agent, TokenPath: t.TempDir() + "/token"},
+		r:     &Reconciler{Client: c, APIReader: c, GatewayClient: agent, TokenPath: t.TempDir() + "/token"},
 		key:   client.ObjectKeyFromObject(run),
 	}
 }

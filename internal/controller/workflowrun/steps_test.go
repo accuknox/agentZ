@@ -1,0 +1,291 @@
+package workflowrun
+
+import (
+	"context"
+	"errors"
+	"net/http"
+	"slices"
+	"strings"
+	"testing"
+	"time"
+
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
+
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/gateway/steps"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
+)
+
+// notification is one synthetic message OpenCode admitted.
+type notification struct {
+	session string
+	body    gatewayapi.SessionSyntheticJSONRequestBody
+}
+
+// SessionSyntheticWithResponse keeps the first admission of each id, as
+// OpenCode does.
+func (a *v2Agent) SessionSyntheticWithResponse(_ context.Context, _ string, sessionID gatewayapi.OpencodeSessionID, body gatewayapi.SessionSyntheticJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionSyntheticResp, error) {
+	a.synthetics++
+	if !slices.ContainsFunc(a.notifications, func(n notification) bool { return *n.body.Id == *body.Id }) {
+		a.notifications = append(a.notifications, notification{session: sessionID, body: body})
+	}
+	if a.loseSynthetic {
+		a.loseSynthetic = false
+		return nil, errors.New("connection reset")
+	}
+	return &gatewayapi.SessionSyntheticResp{HTTPResponse: reply(http.StatusOK)}, nil
+}
+
+// batch submits one batch of steps for the run, all running.
+func (h *harness) batch(run *agentzv1alpha1.WorkflowRun, names ...string) *wfv1.Workflow {
+	h.t.Helper()
+	b := steps.Batch{Key: "fetch", Rationale: "fetch sources"}
+	for _, name := range names {
+		b.Steps = append(b.Steps, steps.Step{
+			Name: name, Node: "collect", Kind: gatewayapi.Script,
+			Script: gatewayapi.StepScript{Interpreter: "bash", Source: "echo " + name}, Timeout: 60,
+		})
+	}
+	wf := steps.Compile(run, b, &wfv1.Template{Name: agentzv1alpha1.StepTemplateScript}, "")
+	if err := h.r.Create(h.t.Context(), wf); err != nil {
+		h.t.Fatal(err)
+	}
+	for _, name := range names {
+		h.step(wf, name, wfv1.NodeRunning)
+	}
+	return wf
+}
+
+// step moves one step's Argo node to phase.
+func (h *harness) step(wf *wfv1.Workflow, name string, phase wfv1.NodePhase) {
+	h.t.Helper()
+	if err := h.r.Get(h.t.Context(), client.ObjectKeyFromObject(wf), wf); err != nil {
+		h.t.Fatal(err)
+	}
+	if wf.Status.Nodes == nil {
+		wf.Status.Nodes = wfv1.Nodes{}
+	}
+	id := wf.Name + "-" + name
+	node := wfv1.NodeStatus{ID: id, Name: wf.Name + "." + name, Phase: phase}
+	if phase.Fulfilled(nil) {
+		node.FinishedAt = metav1.Now()
+	}
+	wf.Status.Nodes[id] = node
+	if err := h.r.Update(h.t.Context(), wf); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func (h *harness) mustReconcile() *agentzv1alpha1.WorkflowRun {
+	h.t.Helper()
+	run, err := h.reconcile()
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	return run
+}
+
+func deliveries(run *agentzv1alpha1.WorkflowRun) map[string]agentzv1alpha1.StepDeliveryState {
+	states := map[string]agentzv1alpha1.StepDeliveryState{}
+	for _, d := range run.Status.Deliveries {
+		states[d.Step] = d.State
+	}
+	return states
+}
+
+// TestStepNotifiedOnce delivers each finished step once into the run's
+// session, retrying a lost response under the same message id.
+func TestStepNotifiedOnce(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	h.idle(gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded, nil)
+	wf := h.batch(run, "a", "b")
+
+	if run = h.mustReconcile(); run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || h.agent.synthetics != 0 {
+		t.Fatalf("phase %q with %d notifications while steps run", run.Status.Phase, h.agent.synthetics)
+	}
+
+	h.step(wf, "a", wfv1.NodeSucceeded)
+	run = h.mustReconcile()
+	if len(h.agent.notifications) != 1 || deliveries(run)[wf.Name+".a"] != agentzv1alpha1.StepDeliveryNotified {
+		t.Fatalf("notifications %d, ledger %v", len(h.agent.notifications), run.Status.Deliveries)
+	}
+	first := h.agent.notifications[0]
+	if first.session != run.Status.SessionID || *first.body.Delivery != gatewayapi.OpencodeSessionInboxDeliveryQueue ||
+		!strings.Contains(first.body.Text, wf.Name+".a [Succeeded]") {
+		t.Fatalf("notification = %+v %q", first, first.body.Text)
+	}
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
+		t.Fatalf("phase %q while b runs", run.Status.Phase)
+	}
+
+	h.agent.loseSynthetic = true
+	h.step(wf, "b", wfv1.NodeFailed)
+	if run, err := h.reconcile(); err == nil || deliveries(run)[wf.Name+".b"] != agentzv1alpha1.StepDeliveryPending {
+		t.Fatalf("lost notification: err %v, ledger %v", err, run.Status.Deliveries)
+	}
+	run = h.mustReconcile()
+	if h.agent.synthetics != 3 || len(h.agent.notifications) != 2 || deliveries(run)[wf.Name+".b"] != agentzv1alpha1.StepDeliveryNotified {
+		t.Fatalf("sent %d, admitted %d, ledger %v", h.agent.synthetics, len(h.agent.notifications), run.Status.Deliveries)
+	}
+
+	run = h.mustReconcile()
+	if h.agent.synthetics != 3 || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseUnacked {
+		t.Fatalf("sent %d, phase %q once everything was delivered", h.agent.synthetics, run.Status.Phase)
+	}
+}
+
+// TestBusySessionHoldsNotifications never interrupts a turn: steps that
+// finish meanwhile reach the session together once it settles.
+func TestBusySessionHoldsNotifications(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	wf := h.batch(run, "a", "b")
+	h.agent.active[run.Status.SessionID] = true
+	h.step(wf, "a", wfv1.NodeSucceeded)
+	h.mustReconcile()
+	h.step(wf, "b", wfv1.NodeSucceeded)
+	if run = h.mustReconcile(); h.agent.synthetics != 0 || len(run.Status.Deliveries) != 0 {
+		t.Fatalf("notified a working session: %d, ledger %v", h.agent.synthetics, run.Status.Deliveries)
+	}
+	h.agent.active[run.Status.SessionID] = false
+	h.idle(gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded, nil)
+	run = h.mustReconcile()
+	if len(h.agent.notifications) != 1 || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
+		t.Fatalf("notifications %d, phase %q", len(h.agent.notifications), run.Status.Phase)
+	}
+	text := h.agent.notifications[0].body.Text
+	if !strings.Contains(text, wf.Name+".a [Succeeded]") || !strings.Contains(text, wf.Name+".b [Succeeded]") {
+		t.Fatalf("notification = %q", text)
+	}
+}
+
+// TestRestartResendsClaimedNotification resends a notification a previous
+// manager claimed but may not have sent, under the claimed id.
+func TestRestartResendsClaimedNotification(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	h.idle(gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded, nil)
+	wf := h.batch(run, "a")
+	h.step(wf, "a", wfv1.NodeSucceeded)
+	if err := h.r.patchStatus(t.Context(), run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		status.Deliveries = []agentzv1alpha1.StepDelivery{{Step: wf.Name + ".a", State: agentzv1alpha1.StepDeliveryPending, Message: "msg_claimed"}}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run = h.mustReconcile()
+	if len(h.agent.notifications) != 1 || *h.agent.notifications[0].body.Id != "msg_claimed" ||
+		deliveries(run)[wf.Name+".a"] != agentzv1alpha1.StepDeliveryNotified {
+		t.Fatalf("notifications %+v, ledger %v", h.agent.notifications, run.Status.Deliveries)
+	}
+}
+
+// TestInlineStepIsNeverNotified loses the race to wait_for_steps, which
+// claims the step between the reconciler's read and its write.
+func TestInlineStepIsNeverNotified(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	h.idle(gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded, nil)
+	wf := h.batch(run, "a")
+	h.step(wf, "a", wfv1.NodeSucceeded)
+	raced := false
+	h.r.Client = interceptor.NewClient(h.r.Client.(client.WithWatch), interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if !raced {
+				raced = true
+				current := &agentzv1alpha1.WorkflowRun{}
+				if err := c.Get(ctx, h.key, current); err != nil {
+					return err
+				}
+				current.Status.Deliveries = append(current.Status.Deliveries, agentzv1alpha1.StepDelivery{
+					Step: wf.Name + ".a", State: agentzv1alpha1.StepDeliveryInline,
+				})
+				if err := c.Status().Update(ctx, current); err != nil {
+					return err
+				}
+			}
+			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		},
+	})
+	run = h.mustReconcile()
+	if !raced || h.agent.synthetics != 0 || deliveries(run)[wf.Name+".a"] != agentzv1alpha1.StepDeliveryInline {
+		t.Fatalf("raced %v, sent %d, ledger %v", raced, h.agent.synthetics, run.Status.Deliveries)
+	}
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseUnacked {
+		t.Fatalf("phase %q with nothing outstanding", run.Status.Phase)
+	}
+}
+
+// TestRestartedAgentWakesOnNextStep keeps a run whose turn died with its pod
+// open while steps run, and wakes it with the next result.
+func TestRestartedAgentWakesOnNextStep(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	wf := h.batch(run, "a")
+	h.idle(gatewayapi.OpencodeSessionMessageIdleOutcomeInterrupted, nil)
+	for range 2 {
+		if run = h.mustReconcile(); run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
+			t.Fatalf("phase %q while a step runs", run.Status.Phase)
+		}
+	}
+	h.step(wf, "a", wfv1.NodeSucceeded)
+	if run = h.mustReconcile(); len(h.agent.notifications) != 1 || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
+		t.Fatalf("notifications %d, phase %q", len(h.agent.notifications), run.Status.Phase)
+	}
+}
+
+// TestQueuedTimeIsNotCounted pauses the run timeout while every outstanding
+// step waits for quota.
+func TestQueuedTimeIsNotCounted(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "run"},
+		Spec:       agentzv1alpha1.WorkflowRunSpec{TimeoutSeconds: 60},
+	})
+	run := h.start()
+	h.agent.active[run.Status.SessionID] = true
+	wf := h.batch(run, "a", "b")
+	h.step(wf, "a", wfv1.NodePending)
+	if run = h.mustReconcile(); run.Status.QueuedSince != nil {
+		t.Fatal("paused while a step runs")
+	}
+	h.step(wf, "b", wfv1.NodeSucceeded)
+	if run = h.mustReconcile(); run.Status.QueuedSince == nil {
+		t.Fatal("not paused while every outstanding step is queued")
+	}
+
+	// An hour in, all but 30s of it queued.
+	shift := func(by time.Duration) {
+		if err := h.r.patchStatus(t.Context(), run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+			status.StartedAt = &metav1.Time{Time: status.StartedAt.Add(-by)}
+			if status.QueuedSince != nil {
+				status.QueuedSince = &metav1.Time{Time: status.StartedAt.Add(30 * time.Second)}
+			}
+		}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	shift(time.Hour)
+	if run = h.mustReconcile(); run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
+		t.Fatalf("timed out while queued: %q", run.Status.Message)
+	}
+	h.step(wf, "a", wfv1.NodeRunning)
+	if run = h.mustReconcile(); run.Status.QueuedSince != nil || run.Status.Queued.Duration < 59*time.Minute {
+		t.Fatalf("queued time not accumulated: %v since %v", run.Status.Queued, run.Status.QueuedSince)
+	}
+	if run = h.mustReconcile(); run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
+		t.Fatalf("timed out after 30s of running: %q", run.Status.Message)
+	}
+	shift(time.Minute)
+	if run = h.mustReconcile(); run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed {
+		t.Fatalf("phase %q after 90s of running", run.Status.Phase)
+	}
+}

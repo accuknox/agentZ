@@ -266,9 +266,15 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	if strings.TrimSpace(agt.Spec.Instruction) != "" {
 		cfg.Instructions = []string{opencodeInstructionPath}
 	}
-	// Tools are on by default. Workflow runs enable set_workflowrun_status per session.
+	// Tools are on by default. Workflow runs enable their own tools per session.
 	disabled := map[string]bool{
 		"set_workflowrun_status":   true,
+		"submit_steps":             true,
+		"get_steps":                true,
+		"wait_for_steps":           true,
+		"artifact_get":             true,
+		"artifact_put":             true,
+		"cancel_steps":             true,
 		"create_workflow":          !general,
 		"create_workflow_schedule": !general,
 		"list_workflow_schedules":  !general,

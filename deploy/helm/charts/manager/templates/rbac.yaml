@@ -13,6 +13,9 @@ rules:
     resources: ["configmaps", "persistentvolumeclaims", "pods", "secrets", "serviceaccounts", "services"]
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
   - apiGroups: [""]
+    resources: ["pods/status"]
+    verbs: ["patch"]
+  - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["create", "get", "list", "patch", "update", "watch"]
   - apiGroups: ["external-secrets.io"]
@@ -39,25 +42,49 @@ rules:
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates"]
     verbs: ["create", "get", "list", "patch", "update", "watch"]
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["clusterqueues", "localqueues", "resourceflavors"]
+    verbs: ["create", "get", "list", "patch", "update", "watch"]
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["workloads"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["visibility.kueue.x-k8s.io"]
+    resources: ["localqueues/pendingworkloads"]
+    verbs: ["get"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflowtemplates"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflows"]
+    verbs: ["create", "get", "list", "patch", "watch"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflowtaskresults"]
+    verbs: ["create", "patch"]
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["agents"]
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["agents"]
     verbs:
+      - cancel-steps
       - create-dashboard
       - create-workflow
       - create-workflow-schedule
       - delete-dashboard
       - delete-workflow-schedule
       - delete-workflows
+      - get-artifact
       - get-dashboard
+      - get-steps
       - get-workflow
       - list-dashboards
       - list-workflow-schedules
       - list-workflows
       - publish-dashboard-data
+      - put-artifact
+      - receive-steps
       - set-workflowrun-status
+      - submit-steps
       - update-workflow-schedule
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["guardrailconnections", "inferencepools", "inferenceproviders", "mcpconnections", "sandboxes"]

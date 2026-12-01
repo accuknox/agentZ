@@ -246,8 +246,13 @@ start() {
   agents=$(state agents)
   kubectl -n "$NAMESPACE" scale deployment "$MANAGER" --replicas="$(state manager)" >/dev/null
   kubectl -n "$NAMESPACE" rollout status deployment "$MANAGER" --timeout=10m >/dev/null
+  # The webhook Service can lag the rollout by a few seconds; the patch is idempotent.
   while read -r ns name image; do
-    kubectl -n "$ns" patch agent "$name" --type merge -p "{\"spec\":{\"image\":\"${AGENT_IMAGE:-$image}\"}}" >/dev/null
+    for _ in {1..30}; do
+      ! kubectl -n "$ns" patch agent "$name" --type merge -p "{\"spec\":{\"image\":\"${AGENT_IMAGE:-$image}\"}}" >/dev/null || continue 2
+      sleep 2
+    done
+    die "could not point $ns/$name at ${AGENT_IMAGE:-$image}"
   done < <(rows "$agents")
   while read -r ns name image; do
     for _ in {1..300}; do

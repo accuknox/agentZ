@@ -217,6 +217,24 @@
             }
           }
         },
+        "tenantStepQuota": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": ["resources", "subAgentSessions", "scriptPods"],
+          "properties": {
+            "resources": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["cpu", "memory"],
+              "properties": {
+                "cpu": { "type": "string", "minLength": 1 },
+                "memory": { "type": "string", "minLength": 1 }
+              }
+            },
+            "subAgentSessions": { "type": "integer", "minimum": 0 },
+            "scriptPods": { "type": "integer", "minimum": 0 }
+          }
+        },
         "watchNamespace": { "type": "string" },
         "enableWebhooks": { "type": "boolean" }
       }
@@ -241,6 +259,15 @@
             "targetPort": { "type": "integer", "minimum": 1, "maximum": 65535 }
           }
         }
+      }
+    },
+    "kueue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["serviceAccountName", "serviceAccountNamespace"],
+      "properties": {
+        "serviceAccountName": { "type": "string", "minLength": 1 },
+        "serviceAccountNamespace": { "type": "string", "minLength": 1 }
       }
     },
     "certManager": {

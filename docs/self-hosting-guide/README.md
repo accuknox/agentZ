@@ -421,7 +421,9 @@ curl --retry 10 --retry-delay 2 --retry-all-errors -fsS "https://${S3_HOST}/heal
 ```
 
 Use [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) to
-create `agentz` for private skills and `agentz-assets` for organization images.
+create `agentz` for private skills and workflow run files, and `agentz-assets` for organization
+images. The gateway deletes a workflow run's files under `runs/` when the run is deleted; the
+lifecycle rule is a backstop that removes any run file after 30 days.
 
 ```bash
 set -a
@@ -470,6 +472,9 @@ cat > assets-cors.json <<JSON
 JSON
 aws s3api put-bucket-cors --bucket agentz-assets --cors-configuration file://assets-cors.json
 
+aws s3api put-bucket-lifecycle-configuration --bucket agentz --lifecycle-configuration \
+  '{"Rules":[{"ID":"workflow-run-files","Filter":{"Prefix":"runs/"},"Status":"Enabled","Expiration":{"Days":30}}]}'
+
 printf 'private' > selfhost-check
 aws s3api put-object --bucket agentz --key selfhost-check --body selfhost-check
 aws s3api get-object --bucket agentz --key selfhost-check selfhost-check.download
@@ -480,6 +485,117 @@ rm selfhost-check selfhost-check.download
 ```
 
 Read more: <https://github.com/rustfs/helm>
+
+## Install Kueue
+
+Kueue admits workflow step pods against each Organisation's step quota. AgentZ creates the Kueue
+queues; Kueue only gates pods in Workspace namespaces and only uses its plain-Pod integration.
+
+```bash
+cat > kueue-values.yaml <<'YAML'
+managerConfig:
+  controllerManagerConfigYaml: |-
+    apiVersion: config.kueue.x-k8s.io/v1beta2
+    kind: Configuration
+    health:
+      healthProbeBindAddress: :8081
+    metrics:
+      bindAddress: :8443
+    webhook:
+      port: 9443
+    leaderElection:
+      leaderElect: true
+      resourceName: c1f6bfd2.kueue.x-k8s.io
+    managedJobsNamespaceSelector:
+      matchExpressions:
+      - key: agentz.accuknox.com/workspace
+        operator: Exists
+    integrations:
+      frameworks:
+      - pod
+    admissionFairSharing:
+      usageHalfLifeTime: 1h
+      usageSamplingInterval: 1m
+YAML
+
+helm upgrade --install kueue oci://registry.k8s.io/kueue/charts/kueue \
+  --namespace kueue-system --create-namespace --version 0.20.9 \
+  -f kueue-values.yaml --wait
+```
+
+Kueue's admission webhooks fail closed, so `managedJobsNamespaceSelector` also scopes them: a Kueue
+outage delays new pods and Jobs in Workspace namespaces and never blocks other namespaces. The
+AgentZ chart allows only Kueue's ServiceAccount (`manager.kueue` values) to remove Kueue's admission
+scheduling gate from pods in Workspace namespaces.
+
+Each Tenant's `spec.stepQuota` (CPU, memory, `subAgentSessions`, `scriptPods`) sets its pool.
+Tenants without one get `manager.config.tenantStepQuota`. Steps queue for quota and are never
+preempted.
+
+Read more: <https://kueue.sigs.k8s.io/docs/installation/>
+
+## Install Argo Workflows
+
+Argo Workflows runs workflow steps. AgentZ creates every Argo object it needs; Argo Server and the
+UI are not used.
+
+Steps read and write files through the AgentZ artifact plugin, which runs from the AgentZ image and
+asks the gateway for a short-lived presigned URL before each transfer. Argo archives every step's
+log through it as well. The chart cannot register an artifact plugin, so the controller
+configuration is created here and the chart told not to create its own.
+
+```bash
+PLUGIN_IMAGE=public.ecr.aws/k9v9d5v2/agentz:${AGENTZ_VERSION}
+GATEWAY_URL=http://agentz-gateway.agentz-system.svc.cluster.local:8090
+kubectl create namespace argo --dry-run=client -o yaml | kubectl apply -f -
+kubectl apply -f - <<YAML
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argo-workflows-workflow-controller-configmap
+  namespace: argo
+data:
+  config: |
+    instanceID: agentz
+    images:
+      ${PLUGIN_IMAGE}:
+        entrypoint: [/agentz, artifact-plugin, --gateway-url=${GATEWAY_URL}]
+    artifactDrivers:
+    - name: agentz
+      image: ${PLUGIN_IMAGE}
+    artifactRepository:
+      archiveLogs: true
+      plugin:
+        name: agentz
+        configuration: "{}"
+YAML
+
+helm repo add argo https://argoproj.github.io/argo-helm
+helm upgrade --install argo-workflows argo/argo-workflows \
+  --namespace argo --version 2.0.19 \
+  --set server.enabled=false \
+  --set controller.configMap.create=false \
+  --set controller.instanceID.enabled=true \
+  --set controller.instanceID.explicitID=agentz \
+  --set 'controller.workflowNamespaces={}' \
+  --set workflow.rbac.create=false \
+  --wait
+```
+
+Chart 2.0.19 installs Argo Workflows v4.1.7. Argo cannot select namespaces by label, so its
+controller watches all namespaces but acts only on Workflows labelled with the `agentz` instance ID,
+which AgentZ creates only in Workspace namespaces. Argo has no admission webhooks, so an Argo outage
+never blocks pods.
+
+On every AgentZ upgrade, apply the ConfigMap again with the new `AGENTZ_VERSION` and run
+`kubectl rollout restart deployment/argo-workflows-workflow-controller -n argo`; the controller
+reads plugin entrypoints only at start.
+
+The plugin moves bytes directly between step pods and the bucket, so the bucket endpoint
+(`skillsS3Endpoint`) must be reachable from Workspace pods. AgentZ admits it in Workspace egress
+policies; with an external endpoint, Workspace pods reach its host directly.
+
+Read more: <https://argo-workflows.readthedocs.io/en/latest/installation/>
 
 ## Create necessary AgentZ secrets
 

@@ -1,0 +1,44 @@
+{{- if .Values.enabled }}
+{{- $gate := "kueue.x-k8s.io/admission" }}
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: {{ include "manager.fullname" . }}-kueue-admission-gate
+  labels:
+    {{- include "manager.labels" . | nindent 4 }}
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: ["v1"]
+        operations: ["UPDATE"]
+        resources: ["pods"]
+    namespaceSelector:
+      matchExpressions:
+        - key: agentz.accuknox.com/workspace
+          operator: Exists
+  matchConditions:
+    - name: removes-kueue-admission-gate
+      expression: >-
+        has(oldObject.spec.schedulingGates) &&
+        oldObject.spec.schedulingGates.exists(g, g.name == '{{ $gate }}') &&
+        !(has(object.spec.schedulingGates) &&
+        object.spec.schedulingGates.exists(g, g.name == '{{ $gate }}'))
+  validations:
+    - expression: >-
+        request.userInfo.username ==
+        'system:serviceaccount:{{ .Values.kueue.serviceAccountNamespace }}:{{ .Values.kueue.serviceAccountName }}'
+      message: only Kueue may remove the {{ $gate }} scheduling gate
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: {{ include "manager.fullname" . }}-kueue-admission-gate
+  labels:
+    {{- include "manager.labels" . | nindent 4 }}
+spec:
+  policyName: {{ include "manager.fullname" . }}-kueue-admission-gate
+  validationActions: [Deny]
+{{- end }}

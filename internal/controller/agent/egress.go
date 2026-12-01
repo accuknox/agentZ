@@ -91,18 +91,21 @@ func (r *Reconciler) buildEgressPolicySpec(agt *agentzv1alpha1.Agent, envCfg san
 	dnsHosts = append(dnsHosts, dnsHostForEndpoint(r.proxyAddress(agt))...)
 	dnsHosts = append(dnsHosts, dnsHostForEndpoint(envCfg.MCPURL)...)
 	dnsHosts = append(dnsHosts, dnsHostForEndpoint(envCfg.InferenceURL)...)
+	services := []string{r.Config.GatewayURL, agt.Spec.Telemetry.TraceEndpoint}
+	if envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding {
+		// The policy selects the Agent and its step pods; both move
+		// WorkflowRun files to and from the bucket through presigned URLs.
+		bucket := r.Config.SkillStore.Endpoint
+		egressHosts = append(egressHosts, egressHostForEndpoint(bucket)...)
+		dnsHosts = append(dnsHosts, dnsHostForEndpoint(bucket)...)
+		services = append(services, bucket)
+	}
 
 	egress := buildHostEgressRules(
 		uniqueHosts(egressHosts),
 		uniqueHosts(dnsHosts),
 	)
-	egress = append(
-		egress,
-		serviceEgressRules(
-			r.Config.GatewayURL,
-			agt.Spec.Telemetry.TraceEndpoint,
-		)...,
-	)
+	egress = append(egress, serviceEgressRules(services...)...)
 	if envCfg.MCPURL != "" {
 		egress = append(egress, serviceEgressRules(envCfg.MCPURL)...)
 	}
@@ -288,9 +291,12 @@ func (r *Reconciler) agentNoProxyHosts(agt *agentzv1alpha1.Agent) []string {
 		".cluster.local",
 		".svc",
 	}
-	gatewayHost := endpointHost(r.Config.GatewayURL)
-	if gatewayHost != "" {
-		rawHosts = append(rawHosts, gatewayHost)
+	// Presigned bucket URLs carry their own authorization; the sinjector
+	// proxy has nothing to add to them.
+	for _, endpoint := range []string{r.Config.GatewayURL, r.Config.SkillStore.Endpoint} {
+		if host := endpointHost(endpoint); host != "" {
+			rawHosts = append(rawHosts, host)
+		}
 	}
 	if agt.Spec.Telemetry.Enabled {
 		host := endpointHost(agt.Spec.Telemetry.TraceEndpoint)

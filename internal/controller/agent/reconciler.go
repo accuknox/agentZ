@@ -26,6 +26,7 @@ import (
 	"strings"
 	"time"
 
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -60,7 +61,7 @@ type Reconciler struct {
 }
 
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=get;list;watch;patch;update
-// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=create-dashboard;create-workflow;create-workflow-schedule;delete-dashboard;delete-workflow-schedule;delete-workflows;get-dashboard;get-workflow;list-dashboards;list-workflow-schedules;list-workflows;publish-dashboard-data;set-workflowrun-status;update-workflow-schedule
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=cancel-steps;create-dashboard;create-workflow;create-workflow-schedule;delete-dashboard;delete-workflow-schedule;delete-workflows;get-artifact;get-dashboard;get-workflow;list-dashboards;list-workflow-schedules;get-steps;list-workflows;publish-dashboard-data;put-artifact;receive-steps;set-workflowrun-status;submit-steps;update-workflow-schedule
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents/finalizers,verbs=update
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=sandboxes,verbs=get;list;watch
@@ -77,6 +78,7 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=argoproj.io,resources=workflowtemplates,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile moves the cluster state toward the desired Agent state.
 //
@@ -237,6 +239,20 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, fmt.Errorf("reconcile egress policy: %w", err)
 	}
 
+	if envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding {
+		err := r.reconcileServiceAccount(ctx, agt, agt.Name+agentzv1alpha1.StepWorkerSuffix, resourceLabels(agt))
+		if err == nil {
+			err = r.reconcileStepTemplate(ctx, agt, envCfg)
+		}
+		if err != nil {
+			updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
+			if updateErr != nil {
+				return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
+			}
+			return ctrl.Result{}, err
+		}
+	}
+
 	jobReady, err := r.reconcilePackageJob(ctx, agt, envCfg)
 	if err != nil {
 		if deleteErr := r.deleteDeployment(ctx, agt); deleteErr != nil {
@@ -302,6 +318,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
 		Owns(&ciliumv2.CiliumNetworkPolicy{}).
+		Owns(&wfv1.WorkflowTemplate{}).
 		Named("agent").
 		Complete(r)
 }

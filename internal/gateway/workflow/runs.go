@@ -334,6 +334,19 @@ func CancelRun(ctx context.Context, k8sClient ctrlclient.Client, ns string, runN
 	})
 }
 
+// RunDefinition returns the workflow a run executes: its frozen copy, or the
+// saved definition.
+func RunDefinition(ctx context.Context, pool *pgxpool.Pool, run *agentzv1alpha1.WorkflowRun) (gatewayapi.Workflow, error) {
+	if run.Spec.Definition == nil {
+		return Get(ctx, pool, run.Namespace, run.Spec.AgentName, run.Spec.WorkflowName)
+	}
+	var definition gatewayapi.Workflow
+	if err := json.Unmarshal(run.Spec.Definition.Raw, &definition); err != nil {
+		return gatewayapi.Workflow{}, fmt.Errorf("decode frozen workflow: %w", err)
+	}
+	return definition, nil
+}
+
 // PatchRunNodeStatus updates one workflow run node phase.
 func PatchRunNodeStatus(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, runName string, nodeName string, req gatewayapi.PatchWorkflowRunNodeStatusRequest, msg string) error {
 	key := types.NamespacedName{Namespace: ns, Name: strings.TrimSpace(runName)}
@@ -370,18 +383,9 @@ func PatchRunNodeStatus(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlc
 				return node.Name == nodeName
 			})
 			if !known {
-				var definition gatewayapi.Workflow
-				switch {
-				case current.Spec.Definition != nil:
-					if err := json.Unmarshal(current.Spec.Definition.Raw, &definition); err != nil {
-						return fmt.Errorf("decode frozen workflow: %w", err)
-					}
-				default:
-					var err error
-					definition, err = Get(ctx, pool, ns, agtName, wfName)
-					if err != nil {
-						return err
-					}
+				definition, err := RunDefinition(ctx, pool, current)
+				if err != nil {
+					return err
 				}
 				defined := slices.ContainsFunc(definition.Nodes, func(node gatewayapi.WorkflowNode) bool {
 					return node.Name == nodeName

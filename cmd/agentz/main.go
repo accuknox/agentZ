@@ -33,6 +33,7 @@ import (
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	agentgatewayclientset "github.com/agentgateway/agentgateway/controller/pkg/client/clientset/versioned"
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	cmclientset "github.com/cert-manager/cert-manager/pkg/client/clientset/versioned"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
@@ -53,6 +54,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
+	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
 	"github.com/accuknox/agentz/cmd/agentz/subcommands"
 	"github.com/accuknox/agentz/internal/controller/agent"
@@ -165,6 +167,10 @@ var (
 	tenantDashboardQuotaResponseBytes             string
 	tenantDashboardQuotaPointsPerSeries           int32
 	tenantDashboardQuotaTimeout                   time.Duration
+	tenantStepQuotaCPU                            string
+	tenantStepQuotaMemory                         string
+	tenantStepQuotaSubAgentSessions               int32
+	tenantStepQuotaScriptPods                     int32
 	watchNamespace                                string
 	enableWebhooks                                bool
 	workflowRunOrphanRetention                    time.Duration
@@ -241,6 +247,7 @@ var cmd = &cli.Command{
 		},
 	},
 	Commands: []*cli.Command{
+		subcommands.ArtifactPluginCmd,
 		subcommands.ExtAuthCmd,
 		subcommands.FilesystemCmd,
 		managerCmd,
@@ -827,6 +834,30 @@ var managerCmd = &cli.Command{
 			Destination: &tenantDashboardQuotaTimeout,
 		},
 		&cli.StringFlag{
+			Name:        "tenant-step-quota-cpu",
+			Usage:       "Default aggregate CPU of running workflow steps for new Tenants",
+			Value:       "2",
+			Destination: &tenantStepQuotaCPU,
+		},
+		&cli.StringFlag{
+			Name:        "tenant-step-quota-memory",
+			Usage:       "Default aggregate memory of running workflow steps for new Tenants",
+			Value:       "4Gi",
+			Destination: &tenantStepQuotaMemory,
+		},
+		&cli.Int32Flag{
+			Name:        "tenant-step-quota-subagent-sessions",
+			Usage:       "Default maximum running sub-agent steps for new Tenants",
+			Value:       2,
+			Destination: &tenantStepQuotaSubAgentSessions,
+		},
+		&cli.Int32Flag{
+			Name:        "tenant-step-quota-script-pods",
+			Usage:       "Default maximum running script steps for new Tenants",
+			Value:       4,
+			Destination: &tenantStepQuotaScriptPods,
+		},
+		&cli.StringFlag{
 			Name:        "watch-namespace",
 			Usage:       "Namespace(s) to watch and manage. Use commas for multiple.",
 			Destination: &watchNamespace,
@@ -1143,6 +1174,26 @@ var managerCmd = &cli.Command{
 		if err != nil {
 			return fmt.Errorf("parse Tenant dashboard response bytes: %w", err)
 		}
+		stepQuotaCPU, err := resource.ParseQuantity(tenantStepQuotaCPU)
+		if err != nil {
+			return fmt.Errorf("parse Tenant step CPU quota: %w", err)
+		}
+		stepQuotaMemory, err := resource.ParseQuantity(tenantStepQuotaMemory)
+		if err != nil {
+			return fmt.Errorf("parse Tenant step memory quota: %w", err)
+		}
+		defStepQuota := agentzv1alpha1.StepQuota{
+			Resources: agentzv1alpha1.ComputeResources{
+				CPU:    stepQuotaCPU,
+				Memory: stepQuotaMemory,
+			},
+			SubAgentSessions: tenantStepQuotaSubAgentSessions,
+			ScriptPods:       tenantStepQuotaScriptPods,
+		}
+		if stepQuotaCPU.Sign() < 0 || stepQuotaMemory.Sign() < 0 ||
+			defStepQuota.SubAgentSessions < 0 || defStepQuota.ScriptPods < 0 {
+			return fmt.Errorf("tenant step quotas must not be negative")
+		}
 		var defaultQoS corev1.PodQOSClass
 		switch tenantAgentDefaultQoS {
 		case "guaranteed":
@@ -1453,6 +1504,7 @@ var managerCmd = &cli.Command{
 				tenantwebhook.WebhookConfig{
 					AgentQuota:     defQuota,
 					DashboardQuota: defDashboardQuota,
+					StepQuota:      defStepQuota,
 				},
 			)
 			if err != nil {
@@ -1506,6 +1558,7 @@ var managerCmd = &cli.Command{
 		}
 		workflowRunReconciler := &workflowruncontroller.Reconciler{
 			Client:          mgr.GetClient(),
+			APIReader:       mgr.GetAPIReader(),
 			GatewayClient:   runClient,
 			OrphanRetention: workflowRunOrphanRetention,
 			TokenPath:       managerGatewayTokenPath,
@@ -1516,6 +1569,14 @@ var managerCmd = &cli.Command{
 				"error", err,
 				"controller", "WorkflowRun",
 			)
+			os.Exit(1)
+		}
+		batchReconciler := &workflowruncontroller.BatchReconciler{
+			Client:    mgr.GetClient(),
+			APIReader: mgr.GetAPIReader(),
+		}
+		if err := batchReconciler.SetupWithManager(mgr); err != nil {
+			setupLog.ErrorContext(ctx, "failed to create controller", "error", err, "controller", "StepBatch")
 			os.Exit(1)
 		}
 
@@ -1578,6 +1639,7 @@ var managerCmd = &cli.Command{
 			GatewayServiceAccountNamespace: gatewayServiceAccountNamespace,
 			DefaultAgentQuota:              defQuota,
 			DefaultDashboardQuota:          defDashboardQuota,
+			DefaultStepQuota:               defStepQuota,
 		}
 		if err := tenantReconciler.SetupWithManager(mgr); err != nil {
 			setupLog.ErrorContext(ctx,
@@ -1649,7 +1711,7 @@ var managerCmd = &cli.Command{
 			setupLog.ErrorContext(ctx, "failed to set up health check", "error", err)
 			os.Exit(1)
 		}
-		if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+		if err := mgr.AddReadyzCheck("webhook", webhookServer.StartedChecker()); err != nil {
 			setupLog.ErrorContext(ctx, "failed to set up ready check", "error", err)
 			os.Exit(1)
 		}
@@ -1669,6 +1731,8 @@ func init() {
 	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(cmapi.AddToScheme(scheme))
 	utilruntime.Must(ciliumv2.AddToScheme(scheme))
+	utilruntime.Must(kueue.AddToScheme(scheme))
+	utilruntime.Must(wfv1.AddToScheme(scheme))
 	utilruntime.Must(externalsecretsv1.AddToScheme(scheme))
 	utilruntime.Must(gwv1.Install(scheme))
 	utilruntime.Must(agentgatewayv1alpha1.Install(scheme))

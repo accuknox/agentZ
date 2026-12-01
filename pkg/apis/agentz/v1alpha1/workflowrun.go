@@ -208,6 +208,53 @@ type WorkflowRunStatus struct {
 	// +listMapKey=name
 	// +optional
 	Nodes []WorkflowRunNodeStatus `json:"nodes,omitempty"`
+
+	// Deliveries records how each finished step's result reached the
+	// orchestrator, so each one reaches it exactly once.
+	// +listType=map
+	// +listMapKey=step
+	// +optional
+	Deliveries []StepDelivery `json:"deliveries,omitempty"`
+
+	// QueuedSince is when every outstanding step last began waiting in the
+	// queue. The timeout excludes the time since then.
+	// +optional
+	QueuedSince *metav1.Time `json:"queuedSince,omitempty"`
+
+	// Queued is the earlier time every outstanding step spent waiting in the
+	// queue. The timeout excludes it.
+	// +optional
+	Queued metav1.Duration `json:"queued,omitzero"`
+}
+
+// StepDeliveryState is how a finished step's result reaches the orchestrator.
+type StepDeliveryState string
+
+const (
+	// StepDeliveryInline means wait_for_steps returned the result.
+	StepDeliveryInline StepDeliveryState = "Inline"
+	// StepDeliveryPending means the result is claimed for a notification
+	// OpenCode has not accepted yet.
+	StepDeliveryPending StepDeliveryState = "Pending"
+	// StepDeliveryNotified means OpenCode accepted the notification.
+	StepDeliveryNotified StepDeliveryState = "Notified"
+)
+
+// StepDelivery is one finished step's entry in the delivery ledger.
+type StepDelivery struct {
+	// Step is the step id.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	Step string `json:"step"`
+
+	// State is how the result reaches the orchestrator.
+	// +kubebuilder:validation:Enum=Inline;Pending;Notified
+	State StepDeliveryState `json:"state"`
+
+	// Message is the notification's OpenCode message id. Steps notified
+	// together share it, and resending under it cannot duplicate the message.
+	// +optional
+	Message string `json:"message,omitempty"`
 }
 
 // WorkflowRunNodeStatus defines the observed state of one WorkflowRun node.

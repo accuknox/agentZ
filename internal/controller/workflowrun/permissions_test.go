@@ -38,6 +38,11 @@ func TestSessionPermissions(t *testing.T) {
 		want   gatewayapi.OpencodePermissionEffect
 	}{
 		{"status tool enabled", &agentzv1alpha1.WorkflowRun{}, "set_workflowrun_status", gatewayapi.Allow},
+		{"steps submittable", &agentzv1alpha1.WorkflowRun{}, "submit_steps", gatewayapi.Allow},
+		{"steps inspectable", &agentzv1alpha1.WorkflowRun{}, "get_steps", gatewayapi.Allow},
+		{"steps awaitable", &agentzv1alpha1.WorkflowRun{}, "wait_for_steps", gatewayapi.Allow},
+		{"run files downloadable", &agentzv1alpha1.WorkflowRun{}, "artifact_get", gatewayapi.Allow},
+		{"run files uploadable", &agentzv1alpha1.WorkflowRun{}, "artifact_put", gatewayapi.Allow},
 		{"no questions", &agentzv1alpha1.WorkflowRun{}, "question", gatewayapi.Deny},
 		{"saved definition readable", &agentzv1alpha1.WorkflowRun{}, "get_workflow", ""},
 		{"frozen definition only", frozen, "get_workflow", gatewayapi.Deny},

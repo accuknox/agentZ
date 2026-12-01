@@ -51,7 +51,8 @@ func Validate(tools []agentzv1alpha1.AgentTool, p *field.Path) field.ErrorList {
 		"memory", "journal", "create_workflow", "get_workflow",
 		"list_workflows", "delete_workflows", "create_workflow_schedule",
 		"update_workflow_schedule", "delete_workflow_schedule",
-		"list_workflow_schedules", "set_workflowrun_status", "create_dashboard",
+		"list_workflow_schedules", "set_workflowrun_status", "submit_steps", "get_steps", "wait_for_steps",
+		"cancel_steps", "artifact_get", "artifact_put", "create_dashboard",
 		"get_dashboard", "list_dashboards", "delete_dashboard", "publish_dashboard_data",
 		"list_mcp_resources", "read_mcp_resource",
 	}, BrowserNames())

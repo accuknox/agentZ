@@ -50,6 +50,11 @@ type Config struct {
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=secrets;workflowruns,verbs=create;delete;get;list;watch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowschedules,verbs=create;delete;get;list;update
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowruns/status,verbs=get;patch;update
+// +kubebuilder:rbac:groups=argoproj.io,resources=workflows,verbs=create;get;list;patch
+// +kubebuilder:rbac:groups=argoproj.io,resources=workflowtemplates,verbs=get
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list
+// +kubebuilder:rbac:groups=kueue.x-k8s.io,resources=localqueues,verbs=get
+// +kubebuilder:rbac:groups=visibility.kueue.x-k8s.io,resources=localqueues/pendingworkloads,verbs=get
 
 // Reconcile converges the namespace-local gateway Role and RoleBinding.
 func Reconcile(ctx context.Context, c client.Client, cfg Config) error {
@@ -166,6 +171,33 @@ func rules() []rbacv1.PolicyRule {
 			APIGroups: []string{group},
 			Resources: []string{"secrets", "workflowruns"},
 			Verbs:     []string{"create", "delete", "get", "list", "watch"},
+		},
+		// Orchestration: compile, cancel and derive the status of step
+		// batches, and authorize step pods' file transfers.
+		{
+			APIGroups: []string{"argoproj.io"},
+			Resources: []string{"workflows"},
+			Verbs:     []string{"create", "get", "list", "patch"},
+		},
+		{
+			APIGroups: []string{"argoproj.io"},
+			Resources: []string{"workflowtemplates"},
+			Verbs:     []string{"get"},
+		},
+		{
+			APIGroups: []string{""},
+			Resources: []string{"pods"},
+			Verbs:     []string{"get", "list"},
+		},
+		{
+			APIGroups: []string{"kueue.x-k8s.io"},
+			Resources: []string{"localqueues"},
+			Verbs:     []string{"get"},
+		},
+		{
+			APIGroups: []string{"visibility.kueue.x-k8s.io"},
+			Resources: []string{"localqueues/pendingworkloads"},
+			Verbs:     []string{"get"},
 		},
 		{
 			APIGroups: []string{group},

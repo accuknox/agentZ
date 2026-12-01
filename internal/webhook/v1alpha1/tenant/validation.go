@@ -106,6 +106,15 @@ func (v *Validator) validateTenant(ctx context.Context, oldObj, newObj *agentzv1
 	}
 	issues = append(issues, v.validateAgentQuota(ctx, oldObj, newObj)...)
 	issues = append(issues, validateDashboardQuota(oldObj, newObj)...)
+	if quota := newObj.Spec.StepQuota; quota != nil {
+		path := field.NewPath("spec", "stepQuota", "resources")
+		if quota.Resources.CPU.Sign() < 0 {
+			issues = append(issues, field.Invalid(path.Child("cpu"), quota.Resources.CPU.String(), "must not be negative"))
+		}
+		if quota.Resources.Memory.Sign() < 0 {
+			issues = append(issues, field.Invalid(path.Child("memory"), quota.Resources.Memory.String(), "must not be negative"))
+		}
+	}
 
 	if len(issues) == 0 {
 		return nil

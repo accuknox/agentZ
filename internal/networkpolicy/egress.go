@@ -190,6 +190,21 @@ func ExternalEgress(targets []Target) []ciliumapi.EgressRule {
 	)
 }
 
+// KubeAPIServerEgress permits the Kubernetes API server.
+func KubeAPIServerEgress() ciliumapi.EgressRule {
+	return ciliumapi.EgressRule{
+		EgressCommonRule: ciliumapi.EgressCommonRule{
+			ToEntities: ciliumapi.EntitySlice{ciliumapi.EntityKubeAPIServer},
+		},
+		ToPorts: ciliumapi.PortRules{{
+			Ports: []ciliumapi.PortProtocol{
+				{Port: "443", Protocol: ciliumapi.ProtoTCP},
+				{Port: "6443", Protocol: ciliumapi.ProtoTCP},
+			},
+		}},
+	}
+}
+
 func dnsEndpointSelector() ciliumapi.EndpointSelector {
 	return ciliumapi.EndpointSelector{
 		LabelSelector: &slimv1.LabelSelector{

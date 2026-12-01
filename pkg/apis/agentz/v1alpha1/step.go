@@ -1,0 +1,77 @@
+/*
+Copyright 2026 AccuKnox Inc.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package v1alpha1
+
+// The gateway compiles each batch of WorkflowRun steps into an Argo Workflow
+// whose tasks reference templates the manager keeps in a per-Agent
+// WorkflowTemplate. These names are the contract between the two.
+const (
+	// ArgoInstanceIDLabel scopes Workflows and WorkflowTemplates to the
+	// AgentZ Argo controller.
+	ArgoInstanceIDLabel = "workflows.argoproj.io/controller-instanceid"
+	// ArgoInstanceID is the AgentZ Argo controller instance.
+	ArgoInstanceID = "agentz"
+
+	// StepTemplateSuffix names an Agent's WorkflowTemplate: <agent>-steps.
+	StepTemplateSuffix = "-steps"
+	// StepTemplateScript is the template that runs a script step.
+	StepTemplateScript = "script"
+	// StepExecutorServiceAccount is the only identity Argo's executor
+	// containers receive in a Workspace namespace.
+	StepExecutorServiceAccount = "agentz-step-executor"
+	// StepPolicyName is the Workspace network policy for step pods.
+	StepPolicyName = "agentz-steps"
+	// StepWorkerSuffix names the ServiceAccount step pods run as:
+	// <agent>-worker. It holds no Agent verbs, so the gateway token mounted
+	// into a step's artifact plugin cannot act as the Agent.
+	StepWorkerSuffix = "-worker"
+	// StepArtifactPlugin is the Argo artifact driver name the
+	// workflow-controller configuration registers for the AgentZ plugin.
+	StepArtifactPlugin = "agentz"
+	// StepInputsDir holds a step's inputs, one entry per input name.
+	StepInputsDir = "/agentz/inputs"
+	// StepOutputsDir is where a step writes its declared outputs.
+	StepOutputsDir = "/agentz/outputs"
+	// StepResultFile is where a step may write its small JSON result.
+	StepResultFile = StepOutputsDir + "/result.json"
+
+	// StepParamName carries the step name into its template.
+	StepParamName = "step"
+	// StepParamNode carries the workflow node the step belongs to.
+	StepParamNode = "node"
+	// StepParamInterpreter is the executable that runs a script.
+	StepParamInterpreter = "interpreter"
+	// StepParamSource is a script's inline body.
+	StepParamSource = "source"
+	// StepParamTimeout is the step's running time limit in seconds.
+	StepParamTimeout = "timeout"
+
+	// StepCPURequest and StepMemoryRequest are what a step's main container
+	// requests from its Tenant's quota.
+	StepCPURequest    = "250m"
+	StepMemoryRequest = "256Mi"
+
+	// StepLabel names the step on its pod.
+	StepLabel = "agentz.accuknox.com/step"
+	// StepNodeAnnotation names the workflow node on a step pod. Node names
+	// may exceed the 63 characters a label value allows.
+	StepNodeAnnotation = "agentz.accuknox.com/node"
+	// WorkflowRunUIDLabel binds batches and their pods to a WorkflowRun.
+	WorkflowRunUIDLabel = "agentz.accuknox.com/workflow-run-uid"
+	// AgentLabel names the Agent that owns a resource.
+	AgentLabel = "agentz.accuknox.com/agent"
+)

@@ -45,6 +45,7 @@ import (
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
 	"github.com/accuknox/agentz/internal/agentquota"
 	"github.com/accuknox/agentz/internal/controller/gatewayrbac"
@@ -78,6 +79,7 @@ type Reconciler struct {
 	GatewayServiceAccountNamespace string
 	DefaultAgentQuota              agentzv1alpha1.AgentQuota
 	DefaultDashboardQuota          agentzv1alpha1.DashboardQuota
+	DefaultStepQuota               agentzv1alpha1.StepQuota
 }
 
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=tenants,verbs=get;list;watch;update;patch
@@ -90,6 +92,7 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles;clusterrolebindings,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups=kueue.x-k8s.io,resources=clusterqueues;localqueues;resourceflavors,verbs=get;list;watch;create;update;patch
 
 // Reconcile converges a Tenant into an isolated namespace and network policy.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -102,7 +105,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{}, fmt.Errorf("get tenant: %w", err)
 	}
-	if tenant.Spec.AgentQuota == nil || tenant.Spec.DashboardQuota == nil {
+	if tenant.Spec.AgentQuota == nil || tenant.Spec.DashboardQuota == nil || tenant.Spec.StepQuota == nil {
 		base := tenant.DeepCopy()
 		if tenant.Spec.AgentQuota == nil {
 			tenant.Spec.AgentQuota = r.DefaultAgentQuota.DeepCopy()
@@ -110,6 +113,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		if tenant.Spec.DashboardQuota == nil {
 			tenant.Spec.DashboardQuota = r.DefaultDashboardQuota.DeepCopy()
+		}
+		if tenant.Spec.StepQuota == nil {
+			tenant.Spec.StepQuota = r.DefaultStepQuota.DeepCopy()
 		}
 		if err := r.Patch(ctx, &tenant, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("migrate Tenant quotas: %w", err)
@@ -307,6 +313,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, fmt.Errorf("update tenant status: %w", err)
 	}
 
+	// Step queues come last and never degrade the Tenant: a Kueue outage
+	// must only delay steps, not block Workspaces or Agents.
+	if err := r.reconcileStepQueues(ctx, &tenant, agents); err != nil {
+		return ctrl.Result{}, err
+	}
 	return ctrl.Result{}, nil
 }
 
@@ -325,6 +336,18 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&rbacv1.ClusterRoleBinding{}).
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
+		Owns(&kueue.ClusterQueue{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
+		Watches(
+			&kueue.LocalQueue{},
+			handler.EnqueueRequestsFromMapFunc(func(_ context.Context, obj client.Object) []reconcile.Request {
+				tenantName := obj.GetLabels()[agentzv1alpha1.TenantNameLabel]
+				if tenantName == "" {
+					return nil
+				}
+				return []reconcile.Request{{NamespacedName: client.ObjectKey{Name: tenantName}}}
+			}),
+			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
+		).
 		Watches(
 			&agentzv1alpha1.Agent{},
 			handler.EnqueueRequestsFromMapFunc(func(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -651,6 +674,99 @@ func (r *Reconciler) reconcileGatewayAccess(ctx context.Context, tenant *agentzv
 			"reconcile tenant gateway cluster role binding: %w",
 			err,
 		)
+	}
+	return nil
+}
+
+// reconcileStepQueues meters workflow step pods against the Tenant's
+// StepQuota. CPU and memory form one pool shared by every step kind, so they
+// live on an untainted flavor; each kind's pod count lives on its own flavor,
+// which Kueue assigns only to pods tolerating that kind's taint.
+func (r *Reconciler) reconcileStepQueues(ctx context.Context, tenant *agentzv1alpha1.Tenant, agents []agentzv1alpha1.Agent) error {
+	reconcileFlavor := func(name string, taints []corev1.Taint) error {
+		flavor := &kueue.ResourceFlavor{ObjectMeta: metav1.ObjectMeta{Name: name}}
+		_, err := controllerutil.CreateOrPatch(ctx, r.Client, flavor, func() error {
+			flavor.Labels = map[string]string{agentzv1alpha1.TenantManagedByLabel: agentzv1alpha1.TenantManagedByValue}
+			flavor.Spec.NodeTaints = taints
+			return nil
+		})
+		if err != nil {
+			return fmt.Errorf("reconcile ResourceFlavor %s: %w", name, err)
+		}
+		return nil
+	}
+	if err := reconcileFlavor(agentzv1alpha1.StepComputeFlavor, nil); err != nil {
+		return err
+	}
+	quota := tenant.Spec.StepQuota
+	kindPods := []struct {
+		kind string
+		pods int32
+	}{
+		{agentzv1alpha1.StepKindSubAgent, quota.SubAgentSessions},
+		{agentzv1alpha1.StepKindScript, quota.ScriptPods},
+	}
+	podFlavors := make([]kueue.FlavorQuotas, 0, len(kindPods))
+	for _, k := range kindPods {
+		name := agentzv1alpha1.StepFlavorPrefix + k.kind
+		taint := corev1.Taint{Key: agentzv1alpha1.StepKindTaintKey, Value: k.kind, Effect: corev1.TaintEffectNoSchedule}
+		if err := reconcileFlavor(name, []corev1.Taint{taint}); err != nil {
+			return err
+		}
+		podFlavors = append(podFlavors, kueue.FlavorQuotas{
+			Name: kueue.ResourceFlavorReference(name),
+			Resources: []kueue.ResourceQuota{{
+				Name:         corev1.ResourcePods,
+				NominalQuota: *resource.NewQuantity(int64(k.pods), resource.DecimalSI),
+			}},
+		})
+	}
+
+	labels := map[string]string{
+		agentzv1alpha1.TenantManagedByLabel: agentzv1alpha1.TenantManagedByValue,
+		agentzv1alpha1.TenantNameLabel:      tenant.Name,
+	}
+	queue := &kueue.ClusterQueue{ObjectMeta: metav1.ObjectMeta{Name: tenant.Name}}
+	_, err := controllerutil.CreateOrPatch(ctx, r.Client, queue, func() error {
+		queue.Labels = labels
+		queue.Spec.NamespaceSelector = &metav1.LabelSelector{
+			MatchLabels: map[string]string{agentzv1alpha1.TenantOrganizationIDLabel: tenant.Name},
+			MatchExpressions: []metav1.LabelSelectorRequirement{{
+				Key:      agentzv1alpha1.WorkspaceNameLabel,
+				Operator: metav1.LabelSelectorOpExists,
+			}},
+		}
+		queue.Spec.ResourceGroups = []kueue.ResourceGroup{
+			{
+				CoveredResources: []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory},
+				Flavors: []kueue.FlavorQuotas{{
+					Name: agentzv1alpha1.StepComputeFlavor,
+					Resources: []kueue.ResourceQuota{
+						{Name: corev1.ResourceCPU, NominalQuota: quota.Resources.CPU},
+						{Name: corev1.ResourceMemory, NominalQuota: quota.Resources.Memory},
+					},
+				}},
+			},
+			{CoveredResources: []corev1.ResourceName{corev1.ResourcePods}, Flavors: podFlavors},
+		}
+		queue.Spec.AdmissionScope = &kueue.AdmissionScope{AdmissionMode: kueue.UsageBasedAdmissionFairSharing}
+		return controllerutil.SetControllerReference(tenant, queue, r.Scheme)
+	})
+	if err != nil {
+		return fmt.Errorf("reconcile ClusterQueue: %w", err)
+	}
+
+	for i := range agents {
+		agent := &agents[i]
+		local := &kueue.LocalQueue{ObjectMeta: metav1.ObjectMeta{Name: agent.Name, Namespace: agent.Namespace}}
+		_, err := controllerutil.CreateOrPatch(ctx, r.Client, local, func() error {
+			local.Labels = labels
+			local.Spec.ClusterQueue = kueue.ClusterQueueReference(queue.Name)
+			return controllerutil.SetControllerReference(agent, local, r.Scheme)
+		})
+		if err != nil {
+			return fmt.Errorf("reconcile LocalQueue %s/%s: %w", agent.Namespace, agent.Name, err)
+		}
 	}
 	return nil
 }

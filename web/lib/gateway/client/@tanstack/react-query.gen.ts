@@ -10,11 +10,14 @@ import {
 import { client } from "../client.gen"
 import {
   adoptCodingWorktree,
+  cancelStepBatch,
   cancelWorkflowRun,
   createAgent,
   createAgentDirectory,
   createAgentFile,
   createAgentTool,
+  createArtifactDownload,
+  createArtifactUpload,
   createCodingProject,
   createCopilotStudioIntegration,
   createDashboard,
@@ -86,6 +89,7 @@ import {
   getMcpGraph,
   getSkillReferences,
   getSpanDetail,
+  getSteps,
   getTenant,
   getWorkflow,
   getWorkflowEvaluation,
@@ -161,6 +165,7 @@ import {
   readAgentFileRaw,
   reauthenticateInferenceProviderOAuthTicket,
   reauthenticateMcpConnection,
+  receiveSteps,
   refreshCodingRepository,
   refreshInferenceProviderModels,
   renameAgentEntry,
@@ -176,6 +181,7 @@ import {
   statAgentFile,
   streamBrowser,
   submitChatInput,
+  submitSteps,
   suggestCodingText,
   transferAgentOwner,
   updateAgent,
@@ -204,6 +210,9 @@ import type {
   AdoptCodingWorktreeData,
   AdoptCodingWorktreeError,
   AdoptCodingWorktreeResponse,
+  CancelStepBatchData,
+  CancelStepBatchError,
+  CancelStepBatchResponse2,
   CancelWorkflowRunData,
   CancelWorkflowRunError,
   CancelWorkflowRunResponse,
@@ -219,6 +228,12 @@ import type {
   CreateAgentToolData,
   CreateAgentToolError,
   CreateAgentToolResponse,
+  CreateArtifactDownloadData,
+  CreateArtifactDownloadError,
+  CreateArtifactDownloadResponse,
+  CreateArtifactUploadData,
+  CreateArtifactUploadError,
+  CreateArtifactUploadResponse,
   CreateCodingProjectData,
   CreateCodingProjectError,
   CreateCodingProjectResponse,
@@ -431,6 +446,9 @@ import type {
   GetSpanDetailData,
   GetSpanDetailError,
   GetSpanDetailResponse,
+  GetStepsData,
+  GetStepsError,
+  GetStepsResponse2,
   GetTenantData,
   GetTenantError,
   GetTenantResponse,
@@ -653,6 +671,9 @@ import type {
   ReauthenticateMcpConnectionData,
   ReauthenticateMcpConnectionError,
   ReauthenticateMcpConnectionResponse,
+  ReceiveStepsData,
+  ReceiveStepsError,
+  ReceiveStepsResponse2,
   RefreshCodingRepositoryData,
   RefreshCodingRepositoryError,
   RefreshCodingRepositoryResponse,
@@ -697,6 +718,9 @@ import type {
   SubmitChatInputData,
   SubmitChatInputError,
   SubmitChatInputResponse,
+  SubmitStepsData,
+  SubmitStepsError,
+  SubmitStepsResponse2,
   SuggestCodingTextData,
   SuggestCodingTextError,
   SuggestCodingTextResponse,
@@ -5173,6 +5197,176 @@ export const patchWorkflowRunNodeStatusMutation = (
   > = {
     mutationFn: async (fnOptions) => {
       const { data } = await patchWorkflowRunNodeStatus({
+        ...options,
+        ...fnOptions,
+        throwOnError: true,
+      })
+      return data
+    },
+  }
+  return mutationOptions
+}
+
+/**
+ * Submit a batch of WorkflowRun steps.
+ *
+ * Validates one batch of steps, compiles it into an Argo Workflow owned by the WorkflowRun, and returns the step ids without waiting for them. Resubmitting the same batch_key with the same steps returns the same ids; different steps under a used batch_key conflict. A step with retry_of redoes an earlier step of the run as a new step. Steps that could never fit the Organisation's whole quota conflict with exceeds_quota, and an Organisation without quota conflicts with no_quota. Only the run's own Agent may call it.
+ *
+ */
+export const submitStepsMutation = (
+  options?: Partial<Options<SubmitStepsData>>
+): UseMutationOptions<SubmitStepsResponse2, SubmitStepsError, Options<SubmitStepsData>> => {
+  const mutationOptions: UseMutationOptions<
+    SubmitStepsResponse2,
+    SubmitStepsError,
+    Options<SubmitStepsData>
+  > = {
+    mutationFn: async (fnOptions) => {
+      const { data } = await submitSteps({
+        ...options,
+        ...fnOptions,
+        throwOnError: true,
+      })
+      return data
+    },
+  }
+  return mutationOptions
+}
+
+/**
+ * Cancel a batch of WorkflowRun steps.
+ *
+ * Stops every queued and running step of the batch. The response lists the steps the cancellation stopped. It is 200 once no step pod or quota reservation of the batch remains, and 202 while that cleanup is still under way; repeating the call is safe. The run's own Agent and people who may use the Agent can call it.
+ *
+ */
+export const cancelStepBatchMutation = (
+  options?: Partial<Options<CancelStepBatchData>>
+): UseMutationOptions<
+  CancelStepBatchResponse2,
+  CancelStepBatchError,
+  Options<CancelStepBatchData>
+> => {
+  const mutationOptions: UseMutationOptions<
+    CancelStepBatchResponse2,
+    CancelStepBatchError,
+    Options<CancelStepBatchData>
+  > = {
+    mutationFn: async (fnOptions) => {
+      const { data } = await cancelStepBatch({
+        ...options,
+        ...fnOptions,
+        throwOnError: true,
+      })
+      return data
+    },
+  }
+  return mutationOptions
+}
+
+export const getStepsQueryKey = (options: Options<GetStepsData>) =>
+  createQueryKey("getSteps", options)
+
+/**
+ * Inspect WorkflowRun steps.
+ *
+ * Returns every batch of the WorkflowRun and the status of its steps, derived from Argo and Kueue. Only the run's own Agent may call it.
+ *
+ */
+export const getStepsOptions = (options: Options<GetStepsData>) =>
+  queryOptions<
+    GetStepsResponse2,
+    GetStepsError,
+    GetStepsResponse2,
+    ReturnType<typeof getStepsQueryKey>
+  >({
+    queryFn: async ({ queryKey, signal }) => {
+      const { data } = await getSteps({
+        ...options,
+        ...queryKey[0],
+        signal,
+        throwOnError: true,
+      })
+      return data
+    },
+    queryKey: getStepsQueryKey(options),
+  })
+
+/**
+ * Receive finished WorkflowRun steps.
+ *
+ * Returns the current status of the listed steps and records each finished one as delivered to the caller, so the run never also notifies it. Finished steps whose result is already claimed by a notification are listed in notified. Only the run's own Agent may call it.
+ *
+ */
+export const receiveStepsMutation = (
+  options?: Partial<Options<ReceiveStepsData>>
+): UseMutationOptions<ReceiveStepsResponse2, ReceiveStepsError, Options<ReceiveStepsData>> => {
+  const mutationOptions: UseMutationOptions<
+    ReceiveStepsResponse2,
+    ReceiveStepsError,
+    Options<ReceiveStepsData>
+  > = {
+    mutationFn: async (fnOptions) => {
+      const { data } = await receiveSteps({
+        ...options,
+        ...fnOptions,
+        throwOnError: true,
+      })
+      return data
+    },
+  }
+  return mutationOptions
+}
+
+/**
+ * Mint a download URL for a WorkflowRun file.
+ *
+ * Returns a presigned URL, valid for minutes, for an uploaded file, a declared step output or a step's archived log in this run. The bytes move directly between the caller and object storage. Only the run's own Agent may call it.
+ *
+ */
+export const createArtifactDownloadMutation = (
+  options?: Partial<Options<CreateArtifactDownloadData>>
+): UseMutationOptions<
+  CreateArtifactDownloadResponse,
+  CreateArtifactDownloadError,
+  Options<CreateArtifactDownloadData>
+> => {
+  const mutationOptions: UseMutationOptions<
+    CreateArtifactDownloadResponse,
+    CreateArtifactDownloadError,
+    Options<CreateArtifactDownloadData>
+  > = {
+    mutationFn: async (fnOptions) => {
+      const { data } = await createArtifactDownload({
+        ...options,
+        ...fnOptions,
+        throwOnError: true,
+      })
+      return data
+    },
+  }
+  return mutationOptions
+}
+
+/**
+ * Mint an upload URL for a WorkflowRun file.
+ *
+ * Returns a presigned URL, valid for minutes, that stores one file of at most 5 GiB under the run's uploads, replacing any upload with the same name. Steps read uploads through inputs. Only the run's own Agent may call it.
+ *
+ */
+export const createArtifactUploadMutation = (
+  options?: Partial<Options<CreateArtifactUploadData>>
+): UseMutationOptions<
+  CreateArtifactUploadResponse,
+  CreateArtifactUploadError,
+  Options<CreateArtifactUploadData>
+> => {
+  const mutationOptions: UseMutationOptions<
+    CreateArtifactUploadResponse,
+    CreateArtifactUploadError,
+    Options<CreateArtifactUploadData>
+  > = {
+    mutationFn: async (fnOptions) => {
+      const { data } = await createArtifactUpload({
         ...options,
         ...fnOptions,
         throwOnError: true,

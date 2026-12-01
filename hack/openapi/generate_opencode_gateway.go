@@ -101,6 +101,7 @@ var baseOperationCapabilities = map[string][]string{
 		"deleteAgentMutableSkills",
 		"deleteAgentShare",
 		"cancelWorkflowRun",
+		"cancelStepBatch",
 		"deleteWorkflowRun",
 		"deleteWorkflows",
 		"deleteWorkflowSchedule",
@@ -288,6 +289,9 @@ var baseOperationCapabilities = map[string][]string{
 	"workflow_run.report": {
 		"patchWorkflowRunNodeStatus", "deliverWorkflowSession",
 		"patchWorkflowRunStatus",
+	},
+	"workflow_run.orchestrate": {
+		"submitSteps", "getSteps", "receiveSteps", "createArtifactDownload", "createArtifactUpload",
 	},
 }
 

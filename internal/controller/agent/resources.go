@@ -377,30 +377,9 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 		},
 	)
 
-	bundleKey := r.Config.SinjectorCASecretBundleKey
-	volumes = append(
-		volumes,
-		corev1.Volume{
-			Name: sinjectorCAVolume,
-			VolumeSource: corev1.VolumeSource{
-				Secret: &corev1.SecretVolumeSource{
-					SecretName: r.Config.SinjectorCASecretName,
-					Items: []corev1.KeyToPath{{
-						Key:  bundleKey,
-						Path: "ca.crt",
-					}},
-				},
-			},
-		},
-	)
-	volumeMounts = append(
-		volumeMounts,
-		corev1.VolumeMount{
-			Name:      sinjectorCAVolume,
-			MountPath: sinjectorCAMountPath,
-			ReadOnly:  true,
-		},
-	)
+	caVolume, caMount := r.sinjectorCA()
+	volumes = append(volumes, caVolume)
+	volumeMounts = append(volumeMounts, caMount)
 	volumes = append(
 		volumes,
 		corev1.Volume{
@@ -428,92 +407,10 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 	)
 
 	if len(packages) > 0 {
-		volumes = append(
-			volumes,
-			corev1.Volume{
-				Name: nixLinkVolume,
-				VolumeSource: corev1.VolumeSource{
-					EmptyDir: &corev1.EmptyDirVolumeSource{},
-				},
-			},
-			corev1.Volume{
-				Name: nixRuntimeStoreVolume,
-				VolumeSource: corev1.VolumeSource{
-					EmptyDir: &corev1.EmptyDirVolumeSource{},
-				},
-			},
-		)
-		initContainers = append(initContainers, corev1.Container{
-			Name:            "nix-store-init",
-			Image:           image,
-			ImagePullPolicy: agt.Spec.ImagePullPolicy,
-			Command: []string{
-				"/bin/sh",
-				"-lc",
-				// Seed the runtime store with the agent image's own closures
-				// before the runtime init links prepared package closures into
-				// the same namespace.
-				"cp -a /nix/store/. " + nixRuntimeStageMount + "/",
-			},
-			SecurityContext: &corev1.SecurityContext{
-				AllowPrivilegeEscalation: new(false),
-				RunAsUser:                new(int64(0)),
-				RunAsGroup:               new(int64(0)),
-				RunAsNonRoot:             new(false),
-				Capabilities: &corev1.Capabilities{
-					Drop: []corev1.Capability{"ALL"},
-				},
-			},
-			VolumeMounts: []corev1.VolumeMount{{
-				Name:      nixRuntimeStoreVolume,
-				MountPath: nixRuntimeStageMount,
-			}},
-		})
-		initContainers = append(
-			initContainers,
-			corev1.Container{
-				Name:            "nix-runtime-init",
-				Image:           agentInitImage,
-				ImagePullPolicy: corev1.PullIfNotPresent,
-				Args:            []string{"stage-runtime"},
-				SecurityContext: &corev1.SecurityContext{
-					AllowPrivilegeEscalation: new(false),
-					RunAsUser:                new(int64(0)),
-					RunAsGroup:               new(int64(0)),
-					RunAsNonRoot:             new(false),
-					Capabilities: &corev1.Capabilities{
-						Drop: []corev1.Capability{"ALL"},
-					},
-				},
-				VolumeMounts: []corev1.VolumeMount{
-					{Name: nixAgentVolume, MountPath: nixVolumeRootMount},
-					{Name: nixAgentVolume, MountPath: nixAgentMount, SubPath: nixStoreSubPath},
-					{Name: nixLinkVolume, MountPath: nixLinkStage},
-					{Name: nixRuntimeStoreVolume, MountPath: nixRuntimeStageMount},
-				},
-			},
-		)
-
-		volumeMounts = append(
-			volumeMounts,
-			corev1.VolumeMount{
-				Name:      nixAgentVolume,
-				MountPath: nixAgentMount,
-				SubPath:   nixStoreSubPath,
-				ReadOnly:  true,
-			},
-			corev1.VolumeMount{
-				// The init container stages a runnable profile here so the agent can
-				// reach installed tools while /nix/store itself is backed by the
-				// shared runtime store volume prepared by the init containers.
-				Name:      nixLinkVolume,
-				MountPath: nixLinkMount,
-			},
-			corev1.VolumeMount{
-				Name:      nixRuntimeStoreVolume,
-				MountPath: nixRuntimeStoreMount,
-			},
-		)
+		packageVolumes, packageInits, packageMounts := packageRuntime(image, agt.Spec.ImagePullPolicy, agentInitImage)
+		volumes = append(volumes, packageVolumes...)
+		initContainers = append(initContainers, packageInits...)
+		volumeMounts = append(volumeMounts, packageMounts...)
 	}
 
 	containerResources := agt.Spec.Resources.DeepCopy()
@@ -655,10 +552,6 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 }
 
 func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, mountConfig bool) []corev1.EnvVar {
-	proxy := r.proxyAddress(agt)
-	proxy = strings.TrimPrefix(proxy, "https://")
-	proxy = strings.TrimPrefix(proxy, "http://")
-	proxy = "http://" + proxy
 	telemetryEndpoint := strings.TrimPrefix(agt.Spec.Telemetry.TraceEndpoint, "https://")
 	telemetryEndpoint = strings.TrimPrefix(telemetryEndpoint, "http://")
 
@@ -673,7 +566,6 @@ func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, m
 			}},
 		},
 	}
-	noProxy := r.agentNoProxyHosts(agt)
 	if mountConfig {
 		forced = append(
 			forced,
@@ -683,17 +575,9 @@ func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, m
 			},
 		)
 	}
-	noProxyValue := strings.Join(noProxy, ",")
+	forced = append(forced, r.egressEnv(agt)...)
 	forced = append(
 		forced,
-		corev1.EnvVar{Name: "https_proxy", Value: proxy},
-		corev1.EnvVar{Name: "HTTPS_PROXY", Value: proxy},
-		corev1.EnvVar{Name: "no_proxy", Value: noProxyValue},
-		corev1.EnvVar{Name: "NO_PROXY", Value: noProxyValue},
-		corev1.EnvVar{Name: "SSL_CERT_FILE", Value: r.Config.AgentCABundlePath},
-		corev1.EnvVar{Name: "REQUESTS_CA_BUNDLE", Value: r.Config.AgentCABundlePath},
-		corev1.EnvVar{Name: "CURL_CA_BUNDLE", Value: r.Config.AgentCABundlePath},
-		corev1.EnvVar{Name: "NODE_EXTRA_CA_CERTS", Value: r.Config.AgentCABundlePath},
 		corev1.EnvVar{
 			Name:  "AGENTZ_IMMUTABLE_SKILLS_PATH",
 			Value: opencodeImmutableSkillsPath,
@@ -762,18 +646,145 @@ func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, m
 	}
 
 	if len(envCfg.Packages) > 0 {
-		env = append(
-			env,
-			corev1.EnvVar{
-				Name:  "NIX_PROFILES",
-				Value: nixLinkMount + "/profile",
-			},
-			corev1.EnvVar{
-				Name:  "PATH",
-				Value: nixLinkMount + "/profile/bin:/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin",
-			},
-		)
+		env = append(env, packageEnv...)
 	}
 
 	return env
+}
+
+// packageRuntime stages the Sandbox's Nix package closures next to the closures
+// of image. The caller provides the Agent's Nix volume.
+func packageRuntime(image string, pullPolicy corev1.PullPolicy, agentInitImage string) ([]corev1.Volume, []corev1.Container, []corev1.VolumeMount) {
+	volumes := append(
+		[]corev1.Volume(nil),
+		corev1.Volume{
+			Name: nixLinkVolume,
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{},
+			},
+		},
+		corev1.Volume{
+			Name: nixRuntimeStoreVolume,
+			VolumeSource: corev1.VolumeSource{
+				EmptyDir: &corev1.EmptyDirVolumeSource{},
+			},
+		},
+	)
+	initContainers := append([]corev1.Container(nil), corev1.Container{
+		Name:            "nix-store-init",
+		Image:           image,
+		ImagePullPolicy: pullPolicy,
+		Command: []string{
+			"/bin/sh",
+			"-lc",
+			// Seed the runtime store with the agent image's own closures
+			// before the runtime init links prepared package closures into
+			// the same namespace.
+			"cp -a /nix/store/. " + nixRuntimeStageMount + "/",
+		},
+		SecurityContext: &corev1.SecurityContext{
+			AllowPrivilegeEscalation: new(false),
+			RunAsUser:                new(int64(0)),
+			RunAsGroup:               new(int64(0)),
+			RunAsNonRoot:             new(false),
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{"ALL"},
+			},
+		},
+		VolumeMounts: []corev1.VolumeMount{{
+			Name:      nixRuntimeStoreVolume,
+			MountPath: nixRuntimeStageMount,
+		}},
+	})
+	initContainers = append(
+		initContainers,
+		corev1.Container{
+			Name:            "nix-runtime-init",
+			Image:           agentInitImage,
+			ImagePullPolicy: corev1.PullIfNotPresent,
+			Args:            []string{"stage-runtime"},
+			SecurityContext: &corev1.SecurityContext{
+				AllowPrivilegeEscalation: new(false),
+				RunAsUser:                new(int64(0)),
+				RunAsGroup:               new(int64(0)),
+				RunAsNonRoot:             new(false),
+				Capabilities: &corev1.Capabilities{
+					Drop: []corev1.Capability{"ALL"},
+				},
+			},
+			VolumeMounts: []corev1.VolumeMount{
+				{Name: nixAgentVolume, MountPath: nixVolumeRootMount},
+				{Name: nixAgentVolume, MountPath: nixAgentMount, SubPath: nixStoreSubPath},
+				{Name: nixLinkVolume, MountPath: nixLinkStage},
+				{Name: nixRuntimeStoreVolume, MountPath: nixRuntimeStageMount},
+			},
+		},
+	)
+
+	volumeMounts := append(
+		[]corev1.VolumeMount(nil),
+		corev1.VolumeMount{
+			Name:      nixAgentVolume,
+			MountPath: nixAgentMount,
+			SubPath:   nixStoreSubPath,
+			ReadOnly:  true,
+		},
+		corev1.VolumeMount{
+			// The init container stages a runnable profile here so the agent can
+			// reach installed tools while /nix/store itself is backed by the
+			// shared runtime store volume prepared by the init containers.
+			Name:      nixLinkVolume,
+			MountPath: nixLinkMount,
+		},
+		corev1.VolumeMount{
+			Name:      nixRuntimeStoreVolume,
+			MountPath: nixRuntimeStoreMount,
+		},
+	)
+	return volumes, initContainers, volumeMounts
+}
+
+// packageEnv puts the staged package profile on PATH.
+var packageEnv = []corev1.EnvVar{
+	{Name: "NIX_PROFILES", Value: nixLinkMount + "/profile"},
+	{Name: "PATH", Value: nixLinkMount + "/profile/bin:/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin"},
+}
+
+// sinjectorCA mounts the Workspace CA that the Agent's sinjector presents.
+func (r *Reconciler) sinjectorCA() (corev1.Volume, corev1.VolumeMount) {
+	return corev1.Volume{
+		Name: sinjectorCAVolume,
+		VolumeSource: corev1.VolumeSource{
+			Secret: &corev1.SecretVolumeSource{
+				SecretName: r.Config.SinjectorCASecretName,
+				Items: []corev1.KeyToPath{{
+					Key:  r.Config.SinjectorCASecretBundleKey,
+					Path: "ca.crt",
+				}},
+			},
+		},
+	}, corev1.VolumeMount{
+		Name:      sinjectorCAVolume,
+		MountPath: sinjectorCAMountPath,
+		ReadOnly:  true,
+	}
+}
+
+// egressEnv sends HTTPS through the Agent's sinjector and trusts its CA.
+func (r *Reconciler) egressEnv(agt *agentzv1alpha1.Agent) []corev1.EnvVar {
+	proxy := r.proxyAddress(agt)
+	proxy = strings.TrimPrefix(proxy, "https://")
+	proxy = strings.TrimPrefix(proxy, "http://")
+	proxy = "http://" + proxy
+	noProxy := strings.Join(r.agentNoProxyHosts(agt), ",")
+	return []corev1.EnvVar{
+		{Name: "https_proxy", Value: proxy},
+		{Name: "HTTPS_PROXY", Value: proxy},
+		{Name: "no_proxy", Value: noProxy},
+		{Name: "NO_PROXY", Value: noProxy},
+		{Name: "SSL_CERT_FILE", Value: r.Config.AgentCABundlePath},
+		{Name: "REQUESTS_CA_BUNDLE", Value: r.Config.AgentCABundlePath},
+		{Name: "CURL_CA_BUNDLE", Value: r.Config.AgentCABundlePath},
+		{Name: "NODE_EXTRA_CA_CERTS", Value: r.Config.AgentCABundlePath},
+	}
 }

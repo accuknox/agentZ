@@ -20,7 +20,9 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/gateway/steps"
 	"github.com/accuknox/agentz/internal/gateway/workflow"
+	inputworkflow "github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -141,7 +143,7 @@ func (s *Service) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Requ
 	agentName := strings.TrimSpace(agtName)
 	workflowName = strings.TrimSpace(workflowName)
 	runName = strings.TrimSpace(runName)
-	_, bindingErr := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, runName)
+	run, bindingErr := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, runName)
 	if bindingErr != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get workflow run", bindingErr))
 		return
@@ -168,6 +170,26 @@ func (s *Service) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Requ
 			fields...,
 		))
 		return
+	}
+
+	if req.Phase == gatewayapi.WorkflowRunNodePatchPhaseSucceeded {
+		status, err := s.stepStatus(r.Context(), run)
+		if err != nil {
+			apiutil.WriteInternalError(w, r, err)
+			return
+		}
+		var unfinished []string
+		for _, step := range status.Steps {
+			if step.NodeName == nodeName && !steps.Finished(step.Status) {
+				unfinished = append(unfinished, step.Id)
+			}
+		}
+		if len(unfinished) > 0 {
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict",
+				fmt.Sprintf("node %q has unfinished steps %s; wait for them before marking it Succeeded",
+					nodeName, strings.Join(unfinished, ", ")), nil))
+			return
+		}
 	}
 
 	err = workflow.PatchRunNodeStatus(
@@ -894,15 +916,11 @@ func (s *Service) enqueueWorkflowSession(ctx context.Context, access resourceAcc
 		if err != nil {
 			return err
 		}
-		status, err := client.SessionActiveWithResponse(ctx, run.Spec.AgentName)
-		if err != nil {
+		// Results are delivered once the background work the run started
+		// has reported back too.
+		settled, err := inputworkflow.SessionSettled(ctx, client, run.Spec.AgentName, run.Status.SessionID)
+		if err != nil || !settled {
 			return err
-		}
-		if status.JSON200 == nil {
-			return errors.New("cannot confirm workflow session completion")
-		}
-		if _, running := status.JSON200.Data[run.Status.SessionID]; running {
-			return nil
 		}
 	}
 	condition := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)

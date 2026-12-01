@@ -20,6 +20,7 @@ import (
 
 	keyfunc "github.com/MicahParks/keyfunc/v3"
 	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	esv1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	"github.com/getkin/kin-openapi/openapi3"
@@ -43,13 +44,18 @@ import (
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
+	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
+	visibilityclient "sigs.k8s.io/kueue/client-go/clientset/versioned/typed/visibility/v1beta2"
 
+	"gocloud.dev/blob"
+	"gocloud.dev/blob/s3blob"
 	"golang.org/x/sync/semaphore"
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	dashboarddb "github.com/accuknox/agentz/internal/gateway/dashboard/db"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/gateway/steps"
 	"github.com/accuknox/agentz/internal/inference"
 	baoclient "github.com/accuknox/agentz/internal/openbao"
 	"github.com/accuknox/agentz/internal/skill"
@@ -137,11 +143,15 @@ type Service struct {
 	bao                 *baoapi.Client
 	baoKV               *baoapi.KVv2
 	k8sClient           ctrlclient.Client
+	queues              visibilityclient.VisibilityV1beta2Interface
 	usageReader         ctrlclient.Reader
 	k8s                 kubernetes.Interface
 	agentz              agentzclient.Interface
 	externalJWTKeyfunc  jwt.Keyfunc
 	skillStore          *skill.Client
+	// files is the bucket holding WorkflowRun step files. Only the gateway
+	// holds its credential; everyone else gets presigned URLs.
+	files               *blob.Bucket
 	skillImports        chan struct{}
 	chatSessionEvents   chatSessionEvents
 	streamAuthEvents    chatSessionEvents
@@ -318,6 +328,12 @@ func Serve(ctx context.Context, cfg Config) error {
 	if err := ciliumv2.AddToScheme(scheme); err != nil {
 		return fmt.Errorf("add Cilium scheme: %w", err)
 	}
+	if err := wfv1.AddToScheme(scheme); err != nil {
+		return fmt.Errorf("add Argo Workflows scheme: %w", err)
+	}
+	if err := kueue.AddToScheme(scheme); err != nil {
+		return fmt.Errorf("add Kueue scheme: %w", err)
+	}
 	kubeCfg, err := ctrlconfig.GetConfig()
 	if err != nil {
 		return fmt.Errorf("load kube config: %w", err)
@@ -362,6 +378,10 @@ func Serve(ctx context.Context, cfg Config) error {
 	agentz, err := agentzclient.NewForConfig(kubeCfg)
 	if err != nil {
 		return fmt.Errorf("create agentz clientset: %w", err)
+	}
+	queues, err := visibilityclient.NewForConfig(kubeCfg)
+	if err != nil {
+		return fmt.Errorf("create Kueue visibility client: %w", err)
 	}
 
 	db, err := pgxpool.New(ctx, cfg.PostgresDSN)
@@ -422,6 +442,15 @@ func Serve(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("create immutable skill store: %w", err)
 	}
+	s3Client, err := cfg.SkillStore.S3(ctx)
+	if err != nil {
+		return fmt.Errorf("create step file store: %w", err)
+	}
+	files, err := s3blob.OpenBucket(ctx, s3Client, cfg.SkillStore.Bucket, nil)
+	if err != nil {
+		return fmt.Errorf("open step file bucket: %w", err)
+	}
+	defer files.Close()
 	openAPISpec, err := gatewayapi.GetSwagger()
 	if err != nil {
 		return fmt.Errorf("load gateway OpenAPI schema: %w", err)
@@ -444,8 +473,10 @@ func Serve(ctx context.Context, cfg Config) error {
 		usageReader:        usageCache,
 		k8s:                k8s,
 		agentz:             agentz,
+		queues:             queues,
 		externalJWTKeyfunc: externalKeys.Keyfunc,
 		skillStore:         skillStore,
+		files:              files,
 		skillImports:       make(chan struct{}, 4),
 		chatInputWake:      make(chan struct{}, 1),
 		chatExpiryWake:     make(chan struct{}, 1),
@@ -467,6 +498,7 @@ func Serve(ctx context.Context, cfg Config) error {
 		svc.runCleanupJobs,
 		svc.runChatSessionNotifications,
 		svc.runChatSessionExpiry,
+		svc.runStepFileCleanup,
 	}
 	for _, job := range backgroundJobs {
 		workers.Go(func() { job(runCtx) })
@@ -939,6 +971,8 @@ func (s *Service) routes() http.Handler {
 		})
 		r.With(s.delegationCORS).HandleFunc("/api/mcp", s.handleDelegatedRequest)
 	}
+
+	r.Post(steps.ArtifactRoute, s.stepArtifact)
 
 	if s.cfg.CopilotStudioAudience != "" {
 		r.Post("/api/copilot-studio/webhooks/{integrationId}/validate", s.copilotStudioWebhook)

@@ -30,7 +30,7 @@ func TestStepTemplate(t *testing.T) {
 		Spec:       agentzv1alpha1.AgentSpec{Image: "agent:test"},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agt).Build()
-	r := &Reconciler{Client: c, Scheme: scheme, Config: RuntimeConfig{SinjectorCASecretName: "sinjector-ca", AgentCABundlePath: "/etc/ca.crt"}}
+	r := &Reconciler{Client: c, Scheme: scheme, Config: RuntimeConfig{SinjectorCASecretName: "sinjector-ca", AgentCABundlePath: "/etc/ca.crt", AgentInitImage: "init:test"}}
 
 	if err := r.reconcileStepTemplate(t.Context(), agt, sandboxConfig{Packages: []string{"python3"}}); err != nil {
 		t.Fatal(err)
@@ -59,7 +59,7 @@ func TestStepTemplate(t *testing.T) {
 	if main.SecurityContext.RunAsNonRoot == nil || !*main.SecurityContext.RunAsNonRoot {
 		t.Fatal("the step container must run as non-root")
 	}
-	if main.Image != "agent:test" || !slices.Equal(main.Command, []string{"/bin/agentz", "step", "--timeout={{inputs.parameters.timeout}}", "--", "{{inputs.parameters.interpreter}}"}) || tmpl.Script.Source != "{{inputs.parameters.source}}" {
+	if main.Image != "agent:test" || !slices.Equal(main.Command, []string{"/agentz/step/agentz", "step", "--timeout={{inputs.parameters.timeout}}", "--", "{{inputs.parameters.interpreter}}"}) || tmpl.Script.Source != "{{inputs.parameters.source}}" {
 		t.Fatalf("script = %+v", tmpl.Script)
 	}
 	env := map[string]string{}
@@ -89,10 +89,14 @@ func TestStepTemplate(t *testing.T) {
 			t.Fatalf("step mounts a projected token volume %q", volume.Name)
 		}
 	}
-	if len(tmpl.InitContainers) != 3 || main.Resources.Requests.Cpu().IsZero() || main.Resources.Requests.Memory().IsZero() {
+	if len(tmpl.InitContainers) != 4 || main.Resources.Requests.Cpu().IsZero() || main.Resources.Requests.Memory().IsZero() {
 		t.Fatalf("package staging or quota requests missing: inits=%d resources=%v", len(tmpl.InitContainers), main.Resources)
 	}
 	pinsParameterFiles(t, tmpl, "/agentz/outputs/result.json")
+	runner := tmpl.InitContainers[1]
+	if runner.Image != "init:test" || !slices.Equal(runner.Command, []string{"cp", "/usr/local/bin/agentz", "/agentz/step/agentz"}) || !*runner.SecurityContext.RunAsNonRoot {
+		t.Fatalf("step runner init = %+v, want a non-root copy of the init image's agentz", runner.Container)
+	}
 }
 
 // pinsParameterFiles checks that the files Argo's wait container reads as
@@ -200,7 +204,7 @@ func TestSubagentTemplate(t *testing.T) {
 	}
 	main := tmpl.Script.Container
 	if main.Image != "agent:test" || tmpl.Script.Source != "{{inputs.parameters.prompt}}" ||
-		!slices.Equal(main.Command, []string{"/bin/agentz", "step", "--timeout={{inputs.parameters.timeout}}", "--", "/bin/agentz", "subagent", "--model={{inputs.parameters.model}}"}) {
+		!slices.Equal(main.Command, []string{"/agentz/step/agentz", "step", "--timeout={{inputs.parameters.timeout}}", "--", "/bin/agentz", "subagent", "--model={{inputs.parameters.model}}"}) {
 		t.Fatalf("container = image %s command %v source %q", main.Image, main.Command, tmpl.Script.Source)
 	}
 	if main.SecurityContext.RunAsNonRoot == nil || !*main.SecurityContext.RunAsNonRoot {

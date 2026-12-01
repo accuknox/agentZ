@@ -33,7 +33,11 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-const stepOutputsVolume = "agentz-outputs"
+const (
+	stepOutputsVolume = "agentz-outputs"
+	stepRunnerVolume  = "agentz-step-runner"
+	stepRunnerDir     = "/agentz/step"
+)
 
 // reconcileStepTemplate keeps the WorkflowTemplate that WorkflowRun step
 // batches of this Agent reference.
@@ -73,7 +77,25 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 	// Argo reads declared outputs and the result from this volume.
 	volumes := []corev1.Volume{caVolume, {Name: stepOutputsVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 	mounts := []corev1.VolumeMount{caMount, {Name: stepOutputsVolume, MountPath: agentzv1alpha1.StepOutputsDir}}
-	var inits []wfv1.UserContainer
+	// The step runner comes from the init image, which ships with the manager
+	// that writes this template: an Agent pinned to an older image still
+	// gets a runner that understands it.
+	volumes = append(volumes, corev1.Volume{Name: stepRunnerVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}})
+	mounts = append(mounts, corev1.VolumeMount{Name: stepRunnerVolume, MountPath: stepRunnerDir, ReadOnly: true})
+	inits := []wfv1.UserContainer{{Container: corev1.Container{
+		Name:            "step-runner-init",
+		Image:           initImage,
+		ImagePullPolicy: corev1.PullIfNotPresent,
+		Command:         []string{"cp", "/usr/local/bin/agentz", stepRunnerDir + "/agentz"},
+		SecurityContext: &corev1.SecurityContext{
+			AllowPrivilegeEscalation: new(false),
+			RunAsUser:                new(agentRuntimeUID),
+			RunAsGroup:               new(agentRuntimeGID),
+			RunAsNonRoot:             new(true),
+			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+		},
+		VolumeMounts: []corev1.VolumeMount{{Name: stepRunnerVolume, MountPath: stepRunnerDir}},
+	}}}
 	stepEnv := []corev1.EnvVar{
 		{Name: "AGENTZ_INPUTS", Value: agentzv1alpha1.StepInputsDir},
 		{Name: "AGENTZ_OUTPUTS", Value: agentzv1alpha1.StepOutputsDir},
@@ -111,7 +133,7 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 	deadline := intstr.FromString(fmt.Sprintf("{{=asInt(inputs.parameters.%s) + %d}}",
 		agentzv1alpha1.StepParamTimeout, agentzv1alpha1.StepStartupSeconds+agentzv1alpha1.StepStopGraceSeconds))
 	timed := func(command ...string) []string {
-		return append([]string{"/bin/agentz", "step", "--timeout=" + timeout, "--"}, command...)
+		return append([]string{stepRunnerDir + "/agentz", "step", "--timeout=" + timeout, "--"}, command...)
 	}
 	// Argo's wait container, which holds the executor token, reads the result
 	// and token count as output parameters, following links. Each exists

@@ -264,7 +264,7 @@ export function ChatShell({
             <div className="absolute inset-x-0 top-0 bottom-[var(--browser-preview-bottom,0px)]">
               {degraded ? (
                 <div className="absolute inset-y-0 right-[var(--browser-preview-right,0px)] left-0 z-10 grid place-items-center overflow-y-auto bg-background">
-                  <AgentUnavailable agent={agent} />
+                  <AgentUnavailable agent={agent} workspaceId={workspaceId} />
                 </div>
               ) : null}
               <div className="contents" inert={degraded} aria-hidden={degraded || undefined}>

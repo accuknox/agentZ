@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"log/slog"
 	"net/http"
+	"path"
 	"strings"
 	"text/template"
 	"time"
@@ -71,8 +72,21 @@ type promptTemplateData struct {
 	AgentName    string
 	WorkflowName string
 	RunName      string
+	Directory    string
 	InputsJSON   string
 	Definition   string
+}
+
+// Runs of one Agent share its home, so each run session works in its own
+// directory there.
+const (
+	agentHome     = "/home/agentz"
+	runsDirectory = "runs"
+)
+
+// runDirectory is the run's directory relative to the agent home.
+func runDirectory(run *agentzv1alpha1.WorkflowRun) string {
+	return path.Join(runsDirectory, run.Name)
 }
 
 // Reconciler reconciles a WorkflowRun object.
@@ -340,6 +354,18 @@ func (r *Reconciler) finalizeRun(ctx context.Context, run *agentzv1alpha1.Workfl
 					resp.StatusCode(),
 				)
 			}
+			files, err := r.GatewayClient.DeleteAgentEntryWithResponse(
+				ctx,
+				run.Spec.AgentName,
+				&gatewayapi.DeleteAgentEntryParams{Path: runDirectory(run)},
+				gwreq.RequestEditor(r.TokenPath, run.Namespace),
+			)
+			if err != nil {
+				return fmt.Errorf("delete run directory: %w", err)
+			}
+			if files.StatusCode() != http.StatusNoContent && files.StatusCode() != http.StatusNotFound {
+				return fmt.Errorf("delete run directory returned status %d", files.StatusCode())
+			}
 		}
 	}
 
@@ -535,9 +561,15 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	if evaluation := run.Labels[agentzv1alpha1.WorkflowRunLabelEvaluation]; evaluation != "" {
 		metadata["agentz.evaluation_id"] = evaluation
 	}
+	if err := r.createRunDirectory(ctx, run); err != nil {
+		return err
+	}
 	var parentID *string
+	location := &gatewayapi.OpencodeLocationPublicRef{Directory: path.Join(agentHome, runDirectory(run))}
 	if run.Spec.Delivery != nil {
 		parentID = &run.Spec.Delivery.SessionID
+		// OpenCode places a child session at its parent's location.
+		location = nil
 		metadata["agentz.dev/workflow-uid"] = string(run.UID)
 	}
 	var model *gatewayapi.OpencodeModelRef
@@ -556,6 +588,7 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		gatewayapi.SessionCreateJSONRequestBody{
 			Id:          &id,
 			ParentID:    parentID,
+			Location:    location,
 			Title:       &title,
 			Model:       model,
 			Permissions: &permission,
@@ -614,6 +647,24 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		return fmt.Errorf("persist workflow session admission: %w", err)
 	}
 	return r.promptRun(ctx, run)
+}
+
+// createRunDirectory makes the run's directory, keeping one an earlier
+// attempt made.
+func (r *Reconciler) createRunDirectory(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
+	for _, name := range []string{runsDirectory, runDirectory(run)} {
+		resp, err := r.GatewayClient.CreateAgentDirectoryWithResponse(
+			ctx, run.Spec.AgentName, gatewayapi.CreateAgentDirectoryJSONRequestBody{Path: name},
+			gwreq.RequestEditor(r.TokenPath, run.Namespace),
+		)
+		if err != nil {
+			return fmt.Errorf("create run directory: %w", err)
+		}
+		if resp.StatusCode() != http.StatusCreated && resp.StatusCode() != http.StatusConflict {
+			return rejection("create run directory", resp.StatusCode())
+		}
+	}
+	return nil
 }
 
 // promptRun sends the run instructions. OpenCode keeps the first admission of
@@ -852,6 +903,7 @@ func buildPromptRequest(run *agentzv1alpha1.WorkflowRun) (gatewayapi.SessionProm
 			AgentName:    run.Spec.AgentName,
 			WorkflowName: run.Spec.WorkflowName,
 			RunName:      run.Name,
+			Directory:    path.Join(agentHome, runDirectory(run)),
 			InputsJSON:   inputs,
 			Definition:   definition,
 		},
@@ -916,19 +968,38 @@ func (r *Reconciler) sessionSettled(ctx context.Context, run *agentzv1alpha1.Wor
 	)
 }
 
+// providerFailures say what a person can do about a provider error. The
+// provider's own message addresses whoever wrote the request; the run's
+// session keeps it. Keep in sync with web/lib/opencode/errors.ts.
+var providerFailures = map[string]string{
+	"provider.auth":            "The model provider refused access. Check the provider's credentials in Inference providers and that the Agent's sandbox allows this model.",
+	"provider.invalid-request": "The model provider rejected the request. The model may not support it, or the provider's settings in Inference providers may be wrong.",
+	"provider.rate-limit":      "The model provider is limiting requests. Wait a moment, then try again.",
+	"provider.quota":           "The model provider account is out of quota or credit. Check its plan or billing with the provider.",
+	"provider.transport":       "Couldn't reach the model provider. Check its base URL in Inference providers and that the endpoint is up.",
+	"provider.timeout":         "The model provider took too long to respond. Try again.",
+	"provider.internal":        "The model provider failed while handling the request. Try again shortly.",
+	"provider.invalid-output":  "The model provider sent a response that couldn't be read. Try again or choose another model.",
+	"provider.unknown":         "The model provider failed unexpectedly. Try again, or check the provider in Inference providers.",
+}
+
+const providerNotFound = "The model provider has no endpoint or model at its configured address. Check the provider's base URL and model ID in Inference providers."
+
 // failureMessage explains why a session execution did not succeed, or
 // returns "" when it succeeded or has not run.
 func failureMessage(outcome *gatewayapi.OpencodeSessionMessageIdle) string {
 	switch {
 	case outcome == nil || outcome.Outcome == gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded:
 		return ""
-	case outcome.Error != nil && outcome.Error.Status != nil:
-		return fmt.Sprintf("%s (status %d)", outcome.Error.Message, *outcome.Error.Status)
-	case outcome.Error != nil:
-		return outcome.Error.Message
-	default:
+	case outcome.Error == nil:
 		return "workflow session was interrupted"
+	case strings.HasPrefix(outcome.Error.Type, "provider.") && outcome.Error.Status != nil && *outcome.Error.Status == http.StatusNotFound:
+		return providerNotFound
 	}
+	if reason, ok := providerFailures[outcome.Error.Type]; ok {
+		return reason
+	}
+	return outcome.Error.Message
 }
 
 // settledFailure explains a running session that already failed, or returns

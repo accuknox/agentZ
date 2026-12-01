@@ -64,10 +64,85 @@ export function opencodeUnavailable(error: unknown): boolean {
   return error instanceof Error
 }
 
+// What a person can do about a provider error. The provider's own message
+// addresses whoever wrote the request, so it only becomes the detail. Keep in
+// sync with internal/controller/workflowrun/reconciler.go.
+const providerFailures = new Map([
+  [
+    "provider.auth",
+    {
+      label: "Provider refused access",
+      body: "The model provider refused access. Check the provider's credentials in Inference providers and that the Agent's sandbox allows this model.",
+    },
+  ],
+  [
+    "provider.invalid-request",
+    {
+      label: "Provider rejected the request",
+      body: "The model provider rejected the request. The model may not support it, or the provider's settings in Inference providers may be wrong.",
+    },
+  ],
+  [
+    "provider.rate-limit",
+    {
+      label: "Provider rate limit",
+      body: "The model provider is limiting requests. Wait a moment, then try again.",
+    },
+  ],
+  [
+    "provider.quota",
+    {
+      label: "Provider quota exceeded",
+      body: "The model provider account is out of quota or credit. Check its plan or billing with the provider.",
+    },
+  ],
+  [
+    "provider.transport",
+    {
+      label: "Provider unreachable",
+      body: "Couldn't reach the model provider. Check its base URL in Inference providers and that the endpoint is up.",
+    },
+  ],
+  [
+    "provider.timeout",
+    {
+      label: "Provider timed out",
+      body: "The model provider took too long to respond. Try again.",
+    },
+  ],
+  [
+    "provider.internal",
+    {
+      label: "Provider error",
+      body: "The model provider failed while handling the request. Try again shortly.",
+    },
+  ],
+  [
+    "provider.invalid-output",
+    {
+      label: "Unreadable provider response",
+      body: "The model provider sent a response that couldn't be read. Try again or choose another model.",
+    },
+  ],
+  [
+    "provider.unknown",
+    {
+      label: "Provider error",
+      body: "The model provider failed unexpectedly. Try again, or check the provider in Inference providers.",
+    },
+  ],
+])
+
+const providerNotFound = {
+  label: "Model or endpoint not found",
+  body: "The model provider has no endpoint or model at its configured address. Check the provider's base URL and model ID in Inference providers.",
+}
+
 // Step and execution failures carry a structured error discriminated by type.
-// Keep the provider detail while giving every variant a stable label.
+// Every variant gets a stable label; provider wording stays in the detail.
 export function describeMessageError(error: SessionStructuredError | undefined): {
   body: string
+  detail?: string
   guardrail?: boolean
   label: string
 } {
@@ -76,8 +151,6 @@ export function describeMessageError(error: SessionStructuredError | undefined):
   switch (error.type) {
     case "aborted":
       return { body: error.message || "Run stopped", label: "Interrupted" }
-    case "provider.auth":
-      return { body: error.message || "Check provider credentials", label: "Authentication failed" }
     case "output-limit":
       return { body: "Response exceeded the model output limit", label: "Output limit hit" }
     case "provider.content-filter":
@@ -93,10 +166,14 @@ export function describeMessageError(error: SessionStructuredError | undefined):
     if (rejection.success) return describeGuardrailError(rejection.data.error)
   }
   if (error.type.startsWith("provider.")) {
-    return {
-      body: error.message || "The provider rejected the request",
-      label: error.status ? `Provider error ${error.status}` : "Provider error",
-    }
+    const failure = error.status === 404 ? providerNotFound : providerFailures.get(error.type)
+    // OpenCode words limits and missing models for people already.
+    if (!failure)
+      return { body: error.message || "The provider rejected the request", label: "Provider error" }
+    // Only a provider's answer is detail; transport errors name in-cluster hosts.
+    return error.status === undefined
+      ? failure
+      : { ...failure, detail: `HTTP ${error.status}: ${error.message}` }
   }
 
   // A rejected stream carries the GuardrailError serialized in its message.

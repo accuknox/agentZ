@@ -140,6 +140,7 @@ export type TimelineRow =
   | { key: string; messageID: string; type: "checkpoint"; variant: "compaction" | "interrupted" }
   | {
       body: string
+      detail?: string
       key: string
       label: string
       revertMessageID?: string
@@ -524,6 +525,7 @@ export function projectTimeline(input: ProjectInput): {
     if (described) {
       out.push({
         body: described.body,
+        detail: described.detail,
         key: `assistant-error:${turn.items.at(-1)?.id ?? turnID(turn)}`,
         label: described.label,
         revertMessageID,

@@ -91,7 +91,7 @@ async function ChatPageContent({ params }: ChatPageProps) {
   const chat = await loadChat(scope.workspace.id, scope.workspace.type, agentName, sessionId)
   if (chat.error) {
     return chat.agent ? (
-      <AgentUnavailable agent={chat.agent} error={chat.error} />
+      <AgentUnavailable agent={chat.agent} error={chat.error} workspaceId={scope.workspace.id} />
     ) : (
       <RequestError title="Could not load this conversation" error={chat.error} />
     )

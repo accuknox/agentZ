@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
 	"testing"
@@ -47,6 +48,32 @@ type v2Agent struct {
 	synthetics    int
 	notifications []notification
 	loseSynthetic bool
+
+	// files holds the directories under the agent home, relative to it.
+	files map[string]bool
+}
+
+func (a *v2Agent) CreateAgentDirectoryWithResponse(_ context.Context, _ gatewayapi.AgentNamePath, body gatewayapi.CreateAgentDirectoryJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.CreateAgentDirectoryResp, error) {
+	switch parent := path.Dir(body.Path); {
+	case a.files[body.Path]:
+		return &gatewayapi.CreateAgentDirectoryResp{HTTPResponse: reply(http.StatusConflict)}, nil
+	case parent != "." && !a.files[parent]:
+		return &gatewayapi.CreateAgentDirectoryResp{HTTPResponse: reply(http.StatusNotFound)}, nil
+	}
+	a.files[body.Path] = true
+	return &gatewayapi.CreateAgentDirectoryResp{HTTPResponse: reply(http.StatusCreated)}, nil
+}
+
+func (a *v2Agent) DeleteAgentEntryWithResponse(_ context.Context, _ gatewayapi.AgentNamePath, params *gatewayapi.DeleteAgentEntryParams, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.DeleteAgentEntryResp, error) {
+	if !a.files[params.Path] {
+		return &gatewayapi.DeleteAgentEntryResp{HTTPResponse: reply(http.StatusNotFound)}, nil
+	}
+	for name := range a.files {
+		if name == params.Path || strings.HasPrefix(name, params.Path+"/") {
+			delete(a.files, name)
+		}
+	}
+	return &gatewayapi.DeleteAgentEntryResp{HTTPResponse: reply(http.StatusNoContent)}, nil
 }
 
 func reply(status int) *http.Response { return &http.Response{StatusCode: status} }
@@ -211,6 +238,7 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 		active:   map[string]bool{},
 		outcomes: map[string]gatewayapi.OpencodeSessionMessageIdle{},
 		jobs:     map[string]gatewayapi.OpencodeJobInfo{},
+		files:    map[string]bool{},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
 		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}, &corev1.Pod{}).Build()
@@ -272,11 +300,29 @@ func TestRunOutcome(t *testing.T) {
 		message string
 	}{
 		{
-			name:    "provider error",
+			name:    "provider has no such endpoint",
 			outcome: gatewayapi.OpencodeSessionMessageIdleOutcomeFailed,
-			failure: &gatewayapi.OpencodeSessionStructuredError{Message: "provider rejected the request", Status: new(400)},
+			failure: &gatewayapi.OpencodeSessionStructuredError{
+				Type:    "provider.invalid-request",
+				Message: "request does not match the API contract; correct the listed fields and retry",
+				Status:  new(404),
+			},
 			phase:   agentzv1alpha1.WorkflowRunPhaseFailed,
-			message: "provider rejected the request (status 400)",
+			message: "The model provider has no endpoint or model at its configured address. Check the provider's base URL and model ID in Inference providers.",
+		},
+		{
+			name:    "provider rate limit",
+			outcome: gatewayapi.OpencodeSessionMessageIdleOutcomeFailed,
+			failure: &gatewayapi.OpencodeSessionStructuredError{Type: "provider.rate-limit", Message: "Rate limit reached for gpt-x", Status: new(429)},
+			phase:   agentzv1alpha1.WorkflowRunPhaseFailed,
+			message: "The model provider is limiting requests. Wait a moment, then try again.",
+		},
+		{
+			name:    "model unavailable",
+			outcome: gatewayapi.OpencodeSessionMessageIdleOutcomeFailed,
+			failure: &gatewayapi.OpencodeSessionStructuredError{Type: "provider.no-route", Message: "Model unavailable: e2e/missing"},
+			phase:   agentzv1alpha1.WorkflowRunPhaseFailed,
+			message: "Model unavailable: e2e/missing",
 		},
 		{
 			name:    "interrupted",
@@ -464,6 +510,7 @@ func TestLateReconcileKeepsSessionFailure(t *testing.T) {
 	})
 	run := h.start()
 	h.idle(gatewayapi.OpencodeSessionMessageIdleOutcomeFailed, &gatewayapi.OpencodeSessionStructuredError{
+		Type:    "provider.auth",
 		Message: "Provider request failed with HTTP 403: external authorization failed",
 		Status:  new(403),
 	})
@@ -477,7 +524,7 @@ func TestLateReconcileKeepsSessionFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-	want := "Provider request failed with HTTP 403: external authorization failed (status 403)"
+	want := "The model provider refused access. Check the provider's credentials in Inference providers and that the Agent's sandbox allows this model."
 	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonFailed || run.Status.Message != want {
 		t.Fatalf("status = %q %q %q, want Failed %q", run.Status.Phase, ready.Reason, run.Status.Message, want)
 	}
@@ -585,6 +632,51 @@ func TestDeleteCleansSession(t *testing.T) {
 			}
 			if len(h.agent.interrupted) != 1 || len(h.agent.removed) != tt.removed {
 				t.Fatalf("interrupted %v, removed %v", h.agent.interrupted, h.agent.removed)
+			}
+			// The conversation may still point at a bound run's files.
+			if h.agent.files["runs/run"] != (tt.removed == 0) {
+				t.Fatalf("run directory kept = %v, want %v", h.agent.files["runs/run"], tt.removed == 0)
+			}
+		})
+	}
+}
+
+// TestRunSessionWorksInItsDirectory keeps concurrent runs of one Agent from
+// sharing a working directory.
+func TestRunSessionWorksInItsDirectory(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name     string
+		delivery *agentzv1alpha1.WorkflowDelivery
+		existing []string
+		location string
+	}{
+		{name: "first run", location: "/home/agentz/runs/run"},
+		{name: "after other runs", existing: []string{"runs", "runs/other"}, location: "/home/agentz/runs/run"},
+		{name: "restarted start", existing: []string{"runs", "runs/run"}, location: "/home/agentz/runs/run"},
+		// OpenCode places a child session at its parent's location.
+		{name: "bound to a conversation", delivery: &agentzv1alpha1.WorkflowDelivery{SessionID: "ses_conversation"}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, &agentzv1alpha1.WorkflowRun{
+				ObjectMeta: metav1.ObjectMeta{Name: "run"},
+				Spec:       agentzv1alpha1.WorkflowRunSpec{Delivery: tt.delivery},
+			})
+			for _, name := range tt.existing {
+				h.agent.files[name] = true
+			}
+			h.start()
+			if !h.agent.files["runs/run"] {
+				t.Fatalf("run directory missing: %v", h.agent.files)
+			}
+			var location string
+			if created := h.agent.created[0]; created.Location != nil {
+				location = created.Location.Directory
+			}
+			if location != tt.location {
+				t.Fatalf("session location = %q, want %q", location, tt.location)
 			}
 		})
 	}

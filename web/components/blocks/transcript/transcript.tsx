@@ -314,6 +314,22 @@ export function TranscriptRow({
                 {row.body}
                 {row.partialOutput ? " The response above is incomplete." : null}
               </p>
+              {row.detail ? (
+                <Collapsible className="group/detail">
+                  <CollapsibleTrigger className="flex min-h-6 items-center gap-1 text-xs text-muted-foreground hover:text-foreground">
+                    Provider response
+                    <ChevronRightIcon
+                      aria-hidden="true"
+                      className="size-3 group-data-[state=open]/detail:rotate-90"
+                    />
+                  </CollapsibleTrigger>
+                  <CollapsibleContent>
+                    <pre className="max-h-48 overflow-auto font-mono text-xs wrap-break-word whitespace-pre-wrap text-muted-foreground">
+                      {row.detail}
+                    </pre>
+                  </CollapsibleContent>
+                </Collapsible>
+              ) : null}
             </AlertDescription>
           ) : null}
         </Alert>

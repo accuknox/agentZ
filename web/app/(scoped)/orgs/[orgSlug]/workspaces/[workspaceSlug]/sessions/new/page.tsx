@@ -69,7 +69,8 @@ export default async function NewChatPage({
       </main>
     )
   }
-  if (selected.status === "DEGRADED") return <AgentUnavailable agent={selected} />
+  if (selected.status === "DEGRADED")
+    return <AgentUnavailable agent={selected} workspaceId={scope.workspace.id} />
   const firstName =
     authSession?.user.name?.trim().split(/\s+/, 1)[0] ||
     authSession?.user.email.split("@")[0]?.trim() ||

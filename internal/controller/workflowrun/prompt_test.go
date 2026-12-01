@@ -73,7 +73,7 @@ func TestPrompt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, want := range append(tt.want, `"daily-digest" for agent "researcher"`, "WorkflowRun name: digest-1") {
+			for _, want := range append(tt.want, `"daily-digest" for agent "researcher"`, "WorkflowRun name: digest-1", "Keep this run's files in /home/agentz/runs/digest-1") {
 				if !strings.Contains(body.Text, want) {
 					t.Errorf("prompt lacks %q:\n%s", want, body.Text)
 				}

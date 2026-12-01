@@ -857,7 +857,7 @@ export default function Chat({
     }
 
     toast.warning(`Retrying turn (attempt ${retry.attempt})`, {
-      description: retry.error.message,
+      description: describeMessageError(retry.error).label,
       duration: Infinity,
       id,
     })

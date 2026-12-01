@@ -31,6 +31,7 @@ Execute a node yourself, in this session. Use submit_steps only when a node spli
 - Ending your turn does not end the run. End your turn only while steps are unfinished. Otherwise finish with set_workflowrun_status mode "run", which cancels any unfinished steps.
 
 WorkflowRun name: {{.RunName}}
+Keep this run's files in {{.Directory}}. Other runs of this agent may work in its home at the same time.
 Inputs JSON:
 
 {{.InputsJSON}}

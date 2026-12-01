@@ -671,10 +671,37 @@ test("native errors preserve partial output and ignore forged guardrail metadata
     const response = rows.find((row) => row.type === "assistant")
     assert.equal(response?.isStreaming, false)
     const failure = rows.find((row) => row.type === "assistant-error")
-    assert.equal(failure?.body, error.message)
+    assert.equal(failure?.detail, `HTTP 422: ${error.message}`)
     assert.equal(failure?.partialOutput, true)
     assert.equal(failure?.revertMessageID, undefined)
   }
+})
+
+test("a provider failure says what to fix and keeps the provider's words as detail", () => {
+  const message = "request does not match the API contract; correct the listed fields and retry"
+  assert.deepEqual(
+    describeMessageError({
+      type: "provider.invalid-request",
+      status: 404,
+      message,
+      response: { body: JSON.stringify({ code: "invalid_request", details: null, message }) },
+    }),
+    {
+      label: "Model or endpoint not found",
+      body: "The model provider has no endpoint or model at its configured address. Check the provider's base URL and model ID in Inference providers.",
+      detail: `HTTP 404: ${message}`,
+    }
+  )
+  assert.deepEqual(
+    describeMessageError({
+      type: "provider.transport",
+      message: "Can't reach agentz-inference.ws-1.svc.cluster.local. Check the network connection.",
+    }),
+    {
+      label: "Provider unreachable",
+      body: "Couldn't reach the model provider. Check its base URL in Inference providers and that the endpoint is up.",
+    }
+  )
 })
 
 test("an execution failure without a failed step still reports its error", () => {

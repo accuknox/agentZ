@@ -28,7 +28,6 @@
               hash = "sha256-pNxwS2rlG+P3513tUl2XojZBLzbMfaO3gr/EkgYZgfA=";
             };
             node_modules = old.node_modules.overrideAttrs { outputHash = "sha256-9xt5sfN+IaNltITuhitVM2ffRZZgFcwDLlxTu1H7bWY="; };
-            patches = (old.patches or [ ]) ++ [ ./opencode/patches/server-password.patch ];
           });
           cli = pkgs.buildGo127Module {
             pname = "agentz";

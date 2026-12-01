@@ -2,8 +2,9 @@
 const outageAfterMs = 3000
 
 /**
- * follow yields the events of the streams open returns until signal aborts,
- * opening a new one whenever the last ends or fails. Every stream must start
+ * follow yields the events of the streams open returns until signal aborts
+ * or its caller stops reading, opening a new one whenever the last ends or
+ * fails. Every stream must start
  * with what a reconnect needs to resync. Retries back off from 1s to 10s and
  * start over once a stream delivers. onOutage(true) reports a stream that
  * stayed down for 3s; onOutage(false) its recovery. Generated SSE clients
@@ -19,11 +20,12 @@ export async function* follow<T>(
 ): AsyncGenerator<T> {
   let failures = 0
   let outage: ReturnType<typeof setTimeout> | undefined
+  let connection = new AbortController()
   try {
     while (!signal.aborted) {
       await shown(signal)
       if (signal.aborted) return
-      const connection = new AbortController()
+      connection = new AbortController()
       const hide = () => {
         if (document.hidden) connection.abort()
       }
@@ -61,6 +63,8 @@ export async function* follow<T>(
     }
   } finally {
     clearTimeout(outage)
+    // A follower that stops reading leaves no stream open.
+    connection.abort()
   }
 }
 

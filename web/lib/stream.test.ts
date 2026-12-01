@@ -64,3 +64,14 @@ test("a stream stopped while its page is hidden never opens", async () => {
   assert.equal((await next).done, true)
   assert.equal(opened, 0)
 })
+
+test("a follower that stops reading closes its stream", async () => {
+  page()
+  const connections: AbortSignal[] = []
+  const events = follow(new AbortController().signal, async (signal) => {
+    connections.push(signal)
+    return held(signal, ["event"])
+  })
+  for await (const _ of events) break
+  assert.equal(connections[0]?.aborted, true)
+})

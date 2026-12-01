@@ -43,8 +43,10 @@ export function LastRun({
         reducer: (current, event) =>
           event.workflow_runs.find((next) => next.name === run.name) ?? current,
         refetchMode: "reset",
-        streamFn: ({ signal }) =>
-          follow(signal, async (connection) => {
+        // The stream follows only this run, so it ends once the run does; a
+        // newer run reaches the page as a new run prop.
+        streamFn: async function* ({ signal }) {
+          const events = follow(signal, async (connection) => {
             const result = await watchWorkflowRuns({
               baseUrl: await getGatewayBaseURL(),
               body: { run_names: [run.name] },
@@ -54,7 +56,12 @@ export function LastRun({
               sseMaxRetryAttempts: 1,
             })
             return result.stream
-          }),
+          })
+          for await (const event of events) {
+            yield event
+            if (event.workflow_runs.some((next) => next.name === run.name && !active(next))) return
+          }
+        },
       }),
       queryKey: ["watchLastWorkflowRun", workspaceId, agentName, run.workflow_name, run.name],
       refetchOnWindowFocus: false,

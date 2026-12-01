@@ -267,7 +267,11 @@ func (s *Service) InvokeWorkflowWebhook(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	s.startDirectRun(w, r, agtName, workflowName, &req, params.TimeoutSeconds, auth.apiKeyID, "")
+	var key string
+	if params.IdempotencyKey != nil {
+		key = auth.apiKeyID + "\n" + *params.IdempotencyKey
+	}
+	s.startDirectRun(w, r, agtName, workflowName, &req, params.TimeoutSeconds, auth.apiKeyID, key)
 }
 
 // StartWorkflowRun handles POST /api/workflow/{agentName}/{workflowName}/run.

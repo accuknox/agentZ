@@ -12174,6 +12174,12 @@ export type CreateWorkflowRunResponse = CreateWorkflowRunResponses[keyof CreateW
 
 export type InvokeWorkflowWebhookData = {
   body?: WorkflowRunInputsWritable
+  headers?: {
+    /**
+     * Stable identifier of one delivery, reused when the sender retries it.
+     */
+    "Idempotency-Key"?: string
+  }
   path: {
     /**
      * Agent name.

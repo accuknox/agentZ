@@ -43791,10 +43791,18 @@ paths:
   /api/workflow/{agentName}/{workflowName}/webhook:
     post:
       description: |
-        Validates the request body against the saved workflow input contract, then creates a direct WorkflowRun for the addressed tenant, agent, and workflow. Every request body is interpreted as JSON regardless of its Content-Type header. Authentication uses the X-API-Key header.
+        Validates the request body against the saved workflow input contract, then creates a direct WorkflowRun for the addressed tenant, agent, and workflow. Every request body is interpreted as JSON regardless of its Content-Type header. Authentication uses the X-API-Key header. A retry with the same Idempotency-Key, body and timeout from the same API key returns the run the first request started.
       operationId: invokeWorkflowWebhook
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - description: Stable identifier of one delivery, reused when the sender retries it.
+        in: header
+        name: Idempotency-Key
+        required: false
+        schema:
+          maxLength: 128
+          minLength: 1
+          type: string
       - description: Workflow name scoped to an agent.
         in: path
         name: workflowName

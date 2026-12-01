@@ -7081,6 +7081,10 @@ export const zCreateWorkflowRunResponse = zWorkflowRunSummary
 
 export const zInvokeWorkflowWebhookBody = zWorkflowRunInputsWritable
 
+export const zInvokeWorkflowWebhookHeaders = z.object({
+  "Idempotency-Key": z.string().min(1).max(128).optional(),
+})
+
 export const zInvokeWorkflowWebhookPath = z.object({
   agentName: zAgentName,
   workflowName: zWorkflowName,

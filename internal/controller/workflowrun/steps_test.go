@@ -45,11 +45,11 @@ func (h *harness) batch(run *agentzv1alpha1.WorkflowRun, names ...string) *wfv1.
 	b := steps.Batch{Key: "fetch", Rationale: "fetch sources"}
 	for _, name := range names {
 		b.Steps = append(b.Steps, steps.Step{
-			Name: name, Node: "collect", Kind: gatewayapi.Script,
+			Name: name, Node: "collect", Kind: gatewayapi.StepKindScript,
 			Script: gatewayapi.StepScript{Interpreter: "bash", Source: "echo " + name}, Timeout: 60,
 		})
 	}
-	wf := steps.Compile(run, b, &wfv1.Template{Name: agentzv1alpha1.StepTemplateScript}, "")
+	wf := steps.Compile(run, b, &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: agentzv1alpha1.StepKindScript}}}}, "")
 	if err := h.r.Create(h.t.Context(), wf); err != nil {
 		h.t.Fatal(err)
 	}

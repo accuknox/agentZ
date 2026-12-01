@@ -608,6 +608,8 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 											ciliumlabels.LabelSourceK8s,
 										),
 									),
+									// Sub-agent workers use the Agent's sandbox routes.
+									networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name+agentzv1alpha1.StepWorkerSuffix),
 								},
 							},
 							ToPorts: []ciliumapi.PortRule{{

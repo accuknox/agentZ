@@ -1266,7 +1266,8 @@ func (r *Reconciler) reconcileGatewayNetworkPolicy(ctx context.Context, namespac
 						agt.Namespace,
 						agt.Name,
 					)
-					path := "^" + regexp.QuoteMeta(routePath) + "(/.*)?$"
+					// Cilium matches the path and query string: OpenCode adds ?codemode=false.
+					path := "^" + regexp.QuoteMeta(routePath) + "([/?].*)?$"
 					ingress = append(
 						ingress,
 						ciliumapi.IngressRule{
@@ -1294,6 +1295,8 @@ func (r *Reconciler) reconcileGatewayNetworkPolicy(ctx context.Context, namespac
 											ciliumlabels.LabelSourceK8s,
 										),
 									),
+									// Sub-agent workers use the Agent's sandbox routes.
+									networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name+agentzv1alpha1.StepWorkerSuffix),
 								},
 							},
 							ToPorts: []ciliumapi.PortRule{{

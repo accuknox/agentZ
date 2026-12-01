@@ -58,7 +58,17 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-	batch, fields := steps.Resolve(req, nodes, earlier.Items)
+	stepTemplates := &wfv1.WorkflowTemplate{}
+	err = s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Namespace: run.Namespace, Name: agentName + agentzv1alpha1.StepTemplateSuffix}, stepTemplates)
+	if apierrors.IsNotFound(err) {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "the Agent is not ready to run steps yet; retry shortly", err))
+		return
+	}
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	batch, fields := steps.Resolve(req, nodes, earlier.Items, stepTemplates)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request",
 			"steps are invalid; correct the listed fields and retry", errBadRequest, fields...))
@@ -88,18 +98,7 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 		return
 	}
 
-	stepTemplate := &wfv1.WorkflowTemplate{}
-	err = s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Namespace: run.Namespace, Name: agentName + agentzv1alpha1.StepTemplateSuffix}, stepTemplate)
-	script := stepTemplate.GetTemplateByName(agentzv1alpha1.StepTemplateScript)
-	if apierrors.IsNotFound(err) || err == nil && script == nil {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "the Agent is not ready to run steps yet; retry shortly", err))
-		return
-	}
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	wf := steps.Compile(run, batch, script, s.cfg.InternalK8sTokenAudience)
+	wf := steps.Compile(run, batch, stepTemplates, s.cfg.InternalK8sTokenAudience)
 	err = s.k8sClient.Create(ctx, wf)
 	if apierrors.IsAlreadyExists(err) {
 		submitted := &wfv1.Workflow{}

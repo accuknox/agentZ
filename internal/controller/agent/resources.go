@@ -552,9 +552,6 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 }
 
 func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, mountConfig bool) []corev1.EnvVar {
-	telemetryEndpoint := strings.TrimPrefix(agt.Spec.Telemetry.TraceEndpoint, "https://")
-	telemetryEndpoint = strings.TrimPrefix(telemetryEndpoint, "http://")
-
 	forced := []corev1.EnvVar{
 		// Pinned so that a build channel change cannot start the Agent on an empty database.
 		{Name: "OPENCODE_DB", Value: "opencode.db"},
@@ -575,32 +572,14 @@ func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, m
 			},
 		)
 	}
-	forced = append(forced, r.egressEnv(agt)...)
+	memoryEnabled := agt.Spec.Memory.Enabled && envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding
+	forced = append(forced, r.runtimeEnv(agt, envCfg)...)
 	forced = append(
 		forced,
-		corev1.EnvVar{
-			Name:  "AGENTZ_IMMUTABLE_SKILLS_PATH",
-			Value: opencodeImmutableSkillsPath,
-		},
 		corev1.EnvVar{
 			Name:  "AGENTZ_TOOLS_PATH",
 			Value: opencodeConfigDir + "/" + toolsManifestKey,
 		},
-	)
-	var telemetryURL string
-	if telemetryEndpoint != "" {
-		telemetryURL = "http://" + telemetryEndpoint
-	}
-	resourceAttributes := "agentz.agent_name=" + agt.Name + ",agentz.tenant_namespace=" + agt.Namespace
-	memoryEnabled := agt.Spec.Memory.Enabled && envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding
-	forced = append(
-		forced,
-		corev1.EnvVar{
-			Name:  "OPENCODE_ENABLE_TELEMETRY",
-			Value: strconv.FormatBool(agt.Spec.Telemetry.Enabled),
-		},
-		corev1.EnvVar{Name: "OPENCODE_OTLP_PROTOCOL", Value: "grpc"},
-		corev1.EnvVar{Name: "OPENCODE_OTLP_ENDPOINT", Value: telemetryURL},
 		corev1.EnvVar{Name: "AGENTZ_AGENT_NAME", Value: agt.Name},
 		corev1.EnvVar{
 			Name:  "AGENTZ_WORKSPACE_TYPE",
@@ -610,25 +589,8 @@ func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, m
 			Name:  "AGENTZ_MEMORY_ENABLED",
 			Value: strconv.FormatBool(memoryEnabled),
 		},
-		corev1.EnvVar{
-			Name:  "OPENCODE_RESOURCE_ATTRIBUTES",
-			Value: resourceAttributes,
-		},
-		corev1.EnvVar{
-			Name:  "OTEL_RESOURCE_ATTRIBUTES",
-			Value: resourceAttributes,
-		},
 		corev1.EnvVar{Name: "AGENTZ_GATEWAY_URL", Value: r.Config.GatewayURL},
 		corev1.EnvVar{Name: "AGENTZ_GATEWAY_TOKEN_PATH", Value: gatewayTokenPath},
-		corev1.EnvVar{Name: "AGENTZ_ATTACHMENT_MODEL", Value: envCfg.AttachmentModel},
-		corev1.EnvVar{
-			Name:  "AGENTZ_OPENAI_CODEX_PROVIDER_IDS",
-			Value: strings.Join(envCfg.OpenAICodexProviderIDs, ","),
-		},
-		corev1.EnvVar{
-			Name:  "AGENTZ_OPENAI_CODEX_POOL_IDS",
-			Value: strings.Join(envCfg.OpenAICodexPoolIDs, ","),
-		},
 	)
 
 	forcedNames := make(map[string]struct{}, len(forced))
@@ -650,6 +612,49 @@ func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, m
 	}
 
 	return env
+}
+
+// runtimeEnv configures OpenCode in Agent and sub-agent pods alike: egress
+// through the sinjector, skills, telemetry to the observer and inference
+// provider quirks. It carries no credential.
+func (r *Reconciler) runtimeEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) []corev1.EnvVar {
+	telemetryEndpoint := strings.TrimPrefix(agt.Spec.Telemetry.TraceEndpoint, "https://")
+	telemetryEndpoint = strings.TrimPrefix(telemetryEndpoint, "http://")
+	var telemetryURL string
+	if telemetryEndpoint != "" {
+		telemetryURL = "http://" + telemetryEndpoint
+	}
+	resourceAttributes := "agentz.agent_name=" + agt.Name + ",agentz.tenant_namespace=" + agt.Namespace
+	return append(
+		r.egressEnv(agt),
+		corev1.EnvVar{
+			Name:  "AGENTZ_IMMUTABLE_SKILLS_PATH",
+			Value: opencodeImmutableSkillsPath,
+		},
+		corev1.EnvVar{
+			Name:  "OPENCODE_ENABLE_TELEMETRY",
+			Value: strconv.FormatBool(agt.Spec.Telemetry.Enabled),
+		},
+		corev1.EnvVar{Name: "OPENCODE_OTLP_PROTOCOL", Value: "grpc"},
+		corev1.EnvVar{Name: "OPENCODE_OTLP_ENDPOINT", Value: telemetryURL},
+		corev1.EnvVar{
+			Name:  "OPENCODE_RESOURCE_ATTRIBUTES",
+			Value: resourceAttributes,
+		},
+		corev1.EnvVar{
+			Name:  "OTEL_RESOURCE_ATTRIBUTES",
+			Value: resourceAttributes,
+		},
+		corev1.EnvVar{Name: "AGENTZ_ATTACHMENT_MODEL", Value: envCfg.AttachmentModel},
+		corev1.EnvVar{
+			Name:  "AGENTZ_OPENAI_CODEX_PROVIDER_IDS",
+			Value: strings.Join(envCfg.OpenAICodexProviderIDs, ","),
+		},
+		corev1.EnvVar{
+			Name:  "AGENTZ_OPENAI_CODEX_POOL_IDS",
+			Value: strings.Join(envCfg.OpenAICodexPoolIDs, ","),
+		},
+	)
 }
 
 // packageRuntime stages the Sandbox's Nix package closures next to the closures

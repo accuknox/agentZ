@@ -66,11 +66,19 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 	}
 	template := &wfv1.WorkflowTemplate{
 		ObjectMeta: metav1.ObjectMeta{Name: "helper-steps", Namespace: testWorkspaceNS},
-		Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{
-			Name:     agentzv1alpha1.StepTemplateScript,
-			Metadata: wfv1.Metadata{Labels: map[string]string{agentzv1alpha1.StepKindTaintKey: agentzv1alpha1.StepKindScript}},
-			Script:   &wfv1.ScriptTemplate{Container: corev1.Container{Image: "agent:v2"}},
-		}}},
+		Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{
+			{
+				Name:     agentzv1alpha1.StepKindScript,
+				Metadata: wfv1.Metadata{Labels: map[string]string{agentzv1alpha1.StepKindTaintKey: agentzv1alpha1.StepKindScript}},
+				Script:   &wfv1.ScriptTemplate{Container: corev1.Container{Image: "agent:v2"}},
+			},
+			{
+				Name:     agentzv1alpha1.StepKindSubAgent,
+				Metadata: wfv1.Metadata{Labels: map[string]string{agentzv1alpha1.StepKindTaintKey: agentzv1alpha1.StepKindSubAgent}},
+				Inputs:   wfv1.Inputs{Parameters: []wfv1.Parameter{{Name: agentzv1alpha1.StepParamModel, Default: wfv1.AnyStringPtr("pool/default"), Enum: []wfv1.AnyString{"pool/default"}}}},
+				Script:   &wfv1.ScriptTemplate{Container: corev1.Container{Image: "agent:v2"}},
+			},
+		}},
 	}
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 		Name:   testWorkspaceNS,
@@ -150,6 +158,11 @@ const threeSteps = `{"batch_key":"fetch","rationale":"fetch sources","steps":[
 	{"name":"b","node_name":"collect","kind":"script","script":{"interpreter":"bash","source":"echo b"},"timeout_seconds":30},
 	{"name":"c","node_name":"report","kind":"script","script":{"interpreter":"bash","source":"echo c"},"depends_on":["a","b"],"timeout_seconds":30}]}`
 
+func subagentStep(model string) string {
+	return `{"batch_key":"think","rationale":"delegate","steps":[
+	{"name":"s","node_name":"collect","kind":"subagent","subagent":{"prompt":"summarise"` + model + `},"timeout_seconds":600}]}`
+}
+
 func TestSubmitStepsIsIdempotent(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperAgent, helperQueue, tenantQueue("4"))
@@ -216,6 +229,9 @@ func TestSubmitStepsRejects(t *testing.T) {
 		{"no ClusterQueue", helperAgent, []ctrlclient.Object{helperQueue.DeepCopy()}, threeSteps, http.StatusConflict, "no quota configured"},
 		{"a ClusterQueue being deleted", helperAgent, []ctrlclient.Object{helperQueue.DeepCopy(), deleting(tenantQueue("4"))}, threeSteps, http.StatusConflict, "no quota configured"},
 		{"a step larger than the whole quota", helperAgent, quota("200m"), threeSteps, http.StatusConflict, "exceeds_quota"},
+		{"the Agent's worker", requestAuth{actorType: requestActorSystem, actorName: "helper-worker", tenantNamespace: testWorkspaceNS}, quota("4"), threeSteps, http.StatusForbidden, "only the run's Agent"},
+		{"a model outside the sandbox", helperAgent, quota("4"), subagentStep(`,"model":"openai/gpt-5"`), http.StatusBadRequest, `steps.0.subagent.model`},
+		{"a sub-agent without a prompt", helperAgent, quota("4"), strings.Replace(subagentStep(""), `"prompt":"summarise"`, "", 1), http.StatusBadRequest, "prompt"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

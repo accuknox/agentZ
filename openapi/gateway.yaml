@@ -21936,6 +21936,9 @@ components:
           $ref: '#/components/schemas/StepID'
         kind:
           $ref: '#/components/schemas/StepKind'
+        model:
+          description: The model a sub-agent step runs.
+          type: string
         name:
           $ref: '#/components/schemas/StepName'
         node_name:
@@ -21952,7 +21955,7 @@ components:
           description: Why the step is queued, failed or canceled.
           type: string
         result:
-          description: Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB.
+          description: Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB. A sub-agent's result is its final answer.
           type: string
         retried_by:
           description: Later steps that redo this one.
@@ -21967,6 +21970,10 @@ components:
         status:
           $ref: '#/components/schemas/StepStatus'
         timeout_seconds:
+          type: integer
+        tokens:
+          description: Tokens a finished sub-agent step used, including cached input.
+          format: int64
           type: integer
       required:
       - id
@@ -22602,7 +22609,7 @@ components:
     StepDefinition:
       additionalProperties: false
       description: |
-        A step. name, node_name, kind, script and timeout_seconds are required unless retry_of is set: a retry starts from the original step's definition, inputs and outputs included, without its depends_on, and every field given replaces the original's.
+        A step. name, node_name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set: a retry starts from the original step's definition, inputs and outputs included, without its depends_on, and every field given replaces the original's.
       properties:
         depends_on:
           description: Names of steps in the same batch that must succeed first.
@@ -22612,7 +22619,7 @@ components:
           type: array
           uniqueItems: true
         inputs:
-          description: Files placed at $AGENTZ_INPUTS/<name> before the script starts; a directory output arrives extracted.
+          description: Files placed at $AGENTZ_INPUTS/<name> before the step starts; a directory output arrives extracted.
           items:
             $ref: '#/components/schemas/StepInput'
           maxItems: 20
@@ -22624,7 +22631,7 @@ components:
         node_name:
           $ref: '#/components/schemas/WorkflowNodeName'
         outputs:
-          description: Files or directories the script writes to $AGENTZ_OUTPUTS/<name>. Each is stored even if the step fails; a missing output fails the step.
+          description: Files or directories the step writes to $AGENTZ_OUTPUTS/<name>. Each is stored even if the step fails; a missing output fails the step. A sub-agent step also stores its transcript as the output transcript.
           items:
             $ref: '#/components/schemas/StepOutput'
           maxItems: 20
@@ -22633,6 +22640,8 @@ components:
           $ref: '#/components/schemas/StepID'
         script:
           $ref: '#/components/schemas/StepScript'
+        subagent:
+          $ref: '#/components/schemas/StepSubagent'
         timeout_seconds:
           description: Running time limit. Time spent queued for quota does not count.
           maximum: 86400
@@ -22664,6 +22673,7 @@ components:
     StepKind:
       enum:
       - script
+      - subagent
       type: string
     StepName:
       description: Step name, unique within its batch.
@@ -22716,6 +22726,22 @@ components:
       - Failed
       - Canceled
       type: string
+    StepSubagent:
+      additionalProperties: false
+      properties:
+        model:
+          description: One of the sandbox's models as provider/model; the sandbox's default model when omitted.
+          maxLength: 256
+          minLength: 1
+          type: string
+        prompt:
+          description: The task for the sub-agent. Its final answer becomes the step result.
+          maxLength: 16384
+          minLength: 1
+          type: string
+      required:
+      - prompt
+      type: object
     SubmitStepsRequest:
       additionalProperties: false
       properties:
@@ -42895,7 +42921,7 @@ paths:
   /api/workflow/{agentName}/{workflowName}/run/{runName}/batches:
     post:
       description: |
-        Validates one batch of steps, compiles it into an Argo Workflow owned by the WorkflowRun, and returns the step ids without waiting for them. Resubmitting the same batch_key with the same steps returns the same ids; different steps under a used batch_key conflict. A step with retry_of redoes an earlier step of the run as a new step. Steps that could never fit the Organisation's whole quota conflict with exceeds_quota, and an Organisation without quota conflicts with no_quota. Only the run's own Agent may call it.
+        Validates one batch of steps, compiles it into an Argo Workflow owned by the WorkflowRun, and returns the step ids without waiting for them. Resubmitting the same batch_key with the same steps returns the same ids; different steps under a used batch_key conflict. A step with retry_of redoes an earlier step of the run as a new step. A sub-agent step's model must be one of the sandbox's models. Steps that could never fit the Organisation's whole quota conflict with exceeds_quota, and an Organisation without quota conflicts with no_quota. Only the run's own Agent may call it.
       operationId: submitSteps
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'

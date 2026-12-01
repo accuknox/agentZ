@@ -13,7 +13,7 @@ const base = {
   created_at: "2026-11-30T12:00:00Z",
 } satisfies Partial<RunStep>
 
-test("renders each step's status, queue position, outputs and result by batch", () => {
+test("renders each step's status, queue position, sub-agent usage, outputs and result by batch", () => {
   const response: GetStepsResponse = {
     batches: [
       {
@@ -55,6 +55,18 @@ test("renders each step's status, queue position, outputs and result by batch", 
         reason: "Pod was active on the node longer than the specified deadline",
         depends_on: ["a", "b"],
       },
+      {
+        ...base,
+        id: "steps-1.d",
+        name: "d",
+        node_name: "report",
+        kind: "subagent",
+        status: "Succeeded",
+        model: "pool/fast",
+        tokens: 1234,
+        outputs: [{ name: "transcript", type: "file" }],
+        result: "Three sources agree.",
+      },
     ],
   }
   assert.equal(
@@ -66,6 +78,10 @@ test("renders each step's status, queue position, outputs and result by batch", 
       '  result: {"sources":3}',
       "- steps-1.b [Queued] node collect: waiting for quota, queue position 3",
       "- steps-1.c [Failed] node report: Pod was active on the node longer than the specified deadline",
+      "- steps-1.d [Succeeded] node report",
+      "  sub-agent: model pool/fast, 1234 tokens",
+      "  outputs: transcript (file)",
+      "  result: Three sources agree.",
     ].join("\n")
   )
 })

@@ -3,6 +3,7 @@ package gateway
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -21,6 +22,7 @@ import (
 	k8stesting "k8s.io/client-go/testing"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/gateway/steps"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -32,12 +34,12 @@ const runPrefix = "runs/" + testOrgNamespace + "/" + testWorkspaceNS + "/run-uid
 // find it; done marks its steps Succeeded.
 func batchOf(t *testing.T, g stepsGateway, run *agentzv1alpha1.WorkflowRun, key string, done bool, earlier []wfv1.Workflow, defs ...gatewayapi.StepDefinition) *wfv1.Workflow {
 	t.Helper()
-	tmpl := &wfv1.Template{Name: agentzv1alpha1.StepTemplateScript, Script: &wfv1.ScriptTemplate{}}
-	b, errs := steps.Resolve(gatewayapi.SubmitStepsRequest{BatchKey: key, Rationale: key, Steps: defs}, []string{"collect"}, earlier)
+	templates := &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: agentzv1alpha1.StepKindScript, Script: &wfv1.ScriptTemplate{}}}}}
+	b, errs := steps.Resolve(gatewayapi.SubmitStepsRequest{BatchKey: key, Rationale: key, Steps: defs}, []string{"collect"}, earlier, templates)
 	if len(errs) > 0 {
 		t.Fatal(errs)
 	}
-	wf := steps.Compile(run, b, tmpl, "gateway-aud")
+	wf := steps.Compile(run, b, templates, "gateway-aud")
 	wf.UID = types.UID(wf.Name + "-uid")
 	if done {
 		wf.Status.Nodes = wfv1.Nodes{}
@@ -87,7 +89,7 @@ func output(name string, typ gatewayapi.StepOutputType) gatewayapi.StepOutput {
 
 func fileStep(name string, inputs []gatewayapi.StepInput, outputs ...gatewayapi.StepOutput) gatewayapi.StepDefinition {
 	step := gatewayapi.StepDefinition{
-		Name: &name, NodeName: new("collect"), Kind: new(gatewayapi.Script), TimeoutSeconds: new(60),
+		Name: &name, NodeName: new("collect"), Kind: new(gatewayapi.StepKindScript), TimeoutSeconds: new(60),
 		Script: &gatewayapi.StepScript{Interpreter: "bash", Source: "true"},
 	}
 	if inputs != nil {
@@ -297,6 +299,65 @@ func TestSweepStepFilesDeletesDeletedRuns(t *testing.T) {
 	for _, key := range gone {
 		if ok, _ := files.Exists(ctx, key); ok {
 			t.Fatalf("%s of a deleted run survived", key)
+		}
+	}
+}
+
+// TestWorkerIdentity denies a step pod's worker token every route that acts
+// as the Agent, orchestrates or reaches the Agent's OpenCode server: the
+// worker account is not the Agent's, and it holds no Organisation access.
+func TestWorkerIdentity(t *testing.T) {
+	t.Parallel()
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "steps-x-s", Namespace: testWorkspaceNS, UID: "pod-uid"}}
+	clientset := k8sfake.NewClientset()
+	clientset.PrependReactor("create", "tokenreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		review := action.(k8stesting.CreateAction).GetObject().(*authenticationv1.TokenReview)
+		review.Status = podToken(pod, pod.UID)
+		return true, review, nil
+	})
+	// The worker account has no RBAC bindings, so every review denies it.
+	clientset.PrependReactor("create", "subjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
+		return true, action.(k8stesting.CreateAction).GetObject(), nil
+	})
+	tenant := &agentzv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: testOrgNamespace}, Status: agentzv1alpha1.TenantStatus{Namespace: testOrgNamespace}}
+	svc := &Service{k8sClient: newStepsGateway(t, helperAgent, tenant).k8s, k8s: clientset, cfg: Config{InternalK8sTokenAudience: "gateway-aud"}}
+	router := chi.NewRouter()
+	authenticate := func(w http.ResponseWriter, r *http.Request) {
+		if _, err := svc.resolveRequestAuth(r); err != nil {
+			var apiErr *apiutil.APIError
+			if !errors.As(err, &apiErr) {
+				t.Errorf("%s %s: %v", r.Method, r.URL.Path, err)
+				return
+			}
+			apiutil.WriteError(w, r, apiErr)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}
+	run := "/api/workflow/{agentName}/{workflowName}/run/{runName}"
+	for _, pattern := range []string{run + "/batches", run + "/steps", run + "/steps/receive", run + "/status", run + "/artifacts/download", "/api/workflow/{agentName}", "/api/opencode/{agentName}/*"} {
+		router.HandleFunc(pattern, authenticate)
+	}
+
+	for _, tt := range []struct{ method, path, namespace string }{
+		{http.MethodPost, "/api/workflow/helper/triage/run/triage-1/batches", ""},
+		{http.MethodGet, "/api/workflow/helper/triage/run/triage-1/steps", ""},
+		{http.MethodPost, "/api/workflow/helper/triage/run/triage-1/steps/receive", ""},
+		{http.MethodPatch, "/api/workflow/helper/triage/run/triage-1/status", ""},
+		{http.MethodPost, "/api/workflow/helper/triage/run/triage-1/artifacts/download", ""},
+		{http.MethodPost, "/api/workflow/helper", ""},
+		{http.MethodPost, "/api/opencode/helper/api/session", ""},
+		{http.MethodPost, "/api/workflow/helper/triage/run/triage-1/batches", testOrgNamespace},
+	} {
+		req := httptest.NewRequest(tt.method, tt.path, strings.NewReader("{}"))
+		req.Header.Set("Authorization", "Bearer worker")
+		if tt.namespace != "" {
+			req.Header.Set("X-AgentZ-Tenant-Namespace", tt.namespace)
+		}
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, req)
+		if res.Code != http.StatusForbidden {
+			t.Errorf("%s %s (tenant %q) = %d %s, want 403", tt.method, tt.path, tt.namespace, res.Code, res.Body)
 		}
 	}
 }

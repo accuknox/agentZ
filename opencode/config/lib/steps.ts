@@ -46,6 +46,10 @@ function renderStep(step: RunStep) {
     `- ${step.id} [${step.status}] node ${step.node_name}${exit}` +
       (details.length > 0 ? `: ${details.join(", ")}` : ""),
   ]
+  if (step.model !== undefined) {
+    const tokens = step.tokens === undefined ? "" : `, ${step.tokens} tokens`
+    lines.push(`  sub-agent: model ${step.model}${tokens}`)
+  }
   if (step.outputs.length > 0) {
     lines.push(`  outputs: ${step.outputs.map(({ name, type }) => `${name} (${type})`).join(", ")}`)
   }

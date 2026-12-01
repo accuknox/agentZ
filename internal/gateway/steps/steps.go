@@ -27,6 +27,7 @@ type Step struct {
 	Node      string
 	Kind      gatewayapi.StepKind
 	Script    gatewayapi.StepScript
+	Subagent  gatewayapi.StepSubagent
 	DependsOn []string
 	Inputs    []Input
 	Outputs   []gatewayapi.StepOutput
@@ -50,10 +51,12 @@ type Batch struct {
 // Resolve completes and validates a batch. A step with retry_of starts from a
 // copy of that earlier step of the run, without its dependencies, and every
 // field it gives replaces the copy's. Resolve then checks what the request
-// schema cannot express: step, input and output names are unique, every node
-// exists in the run's workflow, inputs name succeeded steps' files of earlier
-// batches, and dependencies form a DAG inside the batch.
-func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.Workflow) (Batch, []gatewayapi.FieldError) {
+// schema cannot express: each step carries only its kind's definition and the
+// Agent has a template for that kind, a sub-agent's model is one of the
+// sandbox's, step, input and output names are unique, every node exists in
+// the run's workflow, inputs name succeeded steps' files of earlier batches,
+// and dependencies form a DAG inside the batch.
+func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.Workflow, kinds *wfv1.WorkflowTemplate) (Batch, []gatewayapi.FieldError) {
 	var errs []gatewayapi.FieldError
 	fail := func(field, format string, args ...any) {
 		errs = append(errs, gatewayapi.FieldError{Field: field, Message: fmt.Sprintf(format, args...)})
@@ -75,6 +78,7 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 		override(&step.Node, def.NodeName)
 		override(&step.Kind, def.Kind)
 		override(&step.Script, def.Script)
+		override(&step.Subagent, def.Subagent)
 		override(&step.DependsOn, def.DependsOn)
 		override(&step.Outputs, def.Outputs)
 		override(&step.Timeout, def.TimeoutSeconds)
@@ -92,13 +96,38 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 				step.Inputs = append(step.Inputs, Input{Name: input.Name, File: file})
 			}
 		}
+		// A redo that changes the kind drops the copied definition of the old one.
+		if def.Script != nil && step.Kind != gatewayapi.StepKindScript {
+			fail(fmt.Sprintf("steps.%d.script", i), "a %s step takes no script", step.Kind)
+		}
+		if def.Subagent != nil && step.Kind != gatewayapi.StepKindSubagent {
+			fail(fmt.Sprintf("steps.%d.subagent", i), "a %s step takes no subagent", step.Kind)
+		}
+		if step.Kind != gatewayapi.StepKindScript {
+			step.Script = gatewayapi.StepScript{}
+		}
+		if step.Kind != gatewayapi.StepKindSubagent {
+			step.Subagent = gatewayapi.StepSubagent{}
+		}
 		for field, missing := range map[string]bool{
-			"name": step.Name == "", "node_name": step.Node == "", "kind": step.Kind == "",
-			"script": step.Script.Source == "", "timeout_seconds": step.Timeout == 0,
+			"name": step.Name == "", "node_name": step.Node == "", "kind": step.Kind == "", "timeout_seconds": step.Timeout == 0,
+			"script":   step.Kind == gatewayapi.StepKindScript && step.Script.Source == "",
+			"subagent": step.Kind == gatewayapi.StepKindSubagent && step.Subagent.Prompt == "",
 		} {
 			if missing {
 				fail(fmt.Sprintf("steps.%d.%s", i, field), "required unless retry_of names an earlier step")
 			}
+		}
+		tmpl := kinds.GetTemplateByName(string(step.Kind))
+		switch {
+		case step.Kind != "" && tmpl == nil:
+			fail(fmt.Sprintf("steps.%d.kind", i), "the Agent cannot run %s steps yet; retry shortly", step.Kind)
+		case step.Kind == gatewayapi.StepKindSubagent:
+			model, err := sandboxModel(tmpl, step.Subagent.Model)
+			if err != nil {
+				fail(fmt.Sprintf("steps.%d.subagent.model", i), "%s", err)
+			}
+			step.Subagent.Model = &model
 		}
 	}
 	if len(errs) > 0 {
@@ -128,6 +157,9 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 		}
 		errs = append(errs, duplicates(fmt.Sprintf("steps.%d.inputs", i), "input", inputs)...)
 		errs = append(errs, duplicates(fmt.Sprintf("steps.%d.outputs", i), "output", outputs)...)
+		if j := slices.Index(outputs, agentzv1alpha1.StepTranscriptOutput); j >= 0 && step.Kind == gatewayapi.StepKindSubagent {
+			fail(fmt.Sprintf("steps.%d.outputs.%d.name", i, j), "a sub-agent stores its transcript as output %q; choose another name", agentzv1alpha1.StepTranscriptOutput)
+		}
 		for j, dep := range step.DependsOn {
 			if _, ok := index[dep]; !ok {
 				fail(fmt.Sprintf("steps.%d.depends_on.%d", i, j), "no step %q in this batch", dep)
@@ -184,21 +216,29 @@ func stored(wf *wfv1.Workflow, task wfv1.DAGTask) Step {
 	for i, art := range tmpl.Inputs.Artifacts {
 		inputs[i] = Input{Name: art.Name, File: File{Key: art.Plugin.Key, Type: fileType(art)}}
 	}
-	outputs := make([]gatewayapi.StepOutput, len(tmpl.Outputs.Artifacts))
-	for i, art := range tmpl.Outputs.Artifacts {
-		outputs[i] = gatewayapi.StepOutput{Name: art.Name, Type: fileType(art)}
-	}
-	return Step{
+	step := Step{
 		Name:      task.Name,
 		Node:      param(agentzv1alpha1.StepParamNode),
 		Kind:      gatewayapi.StepKind(tmpl.Metadata.Labels[agentzv1alpha1.StepKindTaintKey]),
-		Script:    gatewayapi.StepScript{Interpreter: param(agentzv1alpha1.StepParamInterpreter), Source: param(agentzv1alpha1.StepParamSource)},
 		DependsOn: append([]string{}, task.Dependencies...),
 		Inputs:    inputs,
-		Outputs:   outputs,
+		Outputs:   []gatewayapi.StepOutput{},
 		Timeout:   timeout,
 		RetryOf:   retries[task.Name],
 	}
+	for _, art := range tmpl.Outputs.Artifacts {
+		// Compile adds a sub-agent's transcript output itself.
+		if step.Kind != gatewayapi.StepKindSubagent || art.Name != agentzv1alpha1.StepTranscriptOutput {
+			step.Outputs = append(step.Outputs, gatewayapi.StepOutput{Name: art.Name, Type: fileType(art)})
+		}
+	}
+	switch step.Kind {
+	case gatewayapi.StepKindScript:
+		step.Script = gatewayapi.StepScript{Interpreter: param(agentzv1alpha1.StepParamInterpreter), Source: param(agentzv1alpha1.StepParamSource)}
+	case gatewayapi.StepKindSubagent:
+		step.Subagent = gatewayapi.StepSubagent{Prompt: param(agentzv1alpha1.StepParamPrompt), Model: new(param(agentzv1alpha1.StepParamModel))}
+	}
+	return step
 }
 
 // cycle returns a step on a dependency cycle, if there is one.
@@ -249,8 +289,8 @@ const (
 // Compile turns a resolved batch into the Argo Workflow that runs it. The
 // name is derived from the run and batch key, so a resubmission collides with
 // the first submission instead of starting duplicate work. Each step runs a
-// copy of the Agent's script template.
-func Compile(run *agentzv1alpha1.WorkflowRun, batch Batch, script *wfv1.Template, audience string) *wfv1.Workflow {
+// copy of the Agent's template for its kind.
+func Compile(run *agentzv1alpha1.WorkflowRun, batch Batch, kinds *wfv1.WorkflowTemplate, audience string) *wfv1.Workflow {
 	agent := run.Spec.AgentName
 	hash := sha256.Sum256([]byte(string(run.UID) + "\n" + batch.Key))
 	name := "steps-" + hex.EncodeToString(hash[:10])
@@ -266,24 +306,33 @@ func Compile(run *agentzv1alpha1.WorkflowRun, batch Batch, script *wfv1.Template
 	templates := make([]wfv1.Template, 1, len(batch.Steps)+1)
 	retries := map[string]string{}
 	for i, step := range batch.Steps {
-		tmpl := script.DeepCopy()
+		tmpl := kinds.GetTemplateByName(string(step.Kind)).DeepCopy()
 		tmpl.Name = templatePrefix + step.Name
 		addFiles(tmpl, step, name+"/"+step.Name, audience)
 		templates = append(templates, *tmpl)
 		param := func(name, value string) wfv1.Parameter {
 			return wfv1.Parameter{Name: name, Value: wfv1.AnyStringPtr(value)}
 		}
+		params := []wfv1.Parameter{
+			param(agentzv1alpha1.StepParamName, step.Name),
+			param(agentzv1alpha1.StepParamNode, step.Node),
+			param(agentzv1alpha1.StepParamTimeout, strconv.Itoa(step.Timeout)),
+		}
+		switch step.Kind {
+		case gatewayapi.StepKindScript:
+			params = append(params,
+				param(agentzv1alpha1.StepParamInterpreter, step.Script.Interpreter),
+				param(agentzv1alpha1.StepParamSource, step.Script.Source))
+		case gatewayapi.StepKindSubagent:
+			params = append(params,
+				param(agentzv1alpha1.StepParamPrompt, step.Subagent.Prompt),
+				param(agentzv1alpha1.StepParamModel, *step.Subagent.Model))
+		}
 		tasks[i] = wfv1.DAGTask{
 			Name:         step.Name,
 			Template:     tmpl.Name,
 			Dependencies: step.DependsOn,
-			Arguments: wfv1.Arguments{Parameters: []wfv1.Parameter{
-				param(agentzv1alpha1.StepParamName, step.Name),
-				param(agentzv1alpha1.StepParamNode, step.Node),
-				param(agentzv1alpha1.StepParamInterpreter, step.Script.Interpreter),
-				param(agentzv1alpha1.StepParamSource, step.Script.Source),
-				param(agentzv1alpha1.StepParamTimeout, strconv.Itoa(step.Timeout)),
-			}},
+			Arguments:    wfv1.Arguments{Parameters: params},
 		}
 		if step.RetryOf != "" {
 			retries[step.Name] = step.RetryOf
@@ -331,6 +380,24 @@ func Compile(run *agentzv1alpha1.WorkflowRun, batch Batch, script *wfv1.Template
 			Templates: templates,
 		},
 	}
+}
+
+// sandboxModel resolves a sub-agent's model against the sandbox's models,
+// which the Agent's subagent template lists.
+func sandboxModel(tmpl *wfv1.Template, requested *string) (string, error) {
+	param := tmpl.Inputs.GetParameterByName(agentzv1alpha1.StepParamModel)
+	model := param.Default.String()
+	if requested != nil {
+		model = *requested
+	}
+	allowed := make([]string, len(param.Enum))
+	for i, m := range param.Enum {
+		allowed[i] = m.String()
+	}
+	if !slices.Contains(allowed, model) {
+		return "", fmt.Errorf("the sandbox has no model %q; choose one of %s", model, strings.Join(allowed, ", "))
+	}
+	return model, nil
 }
 
 // SameSteps reports whether two compilations of a batch key ran the same steps.

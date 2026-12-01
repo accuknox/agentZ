@@ -1358,7 +1358,7 @@ export const zStepName = z
  */
 export const zStepId = z.string().min(1).max(128)
 
-export const zStepKind = z.enum(["script"])
+export const zStepKind = z.enum(["script", "subagent"])
 
 /**
  * Name of a step input, step output or uploaded file.
@@ -1426,8 +1426,13 @@ export const zStepScript = z.object({
   source: z.string().min(1).max(16384),
 })
 
+export const zStepSubagent = z.object({
+  prompt: z.string().min(1).max(16384),
+  model: z.string().min(1).max(256).optional(),
+})
+
 /**
- * A step. name, node_name, kind, script and timeout_seconds are required unless retry_of is set: a retry starts from the original step's definition, inputs and outputs included, without its depends_on, and every field given replaces the original's.
+ * A step. name, node_name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set: a retry starts from the original step's definition, inputs and outputs included, without its depends_on, and every field given replaces the original's.
  *
  */
 export const zStepDefinition = z.object({
@@ -1436,6 +1441,7 @@ export const zStepDefinition = z.object({
   node_name: zWorkflowNodeName.optional(),
   kind: zStepKind.optional(),
   script: zStepScript.optional(),
+  subagent: zStepSubagent.optional(),
   depends_on: z.array(zStepName).max(50).optional(),
   inputs: z.array(zStepInput).max(20).optional(),
   outputs: z.array(zStepOutput).max(20).optional(),
@@ -1482,6 +1488,16 @@ export const zRunStep = z.object({
   depends_on: z.array(zStepName),
   outputs: z.array(zStepOutput),
   result: z.string().optional(),
+  model: z.string().optional(),
+  tokens: z.coerce
+    .bigint()
+    .min(BigInt("-9223372036854775808"), {
+      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
+    })
+    .max(BigInt("9223372036854775807"), {
+      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
+    })
+    .optional(),
   timeout_seconds: z.int(),
   exit_code: z.int().optional(),
   retry_of: zStepId.optional(),

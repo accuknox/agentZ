@@ -344,8 +344,8 @@ func (r *Reconciler) reconcileSinjectorPolicy(ctx context.Context, agt *agentzv1
 					IngressCommonRule: ciliumapi.IngressCommonRule{
 						// The Agent and its step pods, which run as its worker.
 						FromEndpoints: []ciliumapi.EndpointSelector{
-							agentPods(agt, agt.Name),
-							agentPods(agt, agt.Name+agentzv1alpha1.StepWorkerSuffix),
+							networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name),
+							networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name+agentzv1alpha1.StepWorkerSuffix),
 						},
 					},
 					ToPorts: ciliumapi.PortRules{{
@@ -499,12 +499,4 @@ func (r *Reconciler) sinjectorReady(ctx context.Context, agt *agentzv1alpha1.Age
 		return false, client.IgnoreNotFound(err)
 	}
 	return dep.Status.ReadyReplicas > 0, nil
-}
-
-func agentPods(agt *agentzv1alpha1.Agent, serviceAccount string) ciliumapi.EndpointSelector {
-	return ciliumapi.NewESFromLabels(
-		ciliumlabels.NewLabel("io.kubernetes.pod.namespace", agt.Namespace, ciliumlabels.LabelSourceK8s),
-		ciliumlabels.NewLabel("io.cilium.k8s.policy.serviceaccount", serviceAccount, ciliumlabels.LabelSourceK8s),
-		ciliumlabels.NewLabel("agentz.accuknox.com/agent", agt.Name, ciliumlabels.LabelSourceK8s),
-	)
 }

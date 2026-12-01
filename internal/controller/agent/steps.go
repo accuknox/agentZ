@@ -19,6 +19,8 @@ package agent
 import (
 	"context"
 	"fmt"
+	"maps"
+	"slices"
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
@@ -51,9 +53,11 @@ func (r *Reconciler) reconcileStepTemplate(ctx context.Context, agt *agentzv1alp
 	return nil
 }
 
-// buildStepTemplate runs script steps on the Agent's image, Nix packages and
-// sinjector egress, without any of its credentials. The gateway's compiled
-// Workflow supplies pod identity and quota labels.
+// buildStepTemplate runs steps on the Agent's image, Nix packages and
+// sinjector egress, without any of its credentials: scripts, and sub-agents
+// that run OpenCode headless with the Agent's configuration and the
+// sandbox's models and skills. The gateway's compiled Workflow supplies pod
+// identity and quota labels.
 func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) *wfv1.WorkflowTemplate {
 	image := agt.Spec.Image
 	if image == "" {
@@ -70,62 +74,71 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 	volumes := []corev1.Volume{caVolume, {Name: stepOutputsVolume, VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}}}}
 	mounts := []corev1.VolumeMount{caMount, {Name: stepOutputsVolume, MountPath: agentzv1alpha1.StepOutputsDir}}
 	var inits []wfv1.UserContainer
-	env := append(r.egressEnv(agt),
-		corev1.EnvVar{Name: "AGENTZ_INPUTS", Value: agentzv1alpha1.StepInputsDir},
-		corev1.EnvVar{Name: "AGENTZ_OUTPUTS", Value: agentzv1alpha1.StepOutputsDir},
-		corev1.EnvVar{Name: "AGENTZ_RESULT", Value: agentzv1alpha1.StepResultFile},
-	)
-	if len(envCfg.Packages) > 0 {
-		volumes = append(volumes, corev1.Volume{
-			Name: nixAgentVolume,
-			VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
-				ClaimName: agt.Name + "-nix",
-			}},
-		})
+	stepEnv := []corev1.EnvVar{
+		{Name: "AGENTZ_INPUTS", Value: agentzv1alpha1.StepInputsDir},
+		{Name: "AGENTZ_OUTPUTS", Value: agentzv1alpha1.StepOutputsDir},
+		{Name: "AGENTZ_RESULT", Value: agentzv1alpha1.StepResultFile},
+	}
+	nix := corev1.Volume{
+		Name: nixAgentVolume,
+		VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
+			ClaimName: agt.Name + "-nix",
+		}},
+	}
+	packaged := len(envCfg.Packages) > 0
+	if packaged {
 		packageVolumes, packageInits, packageMounts := packageRuntime(image, agt.Spec.ImagePullPolicy, initImage)
-		volumes = append(volumes, packageVolumes...)
+		volumes = append(append(volumes, nix), packageVolumes...)
 		mounts = append(mounts, packageMounts...)
 		for _, init := range packageInits {
 			inits = append(inits, wfv1.UserContainer{Container: init})
 		}
-		env = append(env, packageEnv...)
+		stepEnv = append(stepEnv, packageEnv...)
 	}
 
 	labels := resourceLabels(agt)
 	labels[agentzv1alpha1.ArgoInstanceIDLabel] = agentzv1alpha1.ArgoInstanceID
-	inputs := make([]wfv1.Parameter, 0, 5)
-	for _, name := range []string{
-		agentzv1alpha1.StepParamName,
-		agentzv1alpha1.StepParamNode,
-		agentzv1alpha1.StepParamInterpreter,
-		agentzv1alpha1.StepParamSource,
-		agentzv1alpha1.StepParamTimeout,
-	} {
-		inputs = append(inputs, wfv1.Parameter{Name: name})
+	inputs := func(names ...string) []wfv1.Parameter {
+		params := make([]wfv1.Parameter, 0, len(names)+3)
+		for _, name := range append([]string{agentzv1alpha1.StepParamName, agentzv1alpha1.StepParamNode, agentzv1alpha1.StepParamTimeout}, names...) {
+			params = append(params, wfv1.Parameter{Name: name})
+		}
+		return params
 	}
 	timeout := intstr.FromString(param(agentzv1alpha1.StepParamTimeout))
-
-	return &wfv1.WorkflowTemplate{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      agt.Name + agentzv1alpha1.StepTemplateSuffix,
-			Namespace: agt.Namespace,
-			Labels:    labels,
-		},
-		Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{
-			Name:   agentzv1alpha1.StepTemplateScript,
+	step := func(kind string, inputs []wfv1.Parameter, volumes []corev1.Volume, script wfv1.ScriptTemplate) wfv1.Template {
+		script.Image = image
+		script.ImagePullPolicy = agt.Spec.ImagePullPolicy
+		script.WorkingDir = agentHomeDir
+		script.Resources = corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse(agentzv1alpha1.StepCPURequest),
+				corev1.ResourceMemory: resource.MustParse(agentzv1alpha1.StepMemoryRequest),
+			},
+			Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+		}
+		script.SecurityContext = &corev1.SecurityContext{
+			AllowPrivilegeEscalation: new(false),
+			RunAsUser:                new(agentRuntimeUID),
+			RunAsGroup:               new(agentRuntimeGID),
+			RunAsNonRoot:             new(true),
+			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+		}
+		return wfv1.Template{
+			Name:   kind,
 			Inputs: wfv1.Inputs{Parameters: inputs},
 			Metadata: wfv1.Metadata{
 				Labels: map[string]string{
 					agentzv1alpha1.StepLabel:        param(agentzv1alpha1.StepParamName),
-					agentzv1alpha1.StepKindTaintKey: agentzv1alpha1.StepKindScript,
+					agentzv1alpha1.StepKindTaintKey: kind,
 				},
 				Annotations: map[string]string{agentzv1alpha1.StepNodeAnnotation: param(agentzv1alpha1.StepParamNode)},
 			},
-			// Kueue meters script pods against the script flavor's pod count.
+			// Kueue meters each kind's pods against its flavor's pod count.
 			Tolerations: []corev1.Toleration{{
 				Key:      agentzv1alpha1.StepKindTaintKey,
 				Operator: corev1.TolerationOpEqual,
-				Value:    agentzv1alpha1.StepKindScript,
+				Value:    kind,
 				Effect:   corev1.TaintEffectNoSchedule,
 			}},
 			// The pod's deadline starts when it is scheduled, so queue time
@@ -139,31 +152,61 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 			},
 			Volumes:        volumes,
 			InitContainers: inits,
-			Script: &wfv1.ScriptTemplate{
+			Script:         &script,
+		}
+	}
+
+	// A sub-agent reads the Agent's OpenCode configuration and instructions
+	// and the sandbox's skills, and keeps its home and database in the
+	// container's ephemeral filesystem. It gets no gateway token, so the
+	// Agent's gateway tools do not load.
+	subagentVolumes := append(slices.Clone(volumes), corev1.Volume{
+		Name: configVolume,
+		VolumeSource: corev1.VolumeSource{ConfigMap: &corev1.ConfigMapVolumeSource{
+			LocalObjectReference: corev1.LocalObjectReference{Name: agt.Name},
+		}},
+	})
+	if !packaged {
+		subagentVolumes = append(subagentVolumes, nix)
+	}
+	models := []wfv1.AnyString{}
+	for _, provider := range slices.Sorted(maps.Keys(envCfg.Providers)) {
+		for _, model := range slices.Sorted(maps.Keys(envCfg.Providers[provider].Models)) {
+			models = append(models, wfv1.AnyString(provider+"/"+model))
+		}
+	}
+	subagentInputs := append(inputs(agentzv1alpha1.StepParamPrompt),
+		wfv1.Parameter{Name: agentzv1alpha1.StepParamModel, Default: wfv1.AnyStringPtr(envCfg.Model), Enum: models})
+
+	return &wfv1.WorkflowTemplate{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      agt.Name + agentzv1alpha1.StepTemplateSuffix,
+			Namespace: agt.Namespace,
+			Labels:    labels,
+		},
+		Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{
+			step(agentzv1alpha1.StepKindScript, inputs(agentzv1alpha1.StepParamInterpreter, agentzv1alpha1.StepParamSource), volumes, wfv1.ScriptTemplate{
 				Source: param(agentzv1alpha1.StepParamSource),
 				Container: corev1.Container{
-					Image:           image,
-					ImagePullPolicy: agt.Spec.ImagePullPolicy,
-					Command:         []string{param(agentzv1alpha1.StepParamInterpreter)},
-					WorkingDir:      agentHomeDir,
-					Env:             env,
-					Resources: corev1.ResourceRequirements{
-						Requests: corev1.ResourceList{
-							corev1.ResourceCPU:    resource.MustParse(agentzv1alpha1.StepCPURequest),
-							corev1.ResourceMemory: resource.MustParse(agentzv1alpha1.StepMemoryRequest),
-						},
-						Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
-					},
-					SecurityContext: &corev1.SecurityContext{
-						AllowPrivilegeEscalation: new(false),
-						RunAsUser:                new(agentRuntimeUID),
-						RunAsGroup:               new(agentRuntimeGID),
-						RunAsNonRoot:             new(true),
-						Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
-					},
+					Command:      []string{param(agentzv1alpha1.StepParamInterpreter)},
+					Env:          append(r.egressEnv(agt), stepEnv...),
 					VolumeMounts: mounts,
 				},
-			},
-		}}},
+			}),
+			// Argo writes the prompt to a file and passes its path last.
+			step(agentzv1alpha1.StepKindSubAgent, subagentInputs, subagentVolumes, wfv1.ScriptTemplate{
+				Source: param(agentzv1alpha1.StepParamPrompt),
+				Container: corev1.Container{
+					Command: []string{"/bin/agentz", "subagent", "--model=" + param(agentzv1alpha1.StepParamModel)},
+					Env: slices.Concat(r.runtimeEnv(agt, envCfg), stepEnv, []corev1.EnvVar{
+						{Name: "OPENCODE_CONFIG", Value: opencodeConfigDir + "/" + opencodeConfigKey},
+					}),
+					VolumeMounts: append(slices.Clone(mounts),
+						corev1.VolumeMount{Name: configVolume, MountPath: opencodeConfigDir, ReadOnly: true},
+						corev1.VolumeMount{Name: nixAgentVolume, MountPath: opencodeImmutableSkillsPath, SubPath: immutableSkillsSubPath, ReadOnly: true},
+					),
+				},
+			}),
+		}},
 	}
 }

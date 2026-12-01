@@ -71,7 +71,7 @@ const reasonLabels: Partial<Record<WorkflowRunReason, string>> = {
   GatewayError: "Gateway error",
 }
 
-const kindPlurals: Record<StepKind, string> = { script: "scripts" }
+const kindPlurals: Record<StepKind, string> = { script: "scripts", subagent: "sub-agents" }
 
 export function createRunState(run: WorkflowRunDetail, steps: GetStepsResponse): RunState {
   return applyRunEvents({ run, batches: new Map(), steps: new Map() }, [steps])

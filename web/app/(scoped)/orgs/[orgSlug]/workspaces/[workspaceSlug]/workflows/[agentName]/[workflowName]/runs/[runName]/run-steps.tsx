@@ -2,7 +2,7 @@
 
 import * as React from "react"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
-import { ChevronRightIcon, RotateCcwIcon, SquareTerminalIcon, type LucideIcon } from "lucide-react"
+import { BotIcon, ChevronRightIcon, RotateCcwIcon, SquareTerminalIcon, type LucideIcon } from "lucide-react"
 import { toast } from "sonner"
 import type { BatchView, StageView, StepRow } from "@/components/blocks/workflow/run-view"
 import { Shimmer } from "@/components/ai-elements/shimmer"
@@ -17,6 +17,7 @@ export type CancelBatchAction = (batchId: string) => Promise<Error | undefined>
 
 const stepKinds = {
   script: { icon: SquareTerminalIcon, label: "Script" },
+  subagent: { icon: BotIcon, label: "Sub-agent" },
 } satisfies Record<StepKind, { icon: LucideIcon; label: string }>
 
 export function KindIcon({ kind }: { kind: StepKind }) {

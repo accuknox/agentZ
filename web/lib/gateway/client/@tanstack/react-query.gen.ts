@@ -5210,7 +5210,7 @@ export const patchWorkflowRunNodeStatusMutation = (
 /**
  * Submit a batch of WorkflowRun steps.
  *
- * Validates one batch of steps, compiles it into an Argo Workflow owned by the WorkflowRun, and returns the step ids without waiting for them. Resubmitting the same batch_key with the same steps returns the same ids; different steps under a used batch_key conflict. A step with retry_of redoes an earlier step of the run as a new step. Steps that could never fit the Organisation's whole quota conflict with exceeds_quota, and an Organisation without quota conflicts with no_quota. Only the run's own Agent may call it.
+ * Validates one batch of steps, compiles it into an Argo Workflow owned by the WorkflowRun, and returns the step ids without waiting for them. Resubmitting the same batch_key with the same steps returns the same ids; different steps under a used batch_key conflict. A step with retry_of redoes an earlier step of the run as a new step. A sub-agent step's model must be one of the sandbox's models. Steps that could never fit the Organisation's whole quota conflict with exceeds_quota, and an Organisation without quota conflicts with no_quota. Only the run's own Agent may call it.
  *
  */
 export const submitStepsMutation = (

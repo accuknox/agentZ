@@ -125,3 +125,112 @@ func TestBucketEgress(t *testing.T) {
 		}
 	}
 }
+
+// TestSubagentTemplate runs sub-agents headless on the Agent's image and
+// configuration, with the sandbox's models and skills but none of the Agent's
+// credentials, metered on the subagent flavor.
+func TestSubagentTemplate(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(wfv1.AddToScheme(scheme))
+	agt := &agentzv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: "ws-1", UID: "agent-uid"},
+		Spec: agentzv1alpha1.AgentSpec{
+			Image:     "agent:test",
+			Telemetry: agentzv1alpha1.TelemetryConfig{Enabled: true, TraceEndpoint: "observer.agentz-system.svc.cluster.local:4317"},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agt).Build()
+	r := &Reconciler{Client: c, Scheme: scheme, Config: RuntimeConfig{SinjectorCASecretName: "sinjector-ca", AgentCABundlePath: "/etc/ca.crt"}}
+	envCfg := sandboxConfig{
+		Model: "pool/fast",
+		Providers: map[string]*opencodeProviderFile{
+			"pool":   {Models: map[string]opencodeModelFile{"fast": {}, "deep": {}}},
+			"openai": {Models: map[string]opencodeModelFile{"gpt": {}}},
+		},
+	}
+	if err := r.reconcileStepTemplate(t.Context(), agt, envCfg); err != nil {
+		t.Fatal(err)
+	}
+	wft := &wfv1.WorkflowTemplate{}
+	if err := c.Get(t.Context(), client.ObjectKey{Namespace: "ws-1", Name: "helper-steps"}, wft); err != nil {
+		t.Fatal(err)
+	}
+	tmpl := wft.GetTemplateByName("subagent")
+	if tmpl == nil {
+		t.Fatalf("templates = %v, want a subagent template", wft.Spec.Templates)
+	}
+	if tmpl.Metadata.Labels["agentz.accuknox.com/step-kind"] != "subagent" || !slices.Equal(tmpl.Tolerations, []corev1.Toleration{{
+		Key: "agentz.accuknox.com/step-kind", Operator: corev1.TolerationOpEqual, Value: "subagent", Effect: corev1.TaintEffectNoSchedule,
+	}}) {
+		t.Fatalf("flavor: labels %v tolerations %v", tmpl.Metadata.Labels, tmpl.Tolerations)
+	}
+	if tmpl.ActiveDeadlineSeconds == nil || tmpl.ActiveDeadlineSeconds.String() != "{{inputs.parameters.timeout}}" || tmpl.RetryStrategy != nil {
+		t.Fatalf("deadline = %v retry = %v", tmpl.ActiveDeadlineSeconds, tmpl.RetryStrategy)
+	}
+	model := tmpl.Inputs.GetParameterByName("model")
+	enum := make([]string, 0, len(model.Enum))
+	for _, m := range model.Enum {
+		enum = append(enum, m.String())
+	}
+	if model.Default.String() != "pool/fast" || !slices.Equal(enum, []string{"openai/gpt", "pool/deep", "pool/fast"}) {
+		t.Fatalf("model parameter = default %v enum %v", model.Default, enum)
+	}
+	main := tmpl.Script.Container
+	if main.Image != "agent:test" || tmpl.Script.Source != "{{inputs.parameters.prompt}}" ||
+		!slices.Equal(main.Command, []string{"/bin/agentz", "subagent", "--model={{inputs.parameters.model}}"}) {
+		t.Fatalf("container = image %s command %v source %q", main.Image, main.Command, tmpl.Script.Source)
+	}
+	if main.SecurityContext.RunAsNonRoot == nil || !*main.SecurityContext.RunAsNonRoot {
+		t.Fatal("the sub-agent must run as non-root")
+	}
+	env := map[string]string{}
+	for _, item := range main.Env {
+		if item.ValueFrom != nil {
+			t.Fatalf("%s reads a Secret", item.Name)
+		}
+		env[item.Name] = item.Value
+	}
+	for _, name := range []string{"OPENCODE_PASSWORD", "AGENTZ_GATEWAY_TOKEN_PATH", "AGENTZ_BROWSER_TOKEN_PATH", "AGENTZ_TOOLS_PATH"} {
+		if _, ok := env[name]; ok {
+			t.Fatalf("sub-agent inherits the Agent's %s", name)
+		}
+	}
+	want := map[string]string{
+		"OPENCODE_CONFIG":              "/etc/agentz/opencode/opencode.json",
+		"AGENTZ_IMMUTABLE_SKILLS_PATH": "/var/lib/agentz/skills/immutable",
+		"HTTPS_PROXY":                  "http://helper-sinjector.ws-1.svc.cluster.local:4096",
+		"OPENCODE_ENABLE_TELEMETRY":    "true",
+		"OPENCODE_OTLP_ENDPOINT":       "http://observer.agentz-system.svc.cluster.local:4317",
+		"OPENCODE_RESOURCE_ATTRIBUTES": "agentz.agent_name=helper,agentz.tenant_namespace=ws-1",
+		"AGENTZ_OUTPUTS":               "/agentz/outputs",
+	}
+	for name, value := range want {
+		if env[name] != value {
+			t.Errorf("env %s = %q, want %q", name, env[name], value)
+		}
+	}
+	mounts := map[string]corev1.VolumeMount{}
+	for _, m := range main.VolumeMounts {
+		mounts[m.MountPath] = m
+	}
+	volumes := map[string]corev1.Volume{}
+	for _, v := range tmpl.Volumes {
+		if v.Projected != nil {
+			t.Fatalf("sub-agent mounts a projected token volume %q", v.Name)
+		}
+		volumes[v.Name] = v
+	}
+	config, skills := mounts["/etc/agentz/opencode"], mounts["/var/lib/agentz/skills/immutable"]
+	if !config.ReadOnly || volumes[config.Name].ConfigMap == nil || volumes[config.Name].ConfigMap.Name != "helper" {
+		t.Fatalf("configuration mount = %+v volume %+v", config, volumes[config.Name])
+	}
+	if !skills.ReadOnly || skills.SubPath != "immutable-skills" || volumes[skills.Name].PersistentVolumeClaim == nil ||
+		volumes[skills.Name].PersistentVolumeClaim.ClaimName != "helper-nix" {
+		t.Fatalf("skills mount = %+v volume %+v", skills, volumes[skills.Name])
+	}
+	if _, ok := mounts["/home/agentz"]; ok {
+		t.Fatal("a sub-agent's home must be ephemeral, not the Agent's")
+	}
+}

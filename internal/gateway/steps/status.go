@@ -13,6 +13,7 @@ import (
 	visibility "sigs.k8s.io/kueue/apis/visibility/v1beta2"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 const (
@@ -61,10 +62,14 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 				Name:           def.Name,
 				NodeName:       def.Node,
 				Kind:           def.Kind,
+				Model:          def.Subagent.Model,
 				DependsOn:      def.DependsOn,
 				Outputs:        def.Outputs,
 				TimeoutSeconds: def.Timeout,
 				CreatedAt:      wf.CreationTimestamp.Time,
+			}
+			if def.Kind == gatewayapi.StepKindSubagent {
+				step.Outputs = append(step.Outputs, gatewayapi.StepOutput{Name: agentzv1alpha1.StepTranscriptOutput, Type: gatewayapi.StepOutputTypeFile})
 			}
 			if def.RetryOf != "" {
 				step.RetryOf = &def.RetryOf
@@ -131,8 +136,16 @@ func observe(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod, p
 			}
 		}
 		for _, param := range outputs.Parameters {
-			if result := param.Value.String(); param.Name == resultParam && result != "" && len(result) <= maxResult {
-				step.Result = &result
+			value := param.Value.String()
+			switch param.Name {
+			case resultParam:
+				if value != "" && len(value) <= maxResult {
+					step.Result = &value
+				}
+			case tokensParam:
+				if tokens, err := strconv.ParseInt(value, 10, 64); err == nil {
+					step.Tokens = &tokens
+				}
 			}
 		}
 	}

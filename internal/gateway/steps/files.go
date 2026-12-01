@@ -42,6 +42,7 @@ const (
 	// logFile is the name Argo gives a step's archived main container log.
 	logFile        = "main.log"
 	resultParam    = "result"
+	tokensParam    = "tokens"
 	templatePrefix = "step-"
 )
 
@@ -148,14 +149,19 @@ func addFiles(tmpl *wfv1.Template, step Step, prefix, audience string) {
 		}
 		tmpl.Inputs.Artifacts = append(tmpl.Inputs.Artifacts, in)
 	}
-	for _, output := range step.Outputs {
+	parameter := func(name, path string) wfv1.Parameter {
+		return wfv1.Parameter{Name: name, ValueFrom: &wfv1.ValueFrom{Path: path, Default: wfv1.AnyStringPtr("")}}
+	}
+	outputs := step.Outputs
+	tmpl.Outputs.Parameters = []wfv1.Parameter{parameter(resultParam, agentzv1alpha1.StepResultFile)}
+	if step.Kind == gatewayapi.StepKindSubagent {
+		outputs = slices.Concat(outputs, []gatewayapi.StepOutput{{Name: agentzv1alpha1.StepTranscriptOutput, Type: gatewayapi.StepOutputTypeFile}})
+		tmpl.Outputs.Parameters = append(tmpl.Outputs.Parameters, parameter(tokensParam, agentzv1alpha1.StepTokensFile))
+	}
+	for _, output := range outputs {
 		file := File{Key: prefix + "/outputs/" + output.Name, Type: output.Type}
 		tmpl.Outputs.Artifacts = append(tmpl.Outputs.Artifacts, artifact(output.Name, agentzv1alpha1.StepOutputsDir, file))
 	}
-	tmpl.Outputs.Parameters = []wfv1.Parameter{{
-		Name:      resultParam,
-		ValueFrom: &wfv1.ValueFrom{Path: agentzv1alpha1.StepResultFile, Default: wfv1.AnyStringPtr("")},
-	}}
 	tmpl.ArchiveLocation = &wfv1.ArtifactLocation{ArchiveLogs: new(true), Plugin: plugin(prefix)}
 	tmpl.PodSpecPatch = tokenPatch(audience, len(step.Inputs) > 0)
 }

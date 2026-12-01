@@ -27,9 +27,8 @@ const (
 	ArgoInstanceID = "agentz"
 
 	// StepTemplateSuffix names an Agent's WorkflowTemplate: <agent>-steps.
+	// It holds one template per step kind, named after the kind.
 	StepTemplateSuffix = "-steps"
-	// StepTemplateScript is the template that runs a script step.
-	StepTemplateScript = "script"
 	// StepExecutorServiceAccount is the only identity Argo's executor
 	// containers receive in a Workspace namespace.
 	StepExecutorServiceAccount = "agentz-step-executor"
@@ -48,6 +47,12 @@ const (
 	StepOutputsDir = "/agentz/outputs"
 	// StepResultFile is where a step may write its small JSON result.
 	StepResultFile = StepOutputsDir + "/result.json"
+	// StepTranscriptOutput is the output a sub-agent step stores its
+	// transcript as, at StepOutputsDir/transcript.
+	StepTranscriptOutput = "transcript"
+	// StepTokensFile is where a sub-agent step records the tokens it used.
+	// Output names cannot contain a dot, so it never clashes with one.
+	StepTokensFile = StepOutputsDir + "/tokens.json"
 
 	// StepParamName carries the step name into its template.
 	StepParamName = "step"
@@ -59,6 +64,12 @@ const (
 	StepParamSource = "source"
 	// StepParamTimeout is the step's running time limit in seconds.
 	StepParamTimeout = "timeout"
+	// StepParamPrompt is a sub-agent's task.
+	StepParamPrompt = "prompt"
+	// StepParamModel is a sub-agent's model, provider/model. Its template
+	// parameter lists the sandbox's models as its enum and defaults to the
+	// sandbox's default model.
+	StepParamModel = "model"
 
 	// StepCPURequest and StepMemoryRequest are what a step's main container
 	// requests from its Tenant's quota.

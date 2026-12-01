@@ -5063,10 +5063,11 @@ paths:
         the WorkflowRun, and returns the step ids without waiting for them.
         Resubmitting the same batch_key with the same steps returns the same
         ids; different steps under a used batch_key conflict. A step with
-        retry_of redoes an earlier step of the run as a new step. Steps that
-        could never fit the Organisation's whole quota conflict with
-        exceeds_quota, and an Organisation without quota conflicts with
-        no_quota. Only the run's own Agent may call it.
+        retry_of redoes an earlier step of the run as a new step. A sub-agent
+        step's model must be one of the sandbox's models. Steps that could
+        never fit the Organisation's whole quota conflict with exceeds_quota,
+        and an Organisation without quota conflicts with no_quota. Only the
+        run's own Agent may call it.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -9423,7 +9424,7 @@ components:
 
     StepKind:
       type: string
-      enum: [script]
+      enum: [script, subagent]
 
     StepFileName:
       type: string
@@ -9532,14 +9533,31 @@ components:
           maxLength: 16384
           description: Inline script body.
 
+    StepSubagent:
+      type: object
+      additionalProperties: false
+      required: [prompt]
+      properties:
+        prompt:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: The task for the sub-agent. Its final answer becomes the step result.
+        model:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: One of the sandbox's models as provider/model; the sandbox's default model when omitted.
+
     StepDefinition:
       type: object
       additionalProperties: false
       description: >
-        A step. name, node_name, kind, script and timeout_seconds are required
-        unless retry_of is set: a retry starts from the original step's
-        definition, inputs and outputs included, without its depends_on, and
-        every field given replaces the original's.
+        A step. name, node_name, kind, timeout_seconds and the definition of its
+        kind (script or subagent) are required unless retry_of is set: a retry
+        starts from the original step's definition, inputs and outputs
+        included, without its depends_on, and every field given replaces the
+        original's.
       properties:
         retry_of:
           $ref: '#/components/schemas/StepID'
@@ -9551,6 +9569,8 @@ components:
           $ref: '#/components/schemas/StepKind'
         script:
           $ref: '#/components/schemas/StepScript'
+        subagent:
+          $ref: '#/components/schemas/StepSubagent'
         depends_on:
           type: array
           maxItems: 50
@@ -9561,13 +9581,13 @@ components:
         inputs:
           type: array
           maxItems: 20
-          description: Files placed at $AGENTZ_INPUTS/<name> before the script starts; a directory output arrives extracted.
+          description: Files placed at $AGENTZ_INPUTS/<name> before the step starts; a directory output arrives extracted.
           items:
             $ref: '#/components/schemas/StepInput'
         outputs:
           type: array
           maxItems: 20
-          description: Files or directories the script writes to $AGENTZ_OUTPUTS/<name>. Each is stored even if the step fails; a missing output fails the step.
+          description: Files or directories the step writes to $AGENTZ_OUTPUTS/<name>. Each is stored even if the step fails; a missing output fails the step. A sub-agent step also stores its transcript as the output transcript.
           items:
             $ref: '#/components/schemas/StepOutput'
         timeout_seconds:
@@ -9682,7 +9702,14 @@ components:
             $ref: '#/components/schemas/StepOutput'
         result:
           type: string
-          description: Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB.
+          description: Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB. A sub-agent's result is its final answer.
+        model:
+          type: string
+          description: The model a sub-agent step runs.
+        tokens:
+          type: integer
+          format: int64
+          description: Tokens a finished sub-agent step used, including cached input.
         timeout_seconds:
           type: integer
         exit_code:

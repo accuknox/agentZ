@@ -18,13 +18,17 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"reflect"
+	"regexp"
+	"slices"
 	"strings"
 	"testing"
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	agentgatewayfake "github.com/agentgateway/agentgateway/controller/pkg/client/clientset/versioned/fake"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
+	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -142,10 +146,23 @@ func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 	if err := k8sClient.Get(ctx, key, policy); err != nil {
 		t.Fatalf("get MCP CiliumNetworkPolicy: %v", err)
 	}
-	wantL7Path := "^/mcp/agents/workspace/agent/sandboxes/sandbox(/.*)?$"
-	gotL7Path := policy.Spec.Ingress[0].ToPorts[0].Rules.HTTP[0].Path
-	if gotL7Path != wantL7Path {
-		t.Fatalf("MCP CiliumNetworkPolicy path = %q, want %q", gotL7Path, wantL7Path)
+	// Cilium matches the path rule against the path and query string.
+	gotL7Path := regexp.MustCompile(policy.Spec.Ingress[0].ToPorts[0].Rules.HTTP[0].Path)
+	for path, want := range map[string]bool{
+		"/mcp/agents/workspace/agent/sandboxes/sandbox":                      true,
+		"/mcp/agents/workspace/agent/sandboxes/sandbox?codemode=false":       true,
+		"/mcp/agents/workspace/agent/sandboxes/sandbox/sse":                  true,
+		"/mcp/agents/workspace/agent/sandboxes/sandbox2":                     false,
+		"/mcp/agents/workspace/agent/sandboxes/sandbox2?codemode=false":      false,
+		"/mcp/agents/workspace/other/sandboxes/sandbox?x=/sandboxes/sandbox": false,
+	} {
+		if gotL7Path.MatchString(path) != want {
+			t.Errorf("MCP CiliumNetworkPolicy path %q admits %q = %v, want %v", gotL7Path, path, !want, want)
+		}
+	}
+	worker := networkpolicy.AgentPods(namespace, agentName, agentName+agentzv1alpha1.StepWorkerSuffix)
+	if !slices.ContainsFunc(policy.Spec.Ingress[0].FromEndpoints, selects(worker)) {
+		t.Fatalf("MCP CiliumNetworkPolicy sources = %v, want the Agent's sub-agent workers too", policy.Spec.Ingress[0].FromEndpoints)
 	}
 
 	tracePolicy, err := r.AgentGateway.AgentgatewayAgentgateway().
@@ -280,6 +297,13 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 				&agentzv1alpha1.Tenant{
 					ObjectMeta: metav1.ObjectMeta{Name: organizationNamespace},
 				},
+				&agentzv1alpha1.Agent{
+					ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: workspaceNamespace},
+					Spec: agentzv1alpha1.AgentSpec{SandboxRef: agentzv1alpha1.ResourceReference{
+						Scope: agentzv1alpha1.ResourceScopeWorkspace,
+						Name:  "debug",
+					}},
+				},
 			}
 			k8sClient := fake.NewClientBuilder().
 				WithScheme(scheme).
@@ -313,6 +337,10 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 			key := client.ObjectKey{Name: inference.GatewayName, Namespace: workspaceNamespace}
 			if err := k8sClient.Get(context.Background(), key, policy); err != nil {
 				t.Fatalf("get inference CiliumNetworkPolicy: %v", err)
+			}
+			worker := networkpolicy.AgentPods(workspaceNamespace, "helper", "helper-worker")
+			if len(policy.Spec.Ingress) != 1 || !slices.ContainsFunc(policy.Spec.Ingress[0].FromEndpoints, selects(worker)) {
+				t.Fatalf("inference CiliumNetworkPolicy ingress = %v, want the Agent's sub-agent workers admitted", policy.Spec.Ingress)
 			}
 			want := networkpolicy.ServiceEgress(
 				organizationNamespace,
@@ -465,5 +493,14 @@ func TestReconcileDeletionFindsOrganisationSandboxAgentAcrossWorkspaces(t *testi
 	}
 	if !ctrlutil.ContainsFinalizer(current, mcp.SandboxFinalizer) {
 		t.Fatal("Reconcile() removed the finalizer from a referenced Sandbox")
+	}
+}
+
+// selects matches a policy's endpoint selector as the API server stores it.
+func selects(want ciliumapi.EndpointSelector) func(ciliumapi.EndpointSelector) bool {
+	wantJSON, _ := json.Marshal(want)
+	return func(got ciliumapi.EndpointSelector) bool {
+		gotJSON, _ := json.Marshal(got)
+		return string(gotJSON) == string(wantJSON)
 	}
 }

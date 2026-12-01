@@ -248,6 +248,7 @@ var cmd = &cli.Command{
 	},
 	Commands: []*cli.Command{
 		subcommands.ArtifactPluginCmd,
+		subcommands.SubagentCmd,
 		subcommands.ExtAuthCmd,
 		subcommands.FilesystemCmd,
 		managerCmd,

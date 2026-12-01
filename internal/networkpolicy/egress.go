@@ -30,6 +30,7 @@ import (
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	slimv1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
+	ciliumlabels "github.com/cilium/cilium/pkg/labels"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -263,6 +264,16 @@ func ReconcileRuntimeIsolation(ctx context.Context, c client.Client, namespace *
 		return fmt.Errorf("reconcile runtime isolation: %w", err)
 	}
 	return nil
+}
+
+// AgentPods selects the pods of an Agent that run under serviceAccount: the
+// Agent's own, or its step pods' worker account.
+func AgentPods(namespace, agent, serviceAccount string) ciliumapi.EndpointSelector {
+	return ciliumapi.NewESFromLabels(
+		ciliumlabels.NewLabel("io.kubernetes.pod.namespace", namespace, ciliumlabels.LabelSourceK8s),
+		ciliumlabels.NewLabel("io.cilium.k8s.policy.serviceaccount", serviceAccount, ciliumlabels.LabelSourceK8s),
+		ciliumlabels.NewLabel(agentzv1alpha1.AgentLabel, agent, ciliumlabels.LabelSourceK8s),
+	)
 }
 
 // AgentIngress separates Agent runtime ingress from broad infrastructure grants.

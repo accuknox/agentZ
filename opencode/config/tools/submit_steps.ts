@@ -14,8 +14,9 @@ const input = z
 export default {
   name: "submit_steps",
   description: [
-    "Run a batch of script steps in parallel for the current workflow node and get their step ids back immediately; it never waits for them.",
-    "Each script runs in its own pod with your image, packages and allowed hosts, but without your files or credentials.",
+    "Run a batch of steps in parallel for the current workflow node and get their step ids back immediately; it never waits for them.",
+    "A script step runs its script; a subagent step runs a headless sub-agent on its prompt, with one of your sandbox's models (your default model unless model names another) and your MCP tools and skills, but no workflow tools. Its result is its final answer, and it stores its transcript as the output transcript.",
+    "Each step runs in its own pod with your image, packages and allowed hosts, but without your files or credentials.",
     "Steps in a batch run in parallel unless depends_on names other steps of the same batch; one failure does not stop independent steps. Steps never retry.",
     "Steps queue while your Organisation's quota is in use. timeout_seconds counts only running time, never time spent queued.",
     "Files: a script finds each input at $AGENTZ_INPUTS/<name> (an upload, or a declared output or log of a Succeeded step from an earlier batch); it writes each declared output to $AGENTZ_OUTPUTS/<name> (a directory output is stored as one archive, at most 5 GiB per file) and may write a small JSON result (at most 64 KiB) to $AGENTZ_RESULT.",

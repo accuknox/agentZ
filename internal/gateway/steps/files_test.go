@@ -26,7 +26,7 @@ func TestPermits(t *testing.T) {
 			[]gatewayapi.StepInput{{Name: "in", From: gatewayapi.ArtifactRef{StepId: &x, Output: new("report")}}},
 			gatewayapi.StepOutput{Name: "summary", Type: gatewayapi.StepOutputTypeFile}),
 		script("b", "collect"),
-	), []string{"collect"}, []wfv1.Workflow{finished(earlier)})
+	), []string{"collect"}, []wfv1.Workflow{finished(earlier)}, testTemplates())
 	if errs != nil {
 		t.Fatal(errs)
 	}

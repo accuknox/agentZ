@@ -45,9 +45,12 @@ function keepProgress(tool: Info): Info {
 }
 
 // The rendered per-Agent configuration denies the tools an Agent must not see.
+// These tools act as the Agent through the gateway, so a pod without the
+// Agent's gateway token, such as a sub-agent step, gets none of them.
 export default {
   id: "agentz.tools",
   async setup(ctx) {
+    if (!process.env.AGENTZ_GATEWAY_TOKEN_PATH) return
     const all = [
       reportProgress,
       createWorkflow,

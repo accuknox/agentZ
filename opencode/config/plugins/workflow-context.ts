@@ -13,7 +13,8 @@ Continue only authorized work. Honor canceled work and paused or deleted schedul
 export default {
   id: "agentz.workflow-context",
   async setup(ctx) {
-    if (process.env.AGENTZ_WORKSPACE_TYPE === "coding") return
+    // Sub-agent steps have no workflow tools.
+    if (process.env.AGENTZ_WORKSPACE_TYPE !== "general") return
     await ctx.session.hook("context", (event) => {
       event.system.push({ type: "text", text: workflowContext })
     })

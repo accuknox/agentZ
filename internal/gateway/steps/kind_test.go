@@ -143,10 +143,10 @@ func TestKindCancel(t *testing.T) {
 	c := newKindCluster(t)
 	b := Batch{Key: "cancel", Rationale: "cancel"}
 	for _, name := range []string{"one", "two", "three"} {
-		b.Steps = append(b.Steps, Step{Name: name, Node: "collect", Kind: gatewayapi.Script, Timeout: 600,
+		b.Steps = append(b.Steps, Step{Name: name, Node: "collect", Kind: gatewayapi.StepKindScript, Timeout: 600,
 			Script: gatewayapi.StepScript{Interpreter: "sh", Source: "sleep 300"}})
 	}
-	wf := Compile(c.runs["alpha"], b, agentTemplate(c.ns, "alpha").GetTemplateByName(agentzv1alpha1.StepTemplateScript), os.Getenv("AGENTZ_GATEWAY_AUDIENCE"))
+	wf := Compile(c.runs["alpha"], b, agentTemplate(c.ns, "alpha"), os.Getenv("AGENTZ_GATEWAY_AUDIENCE"))
 	orphan(wf)
 	c.create(t, wf)
 	c.waitFor(t, "one running, two gated", func(s gatewayapi.GetStepsResponse) bool {
@@ -351,7 +351,7 @@ func agentTemplate(ns, agent string) *wfv1.WorkflowTemplate {
 			Labels: map[string]string{agentzv1alpha1.ArgoInstanceIDLabel: agentzv1alpha1.ArgoInstanceID},
 		},
 		Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{
-			Name:   agentzv1alpha1.StepTemplateScript,
+			Name:   agentzv1alpha1.StepKindScript,
 			Inputs: wfv1.Inputs{Parameters: inputs},
 			Metadata: wfv1.Metadata{Labels: map[string]string{
 				agentzv1alpha1.StepLabel:        param(agentzv1alpha1.StepParamName),
@@ -395,11 +395,11 @@ func (c kindCluster) submit(t *testing.T, agent, key string, step gatewayapi.Ste
 	}
 	req := request(step)
 	req.BatchKey, req.Rationale = key, key
-	b, errs := Resolve(req, []string{"collect"}, earlier.Items)
+	b, errs := Resolve(req, []string{"collect"}, earlier.Items, agentTemplate(c.ns, agent))
 	if len(errs) > 0 {
 		t.Fatal(errs)
 	}
-	wf := Compile(c.runs[agent], b, agentTemplate(c.ns, agent).GetTemplateByName(agentzv1alpha1.StepTemplateScript), os.Getenv("AGENTZ_GATEWAY_AUDIENCE"))
+	wf := Compile(c.runs[agent], b, agentTemplate(c.ns, agent), os.Getenv("AGENTZ_GATEWAY_AUDIENCE"))
 	c.create(t, wf)
 	return wf.Name
 }

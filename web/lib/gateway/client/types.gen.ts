@@ -1266,7 +1266,7 @@ export type StepName = string
  */
 export type StepId = string
 
-export type StepKind = "script"
+export type StepKind = "script" | "subagent"
 
 /**
  * Name of a step input, step output or uploaded file.
@@ -1338,8 +1338,19 @@ export type StepScript = {
   source: string
 }
 
+export type StepSubagent = {
+  /**
+   * The task for the sub-agent. Its final answer becomes the step result.
+   */
+  prompt: string
+  /**
+   * One of the sandbox's models as provider/model; the sandbox's default model when omitted.
+   */
+  model?: string
+}
+
 /**
- * A step. name, node_name, kind, script and timeout_seconds are required unless retry_of is set: a retry starts from the original step's definition, inputs and outputs included, without its depends_on, and every field given replaces the original's.
+ * A step. name, node_name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set: a retry starts from the original step's definition, inputs and outputs included, without its depends_on, and every field given replaces the original's.
  *
  */
 export type StepDefinition = {
@@ -1348,16 +1359,17 @@ export type StepDefinition = {
   node_name?: WorkflowNodeName
   kind?: StepKind
   script?: StepScript
+  subagent?: StepSubagent
   /**
    * Names of steps in the same batch that must succeed first.
    */
   depends_on?: Array<StepName>
   /**
-   * Files placed at $AGENTZ_INPUTS/<name> before the script starts; a directory output arrives extracted.
+   * Files placed at $AGENTZ_INPUTS/<name> before the step starts; a directory output arrives extracted.
    */
   inputs?: Array<StepInput>
   /**
-   * Files or directories the script writes to $AGENTZ_OUTPUTS/<name>. Each is stored even if the step fails; a missing output fails the step.
+   * Files or directories the step writes to $AGENTZ_OUTPUTS/<name>. Each is stored even if the step fails; a missing output fails the step. A sub-agent step also stores its transcript as the output transcript.
    */
   outputs?: Array<StepOutput>
   /**
@@ -1421,9 +1433,17 @@ export type RunStep = {
   depends_on: Array<StepName>
   outputs: Array<StepOutput>
   /**
-   * Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB.
+   * Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB. A sub-agent's result is its final answer.
    */
   result?: string
+  /**
+   * The model a sub-agent step runs.
+   */
+  model?: string
+  /**
+   * Tokens a finished sub-agent step used, including cached input.
+   */
+  tokens?: number
   timeout_seconds: number
   exit_code?: number
   retry_of?: StepId

@@ -26,7 +26,7 @@ func script(name, node string, deps ...string) gatewayapi.StepDefinition {
 	step := gatewayapi.StepDefinition{
 		Name:           &name,
 		NodeName:       &node,
-		Kind:           new(gatewayapi.Script),
+		Kind:           new(gatewayapi.StepKindScript),
 		Script:         &gatewayapi.StepScript{Interpreter: "bash", Source: "echo " + name},
 		TimeoutSeconds: new(60),
 	}
@@ -36,12 +36,22 @@ func script(name, node string, deps ...string) gatewayapi.StepDefinition {
 	return step
 }
 
+func subagent(name, prompt string, model *string) gatewayapi.StepDefinition {
+	return gatewayapi.StepDefinition{
+		Name:           &name,
+		NodeName:       new("collect"),
+		Kind:           new(gatewayapi.StepKindSubagent),
+		Subagent:       &gatewayapi.StepSubagent{Prompt: prompt, Model: model},
+		TimeoutSeconds: new(600),
+	}
+}
+
 func request(steps ...gatewayapi.StepDefinition) gatewayapi.SubmitStepsRequest {
 	return gatewayapi.SubmitStepsRequest{BatchKey: "fetch", Rationale: "fetch every source", Steps: steps}
 }
 
 func batch(steps ...gatewayapi.StepDefinition) Batch {
-	b, errs := Resolve(request(steps...), []string{"collect", "report"}, nil)
+	b, errs := Resolve(request(steps...), []string{"collect", "report"}, nil, testTemplates())
 	if errs != nil {
 		panic(errs)
 	}
@@ -97,12 +107,51 @@ func TestResolve(t *testing.T) {
 		},
 		{
 			name:  "missing definition without retry_of",
-			batch: request(gatewayapi.StepDefinition{Name: new("a"), Kind: new(gatewayapi.Script)}),
+			batch: request(gatewayapi.StepDefinition{Name: new("a"), Kind: new(gatewayapi.StepKindScript)}),
 			want: []gatewayapi.FieldError{
 				{Field: "steps.0.node_name", Message: "required unless retry_of names an earlier step"},
 				{Field: "steps.0.script", Message: "required unless retry_of names an earlier step"},
 				{Field: "steps.0.timeout_seconds", Message: "required unless retry_of names an earlier step"},
 			},
+		},
+		{
+			name:  "valid sub-agent",
+			batch: request(subagent("s", "summarise", nil)),
+		},
+		{
+			name: "definition of another kind",
+			batch: request(
+				func() gatewayapi.StepDefinition {
+					s := subagent("s", "summarise", nil)
+					s.Script = script("s", "collect").Script
+					return s
+				}(),
+				func() gatewayapi.StepDefinition {
+					s := script("a", "collect")
+					s.Subagent = &gatewayapi.StepSubagent{Prompt: "x"}
+					return s
+				}(),
+			),
+			want: []gatewayapi.FieldError{
+				{Field: "steps.0.script", Message: "a subagent step takes no script"},
+				{Field: "steps.1.subagent", Message: "a script step takes no subagent"},
+			},
+		},
+		{
+			name:  "sub-agent without a prompt",
+			batch: request(gatewayapi.StepDefinition{Name: new("s"), NodeName: new("collect"), Kind: new(gatewayapi.StepKindSubagent), TimeoutSeconds: new(60)}),
+			want:  []gatewayapi.FieldError{{Field: "steps.0.subagent", Message: "required unless retry_of names an earlier step"}},
+		},
+		{
+			name:  "model outside the sandbox",
+			batch: request(subagent("s", "x", new("openai/other"))),
+			want:  []gatewayapi.FieldError{{Field: "steps.0.subagent.model", Message: `the sandbox has no model "openai/other"; choose one of pool/default, openai/gpt`}},
+		},
+		{
+			name: "sub-agent output named transcript",
+			batch: request(withFiles(subagent("s", "summarise", nil), nil,
+				gatewayapi.StepOutput{Name: "transcript", Type: gatewayapi.StepOutputTypeFile})),
+			want: []gatewayapi.FieldError{{Field: "steps.0.outputs.0.name", Message: `a sub-agent stores its transcript as output "transcript"; choose another name`}},
 		},
 		{
 			name:  "retry of an unknown step",
@@ -113,7 +162,7 @@ func TestResolve(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if _, got := Resolve(tt.batch, nodes, nil); !slices.Equal(got, tt.want) {
+			if _, got := Resolve(tt.batch, nodes, nil, testTemplates()); !slices.Equal(got, tt.want) {
 				t.Fatalf("Resolve() = %#v, want %#v", got, tt.want)
 			}
 		})
@@ -129,8 +178,8 @@ func TestResolveRetry(t *testing.T) {
 	earlier := *compile(batch(script("a", "collect"), failed))
 	original := earlier.Name + ".b"
 
-	again, errs := Resolve(request(gatewayapi.StepDefinition{RetryOf: &original}), nodes, []wfv1.Workflow{earlier})
-	want := Step{Name: "b", Node: "report", Kind: gatewayapi.Script, Script: gatewayapi.StepScript{Interpreter: "bash", Source: "exit 1"},
+	again, errs := Resolve(request(gatewayapi.StepDefinition{RetryOf: &original}), nodes, []wfv1.Workflow{earlier}, testTemplates())
+	want := Step{Name: "b", Node: "report", Kind: gatewayapi.StepKindScript, Script: gatewayapi.StepScript{Interpreter: "bash", Source: "exit 1"},
 		DependsOn: nil, Inputs: []Input{{Name: "data", File: File{Key: "uploads/data", Type: gatewayapi.StepOutputTypeFile}}},
 		Outputs: outputs, Timeout: 60, RetryOf: original}
 	if errs != nil || len(again.Steps) != 1 || !reflect.DeepEqual(again.Steps[0], want) {
@@ -138,10 +187,43 @@ func TestResolveRetry(t *testing.T) {
 	}
 
 	repaired := gatewayapi.StepDefinition{RetryOf: &original, Name: new("b2"), Script: &gatewayapi.StepScript{Interpreter: "python3", Source: "print(1)"}}
-	fixed, errs := Resolve(request(repaired), nodes, []wfv1.Workflow{earlier})
+	fixed, errs := Resolve(request(repaired), nodes, []wfv1.Workflow{earlier}, testTemplates())
 	want.Name, want.Script = "b2", gatewayapi.StepScript{Interpreter: "python3", Source: "print(1)"}
 	if errs != nil || !reflect.DeepEqual(fixed.Steps[0], want) {
 		t.Fatalf("repaired redo = %#v %v, want %#v", fixed.Steps, errs, want)
+	}
+}
+
+// TestResolveSubagent defaults a sub-agent to the sandbox's default model,
+// refuses kinds the Agent has no template for, and redoes a sub-agent step
+// with its prompt and model.
+func TestResolveSubagent(t *testing.T) {
+	t.Parallel()
+	nodes := []string{"collect"}
+	b := batch(subagent("s", "summarise", nil))
+	if model := b.Steps[0].Subagent.Model; model == nil || *model != "pool/default" {
+		t.Fatalf("model = %v, want the sandbox's default", model)
+	}
+
+	scriptOnly := testTemplates()
+	scriptOnly.Spec.Templates = scriptOnly.Spec.Templates[:1]
+	_, errs := Resolve(request(subagent("s", "x", nil)), nodes, nil, scriptOnly)
+	if want := []gatewayapi.FieldError{{Field: "steps.0.kind", Message: "the Agent cannot run subagent steps yet; retry shortly"}}; !slices.Equal(errs, want) {
+		t.Fatalf("missing template: Resolve() = %#v, want %#v", errs, want)
+	}
+
+	earlier := *compile(batch(withFiles(subagent("s", "summarise", new("openai/gpt")), nil, gatewayapi.StepOutput{Name: "notes", Type: gatewayapi.StepOutputTypeFile})))
+	original := earlier.Name + ".s"
+	again, errs := Resolve(request(gatewayapi.StepDefinition{RetryOf: &original}), nodes, []wfv1.Workflow{earlier}, testTemplates())
+	want := Step{Name: "s", Node: "collect", Kind: gatewayapi.StepKindSubagent, Subagent: gatewayapi.StepSubagent{Prompt: "summarise", Model: new("openai/gpt")},
+		Inputs: []Input{}, Outputs: []gatewayapi.StepOutput{{Name: "notes", Type: gatewayapi.StepOutputTypeFile}}, Timeout: 600, RetryOf: original}
+	if errs != nil || !reflect.DeepEqual(again.Steps[0], want) {
+		t.Fatalf("redo = %#v %v, want %#v", again.Steps, errs, want)
+	}
+	asScript := gatewayapi.StepDefinition{RetryOf: &original, Kind: new(gatewayapi.StepKindScript), Script: &gatewayapi.StepScript{Interpreter: "sh", Source: "true"}}
+	changed, errs := Resolve(request(asScript), nodes, []wfv1.Workflow{earlier}, testTemplates())
+	if errs != nil || changed.Steps[0].Subagent != (gatewayapi.StepSubagent{}) || changed.Steps[0].Script.Source != "true" {
+		t.Fatalf("redo as a script = %#v %v, want the copied sub-agent definition dropped", changed.Steps, errs)
 	}
 }
 
@@ -152,20 +234,35 @@ func testRun() *agentzv1alpha1.WorkflowRun {
 	}
 }
 
-// testScript stands in for the Agent controller's script template.
-func testScript() *wfv1.Template {
-	return &wfv1.Template{
-		Name:     agentzv1alpha1.StepTemplateScript,
-		Metadata: wfv1.Metadata{Labels: map[string]string{agentzv1alpha1.StepKindTaintKey: agentzv1alpha1.StepKindScript}},
-		Script: &wfv1.ScriptTemplate{
-			Source:    "{{inputs.parameters.source}}",
-			Container: corev1.Container{Image: "agent:v2", Command: []string{"{{inputs.parameters.interpreter}}"}},
+// testTemplates stands in for the Agent controller's step templates.
+func testTemplates() *wfv1.WorkflowTemplate {
+	return &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{
+		{
+			Name:     agentzv1alpha1.StepKindScript,
+			Metadata: wfv1.Metadata{Labels: map[string]string{agentzv1alpha1.StepKindTaintKey: agentzv1alpha1.StepKindScript}},
+			Script: &wfv1.ScriptTemplate{
+				Source:    "{{inputs.parameters.source}}",
+				Container: corev1.Container{Image: "agent:v2", Command: []string{"{{inputs.parameters.interpreter}}"}},
+			},
 		},
-	}
+		{
+			Name:     agentzv1alpha1.StepKindSubAgent,
+			Metadata: wfv1.Metadata{Labels: map[string]string{agentzv1alpha1.StepKindTaintKey: agentzv1alpha1.StepKindSubAgent}},
+			Inputs: wfv1.Inputs{Parameters: []wfv1.Parameter{{
+				Name:    agentzv1alpha1.StepParamModel,
+				Default: wfv1.AnyStringPtr("pool/default"),
+				Enum:    []wfv1.AnyString{"pool/default", "openai/gpt"},
+			}}},
+			Script: &wfv1.ScriptTemplate{
+				Source:    "{{inputs.parameters.prompt}}",
+				Container: corev1.Container{Image: "agent:v2", Command: []string{"agentz", "subagent"}},
+			},
+		},
+	}}}
 }
 
 func compile(b Batch) *wfv1.Workflow {
-	return Compile(testRun(), b, testScript(), "gateway-aud")
+	return Compile(testRun(), b, testTemplates(), "gateway-aud")
 }
 
 // finished marks every step of a compiled batch Succeeded.
@@ -275,7 +372,7 @@ func TestCompileFiles(t *testing.T) {
 	resolved, errs := Resolve(request(
 		script("a", "collect"),
 		withFiles(script("b", "report"), inputs, gatewayapi.StepOutput{Name: "summary", Type: gatewayapi.StepOutputTypeFile}),
-	), []string{"collect", "report"}, []wfv1.Workflow{finished(earlier)})
+	), []string{"collect", "report"}, []wfv1.Workflow{finished(earlier)}, testTemplates())
 	if errs != nil {
 		t.Fatal(errs)
 	}
@@ -375,12 +472,49 @@ func TestResolveRejectsInputs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			step := withFiles(script("b", "report"), []gatewayapi.StepInput{{Name: "in", From: tt.from}})
-			_, errs := Resolve(request(script("a", "collect"), step), []string{"collect", "report"}, []wfv1.Workflow{tt.earlier})
+			_, errs := Resolve(request(script("a", "collect"), step), []string{"collect", "report"}, []wfv1.Workflow{tt.earlier}, testTemplates())
 			want := []gatewayapi.FieldError{{Field: "steps.1.inputs.0.from", Message: tt.want}}
 			if !slices.Equal(errs, want) {
 				t.Fatalf("Resolve() = %#v, want %#v", errs, want)
 			}
 		})
+	}
+}
+
+// TestCompileSubagent runs a sub-agent step on the Agent's subagent template
+// with its model, and stores its transcript and token usage.
+func TestCompileSubagent(t *testing.T) {
+	t.Parallel()
+	wf := compile(batch(subagent("s", "summarise the sources", nil), subagent("t", "review", new("openai/gpt"))))
+
+	tasks := wf.Spec.Templates[0].DAG.Tasks
+	for i, wantModel := range []string{"pool/default", "openai/gpt"} {
+		params := map[string]string{}
+		for _, p := range tasks[i].Arguments.Parameters {
+			params[p.Name] = p.Value.String()
+		}
+		want := map[string]string{"step": tasks[i].Name, "node": "collect", "prompt": []string{"summarise the sources", "review"}[i], "model": wantModel, "timeout": "600"}
+		if !maps.Equal(params, want) {
+			t.Fatalf("%s params = %v, want %v", tasks[i].Name, params, want)
+		}
+	}
+	tmpl := wf.GetTemplateByName(tasks[0].Template)
+	if tmpl.Script == nil || !slices.Equal(tmpl.Script.Command, []string{"agentz", "subagent"}) || tmpl.Metadata.Labels[agentzv1alpha1.StepKindTaintKey] != "subagent" {
+		t.Fatalf("step template = %#v, want a copy of the Agent's subagent template", tmpl)
+	}
+	transcript := wfv1.Artifact{
+		Name: "transcript", Path: "/agentz/outputs/transcript", Archive: &wfv1.ArchiveStrategy{None: &wfv1.NoneStrategy{}},
+		ArtifactLocation: wfv1.ArtifactLocation{Plugin: &wfv1.PluginArtifact{Name: "agentz", Configuration: "{}", Key: wf.Name + "/s/outputs/transcript"}},
+	}
+	if !reflect.DeepEqual(tmpl.Outputs.Artifacts, wfv1.Artifacts{transcript}) {
+		t.Fatalf("outputs = %#v", tmpl.Outputs.Artifacts)
+	}
+	paths := map[string]string{}
+	for _, p := range tmpl.Outputs.Parameters {
+		paths[p.Name] = p.ValueFrom.Path
+	}
+	if !maps.Equal(paths, map[string]string{"result": "/agentz/outputs/result.json", "tokens": "/agentz/outputs/tokens.json"}) {
+		t.Fatalf("output parameters = %v", paths)
 	}
 }
 
@@ -618,7 +752,7 @@ func TestStatusLineage(t *testing.T) {
 	original := first.Name + ".a"
 	redo := request(gatewayapi.StepDefinition{RetryOf: &original})
 	redo.BatchKey = "redo"
-	resolved, errs := Resolve(redo, []string{"collect"}, []wfv1.Workflow{*first})
+	resolved, errs := Resolve(redo, []string{"collect"}, []wfv1.Workflow{*first}, testTemplates())
 	if errs != nil {
 		t.Fatal(errs)
 	}
@@ -657,5 +791,30 @@ func TestOverQuota(t *testing.T) {
 	}
 	if got := OverQuota(b, queue("4", 0)); !strings.Contains(got, "need 1 pods each") {
 		t.Fatalf("no script pods = %q", got)
+	}
+}
+
+// TestStatusSubagent reports a sub-agent's model, final answer, transcript and
+// token usage.
+func TestStatusSubagent(t *testing.T) {
+	t.Parallel()
+	wf := compile(batch(subagent("s", "summarise", nil), script("a", "collect")))
+	id := stepID(wf, "s")
+	wf.Status.Nodes = wfv1.Nodes{id: {ID: id, Name: id, Phase: wfv1.NodeSucceeded, Outputs: &wfv1.Outputs{Parameters: []wfv1.Parameter{
+		{Name: "result", Value: wfv1.AnyStringPtr("Three sources agree.")},
+		{Name: "tokens", Value: wfv1.AnyStringPtr("1234")},
+	}}}}
+
+	got := Status([]wfv1.Workflow{*wf}, nil, nil).Steps
+	s, a := got[0], got[1]
+	if s.Kind != gatewayapi.StepKindSubagent || s.Model == nil || *s.Model != "pool/default" || s.Tokens == nil || *s.Tokens != 1234 ||
+		s.Result == nil || *s.Result != "Three sources agree." {
+		t.Fatalf("sub-agent step = %+v", s)
+	}
+	if !slices.Equal(s.Outputs, []gatewayapi.StepOutput{{Name: "transcript", Type: gatewayapi.StepOutputTypeFile}}) {
+		t.Fatalf("sub-agent outputs = %v", s.Outputs)
+	}
+	if a.Model != nil || a.Tokens != nil {
+		t.Fatalf("script step = model %v tokens %v", a.Model, a.Tokens)
 	}
 }

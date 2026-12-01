@@ -28,6 +28,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/skill"
 	"github.com/accuknox/agentz/internal/tool"
@@ -204,7 +205,7 @@ type opencodeInstructionFile struct {
 
 func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]byte, []opencodeInstructionFile, error) {
 	general := envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding
-	var skills []opencodePermissionRule
+	var skills []gatewayapi.OpencodePermissionRule
 	if !general {
 		for _, name := range []string{"workflow-creator", "workflow-scheduler", "workflow-results", "dashboard-creator"} {
 			skills = append(skills, deny("skill", name))
@@ -239,7 +240,7 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 		plan.Permissions = append(
 			plan.Permissions,
 			deny("edit", "*"),
-			opencodePermissionRule{Action: "edit", Resource: "~/.opencode/plan/*", Effect: "allow"},
+			gatewayapi.OpencodePermissionRule{Action: "edit", Resource: "~/.opencode/plan/*", Effect: gatewayapi.Allow},
 			deny("subagent", "general"),
 		)
 	}
@@ -250,7 +251,7 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 			"general": agent,
 			"plan":    plan,
 		},
-		Permissions: []opencodePermissionRule{{Action: "*", Resource: "*", Effect: "allow"}},
+		Permissions: []gatewayapi.OpencodePermissionRule{{Action: "*", Resource: "*", Effect: gatewayapi.Allow}},
 		Model:       envCfg.Model,
 		SmallModel:  envCfg.SmallModel,
 		// Later skill sources win. OpenCode loads the bundled /etc/opencode/skills
@@ -314,10 +315,10 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 		singleMCPConnectionName = envCfg.MCPRefs[0].Name
 	}
 	ask := func(permissionID string) {
-		cfg.Permissions = append(cfg.Permissions, opencodePermissionRule{
+		cfg.Permissions = append(cfg.Permissions, gatewayapi.OpencodePermissionRule{
 			Action:   mcp.OpenCodeGatewayToolsetName + "_" + permissionID,
 			Resource: "*",
-			Effect:   "ask",
+			Effect:   gatewayapi.Ask,
 		})
 	}
 	for _, permissionID := range envCfg.MCPConsentPermissionIDs {
@@ -338,34 +339,27 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	return append(data, '\n'), instructionFiles, nil
 }
 
-func deny(action, resource string) opencodePermissionRule {
-	return opencodePermissionRule{Action: action, Resource: resource, Effect: "deny"}
+func deny(action, resource string) gatewayapi.OpencodePermissionRule {
+	return gatewayapi.OpencodePermissionRule{Action: action, Resource: resource, Effect: gatewayapi.Deny}
 }
 
 // opencodeConfigFile uses OpenCode v2's native agent, permission and skill keys.
 type opencodeConfigFile struct {
-	Schema           string                           `json:"$schema"`
-	Model            string                           `json:"model,omitempty"`
-	SmallModel       string                           `json:"small_model,omitempty"`
-	Agents           map[string]opencodeAgentFile     `json:"agents,omitempty"`
-	Instructions     []string                         `json:"instructions,omitempty"`
-	Skills           []string                         `json:"skills,omitempty"`
-	Provider         map[string]*opencodeProviderFile `json:"provider,omitempty"`
-	EnabledProviders []string                         `json:"enabled_providers,omitempty"`
-	MCP              map[string]opencodeMCPRemoteFile `json:"mcp,omitempty"`
-	Permissions      []opencodePermissionRule         `json:"permissions,omitempty"`
+	Schema           string                              `json:"$schema"`
+	Model            string                              `json:"model,omitempty"`
+	SmallModel       string                              `json:"small_model,omitempty"`
+	Agents           map[string]opencodeAgentFile        `json:"agents,omitempty"`
+	Instructions     []string                            `json:"instructions,omitempty"`
+	Skills           []string                            `json:"skills,omitempty"`
+	Provider         map[string]*opencodeProviderFile    `json:"provider,omitempty"`
+	EnabledProviders []string                            `json:"enabled_providers,omitempty"`
+	MCP              map[string]opencodeMCPRemoteFile    `json:"mcp,omitempty"`
+	Permissions      []gatewayapi.OpencodePermissionRule `json:"permissions,omitempty"`
 }
 
 type opencodeAgentFile struct {
-	System      string                   `json:"system"`
-	Permissions []opencodePermissionRule `json:"permissions,omitempty"`
-}
-
-// opencodePermissionRule is evaluated last-match-wins by OpenCode.
-type opencodePermissionRule struct {
-	Action   string `json:"action"`
-	Resource string `json:"resource"`
-	Effect   string `json:"effect"`
+	System      string                              `json:"system"`
+	Permissions []gatewayapi.OpencodePermissionRule `json:"permissions,omitempty"`
 }
 
 type opencodeMCPRemoteFile struct {

@@ -182,15 +182,6 @@ export const zChatSessionParticipant = z.object({
   image: z.string().nullable(),
 })
 
-export const zChatBackground = z.object({
-  message_id: z.string(),
-  completed: z.boolean(),
-  outcome: z.enum(["quiet", "update", "failed", "canceled"]).optional(),
-  error: z.string(),
-})
-
-export const zChatBackgroundList = z.array(zChatBackground)
-
 export const zChatAttachment = z.object({
   id: z.string().min(1),
   filename: z.string().min(1),
@@ -1282,6 +1273,24 @@ export const zWorkflowRunName = z
   .min(1)
   .max(253)
   .regex(/^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/)
+
+/**
+ * The workflow run whose result the delivery carries.
+ */
+export const zChatBackgroundWorkflowRun = z.object({
+  workflow_name: zWorkflowName,
+  name: zWorkflowRunName,
+})
+
+export const zChatBackground = z.object({
+  message_id: z.string(),
+  completed: z.boolean(),
+  outcome: z.enum(["quiet", "update", "failed", "canceled"]).optional(),
+  error: z.string(),
+  workflow_run: zChatBackgroundWorkflowRun.optional(),
+})
+
+export const zChatBackgroundList = z.array(zChatBackground)
 
 /**
  * Stable workflow node identifier.

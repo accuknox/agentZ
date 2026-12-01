@@ -9,7 +9,7 @@ import type {
   SessionMessageUser,
   SessionStructuredError,
 } from "@opencode/client"
-import { projectTimeline } from "./timeline"
+import { projectTimeline, subAgentState } from "./timeline"
 import { describeMessageError } from "@/components/blocks/chat/errors"
 import type { EvaluationTranscriptSession, GuardrailContext } from "@/lib/gateway/client"
 
@@ -320,6 +320,60 @@ test("a sub-agent run is a work entry and its background result is not a user tu
   assert.equal(work.parts[0]?.type === "tool" && work.parts[0].name, "subagent")
 })
 
+test("a sub-agent call stands on its own row and names its child session and task", () => {
+  const read = tool("call-read", "read", {
+    status: "completed",
+    input: { path: "package.json" },
+    content: [{ type: "text", text: "{}" }],
+  })
+  const subagent = tool("call-subagent", "subagent", {
+    status: "completed",
+    input: { agent: "general", description: "Audit dependencies", prompt: "Check for CVEs" },
+    content: [{ type: "text", text: "running in background" }],
+    metadata: { sessionID: "ses_child", status: "running" },
+  })
+  const { rows } = project([
+    user,
+    { ...assistant, content: [read, subagent, read], time: { created: 2, completed: 3 } },
+  ])
+  const reply = rows[1]
+  assert.ok(reply?.type === "assistant")
+  assert.deepEqual(
+    reply.entries.map((entry) => (entry.type === "work" ? entry.parts.length : entry.type)),
+    [1, 1, 1]
+  )
+  const work = reply.entries[1]
+  assert.ok(work?.type === "work")
+  assert.deepEqual(work.parts[0], {
+    type: "tool",
+    key: `${assistant.id}:1`,
+    name: "subagent",
+    label: "Delegated Audit dependencies",
+    status: "completed",
+    input: "Check for CVEs",
+    output: "running in background",
+    session: "ses_child",
+  })
+})
+
+test("a sub-agent's state follows its session from queued to its latest outcome", () => {
+  const prompt: SessionMessageUser = { ...user, time: { created: 4 } }
+  const working: SessionMessageAssistant = { ...assistant, time: { created: 5 } }
+  assert.deepEqual(subAgentState([]), { status: "Queued" })
+  assert.deepEqual(subAgentState([prompt, working]), { status: "Running", started: 4 })
+  assert.deepEqual(subAgentState([prompt, working, idle("msg_09", "succeeded")]), {
+    status: "Succeeded",
+    started: 4,
+    completed: 9,
+  })
+  assert.equal(subAgentState([prompt, idle("msg_09", "failed")]).status, "Failed")
+  assert.equal(subAgentState([prompt, idle("msg_09", "interrupted")]).status, "Canceled")
+  assert.deepEqual(
+    subAgentState([prompt, idle("msg_09", "failed"), { ...steer, time: { created: 10 } }]),
+    { status: "Running", started: 4 }
+  )
+})
+
 test("inspectors show synthetic inputs such as sub-agent results where they arrived", () => {
   const result: SessionMessageSynthetic = {
     id: "msg_05",
@@ -489,6 +543,33 @@ test("workflow deliveries classify as quiet, update, failed or canceled", () => 
   assert.deepEqual(delivery("failed", "boom"), ["failed-delivery"])
 })
 
+const triageRun = { workflow_name: "triage", name: "triage-x7k2p" }
+
+test("the agent's report of a run carries that run, and a quiet result stays invisible", () => {
+  const report = (outcome: "quiet" | "update") =>
+    projectTimeline({
+      messages: [workflowResult, workflowReply],
+      isBusy: false,
+      classifyBackground: true,
+      background: [
+        {
+          message_id: workflowResult.id,
+          completed: true,
+          outcome,
+          error: "",
+          workflow_run: triageRun,
+        },
+      ],
+    }).rows
+  assert.deepEqual(report("quiet"), [])
+  const [reply] = report("update")
+  assert.ok(reply?.type === "assistant")
+  assert.deepEqual(reply.run, triageRun)
+  const chat = project([user, { ...assistant, time: { created: 2, completed: 3 } }]).rows[1]
+  assert.ok(chat?.type === "assistant")
+  assert.equal(chat.run, undefined)
+})
+
 test("a failed delivery whose message never reached the agent still reports its error", () => {
   const { rows } = projectTimeline({
     messages: [],
@@ -501,6 +582,34 @@ test("a failed delivery whose message never reached the agent still reports its 
   assert.deepEqual(rows, [
     { type: "failed-delivery", key: "background-error:msg_gone", error: "boom" },
   ])
+})
+
+test("a failed delivery shows the run it was reporting", () => {
+  const failed = (messages: SessionMessageInfo[]) =>
+    projectTimeline({
+      messages,
+      isBusy: false,
+      classifyBackground: true,
+      background: [
+        {
+          message_id: workflowResult.id,
+          completed: true,
+          outcome: "failed",
+          error: "boom",
+          workflow_run: triageRun,
+        },
+      ],
+    }).rows
+  const expected = [
+    {
+      type: "failed-delivery",
+      key: `background-error:${workflowResult.id}`,
+      error: "boom",
+      run: triageRun,
+    },
+  ]
+  assert.deepEqual(failed([workflowResult, workflowReply]), expected)
+  assert.deepEqual(failed([]), expected)
 })
 
 const blocked: SessionStructuredError = {

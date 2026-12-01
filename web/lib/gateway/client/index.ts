@@ -299,6 +299,7 @@ export type {
   ChatAttachment,
   ChatBackground,
   ChatBackgroundList,
+  ChatBackgroundWorkflowRun,
   ChatInput,
   ChatInputContent,
   ChatInputRequest,

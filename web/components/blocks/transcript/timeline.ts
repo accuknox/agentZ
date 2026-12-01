@@ -1,11 +1,14 @@
 import type {
   ChatBackground,
+  ChatBackgroundWorkflowRun,
   SessionMessageAssistant,
   SessionMessageAssistantTool,
+  SessionMessageIdle,
   SessionMessageInfo,
   SessionMessageSynthetic,
   SessionMessageUser,
   SessionStructuredError,
+  StepStatus,
   ToolFileContent,
 } from "@/lib/gateway/client"
 import { zChatAttachment } from "@/lib/gateway/client/zod.gen"
@@ -71,6 +74,8 @@ export type ToolCall = {
   output?: string
   diff?: string
   verdict?: "allowed" | "blocked"
+  // The child session a sub-agent call runs in.
+  session?: string
 }
 
 // Content items carry no ids; a key from the message position stays stable
@@ -107,6 +112,8 @@ export type TimelineRow =
       entries: MessageEntry[]
       isStreaming: boolean
       key: string
+      // The workflow run this response reports.
+      run?: ChatBackgroundWorkflowRun
       type: "assistant"
     }
   | { key: string; type: "checkpoint"; variant: "compaction" | "interrupted" }
@@ -118,11 +125,15 @@ export type TimelineRow =
       type: "assistant-error"
       partialOutput: boolean
     }
-  | { error: string; key: string; type: "failed-delivery" }
+  | { error: string; key: string; run?: ChatBackgroundWorkflowRun; type: "failed-delivery" }
   | { key: string; label: string; messageID: string; text: string; type: "synthetic" }
 
 const hiddenTools = new Set(["report_progress", "question"])
-const failedTool = (part?: WorkPart) => part?.type === "tool" && part.status === "error"
+// Failures and sub-agents read as rows of their own, never folded into a group.
+const standsAlone = (part?: WorkPart) =>
+  part?.type === "tool" && (part.status === "error" || part.session !== undefined)
+// The input a person reads instead of the call's JSON.
+const bodyFields: Record<string, string> = { shell: "command", subagent: "prompt" }
 const toolText = z.string()
 const fileDiffs = z.array(z.object({ patch: z.string() }))
 
@@ -150,11 +161,14 @@ function describeTool({ name, state }: SessionMessageAssistantTool, key: string)
   const kind = toolKinds[name]
   const target = kind && name !== "patch" ? toolText.safeParse(state.input[kind.field]) : undefined
   const title = toolText.safeParse(state.metadata?.title)
-  const command = name === "shell" ? toolText.safeParse(state.input.command) : undefined
+  const field = bodyFields[name]
+  const body = field ? toolText.safeParse(state.input[field]) : undefined
+  const session = name === "subagent" ? toolText.safeParse(state.metadata?.sessionID) : undefined
   if (target?.success && kind) call.label = `${kind.past} ${target.data}`
   else if (title.success && title.data.trim()) call.label = title.data.trim()
   call.status = state.status
-  call.input = command?.success ? command.data : JSON.stringify(state.input, null, 2)
+  call.input = body?.success ? body.data : JSON.stringify(state.input, null, 2)
+  if (session?.success) call.session = session.data
   if (state.status === "error") call.output = state.error.message
   if (state.status === "completed") {
     const output = state.content.flatMap((item) => (item.type === "text" ? [item.text] : []))
@@ -199,7 +213,7 @@ function renderContent(
           ? toolCall(item, key)
           : { type: "reasoning", key, text: item.text, done: !!item.time?.completed }
       const previous = entries.at(-1)
-      if (previous?.type === "work" && !failedTool(part) && !failedTool(previous.parts.at(-1)))
+      if (previous?.type === "work" && !standsAlone(part) && !standsAlone(previous.parts.at(-1)))
         previous.parts.push(part)
       else entries.push({ type: "work", key, parts: [part] })
     }
@@ -282,6 +296,13 @@ function groupTurns(messages: SessionMessageInfo[], showSynthetic: boolean) {
   }
   return turns
 }
+
+const failedDelivery = ({ message_id, error, workflow_run }: ChatBackground): TimelineRow => ({
+  type: "failed-delivery",
+  key: `background-error:${message_id}`,
+  error,
+  ...(workflow_run && { run: workflow_run }),
+})
 
 const turnID = (turn: Turn) => turn.root?.id ?? turn.items[0]?.id ?? ""
 const running = (message: SessionMessageInfo) =>
@@ -367,12 +388,7 @@ export function projectTimeline(input: ProjectInput): {
       )
         return
       if (background.outcome === "failed") {
-        if (background.error)
-          out.push({
-            type: "failed-delivery",
-            key: `background-error:${root.id}`,
-            error: background.error,
-          })
+        if (background.error) out.push(failedDelivery(background))
         return
       }
     }
@@ -461,8 +477,8 @@ export function projectTimeline(input: ProjectInput): {
       if (
         previous?.type === "work" &&
         first?.type === "work" &&
-        !failedTool(previous.parts.at(-1)) &&
-        !failedTool(first.parts[0])
+        !standsAlone(previous.parts.at(-1)) &&
+        !standsAlone(first.parts[0])
       ) {
         previous.parts.push(...first.parts)
         next.shift()
@@ -475,8 +491,10 @@ export function projectTimeline(input: ProjectInput): {
     const lastSegment = entries.length > 0
     flush()
     const response = out.at(-1)
-    if (lastSegment && response?.type === "assistant")
+    if (lastSegment && response?.type === "assistant") {
       response.isStreaming = isActive && !error && !retrying
+      if (background?.workflow_run) response.run = background.workflow_run
+    }
 
     const described = error && describeMessageError(error)
     const revertMessageID = described?.guardrail ? (guardrailMessageID ?? root?.id) : undefined
@@ -504,12 +522,31 @@ export function projectTimeline(input: ProjectInput): {
   for (const background of input.background ?? []) {
     if (background.outcome !== "failed" || !background.error) continue
     if (input.messages.some((message) => message.id === background.message_id)) continue
-    out.push({
-      type: "failed-delivery",
-      key: `background-error:${background.message_id}`,
-      error: background.error,
-    })
+    out.push(failedDelivery(background))
   }
 
   return { activity, guardrailMessageID, reverted, rows: out, todos }
+}
+
+const idleStatuses = {
+  succeeded: "Succeeded",
+  failed: "Failed",
+  interrupted: "Canceled",
+} as const satisfies Record<SessionMessageIdle["outcome"], StepStatus>
+
+// A sub-agent reads as a step: its session's latest run decides the status.
+export function subAgentState(messages: SessionMessageInfo[]): {
+  status: StepStatus
+  started?: number
+  completed?: number
+} {
+  const first = messages[0]
+  const last = messages.at(-1)
+  if (!first) return { status: "Queued" }
+  if (last?.type !== "idle") return { status: "Running", started: first.time.created }
+  return {
+    status: idleStatuses[last.outcome],
+    started: first.time.created,
+    completed: last.time.created,
+  }
 }

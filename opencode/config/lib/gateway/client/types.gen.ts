@@ -485,6 +485,15 @@ export type ChatBackground = {
   completed: boolean
   outcome?: "quiet" | "update" | "failed" | "canceled"
   error: string
+  workflow_run?: ChatBackgroundWorkflowRun
+}
+
+/**
+ * The workflow run whose result the delivery carries.
+ */
+export type ChatBackgroundWorkflowRun = {
+  workflow_name: WorkflowName
+  name: WorkflowRunName
 }
 
 export type ChatSession = {

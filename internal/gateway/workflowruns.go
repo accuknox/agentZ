@@ -941,11 +941,13 @@ func (s *Service) enqueueWorkflowSession(ctx context.Context, access resourceAcc
 		return err
 	}
 	return s.queries.GatewayEnqueueWorkflowSession(ctx, gatewaydb.GatewayEnqueueWorkflowSessionParams{
-		WorkspaceID: access.workspaceID,
-		AgentName:   run.Spec.AgentName,
-		SessionID:   run.Spec.Delivery.SessionID,
-		Generation:  run.Spec.Delivery.Generation,
-		RunUid:      pgtype.Text{String: string(run.UID), Valid: true},
-		Content:     content,
+		WorkspaceID:     access.workspaceID,
+		AgentName:       run.Spec.AgentName,
+		SessionID:       run.Spec.Delivery.SessionID,
+		Generation:      run.Spec.Delivery.Generation,
+		RunUid:          pgtype.Text{String: string(run.UID), Valid: true},
+		Content:         content,
+		WorkflowName:    run.Spec.WorkflowName,
+		WorkflowRunName: run.Name,
 	})
 }

@@ -2165,6 +2165,8 @@ components:
           - failed
           - canceled
           type: string
+        workflow_run:
+          $ref: '#/components/schemas/ChatBackgroundWorkflowRun'
       required:
       - message_id
       - completed
@@ -2174,6 +2176,18 @@ components:
       items:
         $ref: '#/components/schemas/ChatBackground'
       type: array
+    ChatBackgroundWorkflowRun:
+      additionalProperties: false
+      description: The workflow run whose result the delivery carries.
+      properties:
+        name:
+          $ref: '#/components/schemas/WorkflowRunName'
+        workflow_name:
+          $ref: '#/components/schemas/WorkflowName'
+      required:
+      - workflow_name
+      - name
+      type: object
     ChatInput:
       properties:
         author:

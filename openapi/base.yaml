@@ -7670,6 +7670,15 @@ components:
         completed: {type: boolean}
         outcome: {type: string, enum: [quiet, update, failed, canceled]}
         error: {type: string}
+        workflow_run: {$ref: '#/components/schemas/ChatBackgroundWorkflowRun'}
+    ChatBackgroundWorkflowRun:
+      type: object
+      additionalProperties: false
+      description: The workflow run whose result the delivery carries.
+      required: [workflow_name, name]
+      properties:
+        workflow_name: {$ref: '#/components/schemas/WorkflowName'}
+        name: {$ref: '#/components/schemas/WorkflowRunName'}
     ChatSession:
       type: object
       additionalProperties: false

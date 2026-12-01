@@ -1,8 +1,18 @@
 "use client"
 
-import { useEffect, useRef, type ReactNode } from "react"
-import { useQuery } from "@tanstack/react-query"
-import { BookmarkIcon, CheckIcon, ChevronRightIcon, CircleAlert, InboxIcon } from "lucide-react"
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
+import type { Route } from "next"
+import Link from "next/link"
+import { useParams } from "next/navigation"
+import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
+import {
+  BookmarkIcon,
+  BotIcon,
+  CheckIcon,
+  ChevronRightIcon,
+  CircleAlert,
+  InboxIcon,
+} from "lucide-react"
 import {
   Attachment,
   AttachmentPreview,
@@ -17,10 +27,26 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Separator } from "@/components/ui/separator"
 import type { ChatAttachment } from "@/components/blocks/chat/attachments"
+import { sessionMessagesQueryOptions } from "@/components/blocks/chat/use-opencode-chat"
+import { projectRun } from "@/components/blocks/workflow/run-view"
+import { useLiveRun } from "@/components/blocks/workflow/use-live-run"
 import { useObjectURL } from "@/hooks/use-object-url"
-import { readAgentFileRawOptions } from "@/lib/gateway/client/@tanstack/react-query.gen"
+import type {
+  ChatBackgroundWorkflowRun,
+  GetStepsResponse,
+  Workflow,
+  WorkflowRunDetail,
+} from "@/lib/gateway/client"
+import {
+  getStepsOptions,
+  getWorkflowOptions,
+  getWorkflowRunOptions,
+  readAgentFileRawOptions,
+} from "@/lib/gateway/client/@tanstack/react-query.gen"
+import { formatDurationSeconds } from "@/lib/format"
+import { workflowPath } from "@/lib/workflow-routes"
 import { cn } from "@/lib/utils"
-import type { TimelineRow } from "./timeline"
+import { projectTimeline, subAgentState, type TimelineRow, type ToolCall } from "./timeline"
 import { isSelected, selectedClass, WorkGroup } from "./work"
 
 // Files are readable only where the transcript belongs to a reachable agent.
@@ -154,6 +180,17 @@ export function TranscriptRow({
           }
         >
           {row.entries.map((entry) => {
+            const [part] = entry.type === "work" ? entry.parts : []
+            if (agent && part?.type === "tool" && part.session)
+              return (
+                <SubAgent
+                  key={entry.key}
+                  call={part}
+                  session={part.session}
+                  agent={agent}
+                  scope={`${scope}:${row.key}`}
+                />
+              )
             if (entry.type === "work")
               return (
                 <WorkGroup
@@ -238,6 +275,7 @@ export function TranscriptRow({
               </Attachments>
             )
           })}
+          {row.run && agent ? <RunLine run={row.run} agent={agent} /> : null}
         </ChatMessage>
       )
     }
@@ -308,12 +346,167 @@ export function TranscriptRow({
 
     case "failed-delivery":
       return (
-        <p className="mx-auto flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 text-sm">
-          <Status {...statuses.delivery.failed} className="text-sm" />
-          <span className="text-muted-foreground">{row.error}</span>
-        </p>
+        <div className="mx-auto flex max-w-full flex-col items-center gap-1">
+          <p className="flex max-w-full flex-wrap items-center gap-x-2 gap-y-1 text-sm">
+            <Status {...statuses.delivery.failed} className="text-sm" />
+            <span className="text-muted-foreground">{row.error}</span>
+          </p>
+          {row.run && agent ? <RunLine run={row.run} agent={agent} /> : null}
+        </div>
       )
   }
+}
+
+// A sub-agent reads as a step that opens one level into its own transcript.
+// Its session stays live through the conversation's event stream.
+function SubAgent({
+  call,
+  session,
+  agent,
+  scope,
+}: {
+  call: ToolCall
+  session: string
+  agent: TranscriptAgent
+  scope: string
+}) {
+  const queryClient = useQueryClient()
+  const key = ["chatActivityEntry", scope, call.key]
+  const [expanded, setExpanded] = useState(() => queryClient.getQueryData<boolean>(key) ?? false)
+  const history = useInfiniteQuery(
+    sessionMessagesQueryOptions(agent.name, agent.workspaceId, session)
+  )
+  const messages = useMemo(
+    () => history.data?.pages.toReversed().flatMap((page) => page.messages) ?? [],
+    [history.data]
+  )
+  const { status, started, completed } = subAgentState(messages)
+  const rows = useMemo(
+    () =>
+      expanded
+        ? projectTimeline({ messages, isBusy: status === "Running", showWork: true }).rows
+        : [],
+    [expanded, messages, status]
+  )
+  return (
+    <section aria-label="Sub-agent" className="py-1 text-sm" data-status={status}>
+      <button
+        type="button"
+        aria-expanded={expanded}
+        onClick={() => {
+          setExpanded(!expanded)
+          queryClient.setQueryData(key, !expanded)
+        }}
+        className="flex min-h-6 w-full min-w-0 items-center gap-1.5 rounded-md text-left text-muted-foreground outline-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring/70"
+      >
+        <BotIcon aria-hidden="true" className="size-4 shrink-0" />
+        <span className="min-w-0 flex-1 truncate">{call.label}</span>
+        {history.data ? <Status {...statuses.step[status]} className="shrink-0 text-xs" /> : null}
+        {started !== undefined && completed !== undefined ? (
+          <span className="shrink-0 text-xs tabular-nums">
+            {formatDurationSeconds(Math.ceil((completed - started) / 1000))}
+          </span>
+        ) : null}
+        <ChevronRightIcon
+          aria-hidden="true"
+          className={cn(
+            "size-3 shrink-0 transition-transform duration-150 motion-reduce:transition-none",
+            expanded && "rotate-90"
+          )}
+        />
+      </button>
+      {expanded ? (
+        <div className="ms-2 mt-2 border-s ps-4">
+          {history.isPending ? (
+            <p className="text-xs text-muted-foreground">Loading transcript…</p>
+          ) : history.error ? (
+            <p className="text-xs text-destructive">{history.error.message}</p>
+          ) : (
+            <Transcript rows={rows} scope={`${scope}:${session}`} />
+          )}
+        </div>
+      ) : null}
+    </section>
+  )
+}
+
+// A report shows its run only while the run exists.
+function RunLine({ run, agent }: { run: ChatBackgroundWorkflowRun; agent: TranscriptAgent }) {
+  const { orgSlug, workspaceSlug } = useParams<{ orgSlug: string; workspaceSlug: string }>()
+  const headers = { "X-AgentZ-Workspace-ID": agent.workspaceId }
+  const path = { agentName: agent.name, workflowName: run.workflow_name }
+  const detail = useQuery({
+    ...getWorkflowRunOptions({ headers, path: { ...path, runName: run.name } }),
+    retry: false,
+  })
+  const steps = useQuery({
+    ...getStepsOptions({ headers, path: { ...path, runName: run.name } }),
+    retry: false,
+  })
+  const workflow = useQuery({ ...getWorkflowOptions({ headers, path }), retry: false })
+  if (!detail.data || !steps.data || !workflow.data) return null
+  const workspace = `/orgs/${orgSlug}/workspaces/${workspaceSlug}`
+  return (
+    <LiveRunLine
+      workflow={workflow.data}
+      initialRun={detail.data}
+      initialSteps={steps.data}
+      workspaceId={agent.workspaceId}
+      href={`${workflowPath(workspace, agent.name, run.workflow_name)}/runs/${encodeURIComponent(run.name)}`}
+    />
+  )
+}
+
+function LiveRunLine({
+  workflow,
+  initialRun,
+  initialSteps,
+  workspaceId,
+  href,
+}: {
+  workflow: Workflow
+  initialRun: WorkflowRunDetail
+  initialSteps: GetStepsResponse
+  workspaceId: string
+  href: string
+}) {
+  const { state } = useLiveRun(initialRun, initialSteps, workspaceId)
+  const { run, firstFailure } = projectRun(workflow, state)
+  const nodes = run.node_statuses
+  const stage =
+    nodes.find((node) => node.phase === "Failed") ??
+    nodes.findLast((node) => node.phase === "Running") ??
+    nodes.findLast((node) => node.phase !== "Skipped")
+  const { succeeded, total } = run.step_counts
+  const failure = new URLSearchParams()
+  if (firstFailure) failure.set("stage", firstFailure.stage)
+  if (firstFailure?.step) failure.set("step", firstFailure.step)
+  return (
+    <p
+      className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground"
+      data-testid="run-line"
+      data-status={run.status}
+    >
+      <Status {...statuses.run[run.status]} className="text-xs text-foreground" />
+      <span aria-hidden="true">·</span>
+      <span className="font-medium text-foreground">{run.workflow_name}</span>
+      {stage ? (
+        <>
+          <span aria-hidden="true">·</span>
+          <span>{stage.name}</span>
+          <span className="tabular-nums">
+            {succeeded}/{total} stages
+          </span>
+        </>
+      ) : null}
+      <Link
+        href={`${href}${failure.size ? `?${failure}` : ""}` as Route}
+        className="ms-1 font-medium text-foreground underline-offset-4 hover:underline"
+      >
+        Open run →
+      </Link>
+    </p>
+  )
 }
 
 function StoredAttachment({

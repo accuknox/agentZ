@@ -87,6 +87,12 @@ func (s *Service) ListChatBackground(w http.ResponseWriter, r *http.Request, age
 			outcome := gatewayapi.ChatBackgroundOutcome(row.Outcome.ChatBackgroundOutcome)
 			item.Outcome = &outcome
 		}
+		if row.WorkflowName.Valid && row.WorkflowRunName.Valid {
+			item.WorkflowRun = &gatewayapi.ChatBackgroundWorkflowRun{
+				WorkflowName: row.WorkflowName.String,
+				Name:         row.WorkflowRunName.String,
+			}
+		}
 		result = append(result, item)
 	}
 	apiutil.WriteJSON(w, http.StatusOK, result)

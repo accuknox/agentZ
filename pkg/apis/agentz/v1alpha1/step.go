@@ -80,7 +80,7 @@ const (
 	StepParamInterpreter = "interpreter"
 	// StepParamSource is a script's inline body.
 	StepParamSource = "source"
-	// StepParamTimeout is the step's running time limit in seconds.
+	// StepParamTimeout is how many seconds a step's command may run.
 	StepParamTimeout = "timeout"
 	// StepParamPrompt is a sub-agent's task.
 	StepParamPrompt = "prompt"
@@ -88,6 +88,18 @@ const (
 	// parameter lists the sandbox's models as its enum and defaults to the
 	// sandbox's default model.
 	StepParamModel = "model"
+
+	// StepStartupSeconds is how long a step may take to start its command
+	// once its pod starts: pulling images, staging packages and loading
+	// inputs. Its pod's deadline is its timeout plus this and
+	// StepStopGraceSeconds.
+	StepStartupSeconds = 15 * 60
+	// StepStopGraceSeconds is how long a step that ran out of time has to
+	// exit after SIGTERM before it is killed.
+	StepStopGraceSeconds = 10
+	// StepTimedOutExitCode is the exit code of a step stopped for its
+	// timeout that exited within the grace period.
+	StepTimedOutExitCode = 124
 
 	// StepCPURequest and StepMemoryRequest are what a step's main container
 	// requests from its Tenant's quota.

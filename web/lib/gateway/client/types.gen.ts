@@ -1386,7 +1386,7 @@ export type StepDefinition = {
    */
   outputs?: Array<StepOutput>
   /**
-   * Running time limit. Time spent queued for quota does not count.
+   * Running time limit. It counts only the time the step's command runs, never time spent queued for quota or starting.
    */
   timeout_seconds?: number
 }
@@ -1465,6 +1465,9 @@ export type RunStep = {
    */
   retried_by?: Array<StepId>
   created_at: string
+  /**
+   * When the step's command started running. Its timeout counts from here.
+   */
   started_at?: string
   completed_at?: string
 }

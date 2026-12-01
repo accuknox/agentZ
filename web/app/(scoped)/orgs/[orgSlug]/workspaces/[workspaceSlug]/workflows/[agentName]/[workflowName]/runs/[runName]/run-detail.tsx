@@ -678,13 +678,9 @@ function StepOverview({
             </dd>
           </>
         ) : null}
-        <dt>Queued for</dt>
+        <dt>Waited for</dt>
         <dd className="tabular-nums">
-          {span(
-            step.created_at,
-            instant(step.started_at) ??
-              (step.status === "Queued" ? now : instant(step.completed_at))
-          )}
+          {span(step.created_at, instant(step.started_at) ?? now ?? instant(step.completed_at))}
         </dd>
         <dt>Ran for</dt>
         <dd className="tabular-nums">

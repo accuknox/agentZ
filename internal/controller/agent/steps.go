@@ -105,7 +105,14 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 		}
 		return params
 	}
-	timeout := intstr.FromString(param(agentzv1alpha1.StepParamTimeout))
+	timeout := param(agentzv1alpha1.StepParamTimeout)
+	// The pod's deadline starts when its node starts it, so queue time never
+	// counts. It bounds start-up; agentz step times the command itself.
+	deadline := intstr.FromString(fmt.Sprintf("{{=asInt(inputs.parameters.%s) + %d}}",
+		agentzv1alpha1.StepParamTimeout, agentzv1alpha1.StepStartupSeconds+agentzv1alpha1.StepStopGraceSeconds))
+	timed := func(command ...string) []string {
+		return append([]string{"/bin/agentz", "step", "--timeout=" + timeout, "--"}, command...)
+	}
 	// Argo's wait container, which holds the executor token, reads the result
 	// and token count as output parameters, following links. Each exists
 	// before the step runs, owned by root in the sticky outputs directory:
@@ -165,10 +172,8 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 				Value:    string(kind),
 				Effect:   corev1.TaintEffectNoSchedule,
 			}},
-			// The pod's deadline starts when its node starts it, so queue
-			// time never counts, but start-up does; a template timeout or
-			// Workflow deadline would count queue time too.
-			ActiveDeadlineSeconds: &timeout,
+			// A template timeout or Workflow deadline would count queue time.
+			ActiveDeadlineSeconds: &deadline,
 			// Non-root is enforced per container: Argo's executor image runs as root.
 			SecurityContext: &corev1.PodSecurityContext{
 				FSGroup:             new(agentRuntimeGID),
@@ -213,7 +218,7 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 			step(agentzv1alpha1.StepKindScript, inputs(agentzv1alpha1.StepParamInterpreter, agentzv1alpha1.StepParamSource), volumes, wfv1.ScriptTemplate{
 				Source: param(agentzv1alpha1.StepParamSource),
 				Container: corev1.Container{
-					Command:      []string{param(agentzv1alpha1.StepParamInterpreter)},
+					Command:      timed(param(agentzv1alpha1.StepParamInterpreter)),
 					Env:          append(r.egressEnv(agt, envCfg.WorkspaceType), stepEnv...),
 					VolumeMounts: mounts,
 				},
@@ -222,7 +227,7 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 			step(agentzv1alpha1.StepKindSubagent, subagentInputs, subagentVolumes, wfv1.ScriptTemplate{
 				Source: param(agentzv1alpha1.StepParamPrompt),
 				Container: corev1.Container{
-					Command: []string{"/bin/agentz", "subagent", "--model=" + param(agentzv1alpha1.StepParamModel)},
+					Command: timed("/bin/agentz", "subagent", "--model="+param(agentzv1alpha1.StepParamModel)),
 					Env: slices.Concat(r.runtimeEnv(agt, envCfg), stepEnv, []corev1.EnvVar{
 						{Name: "OPENCODE_CONFIG", Value: opencodeConfigDir + "/" + opencodeConfigKey},
 					}),

@@ -15,7 +15,7 @@ export default (ctx: Plugin.Context) =>
       "A sub-agent gets no workflow tools and no skills you wrote. Its result is its final answer, and its transcript is stored as the output named transcript.",
       "Each step runs in its own pod with your image, packages and allowed hosts, but without your files or credentials.",
       "Steps in a batch run in parallel unless depends_on names other steps of the same batch; one failure does not stop independent steps. Steps never retry.",
-      "Steps queue while your Organisation's quota is in use. timeout_seconds counts only running time, never time spent queued.",
+      "Steps queue while your Organisation's quota is in use. timeout_seconds counts only running time, never time spent queued or starting.",
       "A script finds each input at $AGENTZ_INPUTS/<name>. An input is an upload, or a declared output or log of a Succeeded step from an earlier batch.",
       "A script writes each declared output to $AGENTZ_OUTPUTS/<name>, at most 5 GiB per file; a directory output is stored as one archive. It may also write a JSON result of at most 64 KiB to $AGENTZ_RESULT.",
       "batch_key makes the call safe to retry. Resubmitting the same batch_key and steps returns the same ids; the gateway rejects different steps under a used batch_key.",

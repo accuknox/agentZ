@@ -9754,7 +9754,7 @@ components:
           type: integer
           minimum: 1
           maximum: 86400
-          description: Running time limit. Time spent queued for quota does not count.
+          description: Running time limit. It counts only the time the step's command runs, never time spent queued for quota or starting.
 
     SubmitStepsRequest:
       type: object
@@ -9887,6 +9887,7 @@ components:
         started_at:
           type: string
           format: date-time
+          description: When the step's command started running. Its timeout counts from here.
         completed_at:
           type: string
           format: date-time

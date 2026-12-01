@@ -66,9 +66,9 @@ func Settled(wf *wfv1.Workflow) bool {
 	return Canceled(wf) || !requested && wf.Status.Phase.Completed()
 }
 
-// RecordStarts keeps on the batch when each of its pods started, so its steps
-// still report their start once the pods are deleted. Repeating it changes
-// nothing.
+// RecordStarts keeps on the batch when each of its steps' commands started,
+// so its steps still report their start once the pods are deleted. Repeating
+// it changes nothing.
 func RecordStarts(ctx context.Context, c ctrlclient.Client, wf *wfv1.Workflow, pods []corev1.Pod) error {
 	starts, err := recordedStarts(wf)
 	if err != nil {
@@ -77,8 +77,10 @@ func RecordStarts(ctx context.Context, c ctrlclient.Client, wf *wfv1.Workflow, p
 	recorded := len(starts)
 	for _, pod := range pods {
 		node := pod.Annotations[agentzv1alpha1.ArgoNodeIDAnnotation]
-		if _, ok := starts[node]; !ok && node != "" && pod.Status.StartTime != nil {
-			starts[node] = pod.Status.StartTime.Time
+		if _, ok := starts[node]; !ok && node != "" {
+			if at := startedAt(containerState(&pod, mainContainer)); at != nil {
+				starts[node] = *at
+			}
 		}
 	}
 	if len(starts) == recorded {

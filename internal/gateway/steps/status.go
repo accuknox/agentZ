@@ -189,8 +189,8 @@ func notStarted(step *gatewayapi.RunStep, wf *wfv1.Workflow) {
 }
 
 func observe(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod, position map[types.UID]int) {
-	if pod != nil && pod.Status.StartTime != nil {
-		step.StartedAt = &pod.Status.StartTime.Time
+	if pod != nil {
+		step.StartedAt = startedAt(containerState(pod, mainContainer))
 	}
 	if !node.FinishedAt.IsZero() {
 		step.CompletedAt = &node.FinishedAt.Time
@@ -255,25 +255,25 @@ func failure(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod) s
 		}
 		return interrupted
 	}
-	container := func(name string) *corev1.ContainerState {
-		for _, status := range pod.Status.ContainerStatuses {
-			if status.Name == name {
-				return &status.State
-			}
+	main, wait := containerState(pod, mainContainer), containerState(pod, waitContainer)
+	// Only a command that ran for its whole timeout can have been stopped
+	// for it; a command may exit with any code by itself.
+	if ran := main.Terminated; ran != nil && ran.FinishedAt.Sub(ran.StartedAt.Time) >= time.Duration(step.TimeoutSeconds)*time.Second {
+		timedOut := "Timed out after " + clock(step.TimeoutSeconds)
+		switch ran.ExitCode {
+		case agentzv1alpha1.StepTimedOutExitCode:
+			return timedOut
+		case 128 + int32(syscall.SIGKILL):
+			return fmt.Sprintf("%s; it ignored the stop signal and was killed %s later", timedOut, clock(agentzv1alpha1.StepStopGraceSeconds))
 		}
-		return &corev1.ContainerState{}
 	}
-	main, wait := container(mainContainer), container(waitContainer)
 	switch pod.Status.Reason {
 	case "DeadlineExceeded":
-		timedOut := "Timed out after " + clock(step.TimeoutSeconds)
-		switch {
-		case main.Running == nil && main.Terminated == nil:
-			return timedOut + " while starting"
-		case main.Terminated != nil && main.Terminated.ExitCode == 128+int32(syscall.SIGKILL):
-			return fmt.Sprintf("%s; it ignored the stop signal and was killed %s later", timedOut, clock(int(*pod.Spec.TerminationGracePeriodSeconds)))
+		// The pod's deadline leaves its command its whole timeout once it
+		// starts within StepStartupSeconds.
+		if started := startedAt(main); started == nil || started.Sub(pod.Status.StartTime.Time) > agentzv1alpha1.StepStartupSeconds*time.Second {
+			return "Could not start within " + clock(agentzv1alpha1.StepStartupSeconds)
 		}
-		return timedOut
 	case InadmissibleReason:
 		return "Can never start because it needs more than the organization's whole step quota"
 	case "":
@@ -340,4 +340,25 @@ func queued(step *gatewayapi.RunStep, pod *corev1.Pod, position map[types.UID]in
 // Finished reports whether a step reached a status it never leaves.
 func Finished(status gatewayapi.StepStatus) bool {
 	return status == gatewayapi.StepStatusSucceeded || status == gatewayapi.StepStatusFailed || status == gatewayapi.StepStatusCanceled
+}
+
+func containerState(pod *corev1.Pod, name string) *corev1.ContainerState {
+	for _, status := range pod.Status.ContainerStatuses {
+		if status.Name == name {
+			return &status.State
+		}
+	}
+	return &corev1.ContainerState{}
+}
+
+// startedAt is when a container started, if it did. A step's main container
+// starts its command.
+func startedAt(state *corev1.ContainerState) *time.Time {
+	switch {
+	case state.Running != nil:
+		return &state.Running.StartedAt.Time
+	case state.Terminated != nil && !state.Terminated.StartedAt.IsZero():
+		return &state.Terminated.StartedAt.Time
+	}
+	return nil
 }

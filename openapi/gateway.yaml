@@ -22028,6 +22028,7 @@ components:
         retry_of:
           $ref: '#/components/schemas/StepID'
         started_at:
+          description: When the step's command started running. Its timeout counts from here.
           format: date-time
           type: string
         status:
@@ -22707,7 +22708,7 @@ components:
         subagent:
           $ref: '#/components/schemas/StepSubagent'
         timeout_seconds:
-          description: Running time limit. Time spent queued for quota does not count.
+          description: Running time limit. It counts only the time the step's command runs, never time spent queued for quota or starting.
           maximum: 86400
           minimum: 1
           type: integer

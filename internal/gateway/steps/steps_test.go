@@ -586,7 +586,8 @@ func TestStatus(t *testing.T) {
 		if gated {
 			p.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: "kueue.x-k8s.io/admission"}}
 		} else {
-			p.Status.StartTime = &started
+			p.Status.StartTime = &submitted
+			p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "main", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: started}}}}
 		}
 		return p
 	}
@@ -637,6 +638,25 @@ func TestStatus(t *testing.T) {
 			want: map[string]view{
 				"a": {status: gatewayapi.StepStatusRunning, started: true},
 				"b": {status: gatewayapi.StepStatusQueued, reason: "Waiting for capacity", position: 3},
+				"c": {status: gatewayapi.StepStatusQueued, reason: "Waiting for a, b"},
+			},
+		},
+		{
+			name: "admitted and starting",
+			wf: func() *wfv1.Workflow {
+				wf := compiled()
+				n := node(wf, "a", wfv1.NodePending, "")
+				wf.Status.Nodes = wfv1.Nodes{n.ID: n}
+				return wf
+			},
+			pods: func(wf *wfv1.Workflow) []corev1.Pod {
+				starting := pod(wf, "a", "pod-a", false)
+				starting.Status.ContainerStatuses = nil
+				return []corev1.Pod{starting}
+			},
+			want: map[string]view{
+				"a": {status: gatewayapi.StepStatusRunning},
+				"b": {status: gatewayapi.StepStatusQueued, reason: "Waiting to start"},
 				"c": {status: gatewayapi.StepStatusQueued, reason: "Waiting for a, b"},
 			},
 		},
@@ -913,8 +933,9 @@ func TestStatusKeepsStartsOfDeletedPods(t *testing.T) {
 		id := wf.Name + "-" + task
 		wf.Status.Nodes[id] = wfv1.NodeStatus{ID: id, Name: stepID(wf, task), Type: wfv1.NodeTypePod, Phase: wfv1.NodeRunning}
 		pod := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"workflows.argoproj.io/node-id": id}}}
+		pod.Status.StartTime = &metav1.Time{Time: started.Add(-time.Minute)}
 		if task == "a" {
-			pod.Status.StartTime = &started
+			pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "main", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: started}}}}
 		}
 		pods = append(pods, pod)
 	}
@@ -934,7 +955,7 @@ func TestStatusKeepsStartsOfDeletedPods(t *testing.T) {
 		t.Fatalf("a started at %v, want %v from its deleted pod", got[0].StartedAt, started)
 	}
 	if got[1].StartedAt != nil {
-		t.Fatalf("b started at %v, but its pod never started", got[1].StartedAt)
+		t.Fatalf("b started at %v, but its command never started", got[1].StartedAt)
 	}
 }
 
@@ -953,14 +974,21 @@ func TestStatusFailures(t *testing.T) {
 		return corev1.ContainerStatus{Name: name, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}}}
 	}
 	completed := func(name string) corev1.ContainerStatus { return terminated(name, "Completed", 0, "") }
+	podStarted := metav1.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
+	// ran sets when a container ran, in seconds after its pod started.
+	ran := func(status corev1.ContainerStatus, from, to int) corev1.ContainerStatus {
+		status.State.Terminated.StartedAt = metav1.NewTime(podStarted.Add(time.Duration(from) * time.Second))
+		status.State.Terminated.FinishedAt = metav1.NewTime(podStarted.Add(time.Duration(to) * time.Second))
+		return status
+	}
 	pod := func(reason, message string, statuses ...corev1.ContainerStatus) *corev1.Pod {
 		return &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"workflows.argoproj.io/node-id": id}},
-			Spec: corev1.PodSpec{TerminationGracePeriodSeconds: new(int64(30)), Containers: []corev1.Container{
+			Spec: corev1.PodSpec{Containers: []corev1.Container{
 				{Name: "wait"},
 				{Name: "main", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}}},
 			}},
-			Status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: reason, Message: message, ContainerStatuses: statuses},
+			Status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: reason, Message: message, StartTime: &podStarted, ContainerStatuses: statuses},
 		}
 	}
 	tests := []struct {
@@ -973,25 +1001,43 @@ func TestStatusFailures(t *testing.T) {
 		want    string
 	}{
 		{
-			name: "timed out", phase: wfv1.NodeFailed, exit: "143", host: "node-1",
-			message: "Pod was active on the node longer than the specified deadline",
-			pod: pod("DeadlineExceeded", "Pod was active on the node longer than the specified deadline",
-				completed("artifact-plugin-agentz"), terminated("main", "Error", 143, ""), completed("wait")),
+			name: "timed out", phase: wfv1.NodeFailed, exit: "124", host: "node-1",
+			message: "main: Error (exit code 124)",
+			pod: pod("", "", completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 124, ""), 200, 291), completed("wait")),
 			want: "Timed out after 1m 30s",
 		},
 		{
 			name: "timed out ignoring SIGTERM", phase: wfv1.NodeFailed, exit: "137", host: "node-1",
-			message: "Pod was active on the node longer than the specified deadline",
-			pod: pod("DeadlineExceeded", "Pod was active on the node longer than the specified deadline",
-				completed("artifact-plugin-agentz"), terminated("main", "Error", 137, ""), completed("wait")),
-			want: "Timed out after 1m 30s; it ignored the stop signal and was killed 30s later",
+			message: "main: Error (exit code 137)",
+			pod: pod("", "", completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 137, ""), 200, 300), completed("wait")),
+			want: "Timed out after 1m 30s; it ignored the stop signal and was killed 10s later",
 		},
 		{
-			name: "timed out while starting", phase: wfv1.NodeFailed, host: "node-1",
+			name: "exited with the timed-out code in time", phase: wfv1.NodeFailed, exit: "124", host: "node-1",
+			message: "main: Error (exit code 124)",
+			pod: pod("", "", completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 124, ""), 5, 20), completed("wait")),
+			want: "Exited with code 124; see its log",
+		},
+		{
+			name: "could not start", phase: wfv1.NodeFailed, host: "node-1",
 			message: "Pod was active on the node longer than the specified deadline",
 			pod: pod("DeadlineExceeded", "Pod was active on the node longer than the specified deadline",
 				waiting("artifact-plugin-agentz", "PodInitializing"), waiting("main", "PodInitializing"), waiting("wait", "PodInitializing")),
-			want: "Timed out after 1m 30s while starting",
+			want: "Could not start within 15m 0s",
+		},
+		{
+			name: "started too late to finish", phase: wfv1.NodeFailed, exit: "143", host: "node-1",
+			message: "Pod was active on the node longer than the specified deadline",
+			pod: pod("DeadlineExceeded", "Pod was active on the node longer than the specified deadline",
+				completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 143, ""), 960, 1000), completed("wait")),
+			want: "Could not start within 15m 0s",
+		},
+		{
+			name: "outputs not saved in time", phase: wfv1.NodeFailed, exit: "0", host: "node-1",
+			message: "Pod was active on the node longer than the specified deadline",
+			pod: pod("DeadlineExceeded", "Pod was active on the node longer than the specified deadline",
+				completed("artifact-plugin-agentz"), ran(completed("main"), 20, 80), terminated("wait", "Error", 143, "")),
+			want: "Could not save its outputs",
 		},
 		{
 			name: "exited non-zero", phase: wfv1.NodeFailed, exit: "3", host: "node-1",

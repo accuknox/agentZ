@@ -17,8 +17,9 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// TestStepTemplate runs script steps on the Agent's runtime and egress, with
-// a running deadline that queue time never consumes.
+// TestStepTemplate runs script steps on the Agent's runtime and egress,
+// timing only the script itself, with a pod deadline that also bounds its
+// start-up and that queue time never consumes.
 func TestStepTemplate(t *testing.T) {
 	t.Parallel()
 	scheme := runtime.NewScheme()
@@ -43,7 +44,7 @@ func TestStepTemplate(t *testing.T) {
 	}
 	tmpl := &wft.Spec.Templates[0]
 	if tmpl.Name != "script" || tmpl.Timeout != "" || tmpl.RetryStrategy != nil ||
-		tmpl.ActiveDeadlineSeconds == nil || tmpl.ActiveDeadlineSeconds.String() != "{{inputs.parameters.timeout}}" {
+		tmpl.ActiveDeadlineSeconds == nil || tmpl.ActiveDeadlineSeconds.String() != "{{=asInt(inputs.parameters.timeout) + 910}}" {
 		t.Fatalf("deadline fields = timeout %q retry %v ADS %v", tmpl.Timeout, tmpl.RetryStrategy, tmpl.ActiveDeadlineSeconds)
 	}
 	if !slices.Equal(tmpl.Tolerations, []corev1.Toleration{{
@@ -58,7 +59,7 @@ func TestStepTemplate(t *testing.T) {
 	if main.SecurityContext.RunAsNonRoot == nil || !*main.SecurityContext.RunAsNonRoot {
 		t.Fatal("the step container must run as non-root")
 	}
-	if main.Image != "agent:test" || !slices.Equal(main.Command, []string{"{{inputs.parameters.interpreter}}"}) || tmpl.Script.Source != "{{inputs.parameters.source}}" {
+	if main.Image != "agent:test" || !slices.Equal(main.Command, []string{"/bin/agentz", "step", "--timeout={{inputs.parameters.timeout}}", "--", "{{inputs.parameters.interpreter}}"}) || tmpl.Script.Source != "{{inputs.parameters.source}}" {
 		t.Fatalf("script = %+v", tmpl.Script)
 	}
 	env := map[string]string{}
@@ -186,7 +187,7 @@ func TestSubagentTemplate(t *testing.T) {
 	}}) {
 		t.Fatalf("flavor: labels %v tolerations %v", tmpl.Metadata.Labels, tmpl.Tolerations)
 	}
-	if tmpl.ActiveDeadlineSeconds == nil || tmpl.ActiveDeadlineSeconds.String() != "{{inputs.parameters.timeout}}" || tmpl.RetryStrategy != nil {
+	if tmpl.ActiveDeadlineSeconds == nil || tmpl.ActiveDeadlineSeconds.String() != "{{=asInt(inputs.parameters.timeout) + 910}}" || tmpl.RetryStrategy != nil {
 		t.Fatalf("deadline = %v retry = %v", tmpl.ActiveDeadlineSeconds, tmpl.RetryStrategy)
 	}
 	model := tmpl.Inputs.GetParameterByName("model")
@@ -199,7 +200,7 @@ func TestSubagentTemplate(t *testing.T) {
 	}
 	main := tmpl.Script.Container
 	if main.Image != "agent:test" || tmpl.Script.Source != "{{inputs.parameters.prompt}}" ||
-		!slices.Equal(main.Command, []string{"/bin/agentz", "subagent", "--model={{inputs.parameters.model}}"}) {
+		!slices.Equal(main.Command, []string{"/bin/agentz", "step", "--timeout={{inputs.parameters.timeout}}", "--", "/bin/agentz", "subagent", "--model={{inputs.parameters.model}}"}) {
 		t.Fatalf("container = image %s command %v source %q", main.Image, main.Command, tmpl.Script.Source)
 	}
 	if main.SecurityContext.RunAsNonRoot == nil || !*main.SecurityContext.RunAsNonRoot {

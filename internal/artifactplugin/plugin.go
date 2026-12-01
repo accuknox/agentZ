@@ -4,17 +4,21 @@
 package artifactplugin
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 	"time"
 
@@ -71,27 +75,106 @@ func (p *Plugin) Load(ctx context.Context, req *artifact.LoadArtifactRequest) (*
 	return &artifact.LoadArtifactResponse{Success: true}, nil
 }
 
-// Save uploads the file at path; Argo has already archived a directory.
+// Save uploads the output at path. It reads only the step's own files: it
+// never follows a link, and archives a directory output itself.
 func (p *Plugin) Save(ctx context.Context, req *artifact.SaveArtifactRequest) (*artifact.SaveArtifactResponse, error) {
-	key := req.GetOutputArtifact().GetPlugin().GetKey()
-	info, err := os.Stat(req.GetPath())
+	location := req.GetOutputArtifact().GetPlugin()
+	key := location.GetKey()
+	file, err := open(req.GetPath(), location.GetConfiguration() == string(gatewayapi.StepOutputTypeDirectory))
 	if err != nil {
 		return nil, fmt.Errorf("save %s: %w", key, err)
 	}
-	if !info.Mode().IsRegular() {
-		return nil, fmt.Errorf("save %s: %s is a directory; declare the output with type directory", key, req.GetPath())
+	defer func() { _ = file.Close() }()
+	info, err := file.Stat()
+	if err != nil {
+		return nil, fmt.Errorf("save %s: %w", key, err)
 	}
 	err = p.retry(ctx, func() error {
 		target, err := p.presign(ctx, steps.ArtifactRequest{Key: key, Save: true, Size: info.Size()})
 		if err != nil {
 			return err
 		}
-		return upload(ctx, p.Client, target, key, req.GetPath(), info.Size())
+		return upload(ctx, p.Client, target, key, io.NewSectionReader(file, 0, info.Size()), info.Size())
 	})
 	if err != nil {
 		return nil, fmt.Errorf("save %s: %w", key, err)
 	}
 	return &artifact.SaveArtifactResponse{Success: true}, nil
+}
+
+// open opens the output at path, confined to its directory, or the
+// archive of a directory output.
+func open(path string, directory bool) (*os.File, error) {
+	root, err := os.OpenRoot(filepath.Dir(path))
+	if err != nil {
+		return nil, err
+	}
+	defer func() { _ = root.Close() }()
+	name := filepath.Base(path)
+	info, err := root.Lstat(name)
+	switch {
+	case err != nil:
+		return nil, err
+	case directory && info.IsDir():
+		return archive(root, name)
+	case directory:
+		return nil, fmt.Errorf("%s is not a directory", path)
+	case info.IsDir():
+		return nil, fmt.Errorf("%s is a directory; declare the output with type directory", path)
+	case !info.Mode().IsRegular():
+		return nil, fmt.Errorf("%s is not a regular file; links are not followed", path)
+	}
+	return root.Open(name)
+}
+
+// archive tars and gzips the directory name like Argo would, storing links
+// as links.
+func archive(root *os.Root, name string) (*os.File, error) {
+	file, err := os.CreateTemp("", "agentz-output-*.tgz")
+	if err != nil {
+		return nil, err
+	}
+	// The open file outlives its name.
+	_ = os.Remove(file.Name())
+	zw := gzip.NewWriter(file)
+	tw := tar.NewWriter(zw)
+	err = fs.WalkDir(root.FS(), name, func(rel string, entry fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		info, err := entry.Info()
+		if err != nil {
+			return err
+		}
+		var link string
+		if entry.Type() == fs.ModeSymlink {
+			if link, err = root.Readlink(rel); err != nil {
+				return err
+			}
+		}
+		header, err := tar.FileInfoHeader(info, link)
+		if err != nil {
+			return err
+		}
+		header.Name = rel
+		if err := tw.WriteHeader(header); err != nil {
+			return err
+		}
+		if !entry.Type().IsRegular() {
+			return nil
+		}
+		f, err := root.Open(rel)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(tw, f)
+		return errors.Join(err, f.Close())
+	})
+	if err = errors.Join(err, tw.Close(), zw.Close()); err != nil {
+		_ = file.Close()
+		return nil, fmt.Errorf("archive %s: %w", name, err)
+	}
+	return file, nil
 }
 
 // final marks an error retrying cannot fix: the gateway refused the file.
@@ -177,13 +260,8 @@ func download(ctx context.Context, client *http.Client, target *url.URL, key, pa
 	return nil
 }
 
-func upload(ctx context.Context, client *http.Client, target *url.URL, key, path string, size int64) error {
-	file, err := os.Open(path)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = file.Close() }()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target.String(), file)
+func upload(ctx context.Context, client *http.Client, target *url.URL, key string, body io.Reader, size int64) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodPut, target.String(), body)
 	if err != nil {
 		return err
 	}

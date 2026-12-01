@@ -406,27 +406,29 @@ func TestCompileFiles(t *testing.T) {
 	}
 	wf := compile(resolved)
 
-	plugin := func(key string) *wfv1.PluginArtifact {
-		return &wfv1.PluginArtifact{Name: "agentz", Configuration: "{}", Key: key}
+	plugin := func(key, config string) *wfv1.PluginArtifact {
+		return &wfv1.PluginArtifact{Name: "agentz", Configuration: config, Key: key}
 	}
 	none := &wfv1.ArchiveStrategy{None: &wfv1.NoneStrategy{}}
-	tar := &wfv1.ArchiveStrategy{Tar: &wfv1.TarStrategy{}}
-	artifact := func(name, path string, archive *wfv1.ArchiveStrategy, key string) wfv1.Artifact {
-		return wfv1.Artifact{Name: name, Path: path, Archive: archive, ArtifactLocation: wfv1.ArtifactLocation{Plugin: plugin(key)}}
+	artifact := func(name, path, key string) wfv1.Artifact {
+		return wfv1.Artifact{Name: name, Path: path, Archive: none, ArtifactLocation: wfv1.ArtifactLocation{Plugin: plugin(key, "file")}}
 	}
 	b := wf.GetTemplateByName(wf.Spec.Templates[0].DAG.Tasks[1].Template)
-	traversable := artifact("tree", "/agentz/inputs/tree", tar, earlier.Name+"/x/outputs/tree")
+	// Argo unpacks a directory input, which the plugin archived.
+	traversable := artifact("tree", "/agentz/inputs/tree", earlier.Name+"/x/outputs/tree")
+	traversable.Archive = &wfv1.ArchiveStrategy{Tar: &wfv1.TarStrategy{}}
+	traversable.Plugin.Configuration = "directory"
 	traversable.Mode = new(int32(0o755))
 	wantInputs := []wfv1.Artifact{
-		artifact("report", "/agentz/inputs/report", none, earlier.Name+"/x/outputs/report"),
+		artifact("report", "/agentz/inputs/report", earlier.Name+"/x/outputs/report"),
 		traversable,
-		artifact("data", "/agentz/inputs/data", none, "uploads/data"),
-		artifact("log", "/agentz/inputs/log", none, earlier.Name+"/x/main.log"),
+		artifact("data", "/agentz/inputs/data", "uploads/data"),
+		artifact("log", "/agentz/inputs/log", earlier.Name+"/x/main.log"),
 	}
 	if !reflect.DeepEqual(b.Inputs.Artifacts, wfv1.Artifacts(wantInputs)) {
 		t.Fatalf("inputs = %#v", b.Inputs.Artifacts)
 	}
-	wantOutputs := wfv1.Artifacts{artifact("summary", "/agentz/outputs/summary", none, wf.Name+"/b/outputs/summary")}
+	wantOutputs := wfv1.Artifacts{artifact("summary", "/agentz/outputs/summary", wf.Name+"/b/outputs/summary")}
 	if !reflect.DeepEqual(b.Outputs.Artifacts, wantOutputs) {
 		t.Fatalf("outputs = %#v", b.Outputs.Artifacts)
 	}
@@ -435,7 +437,7 @@ func TestCompileFiles(t *testing.T) {
 		result[0].ValueFrom.Path != "/agentz/outputs/result.json" || result[0].ValueFrom.Default == nil {
 		t.Fatalf("result parameter = %#v", result)
 	}
-	if logs := b.ArchiveLocation; logs == nil || logs.ArchiveLogs == nil || !*logs.ArchiveLogs || !reflect.DeepEqual(logs.Plugin, plugin(wf.Name+"/b")) {
+	if logs := b.ArchiveLocation; logs == nil || logs.ArchiveLogs == nil || !*logs.ArchiveLogs || !reflect.DeepEqual(logs.Plugin, plugin(wf.Name+"/b", "file")) {
 		t.Fatalf("log archive = %#v", logs)
 	}
 
@@ -532,7 +534,7 @@ func TestCompileSubagent(t *testing.T) {
 	}
 	transcript := wfv1.Artifact{
 		Name: "transcript", Path: "/agentz/outputs/transcript", Archive: &wfv1.ArchiveStrategy{None: &wfv1.NoneStrategy{}},
-		ArtifactLocation: wfv1.ArtifactLocation{Plugin: &wfv1.PluginArtifact{Name: "agentz", Configuration: "{}", Key: wf.Name + "/s/outputs/transcript"}},
+		ArtifactLocation: wfv1.ArtifactLocation{Plugin: &wfv1.PluginArtifact{Name: "agentz", Configuration: "file", Key: wf.Name + "/s/outputs/transcript"}},
 	}
 	if !reflect.DeepEqual(tmpl.Outputs.Artifacts, wfv1.Artifacts{transcript}) {
 		t.Fatalf("outputs = %#v", tmpl.Outputs.Artifacts)

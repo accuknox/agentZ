@@ -130,10 +130,10 @@ func logKey(tmpl *wfv1.Template) string {
 }
 
 func fileType(art wfv1.Artifact) gatewayapi.StepOutputType {
-	if art.GetArchive().None != nil {
-		return gatewayapi.StepOutputTypeFile
+	if art.Plugin.Configuration == string(gatewayapi.StepOutputTypeDirectory) {
+		return gatewayapi.StepOutputTypeDirectory
 	}
-	return gatewayapi.StepOutputTypeDirectory
+	return gatewayapi.StepOutputTypeFile
 }
 
 // addFiles turns the Agent's script template into one step's template: its
@@ -143,6 +143,7 @@ func addFiles(tmpl *wfv1.Template, step Step, prefix, audience string) {
 	for _, input := range step.Inputs {
 		in := artifact(input.Name, agentzv1alpha1.StepInputsDir, input.File)
 		if input.File.Type == gatewayapi.StepOutputTypeDirectory {
+			in.Archive = &wfv1.ArchiveStrategy{Tar: &wfv1.TarStrategy{}}
 			// Argo makes a plugin input mode 0666 unless told otherwise,
 			// which a non-root step cannot enter as a directory.
 			in.Mode = new(int32(0o755))
@@ -162,27 +163,32 @@ func addFiles(tmpl *wfv1.Template, step Step, prefix, audience string) {
 		file := File{Key: prefix + "/outputs/" + output.Name, Type: output.Type}
 		tmpl.Outputs.Artifacts = append(tmpl.Outputs.Artifacts, artifact(output.Name, agentzv1alpha1.StepOutputsDir, file))
 	}
-	tmpl.ArchiveLocation = &wfv1.ArtifactLocation{ArchiveLogs: new(true), Plugin: plugin(prefix)}
+	tmpl.ArchiveLocation = &wfv1.ArtifactLocation{
+		ArchiveLogs: new(true),
+		Plugin:      plugin(File{Key: prefix, Type: gatewayapi.StepOutputTypeFile}),
+	}
 	tmpl.PodSpecPatch = tokenPatch(audience, len(step.Inputs) > 0)
 }
 
+// artifact moves file through the AgentZ plugin. Argo itself never reads a
+// step's outputs, as its wait container holds a token: the plugin archives a
+// directory output, and Argo only unpacks a directory input.
 func artifact(name, dir string, file File) wfv1.Artifact {
-	archive := &wfv1.ArchiveStrategy{None: &wfv1.NoneStrategy{}}
-	if file.Type == gatewayapi.StepOutputTypeDirectory {
-		archive = &wfv1.ArchiveStrategy{Tar: &wfv1.TarStrategy{}}
-	}
 	return wfv1.Artifact{
 		Name:             name,
 		Path:             path.Join(dir, name),
-		Archive:          archive,
-		ArtifactLocation: wfv1.ArtifactLocation{Plugin: plugin(file.Key)},
+		Archive:          &wfv1.ArchiveStrategy{None: &wfv1.NoneStrategy{}},
+		ArtifactLocation: wfv1.ArtifactLocation{Plugin: plugin(file)},
 	}
 }
 
-// plugin locates key through the AgentZ plugin. Argo ignores a plugin
-// location without configuration, so it carries an empty one.
-func plugin(key string) *wfv1.PluginArtifact {
-	return &wfv1.PluginArtifact{Name: agentzv1alpha1.StepArtifactPlugin, Configuration: "{}", Key: key}
+// plugin locates file through the AgentZ plugin, configured with its type.
+func plugin(file File) *wfv1.PluginArtifact {
+	return &wfv1.PluginArtifact{
+		Name:          agentzv1alpha1.StepArtifactPlugin,
+		Configuration: string(file.Type),
+		Key:           file.Key,
+	}
 }
 
 // tokenPatch mounts a short-lived gateway token into the containers Argo

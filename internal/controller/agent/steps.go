@@ -106,6 +106,30 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 		return params
 	}
 	timeout := intstr.FromString(param(agentzv1alpha1.StepParamTimeout))
+	// Argo's wait container, which holds the executor token, reads the result
+	// and token count as output parameters, following links. Each exists
+	// before the step runs, owned by root in the sticky outputs directory:
+	// the step can write it but never replace it with a link.
+	parameterFiles := func(kind agentzv1alpha1.StepKind) wfv1.UserContainer {
+		files := agentzv1alpha1.StepResultFile
+		if kind == agentzv1alpha1.StepKindSubagent {
+			files += " " + agentzv1alpha1.StepTokensFile
+		}
+		return wfv1.UserContainer{Container: corev1.Container{
+			Name:            "outputs-init",
+			Image:           image,
+			ImagePullPolicy: agt.Spec.ImagePullPolicy,
+			Command:         []string{"/bin/sh", "-c", "touch " + files + " && chmod 0666 " + files + " && chmod +t " + agentzv1alpha1.StepOutputsDir},
+			SecurityContext: &corev1.SecurityContext{
+				AllowPrivilegeEscalation: new(false),
+				RunAsUser:                new(int64(0)),
+				RunAsGroup:               new(int64(0)),
+				RunAsNonRoot:             new(false),
+				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+			},
+			VolumeMounts: []corev1.VolumeMount{{Name: stepOutputsVolume, MountPath: agentzv1alpha1.StepOutputsDir}},
+		}}
+	}
 	step := func(kind agentzv1alpha1.StepKind, inputs []wfv1.Parameter, volumes []corev1.Volume, script wfv1.ScriptTemplate) wfv1.Template {
 		script.Image = image
 		script.ImagePullPolicy = agt.Spec.ImagePullPolicy
@@ -151,7 +175,7 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 				SeccompProfile:      &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 			},
 			Volumes:        volumes,
-			InitContainers: inits,
+			InitContainers: append([]wfv1.UserContainer{parameterFiles(kind)}, inits...),
 			Script:         &script,
 		}
 	}

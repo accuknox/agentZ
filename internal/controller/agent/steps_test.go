@@ -41,7 +41,7 @@ func TestStepTemplate(t *testing.T) {
 	if !metav1.IsControlledBy(wft, agt) || wft.Labels["workflows.argoproj.io/controller-instanceid"] != "agentz" {
 		t.Fatalf("template metadata = %+v", wft.ObjectMeta)
 	}
-	tmpl := wft.Spec.Templates[0]
+	tmpl := &wft.Spec.Templates[0]
 	if tmpl.Name != "script" || tmpl.Timeout != "" || tmpl.RetryStrategy != nil ||
 		tmpl.ActiveDeadlineSeconds == nil || tmpl.ActiveDeadlineSeconds.String() != "{{inputs.parameters.timeout}}" {
 		t.Fatalf("deadline fields = timeout %q retry %v ADS %v", tmpl.Timeout, tmpl.RetryStrategy, tmpl.ActiveDeadlineSeconds)
@@ -88,8 +88,21 @@ func TestStepTemplate(t *testing.T) {
 			t.Fatalf("step mounts a projected token volume %q", volume.Name)
 		}
 	}
-	if len(tmpl.InitContainers) != 2 || main.Resources.Requests.Cpu().IsZero() || main.Resources.Requests.Memory().IsZero() {
+	if len(tmpl.InitContainers) != 3 || main.Resources.Requests.Cpu().IsZero() || main.Resources.Requests.Memory().IsZero() {
 		t.Fatalf("package staging or quota requests missing: inits=%d resources=%v", len(tmpl.InitContainers), main.Resources)
+	}
+	pinsParameterFiles(t, tmpl, "/agentz/outputs/result.json")
+}
+
+// pinsParameterFiles checks that the files Argo's wait container reads as
+// output parameters exist, owned by root in a sticky directory, before the
+// step runs.
+func pinsParameterFiles(t *testing.T, tmpl *wfv1.Template, files string) {
+	t.Helper()
+	init := tmpl.InitContainers[0]
+	want := []string{"/bin/sh", "-c", "touch " + files + " && chmod 0666 " + files + " && chmod +t /agentz/outputs"}
+	if !slices.Equal(init.Command, want) || *init.SecurityContext.RunAsUser != 0 || init.Image != tmpl.Script.Image {
+		t.Fatalf("first init = %+v, want root running %q", init.Container, want)
 	}
 }
 
@@ -167,6 +180,7 @@ func TestSubagentTemplate(t *testing.T) {
 	if tmpl == nil {
 		t.Fatalf("templates = %v, want a subagent template", wft.Spec.Templates)
 	}
+	pinsParameterFiles(t, tmpl, "/agentz/outputs/result.json /agentz/outputs/tokens.json")
 	if tmpl.Metadata.Labels["agentz.accuknox.com/step-kind"] != "subagent" || !slices.Equal(tmpl.Tolerations, []corev1.Toleration{{
 		Key: "agentz.accuknox.com/step-kind", Operator: corev1.TolerationOpEqual, Value: "subagent", Effect: corev1.TaintEffectNoSchedule,
 	}}) {

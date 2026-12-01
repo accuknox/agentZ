@@ -79,6 +79,7 @@ export const statuses = {
     Running: { status: "running", label: "Running" },
     Succeeded: { status: "succeeded", label: "Succeeded" },
     Failed: { status: "failed", label: "Failed" },
+    Canceled: { status: "canceled", label: "Canceled" },
     Unacked: { status: "unacked", label: "Unacked" },
   } satisfies Record<WorkflowRunStatus, StatusEntry>,
   node: {

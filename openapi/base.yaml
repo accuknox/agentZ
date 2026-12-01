@@ -4755,10 +4755,12 @@ paths:
       description: >
         Validates the inputs against the saved workflow input contract, then
         creates a manually triggered WorkflowRun for the addressed agent and
-        workflow.
+        workflow. A retry with the same Idempotency-Key, inputs and timeout
+        returns the run the first request started.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/IdempotencyKeyHeader'
       - name: workflowName
         in: path
         required: true
@@ -6576,7 +6578,7 @@ components:
       name: Idempotency-Key
       in: header
       required: true
-      description: Stable publish call identifier.
+      description: Stable identifier of one call, reused when the call is retried.
       schema:
         type: string
         minLength: 1

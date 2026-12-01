@@ -618,25 +618,13 @@ func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, m
 // through the sinjector, skills, telemetry to the observer and inference
 // provider quirks. It carries no credential.
 func (r *Reconciler) runtimeEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) []corev1.EnvVar {
-	telemetryEndpoint := strings.TrimPrefix(agt.Spec.Telemetry.TraceEndpoint, "https://")
-	telemetryEndpoint = strings.TrimPrefix(telemetryEndpoint, "http://")
-	var telemetryURL string
-	if telemetryEndpoint != "" {
-		telemetryURL = "http://" + telemetryEndpoint
-	}
 	resourceAttributes := "agentz.agent_name=" + agt.Name + ",agentz.tenant_namespace=" + agt.Namespace
-	return append(
+	env := append(
 		r.egressEnv(agt),
 		corev1.EnvVar{
 			Name:  "AGENTZ_IMMUTABLE_SKILLS_PATH",
 			Value: opencodeImmutableSkillsPath,
 		},
-		corev1.EnvVar{
-			Name:  "OPENCODE_ENABLE_TELEMETRY",
-			Value: strconv.FormatBool(agt.Spec.Telemetry.Enabled),
-		},
-		corev1.EnvVar{Name: "OPENCODE_OTLP_PROTOCOL", Value: "grpc"},
-		corev1.EnvVar{Name: "OPENCODE_OTLP_ENDPOINT", Value: telemetryURL},
 		corev1.EnvVar{
 			Name:  "OPENCODE_RESOURCE_ATTRIBUTES",
 			Value: resourceAttributes,
@@ -653,6 +641,28 @@ func (r *Reconciler) runtimeEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig)
 		corev1.EnvVar{
 			Name:  "AGENTZ_OPENAI_CODEX_POOL_IDS",
 			Value: strings.Join(envCfg.OpenAICodexPoolIDs, ","),
+		},
+	)
+	if !agt.Spec.Telemetry.Enabled {
+		return env
+	}
+	telemetryEndpoint := strings.TrimPrefix(agt.Spec.Telemetry.TraceEndpoint, "https://")
+	telemetryEndpoint = strings.TrimPrefix(telemetryEndpoint, "http://")
+	var telemetryURL string
+	if telemetryEndpoint != "" {
+		telemetryURL = "http://" + telemetryEndpoint
+	}
+	// The otel plugin enables on any non-empty OPENCODE_ENABLE_TELEMETRY, and
+	// the observer only receives traces, so logs and every metric stay off.
+	return append(env,
+		corev1.EnvVar{Name: "OPENCODE_ENABLE_TELEMETRY", Value: "true"},
+		corev1.EnvVar{Name: "OPENCODE_OTLP_PROTOCOL", Value: "grpc"},
+		corev1.EnvVar{Name: "OPENCODE_OTLP_ENDPOINT", Value: telemetryURL},
+		corev1.EnvVar{Name: "OPENCODE_DISABLE_LOGS", Value: "true"},
+		corev1.EnvVar{
+			Name: "OPENCODE_DISABLE_METRICS",
+			Value: "session.count,subtask.count,retry.count,session.duration,session.token.total,session.cost.total," +
+				"message.count,model.usage,token.usage,cost.usage,cache.count,commit.count,tool.duration",
 		},
 	)
 }

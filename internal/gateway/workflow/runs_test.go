@@ -219,3 +219,41 @@ func TestPatchRunNodeStatusSkipped(t *testing.T) {
 		t.Fatalf("step counts = %+v", detail.StepCounts)
 	}
 }
+
+// TestRetriedDirectRunReturnsFirstRun replays a Run now whose response was
+// lost instead of starting a second run.
+func TestRetriedDirectRunReturnsFirstRun(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&agentzv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "tenant"}},
+	).Build()
+	start := func(key, inputs string) string {
+		t.Helper()
+		run, err := CreateDirectRun(t.Context(), k8s, "tenant", "agent", "triage", []byte(inputs), 3600, "", key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return run.Name
+	}
+
+	first := start("user\nclick-1", `{"n":1}`)
+	if retried := start("user\nclick-1", `{"n":1}`); retried != first {
+		t.Fatalf("retry started %s, want %s", retried, first)
+	}
+	if edited := start("user\nclick-1", `{"n":2}`); edited == first {
+		t.Fatal("different inputs returned the first run")
+	}
+	if a, b := start("", `{"n":1}`), start("", `{"n":1}`); a == b {
+		t.Fatal("unkeyed runs share a name")
+	}
+	runs := &agentzv1alpha1.WorkflowRunList{}
+	if err := k8s.List(t.Context(), runs); err != nil {
+		t.Fatal(err)
+	}
+	if len(runs.Items) != 4 {
+		t.Fatalf("%d runs, want 4", len(runs.Items))
+	}
+}

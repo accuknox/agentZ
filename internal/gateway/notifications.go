@@ -78,24 +78,28 @@ func (s *Service) ListChatBackground(w http.ResponseWriter, r *http.Request, age
 	}
 	result := make([]gatewayapi.ChatBackground, 0, len(rows))
 	for _, row := range rows {
-		item := gatewayapi.ChatBackground{
-			MessageId: row.MessageID,
-			Completed: row.CompletedAt.Valid,
-			Error:     row.Error,
-		}
-		if row.Outcome.Valid {
-			outcome := gatewayapi.ChatBackgroundOutcome(row.Outcome.ChatBackgroundOutcome)
-			item.Outcome = &outcome
-		}
-		if row.WorkflowName.Valid && row.WorkflowRunName.Valid {
-			item.WorkflowRun = &gatewayapi.ChatBackgroundWorkflowRun{
-				WorkflowName: row.WorkflowName.String,
-				Name:         row.WorkflowRunName.String,
-			}
-		}
-		result = append(result, item)
+		result = append(result, chatBackgroundView(row))
 	}
 	apiutil.WriteJSON(w, http.StatusOK, result)
+}
+
+func chatBackgroundView(row gatewaydb.ChatInput) gatewayapi.ChatBackground {
+	item := gatewayapi.ChatBackground{
+		MessageId: row.MessageID,
+		Completed: row.CompletedAt.Valid,
+		Error:     row.Error,
+	}
+	if row.Outcome.Valid {
+		outcome := gatewayapi.ChatBackgroundOutcome(row.Outcome.ChatBackgroundOutcome)
+		item.Outcome = &outcome
+	}
+	if row.WorkflowName.Valid && row.WorkflowRunName.Valid {
+		item.WorkflowRun = &gatewayapi.ChatBackgroundWorkflowRun{
+			WorkflowName: row.WorkflowName.String,
+			Name:         row.WorkflowRunName.String,
+		}
+	}
+	return item
 }
 
 func (s *Service) guardChat(r *http.Request, access resourceAccess, route *opencodeRouteMatch, agent string) (release func(), err error) {

@@ -137,7 +137,7 @@ func TestPTYWebSocketAuthentication(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodGet, "/api/opencode/test/pty/pty_test/connect", nil)
+			request := httptest.NewRequest(http.MethodGet, "/api/opencode/test/api/pty/pty_test/connect", nil)
 			request.Header.Set("Upgrade", "websocket")
 			request.Header.Set("Origin", test.origin)
 			request.Header.Set("Sec-WebSocket-Protocol", test.protocol)

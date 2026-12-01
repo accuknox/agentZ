@@ -202,6 +202,7 @@ func TestSubagentTemplate(t *testing.T) {
 		"AGENTZ_IMMUTABLE_SKILLS_PATH": "/var/lib/agentz/skills/immutable",
 		"HTTPS_PROXY":                  "http://helper-sinjector.ws-1.svc.cluster.local:4096",
 		"OPENCODE_ENABLE_TELEMETRY":    "true",
+		"OPENCODE_DISABLE_LOGS":        "true",
 		"OPENCODE_OTLP_ENDPOINT":       "http://observer.agentz-system.svc.cluster.local:4317",
 		"OPENCODE_RESOURCE_ATTRIBUTES": "agentz.agent_name=helper,agentz.tenant_namespace=ws-1",
 		"AGENTZ_OUTPUTS":               "/agentz/outputs",

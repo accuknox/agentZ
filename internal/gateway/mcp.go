@@ -612,17 +612,7 @@ func (s *Service) ReauthenticateMCPConnection(w http.ResponseWriter, r *http.Req
 		return
 	}
 	previous := conn.DeepCopy()
-	path := internalmcp.SecretPath(conn.Namespace, conn.Name) + "/" + uuid.NewString()
-	ref := &agentzv1alpha1.MCPConnectionSecretRef{
-		Path: path,
-		Key:  internalmcp.SecretRecordKey,
-	}
-	if conn.Spec.Auth.Bearer != nil {
-		conn.Spec.Auth.Bearer.SecretRef = ref
-	}
-	if conn.Spec.Auth.OAuth != nil {
-		conn.Spec.Auth.OAuth.SecretRef = ref
-	}
+	setMCPConnectionSecretRef(conn.Namespace, conn.Name, &conn.Spec)
 	apiErr = s.putMCPConnectionCredentials(r.Context(), conn.Spec, req.Credentials)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -1387,23 +1377,22 @@ func (s *Service) putMCPConnectionCredentials(ctx context.Context, spec agentzv1
 	}
 }
 
+// setMCPConnectionSecretRef points the credentials at a new revision, so
+// writing them never touches another connection's or revision's credentials:
+// a retried create that loses to an existing connection deletes only its own.
 func setMCPConnectionSecretRef(namespace, name string, spec *agentzv1alpha1.MCPConnectionSpec) {
-	if spec == nil || spec.Auth == nil {
+	if spec.Auth == nil {
 		return
 	}
-
-	path := internalmcp.SecretPath(namespace, name)
+	ref := &agentzv1alpha1.MCPConnectionSecretRef{
+		Path: internalmcp.SecretPath(namespace, name) + "/" + uuid.NewString(),
+		Key:  internalmcp.SecretRecordKey,
+	}
 	if spec.Auth.Bearer != nil {
-		spec.Auth.Bearer.SecretRef = &agentzv1alpha1.MCPConnectionSecretRef{
-			Path: path,
-			Key:  internalmcp.SecretRecordKey,
-		}
+		spec.Auth.Bearer.SecretRef = ref
 	}
 	if spec.Auth.OAuth != nil {
-		spec.Auth.OAuth.SecretRef = &agentzv1alpha1.MCPConnectionSecretRef{
-			Path: path,
-			Key:  internalmcp.SecretRecordKey,
-		}
+		spec.Auth.OAuth.SecretRef = ref
 	}
 }
 

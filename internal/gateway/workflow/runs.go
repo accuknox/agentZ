@@ -3,6 +3,7 @@ package workflow
 import (
 	"context"
 	"crypto/rand"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +29,7 @@ import (
 )
 
 const (
+	workflowRunNameAlphabet  = "abcdefghijklmnopqrstuvwxyz0123456789"
 	workflowRunNameSuffixLen = 10
 	workflowRunDeletePoll    = 200 * time.Millisecond
 )
@@ -528,7 +530,9 @@ func CreateScheduledRun(ctx context.Context, k8sClient ctrlclient.Client, ns str
 
 // CreateDirectRun creates one workflow run outside any schedule. apiKeyID
 // names the webhook key that started it; empty means a person started it.
-func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, inputs []byte, timeoutSeconds int32, apiKeyID string) (gatewayapi.WorkflowRunSummary, error) {
+// A non-empty key names the run, so retrying with the same key, inputs and
+// timeout returns the run the first attempt created.
+func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, inputs []byte, timeoutSeconds int32, apiKeyID string, key string) (gatewayapi.WorkflowRunSummary, error) {
 	agent := &agentzv1alpha1.Agent{}
 	agentKey := ctrlclient.ObjectKey{Name: agtName, Namespace: ns}
 	if err := k8sClient.Get(ctx, agentKey, agent); err != nil {
@@ -542,6 +546,14 @@ func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns string
 	name, err := workflowRunName(wfName)
 	if err != nil {
 		return gatewayapi.WorkflowRunSummary{}, err
+	}
+	if key != "" {
+		sum := sha256.Sum256(fmt.Appendf(nil, "%s\n%s\n%d\n%s", agtName, key, timeoutSeconds, inputs))
+		suffix := make([]byte, workflowRunNameSuffixLen)
+		for i := range suffix {
+			suffix[i] = workflowRunNameAlphabet[int(sum[i])%len(workflowRunNameAlphabet)]
+		}
+		name = wfName + "-" + string(suffix)
 	}
 
 	run := &agentzv1alpha1.WorkflowRun{
@@ -573,7 +585,18 @@ func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns string
 		}
 	}
 
-	return createRun(ctx, k8sClient, run)
+	summary, err := createRun(ctx, k8sClient, run)
+	if key == "" || !apierrors.IsAlreadyExists(err) {
+		return summary, err
+	}
+	existing := &agentzv1alpha1.WorkflowRun{}
+	if err := k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(run), existing); err != nil {
+		return gatewayapi.WorkflowRunSummary{}, err
+	}
+	if existing.Spec.AgentName != agtName || existing.Spec.WorkflowName != wfName {
+		return gatewayapi.WorkflowRunSummary{}, err
+	}
+	return runSummaryFromCRD(existing), nil
 }
 
 // ListWebhookTriggers lists distinct webhook trigger rows for one agent.
@@ -979,16 +1002,14 @@ func getSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns string, ag
 }
 
 func workflowRunName(prefix string) (string, error) {
-	const alphabet = "abcdefghijklmnopqrstuvwxyz0123456789"
-
 	buf := make([]byte, workflowRunNameSuffixLen)
-	max := big.NewInt(int64(len(alphabet)))
+	max := big.NewInt(int64(len(workflowRunNameAlphabet)))
 	for i := range buf {
 		n, err := rand.Int(rand.Reader, max)
 		if err != nil {
 			return "", fmt.Errorf("generate workflow run suffix: %w", err)
 		}
-		buf[i] = alphabet[n.Int64()]
+		buf[i] = workflowRunNameAlphabet[n.Int64()]
 	}
 	return prefix + "-" + string(buf), nil
 }

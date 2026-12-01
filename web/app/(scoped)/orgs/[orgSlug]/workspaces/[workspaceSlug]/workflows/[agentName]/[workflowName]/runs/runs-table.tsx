@@ -231,8 +231,8 @@ export function RunsTable({
         cell: ({ row }) => <RunElapsed key={row.original.name} {...row.original} />,
       },
       {
-        id: "steps",
-        header: "Steps",
+        id: "stages",
+        header: "Stages",
         cell: ({ row }) => {
           const { total, succeeded, failed } = row.original.step_counts
           if (!total) return <span className="text-muted-foreground">—</span>

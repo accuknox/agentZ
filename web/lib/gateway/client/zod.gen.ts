@@ -5100,7 +5100,7 @@ export const zDashboardNamePath = zDashboardName
 export const zDashboardWidgetNamePath = zDashboardWidgetName
 
 /**
- * Stable publish call identifier.
+ * Stable identifier of one call, reused when the call is retried.
  */
 export const zIdempotencyKeyHeader = z.string().min(1).max(128)
 

@@ -28,8 +28,8 @@ import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/component
 import { Separator } from "@/components/ui/separator"
 import type { ChatAttachment } from "@/components/blocks/chat/attachments"
 import { sessionMessagesQueryOptions } from "@/components/blocks/chat/use-opencode-chat"
-import { projectRun } from "@/components/blocks/workflow/run-view"
-import { useLiveRun } from "@/components/blocks/workflow/use-live-run"
+import { projectRun, type RunSelection } from "@/components/blocks/workflow/run-view"
+import { active, useLiveRun } from "@/components/blocks/workflow/use-live-run"
 import { useObjectURL } from "@/hooks/use-object-url"
 import type {
   ChatBackgroundWorkflowRun,
@@ -430,7 +430,8 @@ function SubAgent({
   )
 }
 
-// A report shows its run only while the run exists.
+// A report shows its run only while the run exists. Only an active run, or a
+// failed one linking to its first failure, needs its steps and workflow.
 function RunLine({ run, agent }: { run: ChatBackgroundWorkflowRun; agent: TranscriptAgent }) {
   const { orgSlug, workspaceSlug } = useParams<{ orgSlug: string; workspaceSlug: string }>()
   const headers = { "X-AgentZ-Workspace-ID": agent.workspaceId }
@@ -439,20 +440,28 @@ function RunLine({ run, agent }: { run: ChatBackgroundWorkflowRun; agent: Transc
     ...getWorkflowRunOptions({ headers, path: { ...path, runName: run.name } }),
     retry: false,
   })
+  const live = detail.data !== undefined && (active(detail.data) || detail.data.status === "Failed")
   const steps = useQuery({
     ...getStepsOptions({ headers, path: { ...path, runName: run.name } }),
     retry: false,
+    enabled: live,
   })
-  const workflow = useQuery({ ...getWorkflowOptions({ headers, path }), retry: false })
-  if (!detail.data || !steps.data || !workflow.data) return null
-  const workspace = `/orgs/${orgSlug}/workspaces/${workspaceSlug}`
+  const workflow = useQuery({
+    ...getWorkflowOptions({ headers, path }),
+    retry: false,
+    enabled: live,
+  })
+  if (!detail.data) return null
+  const href = `${workflowPath(`/orgs/${orgSlug}/workspaces/${workspaceSlug}`, agent.name, run.workflow_name)}/runs/${encodeURIComponent(run.name)}`
+  if (!live) return <RunSummary run={detail.data} href={href} />
+  if (!steps.data || !workflow.data) return null
   return (
     <LiveRunLine
       workflow={workflow.data}
       initialRun={detail.data}
       initialSteps={steps.data}
       workspaceId={agent.workspaceId}
-      href={`${workflowPath(workspace, agent.name, run.workflow_name)}/runs/${encodeURIComponent(run.name)}`}
+      href={href}
     />
   )
 }
@@ -472,15 +481,27 @@ function LiveRunLine({
 }) {
   const { state } = useLiveRun(initialRun, initialSteps, workspaceId)
   const { run, firstFailure } = projectRun(workflow, state)
+  return <RunSummary run={run} failure={firstFailure} href={href} />
+}
+
+function RunSummary({
+  run,
+  failure,
+  href,
+}: {
+  run: WorkflowRunDetail
+  failure?: RunSelection
+  href: string
+}) {
   const nodes = run.node_statuses
   const stage =
     nodes.find((node) => node.phase === "Failed") ??
     nodes.findLast((node) => node.phase === "Running") ??
     nodes.findLast((node) => node.phase !== "Skipped")
   const { succeeded, total } = run.step_counts
-  const failure = new URLSearchParams()
-  if (firstFailure) failure.set("stage", firstFailure.stage)
-  if (firstFailure?.step) failure.set("step", firstFailure.step)
+  const selection = new URLSearchParams()
+  if (failure) selection.set("stage", failure.stage)
+  if (failure?.step) selection.set("step", failure.step)
   return (
     <p
       className="mt-2 flex flex-wrap items-center gap-x-1.5 gap-y-1 text-xs text-muted-foreground"
@@ -500,7 +521,7 @@ function LiveRunLine({
         </>
       ) : null}
       <Link
-        href={`${href}${failure.size ? `?${failure}` : ""}` as Route}
+        href={`${href}${selection.size ? `?${selection}` : ""}` as Route}
         className="ms-1 font-medium text-foreground underline-offset-4 hover:underline"
       >
         Open run →

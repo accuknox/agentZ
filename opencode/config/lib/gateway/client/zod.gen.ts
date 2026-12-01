@@ -5100,7 +5100,7 @@ export const zDashboardNamePath = zDashboardName
 export const zDashboardWidgetNamePath = zDashboardWidgetName
 
 /**
- * Stable publish call identifier.
+ * Stable identifier of one call, reused when the call is retried.
  */
 export const zIdempotencyKeyHeader = z.string().min(1).max(128)
 
@@ -7159,6 +7159,10 @@ export const zListWorkflowRunsQuery = z.object({
 export const zListWorkflowRunsResponse2 = zListWorkflowRunsResponse
 
 export const zStartWorkflowRunBody = zStartWorkflowRunRequest
+
+export const zStartWorkflowRunHeaders = z.object({
+  "Idempotency-Key": z.string().min(1).max(128),
+})
 
 export const zStartWorkflowRunPath = z.object({
   agentName: zAgentName,

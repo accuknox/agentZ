@@ -23,7 +23,7 @@ export function LoadingButton({
         <motion.span
           className="col-start-1 row-start-1 inline-flex items-center gap-1.5"
           initial={false}
-          animate={{ opacity: pending ? 0 : 1, y: pending && !reduced ? -3 : 0 }}
+          animate={{ opacity: pending ? 0 : 1, y: pending ? -3 : 0 }}
           transition={{ duration: reduced ? 0 : 0.12 }}
           aria-hidden={pending}
         >
@@ -32,7 +32,7 @@ export function LoadingButton({
         <motion.span
           className="col-start-1 row-start-1 inline-flex items-center gap-1.5"
           initial={false}
-          animate={{ opacity: pending ? 1 : 0, y: !pending && !reduced ? 3 : 0 }}
+          animate={{ opacity: pending ? 1 : 0, y: pending ? 0 : 3 }}
           transition={{ duration: reduced ? 0 : 0.12 }}
           aria-hidden={!pending}
         >

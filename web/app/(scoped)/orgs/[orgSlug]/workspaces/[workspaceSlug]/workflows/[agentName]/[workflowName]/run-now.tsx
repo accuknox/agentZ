@@ -38,10 +38,22 @@ export function RunNow({
 }) {
   const router = useRouter()
   const [open, setOpen] = React.useState(false)
+  // One key per opened form: a retry after a lost response finds the run it
+  // started instead of starting another.
+  const [idempotencyKey, setIdempotencyKey] = React.useState("")
   const form = useWorkflowInputsForm(contract)
   const [state, action, pending] = React.useActionState<TriggerWorkflowRunActionState, FormData>(
     async (previous, formData) => {
-      const result = await startWorkflowRunAction(previous, formData)
+      const result = await startWorkflowRunAction(previous, formData).catch(
+        (): TriggerWorkflowRunActionState => ({
+          success: false,
+          error: {
+            code: "UNREACHABLE",
+            message:
+              "The response was lost and the run may have started. Start it again to open it.",
+          },
+        })
+      )
       if (result.href) {
         setOpen(false)
         router.push(result.href)
@@ -81,6 +93,7 @@ export function RunNow({
             )
           )
     )
+    formData.set("idempotency_key", idempotencyKey)
     React.startTransition(() => action(formData))
   }
 
@@ -93,6 +106,7 @@ export function RunNow({
         disabled={disabled}
         onClick={() => {
           form.reset(workflowInputFormDefaults(contract))
+          setIdempotencyKey(crypto.randomUUID())
           setOpen(true)
         }}
       >

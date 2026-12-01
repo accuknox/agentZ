@@ -270,19 +270,20 @@ func (s *Service) InvokeWorkflowWebhook(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	s.startDirectRun(w, r, agtName, workflowName, &req, params.TimeoutSeconds, auth.apiKeyID)
+	s.startDirectRun(w, r, agtName, workflowName, &req, params.TimeoutSeconds, auth.apiKeyID, "")
 }
 
 // StartWorkflowRun handles POST /api/workflow/{agentName}/{workflowName}/run.
-func (s *Service) StartWorkflowRun(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName) {
+func (s *Service) StartWorkflowRun(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, params gatewayapi.StartWorkflowRunParams) {
 	var req gatewayapi.StartWorkflowRunRequest
 	if !decodeJSONBody(w, r, &req, false) {
 		return
 	}
-	s.startDirectRun(w, r, agtName, workflowName, req.Inputs, req.TimeoutSeconds, "")
+	auth, _ := requestAuthState(r.Context())
+	s.startDirectRun(w, r, agtName, workflowName, req.Inputs, req.TimeoutSeconds, "", auth.actorID+"\n"+params.IdempotencyKey)
 }
 
-func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentName string, workflowName string, inputs *gatewayapi.JSONValue, timeout *int32, apiKeyID string) {
+func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentName string, workflowName string, inputs *gatewayapi.JSONValue, timeout *int32, apiKeyID string, key string) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
@@ -364,6 +365,7 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 		rawInputs,
 		timeoutSeconds,
 		apiKeyID,
+		key,
 	)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("start workflow run", err))

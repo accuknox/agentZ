@@ -28,7 +28,10 @@ export type TriggerWorkflowRunActionState = {
   href?: Route
 }
 
-const startWorkflowRunFormSchema = z.object({ inputs: workflowScheduleArbitraryJSONSchema })
+const startWorkflowRunFormSchema = z.object({
+  inputs: workflowScheduleArbitraryJSONSchema,
+  idempotency_key: z.uuid(),
+})
 
 const deleteWorkflowRunFormSchema = z.object({
   run_name: z
@@ -155,7 +158,10 @@ export async function startWorkflowRunAction(
 
   const result = await startWorkflowRun({
     client: getGatewayServerClient(scope.workspaceId),
-    headers: { "X-AgentZ-Workspace-ID": scope.workspaceId },
+    headers: {
+      "X-AgentZ-Workspace-ID": scope.workspaceId,
+      "Idempotency-Key": parsed.data.idempotency_key,
+    },
     path: { agentName, workflowName },
     body: { inputs: parsed.data.inputs },
   })

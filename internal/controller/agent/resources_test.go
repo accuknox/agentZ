@@ -92,6 +92,9 @@ func TestOpenCodeServerCredential(t *testing.T) {
 			t.Fatalf("%s is set, but OpenCode v2 does not read it", name)
 		}
 	}
+	if _, ok := env["OPENCODE_ENABLE_TELEMETRY"]; ok {
+		t.Fatal("OPENCODE_ENABLE_TELEMETRY is set, but any value enables the otel plugin")
+	}
 	if slices.ContainsFunc(append(opencode.Command, opencode.Args...), func(arg string) bool {
 		return strings.Contains(arg, password)
 	}) {

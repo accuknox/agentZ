@@ -4726,7 +4726,7 @@ export type DashboardNamePath = DashboardName
 export type DashboardWidgetNamePath = DashboardWidgetName
 
 /**
- * Stable publish call identifier.
+ * Stable identifier of one call, reused when the call is retried.
  */
 export type IdempotencyKeyHeader = string
 
@@ -12524,6 +12524,12 @@ export type ListWorkflowRunsResponse2 = ListWorkflowRunsResponses[keyof ListWork
 
 export type StartWorkflowRunData = {
   body: StartWorkflowRunRequest
+  headers: {
+    /**
+     * Stable identifier of one call, reused when the call is retried.
+     */
+    "Idempotency-Key": string
+  }
   path: {
     /**
      * Agent name.
@@ -13652,7 +13658,7 @@ export type PublishDashboardDataData = {
      */
     "X-AgentZ-Workspace-ID"?: string
     /**
-     * Stable publish call identifier.
+     * Stable identifier of one call, reused when the call is retried.
      */
     "Idempotency-Key": string
   }

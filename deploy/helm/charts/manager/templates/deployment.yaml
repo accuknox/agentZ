@@ -205,6 +205,13 @@ spec:
             - containerPort: {{ .Values.service.webhook.targetPort }}
               name: webhook-server
               protocol: TCP
+          # The manager stops serving webhooks on SIGTERM, but nodes keep
+          # routing new admission calls to a replaced Pod until its endpoint
+          # removal propagates. Keep serving through that window.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
           {{- end }}
           livenessProbe:
             httpGet:

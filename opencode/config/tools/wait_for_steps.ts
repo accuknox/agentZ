@@ -34,7 +34,7 @@ export default {
   description: [
     "Block until the listed steps finish or timeout_seconds passes, then return their results; on timeout the result says which steps are still running.",
     "Results returned here are never notified again.",
-    "Instead of waiting you can end your turn: steps that finish are then notified, which wakes you, and get_steps reads their results.",
+    "Instead of waiting you can end your turn: steps that finish are then notified with the start of their results, which wakes you, and get_steps reads them in full.",
   ].join(" "),
   input,
   options: { codemode: false },

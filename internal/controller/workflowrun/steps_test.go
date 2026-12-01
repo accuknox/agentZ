@@ -3,11 +3,13 @@ package workflowrun
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"slices"
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf8"
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -287,5 +289,50 @@ func TestQueuedTimeIsNotCounted(t *testing.T) {
 	shift(time.Minute)
 	if run = h.mustReconcile(); run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed {
 		t.Fatalf("phase %q after 90s of running", run.Status.Phase)
+	}
+}
+
+// TestNotificationSummarizesResults shows each step's outputs and the start of
+// its result, within a budget for the whole message.
+func TestNotificationSummarizesResults(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	h.idle(gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded, nil)
+	b := steps.Batch{Key: "fetch", Rationale: "fetch sources"}
+	for i := range 20 {
+		b.Steps = append(b.Steps, steps.Step{
+			Name: fmt.Sprintf("s%02d", i), Node: "collect", Kind: gatewayapi.StepKindScript,
+			Script:  gatewayapi.StepScript{Interpreter: "bash", Source: "echo"},
+			Outputs: []gatewayapi.StepOutput{{Name: "report", Type: gatewayapi.StepOutputTypeFile}},
+			Timeout: 60,
+		})
+	}
+	wf := steps.Compile(run, b, &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: agentzv1alpha1.StepKindScript}}}}, "")
+	wf.Status.Nodes = wfv1.Nodes{}
+	result := strings.Repeat("é", 400)
+	for _, step := range b.Steps {
+		id := wf.Name + "-" + step.Name
+		wf.Status.Nodes[id] = wfv1.NodeStatus{
+			ID: id, Name: wf.Name + "." + step.Name, Phase: wfv1.NodeSucceeded, FinishedAt: metav1.Now(),
+			Outputs: &wfv1.Outputs{Parameters: []wfv1.Parameter{{Name: "result", Value: wfv1.AnyStringPtr(result)}}},
+		}
+	}
+	if err := h.r.Create(t.Context(), wf); err != nil {
+		t.Fatal(err)
+	}
+
+	h.mustReconcile()
+	if len(h.agent.notifications) != 1 {
+		t.Fatalf("notifications %d", len(h.agent.notifications))
+	}
+	text := h.agent.notifications[0].body.Text
+	shown := strings.Count(text, "… (truncated, use get_steps)")
+	hidden := strings.Count(text, "result: not shown, use get_steps")
+	if strings.Count(text, "outputs: report (file)") != 20 || shown == 0 || hidden == 0 || shown+hidden != 20 {
+		t.Fatalf("outputs %d, shown %d, hidden %d in %q", strings.Count(text, "outputs: report (file)"), shown, hidden, text)
+	}
+	if !utf8.ValidString(text) || len(text) > 2*resultBudget {
+		t.Fatalf("notification of %d bytes is not bounded valid UTF-8", len(text))
 	}
 }

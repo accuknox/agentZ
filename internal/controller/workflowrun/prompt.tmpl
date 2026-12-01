@@ -26,7 +26,7 @@ Execute a node yourself, in this session. Only when a node splits into independe
 - Steps never see your files, this conversation, or skills you wrote. Put what a step needs in its script or prompt, upload files with artifact_put, or pass an earlier step's output as an input.
 - Set timeout_seconds to about twice the expected running time plus a minute for pod start-up. Sub-agents usually need minutes.
 - Submit a step as its own batch when you may need to cancel it alone. Cancel batches whose work you no longer need.
-- Call wait_for_steps when the steps are short and nothing else needs doing. Otherwise keep working, then end your turn: finished steps are reported together in a <step-results> message that wakes you. It carries no results; read them with get_steps, and files with artifact_get.
+- Call wait_for_steps when the steps are short and nothing else needs doing. Otherwise keep working, then end your turn: finished steps are reported together in a <step-results> message that wakes you, with each step's outputs and the start of its result. Read full results with get_steps, and files with artifact_get.
 - When a step fails, read its reason and log (artifact_get with log: true), then redo it with retry_of in a new batch, together with any dependents it stopped (depends_on naming the redo).
 - Ending your turn does not end the run. End your turn only while steps are unfinished; otherwise finish with set_workflowrun_status mode "run", which cancels any unfinished steps.
 

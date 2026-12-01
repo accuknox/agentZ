@@ -39,7 +39,7 @@ func TestPrompt(t *testing.T) {
 		"Call wait_for_steps when the steps are short",
 		"end your turn",
 		"<step-results>",
-		"read them with get_steps, and files with artifact_get",
+		"the start of its result. Read full results with get_steps, and files with artifact_get",
 		"retry_of",
 		"Ending your turn does not end the run.",
 		`set_workflowrun_status mode "run"`,

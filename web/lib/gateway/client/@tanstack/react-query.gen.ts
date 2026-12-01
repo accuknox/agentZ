@@ -5009,7 +5009,7 @@ export const listWorkflowRunsOptions = (options: Options<ListWorkflowRunsData>) 
 /**
  * Start a workflow run now.
  *
- * Validates the inputs against the saved workflow input contract, then creates a manually triggered WorkflowRun for the addressed agent and workflow.
+ * Validates the inputs against the saved workflow input contract, then creates a manually triggered WorkflowRun for the addressed agent and workflow. A retry with the same Idempotency-Key, inputs and timeout returns the run the first request started.
  *
  */
 export const startWorkflowRunMutation = (

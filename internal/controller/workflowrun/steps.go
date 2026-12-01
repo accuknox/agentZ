@@ -138,6 +138,13 @@ func (r *Reconciler) notify(ctx context.Context, run *agentzv1alpha1.WorkflowRun
 	return len(pending) > 0 || outstanding, nil
 }
 
+// A notification shows the start of each step's result, within a budget for
+// all of them, so a fan-out cannot flood the session.
+const (
+	resultSummary = 500
+	resultBudget  = 8 << 10
+)
+
 // sendNotification sends the steps claimed under message. OpenCode keeps the
 // first admission of a message id, so a lost response is resent safely.
 func (r *Reconciler) sendNotification(ctx context.Context, run *agentzv1alpha1.WorkflowRun, message string, all []gatewayapi.RunStep) error {
@@ -149,6 +156,7 @@ func (r *Reconciler) sendNotification(ctx context.Context, run *agentzv1alpha1.W
 	}
 	var text strings.Builder
 	text.WriteString("<step-results>\n")
+	budget := resultBudget
 	for _, id := range ids {
 		i := slices.IndexFunc(all, func(step gatewayapi.RunStep) bool { return step.Id == id })
 		if i < 0 {
@@ -164,8 +172,26 @@ func (r *Reconciler) sendNotification(ctx context.Context, run *agentzv1alpha1.W
 			fmt.Fprintf(&text, ": %s", *step.Reason)
 		}
 		text.WriteString("\n")
+		if len(step.Outputs) > 0 {
+			outputs := make([]string, len(step.Outputs))
+			for i, output := range step.Outputs {
+				outputs[i] = fmt.Sprintf("%s (%s)", output.Name, output.Type)
+			}
+			fmt.Fprintf(&text, "  outputs: %s\n", strings.Join(outputs, ", "))
+		}
+		if step.Result != nil {
+			result := *step.Result
+			switch {
+			case budget <= 0:
+				result = "not shown, use get_steps"
+			case len(result) > resultSummary:
+				result = strings.ToValidUTF8(result[:resultSummary], "") + "… (truncated, use get_steps)"
+			}
+			budget -= len(result)
+			fmt.Fprintf(&text, "  result: %s\n", result)
+		}
 	}
-	text.WriteString("</step-results>\nThese steps of the workflow run finished. Use get_steps for details.")
+	text.WriteString("</step-results>\nThese steps of the workflow run finished. Use get_steps for full results and artifact_get for output files.")
 
 	description := fmt.Sprintf("%d steps finished", len(ids))
 	if len(ids) == 1 {

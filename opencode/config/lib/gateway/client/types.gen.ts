@@ -12799,6 +12799,59 @@ export type GetWorkflowRunResponses = {
 
 export type GetWorkflowRunResponse = GetWorkflowRunResponses[keyof GetWorkflowRunResponses]
 
+export type GetWorkflowRunDefinitionData = {
+  body?: never
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    /**
+     * Workflow name scoped to an agent.
+     */
+    workflowName: WorkflowName
+    /**
+     * WorkflowRun resource name.
+     */
+    runName: WorkflowRunName
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/definition"
+}
+
+export type GetWorkflowRunDefinitionErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type GetWorkflowRunDefinitionError =
+  GetWorkflowRunDefinitionErrors[keyof GetWorkflowRunDefinitionErrors]
+
+export type GetWorkflowRunDefinitionResponses = {
+  /**
+   * Workflow definition.
+   */
+  200: Workflow
+}
+
+export type GetWorkflowRunDefinitionResponse =
+  GetWorkflowRunDefinitionResponses[keyof GetWorkflowRunDefinitionResponses]
+
 export type CancelWorkflowRunData = {
   body?: never
   path: {

@@ -536,3 +536,33 @@ test("the run's tokens add up every sub-agent attempt", () => {
   )
   assert.equal(view.tokens, 2000)
 })
+
+test("a stage the run executed keeps its steps after the workflow drops or renames it", () => {
+  const view = projectRun(
+    workflow,
+    createRunState(
+      {
+        ...run,
+        status: "Succeeded",
+        node_statuses: [
+          { name: "collect", phase: "Succeeded", message: "" },
+          { name: "gather", phase: "Succeeded", message: "" },
+        ],
+      },
+      steps({
+        batches: [batch("b1", "2026-11-30T00:01:00Z")],
+        steps: [step("fetch", { node_name: "gather" }), step("rank", { node_name: "sort" })],
+      })
+    )
+  )
+
+  assert.deepEqual(outline(view), [
+    { stage: "collect", batches: [] },
+    { stage: "summarize", batches: [] },
+    { stage: "report", batches: [] },
+    { stage: "gather", batches: [{ batch: "b1", number: 1, steps: ["fetch"] }] },
+    { stage: "sort", batches: [{ batch: "b1", number: 1, steps: ["rank"] }] },
+  ])
+  assert.equal(view.stages[3]?.status?.phase, "Succeeded")
+  assert.equal(view.counts.Succeeded, 2)
+})

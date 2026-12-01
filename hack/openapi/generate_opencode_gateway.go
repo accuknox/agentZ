@@ -113,6 +113,7 @@ var baseOperationCapabilities = map[string][]string{
 		"getWorkflow",
 		"getDashboard",
 		"getWorkflowRun",
+		"getWorkflowRunDefinition",
 		"listAgents",
 		"listAgentTools",
 		"getAgentTool",

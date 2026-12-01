@@ -147,7 +147,23 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
         ? "waiting-for-capacity"
         : "planning"
 
-  const stages = workflow.nodes.map((node): StageView => {
+  // A run that read the saved workflow keeps the stages it executed after an
+  // edit drops or renames them.
+  const dropped = new Set([
+    ...run.node_statuses.map((status) => status.name),
+    ...state.steps.values().map((step) => step.node_name),
+  ]).difference(new Set(workflow.nodes.map((node) => node.name)))
+  const nodes = [
+    ...workflow.nodes,
+    ...[...dropped].map((name): WorkflowNode => ({
+      name,
+      instructions: "",
+      goal: "",
+      done_criteria: "",
+    })),
+  ]
+
+  const stages = nodes.map((node): StageView => {
     const status = run.node_statuses.find((status) => status.name === node.name)
     return {
       node,

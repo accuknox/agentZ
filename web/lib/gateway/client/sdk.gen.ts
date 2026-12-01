@@ -267,6 +267,9 @@ import type {
   GetWorkflowEvaluationResponses,
   GetWorkflowResponses,
   GetWorkflowRunData,
+  GetWorkflowRunDefinitionData,
+  GetWorkflowRunDefinitionErrors,
+  GetWorkflowRunDefinitionResponses,
   GetWorkflowRunErrors,
   GetWorkflowRunResponses,
   GetWorkspaceData,
@@ -3532,6 +3535,25 @@ export const getWorkflowRun = <ThrowOnError extends boolean = false>(
   (options.client ?? client).get<GetWorkflowRunResponses, GetWorkflowRunErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/workflow/{agentName}/{workflowName}/run/{runName}",
+    ...options,
+  })
+
+/**
+ * Get the workflow a run executes.
+ *
+ * Returns the workflow frozen into the run, such as an evaluation's candidate, else the saved workflow the run reads.
+ *
+ */
+export const getWorkflowRunDefinition = <ThrowOnError extends boolean = false>(
+  options: Options<GetWorkflowRunDefinitionData, ThrowOnError>
+): RequestResult<GetWorkflowRunDefinitionResponses, GetWorkflowRunDefinitionErrors, ThrowOnError> =>
+  (options.client ?? client).get<
+    GetWorkflowRunDefinitionResponses,
+    GetWorkflowRunDefinitionErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/definition",
     ...options,
   })
 

@@ -7256,6 +7256,17 @@ export const zGetWorkflowRunPath = z.object({
  */
 export const zGetWorkflowRunResponse = zWorkflowRunDetail
 
+export const zGetWorkflowRunDefinitionPath = z.object({
+  agentName: zAgentName,
+  workflowName: zWorkflowName,
+  runName: zWorkflowRunName,
+})
+
+/**
+ * Workflow definition.
+ */
+export const zGetWorkflowRunDefinitionResponse = zWorkflow
+
 export const zCancelWorkflowRunPath = z.object({
   agentName: zAgentName,
   workflowName: zWorkflowName,

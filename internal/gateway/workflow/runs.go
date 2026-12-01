@@ -1044,7 +1044,8 @@ func workflowRunTriggerType(run *agentzv1alpha1.WorkflowRun) gatewayapi.Workflow
 }
 
 // stageCounts counts the run's progress through the stages of the workflow it
-// executes: its frozen copy, else the saved one.
+// executes: its frozen copy, else the saved one plus the stages it reported
+// that an edit has since dropped.
 func stageCounts(run *agentzv1alpha1.WorkflowRun, saved Stages) gatewayapi.WorkflowRunStageCounts {
 	stages := saved[WorkflowKey{AgentName: run.Spec.AgentName, WorkflowName: run.Spec.WorkflowName}]
 	if run.Spec.Definition != nil {
@@ -1058,7 +1059,7 @@ func stageCounts(run *agentzv1alpha1.WorkflowRun, saved Stages) gatewayapi.Workf
 	counts := gatewayapi.WorkflowRunStageCounts{Total: int32(len(stages))}
 	for _, node := range run.Status.Nodes {
 		if !slices.Contains(stages, node.Name) {
-			continue
+			counts.Total++
 		}
 		switch node.Phase {
 		case agentzv1alpha1.WorkflowRunNodePhaseRunning:

@@ -43176,6 +43176,46 @@ paths:
       summary: Cancel a workflow run.
       tags:
       - workflow-runs
+  /api/workflow/{agentName}/{workflowName}/run/{runName}/definition:
+    get:
+      description: |
+        Returns the workflow frozen into the run, such as an evaluation's candidate, else the saved workflow the run reads.
+      operationId: getWorkflowRunDefinition
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - description: Workflow name scoped to an agent.
+        in: path
+        name: workflowName
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      - description: WorkflowRun resource name.
+        in: path
+        name: runName
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowRunName'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workflow'
+          description: Workflow definition.
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+      - GatewayBearer:
+        - agent.use_shared
+      summary: Get the workflow a run executes.
+      tags:
+      - workflow-runs
   /api/workflow/{agentName}/{workflowName}/run/{runName}/files/download:
     post:
       description: |

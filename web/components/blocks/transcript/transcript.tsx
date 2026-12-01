@@ -39,7 +39,7 @@ import type {
 } from "@/lib/gateway/client"
 import {
   getStepsOptions,
-  getWorkflowOptions,
+  getWorkflowRunDefinitionOptions,
   getWorkflowRunOptions,
   readAgentFileRawOptions,
 } from "@/lib/gateway/client/@tanstack/react-query.gen"
@@ -435,19 +435,19 @@ function SubAgent({
 function RunLine({ run, agent }: { run: ChatBackgroundWorkflowRun; agent: TranscriptAgent }) {
   const { orgSlug, workspaceSlug } = useParams<{ orgSlug: string; workspaceSlug: string }>()
   const headers = { "X-AgentZ-Workspace-ID": agent.workspaceId }
-  const path = { agentName: agent.name, workflowName: run.workflow_name }
+  const path = { agentName: agent.name, workflowName: run.workflow_name, runName: run.name }
   const detail = useQuery({
-    ...getWorkflowRunOptions({ headers, path: { ...path, runName: run.name } }),
+    ...getWorkflowRunOptions({ headers, path }),
     retry: false,
   })
   const live = detail.data !== undefined && (active(detail.data) || detail.data.status === "Failed")
   const steps = useQuery({
-    ...getStepsOptions({ headers, path: { ...path, runName: run.name } }),
+    ...getStepsOptions({ headers, path }),
     retry: false,
     enabled: live,
   })
   const workflow = useQuery({
-    ...getWorkflowOptions({ headers, path }),
+    ...getWorkflowRunDefinitionOptions({ headers, path }),
     retry: false,
     enabled: live,
   })

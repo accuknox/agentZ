@@ -1,14 +1,20 @@
 import { cacheLife, cacheTag } from "next/cache"
-import { getSteps, getWorkflowRun, listWorkflowRuns } from "@/lib/gateway/client"
+import {
+  getSteps,
+  getWorkflowRun,
+  getWorkflowRunDefinition,
+  listWorkflowRuns,
+} from "@/lib/gateway/client"
 import type {
   Error,
   GetStepsData,
   GetWorkflowRunData,
+  GetWorkflowRunDefinitionData,
   ListWorkflowRunsData,
   WorkflowRunDetail,
   WorkflowRunSummary,
 } from "@/lib/gateway/client"
-import { workflowRunsTag } from "@/data/cache"
+import { workflowRunsTag, workflowTag } from "@/data/cache"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 
 export type ListWorkflowRunsQueryResult =
@@ -122,4 +128,24 @@ export async function getStepsCachedQuery(
     path: { agentName, workflowName, runName },
   })
   return error ? { error } : { steps: data, error: undefined }
+}
+
+/** The workflow a run executes: its frozen copy, else the saved one. */
+export async function getWorkflowRunDefinitionCachedQuery(
+  agentName: GetWorkflowRunDefinitionData["path"]["agentName"],
+  workflowName: GetWorkflowRunDefinitionData["path"]["workflowName"],
+  runName: GetWorkflowRunDefinitionData["path"]["runName"],
+  workspaceId: string
+) {
+  "use cache: private"
+
+  cacheLife("minutes")
+  cacheTag(workflowTag(agentName, workflowName))
+
+  const { data, error } = await getWorkflowRunDefinition({
+    client: getGatewayServerClient(workspaceId),
+    headers: { "X-AgentZ-Workspace-ID": workspaceId },
+    path: { agentName, workflowName, runName },
+  })
+  return error ? { error } : { workflow: data, error: undefined }
 }

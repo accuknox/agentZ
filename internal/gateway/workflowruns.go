@@ -770,6 +770,31 @@ func (s *Service) GetWorkflowRun(w http.ResponseWriter, r *http.Request, agtName
 	apiutil.WriteJSON(w, http.StatusOK, details[0])
 }
 
+// GetWorkflowRunDefinition handles GET /api/workflow/{agentName}/{workflowName}/run/{runName}/definition.
+func (s *Service) GetWorkflowRunDefinition(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
+	ns, err := tenantNamespace(r.Context())
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	agentName, workflowName, runName = strings.TrimSpace(agentName), strings.TrimSpace(workflowName), strings.TrimSpace(runName)
+	if fields := append(workflow.ValidateLookupRequest(agentName, workflowName), workflow.ValidateRunName(runName)...); len(fields) > 0 {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...))
+		return
+	}
+	run, err := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, runName)
+	if err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("get workflow run", err))
+		return
+	}
+	definition, err := workflow.RunDefinition(r.Context(), s.db, run)
+	if err != nil {
+		apiutil.WriteError(w, r, workflow.MapGetError(err))
+		return
+	}
+	apiutil.WriteJSON(w, http.StatusOK, definition)
+}
+
 // resolveCanceledBy fills in the people who canceled runs.
 func (s *Service) resolveCanceledBy(ctx context.Context, details []gatewayapi.WorkflowRunDetail) error {
 	var ids []string

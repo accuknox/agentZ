@@ -6,8 +6,11 @@ import { Suspense } from "react"
 import { Skeleton } from "@/components/ui/skeleton"
 import { listWebhookAPIKeyDisplaysCachedQuery } from "@/data/api-key.queries"
 import { cancelStepBatchAction, cancelWorkflowRunAction } from "@/data/workflow-run.actions"
-import { getStepsCachedQuery, getWorkflowRunCachedQuery } from "@/data/workflow-run.queries"
-import { getWorkflowCachedQuery } from "@/data/workflow.queries"
+import {
+  getStepsCachedQuery,
+  getWorkflowRunCachedQuery,
+  getWorkflowRunDefinitionCachedQuery,
+} from "@/data/workflow-run.queries"
 import { getWorkspaceScope } from "@/data/workspaces"
 import { RunDetail } from "./run-detail"
 
@@ -31,7 +34,7 @@ async function Run({ params }: Props) {
   const workspaceId = scope.workspace.id
   const workspacePath = `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`
   const [workflow, run, steps, keys] = await Promise.all([
-    getWorkflowCachedQuery(agentName, workflowName, workspaceId),
+    getWorkflowRunDefinitionCachedQuery(agentName, workflowName, runName, workspaceId),
     getWorkflowRunCachedQuery(agentName, workflowName, runName, workspaceId),
     getStepsCachedQuery(agentName, workflowName, runName, workspaceId),
     listWebhookAPIKeyDisplaysCachedQuery(workspaceId),

@@ -5988,6 +5988,11 @@ export const zDeleteWorkflowRunResponse = z.void()
 export const zGetWorkflowRunResponse = zWorkflowRunDetail
 
 /**
+ * Workflow definition.
+ */
+export const zGetWorkflowRunDefinitionResponse = zWorkflow
+
+/**
  * WorkflowRun canceled.
  */
 export const zCancelWorkflowRunResponse = z.void()

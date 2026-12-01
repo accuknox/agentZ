@@ -49,6 +49,7 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 		run("triage-hook", 2*time.Minute, func(run *agentzv1alpha1.WorkflowRun) {
 			run.Annotations = map[string]string{agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID: "key-1"}
 			run.Status.Nodes = []agentzv1alpha1.WorkflowRunNodeStatus{
+				{Name: "gather", Phase: agentzv1alpha1.WorkflowRunNodePhaseSucceeded},
 				{Name: "fetch", Phase: agentzv1alpha1.WorkflowRunNodePhaseRunning},
 			}
 		}),
@@ -101,7 +102,7 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 	for i, want := range []gatewayapi.WorkflowRunStageCounts{
 		{Total: 4},
 		{Total: 2, Succeeded: 1},
-		{Total: 4, Running: 1},
+		{Total: 5, Running: 1, Succeeded: 1},
 		{Total: 4, Succeeded: 1, Failed: 1, Skipped: 1},
 	} {
 		if got := all[i].StageCounts; got != want {

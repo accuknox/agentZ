@@ -95,6 +95,7 @@ import {
   getWorkflow,
   getWorkflowEvaluation,
   getWorkflowRun,
+  getWorkflowRunDefinition,
   getWorkspace,
   importImmutableSkills,
   importMutableSkills,
@@ -464,6 +465,9 @@ import type {
   GetWorkflowEvaluationResponse,
   GetWorkflowResponse,
   GetWorkflowRunData,
+  GetWorkflowRunDefinitionData,
+  GetWorkflowRunDefinitionError,
+  GetWorkflowRunDefinitionResponse,
   GetWorkflowRunError,
   GetWorkflowRunResponse,
   GetWorkspaceData,
@@ -5128,6 +5132,34 @@ export const getWorkflowRunOptions = (options: Options<GetWorkflowRunData>) =>
       return data
     },
     queryKey: getWorkflowRunQueryKey(options),
+  })
+
+export const getWorkflowRunDefinitionQueryKey = (options: Options<GetWorkflowRunDefinitionData>) =>
+  createQueryKey("getWorkflowRunDefinition", options)
+
+/**
+ * Get the workflow a run executes.
+ *
+ * Returns the workflow frozen into the run, such as an evaluation's candidate, else the saved workflow the run reads.
+ *
+ */
+export const getWorkflowRunDefinitionOptions = (options: Options<GetWorkflowRunDefinitionData>) =>
+  queryOptions<
+    GetWorkflowRunDefinitionResponse,
+    GetWorkflowRunDefinitionError,
+    GetWorkflowRunDefinitionResponse,
+    ReturnType<typeof getWorkflowRunDefinitionQueryKey>
+  >({
+    queryFn: async ({ queryKey, signal }) => {
+      const { data } = await getWorkflowRunDefinition({
+        ...options,
+        ...queryKey[0],
+        signal,
+        throwOnError: true,
+      })
+      return data
+    },
+    queryKey: getWorkflowRunDefinitionQueryKey(options),
   })
 
 /**

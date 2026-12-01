@@ -2492,6 +2492,12 @@ export const zWorkflowRunDetail = z.object({
   node_statuses: z.array(zWorkflowRunNodeStatus),
 })
 
+export const zWatchWorkflowRunEvent = z.object({
+  run: zWorkflowRunDetail.optional(),
+  batches: z.array(zRunBatch),
+  steps: z.array(zRunStep),
+})
+
 export const zStartWorkflowRunRequest = z.object({
   inputs: zJsonValue.optional(),
   timeout_seconds: z.int().gte(1).lte(604800).optional().default(3600),
@@ -7261,6 +7267,17 @@ export const zGetStepsQuery = z.object({
  * Batches and step statuses.
  */
 export const zGetStepsResponse2 = zGetStepsResponse
+
+export const zWatchWorkflowRunPath = z.object({
+  agentName: zAgentName,
+  workflowName: zWorkflowName,
+  runName: zWorkflowRunName,
+})
+
+/**
+ * Stream of run, batch and step changes.
+ */
+export const zWatchWorkflowRunResponse = zWatchWorkflowRunEvent
 
 export const zReceiveStepsBody = zReceiveStepsRequest
 

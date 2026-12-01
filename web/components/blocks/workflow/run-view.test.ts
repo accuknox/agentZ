@@ -1,17 +1,20 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import type { Workflow, WorkflowRunDetail } from "@/lib/gateway/client"
+import type {
+  GetStepsResponse,
+  RunBatch,
+  RunStep,
+  StepStatus,
+  WatchWorkflowRunEvent,
+  Workflow,
+  WorkflowRunDetail,
+} from "@/lib/gateway/client"
 import {
-  applyRunUpdates,
+  applyRunEvents,
   createRunState,
   projectRun,
   type BatchView,
-  type RunBatch,
-  type RunSnapshot,
-  type RunStep,
-  type RunUpdate,
   type RunView,
-  type StepStatus,
 } from "./run-view"
 
 const workflow: Workflow = {
@@ -47,26 +50,27 @@ const run: WorkflowRunDetail = {
 }
 
 function batch(id: string, created_at: string): RunBatch {
-  return { id, rationale: `why ${id}`, created_at }
+  return { id, batch_key: id, rationale: `why ${id}`, created_at }
 }
 
 function step(id: string, overrides: Partial<RunStep> = {}): RunStep {
   return {
     id,
     batch_id: "b1",
-    index: 0,
     name: id,
     node_name: "collect",
     kind: "script",
     status: "Succeeded",
     depends_on: [],
+    outputs: [],
+    timeout_seconds: 60,
     created_at: "2026-11-30T00:01:00Z",
     ...overrides,
   }
 }
 
-function snapshot(overrides: Partial<RunSnapshot> = {}): RunSnapshot {
-  return { revision: 1, run, batches: [], steps: [], ...overrides }
+function steps(overrides: Partial<GetStepsResponse> = {}): GetStepsResponse {
+  return { batches: [], steps: [], ...overrides }
 }
 
 function outline(view: RunView) {
@@ -74,6 +78,7 @@ function outline(view: RunView) {
     stage: stage.node.name,
     batches: stage.batches.map((b) => ({
       batch: b.batch.id,
+      number: b.number,
       steps: b.rows.flatMap((row) => (row.type === "step" ? [row.step.id] : [row.label])),
     })),
   }))
@@ -89,17 +94,18 @@ function stepStatuses(view: RunView) {
     .map((s) => [s.id, s.status])
 }
 
-test("a snapshot projects stages in definition order, batches in creation order and steps in submission order", () => {
+test("stages follow the definition, batches and steps the order the gateway sent them", () => {
   const view = projectRun(
     workflow,
     createRunState(
-      snapshot({
-        batches: [batch("late", "2026-11-30T00:05:00Z"), batch("early", "2026-11-30T00:01:00Z")],
+      run,
+      steps({
+        batches: [batch("early", "2026-11-30T00:01:00Z"), batch("late", "2026-11-30T00:05:00Z")],
         steps: [
-          step("fetch-b", { batch_id: "early", index: 1 }),
-          step("fetch-a", { batch_id: "early", index: 0, status: "Failed" }),
+          step("fetch-b", { batch_id: "early" }),
+          step("fetch-a", { batch_id: "early", status: "Failed" }),
           step("digest", { batch_id: "late", node_name: "summarize" }),
-          step("dedupe", { batch_id: "late", index: 0, status: "Failed" }),
+          step("dedupe", { batch_id: "late", status: "Failed" }),
         ],
       })
     )
@@ -109,112 +115,97 @@ test("a snapshot projects stages in definition order, batches in creation order 
     {
       stage: "collect",
       batches: [
-        { batch: "early", steps: ["fetch-a", "fetch-b"] },
-        { batch: "late", steps: ["dedupe"] },
+        { batch: "early", number: 1, steps: ["fetch-b", "fetch-a"] },
+        { batch: "late", number: 2, steps: ["dedupe"] },
       ],
     },
-    { stage: "summarize", batches: [{ batch: "late", steps: ["digest"] }] },
+    { stage: "summarize", batches: [{ batch: "late", number: 2, steps: ["digest"] }] },
     { stage: "report", batches: [] },
   ])
   assert.equal(view.stages[0]?.status?.phase, "Running")
   assert.equal(view.stages[1]?.status, undefined)
 })
 
-test("events keyed by id apply idempotently, whatever their order", () => {
-  const start = createRunState(snapshot())
-  const created: RunUpdate = {
-    type: "batch",
-    revision: 2,
-    batch: batch("b1", "2026-11-30T00:01:00Z"),
-  }
-  const queued: RunUpdate = {
-    type: "step",
-    revision: 3,
-    step: step("fetch", { status: "Queued", queue_position: 2 }),
-  }
-  const running: RunUpdate = {
-    type: "step",
-    revision: 4,
-    step: step("fetch", { status: "Running" }),
-  }
-  const succeeded: RunUpdate = { type: "step", revision: 5, step: step("fetch") }
-  const finished: RunUpdate = {
-    type: "run",
-    revision: 6,
+test("events replace records by id, so repeats change nothing and records keep their place", () => {
+  const start = createRunState(run, steps())
+  const created = steps({
+    batches: [batch("b1", "2026-11-30T00:01:00Z")],
+    steps: [
+      step("fetch", { status: "Queued", queue_position: 2 }),
+      step("parse", { status: "Queued" }),
+    ],
+  })
+  const running = steps({ steps: [step("parse", { status: "Running" })] })
+  const finished = {
     run: { ...run, status: "Succeeded", reason: "Succeeded" },
-  }
+    ...steps({ steps: [step("fetch"), step("parse")] }),
+  } satisfies WatchWorkflowRunEvent
 
-  const inOrder = projectRun(
+  const once = projectRun(workflow, applyRunEvents(start, [created, running, finished]))
+  const replayed = projectRun(
     workflow,
-    applyRunUpdates(start, [created, queued, running, succeeded, finished])
-  )
-  const shuffled = projectRun(
-    workflow,
-    applyRunUpdates(start, [finished, running, succeeded, queued, created, succeeded])
+    applyRunEvents(start, [created, running, finished, running, finished])
   )
 
-  assert.deepEqual(shuffled, inOrder)
-  assert.equal(inOrder.run.status, "Succeeded")
-  assert.deepEqual(stepStatuses(inOrder), [["fetch", "Succeeded"]])
+  assert.deepEqual(replayed, once)
+  assert.equal(once.run.status, "Succeeded")
+  assert.deepEqual(stepStatuses(once), [
+    ["fetch", "Succeeded"],
+    ["parse", "Succeeded"],
+  ])
 })
 
-test("a reconnect snapshot fills missed events without rolling back newer ones", () => {
-  const live = applyRunUpdates(
-    createRunState(
-      snapshot({
-        batches: [batch("b1", "2026-11-30T00:01:00Z")],
-        steps: [step("a", { status: "Queued" })],
-      })
-    ),
-    [{ type: "step", revision: 9, step: step("b", { index: 1, status: "Succeeded" }) }]
+test("a reconnect's full event fills in what the dropped stream missed", () => {
+  const live = createRunState(
+    run,
+    steps({
+      batches: [batch("b1", "2026-11-30T00:01:00Z")],
+      steps: [step("a", { status: "Queued" })],
+    })
   )
 
-  const reconciled = applyRunUpdates(live, [
+  const reconnected = applyRunEvents(live, [
     {
-      type: "snapshot",
-      ...snapshot({
-        revision: 8,
-        run: { ...run, node_statuses: [{ name: "collect", phase: "Succeeded", message: "" }] },
-        batches: [batch("b1", "2026-11-30T00:01:00Z")],
-        steps: [
-          step("a", { status: "Failed", reason: "exit 1" }),
-          step("b", { index: 1, status: "Running" }),
-          step("c", { index: 2, status: "Running" }),
-        ],
-      }),
+      run: { ...run, node_statuses: [{ name: "collect", phase: "Succeeded", message: "" }] },
+      batches: [batch("b1", "2026-11-30T00:01:00Z")],
+      steps: [
+        step("a", { status: "Failed", reason: "exit 1" }),
+        step("b", { status: "Succeeded" }),
+        step("c", { status: "Running" }),
+      ],
     },
   ])
 
-  assert.deepEqual(stepStatuses(projectRun(workflow, reconciled)), [
+  assert.deepEqual(stepStatuses(projectRun(workflow, reconnected)), [
     ["a", "Failed"],
     ["b", "Succeeded"],
     ["c", "Running"],
   ])
-  assert.equal(projectRun(workflow, reconciled).stages[0]?.status?.phase, "Succeeded")
+  assert.equal(projectRun(workflow, reconnected).stages[0]?.status?.phase, "Succeeded")
 })
 
 test("runs of three or more alike steps collapse into one row, failures never do", () => {
-  const steps = (
+  const rows = (
     [
-      ["summarize-01", "subagent", "Succeeded"],
-      ["summarize-02", "subagent", "Succeeded"],
-      ["summarize-03", "subagent", "Succeeded"],
-      ["summarize-04", "subagent", "Succeeded"],
-      ["summarize-05", "subagent", "Failed"],
-      ["summarize-06", "subagent", "Failed"],
-      ["summarize-07", "subagent", "Failed"],
-      ["summarize-08", "subagent", "Running"],
-      ["summarize-09", "subagent", "Running"],
-      ["lint", "script", "Running"],
-      ["fetch", "script", "Queued"],
-      ["parse", "script", "Queued"],
-      ["render", "script", "Queued"],
+      ["summarize-01", "Succeeded"],
+      ["summarize-02", "Succeeded"],
+      ["summarize-03", "Succeeded"],
+      ["summarize-04", "Succeeded"],
+      ["summarize-05", "Failed"],
+      ["summarize-06", "Failed"],
+      ["summarize-07", "Failed"],
+      ["summarize-08", "Running"],
+      ["summarize-09", "Running"],
+      ["lint", "Canceled"],
+      ["fetch", "Queued"],
+      ["parse", "Queued"],
+      ["render", "Queued"],
     ] as const
-  ).map(([name, kind, status], index) => step(name, { index, kind, status }))
+  ).map(([name, status]) => step(name, { status }))
 
   const view = projectRun(
     workflow,
-    createRunState(snapshot({ batches: [batch("b1", "2026-11-30T00:01:00Z")], steps }))
+    createRunState(run, steps({ batches: [batch("b1", "2026-11-30T00:01:00Z")], steps: rows }))
   )
 
   assert.deepEqual(
@@ -246,9 +237,10 @@ test("a batch is running while any step runs, queued while all outstanding steps
     const view = projectRun(
       workflow,
       createRunState(
-        snapshot({
+        run,
+        steps({
           batches: [batch("b1", "2026-11-30T00:01:00Z")],
-          steps: statuses.map((status, index) => step(`s${index}`, { index, status })),
+          steps: statuses.map((status, index) => step(`s${index}`, { status })),
         })
       )
     )
@@ -266,10 +258,10 @@ test("the run explains why it is waiting, and why it ended", () => {
     const view = projectRun(
       workflow,
       createRunState(
-        snapshot({
-          run: { ...run, ...overrides },
+        { ...run, ...overrides },
+        steps({
           batches: statuses.length ? [batch("b1", "2026-11-30T00:01:00Z")] : [],
-          steps: statuses.map((status, index) => step(`s${index}`, { index, status })),
+          steps: statuses.map((status, index) => step(`s${index}`, { status })),
         })
       )
     )
@@ -308,51 +300,78 @@ test("the run explains why it is waiting, and why it ended", () => {
   assert.deepEqual(derive({ status: "Failed", reason: "Failed" }, ["Failed"]).detail, undefined)
 })
 
-const repaired = snapshot({
+const repaired = steps({
   batches: [
     batch("b1", "2026-11-30T00:01:00Z"),
     batch("b2", "2026-11-30T00:02:00Z"),
     batch("b3", "2026-11-30T00:03:00Z"),
   ],
   steps: [
-    step("a", { status: "Failed", kind: "subagent", tokens: 100 }),
-    step("b", { index: 1, kind: "subagent", tokens: 50 }),
-    step("a-redo", { batch_id: "b2", status: "Failed", retry_of: "a", tokens: 20 }),
-    step("a-redo-2", { batch_id: "b3", retry_of: "a-redo", tokens: 10 }),
+    step("a", { status: "Failed", retried_by: ["a-redo"] }),
+    step("b"),
+    step("a-redo", { batch_id: "b2", status: "Failed", retry_of: "a", retried_by: ["a-redo-2"] }),
+    step("a-redo-2", { batch_id: "b3", retry_of: "a-redo" }),
   ],
 })
 
-test("redo lineage links both ways and only the latest attempt counts", () => {
-  const view = projectRun(workflow, createRunState(repaired))
+test("only the latest attempt of a redone step counts, and each earlier one links to its replacement", () => {
+  const view = projectRun(workflow, createRunState(run, repaired))
 
+  assert.deepEqual(view.counts, { Queued: 0, Running: 0, Succeeded: 2, Failed: 0, Canceled: 0 })
   assert.deepEqual(
-    [...view.steps.values()].map((s) => [s.id, s.retry_of, s.retriedBy]),
+    [...view.supersededBy],
     [
-      ["a", undefined, ["a-redo"]],
-      ["b", undefined, []],
-      ["a-redo", "a", ["a-redo-2"]],
-      ["a-redo-2", "a-redo", []],
+      ["a", "a-redo"],
+      ["a-redo", "a-redo-2"],
     ]
   )
-  assert.deepEqual(view.counts, { Queued: 0, Running: 0, Succeeded: 2, Failed: 0, Canceled: 0 })
-  assert.equal(view.tokens, 180)
+})
+
+test("a redo is superseded by a later redo of the same step", () => {
+  const view = projectRun(
+    workflow,
+    createRunState(
+      run,
+      steps({
+        batches: [
+          batch("b1", "2026-11-30T00:01:00Z"),
+          batch("b2", "2026-11-30T00:02:00Z"),
+          batch("b3", "2026-11-30T00:03:00Z"),
+        ],
+        steps: [
+          step("flaky", { status: "Failed", retried_by: ["copy", "repair"] }),
+          step("copy", { batch_id: "b2", status: "Failed", retry_of: "flaky" }),
+          step("repair", { batch_id: "b3", retry_of: "flaky" }),
+        ],
+      })
+    )
+  )
+
+  assert.deepEqual(
+    [...view.supersededBy],
+    [
+      ["flaky", "repair"],
+      ["copy", "repair"],
+    ]
+  )
+  assert.deepEqual(view.counts, { Queued: 0, Running: 0, Succeeded: 1, Failed: 0, Canceled: 0 })
+  assert.equal(view.firstFailure, undefined)
 })
 
 test("a legacy run without batches renders stages only and selects its failed stage", () => {
   const view = projectRun(
     workflow,
     createRunState(
-      snapshot({
-        run: {
-          ...run,
-          status: "Failed",
-          reason: "Failed",
-          node_statuses: [
-            { name: "collect", phase: "Succeeded", message: "" },
-            { name: "summarize", phase: "Failed", message: "No sources" },
-          ],
-        },
-      })
+      {
+        ...run,
+        status: "Failed",
+        reason: "Failed",
+        node_statuses: [
+          { name: "collect", phase: "Succeeded", message: "" },
+          { name: "summarize", phase: "Failed", message: "No sources" },
+        ],
+      },
+      steps()
     )
   )
 
@@ -379,41 +398,42 @@ test("the first failure is the earliest failed step nobody redid, else the earli
     ],
   } satisfies WorkflowRunDetail
 
-  assert.deepEqual(
-    projectRun(workflow, createRunState({ ...repaired, run: failedRun })).firstFailure,
-    { stage: "summarize" }
-  )
+  assert.deepEqual(projectRun(workflow, createRunState(failedRun, repaired)).firstFailure, {
+    stage: "summarize",
+  })
   assert.deepEqual(
     projectRun(
       workflow,
-      createRunState({
-        ...repaired,
-        run: failedRun,
+      createRunState(failedRun, {
         batches: [...repaired.batches, batch("b4", "2026-11-30T00:04:00Z")],
         steps: [
           ...repaired.steps,
           step("x", { batch_id: "b4", node_name: "summarize" }),
-          step("y", { batch_id: "b4", node_name: "summarize", index: 1, status: "Failed" }),
-          step("z", { batch_id: "b4", node_name: "summarize", index: 2, status: "Failed" }),
+          step("y", { batch_id: "b4", node_name: "summarize", status: "Failed" }),
+          step("z", { batch_id: "b4", node_name: "summarize", status: "Failed" }),
         ],
       })
     ).firstFailure,
     { stage: "summarize", step: "y" }
   )
-  assert.equal(projectRun(workflow, createRunState(repaired)).firstFailure, undefined)
+  assert.equal(projectRun(workflow, createRunState(run, repaired)).firstFailure, undefined)
 })
 
-test("steps an update did not touch keep their identity, so rows can skip rendering", () => {
-  const before = createRunState(repaired)
-  const after = applyRunUpdates(before, [
-    { type: "step", revision: 2, step: step("b", { index: 1, status: "Failed" }) },
-    { type: "step", revision: 3, step: step("c", { batch_id: "b3", index: 1, retry_of: "b" }) },
+test("steps an event did not touch keep their identity, so rows can skip rendering", () => {
+  const before = createRunState(run, repaired)
+  const after = applyRunEvents(before, [
+    steps({
+      steps: [
+        step("b", { status: "Failed", retried_by: ["c"] }),
+        step("c", { batch_id: "b3", retry_of: "b" }),
+      ],
+    }),
   ])
 
-  const previous = projectRun(workflow, before).steps
-  const next = projectRun(workflow, after).steps
-  assert.equal(next.get("a"), previous.get("a"))
-  assert.equal(next.get("a-redo-2"), previous.get("a-redo-2"))
-  assert.notEqual(next.get("b"), previous.get("b"))
-  assert.deepEqual(next.get("b")?.retriedBy, ["c"])
+  const previous = projectRun(workflow, before)
+  const next = projectRun(workflow, after)
+  assert.equal(next.steps.get("a"), previous.steps.get("a"))
+  assert.equal(next.steps.get("a-redo-2"), previous.steps.get("a-redo-2"))
+  assert.notEqual(next.steps.get("b"), previous.steps.get("b"))
+  assert.equal(next.stages[0]?.batches[0]?.batch, previous.stages[0]?.batches[0]?.batch)
 })

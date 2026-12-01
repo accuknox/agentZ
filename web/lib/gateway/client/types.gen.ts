@@ -1432,6 +1432,18 @@ export type GetStepsResponse = {
   steps: Array<RunStep>
 }
 
+export type WatchWorkflowRunEvent = {
+  run?: WorkflowRunDetail
+  /**
+   * Batches that are new or changed.
+   */
+  batches: Array<RunBatch>
+  /**
+   * Steps that are new or changed.
+   */
+  steps: Array<RunStep>
+}
+
 export type ReceiveStepsRequest = {
   step_ids: Array<StepId>
 }
@@ -13084,6 +13096,47 @@ export type GetStepsResponses = {
 }
 
 export type GetStepsResponse2 = GetStepsResponses[keyof GetStepsResponses]
+
+export type WatchWorkflowRunData = {
+  body?: never
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    workflowName: WorkflowName
+    runName: WorkflowRunName
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/watch"
+}
+
+export type WatchWorkflowRunErrors = {
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type WatchWorkflowRunError = WatchWorkflowRunErrors[keyof WatchWorkflowRunErrors]
+
+export type WatchWorkflowRunResponses = {
+  /**
+   * Stream of run, batch and step changes.
+   */
+  200: WatchWorkflowRunEvent
+}
+
+export type WatchWorkflowRunResponse = WatchWorkflowRunResponses[keyof WatchWorkflowRunResponses]
 
 export type ReceiveStepsData = {
   body: ReceiveStepsRequest

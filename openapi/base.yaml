@@ -5164,7 +5164,8 @@ paths:
       summary: Inspect WorkflowRun steps.
       description: >
         Returns every batch of the WorkflowRun and the status of its steps,
-        derived from Argo and Kueue. Only the run's own Agent may call it.
+        derived from Argo and Kueue. The run's own Agent and people who may use
+        the Agent can call it.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -5198,6 +5199,42 @@ paths:
                 $ref: '#/components/schemas/GetStepsResponse'
         '400':
           $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/workflow/{agentName}/{workflowName}/run/{runName}/watch:
+    get:
+      operationId: watchWorkflowRun
+      summary: Watch one WorkflowRun with its batches and steps.
+      description: >
+        Returns an SSE stream. Each event data payload is a JSON object matching
+        WatchWorkflowRunEvent. The first event carries the run with every batch
+        and step; later events carry only what changed. People who may use the
+        Agent can call it.
+      tags: [workflow-runs]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - name: workflowName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      - name: runName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowRunName'
+      responses:
+        '200':
+          description: Stream of run, batch and step changes.
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/WatchWorkflowRunEvent'
         '403':
           $ref: '#/components/responses/Forbidden'
         '404':
@@ -9669,6 +9706,24 @@ components:
             $ref: '#/components/schemas/RunBatch'
         steps:
           type: array
+          items:
+            $ref: '#/components/schemas/RunStep'
+
+    WatchWorkflowRunEvent:
+      type: object
+      additionalProperties: false
+      required: [batches, steps]
+      properties:
+        run:
+          $ref: '#/components/schemas/WorkflowRunDetail'
+        batches:
+          type: array
+          description: Batches that are new or changed.
+          items:
+            $ref: '#/components/schemas/RunBatch'
+        steps:
+          type: array
+          description: Steps that are new or changed.
           items:
             $ref: '#/components/schemas/RunStep'
 

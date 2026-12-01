@@ -23424,6 +23424,25 @@ components:
           type: array
           uniqueItems: true
       type: object
+    WatchWorkflowRunEvent:
+      additionalProperties: false
+      properties:
+        batches:
+          description: Batches that are new or changed.
+          items:
+            $ref: '#/components/schemas/RunBatch'
+          type: array
+        run:
+          $ref: '#/components/schemas/WorkflowRunDetail'
+        steps:
+          description: Steps that are new or changed.
+          items:
+            $ref: '#/components/schemas/RunStep'
+          type: array
+      required:
+      - batches
+      - steps
+      type: object
     WatchWorkflowRunsEvent:
       additionalProperties: false
       properties:
@@ -43137,7 +43156,7 @@ paths:
   /api/workflow/{agentName}/{workflowName}/run/{runName}/steps:
     get:
       description: |
-        Returns every batch of the WorkflowRun and the status of its steps, derived from Argo and Kueue. Only the run's own Agent may call it.
+        Returns every batch of the WorkflowRun and the status of its steps, derived from Argo and Kueue. The run's own Agent and people who may use the Agent can call it.
       operationId: getSteps
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -43179,7 +43198,7 @@ paths:
           $ref: '#/components/responses/InternalError'
       security:
       - GatewayBearer:
-        - workflow_run.orchestrate
+        - agent.use_shared
       summary: Inspect WorkflowRun steps.
       tags:
       - workflow-runs
@@ -43229,6 +43248,42 @@ paths:
       - GatewayBearer:
         - workflow_run.orchestrate
       summary: Receive finished WorkflowRun steps.
+      tags:
+      - workflow-runs
+  /api/workflow/{agentName}/{workflowName}/run/{runName}/watch:
+    get:
+      description: |
+        Returns an SSE stream. Each event data payload is a JSON object matching WatchWorkflowRunEvent. The first event carries the run with every batch and step; later events carry only what changed. People who may use the Agent can call it.
+      operationId: watchWorkflowRun
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - in: path
+        name: workflowName
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      - in: path
+        name: runName
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowRunName'
+      responses:
+        "200":
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/WatchWorkflowRunEvent'
+          description: Stream of run, batch and step changes.
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+      - GatewayBearer:
+        - agent.use_shared
+      summary: Watch one WorkflowRun with its batches and steps.
       tags:
       - workflow-runs
   /api/workflow/{agentName}/{workflowName}/run/watch:

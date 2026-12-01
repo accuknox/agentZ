@@ -619,6 +619,10 @@ import type {
   WatchSecretsErrors,
   WatchSecretsResponse,
   WatchSecretsResponses,
+  WatchWorkflowRunData,
+  WatchWorkflowRunErrors,
+  WatchWorkflowRunResponse,
+  WatchWorkflowRunResponses,
   WatchWorkflowRunsData,
   WatchWorkflowRunsErrors,
   WatchWorkflowRunsResponse,
@@ -3517,7 +3521,7 @@ export const cancelStepBatch = <ThrowOnError extends boolean = false>(
 /**
  * Inspect WorkflowRun steps.
  *
- * Returns every batch of the WorkflowRun and the status of its steps, derived from Argo and Kueue. Only the run's own Agent may call it.
+ * Returns every batch of the WorkflowRun and the status of its steps, derived from Argo and Kueue. The run's own Agent and people who may use the Agent can call it.
  *
  */
 export const getSteps = <ThrowOnError extends boolean = false>(
@@ -3526,6 +3530,25 @@ export const getSteps = <ThrowOnError extends boolean = false>(
   (options.client ?? client).get<GetStepsResponses, GetStepsErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/steps",
+    ...options,
+  })
+
+/**
+ * Watch one WorkflowRun with its batches and steps.
+ *
+ * Returns an SSE stream. Each event data payload is a JSON object matching WatchWorkflowRunEvent. The first event carries the run with every batch and step; later events carry only what changed. People who may use the Agent can call it.
+ *
+ */
+export const watchWorkflowRun = <ThrowOnError extends boolean = false>(
+  options: Options<WatchWorkflowRunData, ThrowOnError, WatchWorkflowRunResponse>
+) =>
+  (options.client ?? client).sse.get<
+    WatchWorkflowRunResponses,
+    WatchWorkflowRunErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/watch",
     ...options,
   })
 

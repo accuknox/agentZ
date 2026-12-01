@@ -146,7 +146,9 @@ var baseOperationCapabilities = map[string][]string{
 		"upsertAgentShare",
 		"watchAgents",
 		"watchChatSessions",
+		"watchWorkflowRun",
 		"watchWorkflowRuns",
+		"getSteps",
 		"writeAgentFile",
 		"writeAgentFileRaw",
 	},
@@ -291,7 +293,7 @@ var baseOperationCapabilities = map[string][]string{
 		"patchWorkflowRunStatus",
 	},
 	"workflow_run.orchestrate": {
-		"submitSteps", "getSteps", "receiveSteps", "createArtifactDownload", "createArtifactUpload",
+		"submitSteps", "receiveSteps", "createArtifactDownload", "createArtifactUpload",
 	},
 }
 

@@ -5,8 +5,8 @@ import { notFound } from "next/navigation"
 import { Suspense } from "react"
 import { Skeleton } from "@/components/ui/skeleton"
 import { listWebhookAPIKeyDisplaysCachedQuery } from "@/data/api-key.queries"
-import { cancelWorkflowRunAction } from "@/data/workflow-run.actions"
-import { getWorkflowRunCachedQuery } from "@/data/workflow-run.queries"
+import { cancelStepBatchAction, cancelWorkflowRunAction } from "@/data/workflow-run.actions"
+import { getStepsCachedQuery, getWorkflowRunCachedQuery } from "@/data/workflow-run.queries"
 import { getWorkflowCachedQuery } from "@/data/workflow.queries"
 import { getWorkspaceScope } from "@/data/workspaces"
 import { RunDetail } from "./run-detail"
@@ -30,14 +30,17 @@ async function Run({ params }: Props) {
   if (scope.kind !== "ready") notFound()
   const workspaceId = scope.workspace.id
   const workspacePath = `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`
-  const [workflow, run, keys] = await Promise.all([
+  const [workflow, run, steps, keys] = await Promise.all([
     getWorkflowCachedQuery(agentName, workflowName, workspaceId),
     getWorkflowRunCachedQuery(agentName, workflowName, runName, workspaceId),
+    getStepsCachedQuery(agentName, workflowName, runName, workspaceId),
     listWebhookAPIKeyDisplaysCachedQuery(workspaceId),
   ])
   if (run.error?.code === "not_found") return missingRoute()
   if (workflow.error) return <RequestError title="Could not load workflow" error={workflow.error} />
   if (run.error) return <RequestError title="Could not load workflow run" error={run.error} />
+  if (steps.error) return <RequestError title="Could not load run steps" error={steps.error} />
+  const actionScope = { basePath: workspacePath, workspaceId }
   const { schedule_name, webhook_api_key_id } = run.workflowRun
   const key = webhook_api_key_id ? keys[webhook_api_key_id] : undefined
 
@@ -49,10 +52,18 @@ async function Run({ params }: Props) {
         workspaceId={workspaceId}
         workflow={workflow.workflow}
         initialRun={run.workflowRun}
+        initialSteps={steps.steps}
         trigger={schedule_name ?? (key ? key.name || key.display : undefined)}
         cancelRunAction={cancelWorkflowRunAction.bind(
           null,
-          { basePath: workspacePath, workspaceId },
+          actionScope,
+          agentName,
+          workflowName,
+          runName
+        )}
+        cancelBatchAction={cancelStepBatchAction.bind(
+          null,
+          actionScope,
           agentName,
           workflowName,
           runName

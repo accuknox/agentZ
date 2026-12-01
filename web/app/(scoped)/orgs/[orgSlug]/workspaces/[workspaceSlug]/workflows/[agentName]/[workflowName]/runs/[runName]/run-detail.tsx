@@ -2,21 +2,33 @@
 
 import * as React from "react"
 import type { Route } from "next"
+import dynamic from "next/dynamic"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
-import { ChevronRightIcon, MessageSquareIcon, XIcon } from "lucide-react"
+import { ChevronRightIcon, MessageSquareIcon, RotateCcwIcon, XIcon } from "lucide-react"
 import { toast } from "sonner"
-import { createRunState, projectRun, type StageView } from "@/components/blocks/workflow/run-view"
+import {
+  applyRunEvents,
+  createRunState,
+  projectRun,
+  type RunState,
+  type RunView,
+  type StageView,
+} from "@/components/blocks/workflow/run-view"
 import { RunElapsed } from "@/components/blocks/workflow/run-elapsed"
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
+import { ValueFlash } from "@/components/interior/value-flash"
 import { Status, statuses } from "@/components/status"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import {
-  watchWorkflowRuns,
+  watchWorkflowRun,
   type Error,
+  type GetStepsResponse,
+  type RunStep,
+  type WatchWorkflowRunEvent,
   type Workflow,
   type WorkflowRunDetail,
 } from "@/lib/gateway/client"
@@ -25,57 +37,82 @@ import { useIsMobile } from "@/hooks/use-mobile"
 import { dayjs, formatDurationSeconds } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { triggerIcons } from "../runs-table"
+import { KindIcon, StageSpine, stageStatus, useSettled, type CancelBatchAction } from "./run-steps"
 
-type RunDetailProps = {
+const RunGraph = dynamic(() => import("./run-graph"), {
+  ssr: false,
+  loading: () => <p className="p-6 text-sm text-muted-foreground">Loading graph…</p>,
+})
+
+type RunPageProps = {
   workspacePath: string
-  workspaceId: string
   workflow: Workflow
-  initialRun: WorkflowRunDetail
   trigger?: string
   cancelRunAction: () => Promise<Error | undefined>
+  cancelBatchAction: CancelBatchAction
 }
 
-const inspectorTabs = ["overview", "instructions"] as const
-type InspectorTab = (typeof inspectorTabs)[number]
+type RunDetailProps = RunPageProps & {
+  workspaceId: string
+  initialRun: WorkflowRunDetail
+  initialSteps: GetStepsResponse
+}
+
+const stageTabs = ["overview", "instructions"] as const
+const stepTabs = ["overview"] as const
 
 const active = (run: WorkflowRunDetail) => run.status === "Pending" || run.status === "Running"
 
-/** Run detail: a header over the stage spine, with the selected stage in an inspector. */
-export function RunDetail({
+/** RunDetail shows a run live: a header over its stages, batches and steps, with the selection in an inspector. */
+export function RunDetail({ workspaceId, initialRun, initialSteps, ...props }: RunDetailProps) {
+  const live = useLiveRun(initialRun, initialSteps, workspaceId)
+  return <RunPage {...props} live={live} />
+}
+
+export function RunPage({
   workspacePath,
-  workspaceId,
   workflow,
-  initialRun,
   trigger,
   cancelRunAction,
-}: RunDetailProps) {
-  const { run, reconnecting } = useLiveRun(initialRun, workspaceId)
-  const view = React.useMemo(
-    () => projectRun(workflow, createRunState({ revision: 0, run, batches: [], steps: [] })),
-    [workflow, run]
-  )
+  cancelBatchAction,
+  live: { state, entering, changed, reconnecting },
+}: RunPageProps & { live: LiveRun }) {
+  const view = React.useMemo(() => projectRun(workflow, state), [workflow, state])
+  const { run } = view
   // A run that was already over when the page opened lands on its first failure.
   // Phones skip it: their inspector is a full-height sheet, and the failed stage
   // already shows its error inline.
-  const [firstFailure] = React.useState(() => (active(initialRun) ? undefined : view.firstFailure))
+  const [firstFailure] = React.useState(() => (active(run) ? undefined : view.firstFailure))
   const mobile = useIsMobile()
   const searchParams = useSearchParams()
-  const selected = searchParams.get("stage") ?? (mobile ? undefined : firstFailure?.stage)
-  const tab = inspectorTabs.find((tab) => tab === searchParams.get("tab")) ?? "overview"
-  const stage = view.stages.find((stage) => stage.node.name === selected)
-  const navigate = (next: { stage?: string; tab?: InspectorTab }) => {
+  const stageParam = searchParams.get("stage")
+  const fallback = stageParam === null && !mobile ? firstFailure : undefined
+  const step = view.steps.get(searchParams.get("step") ?? fallback?.step ?? "")
+  const stage = view.stages.find(
+    (stage) => stage.node.name === (step?.node_name ?? stageParam ?? fallback?.stage)
+  )
+  const graph = state.batches.size > 0 && searchParams.get("view") === "graph"
+  const navigate = (edit: (params: URLSearchParams) => void) => {
     const params = new URLSearchParams(window.location.search)
-    params.set("stage", next.stage ?? "")
-    if (next.tab && next.tab !== "overview") params.set("tab", next.tab)
-    else params.delete("tab")
+    edit(params)
     window.history.pushState(null, "", `?${params}`)
   }
+  const selectStep = (id: string) =>
+    navigate((params) => {
+      params.set("stage", view.steps.get(id)?.node_name ?? "")
+      params.set("step", id)
+    })
+
+  const stepId = step?.id
+  React.useEffect(() => {
+    if (stepId)
+      document.querySelector(`[data-step="${stepId}"]`)?.scrollIntoView({ block: "nearest" })
+  }, [stepId])
 
   return (
     <div className="flex min-h-0 flex-1 flex-col border-t">
       <RunHeader
-        run={run}
-        detail={view.detail}
+        view={view}
         reconnecting={reconnecting}
         trigger={trigger}
         sessionHref={
@@ -86,60 +123,161 @@ export function RunDetail({
         cancelRunAction={cancelRunAction}
       />
       <div className="flex min-h-0 flex-1">
-        <StageSpine
-          stages={view.stages}
-          selected={stage?.node.name}
-          onSelect={(name) => navigate({ stage: name, tab })}
-        />
+        <main className="flex min-w-0 flex-1 flex-col" data-testid="run-body">
+          {state.batches.size ? (
+            <Tabs
+              value={graph ? "graph" : "steps"}
+              onValueChange={(value) =>
+                navigate((params) =>
+                  value === "graph" ? params.set("view", value) : params.delete("view")
+                )
+              }
+              className="shrink-0 gap-0 border-b px-2 md:px-4"
+            >
+              <TabsList variant="line" className="h-9">
+                <TabsTrigger value="steps">Steps</TabsTrigger>
+                <TabsTrigger value="graph">Graph</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          ) : null}
+          {graph ? (
+            <div className="min-h-0 flex-1">
+              <RunGraph view={view} entering={entering} selected={step?.id} onSelect={selectStep} />
+            </div>
+          ) : (
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <StageSpine
+                stages={view.stages}
+                selectedStage={stage?.node.name}
+                selectedStep={step?.id}
+                supersededBy={view.supersededBy}
+                entering={entering}
+                changed={changed}
+                onSelectStage={(name) =>
+                  navigate((params) => {
+                    params.set("stage", name)
+                    params.delete("step")
+                  })
+                }
+                onSelectStep={selectStep}
+                cancelBatchAction={cancelBatchAction}
+              />
+            </div>
+          )}
+        </main>
         <Inspector
           mobile={mobile}
+          view={view}
           stage={stage}
-          tab={tab}
-          onTabChange={(tab) => navigate({ stage: stage?.node.name, tab })}
-          onClose={() => navigate({})}
+          step={step}
+          tab={searchParams.get("tab")}
+          onTabChange={(tab) =>
+            navigate((params) =>
+              tab === "overview" ? params.delete("tab") : params.set("tab", tab)
+            )
+          }
+          onSelectStep={selectStep}
+          onClose={() =>
+            navigate((params) => {
+              params.set("stage", "")
+              params.delete("step")
+            })
+          }
         />
       </div>
     </div>
   )
 }
 
+type LiveRun = {
+  state: RunState
+  entering: ReadonlySet<string>
+  changed: ReadonlySet<string>
+  reconnecting: boolean
+}
+
 // A dropped stream retries quietly; the indicator changes only when it stays down.
 const reconnectingAfterMs = 3000
+// Bigger arrivals land without entrance motion so fan-outs don't strobe.
+const maxAnimatedArrivals = 8
 
-function useLiveRun(initialRun: WorkflowRunDetail, workspaceId: string) {
-  const [run, setRun] = React.useState(initialRun)
-  const [reconnecting, setReconnecting] = React.useState(false)
-  const live = active(run)
+const settled = ({ run, steps }: RunState) =>
+  !active(run) &&
+  [...steps.values()].every((step) => step.status !== "Queued" && step.status !== "Running")
+
+function commit(live: LiveRun, events: readonly WatchWorkflowRunEvent[]): LiveRun {
+  const state = applyRunEvents(live.state, events)
+  const added: string[] = []
+  const changed = new Set<string>()
+  for (const [id, step] of state.steps) {
+    const previous = live.state.steps.get(id)
+    if (!previous) added.push(id)
+    else if (previous.status !== step.status) changed.add(id)
+  }
+  for (const id of state.batches.keys()) if (!live.state.batches.has(id)) added.push(id)
+  return {
+    ...live,
+    state,
+    entering: new Set(added.length <= maxAnimatedArrivals ? added : []),
+    changed,
+  }
+}
+
+/** useLiveRun follows the run's stream while it or any step can change, committing once per frame. */
+function useLiveRun(
+  initialRun: WorkflowRunDetail,
+  initialSteps: GetStepsResponse,
+  workspaceId: string
+): LiveRun {
+  const [live, setLive] = React.useState((): LiveRun => ({
+    state: createRunState(initialRun, initialSteps),
+    entering: new Set(),
+    changed: new Set(),
+    reconnecting: false,
+  }))
+  const following = !settled(live.state)
 
   React.useEffect(() => {
-    if (!live) return
+    if (!following) return
     const controller = new AbortController()
     let lost: number | undefined
     let failures = 0
+    let buffer: WatchWorkflowRunEvent[] = []
+    let frame = 0
+    const reconnecting = (reconnecting: boolean) =>
+      setLive((live) => (live.reconnecting === reconnecting ? live : { ...live, reconnecting }))
     const connected = () => {
       window.clearTimeout(lost)
       lost = undefined
       failures = 0
-      setReconnecting(false)
+      reconnecting(false)
     }
     void (async () => {
       const baseUrl = await getGatewayBaseURL()
       while (!controller.signal.aborted) {
-        // Every connection starts with the run's current state, so a reconnect resyncs.
-        const { stream } = await watchWorkflowRuns({
+        // Every connection starts with the whole run, so a reconnect resyncs.
+        const { stream } = await watchWorkflowRun({
           baseUrl,
-          body: { run_names: [initialRun.name] },
           headers: { "X-AgentZ-Workspace-ID": workspaceId },
-          path: { agentName: initialRun.agent_name, workflowName: initialRun.workflow_name },
+          path: {
+            agentName: initialRun.agent_name,
+            workflowName: initialRun.workflow_name,
+            runName: initialRun.name,
+          },
           signal: controller.signal,
           onSseEvent: connected,
           sseMaxRetryAttempts: 1,
         })
         for await (const event of stream) {
-          const next = event.workflow_runs.find((item) => item.name === initialRun.name)
-          if (next) setRun(next)
+          buffer.push(event)
+          frame ||= window.requestAnimationFrame(() => {
+            frame = 0
+            const events = buffer
+            buffer = []
+            setLive((live) => commit(live, events))
+          })
         }
-        lost ??= window.setTimeout(() => setReconnecting(true), reconnectingAfterMs)
+        lost ??= window.setTimeout(() => reconnecting(true), reconnectingAfterMs)
         // The SDK's own backoff never resets, so retries are paced here instead.
         await new Promise((resolve) =>
           window.setTimeout(resolve, Math.min(1000 * 1.5 ** failures++, 10_000))
@@ -149,30 +287,33 @@ function useLiveRun(initialRun: WorkflowRunDetail, workspaceId: string) {
     return () => {
       controller.abort()
       window.clearTimeout(lost)
+      window.cancelAnimationFrame(frame)
     }
-  }, [live, initialRun.name, initialRun.agent_name, initialRun.workflow_name, workspaceId])
+  }, [following, initialRun.name, initialRun.agent_name, initialRun.workflow_name, workspaceId])
 
-  return { run, reconnecting: live && reconnecting }
+  return following ? live : { ...live, reconnecting: false }
 }
 
 function RunHeader({
-  run,
-  detail,
+  view: { run, counts, activity, detail },
   reconnecting,
   trigger,
   sessionHref,
   cancelRunAction,
 }: {
-  run: WorkflowRunDetail
-  detail?: string
+  view: RunView
   reconnecting: boolean
   trigger?: string
   sessionHref?: Route
   cancelRunAction: () => Promise<Error | undefined>
 }) {
   const [canceling, startCancel] = React.useTransition()
+  const shownDetail = useSettled(detail)
+  const waiting = useSettled(activity === "waiting-for-capacity")
   const TriggerIcon = triggerIcons[run.trigger_type]
-  const { total, succeeded, failed } = run.step_counts
+  const stages = run.step_counts
+  const steps = Object.values(counts).reduce((sum, count) => sum + count, 0)
+  const done = counts.Succeeded + counts.Failed + counts.Canceled
   const finished = !active(run)
 
   return (
@@ -181,7 +322,7 @@ function RunHeader({
         <h2 className="min-w-0 truncate font-mono text-base font-semibold">{run.name}</h2>
         <span className="inline-flex items-center gap-1.5 text-sm" data-testid="run-status">
           <Status {...statuses.run[run.status]} className="text-sm" />
-          {detail ? <span className="text-muted-foreground">· {detail}</span> : null}
+          {shownDetail ? <span className="text-muted-foreground">· {shownDetail}</span> : null}
         </span>
         {finished ? null : <LiveIndicator reconnecting={reconnecting} />}
         <div className="ml-auto flex items-center gap-1">
@@ -236,12 +377,25 @@ function RunHeader({
             <RunElapsed {...run} />
           </dd>
         </div>
-        {total ? (
+        {stages.total ? (
           <div>
+            <dt>Stages</dt>
+            <dd className="tabular-nums">
+              {stages.succeeded}/{stages.total}
+              {stages.failed ? (
+                <span className="text-destructive"> · {stages.failed} failed</span>
+              ) : null}
+            </dd>
+          </div>
+        ) : null}
+        {steps ? (
+          <div data-testid="run-steps">
             <dt>Steps</dt>
             <dd className="tabular-nums">
-              {succeeded}/{total}
-              {failed ? <span className="text-destructive"> · {failed} failed</span> : null}
+              <ValueFlash value={done} />/{steps}
+              {counts.Failed ? (
+                <span className="text-destructive"> · {counts.Failed} failed</span>
+              ) : null}
             </dd>
           </div>
         ) : null}
@@ -251,6 +405,12 @@ function RunHeader({
         </div>
       </dl>
       <Inputs inputs={run.inputs} />
+      {waiting ? (
+        <p className="text-xs text-muted-foreground" data-testid="waiting-for-capacity">
+          Every outstanding step is waiting for your organisation&apos;s quota. Queue time
+          doesn&apos;t count toward the {formatDurationSeconds(run.timeout_seconds)} timeout.
+        </p>
+      ) : null}
       {finished && run.message ? (
         <p
           className={cn(
@@ -308,154 +468,38 @@ function LiveIndicator({ reconnecting }: { reconnecting: boolean }) {
   )
 }
 
-function StageSpine({
-  stages,
-  selected,
-  onSelect,
-}: {
-  stages: StageView[]
-  selected?: string
-  onSelect: (stage: string) => void
-}) {
-  const [toggled, setToggled] = React.useState<Record<string, boolean>>({})
-  return (
-    <ol className="relative min-w-0 flex-1 overflow-y-auto px-2 py-3 md:px-4" data-testid="stages">
-      {stages.map((stage) => (
-        <StageRow
-          key={stage.node.name}
-          stage={stage}
-          selected={stage.node.name === selected}
-          open={toggled[stage.node.name] ?? stage.status?.phase !== "Succeeded"}
-          onToggle={(open) => setToggled({ ...toggled, [stage.node.name]: open })}
-          onSelect={onSelect}
-        />
-      ))}
-    </ol>
-  )
-}
-
-const notStarted = { status: "pending", label: "Not started" } as const
-
-function stageStatus(stage: StageView) {
-  return stage.status ? statuses.node[stage.status.phase] : notStarted
-}
-
-function stageDuration({ status }: StageView) {
-  return status?.started_at && status.completed_at
-    ? formatDurationSeconds(
-        Math.ceil((Date.parse(status.completed_at) - Date.parse(status.started_at)) / 1000)
-      )
-    : undefined
-}
-
-function StageRow({
-  stage,
-  selected,
-  open,
-  onToggle,
-  onSelect,
-}: {
-  stage: StageView
-  selected: boolean
-  open: boolean
-  onToggle: (open: boolean) => void
-  onSelect: (stage: string) => void
-}) {
-  const reduced = useReducedMotion()
-  const status = stageStatus(stage)
-  const message = stage.status?.message
-  const failed = stage.status?.phase === "Failed"
-
-  return (
-    <li
-      className={cn(
-        "group/stage relative rounded-md before:absolute before:top-0 before:bottom-0 before:left-[1.05rem] before:w-px before:bg-border first:before:top-4 last:before:bottom-auto last:before:h-4",
-        selected ? "bg-muted/70" : "hover:bg-muted/40"
-      )}
-      data-stage={stage.node.name}
-      data-selected={selected || undefined}
-    >
-      <div className="flex min-h-10 items-center gap-2 pr-2">
-        <button
-          type="button"
-          className="flex min-w-0 flex-1 items-center gap-3 rounded-md py-2 pl-2.5 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-ring/60"
-          aria-current={selected || undefined}
-          onClick={() => onSelect(stage.node.name)}
-        >
-          <span className="relative z-10 w-24 shrink-0 sm:w-28 [&_svg]:rounded-full [&_svg]:bg-background">
-            <Status {...status} />
-          </span>
-          <span
-            className={cn(
-              "shrink-0 text-sm font-semibold",
-              (status.status === "skipped" || status.status === "pending") &&
-                "text-muted-foreground"
-            )}
-          >
-            {stage.node.name}
-          </span>
-          <span className="hidden min-w-0 truncate text-xs text-muted-foreground sm:block">
-            {stage.node.goal}
-          </span>
-        </button>
-        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-          {stageDuration(stage)}
-        </span>
-        {message ? (
-          <Button
-            size="icon-xs"
-            variant="ghost"
-            aria-label={
-              open ? `Hide ${stage.node.name} details` : `Show ${stage.node.name} details`
-            }
-            aria-expanded={open}
-            onClick={() => onToggle(!open)}
-          >
-            <ChevronRightIcon className={cn("transition-transform", open && "rotate-90")} />
-          </Button>
-        ) : null}
-      </div>
-      <AnimatePresence initial={false}>
-        {open && message ? (
-          <motion.div
-            key="message"
-            className="overflow-hidden"
-            initial={{ height: 0, opacity: 0 }}
-            animate={{ height: "auto", opacity: 1 }}
-            exit={{ height: 0, opacity: 0 }}
-            transition={{ duration: reduced ? 0 : 0.2, ease: "easeOut" }}
-          >
-            <p
-              className={cn(
-                "mr-3 mb-2 ml-[7.375rem] text-sm text-pretty whitespace-pre-line sm:ml-[8.375rem]",
-                failed
-                  ? "border-l-2 border-destructive pl-3 text-destructive"
-                  : "text-muted-foreground"
-              )}
-            >
-              {message}
-            </p>
-          </motion.div>
-        ) : null}
-      </AnimatePresence>
-    </li>
-  )
+type InspectorProps = {
+  view: RunView
+  stage?: StageView
+  step?: RunStep
+  tab: string | null
+  onTabChange: (tab: string) => void
+  onSelectStep: (step: string) => void
 }
 
 function Inspector({
   mobile,
-  stage,
-  tab,
-  onTabChange,
   onClose,
-}: {
-  mobile: boolean
-  stage?: StageView
-  tab: InspectorTab
-  onTabChange: (tab: InspectorTab) => void
-  onClose: () => void
-}) {
+  ...props
+}: InspectorProps & { mobile: boolean; onClose: () => void }) {
   const reduced = useReducedMotion()
+  const { stage, step } = props
+  const title = step ? (
+    <span className="flex min-w-0 items-center gap-2">
+      <KindIcon kind={step.kind} />
+      <span className="truncate font-mono">{step.name}</span>
+    </span>
+  ) : (
+    <span className="truncate font-mono">{stage?.node.name}</span>
+  )
+  const status = step ? (
+    <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+      <Status {...statuses.step[step.status]} />
+      <span className="truncate">· {step.node_name}</span>
+    </span>
+  ) : stage ? (
+    <Status {...stageStatus(stage)} />
+  ) : null
 
   if (mobile) {
     return (
@@ -473,10 +517,10 @@ function Inspector({
           {stage ? (
             <>
               <SheetHeader>
-                <SheetTitle className="font-mono">{stage.node.name}</SheetTitle>
-                <Status {...stageStatus(stage)} />
+                <SheetTitle className="text-sm">{title}</SheetTitle>
+                {status}
               </SheetHeader>
-              <InspectorTabs stage={stage} tab={tab} onTabChange={onTabChange} />
+              <InspectorTabs {...props} />
             </>
           ) : null}
         </SheetContent>
@@ -498,49 +542,168 @@ function Inspector({
         >
           <div className="flex items-start gap-2 border-b px-4 py-3">
             <div className="flex min-w-0 flex-1 flex-col gap-1">
-              <h3 className="truncate font-mono text-sm font-semibold">{stage.node.name}</h3>
-              <Status {...stageStatus(stage)} />
+              <h3 className="flex min-w-0 text-sm font-semibold">{title}</h3>
+              {status}
             </div>
             <Button size="icon-sm" variant="ghost" aria-label="Close inspector" onClick={onClose}>
               <XIcon />
             </Button>
           </div>
-          <InspectorTabs stage={stage} tab={tab} onTabChange={onTabChange} />
+          <InspectorTabs {...props} />
         </motion.aside>
       ) : null}
     </AnimatePresence>
   )
 }
 
-function InspectorTabs({
-  stage: { node, status },
-  tab,
-  onTabChange,
-}: {
-  stage: StageView
-  tab: InspectorTab
-  onTabChange: (tab: InspectorTab) => void
-}) {
-  const time = (value?: string) =>
-    value ? (
-      <time dateTime={value} title={dayjs(value).format("LLL")}>
-        {dayjs(value).format("LTS")}
-      </time>
-    ) : (
-      "—"
-    )
+function InspectorTabs({ view, stage, step, tab, onTabChange, onSelectStep }: InspectorProps) {
+  const tabs: readonly string[] = step ? stepTabs : stageTabs
   return (
     <Tabs
-      value={tab}
-      onValueChange={(value) =>
-        onTabChange(inspectorTabs.find((tab) => tab === value) ?? "overview")
-      }
+      value={tabs.find((name) => name === tab) ?? "overview"}
+      onValueChange={onTabChange}
       className="min-h-0 flex-1 gap-0 overflow-y-auto"
     >
       <TabsList variant="line" className="h-10 shrink-0 px-4">
         <TabsTrigger value="overview">Overview</TabsTrigger>
-        <TabsTrigger value="instructions">Instructions</TabsTrigger>
+        {step ? null : <TabsTrigger value="instructions">Instructions</TabsTrigger>}
       </TabsList>
+      {step ? (
+        <StepOverview view={view} step={step} onSelectStep={onSelectStep} />
+      ) : stage ? (
+        <StageTabs stage={stage} />
+      ) : null}
+    </Tabs>
+  )
+}
+
+const time = (value?: string) =>
+  value ? (
+    <time dateTime={value} title={dayjs(value).format("LLL")}>
+      {dayjs(value).format("LTS")}
+    </time>
+  ) : (
+    "—"
+  )
+
+const span = (from?: string, to?: string) =>
+  from && to
+    ? formatDurationSeconds(Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 1000)))
+    : "—"
+
+const definitions =
+  "grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-1.5 text-xs [&_dt]:text-muted-foreground"
+
+function StepOverview({
+  view,
+  step,
+  onSelectStep,
+}: {
+  view: RunView
+  step: RunStep
+  onSelectStep: (step: string) => void
+}) {
+  const batches = view.stages.flatMap((stage) => stage.batches)
+  const batchOf = (id: string) => {
+    const batchId = view.steps.get(id)?.batch_id
+    return batches.find(({ batch }) => batch.id === batchId)
+  }
+  const batch = batchOf(step.id)
+  const supersededBy = view.supersededBy.get(step.id)
+  const link = (id: string, label: string) => (
+    <button
+      key={id}
+      type="button"
+      className="inline-flex items-center gap-1.5 text-left text-xs hover:underline"
+      data-lineage={id}
+      onClick={() => onSelectStep(id)}
+    >
+      <RotateCcwIcon className="size-3 shrink-0" />
+      {label} <span className="font-mono">{view.steps.get(id)?.name ?? id}</span>
+      {batchOf(id) ? (
+        <span className="text-muted-foreground">in batch {batchOf(id)?.number}</span>
+      ) : null}
+    </button>
+  )
+
+  return (
+    <TabsContent value="overview" className="flex flex-col gap-4 border-t px-4 py-4 text-sm">
+      {step.reason && (step.status === "Failed" || step.status === "Canceled") ? (
+        <p
+          className={cn(
+            "text-pretty whitespace-pre-line",
+            step.status === "Failed" && "border-l-2 border-destructive pl-3 text-destructive"
+          )}
+        >
+          {step.reason}
+        </p>
+      ) : null}
+      {step.retry_of || step.retried_by?.length || supersededBy ? (
+        <div className="flex flex-col items-start gap-1" data-testid="lineage">
+          {step.retry_of ? link(step.retry_of, "Redo of") : null}
+          {step.retried_by?.map((id) => link(id, "Redone by"))}
+          {supersededBy && !step.retried_by?.includes(supersededBy)
+            ? link(supersededBy, "Superseded by")
+            : null}
+        </div>
+      ) : null}
+      <dl className={definitions}>
+        <dt>Batch</dt>
+        <dd className="text-pretty">
+          {batch ? `${batch.number} · ${batch.batch.rationale}` : step.batch_id}
+        </dd>
+        {step.status === "Queued" ? (
+          <>
+            <dt>Waiting</dt>
+            <dd>
+              {step.queue_position ? `#${step.queue_position} in queue` : (step.reason ?? "—")}
+            </dd>
+          </>
+        ) : null}
+        <dt>Queued for</dt>
+        <dd className="tabular-nums">{span(step.created_at, step.started_at)}</dd>
+        <dt>Ran for</dt>
+        <dd className="tabular-nums">{span(step.started_at, step.completed_at)}</dd>
+        <dt>Started</dt>
+        <dd className="tabular-nums">{time(step.started_at)}</dd>
+        <dt>Completed</dt>
+        <dd className="tabular-nums">{time(step.completed_at)}</dd>
+        {step.exit_code !== undefined ? (
+          <>
+            <dt>Exit code</dt>
+            <dd className="font-mono">{step.exit_code}</dd>
+          </>
+        ) : null}
+        <dt>Timeout</dt>
+        <dd className="tabular-nums">{formatDurationSeconds(step.timeout_seconds)}</dd>
+        {step.depends_on.length ? (
+          <>
+            <dt>Depends on</dt>
+            <dd className="font-mono">{step.depends_on.join(", ")}</dd>
+          </>
+        ) : null}
+        {step.outputs.length ? (
+          <>
+            <dt>Outputs</dt>
+            <dd className="font-mono">{step.outputs.map((output) => output.name).join(", ")}</dd>
+          </>
+        ) : null}
+      </dl>
+      {step.result ? (
+        <div className="flex flex-col gap-1">
+          <p className="text-xs text-muted-foreground">Result</p>
+          <pre className="max-h-96 overflow-auto rounded-md bg-muted/60 p-3 font-mono text-xs whitespace-pre-wrap">
+            {step.result}
+          </pre>
+        </div>
+      ) : null}
+    </TabsContent>
+  )
+}
+
+function StageTabs({ stage: { node, status } }: { stage: StageView }) {
+  return (
+    <>
       <TabsContent value="overview" className="flex flex-col gap-4 border-t px-4 py-4 text-sm">
         {status?.message ? (
           <p
@@ -552,7 +715,7 @@ function InspectorTabs({
             {status.message}
           </p>
         ) : null}
-        <dl className="grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-1.5 text-xs [&_dt]:text-muted-foreground">
+        <dl className={definitions}>
           <dt>Started</dt>
           <dd className="tabular-nums">{time(status?.started_at)}</dd>
           <dt>Completed</dt>
@@ -566,7 +729,7 @@ function InspectorTabs({
       <TabsContent value="instructions" className="flex flex-col gap-4 border-t px-4 py-4 text-sm">
         <p className="text-pretty whitespace-pre-wrap">{node.instructions}</p>
         {node.preferred_skills?.length || node.preferred_tools?.length ? (
-          <dl className="grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-1.5 text-xs [&_dt]:text-muted-foreground">
+          <dl className={definitions}>
             {node.preferred_skills?.length ? (
               <>
                 <dt>Skills</dt>
@@ -582,6 +745,6 @@ function InspectorTabs({
           </dl>
         ) : null}
       </TabsContent>
-    </Tabs>
+    </>
   )
 }

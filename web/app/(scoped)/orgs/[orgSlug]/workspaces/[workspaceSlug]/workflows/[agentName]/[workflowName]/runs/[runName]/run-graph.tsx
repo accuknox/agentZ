@@ -14,13 +14,14 @@ import {
 import { useReducedMotion } from "motion/react"
 import { Canvas } from "@/components/ai-elements/canvas"
 import { Controls } from "@/components/ai-elements/controls"
-import type { RunView, StepView } from "@/components/blocks/workflow/run-view"
+import type { RunView } from "@/components/blocks/workflow/run-view"
 import { Status, statuses } from "@/components/status"
+import type { RunStep, StepStatus } from "@/lib/gateway/client"
 import { cn } from "@/lib/utils"
 
 type StepCardData = {
   name: string
-  status: StepView["status"]
+  status: StepStatus
   reason?: string
   superseded: boolean
   selected: boolean
@@ -46,16 +47,31 @@ function layout(
   view: RunView,
   entering: ReadonlySet<string>,
   selected: string | undefined,
-  cache: Map<string, { key: string; node: StepNode }>
+  cache: Map<string, { key: string; node: StepNode | LabelNode }>,
+  edgeCache: Map<string, Edge>
 ) {
+  const cached = <T extends StepNode | LabelNode>(key: string, node: T) => {
+    const hit = cache.get(node.id)
+    if (hit?.key === key) return hit.node
+    cache.set(node.id, { key, node })
+    return node
+  }
+  const edge = (id: string, source: string, target: string, dashed = false) => {
+    let hit = edgeCache.get(id)
+    if (!hit) {
+      hit = { id, source, target, ...(dashed ? { style: { strokeDasharray: "4 3" } } : {}) }
+      edgeCache.set(id, hit)
+    }
+    edges.push(hit)
+  }
   const nodes: (StepNode | LabelNode)[] = []
   const edges: Edge[] = []
   const batches = view.stages
     .flatMap((stage) => stage.batches.map((batch) => ({ stage: stage.node.name, ...batch })))
-    .sort((a, b) => a.batch.created_at.localeCompare(b.batch.created_at))
+    .sort((a, b) => a.number - b.number)
   let x = 0
   let previousStage: string | undefined
-  batches.forEach(({ stage, batch, rows }, number) => {
+  for (const { stage, batch, number, rows } of batches) {
     const steps = rows.flatMap((row) => (row.type === "step" ? [row.step] : row.steps))
     const byName = new Map(steps.map((step) => [step.name, step]))
     const depth = new Map<string, number>()
@@ -68,7 +84,7 @@ function layout(
         )
       )
     }
-    const columns: StepView[][] = []
+    const columns: RunStep[][] = []
     for (const step of steps) {
       const level = columns.filter(
         (column) => depth.get(column[0]?.id ?? "") === depth.get(step.id)
@@ -77,16 +93,16 @@ function layout(
       if (last && last.length < maxRows) last.push(step)
       else columns.push([step])
     }
-    nodes.push({
-      id: `label:${batch.id}:${stage}`,
-      type: "label",
-      position: { x, y: 0 },
-      data: {
-        title: stage === previousStage ? "" : stage,
-        detail: `Batch ${number + 1}`,
-      },
-      selectable: false,
-    })
+    const title = stage === previousStage ? "" : stage
+    nodes.push(
+      cached(`${x}:${title}`, {
+        id: `label:${batch.id}:${stage}`,
+        type: "label",
+        position: { x, y: 0 },
+        data: { title, detail: `Batch ${number}` },
+        selectable: false,
+      })
+    )
     previousStage = stage
     columns.forEach((column, index) =>
       column.forEach((step, row) => {
@@ -94,38 +110,24 @@ function layout(
           name: step.name,
           status: step.status,
           reason: step.reason,
-          superseded: step.retriedBy.length > 0,
+          superseded: view.supersededBy.has(step.id),
           selected: step.id === selected,
           entering: entering.has(step.id),
         }
-        const key = JSON.stringify(data)
-        let cached = cache.get(step.id)
-        if (cached?.key !== key) {
-          const position = {
-            x: x + index * (nodeWidth + columnGap),
-            y: top + row * (nodeHeight + rowGap),
-          }
-          cached = { key, node: { id: step.id, type: "step", position, data } }
-          cache.set(step.id, cached)
+        const position = {
+          x: x + index * (nodeWidth + columnGap),
+          y: top + row * (nodeHeight + rowGap),
         }
-        nodes.push(cached.node)
+        nodes.push(cached(JSON.stringify(data), { id: step.id, type: "step", position, data }))
         for (const name of step.depends_on) {
           const source = byName.get(name)
-          if (source)
-            edges.push({ id: `${source.id}>${step.id}`, source: source.id, target: step.id })
+          if (source) edge(`${source.id}>${step.id}`, source.id, step.id)
         }
-        if (step.retry_of) {
-          edges.push({
-            id: `${step.retry_of}~${step.id}`,
-            source: step.retry_of,
-            target: step.id,
-            style: { strokeDasharray: "4 3" },
-          })
-        }
+        if (step.retry_of) edge(`${step.retry_of}~${step.id}`, step.retry_of, step.id, true)
       })
     )
     x += columns.length * (nodeWidth + columnGap) - columnGap + batchGap
-  })
+  }
   return { nodes, edges }
 }
 
@@ -140,14 +142,25 @@ export default function RunGraph({
   selected?: string
   onSelect: (step: string) => void
 }) {
-  const [cache] = React.useState(() => new Map<string, { key: string; node: StepNode }>())
-  const { nodes, edges } = React.useMemo(
-    () => layout(view, entering, selected, cache),
-    [view, entering, selected, cache]
+  const [cache] = React.useState(
+    () => new Map<string, { key: string; node: StepNode | LabelNode }>()
   )
-  const [following, setFollowing] = React.useState(true)
+  const [edgeCache] = React.useState(() => new Map<string, Edge>())
+  const { nodes, edges } = React.useMemo(
+    () => layout(view, entering, selected, cache, edgeCache),
+    [view, entering, selected, cache, edgeCache]
+  )
+  // A step selected before the graph opened keeps the viewport; otherwise it follows the run.
+  const [focus] = React.useState(selected)
+  const [following, setFollowing] = React.useState(!focus)
   const moveStart = React.useRef<Viewport>({ x: 0, y: 0, zoom: 1 })
-  const batches = view.stages.reduce((sum, stage) => sum + stage.batches.length, 0)
+  const frontier = view.stages
+    .flatMap((stage) => stage.batches)
+    .sort((a, b) => a.number - b.number)
+    .slice(-2)
+    .flatMap(({ rows }) => rows.flatMap((row) => (row.type === "step" ? [row.step] : row.steps)))
+    .map((step) => step.id)
+    .join(" ")
   return (
     <div className="h-full min-h-[32rem]" data-testid="run-graph">
       <Canvas
@@ -160,7 +173,12 @@ export default function RunGraph({
         onlyRenderVisibleElements
         minZoom={0.1}
         maxZoom={1.5}
-        fitViewOptions={{ maxZoom: 1, padding: 0.08 }}
+        fitViewOptions={{
+          nodes: focus ? [{ id: focus }] : undefined,
+          minZoom: 0.6,
+          maxZoom: 1,
+          padding: 0.1,
+        }}
         defaultEdgeOptions={{ style: { stroke: "var(--muted-foreground)", strokeOpacity: 0.5 } }}
         onNodeClick={(_, node) => {
           if (node.type === "step") onSelect(node.id)
@@ -176,23 +194,29 @@ export default function RunGraph({
           }
         }}
       >
-        {following ? <FollowNewBatches batches={batches} /> : null}
+        {following ? <FollowFrontier frontier={frontier} /> : null}
         <Controls position="bottom-left" showInteractive={false} />
       </Canvas>
     </div>
   )
 }
 
-// Until the user pans or zooms, the viewport widens to include each new batch.
-function FollowNewBatches({ batches }: { batches: number }) {
+// Until the user pans or zooms, the viewport follows the two newest batches at a readable zoom.
+function FollowFrontier({ frontier }: { frontier: string }) {
   const flow = useReactFlow()
   const reduced = useReducedMotion()
   React.useEffect(() => {
     const frame = requestAnimationFrame(() => {
-      void flow.fitView({ duration: reduced ? 0 : 200, maxZoom: 1, padding: 0.08 })
+      void flow.fitView({
+        nodes: frontier.split(" ").map((id) => ({ id })),
+        duration: reduced ? 0 : 200,
+        minZoom: 0.6,
+        maxZoom: 1,
+        padding: 0.1,
+      })
     })
     return () => cancelAnimationFrame(frame)
-  }, [batches, flow, reduced])
+  }, [frontier, flow, reduced])
   return null
 }
 

@@ -10,12 +10,12 @@ import type {
   McpConnectionLifecycle,
   ResourceLifecycle,
   SecretState,
+  StepStatus,
   WorkflowEvaluationState,
   WorkflowRunNodePhase,
   WorkflowRunStatus,
   WorkspaceState,
 } from "@/lib/gateway/client"
-import type { StepStatus } from "@/components/blocks/workflow/run-view"
 import { cn } from "@/lib/utils"
 
 const ring = <circle cx="8" cy="8" r="6" />

@@ -5269,7 +5269,7 @@ export const getStepsQueryKey = (options: Options<GetStepsData>) =>
 /**
  * Inspect WorkflowRun steps.
  *
- * Returns every batch of the WorkflowRun and the status of its steps, derived from Argo and Kueue. Only the run's own Agent may call it.
+ * Returns every batch of the WorkflowRun and the status of its steps, derived from Argo and Kueue. The run's own Agent and people who may use the Agent can call it.
  *
  */
 export const getStepsOptions = (options: Options<GetStepsData>) =>

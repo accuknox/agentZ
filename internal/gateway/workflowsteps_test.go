@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bufio"
 	"context"
 	"encoding/json"
 	"net/http"
@@ -559,5 +560,66 @@ func TestCancelStepBatchRejects(t *testing.T) {
 	}
 	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKeyFromObject(foreign), foreign); err != nil || foreign.Spec.Shutdown != "" {
 		t.Fatalf("another run's batch was stopped: %q %v", foreign.Spec.Shutdown, err)
+	}
+}
+
+// TestWatchWorkflowRun follows a run's stream: everything first, then only
+// the step Argo moved on.
+func TestWatchWorkflowRun(t *testing.T) {
+	t.Parallel()
+	g := newStepsGateway(t, helperAgent, helperQueue, tenantQueue("4"))
+	g.svc.resolver = &resolver{runWatchers: map[chan workflowRunWatchEvent]struct{}{}}
+	batch := g.post(t, threeSteps)
+	server := httptest.NewServer(g.router)
+	defer server.Close()
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+stepsURL+"watch", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	lines := bufio.NewScanner(res.Body)
+	next := func() gatewayapi.WatchWorkflowRunEvent {
+		t.Helper()
+		for lines.Scan() {
+			if data, ok := strings.CutPrefix(lines.Text(), "data: "); ok {
+				var event gatewayapi.WatchWorkflowRunEvent
+				if err := json.Unmarshal([]byte(data), &event); err != nil {
+					t.Fatal(err)
+				}
+				return event
+			}
+		}
+		t.Fatalf("stream ended: %v", lines.Err())
+		return gatewayapi.WatchWorkflowRunEvent{}
+	}
+
+	first := next()
+	if first.Run == nil || first.Run.Name != "triage-1" || len(first.Batches) != 1 || len(first.Steps) != 3 {
+		t.Fatalf("first event = %+v", first)
+	}
+
+	wf := &wfv1.Workflow{}
+	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: batch.BatchId}, wf); err != nil {
+		t.Fatal(err)
+	}
+	id := batch.BatchId + "-a"
+	wf.Status.Nodes = wfv1.Nodes{id: {ID: id, Name: batch.BatchId + ".a", Type: wfv1.NodeTypePod, Phase: wfv1.NodeRunning}}
+	if err := g.k8s.Update(t.Context(), wf); err != nil {
+		t.Fatal(err)
+	}
+	run := &agentzv1alpha1.WorkflowRun{}
+	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run); err != nil {
+		t.Fatal(err)
+	}
+	g.svc.resolver.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, run)
+
+	second := next()
+	if second.Run != nil || len(second.Batches) != 0 || len(second.Steps) != 1 ||
+		second.Steps[0].Id != batch.BatchId+".a" || second.Steps[0].Status != gatewayapi.StepStatusRunning {
+		t.Fatalf("second event = %+v, want only step a Running", second)
 	}
 }

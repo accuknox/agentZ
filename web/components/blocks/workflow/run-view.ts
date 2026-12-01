@@ -1,5 +1,10 @@
 import type {
-  JsonValue,
+  GetStepsResponse,
+  RunBatch,
+  RunStep,
+  StepKind,
+  StepStatus,
+  WatchWorkflowRunEvent,
   Workflow,
   WorkflowNode,
   WorkflowRunDetail,
@@ -7,73 +12,26 @@ import type {
   WorkflowRunReason,
 } from "@/lib/gateway/client"
 
-// Batch and step shapes follow spec 02's step API. Swap them for the generated
-// gateway types once the orchestration routes land.
-export type StepKind = "script" | "subagent"
-export type StepStatus = "Queued" | "Running" | "Succeeded" | "Failed" | "Canceled"
-
-export type RunBatch = {
-  id: string
-  rationale: string
-  created_at: string
-}
-
-export type RunStep = {
-  id: string
-  batch_id: string
-  index: number
-  name: string
-  node_name: string
-  kind: StepKind
-  status: StepStatus
-  reason?: string
-  queue_position?: number
-  depends_on: string[]
-  retry_of?: string
-  model?: string
-  tokens?: number
-  result?: JsonValue
-  created_at: string
-  started_at?: string
-  completed_at?: string
-}
-
-export type RunSnapshot = {
-  revision: number
-  run: WorkflowRunDetail
-  batches: RunBatch[]
-  steps: RunStep[]
-}
-
-export type RunUpdate =
-  | ({ type: "snapshot" } & RunSnapshot)
-  | { type: "run"; revision: number; run: WorkflowRunDetail }
-  | { type: "batch"; revision: number; batch: RunBatch }
-  | { type: "step"; revision: number; step: RunStep }
-
-type Versioned<T> = { revision: number; value: T }
-
 export type RunState = {
-  run: Versioned<WorkflowRunDetail>
-  batches: ReadonlyMap<string, Versioned<RunBatch>>
-  steps: ReadonlyMap<string, Versioned<RunStep>>
+  run: WorkflowRunDetail
+  batches: ReadonlyMap<string, RunBatch>
+  steps: ReadonlyMap<string, RunStep>
 }
-
-export type StepView = RunStep & { retriedBy: string[] }
 
 export type StepRow =
-  | { type: "step"; step: StepView }
+  | { type: "step"; step: RunStep }
   | {
       type: "group"
       id: string
       label: string
       kind: StepKind
       status: Exclude<StepStatus, "Failed">
-      steps: StepView[]
+      steps: RunStep[]
     }
 
 export type BatchView = {
   batch: RunBatch
+  number: number
   status: StepStatus
   queued: number
   running: number
@@ -94,9 +52,9 @@ export type RunView = {
   activity?: RunActivity
   detail?: string
   stages: StageView[]
-  steps: ReadonlyMap<string, StepView>
+  steps: ReadonlyMap<string, RunStep>
+  supersededBy: ReadonlyMap<string, string>
   counts: Record<StepStatus, number>
-  tokens: number
   firstFailure?: RunSelection
 }
 
@@ -113,75 +71,51 @@ const reasonLabels: Partial<Record<WorkflowRunReason, string>> = {
   GatewayError: "Gateway error",
 }
 
-export function createRunState(snapshot: RunSnapshot): RunState {
-  return applyRunUpdates(
-    {
-      run: { revision: snapshot.revision, value: snapshot.run },
-      batches: new Map(),
-      steps: new Map(),
-    },
-    [{ type: "snapshot", ...snapshot }]
-  )
+const kindPlurals: Record<StepKind, string> = { script: "scripts" }
+
+export function createRunState(run: WorkflowRunDetail, steps: GetStepsResponse): RunState {
+  return applyRunEvents({ run, batches: new Map(), steps: new Map() }, [steps])
 }
 
-// Every record keeps the newest revision it has seen, so duplicated, reordered
-// and replayed updates converge, and a reconnect snapshot never rolls back
-// events that arrived while it was being fetched.
-export function applyRunUpdates(state: RunState, updates: readonly RunUpdate[]): RunState {
-  let run = state.run
+// A record keeps the position it first arrived at, so batches stay in creation
+// order and steps in submission order, as the gateway sends them. Records an
+// event leaves out keep their object, so their rows can skip rendering.
+export function applyRunEvents(
+  state: RunState,
+  events: readonly WatchWorkflowRunEvent[]
+): RunState {
+  let { run } = state
   const batches = new Map(state.batches)
   const steps = new Map(state.steps)
-  const put = <T extends { id: string }>(
-    records: Map<string, Versioned<T>>,
-    revision: number,
-    value: T
-  ) => {
-    if ((records.get(value.id)?.revision ?? -Infinity) < revision) {
-      records.set(value.id, { revision, value })
-    }
-  }
-  for (const update of updates) {
-    switch (update.type) {
-      case "snapshot":
-        for (const batch of update.batches) put(batches, update.revision, batch)
-        for (const step of update.steps) put(steps, update.revision, step)
-        if (run.revision <= update.revision) run = { revision: update.revision, value: update.run }
-        break
-      case "run":
-        if (run.revision <= update.revision) run = { revision: update.revision, value: update.run }
-        break
-      case "batch":
-        put(batches, update.revision, update.batch)
-        break
-      case "step":
-        put(steps, update.revision, update.step)
-    }
+  for (const event of events) {
+    if (event.run) run = event.run
+    for (const batch of event.batches) batches.set(batch.id, batch)
+    for (const step of event.steps) steps.set(step.id, step)
   }
   return { run, batches, steps }
 }
 
 export function projectRun(workflow: Workflow, state: RunState): RunView {
-  const run = state.run.value
+  const { run } = state
   const batches = [...state.batches.values()]
-    .map(({ value }) => value)
-    .sort((a, b) => a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id))
-  const stepsByBatch = Map.groupBy(
-    [...state.steps.values()].map(({ value }) => value).sort((a, b) => a.index - b.index),
-    (step) => step.batch_id
-  )
-  const ordered = batches.flatMap((batch) => stepsByBatch.get(batch.id) ?? [])
-  const retriedBy = new Map<string, string[]>()
-  for (const { id, retry_of } of ordered) {
-    if (retry_of) retriedBy.set(retry_of, [...(retriedBy.get(retry_of) ?? []), id])
+  const stepsByBatch = Map.groupBy(state.steps.values(), (step) => step.batch_id)
+  // An attempt is superseded by the latest redo of it, or of the step it redoes.
+  const supersededBy = new Map<string, string>()
+  for (const step of state.steps.values()) {
+    const latest =
+      step.retried_by?.at(-1) ??
+      (step.retry_of ? state.steps.get(step.retry_of)?.retried_by?.at(-1) : undefined)
+    if (latest && latest !== step.id) supersededBy.set(step.id, latest)
   }
-  const counts = countStatuses(ordered.filter((step) => !retriedBy.has(step.id)))
+  const counts = countStatuses(
+    [...state.steps.values()].filter((step) => !supersededBy.has(step.id))
+  )
   const activity: RunActivity | undefined =
     run.status !== "Running" || !batches.length || counts.Running
       ? undefined
       : counts.Queued
         ? "waiting-for-capacity"
         : "planning"
-  const steps = new Map<string, StepView>()
 
   const stages = workflow.nodes.map((node): StageView => {
     const status = run.node_statuses.find((status) => status.name === node.name)
@@ -189,20 +123,20 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
       node,
       status,
       planning: activity === "planning" && status?.phase === "Running",
-      batches: batches.flatMap((batch) => {
-        const batchSteps = (stepsByBatch.get(batch.id) ?? [])
-          .filter((step) => step.node_name === node.name)
-          .map((step) => stepView(step, retriedBy.get(step.id) ?? []))
-        if (!batchSteps.length) return []
-        for (const step of batchSteps) steps.set(step.id, step)
-        const count = countStatuses(batchSteps)
+      batches: batches.flatMap((batch, index) => {
+        const steps = (stepsByBatch.get(batch.id) ?? []).filter(
+          (step) => step.node_name === node.name
+        )
+        if (!steps.length) return []
+        const count = countStatuses(steps)
         return [
           {
             batch,
+            number: index + 1,
             status: batchPrecedence.find((status) => count[status] > 0) ?? "Succeeded",
             queued: count.Queued,
             running: count.Running,
-            rows: groupRows(batchSteps),
+            rows: groupRows(steps),
           },
         ]
       }),
@@ -214,30 +148,21 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
     activity,
     detail: activity ? activityLabels[activity] : reasonLabels[run.reason],
     stages,
-    steps,
+    steps: state.steps,
+    supersededBy,
     counts,
-    tokens: ordered.reduce((sum, step) => sum + (step.tokens ?? 0), 0),
-    firstFailure: firstFailure(stages),
+    firstFailure: firstFailure(stages, supersededBy),
   }
 }
 
-// Records an update didn't touch keep their object, so their views stay
-// identical across projections and memoized rows skip re-rendering.
-const stepViews = new WeakMap<RunStep, StepView>()
-
-function stepView(step: RunStep, retriedBy: string[]) {
-  const cached = stepViews.get(step)
-  if (cached && cached.retriedBy.join() === retriedBy.join()) return cached
-  const view = { ...step, retriedBy }
-  stepViews.set(step, view)
-  return view
-}
-
-function firstFailure(stages: StageView[]): RunSelection | undefined {
+function firstFailure(
+  stages: StageView[],
+  supersededBy: ReadonlyMap<string, string>
+): RunSelection | undefined {
   for (const stage of stages) {
     for (const { rows } of stage.batches) {
       for (const row of rows) {
-        if (row.type === "step" && row.step.status === "Failed" && !row.step.retriedBy.length) {
+        if (row.type === "step" && row.step.status === "Failed" && !supersededBy.has(row.step.id)) {
           return { stage: stage.node.name, step: row.step.id }
         }
       }
@@ -263,8 +188,8 @@ function countStatuses(steps: RunStep[]) {
 
 const minGroupSize = 3
 
-function groupRows(steps: StepView[]): StepRow[] {
-  const runs: { first: StepView; steps: StepView[] }[] = []
+function groupRows(steps: RunStep[]): StepRow[] {
+  const runs: { first: RunStep; steps: RunStep[] }[] = []
   for (const step of steps) {
     const last = runs.at(-1)
     if (last?.first.kind === step.kind && last.first.status === step.status) last.steps.push(step)
@@ -277,7 +202,7 @@ function groupRows(steps: StepView[]): StepRow[] {
           {
             type: "group",
             id: first.id,
-            label: groupLabel(steps),
+            label: groupLabel(first.kind, steps),
             kind: first.kind,
             status: first.status,
             steps,
@@ -286,7 +211,7 @@ function groupRows(steps: StepView[]): StepRow[] {
   )
 }
 
-function groupLabel(steps: StepView[]) {
+function groupLabel(kind: StepKind, steps: RunStep[]) {
   const names = steps.map((step) => step.name)
   let prefix = names.reduce((common, name) => {
     let length = 0
@@ -294,6 +219,5 @@ function groupLabel(steps: StepView[]) {
     return common.slice(0, length)
   })
   prefix = prefix.slice(0, prefix.search(/[-_./ ][^-_./ ]*$/) + 1)
-  if (prefix) return `${prefix}*`
-  return steps[0]?.kind === "script" ? "scripts" : "sub-agents"
+  return prefix ? `${prefix}*` : kindPlurals[kind]
 }

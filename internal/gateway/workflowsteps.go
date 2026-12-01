@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -120,7 +121,7 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 // GetSteps handles GET /api/workflow/{agentName}/{workflowName}/run/{runName}/steps.
 func (s *Service) GetSteps(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, params gatewayapi.GetStepsParams) {
 	ctx := r.Context()
-	run, apiErr := s.orchestratedRun(r, agentName, workflowName, runName, false)
+	run, apiErr := s.orchestratedRun(r, agentName, workflowName, runName, true)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -136,6 +137,113 @@ func (s *Service) GetSteps(w http.ResponseWriter, r *http.Request, agentName gat
 		})
 	}
 	apiutil.WriteJSON(w, http.StatusOK, status)
+}
+
+// stepRefresh paces re-reading a live run's steps. Their status comes from
+// Argo, pods and Kueue's queue positions, none of which the gateway watches.
+const stepRefresh = 2 * time.Second
+
+// WatchWorkflowRun handles GET /api/workflow/{agentName}/{workflowName}/run/{runName}/watch.
+// It sends the run with every batch and step, then whatever changes, while
+// the run or any of its steps can still change.
+func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
+	ctx := r.Context()
+	run, apiErr := s.orchestratedRun(r, agentName, workflowName, runName, true)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	flusher, ok := w.(http.Flusher)
+	if !ok {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusInternalServerError, "internal_error", "streaming is unavailable", nil))
+		return
+	}
+	w.Header().Set("Content-Type", "text/event-stream")
+	w.Header().Set("Cache-Control", "no-cache")
+	w.Header().Set("Connection", "keep-alive")
+	w.WriteHeader(http.StatusOK)
+
+	runs, cancel := s.resolver.watchWorkflowRuns()
+	defer cancel()
+	refresh := time.NewTicker(stepRefresh)
+	defer refresh.Stop()
+
+	sent := map[string]string{}
+	live := true
+	write := func() error {
+		run, err := s.getWorkflowRun(ctx, run.Namespace, agentName, workflowName, runName)
+		if err != nil {
+			return err
+		}
+		status, err := s.stepStatus(ctx, run)
+		if err != nil {
+			return err
+		}
+		live = !run.Status.Phase.Terminal() || slices.ContainsFunc(status.Steps, func(step gatewayapi.RunStep) bool {
+			return !steps.Finished(step.Status)
+		})
+		event := gatewayapi.WatchWorkflowRunEvent{Batches: []gatewayapi.RunBatch{}, Steps: []gatewayapi.RunStep{}}
+		changed := func(key string, item any) bool {
+			raw, marshalErr := json.Marshal(item)
+			if marshalErr != nil {
+				err = marshalErr
+				return false
+			}
+			if sent[key] == string(raw) {
+				return false
+			}
+			sent[key] = string(raw)
+			return true
+		}
+		if detail := workflow.RunDetail(run); changed("run", detail) {
+			event.Run = &detail
+		}
+		for _, batch := range status.Batches {
+			if changed(batch.Id, batch) {
+				event.Batches = append(event.Batches, batch)
+			}
+		}
+		for _, step := range status.Steps {
+			if changed(step.Id, step) {
+				event.Steps = append(event.Steps, step)
+			}
+		}
+		if err != nil || event.Run == nil && len(event.Batches) == 0 && len(event.Steps) == 0 {
+			return err
+		}
+		raw, err := json.Marshal(event)
+		if err != nil {
+			return err
+		}
+		if _, err := fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
+			return err
+		}
+		flusher.Flush()
+		return nil
+	}
+
+	err := write()
+	for err == nil {
+		select {
+		case <-ctx.Done():
+			return
+		case <-refresh.C:
+			if live {
+				err = write()
+			}
+		case event, open := <-runs:
+			if !open {
+				return
+			}
+			if event.Run.Namespace == run.Namespace && event.Run.Name == runName {
+				err = write()
+			}
+		}
+	}
+	// A deleted run ends the stream; reconnecting then reads 404.
+	if !apierrors.IsNotFound(err) && !errors.Is(err, context.Canceled) {
+		apiutil.RecordRequestError(w, "internal_error", err)
+	}
 }
 
 // ReceiveSteps handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/steps/receive.

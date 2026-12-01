@@ -28,13 +28,13 @@ export function renderSteps({ batches, steps }: GetStepsResponse) {
       }
       return [
         `Batch ${batch.id} (batch_key ${batch.batch_key}): ${batch.rationale}`,
-        ...own.map(renderStep),
+        ...own.map((step) => renderStep(step)),
       ]
     })
     .join("\n")
 }
 
-function renderStep(step: RunStep) {
+function renderStep(step: RunStep, note = "") {
   const details = [
     step.reason,
     step.queue_position === undefined ? undefined : `queue position ${step.queue_position}`,
@@ -44,7 +44,8 @@ function renderStep(step: RunStep) {
   const exit = step.exit_code === undefined ? "" : `, exit code ${step.exit_code}`
   const lines = [
     `- ${step.id} [${step.status}] node ${step.node_name}${exit}` +
-      (details.length > 0 ? `: ${details.join(", ")}` : ""),
+      (details.length > 0 ? `: ${details.join(", ")}` : "") +
+      note,
   ]
   if (step.model !== undefined) {
     const tokens = step.tokens === undefined ? "" : `, ${step.tokens} tokens`
@@ -64,13 +65,11 @@ export function renderReceived({ steps, notified }: ReceiveStepsResponse) {
   const summary =
     running === 0
       ? `All ${steps.length} steps finished.`
-      : `Still running: ${running} of ${steps.length} steps. Wait again, or end your turn: each result arrives as a notification when its step finishes.`
+      : `Still running: ${running} of ${steps.length} steps. Wait again, or end your turn to be notified when they finish.`
   return [
     summary,
-    ...steps.map(
-      (step) =>
-        renderStep(step) +
-        (notified.includes(step.id) ? " (result also sent as a notification)" : "")
+    ...steps.map((step) =>
+      renderStep(step, notified.includes(step.id) ? " (also reported in a notification)" : "")
     ),
   ].join("\n")
 }

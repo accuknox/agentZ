@@ -12,7 +12,7 @@ metadata:
 
 Treat the workflow as a saved directed acyclic graph:
 
-- each node is one execution step
+- each node is one stage of execution
 - each edge is one allowed transition
 - branching belongs on edges, not inside node instructions
 
@@ -35,6 +35,22 @@ Treat the workflow as a saved directed acyclic graph:
   `done_criteria`.
 - Add `preferred_skills` when a node should load specific OpenCode skills before execution.
 - Add `preferred_tools` only when it gives real execution guidance.
+
+## Fan-out Nodes
+
+A run executes nodes one at a time and does simple nodes itself. When a node splits into
+independent pieces that are numerous or slow (one per source, repository or file), the run executes
+the pieces as parallel steps, each in its own pod, and sizes the fan-out from its actual inputs. The
+saved graph stays plain nodes and edges.
+
+- Model a fan-out as one node whose instructions describe a single piece and how to split the work,
+  followed by a node that combines the pieces' results.
+- During the manual execution, run the per-piece procedure on at least one real piece, then the
+  combining node on real results.
+- Steps never see the agent's files or skills under `~/.agents/skills`. Sub-agent steps get the
+  sandbox's skills and MCP tools; script steps get only the image and packages. Name in the node
+  instructions the script each piece runs, so the run can inline it or upload it as a step input.
+- Have each piece return a small JSON result or a file, so the combining node reads it directly.
 
 ## Input Schema Rules
 
@@ -90,6 +106,7 @@ Before saving a workflow, confirm all of the following:
 - [ ] The reusable logic was extracted into a skill or script when the procedure was not trivial.
 - [ ] You exercised the full happy path end-to-end.
 - [ ] The workflow DAG reflects the verified procedure rather than a guess from the prose request.
+- [ ] Each fan-out node ran on at least one real piece and names the logic its pieces run.
 
 If any checklist item is blocked, keep working on the blocker or report it explicitly. Do not save
 the workflow as if the task had already been verified.
@@ -103,12 +120,14 @@ User request:
 
 Expected authoring behavior:
 
-1. Manually fetch today's articles from the configured sources once.
+1. Manually fetch today's articles from each configured source once, and summarise each source.
 2. De-duplicate articles that cover the same story.
 3. Verify ranking logic for importance, freshness, and source credibility.
-4. Create or update a deterministic summarization skill with script(s) for clustering and formatting
-   the digest, perhaps a python script.
-5. Save the workflow only after the manual aggregation succeeds end-to-end.
+4. Create or update a deterministic summarization skill with script(s) for summarising one source
+   and for clustering and formatting the digest, perhaps python scripts.
+5. Save the verified procedure as `collect-sources` → `summarise-sources` (one piece per source,
+   running the per-source script) → `write-digest`, only after the manual aggregation succeeds
+   end-to-end.
 
 Do not jump directly from this prose request to `create_workflow`.
 

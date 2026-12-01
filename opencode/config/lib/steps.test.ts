@@ -109,15 +109,17 @@ test("says which waited-for steps are still running", () => {
           node_name: "collect",
           status: "Failed",
           reason: "exit 1",
+          result: '{"done":2}',
         },
         { ...base, id: "steps-1.c", name: "c", node_name: "collect", status: "Running" },
       ],
       notified: ["steps-1.b"],
     }),
     [
-      "Still running: 1 of 3 steps. Wait again, or end your turn: each result arrives as a notification when its step finishes.",
+      "Still running: 1 of 3 steps. Wait again, or end your turn to be notified when they finish.",
       "- steps-1.a [Succeeded] node collect, exit code 0",
-      "- steps-1.b [Failed] node collect: exit 1 (result also sent as a notification)",
+      "- steps-1.b [Failed] node collect: exit 1 (also reported in a notification)",
+      '  result: {"done":2}',
       "- steps-1.c [Running] node collect",
     ].join("\n")
   )

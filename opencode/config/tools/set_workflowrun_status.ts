@@ -14,7 +14,7 @@ const input = z.object({
   mode: z
     .enum(["run", "node"])
     .describe(
-      "Use node before and after each step. Use run exactly once when the whole workflow finishes."
+      "Use node before and after each node. Use run exactly once when the whole workflow finishes."
     ),
   workflow_name: z
     .string()

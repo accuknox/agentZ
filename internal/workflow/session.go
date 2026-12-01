@@ -3,9 +3,17 @@ package workflow
 import (
 	"context"
 	"fmt"
+	"time"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 )
+
+// MessageID names an OpenCode message created at at. OpenCode orders
+// messages by id: the prefix holds the time, the suffix tells apart messages
+// of the same millisecond.
+func MessageID(at time.Time, suffix string) string {
+	return fmt.Sprintf("msg_%012x%s", (at.UnixMilli()<<12)&0xffffffffffff, suffix)
+}
 
 // SessionJobs lists the unconsumed background jobs of a session and its
 // descendants, only those with status if it is given.

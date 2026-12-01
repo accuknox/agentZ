@@ -818,11 +818,7 @@ func buildPromptRequest(run *agentzv1alpha1.WorkflowRun) (gatewayapi.SessionProm
 	}
 	body.Text = prompt.String()
 	// OpenCode orders messages by id; the run's creation precedes its execution.
-	id := fmt.Sprintf(
-		"msg_%012x%s",
-		(run.CreationTimestamp.UnixMilli()<<12)&0xffffffffffff,
-		strings.ReplaceAll(string(run.UID), "-", ""),
-	)
+	id := workflow.MessageID(run.CreationTimestamp.Time, strings.ReplaceAll(string(run.UID), "-", ""))
 	body.Id = &id
 	return body, nil
 }

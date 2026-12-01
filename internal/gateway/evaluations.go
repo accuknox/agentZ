@@ -1173,9 +1173,7 @@ func (s *Service) judgeEvaluation(ctx context.Context, namespace string, evaluat
 	}
 
 	for attempt := range 2 {
-		messageID := fmt.Sprintf(
-			"msg_%012x%s", (time.Now().UnixMilli()<<12)&0xffffffffffff, rand.Text()[:14],
-		)
+		messageID := inputworkflow.MessageID(time.Now(), rand.Text()[:14])
 		response, err := upstream.SessionPromptWithResponse(ctx, agent, sessionID, gatewayapi.SessionPromptJSONRequestBody{
 			Id:   &messageID,
 			Text: prompt.String(),

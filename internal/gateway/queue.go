@@ -21,6 +21,7 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	inputworkflow "github.com/accuknox/agentz/internal/workflow"
 )
 
 // chatInputAccess resolves the target on every admission, including worker
@@ -850,11 +851,7 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 	}
 	// Match OpenCode's ascending id prefix, but allocate at admission, since a
 	// follow-up may have waited while later steers were submitted.
-	row.MessageID = fmt.Sprintf(
-		"msg_%012x%s",
-		(time.Now().UnixMilli()<<12)&0xffffffffffff,
-		rand.Text()[:14],
-	)
+	row.MessageID = inputworkflow.MessageID(time.Now(), rand.Text()[:14])
 	row.State = string(gatewayapi.ChatInputStateSending)
 	row, err = s.saveChatInput(ctx, row)
 	if err != nil {

@@ -217,21 +217,20 @@ export const resolveOrganizationSlug = cache(async (slug: string) => {
         )
       )
       .limit(1)
-    if (membership?.disabledAt) {
+    // Without a membership an organization reads as missing, so a slug never
+    // reveals that it exists.
+    if (!membership) {
+      return { kind: "not-found" as const }
+    }
+    if (membership.disabledAt) {
       return {
         kind: "disabled" as const,
         organizationSession,
       }
     }
-    if (membership) {
-      return {
-        kind: "zero-access" as const,
-        organization: { ...organization, superadmin: false },
-        organizationSession,
-      }
-    }
     return {
-      kind: "forbidden" as const,
+      kind: "zero-access" as const,
+      organization: { ...organization, superadmin: false },
       organizationSession,
     }
   }

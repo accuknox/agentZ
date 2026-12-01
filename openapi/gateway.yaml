@@ -11878,20 +11878,47 @@ components:
       - model
       type: object
     OpencodeJob.Info:
-      discriminator:
-        mapping:
-          codemode: '#/components/schemas/OpencodeJob.CodeMode'
-          image: '#/components/schemas/OpencodeJob.Image'
-          shell: '#/components/schemas/OpencodeJob.Shell'
-          subagent: '#/components/schemas/OpencodeJob.Subagent'
-          video: '#/components/schemas/OpencodeJob.Video'
-        propertyName: kind
-      oneOf:
-      - $ref: '#/components/schemas/OpencodeJob.Shell'
-      - $ref: '#/components/schemas/OpencodeJob.Subagent'
-      - $ref: '#/components/schemas/OpencodeJob.Image'
-      - $ref: '#/components/schemas/OpencodeJob.Video'
-      - $ref: '#/components/schemas/OpencodeJob.CodeMode'
+      additionalProperties: false
+      properties:
+        agent:
+          type: string
+        childSessionID:
+          $ref: '#/components/schemas/OpencodeSession.ID'
+        command:
+          type: string
+        description:
+          type: string
+        id:
+          type: string
+        kind:
+          enum:
+          - shell
+          - subagent
+          - image
+          - video
+          - codemode
+          type: string
+        model:
+          type: string
+        path:
+          type: string
+        sessionID:
+          $ref: '#/components/schemas/OpencodeSession.ID'
+        shellID:
+          type: string
+        status:
+          $ref: '#/components/schemas/OpencodeJob.Status'
+        time:
+          $ref: '#/components/schemas/OpencodeJob.Time'
+        title:
+          type: string
+      required:
+      - id
+      - kind
+      - sessionID
+      - status
+      - time
+      type: object
     OpencodeJob.Kind:
       enum:
       - shell
@@ -31821,19 +31848,19 @@ paths:
         name: kind
         required: false
         schema:
-          type: string
+          $ref: '#/components/schemas/OpencodeJob.Kind'
       - description: Filter by job status (running, completed, error, or cancelled).
         in: query
         name: status
         required: false
         schema:
-          type: string
+          $ref: '#/components/schemas/OpencodeJob.Status'
       - description: When sessionID is set, also include background jobs owned by child and nested subagent sessions.
         in: query
         name: descendants
         required: false
         schema:
-          type: string
+          type: boolean
       responses:
         "200":
           content:

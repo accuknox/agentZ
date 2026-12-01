@@ -38,7 +38,7 @@ type v2Agent struct {
 	listStatus  int
 	interrupted []string
 	removed     []string
-	jobs        map[string]gatewayapi.OpencodeJobSubagent
+	jobs        map[string]gatewayapi.OpencodeJobInfo
 	inbox       int
 	cancelled   []string
 
@@ -125,14 +125,10 @@ func (a *v2Agent) ExperimentalJobListWithResponse(_ context.Context, _ string, p
 		Data []gatewayapi.OpencodeJobInfo `json:"data"`
 	}{Data: []gatewayapi.OpencodeJobInfo{}}
 	for _, job := range a.jobs {
-		if params.Status != nil && string(job.Status) != *params.Status {
+		if params.Status != nil && job.Status != *params.Status {
 			continue
 		}
-		var info gatewayapi.OpencodeJobInfo
-		if err := info.FromOpencodeJobSubagent(job); err != nil {
-			return nil, err
-		}
-		response.JSON200.Data = append(response.JSON200.Data, info)
+		response.JSON200.Data = append(response.JSON200.Data, job)
 	}
 	return response, nil
 }
@@ -197,7 +193,7 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 		admitted: map[string]string{},
 		active:   map[string]bool{},
 		outcomes: map[string]gatewayapi.OpencodeSessionMessageIdle{},
-		jobs:     map[string]gatewayapi.OpencodeJobSubagent{},
+		jobs:     map[string]gatewayapi.OpencodeJobInfo{},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
 		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}, &corev1.Pod{}).Build()
@@ -239,8 +235,8 @@ func (h *harness) start() *agentzv1alpha1.WorkflowRun {
 }
 
 func (h *harness) subagent(status gatewayapi.OpencodeJobStatus) {
-	h.agent.jobs["job_child"] = gatewayapi.OpencodeJobSubagent{
-		Id: "job_child", Kind: "subagent", Status: status, SessionID: *h.agent.created[0].Id, ChildSessionID: "ses_child",
+	h.agent.jobs["job_child"] = gatewayapi.OpencodeJobInfo{
+		Id: "job_child", Kind: "subagent", Status: status, SessionID: *h.agent.created[0].Id, ChildSessionID: new("ses_child"),
 	}
 }
 

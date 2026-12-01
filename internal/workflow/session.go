@@ -7,23 +7,27 @@ import (
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 )
 
+// SessionJobs lists the unconsumed background jobs of a session and its
+// descendants, only those with status if it is given.
+func SessionJobs(ctx context.Context, opencode gatewayapi.ClientWithResponsesInterface, agent, session string, status *gatewayapi.OpencodeJobStatus, editors ...gatewayapi.RequestEditorFn) ([]gatewayapi.OpencodeJobInfo, error) {
+	params := &gatewayapi.ExperimentalJobListParams{SessionID: &session, Status: status, Descendants: new(true)}
+	jobs, err := opencode.ExperimentalJobListWithResponse(ctx, agent, params, editors...)
+	if err != nil {
+		return nil, fmt.Errorf("list background jobs: %w", err)
+	}
+	if jobs.JSON200 == nil {
+		return nil, fmt.Errorf("list background jobs returned status %d", jobs.StatusCode())
+	}
+	return jobs.JSON200.Data, nil
+}
+
 // SessionSettled reports whether an OpenCode session and the background work
 // it started have finished. Work moves from a job to the session's inbox to
 // its execution, so reading them in that order cannot miss work in flight.
 func SessionSettled(ctx context.Context, opencode gatewayapi.ClientWithResponsesInterface, agent, session string, editors ...gatewayapi.RequestEditorFn) (bool, error) {
-	jobs, err := opencode.ExperimentalJobListWithResponse(
-		ctx, agent,
-		&gatewayapi.ExperimentalJobListParams{SessionID: &session, Descendants: new("true")},
-		editors...,
-	)
-	if err != nil {
-		return false, fmt.Errorf("list background jobs: %w", err)
-	}
-	if jobs.JSON200 == nil {
-		return false, fmt.Errorf("list background jobs returned status %d", jobs.StatusCode())
-	}
-	if len(jobs.JSON200.Data) > 0 {
-		return false, nil
+	jobs, err := SessionJobs(ctx, opencode, agent, session, nil, editors...)
+	if err != nil || len(jobs) > 0 {
+		return false, err
 	}
 	inbox, err := opencode.SessionInboxListWithResponse(ctx, agent, session, editors...)
 	if err != nil {

@@ -725,36 +725,19 @@ func (r *Reconciler) abortRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	// Interrupting an idle session leaves the background work it started
 	// running. A cancelled job can wake the session again, so retries
 	// interrupt until the session settles.
-	jobs, err := r.sessionJobs(ctx, run, new(string(gatewayapi.OpencodeJobStatusRunning)))
+	editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
+	running := gatewayapi.OpencodeJobStatusRunning
+	jobs, err := workflow.SessionJobs(ctx, r.GatewayClient, run.Spec.AgentName, run.Status.SessionID, &running, editor)
 	if err != nil {
 		return err
 	}
 	for _, job := range jobs {
-		value, err := job.ValueByDiscriminator()
+		cancelled, err := r.GatewayClient.ExperimentalJobCancelWithResponse(ctx, run.Spec.AgentName, job.Id, editor)
 		if err != nil {
-			return fmt.Errorf("decode background job: %w", err)
-		}
-		var id string
-		switch job := value.(type) {
-		case gatewayapi.OpencodeJobSubagent:
-			id = job.Id
-		case gatewayapi.OpencodeJobShell:
-			id = job.Id
-		case gatewayapi.OpencodeJobCodeMode:
-			id = job.Id
-		case gatewayapi.OpencodeJobImage:
-			id = job.Id
-		case gatewayapi.OpencodeJobVideo:
-			id = job.Id
-		}
-		cancelled, err := r.GatewayClient.ExperimentalJobCancelWithResponse(
-			ctx, run.Spec.AgentName, id, gwreq.RequestEditor(r.TokenPath, run.Namespace),
-		)
-		if err != nil {
-			return fmt.Errorf("cancel background job %s: %w", id, err)
+			return fmt.Errorf("cancel background job %s: %w", job.Id, err)
 		}
 		if cancelled.StatusCode() >= http.StatusBadRequest && cancelled.StatusCode() != http.StatusNotFound {
-			return fmt.Errorf("cancel background job %s returned status %d", id, cancelled.StatusCode())
+			return fmt.Errorf("cancel background job %s returned status %d", job.Id, cancelled.StatusCode())
 		}
 	}
 	settled, err := r.sessionSettled(ctx, run)
@@ -888,24 +871,6 @@ func (r *Reconciler) sessionSettled(ctx context.Context, run *agentzv1alpha1.Wor
 		ctx, r.GatewayClient, run.Spec.AgentName, run.Status.SessionID,
 		gwreq.RequestEditor(r.TokenPath, run.Namespace),
 	)
-}
-
-// sessionJobs lists unconsumed background jobs of the session and its
-// descendants, optionally only those with status.
-func (r *Reconciler) sessionJobs(ctx context.Context, run *agentzv1alpha1.WorkflowRun, status *string) ([]gatewayapi.OpencodeJobInfo, error) {
-	resp, err := r.GatewayClient.ExperimentalJobListWithResponse(
-		ctx,
-		run.Spec.AgentName,
-		&gatewayapi.ExperimentalJobListParams{SessionID: &run.Status.SessionID, Status: status, Descendants: new("true")},
-		gwreq.RequestEditor(r.TokenPath, run.Namespace),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("list background jobs: %w", err)
-	}
-	if resp.JSON200 == nil {
-		return nil, fmt.Errorf("list background jobs returned status %d", resp.StatusCode())
-	}
-	return resp.JSON200.Data, nil
 }
 
 // sessionOutcome returns how the session's latest execution ended, or nil

@@ -861,6 +861,11 @@ func rewritePrimitiveUnion(node map[string]any) {
 
 		delete(node, key)
 		node["type"] = primitiveType
+		// OpenCode parses boolean query parameters from these strings.
+		enum, _ := items[0].(map[string]any)["enum"].([]any)
+		if len(items) == 1 && slices.Equal(enum, []any{"true", "false"}) {
+			node["type"] = "boolean"
+		}
 	}
 }
 
@@ -924,6 +929,9 @@ func applyOAPICodegenFixups(doc map[string]any) error {
 			}
 		}
 	}
+	// Callers read a background job's id and status whatever its kind.
+	job := schemas["Job.Info"].(map[string]any)
+	flattenUnion(job, unionMembers(job), schemas)
 	fixSchemas(doc, schemas)
 	return nil
 }
@@ -944,7 +952,12 @@ func fixSchemas(value any, schemas map[string]any) {
 					resolved[i] = schemas[strings.TrimPrefix(ref, "#/components/schemas/")]
 				}
 			}
-			if primitive, ok := samePrimitiveUnion(resolved); ok {
+			_, enumerated := resolved[0].(map[string]any)["enum"]
+			if len(variants) == 1 && enumerated {
+				// Keep the enum a lone member names.
+				delete(node, "anyOf")
+				maps.Copy(node, variants[0].(map[string]any))
+			} else if primitive, ok := samePrimitiveUnion(resolved); ok {
 				delete(node, "anyOf")
 				node["type"] = primitive
 			} else if field, mapping, ok := discriminator(variants, schemas); ok {

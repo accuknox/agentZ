@@ -10988,18 +10988,20 @@ components:
       - Evaluation
       - Manual
 
-    WorkflowRunStepCounts:
+    WorkflowRunStageCounts:
       type: object
       additionalProperties: false
       description: >
-        Step progress. Until a run has orchestrated steps, each workflow node
-        the run reached counts as one step; skipped nodes are not counted.
+        Progress through the stages of the workflow the run executes. total
+        counts every stage of that workflow; the others count stages by the
+        phase the agent reported.
       properties:
         total: {type: integer, format: int32, minimum: 0}
         running: {type: integer, format: int32, minimum: 0}
         succeeded: {type: integer, format: int32, minimum: 0}
         failed: {type: integer, format: int32, minimum: 0}
-      required: [total, running, succeeded, failed]
+        skipped: {type: integer, format: int32, minimum: 0}
+      required: [total, running, succeeded, failed, skipped]
 
     WorkflowRunSummary:
       type: object
@@ -11015,8 +11017,8 @@ components:
           $ref: '#/components/schemas/WorkflowScheduleName'
         webhook_api_key_id:
           $ref: '#/components/schemas/APIKeyID'
-        step_counts:
-          $ref: '#/components/schemas/WorkflowRunStepCounts'
+        stage_counts:
+          $ref: '#/components/schemas/WorkflowRunStageCounts'
         timeout_seconds:
           type: integer
           format: int32
@@ -11045,7 +11047,7 @@ components:
       - name
       - workflow_name
       - trigger_type
-      - step_counts
+      - stage_counts
       - timeout_seconds
       - status
       - reason
@@ -11068,8 +11070,8 @@ components:
           $ref: '#/components/schemas/WorkflowScheduleName'
         webhook_api_key_id:
           $ref: '#/components/schemas/APIKeyID'
-        step_counts:
-          $ref: '#/components/schemas/WorkflowRunStepCounts'
+        stage_counts:
+          $ref: '#/components/schemas/WorkflowRunStageCounts'
         inputs:
           $ref: '#/components/schemas/JSONValue'
         timeout_seconds:
@@ -11109,7 +11111,7 @@ components:
       - agent_name
       - workflow_name
       - trigger_type
-      - step_counts
+      - stage_counts
       - inputs
       - timeout_seconds
       - status

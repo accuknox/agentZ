@@ -14,7 +14,9 @@ import { cn } from "@/lib/utils"
 export const metadata: Metadata = { title: "Graph" }
 
 const graphLayout = "flex min-h-0 flex-1 flex-col md:flex-row"
-const asideLayout = "max-h-56 shrink-0 overflow-y-auto border-t md:max-h-none md:w-80 md:border-r"
+// Size containment keeps a long input list scrolling inside the aside instead of stretching the canvas past the screen.
+const asideLayout =
+  "max-h-56 shrink-0 overflow-y-auto border-t md:max-h-none md:w-80 md:border-r md:[contain:size]"
 
 type Props =
   PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/workflows/[agentName]/[workflowName]">

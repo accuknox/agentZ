@@ -23,7 +23,7 @@ export function RelativeDateTime({ value, exact = false, className }: RelativeDa
   const date = dayjs(value)
   const exactLabel = date.tz(dayjs.tz.guess()).format("LLLL z")
   const age = now - date.valueOf()
-  const relativeLabel = age < 60_000 ? "just now" : date.from(now)
+  const relativeLabel = Math.abs(age) < 60_000 ? "just now" : date.from(now)
   const timestamp = (
     <time
       className={cn("text-muted-foreground tabular-nums", className)}

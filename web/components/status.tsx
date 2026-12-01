@@ -184,6 +184,13 @@ export const statuses = {
     failing: { status: "failed", label: "Needs attention" },
     paused: { status: "canceled", label: "Paused" },
   },
+  schedule: {
+    paused: {
+      status: "canceled",
+      label: "Paused",
+      hint: "A paused schedule starts no runs on its own. Run still starts one now.",
+    },
+  },
   apiKey: {
     active: { status: "succeeded", label: "Active" },
     disabled: { status: "canceled", label: "Disabled" },

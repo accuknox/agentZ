@@ -165,6 +165,11 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
+	stages, err := workflow.RunStages(ctx, s.db, run)
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusInternalServerError, "internal_error", "streaming is unavailable", nil))
@@ -207,7 +212,7 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 			sent[key] = string(raw)
 			return true
 		}
-		details := []gatewayapi.WorkflowRunDetail{workflow.RunDetail(run)}
+		details := []gatewayapi.WorkflowRunDetail{workflow.RunDetail(run, stages)}
 		if err := s.resolveCanceledBy(ctx, details); err != nil {
 			return err
 		}
@@ -238,7 +243,7 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 		return nil
 	}
 
-	err := write()
+	err = write()
 	for err == nil {
 		select {
 		case <-ctx.Done():

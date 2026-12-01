@@ -167,6 +167,12 @@ WHERE tenant_namespace = sqlc.arg(tenant_namespace)
   AND workflow_name = sqlc.arg(workflow_name)
 ORDER BY ordinal ASC, node_name ASC;
 
+-- name: WorkflowStageNames :many
+SELECT agent_name, workflow_name, array_agg(node_name ORDER BY ordinal)::text[] AS node_names
+FROM workflow_nodes
+WHERE tenant_namespace = @tenant_namespace AND agent_name = ANY(@agent_names::text[])
+GROUP BY agent_name, workflow_name;
+
 -- name: WorkflowListPreferredTools :many
 SELECT
   tenant_namespace,

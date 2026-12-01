@@ -54,6 +54,10 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 		}),
 		run("triage-eval", time.Minute, func(run *agentzv1alpha1.WorkflowRun) {
 			run.Labels = map[string]string{agentzv1alpha1.WorkflowRunLabelEvaluation: "evaluation-1"}
+			run.Spec.Definition = &apiextensionsv1.JSON{Raw: []byte(`{"nodes":[{"name":"fetch"},{"name":"report"}]}`)}
+			run.Status.Nodes = []agentzv1alpha1.WorkflowRunNodeStatus{
+				{Name: "fetch", Phase: agentzv1alpha1.WorkflowRunNodePhaseSucceeded},
+			}
 		}),
 		run("triage-manual", 30*time.Second, func(*agentzv1alpha1.WorkflowRun) {}),
 		run("other-workflow", 0, func(run *agentzv1alpha1.WorkflowRun) {
@@ -61,9 +65,10 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 		}),
 	).Build()
 
+	stages := Stages{{AgentName: "agent", WorkflowName: "triage"}: {"fetch", "branch", "report", "notify"}}
 	list := func(params gatewayapi.ListWorkflowRunsParams) []gatewayapi.WorkflowRunSummary {
 		t.Helper()
-		items, _, err := ListRuns(context.Background(), k8s, "tenant", "agent", "triage", params, 50, 0, nil)
+		items, _, err := ListRuns(context.Background(), k8s, "tenant", "agent", "triage", params, 50, 0, nil, stages)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -93,11 +98,15 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 	if hook := all[2]; hook.WebhookApiKeyId == nil || *hook.WebhookApiKeyId != "key-1" {
 		t.Fatalf("webhook run key = %v, want key-1", hook.WebhookApiKeyId)
 	}
-	if counts := all[3].StepCounts; counts != (gatewayapi.WorkflowRunStepCounts{Total: 2, Succeeded: 1, Failed: 1}) {
-		t.Fatalf("scheduled step counts = %+v", counts)
-	}
-	if counts := all[2].StepCounts; counts != (gatewayapi.WorkflowRunStepCounts{Total: 1, Running: 1}) {
-		t.Fatalf("webhook step counts = %+v", counts)
+	for i, want := range []gatewayapi.WorkflowRunStageCounts{
+		{Total: 4},
+		{Total: 2, Succeeded: 1},
+		{Total: 4, Running: 1},
+		{Total: 4, Succeeded: 1, Failed: 1, Skipped: 1},
+	} {
+		if got := all[i].StageCounts; got != want {
+			t.Errorf("%s stage counts = %+v, want %+v", all[i].Name, got, want)
+		}
 	}
 
 	for trigger, name := range map[gatewayapi.WorkflowRunTriggerType]string{
@@ -138,7 +147,7 @@ func TestLatestRunsPicksNewestVisibleRunPerWorkflow(t *testing.T) {
 	runs, err := LatestRuns(context.Background(), k8s, "tenant", map[string]map[string]int64{
 		"a": {"chat": 2},
 		"b": {},
-	})
+	}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -231,7 +240,7 @@ func TestCancelRun(t *testing.T) {
 	if err := k8s.Get(ctx, types.NamespacedName{Namespace: "tenant", Name: "active"}, canceled); err != nil {
 		t.Fatal(err)
 	}
-	detail := RunDetail(canceled)
+	detail := RunDetail(canceled, nil)
 	if detail.Status != gatewayapi.WorkflowRunStatusCanceled ||
 		detail.Reason != gatewayapi.WorkflowRunReasonCanceled ||
 		detail.Message != "Canceled by Ada" ||
@@ -292,7 +301,7 @@ func TestPatchRunNodeStatusSkipped(t *testing.T) {
 	if err := k8s.Get(ctx, types.NamespacedName{Namespace: "tenant", Name: "triage-1"}, current); err != nil {
 		t.Fatal(err)
 	}
-	detail := RunDetail(current)
+	detail := RunDetail(current, nil)
 	phases := make([]string, 0, len(detail.NodeStatuses))
 	for _, node := range detail.NodeStatuses {
 		phases = append(phases, node.Name+":"+string(node.Phase))
@@ -300,8 +309,8 @@ func TestPatchRunNodeStatusSkipped(t *testing.T) {
 	if got, want := strings.Join(phases, " "), "classify:Succeeded escalate:Skipped reply:Running"; got != want {
 		t.Fatalf("nodes = %s, want %s", got, want)
 	}
-	if detail.StepCounts != (gatewayapi.WorkflowRunStepCounts{Total: 2, Running: 1, Succeeded: 1}) {
-		t.Fatalf("step counts = %+v", detail.StepCounts)
+	if detail.StageCounts != (gatewayapi.WorkflowRunStageCounts{Total: 3, Running: 1, Succeeded: 1, Skipped: 1}) {
+		t.Fatalf("stage counts = %+v", detail.StageCounts)
 	}
 }
 
@@ -317,7 +326,7 @@ func TestRetriedDirectRunReturnsFirstRun(t *testing.T) {
 	).Build()
 	start := func(key, inputs string) string {
 		t.Helper()
-		run, err := CreateDirectRun(t.Context(), k8s, "tenant", "agent", "triage", []byte(inputs), 3600, "", key)
+		run, err := CreateDirectRun(t.Context(), k8s, "tenant", "agent", "triage", []byte(inputs), 3600, "", key, nil)
 		if err != nil {
 			t.Fatal(err)
 		}

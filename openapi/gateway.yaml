@@ -23956,13 +23956,13 @@ components:
           $ref: '#/components/schemas/WorkflowScheduleName'
         session_id:
           type: string
+        stage_counts:
+          $ref: '#/components/schemas/WorkflowRunStageCounts'
         started_at:
           format: date-time
           type: string
         status:
           $ref: '#/components/schemas/WorkflowRunStatus'
-        step_counts:
-          $ref: '#/components/schemas/WorkflowRunStepCounts'
         timeout_seconds:
           format: int32
           maximum: 604800
@@ -23979,7 +23979,7 @@ components:
       - agent_name
       - workflow_name
       - trigger_type
-      - step_counts
+      - stage_counts
       - inputs
       - timeout_seconds
       - status
@@ -24055,32 +24055,20 @@ components:
       - WorkflowRunReasonCanceled
       - WorkflowRunReasonTimedOut
       - WorkflowRunReasonGatewayError
-    WorkflowRunStatus:
-      enum:
-      - Pending
-      - Running
-      - Succeeded
-      - Failed
-      - Canceled
-      - Unacked
-      type: string
-      x-enum-varnames:
-      - WorkflowRunStatusPending
-      - WorkflowRunStatusRunning
-      - WorkflowRunStatusSucceeded
-      - WorkflowRunStatusFailed
-      - WorkflowRunStatusCanceled
-      - WorkflowRunStatusUnacked
-    WorkflowRunStepCounts:
+    WorkflowRunStageCounts:
       additionalProperties: false
       description: |
-        Step progress. Until a run has orchestrated steps, each workflow node the run reached counts as one step; skipped nodes are not counted.
+        Progress through the stages of the workflow the run executes. total counts every stage of that workflow; the others count stages by the phase the agent reported.
       properties:
         failed:
           format: int32
           minimum: 0
           type: integer
         running:
+          format: int32
+          minimum: 0
+          type: integer
+        skipped:
           format: int32
           minimum: 0
           type: integer
@@ -24097,7 +24085,24 @@ components:
       - running
       - succeeded
       - failed
+      - skipped
       type: object
+    WorkflowRunStatus:
+      enum:
+      - Pending
+      - Running
+      - Succeeded
+      - Failed
+      - Canceled
+      - Unacked
+      type: string
+      x-enum-varnames:
+      - WorkflowRunStatusPending
+      - WorkflowRunStatusRunning
+      - WorkflowRunStatusSucceeded
+      - WorkflowRunStatusFailed
+      - WorkflowRunStatusCanceled
+      - WorkflowRunStatusUnacked
     WorkflowRunSummary:
       additionalProperties: false
       properties:
@@ -24119,13 +24124,13 @@ components:
           $ref: '#/components/schemas/WorkflowRunReason'
         schedule_name:
           $ref: '#/components/schemas/WorkflowScheduleName'
+        stage_counts:
+          $ref: '#/components/schemas/WorkflowRunStageCounts'
         started_at:
           format: date-time
           type: string
         status:
           $ref: '#/components/schemas/WorkflowRunStatus'
-        step_counts:
-          $ref: '#/components/schemas/WorkflowRunStepCounts'
         timeout_seconds:
           format: int32
           maximum: 604800
@@ -24141,7 +24146,7 @@ components:
       - name
       - workflow_name
       - trigger_type
-      - step_counts
+      - stage_counts
       - timeout_seconds
       - status
       - reason

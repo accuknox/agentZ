@@ -241,11 +241,11 @@ export function RunsTable({
         id: "stages",
         header: "Stages",
         cell: ({ row }) => {
-          const { total, succeeded, failed } = row.original.step_counts
+          const { total, succeeded, skipped, failed } = row.original.stage_counts
           if (!total) return <span className="text-muted-foreground">—</span>
           return (
             <span className="tabular-nums">
-              {succeeded}/{total}
+              {succeeded + skipped}/{total}
               {failed ? <span className="ml-1.5 text-destructive">{failed} failed</span> : null}
             </span>
           )

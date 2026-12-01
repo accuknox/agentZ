@@ -351,6 +351,11 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 		return
 	}
 
+	stages, err := workflow.SavedStages(r.Context(), s.db, ns, agentName)
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
 	resp, err := workflow.CreateDirectRun(
 		r.Context(),
 		s.k8sClient,
@@ -361,6 +366,7 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 		timeoutSeconds,
 		apiKeyID,
 		key,
+		stages,
 	)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("start workflow run", err))
@@ -484,6 +490,11 @@ func (s *Service) ListWorkflowRuns(w http.ResponseWriter, r *http.Request, agtNa
 		apiutil.WriteError(w, r, mapGatewayStoreError("list workflow destinations", err))
 		return
 	}
+	stages, err := workflow.SavedStages(r.Context(), s.db, ns, agentName)
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
 	items, nextOffset, err := workflow.ListRuns(
 		r.Context(),
 		s.k8sClient,
@@ -494,6 +505,7 @@ func (s *Service) ListWorkflowRuns(w http.ResponseWriter, r *http.Request, agtNa
 		limit,
 		offset,
 		destinations,
+		stages,
 	)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("list workflow runs", err))
@@ -594,6 +606,10 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 		if err != nil {
 			return false
 		}
+		stages, err := workflow.SavedStages(r.Context(), s.db, ns, agentName)
+		if err != nil {
+			return false
+		}
 		items := make([]gatewayapi.WorkflowRunDetail, 0, max(1, len(runFilter)))
 		if len(runFilter) == 0 {
 			listedItems, _, err := workflow.ListRuns(
@@ -606,6 +622,7 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 				200,
 				0,
 				destinations,
+				stages,
 			)
 			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
 				return false
@@ -619,7 +636,7 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 				if err != nil {
 					return false
 				}
-				items = append(items, workflow.RunDetail(run))
+				items = append(items, workflow.RunDetail(run, stages))
 			}
 		}
 
@@ -629,7 +646,7 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 				continue
 			}
 
-			items = append(items, workflow.RunDetail(run))
+			items = append(items, workflow.RunDetail(run, stages))
 		}
 		if err := s.resolveCanceledBy(r.Context(), items); err != nil {
 			apiutil.RecordRequestError(w, "internal_error", err)
@@ -740,7 +757,12 @@ func (s *Service) GetWorkflowRun(w http.ResponseWriter, r *http.Request, agtName
 		return
 	}
 
-	details := []gatewayapi.WorkflowRunDetail{workflow.RunDetail(run)}
+	stages, err := workflow.RunStages(r.Context(), s.db, run)
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	details := []gatewayapi.WorkflowRunDetail{workflow.RunDetail(run, stages)}
 	if err := s.resolveCanceledBy(r.Context(), details); err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return

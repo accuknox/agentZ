@@ -285,7 +285,12 @@ func (s *Service) ListWorkspaceWorkflows(w http.ResponseWriter, r *http.Request)
 	for _, row := range rows {
 		destinations[row.AgentName][row.SessionID] = row.Generation
 	}
-	runs, err := workflowstore.LatestRuns(r.Context(), s.k8sClient, access.namespace, destinations)
+	stages, err := workflowstore.SavedStages(r.Context(), s.db, access.namespace, agentNames...)
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	runs, err := workflowstore.LatestRuns(r.Context(), s.k8sClient, access.namespace, destinations, stages)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("list workflow runs", err))
 		return

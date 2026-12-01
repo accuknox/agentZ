@@ -984,3 +984,41 @@ func (q *Queries) WorkflowSetLock(ctx context.Context, arg WorkflowSetLockParams
 	)
 	return err
 }
+
+const workflowStageNames = `-- name: WorkflowStageNames :many
+SELECT agent_name, workflow_name, array_agg(node_name ORDER BY ordinal)::text[] AS node_names
+FROM workflow_nodes
+WHERE tenant_namespace = $1 AND agent_name = ANY($2::text[])
+GROUP BY agent_name, workflow_name
+`
+
+type WorkflowStageNamesParams struct {
+	TenantNamespace string   `json:"tenant_namespace"`
+	AgentNames      []string `json:"agent_names"`
+}
+
+type WorkflowStageNamesRow struct {
+	AgentName    string   `json:"agent_name"`
+	WorkflowName string   `json:"workflow_name"`
+	NodeNames    []string `json:"node_names"`
+}
+
+func (q *Queries) WorkflowStageNames(ctx context.Context, arg WorkflowStageNamesParams) ([]WorkflowStageNamesRow, error) {
+	rows, err := q.db.Query(ctx, workflowStageNames, arg.TenantNamespace, arg.AgentNames)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []WorkflowStageNamesRow{}
+	for rows.Next() {
+		var i WorkflowStageNamesRow
+		if err := rows.Scan(&i.AgentName, &i.WorkflowName, &i.NodeNames); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}

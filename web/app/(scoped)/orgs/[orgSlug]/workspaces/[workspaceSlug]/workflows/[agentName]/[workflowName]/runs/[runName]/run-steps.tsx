@@ -208,15 +208,49 @@ function Stage({
 const entrance =
   "duration-180 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1"
 
-// Bars place time since their batch began on a log scale that ends at the run's
-// timeout. The scale never changes, so nothing rescales: finished bars stay put
-// and live ones only grow, slowing as they near the end.
-const scaleStart = 10_000
+// Bars place time since their batch's first step started on a log scale that
+// ends at the run's timeout. The scale never changes, so nothing rescales:
+// finished bars stay put and live ones only grow, slowing as they near the end.
+const scaleStart = 30_000
+// Hundredths of a percent survive the browser's CSS serialisation, so server and client agree.
 const position = (elapsed: number, horizon: number) =>
   Math.min(
     100,
-    (100 * Math.log1p(Math.max(0, elapsed) / scaleStart)) / Math.log1p(horizon / scaleStart)
+    Math.round(
+      (10_000 * Math.log1p(Math.max(0, elapsed) / scaleStart)) / Math.log1p(horizon / scaleStart)
+    ) / 100
   )
+
+const tickSeconds = [30, 60, 300, 900, 3600, 3 * 3600, 6 * 3600, 86_400]
+const compact = (seconds: number) => formatDurationSeconds(seconds).replace(/ 0[ms]$/, "")
+
+/** Ruler labels the batch's time scale under its bars, from its start to the run's timeout. */
+function Ruler({ timeoutSeconds }: { timeoutSeconds: number }) {
+  const horizon = timeoutSeconds * 1000
+  // Ticks keep clear of each other and of the labels at either end.
+  const ticks: { label: string; at: number }[] = []
+  for (const seconds of tickSeconds) {
+    const at = position(seconds * 1000, horizon)
+    if (at - (ticks.at(-1)?.at ?? 0) >= 9 && at <= 90) ticks.push({ label: compact(seconds), at })
+  }
+  return (
+    <div
+      aria-hidden
+      className={cn(rowGrid, "h-5 [content-visibility:visible] max-md:hidden")}
+      title={`Time since the batch's first step started, on a scale that ends at the run's ${compact(timeoutSeconds)} timeout`}
+    >
+      <span className="relative col-start-5 h-full text-[10px] leading-5 text-muted-foreground/80 tabular-nums">
+        <span className="absolute left-0">0</span>
+        {ticks.map(({ label, at }) => (
+          <span key={label} className="absolute -translate-x-1/2" style={{ left: `${at}%` }}>
+            {label}
+          </span>
+        ))}
+        <span className="absolute right-0">{compact(timeoutSeconds)}</span>
+      </span>
+    </div>
+  )
+}
 
 const reportDelay = 30_000
 
@@ -234,7 +268,13 @@ function Batch({
 }: SpineProps & { batch: BatchView }) {
   const outstanding = batch.queued + batch.running > 0
   const now = useNow(outstanding)
-  const origin = Date.parse(batch.batch.created_at)
+  // Time before the first step starts is the batch waiting to be scheduled, not
+  // its steps queueing behind each other, so it stays off the scale.
+  const origin = Math.min(
+    ...batch.rows
+      .flatMap((row) => (row.type === "step" ? [row.step] : row.steps))
+      .flatMap((step) => (step.started_at ? [Date.parse(step.started_at)] : []))
+  )
   const at = (time: number) => position(time - origin, timeoutSeconds * 1000)
   // Live bar ends read --now, so the shared clock re-renders the batch, never its rows.
   const style: React.CSSProperties & { "--now": number } = { "--now": at(now) }
@@ -275,6 +315,7 @@ function Batch({
           )}
         </span>
       </div>
+      <Ruler timeoutSeconds={timeoutSeconds} />
       <div className="divide-y divide-border/60 border-y border-border/60" style={style}>
         {batch.rows.flatMap((row) => {
           if (row.type === "step") return [line(row.step)]
@@ -547,7 +588,6 @@ function DurationBar({
 }) {
   const times = (pick: (step: RunStep) => string | undefined) =>
     steps.flatMap((step) => pick(step) ?? []).map(Date.parse)
-  const created = at(Math.min(...times((step) => step.created_at)))
   const starts = times((step) => step.started_at)
   const started = starts.length ? at(Math.min(...starts)) : undefined
   const live = !steps.every(finished)
@@ -556,31 +596,38 @@ function DurationBar({
   const [seenUntil, setSeenUntil] = React.useState(0)
   React.useEffect(() => (live ? () => setSeenUntil(Date.now()) : undefined), [live])
   const reported = Math.max(...times(stepEnd))
-  const end = live ? 100 : at(Math.max(reported, Math.min(seenUntil, reported + reportDelay)))
+  const end = at(Math.max(reported, Math.min(seenUntil, reported + reportDelay)))
+  // Until a step starts, a hairline shows how long it has queued behind the batch's others.
+  const from = started ?? at(Math.min(...times((step) => step.created_at)))
   return (
-    <span
-      aria-hidden
-      className="relative h-1.5 overflow-hidden rounded-full bg-muted [contain:strict] max-md:hidden"
-    >
-      <span
-        className="absolute inset-y-0 bg-[repeating-linear-gradient(135deg,var(--muted-foreground)_0_1.5px,transparent_1.5px_4px)] opacity-50"
-        style={{ left: `${created}%`, right: `${100 - (started ?? end)}%` }}
-      />
-      {started !== undefined ? (
+    <span aria-hidden className="relative h-1.5 [contain:strict] max-md:hidden">
+      {started !== undefined || live || end > from ? (
+        // A bar that moves, as a start replaces the queue's hairline or a group gains an
+        // earlier step, is a new bar, so its growth never eases across the move.
         <span
+          key={`${started === undefined ? "queued" : "bar"}:${from}`}
           className={cn(
-            "absolute inset-y-0 rounded-full",
+            "absolute origin-left",
+            started === undefined
+              ? "inset-y-[2.5px] bg-muted-foreground/35"
+              : "inset-y-0 rounded-full",
+            live && "transition-transform duration-1000 ease-linear motion-reduce:transition-none",
             status === "Running" && "bg-primary",
-            status === "Succeeded" && "bg-foreground/45",
-            status === "Failed" && "bg-destructive",
-            status === "Canceled" && "bg-muted-foreground/40"
+            status === "Succeeded" && "bg-foreground/30",
+            status === "Failed" && "bg-destructive/80",
+            status === "Canceled" && "bg-muted-foreground/25"
           )}
-          style={{ left: `${started}%`, width: `max(1%, ${end - started}%)` }}
+          style={
+            live
+              ? {
+                  left: `${from}%`,
+                  right: 0,
+                  // Grows with the batch's clock, a transform per tick that never re-renders the row.
+                  transform: `scaleX(max(0, (var(--now) - ${from}) / ${Math.max(100 - from, 1)}))`,
+                }
+              : { left: `${from}%`, width: `max(2px, ${end - from}%)` }
+          }
         />
-      ) : null}
-      {live ? (
-        // A curtain the track's colour slides right with the clock, uncovering the live end.
-        <span className="absolute inset-0 translate-x-[calc(var(--now)*1%)] bg-muted transition-transform duration-1000 ease-linear motion-reduce:transition-none" />
       ) : null}
     </span>
   )

@@ -45,6 +45,7 @@ import {
   workflowInputFormDefaults,
   WorkflowInputsFields,
 } from "@/components/blocks/workflow/workflow-inputs-form"
+import { describeCron } from "@/lib/cron"
 import { dayjs } from "@/lib/format"
 import type {
   CreateWorkflowScheduleFormState,
@@ -415,7 +416,9 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
                     aria-required="true"
                     aria-describedby="schedule-cron-error"
                   />
-                  <FieldDescription>Enter a 5-field cron expression.</FieldDescription>
+                  <FieldDescription>
+                    {describeCron(field.value) ?? "Enter a 5-field cron expression."}
+                  </FieldDescription>
                   {fieldState.invalid ? (
                     <FieldError errors={[fieldState.error]} id="schedule-cron-error" />
                   ) : null}

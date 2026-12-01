@@ -1854,10 +1854,10 @@ export const zEvaluationJudgment = z.object({
 export const zWorkflowRunTriggerType = z.enum(["Schedule", "Webhook", "Evaluation", "Manual"])
 
 /**
- * Step progress. Until a run has orchestrated steps, each workflow node the run reached counts as one step; skipped nodes are not counted.
+ * Progress through the stages of the workflow the run executes. total counts every stage of that workflow; the others count stages by the phase the agent reported.
  *
  */
-export const zWorkflowRunStepCounts = z.object({
+export const zWorkflowRunStageCounts = z.object({
   total: z
     .int()
     .gte(0)
@@ -1874,6 +1874,10 @@ export const zWorkflowRunStepCounts = z.object({
     .int()
     .gte(0)
     .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
+  skipped: z
+    .int()
+    .gte(0)
+    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
 })
 
 export const zWorkflowRunSummary = z.object({
@@ -1882,7 +1886,7 @@ export const zWorkflowRunSummary = z.object({
   trigger_type: zWorkflowRunTriggerType,
   schedule_name: zWorkflowScheduleName.optional(),
   webhook_api_key_id: zApiKeyId.optional(),
-  step_counts: zWorkflowRunStepCounts,
+  stage_counts: zWorkflowRunStageCounts,
   timeout_seconds: z.int().gte(1).lte(604800),
   status: zWorkflowRunStatus,
   reason: zWorkflowRunReason,
@@ -2522,7 +2526,7 @@ export const zWorkflowRunDetail = z.object({
   trigger_type: zWorkflowRunTriggerType,
   schedule_name: zWorkflowScheduleName.optional(),
   webhook_api_key_id: zApiKeyId.optional(),
-  step_counts: zWorkflowRunStepCounts,
+  stage_counts: zWorkflowRunStageCounts,
   inputs: zJsonValue,
   timeout_seconds: z.int().gte(1).lte(604800),
   status: zWorkflowRunStatus,

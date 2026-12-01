@@ -787,7 +787,7 @@ func (s *Service) advanceEvaluationRuns(ctx context.Context, job workflowdb.Work
 		if !run.Status.Phase.Terminal() {
 			continue
 		}
-		detail := workflow.RunDetail(&run)
+		detail := workflow.RunDetail(&run, nil)
 		execution.Run = &detail
 		execution.RunReason = new(detail.Message)
 		if run.Status.SessionID == "" {

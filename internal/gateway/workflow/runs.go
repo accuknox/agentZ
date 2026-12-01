@@ -517,7 +517,7 @@ func applyNodeStatusPatch(nodes []agentzv1alpha1.WorkflowRunNodeStatus, nodeName
 }
 
 // CreateScheduledRun creates one run from one workflow schedule.
-func CreateScheduledRun(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, schName string) (gatewayapi.WorkflowRunSummary, error) {
+func CreateScheduledRun(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, schName string, stages Stages) (gatewayapi.WorkflowRunSummary, error) {
 	schedule, err := getSchedule(ctx, k8sClient, ns, agtName, wfName, schName)
 	if err != nil {
 		return gatewayapi.WorkflowRunSummary{}, err
@@ -528,14 +528,14 @@ func CreateScheduledRun(ctx context.Context, k8sClient ctrlclient.Client, ns str
 		return gatewayapi.WorkflowRunSummary{}, err
 	}
 
-	return createRun(ctx, k8sClient, inputworkflow.ScheduledRun(schedule, name))
+	return createRun(ctx, k8sClient, inputworkflow.ScheduledRun(schedule, name), stages)
 }
 
 // CreateDirectRun creates one workflow run outside any schedule. apiKeyID
 // names the webhook key that started it; empty means a person started it.
 // A non-empty key names the run, so retrying with the same key, inputs and
 // timeout returns the run the first attempt created.
-func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, inputs []byte, timeoutSeconds int32, apiKeyID string, key string) (gatewayapi.WorkflowRunSummary, error) {
+func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, inputs []byte, timeoutSeconds int32, apiKeyID string, key string, stages Stages) (gatewayapi.WorkflowRunSummary, error) {
 	agent := &agentzv1alpha1.Agent{}
 	agentKey := ctrlclient.ObjectKey{Name: agtName, Namespace: ns}
 	if err := k8sClient.Get(ctx, agentKey, agent); err != nil {
@@ -588,7 +588,7 @@ func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns string
 		}
 	}
 
-	summary, err := createRun(ctx, k8sClient, run)
+	summary, err := createRun(ctx, k8sClient, run, stages)
 	if key == "" || !apierrors.IsAlreadyExists(err) {
 		return summary, err
 	}
@@ -599,7 +599,7 @@ func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns string
 	if existing.Spec.AgentName != agtName || existing.Spec.WorkflowName != wfName {
 		return gatewayapi.WorkflowRunSummary{}, err
 	}
-	return runSummaryFromCRD(existing), nil
+	return runSummaryFromCRD(existing, stages), nil
 }
 
 // ListWebhookTriggers lists distinct webhook trigger rows for one agent.
@@ -665,7 +665,7 @@ func ListWebhookTriggers(ctx context.Context, k8sClient ctrlclient.Client, ns st
 }
 
 // ListRuns lists non-evaluation runs for a workflow's trigger history.
-func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, params gatewayapi.ListWorkflowRunsParams, limit int, offset int, destinations map[string]int64) ([]gatewayapi.WorkflowRunSummary, int, error) {
+func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, params gatewayapi.ListWorkflowRunsParams, limit int, offset int, destinations map[string]int64, stages Stages) ([]gatewayapi.WorkflowRunSummary, int, error) {
 	list := &agentzv1alpha1.WorkflowRunList{}
 	if err := k8sClient.List(ctx, list, ctrlclient.InNamespace(ns)); err != nil {
 		return nil, 0, err
@@ -712,7 +712,7 @@ func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtNa
 			}
 		}
 
-		items = append(items, runSummaryFromCRD(run))
+		items = append(items, runSummaryFromCRD(run, stages))
 	}
 
 	slices.SortFunc(
@@ -745,7 +745,7 @@ type WorkflowKey struct {
 
 // LatestRuns returns the newest run of each workflow, for the agents in destinations.
 // destinations maps each agent to its chat sessions, as in ListRuns.
-func LatestRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, destinations map[string]map[string]int64) (map[WorkflowKey]gatewayapi.WorkflowRunSummary, error) {
+func LatestRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, destinations map[string]map[string]int64, stages Stages) (map[WorkflowKey]gatewayapi.WorkflowRunSummary, error) {
 	list := &agentzv1alpha1.WorkflowRunList{}
 	if err := k8sClient.List(ctx, list, ctrlclient.InNamespace(ns)); err != nil {
 		return nil, err
@@ -764,7 +764,7 @@ func LatestRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, des
 	}
 	runs := make(map[WorkflowKey]gatewayapi.WorkflowRunSummary, len(latest))
 	for key, run := range latest {
-		runs[key] = runSummaryFromCRD(run)
+		runs[key] = runSummaryFromCRD(run, stages)
 	}
 	return runs, nil
 }
@@ -826,22 +826,22 @@ func DeleteRun(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtN
 	}
 }
 
-func createRun(ctx context.Context, k8sClient ctrlclient.Client, run *agentzv1alpha1.WorkflowRun) (gatewayapi.WorkflowRunSummary, error) {
+func createRun(ctx context.Context, k8sClient ctrlclient.Client, run *agentzv1alpha1.WorkflowRun, stages Stages) (gatewayapi.WorkflowRunSummary, error) {
 	if err := k8sClient.Create(ctx, run); err != nil {
 		return gatewayapi.WorkflowRunSummary{}, err
 	}
 	if err := k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(run), run); err != nil {
 		return gatewayapi.WorkflowRunSummary{}, err
 	}
-	return runSummaryFromCRD(run), nil
+	return runSummaryFromCRD(run, stages), nil
 }
 
-func runSummaryFromCRD(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunSummary {
+func runSummaryFromCRD(run *agentzv1alpha1.WorkflowRun, stages Stages) gatewayapi.WorkflowRunSummary {
 	summary := gatewayapi.WorkflowRunSummary{
 		Name:           run.Name,
 		WorkflowName:   run.Spec.WorkflowName,
 		TriggerType:    workflowRunTriggerType(run),
-		StepCounts:     workflowRunStepCounts(run),
+		StageCounts:    stageCounts(run, stages),
 		TimeoutSeconds: run.Spec.TimeoutSeconds,
 		Status:         workflowRunStatus(run.Status.Phase),
 		Reason:         workflowRunReason(run),
@@ -868,7 +868,7 @@ func runSummaryFromCRD(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunSu
 }
 
 // RunDetail projects an already authorized run without fetching a second snapshot.
-func RunDetail(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunDetail {
+func RunDetail(run *agentzv1alpha1.WorkflowRun, stages Stages) gatewayapi.WorkflowRunDetail {
 	inputs := gatewayapi.JSONValue{}
 	raw := run.Spec.Inputs.Raw
 	if len(raw) == 0 {
@@ -881,7 +881,7 @@ func RunDetail(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunDetail {
 		AgentName:      run.Spec.AgentName,
 		WorkflowName:   run.Spec.WorkflowName,
 		TriggerType:    workflowRunTriggerType(run),
-		StepCounts:     workflowRunStepCounts(run),
+		StageCounts:    stageCounts(run, stages),
 		Inputs:         &inputs,
 		TimeoutSeconds: run.Spec.TimeoutSeconds,
 		Status:         workflowRunStatus(run.Status.Phase),
@@ -1043,20 +1043,33 @@ func workflowRunTriggerType(run *agentzv1alpha1.WorkflowRun) gatewayapi.Workflow
 	return gatewayapi.WorkflowRunTriggerTypeManual
 }
 
-func workflowRunStepCounts(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunStepCounts {
-	var counts gatewayapi.WorkflowRunStepCounts
+// stageCounts counts the run's progress through the stages of the workflow it
+// executes: its frozen copy, else the saved one.
+func stageCounts(run *agentzv1alpha1.WorkflowRun, saved Stages) gatewayapi.WorkflowRunStageCounts {
+	stages := saved[WorkflowKey{AgentName: run.Spec.AgentName, WorkflowName: run.Spec.WorkflowName}]
+	if run.Spec.Definition != nil {
+		var frozen gatewayapi.Workflow
+		_ = json.Unmarshal(run.Spec.Definition.Raw, &frozen)
+		stages = make([]string, len(frozen.Nodes))
+		for i, node := range frozen.Nodes {
+			stages[i] = node.Name
+		}
+	}
+	counts := gatewayapi.WorkflowRunStageCounts{Total: int32(len(stages))}
 	for _, node := range run.Status.Nodes {
-		switch node.Phase {
-		case agentzv1alpha1.WorkflowRunNodePhaseSkipped:
+		if !slices.Contains(stages, node.Name) {
 			continue
+		}
+		switch node.Phase {
 		case agentzv1alpha1.WorkflowRunNodePhaseRunning:
 			counts.Running++
 		case agentzv1alpha1.WorkflowRunNodePhaseSucceeded:
 			counts.Succeeded++
 		case agentzv1alpha1.WorkflowRunNodePhaseFailed:
 			counts.Failed++
+		case agentzv1alpha1.WorkflowRunNodePhaseSkipped:
+			counts.Skipped++
 		}
-		counts.Total++
 	}
 	return counts
 }

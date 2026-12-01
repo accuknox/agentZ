@@ -1988,14 +1988,15 @@ export type WorkflowRunInputs = JsonValue
 export type WorkflowRunTriggerType = "Schedule" | "Webhook" | "Evaluation" | "Manual"
 
 /**
- * Step progress. Until a run has orchestrated steps, each workflow node the run reached counts as one step; skipped nodes are not counted.
+ * Progress through the stages of the workflow the run executes. total counts every stage of that workflow; the others count stages by the phase the agent reported.
  *
  */
-export type WorkflowRunStepCounts = {
+export type WorkflowRunStageCounts = {
   total: number
   running: number
   succeeded: number
   failed: number
+  skipped: number
 }
 
 export type WorkflowRunSummary = {
@@ -2004,7 +2005,7 @@ export type WorkflowRunSummary = {
   trigger_type: WorkflowRunTriggerType
   schedule_name?: WorkflowScheduleName
   webhook_api_key_id?: ApiKeyId
-  step_counts: WorkflowRunStepCounts
+  stage_counts: WorkflowRunStageCounts
   timeout_seconds: number
   status: WorkflowRunStatus
   reason: WorkflowRunReason
@@ -2022,7 +2023,7 @@ export type WorkflowRunDetail = {
   trigger_type: WorkflowRunTriggerType
   schedule_name?: WorkflowScheduleName
   webhook_api_key_id?: ApiKeyId
-  step_counts: WorkflowRunStepCounts
+  stage_counts: WorkflowRunStageCounts
   inputs: JsonValue
   timeout_seconds: number
   status: WorkflowRunStatus

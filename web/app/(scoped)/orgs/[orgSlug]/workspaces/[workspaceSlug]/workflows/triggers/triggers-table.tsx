@@ -41,6 +41,9 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { RelativeDateTime } from "@/components/ui/table"
+import { Status, statuses } from "@/components/status"
+import { describeCron } from "@/lib/cron"
+import { cn } from "@/lib/utils"
 import type {
   DeleteWorkflowScheduleFormState,
   UpdateWorkflowScheduleFormState,
@@ -54,8 +57,9 @@ import { workflowPath } from "@/lib/workflow-routes"
 const layout: Record<string, AdminColumnLayout> = {
   name: { minWidth: 192, contentMaxWidth: 288 },
   workflow_name: { minWidth: 192, contentMaxWidth: 288 },
-  schedule: { minWidth: 192, contentMaxWidth: 288 },
-  created_at: { minWidth: 144, width: 144 },
+  schedule: { minWidth: 192, contentMaxWidth: 272 },
+  next_run_at: { minWidth: 112, width: 128 },
+  created_at: { minWidth: 112, width: 128, hiddenBelow: "lg" },
   actions: { minWidth: 64, width: 64 },
 }
 
@@ -201,7 +205,14 @@ function createColumns(
       accessorKey: "name",
       enableSorting: true,
       header: "Name",
-      cell: ({ row }) => <span className="font-medium">{row.original.name}</span>,
+      cell: ({ row }) => (
+        <span className="flex min-w-0 items-center gap-2">
+          <span className="truncate font-medium">{row.original.name}</span>
+          {row.original.suspend ? (
+            <Status {...statuses.schedule.paused} className="font-normal text-muted-foreground" />
+          ) : null}
+        </span>
+      ),
     },
     {
       accessorKey: "workflow_name",
@@ -213,7 +224,17 @@ function createColumns(
       accessorKey: "schedule",
       enableSorting: true,
       header: "Schedule",
-      cell: ({ row }) => <span className="font-mono text-sm">{row.original.schedule}</span>,
+      cell: ({ row }) => <ScheduleDescription {...row.original} />,
+    },
+    {
+      accessorKey: "next_run_at",
+      header: "Next run",
+      cell: ({ row }) =>
+        row.original.next_run_at ? (
+          <RelativeDateTime value={row.original.next_run_at} className="text-foreground" />
+        ) : (
+          <span className="text-muted-foreground">—</span>
+        ),
     },
     {
       accessorKey: "created_at",
@@ -236,6 +257,17 @@ function createColumns(
       ),
     },
   ]
+}
+
+function ScheduleDescription({ schedule, time_zone, suspend }: WorkflowSchedule) {
+  const description = describeCron(schedule, time_zone ?? "UTC")
+  if (!description) return <span className="font-mono text-sm">{schedule}</span>
+  return (
+    <span className={cn("flex min-w-0 flex-col", suspend && "text-muted-foreground")}>
+      <span className="truncate">{description}</span>
+      <span className="truncate font-mono text-xs text-muted-foreground">{schedule}</span>
+    </span>
+  )
 }
 
 function ScheduleActions({

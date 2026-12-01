@@ -473,6 +473,11 @@ func (s *Service) CreateWorkflowRun(w http.ResponseWriter, r *http.Request, agtN
 		return
 	}
 
+	stages, err := workflow.SavedStages(r.Context(), s.db, ns, agtName)
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
 	resp, err := workflow.CreateScheduledRun(
 		r.Context(),
 		s.k8sClient,
@@ -480,6 +485,7 @@ func (s *Service) CreateWorkflowRun(w http.ResponseWriter, r *http.Request, agtN
 		agtName,
 		workflowName,
 		scheduleName,
+		stages,
 	)
 	if err != nil {
 		if errors.Is(err, workflow.ErrWorkflowRunScopeMismatch) {

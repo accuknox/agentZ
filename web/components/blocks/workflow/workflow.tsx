@@ -14,6 +14,8 @@ import {
   type LucideIcon,
 } from "lucide-react"
 import {
+  BaseEdge,
+  EdgeLabelRenderer,
   Handle,
   MarkerType,
   Panel,
@@ -21,6 +23,8 @@ import {
   useReactFlow,
   useViewportStore,
   type Edge as FlowEdge,
+  type EdgeProps,
+  type XYPosition,
   type EdgeTypes,
   type Node as FlowNode,
   type NodeProps as FlowNodeProps,
@@ -30,7 +34,6 @@ import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Canvas } from "@/components/ai-elements/canvas"
 import { Controls } from "@/components/ai-elements/controls"
-import { GraphEdge } from "@/components/ai-elements/edge"
 import { cn } from "@/lib/utils"
 import type {
   Workflow as WorkflowDefinition,
@@ -39,16 +42,25 @@ import type {
 } from "@/lib/gateway/client"
 
 type Role = keyof typeof roles
-type StepData = { node: WorkflowNode; role: Role; incoming: boolean; outgoing: boolean }
+type Direction = "LR" | "TB"
+type StepData = {
+  node: WorkflowNode
+  role: Role
+  incoming: boolean
+  outgoing: boolean
+  direction: Direction
+}
 type StepNode = FlowNode<StepData, "step">
-type Layout = { nodes: StepNode[]; edges: FlowEdge[]; width: number; height: number }
+type RouteData = { route: XYPosition[]; vertical: boolean; labelAt?: XYPosition }
+type RouteEdge = FlowEdge<RouteData, "route">
+type Layout = { nodes: StepNode[]; edges: RouteEdge[]; width: number; height: number }
 
-// Every node has the same box, so dagre lays the graph out once, before the first paint.
-const nodeWidth = 240
-const nodeHeight = 60
+// Every node has the same box, so dagre lays the graph out before the first paint.
+const nodeWidth = 232
+const nodeHeight = 64
 const padding = 32
-// Below this zoom step names stop being readable, so a wide graph opens at its entry instead.
-const readableZoom = 0.8
+// Below this zoom step names stop being readable, so a large graph opens at its entry instead.
+const readableZoom = 0.7
 const labelWidth = 160
 const edgeColor = "color-mix(in oklab, var(--muted-foreground) 50%, transparent)"
 
@@ -61,12 +73,17 @@ const roles = {
 } satisfies Record<string, { icon: LucideIcon; label: string; tone: string }>
 
 const nodeTypes = { step: StepCard } satisfies NodeTypes
-const edgeTypes = { static: GraphEdge } satisfies EdgeTypes
+const edgeTypes = { route: Route } satisfies EdgeTypes
 
 export default function Workflow({ workflow }: { workflow: WorkflowDefinition }) {
-  const layout = React.useMemo(() => layoutWorkflow(workflow), [workflow])
+  const layouts = React.useMemo(
+    () => ({ LR: layoutWorkflow(workflow, "LR"), TB: layoutWorkflow(workflow, "TB") }),
+    [workflow]
+  )
+  const [direction, setDirection] = React.useState<Direction>()
+  const layout = layouts[direction ?? "LR"]
+  const moved = React.useRef(false)
   const [selected, setSelected] = React.useState<string>()
-  const [positioned, setPositioned] = React.useState(false)
   const nodes = React.useMemo(
     () => layout.nodes.map((node) => (node.id === selected ? { ...node, selected: true } : node)),
     [layout, selected]
@@ -80,7 +97,7 @@ export default function Workflow({ workflow }: { workflow: WorkflowDefinition })
         aria-label="Workflow graph"
         className={cn(
           "bg-transparent transition-opacity duration-200",
-          positioned ? "opacity-100" : "opacity-0"
+          direction ? "opacity-100" : "opacity-0"
         )}
         edges={layout.edges}
         edgeTypes={edgeTypes}
@@ -91,10 +108,18 @@ export default function Workflow({ workflow }: { workflow: WorkflowDefinition })
         nodesConnectable={false}
         nodesDraggable={false}
         nodeTypes={nodeTypes}
+        onMoveStart={(event) => {
+          if (event) moved.current = true
+        }}
         onNodeClick={(_, node) => setSelected(node.id)}
         onPaneClick={() => setSelected(undefined)}
       >
-        <InitialViewport layout={layout} onPositioned={() => setPositioned(true)} />
+        <InitialViewport
+          layouts={layouts}
+          direction={direction}
+          moved={moved}
+          onDirection={setDirection}
+        />
         <Controls position="bottom-left" showInteractive={false} />
         {step ? (
           <StepPanel
@@ -108,31 +133,93 @@ export default function Workflow({ workflow }: { workflow: WorkflowDefinition })
   )
 }
 
-/** Fits a graph that stays readable; otherwise opens at readable zoom on its entry. */
-function InitialViewport({ layout, onPositioned }: { layout: Layout; onPositioned: () => void }) {
+/**
+ * Lays the graph along whichever axis lets it fill the canvas at the larger
+ * zoom, then fits it, or opens a graph too large to read whole at readable
+ * zoom on its entry. Until someone moves the view it follows the canvas size,
+ * which settles as the page header streams in.
+ */
+function InitialViewport({
+  layouts,
+  direction,
+  moved,
+  onDirection,
+}: {
+  layouts: Record<Direction, Layout>
+  direction?: Direction
+  moved: React.RefObject<boolean>
+  onDirection: (direction: Direction) => void
+}) {
   const width = useViewportStore((state) => state.width)
   const height = useViewportStore((state) => state.height)
   const { setViewport } = useReactFlow()
-  const done = React.useRef(false)
 
   React.useEffect(() => {
-    if (done.current || !width || !height) return
-    done.current = true
-    const fit = Math.min(
-      (width - 2 * padding) / layout.width,
-      (height - 2 * padding) / layout.height,
-      1
-    )
-    const zoom = Math.max(fit, readableZoom)
+    if (moved.current || !width || !height) return
+    const fit = (layout: Layout) =>
+      Math.min((width - 2 * padding) / layout.width, (height - 2 * padding) / layout.height, 1)
+    const chosen = direction ?? (fit(layouts.TB) > fit(layouts.LR) ? "TB" : "LR")
+    const layout = layouts[chosen]
+    const zoom = Math.max(fit(layout), readableZoom)
+    const entry = layout.nodes.find((node) => node.data.role === "start")?.position ?? {
+      x: 0,
+      y: 0,
+    }
+    // Centres the graph along an axis it fits; otherwise centres the entry, kept within the graph.
+    const place = (canvas: number, size: number, center: number) =>
+      size * zoom <= canvas - 2 * padding
+        ? (canvas - size * zoom) / 2
+        : Math.min(padding, Math.max(canvas - padding - size * zoom, canvas / 2 - center * zoom))
     void setViewport({
-      x: fit >= readableZoom ? (width - layout.width * zoom) / 2 : padding,
-      y: Math.max((height - layout.height * zoom) / 2, padding),
+      x: place(width, layout.width, entry.x + nodeWidth / 2),
+      y: place(height, layout.height, entry.y + nodeHeight / 2),
       zoom,
     })
-    onPositioned()
-  }, [height, layout, onPositioned, setViewport, width])
+    onDirection(chosen)
+  }, [direction, height, layouts, moved, onDirection, setViewport, width])
 
   return null
+}
+
+/** Route draws an edge along the path dagre laid out, so long edges pass between nodes. */
+function Route({
+  id,
+  data,
+  label,
+  markerEnd,
+  style,
+  sourceX,
+  sourceY,
+  targetX,
+  targetY,
+}: EdgeProps<RouteEdge>) {
+  if (!data) return null
+  let from = { x: sourceX, y: sourceY }
+  let path = `M${from.x},${from.y}`
+  for (const to of [...data.route.slice(1, -1), { x: targetX, y: targetY }]) {
+    const [c1, c2] = data.vertical
+      ? [`${from.x},${(from.y + to.y) / 2}`, `${to.x},${(from.y + to.y) / 2}`]
+      : [`${(from.x + to.x) / 2},${from.y}`, `${(from.x + to.x) / 2},${to.y}`]
+    path += ` C${c1} ${c2} ${to.x},${to.y}`
+    from = to
+  }
+  return (
+    <>
+      <BaseEdge id={id} markerEnd={markerEnd} path={path} style={style} />
+      {label && data.labelAt ? (
+        <EdgeLabelRenderer>
+          <div
+            className="pointer-events-none absolute rounded-md bg-background px-2 py-0.5 text-xs shadow-xs ring-1 ring-border dark:bg-card"
+            style={{
+              transform: `translate(-50%, -50%) translate(${data.labelAt.x}px, ${data.labelAt.y}px)`,
+            }}
+          >
+            {label}
+          </div>
+        </EdgeLabelRenderer>
+      ) : null}
+    </>
+  )
 }
 
 function StepCard({ data, selected }: FlowNodeProps<StepNode>) {
@@ -149,10 +236,18 @@ function StepCard({ data, selected }: FlowNodeProps<StepNode>) {
       style={{ width: nodeWidth, height: nodeHeight }}
     >
       {data.incoming ? (
-        <Handle position={Position.Left} type="target" className="opacity-0" />
+        <Handle
+          position={data.direction === "TB" ? Position.Top : Position.Left}
+          type="target"
+          className="opacity-0"
+        />
       ) : null}
       {data.outgoing ? (
-        <Handle position={Position.Right} type="source" className="opacity-0" />
+        <Handle
+          position={data.direction === "TB" ? Position.Bottom : Position.Right}
+          type="source"
+          className="opacity-0"
+        />
       ) : null}
       <span
         aria-label={role.label}
@@ -163,7 +258,7 @@ function StepCard({ data, selected }: FlowNodeProps<StepNode>) {
       </span>
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex items-center gap-2">
-          <span className="truncate text-sm font-medium">{data.node.name}</span>
+          <span className="truncate text-[15px] font-medium">{data.node.name}</span>
           <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
             {skills ? (
               <span className="flex items-center gap-0.5" aria-label={`${skills} preferred skills`}>
@@ -179,7 +274,7 @@ function StepCard({ data, selected }: FlowNodeProps<StepNode>) {
             ) : null}
           </span>
         </span>
-        <span className="truncate text-xs text-muted-foreground">{data.node.goal}</span>
+        <span className="truncate text-[13px] text-muted-foreground">{data.node.goal}</span>
       </span>
     </div>
   )
@@ -283,7 +378,7 @@ function Preferences({
   )
 }
 
-function layoutWorkflow(workflow: WorkflowDefinition): Layout {
+function layoutWorkflow(workflow: WorkflowDefinition, direction: Direction): Layout {
   const incoming = new Map<string, number>()
   const outgoing = new Map<string, number>()
   for (const edge of workflow.edges) {
@@ -291,7 +386,11 @@ function layoutWorkflow(workflow: WorkflowDefinition): Layout {
     outgoing.set(edge.source, (outgoing.get(edge.source) ?? 0) + 1)
   }
   const graph = new dagre.graphlib.Graph()
-  graph.setGraph({ rankdir: "LR", nodesep: 24, ranksep: 64 })
+  graph.setGraph(
+    direction === "LR"
+      ? { rankdir: direction, nodesep: 24, ranksep: 64 }
+      : { rankdir: direction, nodesep: 28, ranksep: 40 }
+  )
   for (const node of workflow.nodes) {
     graph.setNode(node.name, { width: nodeWidth, height: nodeHeight })
   }
@@ -316,6 +415,7 @@ function layoutWorkflow(workflow: WorkflowDefinition): Layout {
       position: { x: x - nodeWidth / 2, y: y - nodeHeight / 2 },
       data: {
         node,
+        direction,
         incoming: into > 0,
         outgoing: out > 0,
         role:
@@ -331,22 +431,31 @@ function layoutWorkflow(workflow: WorkflowDefinition): Layout {
       },
     }
   })
-  const edges = workflow.edges.map((edge, index): FlowEdge => ({
-    id: `${edge.source}->${edge.target}:${index}`,
-    source: edge.source,
-    target: edge.target,
-    type: "static",
-    markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: edgeColor },
-    style: { stroke: edgeColor, strokeWidth: 1.5 },
-    label: branchLabel(edge) ? (
-      <span
-        className="block truncate font-medium text-foreground"
-        style={{ maxWidth: labelWidth - 16 }}
-      >
-        {branchLabel(edge)}
-      </span>
-    ) : undefined,
-  }))
+  const edges = workflow.edges.map((edge, index): RouteEdge => {
+    const { points = [], x, y } = graph.edge(edge.source, edge.target)
+    const label = branchLabel(edge)
+    return {
+      id: `${edge.source}->${edge.target}:${index}`,
+      source: edge.source,
+      target: edge.target,
+      type: "route",
+      data: {
+        route: points,
+        vertical: direction === "TB",
+        labelAt: x === undefined || y === undefined ? undefined : { x, y },
+      },
+      markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: edgeColor },
+      style: { stroke: edgeColor, strokeWidth: 1.5 },
+      label: label ? (
+        <span
+          className="block truncate font-medium text-foreground"
+          style={{ maxWidth: labelWidth - 16 }}
+        >
+          {label}
+        </span>
+      ) : undefined,
+    }
+  })
   const { width = 0, height = 0 } = graph.graph()
   return { nodes, edges, width, height }
 }

@@ -503,7 +503,7 @@ function RunSummary({
     nodes.find((node) => node.phase === "Failed") ??
     nodes.findLast((node) => node.phase === "Running") ??
     nodes.findLast((node) => node.phase !== "Skipped")
-  const { succeeded, total } = run.step_counts
+  const { succeeded, skipped, total } = run.stage_counts
   const selection = new URLSearchParams()
   if (failure) selection.set("stage", failure.stage)
   if (failure?.step) selection.set("step", failure.step)
@@ -521,7 +521,7 @@ function RunSummary({
           <span aria-hidden="true">·</span>
           <span>{stage.name}</span>
           <span className="tabular-nums">
-            {succeeded}/{total} stages
+            {succeeded + skipped}/{total} stages
           </span>
         </>
       ) : null}

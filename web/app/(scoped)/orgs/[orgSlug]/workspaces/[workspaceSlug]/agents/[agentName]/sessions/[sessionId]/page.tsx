@@ -7,7 +7,7 @@ import { ChatShell } from "@/components/blocks/chat/chat-shell"
 import { getWorkspaceScope } from "@/data/workspaces"
 import { createAgentOpencodeClient } from "@/lib/opencode/server-client"
 import { isSessionNotFoundError } from "@opencode/client"
-import { opencodeStatus } from "@/components/blocks/chat/errors"
+import { opencodeStatus } from "@/lib/opencode/errors"
 import { AgentUnavailable, RequestError } from "@/components/request-error"
 
 type ChatPageParams = Promise<{

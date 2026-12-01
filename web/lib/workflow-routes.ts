@@ -4,6 +4,15 @@ export function workflowPath(workspacePath: string, agentName: string, workflowN
   return `${workspacePath}/workflows/${encodeURIComponent(agentName)}/${encodeURIComponent(workflowName)}` as Route
 }
 
+export function workflowRunPath(
+  workspacePath: string,
+  agentName: string,
+  workflowName: string,
+  runName: string
+) {
+  return `${workflowPath(workspacePath, agentName, workflowName)}/runs/${encodeURIComponent(runName)}` as Route
+}
+
 const legacyPath =
   /^(\/orgs\/[^/]+\/workspaces\/[^/]+)\/workflows\/(graphs|evaluations|triggers\/runs|triggers\/runs\/graph)$/
 
@@ -22,6 +31,7 @@ export function legacyWorkflowURL({
     return `${workspacePath}/workflows/triggers${query({ agent_name: agent, type: webhook ? "webhook" : null })}`
   }
   const root = workflowPath(workspacePath, agent, workflow)
+  const run = searchParams.get("run_name")
   switch (page) {
     case "graphs":
       return root
@@ -33,10 +43,8 @@ export function legacyWorkflowURL({
           ? { trigger_type: "Webhook", webhook_api_key_id: searchParams.get("webhook_api_key_id") }
           : { trigger_type: "Schedule", schedule_name: searchParams.get("schedule_name") }
       )}`
-    default: {
-      const run = searchParams.get("run_name")
-      return run ? `${root}/runs/${encodeURIComponent(run)}` : `${root}/runs`
-    }
+    default:
+      return run ? workflowRunPath(workspacePath, agent, workflow, run) : `${root}/runs`
   }
 }
 

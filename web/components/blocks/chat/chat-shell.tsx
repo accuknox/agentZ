@@ -12,7 +12,6 @@ import { useQuery } from "@tanstack/react-query"
 import { sessionInfoQueryOptions } from "./use-opencode-chat"
 import { SidebarTrigger } from "@/components/ui/sidebar"
 import { ArrowLeftIcon, GitBranchIcon } from "lucide-react"
-import { z } from "zod"
 import { AgentAppearanceContext, AgentPresence } from "@/components/interior/agent-presence"
 import { defaultAgentAppearance } from "@/data/mascots"
 import { watchAgentsQueryOptions } from "@/components/agent-readiness"
@@ -21,7 +20,8 @@ import { codingGitOptions, codingThreadOptions } from "@/lib/coding/review"
 import { toast } from "sonner"
 import { nanoid } from "nanoid"
 import { AgentUnavailable } from "@/components/request-error"
-import { workflowPath } from "@/lib/workflow-routes"
+import { agentzMetadata } from "@/lib/opencode/metadata"
+import { workflowRunPath } from "@/lib/workflow-routes"
 
 type ChatShellProps = Pick<
   ChatProps,
@@ -51,12 +51,6 @@ type ChatShellProps = Pick<
   workspaceId: string
   workspacePath: string
 }
-
-// The controller tags every workflow run session with its workflow and run.
-const workflowRunSession = z.object({
-  "agentz.dev/workflow": z.string(),
-  "agentz.dev/workflow-run": z.string(),
-})
 
 const GitActions = dynamic(
   () => import("@/components/blocks/coding/git-actions").then((module) => module.GitActions),
@@ -167,7 +161,13 @@ export function ChatShell({
   const { data: workflowRun } = useQuery({
     ...sessionInfoQueryOptions(agentName, workspaceId, activeSessionId ?? ""),
     enabled: Boolean(activeSessionId),
-    select: (session) => workflowRunSession.safeParse(session?.metadata).data,
+    // The controller tags every workflow run session with its workflow and run.
+    select: (session) => {
+      const metadata = agentzMetadata.parse(session?.metadata)
+      const workflow = metadata["agentz.dev/workflow"]
+      const run = metadata["agentz.dev/workflow-run"]
+      return workflow && run ? { workflow, run } : undefined
+    },
   })
 
   useEffect(() => {
@@ -229,14 +229,17 @@ export function ChatShell({
                 </Link>
               ) : workflowRun ? (
                 <Link
-                  href={
-                    `${workflowPath(workspacePath, agentName, workflowRun["agentz.dev/workflow"])}/runs/${encodeURIComponent(workflowRun["agentz.dev/workflow-run"])}` as Route
-                  }
+                  href={workflowRunPath(
+                    workspacePath,
+                    agentName,
+                    workflowRun.workflow,
+                    workflowRun.run
+                  )}
                   className="inline-flex items-center gap-1 transition-colors hover:text-foreground"
                   data-testid="session-run-link"
                 >
                   <ArrowLeftIcon className="size-3.5 shrink-0" />
-                  <span className="truncate">Run {workflowRun["agentz.dev/workflow-run"]}</span>
+                  <span className="truncate">Run {workflowRun.run}</span>
                 </Link>
               ) : (
                 (headerContext ?? agentName)

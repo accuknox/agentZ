@@ -18,6 +18,7 @@ import { listWorkflowSchedulesCachedQuery } from "@/data/workflow-schedule.queri
 import { listWorkflowWebhookTriggersCachedQuery } from "@/data/workflow-trigger.queries"
 import { getWorkflowCachedQuery } from "@/data/workflow.queries"
 import { getWorkspaceScope } from "@/data/workspaces"
+import { zSortOrderQuery, zWorkflowScheduleSortByQuery } from "@/lib/gateway/client/zod.gen"
 import { searchParamStringSchema } from "@/lib/search-params"
 import { NewScheduleButton } from "../../../triggers/new-schedule-button"
 import { ScheduleTriggersTable } from "../../../triggers/triggers-table"
@@ -28,9 +29,9 @@ export const metadata: Metadata = { title: "Triggers" }
 const searchSchema = z.object({
   page_token: searchParamStringSchema,
   sort_by: searchParamStringSchema.pipe(
-    z.enum(["name", "schedule", "created_at"]).default("created_at")
+    zWorkflowScheduleSortByQuery.exclude(["workflow_name"]).default("created_at")
   ),
-  sort_order: searchParamStringSchema.pipe(z.enum(["asc", "desc"]).default("desc")),
+  sort_order: searchParamStringSchema.pipe(zSortOrderQuery.unwrap().default("desc")),
 })
 
 type Props =

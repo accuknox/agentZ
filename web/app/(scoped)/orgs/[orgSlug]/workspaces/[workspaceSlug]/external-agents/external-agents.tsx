@@ -24,10 +24,8 @@ import {
   Bot,
   Cable,
   CalendarDays,
-  CircleCheck,
   ChevronRight,
   Cloud,
-  Clock3,
   Fingerprint,
   MoreHorizontal,
   RefreshCw,
@@ -48,6 +46,7 @@ import { LensSourceIcon } from "@/components/lens-source-options"
 import { UserAvatar, UserIdentity } from "@/components/ui/avatar"
 import { TruncatedText } from "@/components/ui/tooltip"
 import { Badge } from "@/components/ui/badge"
+import { Status, statuses } from "@/components/status"
 import { Button } from "@/components/ui/button"
 import { CopyButton } from "@/components/interior/copy-button"
 import { RequestError } from "@/components/request-error"
@@ -329,22 +328,15 @@ export function ExternalAgents({
           if (row.original.kind === "agent")
             return <ExternalAgentStatus agent={row.original.agent} />
           const { environment } = row.original
-          const states = {
-            pending: { label: "Awaiting validation", icon: Clock3 },
-            success: { label: "Connected", icon: CircleCheck },
-            destructive: { label: "Needs attention", icon: TriangleAlert },
-            warning: { label: "Paused", icon: Pause },
-          }
-          let state: keyof typeof states = "pending"
-          if (environment.validatedAt) state = "success"
-          if (environment.runtimeError) state = "destructive"
-          if (!environment.enabled) state = "warning"
-          const { label, icon: StatusIcon } = states[state]
+          let state: keyof typeof statuses.environment = "awaitingValidation"
+          if (environment.validatedAt) state = "connected"
+          if (environment.runtimeError) state = "failing"
+          if (!environment.enabled) state = "paused"
           return (
-            <Badge variant={state}>
-              <StatusIcon aria-hidden data-icon="inline-start" />
-              {label}
-            </Badge>
+            <Status
+              {...statuses.environment[state]}
+              message={environment.runtimeError ?? undefined}
+            />
           )
         },
       },
@@ -706,22 +698,12 @@ export function ExternalAgents({
 }
 
 function ExternalAgentStatus({ agent }: { agent: ExternalAgent }) {
+  let state: keyof typeof statuses.externalAgent = "awaitingLogin"
+  if (agent.previouslyConnected || agent.kind === "microsoft-copilot-studio") state = "disconnected"
+  if (agent.connected) state = "connected"
   if (agent.kind === "microsoft-copilot-studio" && !agent.disabled && !agent.environmentEnabled)
-    return (
-      <Badge variant="warning">
-        <Pause aria-hidden data-icon="inline-start" />
-        Paused
-      </Badge>
-    )
-  let label = "Awaiting login"
-  if (agent.previouslyConnected || agent.kind === "microsoft-copilot-studio") label = "Disconnected"
-  if (agent.connected) label = "Connected"
-  return (
-    <Badge variant={agent.connected ? "success" : "pending"}>
-      {agent.connected ? <CircleCheck aria-hidden data-icon="inline-start" /> : null}
-      {label}
-    </Badge>
-  )
+    state = "paused"
+  return <Status {...statuses.externalAgent[state]} />
 }
 
 function ExternalAgentActions({ agent, pending, onRename, onChange }: ExternalAgentActionsProps) {

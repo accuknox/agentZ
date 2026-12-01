@@ -4,15 +4,10 @@ import type { GuardrailError } from "@/lib/gateway/client"
 import { ClientError, type SessionStructuredError } from "@opencode/client"
 import { z } from "zod"
 
-function describeGuardrailError(
-  error: Pick<GuardrailError, "code" | "message"> & Partial<Pick<GuardrailError, "guardrail">>
-) {
-  const context = error.guardrail
-  const unavailable = error.code === "guardrail_unavailable" || context?.reason === "checker_error"
-  if (unavailable) {
-    return { body: error.message, guardrail: true, label: "Guardrail checker unavailable" }
+function describeGuardrailError({ code, message, guardrail: context }: GuardrailError) {
+  if (code === "guardrail_unavailable" || context.reason === "checker_error") {
+    return { body: message, guardrail: true, label: "Guardrail checker unavailable" }
   }
-  if (!context) return { body: "", guardrail: true, label: error.message || "Blocked by policy" }
 
   const scopes = {
     instructions: "System instructions",
@@ -32,6 +27,15 @@ function describeGuardrailError(
     ? `${content} blocked by policy named ${JSON.stringify(policy)}`
     : `${content} blocked by policy`
   return { body: context.message, guardrail: true, label }
+}
+
+// Provider bodies and messages are often plain text rather than JSON.
+function json(text: string): unknown {
+  try {
+    return JSON.parse(text)
+  } catch {
+    return undefined
+  }
 }
 
 // OpenCode clients throw declared HTTP errors with their message and
@@ -83,18 +87,10 @@ export function describeMessageError(error: SessionStructuredError | undefined):
       }
   }
 
+  // The inference gateway rejects a request with a GuardrailRejection body.
   if (error.response) {
-    let body: unknown
-    try {
-      body = JSON.parse(error.response.body)
-    } catch {
-      // A provider may return plain text instead of a JSON error.
-    }
-    const rejection = zGuardrailRejection
-      .transform((value) => value.error)
-      .or(zGuardrailError.omit({ type: true }).partial({ guardrail: true }))
-      .safeParse(body)
-    if (rejection.success) return describeGuardrailError(rejection.data)
+    const rejection = zGuardrailRejection.safeParse(json(error.response.body))
+    if (rejection.success) return describeGuardrailError(rejection.data.error)
   }
   if (error.type.startsWith("provider.")) {
     return {
@@ -103,17 +99,8 @@ export function describeMessageError(error: SessionStructuredError | undefined):
     }
   }
 
-  // Stream errors arrive serialized in the message without a response body.
-  let body: unknown
-  try {
-    body = JSON.parse(error.message)
-  } catch {
-    // Other messages are ordinary text.
-  }
-  const streamed = zGuardrailError
-    .partial({ guardrail: true })
-    .or(zGuardrailError.omit({ guardrail: true }))
-    .safeParse(body)
+  // A rejected stream carries the GuardrailError serialized in its message.
+  const streamed = zGuardrailError.safeParse(json(error.message))
   if (streamed.success) return describeGuardrailError(streamed.data)
   return { body: error.message || "An unexpected error occurred", label: "Session error" }
 }

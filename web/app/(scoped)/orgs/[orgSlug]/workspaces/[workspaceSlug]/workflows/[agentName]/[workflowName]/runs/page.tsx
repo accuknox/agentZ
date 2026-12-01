@@ -18,6 +18,8 @@ import { RunsTable } from "./runs-table"
 
 export const metadata: Metadata = { title: "Runs" }
 
+const pageSize = 25
+
 const searchSchema = z.object({
   status: searchParamStringSchema.pipe(zWorkflowRunStatus.optional()).catch(undefined),
   trigger_type: searchParamStringSchema.pipe(zWorkflowRunTriggerType.optional()).catch(undefined),
@@ -57,7 +59,7 @@ async function Runs({ params, searchParams }: Props) {
   const [runs, schedules, webhooks, keys] = await Promise.all([
     listWorkflowRunsCachedQuery(agentName, workflowName, workspaceId, {
       ...filters,
-      limit: 25,
+      limit: pageSize,
       page_token,
     }),
     listWorkflowSchedulesCachedQuery(agentName, workflowName, workspaceId, { limit: 200 }),
@@ -102,6 +104,7 @@ async function Runs({ params, searchParams }: Props) {
         hasNextPage={runs.hasNextPage}
         nextPageToken={runs.nextPageToken}
         workflowRuns={runs.workflowRuns}
+        pageSize={pageSize}
       />
     </>
   )

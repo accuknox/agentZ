@@ -10,7 +10,7 @@ import type {
   SessionStructuredError,
 } from "@opencode/client"
 import { projectTimeline, subAgentState } from "./timeline"
-import { describeMessageError } from "@/components/blocks/chat/errors"
+import { describeMessageError } from "@/lib/opencode/errors"
 import type { EvaluationTranscriptSession, GuardrailContext } from "@/lib/gateway/client"
 
 const actor = { version: 1, type: "user", id: "user-a", name: "Ada" }

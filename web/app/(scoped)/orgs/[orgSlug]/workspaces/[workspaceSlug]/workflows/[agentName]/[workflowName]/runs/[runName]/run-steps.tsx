@@ -10,13 +10,19 @@ import {
   type LucideIcon,
 } from "lucide-react"
 import { toast } from "sonner"
-import type { BatchView, StageView, StepRow } from "@/components/blocks/workflow/run-view"
+import {
+  finished,
+  type BatchView,
+  type StageView,
+  type StepRow,
+} from "@/components/blocks/workflow/run-view"
+import { useNow } from "@/components/blocks/workflow/run-elapsed"
 import { Shimmer } from "@/components/ai-elements/shimmer"
 import { Status, statuses } from "@/components/status"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import type { Error, RunStep, StepKind, StepStatus } from "@/lib/gateway/client"
-import { formatDurationSeconds } from "@/lib/format"
+import { elapsedSeconds, formatDurationSeconds } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
 export type CancelBatchAction = (batchId: string) => Promise<Error | undefined>
@@ -29,34 +35,6 @@ const stepKinds = {
 export function KindIcon({ kind }: { kind: StepKind }) {
   const { icon: Icon, label } = stepKinds[kind]
   return <Icon role="img" aria-label={label} className="size-3.5 shrink-0 text-muted-foreground" />
-}
-
-const clock = { now: Date.now(), timer: 0, listeners: new Set<() => void>() }
-
-function subscribeClock(listener: () => void) {
-  clock.listeners.add(listener)
-  if (clock.listeners.size === 1) {
-    clock.now = Date.now()
-    clock.timer = window.setInterval(() => {
-      clock.now = Date.now()
-      for (const notify of clock.listeners) notify()
-    }, 1000)
-  }
-  return () => {
-    clock.listeners.delete(listener)
-    if (!clock.listeners.size) window.clearInterval(clock.timer)
-  }
-}
-
-const idle = () => () => {}
-
-// One shared interval drives every live duration; finished rows never subscribe.
-function useNow(live: boolean) {
-  return React.useSyncExternalStore(
-    live ? subscribeClock : idle,
-    () => clock.now,
-    () => 0
-  )
 }
 
 /** useSettled shows a new value only once it held for showDelay, then keeps it for minVisible. */
@@ -118,7 +96,7 @@ export function stageStatus(stage: StageView) {
 function stageDuration({ status }: StageView) {
   return status?.started_at && status.completed_at
     ? formatDurationSeconds(
-        Math.ceil((Date.parse(status.completed_at) - Date.parse(status.started_at)) / 1000)
+        elapsedSeconds(Date.parse(status.completed_at) - Date.parse(status.started_at))
       )
     : undefined
 }
@@ -237,8 +215,6 @@ const entrance =
 const timeScales = [10, 20, 30, 60, 120, 300, 600, 1200, 1800, 3600, 7200, 21600, 86400].map(
   (seconds) => seconds * 1000
 )
-
-const finished = (step: RunStep) => step.status !== "Queued" && step.status !== "Running"
 
 function stepEnd(step: RunStep, now: number) {
   const end =
@@ -426,7 +402,7 @@ function GroupLine({
   )
 }
 
-const duration = (ms: number) => formatDurationSeconds(Math.max(0, Math.round(ms / 1000)))
+const duration = (ms: number) => formatDurationSeconds(elapsedSeconds(ms))
 
 function groupTiming(steps: RunStep[]) {
   const positions = steps.flatMap((step) => step.queue_position ?? [])
@@ -557,7 +533,7 @@ function StepTiming({ step }: { step: RunStep }) {
   let text: string | undefined
   if (step.status === "Queued") {
     text = step.queue_position ? `#${step.queue_position} in queue` : step.reason
-  } else if (step.started_at) {
+  } else if (step.started_at && (now || step.status !== "Running")) {
     text = duration(stepEnd(step, now) - Date.parse(step.started_at))
   }
   return (

@@ -26,12 +26,12 @@ import { Status, statuses } from "@/components/status"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Separator } from "@/components/ui/separator"
-import type { ChatAttachment } from "@/components/blocks/chat/attachments"
 import { sessionMessagesQueryOptions } from "@/components/blocks/chat/use-opencode-chat"
-import { projectRun, type RunSelection } from "@/components/blocks/workflow/run-view"
-import { active, useLiveRun } from "@/components/blocks/workflow/use-live-run"
+import { active, projectRun, type RunSelection } from "@/components/blocks/workflow/run-view"
+import { useLiveRun } from "@/components/blocks/workflow/use-live-run"
 import { useObjectURL } from "@/hooks/use-object-url"
 import type {
+  ChatAttachment,
   ChatBackgroundWorkflowRun,
   GetStepsResponse,
   Workflow,
@@ -43,14 +43,14 @@ import {
   getWorkflowRunOptions,
   readAgentFileRawOptions,
 } from "@/lib/gateway/client/@tanstack/react-query.gen"
-import { formatDurationSeconds } from "@/lib/format"
-import { workflowPath } from "@/lib/workflow-routes"
+import { elapsedSeconds, formatDurationSeconds } from "@/lib/format"
+import { workflowRunPath } from "@/lib/workflow-routes"
 import { cn } from "@/lib/utils"
 import { projectTimeline, subAgentState, type TimelineRow, type ToolCall } from "./timeline"
 import { isSelected, selectedClass, WorkGroup } from "./work"
 
 // Files are readable only where the transcript belongs to a reachable agent.
-export type TranscriptAgent = {
+type TranscriptAgent = {
   name: string
   workspaceId: string
   openFile: (path: string, name: string) => void
@@ -281,7 +281,7 @@ export function TranscriptRow({
     }
 
     case "checkpoint": {
-      const marked = isSelected(row.key, selected)
+      const marked = isSelected(row.key, selected) || row.messageID === selected
       return (
         <div
           data-selected={marked || undefined}
@@ -404,7 +404,7 @@ function SubAgent({
         {history.data ? <Status {...statuses.step[status]} className="shrink-0 text-xs" /> : null}
         {started !== undefined && completed !== undefined ? (
           <span className="shrink-0 text-xs tabular-nums">
-            {formatDurationSeconds(Math.ceil((completed - started) / 1000))}
+            {formatDurationSeconds(elapsedSeconds(completed - started))}
           </span>
         ) : null}
         <ChevronRightIcon
@@ -452,7 +452,12 @@ function RunLine({ run, agent }: { run: ChatBackgroundWorkflowRun; agent: Transc
     enabled: live,
   })
   if (!detail.data) return null
-  const href = `${workflowPath(`/orgs/${orgSlug}/workspaces/${workspaceSlug}`, agent.name, run.workflow_name)}/runs/${encodeURIComponent(run.name)}`
+  const href = workflowRunPath(
+    `/orgs/${orgSlug}/workspaces/${workspaceSlug}`,
+    agent.name,
+    run.workflow_name,
+    run.name
+  )
   if (!live) return <RunSummary run={detail.data} href={href} />
   if (!steps.data || !workflow.data) return null
   return (

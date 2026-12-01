@@ -121,7 +121,7 @@ async function Header({ params }: Pick<Props, "params">) {
               <LastRun
                 key={lastRun.name}
                 run={lastRun}
-                runsPath={`${root}/runs`}
+                workspacePath={workspacePath}
                 agentName={agentName}
                 workspaceId={workspaceId}
               />

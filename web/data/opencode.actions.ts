@@ -5,7 +5,7 @@ import { isRedirectError } from "next/dist/client/components/redirect-error"
 import * as z from "zod"
 import { createAgentOpencodeClient } from "@/lib/opencode/server-client"
 import type { DeleteSessionFormState } from "@/data/types"
-import { opencodeErrorMessage } from "@/components/blocks/chat/errors"
+import { opencodeErrorMessage } from "@/lib/opencode/errors"
 
 const deleteOpencodeSessionFormSchema = z.object({
   sessionID: z

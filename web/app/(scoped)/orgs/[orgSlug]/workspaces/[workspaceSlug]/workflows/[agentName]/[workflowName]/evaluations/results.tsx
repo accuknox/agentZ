@@ -17,6 +17,7 @@ import type { WorkflowEvaluation, EvaluationEvidenceReference } from "@/lib/gate
 import { Progress } from "@/components/interior/progress-bar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Badge } from "@/components/ui/badge"
+import { active } from "@/components/blocks/workflow/run-view"
 import { Status, statuses } from "@/components/status"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Button } from "@/components/ui/button"
@@ -44,9 +45,12 @@ import { ProviderIcons } from "@/app/(app)/inference/providers/provider-shared"
 import { formatDurationSeconds } from "@/lib/format"
 import { cn } from "@/lib/utils"
 
-const Transcript = dynamic(() => import("./transcript").then((module) => module.Transcript), {
-  loading: () => <TraceInspectorSkeleton />,
-})
+const ExecutionTranscript = dynamic(
+  () => import("./transcript").then((module) => module.ExecutionTranscript),
+  {
+    loading: () => <TraceInspectorSkeleton />,
+  }
+)
 
 const Charts = dynamic(() => import("./charts").then((module) => module.Charts), {
   loading: () => <ChartsSkeleton />,
@@ -394,8 +398,11 @@ export function Results({
         </TableHeader>
         <TableBody>
           {rows.map((row) => {
+            // A run that ended without succeeding outranks the judge's verdict.
             const runFailure =
-              row.run_status === "Failed" || row.run_status === "Unacked"
+              row.run_status &&
+              row.run_status !== "Succeeded" &&
+              !active({ status: row.run_status })
                 ? statuses.run[row.run_status]
                 : undefined
             const reason = runFailure
@@ -644,7 +651,10 @@ export function Results({
                   ) : !recordedExecution?.transcript?.length ? (
                     <p className="p-6 text-sm text-muted-foreground">No transcript available</p>
                   ) : (
-                    <Transcript sessions={recordedExecution.transcript} reference={reference} />
+                    <ExecutionTranscript
+                      sessions={recordedExecution.transcript}
+                      reference={reference}
+                    />
                   )}
                 </TabsContent>
               </>

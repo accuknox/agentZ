@@ -8,7 +8,8 @@ import {
   type WorkflowRunDetail,
 } from "@/lib/gateway/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
-import { applyRunEvents, createRunState, type RunState } from "./run-view"
+import { follow } from "@/lib/stream"
+import { active, applyRunEvents, createRunState, finished, type RunState } from "./run-view"
 
 type LiveRun = {
   state: RunState
@@ -17,17 +18,10 @@ type LiveRun = {
   reconnecting: boolean
 }
 
-export const active = (run: WorkflowRunDetail) =>
-  run.status === "Pending" || run.status === "Running"
-
-// A dropped stream retries quietly; the indicator changes only when it stays down.
-const reconnectingAfterMs = 3000
 // Bigger arrivals land without entrance motion so fan-outs don't strobe.
 const maxAnimatedArrivals = 8
 
-const settled = ({ run, steps }: RunState) =>
-  !active(run) &&
-  [...steps.values()].every((step) => step.status !== "Queued" && step.status !== "Running")
+const settled = ({ run, steps }: RunState) => !active(run) && steps.values().every(finished)
 
 function commit(live: LiveRun, events: readonly WatchWorkflowRunEvent[]): LiveRun {
   const state = applyRunEvents(live.state, events)
@@ -64,56 +58,45 @@ export function useLiveRun(
   React.useEffect(() => {
     if (!following) return
     const controller = new AbortController()
-    let lost: number | undefined
-    let failures = 0
     let buffer: WatchWorkflowRunEvent[] = []
     let frame = 0
     const reconnecting = (reconnecting: boolean) =>
       setLive((live) => (live.reconnecting === reconnecting ? live : { ...live, reconnecting }))
-    const connected = () => {
-      window.clearTimeout(lost)
-      lost = undefined
-      failures = 0
-      reconnecting(false)
-    }
     void (async () => {
-      const baseUrl = await getGatewayBaseURL()
-      while (!controller.signal.aborted) {
-        // Every connection starts with the whole run, so a reconnect resyncs.
-        const { stream } = await watchWorkflowRun({
-          baseUrl,
-          headers: { "X-AgentZ-Workspace-ID": workspaceId },
-          path: {
-            agentName: initialRun.agent_name,
-            workflowName: initialRun.workflow_name,
-            runName: initialRun.name,
-          },
-          signal: controller.signal,
-          onSseEvent: connected,
-          sseMaxRetryAttempts: 1,
-        })
-        for await (const event of stream) {
-          buffer.push(event)
-          frame ||= window.requestAnimationFrame(() => {
-            frame = 0
-            const events = buffer
-            buffer = []
-            setLive((live) => commit(live, events))
+      const events = follow(
+        controller.signal,
+        async () => {
+          const { stream } = await watchWorkflowRun({
+            baseUrl: await getGatewayBaseURL(),
+            headers: { "X-AgentZ-Workspace-ID": workspaceId },
+            path: {
+              agentName: initialRun.agent_name,
+              workflowName: initialRun.workflow_name,
+              runName: initialRun.name,
+            },
+            signal: controller.signal,
+            sseMaxRetryAttempts: 1,
           })
-        }
-        lost ??= window.setTimeout(() => reconnecting(true), reconnectingAfterMs)
-        // The SDK's own backoff never resets, so retries are paced here instead.
-        await new Promise((resolve) =>
-          window.setTimeout(resolve, Math.min(1000 * 1.5 ** failures++, 10_000))
-        )
+          return stream
+        },
+        reconnecting
+      )
+      for await (const event of events) {
+        buffer.push(event)
+        frame ||= window.requestAnimationFrame(() => {
+          frame = 0
+          const events = buffer
+          buffer = []
+          setLive((live) => commit(live, events))
+        })
       }
     })()
     return () => {
       controller.abort()
-      window.clearTimeout(lost)
       window.cancelAnimationFrame(frame)
+      reconnecting(false)
     }
   }, [following, initialRun.name, initialRun.agent_name, initialRun.workflow_name, workspaceId])
 
-  return following ? live : { ...live, reconnecting: false }
+  return live
 }

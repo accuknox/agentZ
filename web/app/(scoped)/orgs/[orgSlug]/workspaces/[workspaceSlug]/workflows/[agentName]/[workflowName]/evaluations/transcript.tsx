@@ -9,7 +9,7 @@ import type {
   SessionMessageInfo,
 } from "@/lib/gateway/client"
 import { projectTimeline } from "@/components/blocks/transcript/timeline"
-import { Transcript as Conversation } from "@/components/blocks/transcript/transcript"
+import { Transcript } from "@/components/blocks/transcript/transcript"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import {
   Select,
@@ -49,7 +49,7 @@ const labels: Partial<Record<SessionMessageInfo["type"], string>> = {
   compaction: "Compaction",
 }
 
-export function Transcript({
+export function ExecutionTranscript({
   sessions,
   reference,
 }: {
@@ -69,7 +69,7 @@ export function Transcript({
     const start = message.time.created
     const step = {
       id: message.id,
-      key: message.type === "compaction" ? `checkpoint:compaction:${message.id}` : message.id,
+      key: message.id,
       message,
       label,
       start,
@@ -241,7 +241,7 @@ export function Transcript({
             ]}
           />
         ) : null}
-        <Conversation
+        <Transcript
           rows={rows}
           scope={`evaluation:${session.session_id}`}
           selected={selected?.key}

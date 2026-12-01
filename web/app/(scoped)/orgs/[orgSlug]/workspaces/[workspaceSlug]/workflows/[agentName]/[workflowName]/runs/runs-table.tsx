@@ -35,7 +35,8 @@ import {
   type WorkflowRunTriggerType,
 } from "@/lib/gateway/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
-import { workflowPath } from "@/lib/workflow-routes"
+import { follow } from "@/lib/stream"
+import { workflowRunPath } from "@/lib/workflow-routes"
 import { TokenTablePagination } from "@/components/table-pagination"
 import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
 import { useTokenPagination } from "@/lib/use-token-pagination"
@@ -87,14 +88,14 @@ const layout: Record<string, AdminColumnLayout> = {
   trigger: { minWidth: 176, contentMaxWidth: 240 },
   started: { minWidth: 128, width: 128 },
   duration: { minWidth: 112, width: 112, align: "end" },
-  steps: { minWidth: 112, width: 112, align: "end", hiddenBelow: "md" },
+  stages: { minWidth: 112, width: 112, align: "end", hiddenBelow: "md" },
   actions: { minWidth: 64, width: 64 },
 }
 
 const newestFirst = (a: WorkflowRunSummary, b: WorkflowRunSummary) =>
   Date.parse(b.created_at) - Date.parse(a.created_at) || a.name.localeCompare(b.name)
 
-/** Lists runs; the first page also inserts new matching runs while the stream is open. */
+/** Lists runs; the first page also inserts new matching runs, up to pageSize, while the stream is open. */
 export function RunsTable({
   workspacePath,
   agentName,
@@ -104,6 +105,7 @@ export function RunsTable({
   live,
   webhookKeys,
   workflowRuns,
+  pageSize,
   hasNextPage,
   nextPageToken,
   deleteWorkflowRunAction,
@@ -116,12 +118,12 @@ export function RunsTable({
   live: boolean
   webhookKeys: Record<string, string>
   workflowRuns: WorkflowRunSummary[]
+  pageSize: number
   hasNextPage: boolean
   nextPageToken: string
   deleteWorkflowRunAction: DeleteAction
 }) {
   "use no memo"
-  const runsPath = `${workflowPath(workspacePath, agentName, workflowName)}/runs`
   const oldest = workflowRuns.at(-1)?.created_at
   const belongsHere = (run: WorkflowRunSummary) =>
     (!filters.status || run.status === filters.status) &&
@@ -145,20 +147,22 @@ export function RunsTable({
           for (const run of event.workflow_runs) {
             if (byName.has(run.name) || (live && belongsHere(run))) byName.set(run.name, run)
           }
-          return [...byName.values()].sort(newestFirst)
+          return [...byName.values()].sort(newestFirst).slice(0, pageSize)
         },
         refetchMode: "reset",
-        streamFn: async ({ signal }) => {
-          const result = await watchWorkflowRuns({
-            baseUrl: await getGatewayBaseURL(),
-            // Without names the gateway streams the newest runs, including ones created later.
-            body: live ? {} : { run_names: workflowRuns.map((run) => run.name) },
-            headers: { "X-AgentZ-Workspace-ID": workspaceId },
-            path: { agentName, workflowName },
-            signal,
-          })
-          return result.stream
-        },
+        streamFn: ({ signal }) =>
+          follow(signal, async () => {
+            const result = await watchWorkflowRuns({
+              baseUrl: await getGatewayBaseURL(),
+              // Without names the gateway streams the newest runs, including ones created later.
+              body: live ? {} : { run_names: workflowRuns.map((run) => run.name) },
+              headers: { "X-AgentZ-Workspace-ID": workspaceId },
+              path: { agentName, workflowName },
+              signal,
+              sseMaxRetryAttempts: 1,
+            })
+            return result.stream
+          }),
       }),
       queryKey: [
         "watchWorkflowRuns",
@@ -171,8 +175,6 @@ export function RunsTable({
       refetchOnMount: "always",
       refetchOnReconnect: "always",
       refetchOnWindowFocus: false,
-      retry: true,
-      retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 10_000),
       staleTime: Infinity,
     })
   )
@@ -309,7 +311,7 @@ export function RunsTable({
         pagination={
           <TokenTablePagination hasNextPage={hasNextPage} nextPageToken={nextPageToken} />
         }
-        rowHref={(run) => `${runsPath}/${encodeURIComponent(run.name)}` as Route}
+        rowHref={(run) => workflowRunPath(workspacePath, agentName, workflowName, run.name)}
         rows={visible}
         table={table}
       />

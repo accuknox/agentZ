@@ -21,9 +21,9 @@ import { CodeBlock } from "@/components/ai-elements/code-block"
 import { Shimmer } from "@/components/ai-elements/shimmer"
 import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
-import { toolKinds, type ToolCall, type WorkPart } from "./timeline"
+import { toolKinds, type ToolAction, type ToolCall, type WorkPart } from "./timeline"
 
-const actionIcons: Record<string, typeof WrenchIcon> = {
+const actionIcons: Record<ToolAction, typeof WrenchIcon> = {
   command: TerminalIcon,
   read: FileTextIcon,
   edit: PencilIcon,
@@ -32,7 +32,8 @@ const actionIcons: Record<string, typeof WrenchIcon> = {
 }
 function WorkIcon({ part, className }: { part?: WorkPart; className: string }) {
   if (part?.type !== "tool") return <BrainIcon aria-hidden="true" className={className} />
-  const Icon = actionIcons[toolKinds[part.name]?.action ?? ""] ?? WrenchIcon
+  const action = toolKinds[part.name]?.action
+  const Icon = action ? actionIcons[action] : WrenchIcon
   return <Icon aria-hidden="true" className={className} />
 }
 

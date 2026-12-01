@@ -10,7 +10,7 @@ import { getCoreRowModel, useReactTable } from "@tanstack/react-table"
 import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { AlertDescription, Alert } from "@/components/ui/alert"
-import { Badge } from "@/components/ui/badge"
+import { Status, statuses } from "@/components/status"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -180,27 +180,15 @@ function APIKeyTargets({ targets }: { targets: UserAPIKey["targets"] }) {
 function APIKeyStatus({ apiKey }: { apiKey: UserAPIKey }) {
   if (apiKey.revokedAt) {
     return (
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Badge className="cursor-default" variant="destructive">
-              Revoked
-            </Badge>
-          </TooltipTrigger>
-          <TooltipContent sideOffset={6}>
-            {apiKey.revokedReason ?? "Workspace access was revoked."}
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      <Status
+        {...statuses.apiKey.revoked}
+        message={apiKey.revokedReason ?? "Workspace access was revoked."}
+      />
     )
   }
-  if (!apiKey.enabled) {
-    return <Badge variant="pending">Disabled</Badge>
-  }
-  if (apiKey.expired) {
-    return <Badge variant="pending">Expired</Badge>
-  }
-  return <Badge variant="success">Active</Badge>
+  if (!apiKey.enabled) return <Status {...statuses.apiKey.disabled} />
+  if (apiKey.expired) return <Status {...statuses.apiKey.expired} />
+  return <Status {...statuses.apiKey.active} />
 }
 
 function DeleteAPIKeyButton({

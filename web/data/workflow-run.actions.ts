@@ -13,7 +13,7 @@ import {
 } from "@/lib/gateway/client"
 import { workflowRunsTag } from "@/data/cache"
 import { workflowScheduleArbitraryJSONSchema } from "@/data/workflow-schedule.schema"
-import { workflowPath } from "@/lib/workflow-routes"
+import { workflowRunPath } from "@/lib/workflow-routes"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import type { WorkflowActionScope } from "@/data/types"
 
@@ -131,7 +131,7 @@ export async function triggerWorkflowRunAction(
   updateTag(workflowRunsTag)
   return {
     success: true,
-    href: `${workflowPath(scope.basePath, agentName, workflowName)}/runs/${encodeURIComponent(result.data.name)}` as Route,
+    href: workflowRunPath(scope.basePath, agentName, workflowName, result.data.name),
   }
 }
 
@@ -175,7 +175,7 @@ export async function startWorkflowRunAction(
   updateTag(workflowRunsTag)
   return {
     success: true,
-    href: `${workflowPath(scope.basePath, agentName, workflowName)}/runs/${encodeURIComponent(result.data.name)}` as Route,
+    href: workflowRunPath(scope.basePath, agentName, workflowName, result.data.name),
   }
 }
 

@@ -49,10 +49,7 @@ export function workflowInputFormDefaults(
 ): WorkflowInputFormValues {
   return {
     inputs: contract.arbitrary_json ? {} : workflowInputDefaultValues(contract.inputs),
-    arbitrary_json:
-      contract.arbitrary_json && "default_payload" in contract.arbitrary_json
-        ? jsonText(contract.arbitrary_json.default_payload)
-        : "",
+    arbitrary_json: jsonText(contract.arbitrary_json?.default_payload),
   }
 }
 

@@ -126,6 +126,11 @@ export function formatDurationMs(durationMs: number) {
   return `${dayjs.duration(durationMs).asSeconds().toFixed(2)} s`
 }
 
+/** elapsedSeconds rounds a span of milliseconds up to whole seconds, as the gateway's durations do. */
+export function elapsedSeconds(milliseconds: number) {
+  return Math.max(0, Math.ceil(milliseconds / 1000))
+}
+
 /** formatDurationSeconds renders workflow run durations in compact units. */
 export function formatDurationSeconds(durationSeconds: number) {
   const value = dayjs.duration(durationSeconds, "seconds")

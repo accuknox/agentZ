@@ -73,7 +73,7 @@ import {
   type TimelineRow,
 } from "@/components/blocks/transcript/timeline"
 import { TranscriptRow } from "@/components/blocks/transcript/transcript"
-import { describeMessageError, opencodeErrorMessage } from "@/components/blocks/chat/errors"
+import { describeMessageError, opencodeErrorMessage } from "@/lib/opencode/errors"
 import {
   chatAttachmentConfig,
   chatAttachmentErrorMessage,

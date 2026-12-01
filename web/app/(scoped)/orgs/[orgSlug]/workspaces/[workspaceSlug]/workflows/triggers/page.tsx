@@ -25,6 +25,7 @@ import { NewScheduleButton } from "./new-schedule-button"
 import { TriggersFilters } from "./triggers-filters"
 import { ScheduleTriggersTable } from "./triggers-table"
 import { WebhookTriggersTable, type WebhookTriggerRow } from "./webhook-triggers-table"
+import { zSortOrderQuery, zWorkflowScheduleSortByQuery } from "@/lib/gateway/client/zod.gen"
 import { searchParamStringSchema } from "@/lib/search-params"
 
 export const metadata: Metadata = {
@@ -35,10 +36,8 @@ const workflowTriggersSearchParamsSchema = z.object({
   agent_name: searchParamStringSchema,
   type: searchParamStringSchema,
   page_token: searchParamStringSchema,
-  sort_by: searchParamStringSchema.pipe(
-    z.enum(["name", "workflow_name", "schedule", "created_at"]).default("created_at")
-  ),
-  sort_order: searchParamStringSchema.pipe(z.enum(["asc", "desc"]).default("desc")),
+  sort_by: searchParamStringSchema.pipe(zWorkflowScheduleSortByQuery.default("created_at")),
+  sort_order: searchParamStringSchema.pipe(zSortOrderQuery.unwrap().default("desc")),
 })
 
 type ResolvedSearchParams = z.output<typeof workflowTriggersSearchParamsSchema>

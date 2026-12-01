@@ -163,7 +163,25 @@ export const statuses = {
     Failed: { status: "failed", label: "Failed" },
     Canceled: { status: "canceled", label: "Canceled" },
   } satisfies Record<StepStatus, StatusEntry>,
-}
+  externalAgent: {
+    awaitingLogin: { status: "pending", label: "Awaiting login" },
+    disconnected: { status: "pending", label: "Disconnected" },
+    connected: { status: "succeeded", label: "Connected" },
+    paused: { status: "canceled", label: "Paused" },
+  },
+  environment: {
+    awaitingValidation: { status: "pending", label: "Awaiting validation" },
+    connected: { status: "succeeded", label: "Connected" },
+    failing: { status: "failed", label: "Needs attention" },
+    paused: { status: "canceled", label: "Paused" },
+  },
+  apiKey: {
+    active: { status: "succeeded", label: "Active" },
+    disabled: { status: "canceled", label: "Disabled" },
+    expired: { status: "canceled", label: "Expired" },
+    revoked: { status: "failed", label: "Revoked" },
+  },
+} satisfies Record<string, Record<string, StatusEntry>>
 
 export function Status({
   status,

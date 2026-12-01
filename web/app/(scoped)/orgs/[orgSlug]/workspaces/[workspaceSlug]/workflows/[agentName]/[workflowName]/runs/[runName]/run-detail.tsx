@@ -15,9 +15,14 @@ import {
   XIcon,
 } from "lucide-react"
 import { toast } from "sonner"
-import { projectRun, type RunView, type StageView } from "@/components/blocks/workflow/run-view"
+import {
+  active,
+  projectRun,
+  type RunView,
+  type StageView,
+} from "@/components/blocks/workflow/run-view"
 import { RunElapsed } from "@/components/blocks/workflow/run-elapsed"
-import { active, useLiveRun } from "@/components/blocks/workflow/use-live-run"
+import { useLiveRun } from "@/components/blocks/workflow/use-live-run"
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 import { ValueFlash } from "@/components/interior/value-flash"
 import { Status, statuses } from "@/components/status"
@@ -33,7 +38,7 @@ import type {
   WorkflowRunDetail,
 } from "@/lib/gateway/client"
 import { useIsMobile } from "@/hooks/use-mobile"
-import { dayjs, formatCompactNumber, formatDurationSeconds } from "@/lib/format"
+import { dayjs, elapsedSeconds, formatCompactNumber, formatDurationSeconds } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { triggerIcons } from "../runs-table"
 import { RunFiles, StepFiles, StepLog, StepTranscript, type FileRun } from "./run-files"
@@ -80,14 +85,15 @@ export function RunDetail({
   const view = React.useMemo(() => projectRun(workflow, state), [workflow, state])
   const { run } = view
   // A run that was already over when the page opened lands on its first failure.
-  // Phones skip it: their inspector is a full-height sheet, and the failed stage
-  // already shows its error inline.
+  // Phones only mark it: their inspector is a full-height sheet that would hide
+  // the steps, and the failed stage already shows its error inline.
   const [firstFailure] = React.useState(() => (active(run) ? undefined : view.firstFailure))
   const mobile = useIsMobile()
   const searchParams = useSearchParams()
   const stageParam = searchParams.get("stage")
-  const fallback = stageParam === null && !mobile ? firstFailure : undefined
-  const step = view.steps.get(searchParams.get("step") ?? fallback?.step ?? "")
+  const stepParam = searchParams.get("step")
+  const fallback = stageParam === null && stepParam === null ? firstFailure : undefined
+  const step = view.steps.get(stepParam ?? fallback?.step ?? "")
   const stage = view.stages.find(
     (stage) => stage.node.name === (step?.node_name ?? stageParam ?? fallback?.stage)
   )
@@ -185,7 +191,7 @@ export function RunDetail({
           onExpand={setExpanded}
           files={files}
           view={view}
-          stage={stage}
+          stage={mobile && fallback ? undefined : stage}
           step={step}
           tab={searchParams.get("tab")}
           onTabChange={(tab) =>
@@ -563,9 +569,7 @@ const time = (value?: string) =>
   )
 
 const span = (from?: string, to?: string) =>
-  from && to
-    ? formatDurationSeconds(Math.max(0, Math.round((Date.parse(to) - Date.parse(from)) / 1000)))
-    : "—"
+  from && to ? formatDurationSeconds(elapsedSeconds(Date.parse(to) - Date.parse(from))) : "—"
 
 const definitions =
   "grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-1.5 text-xs [&_dt]:text-muted-foreground"

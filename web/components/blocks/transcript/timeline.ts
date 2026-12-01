@@ -1,4 +1,5 @@
 import type {
+  ChatAttachment,
   ChatBackground,
   ChatBackgroundWorkflowRun,
   SessionMessageAssistant,
@@ -12,15 +13,9 @@ import type {
   StepStatus,
   ToolFileContent,
 } from "@/lib/gateway/client"
-import { zChatAttachment, zMessageActor } from "@/lib/gateway/client/zod.gen"
-import type { ChatAttachment } from "@/components/blocks/chat/attachments"
-import { describeMessageError } from "@/components/blocks/chat/errors"
+import { describeMessageError } from "@/lib/opencode/errors"
+import { agentzMetadata } from "@/lib/opencode/metadata"
 import { z } from "zod"
-
-const inputIDSchema = z.uuid()
-const attachmentsSchema = z.array(zChatAttachment)
-
-const messageActorSchema = z.strictObject(zMessageActor.shape)
 
 // Tool input and metadata are open JSON. Read only the native question and
 // todo contracts; never turn raw output into transcript markup.
@@ -40,12 +35,15 @@ type Turn = {
   items: SessionMessageInfo[]
 }
 
-// Native tools own these input fields; the renderer picks icons by action.
+export type ToolAction = "command" | "read" | "edit" | "search" | "delegate"
+
+// Native tools own these input fields: field names a call's target, body its
+// main input. The renderer picks icons by action.
 export const toolKinds: Record<
   string,
-  { action: string; past: string; noun: string; field: string }
+  { action: ToolAction; past: string; noun: string; field: string; body?: string }
 > = {
-  shell: { action: "command", past: "Ran", noun: "command", field: "command" },
+  shell: { action: "command", past: "Ran", noun: "command", field: "command", body: "command" },
   read: { action: "read", past: "Read", noun: "file", field: "path" },
   edit: { action: "edit", past: "Changed", noun: "file", field: "path" },
   write: { action: "edit", past: "Changed", noun: "file", field: "path" },
@@ -54,7 +52,13 @@ export const toolKinds: Record<
   glob: { action: "search", past: "Searched", noun: "pattern", field: "pattern" },
   websearch: { action: "search", past: "Searched", noun: "query", field: "query" },
   webfetch: { action: "search", past: "Fetched", noun: "page", field: "url" },
-  subagent: { action: "delegate", past: "Delegated", noun: "task", field: "description" },
+  subagent: {
+    action: "delegate",
+    past: "Delegated",
+    noun: "task",
+    field: "description",
+    body: "prompt",
+  },
 }
 
 export type ToolCall = {
@@ -109,7 +113,7 @@ export type TimelineRow =
       run?: ChatBackgroundWorkflowRun
       type: "assistant"
     }
-  | { key: string; type: "checkpoint"; variant: "compaction" | "interrupted" }
+  | { key: string; messageID: string; type: "checkpoint"; variant: "compaction" | "interrupted" }
   | {
       body: string
       key: string
@@ -126,7 +130,6 @@ const hiddenTools = new Set(["report_progress", "question"])
 const standsAlone = (part?: WorkPart) =>
   part?.type === "tool" && (part.status === "error" || part.session !== undefined)
 // The input a person reads instead of the call's JSON.
-const bodyFields: Record<string, string> = { shell: "command", subagent: "prompt" }
 const toolText = z.string()
 const fileDiffs = z.array(z.object({ patch: z.string() }))
 
@@ -154,8 +157,7 @@ function describeTool({ name, state }: SessionMessageAssistantTool, key: string)
   const kind = toolKinds[name]
   const target = kind && name !== "patch" ? toolText.safeParse(state.input[kind.field]) : undefined
   const title = toolText.safeParse(state.metadata?.title)
-  const field = bodyFields[name]
-  const body = field ? toolText.safeParse(state.input[field]) : undefined
+  const body = kind?.body ? toolText.safeParse(state.input[kind.body]) : undefined
   const session = name === "subagent" ? toolText.safeParse(state.metadata?.sessionID) : undefined
   if (target?.success && kind) call.label = `${kind.past} ${target.data}`
   else if (title.success && title.data.trim()) call.label = title.data.trim()
@@ -176,10 +178,10 @@ function describeTool({ name, state }: SessionMessageAssistantTool, key: string)
 // The gateway renders attachments as prompt blocks ahead of the typed text.
 // Metadata lists them, so the blocks never reach the transcript.
 export function userMessageContent(message: SessionMessageUser) {
-  const attachments = attachmentsSchema.safeParse(message.metadata?.["agentz.dev/attachments"])
-  if (!attachments.success) return { attachments: [], text: message.text }
+  const attachments = agentzMetadata.parse(message.metadata)["agentz.dev/attachments"]
+  if (!attachments) return { attachments: [], text: message.text }
   return {
-    attachments: attachments.data,
+    attachments,
     text: message.text.replace(/^(?:<attached_file>[\s\S]*?<\/attached_file>\s*)+/, ""),
   }
 }
@@ -266,7 +268,8 @@ function groupTurns(messages: SessionMessageInfo[], showSynthetic: boolean) {
   for (const message of messages) {
     if (
       message.type === "user" ||
-      (message.type === "synthetic" && message.metadata?.["agentz.dev/input-id"] !== undefined)
+      (message.type === "synthetic" &&
+        agentzMetadata.parse(message.metadata)["agentz.dev/input-id"] !== undefined)
     ) {
       turn = { root: message, items: [] }
       turns.push(turn)
@@ -363,7 +366,7 @@ export function projectTimeline(input: ProjectInput): {
           if (result.success) todos = result.data.todos
         }
         if (part.name !== "report_progress" || part.state.status === "streaming") return
-        const title = z.string().safeParse(part.state.metadata?.title)
+        const title = toolText.safeParse(part.state.metadata?.title)
         if (title.success && title.data) activity.text = title.data
       })
     }
@@ -391,15 +394,16 @@ export function projectTimeline(input: ProjectInput): {
 
     if (root?.type === "user") {
       const { attachments, text } = userMessageContent(root)
-      const actor = messageActorSchema.safeParse(root.metadata?.["agentz.dev/actor"])
-      const inputID = inputIDSchema.safeParse(root.metadata?.["agentz.dev/input-id"])
+      const { "agentz.dev/actor": actor, "agentz.dev/input-id": inputID } = agentzMetadata.parse(
+        root.metadata
+      )
       if (text || attachments.length)
         out.push({
-          actor: actor.success ? actor.data : undefined,
+          actor,
           attachments,
           createdAt: root.time.created,
           // Gateway delivery preserves the submission ID through the event echo.
-          key: inputID.success ? `input:${inputID.data}` : `user:${root.id}`,
+          key: inputID ? `input:${inputID}` : `user:${root.id}`,
           messageID: root.id,
           isWaiting: pending.has(root.id),
           text,
@@ -445,6 +449,7 @@ export function projectTimeline(input: ProjectInput): {
         else
           out.push({
             key: `checkpoint:compaction:${message.id}`,
+            messageID: message.id,
             type: "checkpoint",
             variant: "compaction",
           })
@@ -455,6 +460,7 @@ export function projectTimeline(input: ProjectInput): {
           flush()
           out.push({
             key: `checkpoint:interrupted:${message.id}`,
+            messageID: message.id,
             type: "checkpoint",
             variant: "interrupted",
           })

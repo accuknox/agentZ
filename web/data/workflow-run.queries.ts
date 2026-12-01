@@ -3,7 +3,6 @@ import { getSteps, getWorkflowRun, listWorkflowRuns } from "@/lib/gateway/client
 import type {
   Error,
   GetStepsData,
-  GetStepsResponse,
   GetWorkflowRunData,
   ListWorkflowRunsData,
   WorkflowRunDetail,
@@ -106,16 +105,12 @@ export async function getWorkflowRunCachedQuery(
   }
 }
 
-export type GetStepsQueryResult =
-  | { steps: GetStepsResponse; error: undefined }
-  | { steps?: undefined; error: Error }
-
 export async function getStepsCachedQuery(
   agentName: GetStepsData["path"]["agentName"],
   workflowName: GetStepsData["path"]["workflowName"],
   runName: GetStepsData["path"]["runName"],
   workspaceId: string
-): Promise<GetStepsQueryResult> {
+) {
   "use cache: private"
 
   cacheLife("seconds")

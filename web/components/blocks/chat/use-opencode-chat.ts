@@ -25,7 +25,8 @@ import {
 } from "@tanstack/react-query"
 import { useCallback, useEffectEvent, useEffect, useMemo, useRef, useState } from "react"
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
-import { opencodeErrorMessage, opencodeUnavailable } from "@/components/blocks/chat/errors"
+import { follow } from "@/lib/stream"
+import { opencodeErrorMessage, opencodeUnavailable } from "@/lib/opencode/errors"
 import { chatCache } from "./cache"
 import { browserQueryOptions } from "./browser-query"
 
@@ -115,7 +116,8 @@ function deriveSessionIsBusy(messages: SessionMessageInfo[], active: boolean | u
   return last.type === "assistant" && last.time.completed === undefined
 }
 
-// Projected messages created by an event take its id with the message prefix.
+// OpenCode names a message created by an event after it (SessionMessage.ID.fromEvent
+// in @opencode/schema, which the client bundles privately rather than exports).
 const eventMessageID = (eventID: string) => eventID.replace(/^evt_/, "msg_")
 
 function inboxMessage(item: SessionInboxInfo, created: number): SessionMessageInfo | undefined {
@@ -953,7 +955,6 @@ export function useOpencodeChat(
     const abortController = new AbortController()
     const queue: OpenCodeEvent[] = []
     let flushTimer: ReturnType<typeof setTimeout> | undefined
-    let reconnectTimer: ReturnType<typeof setTimeout> | undefined
 
     function flushQueue() {
       if (flushTimer) {
@@ -964,56 +965,57 @@ export function useOpencodeChat(
       flushEvents(queue.splice(0))
     }
 
-    function reconnect(error: string) {
+    function lost(down: boolean) {
+      if (!down) return
       flushQueue()
-      if (abortController.signal.aborted) return
       void queryClient.invalidateQueries({ queryKey: sessionKey, refetchType: "none" })
       void refetchSession()
-      setStreamError(error)
-      reconnectTimer = setTimeout(() => setStreamEpoch((current) => current + 1), 1_000)
+      setStreamError("Connection lost. Reconnecting...")
     }
 
     async function consume() {
-      try {
-        const client = await createAgentOpencodeClient(agentName, workspaceId, directory)
-        for await (const event of client.event.subscribe({ signal: abortController.signal })) {
-          if (abortController.signal.aborted) return
-
-          if (event.type === "server.connected") {
-            flushQueue()
-            void queryClient.invalidateQueries({ queryKey: diffKey })
-            await Promise.all([refetchSession(), refetchHistory(), refetchHitl(), refetchStatus()])
-            setStreamError(undefined)
-            continue
-          }
-
-          // Bound raw delta processing; visible paragraphs are gated below.
-          // Lifecycle events flush preceding text immediately, so approvals
-          // and final output never wait. Only adjacent deltas can safely merge.
-          if (event.type === "session.text.delta") {
-            const previous = queue.at(-1)
-            if (
-              previous?.type === "session.text.delta" &&
-              previous.data.sessionID === event.data.sessionID &&
-              previous.data.assistantMessageID === event.data.assistantMessageID
-            ) {
-              queue[queue.length - 1] = {
-                ...event,
-                data: { ...event.data, delta: previous.data.delta + event.data.delta },
-              }
-            } else {
-              queue.push(event)
-            }
-            if (queue.length >= 512) flushQueue()
-            else flushTimer ??= setTimeout(flushQueue, 50)
-            continue
-          }
-          queue.push(event)
+      const { signal } = abortController
+      const events = follow(
+        signal,
+        async () =>
+          (await createAgentOpencodeClient(agentName, workspaceId, directory)).event.subscribe({
+            signal,
+          }),
+        lost
+      )
+      for await (const event of events) {
+        if (signal.aborted) return
+        if (event.type === "server.connected") {
           flushQueue()
+          void queryClient.invalidateQueries({ queryKey: diffKey })
+          await Promise.all([refetchSession(), refetchHistory(), refetchHitl(), refetchStatus()])
+          setStreamError(undefined)
+          continue
         }
-        reconnect("Connection closed. Reconnecting...")
-      } catch {
-        reconnect("Connection lost. Reconnecting...")
+
+        // Bound raw delta processing; visible paragraphs are gated below.
+        // Lifecycle events flush preceding text immediately, so approvals
+        // and final output never wait. Only adjacent deltas can safely merge.
+        if (event.type === "session.text.delta") {
+          const previous = queue.at(-1)
+          if (
+            previous?.type === "session.text.delta" &&
+            previous.data.sessionID === event.data.sessionID &&
+            previous.data.assistantMessageID === event.data.assistantMessageID
+          ) {
+            queue[queue.length - 1] = {
+              ...event,
+              data: { ...event.data, delta: previous.data.delta + event.data.delta },
+            }
+          } else {
+            queue.push(event)
+          }
+          if (queue.length >= 512) flushQueue()
+          else flushTimer ??= setTimeout(flushQueue, 50)
+          continue
+        }
+        queue.push(event)
+        flushQueue()
       }
     }
 
@@ -1022,7 +1024,6 @@ export function useOpencodeChat(
     return () => {
       abortController.abort()
       if (flushTimer) clearTimeout(flushTimer)
-      if (reconnectTimer) clearTimeout(reconnectTimer)
     }
   }, [
     agentName,

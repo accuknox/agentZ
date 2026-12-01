@@ -5,7 +5,6 @@ import { writeAgentFileRaw, type ChatAttachment } from "@/lib/gateway/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { formatByteSize } from "@/lib/format"
 import { nanoid } from "nanoid"
-export type { ChatAttachment } from "@/lib/gateway/client"
 
 export const chatAttachmentConfig = {
   maxFileCount: 3,

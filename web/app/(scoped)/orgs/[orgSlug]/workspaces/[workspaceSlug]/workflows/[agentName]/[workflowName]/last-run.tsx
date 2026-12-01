@@ -1,12 +1,12 @@
 "use client"
 
-import type { Route } from "next"
 import Link from "next/link"
 import {
   experimental_streamedQuery as streamedQuery,
   queryOptions,
   useQuery,
 } from "@tanstack/react-query"
+import { active } from "@/components/blocks/workflow/run-view"
 import { Status, statuses } from "@/components/status"
 import { RelativeDateTime } from "@/components/ui/table"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
@@ -15,24 +15,24 @@ import {
   type WatchWorkflowRunsResponse,
   type WorkflowRunSummary,
 } from "@/lib/gateway/client"
-
-const finished = new Set<WorkflowRunSummary["status"]>(["Succeeded", "Failed", "Unacked"])
+import { follow } from "@/lib/stream"
+import { workflowRunPath } from "@/lib/workflow-routes"
 
 /** The newest run's status, followed live until the run finishes. */
 export function LastRun({
   run,
-  runsPath,
+  workspacePath,
   agentName,
   workspaceId,
 }: {
   run: WorkflowRunSummary
-  runsPath: string
+  workspacePath: string
   agentName: string
   workspaceId: string
 }) {
   const query = useQuery(
     queryOptions({
-      enabled: !finished.has(run.status),
+      enabled: active(run),
       placeholderData: run,
       queryFn: streamedQuery<
         WatchWorkflowRunsResponse,
@@ -43,21 +43,21 @@ export function LastRun({
         reducer: (current, event) =>
           event.workflow_runs.find((next) => next.name === run.name) ?? current,
         refetchMode: "reset",
-        streamFn: async ({ signal }) => {
-          const result = await watchWorkflowRuns({
-            baseUrl: await getGatewayBaseURL(),
-            body: { run_names: [run.name] },
-            headers: { "X-AgentZ-Workspace-ID": workspaceId },
-            path: { agentName, workflowName: run.workflow_name },
-            signal,
-          })
-          return result.stream
-        },
+        streamFn: ({ signal }) =>
+          follow(signal, async () => {
+            const result = await watchWorkflowRuns({
+              baseUrl: await getGatewayBaseURL(),
+              body: { run_names: [run.name] },
+              headers: { "X-AgentZ-Workspace-ID": workspaceId },
+              path: { agentName, workflowName: run.workflow_name },
+              signal,
+              sseMaxRetryAttempts: 1,
+            })
+            return result.stream
+          }),
       }),
       queryKey: ["watchLastWorkflowRun", workspaceId, agentName, run.workflow_name, run.name],
       refetchOnWindowFocus: false,
-      retry: true,
-      retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 10_000),
       staleTime: Infinity,
     })
   )
@@ -67,7 +67,7 @@ export function LastRun({
     <span className="flex items-center gap-1.5">
       <span className="text-muted-foreground">Last run</span>
       <Link
-        href={`${runsPath}/${encodeURIComponent(current.name)}` as Route}
+        href={workflowRunPath(workspacePath, agentName, current.workflow_name, current.name)}
         className="rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
       >
         <Status {...statuses.run[current.status]} />

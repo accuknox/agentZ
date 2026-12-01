@@ -5,7 +5,7 @@ import { queryOptions, useQuery } from "@tanstack/react-query"
 import { DownloadIcon, FileIcon, FilesIcon, FolderArchiveIcon } from "lucide-react"
 import { toast } from "sonner"
 import * as z from "zod"
-import type { RunView } from "@/components/blocks/workflow/run-view"
+import { finished, type RunView } from "@/components/blocks/workflow/run-view"
 import { projectTimeline } from "@/components/blocks/transcript/timeline"
 import { Transcript } from "@/components/blocks/transcript/transcript"
 import { Button } from "@/components/ui/button"
@@ -41,8 +41,6 @@ class FileError extends Error {
 export type FileRun = Pick<WorkflowRunDetail, "agent_name" | "workflow_name" | "name"> & {
   workspaceId: string
 }
-
-const finished = (step: RunStep) => step.status !== "Queued" && step.status !== "Running"
 
 // The gateway only signs the URL; the bytes come from the bucket.
 async function fileURL(run: FileRun, ref: ArtifactRef, signal?: AbortSignal) {

@@ -155,6 +155,27 @@ test("events replace records by id, so repeats change nothing and records keep t
   ])
 })
 
+test("events arriving late never move a run or step backward", () => {
+  const queued = steps({
+    batches: [batch("b1", "2026-11-30T00:01:00Z")],
+    steps: [step("fetch", { status: "Queued" }), step("parse", { status: "Queued" })],
+  })
+  const running = { run, ...steps({ steps: [step("fetch", { status: "Running" })] }) }
+  const failed = steps({ steps: [step("fetch", { status: "Failed" })] })
+  const redone = {
+    run: { ...run, status: "Failed", reason: "Failed" },
+    ...steps({ steps: [step("fetch", { status: "Failed", retried_by: ["fetch-2"] })] }),
+  } satisfies WatchWorkflowRunEvent
+
+  const inOrder = applyRunEvents(createRunState(run, queued), [running, failed, redone])
+  const shuffled = applyRunEvents(createRunState(run, queued), [redone, running, failed, queued])
+
+  assert.deepEqual(shuffled, inOrder)
+  assert.equal(shuffled.run.status, "Failed")
+  assert.deepEqual(shuffled.steps.get("fetch")?.retried_by, ["fetch-2"])
+  assert.equal(shuffled.steps.get("parse")?.status, "Queued")
+})
+
 test("a reconnect's full event fills in what the dropped stream missed", () => {
   const live = createRunState(
     run,

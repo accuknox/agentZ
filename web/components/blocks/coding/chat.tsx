@@ -8,7 +8,7 @@ import { toast } from "sonner"
 import { authClient } from "@/lib/auth-client"
 import { ChatShell } from "@/components/blocks/chat/chat-shell"
 import { Spinner } from "@/components/ui/spinner"
-import { opencodeErrorMessage } from "@/components/blocks/chat/errors"
+import { opencodeErrorMessage } from "@/lib/opencode/errors"
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import {

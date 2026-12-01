@@ -59,7 +59,7 @@ import type {
 import { dayjs, formatDurationMs, formatRecentTimestamp } from "@/lib/format"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import { createAgentOpencodeClient } from "@/lib/opencode/server-client"
-import { opencodeStatus } from "@/components/blocks/chat/errors"
+import { opencodeStatus } from "@/lib/opencode/errors"
 import { readTraceRecording, readToolContent } from "@/lib/trace-recording"
 
 const maxChartPoints = 25

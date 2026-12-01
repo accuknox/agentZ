@@ -19,7 +19,7 @@ import {
   type ChatInputUpdate,
 } from "@/lib/gateway/client"
 import { uploadChatAttachments } from "./attachments"
-import { opencodeErrorMessage } from "./errors"
+import { opencodeErrorMessage } from "@/lib/opencode/errors"
 import { sessionDrafts, type SessionDraft } from "./drafts"
 import { updateSessionInfo } from "./use-opencode-chat"
 

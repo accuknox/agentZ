@@ -10,6 +10,7 @@ import type {
   WorkflowRunDetail,
   WorkflowRunNodeStatus,
   WorkflowRunReason,
+  WorkflowRunStatus,
 } from "@/lib/gateway/client"
 
 export type RunState = {
@@ -45,7 +46,7 @@ export type StageView = {
   planning: boolean
 }
 
-export type RunActivity = "planning" | "waiting-for-capacity"
+type RunActivity = "planning" | "waiting-for-capacity"
 
 export type RunView = {
   run: WorkflowRunDetail
@@ -74,13 +75,29 @@ const reasonLabels: Partial<Record<WorkflowRunReason, string>> = {
 
 const kindPlurals: Record<StepKind, string> = { script: "scripts", subagent: "sub-agents" }
 
+export const active = (run: Pick<WorkflowRunDetail, "status">) =>
+  run.status === "Pending" || run.status === "Running"
+
+export const finished = (step: Pick<RunStep, "status">) =>
+  step.status !== "Queued" && step.status !== "Running"
+
+// Runs and steps only move forward: waiting, then running, then finished.
+const progress = (status: StepStatus | WorkflowRunStatus) =>
+  status === "Pending" || status === "Queued" ? 0 : status === "Running" ? 1 : 2
+
+// A record that would move backward, or lose a redo, is older than the one held.
+const stale = (next: RunStep, held: RunStep) =>
+  progress(next.status) < progress(held.status) ||
+  (next.retried_by?.length ?? 0) < (held.retried_by?.length ?? 0)
+
 export function createRunState(run: WorkflowRunDetail, steps: GetStepsResponse): RunState {
   return applyRunEvents({ run, batches: new Map(), steps: new Map() }, [steps])
 }
 
 // A record keeps the position it first arrived at, so batches stay in creation
 // order and steps in submission order, as the gateway sends them. Records an
-// event leaves out keep their object, so their rows can skip rendering.
+// event leaves out keep their object, so their rows can skip rendering. Stale
+// records, from a lagging read or a replay, never undo newer ones.
 export function applyRunEvents(
   state: RunState,
   events: readonly WatchWorkflowRunEvent[]
@@ -89,9 +106,12 @@ export function applyRunEvents(
   const batches = new Map(state.batches)
   const steps = new Map(state.steps)
   for (const event of events) {
-    if (event.run) run = event.run
+    if (event.run && progress(event.run.status) >= progress(run.status)) run = event.run
     for (const batch of event.batches) batches.set(batch.id, batch)
-    for (const step of event.steps) steps.set(step.id, step)
+    for (const step of event.steps) {
+      const held = steps.get(step.id)
+      if (!held || !stale(step, held)) steps.set(step.id, step)
+    }
   }
   return { run, batches, steps }
 }

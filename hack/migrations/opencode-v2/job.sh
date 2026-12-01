@@ -48,7 +48,7 @@ preflight() {
 
 migrate() {
   [[ -e $db ]] || return 0
-  local password auth server response
+  local password auth server response body
   password=$(head -c 32 /dev/urandom | base64 -w0)
   auth=$(printf 'opencode:%s' "$password" | base64 -w0)
   OPENCODE_PASSWORD=$password opencode serve --hostname 127.0.0.1 --port 4096 &
@@ -61,15 +61,22 @@ migrate() {
     printf 'GET /api/experimental/migration/v1 HTTP/1.0\r\nAuthorization: Basic %s\r\n\r\n' "$auth" >&3
     response=$(timeout 10 cat <&3) || true
     exec 3<&-
-    echo "${response##*$'\r\n'}"
-    # Only the status endpoint's "completed" means done, never a full progress bar.
-    if [[ $response == 'HTTP/1.'?' 200 '* && ${response##*$'\r\n\r\n'} == '{"status":"completed"}' ]]; then
-      kill "$server"
-      wait "$server" || true
-      trap - EXIT
-      return
-    fi
-    [[ $response != *'"status":"error"'* ]] || fail "OpenCode v1 migration failed: ${response##*$'\r\n\r\n'}"
+    body=${response##*$'\r\n\r\n'}
+    echo "$body"
+    case $response in
+      'HTTP/1.'?' 503 '*) [[ $body == *'"code":"service_starting"'* ]] || fail "OpenCode is unavailable: $body" ;;
+      'HTTP/1.'?' 200 '*)
+        [[ $body != *'"status":"error"'* ]] || fail "OpenCode v1 migration failed: $body"
+        # Only the status endpoint's "completed" means done, never a full progress bar.
+        if [[ $body == '{"status":"completed"}' ]]; then
+          kill "$server"
+          wait "$server" || true
+          trap - EXIT
+          return
+        fi
+        ;;
+      *) fail "OpenCode answered the migration status with ${response%%$'\r\n'*}: $body" ;;
+    esac
   done
   fail "OpenCode exited before the migration completed"
 }

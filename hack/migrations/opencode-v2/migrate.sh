@@ -297,7 +297,9 @@ phase_resnapshot() {
       (SELECT string_agg(t->>'session_id', ' ') FROM jsonb_array_elements(x.execution->'transcript') t)
     FROM workflow_run_evaluations e, jsonb_array_elements(e.result->'executions') WITH ORDINALITY x(execution, i)
     WHERE jsonb_typeof(x.execution->'transcript') = 'array' ORDER BY 2, 3, 1, 4")
-  while read -r id ns agent index sessions; do
+  # Rows arrive on fd 3: sql may run through kubectl exec -i, which would
+  # consume the loop's stdin.
+  while read -r -u 3 id ns agent index sessions; do
     if [[ $current != "$ns/$agent" ]]; then
       current=$ns/$agent
       exists=$(kubectl -n "$ns" get agent "$agent" --ignore-not-found -o name)
@@ -322,7 +324,7 @@ phase_resnapshot() {
         (result->'executions'->$index) - 'transcript' || '{\"message\": \"Transcript unavailable.\"}'::jsonb) WHERE id = '$id'"
       log "evaluation $id execution $index: transcript unavailable"
     fi
-  done < <(rows "$evaluations")
+  done 3< <(rows "$evaluations")
   disconnect
 }
 

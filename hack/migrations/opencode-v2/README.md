@@ -91,21 +91,3 @@ image runs the restore Jobs) and the state ConfigMap:
 Data written on v2 after the cutover is not carried back. Agents created after the cutover were not
 recorded: point them at a v1 image by hand. To migrate again later, delete the state ConfigMap and
 the `opencode-v2-migration` Jobs first.
-
-## Test
-
-```sh
-V1_IMAGE=<v1 agent image> V2_IMAGE=<v2 agent image> hack/migrations/opencode-v2/test.sh [TEST...]
-```
-
-`test_skipped` needs no agent images: it runs the `skipped`, `crds` and `revert_skipped` phases
-against a bare etcd and kube-apiserver in Docker, with WorkflowRuns stored under the v1 CRD. It
-checks after every step that the live CRD accepts every stored node phase, that a rename racing
-another writer fails and a rerun finishes it, and that reruns write nothing.
-
-It seeds a v1 database through the v1 API against a fake model (multi-turn chat, workflow-run and
-judge permissions, a subagent child, a synthetic message, caller-chosen attributed ids, attachments,
-a large session). Then it runs the Job steps in network-less containers and checks ids, parents,
-attribution and attachments through the v2 API and the web chat timeline, idempotent reruns, crash
-resume, backup integrity, and that only `completed` ends the migration. It also runs the Postgres
-and re-snapshot phases against a disposable Postgres and the migrated v2 server, and the rollback.

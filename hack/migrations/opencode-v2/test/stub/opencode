@@ -1,4 +1,0 @@
-#!/usr/bin/env bash
-# `opencode serve` is the status stub; everything else is the real CLI.
-[[ $1 != serve ]] || BUN_BE_BUN=1 exec /bin/opencode /test/status-server.js
-exec /bin/opencode "$@"

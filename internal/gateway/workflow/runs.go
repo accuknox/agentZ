@@ -106,12 +106,13 @@ func ValidateRunNodePatchPhase(phase gatewayapi.WorkflowRunNodePatchPhase) []gat
 	switch phase {
 	case gatewayapi.WorkflowRunNodePatchPhaseRunning,
 		gatewayapi.WorkflowRunNodePatchPhaseSucceeded,
-		gatewayapi.WorkflowRunNodePatchPhaseFailed:
+		gatewayapi.WorkflowRunNodePatchPhaseFailed,
+		gatewayapi.WorkflowRunNodePatchPhaseSkipped:
 		return nil
 	default:
 		return []gatewayapi.FieldError{{
 			Field:   "phase",
-			Message: "must be Running, Succeeded, or Failed",
+			Message: "must be Running, Succeeded, Failed, or Skipped",
 		}}
 	}
 }

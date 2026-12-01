@@ -380,6 +380,19 @@ func TestNodeSucceededWaitsForSteps(t *testing.T) {
 	}
 }
 
+func TestReportSkippedNode(t *testing.T) {
+	t.Parallel()
+	g := newStepsGateway(t, helperAgent)
+	for range 2 {
+		if code, body := g.do(t, http.MethodPatch, "nodes/report/status", `{"phase":"Skipped"}`); code != http.StatusNoContent {
+			t.Fatalf("report Skipped = %d %s", code, body)
+		}
+	}
+	if code, body := g.do(t, http.MethodPatch, "nodes/report/status", `{"phase":"Running"}`); code != http.StatusConflict {
+		t.Fatalf("start skipped node = %d %s", code, body)
+	}
+}
+
 func (g stepsGateway) post(t *testing.T, body string) gatewayapi.SubmitStepsResponse {
 	t.Helper()
 	code, raw := g.do(t, http.MethodPost, "batches", body)

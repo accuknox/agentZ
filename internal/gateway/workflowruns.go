@@ -1003,7 +1003,7 @@ func (s *Service) enqueueWorkflowSession(ctx context.Context, access resourceAcc
 		}
 		// Results are delivered once the background work the run started
 		// has reported back too.
-		settled, err := inputworkflow.SessionSettled(ctx, client, run.Spec.AgentName, run.Status.SessionID)
+		settled, err := inputworkflow.SessionSettled(ctx, client, s.k8sClient, run.Namespace, run.Spec.AgentName, run.Status.SessionID)
 		if err != nil || !settled {
 			return err
 		}

@@ -95,10 +95,11 @@ func (h *harness) reconcileBatch(key client.ObjectKey) (ctrl.Result, *wfv1.Workf
 	return result, wf
 }
 
+// pods lists the step pods.
 func (h *harness) pods() []corev1.Pod {
 	h.t.Helper()
 	pods := &corev1.PodList{}
-	if err := h.r.List(h.t.Context(), pods, client.InNamespace(testNamespace)); err != nil {
+	if err := h.r.List(h.t.Context(), pods, client.InNamespace(testNamespace), client.HasLabels{agentzv1alpha1.ArgoWorkflowLabel}); err != nil {
 		h.t.Fatal(err)
 	}
 	return pods.Items

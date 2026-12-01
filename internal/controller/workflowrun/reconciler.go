@@ -64,6 +64,7 @@ var promptTemplate = template.Must(template.New("workflowrun-prompt").Parse(prom
 
 const resumeText = "The workflow run has not finished: no final status was reported. " +
 	"Your work may have been cut short, for example by a restart. " +
+	"A restart stops background commands without reporting them; start again any you still need. " +
 	"Continue from where you left off without repeating completed work: " +
 	"get_steps shows the steps you already submitted. " +
 	"Then report the outcome with set_workflowrun_status mode \"run\"."
@@ -963,7 +964,7 @@ func (r *Reconciler) sessionSettled(ctx context.Context, run *agentzv1alpha1.Wor
 		return false, fmt.Errorf("gateway client is not configured")
 	}
 	return workflow.SessionSettled(
-		ctx, r.GatewayClient, run.Spec.AgentName, run.Status.SessionID,
+		ctx, r.GatewayClient, r.APIReader, run.Namespace, run.Spec.AgentName, run.Status.SessionID,
 		gwreq.RequestEditor(r.TokenPath, run.Namespace),
 	)
 }

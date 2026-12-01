@@ -170,7 +170,6 @@ func ResolveSubscription(ctx context.Context, client *http.Client, kv *baoapi.KV
 	if version == 0 {
 		return SubscriptionRecord{}, true, errors.New("inference credential version is missing")
 	}
-	refreshCtx := ctx
 	if record.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
 		if record.RefreshAfter.After(time.Now()) {
 			return SubscriptionRecord{}, true, errors.New("subscription refresh is in progress or cooling down; retry shortly")
@@ -190,11 +189,10 @@ func ResolveSubscription(ctx context.Context, client *http.Client, kv *baoapi.KV
 			return SubscriptionRecord{}, true, errors.New("subscription refresh claim has no version")
 		}
 		version = claim.VersionMetadata.Version
-		// Once claimed, let the exchange finish within its own timeout so a
-		// disconnect cannot interrupt reading a token Claude already rotated.
-		refreshCtx = context.WithoutCancel(ctx)
 	}
-	record, err = refreshSubscription(refreshCtx, client, record)
+	// Let the exchange finish within the client's own timeout so a disconnect
+	// cannot interrupt reading a refresh token the provider already rotated.
+	record, err = refreshSubscription(context.WithoutCancel(ctx), client, record)
 	if err != nil {
 		return SubscriptionRecord{}, true, fmt.Errorf("%w: %w", ErrSubscriptionRefresh, err)
 	}

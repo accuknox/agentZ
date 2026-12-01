@@ -932,6 +932,7 @@ export default function Chat({
           models,
         }
       },
+      enabled: !agentReadiness.isGettingReady,
       staleTime: 60_000,
     })
   )
@@ -2334,7 +2335,9 @@ export default function Chat({
                         <Command className="**:data-[slot=command-input-wrapper]:h-auto">
                           <CommandInput className="h-auto py-3.5" placeholder="Search models..." />
                           <CommandList>
-                            <CommandEmpty>No models found.</CommandEmpty>
+                            <CommandEmpty>
+                              {modelCatalog.isPending ? "Loading models…" : "No models found."}
+                            </CommandEmpty>
                             {chefs.map((chef) => (
                               <CommandGroup heading={chef} key={chef}>
                                 {models

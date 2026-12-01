@@ -480,6 +480,18 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 							},
 							Env:       r.agentEnv(agt, envCfg, mountConfig),
 							Resources: *containerResources,
+							// OpenCode boots the agent home location on its first request and serves
+							// empty agent and model catalogs until that location's plugins activate.
+							// It publishes the plugin inventory only once they have.
+							StartupProbe: &corev1.Probe{
+								ProbeHandler: corev1.ProbeHandler{Exec: &corev1.ExecAction{Command: []string{
+									"/bin/bash", "-c",
+									`exec 3<>/dev/tcp/127.0.0.1/4096 && printf 'GET /api/plugin HTTP/1.0\r\nAuthorization: Basic %s\r\n\r\n' "$(printf opencode:%s "$OPENCODE_PASSWORD" | base64 -w0)" >&3 && grep -q '"data":\[{' <&3`,
+								}}},
+								PeriodSeconds:    2,
+								TimeoutSeconds:   10,
+								FailureThreshold: 300,
+							},
 							Ports: []corev1.ContainerPort{
 								{
 									Name:          "http",

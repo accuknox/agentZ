@@ -47,7 +47,9 @@ func (s *Service) resolveOAuthAccessToken(ctx context.Context, conn *agentzv1alp
 	// Coordinate rotation of the persisted credential, not a connection name
 	// whose secret reference may have changed. Callers read their own record.
 	refresh := s.oauthRefresh.DoChan(auth.SecretRef.Path, func() (any, error) {
-		return nil, s.refreshOAuthToken(ctx, conn)
+		// Waiters share this exchange, and a rotated refresh token must be saved
+		// even after the caller that started it has gone away.
+		return nil, s.refreshOAuthToken(context.WithoutCancel(ctx), conn)
 	})
 	select {
 	case <-ctx.Done():

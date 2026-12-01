@@ -1,6 +1,10 @@
 package agent
 
 import (
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"os/exec"
 	"slices"
 	"strings"
 	"testing"
@@ -118,5 +122,62 @@ func TestOpenCodeSecretRefusesForeignSecret(t *testing.T) {
 	r := &Reconciler{Client: c, Scheme: scheme}
 	if err := r.reconcileOpenCodeSecret(t.Context(), agt); err == nil {
 		t.Fatal("adopted a Secret that the Agent does not control")
+	}
+}
+
+// TestAgentReadyAfterOpenCodeSettles keeps an Agent unready while OpenCode
+// serves the empty catalog it reports before its plugins activate.
+func TestAgentReadyAfterOpenCodeSettles(t *testing.T) {
+	t.Parallel()
+	agt := &agentzv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: "tenant"},
+		Spec:       agentzv1alpha1.AgentSpec{Image: "agent:test"},
+	}
+	opencode := (&Reconciler{}).buildDeployment(agt, "hash", sandboxConfig{}, true).Spec.Template.Spec.Containers[0]
+	probe := opencode.StartupProbe
+	if probe == nil || probe.Exec == nil {
+		t.Fatalf("startup probe = %+v, want an exec probe", probe)
+	}
+	if budget := probe.PeriodSeconds * probe.FailureThreshold; budget < 300 {
+		t.Fatalf("startup budget is %ds, want at least 5 minutes for a starved node", budget)
+	}
+
+	for _, tc := range []struct {
+		name     string
+		password string
+		status   int
+		body     string
+		ready    bool
+	}{
+		{name: "starting", password: "secret", status: http.StatusServiceUnavailable, body: `{"code":"service_starting"}`},
+		{name: "plugins activating", password: "secret", status: http.StatusOK, body: `{"location":{"directory":"/home/agentz"},"data":[]}`},
+		{name: "settled", password: "secret", status: http.StatusOK, body: `{"location":{"directory":"/home/agentz"},"data":[{"id":"agentz.tools"}]}`, ready: true},
+		{name: "wrong password", password: "other", status: http.StatusOK, body: `{"data":[{"id":"agentz.tools"}]}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				user, password, _ := r.BasicAuth()
+				if r.URL.Path != "/api/plugin" || user != "opencode" || password != "secret" {
+					w.WriteHeader(http.StatusUnauthorized)
+					return
+				}
+				w.WriteHeader(tc.status)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer server.Close()
+			_, port, _ := net.SplitHostPort(server.Listener.Addr().String())
+			command := slices.Clone(probe.Exec.Command)
+			script := command[len(command)-1]
+			command[len(command)-1] = strings.Replace(script, "/127.0.0.1/4096", "/127.0.0.1/"+port, 1)
+			if command[len(command)-1] == script {
+				t.Fatalf("probe %q does not dial OpenCode on 127.0.0.1:4096", script)
+			}
+			cmd := exec.CommandContext(t.Context(), command[0], command[1:]...)
+			cmd.Env = []string{"OPENCODE_PASSWORD=" + tc.password, "PATH=/usr/bin:/bin"}
+			if err := cmd.Run(); (err == nil) != tc.ready {
+				t.Fatalf("probe error = %v, want ready %v", err, tc.ready)
+			}
+		})
 	}
 }

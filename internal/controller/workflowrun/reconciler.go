@@ -199,16 +199,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	if timedOut(run) {
-		err = r.failRun(
-			ctx,
-			run,
-			agentzv1alpha1.WorkflowRunReasonTimedOut,
-			"workflow run timed out",
-		)
-		if err != nil {
-			return ctrl.Result{}, err
+		reason, message := agentzv1alpha1.WorkflowRunReasonTimedOut, "workflow run timed out"
+		// A stalled controller can first see a failed session after the
+		// deadline; its failure is the real cause.
+		if failure := r.settledFailure(ctx, run); failure != "" {
+			reason, message = agentzv1alpha1.WorkflowRunReasonFailed, failure
 		}
-		return ctrl.Result{}, nil
+		return ctrl.Result{}, r.failRun(ctx, run, reason, message)
 	}
 
 	var result ctrl.Result
@@ -407,15 +404,10 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, run *agentzv1alpha1.W
 			return ctrl.Result{RequeueAfter: runRequeueInterval}, r.promptRun(ctx, run)
 		}
 	}
-	failed := outcome != nil && outcome.Outcome != gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded
-	message := "workflow session completed without terminal status update"
-	switch {
-	case failed && outcome.Error != nil && outcome.Error.Status != nil:
-		message = fmt.Sprintf("%s (status %d)", outcome.Error.Message, *outcome.Error.Status)
-	case failed && outcome.Error != nil:
-		message = outcome.Error.Message
-	case failed:
-		message = "workflow session was interrupted"
+	message := failureMessage(outcome)
+	failed := message != ""
+	if !failed {
+		message = "workflow session completed without terminal status update"
 	}
 
 	now := metav1.Now()
@@ -867,6 +859,38 @@ func (r *Reconciler) sessionSettled(ctx context.Context, run *agentzv1alpha1.Wor
 		ctx, r.GatewayClient, run.Spec.AgentName, run.Status.SessionID,
 		gwreq.RequestEditor(r.TokenPath, run.Namespace),
 	)
+}
+
+// failureMessage explains why a session execution did not succeed, or
+// returns "" when it succeeded or has not run.
+func failureMessage(outcome *gatewayapi.OpencodeSessionMessageIdle) string {
+	switch {
+	case outcome == nil || outcome.Outcome == gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded:
+		return ""
+	case outcome.Error != nil && outcome.Error.Status != nil:
+		return fmt.Sprintf("%s (status %d)", outcome.Error.Message, *outcome.Error.Status)
+	case outcome.Error != nil:
+		return outcome.Error.Message
+	default:
+		return "workflow session was interrupted"
+	}
+}
+
+// settledFailure explains a running session that already failed, or returns
+// "" when it has not, or cannot be read.
+func (r *Reconciler) settledFailure(ctx context.Context, run *agentzv1alpha1.WorkflowRun) string {
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
+		return ""
+	}
+	settled, err := r.sessionSettled(ctx, run)
+	if err != nil || !settled {
+		return ""
+	}
+	outcome, err := r.sessionOutcome(ctx, run)
+	if err != nil {
+		return ""
+	}
+	return failureMessage(outcome)
 }
 
 // sessionOutcome returns how the session's latest execution ended, or nil

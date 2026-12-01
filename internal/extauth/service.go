@@ -64,6 +64,10 @@ const (
 	grpcShutdownTimeout           = 15 * time.Second
 	httpClientTimeout             = 15 * time.Second
 	probeQueueName                = "extauth-mcp-probe"
+	// AgentGateway abandons an ext_authz call after 2s and fails closed with a
+	// 403 that clients treat as a permanent auth failure. Deciding first lets a
+	// slow dependency surface as a retryable 503 instead.
+	checkBudget = 1500 * time.Millisecond
 )
 
 var (
@@ -419,7 +423,9 @@ func (s *Service) Check(ctx context.Context, req *authv3.CheckRequest) (*authv3.
 			slog.LevelWarn,
 		).response, nil
 	}
-	decision, attrs := s.evaluate(ctx, req)
+	evaluateCtx, cancel := context.WithTimeout(ctx, checkBudget)
+	defer cancel()
+	decision, attrs := s.evaluate(evaluateCtx, req)
 
 	logAttrs := []slog.Attr{
 		slog.String("namespace", attrs.namespace),

@@ -458,6 +458,35 @@ func TestUnreadableOutcomeIsRetried(t *testing.T) {
 	}
 }
 
+// TestLateReconcileKeepsSessionFailure reports why the session failed even
+// when the controller first sees it after the deadline.
+func TestLateReconcileKeepsSessionFailure(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "run"},
+		Spec:       agentzv1alpha1.WorkflowRunSpec{TimeoutSeconds: 60},
+	})
+	run := h.start()
+	h.idle(gatewayapi.OpencodeSessionMessageIdleOutcomeFailed, &gatewayapi.OpencodeSessionStructuredError{
+		Message: "Provider request failed with HTTP 403: external authorization failed",
+		Status:  new(403),
+	})
+	if err := h.r.patchStatus(t.Context(), run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		status.StartedAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run, err := h.reconcile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
+	want := "Provider request failed with HTTP 403: external authorization failed (status 403)"
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonFailed || run.Status.Message != want {
+		t.Fatalf("status = %q %q %q, want Failed %q", run.Status.Phase, ready.Reason, run.Status.Message, want)
+	}
+}
+
 func TestTimeoutInterruptsSession(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{

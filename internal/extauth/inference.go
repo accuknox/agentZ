@@ -184,6 +184,9 @@ func (s *Service) authorizeInferenceTarget(ctx context.Context, providerNamespac
 				return nil
 			}
 		}
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("resolve inference provider scope: %w: %w", err, errCredentialUnavailable)
+		}
 		return fmt.Errorf("sandbox %q does not include provider %q", sandboxName, providerName)
 	}
 	var hasPool bool
@@ -219,6 +222,9 @@ func (s *Service) authorizeInferenceTarget(ctx context.Context, providerNamespac
 		if err == nil && ns == providerNamespace {
 			return nil
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("resolve inference pool member scope: %w: %w", err, errCredentialUnavailable)
 	}
 	return fmt.Errorf("pool %q does not include provider %q", poolName, providerName)
 }

@@ -123,6 +123,7 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 					return
 				case event, ok := <-agentEvents:
 					if !ok {
+						cancel()
 						return
 					}
 					if event.Agent.Namespace != access.namespace || event.Agent.Name != agent {

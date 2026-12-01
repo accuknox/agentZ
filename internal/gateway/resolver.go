@@ -349,12 +349,7 @@ func (r *resolver) broadcastAgentEvent(typ agentWatchEventType, agt *agentzv1alp
 
 	r.watchMu.Lock()
 	defer r.watchMu.Unlock()
-	for ch := range r.agentWatchers {
-		select {
-		case ch <- evt:
-		default:
-		}
-	}
+	broadcast(r.agentWatchers, evt)
 }
 
 func (r *resolver) broadcastWorkflowRunEvent(typ workflowRunWatchEventType, run *agentzv1alpha1.WorkflowRun) {
@@ -368,12 +363,7 @@ func (r *resolver) broadcastWorkflowRunEvent(typ workflowRunWatchEventType, run 
 
 	r.watchMu.Lock()
 	defer r.watchMu.Unlock()
-	for ch := range r.runWatchers {
-		select {
-		case ch <- evt:
-		default:
-		}
-	}
+	broadcast(r.runWatchers, evt)
 }
 
 func (r *resolver) broadcastSecretEvent(typ secretWatchEventType, secret *agentzv1alpha1.Secret) {
@@ -387,12 +377,7 @@ func (r *resolver) broadcastSecretEvent(typ secretWatchEventType, secret *agentz
 
 	r.watchMu.Lock()
 	defer r.watchMu.Unlock()
-	for ch := range r.secretWatchers {
-		select {
-		case ch <- evt:
-		default:
-		}
-	}
+	broadcast(r.secretWatchers, evt)
 }
 
 func (r *resolver) broadcastMCPConnectionEvent(typ mcpConnectionWatchEventType, conn *agentzv1alpha1.MCPConnection) {
@@ -406,12 +391,7 @@ func (r *resolver) broadcastMCPConnectionEvent(typ mcpConnectionWatchEventType, 
 
 	r.watchMu.Lock()
 	defer r.watchMu.Unlock()
-	for ch := range r.mcpWatchers {
-		select {
-		case ch <- evt:
-		default:
-		}
-	}
+	broadcast(r.mcpWatchers, evt)
 }
 
 func (r *resolver) resolveAgent(_ context.Context, namespace, agentName string) (*resolvedAgent, error) {
@@ -559,4 +539,18 @@ func statusFromAgent(agt *agentzv1alpha1.Agent) *agentStatusView {
 		view.Message = cond.Message
 	}
 	return view
+}
+
+// broadcast hands evt to every watcher. A watcher that cannot keep up loses
+// its channel rather than an event: its stream ends and the client resyncs
+// from a fresh snapshot when it reconnects. Callers hold watchMu.
+func broadcast[E any](watchers map[chan E]struct{}, evt E) {
+	for ch := range watchers {
+		select {
+		case ch <- evt:
+		default:
+			delete(watchers, ch)
+			close(ch)
+		}
+	}
 }

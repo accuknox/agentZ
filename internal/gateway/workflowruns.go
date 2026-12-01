@@ -28,11 +28,6 @@ import (
 
 const defaultRunTimeoutSeconds int32 = 3600
 
-type workflowResultPromptData struct {
-	Run      *agentzv1alpha1.WorkflowRun
-	Canceled bool
-}
-
 // PatchWorkflowRunStatus handles PATCH /api/workflow/{agentName}/{workflowName}/run/{runName}/status.
 func (s *Service) PatchWorkflowRunStatus(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
 	ns, err := tenantNamespace(r.Context())
@@ -925,13 +920,8 @@ func (s *Service) enqueueWorkflowSession(ctx context.Context, access resourceAcc
 			return err
 		}
 	}
-	condition := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-	data := workflowResultPromptData{
-		Run:      run,
-		Canceled: condition != nil && condition.Reason == agentzv1alpha1.WorkflowRunReasonCanceled,
-	}
 	var text strings.Builder
-	err = gatewayPrompts.ExecuteTemplate(&text, "workflow-result.tmpl", data)
+	err = gatewayPrompts.ExecuteTemplate(&text, "workflow-result.tmpl", run)
 	if err != nil {
 		return fmt.Errorf("render workflow result: %w", err)
 	}

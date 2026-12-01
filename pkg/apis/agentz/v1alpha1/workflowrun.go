@@ -39,6 +39,9 @@ const (
 	WorkflowRunPhaseSucceeded WorkflowRunPhase = "Succeeded"
 	// WorkflowRunPhaseFailed means the run completed unsuccessfully.
 	WorkflowRunPhaseFailed WorkflowRunPhase = "Failed"
+	// WorkflowRunPhaseCanceled means someone cancelled the run before it
+	// finished.
+	WorkflowRunPhaseCanceled WorkflowRunPhase = "Canceled"
 )
 
 const (
@@ -102,7 +105,7 @@ type WorkflowRunNodePhase string
 
 // Terminal returns true when the phase is terminal.
 func (p WorkflowRunPhase) Terminal() bool {
-	return p == WorkflowRunPhaseSucceeded || p == WorkflowRunPhaseFailed || p == WorkflowRunPhaseUnacked
+	return p == WorkflowRunPhaseSucceeded || p == WorkflowRunPhaseFailed || p == WorkflowRunPhaseCanceled || p == WorkflowRunPhaseUnacked
 }
 
 // Terminal returns true when the node phase is terminal.
@@ -173,7 +176,7 @@ type WorkflowRunSpec struct {
 // WorkflowRunStatus defines the observed state of WorkflowRun.
 type WorkflowRunStatus struct {
 	// Phase is the lifecycle state tracked by controllers and the agent.
-	// +kubebuilder:validation:Enum=Pending;Running;Unacked;Succeeded;Failed
+	// +kubebuilder:validation:Enum=Pending;Running;Unacked;Succeeded;Failed;Canceled
 	// +optional
 	Phase WorkflowRunPhase `json:"phase,omitempty"`
 
@@ -287,13 +290,17 @@ func (s *WorkflowRunStatus) SetCondition(cond metav1.Condition) {
 	apimeta.SetStatusCondition(&s.Conditions, cond)
 }
 
-// Fail ends an active run. A started session stays marked for abort until
-// the controller confirms it, so the cancellation survives restarts.
+// Fail ends an active run, as Canceled for reason Canceled. A started
+// session stays marked for abort until the controller confirms it, so the
+// cancellation survives restarts.
 func (s *WorkflowRunStatus) Fail(generation int64, reason string, message string, now metav1.Time) {
 	if s.Phase.Terminal() || s.CompletedAt != nil {
 		return
 	}
 	s.Phase = WorkflowRunPhaseFailed
+	if reason == WorkflowRunReasonCanceled {
+		s.Phase = WorkflowRunPhaseCanceled
+	}
 	s.Message = message
 	s.Finish(generation, reason, message, &now)
 	if s.SessionID != "" {

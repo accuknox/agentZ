@@ -145,6 +145,7 @@ func ValidateRunListStatus(status *gatewayapi.WorkflowRunStatus) []gatewayapi.Fi
 		gatewayapi.WorkflowRunStatusRunning,
 		gatewayapi.WorkflowRunStatusSucceeded,
 		gatewayapi.WorkflowRunStatusFailed,
+		gatewayapi.WorkflowRunStatusCanceled,
 		gatewayapi.WorkflowRunStatusUnacked:
 		return nil
 	default:
@@ -323,11 +324,10 @@ func CancelRun(ctx context.Context, k8sClient ctrlclient.Client, ns string, runN
 		if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: runName}, current); err != nil {
 			return err
 		}
+		if current.Status.Phase == agentzv1alpha1.WorkflowRunPhaseCanceled {
+			return nil
+		}
 		if current.Status.Phase.Terminal() {
-			ready := apimeta.FindStatusCondition(current.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-			if ready != nil && ready.Reason == agentzv1alpha1.WorkflowRunReasonCanceled {
-				return nil
-			}
 			return ErrWorkflowRunTerminal
 		}
 		patch := ctrlclient.MergeFromWithOptions(current.DeepCopy(), ctrlclient.MergeFromWithOptimisticLock{})
@@ -890,6 +890,8 @@ func workflowRunStatus(phase agentzv1alpha1.WorkflowRunPhase) gatewayapi.Workflo
 		return gatewayapi.WorkflowRunStatusSucceeded
 	case agentzv1alpha1.WorkflowRunPhaseFailed:
 		return gatewayapi.WorkflowRunStatusFailed
+	case agentzv1alpha1.WorkflowRunPhaseCanceled:
+		return gatewayapi.WorkflowRunStatusCanceled
 	case agentzv1alpha1.WorkflowRunPhaseUnacked:
 		return gatewayapi.WorkflowRunStatusUnacked
 	default:
@@ -902,14 +904,34 @@ func workflowRunStatus(phase agentzv1alpha1.WorkflowRunPhase) gatewayapi.Workflo
 func workflowRunReason(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunReason {
 	terminal := run.Status.Phase.Terminal()
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-	switch {
-	case ready != nil && (ready.Status == metav1.ConditionTrue) == terminal:
-		return gatewayapi.WorkflowRunReason(ready.Reason)
-	case terminal:
-		return gatewayapi.WorkflowRunReason(run.Status.Phase)
-	default:
-		return gatewayapi.WorkflowRunReasonPending
+	if ready != nil && (ready.Status == metav1.ConditionTrue) == terminal {
+		if reason, ok := runReasons[ready.Reason]; ok {
+			return reason
+		}
 	}
+	switch run.Status.Phase {
+	case agentzv1alpha1.WorkflowRunPhaseSucceeded:
+		return gatewayapi.WorkflowRunReasonSucceeded
+	case agentzv1alpha1.WorkflowRunPhaseFailed:
+		return gatewayapi.WorkflowRunReasonFailed
+	case agentzv1alpha1.WorkflowRunPhaseCanceled:
+		return gatewayapi.WorkflowRunReasonCanceled
+	case agentzv1alpha1.WorkflowRunPhaseUnacked:
+		return gatewayapi.WorkflowRunReasonUnacked
+	}
+	return gatewayapi.WorkflowRunReasonPending
+}
+
+// runReasons maps the WorkflowRun Ready condition's reasons to the API's.
+var runReasons = map[string]gatewayapi.WorkflowRunReason{
+	agentzv1alpha1.WorkflowRunReasonPending:        gatewayapi.WorkflowRunReasonPending,
+	agentzv1alpha1.WorkflowRunReasonSessionRunning: gatewayapi.WorkflowRunReasonSessionRunning,
+	agentzv1alpha1.WorkflowRunReasonSucceeded:      gatewayapi.WorkflowRunReasonSucceeded,
+	agentzv1alpha1.WorkflowRunReasonFailed:         gatewayapi.WorkflowRunReasonFailed,
+	agentzv1alpha1.WorkflowRunReasonUnacked:        gatewayapi.WorkflowRunReasonUnacked,
+	agentzv1alpha1.WorkflowRunReasonCanceled:       gatewayapi.WorkflowRunReasonCanceled,
+	agentzv1alpha1.WorkflowRunReasonTimedOut:       gatewayapi.WorkflowRunReasonTimedOut,
+	agentzv1alpha1.WorkflowRunReasonGatewayError:   gatewayapi.WorkflowRunReasonGatewayError,
 }
 
 func workflowRunMessage(run *agentzv1alpha1.WorkflowRun) string {

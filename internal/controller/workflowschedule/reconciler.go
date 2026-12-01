@@ -257,7 +257,7 @@ func (r *Reconciler) pruneRuns(ctx context.Context, schedule *agentzv1alpha1.Wor
 		switch run.Status.Phase {
 		case agentzv1alpha1.WorkflowRunPhaseSucceeded:
 			successful = append(successful, run)
-		case agentzv1alpha1.WorkflowRunPhaseFailed:
+		case agentzv1alpha1.WorkflowRunPhaseFailed, agentzv1alpha1.WorkflowRunPhaseCanceled:
 			failed = append(failed, run)
 		}
 	}

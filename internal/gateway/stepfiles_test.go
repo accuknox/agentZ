@@ -365,7 +365,7 @@ func TestWorkerIdentity(t *testing.T) {
 
 func TestRunFileDownload(t *testing.T) {
 	t.Parallel()
-	g := newStepsGateway(t, helperAgent)
+	g := newStepsGateway(t, helperUser)
 	run := &agentzv1alpha1.WorkflowRun{}
 	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run); err != nil {
 		t.Fatal(err)

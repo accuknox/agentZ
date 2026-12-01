@@ -650,6 +650,8 @@ func (r *Reconciler) syncTerminalStatus(ctx context.Context, run *agentzv1alpha1
 				if ready != nil && ready.Status == metav1.ConditionTrue {
 					reason = ready.Reason
 				}
+			case agentzv1alpha1.WorkflowRunPhaseCanceled:
+				reason = agentzv1alpha1.WorkflowRunReasonCanceled
 			case agentzv1alpha1.WorkflowRunPhaseUnacked:
 				reason = agentzv1alpha1.WorkflowRunReasonUnacked
 			}

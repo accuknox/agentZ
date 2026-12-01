@@ -148,7 +148,7 @@ func TestCancelRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	detail := RunDetail(canceled)
-	if detail.Status != gatewayapi.WorkflowRunStatusFailed ||
+	if detail.Status != gatewayapi.WorkflowRunStatusCanceled ||
 		detail.Reason != gatewayapi.WorkflowRunReasonCanceled ||
 		detail.Message != "Canceled by Ada" ||
 		detail.NodeStatuses[0].Phase != gatewayapi.WorkflowRunNodePhaseUnacked {

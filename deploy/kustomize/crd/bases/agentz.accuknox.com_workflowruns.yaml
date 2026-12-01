@@ -281,6 +281,7 @@ spec:
                 - Unacked
                 - Succeeded
                 - Failed
+                - Canceled
                 type: string
               queued:
                 description: |-

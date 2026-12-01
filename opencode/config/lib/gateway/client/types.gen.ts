@@ -740,6 +740,17 @@ export type ResourceCapabilities = {
   delete: boolean
 }
 
+/**
+ * Who sent a session message. The gateway records it as the message's `agentz.dev/actor` metadata; senders cannot set it.
+ *
+ */
+export type MessageActor = {
+  version: 1
+  type: EventTrailActorType
+  id: string
+  name: string
+}
+
 export type ResourceActor = {
   id: string
   name: string | null
@@ -1231,7 +1242,8 @@ export type WorkflowRunNodePhase = "Skipped" | "Running" | "Unacked" | "Succeede
 
 export type WorkflowRunNodePatchPhase = "Skipped" | "Running" | "Succeeded" | "Failed"
 
-export type WorkflowRunStatus = "Pending" | "Running" | "Succeeded" | "Failed" | "Unacked"
+export type WorkflowRunStatus =
+  "Pending" | "Running" | "Succeeded" | "Failed" | "Canceled" | "Unacked"
 
 /**
  * Why the run is in its current status. `message` explains it in words.
@@ -4724,6 +4736,12 @@ export type DashboardNamePath = DashboardName
  * Widget name.
  */
 export type DashboardWidgetNamePath = DashboardWidgetName
+
+/**
+ * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+ *
+ */
+export type SessionIdHeader = string
 
 /**
  * Stable identifier of one call, reused when the call is retried.
@@ -12976,6 +12994,13 @@ export type PatchWorkflowRunNodeStatusResponse =
 
 export type SubmitStepsData = {
   body: SubmitStepsRequest
+  headers?: {
+    /**
+     * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+     *
+     */
+    "X-AgentZ-Session-ID"?: string
+  }
   path: {
     /**
      * Agent name.
@@ -13034,6 +13059,13 @@ export type SubmitStepsResponse2 = SubmitStepsResponses[keyof SubmitStepsRespons
 
 export type CancelStepBatchData = {
   body?: never
+  headers?: {
+    /**
+     * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+     *
+     */
+    "X-AgentZ-Session-ID"?: string
+  }
   path: {
     /**
      * Agent name.
@@ -13084,6 +13116,13 @@ export type CancelStepBatchResponse2 = CancelStepBatchResponses[keyof CancelStep
 
 export type GetStepsData = {
   body?: never
+  headers?: {
+    /**
+     * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+     *
+     */
+    "X-AgentZ-Session-ID"?: string
+  }
   path: {
     /**
      * Agent name.
@@ -13175,6 +13214,13 @@ export type WatchWorkflowRunResponse = WatchWorkflowRunResponses[keyof WatchWork
 
 export type ReceiveStepsData = {
   body: ReceiveStepsRequest
+  headers?: {
+    /**
+     * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+     *
+     */
+    "X-AgentZ-Session-ID"?: string
+  }
   path: {
     /**
      * Agent name.
@@ -13228,6 +13274,13 @@ export type ReceiveStepsResponse2 = ReceiveStepsResponses[keyof ReceiveStepsResp
 
 export type CreateArtifactDownloadData = {
   body: ArtifactRef
+  headers?: {
+    /**
+     * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+     *
+     */
+    "X-AgentZ-Session-ID"?: string
+  }
   path: {
     /**
      * Agent name.
@@ -13283,6 +13336,13 @@ export type CreateArtifactDownloadResponse =
 
 export type CreateArtifactUploadData = {
   body: ArtifactUploadRequest
+  headers?: {
+    /**
+     * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+     *
+     */
+    "X-AgentZ-Session-ID"?: string
+  }
   path: {
     /**
      * Agent name.

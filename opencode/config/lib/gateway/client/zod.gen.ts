@@ -533,6 +533,17 @@ export const zResourceCapabilities = z.object({
   delete: z.boolean(),
 })
 
+/**
+ * Who sent a session message. The gateway records it as the message's `agentz.dev/actor` metadata; senders cannot set it.
+ *
+ */
+export const zMessageActor = z.object({
+  version: z.literal(1),
+  type: zEventTrailActorType,
+  id: z.string().min(1),
+  name: z.string().min(1),
+})
+
 export const zResourceActor = z.object({
   id: z.string().min(1),
   name: z.string().nullable(),
@@ -1318,7 +1329,14 @@ export const zWorkflowRunNodePhase = z.enum([
 
 export const zWorkflowRunNodePatchPhase = z.enum(["Skipped", "Running", "Succeeded", "Failed"])
 
-export const zWorkflowRunStatus = z.enum(["Pending", "Running", "Succeeded", "Failed", "Unacked"])
+export const zWorkflowRunStatus = z.enum([
+  "Pending",
+  "Running",
+  "Succeeded",
+  "Failed",
+  "Canceled",
+  "Unacked",
+])
 
 /**
  * Why the run is in its current status. `message` explains it in words.
@@ -5100,6 +5118,12 @@ export const zDashboardNamePath = zDashboardName
 export const zDashboardWidgetNamePath = zDashboardWidgetName
 
 /**
+ * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+ *
+ */
+export const zSessionIdHeader = z.string().min(1).max(128)
+
+/**
  * Stable identifier of one call, reused when the call is retried.
  */
 export const zIdempotencyKeyHeader = z.string().min(1).max(128)
@@ -7259,6 +7283,10 @@ export const zPatchWorkflowRunNodeStatusResponse = z.void()
 
 export const zSubmitStepsBody = zSubmitStepsRequest
 
+export const zSubmitStepsHeaders = z.object({
+  "X-AgentZ-Session-ID": z.string().min(1).max(128).optional(),
+})
+
 export const zSubmitStepsPath = z.object({
   agentName: zAgentName,
   workflowName: zWorkflowName,
@@ -7269,6 +7297,10 @@ export const zSubmitStepsPath = z.object({
  * The batch was submitted, or had already been submitted with the same steps.
  */
 export const zSubmitStepsResponse2 = zSubmitStepsResponse
+
+export const zCancelStepBatchHeaders = z.object({
+  "X-AgentZ-Session-ID": z.string().min(1).max(128).optional(),
+})
 
 export const zCancelStepBatchPath = z.object({
   agentName: zAgentName,
@@ -7281,6 +7313,10 @@ export const zCancelStepBatchPath = z.object({
  * The batch is cancelled and cleaned up.
  */
 export const zCancelStepBatchResponse2 = zCancelStepBatchResponse
+
+export const zGetStepsHeaders = z.object({
+  "X-AgentZ-Session-ID": z.string().min(1).max(128).optional(),
+})
 
 export const zGetStepsPath = z.object({
   agentName: zAgentName,
@@ -7310,6 +7346,10 @@ export const zWatchWorkflowRunResponse = zWatchWorkflowRunEvent
 
 export const zReceiveStepsBody = zReceiveStepsRequest
 
+export const zReceiveStepsHeaders = z.object({
+  "X-AgentZ-Session-ID": z.string().min(1).max(128).optional(),
+})
+
 export const zReceiveStepsPath = z.object({
   agentName: zAgentName,
   workflowName: zWorkflowName,
@@ -7323,6 +7363,10 @@ export const zReceiveStepsResponse2 = zReceiveStepsResponse
 
 export const zCreateArtifactDownloadBody = zArtifactRef
 
+export const zCreateArtifactDownloadHeaders = z.object({
+  "X-AgentZ-Session-ID": z.string().min(1).max(128).optional(),
+})
+
 export const zCreateArtifactDownloadPath = z.object({
   agentName: zAgentName,
   workflowName: zWorkflowName,
@@ -7335,6 +7379,10 @@ export const zCreateArtifactDownloadPath = z.object({
 export const zCreateArtifactDownloadResponse = zArtifactUrl
 
 export const zCreateArtifactUploadBody = zArtifactUploadRequest
+
+export const zCreateArtifactUploadHeaders = z.object({
+  "X-AgentZ-Session-ID": z.string().min(1).max(128).optional(),
+})
 
 export const zCreateArtifactUploadPath = z.object({
   agentName: zAgentName,

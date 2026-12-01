@@ -5073,6 +5073,7 @@ paths:
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
       - name: workflowName
         in: path
         required: true
@@ -5124,6 +5125,7 @@ paths:
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
       - name: workflowName
         in: path
         required: true
@@ -5172,6 +5174,7 @@ paths:
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
       - name: workflowName
         in: path
         required: true
@@ -5258,6 +5261,7 @@ paths:
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
       - name: workflowName
         in: path
         required: true
@@ -5306,6 +5310,7 @@ paths:
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
       - name: workflowName
         in: path
         required: true
@@ -5354,6 +5359,7 @@ paths:
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
       - name: workflowName
         in: path
         required: true
@@ -6573,6 +6579,18 @@ components:
       description: Widget name.
       schema:
         $ref: '#/components/schemas/DashboardWidgetName'
+
+    SessionIDHeader:
+      name: X-AgentZ-Session-ID
+      in: header
+      required: false
+      description: >
+        The OpenCode session the run's Agent acts from. The Agent's calls must
+        come from the run's own session.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
 
     IdempotencyKeyHeader:
       name: Idempotency-Key
@@ -8238,6 +8256,27 @@ components:
         delete:
           type: boolean
 
+    MessageActor:
+      description: >
+        Who sent a session message. The gateway records it as the message's
+        `agentz.dev/actor` metadata; senders cannot set it.
+      type: object
+      additionalProperties: false
+      required: [version, type, id, name]
+      properties:
+        version:
+          type: integer
+          enum: [1]
+          x-enum-varnames: [MessageActorVersion1]
+        type:
+          $ref: '#/components/schemas/EventTrailActorType'
+        id:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          minLength: 1
+
     ResourceActor:
       type: object
       additionalProperties: false
@@ -9415,13 +9454,14 @@ components:
       - Failed
 
     WorkflowRunStatus:
-      x-enum-varnames: [WorkflowRunStatusPending, WorkflowRunStatusRunning, WorkflowRunStatusSucceeded, WorkflowRunStatusFailed, WorkflowRunStatusUnacked]
+      x-enum-varnames: [WorkflowRunStatusPending, WorkflowRunStatusRunning, WorkflowRunStatusSucceeded, WorkflowRunStatusFailed, WorkflowRunStatusCanceled, WorkflowRunStatusUnacked]
       type: string
       enum:
       - Pending
       - Running
       - Succeeded
       - Failed
+      - Canceled
       - Unacked
 
     WorkflowRunReason:

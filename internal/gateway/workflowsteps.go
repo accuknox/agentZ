@@ -28,9 +28,9 @@ import (
 )
 
 // SubmitSteps handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/batches.
-func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
+func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, params gatewayapi.SubmitStepsParams) {
 	ctx := r.Context()
-	run, apiErr := s.orchestratedRun(r, agentName, workflowName, runName, false)
+	run, apiErr := s.agentRun(ctx, agentName, workflowName, runName, params.XAgentZSessionID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -120,7 +120,7 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 // GetSteps handles GET /api/workflow/{agentName}/{workflowName}/run/{runName}/steps.
 func (s *Service) GetSteps(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, params gatewayapi.GetStepsParams) {
 	ctx := r.Context()
-	run, apiErr := s.orchestratedRun(r, agentName, workflowName, runName, true)
+	run, apiErr := s.sharedRun(ctx, agentName, workflowName, runName, params.XAgentZSessionID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -147,7 +147,7 @@ const stepRefresh = 2 * time.Second
 // the run or any of its steps can still change.
 func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
 	ctx := r.Context()
-	run, apiErr := s.orchestratedRun(r, agentName, workflowName, runName, true)
+	run, apiErr := s.sharedRun(ctx, agentName, workflowName, runName, nil)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -246,9 +246,9 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 }
 
 // ReceiveSteps handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/steps/receive.
-func (s *Service) ReceiveSteps(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
+func (s *Service) ReceiveSteps(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, params gatewayapi.ReceiveStepsParams) {
 	ctx := r.Context()
-	run, apiErr := s.orchestratedRun(r, agentName, workflowName, runName, false)
+	run, apiErr := s.agentRun(ctx, agentName, workflowName, runName, params.XAgentZSessionID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -337,9 +337,9 @@ const batchCancelWait = time.Minute
 // CancelStepBatch handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/batches/{batchId}/cancel.
 // It persists the cancellation and stops the batch, then waits a while for
 // the manager to confirm that nothing of the batch is left.
-func (s *Service) CancelStepBatch(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, batchID gatewayapi.StepBatchID) {
+func (s *Service) CancelStepBatch(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, batchID gatewayapi.StepBatchID, params gatewayapi.CancelStepBatchParams) {
 	ctx := r.Context()
-	run, apiErr := s.orchestratedRun(r, agentName, workflowName, runName, true)
+	run, apiErr := s.sharedRun(ctx, agentName, workflowName, runName, params.XAgentZSessionID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -392,26 +392,45 @@ func ofRun(run *agentzv1alpha1.WorkflowRun) []ctrlclient.ListOption {
 	}
 }
 
-// orchestratedRun resolves a WorkflowRun for its own Agent, whose
-// ServiceAccount token alone reaches orchestration routes. Where people may
-// act too, it admits those who may use the Agent.
-func (s *Service) orchestratedRun(r *http.Request, agentName, workflowName, runName string, people bool) (*agentzv1alpha1.WorkflowRun, *apiutil.APIError) {
-	auth, _ := requestAuthState(r.Context())
-	switch {
-	case auth.actorType == requestActorSystem && auth.actorName == agentName:
-	case people && auth.actorType == requestActorUser:
-		if _, apiErr := s.resolveAgentAccess(r.Context(), agentName, authorization.OperationUseSharedAgent); apiErr != nil {
-			return nil, apiErr
-		}
-	default:
+// agentRun resolves a WorkflowRun for its own Agent acting from the run's
+// session. The Agent's ServiceAccount token alone reaches orchestration
+// routes; the session pins its tools to the run they serve.
+func (s *Service) agentRun(ctx context.Context, agentName, workflowName, runName string, session *string) (*agentzv1alpha1.WorkflowRun, *apiutil.APIError) {
+	auth, _ := requestAuthState(ctx)
+	if auth.actorType != requestActorSystem || auth.actorName != agentName {
 		return nil, apiutil.NewError(http.StatusForbidden, "forbidden",
 			"only the run's Agent can orchestrate its steps", errors.New("caller is not the Agent ServiceAccount"))
 	}
-	ns, err := tenantNamespace(r.Context())
+	run, apiErr := s.tenantRun(ctx, agentName, workflowName, runName)
+	if apiErr != nil {
+		return nil, apiErr
+	}
+	if session == nil || *session != run.Status.SessionID {
+		return nil, apiutil.NewError(http.StatusForbidden, "forbidden",
+			"only the run's own session can orchestrate its steps", errors.New("caller session is not the run session"))
+	}
+	return run, nil
+}
+
+// sharedRun resolves a WorkflowRun for its Agent, as agentRun does, or for
+// people who may use the Agent.
+func (s *Service) sharedRun(ctx context.Context, agentName, workflowName, runName string, session *string) (*agentzv1alpha1.WorkflowRun, *apiutil.APIError) {
+	auth, _ := requestAuthState(ctx)
+	if auth.actorType != requestActorUser {
+		return s.agentRun(ctx, agentName, workflowName, runName, session)
+	}
+	if _, apiErr := s.resolveAgentAccess(ctx, agentName, authorization.OperationUseSharedAgent); apiErr != nil {
+		return nil, apiErr
+	}
+	return s.tenantRun(ctx, agentName, workflowName, runName)
+}
+
+func (s *Service) tenantRun(ctx context.Context, agentName, workflowName, runName string) (*agentzv1alpha1.WorkflowRun, *apiutil.APIError) {
+	ns, err := tenantNamespace(ctx)
 	if err != nil {
 		return nil, apiutil.NewError(http.StatusInternalServerError, "internal_error", "unexpected server error", err)
 	}
-	run, err := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, runName)
+	run, err := s.getWorkflowRun(ctx, ns, agentName, workflowName, runName)
 	if err != nil {
 		return nil, mapKubeHTTPError("workflow run", err)
 	}

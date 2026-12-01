@@ -185,9 +185,9 @@ func (s *Service) signArtifact(ctx context.Context, key string, put bool, size i
 }
 
 // CreateArtifactDownload handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/download.
-func (s *Service) CreateArtifactDownload(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
+func (s *Service) CreateArtifactDownload(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, params gatewayapi.CreateArtifactDownloadParams) {
 	ctx := r.Context()
-	run, apiErr := s.orchestratedRun(r, agentName, workflowName, runName, false)
+	run, apiErr := s.agentRun(ctx, agentName, workflowName, runName, params.XAgentZSessionID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -209,7 +209,7 @@ func (s *Service) CreateArtifactDownload(w http.ResponseWriter, r *http.Request,
 // the bucket's public endpoint.
 func (s *Service) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
 	ctx := r.Context()
-	run, apiErr := s.orchestratedRun(r, agentName, workflowName, runName, true)
+	run, apiErr := s.sharedRun(ctx, agentName, workflowName, runName, nil)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -279,8 +279,8 @@ func (s *Service) locate(ctx context.Context, run *agentzv1alpha1.WorkflowRun, r
 }
 
 // CreateArtifactUpload handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/upload.
-func (s *Service) CreateArtifactUpload(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
-	run, apiErr := s.orchestratedRun(r, agentName, workflowName, runName, false)
+func (s *Service) CreateArtifactUpload(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, params gatewayapi.CreateArtifactUploadParams) {
+	run, apiErr := s.agentRun(r.Context(), agentName, workflowName, runName, params.XAgentZSessionID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return

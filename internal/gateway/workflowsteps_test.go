@@ -42,7 +42,13 @@ type stepsGateway struct {
 	k8s    ctrlclient.WithWatch
 	svc    *Service
 	router http.Handler
+	// caller makes every request; session is the OpenCode session the
+	// Agent's calls come from.
+	caller  *requestAuth
+	session string
 }
+
+const runSession = "ses_run"
 
 // newStepsGateway serves the orchestration routes for the run triage-1 of
 // the Agent helper, which has its step template, signing file URLs for a
@@ -62,7 +68,7 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 			WorkflowName: "triage",
 			Definition:   &apiextensionsv1.JSON{Raw: []byte(`{"nodes":[{"name":"collect"},{"name":"report"}],"edges":[]}`)},
 		},
-		Status: agentzv1alpha1.WorkflowRunStatus{Phase: agentzv1alpha1.WorkflowRunPhaseRunning},
+		Status: agentzv1alpha1.WorkflowRunStatus{Phase: agentzv1alpha1.WorkflowRunPhaseRunning, SessionID: runSession},
 	}
 	template := &wfv1.WorkflowTemplate{
 		ObjectMeta: metav1.ObjectMeta{Name: "helper-steps", Namespace: testWorkspaceNS},
@@ -100,6 +106,7 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 		t.Fatal(err)
 	}
 	svc := &Service{k8sClient: k8s, files: files, cfg: Config{InternalK8sTokenAudience: "gateway-aud"}}
+	g := stepsGateway{k8s: k8s, svc: svc, caller: &caller, session: runSession}
 	router := chi.NewRouter()
 	router.Use(nethttpmiddleware.OapiRequestValidatorWithOptions(spec, &nethttpmiddleware.Options{
 		Options:              openapi3filter.Options{AuthenticationFunc: openapi3filter.NoopAuthenticationFunc},
@@ -109,23 +116,31 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 		BaseRouter: router,
 		Middlewares: []gatewayapi.MiddlewareFunc{func(next http.Handler) http.Handler {
 			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authContextKey{}, caller)))
+				next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), authContextKey{}, *g.caller)))
 			})
 		}},
 	})
-	return stepsGateway{k8s: k8s, svc: svc, router: router}
+	g.router = router
+	return g
 }
 
 func (g stepsGateway) do(t *testing.T, method, path, body string) (int, string) {
 	t.Helper()
 	req := httptest.NewRequest(method, stepsURL+path, strings.NewReader(body))
 	req.Header.Set("Content-Type", "application/json")
+	if g.session != "" {
+		req.Header.Set("X-AgentZ-Session-ID", g.session)
+	}
 	res := httptest.NewRecorder()
 	g.router.ServeHTTP(res, req)
 	return res.Code, res.Body.String()
 }
 
 var helperAgent = requestAuth{actorType: requestActorSystem, actorName: "helper", tenantNamespace: testWorkspaceNS}
+
+// helperUser is a person who may use the Agent; an API key authorizes them
+// without a database.
+var helperUser = requestAuth{actorType: requestActorUser, apiKeyID: "key", tenantNamespace: testWorkspaceNS}
 
 var helperQueue = &kueue.LocalQueue{
 	ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: testWorkspaceNS},
@@ -246,6 +261,17 @@ func TestSubmitStepsRejects(t *testing.T) {
 				t.Fatalf("rejected batch created Workflows: %v %d", err, len(list.Items))
 			}
 		})
+	}
+}
+
+func TestOrchestrationNeedsTheRunSession(t *testing.T) {
+	t.Parallel()
+	g := newStepsGateway(t, helperAgent, helperQueue, tenantQueue("4"))
+	for _, session := range []string{"", "ses_chat"} {
+		g.session = session
+		if code, body := g.do(t, http.MethodGet, "steps", ""); code != http.StatusForbidden || !strings.Contains(body, "own session") {
+			t.Fatalf("steps from session %q = %d %s, want 403", session, code, body)
+		}
 	}
 }
 
@@ -489,6 +515,7 @@ func TestCancelStepBatch(t *testing.T) {
 		ctx, stop := context.WithTimeout(t.Context(), wait)
 		defer stop()
 		req := httptest.NewRequestWithContext(ctx, http.MethodPost, stepsURL+"batches/"+batch.BatchId+"/cancel", nil)
+		req.Header.Set("X-AgentZ-Session-ID", runSession)
 		res := httptest.NewRecorder()
 		g.router.ServeHTTP(res, req)
 		var body gatewayapi.CancelStepBatchResponse
@@ -586,6 +613,7 @@ func TestWatchWorkflowRun(t *testing.T) {
 	g := newStepsGateway(t, helperAgent, helperQueue, tenantQueue("4"))
 	g.svc.resolver = &resolver{runWatchers: map[chan workflowRunWatchEvent]struct{}{}}
 	batch := g.post(t, threeSteps)
+	*g.caller = helperUser
 	server := httptest.NewServer(g.router)
 	defer server.Close()
 	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+stepsURL+"watch", nil)

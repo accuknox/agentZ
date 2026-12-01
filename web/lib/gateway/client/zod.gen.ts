@@ -533,6 +533,17 @@ export const zResourceCapabilities = z.object({
   delete: z.boolean(),
 })
 
+/**
+ * Who sent a session message. The gateway records it as the message's `agentz.dev/actor` metadata; senders cannot set it.
+ *
+ */
+export const zMessageActor = z.object({
+  version: z.literal(1),
+  type: zEventTrailActorType,
+  id: z.string().min(1),
+  name: z.string().min(1),
+})
+
 export const zResourceActor = z.object({
   id: z.string().min(1),
   name: z.string().nullable(),
@@ -1318,7 +1329,14 @@ export const zWorkflowRunNodePhase = z.enum([
 
 export const zWorkflowRunNodePatchPhase = z.enum(["Skipped", "Running", "Succeeded", "Failed"])
 
-export const zWorkflowRunStatus = z.enum(["Pending", "Running", "Succeeded", "Failed", "Unacked"])
+export const zWorkflowRunStatus = z.enum([
+  "Pending",
+  "Running",
+  "Succeeded",
+  "Failed",
+  "Canceled",
+  "Unacked",
+])
 
 /**
  * Why the run is in its current status. `message` explains it in words.
@@ -5098,6 +5116,12 @@ export const zDashboardNamePath = zDashboardName
  * Widget name.
  */
 export const zDashboardWidgetNamePath = zDashboardWidgetName
+
+/**
+ * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+ *
+ */
+export const zSessionIdHeader = z.string().min(1).max(128)
 
 /**
  * Stable identifier of one call, reused when the call is retried.

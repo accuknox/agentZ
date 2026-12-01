@@ -362,6 +362,16 @@ components:
         x-enum-varnames:
         - SecretSortKey
         - SecretSortCreatedAt
+    SessionIDHeader:
+      description: |
+        The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+      in: header
+      name: X-AgentZ-Session-ID
+      required: false
+      schema:
+        maxLength: 128
+        minLength: 1
+        type: string
     SessionIDQuery:
       description: Optional root session ID.
       in: query
@@ -7669,6 +7679,31 @@ components:
       x-go-type-import:
         name: agentzv1alpha1
         path: github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1
+    MessageActor:
+      additionalProperties: false
+      description: |
+        Who sent a session message. The gateway records it as the message's `agentz.dev/actor` metadata; senders cannot set it.
+      properties:
+        id:
+          minLength: 1
+          type: string
+        name:
+          minLength: 1
+          type: string
+        type:
+          $ref: '#/components/schemas/EventTrailActorType'
+        version:
+          enum:
+          - 1
+          type: integer
+          x-enum-varnames:
+          - MessageActorVersion1
+      required:
+      - version
+      - type
+      - id
+      - name
+      type: object
     MutableSkillImportPreviewItem:
       additionalProperties: false
       properties:
@@ -23989,6 +24024,7 @@ components:
       - Running
       - Succeeded
       - Failed
+      - Canceled
       - Unacked
       type: string
       x-enum-varnames:
@@ -23996,6 +24032,7 @@ components:
       - WorkflowRunStatusRunning
       - WorkflowRunStatusSucceeded
       - WorkflowRunStatusFailed
+      - WorkflowRunStatusCanceled
       - WorkflowRunStatusUnacked
     WorkflowRunStepCounts:
       additionalProperties: false
@@ -42830,6 +42867,7 @@ paths:
       operationId: createArtifactDownload
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
       - in: path
         name: workflowName
         required: true
@@ -42878,6 +42916,7 @@ paths:
       operationId: createArtifactUpload
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
       - in: path
         name: workflowName
         required: true
@@ -42926,6 +42965,7 @@ paths:
       operationId: submitSteps
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
       - in: path
         name: workflowName
         required: true
@@ -42976,6 +43016,7 @@ paths:
       operationId: cancelStepBatch
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
       - in: path
         name: workflowName
         required: true
@@ -43249,6 +43290,7 @@ paths:
       operationId: getSteps
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
       - in: path
         name: workflowName
         required: true
@@ -43298,6 +43340,7 @@ paths:
       operationId: receiveSteps
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
       - in: path
         name: workflowName
         required: true

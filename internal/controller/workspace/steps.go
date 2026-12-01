@@ -30,9 +30,6 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// argoWorkflowLabel marks every pod Argo runs for a Workflow.
-const argoWorkflowLabel = "workflows.argoproj.io/workflow"
-
 // The manager must hold every permission it grants the executor.
 // +kubebuilder:rbac:groups=argoproj.io,resources=workflowtaskresults,verbs=create;patch
 // +kubebuilder:rbac:groups="",resources=serviceaccounts;secrets,verbs=get;list;watch;create;update;patch

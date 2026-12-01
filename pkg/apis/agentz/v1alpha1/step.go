@@ -25,6 +25,12 @@ const (
 	ArgoInstanceIDLabel = "workflows.argoproj.io/controller-instanceid"
 	// ArgoInstanceID is the AgentZ Argo controller instance.
 	ArgoInstanceID = "agentz"
+	// ArgoWorkflowLabel names the Workflow on each pod Argo runs for it.
+	ArgoWorkflowLabel = "workflows.argoproj.io/workflow"
+	// ArgoNodeIDAnnotation and ArgoNodeNameAnnotation name the Workflow
+	// node a pod runs.
+	ArgoNodeIDAnnotation   = "workflows.argoproj.io/node-id"
+	ArgoNodeNameAnnotation = "workflows.argoproj.io/node-name"
 
 	// StepTemplateSuffix names an Agent's WorkflowTemplate: <agent>-steps.
 	// It holds one template per step kind, named after the kind.

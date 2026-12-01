@@ -650,10 +650,13 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 		Description: "Let Argo's executor in WorkflowRun step pods reach the Kubernetes API.",
 		EndpointSelector: ciliumpolicyapi.NewESFromK8sLabelSelector(
 			ciliumlabels.LabelSourceK8sKeyPrefix,
-			&slimv1.LabelSelector{MatchExpressions: []slimv1.LabelSelectorRequirement{{
-				Key:      argoWorkflowLabel,
-				Operator: slimv1.LabelSelectorOpExists,
-			}}},
+			&slimv1.LabelSelector{
+				MatchLabels: map[string]string{agentzv1alpha1.ArgoInstanceIDLabel: agentzv1alpha1.ArgoInstanceID},
+				MatchExpressions: []slimv1.LabelSelectorRequirement{{
+					Key:      agentzv1alpha1.WorkflowRunUIDLabel,
+					Operator: slimv1.LabelSelectorOpExists,
+				}},
+			},
 		),
 		Egress: []ciliumpolicyapi.EgressRule{networkpolicy.KubeAPIServerEgress()},
 	}

@@ -3,6 +3,7 @@ package workflowrun
 import (
 	"context"
 	"crypto/sha256"
+	"encoding/hex"
 	"fmt"
 	"slices"
 	"strings"
@@ -13,6 +14,7 @@ import (
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/gateway/steps"
 	"github.com/accuknox/agentz/internal/gwreq"
+	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -85,7 +87,7 @@ func (r *Reconciler) notify(ctx context.Context, run *agentzv1alpha1.WorkflowRun
 				}
 				if message == "" {
 					hash := sha256.Sum256([]byte(step.Id))
-					message = fmt.Sprintf("msg_%012x%x", (time.Now().UnixMilli()<<12)&0xffffffffffff, hash[:10])
+					message = workflow.MessageID(time.Now(), hex.EncodeToString(hash[:10]))
 				}
 				status.Deliveries = append(status.Deliveries, agentzv1alpha1.StepDelivery{
 					Step: step.Id, State: agentzv1alpha1.StepDeliveryPending, Message: message,
@@ -188,7 +190,7 @@ func (r *Reconciler) sendNotification(ctx context.Context, run *agentzv1alpha1.W
 	if err != nil {
 		return fmt.Errorf("notify finished steps: %w", err)
 	}
-	if resp.StatusCode() != 200 {
+	if resp.StatusCode() < 200 || resp.StatusCode() >= 300 {
 		return fmt.Errorf("notify finished steps returned status %d", resp.StatusCode())
 	}
 	return r.patchStatus(ctx, run, func(status *agentzv1alpha1.WorkflowRunStatus) {

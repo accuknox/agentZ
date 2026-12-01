@@ -45,7 +45,7 @@ type Config struct {
 // The manager must hold every permission delegated by this Role because
 // Kubernetes rejects RBAC privilege escalation during reconciliation.
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=create;delete;get;list;patch;update
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents;skills;sandboxes;inferencepools;inferenceproviders;guardrailconnections;guardrailpolicies;mcpconnections,verbs=create;delete;get;list;update;watch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=secrets;workflowruns,verbs=create;delete;get;list;watch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowschedules,verbs=create;delete;get;list;update
@@ -141,13 +141,12 @@ func rules() []rbacv1.PolicyRule {
 			Resources: []string{"externalsecrets"},
 			Verbs:     []string{"get", "list", "create", "update", "patch", "delete"},
 		},
-		// The gateway reads Agent-owned browser credentials in this namespace.
+		// The gateway reads Agents' own browser and OpenCode credentials.
 		{
 			APIGroups: []string{""},
 			Resources: []string{"secrets"},
-			Verbs:     []string{"get", "list", "create", "update", "patch", "delete"},
+			Verbs:     []string{"get"},
 		},
-
 		{
 			APIGroups: []string{""},
 			Resources: []string{"persistentvolumeclaims"},

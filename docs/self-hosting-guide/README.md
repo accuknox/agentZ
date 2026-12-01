@@ -498,6 +498,55 @@ rm selfhost-check selfhost-check.download
 )
 ```
 
+AgentZ must not hold the RustFS root key. Give it one user per bucket instead: `agentz-files` may
+use only `agentz`, and `agentz-assets` only `agentz-assets`. Neither can create buckets, change
+policies or use the admin API. The gateway and the manager use the `agentz` key, and so does every
+Workspace that runs Agents: it holds the key as the Secret `agentz-immutable-skills-bucket`, which
+only the package Job's skills init container mounts. Limiting that key to `agentz` keeps a leak away
+from your other buckets and from administering RustFS. Create the users with the
+[MinIO Client](https://github.com/minio/mc) (`mc`), which RustFS's admin API supports:
+
+```bash
+printf 'AGENTZ_FILES_SECRET_KEY=%s\nAGENTZ_ASSETS_SECRET_KEY=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > agentz-s3.env
+set -a
+. ./agentz-s3.env
+set +a
+
+(
+set -e
+export MC_CONFIG_DIR="$(mktemp -d)"
+trap 'rm -rf "$MC_CONFIG_DIR"' EXIT
+mc alias set rustfs "https://${S3_HOST}" "$RUSTFS_ACCESS_KEY" "$RUSTFS_SECRET_KEY"
+for bucket in agentz agentz-assets; do
+  cat > "$bucket-user-policy.json" <<JSON
+{
+  "Version": "2012-10-17",
+  "Statement": [
+    {"Effect": "Allow", "Action": ["s3:ListBucket"], "Resource": ["arn:aws:s3:::${bucket}"]},
+    {
+      "Effect": "Allow",
+      "Action": ["s3:GetObject", "s3:PutObject", "s3:DeleteObject", "s3:AbortMultipartUpload"],
+      "Resource": ["arn:aws:s3:::${bucket}/*"]
+    }
+  ]
+}
+JSON
+done
+mc admin policy create rustfs agentz-files agentz-user-policy.json
+mc admin policy create rustfs agentz-assets agentz-assets-user-policy.json
+mc admin user add rustfs agentz-files "$AGENTZ_FILES_SECRET_KEY"
+mc admin user add rustfs agentz-assets "$AGENTZ_ASSETS_SECRET_KEY"
+mc admin policy attach rustfs agentz-files --user agentz-files
+mc admin policy attach rustfs agentz-assets --user agentz-assets
+)
+```
+
+Keep the `agentz` policy on the whole bucket: the gateway also stores workflow run files under
+`runs/`. A policy narrowed to skills, such as `arn:aws:s3:::agentz/*/immutable-skills/*`, would also
+match the files of any step named `immutable-skills`
+(`runs/<tenant>/<workspace>/<run>/<batch>/immutable-skills/...`), so it would need an explicit
+`Deny` on `arn:aws:s3:::agentz/runs/*`.
+
 Read more: <https://github.com/rustfs/helm>
 
 ## Install Kueue
@@ -634,13 +683,13 @@ stringData:
   AGENTZ_POSTGRES_DSN: "${DB_URL}?sslmode=require"
   BETTER_AUTH_SECRET: "$(openssl rand -hex 32)"
   MCP_OAUTH_COOKIE_SECRET: "$(openssl rand -hex 32)"
-  AGENTZ_SKILLS_S3_ACCESS_KEY_ID: "${RUSTFS_ACCESS_KEY}"
-  AGENTZ_SKILLS_S3_SECRET_ACCESS_KEY: "${RUSTFS_SECRET_KEY}"
-  ORGANIZATION_ASSETS_S3_ACCESS_KEY_ID: "${RUSTFS_ACCESS_KEY}"
-  ORGANIZATION_ASSETS_S3_SECRET_ACCESS_KEY: "${RUSTFS_SECRET_KEY}"
+  AGENTZ_SKILLS_S3_ACCESS_KEY_ID: agentz-files
+  AGENTZ_SKILLS_S3_SECRET_ACCESS_KEY: "${AGENTZ_FILES_SECRET_KEY}"
+  ORGANIZATION_ASSETS_S3_ACCESS_KEY_ID: agentz-assets
+  ORGANIZATION_ASSETS_S3_SECRET_ACCESS_KEY: "${AGENTZ_ASSETS_SECRET_KEY}"
 EOF
 
-unset DB_URL RUSTFS_ACCESS_KEY RUSTFS_SECRET_KEY
+unset DB_URL RUSTFS_ACCESS_KEY RUSTFS_SECRET_KEY AGENTZ_FILES_SECRET_KEY AGENTZ_ASSETS_SECRET_KEY
 ```
 
 The values in the next section enable only email/password sign-in for `ADMIN_EMAIL`. For

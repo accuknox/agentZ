@@ -2,7 +2,13 @@
 
 import * as React from "react"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
-import { BotIcon, ChevronRightIcon, RotateCcwIcon, SquareTerminalIcon, type LucideIcon } from "lucide-react"
+import {
+  BotIcon,
+  ChevronRightIcon,
+  RotateCcwIcon,
+  SquareTerminalIcon,
+  type LucideIcon,
+} from "lucide-react"
 import { toast } from "sonner"
 import type { BatchView, StageView, StepRow } from "@/components/blocks/workflow/run-view"
 import { Shimmer } from "@/components/ai-elements/shimmer"

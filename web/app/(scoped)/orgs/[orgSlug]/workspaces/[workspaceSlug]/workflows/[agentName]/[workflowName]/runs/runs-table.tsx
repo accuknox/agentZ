@@ -30,12 +30,12 @@ import {
   getWorkflowRun,
   watchWorkflowRuns,
   type ListWorkflowRunsData,
-  type WatchWorkflowRunsResponse,
   type WorkflowRunSummary,
   type WorkflowRunTriggerType,
 } from "@/lib/gateway/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { follow } from "@/lib/stream"
+import { applyRunsEvent, type RunsEvent } from "./runs"
 import { workflowRunPath } from "@/lib/workflow-routes"
 import { TokenTablePagination } from "@/components/table-pagination"
 import {
@@ -97,9 +97,6 @@ const layout: Record<string, AdminColumnLayout> = {
   actions: { minWidth: 64, width: 64 },
 }
 
-const newestFirst = (a: WorkflowRunSummary, b: WorkflowRunSummary) =>
-  Date.parse(b.created_at) - Date.parse(a.created_at) || a.name.localeCompare(b.name)
-
 /** Lists runs; the first page also inserts new matching runs, up to pageSize, while the stream is open. */
 export function RunsTable({
   workspacePath,
@@ -130,34 +127,33 @@ export function RunsTable({
 }) {
   "use no memo"
   const oldest = workflowRuns.at(-1)?.created_at
-  const belongsHere = (run: WorkflowRunSummary) =>
-    (!filters.status || run.status === filters.status) &&
-    (!filters.trigger_type || run.trigger_type === filters.trigger_type) &&
-    (!filters.schedule_name || run.schedule_name === filters.schedule_name) &&
-    (!filters.webhook_api_key_id || run.webhook_api_key_id === filters.webhook_api_key_id) &&
-    (!hasNextPage || !oldest || Date.parse(run.created_at) > Date.parse(oldest))
+  const page = {
+    matches: (run: WorkflowRunSummary) =>
+      (!filters.status || run.status === filters.status) &&
+      (!filters.trigger_type || run.trigger_type === filters.trigger_type) &&
+      (!filters.schedule_name || run.schedule_name === filters.schedule_name) &&
+      (!filters.webhook_api_key_id || run.webhook_api_key_id === filters.webhook_api_key_id),
+    admits: (run: WorkflowRunSummary) =>
+      live && (!hasNextPage || !oldest || Date.parse(run.created_at) > Date.parse(oldest)),
+    size: pageSize,
+  }
 
   const query = useQuery(
     queryOptions({
       enabled: live || workflowRuns.length > 0,
       placeholderData: workflowRuns,
       queryFn: streamedQuery<
-        WatchWorkflowRunsResponse,
+        RunsEvent,
         WorkflowRunSummary[],
         readonly ["watchWorkflowRuns", string, string, string, boolean, string[]]
       >({
         initialValue: workflowRuns,
-        reducer: (rows, event) => {
-          const byName = new Map(rows.map((row) => [row.name, row]))
-          for (const run of event.workflow_runs) {
-            if (byName.has(run.name) || (live && belongsHere(run))) byName.set(run.name, run)
-          }
-          return [...byName.values()].sort(newestFirst).slice(0, pageSize)
-        },
+        reducer: (rows, event) => applyRunsEvent(rows, event, page),
         refetchMode: "reset",
         streamFn: ({ signal }) =>
           follow(signal, async (connection) => {
-            const result = await watchWorkflowRuns({
+            let deleted = false
+            const { stream } = await watchWorkflowRuns({
               baseUrl: await getGatewayBaseURL(),
               // Without names the gateway streams the newest runs, including ones created later.
               body: live ? {} : { run_names: workflowRuns.map((run) => run.name) },
@@ -165,8 +161,14 @@ export function RunsTable({
               path: { agentName, workflowName },
               signal: connection,
               sseMaxRetryAttempts: 1,
+              // Only the SSE event name marks a deletion; the stream yields just the data.
+              onSseEvent: (event) => {
+                deleted = event.event === "DELETE"
+              },
             })
-            return result.stream
+            return (async function* () {
+              for await (const event of stream) yield { ...event, deleted }
+            })()
           }),
       }),
       queryKey: [

@@ -5,7 +5,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
@@ -601,52 +603,19 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 	events, cancel := s.resolver.watchWorkflowRuns()
 	defer cancel()
 
-	writeChanges := func() bool {
-		destinations, err := s.workflowDestinations(r.Context(), agentName)
-		if err != nil {
-			return false
-		}
-		stages, err := workflow.SavedStages(r.Context(), s.db, ns, agentName)
-		if err != nil {
-			return false
-		}
-		items := make([]gatewayapi.WorkflowRunDetail, 0, max(1, len(runFilter)))
-		if len(runFilter) == 0 {
-			listedItems, _, err := workflow.ListRuns(
-				r.Context(),
-				s.k8sClient,
-				ns,
-				agentName,
-				workflowName,
-				gatewayapi.ListWorkflowRunsParams{},
-				200,
-				0,
-				destinations,
-				stages,
-			)
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return false
-			}
-			if err != nil {
-				apiutil.RecordRequestError(w, "internal_error", err)
-				return false
-			}
-			for _, item := range listedItems {
-				run, err := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, item.Name)
-				if err != nil {
+	// Saved stages are read once per stream, and only for a run that reads
+	// its saved workflow.
+	var saved workflow.Stages
+	sendChanged := func(runs ...*agentzv1alpha1.WorkflowRun) bool {
+		items := make([]gatewayapi.WorkflowRunDetail, 0, len(runs))
+		for _, run := range runs {
+			if saved == nil && run.Spec.Definition == nil {
+				if saved, err = workflow.SavedStages(r.Context(), s.db, ns, agentName); err != nil {
+					apiutil.RecordRequestError(w, "internal_error", err)
 					return false
 				}
-				items = append(items, workflow.RunDetail(run, stages))
 			}
-		}
-
-		for runName := range runFilter {
-			run, err := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, runName)
-			if err != nil {
-				continue
-			}
-
-			items = append(items, workflow.RunDetail(run, stages))
+			items = append(items, workflow.RunDetail(run, saved))
 		}
 		if err := s.resolveCanceledBy(r.Context(), items); err != nil {
 			apiutil.RecordRequestError(w, "internal_error", err)
@@ -672,10 +641,38 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 		return send("", changed)
 	}
 
-	if !writeChanges() {
+	names := slices.Collect(maps.Keys(runFilter))
+	if len(runFilter) == 0 {
+		destinations, err := s.workflowDestinations(r.Context(), agentName)
+		if err != nil {
+			return
+		}
+		listed, _, err := workflow.ListRuns(r.Context(), s.k8sClient, ns, agentName, workflowName, gatewayapi.ListWorkflowRunsParams{}, 200, 0, destinations, nil)
+		if err != nil {
+			apiutil.RecordRequestError(w, "internal_error", err)
+			return
+		}
+		for _, item := range listed {
+			names = append(names, item.Name)
+		}
+	}
+	runs := make([]*agentzv1alpha1.WorkflowRun, 0, len(names))
+	for _, name := range names {
+		run, err := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, name)
+		if apierrors.IsNotFound(err) || errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return
+		}
+		runs = append(runs, run)
+	}
+	if !sendChanged(runs...) {
 		return
 	}
 
+	// Each event carries its run, so only the caller's right to see it is
+	// checked before it is sent.
 	for {
 		select {
 		case <-r.Context().Done():
@@ -686,41 +683,32 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 			if !ok {
 				return
 			}
-			if evt.Type == workflowRunWatchEventDeleted {
-				if evt.Run == nil || evt.Run.Namespace != ns {
-					continue
-				}
-				if evt.Run.Spec.AgentName != agentName {
-					continue
-				}
-				if evt.Run.Spec.WorkflowName != workflowName {
-					continue
-				}
-				if len(runFilter) > 0 {
-					if _, ok := runFilter[evt.Run.Name]; !ok {
-						continue
-					}
-				}
-
-				access, apiErr := s.resolveAgentAccess(r.Context(), agentName, authorization.OperationUseSharedAgent)
-				if apiErr != nil {
-					return
-				}
-				if evt.Run.Spec.Delivery != nil {
-					err = s.authorizeWorkflowDelivery(r.Context(), access, agentName, evt.Run.Spec.Delivery)
-					if err != nil {
-						return
-					}
-				}
-				item, found := prev[evt.Run.Name]
-				delete(prev, evt.Run.Name)
-				delete(prevRaw, evt.Run.Name)
-				if found && !send("DELETE", []gatewayapi.WorkflowRunDetail{item}) {
+			run := evt.Run
+			if run.Namespace != ns || run.Spec.AgentName != agentName || run.Spec.WorkflowName != workflowName {
+				continue
+			}
+			if _, ok := runFilter[run.Name]; len(runFilter) > 0 && !ok {
+				continue
+			}
+			item, sent := prev[run.Name]
+			deleted := evt.Type == workflowRunWatchEventDeleted
+			if deleted && !sent {
+				continue
+			}
+			if err := s.authorizeRunDelivery(r.Context(), agentName, run); errors.Is(err, pgx.ErrNoRows) {
+				continue
+			} else if err != nil {
+				return
+			}
+			if !deleted {
+				if !sendChanged(run) {
 					return
 				}
 				continue
 			}
-			if !writeChanges() {
+			delete(prev, run.Name)
+			delete(prevRaw, run.Name)
+			if !send("DELETE", []gatewayapi.WorkflowRunDetail{item}) {
 				return
 			}
 		}
@@ -920,17 +908,23 @@ func (s *Service) getWorkflowRun(ctx context.Context, namespace, agent, workflow
 	if run.Spec.AgentName != agent || run.Spec.WorkflowName != workflowName {
 		return nil, pgx.ErrNoRows
 	}
-	if run.Spec.Delivery == nil {
-		return run, nil
-	}
-	access, apiErr := s.resolveAgentAccess(ctx, agent, authorization.OperationUseSharedAgent)
-	if apiErr != nil {
-		return nil, apiErr
-	}
-	if err := s.authorizeWorkflowDelivery(ctx, access, agent, run.Spec.Delivery); err != nil {
+	if err := s.authorizeRunDelivery(ctx, agent, run); err != nil {
 		return nil, err
 	}
 	return run, nil
+}
+
+// authorizeRunDelivery lets the caller see a run delivered into a chat only
+// when they can see that chat.
+func (s *Service) authorizeRunDelivery(ctx context.Context, agent string, run *agentzv1alpha1.WorkflowRun) error {
+	if run.Spec.Delivery == nil {
+		return nil
+	}
+	access, apiErr := s.resolveAgentAccess(ctx, agent, authorization.OperationUseSharedAgent)
+	if apiErr != nil {
+		return apiErr
+	}
+	return s.authorizeWorkflowDelivery(ctx, access, agent, run.Spec.Delivery)
 }
 
 // DeliverWorkflowSession hands the root a reference to canonical OpenCode execution history.

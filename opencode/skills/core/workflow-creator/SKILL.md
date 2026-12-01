@@ -38,10 +38,10 @@ Treat the workflow as a saved directed acyclic graph:
 
 ## Fan-out Nodes
 
-A run executes nodes one at a time and does simple nodes itself. When a node splits into
-independent pieces that are numerous or slow (one per source, repository or file), the run executes
-the pieces as parallel steps, each in its own pod, and sizes the fan-out from its actual inputs. The
-saved graph stays plain nodes and edges.
+A run executes nodes one at a time and does simple nodes itself. When a node splits into independent
+pieces that are numerous or slow (one per source, repository or file), the run executes the pieces
+as parallel steps, each in its own pod, and sizes the fan-out from its actual inputs. The saved
+graph stays plain nodes and edges.
 
 - Model a fan-out as one node whose instructions describe a single piece and how to split the work,
   followed by a node that combines the pieces' results.

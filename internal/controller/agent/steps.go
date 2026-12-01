@@ -189,7 +189,7 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 				Source: param(agentzv1alpha1.StepParamSource),
 				Container: corev1.Container{
 					Command:      []string{param(agentzv1alpha1.StepParamInterpreter)},
-					Env:          append(r.egressEnv(agt), stepEnv...),
+					Env:          append(r.egressEnv(agt, envCfg.WorkspaceType), stepEnv...),
 					VolumeMounts: mounts,
 				},
 			}),

@@ -283,7 +283,7 @@ func sinjectorEgressRule(agt *agentzv1alpha1.Agent) ciliumapi.EgressRule {
 	}
 }
 
-func (r *Reconciler) agentNoProxyHosts(agt *agentzv1alpha1.Agent) []string {
+func (r *Reconciler) agentNoProxyHosts(agt *agentzv1alpha1.Agent, workspace agentzv1alpha1.WorkspaceType) []string {
 	rawHosts := []string{
 		"127.0.0.1",
 		"::1",
@@ -291,9 +291,14 @@ func (r *Reconciler) agentNoProxyHosts(agt *agentzv1alpha1.Agent) []string {
 		".cluster.local",
 		".svc",
 	}
+	endpoints := []string{r.Config.GatewayURL}
 	// Presigned bucket URLs carry their own authorization; the sinjector
-	// proxy has nothing to add to them.
-	for _, endpoint := range []string{r.Config.GatewayURL, r.Config.SkillStore.Endpoint} {
+	// proxy has nothing to add to them. Only general Workspaces may reach
+	// the bucket.
+	if workspace != agentzv1alpha1.WorkspaceTypeCoding {
+		endpoints = append(endpoints, r.Config.SkillStore.Endpoint)
+	}
+	for _, endpoint := range endpoints {
 		if host := endpointHost(endpoint); host != "" {
 			rawHosts = append(rawHosts, host)
 		}

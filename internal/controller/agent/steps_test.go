@@ -94,7 +94,8 @@ func TestStepTemplate(t *testing.T) {
 }
 
 // TestBucketEgress lets general Workspaces' Agent and step pods reach the
-// bucket host their presigned URLs name, and coding Workspaces not.
+// bucket host their presigned URLs name, bypassing the sinjector, and coding
+// Workspaces not.
 func TestBucketEgress(t *testing.T) {
 	t.Parallel()
 	agt := &agentzv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: "ws-1"}}
@@ -122,6 +123,11 @@ func TestBucketEgress(t *testing.T) {
 		}
 		if !reaches(general, tt.service, tt.fqdn) || reaches(coding, tt.service, tt.fqdn) {
 			t.Fatalf("%s: general reaches %v, coding reaches %v", tt.endpoint, reaches(general, tt.service, tt.fqdn), reaches(coding, tt.service, tt.fqdn))
+		}
+		host := endpointHost(tt.endpoint)
+		direct := slices.Contains(r.agentNoProxyHosts(agt, agentzv1alpha1.WorkspaceTypeGeneral), host)
+		if !direct || slices.Contains(r.agentNoProxyHosts(agt, agentzv1alpha1.WorkspaceTypeCoding), host) {
+			t.Fatalf("%s: NO_PROXY holds the bucket host for general %v; coding must not", tt.endpoint, direct)
 		}
 	}
 }

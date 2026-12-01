@@ -606,8 +606,11 @@ On every AgentZ upgrade, apply the ConfigMap again with the new `AGENTZ_VERSION`
 reads plugin entrypoints only at start.
 
 The plugin moves bytes directly between step pods and the bucket, so the bucket endpoint
-(`skillsS3Endpoint`) must be reachable from Workspace pods. AgentZ admits it in Workspace egress
-policies; with an external endpoint, Workspace pods reach its host directly.
+(`skillsS3Endpoint`) must be reachable from Workspace pods. AgentZ admits it in general Workspace
+egress policies; with an external endpoint, those pods reach its host directly. AgentZ signs
+path-style URLs, so pods may reach every bucket that host serves: give `skillsS3Endpoint` a host
+that serves only AgentZ's buckets, such as the RustFS above, rather than a shared provider endpoint
+like `s3.amazonaws.com`.
 
 Read more: <https://argo-workflows.readthedocs.io/en/latest/installation/>
 

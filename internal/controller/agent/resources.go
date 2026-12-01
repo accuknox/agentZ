@@ -620,7 +620,7 @@ func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, m
 func (r *Reconciler) runtimeEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) []corev1.EnvVar {
 	resourceAttributes := "agentz.agent_name=" + agt.Name + ",agentz.tenant_namespace=" + agt.Namespace
 	env := append(
-		r.egressEnv(agt),
+		r.egressEnv(agt, envCfg.WorkspaceType),
 		corev1.EnvVar{
 			Name:  "AGENTZ_IMMUTABLE_SKILLS_PATH",
 			Value: opencodeImmutableSkillsPath,
@@ -786,12 +786,12 @@ func (r *Reconciler) sinjectorCA() (corev1.Volume, corev1.VolumeMount) {
 }
 
 // egressEnv sends HTTPS through the Agent's sinjector and trusts its CA.
-func (r *Reconciler) egressEnv(agt *agentzv1alpha1.Agent) []corev1.EnvVar {
+func (r *Reconciler) egressEnv(agt *agentzv1alpha1.Agent, workspace agentzv1alpha1.WorkspaceType) []corev1.EnvVar {
 	proxy := r.proxyAddress(agt)
 	proxy = strings.TrimPrefix(proxy, "https://")
 	proxy = strings.TrimPrefix(proxy, "http://")
 	proxy = "http://" + proxy
-	noProxy := strings.Join(r.agentNoProxyHosts(agt), ",")
+	noProxy := strings.Join(r.agentNoProxyHosts(agt, workspace), ",")
 	return []corev1.EnvVar{
 		{Name: "https_proxy", Value: proxy},
 		{Name: "HTTPS_PROXY", Value: proxy},

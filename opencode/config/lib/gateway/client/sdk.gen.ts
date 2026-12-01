@@ -3084,7 +3084,7 @@ export const watchMcpConnections = <ThrowOnError extends boolean = false>(
  */
 export const listWorkspaceWorkflows = <ThrowOnError extends boolean = false>(
   options?: Options<ListWorkspaceWorkflowsData, ThrowOnError>
-) =>
+): RequestResult<ListWorkspaceWorkflowsResponses, ListWorkspaceWorkflowsErrors, ThrowOnError> =>
   (options?.client ?? client).get<
     ListWorkspaceWorkflowsResponses,
     ListWorkspaceWorkflowsErrors,

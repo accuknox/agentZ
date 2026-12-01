@@ -14,7 +14,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 	visibility "sigs.k8s.io/kueue/apis/visibility/v1beta2"
 
@@ -816,5 +819,45 @@ func TestStatusSubagent(t *testing.T) {
 	}
 	if a.Model != nil || a.Tokens != nil {
 		t.Fatalf("script step = model %v tokens %v", a.Model, a.Tokens)
+	}
+}
+
+func TestStatusKeepsStartsOfDeletedPods(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	if err := wfv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	wf := compile(batch(script("a", "collect"), script("b", "collect")))
+	wf.Namespace = "ws"
+	started := metav1.Date(2026, 11, 30, 12, 1, 0, 0, time.UTC)
+	wf.Status.Nodes = wfv1.Nodes{}
+	pods := []corev1.Pod{}
+	for _, task := range []string{"a", "b"} {
+		id := wf.Name + "-" + task
+		wf.Status.Nodes[id] = wfv1.NodeStatus{ID: id, Name: stepID(wf, task), Type: wfv1.NodeTypePod, Phase: wfv1.NodeRunning}
+		pod := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"workflows.argoproj.io/node-id": id}}}
+		if task == "a" {
+			pod.Status.StartTime = &started
+		}
+		pods = append(pods, pod)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(wf).Build()
+	for range 2 {
+		if err := RecordStarts(t.Context(), c, wf, pods); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	stored := &wfv1.Workflow{}
+	if err := c.Get(t.Context(), ctrlclient.ObjectKeyFromObject(wf), stored); err != nil {
+		t.Fatal(err)
+	}
+	got := Status([]wfv1.Workflow{*stored}, nil, nil).Steps
+	if got[0].StartedAt == nil || !got[0].StartedAt.Equal(started.Time) {
+		t.Fatalf("a started at %v, want %v from its deleted pod", got[0].StartedAt, started)
+	}
+	if got[1].StartedAt != nil {
+		t.Fatalf("b started at %v, but its pod never started", got[1].StartedAt)
 	}
 }

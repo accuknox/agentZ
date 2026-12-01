@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -120,6 +121,9 @@ type Config struct {
 	MCPProbeStaleAfter             time.Duration
 	AllowedWebOrigins              []string
 	SkillStore                     skill.Config
+	// FilesPublicEndpoint is where browsers reach the step file bucket,
+	// when that differs from SkillStore.Endpoint.
+	FilesPublicEndpoint string
 }
 
 // Service implements the agent gateway HTTP API.
@@ -151,7 +155,10 @@ type Service struct {
 	skillStore          *skill.Client
 	// files is the bucket holding WorkflowRun step files. Only the gateway
 	// holds its credential; everyone else gets presigned URLs.
-	files               *blob.Bucket
+	files *blob.Bucket
+	// downloads signs people's downloads of step files for the bucket's
+	// public endpoint. It is never used to transfer bytes.
+	downloads           *blob.Bucket
 	skillImports        chan struct{}
 	chatSessionEvents   chatSessionEvents
 	streamAuthEvents    chatSessionEvents
@@ -451,6 +458,17 @@ func Serve(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("open step file bucket: %w", err)
 	}
 	defer files.Close()
+	public := cfg.SkillStore
+	public.Endpoint = cmp.Or(cfg.FilesPublicEndpoint, public.Endpoint)
+	publicClient, err := public.S3(ctx)
+	if err != nil {
+		return fmt.Errorf("create step file download signer: %w", err)
+	}
+	downloads, err := s3blob.OpenBucket(ctx, publicClient, public.Bucket, nil)
+	if err != nil {
+		return fmt.Errorf("open step file download signer: %w", err)
+	}
+	defer downloads.Close()
 	openAPISpec, err := gatewayapi.GetSwagger()
 	if err != nil {
 		return fmt.Errorf("load gateway OpenAPI schema: %w", err)
@@ -477,6 +495,7 @@ func Serve(ctx context.Context, cfg Config) error {
 		externalJWTKeyfunc: externalKeys.Keyfunc,
 		skillStore:         skillStore,
 		files:              files,
+		downloads:          downloads,
 		skillImports:       make(chan struct{}, 4),
 		chatInputWake:      make(chan struct{}, 1),
 		chatExpiryWake:     make(chan struct{}, 1),

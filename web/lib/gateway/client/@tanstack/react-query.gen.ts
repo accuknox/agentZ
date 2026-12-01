@@ -27,6 +27,7 @@ import {
   createInferenceProvider,
   createInferenceProviderOAuthTicket,
   createMcpConnection,
+  createRunFileDownload,
   createSandbox,
   createSkill,
   createWorkflow,
@@ -261,6 +262,9 @@ import type {
   CreateMcpConnectionData,
   CreateMcpConnectionError,
   CreateMcpConnectionResponse,
+  CreateRunFileDownloadData,
+  CreateRunFileDownloadError,
+  CreateRunFileDownloadResponse,
   CreateSandboxData,
   CreateSandboxError,
   CreateSandboxResponse,
@@ -5367,6 +5371,36 @@ export const createArtifactUploadMutation = (
   > = {
     mutationFn: async (fnOptions) => {
       const { data } = await createArtifactUpload({
+        ...options,
+        ...fnOptions,
+        throwOnError: true,
+      })
+      return data
+    },
+  }
+  return mutationOptions
+}
+
+/**
+ * Mint a browser download URL for a WorkflowRun file.
+ *
+ * Returns a presigned URL, valid for minutes, that downloads a stored file of this run as an attachment, straight from object storage at the address browsers reach it. 404 when the file was never stored, for example a log of a step that never ran. People who may use the Agent can call it.
+ *
+ */
+export const createRunFileDownloadMutation = (
+  options?: Partial<Options<CreateRunFileDownloadData>>
+): UseMutationOptions<
+  CreateRunFileDownloadResponse,
+  CreateRunFileDownloadError,
+  Options<CreateRunFileDownloadData>
+> => {
+  const mutationOptions: UseMutationOptions<
+    CreateRunFileDownloadResponse,
+    CreateRunFileDownloadError,
+    Options<CreateRunFileDownloadData>
+  > = {
+    mutationFn: async (fnOptions) => {
+      const { data } = await createRunFileDownload({
         ...options,
         ...fnOptions,
         throwOnError: true,

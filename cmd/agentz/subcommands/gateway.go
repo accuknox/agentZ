@@ -205,6 +205,11 @@ var gatewayServeCmd = &cli.Command{
 			Config:   cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
+			Name:   "skills-s3-public-endpoint",
+			Usage:  "Endpoint browsers reach the skill storage bucket at, for downloading workflow run files; defaults to --skills-s3-endpoint",
+			Config: cli.StringConfig{TrimSpace: true},
+		},
+		&cli.StringFlag{
 			Name:   "skills-s3-region",
 			Usage:  "S3 region for immutable skill storage",
 			Value:  "us-east-1",
@@ -249,6 +254,7 @@ var gatewayServeCmd = &cli.Command{
 				OpenBaoK8sAuthTokenPath:        c.String("openbao-k8s-auth-token-path"),
 				MCPProbeStaleAfter:             c.Duration("mcp-probe-stale-after"),
 				AllowedWebOrigins:              c.StringSlice("allowed-web-origin"),
+				FilesPublicEndpoint:            c.String("skills-s3-public-endpoint"),
 				SkillStore: skill.Config{
 					Endpoint:        c.String("skills-s3-endpoint"),
 					Region:          c.String("skills-s3-region"),

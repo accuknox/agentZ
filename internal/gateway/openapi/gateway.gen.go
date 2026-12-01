@@ -17579,6 +17579,9 @@ type CreateArtifactUploadJSONRequestBody = ArtifactUploadRequest
 // SubmitStepsJSONRequestBody defines body for SubmitSteps for application/json ContentType.
 type SubmitStepsJSONRequestBody = SubmitStepsRequest
 
+// CreateRunFileDownloadJSONRequestBody defines body for CreateRunFileDownload for application/json ContentType.
+type CreateRunFileDownloadJSONRequestBody = ArtifactRef
+
 // PatchWorkflowRunNodeStatusJSONRequestBody defines body for PatchWorkflowRunNodeStatus for application/json ContentType.
 type PatchWorkflowRunNodeStatusJSONRequestBody = PatchWorkflowRunNodeStatusRequest
 
@@ -33751,6 +33754,11 @@ type ClientInterface interface {
 	// CancelWorkflowRun request
 	CancelWorkflowRun(ctx context.Context, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName, reqEditors ...RequestEditorFn) (*http.Response, error)
 
+	// CreateRunFileDownloadWithBody request with any body
+	CreateRunFileDownloadWithBody(ctx context.Context, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
+
+	CreateRunFileDownload(ctx context.Context, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName, body CreateRunFileDownloadJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error)
+
 	// PatchWorkflowRunNodeStatusWithBody request with any body
 	PatchWorkflowRunNodeStatusWithBody(ctx context.Context, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName, nodeName WorkflowNodeName, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error)
 
@@ -37963,6 +37971,30 @@ func (c *Client) CancelStepBatch(ctx context.Context, agentName AgentNamePath, w
 
 func (c *Client) CancelWorkflowRun(ctx context.Context, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName, reqEditors ...RequestEditorFn) (*http.Response, error) {
 	req, err := NewCancelWorkflowRunRequest(c.Server, agentName, workflowName, runName)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateRunFileDownloadWithBody(ctx context.Context, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateRunFileDownloadRequestWithBody(c.Server, agentName, workflowName, runName, contentType, body)
+	if err != nil {
+		return nil, err
+	}
+	req = req.WithContext(ctx)
+	if err := c.applyEditors(ctx, req, reqEditors); err != nil {
+		return nil, err
+	}
+	return c.Client.Do(req)
+}
+
+func (c *Client) CreateRunFileDownload(ctx context.Context, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName, body CreateRunFileDownloadJSONRequestBody, reqEditors ...RequestEditorFn) (*http.Response, error) {
+	req, err := NewCreateRunFileDownloadRequest(c.Server, agentName, workflowName, runName, body)
 	if err != nil {
 		return nil, err
 	}
@@ -53854,6 +53886,67 @@ func NewCancelWorkflowRunRequest(server string, agentName AgentNamePath, workflo
 	return req, nil
 }
 
+// NewCreateRunFileDownloadRequest calls the generic CreateRunFileDownload builder with application/json body
+func NewCreateRunFileDownloadRequest(server string, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName, body CreateRunFileDownloadJSONRequestBody) (*http.Request, error) {
+	var bodyReader io.Reader
+	buf, err := json.Marshal(body)
+	if err != nil {
+		return nil, err
+	}
+	bodyReader = bytes.NewReader(buf)
+	return NewCreateRunFileDownloadRequestWithBody(server, agentName, workflowName, runName, "application/json", bodyReader)
+}
+
+// NewCreateRunFileDownloadRequestWithBody generates requests for CreateRunFileDownload with any type of body
+func NewCreateRunFileDownloadRequestWithBody(server string, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName, contentType string, body io.Reader) (*http.Request, error) {
+	var err error
+
+	var pathParam0 string
+
+	pathParam0, err = runtime.StyleParamWithLocation("simple", false, "agentName", runtime.ParamLocationPath, agentName)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam1 string
+
+	pathParam1, err = runtime.StyleParamWithLocation("simple", false, "workflowName", runtime.ParamLocationPath, workflowName)
+	if err != nil {
+		return nil, err
+	}
+
+	var pathParam2 string
+
+	pathParam2, err = runtime.StyleParamWithLocation("simple", false, "runName", runtime.ParamLocationPath, runName)
+	if err != nil {
+		return nil, err
+	}
+
+	serverURL, err := url.Parse(server)
+	if err != nil {
+		return nil, err
+	}
+
+	operationPath := fmt.Sprintf("/api/workflow/%s/%s/run/%s/files/download", pathParam0, pathParam1, pathParam2)
+	if operationPath[0] == '/' {
+		operationPath = "." + operationPath
+	}
+
+	queryURL, err := serverURL.Parse(operationPath)
+	if err != nil {
+		return nil, err
+	}
+
+	req, err := http.NewRequest("POST", queryURL.String(), body)
+	if err != nil {
+		return nil, err
+	}
+
+	req.Header.Add("Content-Type", contentType)
+
+	return req, nil
+}
+
 // NewPatchWorkflowRunNodeStatusRequest calls the generic PatchWorkflowRunNodeStatus builder with application/json body
 func NewPatchWorkflowRunNodeStatusRequest(server string, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName, nodeName WorkflowNodeName, body PatchWorkflowRunNodeStatusJSONRequestBody) (*http.Request, error) {
 	var bodyReader io.Reader
@@ -56004,6 +56097,11 @@ type ClientWithResponsesInterface interface {
 
 	// CancelWorkflowRunWithResponse request
 	CancelWorkflowRunWithResponse(ctx context.Context, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName, reqEditors ...RequestEditorFn) (*CancelWorkflowRunResp, error)
+
+	// CreateRunFileDownloadWithBodyWithResponse request with any body
+	CreateRunFileDownloadWithBodyWithResponse(ctx context.Context, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateRunFileDownloadResp, error)
+
+	CreateRunFileDownloadWithResponse(ctx context.Context, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName, body CreateRunFileDownloadJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateRunFileDownloadResp, error)
 
 	// PatchWorkflowRunNodeStatusWithBodyWithResponse request with any body
 	PatchWorkflowRunNodeStatusWithBodyWithResponse(ctx context.Context, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName, nodeName WorkflowNodeName, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*PatchWorkflowRunNodeStatusResp, error)
@@ -62528,6 +62626,34 @@ func (r CancelWorkflowRunResp) StatusCode() int {
 	return 0
 }
 
+type CreateRunFileDownloadResp struct {
+	Body         []byte
+	HTTPResponse *http.Response
+	JSON200      *ArtifactURL
+	JSON400      *BadRequest
+	JSON403      *Forbidden
+	JSON404      *NotFound
+	JSON415      *UnsupportedMediaType
+	JSON422      *UnprocessableContent
+	JSON500      *InternalError
+}
+
+// Status returns HTTPResponse.Status
+func (r CreateRunFileDownloadResp) Status() string {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.Status
+	}
+	return http.StatusText(0)
+}
+
+// StatusCode returns HTTPResponse.StatusCode
+func (r CreateRunFileDownloadResp) StatusCode() int {
+	if r.HTTPResponse != nil {
+		return r.HTTPResponse.StatusCode
+	}
+	return 0
+}
+
 type PatchWorkflowRunNodeStatusResp struct {
 	Body         []byte
 	HTTPResponse *http.Response
@@ -66094,6 +66220,23 @@ func (c *ClientWithResponses) CancelWorkflowRunWithResponse(ctx context.Context,
 		return nil, err
 	}
 	return ParseCancelWorkflowRunResp(rsp)
+}
+
+// CreateRunFileDownloadWithBodyWithResponse request with arbitrary body returning *CreateRunFileDownloadResp
+func (c *ClientWithResponses) CreateRunFileDownloadWithBodyWithResponse(ctx context.Context, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName, contentType string, body io.Reader, reqEditors ...RequestEditorFn) (*CreateRunFileDownloadResp, error) {
+	rsp, err := c.CreateRunFileDownloadWithBody(ctx, agentName, workflowName, runName, contentType, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateRunFileDownloadResp(rsp)
+}
+
+func (c *ClientWithResponses) CreateRunFileDownloadWithResponse(ctx context.Context, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName, body CreateRunFileDownloadJSONRequestBody, reqEditors ...RequestEditorFn) (*CreateRunFileDownloadResp, error) {
+	rsp, err := c.CreateRunFileDownload(ctx, agentName, workflowName, runName, body, reqEditors...)
+	if err != nil {
+		return nil, err
+	}
+	return ParseCreateRunFileDownloadResp(rsp)
 }
 
 // PatchWorkflowRunNodeStatusWithBodyWithResponse request with arbitrary body returning *PatchWorkflowRunNodeStatusResp
@@ -78604,6 +78747,74 @@ func ParseCancelWorkflowRunResp(rsp *http.Response) (*CancelWorkflowRunResp, err
 	return response, nil
 }
 
+// ParseCreateRunFileDownloadResp parses an HTTP response from a CreateRunFileDownloadWithResponse call
+func ParseCreateRunFileDownloadResp(rsp *http.Response) (*CreateRunFileDownloadResp, error) {
+	bodyBytes, err := io.ReadAll(rsp.Body)
+	defer func() { _ = rsp.Body.Close() }()
+	if err != nil {
+		return nil, err
+	}
+
+	response := &CreateRunFileDownloadResp{
+		Body:         bodyBytes,
+		HTTPResponse: rsp,
+	}
+
+	switch {
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 200:
+		var dest ArtifactURL
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON200 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 400:
+		var dest BadRequest
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON400 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 403:
+		var dest Forbidden
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON403 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 404:
+		var dest NotFound
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON404 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 415:
+		var dest UnsupportedMediaType
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON415 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 422:
+		var dest UnprocessableContent
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON422 = &dest
+
+	case strings.Contains(rsp.Header.Get("Content-Type"), "json") && rsp.StatusCode == 500:
+		var dest InternalError
+		if err := json.Unmarshal(bodyBytes, &dest); err != nil {
+			return nil, err
+		}
+		response.JSON500 = &dest
+
+	}
+
+	return response, nil
+}
+
 // ParsePatchWorkflowRunNodeStatusResp parses an HTTP response from a PatchWorkflowRunNodeStatusWithResponse call
 func ParsePatchWorkflowRunNodeStatusResp(rsp *http.Response) (*PatchWorkflowRunNodeStatusResp, error) {
 	bodyBytes, err := io.ReadAll(rsp.Body)
@@ -80574,6 +80785,9 @@ type ServerInterface interface {
 	// Cancel a workflow run.
 	// (POST /api/workflow/{agentName}/{workflowName}/run/{runName}/cancel)
 	CancelWorkflowRun(w http.ResponseWriter, r *http.Request, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName)
+	// Mint a browser download URL for a WorkflowRun file.
+	// (POST /api/workflow/{agentName}/{workflowName}/run/{runName}/files/download)
+	CreateRunFileDownload(w http.ResponseWriter, r *http.Request, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName)
 	// Set a WorkflowRun node status.
 	// (PATCH /api/workflow/{agentName}/{workflowName}/run/{runName}/nodes/{nodeName}/status)
 	PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Request, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName, nodeName WorkflowNodeName)
@@ -82099,6 +82313,12 @@ func (_ Unimplemented) CancelStepBatch(w http.ResponseWriter, r *http.Request, a
 // Cancel a workflow run.
 // (POST /api/workflow/{agentName}/{workflowName}/run/{runName}/cancel)
 func (_ Unimplemented) CancelWorkflowRun(w http.ResponseWriter, r *http.Request, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName) {
+	w.WriteHeader(http.StatusNotImplemented)
+}
+
+// Mint a browser download URL for a WorkflowRun file.
+// (POST /api/workflow/{agentName}/{workflowName}/run/{runName}/files/download)
+func (_ Unimplemented) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, agentName AgentNamePath, workflowName WorkflowName, runName WorkflowRunName) {
 	w.WriteHeader(http.StatusNotImplemented)
 }
 
@@ -94771,6 +94991,55 @@ func (siw *ServerInterfaceWrapper) CancelWorkflowRun(w http.ResponseWriter, r *h
 	handler.ServeHTTP(w, r)
 }
 
+// CreateRunFileDownload operation middleware
+func (siw *ServerInterfaceWrapper) CreateRunFileDownload(w http.ResponseWriter, r *http.Request) {
+
+	var err error
+
+	// ------------- Path parameter "agentName" -------------
+	var agentName AgentNamePath
+
+	err = runtime.BindStyledParameterWithOptions("simple", "agentName", chi.URLParam(r, "agentName"), &agentName, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "agentName", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "workflowName" -------------
+	var workflowName WorkflowName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "workflowName", chi.URLParam(r, "workflowName"), &workflowName, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "workflowName", Err: err})
+		return
+	}
+
+	// ------------- Path parameter "runName" -------------
+	var runName WorkflowRunName
+
+	err = runtime.BindStyledParameterWithOptions("simple", "runName", chi.URLParam(r, "runName"), &runName, runtime.BindStyledParameterOptions{ParamLocation: runtime.ParamLocationPath, Explode: false, Required: true})
+	if err != nil {
+		siw.ErrorHandlerFunc(w, r, &InvalidParamFormatError{ParamName: "runName", Err: err})
+		return
+	}
+
+	ctx := r.Context()
+
+	ctx = context.WithValue(ctx, GatewayBearerScopes, []string{"agent.use_shared"})
+
+	r = r.WithContext(ctx)
+
+	handler := http.Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		siw.Handler.CreateRunFileDownload(w, r, agentName, workflowName, runName)
+	}))
+
+	for i := len(siw.HandlerMiddlewares) - 1; i >= 0; i-- {
+		handler = siw.HandlerMiddlewares[i](handler)
+	}
+
+	handler.ServeHTTP(w, r)
+}
+
 // PatchWorkflowRunNodeStatus operation middleware
 func (siw *ServerInterfaceWrapper) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Request) {
 
@@ -96566,6 +96835,9 @@ func HandlerWithOptions(si ServerInterface, options ChiServerOptions) http.Handl
 		r.Post(options.BaseURL+"/api/workflow/{agentName}/{workflowName}/run/{runName}/cancel", wrapper.CancelWorkflowRun)
 	})
 	r.Group(func(r chi.Router) {
+		r.Post(options.BaseURL+"/api/workflow/{agentName}/{workflowName}/run/{runName}/files/download", wrapper.CreateRunFileDownload)
+	})
+	r.Group(func(r chi.Router) {
 		r.Patch(options.BaseURL+"/api/workflow/{agentName}/{workflowName}/run/{runName}/nodes/{nodeName}/status", wrapper.PatchWorkflowRunNodeStatus)
 	})
 	r.Group(func(r chi.Router) {
@@ -97934,57 +98206,59 @@ var swaggerSpec = []string{
 	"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",
-	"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",
-	"quMLAA==",
+	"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",
+	"DQAA//8aLetwROkLAA==",
 }
 
 // GetSwagger returns the content of the embedded swagger specification file

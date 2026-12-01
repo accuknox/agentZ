@@ -43055,6 +43055,54 @@ paths:
       summary: Cancel a workflow run.
       tags:
       - workflow-runs
+  /api/workflow/{agentName}/{workflowName}/run/{runName}/files/download:
+    post:
+      description: |
+        Returns a presigned URL, valid for minutes, that downloads a stored file of this run as an attachment, straight from object storage at the address browsers reach it. 404 when the file was never stored, for example a log of a step that never ran. People who may use the Agent can call it.
+      operationId: createRunFileDownload
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - in: path
+        name: workflowName
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      - in: path
+        name: runName
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowRunName'
+      requestBody:
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArtifactRef'
+        required: true
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArtifactURL'
+          description: Presigned download URL.
+        "400":
+          $ref: '#/components/responses/BadRequest'
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "415":
+          $ref: '#/components/responses/UnsupportedMediaType'
+        "422":
+          $ref: '#/components/responses/UnprocessableContent'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+      - GatewayBearer:
+        - agent.use_shared
+      summary: Mint a browser download URL for a WorkflowRun file.
+      tags:
+      - workflow-runs
   /api/workflow/{agentName}/{workflowName}/run/{runName}/nodes/{nodeName}/status:
     patch:
       description: |

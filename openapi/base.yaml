@@ -5388,6 +5388,55 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/workflow/{agentName}/{workflowName}/run/{runName}/files/download:
+    post:
+      operationId: createRunFileDownload
+      summary: Mint a browser download URL for a WorkflowRun file.
+      description: >
+        Returns a presigned URL, valid for minutes, that downloads a stored
+        file of this run as an attachment, straight from object storage at the
+        address browsers reach it. 404 when the file was never stored, for
+        example a log of a step that never ran. People who may use the Agent
+        can call it.
+      tags: [workflow-runs]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - name: workflowName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      - name: runName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowRunName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArtifactRef'
+      responses:
+        '200':
+          description: Presigned download URL.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArtifactURL'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/dashboard:
     get:
       operationId: listDashboards

@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -358,6 +359,74 @@ func TestWorkerIdentity(t *testing.T) {
 		router.ServeHTTP(res, req)
 		if res.Code != http.StatusForbidden {
 			t.Errorf("%s %s (tenant %q) = %d %s, want 403", tt.method, tt.path, tt.namespace, res.Code, res.Body)
+		}
+	}
+}
+
+func TestRunFileDownload(t *testing.T) {
+	t.Parallel()
+	g := newStepsGateway(t, helperAgent)
+	run := &agentzv1alpha1.WorkflowRun{}
+	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run); err != nil {
+		t.Fatal(err)
+	}
+	gather := batchOf(t, g, run, "gather", true, nil, fileStep("x", nil, output("report", gatewayapi.StepOutputTypeFile), output("tree", gatewayapi.StepOutputTypeDirectory), output("missing", gatewayapi.StepOutputTypeFile)))
+	stored := memblob.OpenBucket(nil)
+	for _, key := range []string{"x/outputs/report", "x/outputs/tree", "x/main.log"} {
+		if err := stored.WriteAll(t.Context(), runPrefix+gather.Name+"/"+key, []byte("x"), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Downloads are signed for the public endpoint, never read through it.
+	g.svc.downloads, g.svc.files = g.svc.files, stored
+	step := `"step_id":"` + gather.Name + `.x"`
+
+	tests := []struct {
+		name     string
+		body     string
+		code     int
+		key      string
+		filename string
+	}{
+		{"a file", `{` + step + `,"output":"report"}`, http.StatusOK, "x/outputs/report", "report"},
+		{"a directory", `{` + step + `,"output":"tree"}`, http.StatusOK, "x/outputs/tree", "tree.tar.gz"},
+		{"a log", `{` + step + `,"log":true}`, http.StatusOK, "x/main.log", "x.log"},
+		{"a file never stored", `{` + step + `,"output":"missing"}`, http.StatusNotFound, "", ""},
+		{"an undeclared file", `{` + step + `,"output":"secret"}`, http.StatusBadRequest, "", ""},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			code, body := g.do(t, http.MethodPost, "files/download", tt.body)
+			if code != tt.code {
+				t.Fatalf("code = %d %s, want %d", code, body, tt.code)
+			}
+			if code != http.StatusOK {
+				return
+			}
+			signed := signedURL(t, []byte(body))
+			if signed.Host != "bucket.test" || signed.Path != "/agentz/"+runPrefix+gather.Name+"/"+tt.key {
+				t.Fatalf("signed %s%s", signed.Host, signed.Path)
+			}
+			if got := signed.Query().Get("response-content-disposition"); got != "attachment; filename="+tt.filename {
+				t.Fatalf("content disposition %q", got)
+			}
+		})
+	}
+}
+
+// TestRunFileDownloadIsForPeople keeps Agent tokens off the people's download
+// route; Agents have their own.
+func TestRunFileDownloadIsForPeople(t *testing.T) {
+	t.Parallel()
+	run := "/api/workflow/{agentName}/{workflowName}/run/{runName}"
+	for pattern, want := range map[string]bool{run + "/artifacts/download": true, run + "/files/download": false} {
+		routes := chi.NewRouteContext()
+		routes.URLParams.Add("agentName", "helper")
+		routes.RoutePatterns = []string{pattern}
+		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, routes))
+		if _, _, ok := agentRequestAccess(req); ok != want {
+			t.Errorf("Agent access to %s = %v, want %v", pattern, ok, want)
 		}
 	}
 }

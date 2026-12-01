@@ -54,6 +54,7 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 			CreatedAt: wf.CreationTimestamp.Time,
 		})
 		requested, canceling := cancelRequested(wf)
+		starts := recordedStarts(wf)
 		for _, task := range wf.Spec.Templates[0].DAG.Tasks {
 			def := stored(wf, task)
 			step := gatewayapi.RunStep{
@@ -77,6 +78,9 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 			}
 			if node := wf.Status.Nodes.FindByName(step.Id); node != nil {
 				observe(&step, node, podByNode[node.ID], position)
+				if at, ok := starts[node.ID]; ok && step.StartedAt == nil {
+					step.StartedAt = &at
+				}
 			} else {
 				notStarted(&step, wf)
 			}

@@ -149,6 +149,7 @@ var baseOperationCapabilities = map[string][]string{
 		"watchWorkflowRun",
 		"watchWorkflowRuns",
 		"getSteps",
+		"createRunFileDownload",
 		"writeAgentFile",
 		"writeAgentFileRaw",
 	},

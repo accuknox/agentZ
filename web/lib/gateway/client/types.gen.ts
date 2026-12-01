@@ -13329,6 +13329,61 @@ export type CreateArtifactUploadResponses = {
 export type CreateArtifactUploadResponse =
   CreateArtifactUploadResponses[keyof CreateArtifactUploadResponses]
 
+export type CreateRunFileDownloadData = {
+  body: ArtifactRef
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    workflowName: WorkflowName
+    runName: WorkflowRunName
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/files/download"
+}
+
+export type CreateRunFileDownloadErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type CreateRunFileDownloadError =
+  CreateRunFileDownloadErrors[keyof CreateRunFileDownloadErrors]
+
+export type CreateRunFileDownloadResponses = {
+  /**
+   * Presigned download URL.
+   */
+  200: ArtifactUrl
+}
+
+export type CreateRunFileDownloadResponse =
+  CreateRunFileDownloadResponses[keyof CreateRunFileDownloadResponses]
+
 export type ListDashboardsData = {
   body?: never
   headers?: {

@@ -87,6 +87,9 @@ func (r *BatchReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	if err := r.APIReader.List(ctx, pods, client.InNamespace(wf.Namespace), client.MatchingLabels{steps.WorkflowLabel: wf.Name}); err != nil {
 		return ctrl.Result{}, fmt.Errorf("list pods of batch %s: %w", wf.Name, err)
 	}
+	if err := steps.RecordStarts(ctx, r.Client, wf, pods.Items); err != nil {
+		return ctrl.Result{}, fmt.Errorf("record step starts of batch %s: %w", wf.Name, err)
+	}
 	for i := range pods.Items {
 		if pods.Items[i].DeletionTimestamp != nil {
 			continue

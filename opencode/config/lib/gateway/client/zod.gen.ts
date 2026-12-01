@@ -7343,6 +7343,19 @@ export const zCreateArtifactUploadPath = z.object({
  */
 export const zCreateArtifactUploadResponse = zArtifactUrl
 
+export const zCreateRunFileDownloadBody = zArtifactRef
+
+export const zCreateRunFileDownloadPath = z.object({
+  agentName: zAgentName,
+  workflowName: zWorkflowName,
+  runName: zWorkflowRunName,
+})
+
+/**
+ * Presigned download URL.
+ */
+export const zCreateRunFileDownloadResponse = zArtifactUrl
+
 export const zListDashboardsHeaders = z.object({
   "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
 })

@@ -112,6 +112,9 @@ spec:
             - --openbao-k8s-auth-token-path={{ .Values.config.openBaoK8sAuthTokenPath }}
             - --mcp-probe-stale-after={{ .Values.config.mcpProbeStaleAfter }}
             - --skills-s3-endpoint={{ required "gateway.config.skillsS3Endpoint is required" .Values.config.skillsS3Endpoint }}
+            {{- with .Values.config.skillsS3PublicEndpoint }}
+            - --skills-s3-public-endpoint={{ . }}
+            {{- end }}
             - --skills-s3-region={{ required "gateway.config.skillsS3Region is required" .Values.config.skillsS3Region }}
             - --skills-s3-bucket={{ required "gateway.config.skillsS3Bucket is required" .Values.config.skillsS3Bucket }}
             {{- if .Values.config.logWithSource }}

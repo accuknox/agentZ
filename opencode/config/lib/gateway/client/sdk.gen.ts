@@ -62,6 +62,9 @@ import type {
   CreateMcpConnectionData,
   CreateMcpConnectionErrors,
   CreateMcpConnectionResponses,
+  CreateRunFileDownloadData,
+  CreateRunFileDownloadErrors,
+  CreateRunFileDownloadResponses,
   CreateSandboxData,
   CreateSandboxErrors,
   CreateSandboxResponses,
@@ -3610,6 +3613,29 @@ export const createArtifactUpload = <ThrowOnError extends boolean = false>(
   >({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/upload",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Mint a browser download URL for a WorkflowRun file.
+ *
+ * Returns a presigned URL, valid for minutes, that downloads a stored file of this run as an attachment, straight from object storage at the address browsers reach it. 404 when the file was never stored, for example a log of a step that never ran. People who may use the Agent can call it.
+ *
+ */
+export const createRunFileDownload = <ThrowOnError extends boolean = false>(
+  options: Options<CreateRunFileDownloadData, ThrowOnError>
+) =>
+  (options.client ?? client).post<
+    CreateRunFileDownloadResponses,
+    CreateRunFileDownloadErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/files/download",
     ...options,
     headers: {
       "Content-Type": "application/json",

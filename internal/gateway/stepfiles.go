@@ -6,7 +6,9 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net/http"
+	"path"
 	"slices"
 	"strings"
 	"time"
@@ -194,17 +196,86 @@ func (s *Service) CreateArtifactDownload(w http.ResponseWriter, r *http.Request,
 	if !decodeJSONBody(w, r, &ref, false) {
 		return
 	}
-	batches := &wfv1.WorkflowList{}
-	if err := s.k8sClient.List(ctx, batches, ofRun(run)...); err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	file, err := steps.Locate(ref, batches.Items)
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", err.Error(), errBadRequest))
+	file, apiErr := s.locate(ctx, run, ref)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	s.writeArtifactURL(w, r, run, file, false, 0)
+}
+
+// CreateRunFileDownload handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/files/download.
+// People download a file straight from the bucket, as an attachment, through
+// the bucket's public endpoint.
+func (s *Service) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
+	ctx := r.Context()
+	run, apiErr := s.orchestratedRun(r, agentName, workflowName, runName, true)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	var ref gatewayapi.ArtifactRef
+	if !decodeJSONBody(w, r, &ref, false) {
+		return
+	}
+	file, apiErr := s.locate(ctx, run, ref)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	prefix, err := s.runPrefix(ctx, run)
+	if err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("workflow run", err))
+		return
+	}
+	key := prefix + file.Key
+	stored, err := s.files.Exists(ctx, key)
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	if !stored {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "this file was never stored", nil))
+		return
+	}
+	name := path.Base(file.Key)
+	switch {
+	case ref.Log != nil && *ref.Log:
+		_, task, _ := strings.Cut(*ref.StepId, ".")
+		name = task + ".log"
+	case file.Type == gatewayapi.StepOutputTypeDirectory:
+		name += ".tar.gz"
+	}
+	disposition := mime.FormatMediaType("attachment", map[string]string{"filename": name})
+	url, err := s.downloads.SignedURL(ctx, key, &blob.SignedURLOptions{
+		Expiry: artifactURLTTL,
+		Method: http.MethodGet,
+		BeforeSign: func(as func(any) bool) error {
+			var in *s3.GetObjectInput
+			if as(&in) {
+				in.ResponseContentDisposition = &disposition
+			}
+			return nil
+		},
+	})
+	if err != nil {
+		apiutil.WriteInternalError(w, r, fmt.Errorf("sign %s: %w", key, err))
+		return
+	}
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ArtifactURL{Url: url, ExpiresAt: time.Now().Add(artifactURLTTL), Type: file.Type})
+}
+
+// locate resolves a reference to a file of run.
+func (s *Service) locate(ctx context.Context, run *agentzv1alpha1.WorkflowRun, ref gatewayapi.ArtifactRef) (steps.File, *apiutil.APIError) {
+	batches := &wfv1.WorkflowList{}
+	if err := s.k8sClient.List(ctx, batches, ofRun(run)...); err != nil {
+		return steps.File{}, apiutil.NewError(http.StatusInternalServerError, "internal_error", "unexpected server error", err)
+	}
+	file, err := steps.Locate(ref, batches.Items)
+	if err != nil {
+		return steps.File{}, apiutil.NewError(http.StatusBadRequest, "invalid_request", err.Error(), errBadRequest)
+	}
+	return file, nil
 }
 
 // CreateArtifactUpload handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/upload.

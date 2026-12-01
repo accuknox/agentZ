@@ -5996,6 +5996,11 @@ export const zCreateArtifactDownloadResponse = zArtifactUrl
 export const zCreateArtifactUploadResponse = zArtifactUrl
 
 /**
+ * Presigned download URL.
+ */
+export const zCreateRunFileDownloadResponse = zArtifactUrl
+
+/**
  * One page of dashboard summaries.
  */
 export const zListDashboardsResponse2 = zListDashboardsResponse

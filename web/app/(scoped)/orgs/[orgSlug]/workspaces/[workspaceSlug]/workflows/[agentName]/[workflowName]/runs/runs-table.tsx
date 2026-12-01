@@ -156,14 +156,14 @@ export function RunsTable({
         },
         refetchMode: "reset",
         streamFn: ({ signal }) =>
-          follow(signal, async () => {
+          follow(signal, async (connection) => {
             const result = await watchWorkflowRuns({
               baseUrl: await getGatewayBaseURL(),
               // Without names the gateway streams the newest runs, including ones created later.
               body: live ? {} : { run_names: workflowRuns.map((run) => run.name) },
               headers: { "X-AgentZ-Workspace-ID": workspaceId },
               path: { agentName, workflowName },
-              signal,
+              signal: connection,
               sseMaxRetryAttempts: 1,
             })
             return result.stream

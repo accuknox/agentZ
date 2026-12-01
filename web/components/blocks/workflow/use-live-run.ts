@@ -1,6 +1,6 @@
 "use client"
 
-import * as React from "react"
+import { queryOptions, useQuery } from "@tanstack/react-query"
 import {
   watchWorkflowRun,
   type GetStepsResponse,
@@ -41,62 +41,84 @@ function commit(live: LiveRun, events: readonly WatchWorkflowRunEvent[]): LiveRu
   }
 }
 
+// Every view of a run in a tab shares one stream: a chat repeats a run's line
+// on each report, and browsers allow few connections per host.
+function liveRunOptions(
+  initialRun: WorkflowRunDetail,
+  initialSteps: GetStepsResponse,
+  workspaceId: string
+) {
+  const { agent_name: agentName, workflow_name: workflowName, name: runName } = initialRun
+  return queryOptions({
+    queryKey: ["watchWorkflowRun", workspaceId, agentName, workflowName, runName] as const,
+    queryFn: async ({ signal, client, queryKey }) => {
+      const read = () => client.getQueryData<LiveRun>(queryKey) ?? fresh()
+      const following = new AbortController()
+      const stop = () => following.abort()
+      signal.addEventListener("abort", stop)
+      let buffer: WatchWorkflowRunEvent[] = []
+      let frame = 0
+      const events = follow(
+        following.signal,
+        async (connection) => {
+          const { stream } = await watchWorkflowRun({
+            baseUrl: await getGatewayBaseURL(),
+            headers: { "X-AgentZ-Workspace-ID": workspaceId },
+            path: { agentName, workflowName, runName },
+            signal: connection,
+            sseMaxRetryAttempts: 1,
+          })
+          return stream
+        },
+        (reconnecting) => {
+          const live = read()
+          if (live.reconnecting !== reconnecting)
+            client.setQueryData(queryKey, { ...live, reconnecting })
+        }
+      )
+      try {
+        for await (const event of events) {
+          buffer.push(event)
+          frame ||= window.requestAnimationFrame(() => {
+            frame = 0
+            const live = commit(read(), buffer)
+            buffer = []
+            client.setQueryData(queryKey, live)
+            // The stream ends once nothing in the run can change.
+            if (settled(live.state)) following.abort()
+          })
+        }
+      } finally {
+        window.cancelAnimationFrame(frame)
+        signal.removeEventListener("abort", stop)
+      }
+      return { ...read(), reconnecting: false }
+    },
+    initialData: fresh,
+    enabled: (query) => !settled((query.state.data ?? fresh()).state),
+    gcTime: 0,
+    // Every new view resumes the shared stream; one already open is reused.
+    refetchOnMount: "always",
+    staleTime: Infinity,
+    structuralSharing: false,
+    refetchOnWindowFocus: false,
+    refetchOnReconnect: false,
+  })
+  function fresh(): LiveRun {
+    return {
+      state: createRunState(initialRun, initialSteps),
+      entering: new Set(),
+      changed: new Set(),
+      reconnecting: false,
+    }
+  }
+}
+
 /** useLiveRun follows the run's stream while it or any step can change, committing once per frame. */
 export function useLiveRun(
   initialRun: WorkflowRunDetail,
   initialSteps: GetStepsResponse,
   workspaceId: string
 ): LiveRun {
-  const [live, setLive] = React.useState((): LiveRun => ({
-    state: createRunState(initialRun, initialSteps),
-    entering: new Set(),
-    changed: new Set(),
-    reconnecting: false,
-  }))
-  const following = !settled(live.state)
-
-  React.useEffect(() => {
-    if (!following) return
-    const controller = new AbortController()
-    let buffer: WatchWorkflowRunEvent[] = []
-    let frame = 0
-    const reconnecting = (reconnecting: boolean) =>
-      setLive((live) => (live.reconnecting === reconnecting ? live : { ...live, reconnecting }))
-    void (async () => {
-      const events = follow(
-        controller.signal,
-        async () => {
-          const { stream } = await watchWorkflowRun({
-            baseUrl: await getGatewayBaseURL(),
-            headers: { "X-AgentZ-Workspace-ID": workspaceId },
-            path: {
-              agentName: initialRun.agent_name,
-              workflowName: initialRun.workflow_name,
-              runName: initialRun.name,
-            },
-            signal: controller.signal,
-            sseMaxRetryAttempts: 1,
-          })
-          return stream
-        },
-        reconnecting
-      )
-      for await (const event of events) {
-        buffer.push(event)
-        frame ||= window.requestAnimationFrame(() => {
-          frame = 0
-          const events = buffer
-          buffer = []
-          setLive((live) => commit(live, events))
-        })
-      }
-    })()
-    return () => {
-      controller.abort()
-      window.cancelAnimationFrame(frame)
-      reconnecting(false)
-    }
-  }, [following, initialRun.name, initialRun.agent_name, initialRun.workflow_name, workspaceId])
-
-  return live
+  return useQuery(liveRunOptions(initialRun, initialSteps, workspaceId)).data
 }

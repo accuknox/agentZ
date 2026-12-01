@@ -977,9 +977,9 @@ export function useOpencodeChat(
       const { signal } = abortController
       const events = follow(
         signal,
-        async () =>
+        async (connection) =>
           (await createAgentOpencodeClient(agentName, workspaceId, directory)).event.subscribe({
-            signal,
+            signal: connection,
           }),
         lost
       )

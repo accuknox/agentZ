@@ -3,6 +3,7 @@
 import { experimental_streamedQuery as streamedQuery, queryOptions } from "@tanstack/react-query"
 import { watchAgentsQueryOptions } from "@/components/agent-readiness"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
+import { follow } from "@/lib/stream"
 import {
   getChatSessionState,
   watchChatSessions,
@@ -39,30 +40,43 @@ export function chatSessionWatchOptions(workspaceId: string, userId: string) {
       initialValue: 0,
       refetchMode: "append",
       reducer: (revision) => revision + 1,
-      streamFn: async function* ({ signal, client }) {
-        const result = await watchChatSessions({
-          baseUrl: await getGatewayBaseURL(),
-          headers: { "X-AgentZ-Workspace-ID": workspaceId },
-          signal,
-        })
-        for await (const event of result.stream) {
-          const queryKey = ["chatSessionState", workspaceId]
-          void client.cancelQueries({ queryKey }).then(() => client.invalidateQueries({ queryKey }))
-          if (event.revision === "0") {
+      streamFn: async function* ({ signal, client, queryKey }) {
+        const changed = (restarted: boolean) => {
+          const state = ["chatSessionState", workspaceId]
+          void client
+            .cancelQueries({ queryKey: state })
+            .then(() => client.invalidateQueries({ queryKey: state }))
+          if (restarted)
             void client.invalidateQueries({
               queryKey: watchAgentsQueryOptions(workspaceId).queryKey,
             })
+        }
+        let opened = false
+        const events = follow(signal, async (connection) => {
+          // The gateway announces only changes, so a reopened stream counts as
+          // one: whatever changed while it was closed is read again.
+          if (opened) {
+            client.setQueryData<number>(queryKey, (revision = 0) => revision + 1)
+            changed(true)
           }
+          opened = true
+          const { stream } = await watchChatSessions({
+            baseUrl: await getGatewayBaseURL(),
+            headers: { "X-AgentZ-Workspace-ID": workspaceId },
+            signal: connection,
+            sseMaxRetryAttempts: 1,
+          })
+          return stream
+        })
+        for await (const event of events) {
+          changed(event.revision === "0")
           yield event
         }
-        if (!signal.aborted) throw new Error("Chat session watch closed")
       },
     }),
     refetchOnMount: "always",
     refetchOnReconnect: "always",
     refetchOnWindowFocus: false,
-    retry: true,
-    retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 10_000),
     staleTime: Infinity,
   })
 }

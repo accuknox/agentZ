@@ -44,13 +44,13 @@ export function LastRun({
           event.workflow_runs.find((next) => next.name === run.name) ?? current,
         refetchMode: "reset",
         streamFn: ({ signal }) =>
-          follow(signal, async () => {
+          follow(signal, async (connection) => {
             const result = await watchWorkflowRuns({
               baseUrl: await getGatewayBaseURL(),
               body: { run_names: [run.name] },
               headers: { "X-AgentZ-Workspace-ID": workspaceId },
               path: { agentName, workflowName: run.workflow_name },
-              signal,
+              signal: connection,
               sseMaxRetryAttempts: 1,
             })
             return result.stream

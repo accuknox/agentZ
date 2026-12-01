@@ -271,6 +271,7 @@ spec:
                       - Unacked
                       - Succeeded
                       - Failed
+                      - Canceled
                       type: string
                     startedAt:
                       description: StartedAt is when the agent started executing the

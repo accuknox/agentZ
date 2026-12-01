@@ -24012,6 +24012,7 @@ components:
       - Unacked
       - Succeeded
       - Failed
+      - Canceled
       type: string
     WorkflowRunNodeStatus:
       additionalProperties: false

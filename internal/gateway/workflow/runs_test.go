@@ -236,7 +236,7 @@ func TestCancelRun(t *testing.T) {
 		detail.Reason != gatewayapi.WorkflowRunReasonCanceled ||
 		detail.Message != "Canceled by Ada" ||
 		detail.CanceledBy == nil || detail.CanceledBy.Id != "ada" ||
-		detail.NodeStatuses[0].Phase != gatewayapi.WorkflowRunNodePhaseUnacked {
+		detail.NodeStatuses[0].Phase != gatewayapi.WorkflowRunNodePhaseCanceled {
 		t.Fatalf("canceled run = %+v", detail)
 	}
 	if !apimeta.IsStatusConditionFalse(canceled.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted) {

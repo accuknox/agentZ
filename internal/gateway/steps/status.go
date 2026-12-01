@@ -145,6 +145,9 @@ func canceling(step *gatewayapi.RunStep, confirmed bool) {
 	}
 	if step.Status == gatewayapi.StepStatusFailed {
 		step.Status = gatewayapi.StepStatusRunning
+		if step.StartedAt == nil {
+			step.Status = gatewayapi.StepStatusQueued
+		}
 		step.CompletedAt = nil
 		step.ExitCode = nil
 	}

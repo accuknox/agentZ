@@ -61,7 +61,8 @@ export function LastRun({
       staleTime: Infinity,
     })
   )
-  const current = query.data ?? run
+  // A finished run never changes, so it outranks whatever the stream last said.
+  const current = active(run) ? (query.data ?? run) : run
 
   return (
     <span className="flex items-center gap-1.5">

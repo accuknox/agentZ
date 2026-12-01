@@ -1238,7 +1238,8 @@ export type FieldError = {
 
 export type WorkflowRunTerminalPhase = "Succeeded" | "Failed"
 
-export type WorkflowRunNodePhase = "Skipped" | "Running" | "Unacked" | "Succeeded" | "Failed"
+export type WorkflowRunNodePhase =
+  "Skipped" | "Running" | "Unacked" | "Succeeded" | "Failed" | "Canceled"
 
 export type WorkflowRunNodePatchPhase = "Skipped" | "Running" | "Succeeded" | "Failed"
 

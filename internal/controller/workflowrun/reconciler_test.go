@@ -499,6 +499,7 @@ func TestTimeoutInterruptsSession(t *testing.T) {
 	h.subagent(gatewayapi.OpencodeJobStatusRunning)
 	if err := h.r.patchStatus(t.Context(), run, func(status *agentzv1alpha1.WorkflowRunStatus) {
 		status.StartedAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+		status.Nodes = []agentzv1alpha1.WorkflowRunNodeStatus{{Name: "collect", Phase: agentzv1alpha1.WorkflowRunNodePhaseRunning}}
 	}); err != nil {
 		t.Fatal(err)
 	}
@@ -516,7 +517,8 @@ func TestTimeoutInterruptsSession(t *testing.T) {
 	}
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
 	aborted := apimeta.IsStatusConditionTrue(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted)
-	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut || !aborted {
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut || !aborted ||
+		run.Status.Nodes[0].Phase != agentzv1alpha1.WorkflowRunNodePhaseFailed {
 		t.Fatalf("status = %+v", run.Status)
 	}
 	if len(h.agent.interrupted) != 2 || len(h.agent.cancelled) != 1 {

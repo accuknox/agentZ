@@ -56,6 +56,8 @@ const (
 	WorkflowRunNodePhaseSucceeded WorkflowRunNodePhase = "Succeeded"
 	// WorkflowRunNodePhaseFailed means the node completed unsuccessfully.
 	WorkflowRunNodePhaseFailed WorkflowRunNodePhase = "Failed"
+	// WorkflowRunNodePhaseCanceled means the run was canceled while the node ran.
+	WorkflowRunNodePhaseCanceled WorkflowRunNodePhase = "Canceled"
 )
 
 const (
@@ -273,7 +275,7 @@ type WorkflowRunNodeStatus struct {
 	Name string `json:"name"`
 
 	// Phase is the lifecycle state tracked by the executing agent.
-	// +kubebuilder:validation:Enum=Skipped;Running;Unacked;Succeeded;Failed
+	// +kubebuilder:validation:Enum=Skipped;Running;Unacked;Succeeded;Failed;Canceled
 	Phase WorkflowRunNodePhase `json:"phase"`
 
 	// Message contains current node context or failure details.
@@ -318,17 +320,25 @@ func (s *WorkflowRunStatus) Fail(generation int64, reason string, message string
 	}
 }
 
-// Finish records the terminal conditions and closes nodes left running.
+// Finish records the terminal conditions and closes nodes left running: a
+// canceled or failed run cut them short, any other end left them unreported.
 func (s *WorkflowRunStatus) Finish(generation int64, reason string, message string, completedAt *metav1.Time) {
 	s.ObservedGeneration = generation
 	if s.CompletedAt == nil {
 		s.CompletedAt = completedAt
 	}
+	closed := WorkflowRunNodePhaseUnacked
+	switch s.Phase {
+	case WorkflowRunPhaseCanceled:
+		closed = WorkflowRunNodePhaseCanceled
+	case WorkflowRunPhaseFailed:
+		closed = WorkflowRunNodePhaseFailed
+	}
 	for i := range s.Nodes {
 		if s.Nodes[i].Phase != WorkflowRunNodePhaseRunning {
 			continue
 		}
-		s.Nodes[i].Phase = WorkflowRunNodePhaseUnacked
+		s.Nodes[i].Phase = closed
 		s.Nodes[i].CompletedAt = completedAt
 	}
 	s.SetCondition(metav1.Condition{

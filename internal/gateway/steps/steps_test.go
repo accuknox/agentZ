@@ -672,9 +672,34 @@ func TestStatus(t *testing.T) {
 				wf.Status.Nodes = wfv1.Nodes{a.ID: a, b.ID: b}
 				return wf
 			},
+			pods: func(wf *wfv1.Workflow) []corev1.Pod {
+				return []corev1.Pod{pod(wf, "b", "pod-b", false)}
+			},
 			want: map[string]view{
 				"a": {status: gatewayapi.StepStatusFailed, reason: "exit code 1"},
-				"b": {status: gatewayapi.StepStatusRunning, reason: "its batch is being canceled"},
+				"b": {status: gatewayapi.StepStatusRunning, reason: "its batch is being canceled", started: true},
+				"c": {status: gatewayapi.StepStatusQueued, reason: "its batch is being canceled"},
+			},
+		},
+		{
+			name: "being canceled while waiting for quota",
+			wf: func() *wfv1.Workflow {
+				wf := compiled()
+				wf.Annotations["agentz.accuknox.com/cancel-requested-at"] = "2026-11-30T12:03:00Z"
+				a := node(wf, "a", wfv1.NodeSucceeded, "")
+				a.FinishedAt = metav1.Date(2026, 11, 30, 12, 2, 0, 0, time.UTC)
+				b := node(wf, "b", wfv1.NodeFailed, "workflow shutdown with strategy:  Stop")
+				b.FinishedAt = metav1.Date(2026, 11, 30, 12, 3, 5, 0, time.UTC)
+				wf.Status.Nodes = wfv1.Nodes{a.ID: a, b.ID: b}
+				return wf
+			},
+			pods: func(wf *wfv1.Workflow) []corev1.Pod {
+				return []corev1.Pod{pod(wf, "b", "pod-b", true)}
+			},
+			pending: []visibility.PendingWorkload{pending(0, "pod-b")},
+			want: map[string]view{
+				"a": {status: gatewayapi.StepStatusSucceeded},
+				"b": {status: gatewayapi.StepStatusQueued, reason: "its batch is being canceled"},
 				"c": {status: gatewayapi.StepStatusQueued, reason: "its batch is being canceled"},
 			},
 		},

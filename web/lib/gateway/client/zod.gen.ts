@@ -1325,6 +1325,7 @@ export const zWorkflowRunNodePhase = z.enum([
   "Unacked",
   "Succeeded",
   "Failed",
+  "Canceled",
 ])
 
 export const zWorkflowRunNodePatchPhase = z.enum(["Skipped", "Running", "Succeeded", "Failed"])

@@ -29,18 +29,19 @@ const testNamespace = "ws-test"
 // Sessions never execute on their own: tests set active and outcomes.
 type v2Agent struct {
 	gatewayapi.ClientWithResponsesInterface
-	created     []gatewayapi.SessionCreateJSONRequestBody
-	admitted    map[string]string
-	prompts     int
-	loseNext    bool
-	active      map[string]bool
-	outcomes    map[string]gatewayapi.OpencodeSessionMessageIdle
-	listStatus  int
-	interrupted []string
-	removed     []string
-	jobs        map[string]gatewayapi.OpencodeJobInfo
-	inbox       int
-	cancelled   []string
+	created      []gatewayapi.SessionCreateJSONRequestBody
+	createStatus int
+	admitted     map[string]string
+	prompts      int
+	loseNext     bool
+	active       map[string]bool
+	outcomes     map[string]gatewayapi.OpencodeSessionMessageIdle
+	listStatus   int
+	interrupted  []string
+	removed      []string
+	jobs         map[string]gatewayapi.OpencodeJobInfo
+	inbox        int
+	cancelled    []string
 
 	synthetics    int
 	notifications []notification
@@ -50,6 +51,9 @@ type v2Agent struct {
 func reply(status int) *http.Response { return &http.Response{StatusCode: status} }
 
 func (a *v2Agent) SessionCreateWithResponse(_ context.Context, _ string, body gatewayapi.SessionCreateJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionCreateResp, error) {
+	if a.createStatus != 0 {
+		return &gatewayapi.SessionCreateResp{HTTPResponse: reply(a.createStatus)}, nil
+	}
 	a.created = append(a.created, body)
 	response := &gatewayapi.SessionCreateResp{HTTPResponse: reply(http.StatusOK)}
 	response.JSON200 = &struct {
@@ -169,7 +173,9 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 	utilruntime.Must(wfv1.AddToScheme(scheme))
 	utilruntime.Must(kueue.AddToScheme(scheme))
 	run.Namespace, run.UID = testNamespace, "0f8e2a4c-5b6d-4e7f-8a9b-0c1d2e3f4a5b"
-	run.CreationTimestamp = metav1.NewTime(time.Unix(1796061077, 0))
+	if run.CreationTimestamp.IsZero() {
+		run.CreationTimestamp = metav1.NewTime(time.Now().Truncate(time.Second))
+	}
 	run.Spec.AgentName, run.Spec.WorkflowName = "agent", "triage"
 	objects := []client.Object{
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
@@ -323,7 +329,7 @@ func TestReportedRunIsLeftAlone(t *testing.T) {
 func TestSessionIsAdmittedOnce(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
-		ObjectMeta: metav1.ObjectMeta{Name: "run"},
+		ObjectMeta: metav1.ObjectMeta{Name: "run", CreationTimestamp: metav1.NewTime(time.Unix(1796061077, 0))},
 		Spec: agentzv1alpha1.WorkflowRunSpec{
 			Model: &agentzv1alpha1.WorkflowRunModel{ProviderID: "provider", ModelID: "model", Variant: "high"},
 		},
@@ -362,6 +368,81 @@ func TestSessionIsAdmittedOnce(t *testing.T) {
 	}
 	if h.agent.prompts != 3 {
 		t.Fatal("a running session was prompted again")
+	}
+}
+
+// TestSessionStartRetriesTransientFailures keeps a run pending while its agent
+// is unreachable, and fails it once the agent rejects the session.
+func TestSessionStartRetriesTransientFailures(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		status int
+		failed bool
+	}{
+		{status: http.StatusBadGateway},
+		{status: http.StatusServiceUnavailable},
+		{status: http.StatusTooManyRequests},
+		{status: http.StatusNotFound, failed: true},
+		{status: http.StatusBadRequest, failed: true},
+	}
+	for _, tt := range tests {
+		t.Run(http.StatusText(tt.status), func(t *testing.T) {
+			t.Parallel()
+			h := newHarness(t, &agentzv1alpha1.WorkflowRun{
+				ObjectMeta: metav1.ObjectMeta{Name: "run"},
+				Spec:       agentzv1alpha1.WorkflowRunSpec{TimeoutSeconds: 60},
+			})
+			h.agent.createStatus = tt.status
+			for range 2 {
+				if _, err := h.reconcile(); err != nil {
+					t.Fatal(err)
+				}
+			}
+			run, err := h.reconcile()
+			if tt.failed {
+				ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
+				if err != nil || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonGatewayError {
+					t.Fatalf("status = %+v, err = %v", run.Status, err)
+				}
+				return
+			}
+			if err == nil || run.Status.Phase != agentzv1alpha1.WorkflowRunPhasePending {
+				t.Fatalf("phase = %q, err = %v", run.Status.Phase, err)
+			}
+			h.agent.createStatus = 0
+			run, err = h.reconcile()
+			if err != nil || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || h.agent.prompts != 1 {
+				t.Fatalf("phase = %q after %d prompts, err = %v", run.Status.Phase, h.agent.prompts, err)
+			}
+		})
+	}
+}
+
+// TestUnreachableAgentTimesOutPendingRun bounds start retries by the run timeout.
+func TestUnreachableAgentTimesOutPendingRun(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "run"},
+		Spec:       agentzv1alpha1.WorkflowRunSpec{TimeoutSeconds: 60},
+	})
+	h.agent.createStatus = http.StatusBadGateway
+	for range 2 {
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run, err := h.reconcile()
+	if err == nil || run.Status.Phase != agentzv1alpha1.WorkflowRunPhasePending {
+		t.Fatalf("phase = %q, err = %v", run.Status.Phase, err)
+	}
+	run.CreationTimestamp = metav1.NewTime(time.Now().Add(-time.Hour))
+	if err := h.r.Update(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	run, err = h.reconcile()
+	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
+	if err != nil || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut {
+		t.Fatalf("status = %+v, err = %v", run.Status, err)
 	}
 }
 

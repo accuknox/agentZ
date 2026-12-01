@@ -36,6 +36,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/gateway/steps"
@@ -210,14 +211,22 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, nil
 	}
 
+	var result ctrl.Result
 	switch run.Status.Phase {
 	case agentzv1alpha1.WorkflowRunPhasePending:
-		return r.reconcilePending(ctx, run)
+		// Session and prompt ids make retrying a start that failed transiently
+		// safe; the timeout bounds the retries.
+		err = r.startRun(ctx, run)
+		if err == nil {
+			result.RequeueAfter = runRequeueInterval
+		}
 	case agentzv1alpha1.WorkflowRunPhaseRunning:
-		return r.reconcileRunning(ctx, run)
-	default:
-		return ctrl.Result{}, nil
+		result, err = r.reconcileRunning(ctx, run)
 	}
+	if !errors.Is(err, reconcile.TerminalError(nil)) {
+		return result, err
+	}
+	return ctrl.Result{}, r.failRun(ctx, run, agentzv1alpha1.WorkflowRunReasonGatewayError, errors.Unwrap(err).Error())
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -356,24 +365,6 @@ func (r *Reconciler) finalizeRun(ctx context.Context, run *agentzv1alpha1.Workfl
 	)
 }
 
-func (r *Reconciler) reconcilePending(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (ctrl.Result, error) {
-	err := r.startRun(ctx, run)
-	if err == nil {
-		return ctrl.Result{RequeueAfter: runRequeueInterval}, nil
-	}
-
-	failErr := r.failRun(
-		ctx,
-		run,
-		agentzv1alpha1.WorkflowRunReasonGatewayError,
-		err.Error(),
-	)
-	if failErr != nil {
-		return ctrl.Result{}, fmt.Errorf("mark workflow run failed: %w", failErr)
-	}
-	return ctrl.Result{}, nil
-}
-
 func (r *Reconciler) reconcileRunning(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (ctrl.Result, error) {
 	// Read the session before the steps: a batch submitted before the
 	// session settled is then always seen.
@@ -460,7 +451,7 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	agtKey := client.ObjectKey{Name: run.Spec.AgentName, Namespace: run.Namespace}
 	err := r.Get(ctx, agtKey, agt)
 	if err != nil {
-		return fmt.Errorf("get agent %q: %w", run.Spec.AgentName, err)
+		return reconcile.TerminalError(fmt.Errorf("get agent %q: %w", run.Spec.AgentName, err))
 	}
 	sandbox := &agentzv1alpha1.Sandbox{}
 	ref := agt.Spec.SandboxRef
@@ -470,7 +461,7 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		Name:  ref.Name,
 	})
 	if err != nil {
-		return fmt.Errorf("resolve workflow sandbox: %w", err)
+		return reconcile.TerminalError(fmt.Errorf("resolve workflow sandbox: %w", err))
 	}
 	sandboxKey := client.ObjectKey{
 		Name:      ref.Name,
@@ -478,12 +469,12 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	}
 	err = r.Get(ctx, sandboxKey, sandbox)
 	if err != nil {
-		return fmt.Errorf(
+		return reconcile.TerminalError(fmt.Errorf(
 			"get sandbox %q for agent %q: %w",
 			agt.Spec.SandboxRef.Name,
 			run.Spec.AgentName,
 			err,
-		)
+		))
 	}
 
 	permission := sessionPermissions(run, sandbox.Spec.MCPConnectionRefs)
@@ -533,7 +524,7 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		return fmt.Errorf("create session: %w", err)
 	}
 	if createResp.JSON200 == nil {
-		return fmt.Errorf("create session returned status %d", createResp.StatusCode())
+		return rejection("create session", createResp.StatusCode())
 	}
 
 	sessionID := createResp.JSON200.Data.Id
@@ -599,9 +590,18 @@ func (r *Reconciler) promptRun(ctx context.Context, run *agentzv1alpha1.Workflow
 		return nil
 	}
 	if resp.JSON200 == nil {
-		return fmt.Errorf("send workflow prompt returned status %d", resp.StatusCode())
+		return rejection("send workflow prompt", resp.StatusCode())
 	}
 	return nil
+}
+
+// rejection is terminal unless the gateway or agent may accept a retry.
+func rejection(request string, status int) error {
+	err := fmt.Errorf("%s returned status %d", request, status)
+	if status/100 == 4 && status != http.StatusRequestTimeout && status != http.StatusTooManyRequests {
+		return reconcile.TerminalError(err)
+	}
+	return err
 }
 
 func (r *Reconciler) failRun(ctx context.Context, run *agentzv1alpha1.WorkflowRun, reason, message string) error {

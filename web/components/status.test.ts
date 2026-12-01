@@ -15,6 +15,7 @@ test("every backend phase and state maps to one shared status", () => {
       Running: "running",
       Succeeded: "succeeded",
       Failed: "failed",
+      Canceled: "canceled",
       Unacked: "unacked",
     },
     node: {

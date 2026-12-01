@@ -516,3 +516,28 @@ func sandboxTestAuth(next http.Handler) http.Handler {
 		next.ServeHTTP(w, r.WithContext(ctx))
 	})
 }
+
+// TestSandboxPackageNames admits nixpkgs attribute paths only: the package
+// builder splices each name into a Nix expression.
+func TestSandboxPackageNames(t *testing.T) {
+	t.Parallel()
+	spec, err := gatewayapi.GetSwagger()
+	if err != nil {
+		t.Fatal(err)
+	}
+	valid := []string{"python3", "nodejs_22", "yq-go", "python3Packages.requests", "gst_all_1.gstreamer", "_1password-cli"}
+	invalid := []string{"", " python3", "a b", `x"; builtins.abort "pwned"; y="`, "a${b}", `a\b`, "a,b", "a..b", ".a", "a.", "nixpkgs#hello"}
+	for _, request := range []string{"CreateSandboxRequest", "UpdateSandboxRequest"} {
+		name := spec.Components.Schemas[request].Value.Properties["packages"].Value.Items.Value
+		for _, valid := range valid {
+			if err := name.VisitJSON(valid); err != nil {
+				t.Errorf("%s rejects %q: %v", request, valid, err)
+			}
+		}
+		for _, invalid := range invalid {
+			if name.VisitJSON(invalid) == nil {
+				t.Errorf("%s admits %q", request, invalid)
+			}
+		}
+	}
+}

@@ -3258,7 +3258,9 @@ export const zSandbox = z.object({
   scope: zResourceScope,
   created_by: zResourceActor,
   last_modified_by: zResourceActor,
-  packages: z.array(z.string().min(1)),
+  packages: z.array(
+    z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*$/)
+  ),
   allowed_hosts: z.array(z.string().min(1)),
   mcp_connection_refs: z.array(zMcpConnectionRef),
   skills: z.array(zResourceReference),
@@ -3291,7 +3293,9 @@ export const zListSandboxesResponse = z.object({
 export const zCreateSandboxRequest = z.object({
   guardrails: zGuardrailAssignment.optional(),
   name: zSandboxName,
-  packages: z.array(z.string().min(1)).optional(),
+  packages: z
+    .array(z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*$/))
+    .optional(),
   allowed_hosts: z.array(z.string().min(1)).optional(),
   mcp_connection_refs: z.array(zMcpConnectionRef).optional(),
   skills: z.array(zResourceReference).optional(),
@@ -3300,7 +3304,9 @@ export const zCreateSandboxRequest = z.object({
 
 export const zUpdateSandboxRequest = z.object({
   guardrails: zGuardrailAssignment.optional(),
-  packages: z.array(z.string().min(1)),
+  packages: z.array(
+    z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*$/)
+  ),
   allowed_hosts: z.array(z.string().min(1)),
   mcp_connection_refs: z.array(zMcpConnectionRef),
   skills: z.array(zResourceReference),

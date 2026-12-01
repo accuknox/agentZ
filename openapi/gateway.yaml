@@ -3749,7 +3749,8 @@ components:
           $ref: '#/components/schemas/SandboxName'
         packages:
           items:
-            minLength: 1
+            description: A nixpkgs attribute path, such as `python3` or `python3Packages.requests`.
+            pattern: ^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*$
             type: string
           type: array
         skills:
@@ -22103,7 +22104,8 @@ components:
           $ref: '#/components/schemas/SandboxName'
         packages:
           items:
-            minLength: 1
+            description: A nixpkgs attribute path, such as `python3` or `python3Packages.requests`.
+            pattern: ^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*$
             type: string
           type: array
         scope:
@@ -23257,7 +23259,8 @@ components:
           type: array
         packages:
           items:
-            minLength: 1
+            description: A nixpkgs attribute path, such as `python3` or `python3Packages.requests`.
+            pattern: ^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*$
             type: string
           type: array
         skills:

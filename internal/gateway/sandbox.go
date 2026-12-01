@@ -1193,9 +1193,6 @@ func validateCreateSandboxRequest(req gatewayapi.CreateSandboxRequest, workspace
 	name := strings.TrimSpace(req.Name)
 	fields := validateSandboxName(name)
 	fields = append(fields, validateSandboxInferenceScopes(req.Inference, workspace)...)
-	if req.Packages != nil {
-		fields = append(fields, validatePackageList(*req.Packages)...)
-	}
 	if req.McpConnectionRefs != nil {
 		fields = append(fields, validateMCPConnectionRefList(*req.McpConnectionRefs, workspace)...)
 	}
@@ -1203,10 +1200,7 @@ func validateCreateSandboxRequest(req gatewayapi.CreateSandboxRequest, workspace
 }
 
 func validateUpdateSandboxRequest(req gatewayapi.UpdateSandboxRequest, workspace bool) []gatewayapi.FieldError {
-	fields := validatePackageList(req.Packages)
-	fields = append(fields, validateSandboxInferenceScopes(req.Inference, workspace)...)
-	fields = append(fields, validateMCPConnectionRefList(req.McpConnectionRefs, workspace)...)
-	return fields
+	return append(validateSandboxInferenceScopes(req.Inference, workspace), validateMCPConnectionRefList(req.McpConnectionRefs, workspace)...)
 }
 
 func validateSandboxInferenceScopes(inference gatewayapi.SandboxInference, workspace bool) []gatewayapi.FieldError {
@@ -1283,22 +1277,6 @@ func validateSandboxName(name string) []gatewayapi.FieldError {
 				Message: "must be a valid DNS label",
 			},
 		)
-	}
-	return fields
-}
-
-func validatePackageList(packages []string) []gatewayapi.FieldError {
-	fields := []gatewayapi.FieldError{}
-	for i, p := range packages {
-		if strings.TrimSpace(p) == "" {
-			fields = append(
-				fields,
-				gatewayapi.FieldError{
-					Field:   fmt.Sprintf("packages[%d]", i),
-					Message: "must not be empty",
-				},
-			)
-		}
 	}
 	return fields
 }

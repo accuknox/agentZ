@@ -275,10 +275,10 @@ spec:
                 type: array
               packages:
                 description: |-
-                  Packages lists nix packages (e.g. "python3", "nodejs_22", "ripgrep") to
-                  install into referencing Agent runtimes. Each entry is prefixed with
-                  nixpkgs# automatically.
+                  Packages lists nixpkgs attribute paths (e.g. "python3", "nodejs_22",
+                  "python3Packages.requests") to install into referencing Agent runtimes.
                 items:
+                  pattern: ^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*$
                   type: string
                 type: array
               skills:

@@ -52,6 +52,20 @@ parse_packages() {
     return 0
 }
 
+# write_pkg_names writes the package list as Nix strings, escaped so that no
+# name can end its string or splice in an expression.
+write_pkg_names() {
+    local pkg
+
+    echo '  pkgNames = ['
+    for pkg in "${packages[@]}"; do
+        pkg="${pkg//\\/\\\\}"
+        pkg="${pkg//\"/\\\"}"
+        printf '    "%s"\n' "${pkg//\$/\\\$}"
+    done
+    echo '  ];'
+}
+
 write_pkg_import() {
     local nixpkgs_path
     local allow_broken
@@ -116,7 +130,6 @@ build_cache_key() {
 write_env_expr() {
     local expr_path
     local nixpkgs_path
-    local pkg
 
     expr_path="$1"
     nixpkgs_path="$2"
@@ -125,11 +138,7 @@ write_env_expr() {
         echo 'let'
         write_pkg_import "$nixpkgs_path" false
         echo '  lib = pkgs.lib;'
-        echo '  pkgNames = ['
-        for pkg in "${packages[@]}"; do
-            printf '    "%s"\n' "$pkg"
-        done
-        echo '  ];'
+        write_pkg_names
         echo '  pkgAttrPath = name: lib.splitString "." name;'
         echo '  hasPkg = name: lib.hasAttrByPath (pkgAttrPath name) pkgs;'
         echo '  getPkg = name: lib.getAttrFromPath (pkgAttrPath name) pkgs;'
@@ -298,7 +307,6 @@ write_env_expr() {
 write_broken_packages_expr() {
     local expr_path
     local nixpkgs_path
-    local pkg
 
     expr_path="$1"
     nixpkgs_path="$2"
@@ -307,11 +315,7 @@ write_broken_packages_expr() {
         echo 'let'
         write_pkg_import "$nixpkgs_path" true
         echo '  lib = pkgs.lib;'
-        echo '  pkgNames = ['
-        for pkg in "${packages[@]}"; do
-            printf '    "%s"\n' "$pkg"
-        done
-        echo '  ];'
+        write_pkg_names
         echo '  pkgAttrPath = name: lib.splitString "." name;'
         echo '  hasPkg = name: lib.hasAttrByPath (pkgAttrPath name) pkgs;'
         echo '  getPkg = name: lib.getAttrFromPath (pkgAttrPath name) pkgs;'

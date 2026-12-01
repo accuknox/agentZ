@@ -95,9 +95,9 @@ type SandboxSpec struct {
 	// Inference defines the model policy inherited by referencing Agents.
 	Inference SandboxInference `json:"inference"`
 
-	// Packages lists nix packages (e.g. "python3", "nodejs_22", "ripgrep") to
-	// install into referencing Agent runtimes. Each entry is prefixed with
-	// nixpkgs# automatically.
+	// Packages lists nixpkgs attribute paths (e.g. "python3", "nodejs_22",
+	// "python3Packages.requests") to install into referencing Agent runtimes.
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*$`
 	// +optional
 	Packages []string `json:"packages,omitempty"`
 

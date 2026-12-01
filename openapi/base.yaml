@@ -12510,7 +12510,8 @@ components:
           type: array
           items:
             type: string
-            minLength: 1
+            description: A nixpkgs attribute path, such as `python3` or `python3Packages.requests`.
+            pattern: '^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*$'
         allowed_hosts:
           type: array
           items:
@@ -12578,7 +12579,8 @@ components:
           type: array
           items:
             type: string
-            minLength: 1
+            description: A nixpkgs attribute path, such as `python3` or `python3Packages.requests`.
+            pattern: '^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*$'
         allowed_hosts:
           type: array
           items:
@@ -12606,7 +12608,8 @@ components:
           type: array
           items:
             type: string
-            minLength: 1
+            description: A nixpkgs attribute path, such as `python3` or `python3Packages.requests`.
+            pattern: '^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*$'
         allowed_hosts:
           type: array
           items:

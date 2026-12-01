@@ -208,7 +208,7 @@ func observe(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod, p
 				switch {
 				case len(value) > maxResult:
 					// A failed step's reason replaces this one.
-					step.Reason = new(fmt.Sprintf("Result not shown: %.1f KiB is over the %d KiB limit; write large output to a declared output file",
+					step.Reason = new(fmt.Sprintf("Result not shown because it is %.1f KiB, over the %d KiB limit. Write large output to a declared output file.",
 						float64(len(value))/1024, maxResult>>10))
 				case value != "":
 					step.Result = &value
@@ -275,7 +275,7 @@ func failure(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod) s
 		}
 		return timedOut
 	case InadmissibleReason:
-		return "Can never start: the Organization's step quota cannot admit it"
+		return "Can never start because it needs more than the organization's whole step quota"
 	case "":
 	default:
 		return interrupted

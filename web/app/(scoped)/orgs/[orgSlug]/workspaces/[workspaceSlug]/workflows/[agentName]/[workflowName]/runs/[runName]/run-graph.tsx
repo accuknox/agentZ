@@ -85,9 +85,9 @@ function stepColumns({ rows }: BatchView) {
 }
 
 // Stages sit in columns by their depth in the workflow, each above its batches.
-// Batches and steps keep model order, so a node only moves when work grows a
-// stage before it: the past stays put and only stages yet to run make room.
-// Unchanged nodes keep their object, so xyflow re-renders only the frontier.
+// Batches and steps keep model order, so a node moves only when a stage before
+// it gains batches. Finished stages keep their place.
+// Unchanged nodes keep their object, so xyflow re-renders only changed nodes.
 function layout(
   view: RunView,
   workflowEdges: readonly WorkflowEdge[],
@@ -116,7 +116,7 @@ function layout(
   }
 
   // A stage's depth is its longest path from an entry stage. One relaxation
-  // pass per stage settles any acyclic workflow and bounds a cyclic one.
+  // pass per stage is exact for an acyclic workflow and bounds a cyclic one.
   const rank = new Map(view.stages.map((stage) => [stage.node.name, 0]))
   for (const _ of view.stages) {
     for (const { source, target } of workflowEdges) {

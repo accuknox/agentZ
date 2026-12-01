@@ -258,7 +258,7 @@ function RunHeader({
               className="text-muted-foreground"
               title={
                 waiting
-                  ? `Every outstanding step is waiting for your organisation's quota. Queue time doesn't count toward the ${formatDurationSeconds(run.timeout_seconds)} timeout.`
+                  ? `Every remaining step is waiting for your organization's step quota. Queue time doesn't count toward the ${formatDurationSeconds(run.timeout_seconds)} timeout.`
                   : undefined
               }
             >

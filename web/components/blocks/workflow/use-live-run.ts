@@ -41,7 +41,7 @@ function commit(live: LiveRun, events: readonly WatchWorkflowRunEvent[]): LiveRu
   }
 }
 
-// Every view of a run in a tab shares one stream: a chat repeats a run's line
+// Every view of a run in a tab shares one stream. A chat shows a run's line
 // on each report, and browsers allow few connections per host.
 function liveRunOptions(
   initialRun: WorkflowRunDetail,

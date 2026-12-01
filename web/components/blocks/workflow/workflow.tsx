@@ -59,7 +59,7 @@ type Layout = { nodes: StepNode[]; edges: RouteEdge[]; width: number; height: nu
 const nodeWidth = 232
 const nodeHeight = 64
 const padding = 32
-// Below this zoom step names stop being readable, so a large graph opens at its entry instead.
+// Step names are unreadable below this zoom, so a large graph opens at its entry instead.
 const readableZoom = 0.7
 const labelWidth = 160
 const edgeColor = "color-mix(in oklab, var(--muted-foreground) 50%, transparent)"
@@ -134,10 +134,10 @@ export default function Workflow({ workflow }: { workflow: WorkflowDefinition })
 }
 
 /**
- * Lays the graph along whichever axis lets it fill the canvas at the larger
- * zoom, then fits it, or opens a graph too large to read whole at readable
- * zoom on its entry. Until someone moves the view it follows the canvas size,
- * which settles as the page header streams in.
+ * Lays the graph top to bottom or left to right, whichever fits the canvas at
+ * the larger zoom, then fits it. A graph too large to read whole opens on its
+ * entry at readable zoom. Until someone moves the view, it refits whenever the
+ * canvas resizes, as it does while the page header streams in.
  */
 function InitialViewport({
   layouts,
@@ -165,7 +165,7 @@ function InitialViewport({
       x: 0,
       y: 0,
     }
-    // Centres the graph along an axis it fits; otherwise centres the entry, kept within the graph.
+    // Centers the graph along an axis it fits; otherwise centers the entry, kept within the graph.
     const place = (canvas: number, size: number, center: number) =>
       size * zoom <= canvas - 2 * padding
         ? (canvas - size * zoom) / 2

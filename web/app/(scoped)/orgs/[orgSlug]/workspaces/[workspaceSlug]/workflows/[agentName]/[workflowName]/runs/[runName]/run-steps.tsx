@@ -209,10 +209,10 @@ const entrance =
   "duration-180 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1"
 
 // Bars place time since their batch's first step started on a log scale that
-// ends at the run's timeout. The scale never changes, so nothing rescales:
-// finished bars stay put and live ones only grow, slowing as they near the end.
+// ends at the run's timeout. The scale is fixed, so finished bars keep their
+// length and running bars only grow, more slowly as they near the timeout.
 const scaleStart = 30_000
-// Hundredths of a percent survive the browser's CSS serialisation, so server and client agree.
+// The browser keeps hundredths of a percent when it serializes CSS, so server and client agree.
 const position = (elapsed: number, horizon: number) =>
   Math.min(
     100,
@@ -592,7 +592,7 @@ function DurationBar({
   const started = starts.length ? at(Math.min(...starts)) : undefined
   const live = !steps.every(finished)
   // A finish reaches the page seconds after it happens. A bar seen running keeps
-  // the length the clock gave it, within that delay, instead of pulling back.
+  // the length the clock gave it, within that delay, instead of shrinking.
   const [seenUntil, setSeenUntil] = React.useState(0)
   React.useEffect(() => (live ? () => setSeenUntil(Date.now()) : undefined), [live])
   const reported = Math.max(...times(stepEnd))
@@ -602,8 +602,9 @@ function DurationBar({
   return (
     <span aria-hidden className="relative h-1.5 [contain:strict] max-md:hidden">
       {started !== undefined || live || end > from ? (
-        // A bar that moves, as a start replaces the queue's hairline or a group gains an
-        // earlier step, is a new bar, so its growth never eases across the move.
+        // A bar moves when a start replaces the queue's hairline or a group gains an
+        // earlier step. Its new key makes it a new element, so its growth never
+        // animates across the move.
         <span
           key={`${started === undefined ? "queued" : "bar"}:${from}`}
           className={cn(
@@ -622,7 +623,8 @@ function DurationBar({
               ? {
                   left: `${from}%`,
                   right: 0,
-                  // Grows with the batch's clock, a transform per tick that never re-renders the row.
+                  // Grows with the batch's clock through a CSS transform, so a tick
+                  // never re-renders the row.
                   transform: `scaleX(max(0, (var(--now) - ${from}) / ${Math.max(100 - from, 1)}))`,
                 }
               : { left: `${from}%`, width: `max(2px, ${end - from}%)` }

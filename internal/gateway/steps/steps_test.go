@@ -819,7 +819,7 @@ func TestStatusFiles(t *testing.T) {
 	if !slices.Equal(got[0].Outputs, declared) || got[0].Result == nil || *got[0].Result != `{"count":3}` {
 		t.Fatalf("a = outputs %v result %v", got[0].Outputs, got[0].Result)
 	}
-	const tooLarge = "Result not shown: 68.4 KiB is over the 64 KiB limit; write large output to a declared output file"
+	const tooLarge = "Result not shown because it is 68.4 KiB, over the 64 KiB limit. Write large output to a declared output file."
 	if got[1].Outputs == nil || len(got[1].Outputs) != 0 || got[1].Result != nil || got[1].Reason == nil || *got[1].Reason != tooLarge {
 		t.Fatalf("b = outputs %#v result %v reason %v, want none, no result and why", got[1].Outputs, got[1].Result, got[1].Reason)
 	}
@@ -1037,7 +1037,7 @@ func TestStatusFailures(t *testing.T) {
 			message: "couldn't assign flavors to pod set main: insufficient quota for cpu in flavor agentz-step, request > maximum capacity (24 > 8)",
 			pod: pod(InadmissibleReason, "couldn't assign flavors to pod set main: insufficient quota for cpu in flavor agentz-step, request > maximum capacity (24 > 8)",
 				waiting("main", "PodInitializing")),
-			want: "Can never start: the Organization's step quota cannot admit it",
+			want: "Can never start because it needs more than the organization's whole step quota",
 		},
 		{name: "pod deleted", phase: wfv1.NodeError, host: "node-1", message: "pod deleted", want: "Interrupted by the cluster before it finished"},
 		{name: "pod deleted after exiting", phase: wfv1.NodeFailed, exit: "2", host: "node-1", message: "main: Error (exit code 2)", want: "Exited with code 2; see its log"},

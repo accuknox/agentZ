@@ -188,7 +188,7 @@ export const statuses = {
     paused: {
       status: "canceled",
       label: "Paused",
-      hint: "A paused schedule starts no runs on its own. Run still starts one now.",
+      hint: "A paused schedule starts no runs on its own. You can still start one with Run.",
     },
   },
   apiKey: {

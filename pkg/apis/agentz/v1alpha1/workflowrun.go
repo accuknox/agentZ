@@ -320,8 +320,8 @@ func (s *WorkflowRunStatus) Fail(generation int64, reason string, message string
 	}
 }
 
-// Finish records the terminal conditions and closes nodes left running: a
-// canceled or failed run cut them short, any other end left them unreported.
+// Finish records the terminal conditions and closes nodes left running. A
+// canceled or failed run cut them short; any other end left them unreported.
 func (s *WorkflowRunStatus) Finish(generation int64, reason string, message string, completedAt *metav1.Time) {
 	s.ObservedGeneration = generation
 	if s.CompletedAt == nil {

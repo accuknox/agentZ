@@ -225,6 +225,14 @@ type WorkflowRunStatus struct {
 	// +optional
 	Deliveries []StepDelivery `json:"deliveries,omitempty"`
 
+	// Resumes holds the OpenCode message ids of the messages that asked the
+	// agent to continue after it stopped without reporting the run's outcome,
+	// oldest first. Resending under one cannot duplicate it.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=3
+	// +optional
+	Resumes []string `json:"resumes,omitempty"`
+
 	// QueuedSince is when every outstanding step last began waiting in the
 	// queue. The timeout excludes the time since then.
 	// +optional

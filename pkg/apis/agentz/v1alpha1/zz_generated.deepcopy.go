@@ -2471,6 +2471,11 @@ func (in *WorkflowRunStatus) DeepCopyInto(out *WorkflowRunStatus) {
 		*out = make([]StepDelivery, len(*in))
 		copy(*out, *in)
 	}
+	if in.Resumes != nil {
+		in, out := &in.Resumes, &out.Resumes
+		*out = make([]string, len(*in))
+		copy(*out, *in)
+	}
 	if in.QueuedSince != nil {
 		in, out := &in.QueuedSince, &out.QueuedSince
 		*out = (*in).DeepCopy()

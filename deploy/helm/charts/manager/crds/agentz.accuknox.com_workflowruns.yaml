@@ -312,6 +312,16 @@ spec:
                   queue. The timeout excludes the time since then.
                 format: date-time
                 type: string
+              resumes:
+                description: |-
+                  Resumes holds the OpenCode message ids of the messages that asked the
+                  agent to continue after it stopped without reporting the run's outcome,
+                  oldest first. Resending under one cannot duplicate it.
+                items:
+                  type: string
+                maxItems: 3
+                type: array
+                x-kubernetes-list-type: atomic
               sessionID:
                 description: SessionID is the OpenCode session created for this run.
                 type: string

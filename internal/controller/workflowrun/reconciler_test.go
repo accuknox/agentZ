@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -107,6 +108,16 @@ func (a *v2Agent) SessionMessageListWithResponse(_ context.Context, _ string, se
 		page.Data = append(page.Data, message)
 	}
 	return &gatewayapi.SessionMessageListResp{HTTPResponse: reply(http.StatusOK), JSON200: page}, nil
+}
+
+// SessionMessageGetWithResponse finds admitted prompts and synthetic messages.
+func (a *v2Agent) SessionMessageGetWithResponse(_ context.Context, _ string, _ gatewayapi.OpencodeSessionID, id gatewayapi.OpencodeSessionMessageID, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionMessageGetResp, error) {
+	_, prompted := a.admitted[id]
+	synthetic := slices.ContainsFunc(a.notifications, func(n notification) bool { return *n.body.Id == id })
+	if !prompted && !synthetic {
+		return &gatewayapi.SessionMessageGetResp{HTTPResponse: reply(http.StatusNotFound)}, nil
+	}
+	return &gatewayapi.SessionMessageGetResp{HTTPResponse: reply(http.StatusOK)}, nil
 }
 
 func (a *v2Agent) SessionInterruptWithResponse(_ context.Context, _ string, sessionID gatewayapi.OpencodeSessionID, _ *gatewayapi.SessionInterruptParams, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionInterruptResp, error) {
@@ -261,12 +272,6 @@ func TestRunOutcome(t *testing.T) {
 		message string
 	}{
 		{
-			name:    "finished without reporting",
-			outcome: gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded,
-			phase:   agentzv1alpha1.WorkflowRunPhaseUnacked,
-			message: "workflow session completed without terminal status update",
-		},
-		{
 			name:    "provider error",
 			outcome: gatewayapi.OpencodeSessionMessageIdleOutcomeFailed,
 			failure: &gatewayapi.OpencodeSessionStructuredError{Message: "provider rejected the request", Status: new(400)},
@@ -347,15 +352,6 @@ func TestSessionIsAdmittedOnce(t *testing.T) {
 	if tags := *created.Metadata; tags["agentz.dev/workflow"] != "triage" || tags["agentz.dev/workflow-run"] != "run" {
 		t.Fatalf("session metadata = %v", tags)
 	}
-	// The lost prompt is sent again under its id until the session runs.
-	for range 2 {
-		if _, err := h.reconcile(); err != nil {
-			t.Fatal(err)
-		}
-	}
-	if h.agent.prompts != 3 || len(h.agent.admitted) != 1 {
-		t.Fatalf("sent %d prompts with %d ids, want 3 with 1", h.agent.prompts, len(h.agent.admitted))
-	}
 	for id := range h.agent.admitted {
 		// OpenCode orders messages by id; the run's creation time leads it.
 		if !strings.HasPrefix(id, "msg_22d951e08000") {
@@ -366,8 +362,8 @@ func TestSessionIsAdmittedOnce(t *testing.T) {
 	if _, err := h.reconcile(); err != nil {
 		t.Fatal(err)
 	}
-	if h.agent.prompts != 3 {
-		t.Fatal("a running session was prompted again")
+	if h.agent.prompts != 1 {
+		t.Fatal("an admitted prompt was sent again")
 	}
 }
 
@@ -553,8 +549,8 @@ func TestBackgroundWorkKeepsRunOpen(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseUnacked {
-		t.Fatalf("phase = %q, want Unacked", run.Status.Phase)
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || len(h.resumes()) != 1 {
+		t.Fatalf("phase = %q after %d resumes, want one", run.Status.Phase, len(h.resumes()))
 	}
 }
 
@@ -591,5 +587,107 @@ func TestDeleteCleansSession(t *testing.T) {
 				t.Fatalf("interrupted %v, removed %v", h.agent.interrupted, h.agent.removed)
 			}
 		})
+	}
+}
+
+// resumes returns the continuations OpenCode admitted, oldest first.
+func (h *harness) resumes() []gatewayapi.SessionSyntheticJSONRequestBody {
+	var bodies []gatewayapi.SessionSyntheticJSONRequestBody
+	for _, n := range h.agent.notifications {
+		if n.body.Metadata == nil {
+			bodies = append(bodies, n.body)
+		}
+	}
+	return bodies
+}
+
+// TestStoppedRunIsResumed asks an agent that ended its turn without reporting
+// the run's outcome to continue, a few times, then fails the run in words.
+func TestStoppedRunIsResumed(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	h.start()
+	h.idle(gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded, nil)
+	for i := 1; i <= 3; i++ {
+		run := h.mustReconcile()
+		resumes := h.resumes()
+		if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || len(resumes) != i || len(run.Status.Resumes) != i {
+			t.Fatalf("resume %d: phase %q, sent %d, recorded %v", i, run.Status.Phase, len(resumes), run.Status.Resumes)
+		}
+		last := resumes[i-1]
+		if *last.Id != run.Status.Resumes[i-1] || *last.Delivery != gatewayapi.OpencodeSessionInboxDeliveryQueue ||
+			!strings.Contains(last.Text, "set_workflowrun_status") {
+			t.Fatalf("resume %d = %+v %q", i, last, last.Text)
+		}
+	}
+	run := h.mustReconcile()
+	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonFailed ||
+		run.Status.Message != "The agent stopped without reporting a result." || len(h.resumes()) != 3 {
+		t.Fatalf("status = %q %q %q after %d resumes", run.Status.Phase, ready.Reason, run.Status.Message, len(h.resumes()))
+	}
+	if h.agent.prompts != 1 {
+		t.Fatalf("sent %d prompts, want 1", h.agent.prompts)
+	}
+}
+
+// TestRestartedSessionIsResumed continues a run whose first turn the agent's
+// restart cut short: OpenCode records no outcome for it.
+func TestRestartedSessionIsResumed(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	h.start()
+	run := h.mustReconcile()
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || h.agent.prompts != 1 || len(h.resumes()) != 1 {
+		t.Fatalf("phase %q after %d prompts and %d resumes", run.Status.Phase, h.agent.prompts, len(h.resumes()))
+	}
+}
+
+// TestUnadmittedMessagesAreResent resends, under its id, a prompt or
+// continuation that never reached OpenCode, as after a lost request or a
+// manager restart between claiming and sending it.
+func TestUnadmittedMessagesAreResent(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	clear(h.agent.admitted)
+	run = h.mustReconcile()
+	if h.agent.prompts != 2 || len(h.agent.admitted) != 1 || len(h.resumes()) != 0 {
+		t.Fatalf("sent %d prompts, %d resumes", h.agent.prompts, len(h.resumes()))
+	}
+	if err := h.r.patchStatus(t.Context(), run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		status.Resumes = []string{"msg_claimed"}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run = h.mustReconcile()
+	if resumes := h.resumes(); len(resumes) != 1 || *resumes[0].Id != "msg_claimed" || len(run.Status.Resumes) != 1 {
+		t.Fatalf("resumes %+v, recorded %v", resumes, run.Status.Resumes)
+	}
+	run = h.mustReconcile()
+	if len(h.resumes()) != 2 || len(run.Status.Resumes) != 2 || h.agent.prompts != 2 {
+		t.Fatalf("sent %d resumes and %d prompts, recorded %v", len(h.resumes()), h.agent.prompts, run.Status.Resumes)
+	}
+}
+
+// TestExpiredRunIsNotResumed ends a run past its deadline instead of asking
+// its agent to continue.
+func TestExpiredRunIsNotResumed(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "run"},
+		Spec:       agentzv1alpha1.WorkflowRunSpec{TimeoutSeconds: 60},
+	})
+	run := h.start()
+	h.idle(gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded, nil)
+	if err := h.r.patchStatus(t.Context(), run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		status.StartedAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
+	}); err != nil {
+		t.Fatal(err)
+	}
+	run = h.mustReconcile()
+	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut || len(h.resumes()) != 0 {
+		t.Fatalf("status %q %q after %d resumes", run.Status.Phase, ready.Reason, len(h.resumes()))
 	}
 }

@@ -138,9 +138,10 @@ func TestStepNotifiedOnce(t *testing.T) {
 		t.Fatalf("sent %d, admitted %d, ledger %v", h.agent.synthetics, len(h.agent.notifications), run.Status.Deliveries)
 	}
 
+	// With everything delivered, only the run's outcome is missing.
 	run = h.mustReconcile()
-	if h.agent.synthetics != 3 || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseUnacked {
-		t.Fatalf("sent %d, phase %q once everything was delivered", h.agent.synthetics, run.Status.Phase)
+	if h.agent.synthetics != 4 || len(h.resumes()) != 1 || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
+		t.Fatalf("sent %d, resumed %d, phase %q once everything was delivered", h.agent.synthetics, len(h.resumes()), run.Status.Phase)
 	}
 }
 
@@ -220,11 +221,12 @@ func TestInlineStepIsNeverNotified(t *testing.T) {
 		},
 	})
 	run = h.mustReconcile()
-	if !raced || h.agent.synthetics != 0 || deliveries(run)[wf.Name+".a"] != agentzv1alpha1.StepDeliveryInline {
-		t.Fatalf("raced %v, sent %d, ledger %v", raced, h.agent.synthetics, run.Status.Deliveries)
+	notified := len(h.agent.notifications) - len(h.resumes())
+	if !raced || notified != 0 || deliveries(run)[wf.Name+".a"] != agentzv1alpha1.StepDeliveryInline {
+		t.Fatalf("raced %v, notified %d, ledger %v", raced, notified, run.Status.Deliveries)
 	}
-	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseUnacked {
-		t.Fatalf("phase %q with nothing outstanding", run.Status.Phase)
+	if len(h.resumes()) != 1 {
+		t.Fatalf("resumed %d times with nothing outstanding", len(h.resumes()))
 	}
 }
 
@@ -340,5 +342,35 @@ func TestNotificationSummarizesResults(t *testing.T) {
 	}
 	if !utf8.ValidString(text) || len(text) > 2*resultBudget {
 		t.Fatalf("notification of %d bytes is not bounded valid UTF-8", len(text))
+	}
+}
+
+// TestReportBeatsResume never resumes a run whose agent reported its outcome
+// between the reconciler's read and its claim.
+func TestReportBeatsResume(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	h.start()
+	h.idle(gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded, nil)
+	raced := false
+	h.r.Client = interceptor.NewClient(h.r.Client.(client.WithWatch), interceptor.Funcs{
+		SubResourcePatch: func(ctx context.Context, c client.Client, sub string, obj client.Object, patch client.Patch, opts ...client.SubResourcePatchOption) error {
+			if !raced {
+				raced = true
+				current := &agentzv1alpha1.WorkflowRun{}
+				if err := c.Get(ctx, h.key, current); err != nil {
+					return err
+				}
+				current.Status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded
+				if err := c.Status().Update(ctx, current); err != nil {
+					return err
+				}
+			}
+			return c.SubResource(sub).Patch(ctx, obj, patch, opts...)
+		},
+	})
+	run := h.mustReconcile()
+	if !raced || len(h.resumes()) != 0 || len(run.Status.Resumes) != 0 || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseSucceeded {
+		t.Fatalf("raced %v, sent %d resumes, status %+v", raced, len(h.resumes()), run.Status)
 	}
 }

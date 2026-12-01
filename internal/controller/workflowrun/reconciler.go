@@ -48,10 +48,9 @@ import (
 
 const (
 	runRequeueInterval = 5 * time.Second
-	// openCode can report a brand-new session as effectively idle until the
-	// async prompt loop registers itself as busy. Give cold starts time to
-	// transition before treating an idle session as a failed run.
-	sessionStartupGrace = 30 * time.Second
+	// maxResumes bounds how often an agent that stopped without reporting the
+	// run's outcome is asked to continue. It matches the Resumes list's limit.
+	maxResumes = 3
 	// DefaultOrphanRetention retains terminal webhook-triggered runs for seven
 	// days before opportunistic pruning deletes them.
 	DefaultOrphanRetention = 7 * 24 * time.Hour
@@ -61,6 +60,11 @@ const (
 var promptTemplateText string
 
 var promptTemplate = template.Must(template.New("workflowrun-prompt").Parse(promptTemplateText))
+
+const resumeText = "The workflow run has not finished: no final status was reported. " +
+	"Your work may have been cut short, for example by a restart. " +
+	"Continue from where you left off without repeating completed work, " +
+	"then report the outcome with set_workflowrun_status mode \"run\"."
 
 type promptTemplateData struct {
 	AgentName    string
@@ -395,43 +399,89 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, run *agentzv1alpha1.W
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("inspect workflow session outcome: %w", err)
 	}
-	if outcome == nil {
-		// The prompt has not run yet: it may still be starting or have been
-		// lost. Its id makes sending it again safe.
-		starting := run.Status.StartedAt != nil &&
-			time.Since(run.Status.StartedAt.Time) < sessionStartupGrace
-		if starting {
-			return ctrl.Result{RequeueAfter: runRequeueInterval}, r.promptRun(ctx, run)
-		}
+	if message := failureMessage(outcome); message != "" {
+		return ctrl.Result{}, r.failRun(ctx, run, agentzv1alpha1.WorkflowRunReasonFailed, message)
 	}
-	message := failureMessage(outcome)
-	failed := message != ""
-	if !failed {
-		message = "workflow session completed without terminal status update"
-	}
+	return ctrl.Result{RequeueAfter: runRequeueInterval}, r.resume(ctx, run)
+}
 
-	now := metav1.Now()
-	err = r.patchStatus(
-		ctx,
-		run,
-		func(status *agentzv1alpha1.WorkflowRunStatus) {
-			if status.Phase.Terminal() || status.CompletedAt != nil {
-				return
-			}
-			status.Phase = agentzv1alpha1.WorkflowRunPhaseUnacked
-			reason := agentzv1alpha1.WorkflowRunReasonUnacked
-			if failed {
-				status.Phase = agentzv1alpha1.WorkflowRunPhaseFailed
-				reason = agentzv1alpha1.WorkflowRunReasonFailed
-			}
-			status.Message = message
-			status.Finish(run.Generation, reason, message, &now)
-		},
+// resume restarts a settled session whose agent stopped without reporting
+// the run's outcome. OpenCode leaves no trace of a turn its shutdown cut
+// short, and resumes it only when it runs as a service, which Agents do not.
+// A message OpenCode has not admitted is resent under its id: the prompt that
+// starts the run, or the latest continuation.
+func (r *Reconciler) resume(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
+	resumed := len(run.Status.Resumes)
+	last := promptID(run)
+	if resumed > 0 {
+		last = run.Status.Resumes[resumed-1]
+	}
+	admitted, err := r.admitted(ctx, run, last)
+	switch {
+	case err != nil:
+		return err
+	case !admitted && resumed == 0:
+		return r.promptRun(ctx, run)
+	case !admitted:
+		return r.sendResume(ctx, run, last)
+	case resumed >= maxResumes:
+		return r.failRun(ctx, run, agentzv1alpha1.WorkflowRunReasonFailed, "The agent stopped without reporting a result.")
+	}
+	// The claim only extends what was read, on a run still running, so a
+	// stale reconcile or a status reported meanwhile cannot add another.
+	id := workflow.MessageID(time.Now(), fmt.Sprintf("%s%d", strings.ReplaceAll(string(run.UID), "-", ""), resumed+1))
+	err = r.patchStatus(ctx, run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		if status.Phase == agentzv1alpha1.WorkflowRunPhaseRunning && len(status.Resumes) == resumed {
+			status.Resumes = append(status.Resumes, id)
+		}
+	})
+	if err != nil {
+		return fmt.Errorf("claim workflow session resume: %w", err)
+	}
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || len(run.Status.Resumes) != resumed+1 {
+		return nil
+	}
+	return r.sendResume(ctx, run, run.Status.Resumes[resumed])
+}
+
+// admitted reports whether the run's session holds the message.
+func (r *Reconciler) admitted(ctx context.Context, run *agentzv1alpha1.WorkflowRun, id string) (bool, error) {
+	resp, err := r.GatewayClient.SessionMessageGetWithResponse(
+		ctx, run.Spec.AgentName, run.Status.SessionID, id,
+		gwreq.RequestEditor(r.TokenPath, run.Namespace),
 	)
 	if err != nil {
-		return ctrl.Result{}, err
+		return false, fmt.Errorf("get session message: %w", err)
 	}
-	return ctrl.Result{}, nil
+	switch resp.StatusCode() {
+	case http.StatusOK:
+		return true, nil
+	case http.StatusNotFound:
+		return false, nil
+	}
+	return false, fmt.Errorf("get session message returned status %d", resp.StatusCode())
+}
+
+// sendResume asks the agent to continue the run. OpenCode keeps the first
+// admission of a message id, so a lost response is resent safely.
+func (r *Reconciler) sendResume(ctx context.Context, run *agentzv1alpha1.WorkflowRun, id string) error {
+	resp, err := r.GatewayClient.SessionSyntheticWithResponse(
+		ctx, run.Spec.AgentName, run.Status.SessionID,
+		gatewayapi.SessionSyntheticJSONRequestBody{
+			Id:          &id,
+			Text:        resumeText,
+			Description: new("Resuming the workflow run"),
+			Delivery:    new(gatewayapi.OpencodeSessionInboxDeliveryQueue),
+		},
+		gwreq.RequestEditor(r.TokenPath, run.Namespace),
+	)
+	if err != nil {
+		return fmt.Errorf("resume workflow session: %w", err)
+	}
+	if resp.StatusCode() < 200 || resp.StatusCode() >= 300 {
+		return fmt.Errorf("resume workflow session returned status %d", resp.StatusCode())
+	}
+	return nil
 }
 
 func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
@@ -809,10 +859,14 @@ func buildPromptRequest(run *agentzv1alpha1.WorkflowRun) (gatewayapi.SessionProm
 		return body, fmt.Errorf("render session prompt: %w", err)
 	}
 	body.Text = prompt.String()
-	// OpenCode orders messages by id; the run's creation precedes its execution.
-	id := workflow.MessageID(run.CreationTimestamp.Time, strings.ReplaceAll(string(run.UID), "-", ""))
-	body.Id = &id
+	body.Id = new(promptID(run))
 	return body, nil
+}
+
+// promptID names the run's prompt. OpenCode orders messages by id; the run's
+// creation precedes its execution.
+func promptID(run *agentzv1alpha1.WorkflowRun) string {
+	return workflow.MessageID(run.CreationTimestamp.Time, strings.ReplaceAll(string(run.UID), "-", ""))
 }
 
 // sessionPermissions is the OpenCode v2 ruleset a workflow run session applies

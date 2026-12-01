@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
@@ -101,6 +102,32 @@ func TestWatchWorkflowRunsSkipsOtherRuns(t *testing.T) {
 	g.svc.resolver.broadcastWorkflowRunEvent(workflowRunWatchEventDeleted, finished)
 	if event, runs := next(); event != "DELETE" || len(runs) != 1 || runs[0].Name != "triage-1" {
 		t.Fatalf("third event = %q %+v, want triage-1 deleted", event, runs)
+	}
+}
+
+// TestWatchWorkflowRunsAnswersWithoutRuns opens a stream with nothing to
+// report yet: the response starts at once rather than with the first run.
+func TestWatchWorkflowRunsAnswersWithoutRuns(t *testing.T) {
+	t.Parallel()
+	g := newStepsGateway(t, helperUser)
+	g.svc.resolver = &resolver{runWatchers: map[chan workflowRunWatchEvent]struct{}{}}
+	g.svc.ctx = t.Context()
+	server := httptest.NewServer(g.router)
+	defer server.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/workflow/helper/triage/run/watch", strings.NewReader(`{"run_names":["triage-9"]}`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	res, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatalf("no response before the first run: %v", err)
+	}
+	defer func() { _ = res.Body.Close() }()
+	if res.StatusCode != http.StatusOK {
+		t.Fatalf("status = %d", res.StatusCode)
 	}
 }
 

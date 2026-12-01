@@ -8,7 +8,15 @@ import type { Route } from "next"
 import { toast } from "sonner"
 import { useRouter } from "@bprogress/next/app"
 import { type ColumnDef, type SortingState, useTable } from "@tanstack/react-table"
-import { MoreHorizontal, Pencil, Play, Trash2, CircleAlert } from "lucide-react"
+import {
+  CircleAlert,
+  CirclePause,
+  CirclePlay,
+  MoreHorizontal,
+  Pencil,
+  Play,
+  Trash2,
+} from "lucide-react"
 import type {
   SortOrderQuery,
   WorkflowSchedule,
@@ -50,18 +58,26 @@ import type {
   WorkflowInputContractResult,
 } from "@/data/types"
 import type { TriggerWorkflowRunActionState } from "@/data/workflow-run.actions"
+import type { suspendWorkflowScheduleAction } from "@/data/workflow-schedule.actions"
 import { ScheduleSheet } from "./schedule-sheet"
 import { useServerSorting } from "@/lib/use-token-pagination"
 import { workflowPath } from "@/lib/workflow-routes"
 
+// Narrow screens fold the hidden columns into the name cell.
 const layout: Record<string, AdminColumnLayout> = {
   name: { minWidth: 192, contentMaxWidth: 288 },
-  workflow_name: { minWidth: 192, contentMaxWidth: 288 },
-  schedule: { minWidth: 192, contentMaxWidth: 272 },
-  next_run_at: { minWidth: 112, width: 128 },
+  workflow_name: { minWidth: 192, contentMaxWidth: 288, hiddenBelow: "xl" },
+  schedule: { minWidth: 192, contentMaxWidth: 272, hiddenBelow: "lg" },
+  next_run_at: { minWidth: 112, width: 128, hiddenBelow: "lg" },
   created_at: { minWidth: 112, width: 128, hiddenBelow: "lg" },
   actions: { minWidth: 64, width: 64 },
 }
+
+type SuspendAction = (
+  agentName: string,
+  schedule: WorkflowSchedule,
+  suspend: boolean
+) => ReturnType<typeof suspendWorkflowScheduleAction>
 
 export function ScheduleTriggersTable({
   agentName,
@@ -75,6 +91,7 @@ export function ScheduleTriggersTable({
   sortOrder,
   deleteWorkflowScheduleAction,
   getWorkflowInputContractAction,
+  suspendWorkflowScheduleAction,
   triggerWorkflowRunAction,
   updateWorkflowScheduleAction,
 }: {
@@ -88,6 +105,7 @@ export function ScheduleTriggersTable({
   scoped: boolean
   sortBy: WorkflowScheduleSortByQuery
   sortOrder: SortOrderQuery
+  suspendWorkflowScheduleAction: SuspendAction
   deleteWorkflowScheduleAction: (
     agentName: string,
     state: DeleteWorkflowScheduleFormState,
@@ -125,11 +143,39 @@ export function ScheduleTriggersTable({
     tokenStackKey: "token_stack",
   })
 
+  const [schedules, showSuspended] = React.useOptimistic(
+    workflowSchedules,
+    (rows, { name, suspend }: { name: string; suspend: boolean }) =>
+      rows.map((row) =>
+        row.name === name
+          ? { ...row, suspend, next_run_at: suspend ? undefined : row.next_run_at }
+          : row
+      )
+  )
+  // Saving the same suspend twice is harmless, so a retry after a lost response is safe.
+  const toggleSuspend = React.useCallback(
+    (schedule: WorkflowSchedule) =>
+      React.startTransition(async () => {
+        const suspend = !schedule.suspend
+        showSuspended({ name: schedule.name, suspend })
+        const failure = suspend ? "Could not pause schedule" : "Could not resume schedule"
+        try {
+          const { error } = await suspendWorkflowScheduleAction(agentName, schedule, suspend)
+          if (error) toast.error(failure, { description: error.message })
+        } catch {
+          toast.error(failure, { description: "Check your connection and try again." })
+        }
+      }),
+    [agentName, showSuspended, suspendWorkflowScheduleAction]
+  )
+
   const columns = React.useMemo<ColumnDef<AdminTableFeatures, WorkflowSchedule>[]>(
     () =>
       createColumns(
         agentName,
+        scoped,
         workflows,
+        toggleSuspend,
         deleteWorkflowScheduleAction,
         getWorkflowInputContractAction,
         triggerWorkflowRunAction,
@@ -139,6 +185,8 @@ export function ScheduleTriggersTable({
       agentName,
       deleteWorkflowScheduleAction,
       getWorkflowInputContractAction,
+      scoped,
+      toggleSuspend,
       triggerWorkflowRunAction,
       updateWorkflowScheduleAction,
       workflows,
@@ -146,7 +194,7 @@ export function ScheduleTriggersTable({
   )
 
   const table = useTable({
-    data: workflowSchedules,
+    data: schedules,
     columns,
     features: adminTableFeatures,
     manualSorting: true,
@@ -169,7 +217,7 @@ export function ScheduleTriggersTable({
       rowHref={(schedule) =>
         `${workflowPath(basePath, agentName, schedule.workflow_name)}/runs?trigger_type=Schedule&schedule_name=${encodeURIComponent(schedule.name)}` as Route
       }
-      rows={workflowSchedules}
+      rows={schedules}
       table={table}
     />
   )
@@ -177,7 +225,9 @@ export function ScheduleTriggersTable({
 
 function createColumns(
   agentName: string,
+  scoped: boolean,
   workflows: WorkflowSummary[],
+  toggleSuspend: (schedule: WorkflowSchedule) => void,
   deleteWorkflowScheduleAction: (
     agentName: string,
     state: DeleteWorkflowScheduleFormState,
@@ -205,12 +255,28 @@ function createColumns(
       accessorKey: "name",
       enableSorting: true,
       header: "Name",
-      cell: ({ row }) => (
-        <span className="flex min-w-0 items-center gap-2">
-          <span className="truncate font-medium">{row.original.name}</span>
-          {row.original.suspend ? (
-            <Status {...statuses.schedule.paused} className="font-normal text-muted-foreground" />
-          ) : null}
+      cell: ({ row: { original } }) => (
+        <span className="flex min-w-0 flex-col">
+          <span className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-medium">{original.name}</span>
+            {original.suspend ? (
+              <Status {...statuses.schedule.paused} className="font-normal text-muted-foreground" />
+            ) : null}
+          </span>
+          <span className="truncate text-xs text-muted-foreground lg:hidden">
+            {describeCron(original.schedule, original.time_zone ?? "UTC") || original.schedule}
+            {original.next_run_at ? (
+              <>
+                {" · "}
+                <RelativeDateTime value={original.next_run_at} />
+              </>
+            ) : null}
+          </span>
+          {scoped ? null : (
+            <span className="truncate font-mono text-xs text-muted-foreground xl:hidden">
+              {original.workflow_name}
+            </span>
+          )}
         </span>
       ),
     },
@@ -249,6 +315,7 @@ function createColumns(
           agentName={agentName}
           workflows={workflows}
           item={row.original}
+          toggleSuspend={toggleSuspend}
           deleteWorkflowScheduleAction={deleteWorkflowScheduleAction}
           getWorkflowInputContractAction={getWorkflowInputContractAction}
           triggerWorkflowRunAction={triggerWorkflowRunAction}
@@ -274,6 +341,7 @@ function ScheduleActions({
   agentName,
   workflows,
   item,
+  toggleSuspend,
   deleteWorkflowScheduleAction,
   getWorkflowInputContractAction,
   triggerWorkflowRunAction,
@@ -282,6 +350,7 @@ function ScheduleActions({
   agentName: string
   workflows: WorkflowSummary[]
   item: WorkflowSchedule
+  toggleSuspend: (schedule: WorkflowSchedule) => void
   deleteWorkflowScheduleAction: (
     agentName: string,
     state: DeleteWorkflowScheduleFormState,
@@ -339,6 +408,10 @@ function ScheduleActions({
           >
             <Pencil />
             Edit
+          </DropdownMenuItem>
+          <DropdownMenuItem onSelect={() => toggleSuspend(item)}>
+            {item.suspend ? <CirclePlay /> : <CirclePause />}
+            {item.suspend ? "Resume" : "Pause"}
           </DropdownMenuItem>
           <DropdownMenuItem
             variant="destructive"

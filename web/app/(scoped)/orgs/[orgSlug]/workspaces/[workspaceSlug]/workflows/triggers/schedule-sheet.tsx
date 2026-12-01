@@ -257,6 +257,7 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
 
     const values = inputsForm.getValues()
     formData.set("time_zone", form.getValues("time_zone"))
+    if (scheduleItem) formData.set("suspend", String(scheduleItem.suspend))
     if (workflowInputContract.arbitrary_json) {
       formData.set("arbitrary_json", values.arbitrary_json)
     } else {

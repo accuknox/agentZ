@@ -5,6 +5,7 @@ import { triggerWorkflowRunAction } from "@/data/workflow-run.actions"
 import {
   deleteWorkflowScheduleFormAction,
   getWorkflowInputContractAction,
+  suspendWorkflowScheduleAction,
   updateWorkflowScheduleFormAction,
 } from "@/data/workflow-schedule.actions"
 import {
@@ -63,9 +64,7 @@ export async function TriggerList({
         scoped={workflowName !== undefined}
         rows={triggers.webhookTriggers.map((trigger) => ({
           apiKeyID: trigger.api_key_id,
-          apiKeyDisplay: keys[trigger.api_key_id]?.display || "Deleted key",
-          apiKeyName: keys[trigger.api_key_id]?.name,
-          deleted: !keys[trigger.api_key_id],
+          apiKey: keys[trigger.api_key_id],
           lastTriggeredAt: trigger.last_triggered_at,
           workflowName: trigger.workflow_name,
         }))}
@@ -94,6 +93,7 @@ export async function TriggerList({
       scoped={workflowName !== undefined}
       sortBy={sortBy}
       sortOrder={sortOrder}
+      suspendWorkflowScheduleAction={suspendWorkflowScheduleAction.bind(null, actionScope)}
       triggerWorkflowRunAction={triggerWorkflowRunAction.bind(null, actionScope)}
       updateWorkflowScheduleAction={updateWorkflowScheduleFormAction.bind(null, actionScope)}
       workflowSchedules={schedules.workflowSchedules}

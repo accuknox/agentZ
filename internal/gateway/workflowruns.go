@@ -577,6 +577,8 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
+	// The first event can be far off when there are no runs yet.
+	flusher.Flush()
 
 	prev := make(map[string]gatewayapi.WorkflowRunDetail)
 	prevRaw := make(map[string]string)

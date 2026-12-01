@@ -8,11 +8,7 @@ import type { Route } from "next"
 import Link from "next/link"
 import { useRouter } from "@bprogress/next/app"
 import { type ColumnDef, useTable } from "@tanstack/react-table"
-import {
-  experimental_streamedQuery as streamedQuery,
-  queryOptions,
-  useQuery,
-} from "@tanstack/react-query"
+import { queryOptions, useQuery } from "@tanstack/react-query"
 import {
   ArrowUp,
   CalendarSync,
@@ -28,14 +24,12 @@ import {
 import { RunElapsed } from "@/components/blocks/workflow/run-elapsed"
 import {
   getWorkflowRun,
-  watchWorkflowRuns,
   type ListWorkflowRunsData,
   type WorkflowRunSummary,
   type WorkflowRunTriggerType,
 } from "@/lib/gateway/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
-import { follow } from "@/lib/stream"
-import { applyRunsEvent, type RunsEvent } from "./runs"
+import { currentRuns, useSeenRuns } from "./runs"
 import { workflowRunPath } from "@/lib/workflow-routes"
 import { TokenTablePagination } from "@/components/table-pagination"
 import {
@@ -97,7 +91,7 @@ const layout: Record<string, AdminColumnLayout> = {
   actions: { minWidth: 64, width: 64 },
 }
 
-/** Lists runs; the first page also inserts new matching runs, up to pageSize, while the stream is open. */
+/** Lists runs; the first page also inserts new matching runs, up to pageSize, as they start. */
 export function RunsTable({
   workspacePath,
   agentName,
@@ -138,54 +132,7 @@ export function RunsTable({
     size: pageSize,
   }
 
-  const query = useQuery(
-    queryOptions({
-      enabled: live || workflowRuns.length > 0,
-      placeholderData: workflowRuns,
-      queryFn: streamedQuery<
-        RunsEvent,
-        WorkflowRunSummary[],
-        readonly ["watchWorkflowRuns", string, string, string, boolean, string[]]
-      >({
-        initialValue: workflowRuns,
-        reducer: (rows, event) => applyRunsEvent(rows, event, page),
-        refetchMode: "reset",
-        streamFn: ({ signal }) =>
-          follow(signal, async (connection) => {
-            let deleted = false
-            const { stream } = await watchWorkflowRuns({
-              baseUrl: await getGatewayBaseURL(),
-              // Without names the gateway streams the newest runs, including ones created later.
-              body: live ? {} : { run_names: workflowRuns.map((run) => run.name) },
-              headers: { "X-AgentZ-Workspace-ID": workspaceId },
-              path: { agentName, workflowName },
-              signal: connection,
-              sseMaxRetryAttempts: 1,
-              // Only the SSE event name marks a deletion; the stream yields just the data.
-              onSseEvent: (event) => {
-                deleted = event.event === "DELETE"
-              },
-            })
-            return (async function* () {
-              for await (const event of stream) yield { ...event, deleted }
-            })()
-          }),
-      }),
-      queryKey: [
-        "watchWorkflowRuns",
-        workspaceId,
-        agentName,
-        workflowName,
-        live,
-        workflowRuns.map((run) => run.name),
-      ],
-      refetchOnMount: "always",
-      refetchOnReconnect: "always",
-      refetchOnWindowFocus: false,
-      staleTime: Infinity,
-    })
-  )
-  const rows = query.data ?? workflowRuns
+  const rows = currentRuns(workflowRuns, useSeenRuns(workspaceId, agentName, workflowName), page)
   // While the pointer is over the list, arrivals wait so rows never move under it.
   const [held, setHeld] = React.useState<ReadonlySet<string>>()
   const visible = held ? rows.filter((run) => held.has(run.name)) : rows

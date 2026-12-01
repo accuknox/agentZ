@@ -14,7 +14,6 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb"
 import { SidebarTrigger } from "@/components/ui/sidebar"
-import { Status } from "@/components/status"
 import { Skeleton } from "@/components/ui/skeleton"
 import { RelativeDateTime } from "@/components/ui/table"
 import { listAgentsCachedQuery } from "@/data/agent.queries"
@@ -67,7 +66,6 @@ async function Header({ params }: Pick<Props, "params">) {
   const workspacePath = `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`
   const root = workflowPath(workspacePath, agentName, workflowName)
   const canUse = agents.agents?.[0]?.capabilities.use ?? false
-  const lastRun = runs.workflowRuns?.[0]
   const nextRunAt = schedules.workflowSchedules
     ?.flatMap((schedule) => schedule.next_run_at ?? [])
     .sort()
@@ -118,19 +116,14 @@ async function Header({ params }: Pick<Props, "params">) {
             </p>
           ) : null}
           <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-            {lastRun ? (
+            {runs.workflowRuns ? (
               <LastRun
-                key={lastRun.name}
-                run={lastRun}
+                run={runs.workflowRuns[0]}
                 workspacePath={workspacePath}
                 agentName={agentName}
+                workflowName={workflowName}
                 workspaceId={workspaceId}
               />
-            ) : runs.workflowRuns ? (
-              <span className="flex items-center gap-1.5">
-                <span className="text-muted-foreground">Last run</span>
-                <Status status="pending" label="Never" className="text-muted-foreground" />
-              </span>
             ) : null}
             {nextRunAt ? (
               <span className="flex items-center gap-1.5">

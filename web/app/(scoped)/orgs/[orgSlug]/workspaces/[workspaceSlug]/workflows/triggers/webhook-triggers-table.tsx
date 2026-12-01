@@ -11,22 +11,21 @@ import {
 } from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { TokenTablePagination } from "@/components/table-pagination"
-import { Badge } from "@/components/ui/badge"
+import { Status, statuses } from "@/components/status"
 import { RelativeDateTime } from "@/components/ui/table"
 import { workflowPath } from "@/lib/workflow-routes"
 
 export type WebhookTriggerRow = {
   apiKeyID: string
-  apiKeyDisplay: string
-  apiKeyName?: string
-  deleted: boolean
+  /** Missing once the key is deleted. */
+  apiKey?: { display: string; name?: string; revoked: boolean }
   lastTriggeredAt: string
   workflowName: string
 }
 
 const layout: Record<string, AdminColumnLayout> = {
-  api_key: { minWidth: 256, contentMaxWidth: 352 },
-  workflow_name: { minWidth: 192, contentMaxWidth: 288 },
+  api_key: { minWidth: 192, contentMaxWidth: 352 },
+  workflow_name: { minWidth: 192, contentMaxWidth: 288, hiddenBelow: "lg" },
   last_triggered: { minWidth: 160, width: 160 },
 }
 
@@ -53,13 +52,26 @@ export function WebhookTriggersTable({
       {
         id: "api_key",
         header: "API key",
-        cell: ({ row }) => (
-          <div className="flex min-w-0 items-center gap-2">
-            <span className="truncate font-medium">{row.original.apiKeyName || "Deleted key"}</span>
-            <code className="shrink-0 text-xs text-muted-foreground">
-              {row.original.apiKeyDisplay}
-            </code>
-            {row.original.deleted ? <Badge variant="outline">Deleted</Badge> : null}
+        cell: ({ row: { original } }) => (
+          <div className="flex min-w-0 flex-col">
+            {original.apiKey ? (
+              <div className="flex min-w-0 items-center gap-2">
+                <span className="truncate font-medium">
+                  {original.apiKey.name || "Unnamed key"}
+                </span>
+                <code className="hidden shrink-0 text-xs text-muted-foreground sm:inline">
+                  {original.apiKey.display}
+                </code>
+                {original.apiKey.revoked ? <Status {...statuses.apiKey.revoked} /> : null}
+              </div>
+            ) : (
+              <span className="text-muted-foreground">Deleted key</span>
+            )}
+            {scoped ? null : (
+              <span className="truncate font-mono text-xs text-muted-foreground lg:hidden">
+                {original.workflowName}
+              </span>
+            )}
           </div>
         ),
       },
@@ -76,7 +88,7 @@ export function WebhookTriggersTable({
         cell: ({ row }) => <RelativeDateTime value={row.original.lastTriggeredAt} />,
       },
     ],
-    []
+    [scoped]
   )
   const table = useTable({
     data: rows,

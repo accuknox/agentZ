@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { WorkflowRunDetail } from "@/lib/gateway/client"
-import { applyRunsEvent } from "./runs"
+import { currentRuns, type SeenRuns } from "./runs"
 
 function run(name: string, overrides: Partial<WorkflowRunDetail> = {}): WorkflowRunDetail {
   return {
@@ -21,6 +21,10 @@ function run(name: string, overrides: Partial<WorkflowRunDetail> = {}): Workflow
   }
 }
 
+function seen(...runs: [WorkflowRunDetail, boolean?][]): SeenRuns {
+  return new Map(runs.map(([run, deleted = false]) => [run.name, { run, deleted }]))
+}
+
 const running = {
   matches: (row: { status: string }) => row.status === "Running",
   admits: () => true,
@@ -28,16 +32,13 @@ const running = {
 }
 
 test("a run that stops matching the filter leaves, a new matching one joins", () => {
-  const rows = applyRunsEvent(
+  const rows = currentRuns(
     [run("one"), run("two", { created_at: "2026-11-30T00:01:00Z" })],
-    {
-      workflow_runs: [
-        run("one", { status: "Succeeded" }),
-        run("three", { created_at: "2026-11-30T00:02:00Z" }),
-        run("four", { status: "Failed" }),
-      ],
-      deleted: false,
-    },
+    seen(
+      [run("one", { status: "Succeeded" })],
+      [run("three", { created_at: "2026-11-30T00:02:00Z" })],
+      [run("four", { status: "Failed" })]
+    ),
     running
   )
 
@@ -48,11 +49,7 @@ test("a run that stops matching the filter leaves, a new matching one joins", ()
 })
 
 test("a deleted run leaves", () => {
-  const rows = applyRunsEvent(
-    [run("one"), run("two")],
-    { workflow_runs: [run("one")], deleted: true },
-    running
-  )
+  const rows = currentRuns([run("one"), run("two")], seen([run("one"), true]), running)
 
   assert.deepEqual(
     rows.map((row) => row.name),
@@ -61,17 +58,41 @@ test("a deleted run leaves", () => {
 })
 
 test("a page that admits no new runs still updates its own", () => {
-  const rows = applyRunsEvent(
-    [run("one")],
-    {
-      workflow_runs: [run("one", { message: "working" }), run("two")],
-      deleted: false,
-    },
-    { ...running, admits: () => false }
-  )
+  const rows = currentRuns([run("one")], seen([run("one", { message: "working" })], [run("two")]), {
+    ...running,
+    admits: () => false,
+  })
 
   assert.deepEqual(
     rows.map((row) => [row.name, row.message]),
     [["one", "working"]]
+  )
+})
+
+test("a listed run that finished outranks a stream that still says it runs", () => {
+  const rows = currentRuns([run("one", { status: "Canceled" })], seen([run("one")]), {
+    ...running,
+    matches: () => true,
+  })
+
+  assert.deepEqual(
+    rows.map((row) => row.status),
+    ["Canceled"]
+  )
+})
+
+test("a run started after the page loaded becomes the last run", () => {
+  const rows = currentRuns(
+    [run("one", { status: "Succeeded" })],
+    seen(
+      [run("one", { status: "Succeeded" })],
+      [run("two", { created_at: "2026-11-30T00:05:00Z" })]
+    ),
+    { matches: () => true, admits: () => true, size: 1 }
+  )
+
+  assert.deepEqual(
+    rows.map((row) => row.name),
+    ["two"]
   )
 })

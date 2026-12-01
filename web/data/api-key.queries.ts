@@ -1,7 +1,7 @@
 import "server-only"
 
 import { cacheLife, cacheTag } from "next/cache"
-import { and, desc, eq, inArray, isNull, sql } from "drizzle-orm"
+import { and, desc, eq, inArray, sql } from "drizzle-orm"
 import { apiKeysTag } from "@/data/cache"
 import { getDB, schema } from "@/db"
 import { agentAPIKeyConfigID, webhookAPIKeyConfigID } from "@/lib/api-key-config"
@@ -13,6 +13,7 @@ type APIKeySummaryByID = Record<
   {
     display: string
     name?: string
+    revoked: boolean
   }
 >
 
@@ -141,6 +142,7 @@ export async function listWebhookAPIKeyDisplaysCachedQuery(
       id: schema.apikeys.id,
       name: schema.apikeys.name,
       prefix: schema.apikeys.prefix,
+      revokedAt: schema.apiKeyScopes.revokedAt,
     })
     .from(schema.apiKeyScopes)
     .innerJoin(schema.apikeys, eq(schema.apikeys.id, schema.apiKeyScopes.apiKeyId))
@@ -149,9 +151,7 @@ export async function listWebhookAPIKeyDisplaysCachedQuery(
         eq(schema.apiKeyScopes.organizationId, auth.organizationId),
         eq(schema.apiKeyScopes.workspaceId, workspaceId),
         eq(schema.apiKeyScopes.creatorUserId, auth.userId),
-        eq(schema.apikeys.configId, webhookAPIKeyConfigID),
-        eq(schema.apikeys.enabled, true),
-        isNull(schema.apiKeyScopes.revokedAt)
+        eq(schema.apikeys.configId, webhookAPIKeyConfigID)
       )
     )
 
@@ -164,6 +164,7 @@ export async function listWebhookAPIKeyDisplaysCachedQuery(
     displaysByID[key.id] = {
       display: `${display}...${key.id.slice(-6)}`,
       name: key.name || undefined,
+      revoked: key.revokedAt !== null,
     }
   }
 

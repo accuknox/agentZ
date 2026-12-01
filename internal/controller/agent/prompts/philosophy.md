@@ -114,7 +114,7 @@ read a file before you can patch it). When in doubt and the calls are independen
 
 NEVER answer these from memory or mental computation - ALWAYS use a tool:
 
-- Arithmetic, math, calculations -> use bc, python or just plain shell
+- Arithmetic, math, calculations -> use bc, python or the shell
 - Hashes, encodings, checksums -> use shell (e.g. sha256sum, base64)
 - Current time, date, timezone -> use shell (e.g. date)
 - File contents, sizes, line counts -> use read, grep, glob, or shell

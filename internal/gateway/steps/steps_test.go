@@ -674,8 +674,8 @@ func TestStatus(t *testing.T) {
 			},
 			want: map[string]view{
 				"a": {status: gatewayapi.StepStatusFailed, reason: "exit code 1"},
-				"b": {status: gatewayapi.StepStatusRunning, reason: "its batch is being cancelled"},
-				"c": {status: gatewayapi.StepStatusQueued, reason: "its batch is being cancelled"},
+				"b": {status: gatewayapi.StepStatusRunning, reason: "its batch is being canceled"},
+				"c": {status: gatewayapi.StepStatusQueued, reason: "its batch is being canceled"},
 			},
 		},
 		{
@@ -693,8 +693,8 @@ func TestStatus(t *testing.T) {
 			},
 			want: map[string]view{
 				"a": {status: gatewayapi.StepStatusFailed, reason: "exit code 1"},
-				"b": {status: gatewayapi.StepStatusCanceled, reason: "its batch was cancelled"},
-				"c": {status: gatewayapi.StepStatusCanceled, reason: "its batch was cancelled"},
+				"b": {status: gatewayapi.StepStatusCanceled, reason: "its batch was canceled"},
+				"c": {status: gatewayapi.StepStatusCanceled, reason: "its batch was canceled"},
 			},
 		},
 		{
@@ -715,8 +715,8 @@ func TestStatus(t *testing.T) {
 			pending: []visibility.PendingWorkload{pending(0, "pod-b")},
 			want: map[string]view{
 				"a": {status: gatewayapi.StepStatusSucceeded},
-				"b": {status: gatewayapi.StepStatusCanceled, reason: "its batch was cancelled"},
-				"c": {status: gatewayapi.StepStatusCanceled, reason: "its batch was cancelled"},
+				"b": {status: gatewayapi.StepStatusCanceled, reason: "its batch was canceled"},
+				"c": {status: gatewayapi.StepStatusCanceled, reason: "its batch was canceled"},
 			},
 		},
 		{

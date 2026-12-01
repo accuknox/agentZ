@@ -140,7 +140,7 @@ func canceling(step *gatewayapi.RunStep, confirmed bool) {
 	step.QueuePosition = nil
 	if confirmed {
 		step.Status = gatewayapi.StepStatusCanceled
-		step.Reason = new("its batch was cancelled")
+		step.Reason = new("its batch was canceled")
 		return
 	}
 	if step.Status == gatewayapi.StepStatusFailed {
@@ -148,7 +148,7 @@ func canceling(step *gatewayapi.RunStep, confirmed bool) {
 		step.CompletedAt = nil
 		step.ExitCode = nil
 	}
-	step.Reason = new("its batch is being cancelled")
+	step.Reason = new("its batch is being canceled")
 }
 
 // stoppedBy reports whether cancelling the batch at requested stopped the

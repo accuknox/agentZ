@@ -30,7 +30,7 @@ func TestPrompt(t *testing.T) {
 		"Execute a node yourself, in this session.",
 		"independent pieces that are numerous or slow",
 		// Steps bind to the node being executed.
-		"submit them with its node_name while it is Running",
+		"Submit them with its node_name while it is Running",
 		"one-line rationale",
 		"Steps never see your files",
 		"artifact_put",

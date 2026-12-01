@@ -36,20 +36,21 @@ Treat the workflow as a saved directed acyclic graph:
 - Add `preferred_skills` when a node should load specific OpenCode skills before execution.
 - Add `preferred_tools` only when it gives real execution guidance.
 
-## Fan-out Nodes
+## Fan-out nodes
 
-A run executes nodes one at a time and does simple nodes itself. When a node splits into independent
-pieces that are numerous or slow (one per source, repository or file), the run executes the pieces
-as parallel steps, each in its own pod, and sizes the fan-out from its actual inputs. The saved
-graph stays plain nodes and edges.
+A run executes nodes one at a time and runs simple nodes in its own session. When a node splits into
+independent pieces that are numerous or slow, such as one per source, repository or file, the run
+executes the pieces as parallel steps, each in its own pod. The run sizes the fan-out from its
+actual inputs. The saved graph stays plain nodes and edges.
 
 - Model a fan-out as one node whose instructions describe a single piece and how to split the work,
   followed by a node that combines the pieces' results.
 - During the manual execution, run the per-piece procedure on at least one real piece, then the
   combining node on real results.
 - Steps never see the agent's files or skills under `~/.agents/skills`. Sub-agent steps get the
-  sandbox's skills and MCP tools; script steps get only the image and packages. Name in the node
-  instructions the script each piece runs, so the run can inline it or upload it as a step input.
+  sandbox's skills and MCP tools; script steps get only the image and packages. In the node
+  instructions, name the script each piece runs, so the run can inline it or upload it as a step
+  input.
 - Have each piece return a small JSON result or a file, so the combining node reads it directly.
 
 ## Input Schema Rules
@@ -120,14 +121,14 @@ User request:
 
 Expected authoring behavior:
 
-1. Manually fetch today's articles from each configured source once, and summarise each source.
+1. Manually fetch today's articles from each configured source once, and summarize each source.
 2. De-duplicate articles that cover the same story.
 3. Verify ranking logic for importance, freshness, and source credibility.
-4. Create or update a deterministic summarization skill with script(s) for summarising one source
+4. Create or update a deterministic summarization skill with script(s) for summarizing one source
    and for clustering and formatting the digest, perhaps python scripts.
-5. Save the verified procedure as `collect-sources` → `summarise-sources` (one piece per source,
-   running the per-source script) → `write-digest`, only after the manual aggregation succeeds
-   end-to-end.
+5. Only after the manual aggregation succeeds end-to-end, save the verified procedure as three
+   nodes: `collect-sources`, then `summarize-sources`, then `write-digest`. `summarize-sources` fans
+   out one piece per source, and each piece runs the per-source script.
 
 Do not jump directly from this prose request to `create_workflow`.
 

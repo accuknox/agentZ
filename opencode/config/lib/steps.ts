@@ -65,20 +65,23 @@ export function renderReceived({ steps, notified }: ReceiveStepsResponse) {
   const summary =
     running === 0
       ? `All ${steps.length} steps finished.`
-      : `Still running: ${running} of ${steps.length} steps. Wait again, or end your turn to be notified when they finish.`
+      : `Still running: ${running} of ${steps.length} steps. Wait again, or end your turn and a <step-results> message will report them when they finish.`
   return [
     summary,
     ...steps.map((step) =>
-      renderStep(step, notified.includes(step.id) ? " (also reported in a notification)" : "")
+      renderStep(
+        step,
+        notified.includes(step.id) ? " (also reported in a <step-results> message)" : ""
+      )
     ),
   ].join("\n")
 }
 
 export function renderCancel({ batch_id, steps }: CancelStepBatchResponse, confirmed: boolean) {
   if (!confirmed) {
-    return `Batch ${batch_id} is cancelled but still cleaning up; call cancel_steps again to confirm. Stopping steps: ${steps.join(", ")}.`
+    return `Batch ${batch_id} is canceled, but its cleanup is still under way. Call cancel_steps again to confirm. Stopping steps: ${steps.join(", ")}.`
   }
   const stopped =
     steps.length === 0 ? "Every step had already finished." : `Stopped steps: ${steps.join(", ")}.`
-  return `Cancelled batch ${batch_id}; no step of it runs or holds quota any more. ${stopped}`
+  return `Canceled batch ${batch_id}. None of its steps runs or holds quota any more. ${stopped}`
 }

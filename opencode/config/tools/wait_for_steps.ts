@@ -25,8 +25,8 @@ export default (ctx: Plugin.Context) =>
     name: "wait_for_steps",
     description: [
       "Block until the listed steps finish or timeout_seconds passes, then return their results; on timeout the result says which steps are still running.",
-      "Results returned here are never notified again.",
-      "Instead of waiting you can end your turn: steps that finish are then notified with the start of their results, which wakes you, and get_steps reads them in full.",
+      "A <step-results> message never repeats results returned here.",
+      "Instead of waiting, you can end your turn. A <step-results> message then wakes you with the start of each finished step's result. Read full results with get_steps.",
     ].join(" "),
     input,
     options: { codemode: false },

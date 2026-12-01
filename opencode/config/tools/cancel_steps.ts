@@ -14,7 +14,7 @@ export default (ctx: Plugin.Context) =>
   ({
     name: "cancel_steps",
     description: [
-      "Cancel a whole batch of steps you no longer need: its queued steps never start and its running steps stop. Steps that already finished keep their result.",
+      "Cancel a whole batch of steps you no longer need. Its queued steps never start and its running steps stop. Steps that already finished keep their result.",
       "It reports which steps it stopped, which then show as Canceled. Calling it again is safe.",
       "To cancel steps on their own later, submit them as their own batch.",
     ].join(" "),

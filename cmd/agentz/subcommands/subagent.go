@@ -17,7 +17,7 @@ import (
 // prompt to a file and passes its path as the last argument.
 var SubagentCmd = &cli.Command{
 	Name:      "subagent",
-	Usage:     "Run a sub-agent step with OpenCode headless and store its result, transcript and token usage",
+	Usage:     "Run a sub-agent step with headless OpenCode and store its result, transcript and token usage",
 	ArgsUsage: "<prompt file>",
 	Flags: []cli.Flag{
 		&cli.StringFlag{

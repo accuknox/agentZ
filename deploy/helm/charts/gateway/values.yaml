@@ -141,8 +141,8 @@ config:
   # skillsS3Endpoint and skillsS3Bucket are required for standalone installs.
   # Umbrella installs default to the platform's shared Skill object store.
   skillsS3Endpoint: ""
-  # skillsS3PublicEndpoint is where browsers reach the bucket, for people's
-  # downloads of workflow run files. Empty means skillsS3Endpoint.
+  # skillsS3PublicEndpoint is the bucket endpoint browsers use to download
+  # workflow run files. Empty means skillsS3Endpoint.
   skillsS3PublicEndpoint: ""
   skillsS3Region: us-east-1
   skillsS3Bucket: ""

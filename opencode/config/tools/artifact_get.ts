@@ -22,7 +22,7 @@ export default (ctx: Plugin.Context) =>
     name: "artifact_get",
     description: [
       "Download one file of this workflow run straight from storage: an upload (upload), a step's declared output (step_id and output), or a step's archived log (step_id and log: true).",
-      "A directory output arrives as one gzip-compressed tar archive, which only tar or python3 from your sandbox's packages can unpack: prefer file outputs for what you read yourself.",
+      "A directory output arrives as one gzip-compressed tar archive. Only tar or python3 from your sandbox's packages can unpack it, so prefer file outputs for anything you read yourself.",
     ].join(" "),
     input,
     options: { codemode: false },

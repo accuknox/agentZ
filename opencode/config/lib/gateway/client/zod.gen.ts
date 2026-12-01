@@ -1430,7 +1430,7 @@ export const zArtifactUrl = z.object({
 export const zStepBatchId = z.string().min(1).max(63)
 
 /**
- * Queued until the step holds quota and its dependencies succeeded, Running once admitted, then Succeeded or Failed. Steps never retry. Canceled when its batch was cancelled before it finished.
+ * Queued until the step holds quota and its dependencies succeeded, Running once admitted, then Succeeded or Failed. Steps never retry. Canceled when its batch was canceled before it finished.
  *
  */
 export const zStepStatus = z.enum(["Queued", "Running", "Succeeded", "Failed", "Canceled"])
@@ -1450,7 +1450,7 @@ export const zStepSubagent = z.object({
 })
 
 /**
- * A step. name, node_name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set: a retry starts from the original step's definition, inputs and outputs included, without its depends_on, and every field given replaces the original's.
+ * A step. name, node_name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set. A retry starts from the original step's definition, including its inputs and outputs but not its depends_on. Every field given replaces the original's.
  *
  */
 export const zStepDefinition = z.object({
@@ -7316,7 +7316,7 @@ export const zCancelStepBatchPath = z.object({
 })
 
 /**
- * The batch is cancelled and cleaned up.
+ * The batch is canceled and cleaned up.
  */
 export const zCancelStepBatchResponse2 = zCancelStepBatchResponse
 

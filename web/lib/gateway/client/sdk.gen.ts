@@ -3509,7 +3509,7 @@ export const submitSteps = <ThrowOnError extends boolean = false>(
 /**
  * Cancel a batch of WorkflowRun steps.
  *
- * Stops every queued and running step of the batch. The response lists the steps the cancellation stopped. It is 200 once no step pod or quota reservation of the batch remains, and 202 while that cleanup is still under way; repeating the call is safe. The run's own Agent and people who may use the Agent can call it.
+ * Stops every queued and running step of the batch. The response lists the steps the cancellation stopped. It is 200 once no step pod or quota reservation of the batch remains, and 202 while that cleanup is still under way. Repeating the call is safe. The run's own Agent and people who may use the Agent can call it.
  *
  */
 export const cancelStepBatch = <ThrowOnError extends boolean = false>(
@@ -3623,7 +3623,7 @@ export const createArtifactUpload = <ThrowOnError extends boolean = false>(
 /**
  * Mint a browser download URL for a WorkflowRun file.
  *
- * Returns a presigned URL, valid for minutes, that downloads a stored file of this run as an attachment, straight from object storage at the address browsers reach it. 404 when the file was never stored, for example a log of a step that never ran. People who may use the Agent can call it.
+ * Returns a presigned URL, valid for minutes, that downloads a stored file of this run as an attachment, straight from the object storage endpoint browsers use. 404 when the file was never stored, for example a log of a step that never ran. People who may use the Agent can call it.
  *
  */
 export const createRunFileDownload = <ThrowOnError extends boolean = false>(

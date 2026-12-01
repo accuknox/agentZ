@@ -548,7 +548,7 @@ func TestCancelStepBatch(t *testing.T) {
 		t.Fatalf("cancel did not stop the batch: shutdown %q, annotations %v", wf.Spec.Shutdown, wf.Annotations)
 	}
 	for _, step := range g.steps(t) {
-		if step.Status == gatewayapi.StepStatusCanceled || *step.Reason != "its batch is being cancelled" {
+		if step.Status == gatewayapi.StepStatusCanceled || *step.Reason != "its batch is being canceled" {
 			t.Fatalf("step %s = %s (%s) before the manager confirmed, want still being cancelled", step.Id, step.Status, *step.Reason)
 		}
 	}

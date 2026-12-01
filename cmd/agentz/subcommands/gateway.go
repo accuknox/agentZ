@@ -206,7 +206,7 @@ var gatewayServeCmd = &cli.Command{
 		},
 		&cli.StringFlag{
 			Name:   "skills-s3-public-endpoint",
-			Usage:  "Endpoint browsers reach the skill storage bucket at, for downloading workflow run files; defaults to --skills-s3-endpoint",
+			Usage:  "Skill storage bucket endpoint that browsers use to download workflow run files; defaults to --skills-s3-endpoint",
 			Config: cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{

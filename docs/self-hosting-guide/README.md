@@ -422,11 +422,11 @@ curl --retry 10 --retry-delay 2 --retry-all-errors -fsS "https://${S3_HOST}/heal
 
 Use [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) to
 create `agentz` for private skills and workflow run files, and `agentz-assets` for organization
-images. The gateway deletes a workflow run's files under `runs/` when the run is deleted; the
-lifecycle rule is a backstop that removes any run file after 30 days. People read run files (logs,
-transcripts, downloads) straight from `agentz` through short-lived URLs the gateway signs for
-`https://${S3_HOST}`, so `agentz` allows `GET` from the web origin. The bucket stays private: CORS
-only lets the browser read a response it was already authorized to fetch.
+images. The gateway deletes a workflow run's files under `runs/` when the run is deleted. The
+lifecycle rule below also removes any run file after 30 days, in case that deletion never happens.
+People read run files (logs, transcripts, downloads) straight from `agentz` through short-lived URLs
+the gateway signs for `https://${S3_HOST}`, so `agentz` allows `GET` from the web origin. The bucket
+stays private. CORS only lets the browser read a response it was already authorized to fetch.
 
 ```bash
 set -a
@@ -501,9 +501,9 @@ rm selfhost-check selfhost-check.download
 AgentZ must not hold the RustFS root key. Give it one user per bucket instead: `agentz-files` may
 use only `agentz`, and `agentz-assets` only `agentz-assets`. Neither can create buckets, change
 policies or use the admin API. The gateway and the manager use the `agentz` key, and so does every
-Workspace that runs Agents: it holds the key as the Secret `agentz-immutable-skills-bucket`, which
-only the package Job's skills init container mounts. Limiting that key to `agentz` keeps a leak away
-from your other buckets and from administering RustFS. Create the users with the
+Workspace that runs Agents. A Workspace holds the key as the Secret
+`agentz-immutable-skills-bucket`, which only the package Job's skills init container mounts. A
+leaked `agentz` key cannot reach your other buckets or administer RustFS. Create the users with the
 [MinIO Client](https://github.com/minio/mc) (`mc`), which RustFS's admin API supports:
 
 ```bash
@@ -541,9 +541,9 @@ mc admin policy attach rustfs agentz-assets --user agentz-assets
 )
 ```
 
-Keep the `agentz` policy on the whole bucket: the gateway also stores workflow run files under
-`runs/`. A policy narrowed to skills, such as `arn:aws:s3:::agentz/*/immutable-skills/*`, would also
-match the files of any step named `immutable-skills`
+Keep the `agentz` policy on the whole bucket, because the gateway also stores workflow run files
+under `runs/`. A policy narrowed to skills, such as `arn:aws:s3:::agentz/*/immutable-skills/*`,
+would also match the files of any step named `immutable-skills`
 (`runs/<tenant>/<workspace>/<run>/<batch>/immutable-skills/...`), so it would need an explicit
 `Deny` on `arn:aws:s3:::agentz/runs/*`.
 
@@ -551,8 +551,8 @@ Read more: <https://github.com/rustfs/helm>
 
 ## Install Kueue
 
-Kueue admits workflow step pods against each Organisation's step quota. AgentZ creates the Kueue
-queues; Kueue only gates pods in Workspace namespaces and only uses its plain-Pod integration.
+Kueue admits workflow step pods against each Tenant's step quota. AgentZ creates the Kueue queues.
+Kueue gates pods only in Workspace namespaces and uses only its plain-Pod integration.
 
 ```bash
 cat > kueue-values.yaml <<'YAML'
@@ -586,7 +586,7 @@ helm upgrade --install kueue oci://registry.k8s.io/kueue/charts/kueue \
   -f kueue-values.yaml --wait
 ```
 
-Kueue's admission webhooks fail closed, so `managedJobsNamespaceSelector` also scopes them: a Kueue
+Kueue's admission webhooks fail closed, so `managedJobsNamespaceSelector` also scopes them. A Kueue
 outage delays new pods and Jobs in Workspace namespaces and never blocks other namespaces. The
 AgentZ chart allows only Kueue's ServiceAccount (`manager.kueue` values) to remove Kueue's admission
 scheduling gate from pods in Workspace namespaces.
@@ -604,8 +604,8 @@ UI are not used.
 
 Steps read and write files through the AgentZ artifact plugin, which runs from the AgentZ image and
 asks the gateway for a short-lived presigned URL before each transfer. Argo archives every step's
-log through it as well. The chart cannot register an artifact plugin, so the controller
-configuration is created here and the chart told not to create its own.
+log through it as well. The chart cannot register an artifact plugin, so create the controller
+configuration here and tell the chart not to create its own.
 
 ```bash
 PLUGIN_IMAGE=public.ecr.aws/k9v9d5v2/agentz:${AGENTZ_VERSION}
@@ -651,13 +651,13 @@ which AgentZ creates only in Workspace namespaces. Argo has no admission webhook
 never blocks pods.
 
 On every AgentZ upgrade, apply the ConfigMap again with the new `AGENTZ_VERSION` and run
-`kubectl rollout restart deployment/argo-workflows-workflow-controller -n argo`; the controller
+`kubectl rollout restart deployment/argo-workflows-workflow-controller -n argo`. The controller
 reads plugin entrypoints only at start.
 
 The plugin moves bytes directly between step pods and the bucket, so the bucket endpoint
-(`skillsS3Endpoint`) must be reachable from Workspace pods. AgentZ admits it in general Workspace
-egress policies; with an external endpoint, those pods reach its host directly. AgentZ signs
-path-style URLs, so pods may reach every bucket that host serves: give `skillsS3Endpoint` a host
+(`skillsS3Endpoint`) must be reachable from Workspace pods. AgentZ allows it in general Workspace
+egress policies. With an external endpoint, those pods reach its host directly. AgentZ signs
+path-style URLs, so pods can reach every bucket that host serves. Give `skillsS3Endpoint` a host
 that serves only AgentZ's buckets, such as the RustFS above, rather than a shared provider endpoint
 like `s3.amazonaws.com`.
 

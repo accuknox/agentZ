@@ -1334,7 +1334,7 @@ export type ArtifactUrl = {
 export type StepBatchId = string
 
 /**
- * Queued until the step holds quota and its dependencies succeeded, Running once admitted, then Succeeded or Failed. Steps never retry. Canceled when its batch was cancelled before it finished.
+ * Queued until the step holds quota and its dependencies succeeded, Running once admitted, then Succeeded or Failed. Steps never retry. Canceled when its batch was canceled before it finished.
  *
  */
 export type StepStatus = "Queued" | "Running" | "Succeeded" | "Failed" | "Canceled"
@@ -1362,7 +1362,7 @@ export type StepSubagent = {
 }
 
 /**
- * A step. name, node_name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set: a retry starts from the original step's definition, inputs and outputs included, without its depends_on, and every field given replaces the original's.
+ * A step. name, node_name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set. A retry starts from the original step's definition, including its inputs and outputs but not its depends_on. Every field given replaces the original's.
  *
  */
 export type StepDefinition = {
@@ -1381,7 +1381,7 @@ export type StepDefinition = {
    */
   inputs?: Array<StepInput>
   /**
-   * Files or directories the step writes to $AGENTZ_OUTPUTS/<name>. Each is stored even if the step fails; a missing output fails the step. A sub-agent step also stores its transcript as the output transcript.
+   * Files or directories the step writes to $AGENTZ_OUTPUTS/<name>. Each is stored even if the step fails; a missing output fails the step. A sub-agent step also stores its transcript as the output named transcript.
    */
   outputs?: Array<StepOutput>
   /**
@@ -13103,11 +13103,11 @@ export type CancelStepBatchError = CancelStepBatchErrors[keyof CancelStepBatchEr
 
 export type CancelStepBatchResponses = {
   /**
-   * The batch is cancelled and cleaned up.
+   * The batch is canceled and cleaned up.
    */
   200: CancelStepBatchResponse
   /**
-   * The batch is cancelled; its cleanup is still under way.
+   * The batch is canceled, but its cleanup is still under way.
    */
   202: CancelStepBatchResponse
 }

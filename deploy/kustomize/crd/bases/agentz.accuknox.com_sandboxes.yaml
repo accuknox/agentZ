@@ -275,8 +275,8 @@ spec:
                 type: array
               packages:
                 description: |-
-                  Packages lists nixpkgs attribute paths (e.g. "python3", "nodejs_22",
-                  "python3Packages.requests") to install into referencing Agent runtimes.
+                  Packages lists nixpkgs attribute paths to install into referencing Agent
+                  runtimes, such as "python3", "nodejs_22" or "python3Packages.requests".
                 items:
                   pattern: ^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*$
                   type: string

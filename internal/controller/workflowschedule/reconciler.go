@@ -369,8 +369,9 @@ func (r *Reconciler) reconcileTriggers(ctx context.Context, schedule *agentzv1al
 			message := ""
 			for _, condition := range job.Status.Conditions {
 				if condition.Type == batchv1.JobFailed && condition.Status == corev1.ConditionTrue {
-					message = fmt.Sprintf("Schedule trigger %s failed before admitting a workflow run. %s: %s",
-						job.Name, condition.Reason, condition.Message)
+					ctrl.LoggerFrom(ctx).Info("schedule trigger failed before admitting a workflow run",
+						"job", job.Name, "reason", condition.Reason, "message", condition.Message)
+					message = "The schedule's trigger failed before it could start this run"
 					break
 				}
 			}

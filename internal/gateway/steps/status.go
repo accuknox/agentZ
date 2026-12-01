@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"syscall"
 	"time"
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
@@ -24,6 +25,13 @@ const (
 	admissionGate = "kueue.x-k8s.io/admission"
 	// maxResult bounds the step result the orchestrator reads inline.
 	maxResult = 64 << 10
+	// Argo's containers of a step pod.
+	mainContainer = "main"
+	waitContainer = "wait"
+	// InadmissibleReason is the pod status reason of a step Kueue can never
+	// admit.
+	InadmissibleReason = "Inadmissible"
+	interrupted        = "Interrupted by the cluster before it finished"
 )
 
 // OfRun selects a WorkflowRun's batches and their pods.
@@ -140,7 +148,7 @@ func canceling(step *gatewayapi.RunStep, confirmed bool) {
 	step.QueuePosition = nil
 	if confirmed {
 		step.Status = gatewayapi.StepStatusCanceled
-		step.Reason = new("its batch was canceled")
+		step.Reason = new("Its batch was canceled")
 		return
 	}
 	if step.Status == gatewayapi.StepStatusFailed {
@@ -151,7 +159,7 @@ func canceling(step *gatewayapi.RunStep, confirmed bool) {
 		step.CompletedAt = nil
 		step.ExitCode = nil
 	}
-	step.Reason = new("its batch is being canceled")
+	step.Reason = new("Its batch is being canceled")
 }
 
 // stoppedBy reports whether cancelling the batch at requested stopped the
@@ -170,13 +178,13 @@ func notStarted(step *gatewayapi.RunStep, wf *wfv1.Workflow) {
 	switch {
 	case wf.Status.Phase.Completed():
 		step.Status = gatewayapi.StepStatusFailed
-		step.Reason = new(cmp.Or(wf.Status.Message, "the batch ended before this step started"))
+		step.Reason = new("Its batch ended before it started")
 	case len(step.DependsOn) > 0:
 		step.Status = gatewayapi.StepStatusQueued
-		step.Reason = new("waiting for " + strings.Join(step.DependsOn, ", "))
+		step.Reason = new("Waiting for " + strings.Join(step.DependsOn, ", "))
 	default:
 		step.Status = gatewayapi.StepStatusQueued
-		step.Reason = new("waiting to start")
+		step.Reason = new("Waiting to start")
 	}
 }
 
@@ -197,7 +205,12 @@ func observe(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod, p
 			value := param.Value.String()
 			switch param.Name {
 			case resultParam:
-				if value != "" && len(value) <= maxResult {
+				switch {
+				case len(value) > maxResult:
+					// A failed step's reason replaces this one.
+					step.Reason = new(fmt.Sprintf("Result not shown: %.1f KiB is over the %d KiB limit; write large output to a declared output file",
+						float64(len(value))/1024, maxResult>>10))
+				case value != "":
 					step.Result = &value
 				}
 			case tokensParam:
@@ -212,15 +225,96 @@ func observe(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod, p
 		step.Status = gatewayapi.StepStatusSucceeded
 	case wfv1.NodeOmitted, wfv1.NodeSkipped:
 		step.Status = gatewayapi.StepStatusFailed
-		step.Reason = new("a dependency did not succeed")
+		step.Reason = new("A dependency did not succeed")
 	case wfv1.NodeFailed, wfv1.NodeError:
 		step.Status = gatewayapi.StepStatusFailed
-		step.Reason = new(cmp.Or(node.Message, string(node.Phase)))
+		step.Reason = new(failure(step, node, pod))
 	case wfv1.NodeRunning:
 		step.Status = gatewayapi.StepStatusRunning
 	default:
 		queued(step, pod, position)
 	}
+}
+
+// failure explains why a step failed in AgentZ's terms. Kubernetes and Argo
+// word failures for cluster operators, who still find their text on the pod
+// and the Workflow.
+func failure(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod) string {
+	exited := func(code int) string {
+		if step.Kind == agentzv1alpha1.StepKindSubagent {
+			return fmt.Sprintf("Exited with code %d; see its transcript", code)
+		}
+		return fmt.Sprintf("Exited with code %d; see its log", code)
+	}
+	if pod == nil {
+		switch {
+		case step.ExitCode != nil && *step.ExitCode != 0:
+			return exited(*step.ExitCode)
+		case node.HostNodeName == "":
+			return "Its runtime could not start"
+		}
+		return interrupted
+	}
+	container := func(name string) *corev1.ContainerState {
+		for _, status := range pod.Status.ContainerStatuses {
+			if status.Name == name {
+				return &status.State
+			}
+		}
+		return &corev1.ContainerState{}
+	}
+	main, wait := container(mainContainer), container(waitContainer)
+	switch pod.Status.Reason {
+	case "DeadlineExceeded":
+		timedOut := "Timed out after " + clock(step.TimeoutSeconds)
+		switch {
+		case main.Running == nil && main.Terminated == nil:
+			return timedOut + " while starting"
+		case main.Terminated != nil && main.Terminated.ExitCode == 128+int32(syscall.SIGKILL):
+			return fmt.Sprintf("%s; it ignored the stop signal and was killed %s later", timedOut, clock(int(*pod.Spec.TerminationGracePeriodSeconds)))
+		}
+		return timedOut
+	case InadmissibleReason:
+		return "Can never start: the Organization's step quota cannot admit it"
+	case "":
+	default:
+		return interrupted
+	}
+	if slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.DisruptionTarget && c.Status == corev1.ConditionTrue
+	}) {
+		return interrupted
+	}
+	switch {
+	case main.Terminated == nil:
+		return "Its runtime could not start"
+	case main.Terminated.Reason == "OOMKilled":
+		for _, c := range pod.Spec.Containers {
+			if c.Name == mainContainer {
+				return fmt.Sprintf("Ran out of memory (limit %s)", c.Resources.Limits.Memory())
+			}
+		}
+		return "Ran out of memory"
+	case main.Terminated.ExitCode != 0:
+		return exited(int(main.Terminated.ExitCode))
+	}
+	for _, output := range step.Outputs {
+		if wait.Terminated != nil && strings.Contains(wait.Terminated.Message, agentzv1alpha1.StepOutputsDir+"/"+output.Name+" ") {
+			return "Did not write its declared output " + output.Name
+		}
+	}
+	return "Could not save its outputs"
+}
+
+// clock writes a duration as the web does: 45s, 1m 30s, 2h 5m.
+func clock(seconds int) string {
+	switch h, m := seconds/3600, seconds/60%60; {
+	case h > 0:
+		return fmt.Sprintf("%dh %dm", h, m)
+	case m > 0:
+		return fmt.Sprintf("%dm %ds", m, seconds%60)
+	}
+	return fmt.Sprintf("%ds", seconds)
 }
 
 // queued distinguishes a pod Kueue has not admitted yet from one that holds
@@ -235,7 +329,7 @@ func queued(step *gatewayapi.RunStep, pod *corev1.Pod, position map[types.UID]in
 		}
 	}
 	step.Status = gatewayapi.StepStatusQueued
-	step.Reason = new("waiting for quota")
+	step.Reason = new("Waiting for capacity")
 	if pod != nil {
 		if p, ok := position[pod.UID]; ok {
 			step.QueuePosition = &p

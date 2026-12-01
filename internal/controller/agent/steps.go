@@ -165,8 +165,9 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 				Value:    string(kind),
 				Effect:   corev1.TaintEffectNoSchedule,
 			}},
-			// The pod's deadline starts when it is scheduled, so queue time
-			// never counts; a template timeout or Workflow deadline would.
+			// The pod's deadline starts when its node starts it, so queue
+			// time never counts, but start-up does; a template timeout or
+			// Workflow deadline would count queue time too.
 			ActiveDeadlineSeconds: &timeout,
 			// Non-root is enforced per container: Argo's executor image runs as root.
 			SecurityContext: &corev1.PodSecurityContext{

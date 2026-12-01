@@ -199,8 +199,9 @@ func TestInadmissibleStepFails(t *testing.T) {
 	for _, pod := range h.pods() {
 		switch pod.Name {
 		case key.Name + "-script-big":
-			if pod.Status.Phase != corev1.PodFailed || pod.Status.Message != "this step can never be admitted: insufficient quota for cpu in flavor agentz-step, request > maximum capacity" {
-				t.Fatalf("inadmissible pod = %s %q", pod.Status.Phase, pod.Status.Message)
+			if pod.Status.Phase != corev1.PodFailed || pod.Status.Reason != steps.InadmissibleReason ||
+				pod.Status.Message != "this step can never be admitted: insufficient quota for cpu in flavor agentz-step, request > maximum capacity" {
+				t.Fatalf("inadmissible pod = %s %s %q", pod.Status.Phase, pod.Status.Reason, pod.Status.Message)
 			}
 		default:
 			if pod.Status.Phase != corev1.PodPending {

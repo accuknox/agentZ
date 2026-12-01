@@ -9809,7 +9809,7 @@ components:
           $ref: '#/components/schemas/StepStatus'
         reason:
           type: string
-          description: Why the step is queued, failed or canceled.
+          description: Why the step is queued, failed or canceled, or why a succeeded step shows no result.
         queue_position:
           type: integer
           minimum: 1
@@ -9824,7 +9824,7 @@ components:
             $ref: '#/components/schemas/StepOutput'
         result:
           type: string
-          description: Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB. A sub-agent's result is its final answer.
+          description: Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB; a larger result is not shown and the reason says so. A sub-agent's result is its final answer.
         model:
           type: string
           description: The model a sub-agent step runs.

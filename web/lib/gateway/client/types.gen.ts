@@ -1436,7 +1436,7 @@ export type RunStep = {
   kind: StepKind
   status: StepStatus
   /**
-   * Why the step is queued, failed or canceled.
+   * Why the step is queued, failed or canceled, or why a succeeded step shows no result.
    */
   reason?: string
   /**
@@ -1446,7 +1446,7 @@ export type RunStep = {
   depends_on: Array<StepName>
   outputs: Array<StepOutput>
   /**
-   * Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB. A sub-agent's result is its final answer.
+   * Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB; a larger result is not shown and the reason says so. A sub-agent's result is its final answer.
    */
   result?: string
   /**

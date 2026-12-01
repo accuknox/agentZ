@@ -170,7 +170,7 @@ func (r *BatchReconciler) failInadmissible(ctx context.Context, wf *wfv1.Workflo
 		}
 		patch := client.MergeFrom(pod.DeepCopy())
 		pod.Status.Phase = corev1.PodFailed
-		pod.Status.Reason = "Inadmissible"
+		pod.Status.Reason = steps.InadmissibleReason
 		pod.Status.Message = "this step can never be admitted: " + reason
 		if err := r.Status().Patch(ctx, pod, patch); client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("fail inadmissible pod %s: %w", pod.Name, err)

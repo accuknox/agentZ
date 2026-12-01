@@ -646,7 +646,7 @@ function StepOverview({
 
   return (
     <TabsContent value="overview" className={panel}>
-      {step.reason && (step.status === "Failed" || step.status === "Canceled") ? (
+      {step.reason && step.status !== "Queued" ? (
         <p
           className={cn(
             "text-pretty whitespace-pre-line",

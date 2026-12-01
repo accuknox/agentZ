@@ -43,7 +43,7 @@ test("renders each step's status, queue position, sub-agent usage, outputs and r
         name: "b",
         node_name: "collect",
         status: "Queued",
-        reason: "waiting for quota",
+        reason: "Waiting for capacity",
         queue_position: 3,
       },
       {
@@ -52,7 +52,7 @@ test("renders each step's status, queue position, sub-agent usage, outputs and r
         name: "c",
         node_name: "report",
         status: "Failed",
-        reason: "Pod was active on the node longer than the specified deadline",
+        reason: "Timed out after 1m 30s",
         depends_on: ["a", "b"],
       },
       {
@@ -76,8 +76,8 @@ test("renders each step's status, queue position, sub-agent usage, outputs and r
       "- steps-1.a [Succeeded] node collect, exit code 0",
       "  outputs: report (file), pages (directory)",
       '  result: {"sources":3}',
-      "- steps-1.b [Queued] node collect: waiting for quota, queue position 3",
-      "- steps-1.c [Failed] node report: Pod was active on the node longer than the specified deadline",
+      "- steps-1.b [Queued] node collect: Waiting for capacity, queue position 3",
+      "- steps-1.c [Failed] node report: Timed out after 1m 30s",
       "- steps-1.d [Succeeded] node report",
       "  sub-agent: model pool/fast, 1234 tokens",
       "  outputs: transcript (file)",
@@ -108,7 +108,7 @@ test("says which waited-for steps are still running", () => {
           name: "b",
           node_name: "collect",
           status: "Failed",
-          reason: "exit 1",
+          reason: "Exited with code 1; see its log",
           result: '{"done":2}',
         },
         { ...base, id: "steps-1.c", name: "c", node_name: "collect", status: "Running" },
@@ -118,7 +118,7 @@ test("says which waited-for steps are still running", () => {
     [
       "Still running: 1 of 3 steps. Wait again, or end your turn and a <step-results> message will report them when they finish.",
       "- steps-1.a [Succeeded] node collect, exit code 0",
-      "- steps-1.b [Failed] node collect: exit 1 (also reported in a <step-results> message)",
+      "- steps-1.b [Failed] node collect: Exited with code 1; see its log (also reported in a <step-results> message)",
       '  result: {"done":2}',
       "- steps-1.c [Running] node collect",
     ].join("\n")
@@ -148,7 +148,7 @@ test("shows cancellation and redo lineage", () => {
         name: "a",
         node_name: "collect",
         status: "Canceled",
-        reason: "its batch was canceled",
+        reason: "Its batch was canceled",
         retried_by: ["steps-2.a"],
       },
       {
@@ -166,14 +166,14 @@ test("shows cancellation and redo lineage", () => {
     renderSteps(response),
     [
       "Batch steps-1 (batch_key fetch): fetch",
-      "- steps-1.a [Canceled] node collect: its batch was canceled, retried by steps-2.a",
+      "- steps-1.a [Canceled] node collect: Its batch was canceled, retried by steps-2.a",
       "Batch steps-2 (batch_key redo): redo a",
       "- steps-2.a [Running] node collect: retry of steps-1.a",
     ].join("\n")
   )
 })
 
-test("reports a cancelled batch only once it is cleaned up", () => {
+test("reports a canceled batch only once it is cleaned up", () => {
   const response = { batch_id: "steps-1", steps: ["steps-1.b", "steps-1.c"] }
   assert.equal(
     renderCancel(response, true),

@@ -706,8 +706,10 @@ func packageRuntime(image string, pullPolicy corev1.PullPolicy, agentInitImage s
 			"-lc",
 			// Seed the runtime store with the agent image's own closures
 			// before the runtime init links prepared package closures into
-			// the same namespace.
-			"cp -a /nix/store/. " + nixRuntimeStageMount + "/",
+			// the same namespace. The shell runs as PID 1, which ignores
+			// SIGTERM without a trap: a step timing out while starting would
+			// otherwise hold its pod for the whole grace period.
+			"trap 'exit 143' TERM; cp -a /nix/store/. " + nixRuntimeStageMount + "/ & wait $!",
 		},
 		SecurityContext: &corev1.SecurityContext{
 			AllowPrivilegeEscalation: new(false),

@@ -614,9 +614,9 @@ func TestStatus(t *testing.T) {
 			name: "not started",
 			wf:   compiled,
 			want: map[string]view{
-				"a": {status: gatewayapi.StepStatusQueued, reason: "waiting to start"},
-				"b": {status: gatewayapi.StepStatusQueued, reason: "waiting to start"},
-				"c": {status: gatewayapi.StepStatusQueued, reason: "waiting for a, b"},
+				"a": {status: gatewayapi.StepStatusQueued, reason: "Waiting to start"},
+				"b": {status: gatewayapi.StepStatusQueued, reason: "Waiting to start"},
+				"c": {status: gatewayapi.StepStatusQueued, reason: "Waiting for a, b"},
 			},
 		},
 		{
@@ -636,8 +636,8 @@ func TestStatus(t *testing.T) {
 			pending: []visibility.PendingWorkload{pending(2, "pod-b"), pending(0, "someone-else")},
 			want: map[string]view{
 				"a": {status: gatewayapi.StepStatusRunning, started: true},
-				"b": {status: gatewayapi.StepStatusQueued, reason: "waiting for quota", position: 3},
-				"c": {status: gatewayapi.StepStatusQueued, reason: "waiting for a, b"},
+				"b": {status: gatewayapi.StepStatusQueued, reason: "Waiting for capacity", position: 3},
+				"c": {status: gatewayapi.StepStatusQueued, reason: "Waiting for a, b"},
 			},
 		},
 		{
@@ -647,8 +647,9 @@ func TestStatus(t *testing.T) {
 				a := node(wf, "a", wfv1.NodeSucceeded, "")
 				a.FinishedAt = finished
 				a.Outputs = &wfv1.Outputs{ExitCode: new("0")}
-				b := node(wf, "b", wfv1.NodeFailed, "Pod was active on the node longer than the specified deadline")
+				b := node(wf, "b", wfv1.NodeFailed, "main: Error (exit code 1)")
 				b.FinishedAt = finished
+				b.Outputs = &wfv1.Outputs{ExitCode: new("1")}
 				c := node(wf, "c", wfv1.NodeOmitted, "omitted: depends condition not met")
 				wf.Status.Nodes = wfv1.Nodes{a.ID: a, b.ID: b, c.ID: c}
 				wf.Status.Phase = wfv1.WorkflowFailed
@@ -656,8 +657,8 @@ func TestStatus(t *testing.T) {
 			},
 			want: map[string]view{
 				"a": {status: gatewayapi.StepStatusSucceeded, exit: "0"},
-				"b": {status: gatewayapi.StepStatusFailed, reason: "Pod was active on the node longer than the specified deadline"},
-				"c": {status: gatewayapi.StepStatusFailed, reason: "a dependency did not succeed"},
+				"b": {status: gatewayapi.StepStatusFailed, reason: "Exited with code 1; see its log", exit: "1"},
+				"c": {status: gatewayapi.StepStatusFailed, reason: "A dependency did not succeed"},
 			},
 		},
 		{
@@ -665,8 +666,9 @@ func TestStatus(t *testing.T) {
 			wf: func() *wfv1.Workflow {
 				wf := compiled()
 				wf.Annotations["agentz.accuknox.com/cancel-requested-at"] = "2026-11-30T12:03:00Z"
-				a := node(wf, "a", wfv1.NodeFailed, "exit code 1")
+				a := node(wf, "a", wfv1.NodeFailed, "main: Error (exit code 1)")
 				a.FinishedAt = finished
+				a.Outputs = &wfv1.Outputs{ExitCode: new("1")}
 				b := node(wf, "b", wfv1.NodeFailed, "workflow shutdown with strategy:  Stop")
 				b.FinishedAt = metav1.Date(2026, 11, 30, 12, 3, 5, 0, time.UTC)
 				wf.Status.Nodes = wfv1.Nodes{a.ID: a, b.ID: b}
@@ -676,9 +678,9 @@ func TestStatus(t *testing.T) {
 				return []corev1.Pod{pod(wf, "b", "pod-b", false)}
 			},
 			want: map[string]view{
-				"a": {status: gatewayapi.StepStatusFailed, reason: "exit code 1"},
-				"b": {status: gatewayapi.StepStatusRunning, reason: "its batch is being canceled", started: true},
-				"c": {status: gatewayapi.StepStatusQueued, reason: "its batch is being canceled"},
+				"a": {status: gatewayapi.StepStatusFailed, reason: "Exited with code 1; see its log", exit: "1"},
+				"b": {status: gatewayapi.StepStatusRunning, reason: "Its batch is being canceled", started: true},
+				"c": {status: gatewayapi.StepStatusQueued, reason: "Its batch is being canceled"},
 			},
 		},
 		{
@@ -699,8 +701,8 @@ func TestStatus(t *testing.T) {
 			pending: []visibility.PendingWorkload{pending(0, "pod-b")},
 			want: map[string]view{
 				"a": {status: gatewayapi.StepStatusSucceeded},
-				"b": {status: gatewayapi.StepStatusQueued, reason: "its batch is being canceled"},
-				"c": {status: gatewayapi.StepStatusQueued, reason: "its batch is being canceled"},
+				"b": {status: gatewayapi.StepStatusQueued, reason: "Its batch is being canceled"},
+				"c": {status: gatewayapi.StepStatusQueued, reason: "Its batch is being canceled"},
 			},
 		},
 		{
@@ -709,17 +711,18 @@ func TestStatus(t *testing.T) {
 				wf := compiled()
 				wf.Annotations["agentz.accuknox.com/cancel-requested-at"] = "2026-11-30T12:03:00Z"
 				wf.Annotations["agentz.accuknox.com/canceled-at"] = "2026-11-30T12:03:10Z"
-				a := node(wf, "a", wfv1.NodeFailed, "exit code 1")
+				a := node(wf, "a", wfv1.NodeFailed, "main: Error (exit code 1)")
 				a.FinishedAt = finished
+				a.Outputs = &wfv1.Outputs{ExitCode: new("1")}
 				b := node(wf, "b", wfv1.NodeFailed, "workflow shutdown with strategy:  Stop")
 				b.FinishedAt = metav1.Date(2026, 11, 30, 12, 3, 5, 0, time.UTC)
 				wf.Status.Nodes = wfv1.Nodes{a.ID: a, b.ID: b}
 				return wf
 			},
 			want: map[string]view{
-				"a": {status: gatewayapi.StepStatusFailed, reason: "exit code 1"},
-				"b": {status: gatewayapi.StepStatusCanceled, reason: "its batch was canceled"},
-				"c": {status: gatewayapi.StepStatusCanceled, reason: "its batch was canceled"},
+				"a": {status: gatewayapi.StepStatusFailed, reason: "Exited with code 1; see its log", exit: "1"},
+				"b": {status: gatewayapi.StepStatusCanceled, reason: "Its batch was canceled"},
+				"c": {status: gatewayapi.StepStatusCanceled, reason: "Its batch was canceled"},
 			},
 		},
 		{
@@ -740,8 +743,8 @@ func TestStatus(t *testing.T) {
 			pending: []visibility.PendingWorkload{pending(0, "pod-b")},
 			want: map[string]view{
 				"a": {status: gatewayapi.StepStatusSucceeded},
-				"b": {status: gatewayapi.StepStatusCanceled, reason: "its batch was canceled"},
-				"c": {status: gatewayapi.StepStatusCanceled, reason: "its batch was canceled"},
+				"b": {status: gatewayapi.StepStatusCanceled, reason: "Its batch was canceled"},
+				"c": {status: gatewayapi.StepStatusCanceled, reason: "Its batch was canceled"},
 			},
 		},
 		{
@@ -753,9 +756,9 @@ func TestStatus(t *testing.T) {
 				return wf
 			},
 			want: map[string]view{
-				"a": {status: gatewayapi.StepStatusFailed, reason: `workflowtemplates.argoproj.io "helper-steps" not found`},
-				"b": {status: gatewayapi.StepStatusFailed, reason: `workflowtemplates.argoproj.io "helper-steps" not found`},
-				"c": {status: gatewayapi.StepStatusFailed, reason: `workflowtemplates.argoproj.io "helper-steps" not found`},
+				"a": {status: gatewayapi.StepStatusFailed, reason: "Its batch ended before it started"},
+				"b": {status: gatewayapi.StepStatusFailed, reason: "Its batch ended before it started"},
+				"c": {status: gatewayapi.StepStatusFailed, reason: "Its batch ended before it started"},
 			},
 		},
 	}
@@ -810,14 +813,15 @@ func TestStatusFiles(t *testing.T) {
 		wf.Status.Nodes[id] = node
 	}
 	result("a", `{"count":3}`)
-	result("b", strings.Repeat("x", 64<<10+1))
+	result("b", strings.Repeat("x", 70000))
 
 	got := status(t, []wfv1.Workflow{*wf}, nil, nil).Steps
 	if !slices.Equal(got[0].Outputs, declared) || got[0].Result == nil || *got[0].Result != `{"count":3}` {
 		t.Fatalf("a = outputs %v result %v", got[0].Outputs, got[0].Result)
 	}
-	if got[1].Outputs == nil || len(got[1].Outputs) != 0 || got[1].Result != nil {
-		t.Fatalf("b = outputs %#v result %v, want none and an oversized result dropped", got[1].Outputs, got[1].Result)
+	const tooLarge = "Result not shown: 68.4 KiB is over the 64 KiB limit; write large output to a declared output file"
+	if got[1].Outputs == nil || len(got[1].Outputs) != 0 || got[1].Result != nil || got[1].Reason == nil || *got[1].Reason != tooLarge {
+		t.Fatalf("b = outputs %#v result %v reason %v, want none, no result and why", got[1].Outputs, got[1].Result, got[1].Reason)
 	}
 }
 
@@ -931,5 +935,135 @@ func TestStatusKeepsStartsOfDeletedPods(t *testing.T) {
 	}
 	if got[1].StartedAt != nil {
 		t.Fatalf("b started at %v, but its pod never started", got[1].StartedAt)
+	}
+}
+
+// TestStatusFailures explains every way a step fails in AgentZ's terms. The
+// pods and Argo nodes are trimmed from real step batches.
+func TestStatusFailures(t *testing.T) {
+	t.Parallel()
+	step := script("a", "collect")
+	step.TimeoutSeconds = new(90)
+	wf := compile(batch(withFiles(step, nil, gatewayapi.StepOutput{Name: "report", Type: gatewayapi.StepOutputTypeFile})))
+	id := stepID(wf, "a")
+	terminated := func(name, reason string, code int32, message string) corev1.ContainerStatus {
+		return corev1.ContainerStatus{Name: name, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code, Reason: reason, Message: message}}}
+	}
+	waiting := func(name, reason string) corev1.ContainerStatus {
+		return corev1.ContainerStatus{Name: name, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}}}
+	}
+	completed := func(name string) corev1.ContainerStatus { return terminated(name, "Completed", 0, "") }
+	pod := func(reason, message string, statuses ...corev1.ContainerStatus) *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"workflows.argoproj.io/node-id": id}},
+			Spec: corev1.PodSpec{TerminationGracePeriodSeconds: new(int64(30)), Containers: []corev1.Container{
+				{Name: "wait"},
+				{Name: "main", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}}},
+			}},
+			Status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: reason, Message: message, ContainerStatuses: statuses},
+		}
+	}
+	tests := []struct {
+		name    string
+		phase   wfv1.NodePhase
+		message string
+		exit    string
+		host    string
+		pod     *corev1.Pod
+		want    string
+	}{
+		{
+			name: "timed out", phase: wfv1.NodeFailed, exit: "143", host: "node-1",
+			message: "Pod was active on the node longer than the specified deadline",
+			pod: pod("DeadlineExceeded", "Pod was active on the node longer than the specified deadline",
+				completed("artifact-plugin-agentz"), terminated("main", "Error", 143, ""), completed("wait")),
+			want: "Timed out after 1m 30s",
+		},
+		{
+			name: "timed out ignoring SIGTERM", phase: wfv1.NodeFailed, exit: "137", host: "node-1",
+			message: "Pod was active on the node longer than the specified deadline",
+			pod: pod("DeadlineExceeded", "Pod was active on the node longer than the specified deadline",
+				completed("artifact-plugin-agentz"), terminated("main", "Error", 137, ""), completed("wait")),
+			want: "Timed out after 1m 30s; it ignored the stop signal and was killed 30s later",
+		},
+		{
+			name: "timed out while starting", phase: wfv1.NodeFailed, host: "node-1",
+			message: "Pod was active on the node longer than the specified deadline",
+			pod: pod("DeadlineExceeded", "Pod was active on the node longer than the specified deadline",
+				waiting("artifact-plugin-agentz", "PodInitializing"), waiting("main", "PodInitializing"), waiting("wait", "PodInitializing")),
+			want: "Timed out after 1m 30s while starting",
+		},
+		{
+			name: "exited non-zero", phase: wfv1.NodeFailed, exit: "3", host: "node-1",
+			message: "main: Error (exit code 3)",
+			pod:     pod("", "", completed("artifact-plugin-agentz"), terminated("main", "Error", 3, ""), completed("wait")),
+			want:    "Exited with code 3; see its log",
+		},
+		{
+			name: "out of memory", phase: wfv1.NodeFailed, exit: "137", host: "node-1",
+			message: "main: OOMKilled (exit code 137)",
+			pod:     pod("", "", completed("artifact-plugin-agentz"), terminated("main", "OOMKilled", 137, ""), completed("wait")),
+			want:    "Ran out of memory (limit 1Gi)",
+		},
+		{
+			name: "declared output never written", phase: wfv1.NodeError, exit: "0", host: "node-1",
+			message: "wait: Error (exit code 64): /agentz/outputs/report no such file or directory; ",
+			pod: pod("", "", completed("artifact-plugin-agentz"), completed("main"),
+				terminated("wait", "Error", 64, "/agentz/outputs/report no such file or directory; ")),
+			want: "Did not write its declared output report",
+		},
+		{
+			name: "outputs not saved", phase: wfv1.NodeError, exit: "0", host: "node-1",
+			message: "wait: Error (exit code 64): failed to save outputs: plugin returned 500",
+			pod: pod("", "", completed("artifact-plugin-agentz"), completed("main"),
+				terminated("wait", "Error", 64, "failed to save outputs: plugin returned 500")),
+			want: "Could not save its outputs",
+		},
+		{
+			name: "runtime never started", phase: wfv1.NodeError, host: "node-1",
+			message: "Pod failed before main container starts due to CreateContainerConfigError: secret \"x\" not found",
+			pod:     pod("", "", waiting("main", "CreateContainerConfigError"), waiting("wait", "PodInitializing")),
+			want:    "Its runtime could not start",
+		},
+		{
+			name: "evicted", phase: wfv1.NodeFailed, host: "node-1",
+			message: "The node was low on resource: memory. Threshold quantity: 100Mi, available: 50Mi.",
+			pod: pod("Evicted", "The node was low on resource: memory. Threshold quantity: 100Mi, available: 50Mi.",
+				terminated("main", "ContainerStatusUnknown", 137, "The container could not be located when the pod was terminated")),
+			want: "Interrupted by the cluster before it finished",
+		},
+		{
+			name: "never admitted", phase: wfv1.NodeFailed,
+			message: "couldn't assign flavors to pod set main: insufficient quota for cpu in flavor agentz-step, request > maximum capacity (24 > 8)",
+			pod: pod(InadmissibleReason, "couldn't assign flavors to pod set main: insufficient quota for cpu in flavor agentz-step, request > maximum capacity (24 > 8)",
+				waiting("main", "PodInitializing")),
+			want: "Can never start: the Organization's step quota cannot admit it",
+		},
+		{name: "pod deleted", phase: wfv1.NodeError, host: "node-1", message: "pod deleted", want: "Interrupted by the cluster before it finished"},
+		{name: "pod deleted after exiting", phase: wfv1.NodeFailed, exit: "2", host: "node-1", message: "main: Error (exit code 2)", want: "Exited with code 2; see its log"},
+		{
+			name: "pod never created", phase: wfv1.NodeError,
+			message: `pods "steps-x-step-a-1" is forbidden: exceeded quota: compute, requested: limits.memory=1Gi`,
+			want:    "Its runtime could not start",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			wf := wf.DeepCopy()
+			node := wfv1.NodeStatus{ID: id, Name: id, Type: wfv1.NodeTypePod, Phase: tt.phase, Message: tt.message, HostNodeName: tt.host}
+			if tt.exit != "" {
+				node.Outputs = &wfv1.Outputs{ExitCode: &tt.exit}
+			}
+			wf.Status.Nodes = wfv1.Nodes{id: node}
+			var pods []corev1.Pod
+			if tt.pod != nil {
+				pods = []corev1.Pod{*tt.pod}
+			}
+			got := status(t, []wfv1.Workflow{*wf}, pods, nil).Steps[0]
+			if got.Status != gatewayapi.StepStatusFailed || got.Reason == nil || *got.Reason != tt.want {
+				t.Fatalf("step = %s %v, want Failed %q", got.Status, got.Reason, tt.want)
+			}
+		})
 	}
 }

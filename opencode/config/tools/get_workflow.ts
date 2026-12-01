@@ -61,6 +61,7 @@ export default {
         agentName,
         workflowName: args.workflow_name,
       },
+      signal: context.signal,
       throwOnError: false,
     })
     if (result.data) {

@@ -7,11 +7,10 @@ import type { Info } from "@opencode/plugin/promise/tool"
 import { z } from "zod"
 
 import {
-  gatewayErrorOutput,
+  gatewayError,
   publishDashboardData,
   zDashboardName,
   zDashboardWidgetName,
-  zError,
   zPublishDashboardDataRequest,
 } from "../lib/gateway"
 import { ask } from "../lib/permission"
@@ -205,23 +204,6 @@ export default (ctx: Plugin.Context) =>
           content: `${result.data.replayed ? "Replayed" : "Accepted"} ${result.data.accepted_records} records for ${args.widget_name} at ${result.data.received_at}.`,
         }
       }
-      const error = zError.safeParse(result.error)
-      if (!error.success) {
-        throw new Error(
-          `Publishing ${recordsToPublish.length} records to ${args.dashboard_name}/${args.widget_name} failed because the gateway returned an invalid error response.`
-        )
-      }
-      await context.progress({
-        title: `Publish ${args.widget_name} failed`,
-        agent_name: agentName,
-        dashboard_name: args.dashboard_name,
-        widget_name: args.widget_name,
-        record_count: recordsToPublish.length,
-        code: error.data.code,
-        errors: error.data.errors ?? [],
-      })
-      throw new Error(
-        `Publishing to ${args.dashboard_name}/${args.widget_name} failed.\n${gatewayErrorOutput(error.data)}`
-      )
+      throw gatewayError(`Publishing to ${args.dashboard_name}/${args.widget_name}`, result.error)
     },
   }) satisfies Info<typeof input>

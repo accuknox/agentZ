@@ -67,7 +67,7 @@ export default (ctx: Plugin.Context) =>
         })
       }
 
-      const schedule = await listWorkflowSchedulesOnce(agentName, args.name)
+      const schedule = await listWorkflowSchedulesOnce(agentName, args.name, context.signal)
       if (!schedule.ok) {
         await context.progress({
           title: "Workflow schedule deletion failed",
@@ -84,6 +84,7 @@ export default (ctx: Plugin.Context) =>
           workflowName: schedule.value.workflow_name,
           scheduleName: args.name,
         },
+        signal: context.signal,
         throwOnError: false,
       })
       if (!result.error) {

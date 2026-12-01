@@ -1,14 +1,9 @@
 import type { SessionRequestMessage } from "@opencode/plugin/promise/session"
 import { z } from "zod"
 
-const actor = z
-  .object({
-    version: z.literal(1),
-    type: z.enum(["user", "api_key", "system"]),
-    id: z.string().min(1),
-    name: z.string().min(1),
-  })
-  .strict()
+import { zMessageActor } from "./gateway"
+
+const actor = z.strictObject(zMessageActor.shape)
 
 /** Prefixes each attributed user message with a trusted marker naming its sender. */
 export function attribute(messages: SessionRequestMessage[]) {

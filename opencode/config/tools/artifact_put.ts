@@ -5,13 +5,11 @@ import type { Plugin } from "@opencode/plugin"
 import type { Info } from "@opencode/plugin/promise/tool"
 import { z } from "zod"
 
-import { createArtifactUpload, gatewayErrorOutput, zError, zStepFileName } from "../lib/gateway"
+import { createArtifactUpload, gatewayError, zStepFileName } from "../lib/gateway"
 import { ask } from "../lib/permission"
-import { workflowAgentName } from "../lib/workflow"
+import { runRequest } from "../lib/workflow"
 
 const input = z.object({
-  workflow_name: z.string().min(1).max(32).describe("Workflow that owns this run."),
-  workflowrun_name: z.string().min(1).max(253).describe("WorkflowRun to upload the file to."),
   path: z
     .string()
     .min(1)
@@ -30,13 +28,8 @@ export default (ctx: Plugin.Context) =>
       'Upload a local file straight to this workflow run\'s storage so steps can read it: give a step the input {"name": ..., "from": {"upload": <name>}}.',
     input,
     options: { codemode: false },
-    async execute({ workflow_name, workflowrun_name, path, name }, context) {
-      const agentName = workflowAgentName()
-      if (!agentName) {
-        throw new Error(
-          "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before using artifact_put."
-        )
-      }
+    async execute({ path, name }, context) {
+      const run = await runRequest(ctx, context)
       const source = resolve(ctx.location.directory, path)
       await ask(ctx, context, {
         action: "read",
@@ -46,19 +39,14 @@ export default (ctx: Plugin.Context) =>
       if (!file?.isFile()) {
         throw new Error(`${path} is not a file. Archive a directory before uploading it.`)
       }
-      await context.progress({ title: `Upload ${name}`, workflowrun_name })
+      await context.progress({ title: `Upload ${name}`, workflowrun_name: run.path.runName })
       const result = await createArtifactUpload({
-        path: { agentName, workflowName: workflow_name, runName: workflowrun_name },
+        ...run,
         body: { name, size: file.size },
         throwOnError: false,
       })
       if (!result.data) {
-        const error = zError.safeParse(result.error)
-        throw new Error(
-          error.success
-            ? `Uploading failed.\n${gatewayErrorOutput(error.data)}`
-            : "Uploading failed because the gateway returned an invalid error response."
-        )
+        throw gatewayError("Uploading", result.error)
       }
       // A file Blob streams from disk and sends the exact Content-Length the URL is signed for.
       const response = await fetch(result.data.url, {

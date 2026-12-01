@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 
 import { client } from "./client/client.gen"
-import type { Error as GatewayError } from "./client/types.gen"
+import { zError } from "./client/zod.gen"
 
 const gatewayUrl = process.env.AGENTZ_GATEWAY_URL?.trim()
 const gatewayBaseUrl = gatewayUrl ? gatewayUrl.replace(/\/+$/, "") : "http://localhost:8090"
@@ -19,15 +19,21 @@ client.setConfig({
   baseUrl: gatewayBaseUrl,
 })
 
-export function gatewayErrorOutput(error: GatewayError): string {
-  const lines = [`${error.code}: ${error.message}`]
-  for (const field of error.errors ?? []) {
+/** The Error a tool throws when the gateway rejects its call. */
+export function gatewayError(action: string, response: unknown) {
+  const error = zError.safeParse(response)
+  if (!error.success) {
+    return new Error(`${action} failed because the gateway returned an invalid error response.`)
+  }
+  const { code, message, errors, details } = error.data
+  const lines = [`${action} failed.`, `${code}: ${message}`]
+  for (const field of errors ?? []) {
     lines.push(`${field.field}: ${field.message}`)
   }
-  if (error.details !== undefined) {
-    lines.push(`details: ${JSON.stringify(error.details)}`)
+  if (details !== undefined) {
+    lines.push(`details: ${JSON.stringify(details)}`)
   }
-  return lines.join("\n")
+  return new Error(lines.join("\n"))
 }
 
 export {
@@ -69,10 +75,18 @@ export {
 export {
   zArtifactRef,
   zCreateDashboardRequest,
+  zCreateWorkflowRequest,
   zDashboardName,
   zDashboardWidgetName,
   zError,
+  zMessageActor,
   zPublishDashboardDataRequest,
+  zStepBatchId,
   zStepFileName,
+  zStepId,
   zSubmitStepsRequest,
+  zWorkflowName,
+  zWorkflowNodeName,
+  zWorkflowRunName,
+  zWorkflowRunNodePatchPhase,
 } from "./client/zod.gen"

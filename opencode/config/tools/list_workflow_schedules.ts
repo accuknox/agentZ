@@ -46,6 +46,7 @@ export default {
           agentName,
         },
         query: pageToken ? { page_token: pageToken, limit: 200 } : { limit: 200 },
+        signal: context.signal,
         throwOnError: false,
       })
       if (result.data) {

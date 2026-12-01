@@ -84,7 +84,8 @@ export default {
       agentName,
       args.workflow_name,
       args.inputs,
-      args.arbitrary_json
+      args.arbitrary_json,
+      context.signal
     )
     if (resolved.error) {
       await context.progress({
@@ -127,6 +128,7 @@ export default {
         scheduleName: args.name,
       },
       body,
+      signal: context.signal,
       throwOnError: false,
     })
     if (result.data) {

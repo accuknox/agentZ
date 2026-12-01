@@ -24,13 +24,15 @@ export async function resolveWorkflowScheduleInputs(
   agentName: string,
   workflowName: string,
   inputs: Record<string, unknown> | undefined,
-  arbitraryJSON: string | undefined
+  arbitraryJSON: string | undefined,
+  signal: AbortSignal
 ) {
   const workflow = await getWorkflow({
     path: {
       agentName,
       workflowName,
     },
+    signal,
     throwOnError: false,
   })
   if (!workflow.data) {
@@ -151,7 +153,11 @@ export function formatScheduleRequestValidationError(
   )
 }
 
-export async function listWorkflowSchedulesOnce(agentName: string, scheduleName: string) {
+export async function listWorkflowSchedulesOnce(
+  agentName: string,
+  scheduleName: string,
+  signal: AbortSignal
+) {
   const result = await listAgentWorkflowSchedules({
     path: {
       agentName,
@@ -159,6 +165,7 @@ export async function listWorkflowSchedulesOnce(agentName: string, scheduleName:
     query: {
       limit: 200,
     },
+    signal,
     throwOnError: false,
   })
   if (!result.data) {

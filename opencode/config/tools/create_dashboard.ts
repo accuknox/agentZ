@@ -1,11 +1,6 @@
 import type { Info } from "@opencode/plugin/promise/tool"
 
-import {
-  createDashboard,
-  gatewayErrorOutput,
-  zCreateDashboardRequest,
-  zError,
-} from "../lib/gateway"
+import { createDashboard, gatewayError, zCreateDashboardRequest } from "../lib/gateway"
 
 const input = zCreateDashboardRequest
 
@@ -30,6 +25,7 @@ export default {
     const result = await createDashboard({
       path: { agentName },
       body,
+      signal: context.signal,
       throwOnError: false,
     })
     if (result.data) {
@@ -38,21 +34,6 @@ export default {
         .join(", ")
       return { content: `Created dashboard ${result.data.name}. Data revisions: ${revisions}.` }
     }
-    const error = zError.safeParse(result.error)
-    if (!error.success) {
-      throw new Error(
-        `Creating dashboard ${body.name} for agent ${agentName} failed because the gateway returned an invalid error response.`
-      )
-    }
-    await context.progress({
-      title: `Create dashboard ${body.name} failed`,
-      agent_name: agentName,
-      dashboard_name: body.name,
-      code: error.data.code,
-      errors: error.data.errors ?? [],
-    })
-    throw new Error(
-      `Creating dashboard ${body.name} for agent ${agentName} failed.\n${gatewayErrorOutput(error.data)}`
-    )
+    throw gatewayError(`Creating dashboard ${body.name} for agent ${agentName}`, result.error)
   },
 } satisfies Info<typeof input>

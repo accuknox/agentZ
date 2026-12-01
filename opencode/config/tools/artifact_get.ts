@@ -4,14 +4,12 @@ import type { Plugin } from "@opencode/plugin"
 import type { Info } from "@opencode/plugin/promise/tool"
 import { z } from "zod"
 
-import { createArtifactDownload, gatewayErrorOutput, zArtifactRef, zError } from "../lib/gateway"
+import { createArtifactDownload, gatewayError, zArtifactRef } from "../lib/gateway"
 import { ask } from "../lib/permission"
-import { workflowAgentName } from "../lib/workflow"
+import { runRequest } from "../lib/workflow"
 
 const input = z
   .object({
-    workflow_name: z.string().min(1).max(32).describe("Workflow that owns this run."),
-    workflowrun_name: z.string().min(1).max(253).describe("WorkflowRun the file belongs to."),
     path: z
       .string()
       .min(1)
@@ -28,31 +26,17 @@ export default (ctx: Plugin.Context) =>
     ].join(" "),
     input,
     options: { codemode: false },
-    async execute({ workflow_name, workflowrun_name, path, ...ref }, context) {
-      const agentName = workflowAgentName()
-      if (!agentName) {
-        throw new Error(
-          "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before using artifact_get."
-        )
-      }
+    async execute({ path, ...ref }, context) {
+      const run = await runRequest(ctx, context)
       const target = resolve(ctx.location.directory, path)
       await ask(ctx, context, {
         action: "edit",
         resources: [relative(ctx.location.project.directory, target)],
       })
-      await context.progress({ title: `Download to ${path}`, workflowrun_name })
-      const result = await createArtifactDownload({
-        path: { agentName, workflowName: workflow_name, runName: workflowrun_name },
-        body: ref,
-        throwOnError: false,
-      })
+      await context.progress({ title: `Download to ${path}`, workflowrun_name: run.path.runName })
+      const result = await createArtifactDownload({ ...run, body: ref, throwOnError: false })
       if (!result.data) {
-        const error = zError.safeParse(result.error)
-        throw new Error(
-          error.success
-            ? `Downloading failed.\n${gatewayErrorOutput(error.data)}`
-            : "Downloading failed because the gateway returned an invalid error response."
-        )
+        throw gatewayError("Downloading", result.error)
       }
       const response = await fetch(result.data.url, { signal: context.signal })
       if (!response.ok || !response.body) {

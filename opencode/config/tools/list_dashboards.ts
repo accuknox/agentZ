@@ -1,12 +1,7 @@
 import type { Info } from "@opencode/plugin/promise/tool"
 import { z } from "zod"
 
-import {
-  gatewayErrorOutput,
-  listAgentDashboards,
-  type DashboardSummary,
-  zError,
-} from "../lib/gateway"
+import { gatewayError, listAgentDashboards, type DashboardSummary } from "../lib/gateway"
 
 const input = z.object({})
 
@@ -30,24 +25,11 @@ export default {
       const result = await listAgentDashboards({
         path: { agentName },
         query: pageToken ? { page_token: pageToken } : undefined,
+        signal: context.signal,
         throwOnError: false,
       })
       if (!result.data) {
-        const error = zError.safeParse(result.error)
-        if (!error.success) {
-          throw new Error(
-            `Listing dashboards for agent ${agentName} failed because the gateway returned an invalid error response.`
-          )
-        }
-        await context.progress({
-          title: "List dashboards failed",
-          agent_name: agentName,
-          code: error.data.code,
-          errors: error.data.errors ?? [],
-        })
-        throw new Error(
-          `Listing dashboards for agent ${agentName} failed.\n${gatewayErrorOutput(error.data)}`
-        )
+        throw gatewayError(`Listing dashboards for agent ${agentName}`, result.error)
       }
       dashboards.push(...result.data.dashboards)
       pageToken = result.data.next_page_token || undefined

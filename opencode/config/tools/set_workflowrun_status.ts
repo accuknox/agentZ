@@ -2,11 +2,13 @@ import type { Info } from "@opencode/plugin/promise/tool"
 import { z } from "zod"
 
 import {
+  gatewayError,
   patchWorkflowRunNodeStatus,
   patchWorkflowRunStatus,
-  type PatchWorkflowRunNodeStatusRequest,
-  type PatchWorkflowRunStatusRequest,
-  zError,
+  zWorkflowName,
+  zWorkflowNodeName,
+  zWorkflowRunName,
+  zWorkflowRunNodePatchPhase,
 } from "../lib/gateway"
 import { workflowAgentName } from "../lib/workflow"
 
@@ -16,21 +18,14 @@ const input = z.object({
     .describe(
       "Use node before and after each node. Use run exactly once when the whole workflow finishes."
     ),
-  workflow_name: z
-    .string()
-    .min(1)
-    .max(32)
-    .describe("Workflow resource name that owns this workflow run."),
-  workflowrun_name: z.string().min(1).max(253).describe("WorkflowRun resource name to update."),
-  node_name: z
-    .string()
-    .min(1)
-    .max(64)
+  workflow_name: zWorkflowName.describe("Workflow resource name that owns this workflow run."),
+  workflowrun_name: zWorkflowRunName.describe("WorkflowRun resource name to update."),
+  node_name: zWorkflowNodeName
     .optional()
     .describe("Workflow node name. Required when mode is node."),
-  phase: z
-    .enum(["Running", "Succeeded", "Failed", "Skipped"])
-    .describe("Node phase for mode node. Terminal WorkflowRun phase for mode run."),
+  phase: zWorkflowRunNodePatchPhase.describe(
+    "Node phase for mode node. Terminal WorkflowRun phase for mode run."
+  ),
   message: z.string().max(4096).optional().describe("Optional terminal summary or failure reason."),
 })
 
@@ -45,105 +40,56 @@ export default {
   ].join(" "),
   input,
   options: { codemode: false },
-  async execute(args, context) {
+  async execute({ mode, workflow_name, workflowrun_name, node_name, phase, message }, context) {
     const agentName = workflowAgentName()
     if (!agentName) {
-      return {
-        content:
-          "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before using set_workflowrun_status.",
-      }
+      throw new Error(
+        "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before using set_workflowrun_status."
+      )
     }
 
     await context.progress({
-      title:
-        args.mode === "node"
-          ? `Set workflow node ${args.phase.toLowerCase()}`
-          : `Set workflow run ${args.phase.toLowerCase()}`,
+      title: `Set workflow ${mode === "node" ? "node" : "run"} ${phase.toLowerCase()}`,
       agent_name: agentName,
-      workflow_name: args.workflow_name,
-      workflowrun_name: args.workflowrun_name,
+      workflow_name,
+      workflowrun_name,
       // Progress metadata must be JSON. An undefined value fails the whole call.
-      node_name: args.node_name ?? null,
-      mode: args.mode,
-      phase: args.phase,
+      node_name: node_name ?? null,
+      mode,
+      phase,
     })
 
-    try {
-      if (args.mode === "node") {
-        if (!args.node_name) {
-          return {
-            content:
-              "workflow run node status update failed: node_name is required when mode is node",
-          }
-        }
-
-        const body = {
-          phase: args.phase,
-          message: args.message,
-        } satisfies PatchWorkflowRunNodeStatusRequest
-        const result = await patchWorkflowRunNodeStatus({
-          path: {
-            agentName,
-            workflowName: args.workflow_name,
-            runName: args.workflowrun_name,
-            nodeName: args.node_name,
-          },
-          body,
-          throwOnError: false,
-        })
-        if (!result.error) {
-          return {
-            content:
-              `workflow run ${args.workflowrun_name} node ${args.node_name} ` +
-              `marked ${args.phase.toLowerCase()}`,
-          }
-        }
-
-        const error = zError.safeParse(result.error)
-        if (error.success) {
-          return {
-            content: `workflow run node status update failed: ${error.data.code}: ${error.data.message}`,
-          }
-        }
-
-        return { content: "workflow run node status update failed: unexpected gateway error" }
+    const path = { agentName, workflowName: workflow_name, runName: workflowrun_name }
+    if (mode === "node") {
+      if (!node_name) {
+        throw new Error("node_name is required when mode is node.")
       }
-
-      if (args.phase !== "Succeeded" && args.phase !== "Failed") {
-        return {
-          content: 'workflow run status update failed: mode "run" only permits Succeeded or Failed',
-        }
-      }
-
-      const body = {
-        phase: args.phase,
-        message: args.message,
-      } satisfies PatchWorkflowRunStatusRequest
-      const result = await patchWorkflowRunStatus({
-        path: {
-          agentName,
-          workflowName: args.workflow_name,
-          runName: args.workflowrun_name,
-        },
-        body,
+      const result = await patchWorkflowRunNodeStatus({
+        path: { ...path, nodeName: node_name },
+        body: { phase, message },
+        signal: context.signal,
         throwOnError: false,
       })
-      if (!result.error) {
-        return {
-          content: `workflow run ${args.workflowrun_name} marked ${args.phase.toLowerCase()}`,
-        }
+      if (result.error) {
+        throw gatewayError("Updating the workflow run node status", result.error)
       }
-
-      const error = zError.safeParse(result.error)
-      if (error.success) {
-        return {
-          content: `workflow run status update failed: ${error.data.code}: ${error.data.message}`,
-        }
+      return {
+        content: `workflow run ${workflowrun_name} node ${node_name} marked ${phase.toLowerCase()}`,
       }
-
-      return { content: "workflow run status update failed: unexpected gateway error" }
-    } catch {
-      return { content: "workflow run status update failed: gateway client request failed" }
     }
+
+    if (phase !== "Succeeded" && phase !== "Failed") {
+      throw new Error('mode "run" only permits Succeeded or Failed.')
+    }
+    const result = await patchWorkflowRunStatus({
+      path,
+      body: { phase, message },
+      signal: context.signal,
+      throwOnError: false,
+    })
+    if (result.error) {
+      throw gatewayError("Updating the workflow run status", result.error)
+    }
+    return { content: `workflow run ${workflowrun_name} marked ${phase.toLowerCase()}` }
   },
 } satisfies Info<typeof input>

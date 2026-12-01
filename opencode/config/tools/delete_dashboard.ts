@@ -2,7 +2,7 @@ import type { Plugin } from "@opencode/plugin"
 import type { Info } from "@opencode/plugin/promise/tool"
 import { z } from "zod"
 
-import { deleteDashboard, gatewayErrorOutput, zDashboardName, zError } from "../lib/gateway"
+import { deleteDashboard, gatewayError, zDashboardName } from "../lib/gateway"
 import { ask } from "../lib/permission"
 
 const input = z.object({ dashboard_name: zDashboardName })
@@ -29,24 +29,13 @@ export default (ctx: Plugin.Context) =>
       })
       const result = await deleteDashboard({
         path: { agentName, dashboardName: args.dashboard_name },
+        signal: context.signal,
         throwOnError: false,
       })
       if (!result.error) return { content: `Deleted dashboard ${args.dashboard_name}.` }
-      const error = zError.safeParse(result.error)
-      if (!error.success) {
-        throw new Error(
-          `Deleting dashboard ${args.dashboard_name} for agent ${agentName} failed because the gateway returned an invalid error response.`
-        )
-      }
-      await context.progress({
-        title: `Delete dashboard ${args.dashboard_name} failed`,
-        agent_name: agentName,
-        dashboard_name: args.dashboard_name,
-        code: error.data.code,
-        errors: error.data.errors ?? [],
-      })
-      throw new Error(
-        `Deleting dashboard ${args.dashboard_name} for agent ${agentName} failed.\n${gatewayErrorOutput(error.data)}`
+      throw gatewayError(
+        `Deleting dashboard ${args.dashboard_name} for agent ${agentName}`,
+        result.error
       )
     },
   }) satisfies Info<typeof input>

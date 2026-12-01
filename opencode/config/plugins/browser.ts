@@ -101,7 +101,10 @@ export default {
   async setup(ctx) {
     const tokenPath = process.env.AGENTZ_BROWSER_TOKEN_PATH ?? ""
     if (!tokenPath) return
-    const roots = new Map<string, { id: string; directory: string }>()
+    const roots = new Map<
+      string,
+      { id: string; directory: string; exported: Map<string, string> }
+    >()
 
     async function requestWorker(
       query: URLSearchParams,
@@ -149,7 +152,7 @@ export default {
           signal.throwIfAborted()
           const current = await ctx.session.get({ sessionID: id })
           if (!current.parentID) {
-            root = { id, directory: current.location.directory }
+            root = { id, directory: current.location.directory, exported: new Map() }
             break
           }
           id = current.parentID
@@ -185,17 +188,15 @@ export default {
       throw new Error(message)
     }
 
-    const exported = new Map<string, string>()
     async function exportArtifact(artifact: BrowserArtifact, context: ToolContext) {
-      const saved = exported.get(artifact.id)
+      const root = roots.get(context.sessionID)
+      if (!root) throw new Error("Browser session could not be resolved")
+      const saved = root.exported.get(artifact.id)
       if (saved) return saved
       if (artifact.sizeBytes > maxFileBytes) throw new Error("Browser artifact exceeds 50 MiB")
       const output = join(ctx.location.directory, ".agentz", "browser")
       await mkdir(output, { recursive: true })
-      const query = new URLSearchParams({
-        session: roots.get(context.sessionID)?.id ?? context.sessionID,
-        artifact: artifact.id,
-      })
+      const query = new URLSearchParams({ session: root.id, artifact: artifact.id })
       const { status, bytes } = await requestWorker(
         query,
         { signal: context.signal },
@@ -205,7 +206,7 @@ export default {
       if (status !== 200) throw new Error("Browser artifact unavailable")
       const path = join(output, `${artifact.id}-${basename(artifact.fileName)}`)
       await writeFile(path, bytes)
-      exported.set(artifact.id, path)
+      root.exported.set(artifact.id, path)
       return path
     }
 

@@ -1,4 +1,12 @@
-import type { CreateWorkflowRequest, GatewayError } from "./gateway"
+import type { Plugin } from "@opencode/plugin"
+import type { ToolContext } from "@opencode/plugin/promise/tool"
+
+import {
+  type CreateWorkflowRequest,
+  type GatewayError,
+  zWorkflowName,
+  zWorkflowRunName,
+} from "./gateway"
 import type { WorkflowInputSchema } from "./gateway/client"
 
 export type RequestValidationIssue = {
@@ -10,6 +18,28 @@ const skillNamePattern = /^[a-z0-9]+(-[a-z0-9]+)*$/
 
 export function workflowAgentName() {
   return process.env.AGENTZ_AGENT_NAME?.trim() ?? ""
+}
+
+/**
+ * Request options for a run-scoped gateway call: the WorkflowRun the calling session executes, read
+ * from the session metadata the manager sets, and the session the gateway requires such calls from.
+ */
+export async function runRequest(ctx: Plugin.Context, context: ToolContext) {
+  const agentName = workflowAgentName()
+  if (!agentName) {
+    throw new Error("AGENTZ_AGENT_NAME is not set. Configure the agent runtime first.")
+  }
+  const { metadata } = await ctx.session.get({ sessionID: context.sessionID })
+  const workflowName = zWorkflowName.safeParse(metadata?.["agentz.dev/workflow"])
+  const runName = zWorkflowRunName.safeParse(metadata?.["agentz.dev/workflow-run"])
+  if (!workflowName.success || !runName.success) {
+    throw new Error("Only a workflow run's own session can use this tool.")
+  }
+  return {
+    path: { agentName, workflowName: workflowName.data, runName: runName.data },
+    headers: { "X-AgentZ-Session-ID": context.sessionID },
+    signal: context.signal,
+  }
 }
 
 export function workflowErrorOutput(error: GatewayError) {

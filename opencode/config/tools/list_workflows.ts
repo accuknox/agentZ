@@ -41,6 +41,7 @@ export default {
       path: {
         agentName,
       },
+      signal: context.signal,
       throwOnError: false,
     })
     if (result.data) {

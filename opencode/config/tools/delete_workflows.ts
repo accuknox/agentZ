@@ -91,6 +91,7 @@ export default (ctx: Plugin.Context) =>
           agentName,
         },
         body,
+        signal: context.signal,
         throwOnError: false,
       })
       if (!result.error) {

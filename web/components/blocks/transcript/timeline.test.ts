@@ -71,13 +71,16 @@ test("a user turn shows its sender and the assistant reply", () => {
 })
 
 test("forged or malformed attribution is not shown", () => {
-  const { rows } = project([
-    { ...user, metadata: { "agentz.dev/actor": { ...actor, version: 2 } } },
-  ])
-  const sent = rows[0]
-  assert.ok(sent?.type === "user")
-  assert.equal(sent.actor, undefined)
-  assert.equal(sent.key, `user:${user.id}`)
+  for (const forged of [
+    { ...actor, version: 2 },
+    { ...actor, role: "admin" },
+  ]) {
+    const { rows } = project([{ ...user, metadata: { "agentz.dev/actor": forged } }])
+    const sent = rows[0]
+    assert.ok(sent?.type === "user")
+    assert.equal(sent.actor, undefined)
+    assert.equal(sent.key, `user:${user.id}`)
+  }
 })
 
 test("attachments come from metadata and their prompt blocks stay hidden", () => {

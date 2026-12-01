@@ -4,6 +4,7 @@ import type {
   SessionMessageAssistant,
   SessionMessageAssistantTool,
   SessionMessageIdle,
+  MessageActor,
   SessionMessageInfo,
   SessionMessageSynthetic,
   SessionMessageUser,
@@ -11,7 +12,7 @@ import type {
   StepStatus,
   ToolFileContent,
 } from "@/lib/gateway/client"
-import { zChatAttachment } from "@/lib/gateway/client/zod.gen"
+import { zChatAttachment, zMessageActor } from "@/lib/gateway/client/zod.gen"
 import type { ChatAttachment } from "@/components/blocks/chat/attachments"
 import { describeMessageError } from "@/components/blocks/chat/errors"
 import { z } from "zod"
@@ -19,14 +20,7 @@ import { z } from "zod"
 const inputIDSchema = z.uuid()
 const attachmentsSchema = z.array(zChatAttachment)
 
-const messageActorSchema = z
-  .object({
-    version: z.literal(1),
-    type: z.enum(["user", "api_key", "system"]),
-    id: z.string().min(1),
-    name: z.string().min(1),
-  })
-  .strict()
+const messageActorSchema = z.strictObject(zMessageActor.shape)
 
 // Tool input and metadata are open JSON. Read only the native question and
 // todo contracts; never turn raw output into transcript markup.
@@ -41,7 +35,6 @@ const todoSchema = z.object({
 const todosSchema = z.object({ todos: z.array(todoSchema) })
 
 export type Todo = z.infer<typeof todoSchema>
-type MessageActor = z.infer<typeof messageActorSchema>
 type Turn = {
   root?: SessionMessageUser | SessionMessageSynthetic
   items: SessionMessageInfo[]

@@ -8,7 +8,7 @@ import { listUserAPIKeysCachedQuery } from "@/data/api-key.queries"
 import { getOrganizationSession } from "@/data/organizations"
 import { listWorkflowSummariesCachedQuery } from "@/data/workflow.queries"
 import { getWorkspaceDirectory } from "@/data/workspaces"
-import { CreateAPIKeyButton } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/api-keys/dialog"
+import { CreateAPIKeyDialog } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/api-keys/dialog"
 import { APIKeysTable } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/api-keys/table"
 import { APIKeyWorkspaceMenu } from "./api-key-menu"
 import { Info } from "lucide-react"
@@ -83,11 +83,9 @@ async function CreateDialog({ workspace }: { workspace: { id: string; name: stri
   )
 
   return (
-    <CreateAPIKeyButton
+    <CreateAPIKeyDialog
       agents={agents.agents}
       createAPIKeyAction={createAPIKeyFormAction.bind(null, { workspaceId: workspace.id })}
-      openInitially
-      showTrigger={false}
       workflowsByAgent={workflowsByAgent}
       workspaceName={workspace.name}
     />

@@ -3,7 +3,7 @@
 import { AgentAvatar } from "@/components/interior/agent-presence"
 import { LoadingButton } from "@/components/interior/loading-button"
 import * as React from "react"
-import { useRouter } from "next/navigation"
+import { useRouter, useSearchParams } from "next/navigation"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { Controller, useForm, useWatch } from "react-hook-form"
 import { BotIcon, CheckIcon, Clock3, KeyRound, Webhook, CircleAlert } from "lucide-react"
@@ -21,7 +21,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog"
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
@@ -70,11 +69,9 @@ const apiKeyExpiryOptions = [
   value: CreateAPIKeyFormValues["expiresInDays"]
 }>
 
-export function CreateAPIKeyButton({
+export function CreateAPIKeyDialog({
   agents,
   createAPIKeyAction,
-  openInitially = false,
-  showTrigger = true,
   workflowsByAgent,
   workspaceName,
 }: {
@@ -83,35 +80,22 @@ export function CreateAPIKeyButton({
     state: CreateAPIKeyFormState,
     formData: FormData
   ) => Promise<CreateAPIKeyFormState>
-  openInitially?: boolean
-  showTrigger?: boolean
   workflowsByAgent: WorkflowGroup[]
   workspaceName?: string
 }) {
-  const router = useRouter()
-  const [open, setOpen] = React.useState(openInitially)
+  const open = useSearchParams().has("create")
   const [dialogKey, setDialogKey] = React.useState(0)
 
   return (
     <Dialog
       open={open}
       onOpenChange={(nextOpen) => {
-        setOpen(nextOpen)
-        if (!nextOpen) {
-          setDialogKey((value) => value + 1)
-          if (openInitially) router.replace("/settings/api-keys")
-        }
+        if (nextOpen) return
+        setDialogKey((value) => value + 1)
+        window.history.replaceState(null, "", "/settings/api-keys")
       }}
     >
-      {showTrigger ? (
-        <DialogTrigger asChild>
-          <Button>
-            <KeyRound data-icon="inline-start" />
-            New API key
-          </Button>
-        </DialogTrigger>
-      ) : null}
-      <CreateAPIKeyDialog
+      <CreateAPIKeyDialogContent
         key={dialogKey}
         agents={agents}
         workflowsByAgent={workflowsByAgent}
@@ -122,7 +106,7 @@ export function CreateAPIKeyButton({
   )
 }
 
-function CreateAPIKeyDialog({
+function CreateAPIKeyDialogContent({
   agents,
   workflowsByAgent,
   createAPIKeyAction,

@@ -6,7 +6,14 @@ import dynamic from "next/dynamic"
 import Link from "next/link"
 import { useSearchParams } from "next/navigation"
 import { AnimatePresence, motion, useReducedMotion } from "motion/react"
-import { ChevronRightIcon, MessageSquareIcon, RotateCcwIcon, XIcon } from "lucide-react"
+import {
+  ChevronRightIcon,
+  MaximizeIcon,
+  MessageSquareIcon,
+  MinimizeIcon,
+  RotateCcwIcon,
+  XIcon,
+} from "lucide-react"
 import { toast } from "sonner"
 import { projectRun, type RunView, type StageView } from "@/components/blocks/workflow/run-view"
 import { RunElapsed } from "@/components/blocks/workflow/run-elapsed"
@@ -21,13 +28,15 @@ import type {
   Error,
   GetStepsResponse,
   RunStep,
+  StepKind,
   Workflow,
   WorkflowRunDetail,
 } from "@/lib/gateway/client"
 import { useIsMobile } from "@/hooks/use-mobile"
-import { dayjs, formatDurationSeconds } from "@/lib/format"
+import { dayjs, formatCompactNumber, formatDurationSeconds } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { triggerIcons } from "../runs-table"
+import { RunFiles, StepFiles, StepLog, StepTranscript, type FileRun } from "./run-files"
 import { KindIcon, StageSpine, stageStatus, useSettled, type CancelBatchAction } from "./run-steps"
 
 const RunGraph = dynamic(() => import("./run-graph"), {
@@ -47,7 +56,10 @@ type RunDetailProps = {
 }
 
 const stageTabs = ["overview", "instructions"] as const
-const stepTabs = ["overview"] as const
+const stepTabs = {
+  script: ["overview", "logs", "files"],
+  subagent: ["overview", "transcript", "files"],
+} as const satisfies Record<StepKind, readonly string[]>
 
 /** RunDetail shows a run live: a header over its stages, batches and steps, with the selection in an inspector. */
 export function RunDetail({
@@ -91,6 +103,16 @@ export function RunDetail({
       params.set("step", id)
     })
 
+  const files: FileRun = {
+    workspaceId,
+    agent_name: run.agent_name,
+    workflow_name: run.workflow_name,
+    name: run.name,
+  }
+  // Long transcripts and logs read better with the inspector over the steps.
+  const [expanded, setExpanded] = React.useState(false)
+  const covered = expanded && stage !== undefined && !mobile
+
   const stepId = step?.id
   React.useEffect(() => {
     if (stepId)
@@ -109,9 +131,13 @@ export function RunDetail({
             : undefined
         }
         cancelRunAction={cancelRunAction}
+        files={<RunFiles run={files} view={view} />}
       />
       <div className="flex min-h-0 flex-1">
-        <main className="flex min-w-0 flex-1 flex-col" data-testid="run-body">
+        <main
+          className={cn("flex min-w-0 flex-1 flex-col", covered && "hidden")}
+          data-testid="run-body"
+        >
           {state.batches.size ? (
             <Tabs
               value={graph ? "graph" : "steps"}
@@ -155,6 +181,9 @@ export function RunDetail({
         </main>
         <Inspector
           mobile={mobile}
+          expanded={covered}
+          onExpand={setExpanded}
+          files={files}
           view={view}
           stage={stage}
           step={step}
@@ -165,12 +194,13 @@ export function RunDetail({
             )
           }
           onSelectStep={selectStep}
-          onClose={() =>
+          onClose={() => {
+            setExpanded(false)
             navigate((params) => {
               params.set("stage", "")
               params.delete("step")
             })
-          }
+          }}
         />
       </div>
     </div>
@@ -178,17 +208,19 @@ export function RunDetail({
 }
 
 function RunHeader({
-  view: { run, counts, activity, detail },
+  view: { run, counts, tokens, activity, detail },
   reconnecting,
   trigger,
   sessionHref,
   cancelRunAction,
+  files,
 }: {
   view: RunView
   reconnecting: boolean
   trigger?: string
   sessionHref?: Route
   cancelRunAction: () => Promise<Error | undefined>
+  files: React.ReactNode
 }) {
   const [canceling, startCancel] = React.useTransition()
   const shownDetail = useSettled(detail)
@@ -209,6 +241,7 @@ function RunHeader({
         </span>
         {finished ? null : <LiveIndicator reconnecting={reconnecting} />}
         <div className="ml-auto flex items-center gap-1">
+          {files}
           {sessionHref ? (
             <Button asChild size="sm" variant="ghost">
               <Link href={sessionHref}>
@@ -282,6 +315,14 @@ function RunHeader({
             </dd>
           </div>
         ) : null}
+        {tokens ? (
+          <div data-testid="run-tokens">
+            <dt>Tokens</dt>
+            <dd className="tabular-nums" title={tokens.toLocaleString()}>
+              <ValueFlash value={tokens}>{formatCompactNumber(tokens)}</ValueFlash>
+            </dd>
+          </div>
+        ) : null}
         <div>
           <dt>Timeout</dt>
           <dd className="tabular-nums">{formatDurationSeconds(run.timeout_seconds)}</dd>
@@ -352,6 +393,7 @@ function LiveIndicator({ reconnecting }: { reconnecting: boolean }) {
 }
 
 type InspectorProps = {
+  files: FileRun
   view: RunView
   stage?: StageView
   step?: RunStep
@@ -362,9 +404,16 @@ type InspectorProps = {
 
 function Inspector({
   mobile,
+  expanded,
+  onExpand,
   onClose,
   ...props
-}: InspectorProps & { mobile: boolean; onClose: () => void }) {
+}: InspectorProps & {
+  mobile: boolean
+  expanded: boolean
+  onExpand: (expanded: boolean) => void
+  onClose: () => void
+}) {
   const reduced = useReducedMotion()
   const { stage, step } = props
   const title = step ? (
@@ -416,7 +465,10 @@ function Inspector({
       {stage ? (
         <motion.aside
           key="inspector"
-          className="flex w-[26rem] shrink-0 flex-col overflow-y-auto border-l bg-background max-md:hidden"
+          className={cn(
+            "flex shrink-0 flex-col overflow-y-auto bg-background max-md:hidden",
+            expanded ? "flex-1" : "w-[26rem] border-l"
+          )}
           initial={reduced ? false : { opacity: 0, x: 12 }}
           animate={{ opacity: 1, x: 0 }}
           exit={reduced ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, x: 12 }}
@@ -428,6 +480,15 @@ function Inspector({
               <h3 className="flex min-w-0 text-sm font-semibold">{title}</h3>
               {status}
             </div>
+            <Button
+              size="icon-sm"
+              variant="ghost"
+              aria-label={expanded ? "Shrink inspector" : "Expand inspector"}
+              aria-pressed={expanded}
+              onClick={() => onExpand(!expanded)}
+            >
+              {expanded ? <MinimizeIcon /> : <MaximizeIcon />}
+            </Button>
             <Button size="icon-sm" variant="ghost" aria-label="Close inspector" onClick={onClose}>
               <XIcon />
             </Button>
@@ -439,8 +500,24 @@ function Inspector({
   )
 }
 
-function InspectorTabs({ view, stage, step, tab, onTabChange, onSelectStep }: InspectorProps) {
-  const tabs: readonly string[] = step ? stepTabs : stageTabs
+const tabLabels = {
+  overview: "Overview",
+  instructions: "Instructions",
+  transcript: "Transcript",
+  logs: "Logs",
+  files: "Files",
+}
+
+function InspectorTabs({
+  files,
+  view,
+  stage,
+  step,
+  tab,
+  onTabChange,
+  onSelectStep,
+}: InspectorProps) {
+  const tabs = step ? stepTabs[step.kind] : stageTabs
   return (
     <Tabs
       value={tabs.find((name) => name === tab) ?? "overview"}
@@ -448,17 +525,33 @@ function InspectorTabs({ view, stage, step, tab, onTabChange, onSelectStep }: In
       className="min-h-0 flex-1 gap-0 overflow-y-auto"
     >
       <TabsList variant="line" className="h-10 shrink-0 px-4">
-        <TabsTrigger value="overview">Overview</TabsTrigger>
-        {step ? null : <TabsTrigger value="instructions">Instructions</TabsTrigger>}
+        {tabs.map((name) => (
+          <TabsTrigger key={name} value={name}>
+            {tabLabels[name]}
+          </TabsTrigger>
+        ))}
       </TabsList>
       {step ? (
-        <StepOverview view={view} step={step} onSelectStep={onSelectStep} />
+        <>
+          <StepOverview view={view} step={step} onSelectStep={onSelectStep} />
+          <TabsContent value="transcript" className={panel}>
+            <StepTranscript run={files} step={step} />
+          </TabsContent>
+          <TabsContent value="logs" className={panel}>
+            <StepLog run={files} step={step} />
+          </TabsContent>
+          <TabsContent value="files" className={panel}>
+            <StepFiles run={files} step={step} />
+          </TabsContent>
+        </>
       ) : stage ? (
         <StageTabs stage={stage} />
       ) : null}
     </Tabs>
   )
 }
+
+const panel = "flex flex-col gap-4 border-t px-4 py-4 text-sm"
 
 const time = (value?: string) =>
   value ? (
@@ -510,7 +603,7 @@ function StepOverview({
   )
 
   return (
-    <TabsContent value="overview" className="flex flex-col gap-4 border-t px-4 py-4 text-sm">
+    <TabsContent value="overview" className={panel}>
       {step.reason && (step.status === "Failed" || step.status === "Canceled") ? (
         <p
           className={cn(
@@ -557,6 +650,18 @@ function StepOverview({
             <dd className="font-mono">{step.exit_code}</dd>
           </>
         ) : null}
+        {step.tokens !== undefined ? (
+          <>
+            <dt>Tokens</dt>
+            <dd className="tabular-nums">{step.tokens.toLocaleString()}</dd>
+          </>
+        ) : null}
+        {step.model ? (
+          <>
+            <dt>Model</dt>
+            <dd className="font-mono break-all">{step.model}</dd>
+          </>
+        ) : null}
         <dt>Timeout</dt>
         <dd className="tabular-nums">{formatDurationSeconds(step.timeout_seconds)}</dd>
         {step.depends_on.length ? (
@@ -587,7 +692,7 @@ function StepOverview({
 function StageTabs({ stage: { node, status } }: { stage: StageView }) {
   return (
     <>
-      <TabsContent value="overview" className="flex flex-col gap-4 border-t px-4 py-4 text-sm">
+      <TabsContent value="overview" className={panel}>
         {status?.message ? (
           <p
             className={cn(
@@ -609,7 +714,7 @@ function StageTabs({ stage: { node, status } }: { stage: StageView }) {
           <dd className="text-pretty">{node.done_criteria}</dd>
         </dl>
       </TabsContent>
-      <TabsContent value="instructions" className="flex flex-col gap-4 border-t px-4 py-4 text-sm">
+      <TabsContent value="instructions" className={panel}>
         <p className="text-pretty whitespace-pre-wrap">{node.instructions}</p>
         {node.preferred_skills?.length || node.preferred_tools?.length ? (
           <dl className={definitions}>

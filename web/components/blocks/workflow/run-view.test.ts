@@ -437,3 +437,48 @@ test("steps an event did not touch keep their identity, so rows can skip renderi
   assert.notEqual(next.steps.get("b"), previous.steps.get("b"))
   assert.equal(next.stages[0]?.batches[0]?.batch, previous.stages[0]?.batches[0]?.batch)
 })
+
+test("a batch's status is the outcome of its work after redos: a redone step counts as its latest attempt", () => {
+  const statuses = (latest: StepStatus) =>
+    projectRun(
+      workflow,
+      createRunState(run, {
+        ...repaired,
+        steps: repaired.steps.map((s) => (s.id === "a-redo-2" ? { ...s, status: latest } : s)),
+      })
+    ).stages[0]?.batches.map((b) => [b.batch.id, b.status, b.queued + b.running])
+
+  assert.deepEqual(statuses("Succeeded"), [
+    ["b1", "Succeeded", 0],
+    ["b2", "Succeeded", 0],
+    ["b3", "Succeeded", 0],
+  ])
+  assert.deepEqual(statuses("Failed"), [
+    ["b1", "Failed", 0],
+    ["b2", "Failed", 0],
+    ["b3", "Failed", 0],
+  ])
+  assert.deepEqual(statuses("Running"), [
+    ["b1", "Running", 0],
+    ["b2", "Running", 0],
+    ["b3", "Running", 1],
+  ])
+})
+
+test("the run's tokens add up every sub-agent attempt", () => {
+  const view = projectRun(
+    workflow,
+    createRunState(
+      run,
+      steps({
+        batches: [batch("b1", "2026-11-30T00:01:00Z")],
+        steps: [
+          step("a", { kind: "subagent", status: "Failed", tokens: 1200, retried_by: ["b"] }),
+          step("b", { kind: "subagent", tokens: 800, retry_of: "a" }),
+          step("c"),
+        ],
+      })
+    )
+  )
+  assert.equal(view.tokens, 2000)
+})

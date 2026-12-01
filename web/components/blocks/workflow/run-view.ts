@@ -55,6 +55,7 @@ export type RunView = {
   steps: ReadonlyMap<string, RunStep>
   supersededBy: ReadonlyMap<string, string>
   counts: Record<StepStatus, number>
+  tokens: number
   firstFailure?: RunSelection
 }
 
@@ -107,6 +108,10 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
       (step.retry_of ? state.steps.get(step.retry_of)?.retried_by?.at(-1) : undefined)
     if (latest && latest !== step.id) supersededBy.set(step.id, latest)
   }
+  const latest = (step: RunStep): RunStep => {
+    const next = state.steps.get(supersededBy.get(step.id) ?? "")
+    return next ? latest(next) : step
+  }
   const counts = countStatuses(
     [...state.steps.values()].filter((step) => !supersededBy.has(step.id))
   )
@@ -129,11 +134,12 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
         )
         if (!steps.length) return []
         const count = countStatuses(steps)
+        const outcome = countStatuses(steps.map((step) => latest(step)))
         return [
           {
             batch,
             number: index + 1,
-            status: batchPrecedence.find((status) => count[status] > 0) ?? "Succeeded",
+            status: batchPrecedence.find((status) => outcome[status] > 0) ?? "Succeeded",
             queued: count.Queued,
             running: count.Running,
             rows: groupRows(steps),
@@ -151,6 +157,7 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
     steps: state.steps,
     supersededBy,
     counts,
+    tokens: state.steps.values().reduce((sum, step) => sum + (step.tokens ?? 0), 0),
     firstFailure: firstFailure(stages, supersededBy),
   }
 }

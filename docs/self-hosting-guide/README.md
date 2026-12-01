@@ -423,7 +423,10 @@ curl --retry 10 --retry-delay 2 --retry-all-errors -fsS "https://${S3_HOST}/heal
 Use [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) to
 create `agentz` for private skills and workflow run files, and `agentz-assets` for organization
 images. The gateway deletes a workflow run's files under `runs/` when the run is deleted; the
-lifecycle rule is a backstop that removes any run file after 30 days.
+lifecycle rule is a backstop that removes any run file after 30 days. People read run files (logs,
+transcripts, downloads) straight from `agentz` through short-lived URLs the gateway signs for
+`https://${S3_HOST}`, so `agentz` allows `GET` from the web origin. The bucket stays private: CORS
+only lets the browser read a response it was already authorized to fetch.
 
 ```bash
 set -a
@@ -471,6 +474,17 @@ cat > assets-cors.json <<JSON
 }
 JSON
 aws s3api put-bucket-cors --bucket agentz-assets --cors-configuration file://assets-cors.json
+
+cat > files-cors.json <<JSON
+{
+  "CORSRules": [{
+    "AllowedOrigins": ["https://${AGENTZ_HOST}"],
+    "AllowedMethods": ["GET"],
+    "MaxAgeSeconds": 3600
+  }]
+}
+JSON
+aws s3api put-bucket-cors --bucket agentz --cors-configuration file://files-cors.json
 
 aws s3api put-bucket-lifecycle-configuration --bucket agentz --lifecycle-configuration \
   '{"Rules":[{"ID":"workflow-run-files","Filter":{"Prefix":"runs/"},"Status":"Enabled","Expiration":{"Days":30}}]}'
@@ -654,6 +668,7 @@ gateway:
     allowedWebOrigins:
     - https://${AGENTZ_HOST}
     skillsS3Endpoint: http://rustfs-svc.rustfs.svc.cluster.local:9000
+    skillsS3PublicEndpoint: https://${S3_HOST}
 observer:
   image:
     tag: ${AGENTZ_VERSION}

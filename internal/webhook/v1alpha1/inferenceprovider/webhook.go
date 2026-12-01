@@ -19,6 +19,7 @@ package inferenceprovider
 
 import (
 	"context"
+	"strings"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -49,18 +50,20 @@ func RegisterWithManager(mgr ctrl.Manager) error {
 		Complete()
 }
 
+// reserved forbids the names AgentZ gives its own Secrets and pools: a
+// provider's credential Secret takes the provider's name.
+func reserved(name string) field.ErrorList {
+	if !strings.HasPrefix(name, "agentz-") {
+		return nil
+	}
+	forbidden := field.Forbidden(field.NewPath("metadata").Child("name"), "the agentz- prefix is reserved")
+	return field.ErrorList{forbidden}
+}
+
 // ValidateCreate validates provider creation.
 func (v *Validator) ValidateCreate(_ context.Context, provider *agentzv1alpha1.InferenceProvider) (admission.Warnings, error) {
 	fields := issuesToFields(inference.ValidateProvider(provider.Spec))
-	if provider.Name == agentzv1alpha1.InferencePoolProvider {
-		fields = append(
-			fields,
-			field.Forbidden(
-				field.NewPath("metadata").Child("name"),
-				"name is reserved for inference pools",
-			),
-		)
-	}
+	fields = append(fields, reserved(provider.Name)...)
 	if len(fields) == 0 {
 		return nil, nil
 	}
@@ -84,15 +87,7 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldProvider, newProvider
 			),
 		)
 	}
-	if newProvider.Name == agentzv1alpha1.InferencePoolProvider {
-		fields = append(
-			fields,
-			field.Forbidden(
-				field.NewPath("metadata").Child("name"),
-				"name is reserved for inference pools",
-			),
-		)
-	}
+	fields = append(fields, reserved(newProvider.Name)...)
 
 	modelIssues, err := inference.ValidateModelRemoval(ctx, v.client, oldProvider, newProvider)
 	if err != nil {

@@ -123,6 +123,14 @@ func (v *Validator) validateAgent(ctx context.Context, agt *agentzv1alpha1.Agent
 		}
 	}
 
+	// Agents carry literal env values only; a reference could hand the Agent
+	// any Secret or ConfigMap in its namespace.
+	for i, item := range agt.Spec.Env {
+		if item.ValueFrom != nil {
+			allErrs = append(allErrs, field.Forbidden(specPath.Child("env").Index(i).Child("valueFrom"), "env values must be literal"))
+		}
+	}
+
 	if agt.Name == agentzv1alpha1.AgentNameMCPConnection {
 		allErrs = append(
 			allErrs,

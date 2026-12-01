@@ -832,7 +832,7 @@ func TestStatusKeepsStartsOfDeletedPods(t *testing.T) {
 	wf.Namespace = "ws"
 	started := metav1.Date(2026, 11, 30, 12, 1, 0, 0, time.UTC)
 	wf.Status.Nodes = wfv1.Nodes{}
-	pods := []corev1.Pod{}
+	pods := make([]corev1.Pod, 0, 2)
 	for _, task := range []string{"a", "b"} {
 		id := wf.Name + "-" + task
 		wf.Status.Nodes[id] = wfv1.NodeStatus{ID: id, Name: stepID(wf, task), Type: wfv1.NodeTypePod, Phase: wfv1.NodeRunning}

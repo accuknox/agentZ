@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -585,7 +586,7 @@ func (s *Service) refreshOpenCodeStatus(ctx context.Context, target *url.URL, wo
 		return err
 	}
 	defer release()
-	client, err := openCodeClient(target, agentName, s.outboundHTTP)
+	client, err := s.openCodeClient(target, agentName, s.outboundHTTP)
 	if err != nil {
 		return err
 	}
@@ -728,6 +729,7 @@ func attributeMessage(metadata *map[string]any, auth requestAuth, inputID string
 // openCodeModifyResponse persists native mutations without changing their wire contracts.
 func (s *Service) openCodeModifyResponse(ctx context.Context, route *opencodeRouteMatch, upstream *url.URL, auth requestAuth, workspaceID, agentName string) func(*http.Response) error {
 	return func(resp *http.Response) error {
+		s.forgetOpenCodePassword(resp)
 		stripOpenCodeCORSHeaders(resp)
 		if resp.StatusCode == http.StatusSwitchingProtocols {
 			if resp.Request.Header.Get("Sec-WebSocket-Protocol") == "agentz.pty" {
@@ -905,7 +907,7 @@ func (s *Service) refreshOpenCodeSession(ctx context.Context, target *url.URL, w
 		return err
 	}
 	defer release()
-	client, err := openCodeClient(target, agentName, s.outboundHTTP)
+	client, err := s.openCodeClient(target, agentName, s.outboundHTTP)
 	if err != nil {
 		return err
 	}
@@ -1100,8 +1102,15 @@ func matchOpenCodeRoute(method string, path string) (*opencodeRouteMatch, bool) 
 	return nil, false
 }
 
+// openCodeCredential is the cached OpenCode password of one Agent.
+type openCodeCredential struct {
+	agent    types.UID
+	password string
+}
+
 // openCodeTarget addresses an Agent's OpenCode server as its Basic auth user.
-// Passwords are cached by Agent UID because the controller never rotates them.
+// Passwords are cached by server address until the server refuses one; the
+// Agent UID tells a recreated Agent apart.
 func (s *Service) openCodeTarget(ctx context.Context, namespace, agentName string) (*url.URL, error) {
 	resolved, err := s.resolver.resolveAgent(ctx, namespace, agentName)
 	if err != nil {
@@ -1109,9 +1118,10 @@ func (s *Service) openCodeTarget(ctx context.Context, namespace, agentName strin
 	}
 	agent := resolved.Agent
 	s.openCodePasswordsMu.Lock()
-	password, ok := s.openCodePasswords[agent.UID]
+	cached, ok := s.openCodePasswords[resolved.Target]
 	s.openCodePasswordsMu.Unlock()
-	if !ok {
+	password := cached.password
+	if !ok || cached.agent != agent.UID {
 		var secret corev1.Secret
 		key := types.NamespacedName{Namespace: agent.Namespace, Name: agent.Name + agentzv1alpha1.OpenCodeSecretSuffix}
 		if err := s.k8sClient.Get(ctx, key, &secret); err != nil {
@@ -1123,9 +1133,9 @@ func (s *Service) openCodeTarget(ctx context.Context, namespace, agentName strin
 		}
 		s.openCodePasswordsMu.Lock()
 		if s.openCodePasswords == nil {
-			s.openCodePasswords = make(map[types.UID]string)
+			s.openCodePasswords = make(map[string]openCodeCredential)
 		}
-		s.openCodePasswords[agent.UID] = password
+		s.openCodePasswords[resolved.Target] = openCodeCredential{agent: agent.UID, password: password}
 		s.openCodePasswordsMu.Unlock()
 	}
 	return &url.URL{
@@ -1158,9 +1168,36 @@ func openCodeMessages(ctx context.Context, client gatewayapi.ClientWithResponses
 
 // openCodeClient calls the agent at target through the generated gateway
 // routes, which mirror the native ones under the agent prefix.
-func openCodeClient(target *url.URL, agentName string, httpClient *http.Client) (*gatewayapi.ClientWithResponses, error) {
+// forgetOpenCodePassword drops the cached password an OpenCode server
+// refused, so the next call rereads the Agent's Secret.
+func (s *Service) forgetOpenCodePassword(resp *http.Response) {
+	if resp.StatusCode != http.StatusUnauthorized {
+		return
+	}
+	s.openCodePasswordsMu.Lock()
+	delete(s.openCodePasswords, resp.Request.URL.Host)
+	s.openCodePasswordsMu.Unlock()
+}
+
+// openCodeTransport forgets a password its OpenCode server refuses.
+type openCodeTransport struct {
+	next http.RoundTripper
+	s    *Service
+}
+
+func (t openCodeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
+	resp, err := t.next.RoundTrip(req)
+	if err == nil {
+		t.s.forgetOpenCodePassword(resp)
+	}
+	return resp, err
+}
+
+func (s *Service) openCodeClient(target *url.URL, agentName string, httpClient *http.Client) (*gatewayapi.ClientWithResponses, error) {
+	client := *httpClient
+	client.Transport = openCodeTransport{next: cmp.Or[http.RoundTripper](client.Transport, http.DefaultTransport), s: s}
 	return gatewayapi.NewClientWithResponses(target.String(),
-		gatewayapi.WithHTTPClient(httpClient),
+		gatewayapi.WithHTTPClient(&client),
 		gatewayapi.WithRequestEditorFn(func(_ context.Context, req *http.Request) error {
 			req.URL.Path = strings.TrimPrefix(req.URL.Path, opencodePrefix+"/"+agentName)
 			return nil

@@ -833,7 +833,7 @@ func (s *Service) agentClient(ctx context.Context, namespace, agentName string, 
 	if err != nil {
 		return nil, err
 	}
-	return openCodeClient(target, agentName, httpClient)
+	return s.openCodeClient(target, agentName, httpClient)
 }
 
 // GetCodingThread returns a binding for a session on an accessible agent.

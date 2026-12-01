@@ -41,7 +41,6 @@ import (
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/selection"
-	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -176,7 +175,7 @@ type Service struct {
 	openAPI             *openapi3.T
 	outboundHTTP        *http.Client
 	openCodePasswordsMu sync.Mutex
-	openCodePasswords   map[types.UID]string
+	openCodePasswords   map[string]openCodeCredential
 }
 
 type statusRecorder struct {

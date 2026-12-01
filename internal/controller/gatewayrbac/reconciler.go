@@ -173,11 +173,12 @@ func rules() []rbacv1.PolicyRule {
 			Verbs:     []string{"create", "delete", "get", "list", "watch"},
 		},
 		// Orchestration: compile, cancel and derive the status of step
-		// batches, and authorize step pods' file transfers.
+		// batches, and authorize step pods' file transfers. The gateway's
+		// ClusterRole lists and watches step batches and pods.
 		{
 			APIGroups: []string{"argoproj.io"},
 			Resources: []string{"workflows"},
-			Verbs:     []string{"create", "get", "list", "patch"},
+			Verbs:     []string{"create", "get", "patch"},
 		},
 		{
 			APIGroups: []string{"argoproj.io"},
@@ -187,7 +188,7 @@ func rules() []rbacv1.PolicyRule {
 		{
 			APIGroups: []string{""},
 			Resources: []string{"pods"},
-			Verbs:     []string{"get", "list"},
+			Verbs:     []string{"get"},
 		},
 		{
 			APIGroups: []string{"kueue.x-k8s.io"},

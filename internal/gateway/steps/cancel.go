@@ -3,11 +3,14 @@ package steps
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 // A batch is cancelled in two recorded stages: the intent, persisted together
@@ -20,8 +23,6 @@ const (
 	// startedAnnotation maps the node IDs of a batch's deleted pods to when
 	// they started, as JSON.
 	startedAnnotation = "agentz.accuknox.com/started-at"
-	// WorkflowLabel names the batch Workflow on each of its pods.
-	WorkflowLabel = "workflows.argoproj.io/workflow"
 )
 
 // Cancel persists the intent to cancel a batch and stops its Workflow, so no
@@ -69,10 +70,13 @@ func Settled(wf *wfv1.Workflow) bool {
 // still report their start once the pods are deleted. Repeating it changes
 // nothing.
 func RecordStarts(ctx context.Context, c ctrlclient.Client, wf *wfv1.Workflow, pods []corev1.Pod) error {
-	starts := recordedStarts(wf)
+	starts, err := recordedStarts(wf)
+	if err != nil {
+		return err
+	}
 	recorded := len(starts)
 	for _, pod := range pods {
-		node := pod.Annotations[nodeIDAnnotation]
+		node := pod.Annotations[agentzv1alpha1.ArgoNodeIDAnnotation]
 		if _, ok := starts[node]; !ok && node != "" && pod.Status.StartTime != nil {
 			starts[node] = pod.Status.StartTime.Time
 		}
@@ -92,12 +96,14 @@ func RecordStarts(ctx context.Context, c ctrlclient.Client, wf *wfv1.Workflow, p
 	return c.Patch(ctx, wf, patch)
 }
 
-func recordedStarts(wf *wfv1.Workflow) map[string]time.Time {
+func recordedStarts(wf *wfv1.Workflow) (map[string]time.Time, error) {
 	starts := map[string]time.Time{}
 	if raw, ok := wf.Annotations[startedAnnotation]; ok {
-		_ = json.Unmarshal([]byte(raw), &starts)
+		if err := json.Unmarshal([]byte(raw), &starts); err != nil {
+			return nil, fmt.Errorf("read step starts of batch %s: %w", wf.Name, err)
+		}
 	}
-	return starts
+	return starts, nil
 }
 
 func cancelRequested(wf *wfv1.Workflow) (time.Time, bool) {

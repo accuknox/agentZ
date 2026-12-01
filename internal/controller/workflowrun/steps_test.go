@@ -51,7 +51,10 @@ func (h *harness) batch(run *agentzv1alpha1.WorkflowRun, names ...string) *wfv1.
 			Script: gatewayapi.StepScript{Interpreter: "bash", Source: "echo " + name}, Timeout: 60,
 		})
 	}
-	wf := steps.Compile(run, b, &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: agentzv1alpha1.StepKindScript}}}}, "")
+	wf, err := steps.Compile(run, "acme", b, &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: agentzv1alpha1.StepKindScript}}}}, "")
+	if err != nil {
+		h.t.Fatal(err)
+	}
 	if err := h.r.Create(h.t.Context(), wf); err != nil {
 		h.t.Fatal(err)
 	}
@@ -308,7 +311,10 @@ func TestNotificationSummarizesResults(t *testing.T) {
 			Timeout: 60,
 		})
 	}
-	wf := steps.Compile(run, b, &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: agentzv1alpha1.StepKindScript}}}}, "")
+	wf, err := steps.Compile(run, "acme", b, &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: agentzv1alpha1.StepKindScript}}}}, "")
+	if err != nil {
+		h.t.Fatal(err)
+	}
 	wf.Status.Nodes = wfv1.Nodes{}
 	result := strings.Repeat("é", 400)
 	for _, step := range b.Steps {

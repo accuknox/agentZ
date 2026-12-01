@@ -33,6 +33,14 @@ rules:
   - apiGroups: ["kueue.x-k8s.io"]
     resources: ["clusterqueues"]
     verbs: ["get"]
+  # The gateway caches WorkflowRun step batches and their pods, selected by
+  # the WorkflowRun UID label.
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflows"]
+    verbs: ["list", "watch"]
+  - apiGroups: [""]
+    resources: ["pods"]
+    verbs: ["list", "watch"]
   - apiGroups: ["authentication.k8s.io"]
     resources: ["tokenreviews"]
     verbs: ["create"]

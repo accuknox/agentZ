@@ -8,10 +8,7 @@ import (
 	"strings"
 	"time"
 
-	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/gateway/steps"
@@ -21,27 +18,6 @@ import (
 
 // +kubebuilder:rbac:groups=argoproj.io,resources=workflows,verbs=list
 // +kubebuilder:rbac:groups="",resources=pods,verbs=list
-
-// runSteps reads the run's steps past the cache: a batch the agent submitted
-// just before its session settled must keep the run open.
-func (r *Reconciler) runSteps(ctx context.Context, run *agentzv1alpha1.WorkflowRun) ([]gatewayapi.RunStep, error) {
-	ofRun := []client.ListOption{
-		client.InNamespace(run.Namespace),
-		client.MatchingLabels{agentzv1alpha1.WorkflowRunUIDLabel: string(run.UID)},
-	}
-	batches := &wfv1.WorkflowList{}
-	if err := r.APIReader.List(ctx, batches, ofRun...); err != nil {
-		return nil, fmt.Errorf("list step batches: %w", err)
-	}
-	if len(batches.Items) == 0 {
-		return nil, nil
-	}
-	pods := &corev1.PodList{}
-	if err := r.APIReader.List(ctx, pods, ofRun...); err != nil {
-		return nil, fmt.Errorf("list step pods: %w", err)
-	}
-	return steps.Status(batches.Items, pods.Items, nil).Steps, nil
-}
 
 // trackQueue pauses the run's timeout while every outstanding step waits in
 // the queue.

@@ -2,6 +2,8 @@ package steps
 
 import (
 	"cmp"
+	"context"
+	"fmt"
 	"slices"
 	"strconv"
 	"strings"
@@ -9,7 +11,9 @@ import (
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	visibility "sigs.k8s.io/kueue/apis/visibility/v1beta2"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
@@ -17,19 +21,43 @@ import (
 )
 
 const (
-	nodeIDAnnotation = "workflows.argoproj.io/node-id"
-	admissionGate    = "kueue.x-k8s.io/admission"
+	admissionGate = "kueue.x-k8s.io/admission"
 	// maxResult bounds the step result the orchestrator reads inline.
 	maxResult = 64 << 10
 )
 
+// OfRun selects a WorkflowRun's batches and their pods.
+func OfRun(run metav1.Object) []ctrlclient.ListOption {
+	return []ctrlclient.ListOption{
+		ctrlclient.InNamespace(run.GetNamespace()),
+		ctrlclient.MatchingLabels{agentzv1alpha1.WorkflowRunUIDLabel: string(run.GetUID())},
+	}
+}
+
+// List reads a run's batches and their pods, the input of Status.
+func List(ctx context.Context, c ctrlclient.Reader, run metav1.Object) ([]wfv1.Workflow, []corev1.Pod, error) {
+	batches := &wfv1.WorkflowList{}
+	if err := c.List(ctx, batches, OfRun(run)...); err != nil {
+		return nil, nil, fmt.Errorf("list step batches: %w", err)
+	}
+	if len(batches.Items) == 0 {
+		return nil, nil, nil
+	}
+	pods := &corev1.PodList{}
+	if err := c.List(ctx, pods, OfRun(run)...); err != nil {
+		return nil, nil, fmt.Errorf("list step pods: %w", err)
+	}
+	return batches.Items, pods.Items, nil
+}
+
 // Status derives a run's batches and steps from its Argo Workflows, their
 // pods, and the Kueue workloads still pending in the Agent's queue. Steps
-// never report their own status.
-func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.PendingWorkload) gatewayapi.GetStepsResponse {
+// never report their own status. A step its batch's cancellation stops keeps
+// its last status until the manager confirms nothing of the batch is left.
+func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.PendingWorkload) (gatewayapi.GetStepsResponse, error) {
 	podByNode := make(map[string]*corev1.Pod, len(pods))
 	for i := range pods {
-		podByNode[pods[i].Annotations[nodeIDAnnotation]] = &pods[i]
+		podByNode[pods[i].Annotations[agentzv1alpha1.ArgoNodeIDAnnotation]] = &pods[i]
 	}
 	position := make(map[types.UID]int, len(pending))
 	for _, workload := range pending {
@@ -39,7 +67,7 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 			}
 		}
 	}
-	slices.SortFunc(wfs, func(a, b wfv1.Workflow) int {
+	wfs = slices.SortedFunc(slices.Values(wfs), func(a, b wfv1.Workflow) int {
 		return cmp.Or(a.CreationTimestamp.Compare(b.CreationTimestamp.Time), strings.Compare(a.Name, b.Name))
 	})
 
@@ -53,12 +81,19 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 			Rationale: wf.Annotations[rationaleAnnotation],
 			CreatedAt: wf.CreationTimestamp.Time,
 		})
-		requested, canceling := cancelRequested(wf)
-		starts := recordedStarts(wf)
-		for _, task := range wf.Spec.Templates[0].DAG.Tasks {
-			def := stored(wf, task)
+		requested, cancel := cancelRequested(wf)
+		confirmed := Canceled(wf)
+		starts, err := recordedStarts(wf)
+		if err != nil {
+			return gatewayapi.GetStepsResponse{}, err
+		}
+		defs, err := definitions(wf)
+		if err != nil {
+			return gatewayapi.GetStepsResponse{}, err
+		}
+		for _, def := range defs {
 			step := gatewayapi.RunStep{
-				Id:             stepID(wf, task.Name),
+				Id:             stepID(wf, def.Name),
 				BatchId:        wf.Name,
 				Name:           def.Name,
 				NodeName:       def.Node,
@@ -84,10 +119,8 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 			} else {
 				notStarted(&step, wf)
 			}
-			if canceling && stoppedBy(step, requested) {
-				step.Status = gatewayapi.StepStatusCanceled
-				step.Reason = new("its batch was cancelled")
-				step.QueuePosition = nil
+			if cancel && stoppedBy(step, requested) {
+				canceling(&step, confirmed)
 			}
 			out.Steps = append(out.Steps, step)
 		}
@@ -97,7 +130,25 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 			out.Steps[i].RetriedBy = &later
 		}
 	}
-	return out
+	return out, nil
+}
+
+// canceling reports a step its batch's cancellation stops: Canceled once
+// confirmed, until then still in the status it had, so nothing waiting on
+// it sees it finish early.
+func canceling(step *gatewayapi.RunStep, confirmed bool) {
+	step.QueuePosition = nil
+	if confirmed {
+		step.Status = gatewayapi.StepStatusCanceled
+		step.Reason = new("its batch was cancelled")
+		return
+	}
+	if step.Status == gatewayapi.StepStatusFailed {
+		step.Status = gatewayapi.StepStatusRunning
+		step.CompletedAt = nil
+		step.ExitCode = nil
+	}
+	step.Reason = new("its batch is being cancelled")
 }
 
 // stoppedBy reports whether cancelling the batch at requested stopped the

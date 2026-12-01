@@ -32,7 +32,6 @@ import (
 
 	"github.com/accuknox/agentz/internal/controller/workflowrun"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	"github.com/accuknox/agentz/internal/gateway/steps"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -105,7 +104,7 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 	if err != nil {
 		t.Fatal(err)
 	}
-	svc := &Service{k8sClient: k8s, files: files, cfg: Config{InternalK8sTokenAudience: "gateway-aud"}}
+	svc := &Service{k8sClient: k8s, steps: k8s, files: files, cfg: Config{InternalK8sTokenAudience: "gateway-aud"}}
 	g := stepsGateway{k8s: k8s, svc: svc, caller: &caller, session: runSession}
 	router := chi.NewRouter()
 	router.Use(nethttpmiddleware.OapiRequestValidatorWithOptions(spec, &nethttpmiddleware.Options{
@@ -493,7 +492,7 @@ func TestCancelStepBatch(t *testing.T) {
 		wf.Status.Nodes[id] = wfv1.NodeStatus{ID: id, Name: batch.BatchId + "." + task, Type: wfv1.NodeTypePod, Phase: wfv1.NodeRunning}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
 			Name: batch.BatchId + "-script-" + task, Namespace: testWorkspaceNS, UID: types.UID("pod-" + task),
-			Labels:      map[string]string{steps.WorkflowLabel: batch.BatchId, agentzv1alpha1.WorkflowRunUIDLabel: "run-uid"},
+			Labels:      map[string]string{agentzv1alpha1.ArgoWorkflowLabel: batch.BatchId, agentzv1alpha1.WorkflowRunUIDLabel: "run-uid"},
 			Annotations: map[string]string{"workflows.argoproj.io/node-id": id},
 		}}
 		workload := &kueue.Workload{ObjectMeta: metav1.ObjectMeta{
@@ -536,8 +535,8 @@ func TestCancelStepBatch(t *testing.T) {
 		t.Fatalf("cancel did not stop the batch: shutdown %q, annotations %v", wf.Spec.Shutdown, wf.Annotations)
 	}
 	for _, step := range g.steps(t) {
-		if step.Status != gatewayapi.StepStatusCanceled {
-			t.Fatalf("step %s = %s, want Canceled", step.Id, step.Status)
+		if step.Status == gatewayapi.StepStatusCanceled || *step.Reason != "its batch is being cancelled" {
+			t.Fatalf("step %s = %s (%s) before the manager confirmed, want still being cancelled", step.Id, step.Status, *step.Reason)
 		}
 	}
 
@@ -579,6 +578,11 @@ func TestCancelStepBatch(t *testing.T) {
 		code, body = cancel(time.Second)
 		if code != http.StatusOK || !slices.Equal(body.Steps, all) {
 			t.Fatalf("cancel after cleanup = %d %+v, want 200 with every step", code, body)
+		}
+	}
+	for _, step := range g.steps(t) {
+		if step.Status != gatewayapi.StepStatusCanceled {
+			t.Fatalf("step %s = %s after the manager confirmed, want Canceled", step.Id, step.Status)
 		}
 	}
 	if err := g.k8s.Get(t.Context(), key, wf); err != nil || wf.Annotations["agentz.accuknox.com/cancel-requested-at"] != requested {

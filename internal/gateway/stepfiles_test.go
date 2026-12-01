@@ -36,11 +36,14 @@ const runPrefix = "runs/" + testOrgNamespace + "/" + testWorkspaceNS + "/run-uid
 func batchOf(t *testing.T, g stepsGateway, run *agentzv1alpha1.WorkflowRun, key string, done bool, earlier []wfv1.Workflow, defs ...gatewayapi.StepDefinition) *wfv1.Workflow {
 	t.Helper()
 	templates := &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: agentzv1alpha1.StepKindScript, Script: &wfv1.ScriptTemplate{}}}}}
-	b, errs := steps.Resolve(gatewayapi.SubmitStepsRequest{BatchKey: key, Rationale: key, Steps: defs}, []string{"collect"}, earlier, templates)
-	if len(errs) > 0 {
-		t.Fatal(errs)
+	b, errs, err := steps.Resolve(gatewayapi.SubmitStepsRequest{BatchKey: key, Rationale: key, Steps: defs}, []string{"collect"}, earlier, templates)
+	if len(errs) > 0 || err != nil {
+		t.Fatal(errs, err)
 	}
-	wf := steps.Compile(run, b, templates, "gateway-aud")
+	wf, err := steps.Compile(run, testOrgNamespace, b, templates, "gateway-aud")
+	if err != nil {
+		t.Fatal(err)
+	}
 	wf.UID = types.UID(wf.Name + "-uid")
 	if done {
 		wf.Status.Nodes = wfv1.Nodes{}

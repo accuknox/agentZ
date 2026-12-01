@@ -30,7 +30,10 @@ func (h *harness) gatedBatch(key string, tasks ...string) client.ObjectKey {
 		b.Steps = append(b.Steps, steps.Step{Name: task, Node: "collect", Kind: gatewayapi.StepKindScript, Timeout: 60,
 			Script: gatewayapi.StepScript{Interpreter: "bash", Source: "true"}})
 	}
-	wf := steps.Compile(run, b, &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: agentzv1alpha1.StepKindScript}}}}, "")
+	wf, err := steps.Compile(run, "acme", b, &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: agentzv1alpha1.StepKindScript}}}}, "")
+	if err != nil {
+		h.t.Fatal(err)
+	}
 	wf.Status.Phase = wfv1.WorkflowRunning
 	if err := h.r.Create(ctx, wf); err != nil {
 		h.t.Fatal(err)
@@ -39,7 +42,7 @@ func (h *harness) gatedBatch(key string, tasks ...string) client.ObjectKey {
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
 				Name: wf.Name + "-script-" + task, Namespace: testNamespace, UID: types.UID(wf.Name + task),
-				Labels: map[string]string{steps.WorkflowLabel: wf.Name},
+				Labels: map[string]string{agentzv1alpha1.ArgoWorkflowLabel: wf.Name},
 			},
 			Spec:   corev1.PodSpec{SchedulingGates: []corev1.PodSchedulingGate{{Name: "kueue.x-k8s.io/admission"}}},
 			Status: corev1.PodStatus{Phase: corev1.PodPending},
@@ -137,7 +140,7 @@ func TestEndedRunCancelsBatches(t *testing.T) {
 	if wf.Spec.Shutdown != wfv1.ShutdownStrategyStop || !steps.Canceling(wf) || result.RequeueAfter == 0 {
 		t.Fatalf("batch of an ended run: shutdown %q, annotations %v, %+v", wf.Spec.Shutdown, wf.Annotations, result)
 	}
-	if pods := h.pods(); len(pods) != 1 || pods[0].Labels[steps.WorkflowLabel] != done.Name {
+	if pods := h.pods(); len(pods) != 1 || pods[0].Labels[agentzv1alpha1.ArgoWorkflowLabel] != done.Name {
 		t.Fatalf("pods left: %+v", pods)
 	}
 	h.argoAndKueue(key)

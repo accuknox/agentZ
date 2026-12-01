@@ -21,7 +21,7 @@ func TestPermits(t *testing.T) {
 	gather.Key = "gather"
 	earlier := compile(gather)
 	x := earlier.Name + ".x"
-	b, errs := Resolve(request(
+	b, errs := resolve(t, request(
 		withFiles(script("a", "collect"),
 			[]gatewayapi.StepInput{{Name: "in", From: gatewayapi.ArtifactRef{StepId: &x, Output: new("report")}}},
 			gatewayapi.StepOutput{Name: "summary", Type: gatewayapi.StepOutputTypeFile}),

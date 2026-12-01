@@ -84,7 +84,7 @@ func (r *BatchReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 
 	pods := &corev1.PodList{}
-	if err := r.APIReader.List(ctx, pods, client.InNamespace(wf.Namespace), client.MatchingLabels{steps.WorkflowLabel: wf.Name}); err != nil {
+	if err := r.APIReader.List(ctx, pods, client.InNamespace(wf.Namespace), client.MatchingLabels{agentzv1alpha1.ArgoWorkflowLabel: wf.Name}); err != nil {
 		return ctrl.Result{}, fmt.Errorf("list pods of batch %s: %w", wf.Name, err)
 	}
 	if err := steps.RecordStarts(ctx, r.Client, wf, pods.Items); err != nil {
@@ -126,8 +126,8 @@ func (r *BatchReconciler) runEnded(ctx context.Context, wf *wfv1.Workflow) (bool
 	return run.UID != owner.UID || !run.DeletionTimestamp.IsZero() || run.Status.Phase.Terminal(), nil
 }
 
-// workloads lists the Kueue workloads of the batch's pods. Argo names every
-// pod of a Workflow after it.
+// workloads lists the Kueue workloads of the batch's pods: those a pod of the
+// batch controls. Argo names every pod of a Workflow after it.
 func (r *BatchReconciler) workloads(ctx context.Context, wf *wfv1.Workflow) ([]kueue.Workload, error) {
 	list := &kueue.WorkloadList{}
 	if err := r.List(ctx, list, client.InNamespace(wf.Namespace)); err != nil {
@@ -135,11 +135,9 @@ func (r *BatchReconciler) workloads(ctx context.Context, wf *wfv1.Workflow) ([]k
 	}
 	var owned []kueue.Workload
 	for _, workload := range list.Items {
-		for _, owner := range workload.OwnerReferences {
-			if owner.Kind == "Pod" && strings.HasPrefix(owner.Name, wf.Name+"-") {
-				owned = append(owned, workload)
-				break
-			}
+		owner := metav1.GetControllerOf(&workload)
+		if owner != nil && owner.Kind == "Pod" && strings.HasPrefix(owner.Name, wf.Name+"-") {
+			owned = append(owned, workload)
 		}
 	}
 	return owned, nil
@@ -214,7 +212,7 @@ func (r *BatchReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 func (r *BatchReconciler) batchesOf(ctx context.Context, run client.Object) []reconcile.Request {
 	list := &wfv1.WorkflowList{}
-	if err := r.List(ctx, list, client.InNamespace(run.GetNamespace()), client.MatchingLabels{agentzv1alpha1.WorkflowRunUIDLabel: string(run.GetUID())}); err != nil {
+	if err := r.List(ctx, list, steps.OfRun(run)...); err != nil {
 		ctrl.LoggerFrom(ctx).Error(err, "list batches of WorkflowRun", "run", run.GetName())
 		return nil
 	}

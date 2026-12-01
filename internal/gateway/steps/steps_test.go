@@ -2,6 +2,7 @@ package steps
 
 import (
 	"encoding/json"
+	"fmt"
 	"maps"
 	"reflect"
 	"slices"
@@ -54,9 +55,9 @@ func request(steps ...gatewayapi.StepDefinition) gatewayapi.SubmitStepsRequest {
 }
 
 func batch(steps ...gatewayapi.StepDefinition) Batch {
-	b, errs := Resolve(request(steps...), []string{"collect", "report"}, nil, testTemplates())
-	if errs != nil {
-		panic(errs)
+	b, errs, err := Resolve(request(steps...), []string{"collect", "report"}, nil, testTemplates())
+	if errs != nil || err != nil {
+		panic(fmt.Sprint(errs, err))
 	}
 	return b
 }
@@ -165,8 +166,8 @@ func TestResolve(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if _, got := Resolve(tt.batch, nodes, nil, testTemplates()); !slices.Equal(got, tt.want) {
-				t.Fatalf("Resolve() = %#v, want %#v", got, tt.want)
+			if _, got := resolve(t, tt.batch, nodes, nil, testTemplates()); !slices.Equal(got, tt.want) {
+				t.Fatalf("resolve(t, ) = %#v, want %#v", got, tt.want)
 			}
 		})
 	}
@@ -181,7 +182,7 @@ func TestResolveRetry(t *testing.T) {
 	earlier := *compile(batch(script("a", "collect"), failed))
 	original := earlier.Name + ".b"
 
-	again, errs := Resolve(request(gatewayapi.StepDefinition{RetryOf: &original}), nodes, []wfv1.Workflow{earlier}, testTemplates())
+	again, errs := resolve(t, request(gatewayapi.StepDefinition{RetryOf: &original}), nodes, []wfv1.Workflow{earlier}, testTemplates())
 	want := Step{Name: "b", Node: "report", Kind: gatewayapi.StepKindScript, Script: gatewayapi.StepScript{Interpreter: "bash", Source: "exit 1"},
 		DependsOn: nil, Inputs: []Input{{Name: "data", File: File{Key: "uploads/data", Type: gatewayapi.StepOutputTypeFile}}},
 		Outputs: outputs, Timeout: 60, RetryOf: original}
@@ -190,7 +191,7 @@ func TestResolveRetry(t *testing.T) {
 	}
 
 	repaired := gatewayapi.StepDefinition{RetryOf: &original, Name: new("b2"), Script: &gatewayapi.StepScript{Interpreter: "python3", Source: "print(1)"}}
-	fixed, errs := Resolve(request(repaired), nodes, []wfv1.Workflow{earlier}, testTemplates())
+	fixed, errs := resolve(t, request(repaired), nodes, []wfv1.Workflow{earlier}, testTemplates())
 	want.Name, want.Script = "b2", gatewayapi.StepScript{Interpreter: "python3", Source: "print(1)"}
 	if errs != nil || !reflect.DeepEqual(fixed.Steps[0], want) {
 		t.Fatalf("repaired redo = %#v %v, want %#v", fixed.Steps, errs, want)
@@ -210,21 +211,21 @@ func TestResolveSubagent(t *testing.T) {
 
 	scriptOnly := testTemplates()
 	scriptOnly.Spec.Templates = scriptOnly.Spec.Templates[:1]
-	_, errs := Resolve(request(subagent("s", "x", nil)), nodes, nil, scriptOnly)
+	_, errs := resolve(t, request(subagent("s", "x", nil)), nodes, nil, scriptOnly)
 	if want := []gatewayapi.FieldError{{Field: "steps.0.kind", Message: "the Agent cannot run subagent steps yet; retry shortly"}}; !slices.Equal(errs, want) {
-		t.Fatalf("missing template: Resolve() = %#v, want %#v", errs, want)
+		t.Fatalf("missing template: resolve(t, ) = %#v, want %#v", errs, want)
 	}
 
 	earlier := *compile(batch(withFiles(subagent("s", "summarise", new("openai/gpt")), nil, gatewayapi.StepOutput{Name: "notes", Type: gatewayapi.StepOutputTypeFile})))
 	original := earlier.Name + ".s"
-	again, errs := Resolve(request(gatewayapi.StepDefinition{RetryOf: &original}), nodes, []wfv1.Workflow{earlier}, testTemplates())
+	again, errs := resolve(t, request(gatewayapi.StepDefinition{RetryOf: &original}), nodes, []wfv1.Workflow{earlier}, testTemplates())
 	want := Step{Name: "s", Node: "collect", Kind: gatewayapi.StepKindSubagent, Subagent: gatewayapi.StepSubagent{Prompt: "summarise", Model: new("openai/gpt")},
 		Inputs: []Input{}, Outputs: []gatewayapi.StepOutput{{Name: "notes", Type: gatewayapi.StepOutputTypeFile}}, Timeout: 600, RetryOf: original}
 	if errs != nil || !reflect.DeepEqual(again.Steps[0], want) {
 		t.Fatalf("redo = %#v %v, want %#v", again.Steps, errs, want)
 	}
 	asScript := gatewayapi.StepDefinition{RetryOf: &original, Kind: new(gatewayapi.StepKindScript), Script: &gatewayapi.StepScript{Interpreter: "sh", Source: "true"}}
-	changed, errs := Resolve(request(asScript), nodes, []wfv1.Workflow{earlier}, testTemplates())
+	changed, errs := resolve(t, request(asScript), nodes, []wfv1.Workflow{earlier}, testTemplates())
 	if errs != nil || changed.Steps[0].Subagent != (gatewayapi.StepSubagent{}) || changed.Steps[0].Script.Source != "true" {
 		t.Fatalf("redo as a script = %#v %v, want the copied sub-agent definition dropped", changed.Steps, errs)
 	}
@@ -265,7 +266,29 @@ func testTemplates() *wfv1.WorkflowTemplate {
 }
 
 func compile(b Batch) *wfv1.Workflow {
-	return Compile(testRun(), b, testTemplates(), "gateway-aud")
+	wf, err := Compile(testRun(), "acme", b, testTemplates(), "gateway-aud")
+	if err != nil {
+		panic(err)
+	}
+	return wf
+}
+
+func resolve(t *testing.T, req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.Workflow, kinds *wfv1.WorkflowTemplate) (Batch, []gatewayapi.FieldError) {
+	t.Helper()
+	b, errs, err := Resolve(req, nodes, earlier, kinds)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b, errs
+}
+
+func status(t *testing.T, wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.PendingWorkload) gatewayapi.GetStepsResponse {
+	t.Helper()
+	got, err := Status(wfs, pods, pending)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return got
 }
 
 // finished marks every step of a compiled batch Succeeded.
@@ -304,6 +327,7 @@ func TestCompile(t *testing.T) {
 	}
 	wantLabels := map[string]string{
 		"workflows.argoproj.io/controller-instanceid": "agentz",
+		"agentz.accuknox.com/tenant":                  "acme",
 		"agentz.accuknox.com/agent":                   "helper",
 		"agentz.accuknox.com/workflow-run-uid":        "run-uid",
 	}
@@ -321,6 +345,7 @@ func TestCompile(t *testing.T) {
 	}
 	wantPodLabels := map[string]string{
 		"kueue.x-k8s.io/queue-name":            "helper",
+		"agentz.accuknox.com/tenant":           "acme",
 		"agentz.accuknox.com/agent":            "helper",
 		"agentz.accuknox.com/workspace":        "ws-1",
 		"agentz.accuknox.com/workflow-run-uid": "run-uid",
@@ -372,7 +397,7 @@ func TestCompileFiles(t *testing.T) {
 		{Name: "data", From: gatewayapi.ArtifactRef{Upload: new("data")}},
 		{Name: "log", From: gatewayapi.ArtifactRef{StepId: &x, Log: new(true)}},
 	}
-	resolved, errs := Resolve(request(
+	resolved, errs := resolve(t, request(
 		script("a", "collect"),
 		withFiles(script("b", "report"), inputs, gatewayapi.StepOutput{Name: "summary", Type: gatewayapi.StepOutputTypeFile}),
 	), []string{"collect", "report"}, []wfv1.Workflow{finished(earlier)}, testTemplates())
@@ -475,10 +500,10 @@ func TestResolveRejectsInputs(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			step := withFiles(script("b", "report"), []gatewayapi.StepInput{{Name: "in", From: tt.from}})
-			_, errs := Resolve(request(script("a", "collect"), step), []string{"collect", "report"}, []wfv1.Workflow{tt.earlier}, testTemplates())
+			_, errs := resolve(t, request(script("a", "collect"), step), []string{"collect", "report"}, []wfv1.Workflow{tt.earlier}, testTemplates())
 			want := []gatewayapi.FieldError{{Field: "steps.1.inputs.0.from", Message: tt.want}}
 			if !slices.Equal(errs, want) {
-				t.Fatalf("Resolve() = %#v, want %#v", errs, want)
+				t.Fatalf("resolve(t, ) = %#v, want %#v", errs, want)
 			}
 		})
 	}
@@ -634,10 +659,29 @@ func TestStatus(t *testing.T) {
 			},
 		},
 		{
+			name: "being cancelled while running",
+			wf: func() *wfv1.Workflow {
+				wf := compiled()
+				wf.Annotations["agentz.accuknox.com/cancel-requested-at"] = "2026-11-30T12:03:00Z"
+				a := node(wf, "a", wfv1.NodeFailed, "exit code 1")
+				a.FinishedAt = finished
+				b := node(wf, "b", wfv1.NodeFailed, "workflow shutdown with strategy:  Stop")
+				b.FinishedAt = metav1.Date(2026, 11, 30, 12, 3, 5, 0, time.UTC)
+				wf.Status.Nodes = wfv1.Nodes{a.ID: a, b.ID: b}
+				return wf
+			},
+			want: map[string]view{
+				"a": {status: gatewayapi.StepStatusFailed, reason: "exit code 1"},
+				"b": {status: gatewayapi.StepStatusRunning, reason: "its batch is being cancelled"},
+				"c": {status: gatewayapi.StepStatusQueued, reason: "its batch is being cancelled"},
+			},
+		},
+		{
 			name: "cancelled while running",
 			wf: func() *wfv1.Workflow {
 				wf := compiled()
 				wf.Annotations["agentz.accuknox.com/cancel-requested-at"] = "2026-11-30T12:03:00Z"
+				wf.Annotations["agentz.accuknox.com/canceled-at"] = "2026-11-30T12:03:10Z"
 				a := node(wf, "a", wfv1.NodeFailed, "exit code 1")
 				a.FinishedAt = finished
 				b := node(wf, "b", wfv1.NodeFailed, "workflow shutdown with strategy:  Stop")
@@ -656,6 +700,7 @@ func TestStatus(t *testing.T) {
 			wf: func() *wfv1.Workflow {
 				wf := compiled()
 				wf.Annotations["agentz.accuknox.com/cancel-requested-at"] = "2026-11-30T12:03:00Z"
+				wf.Annotations["agentz.accuknox.com/canceled-at"] = "2026-11-30T12:03:10Z"
 				a := node(wf, "a", wfv1.NodeSucceeded, "")
 				a.FinishedAt = metav1.Date(2026, 11, 30, 12, 3, 1, 0, time.UTC)
 				b := node(wf, "b", wfv1.NodePending, "")
@@ -695,7 +740,7 @@ func TestStatus(t *testing.T) {
 			if tt.pods != nil {
 				pods = tt.pods(wf)
 			}
-			got := Status([]wfv1.Workflow{*wf}, pods, tt.pending)
+			got := status(t, []wfv1.Workflow{*wf}, pods, tt.pending)
 			if len(got.Batches) != 1 || got.Batches[0] != (gatewayapi.RunBatch{Id: wf.Name, BatchKey: "fetch", Rationale: "fetch every source", CreatedAt: submitted.Time}) {
 				t.Fatalf("batches = %#v", got.Batches)
 			}
@@ -740,7 +785,7 @@ func TestStatusFiles(t *testing.T) {
 	result("a", `{"count":3}`)
 	result("b", strings.Repeat("x", 64<<10+1))
 
-	got := Status([]wfv1.Workflow{*wf}, nil, nil).Steps
+	got := status(t, []wfv1.Workflow{*wf}, nil, nil).Steps
 	if !slices.Equal(got[0].Outputs, declared) || got[0].Result == nil || *got[0].Result != `{"count":3}` {
 		t.Fatalf("a = outputs %v result %v", got[0].Outputs, got[0].Result)
 	}
@@ -755,13 +800,13 @@ func TestStatusLineage(t *testing.T) {
 	original := first.Name + ".a"
 	redo := request(gatewayapi.StepDefinition{RetryOf: &original})
 	redo.BatchKey = "redo"
-	resolved, errs := Resolve(redo, []string{"collect"}, []wfv1.Workflow{*first}, testTemplates())
+	resolved, errs := resolve(t, redo, []string{"collect"}, []wfv1.Workflow{*first}, testTemplates())
 	if errs != nil {
 		t.Fatal(errs)
 	}
 	second := compile(resolved)
 	second.CreationTimestamp = metav1.Date(2026, 11, 30, 13, 0, 0, 0, time.UTC)
-	got := Status([]wfv1.Workflow{*first, *second}, nil, nil).Steps
+	got := status(t, []wfv1.Workflow{*first, *second}, nil, nil).Steps
 	if len(got) != 2 || got[0].Id != original || got[0].RetryOf != nil || got[0].RetriedBy == nil ||
 		!slices.Equal(*got[0].RetriedBy, []string{second.Name + ".a"}) ||
 		got[1].RetryOf == nil || *got[1].RetryOf != original || got[1].RetriedBy != nil {
@@ -808,7 +853,7 @@ func TestStatusSubagent(t *testing.T) {
 		{Name: "tokens", Value: wfv1.AnyStringPtr("1234")},
 	}}}}
 
-	got := Status([]wfv1.Workflow{*wf}, nil, nil).Steps
+	got := status(t, []wfv1.Workflow{*wf}, nil, nil).Steps
 	s, a := got[0], got[1]
 	if s.Kind != gatewayapi.StepKindSubagent || s.Model == nil || *s.Model != "pool/default" || s.Tokens == nil || *s.Tokens != 1234 ||
 		s.Result == nil || *s.Result != "Three sources agree." {
@@ -853,7 +898,7 @@ func TestStatusKeepsStartsOfDeletedPods(t *testing.T) {
 	if err := c.Get(t.Context(), ctrlclient.ObjectKeyFromObject(wf), stored); err != nil {
 		t.Fatal(err)
 	}
-	got := Status([]wfv1.Workflow{*stored}, nil, nil).Steps
+	got := status(t, []wfv1.Workflow{*stored}, nil, nil).Steps
 	if got[0].StartedAt == nil || !got[0].StartedAt.Equal(started.Time) {
 		t.Fatalf("a started at %v, want %v from its deleted pod", got[0].StartedAt, started)
 	}

@@ -121,7 +121,7 @@ func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.Use
 	if !ok || wf.Labels[agentzv1alpha1.WorkflowRunUIDLabel] != string(run.UID) {
 		return "", forbidden("batch belongs to no WorkflowRun")
 	}
-	task, ok := strings.CutPrefix(pod.Annotations["workflows.argoproj.io/node-name"], wf.Name+".")
+	task, ok := strings.CutPrefix(pod.Annotations[agentzv1alpha1.ArgoNodeNameAnnotation], wf.Name+".")
 	if !ok || !steps.Permits(wf, task, req.Save, req.Key) {
 		return "", forbidden(fmt.Sprintf("step %q did not declare %q", task, req.Key))
 	}
@@ -151,6 +151,15 @@ func (s *Service) owned(ctx context.Context, obj metav1.Object, gvk schema.Group
 }
 
 func (s *Service) runPrefix(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (string, error) {
+	tenant, err := s.runTenant(ctx, run)
+	if err != nil {
+		return "", err
+	}
+	return steps.RunPrefix(tenant, run.Namespace, run.UID), nil
+}
+
+// runTenant names the Tenant whose Workspace namespace holds run.
+func (s *Service) runTenant(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (string, error) {
 	ns := &corev1.Namespace{}
 	if err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: run.Namespace}, ns); err != nil {
 		return "", err
@@ -159,7 +168,7 @@ func (s *Service) runPrefix(ctx context.Context, run *agentzv1alpha1.WorkflowRun
 	if tenant == "" {
 		return "", fmt.Errorf("namespace %s belongs to no Tenant", ns.Name)
 	}
-	return steps.RunPrefix(tenant, run.Namespace, run.UID), nil
+	return tenant, nil
 }
 
 func (s *Service) signArtifact(ctx context.Context, key string, put bool, size int64) (gatewayapi.ArtifactURL, error) {
@@ -268,7 +277,7 @@ func (s *Service) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, 
 // locate resolves a reference to a file of run.
 func (s *Service) locate(ctx context.Context, run *agentzv1alpha1.WorkflowRun, ref gatewayapi.ArtifactRef) (steps.File, *apiutil.APIError) {
 	batches := &wfv1.WorkflowList{}
-	if err := s.k8sClient.List(ctx, batches, ofRun(run)...); err != nil {
+	if err := s.steps.List(ctx, batches, steps.OfRun(run)...); err != nil {
 		return steps.File{}, apiutil.NewError(http.StatusInternalServerError, "internal_error", "unexpected server error", err)
 	}
 	file, err := steps.Locate(ref, batches.Items)

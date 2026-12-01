@@ -38,7 +38,9 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/kubernetes"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
@@ -149,10 +151,12 @@ type Service struct {
 	k8sClient           ctrlclient.Client
 	queues              visibilityclient.VisibilityV1beta2Interface
 	usageReader         ctrlclient.Reader
-	k8s                 kubernetes.Interface
-	agentz              agentzclient.Interface
-	externalJWTKeyfunc  jwt.Keyfunc
-	skillStore          *skill.Client
+	// steps caches every WorkflowRun's step batches and their pods.
+	steps              ctrlclient.Reader
+	k8s                kubernetes.Interface
+	agentz             agentzclient.Interface
+	externalJWTKeyfunc jwt.Keyfunc
+	skillStore         *skill.Client
 	// files is the bucket holding WorkflowRun step files. Only the gateway
 	// holds its credential; everyone else gets presigned URLs.
 	files *blob.Bucket
@@ -349,7 +353,12 @@ func Serve(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("create k8s client: %w", err)
 	}
-	usageCache, err := ctrlcache.New(
+	ofRuns, err := labels.NewRequirement(agentzv1alpha1.WorkflowRunUIDLabel, selection.Exists, nil)
+	if err != nil {
+		return err
+	}
+	stepObjects := ctrlcache.ByObject{Label: labels.NewSelector().Add(*ofRuns)}
+	kubeCache, err := ctrlcache.New(
 		kubeCfg,
 		ctrlcache.Options{
 			Scheme:                      scheme,
@@ -357,26 +366,30 @@ func Serve(ctx context.Context, cfg Config) error {
 			ByObject: map[ctrlclient.Object]ctrlcache.ByObject{
 				&agentzv1alpha1.Sandbox{}:       {},
 				&agentzv1alpha1.InferencePool{}: {},
+				// Live runs re-read their step batches and pods every
+				// couple of seconds.
+				&wfv1.Workflow{}: stepObjects,
+				&corev1.Pod{}:    stepObjects,
 			},
 		},
 	)
 	if err != nil {
-		return fmt.Errorf("create inference usage cache: %w", err)
+		return fmt.Errorf("create kubernetes cache: %w", err)
 	}
-	if err := inference.IndexSandboxes(ctx, usageCache); err != nil {
+	if err := inference.IndexSandboxes(ctx, kubeCache); err != nil {
 		return fmt.Errorf("index sandboxes by inference provider: %w", err)
 	}
-	if err := inference.IndexPools(ctx, usageCache); err != nil {
+	if err := inference.IndexPools(ctx, kubeCache); err != nil {
 		return fmt.Errorf("index inference pool references: %w", err)
 	}
 	runCtx, stopRun := context.WithCancel(ctx)
 	defer stopRun()
 	cacheErrCh := make(chan error, 1)
 	go func() {
-		cacheErrCh <- usageCache.Start(runCtx)
+		cacheErrCh <- kubeCache.Start(runCtx)
 	}()
-	if !usageCache.WaitForCacheSync(runCtx) {
-		return fmt.Errorf("sync inference usage cache")
+	if !kubeCache.WaitForCacheSync(runCtx) {
+		return fmt.Errorf("sync kubernetes cache")
 	}
 	k8s, err := kubernetes.NewForConfig(kubeCfg)
 	if err != nil {
@@ -488,7 +501,8 @@ func Serve(ctx context.Context, cfg Config) error {
 		bao:                baoClient,
 		baoKV:              baoClient.KVv2(cfg.OpenBaoSecretMountPath),
 		k8sClient:          k8sClient,
-		usageReader:        usageCache,
+		usageReader:        kubeCache,
+		steps:              kubeCache,
 		k8s:                k8s,
 		agentz:             agentz,
 		queues:             queues,

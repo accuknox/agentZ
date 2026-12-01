@@ -273,7 +273,7 @@ func (r *Reconciler) pruneOrphanRuns(ctx context.Context, run *agentzv1alpha1.Wo
 
 func (r *Reconciler) batchesSettled(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (bool, error) {
 	batches := &wfv1.WorkflowList{}
-	err := r.List(ctx, batches, client.InNamespace(run.Namespace), client.MatchingLabels{agentzv1alpha1.WorkflowRunUIDLabel: string(run.UID)})
+	err := r.List(ctx, batches, steps.OfRun(run)...)
 	if err != nil {
 		return false, fmt.Errorf("list step batches: %w", err)
 	}
@@ -381,10 +381,17 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, run *agentzv1alpha1.W
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("inspect workflow session status: %w", err)
 	}
-	all, err := r.runSteps(ctx, run)
+	// Past the cache: a batch submitted just before the session settled
+	// must keep the run open.
+	batches, pods, err := steps.List(ctx, r.APIReader, run)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
+	status, err := steps.Status(batches, pods, nil)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
+	all := status.Steps
 	if err := r.trackQueue(ctx, run, all); err != nil {
 		return ctrl.Result{}, fmt.Errorf("track queued steps: %w", err)
 	}

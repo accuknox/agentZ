@@ -14,6 +14,7 @@ import {
   BreadcrumbSeparator,
 } from "@/components/ui/breadcrumb"
 import { SidebarTrigger } from "@/components/ui/sidebar"
+import { Status } from "@/components/status"
 import { Skeleton } from "@/components/ui/skeleton"
 import { RelativeDateTime } from "@/components/ui/table"
 import { listAgentsCachedQuery } from "@/data/agent.queries"
@@ -126,7 +127,10 @@ async function Header({ params }: Pick<Props, "params">) {
                 workspaceId={workspaceId}
               />
             ) : runs.workflowRuns ? (
-              <span className="text-muted-foreground">No runs yet</span>
+              <span className="flex items-center gap-1.5">
+                <span className="text-muted-foreground">Last run</span>
+                <Status status="pending" label="Never" className="text-muted-foreground" />
+              </span>
             ) : null}
             {nextRunAt ? (
               <span className="flex items-center gap-1.5">

@@ -1,0 +1,117 @@
+import { RequestError } from "@/components/request-error"
+import { listWebhookAPIKeyDisplaysCachedQuery } from "@/data/api-key.queries"
+import type { WorkflowActionScope } from "@/data/types"
+import { triggerWorkflowRunAction } from "@/data/workflow-run.actions"
+import {
+  deleteWorkflowScheduleFormAction,
+  getWorkflowInputContractAction,
+  updateWorkflowScheduleFormAction,
+} from "@/data/workflow-schedule.actions"
+import {
+  listAgentWorkflowSchedulesCachedQuery,
+  listWorkflowSchedulesCachedQuery,
+} from "@/data/workflow-schedule.queries"
+import { listWorkflowWebhookTriggersCachedQuery } from "@/data/workflow-trigger.queries"
+import { getWorkflowCachedQuery, listWorkflowSummariesCachedQuery } from "@/data/workflow.queries"
+import type {
+  SortOrderQuery,
+  WorkflowScheduleSortByQuery,
+  WorkflowSummary,
+} from "@/lib/gateway/client"
+import { ScheduleTriggersTable } from "./triggers-table"
+import { WebhookTriggersTable } from "./webhook-triggers-table"
+
+export const triggerTypes = ["schedule", "webhook"] as const
+
+/** The schedules or webhooks of an agent, or of one of its workflows when workflowName is set. */
+export async function TriggerList({
+  actionScope,
+  agentName,
+  workflowName,
+  type,
+  pageToken,
+  sortBy,
+  sortOrder,
+}: {
+  actionScope: WorkflowActionScope
+  agentName: string
+  workflowName?: string
+  type: (typeof triggerTypes)[number]
+  pageToken?: string
+  sortBy: WorkflowScheduleSortByQuery
+  sortOrder: SortOrderQuery
+}) {
+  const { basePath, workspaceId } = actionScope
+
+  if (type === "webhook") {
+    const [triggers, keys] = await Promise.all([
+      listWorkflowWebhookTriggersCachedQuery(agentName, workspaceId, {
+        workflow_name: workflowName,
+        limit: 50,
+        page_token: pageToken,
+      }),
+      listWebhookAPIKeyDisplaysCachedQuery(workspaceId),
+    ])
+    if (triggers.error)
+      return <RequestError title="Could not load webhook triggers" error={triggers.error} />
+    return (
+      <WebhookTriggersTable
+        agentName={agentName}
+        basePath={basePath}
+        hasNextPage={triggers.hasNextPage}
+        nextPageToken={triggers.nextPageToken}
+        scoped={workflowName !== undefined}
+        rows={triggers.webhookTriggers.map((trigger) => ({
+          apiKeyID: trigger.api_key_id,
+          apiKeyDisplay: keys[trigger.api_key_id]?.display || "Deleted key",
+          apiKeyName: keys[trigger.api_key_id]?.name,
+          deleted: !keys[trigger.api_key_id],
+          lastTriggeredAt: trigger.last_triggered_at,
+          workflowName: trigger.workflow_name,
+        }))}
+      />
+    )
+  }
+
+  const query = { limit: 50, page_token: pageToken, sort_by: sortBy, sort_order: sortOrder }
+  const [schedules, workflows] = await Promise.all([
+    workflowName
+      ? listWorkflowSchedulesCachedQuery(agentName, workflowName, workspaceId, query)
+      : listAgentWorkflowSchedulesCachedQuery(agentName, workspaceId, query),
+    scheduleWorkflows(agentName, workflowName, workspaceId),
+  ])
+  if (schedules.error)
+    return <RequestError title="Could not load schedules" error={schedules.error} />
+  return (
+    <ScheduleTriggersTable
+      key={agentName}
+      agentName={agentName}
+      basePath={basePath}
+      deleteWorkflowScheduleAction={deleteWorkflowScheduleFormAction.bind(null, actionScope)}
+      getWorkflowInputContractAction={getWorkflowInputContractAction.bind(null, actionScope)}
+      hasNextPage={schedules.hasNextPage}
+      nextPageToken={schedules.nextPageToken}
+      scoped={workflowName !== undefined}
+      sortBy={sortBy}
+      sortOrder={sortOrder}
+      triggerWorkflowRunAction={triggerWorkflowRunAction.bind(null, actionScope)}
+      updateWorkflowScheduleAction={updateWorkflowScheduleFormAction.bind(null, actionScope)}
+      workflowSchedules={schedules.workflowSchedules}
+      workflows={workflows}
+    />
+  )
+}
+
+/** The workflows a new schedule may target: the agent's, or only the scoped one. */
+export async function scheduleWorkflows(
+  agentName: string,
+  workflowName: string | undefined,
+  workspaceId: string
+): Promise<WorkflowSummary[]> {
+  if (workflowName) {
+    const { workflow } = await getWorkflowCachedQuery(agentName, workflowName, workspaceId)
+    return workflow ? [workflow] : []
+  }
+  const { summaries } = await listWorkflowSummariesCachedQuery(agentName, workspaceId)
+  return summaries ?? []
+}

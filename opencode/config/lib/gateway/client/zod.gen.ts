@@ -1930,6 +1930,12 @@ export const zWorkflowSummary = z.object({
   updated_at: z.iso.datetime({ offset: true }),
 })
 
+export const zWorkspaceWorkflow = z.object({
+  agent_name: zAgentName,
+  workflow: zWorkflowSummary,
+  last_run: zWorkflowRunSummary.optional(),
+})
+
 export const zWorkflowNode = z.object({
   name: zWorkflowNodeName,
   instructions: z.string().min(1).max(16384),
@@ -6937,6 +6943,11 @@ export const zWatchMcpConnectionsHeaders = z.object({
  */
 export const zWatchMcpConnectionsResponse = zWatchMcpConnectionsEvent
 
+/**
+ * Workflows across the workspace.
+ */
+export const zListWorkspaceWorkflowsResponse = z.array(zWorkspaceWorkflow)
+
 export const zDeleteWorkflowsBody = zDeleteWorkflowsRequest
 
 export const zDeleteWorkflowsPath = z.object({
@@ -7091,6 +7102,7 @@ export const zListWorkflowWebhookTriggersPath = z.object({
 })
 
 export const zListWorkflowWebhookTriggersQuery = z.object({
+  workflow_name: zWorkflowName.optional(),
   limit: z.int().gte(1).lte(200).optional().default(50),
   page_token: z.string().min(1).optional(),
 })

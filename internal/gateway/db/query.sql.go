@@ -10055,23 +10055,24 @@ func (q *Queries) GatewayUpsertWorkspaceChatPreference(ctx context.Context, arg 
 }
 
 const gatewayWorkflowDestinations = `-- name: GatewayWorkflowDestinations :many
-SELECT session_id, generation FROM chat_sessions
-WHERE workspace_id = $1 AND agent_name = $2
+SELECT agent_name, session_id, generation FROM chat_sessions
+WHERE workspace_id = $1 AND agent_name = ANY($2::text[])
  AND kind = 'chat' AND parent_session_id IS NULL AND NOT deleting
 `
 
 type GatewayWorkflowDestinationsParams struct {
-	WorkspaceID string `json:"workspace_id"`
-	AgentName   string `json:"agent_name"`
+	WorkspaceID string   `json:"workspace_id"`
+	AgentNames  []string `json:"agent_names"`
 }
 
 type GatewayWorkflowDestinationsRow struct {
+	AgentName  string `json:"agent_name"`
 	SessionID  string `json:"session_id"`
 	Generation int64  `json:"generation"`
 }
 
 func (q *Queries) GatewayWorkflowDestinations(ctx context.Context, arg GatewayWorkflowDestinationsParams) ([]GatewayWorkflowDestinationsRow, error) {
-	rows, err := q.db.Query(ctx, gatewayWorkflowDestinations, arg.WorkspaceID, arg.AgentName)
+	rows, err := q.db.Query(ctx, gatewayWorkflowDestinations, arg.WorkspaceID, arg.AgentNames)
 	if err != nil {
 		return nil, err
 	}
@@ -10079,7 +10080,7 @@ func (q *Queries) GatewayWorkflowDestinations(ctx context.Context, arg GatewayWo
 	items := []GatewayWorkflowDestinationsRow{}
 	for rows.Next() {
 		var i GatewayWorkflowDestinationsRow
-		if err := rows.Scan(&i.SessionID, &i.Generation); err != nil {
+		if err := rows.Scan(&i.AgentName, &i.SessionID, &i.Generation); err != nil {
 			return nil, err
 		}
 		items = append(items, i)

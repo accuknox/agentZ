@@ -2,412 +2,353 @@
 
 import * as React from "react"
 import dagre from "@dagrejs/dagre"
-import type { GraphLabel as DagreGraphLabel, NodeLabel as DagreNodeLabel } from "@dagrejs/dagre"
-import { HammerIcon, ScrollTextIcon, XIcon } from "lucide-react"
+import {
+  BotIcon,
+  FlagIcon,
+  HammerIcon,
+  MergeIcon,
+  PlayIcon,
+  ScrollTextIcon,
+  SplitIcon,
+  XIcon,
+  type LucideIcon,
+} from "lucide-react"
 import {
   Handle,
+  MarkerType,
   Panel,
   Position,
-  type EdgeTypes,
-  type NodeTypes,
-  useNodesInitialized,
-  useNodesState,
   useReactFlow,
+  useStore,
   type Edge as FlowEdge,
+  type EdgeTypes,
   type Node as FlowNode,
   type NodeProps as FlowNodeProps,
+  type NodeTypes,
 } from "@xyflow/react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Canvas } from "@/components/ai-elements/canvas"
 import { Controls } from "@/components/ai-elements/controls"
 import { GraphEdge } from "@/components/ai-elements/edge"
-import { Card, CardContent } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
-import type { Workflow as WorkflowDefinition, WorkflowNode } from "@/lib/gateway/client"
+import type {
+  Workflow as WorkflowDefinition,
+  WorkflowEdge,
+  WorkflowNode,
+} from "@/lib/gateway/client"
 
-type WorkflowNodeData = {
-  handles: {
-    source: boolean
-    target: boolean
-  }
-  node: WorkflowNode
-}
+type Role = keyof typeof roles
+type StepData = { node: WorkflowNode; role: Role; incoming: boolean; outgoing: boolean }
+type StepNode = FlowNode<StepData, "step">
+type Layout = { nodes: StepNode[]; edges: FlowEdge[]; width: number; height: number }
 
-type WorkflowCanvasNode = FlowNode<WorkflowNodeData, "workflow">
+// Every node has the same box, so dagre lays the graph out once, before the first paint.
+const nodeWidth = 240
+const nodeHeight = 60
+const padding = 32
+// Below this zoom step names stop being readable, so a wide graph opens at its entry instead.
+const readableZoom = 0.8
+const labelWidth = 160
+const edgeColor = "color-mix(in oklab, var(--muted-foreground) 50%, transparent)"
 
-type WorkflowCanvasEdge = FlowEdge<Record<string, never>, "static">
+const roles = {
+  start: { icon: PlayIcon, label: "Start", tone: "bg-success/12 text-success" },
+  branch: { icon: SplitIcon, label: "Branch", tone: "bg-warning/14 text-warning-foreground" },
+  join: { icon: MergeIcon, label: "Join", tone: "bg-chart-4/12 text-chart-4" },
+  end: { icon: FlagIcon, label: "End", tone: "bg-chart-5/12 text-chart-5" },
+  step: { icon: BotIcon, label: "Step", tone: "bg-primary/10 text-primary" },
+} satisfies Record<string, { icon: LucideIcon; label: string; tone: string }>
 
-type DagrePositionedNode = DagreNodeLabel & { x: number; y: number }
-
-const fallbackNodeWidth = 304
-const fallbackNodeHeight = 112
-const nodeMarginX = 28
-const nodeMarginY = 28
-const rankSep = 136
-const nodeSep = 88
-const fitViewPadding = 0.05
-// Branch labels sit at edge midpoints, so ranks spread to fit the label's max width (12rem).
-const labeledRankSep = 232
-
-const workflowEdgeTypes = {
-  static: GraphEdge,
-} satisfies EdgeTypes
-
-const workflowNodeTypes = {
-  workflow: WorkflowCanvasNodeCard,
-} satisfies NodeTypes
+const nodeTypes = { step: StepCard } satisfies NodeTypes
+const edgeTypes = { static: GraphEdge } satisfies EdgeTypes
 
 export default function Workflow({ workflow }: { workflow: WorkflowDefinition }) {
-  const edges = React.useMemo(() => toCanvasEdges(workflow), [workflow])
-  const initialNodes = React.useMemo(() => toCanvasNodes(workflow), [workflow])
-  const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes)
-  const [selectedNodeId, setSelectedNodeId] = React.useState<string | null>(null)
-
-  const selectedNode = React.useMemo(() => {
-    return nodes.find((node) => node.id === selectedNodeId) ?? null
-  }, [nodes, selectedNodeId])
-  const selectedWorkflowNode = selectedNode?.data.node ?? null
+  const layout = React.useMemo(() => layoutWorkflow(workflow), [workflow])
+  const [selected, setSelected] = React.useState<string>()
+  const [positioned, setPositioned] = React.useState(false)
+  const nodes = React.useMemo(
+    () => layout.nodes.map((node) => (node.id === selected ? { ...node, selected: true } : node)),
+    [layout, selected]
+  )
+  const step = layout.nodes.find((node) => node.id === selected)?.data
 
   return (
     <div className="relative flex min-h-0 flex-1 overflow-hidden border-t bg-sidebar">
-      <div className="pointer-events-none absolute inset-0">
-        <div className="absolute inset-0 bg-[radial-gradient(circle,var(--color-sidebar-border)_1px,transparent_1px)] bg-size-[14px_14px] opacity-35" />
-        <div className="absolute inset-x-0 top-0 h-32 bg-linear-to-b from-background/22 to-transparent" />
-      </div>
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle,var(--color-sidebar-border)_1px,transparent_1px)] bg-size-[14px_14px] opacity-35" />
       <Canvas
-        className="bg-transparent"
-        edges={edges}
-        edgeTypes={workflowEdgeTypes}
-        fitViewOptions={{ padding: fitViewPadding }}
-        maxZoom={2}
+        aria-label="Workflow graph"
+        className={cn(
+          "bg-transparent transition-opacity duration-200",
+          positioned ? "opacity-100" : "opacity-0"
+        )}
+        edges={layout.edges}
+        edgeTypes={edgeTypes}
+        fitView={false}
+        maxZoom={1.5}
         minZoom={0.2}
         nodes={nodes}
-        nodesDraggable
-        nodeTypes={workflowNodeTypes}
-        onPaneClick={() => {
-          setSelectedNodeId(null)
-        }}
-        onNodeClick={(_, node) => {
-          setSelectedNodeId(node.id)
-        }}
-        onNodesChange={onNodesChange}
-        zoomOnPinch
-        zoomOnScroll
+        nodesConnectable={false}
+        nodesDraggable={false}
+        nodeTypes={nodeTypes}
+        onNodeClick={(_, node) => setSelected(node.id)}
+        onPaneClick={() => setSelected(undefined)}
       >
-        <WorkflowAutoLayout setNodes={setNodes} workflow={workflow} />
+        <InitialViewport layout={layout} onPositioned={() => setPositioned(true)} />
         <Controls position="bottom-left" showInteractive={false} />
-        {selectedWorkflowNode ? (
-          <Panel
-            position="top-right"
-            className="m-4 max-h-[calc(100%-2rem)] w-[min(24rem,calc(100vw-2rem))] animate-in overflow-x-hidden overflow-y-auto rounded-lg border border-border/70 bg-card/90 p-4 shadow-xl shadow-black/10 backdrop-blur-md duration-200 fade-in slide-in-from-right-2 supports-backdrop-filter:bg-card/76"
-          >
-            <div className="flex flex-col gap-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex min-w-0 flex-col gap-1">
-                  <h3 className="text-sm font-medium">{selectedWorkflowNode.name}</h3>
-                  <p className="text-sm text-muted-foreground">{selectedWorkflowNode.goal}</p>
-                </div>
-                <Button
-                  aria-label="Close workflow node details"
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setSelectedNodeId(null)
-                  }}
-                >
-                  <XIcon />
-                </Button>
-              </div>
-              <Section title="Instructions" value={selectedWorkflowNode.instructions} />
-              <Section title="Done criteria" value={selectedWorkflowNode.done_criteria} />
-              <PreferenceList
-                emptyLabel="No preferred skills"
-                icon={<ScrollTextIcon className="size-3.5" />}
-                items={selectedWorkflowNode.preferred_skills}
-                title="Preferred skills"
-              />
-              <PreferenceList
-                emptyLabel="No preferred tools"
-                icon={<HammerIcon className="size-3.5" />}
-                items={selectedWorkflowNode.preferred_tools}
-                title="Preferred tools"
-              />
-            </div>
-          </Panel>
+        {step ? (
+          <StepPanel
+            step={step}
+            branches={workflow.edges.filter((edge) => edge.source === step.node.name)}
+            onClose={() => setSelected(undefined)}
+          />
         ) : null}
       </Canvas>
     </div>
   )
 }
 
-function WorkflowAutoLayout({
-  setNodes,
-  workflow,
-}: {
-  setNodes: ReturnType<typeof useNodesState<WorkflowCanvasNode>>[1]
-  workflow: WorkflowDefinition
-}) {
-  const nodesInitialized = useNodesInitialized()
-  const reactFlow = useReactFlow<WorkflowCanvasNode, WorkflowCanvasEdge>()
-  const lastMeasuredLayoutSignatureRef = React.useRef<string | null>(null)
-  const fitViewport = React.useEffectEvent(async () => {
-    await reactFlow.fitView({
-      duration: 200,
-      maxZoom: 0.9,
-      padding: fitViewPadding,
-    })
-  })
+/** Fits a graph that stays readable; otherwise opens at readable zoom on its entry. */
+function InitialViewport({ layout, onPositioned }: { layout: Layout; onPositioned: () => void }) {
+  const width = useStore((state) => state.width)
+  const height = useStore((state) => state.height)
+  const { setViewport } = useReactFlow()
+  const done = React.useRef(false)
 
   React.useEffect(() => {
-    lastMeasuredLayoutSignatureRef.current = null
-  }, [workflow])
-
-  React.useEffect(() => {
-    if (!nodesInitialized) {
-      return
-    }
-
-    const measuredNodes = reactFlow.getNodes()
-    const measuredLayoutSignature = getMeasuredLayoutSignature(measuredNodes)
-    if (measuredLayoutSignature === null) {
-      return
-    }
-    if (lastMeasuredLayoutSignatureRef.current === measuredLayoutSignature) {
-      return
-    }
-
-    const layoutedNodes = applyWorkflowLayout(workflow, measuredNodes)
-    lastMeasuredLayoutSignatureRef.current = measuredLayoutSignature
-    setNodes(layoutedNodes)
-    requestAnimationFrame(() => {
-      void fitViewport()
+    if (done.current || !width || !height) return
+    done.current = true
+    const fit = Math.min(
+      (width - 2 * padding) / layout.width,
+      (height - 2 * padding) / layout.height,
+      1
+    )
+    const zoom = Math.max(fit, readableZoom)
+    void setViewport({
+      x: fit >= readableZoom ? (width - layout.width * zoom) / 2 : padding,
+      y: Math.max((height - layout.height * zoom) / 2, padding),
+      zoom,
     })
-  }, [nodesInitialized, reactFlow, setNodes, workflow])
+    onPositioned()
+  }, [height, layout, onPositioned, setViewport, width])
 
   return null
 }
 
-function WorkflowCanvasNodeCard({ data, selected }: FlowNodeProps<WorkflowCanvasNode>) {
-  const skillCount = data.node.preferred_skills?.length ?? 0
-  const toolCount = data.node.preferred_tools?.length ?? 0
+function StepCard({ data, selected }: FlowNodeProps<StepNode>) {
+  const role = roles[data.role]
+  const skills = data.node.preferred_skills?.length ?? 0
+  const tools = data.node.preferred_tools?.length ?? 0
 
   return (
-    <Card
+    <div
       className={cn(
-        "node-container relative size-full h-auto w-[19rem] gap-0 rounded-xl border-border/80 bg-secondary p-0 shadow-none transition-[background-color,border-color,box-shadow,transform,opacity] duration-200 ease-out",
-        "hover:-translate-y-0.5 hover:border-primary/35",
-        selected && "border-2 border-primary/65"
+        "flex items-center gap-3 rounded-lg border bg-background px-3 shadow-xs transition-[border-color,box-shadow] duration-150 hover:border-foreground/25 dark:bg-card",
+        selected && "border-primary ring-3 ring-primary/20 hover:border-primary"
       )}
+      style={{ width: nodeWidth, height: nodeHeight }}
     >
-      {data.handles.target ? <Handle position={Position.Left} type="target" /> : null}
-      {data.handles.source ? <Handle position={Position.Right} type="source" /> : null}
-      <CardContent className="flex flex-col gap-2.5 px-4 py-3.5">
-        <p className="truncate text-sm font-semibold tracking-normal">{data.node.name}</p>
-        <div className="flex items-center gap-4 text-sm font-medium text-muted-foreground">
-          <span
-            className="inline-flex items-center gap-1.5"
-            aria-label={`Preferred skills: ${skillCount}`}
-          >
-            <ScrollTextIcon className="size-4 text-chart-1" />
-            <span className="font-mono text-foreground/90">x{skillCount}</span>
+      {data.incoming ? (
+        <Handle position={Position.Left} type="target" className="opacity-0" />
+      ) : null}
+      {data.outgoing ? (
+        <Handle position={Position.Right} type="source" className="opacity-0" />
+      ) : null}
+      <span
+        aria-label={role.label}
+        className={cn("flex size-8 shrink-0 items-center justify-center rounded-md", role.tone)}
+        role="img"
+      >
+        <role.icon aria-hidden className="size-4" />
+      </span>
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex items-center gap-2">
+          <span className="truncate text-sm font-medium">{data.node.name}</span>
+          <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
+            {skills ? (
+              <span className="flex items-center gap-0.5" aria-label={`${skills} preferred skills`}>
+                <ScrollTextIcon aria-hidden className="size-3" />
+                {skills}
+              </span>
+            ) : null}
+            {tools ? (
+              <span className="flex items-center gap-0.5" aria-label={`${tools} preferred tools`}>
+                <HammerIcon aria-hidden className="size-3" />
+                {tools}
+              </span>
+            ) : null}
           </span>
-          <span
-            className="inline-flex items-center gap-1.5"
-            aria-label={`Preferred tools: ${toolCount}`}
-          >
-            <HammerIcon className="size-4 text-chart-2" />
-            <span className="font-mono text-foreground/90">x{toolCount}</span>
-          </span>
-        </div>
-      </CardContent>
-    </Card>
+        </span>
+        <span className="truncate text-xs text-muted-foreground">{data.node.goal}</span>
+      </span>
+    </div>
   )
 }
 
-function Section({
-  title,
-  value,
-  clamp = false,
+function StepPanel({
+  step,
+  branches,
+  onClose,
 }: {
-  title: string
-  value: string
-  clamp?: boolean
+  step: StepData
+  branches: WorkflowEdge[]
+  onClose: () => void
 }) {
+  const role = roles[step.role]
+  const { node } = step
+
+  return (
+    <Panel
+      position="top-right"
+      className="m-4 max-h-[calc(100%-2rem)] w-[min(24rem,calc(100vw-2rem))] animate-in overflow-x-hidden overflow-y-auto rounded-lg border border-border/70 bg-card/90 p-4 shadow-xl shadow-black/10 backdrop-blur-md duration-200 fade-in slide-in-from-right-2 supports-backdrop-filter:bg-card/76"
+    >
+      <div className="flex flex-col gap-4">
+        <div className="flex items-start gap-3">
+          <span
+            className={cn("flex size-8 shrink-0 items-center justify-center rounded-md", role.tone)}
+          >
+            <role.icon aria-hidden className="size-4" />
+          </span>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <h3 className="truncate text-sm font-medium">{node.name}</h3>
+            <p className="text-xs text-muted-foreground">{role.label}</p>
+          </div>
+          <Button
+            aria-label="Close step details"
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={onClose}
+          >
+            <XIcon />
+          </Button>
+        </div>
+        <Section title="Goal">{node.goal}</Section>
+        <Section title="Instructions">{node.instructions}</Section>
+        <Section title="Done criteria">{node.done_criteria}</Section>
+        {branches.length > 1 ? (
+          <Section title="Branches">
+            <ul className="flex flex-col gap-2">
+              {branches.map((edge) => (
+                <li key={edge.target} className="flex flex-col gap-0.5">
+                  <span className="font-medium">
+                    {edge.branch_label || edge.target}
+                    <span className="font-normal text-muted-foreground"> → {edge.target}</span>
+                  </span>
+                  {edge.condition_summary ? (
+                    <span className="text-muted-foreground">{edge.condition_summary}</span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </Section>
+        ) : null}
+        <Preferences icon={ScrollTextIcon} items={node.preferred_skills} title="Preferred skills" />
+        <Preferences icon={HammerIcon} items={node.preferred_tools} title="Preferred tools" />
+      </div>
+    </Panel>
+  )
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-col gap-1">
-      <p className="text-xs font-medium tracking-wide text-muted-foreground">{title}</p>
-      <p className={clamp ? "line-clamp-3 text-sm" : "text-sm"}>{value}</p>
+      <p className="text-xs font-medium text-muted-foreground">{title}</p>
+      <div className="text-sm">{children}</div>
     </div>
   )
 }
 
-function PreferenceList({
+function Preferences({
+  icon: Icon,
   items,
-  emptyLabel,
-  icon,
   title,
 }: {
-  items?: Array<string>
-  emptyLabel: string
-  icon: React.ReactNode
+  icon: LucideIcon
+  items?: string[]
   title: string
 }) {
-  const totalItems = items?.length ?? 0
-
+  if (!items?.length) return null
   return (
-    <div className="flex flex-col gap-2">
-      <p className="text-xs font-medium tracking-wide text-muted-foreground">{title}</p>
-      <div className="flex flex-wrap gap-2">
-        {totalItems > 0 ? (
-          <>
-            <span className="inline-flex h-5 items-center text-muted-foreground" aria-hidden="true">
-              {icon}
-            </span>
-            {(items ?? []).map((item) => (
-              <Badge key={item} variant="secondary">
-                {item}
-              </Badge>
-            ))}
-          </>
-        ) : (
-          <span className="text-sm text-muted-foreground">{emptyLabel}</span>
-        )}
+    <Section title={title}>
+      <div className="flex flex-wrap gap-1.5">
+        {items.map((item) => (
+          <Badge key={item} variant="secondary">
+            <Icon aria-hidden />
+            {item}
+          </Badge>
+        ))}
       </div>
-    </div>
+    </Section>
   )
 }
 
-function toCanvasNodes(workflow: WorkflowDefinition): WorkflowCanvasNode[] {
-  return applyWorkflowLayout(
-    workflow,
-    workflow.nodes.map((node) => ({
-      data: {
-        handles: {
-          source: false,
-          target: false,
-        },
-        node,
-      },
+function layoutWorkflow(workflow: WorkflowDefinition): Layout {
+  const incoming = new Map<string, number>()
+  const outgoing = new Map<string, number>()
+  for (const edge of workflow.edges) {
+    incoming.set(edge.target, (incoming.get(edge.target) ?? 0) + 1)
+    outgoing.set(edge.source, (outgoing.get(edge.source) ?? 0) + 1)
+  }
+  const graph = new dagre.graphlib.Graph()
+  graph.setGraph({ rankdir: "LR", nodesep: 24, ranksep: 64 })
+  for (const node of workflow.nodes) {
+    graph.setNode(node.name, { width: nodeWidth, height: nodeHeight })
+  }
+  // Sized labels make dagre widen only the gaps that carry a branch label.
+  for (const edge of workflow.edges) {
+    const label = branchLabel(edge)
+    graph.setEdge(
+      edge.source,
+      edge.target,
+      label ? { width: Math.min(labelWidth, label.length * 7 + 24), height: 24 } : {}
+    )
+  }
+  dagre.layout(graph)
+
+  const nodes = workflow.nodes.map((node): StepNode => {
+    const { x, y } = graph.node(node.name)
+    const into = incoming.get(node.name) ?? 0
+    const out = outgoing.get(node.name) ?? 0
+    return {
       id: node.name,
-      position: {
-        x: 0,
-        y: 0,
+      type: "step",
+      position: { x: x - nodeWidth / 2, y: y - nodeHeight / 2 },
+      data: {
+        node,
+        incoming: into > 0,
+        outgoing: out > 0,
+        role:
+          into === 0
+            ? "start"
+            : out > 1
+              ? "branch"
+              : into > 1
+                ? "join"
+                : out === 0
+                  ? "end"
+                  : "step",
       },
-      type: "workflow",
-    }))
-  )
-}
-
-function toCanvasEdges(workflow: WorkflowDefinition): WorkflowCanvasEdge[] {
-  return workflow.edges.map((edge, index) => ({
+    }
+  })
+  const edges = workflow.edges.map((edge, index): FlowEdge => ({
     id: `${edge.source}->${edge.target}:${index}`,
-    label:
-      edge.branch_label || edge.condition_summary ? (
-        <span className="flex max-w-48 flex-col gap-0.5 text-left">
-          {edge.branch_label ? (
-            <span className="font-medium text-foreground">{edge.branch_label}</span>
-          ) : null}
-          {edge.condition_summary ? (
-            <span className="line-clamp-3">{edge.condition_summary}</span>
-          ) : null}
-        </span>
-      ) : undefined,
     source: edge.source,
     target: edge.target,
     type: "static",
+    markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: edgeColor },
+    style: { stroke: edgeColor, strokeWidth: 1.5 },
+    label: branchLabel(edge) ? (
+      <span
+        className="block truncate font-medium text-foreground"
+        style={{ maxWidth: labelWidth - 16 }}
+      >
+        {branchLabel(edge)}
+      </span>
+    ) : undefined,
   }))
+  const { width = 0, height = 0 } = graph.graph()
+  return { nodes, edges, width, height }
 }
 
-function applyWorkflowLayout(
-  workflow: WorkflowDefinition,
-  nodes: WorkflowCanvasNode[]
-): WorkflowCanvasNode[] {
-  const graph = new dagre.graphlib.Graph<DagreGraphLabel, DagrePositionedNode>()
-  const outgoingCounts = new Map<string, number>()
-  const incomingTargets = new Set<string>()
-  const nodeById = new Map(nodes.map((node) => [node.id, node]))
-
-  graph.setDefaultEdgeLabel(() => ({}))
-  graph.setGraph({
-    align: "UL",
-    nodesep: nodeSep,
-    rankdir: "LR",
-    ranksep: workflow.edges.some((edge) => edge.branch_label || edge.condition_summary)
-      ? labeledRankSep
-      : rankSep,
-  })
-
-  for (const node of workflow.nodes) {
-    const existingNode = nodeById.get(node.name)
-    const dimensions = getNodeDimensions(existingNode)
-    outgoingCounts.set(node.name, 0)
-    graph.setNode(node.name, {
-      width: dimensions.width + nodeMarginX,
-      height: dimensions.height + nodeMarginY,
-      x: 0,
-      y: 0,
-    })
-  }
-
-  for (const edge of workflow.edges) {
-    outgoingCounts.set(edge.source, (outgoingCounts.get(edge.source) ?? 0) + 1)
-    incomingTargets.add(edge.target)
-    graph.setEdge(edge.source, edge.target)
-  }
-
-  dagre.layout(graph)
-
-  return workflow.nodes.map((node) => {
-    const layout = graph.node(node.name)
-    const existingNode = nodeById.get(node.name)
-    const { height, width } = getNodeDimensions(existingNode)
-
-    return {
-      ...existingNode,
-      data: {
-        handles: {
-          source: (outgoingCounts.get(node.name) ?? 0) > 0,
-          target: incomingTargets.has(node.name),
-        },
-        node,
-      },
-      id: node.name,
-      position: {
-        x: layout.x - width / 2,
-        y: layout.y - height / 2,
-      },
-      type: "workflow",
-    } satisfies WorkflowCanvasNode
-  })
-}
-
-function getMeasuredLayoutSignature(nodes: WorkflowCanvasNode[]): string | null {
-  if (nodes.length === 0) {
-    return ""
-  }
-
-  const measuredDimensions: string[] = []
-  for (const node of nodes) {
-    const width = node.measured?.width
-    const height = node.measured?.height
-    if (typeof width !== "number" || typeof height !== "number") {
-      return null
-    }
-
-    measuredDimensions.push(`${node.id}:${width}x${height}`)
-  }
-
-  return measuredDimensions.join("|")
-}
-
-function getNodeDimensions(node: WorkflowCanvasNode | undefined): {
-  height: number
-  width: number
-} {
-  return {
-    height: node?.measured?.height ?? fallbackNodeHeight,
-    width: node?.measured?.width ?? fallbackNodeWidth,
-  }
-}
+const branchLabel = (edge: WorkflowEdge) => edge.branch_label || edge.condition_summary

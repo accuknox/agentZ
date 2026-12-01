@@ -22,6 +22,7 @@ import type {
 } from "@/lib/gateway/client"
 import { TokenTablePagination } from "@/components/table-pagination"
 import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import { AdministrationState } from "@/components/administration"
 import { AlertDescription, Alert } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import {
@@ -65,6 +66,7 @@ export function ScheduleTriggersTable({
   workflowSchedules,
   hasNextPage,
   nextPageToken,
+  scoped,
   sortBy,
   sortOrder,
   deleteWorkflowScheduleAction,
@@ -78,6 +80,8 @@ export function ScheduleTriggersTable({
   workflowSchedules: WorkflowSchedule[]
   hasNextPage: boolean
   nextPageToken: string
+  /** Lists one workflow's schedules, so the workflow column is redundant. */
+  scoped: boolean
   sortBy: WorkflowScheduleSortByQuery
   sortOrder: SortOrderQuery
   deleteWorkflowScheduleAction: (
@@ -145,13 +149,19 @@ export function ScheduleTriggersTable({
     manualPagination: true,
     manualSorting: true,
     onSortingChange,
-    state: { sorting },
+    state: { sorting, columnVisibility: { workflow_name: !scoped } },
   })
 
   return (
     <AdminDataGrid
       ariaLabel="Workflow schedules"
-      emptyState={<p className="py-8 text-center text-muted-foreground">No schedules found.</p>}
+      emptyState={
+        <AdministrationState
+          kind="empty"
+          title="No schedules"
+          description="Schedules start runs on a cron. Create one with New schedule."
+        />
+      }
       layout={layout}
       pagination={<TokenTablePagination hasNextPage={hasNextPage} nextPageToken={nextPageToken} />}
       rowHref={(schedule) =>

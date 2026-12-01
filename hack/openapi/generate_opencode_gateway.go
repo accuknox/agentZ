@@ -133,6 +133,7 @@ var baseOperationCapabilities = map[string][]string{
 		"listWorkflowRuns",
 		"listWorkflowSchedules",
 		"listWorkflowSummaries",
+		"listWorkspaceWorkflows",
 		"listWorkflowWebhookTriggers",
 		"startWorkflowRun",
 		"readAgentFile",

@@ -601,7 +601,7 @@ func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns string
 }
 
 // ListWebhookTriggers lists distinct webhook trigger rows for one agent.
-func ListWebhookTriggers(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, limit int, offset int) ([]gatewayapi.WorkflowWebhookTrigger, int, error) {
+func ListWebhookTriggers(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, limit int, offset int) ([]gatewayapi.WorkflowWebhookTrigger, int, error) {
 	list := &agentzv1alpha1.WorkflowRunList{}
 	if err := k8sClient.List(ctx, list, ctrlclient.InNamespace(ns)); err != nil {
 		return nil, 0, err
@@ -610,7 +610,7 @@ func ListWebhookTriggers(ctx context.Context, k8sClient ctrlclient.Client, ns st
 	itemsByKey := make(map[string]gatewayapi.WorkflowWebhookTrigger, len(list.Items))
 	for i := range list.Items {
 		run := &list.Items[i]
-		if run.Spec.AgentName != agtName {
+		if run.Spec.AgentName != agtName || wfName != "" && run.Spec.WorkflowName != wfName {
 			continue
 		}
 		if run.Spec.ScheduleRef != nil {
@@ -682,11 +682,8 @@ func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtNa
 	items := make([]gatewayapi.WorkflowRunSummary, 0, len(list.Items))
 	for i := range list.Items {
 		run := &list.Items[i]
-		if delivery := run.Spec.Delivery; delivery != nil {
-			generation, visible := destinations[delivery.SessionID]
-			if !visible || generation != delivery.Generation {
-				continue
-			}
+		if !delivered(run, destinations) {
+			continue
 		}
 		if run.Spec.AgentName != agtName {
 			continue
@@ -736,6 +733,56 @@ func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtNa
 		nextOffset = end
 	}
 	return items[start:end], nextOffset, nil
+}
+
+// WorkflowKey names a workflow across agents.
+type WorkflowKey struct {
+	AgentName    string
+	WorkflowName string
+}
+
+// LatestRuns returns the newest run of each workflow, for the agents in destinations.
+// destinations maps each agent to its chat sessions, as in ListRuns.
+func LatestRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, destinations map[string]map[string]int64) (map[WorkflowKey]gatewayapi.WorkflowRunSummary, error) {
+	list := &agentzv1alpha1.WorkflowRunList{}
+	if err := k8sClient.List(ctx, list, ctrlclient.InNamespace(ns)); err != nil {
+		return nil, err
+	}
+	latest := make(map[WorkflowKey]*agentzv1alpha1.WorkflowRun)
+	for i := range list.Items {
+		run := &list.Items[i]
+		sessions, ok := destinations[run.Spec.AgentName]
+		if !ok || !delivered(run, sessions) {
+			continue
+		}
+		key := WorkflowKey{AgentName: run.Spec.AgentName, WorkflowName: run.Spec.WorkflowName}
+		if newest := latest[key]; newest == nil || newer(run, newest) {
+			latest[key] = run
+		}
+	}
+	runs := make(map[WorkflowKey]gatewayapi.WorkflowRunSummary, len(latest))
+	for key, run := range latest {
+		runs[key] = runSummaryFromCRD(run)
+	}
+	return runs, nil
+}
+
+// delivered hides runs whose delivery chat session is gone or was replaced.
+func delivered(run *agentzv1alpha1.WorkflowRun, destinations map[string]int64) bool {
+	delivery := run.Spec.Delivery
+	if delivery == nil {
+		return true
+	}
+	generation, ok := destinations[delivery.SessionID]
+	return ok && generation == delivery.Generation
+}
+
+// newer orders runs as ListRuns does: newest first, then by name.
+func newer(a, b *agentzv1alpha1.WorkflowRun) bool {
+	if !a.CreationTimestamp.Equal(&b.CreationTimestamp) {
+		return a.CreationTimestamp.After(b.CreationTimestamp.Time)
+	}
+	return a.Name < b.Name
 }
 
 // DeleteRun deletes one workflow run.

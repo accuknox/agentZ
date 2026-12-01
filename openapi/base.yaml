@@ -4115,6 +4115,28 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/workflow:
+    get:
+      operationId: listWorkspaceWorkflows
+      summary: List workflows across the workspace.
+      description: >
+        Lists saved workflow metadata for every agent the caller can use in the
+        workspace, each with its newest run.
+      tags: [workflows]
+      responses:
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '200':
+          description: Workflows across the workspace.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WorkspaceWorkflow'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/workflow/{agentName}:
     get:
       operationId: listWorkflowSummaries
@@ -4575,6 +4597,12 @@ paths:
       tags: [workflow-webhooks]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - name: workflow_name
+        in: query
+        required: false
+        description: Optional workflow filter.
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
       - $ref: '#/components/parameters/LimitQuery'
       - $ref: '#/components/parameters/PageTokenQuery'
       responses:
@@ -11228,6 +11256,18 @@ components:
       - title
       - summary
       - updated_at
+
+    WorkspaceWorkflow:
+      type: object
+      additionalProperties: false
+      properties:
+        agent_name:
+          $ref: '#/components/schemas/AgentName'
+        workflow:
+          $ref: '#/components/schemas/WorkflowSummary'
+        last_run:
+          $ref: '#/components/schemas/WorkflowRunSummary'
+      required: [agent_name, workflow]
 
     WorkflowNode:
       type: object

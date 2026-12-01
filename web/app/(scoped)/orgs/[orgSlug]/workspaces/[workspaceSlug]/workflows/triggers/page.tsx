@@ -6,25 +6,17 @@ import { Suspense } from "react"
 import { AdministrationLoadingState, AdministrationPageHeader } from "@/components/administration"
 import * as z from "zod"
 import { Skeleton } from "@/components/ui/skeleton"
-import { listWebhookAPIKeyDisplaysCachedQuery } from "@/data/api-key.queries"
-import { triggerWorkflowRunAction } from "@/data/workflow-run.actions"
 import {
   createWorkflowScheduleFormAction,
-  deleteWorkflowScheduleFormAction,
   getWorkflowInputContractAction,
-  updateWorkflowScheduleFormAction,
 } from "@/data/workflow-schedule.actions"
-import { listAgentWorkflowSchedulesCachedQuery } from "@/data/workflow-schedule.queries"
-import { listWorkflowWebhookTriggersCachedQuery } from "@/data/workflow-trigger.queries"
 import { resolvePageSelection, type ResolvedPageSelection } from "@/data/page-selection"
 import { RememberPageSelection } from "@/components/page-selection"
 import type { WorkflowActionScope } from "@/data/types"
-import { listWorkflowSummariesCachedQuery } from "@/data/workflow.queries"
 import { getWorkspaceScope } from "@/data/workspaces"
 import { NewScheduleButton } from "./new-schedule-button"
 import { TriggersFilters } from "./triggers-filters"
-import { ScheduleTriggersTable } from "./triggers-table"
-import { WebhookTriggersTable, type WebhookTriggerRow } from "./webhook-triggers-table"
+import { scheduleWorkflows, TriggerList } from "./trigger-list"
 import { zSortOrderQuery, zWorkflowScheduleSortByQuery } from "@/lib/gateway/client/zod.gen"
 import { searchParamStringSchema } from "@/lib/search-params"
 
@@ -124,84 +116,18 @@ async function Triggers({
   const { selected, requested, error } = await selection
   if (error) return <RequestError title="Could not load workflow triggers" error={error} />
   if (!selected.agent_name) return <EmptyState message="No agents available" />
-  const selectedType = selected.type
-  const pageToken =
-    selected.agent_name === requested.agent_name && selected.type === requested.type
-      ? searchParams.page_token
-      : undefined
-
-  if (selectedType === "webhook") {
-    const triggersResult = await listWorkflowWebhookTriggersCachedQuery(
-      selected.agent_name,
-      actionScope.workspaceId,
-      { limit: 50, page_token: pageToken }
-    )
-    if (triggersResult.error) {
-      return <RequestError title="Could not load workflow triggers" error={triggersResult.error} />
-    }
-
-    const webhookKeyDisplaysByID = await listWebhookAPIKeyDisplaysCachedQuery(
-      actionScope.workspaceId
-    )
-
-    const rows: WebhookTriggerRow[] = triggersResult.webhookTriggers.map((trigger) => {
-      const apiKey = webhookKeyDisplaysByID[trigger.api_key_id]
-      return {
-        apiKeyID: trigger.api_key_id,
-        apiKeyDisplay: apiKey?.display || "Deleted key",
-        apiKeyName: apiKey?.name,
-        deleted: !apiKey,
-        lastTriggeredAt: trigger.last_triggered_at,
-        workflowName: trigger.workflow_name,
-      }
-    })
-
-    return (
-      <WebhookTriggersTable
-        agentName={selected.agent_name}
-        basePath={actionScope.basePath}
-        hasNextPage={triggersResult.hasNextPage}
-        nextPageToken={triggersResult.nextPageToken}
-        rows={rows}
-      />
-    )
-  }
-
-  const schedulesResult = await listAgentWorkflowSchedulesCachedQuery(
-    selected.agent_name,
-    actionScope.workspaceId,
-    {
-      limit: 50,
-      page_token: pageToken,
-      sort_by: searchParams.sort_by,
-      sort_order: searchParams.sort_order,
-    }
-  )
-  if (schedulesResult.error) {
-    return <RequestError title="Could not load workflow triggers" error={schedulesResult.error} />
-  }
-
-  const workflowsResult = await listWorkflowSummariesCachedQuery(
-    selected.agent_name,
-    actionScope.workspaceId
-  )
-  const workflows = workflowsResult.error ? [] : workflowsResult.summaries
-
   return (
-    <ScheduleTriggersTable
-      key={selected.agent_name}
+    <TriggerList
+      actionScope={actionScope}
       agentName={selected.agent_name}
-      basePath={actionScope.basePath}
-      deleteWorkflowScheduleAction={deleteWorkflowScheduleFormAction.bind(null, actionScope)}
-      getWorkflowInputContractAction={getWorkflowInputContractAction.bind(null, actionScope)}
-      hasNextPage={schedulesResult.hasNextPage}
-      nextPageToken={schedulesResult.nextPageToken}
+      type={selected.type === "webhook" ? "webhook" : "schedule"}
+      pageToken={
+        selected.agent_name === requested.agent_name && selected.type === requested.type
+          ? searchParams.page_token
+          : undefined
+      }
       sortBy={searchParams.sort_by}
       sortOrder={searchParams.sort_order}
-      triggerWorkflowRunAction={triggerWorkflowRunAction.bind(null, actionScope)}
-      updateWorkflowScheduleAction={updateWorkflowScheduleFormAction.bind(null, actionScope)}
-      workflowSchedules={schedulesResult.workflowSchedules}
-      workflows={workflows}
     />
   )
 }
@@ -216,17 +142,13 @@ async function HeaderAction({
   const { selected, error } = await selection
   if (error || !selected.agent_name || selected.type === "webhook") return null
 
-  const workflowsResult = await listWorkflowSummariesCachedQuery(
-    selected.agent_name,
-    actionScope.workspaceId
-  )
   return (
     <NewScheduleButton
       key={selected.agent_name}
       agentName={selected.agent_name}
       createWorkflowScheduleAction={createWorkflowScheduleFormAction.bind(null, actionScope)}
       getWorkflowInputContractAction={getWorkflowInputContractAction.bind(null, actionScope)}
-      workflows={workflowsResult.error ? [] : workflowsResult.summaries}
+      workflows={await scheduleWorkflows(selected.agent_name, undefined, actionScope.workspaceId)}
     />
   )
 }

@@ -410,11 +410,16 @@ func (s *Service) ListWorkflowWebhookTriggers(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	var workflowName string
+	if params.WorkflowName != nil {
+		workflowName = strings.TrimSpace(*params.WorkflowName)
+	}
 	items, nextOffset, err := workflow.ListWebhookTriggers(
 		r.Context(),
 		s.k8sClient,
 		ns,
 		agentName,
+		workflowName,
 		limit,
 		offset,
 	)

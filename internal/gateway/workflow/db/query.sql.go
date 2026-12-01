@@ -859,17 +859,18 @@ func (q *Queries) WorkflowListPreferredTools(ctx context.Context, arg WorkflowLi
 }
 
 const workflowListSummaries = `-- name: WorkflowListSummaries :many
-SELECT workflow_name, title, summary, lock_state, updated_at FROM workflows
-WHERE tenant_namespace = $1 AND agent_name = $2
-ORDER BY updated_at DESC, workflow_name ASC
+SELECT agent_name, workflow_name, title, summary, lock_state, updated_at FROM workflows
+WHERE tenant_namespace = $1 AND agent_name = ANY($2::text[])
+ORDER BY updated_at DESC, agent_name ASC, workflow_name ASC
 `
 
 type WorkflowListSummariesParams struct {
-	TenantNamespace string `json:"tenant_namespace"`
-	AgentName       string `json:"agent_name"`
+	TenantNamespace string   `json:"tenant_namespace"`
+	AgentNames      []string `json:"agent_names"`
 }
 
 type WorkflowListSummariesRow struct {
+	AgentName    string                  `json:"agent_name"`
 	WorkflowName string                  `json:"workflow_name"`
 	Title        string                  `json:"title"`
 	Summary      string                  `json:"summary"`
@@ -878,7 +879,7 @@ type WorkflowListSummariesRow struct {
 }
 
 func (q *Queries) WorkflowListSummaries(ctx context.Context, arg WorkflowListSummariesParams) ([]WorkflowListSummariesRow, error) {
-	rows, err := q.db.Query(ctx, workflowListSummaries, arg.TenantNamespace, arg.AgentName)
+	rows, err := q.db.Query(ctx, workflowListSummaries, arg.TenantNamespace, arg.AgentNames)
 	if err != nil {
 		return nil, err
 	}
@@ -887,6 +888,7 @@ func (q *Queries) WorkflowListSummaries(ctx context.Context, arg WorkflowListSum
 	for rows.Next() {
 		var i WorkflowListSummariesRow
 		if err := rows.Scan(
+			&i.AgentName,
 			&i.WorkflowName,
 			&i.Title,
 			&i.Summary,

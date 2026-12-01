@@ -440,6 +440,9 @@ import type {
   ListWorkspacesData,
   ListWorkspacesErrors,
   ListWorkspacesResponses,
+  ListWorkspaceWorkflowsData,
+  ListWorkspaceWorkflowsErrors,
+  ListWorkspaceWorkflowsResponses,
   PatchWorkflowRunNodeStatusData,
   PatchWorkflowRunNodeStatusErrors,
   PatchWorkflowRunNodeStatusResponses,
@@ -2972,6 +2975,25 @@ export const watchMcpConnections = <ThrowOnError extends boolean = false>(
       "Content-Type": "application/json",
       ...options?.headers,
     },
+  })
+
+/**
+ * List workflows across the workspace.
+ *
+ * Lists saved workflow metadata for every agent the caller can use in the workspace, each with its newest run.
+ *
+ */
+export const listWorkspaceWorkflows = <ThrowOnError extends boolean = false>(
+  options?: Options<ListWorkspaceWorkflowsData, ThrowOnError>
+) =>
+  (options?.client ?? client).get<
+    ListWorkspaceWorkflowsResponses,
+    ListWorkspaceWorkflowsErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow",
+    ...options,
   })
 
 /**

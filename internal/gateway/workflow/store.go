@@ -56,34 +56,37 @@ type storedInputContract struct {
 	ArbitraryJSON *gatewayapi.WorkflowArbitraryJSON `json:"arbitrary_json,omitempty"`
 }
 
-// ListSummaries returns workflow metadata for one agent without loading nodes or edges.
-func ListSummaries(ctx context.Context, pool *pgxpool.Pool, tenantNamespace string, agtName string) ([]gatewayapi.WorkflowSummary, error) {
+// ListSummaries returns workflow metadata for the named agents without loading nodes or edges.
+func ListSummaries(ctx context.Context, pool *pgxpool.Pool, tenantNamespace string, agentNames []string) ([]gatewayapi.WorkspaceWorkflow, error) {
 	rows, err := workflowdb.New(pool).WorkflowListSummaries(
 		ctx,
 		workflowdb.WorkflowListSummariesParams{
 			TenantNamespace: tenantNamespace,
-			AgentName:       agtName,
+			AgentNames:      agentNames,
 		},
 	)
 	if err != nil {
 		return nil, fmt.Errorf("list workflow summaries: %w", err)
 	}
 
-	summaries := make([]gatewayapi.WorkflowSummary, 0, len(rows))
+	workflows := make([]gatewayapi.WorkspaceWorkflow, 0, len(rows))
 	for _, row := range rows {
-		summaries = append(
-			summaries,
-			gatewayapi.WorkflowSummary{
-				Lock:         row.LockState,
-				WorkflowName: row.WorkflowName,
-				Title:        row.Title,
-				Summary:      row.Summary,
-				UpdatedAt:    row.UpdatedAt,
+		workflows = append(
+			workflows,
+			gatewayapi.WorkspaceWorkflow{
+				AgentName: row.AgentName,
+				Workflow: gatewayapi.WorkflowSummary{
+					Lock:         row.LockState,
+					WorkflowName: row.WorkflowName,
+					Title:        row.Title,
+					Summary:      row.Summary,
+					UpdatedAt:    row.UpdatedAt,
+				},
 			},
 		)
 	}
 
-	return summaries, nil
+	return workflows, nil
 }
 
 // Create stores a workflow and its graph.

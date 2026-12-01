@@ -113,6 +113,90 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 	}
 }
 
+func TestLatestRunsPicksNewestVisibleRunPerWorkflow(t *testing.T) {
+	now := time.Now()
+	run := func(name, agent, workflow string, age time.Duration, delivery *agentzv1alpha1.WorkflowDelivery) *agentzv1alpha1.WorkflowRun {
+		return &agentzv1alpha1.WorkflowRun{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "tenant", CreationTimestamp: metav1.NewTime(now.Add(-age))},
+			Spec:       agentzv1alpha1.WorkflowRunSpec{AgentName: agent, WorkflowName: workflow, Delivery: delivery},
+		}
+	}
+	scheme := runtime.NewScheme()
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		run("triage-old", "a", "triage", 2*time.Hour, nil),
+		run("triage-new", "a", "triage", time.Hour, nil),
+		run("triage-gone-chat", "a", "triage", time.Minute, &agentzv1alpha1.WorkflowDelivery{SessionID: "gone", Generation: 1}),
+		run("report-chat", "a", "report", time.Minute, &agentzv1alpha1.WorkflowDelivery{SessionID: "chat", Generation: 2}),
+		run("report-stale-chat", "a", "report", 0, &agentzv1alpha1.WorkflowDelivery{SessionID: "chat", Generation: 1}),
+		run("same-name-b", "b", "triage", 0, nil),
+		run("hidden-agent", "c", "triage", 0, nil),
+	).Build()
+
+	runs, err := LatestRuns(context.Background(), k8s, "tenant", map[string]map[string]int64{
+		"a": {"chat": 2},
+		"b": {},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[WorkflowKey]string{}
+	for key, run := range runs {
+		got[key] = run.Name
+	}
+	want := map[WorkflowKey]string{
+		{AgentName: "a", WorkflowName: "triage"}: "triage-new",
+		{AgentName: "a", WorkflowName: "report"}: "report-chat",
+		{AgentName: "b", WorkflowName: "triage"}: "same-name-b",
+	}
+	if len(got) != len(want) {
+		t.Fatalf("latest runs = %v, want %v", got, want)
+	}
+	for key, name := range want {
+		if got[key] != name {
+			t.Fatalf("latest runs = %v, want %v", got, want)
+		}
+	}
+}
+
+func TestListWebhookTriggersFiltersByWorkflow(t *testing.T) {
+	hook := func(name, workflow, key string) *agentzv1alpha1.WorkflowRun {
+		return &agentzv1alpha1.WorkflowRun{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        name,
+				Namespace:   "tenant",
+				Annotations: map[string]string{agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID: key},
+			},
+			Spec: agentzv1alpha1.WorkflowRunSpec{AgentName: "agent", WorkflowName: workflow},
+		}
+	}
+	scheme := runtime.NewScheme()
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		hook("triage-1", "triage", "key-1"),
+		hook("report-1", "report", "key-2"),
+	).Build()
+
+	for workflow, want := range map[string]int{"": 2, "triage": 1, "missing": 0} {
+		items, _, err := ListWebhookTriggers(context.Background(), k8s, "tenant", "agent", workflow, 50, 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if len(items) != want {
+			t.Errorf("workflow %q lists %+v, want %d rows", workflow, items, want)
+		}
+		for _, item := range items {
+			if workflow != "" && item.WorkflowName != workflow {
+				t.Errorf("workflow %q lists %+v", workflow, item)
+			}
+		}
+	}
+}
+
 func TestCancelRun(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {

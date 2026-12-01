@@ -2089,6 +2089,12 @@ export type WorkflowSummary = {
   updated_at: string
 }
 
+export type WorkspaceWorkflow = {
+  agent_name: AgentName
+  workflow: WorkflowSummary
+  last_run?: WorkflowRunSummary
+}
+
 export type WorkflowNode = {
   name: WorkflowNodeName
   instructions: string
@@ -11527,6 +11533,37 @@ export type WatchMcpConnectionsResponses = {
 export type WatchMcpConnectionsResponse =
   WatchMcpConnectionsResponses[keyof WatchMcpConnectionsResponses]
 
+export type ListWorkspaceWorkflowsData = {
+  body?: never
+  path?: never
+  query?: never
+  url: "/api/workflow"
+}
+
+export type ListWorkspaceWorkflowsErrors = {
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type ListWorkspaceWorkflowsError =
+  ListWorkspaceWorkflowsErrors[keyof ListWorkspaceWorkflowsErrors]
+
+export type ListWorkspaceWorkflowsResponses = {
+  /**
+   * Workflows across the workspace.
+   */
+  200: Array<WorkspaceWorkflow>
+}
+
+export type ListWorkspaceWorkflowsResponse =
+  ListWorkspaceWorkflowsResponses[keyof ListWorkspaceWorkflowsResponses]
+
 export type DeleteWorkflowsData = {
   body: DeleteWorkflowsRequest
   path: {
@@ -12217,6 +12254,10 @@ export type ListWorkflowWebhookTriggersData = {
     agentName: AgentName
   }
   query?: {
+    /**
+     * Optional workflow filter.
+     */
+    workflow_name?: WorkflowName
     /**
      * Maximum number of items to return.
      */

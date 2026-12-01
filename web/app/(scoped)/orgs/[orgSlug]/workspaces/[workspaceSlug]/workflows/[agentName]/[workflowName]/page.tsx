@@ -4,15 +4,17 @@ import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import { Suspense } from "react"
 import Workflow from "@/components/blocks/workflow/workflow"
+import { ChevronRight } from "lucide-react"
 import { Skeleton } from "@/components/ui/skeleton"
 import { getWorkflowCachedQuery } from "@/data/workflow.queries"
 import { getWorkspaceScope } from "@/data/workspaces"
 import type { Workflow as WorkflowDefinition, WorkflowInputSchema } from "@/lib/gateway/client"
+import { cn } from "@/lib/utils"
 
 export const metadata: Metadata = { title: "Graph" }
 
 const graphLayout = "flex min-h-0 flex-1 flex-col md:flex-row"
-const asideLayout = "max-h-56 shrink-0 overflow-y-auto border-t md:max-h-none md:w-72 md:border-r"
+const asideLayout = "max-h-56 shrink-0 overflow-y-auto border-t md:max-h-none md:w-80 md:border-r"
 
 type Props =
   PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/workflows/[agentName]/[workflowName]">
@@ -85,51 +87,127 @@ function InputSchema({ workflow }: { workflow: WorkflowDefinition }) {
     )
   }
 
-  const entries = Object.entries(workflow.inputs ?? {})
+  const entries = Object.entries(workflow.inputs ?? {}).sort(
+    ([a, left], [b, right]) => Number(right.required) - Number(left.required) || a.localeCompare(b)
+  )
   if (entries.length === 0) {
     return <p className="px-4 pb-3 text-sm text-muted-foreground">Takes no inputs.</p>
   }
 
   return (
     <dl className="divide-y divide-border/70 border-t border-border/70">
-      {entries.map(([name, input]) => {
-        const constraints = inputConstraints(input)
-        return (
-          <div key={name} className="flex flex-col gap-0.5 px-4 py-2.5">
-            <dt className="flex items-baseline gap-2">
-              <span className="font-mono text-sm">{name}</span>
-              <span className="text-xs text-muted-foreground">
-                {input.format ?? input.type}
-                {input.required ? "" : ", optional"}
+      {entries.map(([name, input]) => (
+        <div key={name} className="flex flex-col gap-1.5 px-4 py-3">
+          <dt className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-mono text-[13px] font-medium" title={name}>
+              {name}
+            </span>
+            <span className="shrink-0 rounded border px-1.5 text-[11px] leading-4 text-muted-foreground">
+              {input.format ?? input.type}
+            </span>
+            {input.required ? (
+              <span className="ml-auto shrink-0 text-[11px] font-medium text-primary">
+                Required
               </span>
-            </dt>
-            {input.description ? (
-              <dd className="text-sm text-muted-foreground">{input.description}</dd>
             ) : null}
-            {constraints.length > 0 ? (
-              <dd className="font-mono text-xs text-muted-foreground">{constraints.join(" · ")}</dd>
-            ) : null}
-          </div>
-        )
-      })}
+          </dt>
+          {input.description ? (
+            <dd className="text-[13px] leading-snug text-muted-foreground">{input.description}</dd>
+          ) : null}
+          <InputRules input={input} />
+        </div>
+      ))}
     </dl>
   )
 }
 
-function inputConstraints(input: WorkflowInputSchema) {
-  return [
-    input.enum ? `one of ${input.enum.map((value) => JSON.stringify(value)).join(", ")}` : null,
-    input.default === undefined ? null : `default ${JSON.stringify(input.default)}`,
-    input.minimum === undefined ? null : `≥ ${input.minimum}`,
-    input.exclusiveMinimum === undefined ? null : `> ${input.exclusiveMinimum}`,
-    input.maximum === undefined ? null : `≤ ${input.maximum}`,
-    input.exclusiveMaximum === undefined ? null : `< ${input.exclusiveMaximum}`,
-    input.multipleOf === undefined ? null : `multiple of ${input.multipleOf}`,
-    input.minLength === undefined ? null : `min length ${input.minLength}`,
-    input.maxLength === undefined ? null : `max length ${input.maxLength}`,
-    input.pattern === undefined ? null : `matches /${input.pattern}/`,
-  ].filter((constraint) => constraint !== null)
+const token = "rounded bg-muted px-1.5 py-0.5 font-mono text-xs text-foreground"
+
+function InputRules({ input }: { input: WorkflowInputSchema }) {
+  const range = inequality(
+    "x",
+    input.minimum === undefined ? input.exclusiveMinimum : input.minimum,
+    input.minimum === undefined ? "<" : "≤",
+    input.maximum === undefined ? input.exclusiveMaximum : input.maximum,
+    input.maximum === undefined ? "<" : "≤"
+  )
+  const length = inequality("length", input.minLength, "≤", input.maxLength, "≤")
+  const rules = [
+    input.enum ? null : input.default === undefined ? null : (
+      <span key="default" className="flex items-center gap-1.5">
+        Default <code className={token}>{String(input.default)}</code>
+      </span>
+    ),
+    range ? (
+      <code key="range" className={token}>
+        {range}
+      </code>
+    ) : null,
+    input.multipleOf === undefined ? null : (
+      <code key="step" className={token}>
+        step {format(input.multipleOf)}
+      </code>
+    ),
+    length ? (
+      <code key="length" className={token}>
+        {length}
+      </code>
+    ) : null,
+  ].filter((rule) => rule !== null)
+
+  if (!input.enum && rules.length === 0 && input.pattern === undefined) return null
+  return (
+    <dd className="flex flex-col gap-1.5 text-xs text-muted-foreground">
+      {input.enum ? (
+        <span className="flex flex-wrap gap-1">
+          {input.enum.map((value) => (
+            <code
+              key={String(value)}
+              className={cn(
+                token,
+                value === input.default && "bg-primary/10 text-primary ring-1 ring-primary/30"
+              )}
+              title={value === input.default ? "Default" : undefined}
+            >
+              {String(value)}
+            </code>
+          ))}
+        </span>
+      ) : null}
+      {rules.length ? <span className="flex flex-wrap items-center gap-1.5">{rules}</span> : null}
+      {input.pattern === undefined ? null : (
+        <details className="group">
+          <summary className="flex w-fit cursor-pointer list-none items-center gap-1 rounded-sm outline-none select-none hover:text-foreground focus-visible:ring-2 focus-visible:ring-ring">
+            <ChevronRight
+              aria-hidden
+              className="size-3 transition-transform group-open:rotate-90"
+            />
+            Pattern
+          </summary>
+          <code className={cn(token, "mt-1 block break-all")}>/{input.pattern}/</code>
+        </details>
+      )}
+    </dd>
+  )
 }
+
+/** Renders bounds compactly, like "12 ≤ x ≤ 36" or "length ≤ 500". */
+function inequality(
+  subject: string,
+  lower: number | undefined,
+  lowerOp: string,
+  upper: number | undefined,
+  upperOp: string
+) {
+  if (lower === undefined && upper === undefined) return null
+  return [
+    lower === undefined ? "" : `${format(lower)} ${lowerOp} `,
+    subject,
+    upper === undefined ? "" : ` ${upperOp} ${format(upper)}`,
+  ].join("")
+}
+
+const format = (value: number) => value.toLocaleString("en-US", { maximumFractionDigits: 6 })
 
 function CanvasSkeleton() {
   return (

@@ -4,6 +4,7 @@ import * as React from "react"
 import type { Route } from "next"
 import { getCoreRowModel, type ColumnDef, useReactTable } from "@tanstack/react-table"
 import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import { AdministrationState } from "@/components/administration"
 import { TokenTablePagination } from "@/components/table-pagination"
 import { Badge } from "@/components/ui/badge"
 import { RelativeDateTime } from "@/components/ui/table"
@@ -30,12 +31,15 @@ export function WebhookTriggersTable({
   hasNextPage,
   nextPageToken,
   rows,
+  scoped,
 }: {
   agentName: string
   basePath: string
   hasNextPage: boolean
   nextPageToken: string
   rows: WebhookTriggerRow[]
+  /** Lists one workflow's webhooks, so the workflow column is redundant. */
+  scoped: boolean
 }) {
   "use no memo"
 
@@ -45,12 +49,12 @@ export function WebhookTriggersTable({
         id: "api_key",
         header: "API key",
         cell: ({ row }) => (
-          <div className="flex flex-col gap-1">
-            <div className="flex items-center gap-2">
-              <span className="font-medium">{row.original.apiKeyName || "Deleted key"}</span>
-              {row.original.deleted ? <Badge variant="outline">Deleted</Badge> : null}
-            </div>
-            <code className="text-xs text-muted-foreground">{row.original.apiKeyDisplay}</code>
+          <div className="flex min-w-0 items-center gap-2">
+            <span className="truncate font-medium">{row.original.apiKeyName || "Deleted key"}</span>
+            <code className="shrink-0 text-xs text-muted-foreground">
+              {row.original.apiKeyDisplay}
+            </code>
+            {row.original.deleted ? <Badge variant="outline">Deleted</Badge> : null}
           </div>
         ),
       },
@@ -75,12 +79,19 @@ export function WebhookTriggersTable({
     columns,
     getCoreRowModel: getCoreRowModel(),
     manualPagination: true,
+    state: { columnVisibility: { workflow_name: !scoped } },
   })
 
   return (
     <AdminDataGrid
       ariaLabel="Webhook triggers"
-      emptyState={<p className="py-8 text-center text-muted-foreground">No webhooks found.</p>}
+      emptyState={
+        <AdministrationState
+          kind="empty"
+          title="No webhook triggers"
+          description="A webhook appears here after an API key first starts a run."
+        />
+      }
       layout={layout}
       pagination={<TokenTablePagination hasNextPage={hasNextPage} nextPageToken={nextPageToken} />}
       rowHref={(row) =>

@@ -3602,8 +3602,8 @@ UPDATE chat_sessions SET cleanup_completed_at = now()
 WHERE workspace_id = @workspace_id AND agent_name = @agent_name AND session_id = @session_id AND deleting;
 
 -- name: GatewayWorkflowDestinations :many
-SELECT session_id, generation FROM chat_sessions
-WHERE workspace_id = @workspace_id AND agent_name = @agent_name
+SELECT agent_name, session_id, generation FROM chat_sessions
+WHERE workspace_id = @workspace_id AND agent_name = ANY(@agent_names::text[])
  AND kind = 'chat' AND parent_session_id IS NULL AND NOT deleting;
 
 -- name: GatewayGetChatSessionState :one

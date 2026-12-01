@@ -520,7 +520,7 @@ func (s *Service) workflowDestinations(ctx context.Context, agent string) (map[s
 	}
 	rows, err := s.queries.GatewayWorkflowDestinations(ctx, gatewaydb.GatewayWorkflowDestinationsParams{
 		WorkspaceID: access.workspaceID,
-		AgentName:   agent,
+		AgentNames:  []string{agent},
 	})
 	if err != nil {
 		return nil, err

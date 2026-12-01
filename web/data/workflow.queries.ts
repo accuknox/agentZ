@@ -2,13 +2,15 @@ import { cacheLife, cacheTag } from "next/cache"
 import {
   getWorkflow,
   listWorkflowSummaries,
+  listWorkspaceWorkflows,
   type Error,
   type GetWorkflowData,
   type ListWorkflowSummariesData,
   type Workflow,
   type WorkflowSummary,
+  type WorkspaceWorkflow,
 } from "@/lib/gateway/client"
-import { agentWorkflowsTag, workflowTag } from "@/data/cache"
+import { agentWorkflowsTag, workflowRunsTag, workflowsTag, workflowTag } from "@/data/cache"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 
 type WorkflowSummariesQueryResult =
@@ -56,6 +58,23 @@ export async function listWorkflowSummariesCachedQuery(
     summaries: data,
     error: undefined,
   } satisfies WorkflowSummariesQueryResult
+}
+
+export async function listWorkspaceWorkflowsCachedQuery(
+  workspaceId: string
+): Promise<
+  { workflows: WorkspaceWorkflow[]; error: undefined } | { workflows: undefined; error: Error }
+> {
+  "use cache: private"
+
+  cacheLife("seconds")
+  cacheTag(workflowsTag, workflowRunsTag)
+
+  const { data, error } = await listWorkspaceWorkflows({
+    client: getGatewayServerClient(workspaceId),
+    headers: { "X-AgentZ-Workspace-ID": workspaceId },
+  })
+  return error ? { workflows: undefined, error } : { workflows: data, error: undefined }
 }
 
 export async function getWorkflowCachedQuery(

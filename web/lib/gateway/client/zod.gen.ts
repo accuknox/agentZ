@@ -1930,6 +1930,12 @@ export const zWorkflowSummary = z.object({
   updated_at: z.iso.datetime({ offset: true }),
 })
 
+export const zWorkspaceWorkflow = z.object({
+  agent_name: zAgentName,
+  workflow: zWorkflowSummary,
+  last_run: zWorkflowRunSummary.optional(),
+})
+
 export const zWorkflowNode = z.object({
   name: zWorkflowNodeName,
   instructions: z.string().min(1).max(16384),
@@ -5854,6 +5860,11 @@ export const zReauthenticateMcpConnectionResponse = z.void()
  * Stream of MCP connection updates.
  */
 export const zWatchMcpConnectionsResponse = zWatchMcpConnectionsEvent
+
+/**
+ * Workflows across the workspace.
+ */
+export const zListWorkspaceWorkflowsResponse = z.array(zWorkspaceWorkflow)
 
 /**
  * Workflows deleted.

@@ -1103,7 +1103,7 @@ func (s *Service) requireWorkspaceFeatures(next http.Handler) http.Handler {
 		}
 		auth.workspaceType = agentzv1alpha1.WorkspaceType(workspace.Type)
 		path := chi.RouteContext(r.Context()).RoutePattern()
-		disabledInCoding := strings.HasPrefix(path, "/api/workflow/") ||
+		disabledInCoding := path == "/api/workflow" || strings.HasPrefix(path, "/api/workflow/") ||
 			path == "/api/dashboard" ||
 			strings.HasPrefix(path, "/api/agent/{agentName}/dashboard")
 		if auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding && disabledInCoding {

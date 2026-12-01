@@ -153,6 +153,7 @@ import {
   listWorkspaceInheritedResources,
   listWorkspaceMemberCandidates,
   listWorkspaces,
+  listWorkspaceWorkflows,
   type Options,
   patchWorkflowRunNodeStatus,
   patchWorkflowRunStatus,
@@ -639,6 +640,9 @@ import type {
   ListWorkspacesData,
   ListWorkspacesError,
   ListWorkspacesResponse2,
+  ListWorkspaceWorkflowsData,
+  ListWorkspaceWorkflowsError,
+  ListWorkspaceWorkflowsResponse,
   PatchWorkflowRunNodeStatusData,
   PatchWorkflowRunNodeStatusError,
   PatchWorkflowRunNodeStatusResponse,
@@ -4457,6 +4461,34 @@ export const reauthenticateMcpConnectionMutation = (
   }
   return mutationOptions
 }
+
+export const listWorkspaceWorkflowsQueryKey = (options?: Options<ListWorkspaceWorkflowsData>) =>
+  createQueryKey("listWorkspaceWorkflows", options)
+
+/**
+ * List workflows across the workspace.
+ *
+ * Lists saved workflow metadata for every agent the caller can use in the workspace, each with its newest run.
+ *
+ */
+export const listWorkspaceWorkflowsOptions = (options?: Options<ListWorkspaceWorkflowsData>) =>
+  queryOptions<
+    ListWorkspaceWorkflowsResponse,
+    ListWorkspaceWorkflowsError,
+    ListWorkspaceWorkflowsResponse,
+    ReturnType<typeof listWorkspaceWorkflowsQueryKey>
+  >({
+    queryFn: async ({ queryKey, signal }) => {
+      const { data } = await listWorkspaceWorkflows({
+        ...options,
+        ...queryKey[0],
+        signal,
+        throwOnError: true,
+      })
+      return data
+    },
+    queryKey: listWorkspaceWorkflowsQueryKey(options),
+  })
 
 /**
  * Delete workflow definitions.

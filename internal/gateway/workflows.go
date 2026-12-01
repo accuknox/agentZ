@@ -240,18 +240,63 @@ func (s *Service) ListWorkflowSummaries(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 
-	summaries, err := workflowstore.ListSummaries(r.Context(), s.db, ns, agtName)
+	workflows, err := workflowstore.ListSummaries(r.Context(), s.db, ns, []string{agtName})
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusInternalServerError,
-			"internal_error",
-			"request failed",
-			err,
-		))
+		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-
+	summaries := make([]gatewayapi.WorkflowSummary, len(workflows))
+	for i, workflow := range workflows {
+		summaries[i] = workflow.Workflow
+	}
 	apiutil.WriteJSON(w, http.StatusOK, summaries)
+}
+
+// ListWorkspaceWorkflows handles GET /api/workflow.
+func (s *Service) ListWorkspaceWorkflows(w http.ResponseWriter, r *http.Request) {
+	access, apiErr := s.resolveAgentAccess(r.Context(), "", authorization.OperationListAgents)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	capabilities, err := s.agentCapabilityProjections(r.Context(), access, "")
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	agentNames := usableAgentNames(nil, capabilities)
+	workflows, err := workflowstore.ListSummaries(r.Context(), s.db, access.namespace, agentNames)
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	rows, err := s.queries.GatewayWorkflowDestinations(r.Context(), gatewaydb.GatewayWorkflowDestinationsParams{
+		WorkspaceID: access.workspaceID,
+		AgentNames:  agentNames,
+	})
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	destinations := make(map[string]map[string]int64, len(agentNames))
+	for _, name := range agentNames {
+		destinations[name] = map[string]int64{}
+	}
+	for _, row := range rows {
+		destinations[row.AgentName][row.SessionID] = row.Generation
+	}
+	runs, err := workflowstore.LatestRuns(r.Context(), s.k8sClient, access.namespace, destinations)
+	if err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("list workflow runs", err))
+		return
+	}
+	for i := range workflows {
+		key := workflowstore.WorkflowKey{AgentName: workflows[i].AgentName, WorkflowName: workflows[i].Workflow.WorkflowName}
+		if run, ok := runs[key]; ok {
+			workflows[i].LastRun = &run
+		}
+	}
+	apiutil.WriteJSON(w, http.StatusOK, workflows)
 }
 
 // SetWorkflowLock changes workflow protection only for a live browser user with agent Use access.

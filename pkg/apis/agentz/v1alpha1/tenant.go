@@ -74,10 +74,6 @@ const (
 	// No node carries it: step pods tolerate their kind's value so Kueue
 	// meters them against that kind's pod count.
 	StepKindTaintKey = "agentz.accuknox.com/step-kind"
-	// StepKindSubAgent is the StepKindTaintKey value for sub-agent steps.
-	StepKindSubAgent = "subagent"
-	// StepKindScript is the StepKindTaintKey value for script steps.
-	StepKindScript = "script"
 	// StepFlavorPrefix names the ResourceFlavor that meters a step kind's
 	// pods: agentz-<kind>.
 	StepFlavorPrefix = "agentz-"

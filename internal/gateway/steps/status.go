@@ -104,7 +104,7 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 				TimeoutSeconds: def.Timeout,
 				CreatedAt:      wf.CreationTimestamp.Time,
 			}
-			if def.Kind == gatewayapi.StepKindSubagent {
+			if def.Kind == agentzv1alpha1.StepKindSubagent {
 				step.Outputs = append(step.Outputs, gatewayapi.StepOutput{Name: agentzv1alpha1.StepTranscriptOutput, Type: gatewayapi.StepOutputTypeFile})
 			}
 			if def.RetryOf != "" {

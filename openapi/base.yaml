@@ -9516,6 +9516,8 @@ components:
     StepKind:
       type: string
       enum: [script, subagent]
+      x-go-type: agentzv1alpha1.StepKind
+      x-go-type-import: {path: github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1, name: agentzv1alpha1}
 
     StepFileName:
       type: string

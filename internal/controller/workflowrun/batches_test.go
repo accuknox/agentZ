@@ -27,10 +27,10 @@ func (h *harness) gatedBatch(key string, tasks ...string) client.ObjectKey {
 	}
 	b := steps.Batch{Key: key, Rationale: key}
 	for _, task := range tasks {
-		b.Steps = append(b.Steps, steps.Step{Name: task, Node: "collect", Kind: gatewayapi.StepKindScript, Timeout: 60,
+		b.Steps = append(b.Steps, steps.Step{Name: task, Node: "collect", Kind: agentzv1alpha1.StepKindScript, Timeout: 60,
 			Script: gatewayapi.StepScript{Interpreter: "bash", Source: "true"}})
 	}
-	wf, err := steps.Compile(run, "acme", b, &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: agentzv1alpha1.StepKindScript}}}}, "")
+	wf, err := steps.Compile(run, "acme", b, &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: string(agentzv1alpha1.StepKindScript)}}}}, "")
 	if err != nil {
 		h.t.Fatal(err)
 	}

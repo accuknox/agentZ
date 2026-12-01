@@ -35,7 +35,7 @@ const runPrefix = "runs/" + testOrgNamespace + "/" + testWorkspaceNS + "/run-uid
 // find it; done marks its steps Succeeded.
 func batchOf(t *testing.T, g stepsGateway, run *agentzv1alpha1.WorkflowRun, key string, done bool, earlier []wfv1.Workflow, defs ...gatewayapi.StepDefinition) *wfv1.Workflow {
 	t.Helper()
-	templates := &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: agentzv1alpha1.StepKindScript, Script: &wfv1.ScriptTemplate{}}}}}
+	templates := &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: string(agentzv1alpha1.StepKindScript), Script: &wfv1.ScriptTemplate{}}}}}
 	b, errs, err := steps.Resolve(gatewayapi.SubmitStepsRequest{BatchKey: key, Rationale: key, Steps: defs}, []string{"collect"}, earlier, templates)
 	if len(errs) > 0 || err != nil {
 		t.Fatal(errs, err)
@@ -93,7 +93,7 @@ func output(name string, typ gatewayapi.StepOutputType) gatewayapi.StepOutput {
 
 func fileStep(name string, inputs []gatewayapi.StepInput, outputs ...gatewayapi.StepOutput) gatewayapi.StepDefinition {
 	step := gatewayapi.StepDefinition{
-		Name: &name, NodeName: new("collect"), Kind: new(gatewayapi.StepKindScript), TimeoutSeconds: new(60),
+		Name: &name, NodeName: new("collect"), Kind: new(agentzv1alpha1.StepKindScript), TimeoutSeconds: new(60),
 		Script: &gatewayapi.StepScript{Interpreter: "bash", Source: "true"},
 	}
 	if inputs != nil {

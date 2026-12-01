@@ -22737,6 +22737,10 @@ components:
       - script
       - subagent
       type: string
+      x-go-type: agentzv1alpha1.StepKind
+      x-go-type-import:
+        name: agentzv1alpha1
+        path: github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1
     StepName:
       description: Step name, unique within its batch.
       maxLength: 63

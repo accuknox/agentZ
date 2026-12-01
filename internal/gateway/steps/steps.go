@@ -101,16 +101,16 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 			}
 		}
 		// A redo that changes the kind drops the copied definition of the old one.
-		if def.Script != nil && step.Kind != gatewayapi.StepKindScript {
+		if def.Script != nil && step.Kind != agentzv1alpha1.StepKindScript {
 			fail(fmt.Sprintf("steps.%d.script", i), "a %s step takes no script", step.Kind)
 		}
-		if def.Subagent != nil && step.Kind != gatewayapi.StepKindSubagent {
+		if def.Subagent != nil && step.Kind != agentzv1alpha1.StepKindSubagent {
 			fail(fmt.Sprintf("steps.%d.subagent", i), "a %s step takes no subagent", step.Kind)
 		}
-		if step.Kind != gatewayapi.StepKindScript {
+		if step.Kind != agentzv1alpha1.StepKindScript {
 			step.Script = gatewayapi.StepScript{}
 		}
-		if step.Kind != gatewayapi.StepKindSubagent {
+		if step.Kind != agentzv1alpha1.StepKindSubagent {
 			step.Subagent = gatewayapi.StepSubagent{}
 		}
 		required := map[string]bool{
@@ -118,8 +118,8 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 			"node_name":       step.Node == "",
 			"kind":            step.Kind == "",
 			"timeout_seconds": step.Timeout == 0,
-			"script":          step.Kind == gatewayapi.StepKindScript && step.Script.Source == "",
-			"subagent":        step.Kind == gatewayapi.StepKindSubagent && step.Subagent.Prompt == "",
+			"script":          step.Kind == agentzv1alpha1.StepKindScript && step.Script.Source == "",
+			"subagent":        step.Kind == agentzv1alpha1.StepKindSubagent && step.Subagent.Prompt == "",
 		}
 		for field, missing := range required {
 			if missing {
@@ -130,7 +130,7 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 		switch {
 		case step.Kind != "" && tmpl == nil:
 			fail(fmt.Sprintf("steps.%d.kind", i), "the Agent cannot run %s steps yet; retry shortly", step.Kind)
-		case step.Kind == gatewayapi.StepKindSubagent:
+		case step.Kind == agentzv1alpha1.StepKindSubagent:
 			model, err := sandboxModel(tmpl, step.Subagent.Model)
 			if err != nil {
 				fail(fmt.Sprintf("steps.%d.subagent.model", i), "%s", err)
@@ -165,7 +165,7 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 		}
 		errs = append(errs, duplicates(fmt.Sprintf("steps.%d.inputs", i), "input", inputs)...)
 		errs = append(errs, duplicates(fmt.Sprintf("steps.%d.outputs", i), "output", outputs)...)
-		if j := slices.Index(outputs, agentzv1alpha1.StepTranscriptOutput); j >= 0 && step.Kind == gatewayapi.StepKindSubagent {
+		if j := slices.Index(outputs, agentzv1alpha1.StepTranscriptOutput); j >= 0 && step.Kind == agentzv1alpha1.StepKindSubagent {
 			fail(fmt.Sprintf("steps.%d.outputs.%d.name", i, j), "a sub-agent stores its transcript as output %q; choose another name", agentzv1alpha1.StepTranscriptOutput)
 		}
 		for j, dep := range step.DependsOn {
@@ -249,14 +249,14 @@ func definitions(wf *wfv1.Workflow) ([]Step, error) {
 		}
 		for _, art := range tmpl.Outputs.Artifacts {
 			// Compile adds a sub-agent's transcript output itself.
-			if step.Kind != gatewayapi.StepKindSubagent || art.Name != agentzv1alpha1.StepTranscriptOutput {
+			if step.Kind != agentzv1alpha1.StepKindSubagent || art.Name != agentzv1alpha1.StepTranscriptOutput {
 				step.Outputs = append(step.Outputs, gatewayapi.StepOutput{Name: art.Name, Type: fileType(art)})
 			}
 		}
 		switch step.Kind {
-		case gatewayapi.StepKindScript:
+		case agentzv1alpha1.StepKindScript:
 			step.Script = gatewayapi.StepScript{Interpreter: param(agentzv1alpha1.StepParamInterpreter), Source: param(agentzv1alpha1.StepParamSource)}
-		case gatewayapi.StepKindSubagent:
+		case agentzv1alpha1.StepKindSubagent:
 			step.Subagent = gatewayapi.StepSubagent{Prompt: param(agentzv1alpha1.StepParamPrompt), Model: new(param(agentzv1alpha1.StepParamModel))}
 		}
 		defs[i] = step
@@ -345,11 +345,11 @@ func Compile(run *agentzv1alpha1.WorkflowRun, tenant string, batch Batch, kinds 
 			param(agentzv1alpha1.StepParamTimeout, strconv.Itoa(step.Timeout)),
 		}
 		switch step.Kind {
-		case gatewayapi.StepKindScript:
+		case agentzv1alpha1.StepKindScript:
 			params = append(params,
 				param(agentzv1alpha1.StepParamInterpreter, step.Script.Interpreter),
 				param(agentzv1alpha1.StepParamSource, step.Script.Source))
-		case gatewayapi.StepKindSubagent:
+		case agentzv1alpha1.StepKindSubagent:
 			params = append(params,
 				param(agentzv1alpha1.StepParamPrompt, step.Subagent.Prompt),
 				param(agentzv1alpha1.StepParamModel, *step.Subagent.Model))

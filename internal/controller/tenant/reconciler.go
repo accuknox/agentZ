@@ -699,17 +699,14 @@ func (r *Reconciler) reconcileStepQueues(ctx context.Context, tenant *agentzv1al
 		return err
 	}
 	quota := tenant.Spec.StepQuota
-	kindPods := []struct {
-		kind string
-		pods int32
-	}{
-		{agentzv1alpha1.StepKindSubAgent, quota.SubAgentSessions},
-		{agentzv1alpha1.StepKindScript, quota.ScriptPods},
+	kindPods := map[agentzv1alpha1.StepKind]int32{
+		agentzv1alpha1.StepKindSubagent: quota.SubAgentSessions,
+		agentzv1alpha1.StepKindScript:   quota.ScriptPods,
 	}
 	podFlavors := make([]kueue.FlavorQuotas, 0, len(kindPods))
-	for _, k := range kindPods {
-		name := agentzv1alpha1.StepFlavorPrefix + k.kind
-		taint := corev1.Taint{Key: agentzv1alpha1.StepKindTaintKey, Value: k.kind, Effect: corev1.TaintEffectNoSchedule}
+	for _, kind := range []agentzv1alpha1.StepKind{agentzv1alpha1.StepKindSubagent, agentzv1alpha1.StepKindScript} {
+		name := agentzv1alpha1.StepFlavorPrefix + string(kind)
+		taint := corev1.Taint{Key: agentzv1alpha1.StepKindTaintKey, Value: string(kind), Effect: corev1.TaintEffectNoSchedule}
 		if err := reconcileFlavor(name, []corev1.Taint{taint}); err != nil {
 			return err
 		}
@@ -717,7 +714,7 @@ func (r *Reconciler) reconcileStepQueues(ctx context.Context, tenant *agentzv1al
 			Name: kueue.ResourceFlavorReference(name),
 			Resources: []kueue.ResourceQuota{{
 				Name:         corev1.ResourcePods,
-				NominalQuota: *resource.NewQuantity(int64(k.pods), resource.DecimalSI),
+				NominalQuota: *resource.NewQuantity(int64(kindPods[kind]), resource.DecimalSI),
 			}},
 		})
 	}

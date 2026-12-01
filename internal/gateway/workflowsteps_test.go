@@ -73,13 +73,13 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 		ObjectMeta: metav1.ObjectMeta{Name: "helper-steps", Namespace: testWorkspaceNS},
 		Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{
 			{
-				Name:     agentzv1alpha1.StepKindScript,
-				Metadata: wfv1.Metadata{Labels: map[string]string{agentzv1alpha1.StepKindTaintKey: agentzv1alpha1.StepKindScript}},
+				Name:     string(agentzv1alpha1.StepKindScript),
+				Metadata: wfv1.Metadata{Labels: map[string]string{agentzv1alpha1.StepKindTaintKey: string(agentzv1alpha1.StepKindScript)}},
 				Script:   &wfv1.ScriptTemplate{Container: corev1.Container{Image: "agent:v2"}},
 			},
 			{
-				Name:     agentzv1alpha1.StepKindSubAgent,
-				Metadata: wfv1.Metadata{Labels: map[string]string{agentzv1alpha1.StepKindTaintKey: agentzv1alpha1.StepKindSubAgent}},
+				Name:     string(agentzv1alpha1.StepKindSubagent),
+				Metadata: wfv1.Metadata{Labels: map[string]string{agentzv1alpha1.StepKindTaintKey: string(agentzv1alpha1.StepKindSubagent)}},
 				Inputs:   wfv1.Inputs{Parameters: []wfv1.Parameter{{Name: agentzv1alpha1.StepParamModel, Default: wfv1.AnyStringPtr("pool/default"), Enum: []wfv1.AnyString{"pool/default"}}}},
 				Script:   &wfv1.ScriptTemplate{Container: corev1.Container{Image: "agent:v2"}},
 			},

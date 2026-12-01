@@ -106,7 +106,7 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 		return params
 	}
 	timeout := intstr.FromString(param(agentzv1alpha1.StepParamTimeout))
-	step := func(kind string, inputs []wfv1.Parameter, volumes []corev1.Volume, script wfv1.ScriptTemplate) wfv1.Template {
+	step := func(kind agentzv1alpha1.StepKind, inputs []wfv1.Parameter, volumes []corev1.Volume, script wfv1.ScriptTemplate) wfv1.Template {
 		script.Image = image
 		script.ImagePullPolicy = agt.Spec.ImagePullPolicy
 		script.WorkingDir = agentHomeDir
@@ -125,12 +125,12 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 		}
 		return wfv1.Template{
-			Name:   kind,
+			Name:   string(kind),
 			Inputs: wfv1.Inputs{Parameters: inputs},
 			Metadata: wfv1.Metadata{
 				Labels: map[string]string{
 					agentzv1alpha1.StepLabel:        param(agentzv1alpha1.StepParamName),
-					agentzv1alpha1.StepKindTaintKey: kind,
+					agentzv1alpha1.StepKindTaintKey: string(kind),
 				},
 				Annotations: map[string]string{agentzv1alpha1.StepNodeAnnotation: param(agentzv1alpha1.StepParamNode)},
 			},
@@ -138,7 +138,7 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 			Tolerations: []corev1.Toleration{{
 				Key:      agentzv1alpha1.StepKindTaintKey,
 				Operator: corev1.TolerationOpEqual,
-				Value:    kind,
+				Value:    string(kind),
 				Effect:   corev1.TaintEffectNoSchedule,
 			}},
 			// The pod's deadline starts when it is scheduled, so queue time
@@ -194,7 +194,7 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 				},
 			}),
 			// Argo writes the prompt to a file and passes its path last.
-			step(agentzv1alpha1.StepKindSubAgent, subagentInputs, subagentVolumes, wfv1.ScriptTemplate{
+			step(agentzv1alpha1.StepKindSubagent, subagentInputs, subagentVolumes, wfv1.ScriptTemplate{
 				Source: param(agentzv1alpha1.StepParamPrompt),
 				Container: corev1.Container{
 					Command: []string{"/bin/agentz", "subagent", "--model=" + param(agentzv1alpha1.StepParamModel)},

@@ -47,11 +47,11 @@ func (h *harness) batch(run *agentzv1alpha1.WorkflowRun, names ...string) *wfv1.
 	b := steps.Batch{Key: "fetch", Rationale: "fetch sources"}
 	for _, name := range names {
 		b.Steps = append(b.Steps, steps.Step{
-			Name: name, Node: "collect", Kind: gatewayapi.StepKindScript,
+			Name: name, Node: "collect", Kind: agentzv1alpha1.StepKindScript,
 			Script: gatewayapi.StepScript{Interpreter: "bash", Source: "echo " + name}, Timeout: 60,
 		})
 	}
-	wf, err := steps.Compile(run, "acme", b, &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: agentzv1alpha1.StepKindScript}}}}, "")
+	wf, err := steps.Compile(run, "acme", b, &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: string(agentzv1alpha1.StepKindScript)}}}}, "")
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -305,13 +305,13 @@ func TestNotificationSummarizesResults(t *testing.T) {
 	b := steps.Batch{Key: "fetch", Rationale: "fetch sources"}
 	for i := range 20 {
 		b.Steps = append(b.Steps, steps.Step{
-			Name: fmt.Sprintf("s%02d", i), Node: "collect", Kind: gatewayapi.StepKindScript,
+			Name: fmt.Sprintf("s%02d", i), Node: "collect", Kind: agentzv1alpha1.StepKindScript,
 			Script:  gatewayapi.StepScript{Interpreter: "bash", Source: "echo"},
 			Outputs: []gatewayapi.StepOutput{{Name: "report", Type: gatewayapi.StepOutputTypeFile}},
 			Timeout: 60,
 		})
 	}
-	wf, err := steps.Compile(run, "acme", b, &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: agentzv1alpha1.StepKindScript}}}}, "")
+	wf, err := steps.Compile(run, "acme", b, &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: string(agentzv1alpha1.StepKindScript)}}}}, "")
 	if err != nil {
 		h.t.Fatal(err)
 	}

@@ -154,7 +154,7 @@ func addFiles(tmpl *wfv1.Template, step Step, prefix, audience string) {
 	}
 	outputs := step.Outputs
 	tmpl.Outputs.Parameters = []wfv1.Parameter{parameter(resultParam, agentzv1alpha1.StepResultFile)}
-	if step.Kind == gatewayapi.StepKindSubagent {
+	if step.Kind == agentzv1alpha1.StepKindSubagent {
 		outputs = slices.Concat(outputs, []gatewayapi.StepOutput{{Name: agentzv1alpha1.StepTranscriptOutput, Type: gatewayapi.StepOutputTypeFile}})
 		tmpl.Outputs.Parameters = append(tmpl.Outputs.Parameters, parameter(tokensParam, agentzv1alpha1.StepTokensFile))
 	}

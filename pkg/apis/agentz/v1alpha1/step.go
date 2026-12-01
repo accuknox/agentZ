@@ -16,6 +16,18 @@ limitations under the License.
 
 package v1alpha1
 
+// StepKind is what a step runs. Each kind has its own template in an Agent's
+// WorkflowTemplate and its own Kueue ResourceFlavor, and is the value of
+// StepKindTaintKey on that flavor.
+type StepKind string
+
+const (
+	// StepKindScript runs a script in the Agent's sandbox.
+	StepKindScript StepKind = "script"
+	// StepKindSubagent runs a headless sub-agent session.
+	StepKindSubagent StepKind = "subagent"
+)
+
 // The gateway compiles each batch of WorkflowRun steps into an Argo Workflow
 // whose tasks reference templates the manager keeps in a per-Agent
 // WorkflowTemplate. These names are the contract between the two.

@@ -602,7 +602,7 @@ func (h *harness) resumes() []gatewayapi.SessionSyntheticJSONRequestBody {
 }
 
 // TestStoppedRunIsResumed asks an agent that ended its turn without reporting
-// the run's outcome to continue, a few times, then fails the run in words.
+// the run's outcome to continue, a few times, then ends the run Unacked.
 func TestStoppedRunIsResumed(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
@@ -622,7 +622,7 @@ func TestStoppedRunIsResumed(t *testing.T) {
 	}
 	run := h.mustReconcile()
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonFailed ||
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseUnacked || ready.Reason != agentzv1alpha1.WorkflowRunReasonUnacked ||
 		run.Status.Message != "The agent stopped without reporting a result." || len(h.resumes()) != 3 {
 		t.Fatalf("status = %q %q %q after %d resumes", run.Status.Phase, ready.Reason, run.Status.Message, len(h.resumes()))
 	}
@@ -689,29 +689,5 @@ func TestExpiredRunIsNotResumed(t *testing.T) {
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
 	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut || len(h.resumes()) != 0 {
 		t.Fatalf("status %q %q after %d resumes", run.Status.Phase, ready.Reason, len(h.resumes()))
-	}
-}
-
-// TestUnackedRunBecomesFailed rewrites a run an earlier release ended as
-// Unacked: its agent stopped without reporting, so the run failed.
-func TestUnackedRunBecomesFailed(t *testing.T) {
-	t.Parallel()
-	completed := metav1.NewTime(time.Now().Add(-time.Hour).Truncate(time.Second))
-	message := "workflow session completed without terminal status update"
-	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
-		ObjectMeta: metav1.ObjectMeta{Name: "run", Finalizers: []string{agentzv1alpha1.WorkflowRunSessionFinalizer}},
-		Status: agentzv1alpha1.WorkflowRunStatus{
-			Phase: agentzv1alpha1.WorkflowRunPhaseUnacked, Message: message, CompletedAt: &completed,
-			Conditions: []metav1.Condition{{
-				Type: agentzv1alpha1.WorkflowRunConditionReady, Status: metav1.ConditionTrue, Reason: "Unacked", Message: message,
-				LastTransitionTime: completed,
-			}},
-		},
-	})
-	run := h.mustReconcile()
-	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonFailed ||
-		run.Status.Message != message || !run.Status.CompletedAt.Equal(&completed) || len(h.agent.interrupted) != 0 {
-		t.Fatalf("status = %+v, interrupted %v", run.Status, h.agent.interrupted)
 	}
 }

@@ -33,9 +33,7 @@ const (
 	WorkflowRunPhasePending WorkflowRunPhase = "Pending"
 	// WorkflowRunPhaseRunning means the run has an active OpenCode session.
 	WorkflowRunPhaseRunning WorkflowRunPhase = "Running"
-	// WorkflowRunPhaseUnacked is how earlier releases ended a run whose agent
-	// stopped without reporting its outcome. The controller rewrites it as
-	// Failed.
+	// WorkflowRunPhaseUnacked means the session completed without a terminal status update.
 	WorkflowRunPhaseUnacked WorkflowRunPhase = "Unacked"
 	// WorkflowRunPhaseSucceeded means the run completed successfully.
 	WorkflowRunPhaseSucceeded WorkflowRunPhase = "Succeeded"
@@ -77,6 +75,8 @@ const (
 	WorkflowRunReasonPending = "Pending"
 	// WorkflowRunReasonSessionRunning indicates the agent is executing the workflow.
 	WorkflowRunReasonSessionRunning = "SessionRunning"
+	// WorkflowRunReasonUnacked indicates the workflow completed without a terminal status update.
+	WorkflowRunReasonUnacked = "Unacked"
 	// WorkflowRunReasonSucceeded indicates the workflow finished successfully.
 	WorkflowRunReasonSucceeded = "Succeeded"
 	// WorkflowRunReasonCanceled indicates explicitly canceled work, which must not be restarted by recovery.
@@ -311,9 +311,13 @@ func (s *WorkflowRunStatus) Fail(generation int64, reason string, message string
 	if s.Phase.Terminal() || s.CompletedAt != nil {
 		return
 	}
-	s.Phase = WorkflowRunPhaseFailed
-	if reason == WorkflowRunReasonCanceled {
+	switch reason {
+	case WorkflowRunReasonCanceled:
 		s.Phase = WorkflowRunPhaseCanceled
+	case WorkflowRunReasonUnacked:
+		s.Phase = WorkflowRunPhaseUnacked
+	default:
+		s.Phase = WorkflowRunPhaseFailed
 	}
 	s.Message = message
 	s.Finish(generation, reason, message, &now)

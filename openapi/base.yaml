@@ -9531,7 +9531,7 @@ components:
       - Failed
 
     WorkflowRunStatus:
-      x-enum-varnames: [WorkflowRunStatusPending, WorkflowRunStatusRunning, WorkflowRunStatusSucceeded, WorkflowRunStatusFailed, WorkflowRunStatusCanceled]
+      x-enum-varnames: [WorkflowRunStatusPending, WorkflowRunStatusRunning, WorkflowRunStatusSucceeded, WorkflowRunStatusFailed, WorkflowRunStatusCanceled, WorkflowRunStatusUnacked]
       type: string
       enum:
       - Pending
@@ -9539,9 +9539,10 @@ components:
       - Succeeded
       - Failed
       - Canceled
+      - Unacked
 
     WorkflowRunReason:
-      x-enum-varnames: [WorkflowRunReasonPending, WorkflowRunReasonSessionRunning, WorkflowRunReasonSucceeded, WorkflowRunReasonFailed, WorkflowRunReasonCanceled, WorkflowRunReasonTimedOut, WorkflowRunReasonGatewayError]
+      x-enum-varnames: [WorkflowRunReasonPending, WorkflowRunReasonSessionRunning, WorkflowRunReasonSucceeded, WorkflowRunReasonFailed, WorkflowRunReasonUnacked, WorkflowRunReasonCanceled, WorkflowRunReasonTimedOut, WorkflowRunReasonGatewayError]
       description: Why the run is in its current status. `message` explains it in words.
       type: string
       enum:
@@ -9549,6 +9550,7 @@ components:
       - SessionRunning
       - Succeeded
       - Failed
+      - Unacked
       - Canceled
       - TimedOut
       - GatewayError

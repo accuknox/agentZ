@@ -426,7 +426,7 @@ func (r *Reconciler) resume(ctx context.Context, run *agentzv1alpha1.WorkflowRun
 	case !admitted:
 		return r.sendResume(ctx, run, last)
 	case resumed >= maxResumes:
-		return r.failRun(ctx, run, agentzv1alpha1.WorkflowRunReasonFailed, "The agent stopped without reporting a result.")
+		return r.failRun(ctx, run, agentzv1alpha1.WorkflowRunReasonUnacked, "The agent stopped without reporting a result.")
 	}
 	// The claim only extends what was read, on a run still running, so a
 	// stale reconcile or a status reported meanwhile cannot add another.
@@ -703,8 +703,7 @@ func (r *Reconciler) syncTerminalStatus(ctx context.Context, run *agentzv1alpha1
 			case agentzv1alpha1.WorkflowRunPhaseCanceled:
 				reason = agentzv1alpha1.WorkflowRunReasonCanceled
 			case agentzv1alpha1.WorkflowRunPhaseUnacked:
-				status.Phase = agentzv1alpha1.WorkflowRunPhaseFailed
-				reason = agentzv1alpha1.WorkflowRunReasonFailed
+				reason = agentzv1alpha1.WorkflowRunReasonUnacked
 			}
 			if status.Message == "" {
 				status.Message = "workflow run completed"

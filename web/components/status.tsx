@@ -80,6 +80,11 @@ export const statuses = {
     Succeeded: { status: "succeeded", label: "Succeeded" },
     Failed: { status: "failed", label: "Failed" },
     Canceled: { status: "canceled", label: "Canceled" },
+    Unacked: {
+      status: "unacked",
+      label: "No result",
+      hint: "The agent stopped without reporting how the run ended. Its session shows what happened.",
+    },
   } satisfies Record<WorkflowRunStatus, StatusEntry>,
   node: {
     Skipped: { status: "skipped", label: "Skipped" },

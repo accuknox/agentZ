@@ -36,25 +36,49 @@ type Turn = {
 }
 
 export type ToolAction = "command" | "read" | "edit" | "search" | "delegate"
+const changing = { running: "Changing", completed: "Changed", error: "Could not change" }
+const searching = { running: "Searching", completed: "Searched", error: "Could not search" }
 
 // Native tools own these input fields: field names a call's target, body its
-// main input. The renderer picks icons by action.
+// main input. A call's label reads its state; the renderer picks icons by action.
 export const toolKinds: Record<
   string,
-  { action: ToolAction; past: string; noun: string; field: string; body?: string }
+  {
+    action: ToolAction
+    verb: Record<ToolCall["status"], string>
+    noun: string
+    field: string
+    body?: string
+  }
 > = {
-  shell: { action: "command", past: "Ran", noun: "command", field: "command", body: "command" },
-  read: { action: "read", past: "Read", noun: "file", field: "path" },
-  edit: { action: "edit", past: "Changed", noun: "file", field: "path" },
-  write: { action: "edit", past: "Changed", noun: "file", field: "path" },
-  patch: { action: "edit", past: "Changed", noun: "patch", field: "patchText" },
-  grep: { action: "search", past: "Searched", noun: "pattern", field: "pattern" },
-  glob: { action: "search", past: "Searched", noun: "pattern", field: "pattern" },
-  websearch: { action: "search", past: "Searched", noun: "query", field: "query" },
-  webfetch: { action: "search", past: "Fetched", noun: "page", field: "url" },
+  shell: {
+    action: "command",
+    verb: { running: "Running", completed: "Ran", error: "Could not run" },
+    noun: "command",
+    field: "command",
+    body: "command",
+  },
+  read: {
+    action: "read",
+    verb: { running: "Reading", completed: "Read", error: "Could not read" },
+    noun: "file",
+    field: "path",
+  },
+  edit: { action: "edit", verb: changing, noun: "file", field: "path" },
+  write: { action: "edit", verb: changing, noun: "file", field: "path" },
+  patch: { action: "edit", verb: changing, noun: "patch", field: "patchText" },
+  grep: { action: "search", verb: searching, noun: "pattern", field: "pattern" },
+  glob: { action: "search", verb: searching, noun: "pattern", field: "pattern" },
+  websearch: { action: "search", verb: searching, noun: "query", field: "query" },
+  webfetch: {
+    action: "search",
+    verb: { running: "Fetching", completed: "Fetched", error: "Could not fetch" },
+    noun: "page",
+    field: "url",
+  },
   subagent: {
     action: "delegate",
-    past: "Delegated",
+    verb: { running: "Delegating", completed: "Delegated", error: "Could not delegate" },
     noun: "task",
     field: "description",
     body: "prompt",
@@ -159,7 +183,7 @@ function describeTool({ name, state }: SessionMessageAssistantTool, key: string)
   const title = toolText.safeParse(state.metadata?.title)
   const body = kind?.body ? toolText.safeParse(state.input[kind.body]) : undefined
   const session = name === "subagent" ? toolText.safeParse(state.metadata?.sessionID) : undefined
-  if (target?.success && kind) call.label = `${kind.past} ${target.data}`
+  if (target?.success && kind) call.label = `${kind.verb[state.status]} ${target.data}`
   else if (title.success && title.data.trim()) call.label = title.data.trim()
   call.status = state.status
   call.input = body?.success ? body.data : JSON.stringify(state.input, null, 2)

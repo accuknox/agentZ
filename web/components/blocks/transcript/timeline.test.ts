@@ -137,7 +137,7 @@ test("tool calls and reasoning group into one work entry and failures stand alon
   )
 })
 
-test("tool calls read as actions with their input, result and changes", () => {
+test("tool calls read as actions in their state, with their input, result and changes", () => {
   const parts = [
     tool("call-shell", "shell", {
       status: "completed",
@@ -164,6 +164,11 @@ test("tool calls read as actions with their input, result and changes", () => {
       error: { type: "tool.execution", message: "SMTP down" },
     }),
     tool("call-streaming", "write", { status: "streaming", input: '{"path":"a' }),
+    tool("call-fetch", "webfetch", {
+      status: "error",
+      input: { url: "https://www.iana.org" },
+      error: { type: "tool.execution", message: "Request timed out" },
+    }),
   ]
   const { rows } = project([user, { ...assistant, content: parts }])
   const reply = rows.find((row) => row.type === "assistant")
@@ -183,7 +188,7 @@ test("tool calls read as actions with their input, result and changes", () => {
         type: "tool",
         key: `${assistant.id}:1`,
         name: "read",
-        label: "Read README.md",
+        label: "Reading README.md",
         status: "running",
         input: JSON.stringify({ path: "README.md" }, null, 2),
       },
@@ -213,6 +218,15 @@ test("tool calls read as actions with their input, result and changes", () => {
         label: "Write",
         status: "running",
         input: '{"path":"a',
+      },
+      {
+        type: "tool",
+        key: `${assistant.id}:5`,
+        name: "webfetch",
+        label: "Could not fetch https://www.iana.org",
+        status: "error",
+        input: JSON.stringify({ url: "https://www.iana.org" }, null, 2),
+        output: "Request timed out",
       },
     ]
   )

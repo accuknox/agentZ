@@ -91,7 +91,7 @@ export function WorkGroup({
   if (tools.length)
     label =
       same && first
-        ? `${first.past} ${tools.length} ${first.noun}${tools.length === 1 ? "" : "s"}`
+        ? `${first.verb.completed} ${tools.length} ${first.noun}${tools.length === 1 ? "" : "s"}`
         : `Used ${tools.length} ${tools.length === 1 ? "tool" : "tools"}`
   if (single?.type === "tool") label = single.label
   if (active && latest) label = latest.type === "reasoning" ? "Thinking" : latest.label

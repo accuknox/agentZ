@@ -64,7 +64,7 @@ async function Runs({ params, searchParams }: Props) {
     }),
     listWorkflowSchedulesCachedQuery(agentName, workflowName, workspaceId, { limit: 200 }),
     listWorkflowWebhookTriggersCachedQuery(agentName, workspaceId, { limit: 200 }),
-    listWebhookAPIKeyDisplaysCachedQuery(workspaceId),
+    listWebhookAPIKeyDisplaysCachedQuery(workspaceId, agentName),
   ])
   if (runs.error) return <RequestError title="Could not load workflow runs" error={runs.error} />
   if (schedules.error)

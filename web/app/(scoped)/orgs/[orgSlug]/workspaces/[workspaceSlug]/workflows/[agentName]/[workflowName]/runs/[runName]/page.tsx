@@ -37,7 +37,7 @@ async function Run({ params }: Props) {
     getWorkflowRunDefinitionCachedQuery(agentName, workflowName, runName, workspaceId),
     getWorkflowRunCachedQuery(agentName, workflowName, runName, workspaceId),
     getStepsCachedQuery(agentName, workflowName, runName, workspaceId),
-    listWebhookAPIKeyDisplaysCachedQuery(workspaceId),
+    listWebhookAPIKeyDisplaysCachedQuery(workspaceId, agentName),
   ])
   if (run.error?.code === "not_found") return missingRoute()
   if (workflow.error) return <RequestError title="Could not load workflow" error={workflow.error} />

@@ -128,8 +128,10 @@ export async function listUserAPIKeysCachedQuery() {
   return apiKeys
 }
 
+/** Every member's webhook keys that can start this agent's workflows. */
 export async function listWebhookAPIKeyDisplaysCachedQuery(
-  workspaceId: string
+  workspaceId: string,
+  agentName: string
 ): Promise<APIKeySummaryByID> {
   "use cache: private"
 
@@ -138,7 +140,7 @@ export async function listWebhookAPIKeyDisplaysCachedQuery(
 
   const auth = await currentGatewayAuthContext()
   const keys = await getDB()
-    .select({
+    .selectDistinct({
       id: schema.apikeys.id,
       name: schema.apikeys.name,
       prefix: schema.apikeys.prefix,
@@ -146,11 +148,15 @@ export async function listWebhookAPIKeyDisplaysCachedQuery(
     })
     .from(schema.apiKeyScopes)
     .innerJoin(schema.apikeys, eq(schema.apikeys.id, schema.apiKeyScopes.apiKeyId))
+    .innerJoin(
+      schema.apiKeyTargets,
+      eq(schema.apiKeyTargets.apiKeyId, schema.apiKeyScopes.apiKeyId)
+    )
     .where(
       and(
         eq(schema.apiKeyScopes.organizationId, auth.organizationId),
         eq(schema.apiKeyScopes.workspaceId, workspaceId),
-        eq(schema.apiKeyScopes.creatorUserId, auth.userId),
+        eq(schema.apiKeyTargets.agentName, agentName),
         eq(schema.apikeys.configId, webhookAPIKeyConfigID)
       )
     )

@@ -51,7 +51,7 @@ export async function TriggerList({
         limit: 50,
         page_token: pageToken,
       }),
-      listWebhookAPIKeyDisplaysCachedQuery(workspaceId),
+      listWebhookAPIKeyDisplaysCachedQuery(workspaceId, agentName),
     ])
     if (triggers.error)
       return <RequestError title="Could not load webhook triggers" error={triggers.error} />

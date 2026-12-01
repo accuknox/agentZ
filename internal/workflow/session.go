@@ -2,6 +2,7 @@ package workflow
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"time"
 
@@ -15,6 +16,9 @@ func MessageID(at time.Time, suffix string) string {
 	return fmt.Sprintf("msg_%012x%s", (at.UnixMilli()<<12)&0xffffffffffff, suffix)
 }
 
+// ErrSessionNotFound reports an OpenCode session that no longer exists.
+var ErrSessionNotFound = errors.New("session not found")
+
 // SessionJobs lists the unconsumed background jobs of a session and its
 // descendants, only those with status if it is given.
 func SessionJobs(ctx context.Context, opencode gatewayapi.ClientWithResponsesInterface, agent, session string, status *gatewayapi.OpencodeJobStatus, editors ...gatewayapi.RequestEditorFn) ([]gatewayapi.OpencodeJobInfo, error) {
@@ -22,6 +26,9 @@ func SessionJobs(ctx context.Context, opencode gatewayapi.ClientWithResponsesInt
 	jobs, err := opencode.ExperimentalJobListWithResponse(ctx, agent, params, editors...)
 	if err != nil {
 		return nil, fmt.Errorf("list background jobs: %w", err)
+	}
+	if jobs.JSON404 != nil {
+		return nil, fmt.Errorf("list background jobs of %s: %w", session, ErrSessionNotFound)
 	}
 	if jobs.JSON200 == nil {
 		return nil, fmt.Errorf("list background jobs returned status %d", jobs.StatusCode())
@@ -32,8 +39,12 @@ func SessionJobs(ctx context.Context, opencode gatewayapi.ClientWithResponsesInt
 // SessionSettled reports whether an OpenCode session and the background work
 // it started have finished. Work moves from a job to the session's inbox to
 // its execution, so reading them in that order cannot miss work in flight.
+// A deleted session runs nothing.
 func SessionSettled(ctx context.Context, opencode gatewayapi.ClientWithResponsesInterface, agent, session string, editors ...gatewayapi.RequestEditorFn) (bool, error) {
 	jobs, err := SessionJobs(ctx, opencode, agent, session, nil, editors...)
+	if errors.Is(err, ErrSessionNotFound) {
+		return true, nil
+	}
 	if err != nil || len(jobs) > 0 {
 		return false, err
 	}

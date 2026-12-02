@@ -6,7 +6,7 @@ import { useRouter } from "@bprogress/next/app"
 import { setWorkflowLockAction } from "@/data/workflow.actions"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
+import { Avatar, AvatarFallback, AvatarImage, initialsFromLabel } from "@/components/ui/avatar"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { WorkflowLock as Lock } from "@/lib/gateway/client"
 
@@ -42,13 +42,7 @@ export function WorkflowLock({
             >
               <Avatar size="sm" aria-hidden="true">
                 <AvatarImage src={actor.image ?? undefined} alt="" />
-                <AvatarFallback>
-                  {actorName
-                    ?.split(/\s+/)
-                    .slice(0, 2)
-                    .map((part) => part[0]?.toUpperCase())
-                    .join("")}
-                </AvatarFallback>
+                <AvatarFallback>{actorName && initialsFromLabel(actorName)}</AvatarFallback>
               </Avatar>
             </button>
           </TooltipTrigger>

@@ -130,10 +130,7 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 	if msg == "" {
 		msg = "workflow run failed"
 	}
-	slog.ErrorContext(ctx, "workflow run finished unsuccessfully",
-		"namespace", run.Namespace, "schedule", cfg.ScheduleName, "workflowRun", run.Name,
-		"phase", run.Status.Phase, "message", msg)
-	return fmt.Errorf("%w: %s: %s", ErrRunUnsuccessful, run.Status.Phase, msg)
+	return fmt.Errorf("%w: %s %s: %s: %s", ErrRunUnsuccessful, run.Namespace, run.Name, run.Status.Phase, msg)
 }
 
 func waitForRun(ctx context.Context, k8sClient client.Client, key types.NamespacedName) (*agentzv1alpha1.WorkflowRun, error) {

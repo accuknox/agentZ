@@ -126,8 +126,8 @@ func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.Use
 		return "", forbidden(fmt.Sprintf("step %q did not declare %q", task, req.Key))
 	}
 	if req.Save && (req.Size < 0 || req.Size > steps.MaxArtifactSize) {
-		return "", apiutil.NewError(http.StatusRequestEntityTooLarge, "too_large",
-			fmt.Sprintf("a step file holds at most 5 GiB; %s is %d bytes", req.Key, req.Size), errBadRequest)
+		reason := fmt.Sprintf("a step file holds at most 5 GiB; %s is %d bytes", req.Key, req.Size)
+		return "", apiutil.NewError(http.StatusRequestEntityTooLarge, "too_large", reason, errBadRequest)
 	}
 	prefix, err := s.runPrefix(ctx, run)
 	if err != nil {

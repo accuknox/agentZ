@@ -13,6 +13,7 @@ import {
   TerminalIcon,
   WrenchIcon,
   CircleAlertIcon,
+  type LucideIcon,
 } from "lucide-react"
 import { fromMarkdown } from "mdast-util-from-markdown"
 import { toString } from "mdast-util-to-string"
@@ -23,7 +24,7 @@ import { Badge } from "@/components/ui/badge"
 import { cn } from "@/lib/utils"
 import { toolKinds, type ToolAction, type ToolCall, type WorkPart } from "./timeline"
 
-const actionIcons: Record<ToolAction, typeof WrenchIcon> = {
+const actionIcons: Record<ToolAction, LucideIcon> = {
   command: TerminalIcon,
   read: FileTextIcon,
   edit: PencilIcon,
@@ -36,6 +37,20 @@ function WorkIcon({ part, className }: { part?: WorkPart; className: string }) {
   const Icon = action ? actionIcons[action] : WrenchIcon
   return <Icon aria-hidden="true" className={className} />
 }
+
+// The latest paragraph of streamed reasoning, as plain text.
+const lastParagraph = (text: string) =>
+  toString(
+    fromMarkdown(
+      text
+        .trim()
+        .split(/\n\s*\n/)
+        .at(-1) ?? ""
+    ),
+    { includeHtml: false }
+  )
+
+const atBottom = (node: HTMLElement) => node.scrollHeight - node.clientHeight - node.scrollTop <= 4
 
 export const isSelected = (key: string, selected?: string) =>
   selected !== undefined && (key === selected || key.startsWith(`${selected}:`))
@@ -102,7 +117,7 @@ export function WorkGroup({
     const node = scrollRef.current
     if (!node || !expanded) return
     node.scrollTop = queryClient.getQueryData<number>(scrollKey) ?? node.scrollHeight
-    follow.current = node.scrollHeight - node.clientHeight - node.scrollTop <= 4
+    follow.current = atBottom(node)
   }, [expanded, queryClient, scrollKey])
   useLayoutEffect(() => {
     const node = scrollRef.current
@@ -130,7 +145,7 @@ export function WorkGroup({
           tabIndex={0}
           onScroll={(e) => {
             const node = e.currentTarget
-            follow.current = node.scrollHeight - node.clientHeight - node.scrollTop <= 4
+            follow.current = atBottom(node)
             queryClient.setQueryData(scrollKey, node.scrollTop)
           }}
           className="ms-6 flex max-h-96 flex-col gap-3 overflow-auto py-1"
@@ -192,17 +207,7 @@ export function WorkGroup({
       {!expanded && active && thought?.type === "reasoning" ? (
         <div className="mb-0.5 flex gap-1.5 text-muted-foreground">
           <BrainIcon aria-hidden="true" className="mt-1 size-4 shrink-0" />
-          <p className="line-clamp-4">
-            {toString(
-              fromMarkdown(
-                thought.text
-                  .trim()
-                  .split(/\n\s*\n/)
-                  .at(-1) ?? ""
-              ),
-              { includeHtml: false }
-            )}
-          </p>
+          <p className="line-clamp-4">{lastParagraph(thought.text)}</p>
         </div>
       ) : null}
       <button
@@ -253,15 +258,9 @@ function WorkEntry({ part, ...work }: WorkProps & { part: WorkPart }) {
   }
   const running = active && (part.type === "reasoning" ? !part.done : part.status === "running")
   const failed = part.type === "tool" && part.status === "error"
-  let label = part.type === "tool" ? part.label : running ? "Thinking" : "Thought"
-  if (!expanded && part.type === "reasoning") {
-    const text =
-      part.text
-        .trim()
-        .split(/\n\s*\n/)
-        .at(-1) ?? ""
-    label = toString(fromMarkdown(text), { includeHtml: false }) || label
-  }
+  let label = running ? "Thinking" : "Thought"
+  if (part.type === "tool") label = part.label
+  if (!expanded && part.type === "reasoning") label = lastParagraph(part.text) || label
   return (
     <div
       className={cn("text-sm", marked && selectedClass)}
@@ -313,7 +312,7 @@ function WorkDetails({ part, active, scope, onAgentFileOpen }: WorkProps & { par
     const node = nodeRef.current
     if (!node) return
     node.scrollTop = queryClient.getQueryData<number>(scrollKey) ?? node.scrollHeight
-    following.current = node.scrollHeight - node.clientHeight - node.scrollTop <= 4
+    following.current = atBottom(node)
   }, [queryClient, scrollKey])
   useLayoutEffect(() => {
     if (active && following.current && nodeRef.current)
@@ -327,7 +326,7 @@ function WorkDetails({ part, active, scope, onAgentFileOpen }: WorkProps & { par
       tabIndex={0}
       onScroll={(e) => {
         const node = e.currentTarget
-        following.current = node.scrollHeight - node.clientHeight - node.scrollTop <= 4
+        following.current = atBottom(node)
         queryClient.setQueryData(scrollKey, node.scrollTop)
       }}
       className="ms-6 max-h-96 overflow-auto py-1 select-text"

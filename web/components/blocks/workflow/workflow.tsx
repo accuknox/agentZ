@@ -418,16 +418,7 @@ function layoutWorkflow(workflow: WorkflowDefinition, direction: Direction): Lay
         direction,
         incoming: into > 0,
         outgoing: out > 0,
-        role:
-          into === 0
-            ? "start"
-            : out > 1
-              ? "branch"
-              : into > 1
-                ? "join"
-                : out === 0
-                  ? "end"
-                  : "step",
+        role: stepRole(into, out),
       },
     }
   })
@@ -461,3 +452,11 @@ function layoutWorkflow(workflow: WorkflowDefinition, direction: Direction): Lay
 }
 
 const branchLabel = (edge: WorkflowEdge) => edge.branch_label || edge.condition_summary
+
+function stepRole(incoming: number, outgoing: number): Role {
+  if (incoming === 0) return "start"
+  if (outgoing > 1) return "branch"
+  if (incoming > 1) return "join"
+  if (outgoing === 0) return "end"
+  return "step"
+}

@@ -754,8 +754,8 @@ export function PromptInputAction({
           }}
           onClick={(event) => {
             if (stop) {
-              // Send turns into Stop in place: the rest of a double click
-              // that sent must not stop the message it just sent.
+              // Send becomes Stop in place, so the second click of the
+              // double click that sent must not stop the new message.
               if (event.detail < 2) onStop()
               return
             }

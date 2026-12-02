@@ -367,7 +367,8 @@ export function projectTimeline(input: ProjectInput): {
   // Steering persists a new prompt before the current model step ends. Keep
   // that step active until its own completion arrives.
   const runningIndex = visible.findLastIndex((turn) => turn.items.some(running))
-  const activeIndex = input.isBusy ? (runningIndex < 0 ? visible.length - 1 : runningIndex) : -1
+  let activeIndex = -1
+  if (input.isBusy) activeIndex = runningIndex < 0 ? visible.length - 1 : runningIndex
   const activeTurn = visible[activeIndex]
   const activity: Activity | undefined = activeTurn && { thinking: false, responding: false }
   let todos: Todo[] = []
@@ -536,12 +537,12 @@ export function projectTimeline(input: ProjectInput): {
           response.entries.some((entry) => entry.type === "text"),
       })
     }
+    // A successful request can follow a policy change. Its old rejection must
+    // not become the recovery target for an unrelated future failure.
+    if (completed) guardrailMessageID = undefined
     // Later requests include the rejected prompt. Reverting only the newest
     // failure would leave the original blocked message in the conversation.
     if (revertMessageID) guardrailMessageID = revertMessageID
-    // A successful request can follow a policy change. Its old rejection must
-    // not become the recovery target for an unrelated future failure.
-    else if (completed) guardrailMessageID = undefined
   })
 
   for (const background of input.background ?? []) {

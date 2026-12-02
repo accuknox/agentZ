@@ -226,26 +226,26 @@ export function TranscriptRow({
                   {...mark}
                   className={cn("my-4 space-y-3 text-sm", mark.className)}
                 >
-                  {entry.questions.map(({ question }, index) => (
-                    <div className="space-y-1" key={index}>
-                      <p className="text-muted-foreground">{question}</p>
-                      <p className="flex items-start gap-2">
-                        {!entry.dismissed && entry.answers[index]?.length ? (
-                          <CheckIcon
-                            aria-hidden="true"
-                            className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-                          />
-                        ) : null}
-                        <span>
-                          {entry.dismissed
-                            ? "Question dismissed"
-                            : entry.answers[index]?.length
-                              ? `User answered: ${entry.answers[index].join(", ")}`
-                              : "Question skipped"}
-                        </span>
-                      </p>
-                    </div>
-                  ))}
+                  {entry.questions.map(({ question }, index) => {
+                    const answer = entry.answers[index]
+                    let outcome = "Question skipped"
+                    if (answer?.length) outcome = `User answered: ${answer.join(", ")}`
+                    if (entry.dismissed) outcome = "Question dismissed"
+                    return (
+                      <div className="space-y-1" key={index}>
+                        <p className="text-muted-foreground">{question}</p>
+                        <p className="flex items-start gap-2">
+                          {!entry.dismissed && answer?.length ? (
+                            <CheckIcon
+                              aria-hidden="true"
+                              className="mt-0.5 size-4 shrink-0 text-muted-foreground"
+                            />
+                          ) : null}
+                          <span>{outcome}</span>
+                        </p>
+                      </div>
+                    )
+                  })}
                 </div>
               )
             return (
@@ -263,9 +263,12 @@ export function TranscriptRow({
                         url: file.uri,
                       }}
                       onOpen={() => {
-                        if (!file.uri.startsWith("file://"))
-                          window.open(file.uri, "_blank", "noopener,noreferrer")
-                        else agent?.openFile(decodeURIComponent(new URL(file.uri).pathname), name)
+                        if (file.uri.startsWith("file://"))
+                          return agent?.openFile(
+                            decodeURIComponent(new URL(file.uri).pathname),
+                            name
+                          )
+                        window.open(file.uri, "_blank", "noopener,noreferrer")
                       }}
                     >
                       <AttachmentPreview />
@@ -433,13 +436,15 @@ function SubAgent({
       </button>
       {expanded ? (
         <div className="ms-2 mt-2 border-s ps-4">
-          {history.isPending ? (
+          {history.status === "pending" ? (
             <p className="text-xs text-muted-foreground">Loading transcript…</p>
-          ) : history.error ? (
+          ) : null}
+          {history.status === "error" ? (
             <p className="text-xs text-destructive">{history.error.message}</p>
-          ) : (
+          ) : null}
+          {history.status === "success" ? (
             <Transcript rows={rows} scope={`${scope}:${session}`} />
-          )}
+          ) : null}
         </div>
       ) : null}
     </section>

@@ -9,6 +9,7 @@ import type {
   JsonValue,
   WorkflowArbitraryJson,
   WorkflowInputSchema,
+  WorkflowInputStringFormat,
 } from "@/lib/gateway/client"
 import { Checkbox } from "@/components/ui/checkbox"
 import { Field, FieldError, FieldGroup, FieldLabel, RequiredIndicator } from "@/components/ui/field"
@@ -29,6 +30,13 @@ import {
   type WorkflowInputContract,
   type WorkflowInputFormValues,
 } from "@/data/workflow-schedule.schema"
+
+const formatInputTypes: Partial<Record<WorkflowInputStringFormat, string>> = {
+  date: "date",
+  "date-time": "datetime-local",
+  email: "email",
+  uri: "url",
+}
 
 type WorkflowInputsControl = Control<WorkflowInputFormValues, unknown, WorkflowInputFormValues>
 
@@ -67,13 +75,15 @@ export function setWorkflowInputErrors(
   for (const error of errors) {
     const isInput = error.field === "inputs" || error.field.startsWith("inputs.")
     const name = error.field.slice("inputs.".length)
-    if (contract.arbitrary_json && isInput) {
+    if (isInput && contract.arbitrary_json) {
       setError("arbitrary_json", { type: "server", message: error.message })
-    } else if (isInput && Object.hasOwn(contract.inputs, name)) {
-      setError(`inputs.${name}`, { type: "server", message: error.message })
-    } else {
-      rest.push(error)
+      continue
     }
+    if (isInput && Object.hasOwn(contract.inputs, name)) {
+      setError(`inputs.${name}`, { type: "server", message: error.message })
+      continue
+    }
+    rest.push(error)
   }
   return rest
 }
@@ -273,8 +283,10 @@ function WorkflowInputField({
     )
   }
 
-  const inputType = resolveInputType(input)
-  const step = input.type === "integer" ? 1 : "any"
+  const numeric = input.type === "integer" || input.type === "number"
+  const inputType = numeric
+    ? "number"
+    : ((input.format && formatInputTypes[input.format]) ?? "text")
 
   return (
     <Controller
@@ -290,19 +302,15 @@ function WorkflowInputField({
                 name={field.name}
                 ref={field.ref}
                 type={inputType}
-                step={inputType === "number" ? step : undefined}
+                step={numeric ? (input.type === "integer" ? 1 : "any") : undefined}
                 min={input.minimum ?? input.exclusiveMinimum}
                 max={input.maximum ?? input.exclusiveMaximum}
                 value={field.value === undefined ? "" : field.value.toString()}
                 onBlur={field.onBlur}
                 onChange={(event) => {
-                  if (input.type === "integer" || input.type === "number") {
-                    const nextValue = event.target.value
-                    field.onChange(nextValue === "" ? undefined : Number(nextValue))
-                    return
-                  }
-
-                  field.onChange(event.target.value)
+                  const { value } = event.target
+                  if (!numeric) return field.onChange(value)
+                  field.onChange(value === "" ? undefined : Number(value))
                 }}
                 className="font-mono"
                 aria-invalid={fieldState.invalid}
@@ -332,28 +340,4 @@ function WorkflowInputLabel({ name, input }: { name: string; input: WorkflowInpu
       ) : null}
     </div>
   )
-}
-
-function resolveInputType(input: WorkflowInputSchema) {
-  if (input.type === "integer" || input.type === "number") {
-    return "number"
-  }
-
-  if (input.format === "date") {
-    return "date"
-  }
-
-  if (input.format === "date-time") {
-    return "datetime-local"
-  }
-
-  if (input.format === "email") {
-    return "email"
-  }
-
-  if (input.format === "uri") {
-    return "url"
-  }
-
-  return "text"
 }

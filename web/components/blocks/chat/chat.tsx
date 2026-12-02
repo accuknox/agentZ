@@ -1590,6 +1590,13 @@ export default function Chat({
     isBusy ||
     activeSteers.length > 0 ||
     pendingMessages.some(({ input }) => input.delivery === "steer")
+  const waiting = Boolean(streamError || blocked || retry)
+  let waitingReason = "Waiting to retry"
+  if (formRequest) waitingReason = "Waiting for your answer"
+  if (permissionRequest) waitingReason = "Waiting for approval"
+  if (streamError) waitingReason = "Reconnecting"
+  let presence: "thinking" | "working" | "waiting" = activity?.thinking ? "thinking" : "working"
+  if (waiting) presence = "waiting"
   const canSteer =
     !blocked &&
     !messages.some((message) => message.type === "compaction" && message.status === "running")
@@ -1901,7 +1908,7 @@ export default function Chat({
                     className={cn(transcriptColumn, item.type === "checkpoint" ? "pb-1.5" : "pb-4")}
                   >
                     <TimelineRowView
-                      workActive={isBusy && !blocked && !streamError && !retry}
+                      workActive={isBusy && !waiting}
                       agentName={agentName}
                       actorProfiles={actorProfiles}
                       onRevert={handleRevert}
@@ -1998,9 +2005,7 @@ export default function Chat({
           {isBusy &&
           !activity?.responding &&
           (!showWork ||
-            blocked ||
-            streamError ||
-            retry ||
+            waiting ||
             !rows.some(
               (row) =>
                 row.type === "assistant" &&
@@ -2012,26 +2017,9 @@ export default function Chat({
               role="status"
               aria-live="polite"
             >
-              <AgentPresence
-                state={
-                  streamError || blocked || retry
-                    ? "waiting"
-                    : activity?.thinking
-                      ? "thinking"
-                      : "working"
-                }
-                size={44}
-              />
-              {streamError || blocked || retry ? (
-                <span className="text-sm text-muted-foreground">
-                  {streamError
-                    ? "Reconnecting"
-                    : permissionRequest
-                      ? "Waiting for approval"
-                      : formRequest
-                        ? "Waiting for your answer"
-                        : "Waiting to retry"}
-                </span>
+              <AgentPresence state={presence} size={44} />
+              {waiting ? (
+                <span className="text-sm text-muted-foreground">{waitingReason}</span>
               ) : (
                 <WorkingShimmer
                   text={showWork && activity?.thinking ? "Thinking" : activity?.text}
@@ -2684,7 +2672,9 @@ function TimelineRowView({
   const user = row.type === "pending" || row.actor?.type === "user"
   const profile = user && actor ? actorProfiles.get(actor.id) : undefined
   const name = profile?.name ?? actor?.name
-  const kind = user ? "User" : row.actor?.type === "api_key" ? "API key" : "System"
+  let kind = "System"
+  if (row.type === "user" && row.actor?.type === "api_key") kind = "API key"
+  if (user) kind = "User"
   const label = actor ? `${name} · ${kind}` : undefined
   let image = row.type === "pending" ? row.author?.image : undefined
   if (profile) image = profile.image

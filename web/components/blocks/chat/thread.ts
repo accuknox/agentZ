@@ -53,8 +53,8 @@ export function chatSessionWatchOptions(workspaceId: string, userId: string) {
         }
         let opened = false
         const events = follow(signal, async (connection) => {
-          // The gateway announces only changes, so a reopened stream counts as
-          // one: whatever changed while it was closed is read again.
+          // The gateway sends only changes, so a reopened stream counts as a
+          // change and rereads whatever changed while it was closed.
           if (opened) {
             client.setQueryData<number>(queryKey, (revision = 0) => revision + 1)
             changed(true)

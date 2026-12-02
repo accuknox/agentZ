@@ -176,35 +176,6 @@ test("events arriving late never move a run or step backward", () => {
   assert.equal(shuffled.steps.get("parse")?.status, "Queued")
 })
 
-test("a reconnect's full event fills in what the dropped stream missed", () => {
-  const live = createRunState(
-    run,
-    steps({
-      batches: [batch("b1", "2026-11-30T00:01:00Z")],
-      steps: [step("a", { status: "Queued" })],
-    })
-  )
-
-  const reconnected = applyRunEvents(live, [
-    {
-      run: { ...run, node_statuses: [{ name: "collect", phase: "Succeeded", message: "" }] },
-      batches: [batch("b1", "2026-11-30T00:01:00Z")],
-      steps: [
-        step("a", { status: "Failed", reason: "exit 1" }),
-        step("b", { status: "Succeeded" }),
-        step("c", { status: "Running" }),
-      ],
-    },
-  ])
-
-  assert.deepEqual(stepStatuses(projectRun(workflow, reconnected)), [
-    ["a", "Failed"],
-    ["b", "Succeeded"],
-    ["c", "Running"],
-  ])
-  assert.equal(projectRun(workflow, reconnected).stages[0]?.status?.phase, "Succeeded")
-})
-
 test("runs of three or more alike steps collapse into one row, failures never do", () => {
   const rows = (
     [

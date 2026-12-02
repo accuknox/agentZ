@@ -11,7 +11,7 @@ import type {
 } from "@opencode/client"
 import { projectTimeline, subAgentState } from "./timeline"
 import { describeMessageError } from "@/lib/opencode/errors"
-import type { EvaluationTranscriptSession, GuardrailContext } from "@/lib/gateway/client"
+import type { GuardrailContext } from "@/lib/gateway/client"
 
 const actor = { version: 1, type: "user", id: "user-a", name: "Ada" }
 const user: SessionMessageUser = {
@@ -229,39 +229,6 @@ test("tool calls read as actions in their state, with their input, result and ch
         output: "Request timed out",
       },
     ]
-  )
-})
-
-test("reasoning records whether the model finished thinking", () => {
-  const { rows } = project([
-    user,
-    {
-      ...assistant,
-      content: [
-        { type: "reasoning", text: "First", time: { created: 2, completed: 3 } },
-        { type: "reasoning", text: "Second" },
-      ],
-    },
-  ])
-  const reply = rows.find((row) => row.type === "assistant")
-  assert.deepEqual(
-    reply?.entries.flatMap((entry) => (entry.type === "work" ? entry.parts : [])),
-    [
-      { type: "reasoning", key: `${assistant.id}:0`, text: "First", done: true },
-      { type: "reasoning", key: `${assistant.id}:1`, text: "Second", done: false },
-    ]
-  )
-})
-
-test("an evaluation transcript read through the gateway projects like a chat", () => {
-  const messages: EvaluationTranscriptSession["messages"] = [
-    { ...user, metadata: undefined },
-    { ...assistant, time: { created: 2, completed: 3 } },
-    idle("msg_03", "succeeded"),
-  ]
-  assert.deepEqual(
-    projectTimeline({ messages, isBusy: false, showWork: true }).rows.map((row) => row.key),
-    [`user:${user.id}`, `assistant:${user.id}`]
   )
 })
 

@@ -71,13 +71,8 @@ export function RunElapsed({
     )
   }
 
-  return (
-    <span className="text-muted-foreground">
-      {status === "Pending" && started_at === undefined
-        ? "Not started"
-        : running
-          ? "..."
-          : "Unavailable"}
-    </span>
-  )
+  let label = "Unavailable"
+  if (running) label = "..."
+  if (status === "Pending" && started_at === undefined) label = "Not started"
+  return <span className="text-muted-foreground">{label}</span>
 }

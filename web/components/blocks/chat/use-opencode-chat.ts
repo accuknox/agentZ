@@ -177,6 +177,12 @@ function appendMessage(store: ChatStore, message: SessionMessageInfo): ChatStore
   return { ...store, messages: [...store.messages, message] }
 }
 
+const idleOutcomes = {
+  "session.execution.succeeded": "succeeded",
+  "session.execution.failed": "failed",
+  "session.execution.interrupted": "interrupted",
+} as const
+
 // applyEvent mirrors OpenCode's message projector for one session, so live
 // events and history reads converge on the same transcript.
 function applyEvent(store: ChatStore, event: OpenCodeEvent): ChatStore {
@@ -215,7 +221,6 @@ function applyEvent(store: ChatStore, event: OpenCodeEvent): ChatStore {
           ...assistant,
           agent,
           model,
-          content: assistant.content,
           retry: undefined,
           error: undefined,
           finish: undefined,
@@ -358,12 +363,7 @@ function applyEvent(store: ChatStore, event: OpenCodeEvent): ChatStore {
       return appendMessage(settled, {
         id: eventMessageID(event.id),
         type: "idle",
-        outcome:
-          event.type === "session.execution.succeeded"
-            ? "succeeded"
-            : event.type === "session.execution.failed"
-              ? "failed"
-              : "interrupted",
+        outcome: idleOutcomes[event.type],
         error: event.type === "session.execution.failed" ? event.data.error : undefined,
         time: { created: event.created },
       })
@@ -712,11 +712,6 @@ function sessionStatusQueryOptions(agentName: string, workspaceId: string) {
   })
 }
 
-const settledExecution = new Set([
-  "session.execution.succeeded",
-  "session.execution.failed",
-  "session.execution.interrupted",
-])
 const hitlEvents = new Set([
   "permission.asked",
   "permission.replied",
@@ -803,11 +798,8 @@ export function useOpencodeChat(
     () => ({ historyVersion, sessionID }),
     [historyVersion, sessionID]
   )
-  const store = sessionUnavailable
-    ? baseStore
-    : liveStore?.version === baseStoreVersion
-      ? liveStore.store
-      : baseStore
+  const store =
+    !sessionUnavailable && liveStore?.version === baseStoreVersion ? liveStore.store : baseStore
 
   const hitlStore = hitl.data ?? emptyHitlStore
 
@@ -831,7 +823,7 @@ export function useOpencodeChat(
           statusOptions.queryKey,
           (current) => current && { ...current, [target]: { type: "running" } }
         )
-      if (settledExecution.has(event.type)) {
+      if (Object.hasOwn(idleOutcomes, event.type)) {
         queryClient.setQueryData(statusOptions.queryKey, (current) => {
           if (!current) return current
           const { [target]: _, ...rest } = current
@@ -914,7 +906,7 @@ export function useOpencodeChat(
       // Tools still running when execution ends were settled by a projection
       // this view did not observe.
       if (
-        storeEvents.some((event) => settledExecution.has(event.type)) &&
+        storeEvents.some((event) => Object.hasOwn(idleOutcomes, event.type)) &&
         next.messages.some(
           (message) =>
             message.type === "assistant" &&

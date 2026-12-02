@@ -87,8 +87,10 @@ export const finished = (step: Pick<RunStep, "status">) =>
   step.status !== "Queued" && step.status !== "Running"
 
 // Runs and steps only move forward: waiting, then running, then finished.
-const progress = (status: StepStatus | WorkflowRunStatus) =>
-  status === "Pending" || status === "Queued" ? 0 : status === "Running" ? 1 : 2
+function progress(status: StepStatus | WorkflowRunStatus) {
+  if (status === "Pending" || status === "Queued") return 0
+  return status === "Running" ? 1 : 2
+}
 
 // A record that would move backward, or lose a redo, is older than the one held.
 const stale = (next: RunStep, held: RunStep) =>
@@ -128,10 +130,10 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
   // An attempt is superseded by the latest redo of it, or of the step it redoes.
   const supersededBy = new Map<string, string>()
   for (const step of state.steps.values()) {
-    const latest =
+    const redo =
       step.retried_by?.at(-1) ??
       (step.retry_of ? state.steps.get(step.retry_of)?.retried_by?.at(-1) : undefined)
-    if (latest && latest !== step.id) supersededBy.set(step.id, latest)
+    if (redo && redo !== step.id) supersededBy.set(step.id, redo)
   }
   const latest = (step: RunStep): RunStep => {
     const next = state.steps.get(supersededBy.get(step.id) ?? "")
@@ -140,12 +142,11 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
   const current = [...state.steps.values()].filter((step) => !supersededBy.has(step.id))
   const counts = countStatuses(current)
   const currentByNode = Map.groupBy(current, (step) => step.node_name)
-  const activity: RunActivity | undefined =
-    run.status !== "Running" || !batches.length || counts.Running
-      ? undefined
-      : counts.Queued
-        ? "waiting-for-capacity"
-        : "planning"
+  let activity: RunActivity | undefined
+  if (run.status === "Running" && batches.length && !counts.Running)
+    activity = counts.Queued ? "waiting-for-capacity" : "planning"
+  let detail = run.reason === run.status ? undefined : reasonLabels[run.reason]
+  if (activity) detail = activityLabels[activity]
 
   // A run that read the saved workflow keeps the stages it executed after an
   // edit drops or renames them.
@@ -194,11 +195,7 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
   return {
     run,
     activity,
-    detail: activity
-      ? activityLabels[activity]
-      : run.reason === run.status
-        ? undefined
-        : reasonLabels[run.reason],
+    detail,
     stages,
     steps: state.steps,
     supersededBy,

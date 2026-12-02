@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useTransition } from "react"
 import Image from "next/image"
+import { useRouter } from "@bprogress/next/app"
 import { createAuthClient } from "better-auth/react"
 import { oauthProviderClient } from "@better-auth/oauth-provider/client"
 import {
@@ -80,6 +81,7 @@ export function Consent({
   workspaces,
   initialWorkspace,
 }: ConsentProps) {
+  const router = useRouter()
   const inference = scopes.includes("inference:use")
   const mcp = scopes.includes("mcp:use")
   const resourceAccess = inference || mcp
@@ -515,7 +517,7 @@ export function Consent({
                     setError(result.error)
                     return
                   }
-                  window.location.assign("/oauth/authorize?result=denied")
+                  router.replace("/oauth/authorize?result=denied")
                   return
                 }
                 const result = await authClient.oauth2.consent({
@@ -554,7 +556,7 @@ export function Consent({
                   return
                 }
                 if (request.type === "device_code") {
-                  window.location.assign("/oauth/authorize?result=approved")
+                  router.replace("/oauth/authorize?result=approved")
                   return
                 }
                 const continued = await authClient.oauth2.continue({

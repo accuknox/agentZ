@@ -120,8 +120,8 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 				step.RetryOf = &def.RetryOf
 				retriedBy[def.RetryOf] = append(retriedBy[def.RetryOf], step.Id)
 			}
-			switch node := wf.Status.Nodes.FindByName(step.Id); {
-			case node == nil:
+			switch node := wf.Status.Nodes.FindByName(step.Id); node {
+			case nil:
 				notStarted(&step, wf)
 			default:
 				observe(&step, node, podByNode[node.ID], position)

@@ -19,6 +19,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -36,6 +37,14 @@ import (
 )
 
 const pollInterval = 2 * time.Second
+
+// RunUnsuccessfulExitCode is the schedule trigger's exit code for a run that
+// finished without succeeding. Retrying cannot change a finished run, so the
+// trigger's Job fails at once on it.
+const RunUnsuccessfulExitCode = 3
+
+// ErrRunUnsuccessful reports a scheduled run that finished without succeeding.
+var ErrRunUnsuccessful = errors.New("workflow run did not succeed")
 
 // Config defines one CronJob-triggered WorkflowRun request.
 type Config struct {
@@ -148,28 +157,6 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 		)
 		return nil
 	}
-	if run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseUnacked {
-		msg := run.Status.Message
-		if msg == "" {
-			msg = "workflow run completed without terminal status update"
-		}
-		slog.InfoContext(
-			ctx,
-			"workflow run completed without terminal status update",
-			"namespace",
-			run.Namespace,
-			"schedule",
-			cfg.ScheduleName,
-			"workflowRun",
-			run.Name,
-			"phase",
-			run.Status.Phase,
-			"message",
-			msg,
-		)
-		return nil
-	}
-
 	msg := run.Status.Message
 	if msg == "" {
 		msg = "workflow run failed"
@@ -188,7 +175,7 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 		"message",
 		msg,
 	)
-	return nil
+	return fmt.Errorf("%w: %s: %s", ErrRunUnsuccessful, run.Status.Phase, msg)
 }
 
 func waitForRun(ctx context.Context, k8sClient client.Client, key types.NamespacedName) (*agentzv1alpha1.WorkflowRun, error) {

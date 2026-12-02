@@ -253,6 +253,16 @@ func (r *Reconciler) reconcileCronJob(ctx context.Context, schedule *agentzv1alp
 			cronJob.Spec.FailedJobsHistoryLimit = new(int32(1))
 			cronJob.Spec.JobTemplate.Labels = scheduleLabels(schedule)
 			cronJob.Spec.JobTemplate.Spec.BackoffLimit = new(int32(2))
+			cronJob.Spec.JobTemplate.Spec.PodFailurePolicy = &batchv1.PodFailurePolicy{
+				Rules: []batchv1.PodFailurePolicyRule{{
+					Action: batchv1.PodFailurePolicyActionFailJob,
+					OnExitCodes: &batchv1.PodFailurePolicyOnExitCodesRequirement{
+						ContainerName: new("workflow-trigger"),
+						Operator:      batchv1.PodFailurePolicyOnExitCodesOpIn,
+						Values:        []int32{workflow.RunUnsuccessfulExitCode},
+					},
+				}},
+			}
 			cronJob.Spec.JobTemplate.Spec.ActiveDeadlineSeconds = new(int64(schedule.Spec.TimeoutSeconds) + 300)
 			podLabels := scheduleLabels(schedule)
 			podLabels[scheduleRunnerLabel] = schedule.Name

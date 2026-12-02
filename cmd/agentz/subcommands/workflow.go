@@ -2,6 +2,7 @@ package subcommands
 
 import (
 	"context"
+	"errors"
 
 	"github.com/urfave/cli/v3"
 
@@ -71,7 +72,7 @@ var workflowRunScheduleCmd = &cli.Command{
 		},
 	},
 	Action: func(ctx context.Context, c *cli.Command) error {
-		return workflow.RunSchedule(
+		err := workflow.RunSchedule(
 			ctx,
 			workflow.Config{
 				Namespace:      c.String("namespace"),
@@ -83,5 +84,9 @@ var workflowRunScheduleCmd = &cli.Command{
 				TimeoutSeconds: int32(c.Int("timeout-seconds")),
 			},
 		)
+		if errors.Is(err, workflow.ErrRunUnsuccessful) {
+			return cli.Exit(err, workflow.RunUnsuccessfulExitCode)
+		}
+		return err
 	},
 }

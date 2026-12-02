@@ -39,8 +39,8 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 		return
 	}
 	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict",
-			fmt.Sprintf("workflow run is %s; steps can only be submitted while it is Running", run.Status.Phase), nil))
+		reason := fmt.Sprintf("workflow run is %s; steps can only be submitted while it is Running", run.Status.Phase)
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", reason, nil))
 		return
 	}
 	definition, err := workflow.RunDefinition(ctx, s.db, run)
@@ -58,9 +58,12 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 		return
 	}
 	stepTemplates := &wfv1.WorkflowTemplate{}
-	err = s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Namespace: run.Namespace, Name: agentName + agentzv1alpha1.StepTemplateSuffix}, stepTemplates)
+	templatesKey := ctrlclient.ObjectKey{Namespace: run.Namespace, Name: agentName + agentzv1alpha1.StepTemplateSuffix}
+	err = s.k8sClient.Get(ctx, templatesKey, stepTemplates)
 	if apierrors.IsNotFound(err) {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "the Agent is not ready to run steps yet; retry shortly", err))
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusConflict, "conflict", "the Agent is not ready to run steps yet; retry shortly", err,
+		))
 		return
 	}
 	if err != nil {
@@ -73,8 +76,9 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 		return
 	}
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request",
-			"steps are invalid; correct the listed fields and retry", errBadRequest, fields...))
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusBadRequest, "invalid_request", "steps are invalid; correct the listed fields and retry", errBadRequest, fields...,
+		))
 		return
 	}
 	// Without the Agent's LocalQueue and the Organisation's ClusterQueue no
@@ -116,8 +120,8 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 		submitted := &wfv1.Workflow{}
 		err = s.k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(wf), submitted)
 		if err == nil && !steps.SameSteps(submitted, wf) {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "batch_key_conflict",
-				fmt.Sprintf("batch_key %q was already submitted with different steps; choose a new batch_key", req.BatchKey), nil))
+			reason := fmt.Sprintf("batch_key %q was already submitted with different steps; choose a new batch_key", req.BatchKey)
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "batch_key_conflict", reason, nil))
 			return
 		}
 		wf = submitted
@@ -195,14 +199,18 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 		if err != nil {
 			return err
 		}
-		live = !run.Status.Phase.Terminal() || slices.ContainsFunc(status.Steps, func(step gatewayapi.RunStep) bool {
-			return !steps.Finished(step.Status)
-		})
+		live = !run.Status.Phase.Terminal()
+		if !live {
+			live = slices.ContainsFunc(status.Steps, func(step gatewayapi.RunStep) bool {
+				return !steps.Finished(step.Status)
+			})
+		}
 		event := gatewayapi.WatchWorkflowRunEvent{Batches: []gatewayapi.RunBatch{}, Steps: []gatewayapi.RunStep{}}
+		var marshalErr error
 		changed := func(key string, item any) bool {
-			raw, marshalErr := json.Marshal(item)
-			if marshalErr != nil {
-				err = marshalErr
+			raw, err := json.Marshal(item)
+			if err != nil {
+				marshalErr = err
 				return false
 			}
 			if sent[key] == string(raw) {
@@ -228,8 +236,11 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 				event.Steps = append(event.Steps, step)
 			}
 		}
-		if err != nil || event.Run == nil && len(event.Batches) == 0 && len(event.Steps) == 0 {
-			return err
+		if marshalErr != nil {
+			return marshalErr
+		}
+		if event.Run == nil && len(event.Batches) == 0 && len(event.Steps) == 0 {
+			return nil
 		}
 		raw, err := json.Marshal(event)
 		if err != nil {

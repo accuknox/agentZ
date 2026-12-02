@@ -26,31 +26,34 @@ type baoStore struct {
 	secrets map[string]json.RawMessage
 }
 
+// baoWrite is the body of an OpenBao KV v2 write.
+type baoWrite struct {
+	Data json.RawMessage `json:"data"`
+}
+
 func (b *baoStore) RoundTrip(r *http.Request) (*http.Response, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	status, body := http.StatusOK, []byte(`{}`)
-	if path, ok := strings.CutPrefix(r.URL.Path, "/v1/secrets/data/"); ok {
-		switch r.Method {
-		case http.MethodPut, http.MethodPost:
-			var put struct {
-				Data json.RawMessage `json:"data"`
-			}
-			if err := json.NewDecoder(r.Body).Decode(&put); err != nil {
-				return nil, err
-			}
-			b.secrets[path] = put.Data
-			body = []byte(`{"data":{"version":1}}`)
-		default:
-			data, found := b.secrets[path]
-			if !found {
-				status, body = http.StatusNotFound, []byte(`{"errors":[]}`)
-				break
-			}
-			body, _ = json.Marshal(map[string]any{"data": map[string]any{"data": data, "metadata": map[string]any{}}})
+	data, isData := strings.CutPrefix(r.URL.Path, "/v1/secrets/data/")
+	metadata, isMetadata := strings.CutPrefix(r.URL.Path, "/v1/secrets/metadata/")
+	switch {
+	case isData && (r.Method == http.MethodPut || r.Method == http.MethodPost):
+		var write baoWrite
+		if err := json.NewDecoder(r.Body).Decode(&write); err != nil {
+			return nil, err
 		}
-	} else if path, ok := strings.CutPrefix(r.URL.Path, "/v1/secrets/metadata/"); ok && r.Method == http.MethodDelete {
-		delete(b.secrets, path)
+		b.secrets[data] = write.Data
+		body = []byte(`{"data":{"version":1}}`)
+	case isData:
+		secret, found := b.secrets[data]
+		if !found {
+			status, body = http.StatusNotFound, []byte(`{"errors":[]}`)
+			break
+		}
+		body, _ = json.Marshal(map[string]any{"data": map[string]any{"data": secret, "metadata": map[string]any{}}})
+	case isMetadata && r.Method == http.MethodDelete:
+		delete(b.secrets, metadata)
 		status, body = http.StatusNoContent, nil
 	}
 	return &http.Response{

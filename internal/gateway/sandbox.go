@@ -1200,7 +1200,8 @@ func validateCreateSandboxRequest(req gatewayapi.CreateSandboxRequest, workspace
 }
 
 func validateUpdateSandboxRequest(req gatewayapi.UpdateSandboxRequest, workspace bool) []gatewayapi.FieldError {
-	return append(validateSandboxInferenceScopes(req.Inference, workspace), validateMCPConnectionRefList(req.McpConnectionRefs, workspace)...)
+	fields := validateSandboxInferenceScopes(req.Inference, workspace)
+	return append(fields, validateMCPConnectionRefList(req.McpConnectionRefs, workspace)...)
 }
 
 func validateSandboxInferenceScopes(inference gatewayapi.SandboxInference, workspace bool) []gatewayapi.FieldError {

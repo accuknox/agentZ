@@ -434,9 +434,12 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 type openCodeEvent struct {
 	Type     string                          `json:"type"`
 	Location *gatewayapi.OpencodeLocationRef `json:"location"`
-	Data     struct {
-		SessionID string `json:"sessionID"`
-	} `json:"data"`
+	Data     openCodeEventData               `json:"data"`
+}
+
+// openCodeEventData holds the session an event belongs to, if any.
+type openCodeEventData struct {
+	SessionID string `json:"sessionID"`
 }
 
 // streamOpenCodeEvents relays the agent's event stream. v2 has one stream for
@@ -465,6 +468,7 @@ func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 	defer resp.Body.Close()
+	s.forgetOpenCodePassword(resp)
 	if resp.StatusCode != http.StatusOK {
 		w.WriteHeader(resp.StatusCode)
 		io.Copy(w, resp.Body)
@@ -691,15 +695,11 @@ func attributeOpenCodePrompt(r *http.Request, route *opencodeRouteMatch, auth re
 }
 
 func requestMessageActor(auth requestAuth) gatewayapi.MessageActor {
-	name := auth.actorName
-	if name == "" {
-		name = auth.actorID
-	}
 	actor := gatewayapi.MessageActor{
 		Version: gatewayapi.MessageActorVersion1,
 		Type:    auth.actorType,
 		Id:      auth.actorID,
-		Name:    name,
+		Name:    cmp.Or(auth.actorName, auth.actorID),
 	}
 	// API keys identify their creator to the agent and other participants.
 	// The request still retains the key actor for audit attribution.
@@ -1166,8 +1166,6 @@ func openCodeMessages(ctx context.Context, client gatewayapi.ClientWithResponses
 	}
 }
 
-// openCodeClient calls the agent at target through the generated gateway
-// routes, which mirror the native ones under the agent prefix.
 // forgetOpenCodePassword drops the cached password an OpenCode server
 // refused, so the next call rereads the Agent's Secret.
 func (s *Service) forgetOpenCodePassword(resp *http.Response) {
@@ -1193,6 +1191,8 @@ func (t openCodeTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	return resp, err
 }
 
+// openCodeClient calls the agent at target through the generated gateway
+// routes, which mirror the native ones under the agent prefix.
 func (s *Service) openCodeClient(target *url.URL, agentName string, httpClient *http.Client) (*gatewayapi.ClientWithResponses, error) {
 	client := *httpClient
 	client.Transport = openCodeTransport{next: cmp.Or[http.RoundTripper](client.Transport, http.DefaultTransport), s: s}

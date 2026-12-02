@@ -1002,7 +1002,7 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 			Id:         input.Model.ModelID,
 		}
 	}
-	if input.Model == nil {
+	if body.Model == nil {
 		resolved, err := s.resolver.resolveAgent(ctx, access.namespace, agentName)
 		if err != nil {
 			return gatewayapi.CodingTextSuggestion{}, err

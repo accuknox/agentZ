@@ -354,7 +354,7 @@ func Serve(ctx context.Context, cfg Config) error {
 	}
 	ofRuns, err := labels.NewRequirement(agentzv1alpha1.WorkflowRunUIDLabel, selection.Exists, nil)
 	if err != nil {
-		return err
+		return fmt.Errorf("select step objects: %w", err)
 	}
 	stepObjects := ctrlcache.ByObject{Label: labels.NewSelector().Add(*ofRuns)}
 	kubeCache, err := ctrlcache.New(

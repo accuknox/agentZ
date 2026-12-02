@@ -249,93 +249,29 @@ func (r *resolver) Close() {
 	}
 	r.stopOnce.Do(func() {
 		r.watchMu.Lock()
-		for ch := range r.agentWatchers {
-			close(ch)
-		}
-		clear(r.agentWatchers)
-		for ch := range r.runWatchers {
-			close(ch)
-		}
-		clear(r.runWatchers)
-		for ch := range r.secretWatchers {
-			close(ch)
-		}
-		clear(r.secretWatchers)
-		for ch := range r.mcpWatchers {
-			close(ch)
-		}
-		clear(r.mcpWatchers)
+		unwatchAll(r.agentWatchers)
+		unwatchAll(r.runWatchers)
+		unwatchAll(r.secretWatchers)
+		unwatchAll(r.mcpWatchers)
 		r.watchMu.Unlock()
 		close(r.stopCh)
 	})
 }
 
 func (r *resolver) watchAgents() (<-chan agentWatchEvent, func()) {
-	ch := make(chan agentWatchEvent, 16)
-	r.watchMu.Lock()
-	r.agentWatchers[ch] = struct{}{}
-	r.watchMu.Unlock()
-
-	cancel := func() {
-		r.watchMu.Lock()
-		if _, ok := r.agentWatchers[ch]; ok {
-			delete(r.agentWatchers, ch)
-			close(ch)
-		}
-		r.watchMu.Unlock()
-	}
-	return ch, cancel
+	return watch(&r.watchMu, r.agentWatchers)
 }
 
 func (r *resolver) watchWorkflowRuns() (<-chan workflowRunWatchEvent, func()) {
-	ch := make(chan workflowRunWatchEvent, 16)
-	r.watchMu.Lock()
-	r.runWatchers[ch] = struct{}{}
-	r.watchMu.Unlock()
-
-	cancel := func() {
-		r.watchMu.Lock()
-		if _, ok := r.runWatchers[ch]; ok {
-			delete(r.runWatchers, ch)
-			close(ch)
-		}
-		r.watchMu.Unlock()
-	}
-	return ch, cancel
+	return watch(&r.watchMu, r.runWatchers)
 }
 
 func (r *resolver) watchSecrets() (<-chan secretWatchEvent, func()) {
-	ch := make(chan secretWatchEvent, 16)
-	r.watchMu.Lock()
-	r.secretWatchers[ch] = struct{}{}
-	r.watchMu.Unlock()
-
-	cancel := func() {
-		r.watchMu.Lock()
-		if _, ok := r.secretWatchers[ch]; ok {
-			delete(r.secretWatchers, ch)
-			close(ch)
-		}
-		r.watchMu.Unlock()
-	}
-	return ch, cancel
+	return watch(&r.watchMu, r.secretWatchers)
 }
 
 func (r *resolver) watchMCPConnections() (<-chan mcpConnectionWatchEvent, func()) {
-	ch := make(chan mcpConnectionWatchEvent, 16)
-	r.watchMu.Lock()
-	r.mcpWatchers[ch] = struct{}{}
-	r.watchMu.Unlock()
-
-	cancel := func() {
-		r.watchMu.Lock()
-		if _, ok := r.mcpWatchers[ch]; ok {
-			delete(r.mcpWatchers, ch)
-			close(ch)
-		}
-		r.watchMu.Unlock()
-	}
-	return ch, cancel
+	return watch(&r.watchMu, r.mcpWatchers)
 }
 
 func (r *resolver) broadcastAgentEvent(typ agentWatchEventType, agt *agentzv1alpha1.Agent) {
@@ -539,6 +475,31 @@ func statusFromAgent(agt *agentzv1alpha1.Agent) *agentStatusView {
 		view.Message = cond.Message
 	}
 	return view
+}
+
+// watch registers a watcher. Its cancel function is a no-op once broadcast or
+// Close has dropped the watcher.
+func watch[E any](mu *sync.Mutex, watchers map[chan E]struct{}) (<-chan E, func()) {
+	ch := make(chan E, 16)
+	mu.Lock()
+	watchers[ch] = struct{}{}
+	mu.Unlock()
+	return ch, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if _, ok := watchers[ch]; ok {
+			delete(watchers, ch)
+			close(ch)
+		}
+	}
+}
+
+// unwatchAll ends every watcher's stream. Callers hold watchMu.
+func unwatchAll[E any](watchers map[chan E]struct{}) {
+	for ch := range watchers {
+		close(ch)
+	}
+	clear(watchers)
 }
 
 // broadcast hands evt to every watcher. A watcher that cannot keep up loses

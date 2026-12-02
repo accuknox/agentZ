@@ -18,7 +18,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/tools/cache"
-	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
@@ -200,7 +199,7 @@ func TestProxyAuthenticatesAsAgent(t *testing.T) {
 				}
 				return
 			}
-			want := (&http.Request{Header: http.Header{}})
+			want := &http.Request{Header: http.Header{}}
 			want.SetBasicAuth("opencode", "agent-password")
 			if authorization != want.Header.Get("Authorization") {
 				t.Fatalf("upstream Authorization = %q", authorization)
@@ -219,7 +218,9 @@ func proxyTestService(t *testing.T, target, controller string) *Service {
 		t.Fatal(err)
 	}
 	agent := &agentzv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{
-		Name: "coder", Namespace: testWorkspaceNS, UID: "agent-uid",
+		Name:      "coder",
+		Namespace: testWorkspaceNS,
+		UID:       "agent-uid",
 	}}
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -240,7 +241,7 @@ func proxyTestService(t *testing.T, target, controller string) *Service {
 		t.Fatal(err)
 	}
 	return &Service{
-		k8sClient: fake.NewClientBuilder().WithScheme(scheme).WithObjects([]ctrlclient.Object{secret}...).Build(),
+		k8sClient: fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build(),
 		resolver:  &resolver{targetOverride: target, agents: listersv1alpha1.NewAgentLister(agents)},
 		queries:   &chatQueries{},
 	}
@@ -272,7 +273,13 @@ func TestPromptAttribution(t *testing.T) {
 	if _, forged := metadata[opencodeInputMetadataKey]; forged || metadata["client"] != "tui" {
 		t.Fatalf("metadata = %v", metadata)
 	}
-	if actor := messageActor(t, metadata); actor != (gatewayapi.MessageActor{Version: gatewayapi.MessageActorVersion1, Type: requestActorUser, Id: "user_test", Name: "Terminal user"}) {
+	want := gatewayapi.MessageActor{
+		Version: gatewayapi.MessageActorVersion1,
+		Type:    requestActorUser,
+		Id:      "user_test",
+		Name:    "Terminal user",
+	}
+	if actor := messageActor(t, metadata); actor != want {
 		t.Fatalf("prompt actor = %+v", actor)
 	}
 }

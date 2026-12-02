@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"encoding/json"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -65,6 +66,10 @@ func TestOpenCodeServerCredential(t *testing.T) {
 	if string(secret.Data[agentzv1alpha1.OpenCodePasswordKey]) != password {
 		t.Fatal("reconcile rotated the password under a running pod")
 	}
+	var service struct{ Password string }
+	if err := json.Unmarshal(secret.Data[opencodeServiceKey], &service); err != nil || service.Password != password {
+		t.Fatalf("service config %q does not hold the password: %v", secret.Data[opencodeServiceKey], err)
+	}
 
 	if err := r.reconcileDeployment(t.Context(), agt, "hash", sandboxConfig{}, true); err != nil {
 		t.Fatal(err)
@@ -74,6 +79,20 @@ func TestOpenCodeServerCredential(t *testing.T) {
 		t.Fatal(err)
 	}
 	opencode := deployment.Spec.Template.Spec.Containers[0]
+	if !slices.Contains(opencode.Args, "--service") {
+		t.Fatalf("args = %v, want OpenCode to run as a service, which recovers interrupted work on start", opencode.Args)
+	}
+	volumes := deployment.Spec.Template.Spec.Volumes
+	served := slices.ContainsFunc(volumes, func(volume corev1.Volume) bool {
+		return volume.Name == opencodeServiceVolume && volume.Secret != nil && volume.Secret.SecretName == key.Name &&
+			slices.Equal(volume.Secret.Items, []corev1.KeyToPath{{Key: opencodeServiceKey, Path: opencodeServiceKey}})
+	})
+	mounted := slices.ContainsFunc(opencode.VolumeMounts, func(mount corev1.VolumeMount) bool {
+		return mount.Name == opencodeServiceVolume && mount.MountPath == opencodeServiceDir && mount.ReadOnly
+	})
+	if !served || !mounted {
+		t.Fatalf("service config is not mounted at %s", opencodeServiceDir)
+	}
 	env := map[string]corev1.EnvVar{}
 	for _, item := range opencode.Env {
 		if _, ok := env[item.Name]; ok {

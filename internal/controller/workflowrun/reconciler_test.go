@@ -27,9 +27,6 @@ import (
 
 const testNamespace = "ws-test"
 
-// agentStarted is when the agent's OpenCode last started.
-var agentStarted = time.Now().Add(-time.Minute).Truncate(time.Second)
-
 // v2Agent fakes the OpenCode v2 routes the gateway proxies for workflow runs.
 // Sessions never execute on their own: tests set active and outcomes.
 type v2Agent struct {
@@ -45,8 +42,10 @@ type v2Agent struct {
 	interrupted  []string
 	removed      []string
 	jobs         map[string]gatewayapi.OpencodeJobInfo
-	inbox        []time.Time
-	cancelled    []string
+	// suspended holds executions a restart cut short: busy until OpenCode
+	// resumes them, but not running.
+	suspended map[string]bool
+	cancelled []string
 
 	synthetics    int
 	notifications []notification
@@ -187,17 +186,14 @@ func (a *v2Agent) ExperimentalJobCancelWithResponse(_ context.Context, _ string,
 	return &gatewayapi.ExperimentalJobCancelResp{HTTPResponse: reply(http.StatusOK)}, nil
 }
 
-func (a *v2Agent) SessionInboxListWithResponse(context.Context, string, gatewayapi.OpencodeSessionID, ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionInboxListResp, error) {
-	response := &gatewayapi.SessionInboxListResp{HTTPResponse: reply(http.StatusOK)}
+func (a *v2Agent) SessionGetWithResponse(_ context.Context, _ string, sessionID gatewayapi.OpencodeSessionID, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionGetResp, error) {
+	response := &gatewayapi.SessionGetResp{HTTPResponse: reply(http.StatusOK)}
 	response.JSON200 = &struct {
-		Data []gatewayapi.OpencodeSessionInboxInfo `json:"data"`
-	}{Data: make([]gatewayapi.OpencodeSessionInboxInfo, len(a.inbox))}
-	for i, created := range a.inbox {
-		item := gatewayapi.OpencodeSessionInboxSynthetic{Delivery: gatewayapi.OpencodeSessionInboxDeliveryQueue}
-		item.Time.Created = float64(created.UnixMilli())
-		if err := response.JSON200.Data[i].FromOpencodeSessionInboxSynthetic(item); err != nil {
-			return nil, err
-		}
+		Data gatewayapi.OpencodeSessionInfo `json:"data"`
+	}{Data: gatewayapi.OpencodeSessionInfo{Id: sessionID}}
+	response.JSON200.Data.Time.Busy = new(float64(1))
+	if !a.suspended[sessionID] {
+		response.JSON200.Data.Time.Idle = new(float64(2))
 	}
 	return response, nil
 }
@@ -241,23 +237,15 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 			}},
 		},
 		&agentzv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: testNamespace}},
-		&corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Name: "agent-0", Namespace: testNamespace, Labels: map[string]string{
-				"app.kubernetes.io/name": "agentz-agent", agentzv1alpha1.AgentLabel: "agent",
-			}},
-			Status: corev1.PodStatus{ContainerStatuses: []corev1.ContainerStatus{{
-				Name:  "agent",
-				State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: metav1.NewTime(agentStarted)}},
-			}}},
-		},
 		run,
 	}
 	agent := &v2Agent{
-		admitted: map[string]string{},
-		active:   map[string]bool{},
-		outcomes: map[string]gatewayapi.OpencodeSessionMessageIdle{},
-		jobs:     map[string]gatewayapi.OpencodeJobInfo{},
-		files:    map[string]bool{},
+		admitted:  map[string]string{},
+		active:    map[string]bool{},
+		outcomes:  map[string]gatewayapi.OpencodeSessionMessageIdle{},
+		jobs:      map[string]gatewayapi.OpencodeJobInfo{},
+		suspended: map[string]bool{},
+		files:     map[string]bool{},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
 		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}, &corev1.Pod{}).Build()
@@ -301,15 +289,6 @@ func (h *harness) start() *agentzv1alpha1.WorkflowRun {
 func (h *harness) subagent(status gatewayapi.OpencodeJobStatus) {
 	h.agent.jobs["job_child"] = gatewayapi.OpencodeJobInfo{
 		Id: "job_child", Kind: "subagent", Status: status, SessionID: *h.agent.created[0].Id, ChildSessionID: new("ses_child"),
-		Time: gatewayapi.OpencodeJobTime{Started: float64(time.Now().UnixMilli())},
-	}
-}
-
-// shell adds a background shell job started at started.
-func (h *harness) shell(started time.Time) {
-	h.agent.jobs["job_shell"] = gatewayapi.OpencodeJobInfo{
-		Id: "job_shell", Kind: "shell", Status: gatewayapi.OpencodeJobStatusRunning, SessionID: *h.agent.created[0].Id,
-		Time: gatewayapi.OpencodeJobTime{Started: float64(started.UnixMilli())},
 	}
 }
 
@@ -598,16 +577,17 @@ func TestTimeoutInterruptsSession(t *testing.T) {
 }
 
 // TestBackgroundWorkKeepsRunOpen waits for subagents and their reports: a v2
-// session goes idle while its background subagents still run.
+// session goes idle while its background subagents still run. A turn an
+// agent restart cut short is left to OpenCode, which resumes it on start.
 func TestBackgroundWorkKeepsRunOpen(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
-	h.start()
+	run := h.start()
 	h.idle(gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded, nil)
 	stages := []func(){
 		func() { h.subagent(gatewayapi.OpencodeJobStatusRunning) },
 		func() { h.subagent(gatewayapi.OpencodeJobStatusCompleted) },
-		func() { delete(h.agent.jobs, "job_child"); h.agent.inbox = []time.Time{time.Now()} },
+		func() { delete(h.agent.jobs, "job_child"); h.agent.suspended[run.Status.SessionID] = true },
 	}
 	for _, stage := range stages {
 		stage()
@@ -615,11 +595,11 @@ func TestBackgroundWorkKeepsRunOpen(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
-			t.Fatalf("phase = %q while background work is pending", run.Status.Phase)
+		if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || len(h.resumes()) != 0 {
+			t.Fatalf("phase = %q after %d resumes while background work is pending", run.Status.Phase, len(h.resumes()))
 		}
 	}
-	h.agent.inbox = nil
+	h.agent.suspended[run.Status.SessionID] = false
 	run, err := h.reconcile()
 	if err != nil {
 		t.Fatal(err)
@@ -809,61 +789,5 @@ func TestExpiredRunIsNotResumed(t *testing.T) {
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
 	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut || len(h.resumes()) != 0 {
 		t.Fatalf("status %q %q after %d resumes", run.Status.Phase, ready.Reason, len(h.resumes()))
-	}
-}
-
-// TestStrandedWorkIsResumed continues a run whose agent restarted while the
-// session had background work or a queued message: the stopped OpenCode
-// process never finishes its jobs, and nothing wakes the session for its
-// inbox.
-func TestStrandedWorkIsResumed(t *testing.T) {
-	t.Parallel()
-	before := agentStarted.Add(-time.Second)
-	tests := []struct {
-		name    string
-		strand  func(h *harness)
-		resumes int
-	}{
-		{name: "background job of the stopped agent", strand: func(h *harness) { h.shell(before) }, resumes: 1},
-		{name: "queued message of the stopped agent", strand: func(h *harness) { h.agent.inbox = []time.Time{before} }, resumes: 1},
-		{name: "background job of the running agent", strand: func(h *harness) { h.shell(agentStarted) }},
-		{name: "queued message of the running agent", strand: func(h *harness) { h.agent.inbox = []time.Time{agentStarted} }},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			t.Parallel()
-			h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
-			h.start()
-			h.agent.notifications = nil
-			tt.strand(h)
-			run := h.mustReconcile()
-			if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || len(h.resumes()) != tt.resumes {
-				t.Fatalf("phase %q after %d resumes, want %d", run.Status.Phase, len(h.resumes()), tt.resumes)
-			}
-		})
-	}
-}
-
-// TestTimeoutAbortsSessionWithStrandedJob confirms cancellation of a run
-// whose only background job died with the agent's previous OpenCode process:
-// OpenCode can no longer cancel or finish it.
-func TestTimeoutAbortsSessionWithStrandedJob(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
-		ObjectMeta: metav1.ObjectMeta{Name: "run"},
-		Spec:       agentzv1alpha1.WorkflowRunSpec{TimeoutSeconds: 60},
-	})
-	run := h.start()
-	h.shell(agentStarted.Add(-time.Second))
-	if err := h.r.patchStatus(t.Context(), run, func(status *agentzv1alpha1.WorkflowRunStatus) {
-		status.StartedAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
-	}); err != nil {
-		t.Fatal(err)
-	}
-	run = h.mustReconcile()
-	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut ||
-		!apimeta.IsStatusConditionTrue(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted) {
-		t.Fatalf("status = %+v", run.Status)
 	}
 }

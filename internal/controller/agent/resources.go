@@ -169,6 +169,11 @@ func (r *Reconciler) reconcileOpenCodeSecret(ctx context.Context, agt *agentzv1a
 		if len(secret.Data[agentzv1alpha1.OpenCodePasswordKey]) == 0 {
 			secret.Data = map[string][]byte{agentzv1alpha1.OpenCodePasswordKey: []byte(rand.Text())}
 		}
+		service, err := json.Marshal(map[string]string{"password": string(secret.Data[agentzv1alpha1.OpenCodePasswordKey])})
+		if err != nil {
+			return err
+		}
+		secret.Data[opencodeServiceKey] = service
 		return ctrl.SetControllerReference(agt, secret, r.Scheme)
 	})
 	if err != nil {
@@ -397,11 +402,29 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 			},
 		},
 	)
+	volumes = append(
+		volumes,
+		corev1.Volume{
+			Name: opencodeServiceVolume,
+			VolumeSource: corev1.VolumeSource{
+				Secret: &corev1.SecretVolumeSource{
+					SecretName:  agt.Name + agentzv1alpha1.OpenCodeSecretSuffix,
+					Items:       []corev1.KeyToPath{{Key: opencodeServiceKey, Path: opencodeServiceKey}},
+					DefaultMode: new(int32(0o440)),
+				},
+			},
+		},
+	)
 	volumeMounts = append(
 		volumeMounts,
 		corev1.VolumeMount{
 			Name:      gatewayTokenVolume,
 			MountPath: gatewayTokenMountPath,
+			ReadOnly:  true,
+		},
+		corev1.VolumeMount{
+			Name:      opencodeServiceVolume,
+			MountPath: opencodeServiceDir,
 			ReadOnly:  true,
 		},
 	)
@@ -473,8 +496,12 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 							Image:           image,
 							ImagePullPolicy: agt.Spec.ImagePullPolicy,
 							WorkingDir:      agentHomeDir,
+							// As a service, OpenCode recovers on start the work its
+							// previous process left: it settles background jobs and
+							// resumes interrupted turns.
 							Args: []string{
 								"serve",
+								"--service",
 								"--hostname=0.0.0.0",
 								"--port=4096",
 							},

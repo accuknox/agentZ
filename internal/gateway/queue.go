@@ -808,6 +808,10 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 		if session.JSON200 == nil {
 			return errors.New("could not verify the previous turn")
 		}
+		// OpenCode resumes a turn an agent restart cut short.
+		if inputworkflow.SessionBusy(session.JSON200.Data) {
+			return nil
+		}
 		outcome := session.JSON200.Data.Outcome
 		failed := outcome != nil && *outcome == gatewayapi.OpencodeSessionInfoOutcomeFailed
 		if failed && !row.Resume && row.Origin == gatewaydb.ChatInputOriginUser {

@@ -2,16 +2,11 @@ package workflow
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
-	"sigs.k8s.io/controller-runtime/pkg/client"
-
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
-	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 // MessageID names an OpenCode message created at at. OpenCode orders
@@ -42,50 +37,19 @@ func SessionJobs(ctx context.Context, opencode gatewayapi.ClientWithResponsesInt
 }
 
 // SessionSettled reports whether an OpenCode session and the background work
-// it started have finished. Work moves from a job to the session's inbox to
-// its execution, so reading them in that order cannot miss work in flight.
-// A deleted session runs nothing.
+// it started have finished. A job reports back by waking its session, which
+// marks it active at once, so reading jobs before the session cannot miss
+// work in flight. A deleted session runs nothing.
 //
-// Work recorded before the agent's OpenCode last started is not in flight:
-// OpenCode recovers it on start only when it runs as a service, which Agents
-// do not. A job of the stopped process never finishes, and an inbox item
-// waits for the next message to wake the session.
-func SessionSettled(ctx context.Context, opencode gatewayapi.ClientWithResponsesInterface, pods client.Reader, namespace, agent, session string, editors ...gatewayapi.RequestEditorFn) (bool, error) {
+// Inbox items of a settled session wait for its next wake: OpenCode admits
+// the notices of background work a restart stopped without one.
+func SessionSettled(ctx context.Context, opencode gatewayapi.ClientWithResponsesInterface, agent, session string, editors ...gatewayapi.RequestEditorFn) (bool, error) {
 	jobs, err := SessionJobs(ctx, opencode, agent, session, nil, editors...)
 	if errors.Is(err, ErrSessionNotFound) {
 		return true, nil
 	}
-	if err != nil {
+	if err != nil || len(jobs) > 0 {
 		return false, err
-	}
-	inbox, err := opencode.SessionInboxListWithResponse(ctx, agent, session, editors...)
-	if err != nil {
-		return false, fmt.Errorf("list session inbox: %w", err)
-	}
-	if inbox.JSON200 == nil {
-		return false, fmt.Errorf("list session inbox returned status %d", inbox.StatusCode())
-	}
-	recorded := make([]float64, 0, len(jobs)+len(inbox.JSON200.Data))
-	for _, job := range jobs {
-		recorded = append(recorded, job.Time.Started)
-	}
-	for _, item := range inbox.JSON200.Data {
-		created, err := inboxCreated(item)
-		if err != nil {
-			return false, err
-		}
-		recorded = append(recorded, created)
-	}
-	if len(recorded) > 0 {
-		started, err := agentStarted(ctx, pods, namespace, agent)
-		if err != nil {
-			return false, err
-		}
-		for _, at := range recorded {
-			if at >= float64(started.UnixMilli()) {
-				return false, nil
-			}
-		}
 	}
 	active, err := opencode.SessionActiveWithResponse(ctx, agent, editors...)
 	if err != nil {
@@ -94,49 +58,26 @@ func SessionSettled(ctx context.Context, opencode gatewayapi.ClientWithResponses
 	if active.JSON200 == nil {
 		return false, fmt.Errorf("get session status returned status %d", active.StatusCode())
 	}
-	_, running := active.JSON200.Data[session]
-	return !running, nil
+	if _, running := active.JSON200.Data[session]; running {
+		return false, nil
+	}
+	info, err := opencode.SessionGetWithResponse(ctx, agent, session, editors...)
+	if err != nil {
+		return false, fmt.Errorf("get session: %w", err)
+	}
+	if info.JSON404 != nil {
+		return true, nil
+	}
+	if info.JSON200 == nil {
+		return false, fmt.Errorf("get session returned status %d", info.StatusCode())
+	}
+	return !SessionBusy(info.JSON200.Data), nil
 }
 
-// inboxCreated reads when an inbox item was admitted, in milliseconds since
-// the Unix epoch.
-func inboxCreated(item gatewayapi.OpencodeSessionInboxInfo) (float64, error) {
-	raw, err := item.MarshalJSON()
-	if err != nil {
-		return 0, fmt.Errorf("read session inbox item: %w", err)
-	}
-	var created struct {
-		Time struct {
-			Created float64 `json:"created"`
-		} `json:"time"`
-	}
-	if err := json.Unmarshal(raw, &created); err != nil {
-		return 0, fmt.Errorf("read session inbox item: %w", err)
-	}
-	return created.Time.Created, nil
-}
-
-// agentStarted reads when the agent's OpenCode last started: the start of
-// the agent container in the Agent's pod.
-func agentStarted(ctx context.Context, pods client.Reader, namespace, agent string) (time.Time, error) {
-	var list corev1.PodList
-	err := pods.List(ctx, &list, client.InNamespace(namespace), client.MatchingLabels{
-		"app.kubernetes.io/name":  "agentz-agent",
-		agentzv1alpha1.AgentLabel: agent,
-	})
-	if err != nil {
-		return time.Time{}, fmt.Errorf("list agent pods: %w", err)
-	}
-	var started time.Time
-	for _, pod := range list.Items {
-		for _, container := range pod.Status.ContainerStatuses {
-			if running := container.State.Running; container.Name == "agent" && running != nil && running.StartedAt.After(started) {
-				started = running.StartedAt.Time
-			}
-		}
-	}
-	if started.IsZero() {
-		return time.Time{}, fmt.Errorf("agent %s is not running", agent)
-	}
-	return started, nil
+// SessionBusy reports whether a session's execution started and has not
+// ended. A restart of the agent's OpenCode does not end it: OpenCode resumes
+// it on start.
+func SessionBusy(session gatewayapi.OpencodeSessionInfo) bool {
+	busy, idle := session.Time.Busy, session.Time.Idle
+	return busy != nil && (idle == nil || *busy > *idle)
 }

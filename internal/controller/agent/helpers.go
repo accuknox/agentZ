@@ -88,6 +88,14 @@ const (
 	filesystemPort              = int32(4097)
 )
 
+// The agent image links OpenCode's service config, which holds the server
+// password, into opencodeServiceDir.
+const (
+	opencodeServiceKey    = "service.json"
+	opencodeServiceVolume = "opencode-service"
+	opencodeServiceDir    = "/etc/agentz/opencode-service"
+)
+
 var (
 	errImageEmpty       = errors.New("agent image must not be empty")
 	errPackageJobFailed = errors.New("package job failed")

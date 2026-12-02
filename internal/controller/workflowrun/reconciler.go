@@ -64,7 +64,6 @@ var promptTemplate = template.Must(template.New("workflowrun-prompt").Parse(prom
 
 const resumeText = "The workflow run has not finished: no final status was reported. " +
 	"Your work may have been cut short, for example by a restart. " +
-	"A restart stops background commands without reporting them; start again any you still need. " +
 	"Continue from where you left off without repeating completed work: " +
 	"get_steps shows the steps you already submitted. " +
 	"Then report the outcome with set_workflowrun_status mode \"run\"."
@@ -434,8 +433,8 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, run *agentzv1alpha1.W
 }
 
 // resume restarts a settled session whose agent stopped without reporting
-// the run's outcome. OpenCode leaves no trace of a turn its shutdown cut
-// short, and resumes it only when it runs as a service, which Agents do not.
+// the run's outcome. OpenCode resumes a turn a restart cut short itself, but
+// not a session that was waiting for background work the restart stopped.
 // A message OpenCode has not admitted is resent under its id: the prompt that
 // starts the run, or the latest continuation.
 func (r *Reconciler) resume(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
@@ -964,7 +963,7 @@ func (r *Reconciler) sessionSettled(ctx context.Context, run *agentzv1alpha1.Wor
 		return false, fmt.Errorf("gateway client is not configured")
 	}
 	return workflow.SessionSettled(
-		ctx, r.GatewayClient, r.APIReader, run.Namespace, run.Spec.AgentName, run.Status.SessionID,
+		ctx, r.GatewayClient, run.Spec.AgentName, run.Status.SessionID,
 		gwreq.RequestEditor(r.TokenPath, run.Namespace),
 	)
 }

@@ -32,23 +32,11 @@ func (s *Service) GetWorkflow(w http.ResponseWriter, r *http.Request, agtName ga
 
 	fields := workflowstore.ValidateLookupRequest(agtName, workflowName)
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			nil,
-			fields...,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", nil, fields...))
 		return
 	}
 
-	workflow, err := workflowstore.Get(
-		r.Context(),
-		s.db,
-		ns,
-		agtName,
-		workflowName,
-	)
+	workflow, err := workflowstore.Get(r.Context(), s.db, ns, agtName, workflowName)
 	if err != nil {
 		apiutil.WriteError(w, r, workflowstore.MapGetError(err))
 		return
@@ -130,13 +118,7 @@ func (s *Service) CreateWorkflow(w http.ResponseWriter, r *http.Request, agtName
 		return
 	}
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			nil,
-			fields...,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", nil, fields...))
 		return
 	}
 
@@ -190,24 +172,11 @@ func (s *Service) DeleteWorkflows(w http.ResponseWriter, r *http.Request, agtNam
 
 	fields := workflowstore.ValidateDeleteRequest(agtName, req.WorkflowNames)
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			nil,
-			fields...,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", nil, fields...))
 		return
 	}
 
-	err = workflowstore.DeleteMany(
-		r.Context(),
-		s.workflowDB,
-		s.k8sClient,
-		ns,
-		agtName,
-		req.WorkflowNames,
-	)
+	err = workflowstore.DeleteMany(r.Context(), s.workflowDB, s.k8sClient, ns, agtName, req.WorkflowNames)
 	if err != nil {
 		apiutil.WriteError(w, r, workflowstore.MapMutationError(err))
 		return
@@ -230,13 +199,7 @@ func (s *Service) ListWorkflowSummaries(w http.ResponseWriter, r *http.Request, 
 
 	fields := workflowstore.ValidateListRequest(agtName)
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			nil,
-			fields...,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", nil, fields...))
 		return
 	}
 
@@ -316,12 +279,7 @@ func (s *Service) SetWorkflowLock(w http.ResponseWriter, r *http.Request, agentN
 		UserID: auth.claims.UserID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !expiry.After(time.Now()) {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusUnauthorized,
-			"unauthorized",
-			"browser session has expired",
-			err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusUnauthorized, "unauthorized", "browser session has expired", err))
 		return
 	}
 	if err != nil {
@@ -339,13 +297,7 @@ func (s *Service) SetWorkflowLock(w http.ResponseWriter, r *http.Request, agentN
 	}
 	fields := workflowstore.ValidateLookupRequest(agentName, workflowName)
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			nil,
-			fields...,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", nil, fields...))
 		return
 	}
 	tx, err := s.workflowDB.Begin(r.Context())
@@ -362,10 +314,7 @@ func (s *Service) SetWorkflowLock(w http.ResponseWriter, r *http.Request, agentN
 	state := rows[0].LockState
 	if state.Version != req.ExpectedVersion {
 		apiErr := apiutil.NewError(
-			http.StatusConflict,
-			"workflow_lock_conflict",
-			"workflow lock changed; review its current state and try again",
-			nil,
+			http.StatusConflict, "workflow_lock_conflict", "workflow lock changed; review its current state and try again", nil,
 		)
 		apiErr.CurrentWorkflowLock = &state
 		apiutil.WriteError(w, r, apiErr)

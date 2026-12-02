@@ -63,11 +63,7 @@ func (s *Service) PatchWorkflowRunStatus(w http.ResponseWriter, r *http.Request,
 	fields = append(fields, workflow.ValidateRunStatusMessage(message)...)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
 		))
 		return
 	}
@@ -77,33 +73,14 @@ func (s *Service) PatchWorkflowRunStatus(w http.ResponseWriter, r *http.Request,
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	err = workflow.PatchRunStatus(
-		r.Context(),
-		s.k8sClient,
-		ns,
-		agentName,
-		workflowName,
-		runName,
-		req,
-		message,
-	)
+	err = workflow.PatchRunStatus(r.Context(), s.k8sClient, ns, agentName, workflowName, runName, req, message)
 	if err != nil {
 		var phaseErr *workflow.RunPhaseConflictError
 		switch {
 		case errors.Is(err, workflow.ErrWorkflowRunTerminal):
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"conflict",
-				"workflow run already has a terminal status",
-				err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "workflow run already has a terminal status", err))
 		case errors.As(err, &phaseErr):
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"conflict",
-				err.Error(),
-				err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", err.Error(), err))
 		default:
 			apiutil.WriteError(w, r, mapKubeHTTPError("patch workflow run status", err))
 		}
@@ -160,11 +137,7 @@ func (s *Service) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Requ
 	fields = append(fields, workflow.ValidateRunStatusMessage(message)...)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
 		))
 		return
 	}
@@ -189,57 +162,21 @@ func (s *Service) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Requ
 		}
 	}
 
-	err = workflow.PatchRunNodeStatus(
-		r.Context(),
-		s.db,
-		s.k8sClient,
-		ns,
-		agentName,
-		workflowName,
-		runName,
-		nodeName,
-		req,
-		message,
-	)
+	err = workflow.PatchRunNodeStatus(r.Context(), s.db, s.k8sClient, ns, agentName, workflowName, runName, nodeName, req, message)
 	if err != nil {
 		var phaseErr *workflow.RunPhaseConflictError
 		var nodePhaseErr *workflow.NodePhaseConflictError
 		switch {
 		case errors.Is(err, workflow.ErrWorkflowNotFound):
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusNotFound,
-				"not_found",
-				"workflow not found",
-				err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "workflow not found", err))
 		case errors.Is(err, workflow.ErrWorkflowRunNodeNotFound):
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusNotFound,
-				"not_found",
-				"workflow run node not found",
-				err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "workflow run node not found", err))
 		case errors.Is(err, workflow.ErrWorkflowRunTerminal):
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"conflict",
-				"workflow run already has a terminal status",
-				err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "workflow run already has a terminal status", err))
 		case errors.As(err, &phaseErr):
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"conflict",
-				err.Error(),
-				err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", err.Error(), err))
 		case errors.As(err, &nodePhaseErr):
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"conflict",
-				err.Error(),
-				err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", err.Error(), err))
 		default:
 			apiutil.WriteError(w, r, mapKubeHTTPError("patch workflow run node status", err))
 		}
@@ -258,12 +195,7 @@ func (s *Service) InvokeWorkflowWebhook(w http.ResponseWriter, r *http.Request, 
 
 	auth, ok := requestAuthState(r.Context())
 	if !ok || strings.TrimSpace(auth.apiKeyID) == "" {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusUnauthorized,
-			"unauthorized",
-			"missing or invalid credentials",
-			errBadRequest,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusUnauthorized, "unauthorized", "missing or invalid credentials", errBadRequest))
 		return
 	}
 
@@ -300,21 +232,14 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 	workflowName = strings.TrimSpace(workflowName)
 	fields := workflow.ValidateLookupRequest(agentName, workflowName)
 	if timeoutSeconds < 1 || timeoutSeconds > 604800 {
-		fields = append(
-			fields,
-			gatewayapi.FieldError{
-				Field:   "timeout_seconds",
-				Message: "must be between 1 and 604800",
-			},
-		)
+		fields = append(fields, gatewayapi.FieldError{
+			Field:   "timeout_seconds",
+			Message: "must be between 1 and 604800",
+		})
 	}
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
 		))
 		return
 	}
@@ -325,22 +250,10 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 		return
 	}
 
-	fields, err = workflow.ValidateRunInputs(
-		r.Context(),
-		s.db,
-		ns,
-		agentName,
-		workflowName,
-		rawInputs,
-	)
+	fields, err = workflow.ValidateRunInputs(r.Context(), s.db, ns, agentName, workflowName, rawInputs)
 	if err != nil {
 		if errors.Is(err, workflow.ErrWorkflowNotFound) {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusNotFound,
-				"not_found",
-				"workflow not found",
-				err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "workflow not found", err))
 			return
 		}
 		apiutil.WriteInternalError(w, r, err)
@@ -348,11 +261,7 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 	}
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
 		))
 		return
 	}
@@ -363,16 +272,7 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 		return
 	}
 	resp, err := workflow.CreateDirectRun(
-		r.Context(),
-		s.k8sClient,
-		ns,
-		agentName,
-		workflowName,
-		rawInputs,
-		timeoutSeconds,
-		apiKeyID,
-		key,
-		stages,
+		r.Context(), s.k8sClient, ns, agentName, workflowName, rawInputs, timeoutSeconds, apiKeyID, key, stages,
 	)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("start workflow run", err))
@@ -394,11 +294,7 @@ func (s *Service) ListWorkflowWebhookTriggers(w http.ResponseWriter, r *http.Req
 	fields := workflow.ValidateListRequest(agentName)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
 		))
 		return
 	}
@@ -409,10 +305,7 @@ func (s *Service) ListWorkflowWebhookTriggers(w http.ResponseWriter, r *http.Req
 	}
 	if limit < 1 || limit > 200 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"limit must be between 1 and 200",
-			errBadRequest,
+			http.StatusBadRequest, "invalid_request", "limit must be between 1 and 200", errBadRequest,
 		))
 		return
 	}
@@ -426,23 +319,13 @@ func (s *Service) ListWorkflowWebhookTriggers(w http.ResponseWriter, r *http.Req
 	if params.WorkflowName != nil {
 		workflowName = strings.TrimSpace(*params.WorkflowName)
 	}
-	items, nextOffset, err := workflow.ListWebhookTriggers(
-		r.Context(),
-		s.k8sClient,
-		ns,
-		agentName,
-		workflowName,
-		limit,
-		offset,
-	)
+	items, nextOffset, err := workflow.ListWebhookTriggers(r.Context(), s.k8sClient, ns, agentName, workflowName, limit, offset)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("list workflow webhook triggers", err))
 		return
 	}
 
-	resp := gatewayapi.ListWorkflowWebhookTriggersResponse{
-		WebhookTriggers: items,
-	}
+	resp := gatewayapi.ListWorkflowWebhookTriggersResponse{WebhookTriggers: items}
 	if nextOffset > 0 {
 		resp.NextPageToken = encodeOffsetToken(nextOffset)
 	}
@@ -463,11 +346,7 @@ func (s *Service) ListWorkflowRuns(w http.ResponseWriter, r *http.Request, agtNa
 	fields = append(fields, workflow.ValidateRunListFilters(params)...)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
 		))
 		return
 	}
@@ -478,10 +357,7 @@ func (s *Service) ListWorkflowRuns(w http.ResponseWriter, r *http.Request, agtNa
 	}
 	if limit < 1 || limit > 200 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"limit must be between 1 and 200",
-			errBadRequest,
+			http.StatusBadRequest, "invalid_request", "limit must be between 1 and 200", errBadRequest,
 		))
 		return
 	}
@@ -502,16 +378,7 @@ func (s *Service) ListWorkflowRuns(w http.ResponseWriter, r *http.Request, agtNa
 		return
 	}
 	items, nextOffset, err := workflow.ListRuns(
-		r.Context(),
-		s.k8sClient,
-		ns,
-		agentName,
-		workflowName,
-		params,
-		limit,
-		offset,
-		destinations,
-		stages,
+		r.Context(), s.k8sClient, ns, agentName, workflowName, params, limit, offset, destinations, stages,
 	)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("list workflow runs", err))
@@ -546,11 +413,7 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 	fields = append(fields, workflow.ValidateRunWatchNames(req.RunNames)...)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
 		))
 		return
 	}
@@ -564,12 +427,7 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusInternalServerError,
-			"internal_error",
-			"streaming is unavailable",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusInternalServerError, "internal_error", "streaming is unavailable", nil))
 		return
 	}
 
@@ -587,9 +445,7 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 			return true
 		}
 
-		raw, err := json.Marshal(gatewayapi.WatchWorkflowRunsEvent{
-			WorkflowRuns: items,
-		})
+		raw, err := json.Marshal(gatewayapi.WatchWorkflowRunsEvent{WorkflowRuns: items})
 		if err != nil {
 			apiutil.RecordRequestError(w, "internal_error", err)
 			return false
@@ -742,11 +598,7 @@ func (s *Service) GetWorkflowRun(w http.ResponseWriter, r *http.Request, agtName
 	fields = append(fields, workflow.ValidateRunName(runName)...)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
 		))
 		return
 	}
@@ -831,33 +683,19 @@ func (s *Service) DeleteWorkflowRun(w http.ResponseWriter, r *http.Request, agtN
 	fields = append(fields, workflow.ValidateRunName(runName)...)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
 		))
 		return
 	}
 
-	err = workflow.DeleteRun(
-		r.Context(),
-		s.k8sClient,
-		ns,
-		agentName,
-		workflowName,
-		runName,
-	)
+	err = workflow.DeleteRun(r.Context(), s.k8sClient, ns, agentName, workflowName, runName)
 	if err != nil {
 		if errors.Is(err, workflow.ErrWorkflowRunScopeMismatch) {
 			apiutil.WriteError(w, r, apiutil.NewError(
 				http.StatusNotFound,
 				"not_found",
 				"workflow run not found",
-				apierrors.NewNotFound(
-					agentzv1alpha1.Resource("workflowrun"),
-					runName,
-				),
+				apierrors.NewNotFound(agentzv1alpha1.Resource("workflowrun"), runName),
 			))
 			return
 		}

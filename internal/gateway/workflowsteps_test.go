@@ -86,7 +86,7 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 					Default: wfv1.AnyStringPtr("pool/default"),
 					Enum:    []wfv1.AnyString{"pool/default"},
 				}}},
-				Script:   &wfv1.ScriptTemplate{Container: corev1.Container{Image: "agent:v2"}},
+				Script: &wfv1.ScriptTemplate{Container: corev1.Container{Image: "agent:v2"}},
 			},
 		}},
 	}

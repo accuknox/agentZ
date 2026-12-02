@@ -206,12 +206,7 @@ func (s *Service) SubmitChatInput(w http.ResponseWriter, r *http.Request, agent 
 		return
 	}
 	if err := validateChatInput(input.Content); err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_input",
-			err.Error(),
-			err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_input", err.Error(), err))
 		return
 	}
 	access, directory, project, err := s.chatInputAccess(r.Context(), agent, session)
@@ -255,10 +250,7 @@ func (s *Service) SubmitChatInput(w http.ResponseWriter, r *http.Request, agent 
 	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"input_conflict",
-			"This request ID belongs to another message.",
-			err,
+			http.StatusConflict, "input_conflict", "This request ID belongs to another message.", err,
 		))
 		return
 	}
@@ -315,31 +307,18 @@ func (s *Service) UpdateChatInput(w http.ResponseWriter, r *http.Request, agent 
 	}
 	if row.Revision != input.Revision || row.MessageID != "" || !editable {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"input_changed",
-			"This message changed or is already being sent.",
-			nil,
+			http.StatusConflict, "input_changed", "This message changed or is already being sent.", nil,
 		))
 		return
 	}
 	switch input.Action {
 	case gatewayapi.ChatInputUpdateActionEdit:
 		if input.Content == nil {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_input",
-				"Edited content is required.",
-				nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_input", "Edited content is required.", nil))
 			return
 		}
 		if err := validateChatInput(*input.Content); err != nil {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_input",
-				err.Error(),
-				err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_input", err.Error(), err))
 			return
 		}
 		var content gatewayapi.ChatInputContent
@@ -356,12 +335,7 @@ func (s *Service) UpdateChatInput(w http.ResponseWriter, r *http.Request, agent 
 		}
 	case gatewayapi.ChatInputUpdateActionSteer:
 		if row.State != string(gatewayapi.ChatInputStateQueued) {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"input_changed",
-				"This message is no longer queued.",
-				nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "input_changed", "This message is no longer queued.", nil))
 			return
 		}
 		row.Delivery = string(gatewayapi.ChatInputDeliverySteer)
@@ -489,10 +463,7 @@ func (s *Service) settleChatStop(ctx context.Context, access resourceAccess, age
 			break
 		}
 		_, running := status.JSON200.Data[session]
-		active, err := s.queries.GatewayResourceBusy(
-			ctx,
-			"session-execution/"+access.workspaceID+"/"+agent+"/"+session,
-		)
+		active, err := s.queries.GatewayResourceBusy(ctx, "session-execution/"+access.workspaceID+"/"+agent+"/"+session)
 		if err != nil {
 			break
 		}
@@ -626,10 +597,7 @@ func (s *Service) runChatInputs(ctx context.Context) {
 				defer func() { <-slots }()
 				err := s.deliverChatInput(ctx, row)
 				if err != nil && ctx.Err() == nil {
-					slog.ErrorContext(
-						ctx, "deliver chat input",
-						"input", row.ID, "error", err,
-					)
+					slog.ErrorContext(ctx, "deliver chat input", "input", row.ID, "error", err)
 				}
 			})
 		}
@@ -674,13 +642,7 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 		var denied *apiutil.APIError
 		forbidden := errors.As(err, &denied) && denied.Status == http.StatusForbidden
 		if errors.Is(err, pgx.ErrNoRows) || forbidden {
-			release, lockErr := s.lockChatInputs(
-				ctx,
-				row.WorkspaceID,
-				row.AgentName,
-				row.SessionID,
-				"",
-			)
+			release, lockErr := s.lockChatInputs(ctx, row.WorkspaceID, row.AgentName, row.SessionID, "")
 			if lockErr != nil {
 				return lockErr
 			}

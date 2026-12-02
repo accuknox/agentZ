@@ -346,10 +346,7 @@ func TestEvaluationDeletion(t *testing.T) {
 				Labels:     map[string]string{"agentz.accuknox.com/evaluation": id},
 				Finalizers: []string{"test/session-cleanup"},
 			},
-			Spec: agentzv1alpha1.WorkflowRunSpec{
-				AgentName:    "agent",
-				WorkflowName: "workflow",
-			},
+			Spec: agentzv1alpha1.WorkflowRunSpec{AgentName: "agent", WorkflowName: "workflow"},
 		}
 		if name == "completed" {
 			run.Status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded

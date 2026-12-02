@@ -71,19 +71,16 @@ func ListSummaries(ctx context.Context, pool *pgxpool.Pool, tenantNamespace stri
 
 	workflows := make([]gatewayapi.WorkspaceWorkflow, 0, len(rows))
 	for _, row := range rows {
-		workflows = append(
-			workflows,
-			gatewayapi.WorkspaceWorkflow{
-				AgentName: row.AgentName,
-				Workflow: gatewayapi.WorkflowSummary{
-					Lock:         row.LockState,
-					WorkflowName: row.WorkflowName,
-					Title:        row.Title,
-					Summary:      row.Summary,
-					UpdatedAt:    row.UpdatedAt,
-				},
+		workflows = append(workflows, gatewayapi.WorkspaceWorkflow{
+			AgentName: row.AgentName,
+			Workflow: gatewayapi.WorkflowSummary{
+				Lock:         row.LockState,
+				WorkflowName: row.WorkflowName,
+				Title:        row.Title,
+				Summary:      row.Summary,
+				UpdatedAt:    row.UpdatedAt,
 			},
-		)
+		})
 	}
 
 	return workflows, nil
@@ -339,11 +336,7 @@ func DeleteMany(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Cl
 		}
 		err := k8sClient.Delete(ctx, schedule)
 		if err != nil && !apierrors.IsNotFound(err) {
-			return fmt.Errorf(
-				"delete workflow schedule %q: %w",
-				schedule.Name,
-				err,
-			)
+			return fmt.Errorf("delete workflow schedule %q: %w", schedule.Name, err)
 		}
 	}
 
@@ -440,18 +433,12 @@ func Get(ctx context.Context, pool *pgxpool.Pool, tenantNamespace string, agtNam
 
 	preferredToolsByNode := map[string][]string{}
 	for _, toolRow := range toolRows {
-		preferredToolsByNode[toolRow.NodeName] = append(
-			preferredToolsByNode[toolRow.NodeName],
-			toolRow.ToolName,
-		)
+		preferredToolsByNode[toolRow.NodeName] = append(preferredToolsByNode[toolRow.NodeName], toolRow.ToolName)
 	}
 
 	preferredSkillsByNode := map[string][]string{}
 	for _, skillRow := range skillRows {
-		preferredSkillsByNode[skillRow.NodeName] = append(
-			preferredSkillsByNode[skillRow.NodeName],
-			skillRow.SkillName,
-		)
+		preferredSkillsByNode[skillRow.NodeName] = append(preferredSkillsByNode[skillRow.NodeName], skillRow.SkillName)
 	}
 
 	nodes := make([]gatewayapi.WorkflowNode, 0, len(nodeRows))
@@ -468,30 +455,24 @@ func Get(ctx context.Context, pool *pgxpool.Pool, tenantNamespace string, agtNam
 			preferredSkills = &clonedSkillNames
 		}
 
-		nodes = append(
-			nodes,
-			gatewayapi.WorkflowNode{
-				Name:            nodeRow.NodeName,
-				Instructions:    nodeRow.Instructions,
-				Goal:            nodeRow.Goal,
-				DoneCriteria:    nodeRow.DoneCriteria,
-				PreferredSkills: preferredSkills,
-				PreferredTools:  preferredTools,
-			},
-		)
+		nodes = append(nodes, gatewayapi.WorkflowNode{
+			Name:            nodeRow.NodeName,
+			Instructions:    nodeRow.Instructions,
+			Goal:            nodeRow.Goal,
+			DoneCriteria:    nodeRow.DoneCriteria,
+			PreferredSkills: preferredSkills,
+			PreferredTools:  preferredTools,
+		})
 	}
 
 	edges := make([]gatewayapi.WorkflowEdge, 0, len(edgeRows))
 	for _, edgeRow := range edgeRows {
-		edges = append(
-			edges,
-			gatewayapi.WorkflowEdge{
-				Source:           edgeRow.SourceNodeName,
-				Target:           edgeRow.TargetNodeName,
-				BranchLabel:      edgeRow.BranchLabel,
-				ConditionSummary: edgeRow.ConditionSummary,
-			},
-		)
+		edges = append(edges, gatewayapi.WorkflowEdge{
+			Source:           edgeRow.SourceNodeName,
+			Target:           edgeRow.TargetNodeName,
+			BranchLabel:      edgeRow.BranchLabel,
+			ConditionSummary: edgeRow.ConditionSummary,
+		})
 	}
 
 	var inputs *gatewayapi.WorkflowInputs
@@ -525,40 +506,31 @@ func marshalNodes(nodes []gatewayapi.WorkflowNode) ([]byte, []byte, []byte, erro
 	preferredSkills := make([]storedPreferredSkill, 0)
 
 	for nodeIndex, node := range nodes {
-		storedNodes = append(
-			storedNodes,
-			storedNode{
-				NodeName:     node.Name,
-				Ordinal:      int32(nodeIndex),
-				Instructions: node.Instructions,
-				Goal:         node.Goal,
-				DoneCriteria: node.DoneCriteria,
-			},
-		)
+		storedNodes = append(storedNodes, storedNode{
+			NodeName:     node.Name,
+			Ordinal:      int32(nodeIndex),
+			Instructions: node.Instructions,
+			Goal:         node.Goal,
+			DoneCriteria: node.DoneCriteria,
+		})
 
 		if node.PreferredTools != nil {
 			for toolIndex, toolName := range *node.PreferredTools {
-				preferredTools = append(
-					preferredTools,
-					storedPreferredTool{
-						NodeName: node.Name,
-						Ordinal:  int32(toolIndex),
-						ToolName: toolName,
-					},
-				)
+				preferredTools = append(preferredTools, storedPreferredTool{
+					NodeName: node.Name,
+					Ordinal:  int32(toolIndex),
+					ToolName: toolName,
+				})
 			}
 		}
 
 		if node.PreferredSkills != nil {
 			for skillIndex, skillName := range *node.PreferredSkills {
-				preferredSkills = append(
-					preferredSkills,
-					storedPreferredSkill{
-						NodeName:  node.Name,
-						Ordinal:   int32(skillIndex),
-						SkillName: skillName,
-					},
-				)
+				preferredSkills = append(preferredSkills, storedPreferredSkill{
+					NodeName:  node.Name,
+					Ordinal:   int32(skillIndex),
+					SkillName: skillName,
+				})
 			}
 		}
 	}
@@ -585,16 +557,13 @@ func marshalEdges(edges []gatewayapi.WorkflowEdge) ([]byte, error) {
 	storedEdges := make([]storedEdge, 0, len(edges))
 
 	for edgeIndex, edge := range edges {
-		storedEdges = append(
-			storedEdges,
-			storedEdge{
-				SourceNodeName:   edge.Source,
-				TargetNodeName:   edge.Target,
-				Ordinal:          int32(edgeIndex),
-				BranchLabel:      edge.BranchLabel,
-				ConditionSummary: edge.ConditionSummary,
-			},
-		)
+		storedEdges = append(storedEdges, storedEdge{
+			SourceNodeName:   edge.Source,
+			TargetNodeName:   edge.Target,
+			Ordinal:          int32(edgeIndex),
+			BranchLabel:      edge.BranchLabel,
+			ConditionSummary: edge.ConditionSummary,
+		})
 	}
 
 	edgesJSON, err := json.Marshal(storedEdges)
@@ -610,10 +579,7 @@ func inputContractJSON(inputs *gatewayapi.WorkflowInputs, arbitraryJSON *gateway
 		return nil, nil
 	}
 
-	raw, err := json.Marshal(storedInputContract{
-		Inputs:        inputs,
-		ArbitraryJSON: arbitraryJSON,
-	})
+	raw, err := json.Marshal(storedInputContract{Inputs: inputs, ArbitraryJSON: arbitraryJSON})
 	if err != nil {
 		return nil, fmt.Errorf("marshal workflow input contract: %w", err)
 	}
@@ -636,17 +602,9 @@ func decodeInputContract(raw []byte) (*gatewayapi.WorkflowInputs, *gatewayapi.Wo
 // An empty names list selects all workflows; named lookups require every target.
 func LockDefinitions(ctx context.Context, tx pgx.Tx, ns, agentName string, names []string) ([]workflowdb.WorkflowLockDefinitionsRow, error) {
 	queries := workflowdb.New(tx)
-	_, err := queries.WorkflowLockAgent(ctx, workflowdb.WorkflowLockAgentParams{
-		TenantNamespace: ns,
-		AgentName:       agentName,
-	})
+	_, err := queries.WorkflowLockAgent(ctx, workflowdb.WorkflowLockAgentParams{TenantNamespace: ns, AgentName: agentName})
 	if errors.Is(err, pgx.ErrNoRows) {
-		return nil, apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"agent not found",
-			err,
-		)
+		return nil, apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", err)
 	}
 	if err != nil {
 		return nil, fmt.Errorf("lock workflow agent: %w", err)
@@ -671,11 +629,7 @@ func LockDefinitions(ctx context.Context, tx pgx.Tx, ns, agentName string, names
 	}
 	if len(missing) > 0 {
 		return nil, apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"one or more workflows were not found; nothing was changed",
-			nil,
-			missing...,
+			http.StatusNotFound, "not_found", "one or more workflows were not found; nothing was changed", nil, missing...,
 		)
 	}
 	return rows, nil

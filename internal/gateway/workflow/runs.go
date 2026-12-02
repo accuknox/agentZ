@@ -51,11 +51,7 @@ type RunPhaseConflictError struct {
 
 // Error describes the rejected workflow run transition.
 func (e *RunPhaseConflictError) Error() string {
-	return fmt.Sprintf(
-		"workflow run phase %q cannot transition to %q",
-		e.Current,
-		e.Target,
-	)
+	return fmt.Sprintf("workflow run phase %q cannot transition to %q", e.Current, e.Target)
 }
 
 // NodePhaseConflictError reports one invalid node phase transition.
@@ -67,12 +63,7 @@ type NodePhaseConflictError struct {
 
 // Error identifies the node and its rejected phase transition.
 func (e *NodePhaseConflictError) Error() string {
-	return fmt.Sprintf(
-		"workflow run node %q phase %q cannot transition to %q",
-		e.Node,
-		e.Current,
-		e.Target,
-	)
+	return fmt.Sprintf("workflow run node %q phase %q cannot transition to %q", e.Node, e.Current, e.Target)
 }
 
 // ValidateRunStatusMessage validates one terminal status message.
@@ -121,10 +112,7 @@ func ValidateRunNodePatchPhase(phase gatewayapi.WorkflowRunNodePatchPhase) []gat
 func ValidateRunName(name string) []gatewayapi.FieldError {
 	name = strings.TrimSpace(name)
 	if name == "" {
-		return []gatewayapi.FieldError{{
-			Field:   "runName",
-			Message: "required",
-		}}
+		return []gatewayapi.FieldError{{Field: "runName", Message: "required"}}
 	}
 	if errs := validation.IsDNS1123Subdomain(name); len(errs) > 0 {
 		return []gatewayapi.FieldError{{
@@ -168,66 +156,42 @@ func ValidateRunListFilters(params gatewayapi.ListWorkflowRunsParams) []gatewaya
 			gatewayapi.WorkflowRunTriggerTypeEvaluation,
 			gatewayapi.WorkflowRunTriggerTypeManual:
 		default:
-			fields = append(
-				fields,
-				gatewayapi.FieldError{
-					Field:   "trigger_type",
-					Message: "must be a valid workflow run trigger type",
-				},
-			)
+			fields = append(fields, gatewayapi.FieldError{
+				Field:   "trigger_type",
+				Message: "must be a valid workflow run trigger type",
+			})
 		}
 	}
 
 	if params.ScheduleName != nil {
 		name := strings.TrimSpace(*params.ScheduleName)
 		if name == "" {
-			fields = append(
-				fields,
-				gatewayapi.FieldError{
-					Field:   "schedule_name",
-					Message: "required",
-				},
-			)
+			fields = append(fields, gatewayapi.FieldError{Field: "schedule_name", Message: "required"})
 		}
 		if errs := validation.IsDNS1123Subdomain(name); name != "" && len(errs) > 0 {
-			fields = append(
-				fields,
-				gatewayapi.FieldError{
-					Field:   "schedule_name",
-					Message: "must be a valid DNS subdomain",
-				},
-			)
+			fields = append(fields, gatewayapi.FieldError{
+				Field:   "schedule_name",
+				Message: "must be a valid DNS subdomain",
+			})
 		}
 		if params.TriggerType == nil || *params.TriggerType != gatewayapi.WorkflowRunTriggerTypeSchedule {
-			fields = append(
-				fields,
-				gatewayapi.FieldError{
-					Field:   "schedule_name",
-					Message: "requires trigger_type=Schedule",
-				},
-			)
+			fields = append(fields, gatewayapi.FieldError{
+				Field:   "schedule_name",
+				Message: "requires trigger_type=Schedule",
+			})
 		}
 	}
 
 	if params.WebhookApiKeyId != nil {
 		keyID := strings.TrimSpace(*params.WebhookApiKeyId)
 		if keyID == "" {
-			fields = append(
-				fields,
-				gatewayapi.FieldError{
-					Field:   "webhook_api_key_id",
-					Message: "required",
-				},
-			)
+			fields = append(fields, gatewayapi.FieldError{Field: "webhook_api_key_id", Message: "required"})
 		}
 		if params.TriggerType == nil || *params.TriggerType != gatewayapi.WorkflowRunTriggerTypeWebhook {
-			fields = append(
-				fields,
-				gatewayapi.FieldError{
-					Field:   "webhook_api_key_id",
-					Message: "requires trigger_type=Webhook",
-				},
-			)
+			fields = append(fields, gatewayapi.FieldError{
+				Field:   "webhook_api_key_id",
+				Message: "requires trigger_type=Webhook",
+			})
 		}
 	}
 
@@ -243,13 +207,10 @@ func ValidateRunWatchNames(runNames *[]gatewayapi.WorkflowRunName) []gatewayapi.
 	fields := make([]gatewayapi.FieldError, 0, len(*runNames))
 	for i, runName := range *runNames {
 		if errs := ValidateRunName(runName); len(errs) > 0 {
-			fields = append(
-				fields,
-				gatewayapi.FieldError{
-					Field:   fmt.Sprintf("run_names.%d", i),
-					Message: errs[0].Message,
-				},
-			)
+			fields = append(fields, gatewayapi.FieldError{
+				Field:   fmt.Sprintf("run_names.%d", i),
+				Message: errs[0].Message,
+			})
 		}
 	}
 	return fields
@@ -283,10 +244,7 @@ func PatchRunStatus(ctx context.Context, k8sClient ctrlclient.Client, ns string,
 				return nil
 			}
 			if current.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
-				resultErr = &RunPhaseConflictError{
-					Current: current.Status.Phase,
-					Target:  phase,
-				}
+				resultErr = &RunPhaseConflictError{Current: current.Status.Phase, Target: phase}
 				return nil
 			}
 
@@ -402,13 +360,7 @@ func PatchRunNodeStatus(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlc
 				nodes = append(nodes, agentzv1alpha1.WorkflowRunNodeStatus{Name: nodeName})
 			}
 			now := metav1.Now()
-			nodes, changed, err := applyNodeStatusPatch(
-				nodes,
-				nodeName,
-				phase,
-				msg,
-				now,
-			)
+			nodes, changed, err := applyNodeStatusPatch(nodes, nodeName, phase, msg, now)
 			if err != nil {
 				resultErr = err
 				return nil
@@ -468,11 +420,7 @@ func applyNodeStatusPatch(nodes []agentzv1alpha1.WorkflowRunNodeStatus, nodeName
 		agentzv1alpha1.WorkflowRunNodePhaseSucceeded,
 		agentzv1alpha1.WorkflowRunNodePhaseFailed:
 	default:
-		return nil, false, &NodePhaseConflictError{
-			Node:    nodeName,
-			Current: current.Phase,
-			Target:  phase,
-		}
+		return nil, false, &NodePhaseConflictError{Node: nodeName, Current: current.Phase, Target: phase}
 	}
 
 	if current.Phase == phase && current.Message == msg {
@@ -487,20 +435,12 @@ func applyNodeStatusPatch(nodes []agentzv1alpha1.WorkflowRunNodeStatus, nodeName
 		case agentzv1alpha1.WorkflowRunNodePhaseSkipped,
 			agentzv1alpha1.WorkflowRunNodePhaseRunning:
 			if current.Phase != "" {
-				return nil, false, &NodePhaseConflictError{
-					Node:    nodeName,
-					Current: current.Phase,
-					Target:  phase,
-				}
+				return nil, false, &NodePhaseConflictError{Node: nodeName, Current: current.Phase, Target: phase}
 			}
 		case agentzv1alpha1.WorkflowRunNodePhaseSucceeded,
 			agentzv1alpha1.WorkflowRunNodePhaseFailed:
 			if current.Phase != agentzv1alpha1.WorkflowRunNodePhaseRunning {
-				return nil, false, &NodePhaseConflictError{
-					Node:    nodeName,
-					Current: current.Phase,
-					Target:  phase,
-				}
+				return nil, false, &NodePhaseConflictError{Node: nodeName, Current: current.Phase, Target: phase}
 			}
 		}
 	}
@@ -539,11 +479,7 @@ func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns string
 	agent := &agentzv1alpha1.Agent{}
 	agentKey := ctrlclient.ObjectKey{Name: agtName, Namespace: ns}
 	if err := k8sClient.Get(ctx, agentKey, agent); err != nil {
-		return gatewayapi.WorkflowRunSummary{}, fmt.Errorf(
-			"get agent %q: %w",
-			agtName,
-			err,
-		)
+		return gatewayapi.WorkflowRunSummary{}, fmt.Errorf("get agent %q: %w", agtName, err)
 	}
 
 	name, err := workflowRunName(wfName)
@@ -568,10 +504,7 @@ func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns string
 			Name:      name,
 			Namespace: ns,
 			OwnerReferences: []metav1.OwnerReference{
-				*metav1.NewControllerRef(
-					agent,
-					agentzv1alpha1.SchemeGroupVersion.WithKind("Agent"),
-				),
+				*metav1.NewControllerRef(agent, agentzv1alpha1.SchemeGroupVersion.WithKind("Agent")),
 			},
 		},
 		Spec: agentzv1alpha1.WorkflowRunSpec{
@@ -989,10 +922,7 @@ var runReasons = map[string]gatewayapi.WorkflowRunReason{
 
 func workflowRunMessage(run *agentzv1alpha1.WorkflowRun) string {
 	if run.Status.Phase.Terminal() {
-		cond := apimeta.FindStatusCondition(
-			run.Status.Conditions,
-			agentzv1alpha1.WorkflowRunConditionReady,
-		)
+		cond := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
 		if cond != nil && cond.Message != "" {
 			return cond.Message
 		}
@@ -1017,10 +947,7 @@ func workflowRunMessage(run *agentzv1alpha1.WorkflowRun) string {
 		}
 	}
 
-	cond := apimeta.FindStatusCondition(
-		run.Status.Conditions,
-		agentzv1alpha1.WorkflowRunConditionProgressing,
-	)
+	cond := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionProgressing)
 	if cond != nil && cond.Message != "" {
 		return cond.Message
 	}

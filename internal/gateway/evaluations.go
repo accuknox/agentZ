@@ -83,13 +83,7 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		seen[key] = true
 	}
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			400,
-			"invalid_request",
-			"Review the highlighted fields",
-			nil,
-			fields...,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(400, "invalid_request", "Review the highlighted fields", nil, fields...))
 		return
 	}
 	now := time.Now().UTC()
@@ -140,12 +134,7 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 			WorkflowName:    workflowName,
 		})
 		if getErr != nil {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				409,
-				"conflict",
-				"Evaluation ID is already in use",
-				nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(409, "conflict", "Evaluation ID is already in use", nil))
 			return
 		}
 		var original gatewayapi.WorkflowEvaluationRequest
@@ -159,12 +148,7 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if !bytes.Equal(canonical, request) {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				409,
-				"conflict",
-				"Evaluation ID belongs to different settings",
-				nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(409, "conflict", "Evaluation ID belongs to different settings", nil))
 			return
 		}
 		if err = json.Unmarshal(previous.Result, &result); err != nil {
@@ -368,12 +352,7 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if input.Judge == nil || row.State != "completed" {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			409,
-			"conflict",
-			"Choose a judge after execution finishes",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(409, "conflict", "Choose a judge after execution finishes", nil))
 		return
 	}
 	fields, err := s.validateEvaluationModels(r.Context(), access.namespace, agentName, nil, *input.Judge)
@@ -382,13 +361,7 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			400,
-			"invalid_request",
-			"Judge is unavailable",
-			nil,
-			fields...,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(400, "invalid_request", "Judge is unavailable", nil, fields...))
 		return
 	}
 	ready := false
@@ -405,12 +378,7 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		ready = true
 	}
 	if !ready {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			409,
-			"no_evidence",
-			"No complete transcripts are available to judge",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(409, "no_evidence", "No complete transcripts are available to judge", nil))
 		return
 	}
 	result.Request.Judge = *input.Judge
@@ -438,12 +406,7 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if affected == 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			409,
-			"conflict",
-			"Evaluation changed. Refresh and try again.",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(409, "conflict", "Evaluation changed. Refresh and try again.", nil))
 		return
 	}
 	for i := range result.Executions {
@@ -484,10 +447,7 @@ func (s *Service) runEvaluations(ctx context.Context, cleanup bool) {
 			if err != nil {
 				slog.ErrorContext(ctx, "delete workflow evaluation", "id", job.ID, "error", err)
 			}
-			err = q.RunEvaluationRelease(ctx, workflowdb.RunEvaluationReleaseParams{
-				ID:         job.ID,
-				LeaseToken: job.LeaseToken,
-			})
+			err = q.RunEvaluationRelease(ctx, workflowdb.RunEvaluationReleaseParams{ID: job.ID, LeaseToken: job.LeaseToken})
 			if err != nil {
 				slog.ErrorContext(ctx, "release evaluation cleanup", "id", job.ID, "error", err)
 			}
@@ -676,12 +636,7 @@ func (s *Service) advanceEvaluation(ctx context.Context, job workflowdb.Workflow
 			execution := judgment.execution
 			execution.State = gatewayapi.EvaluationExecutionStateCompleted
 			if judgment.err != nil {
-				slog.WarnContext(
-					ctx,
-					"judge workflow execution",
-					"run", execution.RunName,
-					"error", judgment.err,
-				)
+				slog.WarnContext(ctx, "judge workflow execution", "run", execution.RunName, "error", judgment.err)
 				execution.State = gatewayapi.EvaluationExecutionStateError
 				execution.Message = new("Judging failed. Retry with a judge that supports the full transcript.")
 			}
@@ -723,10 +678,7 @@ func (s *Service) advanceEvaluationRuns(ctx context.Context, job workflowdb.Work
 			continue
 		}
 		var run agentzv1alpha1.WorkflowRun
-		runKey := client.ObjectKey{
-			Namespace: job.TenantNamespace,
-			Name:      execution.RunName,
-		}
+		runKey := client.ObjectKey{Namespace: job.TenantNamespace, Name: execution.RunName}
 		err := s.k8sClient.Get(ctx, runKey, &run)
 		if apierrors.IsNotFound(err) && execution.State == gatewayapi.EvaluationExecutionStateQueued {
 			definition, err := json.Marshal(result.Workflow)
@@ -892,10 +844,7 @@ func (s *Service) deleteEvaluation(ctx context.Context, job workflowdb.WorkflowR
 			break
 		}
 	}
-	_, err = workflowdb.New(s.db).RunEvaluationDelete(ctx, workflowdb.RunEvaluationDeleteParams{
-		ID:         job.ID,
-		LeaseToken: job.LeaseToken,
-	})
+	_, err = workflowdb.New(s.db).RunEvaluationDelete(ctx, workflowdb.RunEvaluationDeleteParams{ID: job.ID, LeaseToken: job.LeaseToken})
 	return err
 }
 
@@ -911,10 +860,7 @@ func (s *Service) cancelEvaluation(ctx context.Context, job workflowdb.WorkflowR
 			continue
 		}
 		var run agentzv1alpha1.WorkflowRun
-		runKey := client.ObjectKey{
-			Namespace: job.TenantNamespace,
-			Name:      execution.RunName,
-		}
+		runKey := client.ObjectKey{Namespace: job.TenantNamespace, Name: execution.RunName}
 		err := s.k8sClient.Get(ctx, runKey, &run)
 		if apierrors.IsNotFound(err) {
 			execution.State = gatewayapi.EvaluationExecutionStateCancelled
@@ -1295,10 +1241,7 @@ func scoreEvaluation(evaluation *gatewayapi.WorkflowEvaluation) {
 					medians[i] = (values[middle-1] + values[middle]) / 2
 				}
 			}
-			evaluation.References = &gatewayapi.EvaluationReferences{
-				Tokens:    medians[0],
-				ToolCalls: medians[1],
-			}
+			evaluation.References = &gatewayapi.EvaluationReferences{Tokens: medians[0], ToolCalls: medians[1]}
 		}
 	}
 	for i := range evaluation.Executions {

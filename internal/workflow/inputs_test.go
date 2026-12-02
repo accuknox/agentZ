@@ -34,10 +34,7 @@ func TestValidateDefinition(t *testing.T) {
 		t.Fatalf("FromJSONValue4() error = %v", err)
 	}
 	inputs := gatewayapi.WorkflowInputs{
-		"target": gatewayapi.WorkflowInputSchema{
-			Type:     gatewayapi.String,
-			Required: true,
-		},
+		"target": gatewayapi.WorkflowInputSchema{Type: gatewayapi.String, Required: true},
 	}
 
 	tests := []validateDefinitionCase{
@@ -53,27 +50,20 @@ func TestValidateDefinition(t *testing.T) {
 			},
 		},
 		{
-			name:   "both modes",
-			inputs: &inputs,
-			arbitraryJSON: &gatewayapi.WorkflowArbitraryJSON{
-				Description: &description,
-			},
-			field: "arbitrary_json",
+			name:          "both modes",
+			inputs:        &inputs,
+			arbitraryJSON: &gatewayapi.WorkflowArbitraryJSON{Description: &description},
+			field:         "arbitrary_json",
 		},
 		{
-			name: "empty arbitrary json description",
-			arbitraryJSON: &gatewayapi.WorkflowArbitraryJSON{
-				Description: &emptyDescription,
-			},
-			field: "arbitrary_json.description",
+			name:          "empty arbitrary json description",
+			arbitraryJSON: &gatewayapi.WorkflowArbitraryJSON{Description: &emptyDescription},
+			field:         "arbitrary_json.description",
 		},
 		{
 			name: "empty typed input name",
 			inputs: &gatewayapi.WorkflowInputs{
-				"": gatewayapi.WorkflowInputSchema{
-					Type:     gatewayapi.String,
-					Required: true,
-				},
+				"": gatewayapi.WorkflowInputSchema{Type: gatewayapi.String, Required: true},
 			},
 			field: "inputs.",
 		},
@@ -107,14 +97,9 @@ func TestValidateDefinition(t *testing.T) {
 func TestValidateValues(t *testing.T) {
 	description := "payload"
 	inputs := gatewayapi.WorkflowInputs{
-		"target": gatewayapi.WorkflowInputSchema{
-			Type:     gatewayapi.String,
-			Required: true,
-		},
+		"target": gatewayapi.WorkflowInputSchema{Type: gatewayapi.String, Required: true},
 	}
-	arbitraryJSON := gatewayapi.WorkflowArbitraryJSON{
-		Description: &description,
-	}
+	arbitraryJSON := gatewayapi.WorkflowArbitraryJSON{Description: &description}
 
 	tests := []validateValuesCase{
 		{

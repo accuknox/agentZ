@@ -123,21 +123,9 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("create workflow run: %w", err)
 	}
-	slog.InfoContext(
-		ctx,
-		"created workflow run",
-		"namespace",
-		run.Namespace,
-		"schedule",
-		cfg.ScheduleName,
-		"workflowRun",
-		run.Name,
-	)
+	slog.InfoContext(ctx, "created workflow run", "namespace", run.Namespace, "schedule", cfg.ScheduleName, "workflowRun", run.Name)
 
-	waitCtx, cancel := context.WithTimeout(
-		ctx,
-		time.Duration(cfg.TimeoutSeconds+300)*time.Second,
-	)
+	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(cfg.TimeoutSeconds+300)*time.Second)
 	defer cancel()
 
 	run, err = waitForRun(waitCtx, k8sClient, client.ObjectKeyFromObject(run))
@@ -146,14 +134,7 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 	}
 	if run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseSucceeded {
 		slog.InfoContext(
-			ctx,
-			"workflow run finished successfully",
-			"namespace",
-			run.Namespace,
-			"schedule",
-			cfg.ScheduleName,
-			"workflowRun",
-			run.Name,
+			ctx, "workflow run finished successfully", "namespace", run.Namespace, "schedule", cfg.ScheduleName, "workflowRun", run.Name,
 		)
 		return nil
 	}
@@ -218,10 +199,7 @@ func ScheduledRun(schedule *agentzv1alpha1.WorkflowSchedule, name string) *agent
 				"agentz.accuknox.com/workflow-schedule": schedule.Name,
 			},
 			OwnerReferences: []metav1.OwnerReference{
-				*metav1.NewControllerRef(
-					schedule,
-					agentzv1alpha1.SchemeGroupVersion.WithKind("WorkflowSchedule"),
-				),
+				*metav1.NewControllerRef(schedule, agentzv1alpha1.SchemeGroupVersion.WithKind("WorkflowSchedule")),
 			},
 		},
 		Spec: agentzv1alpha1.WorkflowRunSpec{
@@ -230,9 +208,7 @@ func ScheduledRun(schedule *agentzv1alpha1.WorkflowSchedule, name string) *agent
 			WorkflowName:   schedule.Spec.WorkflowName,
 			Inputs:         schedule.Spec.Inputs,
 			TimeoutSeconds: schedule.Spec.TimeoutSeconds,
-			ScheduleRef: &corev1.LocalObjectReference{
-				Name: schedule.Name,
-			},
+			ScheduleRef:    &corev1.LocalObjectReference{Name: schedule.Name},
 		},
 	}
 

@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -22,6 +21,7 @@ import (
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	inputworkflow "github.com/accuknox/agentz/internal/workflow"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 type workflowSessionBinding struct {
@@ -61,7 +61,8 @@ func (s *Service) authorizeChat(ctx context.Context, access resourceAccess, agen
 	return row, row.Kind == gatewaydb.ChatSessionKindChat && !row.ParentSessionID.Valid, nil
 }
 
-// ListChatBackground classifies internal turns by persisted native message identity.
+// ListChatBackground lists the background inputs of a chat session, such as
+// workflow notifications, with their outcomes.
 func (s *Service) ListChatBackground(w http.ResponseWriter, r *http.Request, agent, session string) {
 	access, _, _, err := s.chatInputAccess(r.Context(), agent, session)
 	if err != nil {
@@ -191,7 +192,6 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 	if err != nil {
 		return err
 	}
-	outcome := gatewaydb.ChatBackgroundOutcomeUpdate
 	if result.failed {
 		_, err = s.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
 			ID:    row.ID,
@@ -219,6 +219,7 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 		})
 		return err
 	}
+	outcome := gatewaydb.ChatBackgroundOutcomeUpdate
 	text := strings.TrimSpace(result.text)
 	if text == "NO_UPDATE" || strings.HasSuffix(text, "\nNO_UPDATE") {
 		outcome = gatewaydb.ChatBackgroundOutcomeQuiet
@@ -285,8 +286,10 @@ func readNotification(history []gatewayapi.OpencodeSessionMessageInfo, id string
 				return result, err
 			}
 			finish := assistant.Finish
-			if assistant.Time.Completed == nil || finish == nil || *finish == gatewayapi.OpencodeSessionMessageAssistantFinishToolCalls ||
-				*finish == gatewayapi.OpencodeSessionMessageAssistantFinishUnknown {
+			if assistant.Time.Completed == nil || finish == nil {
+				continue
+			}
+			if *finish == gatewayapi.OpencodeSessionMessageAssistantFinishToolCalls || *finish == gatewayapi.OpencodeSessionMessageAssistantFinishUnknown {
 				continue
 			}
 			result.terminal = true
@@ -532,7 +535,8 @@ func deleteChatSession(ctx context.Context, client *gatewayapi.ClientWithRespons
 	return nil
 }
 
-// workflowDestinations limits lists before pagination and revalidates open watches.
+// workflowDestinations maps the chat sessions of agent that the caller can
+// see to their generations, so lists and watches hide runs delivered elsewhere.
 func (s *Service) workflowDestinations(ctx context.Context, agent string) (map[string]int64, error) {
 	access, apiErr := s.resolveAgentAccess(ctx, agent, authorization.OperationUseSharedAgent)
 	if apiErr != nil {

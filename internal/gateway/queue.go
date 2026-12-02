@@ -844,7 +844,8 @@ func (s *Service) admitChatInput(ctx context.Context, client gatewayapi.ClientWi
 	}
 	delivery := gatewayapi.OpencodeSessionInboxDelivery(row.Delivery)
 	var status int
-	if row.Origin == gatewaydb.ChatInputOriginUser {
+	switch row.Origin {
+	case gatewaydb.ChatInputOriginUser:
 		var text strings.Builder
 		for _, file := range content.Attachments {
 			filePath, _ := json.Marshal("/home/agentz/" + file.Path)
@@ -882,7 +883,7 @@ func (s *Service) admitChatInput(ctx context.Context, client gatewayapi.ClientWi
 			return row, err
 		}
 		status = response.StatusCode()
-	} else {
+	default:
 		system := requestAuth{actorType: requestActorSystem, actorID: string(row.Origin), actorName: "AgentZ"}
 		response, err := client.SessionSyntheticWithResponse(ctx, row.AgentName, row.SessionID, gatewayapi.SessionSyntheticJSONRequestBody{
 			Id:       &row.MessageID,

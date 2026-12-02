@@ -402,13 +402,16 @@ const (
 {"type":"idle","id":"msg_8","outcome":"succeeded","time":{"created":4000}}]`
 )
 
+type transcriptCase struct {
+	name     string
+	lastTool string
+	ok       bool
+}
+
 // TestEvaluationTranscriptFollowsSubagents reads the run's v2 transcript and
 // the child sessions its subagent calls started, counting only chosen work.
 func TestEvaluationTranscriptFollowsSubagents(t *testing.T) {
-	tests := []struct {
-		name, lastTool string
-		ok             bool
-	}{
+	tests := []transcriptCase{
 		{name: "settled", lastTool: "completed", ok: true},
 		{name: "tool still running", lastTool: "running"},
 	}

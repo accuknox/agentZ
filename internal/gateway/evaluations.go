@@ -83,7 +83,9 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		seen[key] = true
 	}
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(400, "invalid_request", "Review the highlighted fields", nil, fields...))
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusBadRequest, "invalid_request", "Review the highlighted fields", nil, fields...,
+		))
 		return
 	}
 	now := time.Now().UTC()
@@ -134,7 +136,7 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 			WorkflowName:    workflowName,
 		})
 		if getErr != nil {
-			apiutil.WriteError(w, r, apiutil.NewError(409, "conflict", "Evaluation ID is already in use", nil))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "Evaluation ID is already in use", nil))
 			return
 		}
 		var original gatewayapi.WorkflowEvaluationRequest
@@ -148,7 +150,7 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if !bytes.Equal(canonical, request) {
-			apiutil.WriteError(w, r, apiutil.NewError(409, "conflict", "Evaluation ID belongs to different settings", nil))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "Evaluation ID belongs to different settings", nil))
 			return
 		}
 		if err = json.Unmarshal(previous.Result, &result); err != nil {
@@ -195,15 +197,14 @@ func (s *Service) validateEvaluationModels(ctx context.Context, namespace, agent
 		return model.Variant != nil && *model.Variant != ""
 	})
 	if variants {
+		const unavailable = "Could not load the agent's model variants; try again"
 		upstream, err := s.agentClient(ctx, namespace, agentName, s.outboundHTTP)
 		if err != nil {
-			return nil, apiutil.NewError(503, "model_catalog_unavailable",
-				"Could not load the agent's model variants; try again", err)
+			return nil, apiutil.NewError(http.StatusServiceUnavailable, "model_catalog_unavailable", unavailable, err)
 		}
 		response, err := upstream.ModelListWithResponse(ctx, agentName, nil)
 		if err != nil || response.JSON200 == nil {
-			return nil, apiutil.NewError(503, "model_catalog_unavailable",
-				"Could not load the agent's model variants; try again", err)
+			return nil, apiutil.NewError(http.StatusServiceUnavailable, "model_catalog_unavailable", unavailable, err)
 		}
 		catalog = response.JSON200.Data
 	}
@@ -226,13 +227,19 @@ func (s *Service) validateEvaluationModels(ctx context.Context, namespace, agent
 		if model.Variant == nil || *model.Variant == "" {
 			continue
 		}
-		available = slices.ContainsFunc(catalog, func(candidate gatewayapi.OpencodeModelInfo) bool {
-			return candidate.ProviderID == model.ProviderId && candidate.Id == model.ModelId &&
-				slices.ContainsFunc(candidate.Variants, func(variant gatewayapi.OpencodeModelVariant) bool {
-					return variant.Id == *model.Variant
-				})
-		})
-		if !available {
+		offered := false
+		for _, candidate := range catalog {
+			if candidate.ProviderID != model.ProviderId || candidate.Id != model.ModelId {
+				continue
+			}
+			offered = slices.ContainsFunc(candidate.Variants, func(variant gatewayapi.OpencodeModelVariant) bool {
+				return variant.Id == *model.Variant
+			})
+			if offered {
+				break
+			}
+		}
+		if !offered {
 			fields = append(fields, gatewayapi.FieldError{
 				Field:   field,
 				Message: model.Label + " does not offer variant " + *model.Variant,
@@ -352,7 +359,7 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if input.Judge == nil || row.State != "completed" {
-		apiutil.WriteError(w, r, apiutil.NewError(409, "conflict", "Choose a judge after execution finishes", nil))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "Choose a judge after execution finishes", nil))
 		return
 	}
 	fields, err := s.validateEvaluationModels(r.Context(), access.namespace, agentName, nil, *input.Judge)
@@ -361,7 +368,7 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(400, "invalid_request", "Judge is unavailable", nil, fields...))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Judge is unavailable", nil, fields...))
 		return
 	}
 	ready := false
@@ -378,7 +385,9 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		ready = true
 	}
 	if !ready {
-		apiutil.WriteError(w, r, apiutil.NewError(409, "no_evidence", "No complete transcripts are available to judge", nil))
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusConflict, "no_evidence", "No complete transcripts are available to judge", nil,
+		))
 		return
 	}
 	result.Request.Judge = *input.Judge
@@ -406,7 +415,7 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if affected == 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(409, "conflict", "Evaluation changed. Refresh and try again.", nil))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "Evaluation changed. Refresh and try again.", nil))
 		return
 	}
 	for i := range result.Executions {
@@ -819,9 +828,8 @@ func (s *Service) deleteEvaluation(ctx context.Context, job workflowdb.WorkflowR
 			if session.JSON200 == nil {
 				return fmt.Errorf("read evaluation session: HTTP %d", session.StatusCode())
 			}
-			foreignSession := session.JSON200.Data.Metadata == nil ||
-				(*session.JSON200.Data.Metadata)["agentz.evaluation_id"] != job.ID.String()
-			if foreignSession {
+			metadata := session.JSON200.Data.Metadata
+			if metadata == nil || (*metadata)["agentz.evaluation_id"] != job.ID.String() {
 				continue
 			}
 			stopped, err := upstream.SessionInterruptWithResponse(ctx, job.AgentName, item.Id, nil)
@@ -1137,10 +1145,10 @@ func (s *Service) judgeEvaluation(ctx context.Context, namespace string, evaluat
 		if waited.StatusCode() != http.StatusNoContent {
 			return fmt.Errorf("wait for judge: HTTP %d", waited.StatusCode())
 		}
-		// Native compaction replays the conversation from a summary. Retain this
-		// context detail without changing the judgment or its score.
-		compactions, err := upstream.SessionMessageListWithResponse(ctx, agent, sessionID,
-			&gatewayapi.SessionMessageListParams{Limit: new("1"), Type: new("compaction")})
+		// Compaction replaces the judge's conversation with a summary; the
+		// result records that it happened without changing the score.
+		compacted := &gatewayapi.SessionMessageListParams{Limit: new("1"), Type: new("compaction")}
+		compactions, err := upstream.SessionMessageListWithResponse(ctx, agent, sessionID, compacted)
 		if err != nil {
 			return err
 		}
@@ -1148,8 +1156,8 @@ func (s *Service) judgeEvaluation(ctx context.Context, namespace string, evaluat
 			return fmt.Errorf("read judge compactions: HTTP %d", compactions.StatusCode())
 		}
 		execution.JudgeContextCompacted = new(len(compactions.JSON200.Data) > 0)
-		replies, err := upstream.SessionMessageListWithResponse(ctx, agent, sessionID,
-			&gatewayapi.SessionMessageListParams{Limit: new("1"), Order: new("desc"), Type: new("assistant")})
+		last := &gatewayapi.SessionMessageListParams{Limit: new("1"), Order: new("desc"), Type: new("assistant")}
+		replies, err := upstream.SessionMessageListWithResponse(ctx, agent, sessionID, last)
 		if err != nil {
 			return err
 		}

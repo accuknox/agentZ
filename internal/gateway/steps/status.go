@@ -267,7 +267,8 @@ func failure(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod) s
 		case agentzv1alpha1.StepTimedOutExitCode:
 			return timedOut
 		case 128 + int32(syscall.SIGKILL):
-			return fmt.Sprintf("%s; it ignored the stop signal and was killed %s later", timedOut, clock(agentzv1alpha1.StepStopGraceSeconds))
+			grace := clock(agentzv1alpha1.StepStopGraceSeconds)
+			return fmt.Sprintf("%s; it ignored the stop signal and was killed %s later", timedOut, grace)
 		}
 	}
 	switch pod.Status.Reason {

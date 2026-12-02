@@ -1,6 +1,6 @@
 "use client"
 
-import { useState } from "react"
+import { useState, type ReactNode } from "react"
 import { Brain, CircleAlert, User, Wrench } from "lucide-react"
 import type {
   EvaluationEvidenceReference,
@@ -35,18 +35,21 @@ type TranscriptStep = {
   message: SessionMessageInfo
   tool?: SessionMessageAssistantTool
   label: string
+  icon: ReactNode
   start: number
   end: number
   tokens: number
 }
 
+const pageSize = 25
+
 // Steps follow what the conversation shows: inputs, model calls, their tools
 // and compactions.
-const labels: Partial<Record<SessionMessageInfo["type"], string>> = {
-  user: "Input",
-  synthetic: "Synthetic input",
-  assistant: "Model call",
-  compaction: "Compaction",
+const kinds: Partial<Record<SessionMessageInfo["type"], { label: string; icon: ReactNode }>> = {
+  user: { label: "Input", icon: <User /> },
+  synthetic: { label: "Synthetic input", icon: <User /> },
+  assistant: { label: "Model call", icon: <Brain /> },
+  compaction: { label: "Compaction", icon: <User /> },
 }
 
 export function ExecutionTranscript({
@@ -64,14 +67,14 @@ export function ExecutionTranscript({
   if (!session) return <p className="p-6 text-sm text-muted-foreground">No transcript available.</p>
 
   const steps = session.messages.flatMap<TranscriptStep>((message) => {
-    const label = labels[message.type]
-    if (!label) return []
+    const kind = kinds[message.type]
+    if (!kind) return []
     const start = message.time.created
     const step = {
+      ...kind,
       id: message.id,
       key: message.id,
       message,
-      label,
       start,
       end: start,
       tokens: 0,
@@ -96,6 +99,7 @@ export function ExecutionTranscript({
                 message,
                 tool: item,
                 label: item.name,
+                icon: <Wrench />,
                 tokens: 0,
                 start: item.time.ran ?? item.time.created,
                 end: item.time.completed ?? end,
@@ -116,7 +120,7 @@ export function ExecutionTranscript({
     steps.find((step) => step.message.type === "assistant") ??
     steps[0]
   const index = selected ? steps.indexOf(selected) : 0
-  const page = Math.floor(index / 25)
+  const page = Math.floor(index / pageSize)
   const start = steps.reduce(
     (start, step) => Math.min(start, step.start),
     session.session.time.created
@@ -172,23 +176,23 @@ export function ExecutionTranscript({
       pagination={
         <TablePagination
           canGoPrevious={page > 0}
-          canGoNext={(page + 1) * 25 < steps.length}
-          goPrevious={() => setSelection({ ...selection, stepId: steps[(page - 1) * 25]?.id })}
-          goNext={() => setSelection({ ...selection, stepId: steps[(page + 1) * 25]?.id })}
+          canGoNext={(page + 1) * pageSize < steps.length}
+          goPrevious={() =>
+            setSelection({ ...selection, stepId: steps[(page - 1) * pageSize]?.id })
+          }
+          goNext={() => setSelection({ ...selection, stepId: steps[(page + 1) * pageSize]?.id })}
         />
       }
       navigation={
         steps.length ? (
           steps
-            .slice(page * 25, (page + 1) * 25)
+            .slice(page * pageSize, (page + 1) * pageSize)
             .map((step) => (
               <TraceInspectorRow
                 key={step.id}
                 id={step.id}
                 label={step.label}
-                icon={
-                  step.tool ? <Wrench /> : step.message.type === "assistant" ? <Brain /> : <User />
-                }
+                icon={step.icon}
                 selected={selected?.id === step.id}
                 onClick={() => setSelection({ ...selection, stepId: step.id })}
                 depth={0}

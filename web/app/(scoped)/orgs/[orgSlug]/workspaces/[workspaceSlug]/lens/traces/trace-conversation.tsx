@@ -31,6 +31,12 @@ export function TraceConversation({
   const [pageIndex, setPageIndex] = useState(0)
   const [selectedKey, setSelectedKey] = useState<string>()
   const promptLabel = trace.subject.kind === "app" ? "Request" : "User"
+  const assistantIcon =
+    trace.subject.kind === "agent" ? (
+      <AgentIcon name={trace.subject.name} workspaceId={workspaceId} />
+    ) : (
+      <Bot />
+    )
   const recording = useInfiniteQuery(
     infiniteQueryOptions({
       queryKey: ["trace-recording", workspaceId, trace.subject, trace.traceId],
@@ -56,8 +62,15 @@ export function TraceConversation({
   const pageKeys = new Set(pages[pageIndex]?.steps.map((step) => step.key))
   const items = steps.map((step) => {
     let label = "Assistant"
-    if (step.kind === "prompt") label = promptLabel
-    if (step.kind === "tool") label = step.span.tool_name || step.span.name
+    let icon = assistantIcon
+    if (step.kind === "prompt") {
+      label = promptLabel
+      icon = <MessageSquare />
+    }
+    if (step.kind === "tool") {
+      label = step.span.tool_name || step.span.name
+      icon = <Wrench />
+    }
     const durationMs = step.kind === "prompt" ? null : step.span.duration_ms
     const tokens =
       step.kind === "response" &&
@@ -72,6 +85,7 @@ export function TraceConversation({
     return {
       step,
       label,
+      icon,
       tokens,
       duration: durationMs === null ? undefined : formatDurationMs(durationMs),
       durationPercent:
@@ -118,17 +132,7 @@ export function TraceConversation({
             <TraceInspectorRow
               key={item.step.key}
               label={item.label}
-              icon={
-                item.step.kind === "prompt" ? (
-                  <MessageSquare />
-                ) : item.step.kind === "tool" ? (
-                  <Wrench />
-                ) : trace.subject.kind === "agent" ? (
-                  <AgentIcon name={trace.subject.name} workspaceId={workspaceId} />
-                ) : (
-                  <Bot />
-                )
-              }
+              icon={item.icon}
               selected={selected?.step.key === item.step.key}
               onClick={() => setSelectedKey(item.step.key)}
               depth={0}

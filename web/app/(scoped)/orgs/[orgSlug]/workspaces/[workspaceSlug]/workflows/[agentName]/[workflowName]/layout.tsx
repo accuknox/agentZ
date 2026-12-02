@@ -63,6 +63,7 @@ async function Header({ params }: Pick<Props, "params">) {
   if (result.error?.code === "not_found") return missingRoute()
   if (result.error) return <RequestError title="Could not load workflow" error={result.error} />
   const { workflow } = result
+  const title = workflow.title || workflow.workflow_name
   const workspacePath = `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`
   const root = workflowPath(workspacePath, agentName, workflowName)
   const canUse = agents.agents?.[0]?.capabilities.use ?? false
@@ -107,9 +108,7 @@ async function Header({ params }: Pick<Props, "params">) {
       </div>
       <div className="flex min-w-0 items-start justify-between gap-4">
         <div className="min-w-0">
-          <h1 className="truncate text-2xl font-semibold tracking-normal">
-            {workflow.title || workflow.workflow_name}
-          </h1>
+          <h1 className="truncate text-2xl font-semibold tracking-normal">{title}</h1>
           {workflow.summary ? (
             <p className="mt-1 line-clamp-2 max-w-3xl text-sm text-muted-foreground">
               {workflow.summary}
@@ -142,7 +141,7 @@ async function Header({ params }: Pick<Props, "params">) {
             disabled={!canUse}
           />
           <RunNow
-            title={workflow.title || workflow.workflow_name}
+            title={title}
             contract={{ inputs: workflow.inputs ?? {}, arbitrary_json: workflow.arbitrary_json }}
             disabled={!canUse}
             startWorkflowRunAction={startWorkflowRunAction.bind(

@@ -52,6 +52,11 @@ const columnLayout = {
   actions: { align: "end", minWidth: 64, width: 64 },
 } satisfies Record<string, AdminColumnLayout>
 
+type DeleteAPIKeyAction = (
+  state: DeleteAPIKeyFormState,
+  formData: FormData
+) => Promise<DeleteAPIKeyFormState>
+
 const keyHint = (key: UserAPIKey) => `${key.prefix || "key_"}...${key.id.slice(-6)}`
 
 export function APIKeysTable({
@@ -60,10 +65,7 @@ export function APIKeysTable({
   keys,
 }: {
   canDelete: boolean
-  deleteAPIKeyAction: (
-    state: DeleteAPIKeyFormState,
-    formData: FormData
-  ) => Promise<DeleteAPIKeyFormState>
+  deleteAPIKeyAction: DeleteAPIKeyAction
   keys: UserAPIKey[]
 }) {
   "use no memo"
@@ -171,12 +173,11 @@ function APIKeyTargets({ targets }: { targets: UserAPIKey["targets"] }) {
       .toSorted(([left], [right]) => left.localeCompare(right))
       .map(([agentName, workflowNames]) => `${agentName}: ${workflowNames.toSorted().join(", ")}`),
   ]
+  if (!details.length) return <EmptyValue />
   const summary =
     details.length <= 2
       ? details.join(", ")
       : `${details.slice(0, 2).join(", ")}, +${details.length - 2}`
-
-  if (!details.length) return <EmptyValue />
 
   return (
     <TooltipProvider>
@@ -210,10 +211,7 @@ function DeleteAPIKeyButton({
   deleteAPIKeyAction,
   keyID,
 }: {
-  deleteAPIKeyAction: (
-    state: DeleteAPIKeyFormState,
-    formData: FormData
-  ) => Promise<DeleteAPIKeyFormState>
+  deleteAPIKeyAction: DeleteAPIKeyAction
   keyID: string
 }) {
   const router = useRouter()

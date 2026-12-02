@@ -69,12 +69,7 @@ const apiKeyExpiryOptions = [
   value: CreateAPIKeyFormValues["expiresInDays"]
 }>
 
-export function CreateAPIKeyDialog({
-  agents,
-  createAPIKeyAction,
-  workflowsByAgent,
-  workspaceName,
-}: {
+type CreateAPIKeyDialogProps = {
   agents: Agent[]
   createAPIKeyAction: (
     state: CreateAPIKeyFormState,
@@ -82,7 +77,9 @@ export function CreateAPIKeyDialog({
   ) => Promise<CreateAPIKeyFormState>
   workflowsByAgent: WorkflowGroup[]
   workspaceName?: string
-}) {
+}
+
+export function CreateAPIKeyDialog(props: CreateAPIKeyDialogProps) {
   const open = useSearchParams().has("create")
   const [dialogKey, setDialogKey] = React.useState(0)
 
@@ -95,13 +92,7 @@ export function CreateAPIKeyDialog({
         window.history.replaceState(null, "", "/settings/api-keys")
       }}
     >
-      <CreateAPIKeyDialogContent
-        key={dialogKey}
-        agents={agents}
-        workflowsByAgent={workflowsByAgent}
-        createAPIKeyAction={createAPIKeyAction}
-        workspaceName={workspaceName}
-      />
+      <CreateAPIKeyDialogContent key={dialogKey} {...props} />
     </Dialog>
   )
 }
@@ -111,15 +102,7 @@ function CreateAPIKeyDialogContent({
   workflowsByAgent,
   createAPIKeyAction,
   workspaceName,
-}: {
-  agents: Agent[]
-  workflowsByAgent: WorkflowGroup[]
-  createAPIKeyAction: (
-    state: CreateAPIKeyFormState,
-    formData: FormData
-  ) => Promise<CreateAPIKeyFormState>
-  workspaceName?: string
-}) {
+}: CreateAPIKeyDialogProps) {
   const router = useRouter()
   const [state, action, pending] = React.useActionState(
     async (state: CreateAPIKeyFormState, formData: FormData) => {
@@ -144,9 +127,7 @@ function CreateAPIKeyDialogContent({
   const apiKeyType = useWatch({ control: form.control, name: "type" })
 
   React.useEffect(() => {
-    if (!state.key) {
-      return
-    }
+    if (!state.key) return
     React.startTransition(() => router.refresh())
   }, [router, state.key])
 
@@ -157,17 +138,17 @@ function CreateAPIKeyDialogContent({
     })(event)
   }
 
+  const inWorkspace = workspaceName ? ` in ${workspaceName}` : ""
+  let description = `Authorize OpenCode access to selected Agents${inWorkspace}.`
+  if (apiKeyType === "webhook")
+    description = `Authorize selected workflow webhook calls${inWorkspace}.`
+  if (state.key) description = "This secret is shown once. Store it now."
+
   return (
     <DialogContent className="sm:max-w-md">
       <DialogHeader>
         <DialogTitle>{state.key ? "Copy your API key" : "Create API key"}</DialogTitle>
-        <DialogDescription>
-          {state.key
-            ? "This secret is shown once. Store it now."
-            : apiKeyType === "webhook"
-              ? `Authorize selected workflow webhook calls${workspaceName ? ` in ${workspaceName}` : ""}.`
-              : `Authorize OpenCode access to selected Agents${workspaceName ? ` in ${workspaceName}` : ""}.`}
-        </DialogDescription>
+        <DialogDescription>{description}</DialogDescription>
       </DialogHeader>
       {state.key ? (
         <>
@@ -411,12 +392,13 @@ function WorkflowTargetInput({
   targets: WorkflowTarget[]
   workflowsByAgent: WorkflowGroup[]
 }) {
-  const triggerLabel =
-    targets.length === 0
-      ? "Select workflows"
-      : targets.length <= 2
-        ? targets.map(({ agentName, workflowName }) => `${agentName}/${workflowName}`).join(", ")
-        : `${targets.length} workflows selected`
+  let triggerLabel = `${targets.length} workflows selected`
+  if (targets.length <= 2) {
+    triggerLabel = targets
+      .map(({ agentName, workflowName }) => `${agentName}/${workflowName}`)
+      .join(", ")
+  }
+  if (targets.length === 0) triggerLabel = "Select workflows"
 
   return (
     <Popover>

@@ -61,6 +61,16 @@ async function Workflows({ params, searchParams }: Props) {
   if (result.error) return <RequestError title="Could not load workflows" error={result.error} />
   const appearances = new Map(agents.agents.map((agent) => [agent.name, agent.appearance]))
   const rows = result.workflows.filter((row) => !agent_name || row.agent_name === agent_name)
+  let empty = {
+    title: "No workflows yet",
+    description: "Ask an agent in chat to create a workflow.",
+  }
+  if (agent_name) {
+    empty = {
+      title: `${agent_name} has no workflows`,
+      description: "Ask this agent in chat to create one, or show all agents.",
+    }
+  }
 
   return (
     <>
@@ -140,18 +150,8 @@ async function Workflows({ params, searchParams }: Props) {
             )
           })}
         </WorkflowsTable>
-      ) : agent_name ? (
-        <AdministrationState
-          kind="empty"
-          title={`${agent_name} has no workflows`}
-          description="Ask this agent in chat to create one, or show all agents."
-        />
       ) : (
-        <AdministrationState
-          kind="empty"
-          title="No workflows yet"
-          description="Ask an agent in chat to create a workflow."
-        />
+        <AdministrationState kind="empty" {...empty} />
       )}
     </>
   )

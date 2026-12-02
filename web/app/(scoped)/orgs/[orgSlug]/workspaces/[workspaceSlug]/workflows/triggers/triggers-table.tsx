@@ -1,7 +1,6 @@
 "use client"
 
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
-
 import { LoadingButton } from "@/components/interior/loading-button"
 import * as React from "react"
 import type { Route } from "next"
@@ -54,13 +53,16 @@ import { Status, statuses } from "@/components/status"
 import { describeCron } from "@/lib/cron"
 import { cn } from "@/lib/utils"
 import type {
-  DeleteWorkflowScheduleFormState,
-  UpdateWorkflowScheduleFormState,
-  WorkflowInputContractResult,
-} from "@/data/types"
-import type { TriggerWorkflowRunActionState } from "@/data/workflow-run.actions"
-import type { suspendWorkflowScheduleAction } from "@/data/workflow-schedule.actions"
-import { ScheduleSheet } from "./schedule-sheet"
+  TriggerWorkflowRunActionState,
+  triggerWorkflowRunAction,
+} from "@/data/workflow-run.actions"
+import type {
+  deleteWorkflowScheduleFormAction,
+  getWorkflowInputContractAction,
+  suspendWorkflowScheduleAction,
+  updateWorkflowScheduleFormAction,
+} from "@/data/workflow-schedule.actions"
+import { ScheduleSheet, type ScopedAction } from "./schedule-sheet"
 import { useServerSorting } from "@/lib/use-token-pagination"
 import { workflowPath } from "@/lib/workflow-routes"
 
@@ -74,13 +76,17 @@ const layout = {
   actions: { minWidth: 64, width: 64 },
 } satisfies Record<string, AdminColumnLayout>
 
-type SuspendAction = (
-  agentName: string,
-  schedule: WorkflowSchedule,
-  suspend: boolean
-) => ReturnType<typeof suspendWorkflowScheduleAction>
+/** The schedule row actions, bound to the workspace. */
+type ScheduleActions = {
+  deleteWorkflowScheduleAction: ScopedAction<typeof deleteWorkflowScheduleFormAction>
+  getWorkflowInputContractAction: ScopedAction<typeof getWorkflowInputContractAction>
+  suspendWorkflowScheduleAction: ScopedAction<typeof suspendWorkflowScheduleAction>
+  triggerWorkflowRunAction: ScopedAction<typeof triggerWorkflowRunAction>
+  updateWorkflowScheduleAction: ScopedAction<typeof updateWorkflowScheduleFormAction>
+}
 
 export function ScheduleTriggersTable({
+  actions,
   agentName,
   basePath,
   workflows,
@@ -90,12 +96,8 @@ export function ScheduleTriggersTable({
   scoped,
   sortBy,
   sortOrder,
-  deleteWorkflowScheduleAction,
-  getWorkflowInputContractAction,
-  suspendWorkflowScheduleAction,
-  triggerWorkflowRunAction,
-  updateWorkflowScheduleAction,
 }: {
+  actions: ScheduleActions
   agentName: string
   basePath: string
   workflows: WorkflowSummary[]
@@ -106,28 +108,6 @@ export function ScheduleTriggersTable({
   scoped: boolean
   sortBy: WorkflowScheduleSortByQuery
   sortOrder: SortOrderQuery
-  suspendWorkflowScheduleAction: SuspendAction
-  deleteWorkflowScheduleAction: (
-    agentName: string,
-    state: DeleteWorkflowScheduleFormState,
-    formData: FormData
-  ) => Promise<DeleteWorkflowScheduleFormState>
-  getWorkflowInputContractAction: (
-    agentName: string,
-    workflowName: string
-  ) => Promise<WorkflowInputContractResult>
-  triggerWorkflowRunAction: (
-    agentName: string,
-    workflowName: string,
-    scheduleName: string,
-    state: TriggerWorkflowRunActionState,
-    formData: FormData
-  ) => Promise<TriggerWorkflowRunActionState>
-  updateWorkflowScheduleAction: (
-    agentName: string,
-    state: UpdateWorkflowScheduleFormState,
-    formData: FormData
-  ) => Promise<UpdateWorkflowScheduleFormState>
 }) {
   "use no memo"
 
@@ -161,37 +141,102 @@ export function ScheduleTriggersTable({
         showSuspended({ name: schedule.name, suspend })
         const failure = suspend ? "Could not pause schedule" : "Could not resume schedule"
         try {
-          const { error } = await suspendWorkflowScheduleAction(agentName, schedule, suspend)
+          const { error } = await actions.suspendWorkflowScheduleAction(
+            agentName,
+            schedule,
+            suspend
+          )
           if (error) toast.error(failure, { description: error.message })
         } catch {
           toast.error(failure, { description: "Check your connection and try again." })
         }
       }),
-    [agentName, showSuspended, suspendWorkflowScheduleAction]
+    [actions, agentName, showSuspended]
   )
 
   const columns = React.useMemo<ColumnDef<AdminTableFeatures, WorkflowSchedule>[]>(
-    () =>
-      createColumns(
-        agentName,
-        scoped,
-        workflows,
-        toggleSuspend,
-        deleteWorkflowScheduleAction,
-        getWorkflowInputContractAction,
-        triggerWorkflowRunAction,
-        updateWorkflowScheduleAction
-      ),
-    [
-      agentName,
-      deleteWorkflowScheduleAction,
-      getWorkflowInputContractAction,
-      scoped,
-      toggleSuspend,
-      triggerWorkflowRunAction,
-      updateWorkflowScheduleAction,
-      workflows,
-    ]
+    () => [
+      {
+        accessorKey: "name",
+        enableSorting: true,
+        header: "Name",
+        cell: ({ row: { original } }) => (
+          <span className="flex min-w-0 flex-col">
+            <span className="flex min-w-0 items-center gap-2">
+              <span className="truncate font-medium">{original.name}</span>
+              {original.suspend ? (
+                <Status
+                  {...statuses.schedule.paused}
+                  className="font-normal text-muted-foreground"
+                />
+              ) : null}
+            </span>
+            <span
+              className={cn("truncate text-xs text-muted-foreground", whileHidden(layout.schedule))}
+            >
+              {describeCron(original.schedule, original.time_zone ?? "UTC") || original.schedule}
+              {original.next_run_at ? (
+                <>
+                  {" · "}
+                  <RelativeDateTime value={original.next_run_at} />
+                </>
+              ) : null}
+            </span>
+            {scoped ? null : (
+              <span
+                className={cn(
+                  "truncate font-mono text-xs text-muted-foreground",
+                  whileHidden(layout.workflow_name)
+                )}
+              >
+                {original.workflow_name}
+              </span>
+            )}
+          </span>
+        ),
+      },
+      {
+        accessorKey: "workflow_name",
+        enableSorting: true,
+        header: "Workflow",
+        cell: ({ row }) => <span className="font-mono text-sm">{row.original.workflow_name}</span>,
+      },
+      {
+        accessorKey: "schedule",
+        enableSorting: true,
+        header: "Schedule",
+        cell: ({ row }) => <ScheduleDescription {...row.original} />,
+      },
+      {
+        accessorKey: "next_run_at",
+        header: "Next run",
+        cell: ({ row }) =>
+          row.original.next_run_at ? (
+            <RelativeDateTime value={row.original.next_run_at} className="text-foreground" />
+          ) : (
+            <span className="text-muted-foreground">—</span>
+          ),
+      },
+      {
+        accessorKey: "created_at",
+        enableSorting: true,
+        header: "Age",
+        cell: ({ row }) => <RelativeDateTime value={row.original.created_at} />,
+      },
+      {
+        id: "actions",
+        cell: ({ row }) => (
+          <ScheduleRowActions
+            actions={actions}
+            agentName={agentName}
+            workflows={workflows}
+            item={row.original}
+            toggleSuspend={toggleSuspend}
+          />
+        ),
+      },
+    ],
+    [actions, agentName, scoped, toggleSuspend, workflows]
   )
 
   const table = useTable({
@@ -224,116 +269,6 @@ export function ScheduleTriggersTable({
   )
 }
 
-function createColumns(
-  agentName: string,
-  scoped: boolean,
-  workflows: WorkflowSummary[],
-  toggleSuspend: (schedule: WorkflowSchedule) => void,
-  deleteWorkflowScheduleAction: (
-    agentName: string,
-    state: DeleteWorkflowScheduleFormState,
-    formData: FormData
-  ) => Promise<DeleteWorkflowScheduleFormState>,
-  getWorkflowInputContractAction: (
-    agentName: string,
-    workflowName: string
-  ) => Promise<WorkflowInputContractResult>,
-  triggerWorkflowRunAction: (
-    agentName: string,
-    workflowName: string,
-    scheduleName: string,
-    state: TriggerWorkflowRunActionState,
-    formData: FormData
-  ) => Promise<TriggerWorkflowRunActionState>,
-  updateWorkflowScheduleAction: (
-    agentName: string,
-    state: UpdateWorkflowScheduleFormState,
-    formData: FormData
-  ) => Promise<UpdateWorkflowScheduleFormState>
-): ColumnDef<AdminTableFeatures, WorkflowSchedule>[] {
-  return [
-    {
-      accessorKey: "name",
-      enableSorting: true,
-      header: "Name",
-      cell: ({ row: { original } }) => (
-        <span className="flex min-w-0 flex-col">
-          <span className="flex min-w-0 items-center gap-2">
-            <span className="truncate font-medium">{original.name}</span>
-            {original.suspend ? (
-              <Status {...statuses.schedule.paused} className="font-normal text-muted-foreground" />
-            ) : null}
-          </span>
-          <span
-            className={cn("truncate text-xs text-muted-foreground", whileHidden(layout.schedule))}
-          >
-            {describeCron(original.schedule, original.time_zone ?? "UTC") || original.schedule}
-            {original.next_run_at ? (
-              <>
-                {" · "}
-                <RelativeDateTime value={original.next_run_at} />
-              </>
-            ) : null}
-          </span>
-          {scoped ? null : (
-            <span
-              className={cn(
-                "truncate font-mono text-xs text-muted-foreground",
-                whileHidden(layout.workflow_name)
-              )}
-            >
-              {original.workflow_name}
-            </span>
-          )}
-        </span>
-      ),
-    },
-    {
-      accessorKey: "workflow_name",
-      enableSorting: true,
-      header: "Workflow",
-      cell: ({ row }) => <span className="font-mono text-sm">{row.original.workflow_name}</span>,
-    },
-    {
-      accessorKey: "schedule",
-      enableSorting: true,
-      header: "Schedule",
-      cell: ({ row }) => <ScheduleDescription {...row.original} />,
-    },
-    {
-      accessorKey: "next_run_at",
-      header: "Next run",
-      cell: ({ row }) =>
-        row.original.next_run_at ? (
-          <RelativeDateTime value={row.original.next_run_at} className="text-foreground" />
-        ) : (
-          <span className="text-muted-foreground">—</span>
-        ),
-    },
-    {
-      accessorKey: "created_at",
-      enableSorting: true,
-      header: "Age",
-      cell: ({ row }) => <RelativeDateTime value={row.original.created_at} />,
-    },
-    {
-      id: "actions",
-      cell: ({ row }) => (
-        <ScheduleActions
-          agentName={agentName}
-          workflows={workflows}
-          item={row.original}
-          toggleSuspend={toggleSuspend}
-          deleteWorkflowScheduleAction={deleteWorkflowScheduleAction}
-          getWorkflowInputContractAction={getWorkflowInputContractAction}
-          triggerWorkflowRunAction={triggerWorkflowRunAction}
-          updateWorkflowScheduleAction={updateWorkflowScheduleAction}
-        />
-      ),
-    },
-  ]
-}
-
 function ScheduleDescription({ schedule, time_zone, suspend }: WorkflowSchedule) {
   const description = describeCron(schedule, time_zone ?? "UTC")
   if (!description) return <span className="font-mono text-sm">{schedule}</span>
@@ -345,41 +280,18 @@ function ScheduleDescription({ schedule, time_zone, suspend }: WorkflowSchedule)
   )
 }
 
-function ScheduleActions({
+function ScheduleRowActions({
+  actions,
   agentName,
   workflows,
   item,
   toggleSuspend,
-  deleteWorkflowScheduleAction,
-  getWorkflowInputContractAction,
-  triggerWorkflowRunAction,
-  updateWorkflowScheduleAction,
 }: {
+  actions: ScheduleActions
   agentName: string
   workflows: WorkflowSummary[]
   item: WorkflowSchedule
   toggleSuspend: (schedule: WorkflowSchedule) => void
-  deleteWorkflowScheduleAction: (
-    agentName: string,
-    state: DeleteWorkflowScheduleFormState,
-    formData: FormData
-  ) => Promise<DeleteWorkflowScheduleFormState>
-  getWorkflowInputContractAction: (
-    agentName: string,
-    workflowName: string
-  ) => Promise<WorkflowInputContractResult>
-  triggerWorkflowRunAction: (
-    agentName: string,
-    workflowName: string,
-    scheduleName: string,
-    state: TriggerWorkflowRunActionState,
-    formData: FormData
-  ) => Promise<TriggerWorkflowRunActionState>
-  updateWorkflowScheduleAction: (
-    agentName: string,
-    state: UpdateWorkflowScheduleFormState,
-    formData: FormData
-  ) => Promise<UpdateWorkflowScheduleFormState>
 }) {
   const [editOpen, setEditOpen] = React.useState(false)
   const [runOpen, setRunOpen] = React.useState(false)
@@ -435,11 +347,10 @@ function ScheduleActions({
       </DropdownMenu>
       <ScheduleSheet
         agentName={agentName}
-        mode="update"
         workflows={workflows}
         scheduleItem={item}
-        putWorkflowScheduleAction={updateWorkflowScheduleAction}
-        getWorkflowInputContractAction={getWorkflowInputContractAction}
+        saveWorkflowScheduleAction={actions.updateWorkflowScheduleAction}
+        getWorkflowInputContractAction={actions.getWorkflowInputContractAction}
         open={editOpen}
         onOpenChangeAction={setEditOpen}
       />
@@ -448,12 +359,12 @@ function ScheduleActions({
         item={item}
         open={runOpen}
         setOpen={setRunOpen}
-        triggerWorkflowRunAction={triggerWorkflowRunAction}
+        triggerWorkflowRunAction={actions.triggerWorkflowRunAction}
       />
       <DeleteScheduleDialog
         agentName={agentName}
         item={item}
-        deleteWorkflowScheduleAction={deleteWorkflowScheduleAction}
+        deleteWorkflowScheduleAction={actions.deleteWorkflowScheduleAction}
         open={deleteOpen}
         setOpen={setDeleteOpen}
       />
@@ -472,13 +383,7 @@ function RunScheduleDialog({
   item: WorkflowSchedule
   open: boolean
   setOpen: React.Dispatch<React.SetStateAction<boolean>>
-  triggerWorkflowRunAction: (
-    agentName: string,
-    workflowName: string,
-    scheduleName: string,
-    state: TriggerWorkflowRunActionState,
-    formData: FormData
-  ) => Promise<TriggerWorkflowRunActionState>
+  triggerWorkflowRunAction: ScheduleActions["triggerWorkflowRunAction"]
 }) {
   const router = useRouter()
   const [state, action, pending] = React.useActionState(
@@ -505,7 +410,7 @@ function RunScheduleDialog({
         <DialogHeader>
           <DialogTitle>Run {item.name} now?</DialogTitle>
           <DialogDescription>
-            We will start this schedule now with its saved configuration.
+            Start a run now with the saved schedule configuration.
           </DialogDescription>
         </DialogHeader>
         {state.error ? (
@@ -543,11 +448,7 @@ function DeleteScheduleDialog({
 }: {
   agentName: string
   item: WorkflowSchedule
-  deleteWorkflowScheduleAction: (
-    agentName: string,
-    state: DeleteWorkflowScheduleFormState,
-    formData: FormData
-  ) => Promise<DeleteWorkflowScheduleFormState>
+  deleteWorkflowScheduleAction: ScheduleActions["deleteWorkflowScheduleAction"]
   open: boolean
   setOpen: React.Dispatch<React.SetStateAction<boolean>>
 }) {

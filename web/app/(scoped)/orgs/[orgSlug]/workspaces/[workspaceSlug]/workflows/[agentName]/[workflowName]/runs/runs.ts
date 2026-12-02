@@ -83,8 +83,11 @@ export function currentRuns(
     const listed = byName.get(name)
     // A finished run never changes, so it outranks a stream that has not caught up.
     const latest = listed && !active(listed) ? listed : run
-    if (deleted || !page.matches(latest)) byName.delete(name)
-    else if (listed || page.admits(latest)) byName.set(name, latest)
+    if (deleted || !page.matches(latest)) {
+      byName.delete(name)
+      continue
+    }
+    if (listed || page.admits(latest)) byName.set(name, latest)
   }
   return [...byName.values()].sort(newestFirst).slice(0, page.size)
 }

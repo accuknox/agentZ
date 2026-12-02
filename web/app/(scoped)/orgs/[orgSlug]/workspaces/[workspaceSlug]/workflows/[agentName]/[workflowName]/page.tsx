@@ -135,7 +135,7 @@ function InputRules({ input }: { input: WorkflowInputSchema }) {
   )
   const length = inequality("length", input.minLength, "≤", input.maxLength, "≤")
   const rules = [
-    input.enum ? null : input.default === undefined ? null : (
+    input.enum || input.default === undefined ? null : (
       <span key="default" className="flex items-center gap-1.5">
         Default <code className={token}>{String(input.default)}</code>
       </span>

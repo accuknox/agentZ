@@ -84,18 +84,20 @@ export async function TriggerList({
   return (
     <ScheduleTriggersTable
       key={agentName}
+      actions={{
+        deleteWorkflowScheduleAction: deleteWorkflowScheduleFormAction.bind(null, actionScope),
+        getWorkflowInputContractAction: getWorkflowInputContractAction.bind(null, actionScope),
+        suspendWorkflowScheduleAction: suspendWorkflowScheduleAction.bind(null, actionScope),
+        triggerWorkflowRunAction: triggerWorkflowRunAction.bind(null, actionScope),
+        updateWorkflowScheduleAction: updateWorkflowScheduleFormAction.bind(null, actionScope),
+      }}
       agentName={agentName}
       basePath={basePath}
-      deleteWorkflowScheduleAction={deleteWorkflowScheduleFormAction.bind(null, actionScope)}
-      getWorkflowInputContractAction={getWorkflowInputContractAction.bind(null, actionScope)}
       hasNextPage={schedules.hasNextPage}
       nextPageToken={schedules.nextPageToken}
       scoped={workflowName !== undefined}
       sortBy={sortBy}
       sortOrder={sortOrder}
-      suspendWorkflowScheduleAction={suspendWorkflowScheduleAction.bind(null, actionScope)}
-      triggerWorkflowRunAction={triggerWorkflowRunAction.bind(null, actionScope)}
-      updateWorkflowScheduleAction={updateWorkflowScheduleFormAction.bind(null, actionScope)}
       workflowSchedules={schedules.workflowSchedules}
       workflows={workflows}
     />

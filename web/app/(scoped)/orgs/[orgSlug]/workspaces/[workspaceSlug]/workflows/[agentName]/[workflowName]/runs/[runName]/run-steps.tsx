@@ -71,7 +71,7 @@ type SpineProps = {
 export function StageSpine({ stages, ...props }: SpineProps & { stages: StageView[] }) {
   const [toggled, setToggled] = React.useState<Record<string, boolean>>({})
   return (
-    <ol className="relative px-2 py-3 md:px-4" data-testid="stages">
+    <ol className="relative px-2 py-3 md:px-4">
       {stages.map((stage) => (
         <Stage
           key={stage.node.name}
@@ -120,7 +120,6 @@ function Stage({
   return (
     <li
       className="group/stage relative before:absolute before:top-0 before:bottom-0 before:left-[1.05rem] before:w-px before:bg-border first:before:top-4 last:before:bottom-auto last:before:h-4"
-      data-stage={stage.node.name}
       data-selected={selected || undefined}
     >
       <div
@@ -193,7 +192,7 @@ function Stage({
                 <Batch key={batch.batch.id} {...props} batch={batch} />
               ))}
               {planning ? (
-                <p className="py-1 text-sm" data-testid="planning">
+                <p className="py-1 text-sm">
                   <Shimmer>Planning next batch…</Shimmer>
                 </p>
               ) : null}
@@ -296,7 +295,7 @@ function Batch({
   )
 
   return (
-    <section className={cn(entering.has(batch.batch.id) && entrance)} data-batch={batch.batch.id}>
+    <section className={cn(entering.has(batch.batch.id) && entrance)}>
       <div className="flex min-h-7 items-center gap-2 pb-1 text-xs">
         <span className="shrink-0 font-medium text-muted-foreground">Batch {batch.number}</span>
         <span className="min-w-0 truncate text-foreground/80" title={batch.batch.rationale}>
@@ -366,7 +365,7 @@ function CancelBatch({
           {canceling ? "Canceling…" : "Cancel batch"}
         </Button>
       </PopoverTrigger>
-      <PopoverContent align="end" className="w-72 text-sm" data-testid="cancel-batch">
+      <PopoverContent align="end" className="w-72 text-sm">
         <p className="text-pretty">
           Stop {stopping} {total === 1 ? "step" : "steps"}? Finished steps keep their results.
         </p>
@@ -417,7 +416,6 @@ function GroupLine({
       aria-expanded={open}
       onClick={onToggle}
       className={cn(rowGrid, "w-full text-left hover:bg-muted/40", entering && entrance)}
-      data-group={row.id}
     >
       <ChevronRightIcon
         className={cn("size-3.5 text-muted-foreground transition-transform", open && "rotate-90")}
@@ -527,7 +525,6 @@ function LineageLink({
     <button
       type="button"
       className="inline-flex min-w-0 items-center gap-1 overflow-hidden text-xs whitespace-nowrap text-muted-foreground underline-offset-2 hover:text-foreground hover:underline [&_svg]:shrink-0"
-      data-lineage={step}
       onClick={(event) => {
         event.stopPropagation()
         onSelect(step)

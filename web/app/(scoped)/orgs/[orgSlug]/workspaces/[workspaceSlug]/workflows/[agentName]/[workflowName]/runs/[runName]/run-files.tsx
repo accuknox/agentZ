@@ -78,7 +78,7 @@ function FileRow({
 }) {
   const Icon = output.type === "directory" ? FolderArchiveIcon : FileIcon
   return (
-    <li className="flex min-h-10 items-center gap-2.5 py-1.5" data-file={output.name}>
+    <li className="flex min-h-10 items-center gap-2.5 py-1.5">
       <Icon aria-hidden className="size-4 shrink-0 text-muted-foreground" />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="truncate font-mono text-[13px]">{output.name}</span>
@@ -127,7 +127,7 @@ export function RunFiles({ run, view }: { run: FileRun; view: RunView }) {
   return (
     <Popover>
       <PopoverTrigger asChild>
-        <Button size="sm" variant="ghost" data-testid="run-files">
+        <Button size="sm" variant="ghost">
           <FilesIcon /> Files
           <span className="text-muted-foreground tabular-nums">{files.length}</span>
         </Button>
@@ -157,14 +157,15 @@ function Note({ children }: { children: React.ReactNode }) {
 }
 
 function Unavailable({ step, error, file }: { step: RunStep; error: unknown; file: string }) {
-  if (error instanceof FileError && error.missing)
+  if (error instanceof FileError && error.missing) {
+    if (step.status === "Succeeded") return <Note>This step stored no {file}.</Note>
+    const outcome = step.status === "Canceled" ? "was canceled" : "failed"
     return (
       <Note>
-        {step.status === "Succeeded"
-          ? `This step stored no ${file}.`
-          : `No ${file} was stored: the step ${step.status === "Canceled" ? "was canceled" : "failed"} before writing one.`}
+        No {file} was stored: the step {outcome} before writing one.
       </Note>
     )
+  }
   return (
     <p className="text-sm text-destructive">
       Could not load the {file}
@@ -173,26 +174,25 @@ function Unavailable({ step, error, file }: { step: RunStep; error: unknown; fil
   )
 }
 
-// A finished step's transcript never changes.
-function transcriptQueryOptions(run: FileRun, step: RunStep) {
-  return queryOptions({
-    queryKey: ["stepTranscript", run, step.id],
-    queryFn: async ({ signal }) => {
-      const url = await fileURL(run, { step_id: step.id, output: transcriptOutput }, signal)
-      const response = await fetch(url, { signal })
-      if (!response.ok) throw new FileError(`the bucket answered ${response.status}`)
-      const { messages } = sessionExportSchema.parse(await response.json())
-      return projectTimeline({ messages, isBusy: false, showWork: true, showSynthetic: true }).rows
-    },
-    enabled: finished(step),
-    retry: (count, error) => !(error instanceof FileError) && count < 2,
-    staleTime: Infinity,
-  })
-}
-
 /** StepTranscript renders a sub-agent step's stored session. */
 export function StepTranscript({ run, step }: { run: FileRun; step: RunStep }) {
-  const transcript = useQuery(transcriptQueryOptions(run, step))
+  const transcript = useQuery(
+    queryOptions({
+      queryKey: ["stepTranscript", run, step.id],
+      queryFn: async ({ signal }) => {
+        const url = await fileURL(run, { step_id: step.id, output: transcriptOutput }, signal)
+        const response = await fetch(url, { signal })
+        if (!response.ok) throw new FileError(`the bucket answered ${response.status}`)
+        const { messages } = sessionExportSchema.parse(await response.json())
+        return projectTimeline({ messages, isBusy: false, showWork: true, showSynthetic: true })
+          .rows
+      },
+      enabled: finished(step),
+      retry: (count, error) => !(error instanceof FileError) && count < 2,
+      // A finished step's transcript never changes.
+      staleTime: Infinity,
+    })
+  )
   if (!finished(step)) return <Note>The transcript is stored when the sub-agent finishes.</Note>
   if (transcript.isPending) return <Loading>Loading transcript…</Loading>
   if (transcript.isError)
@@ -253,17 +253,13 @@ export function StepLog({ run, step }: { run: FileRun; step: RunStep }) {
   if (!ready) return <Note>The log is stored when the step finishes.</Note>
   if (log?.error) return <Unavailable step={step} error={log.error} file="log" />
   if (!log) return <Loading>Loading log…</Loading>
+  let notice = log.done && !log.text ? "The log is empty." : null
+  if (log.trimmed) notice = `Showing the last ${maxLogLength >> 10} KB`
   return (
-    <div className="flex min-w-0 flex-col gap-2" data-testid="step-log">
+    <div className="flex min-w-0 flex-col gap-2">
       <div className="flex min-h-7 items-center gap-2 text-xs text-muted-foreground">
         {log.done ? null : <Spinner className="size-3" />}
-        <span className="flex-1">
-          {log.trimmed
-            ? `Showing the last ${maxLogLength >> 10} KB`
-            : log.done && !log.text
-              ? "The log is empty."
-              : null}
-        </span>
+        <span className="flex-1">{notice}</span>
         <Button
           size="xs"
           variant="ghost"

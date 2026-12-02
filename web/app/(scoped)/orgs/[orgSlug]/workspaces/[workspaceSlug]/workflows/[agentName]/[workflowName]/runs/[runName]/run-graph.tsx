@@ -60,6 +60,7 @@ const rankGap = { plain: 96, labelled: 176 }
 
 const nodeTypes = { step: StepCard, stage: StageCard, batch: BatchLabel } satisfies NodeTypes
 const edgeTypes = { stage: GraphEdge } satisfies EdgeTypes
+const fit = { minZoom: 0.6, maxZoom: 1, padding: "4.5%" } as const
 
 function stepColumns({ rows }: BatchView) {
   const steps = rows.flatMap((row) => (row.type === "step" ? [row.step] : row.steps))
@@ -282,7 +283,7 @@ export default function RunGraph({
           .map((stage) => `stage:${stage.node.name}`)
   ).join(" ")
   return (
-    <div className="h-full min-h-[32rem]" data-testid="run-graph">
+    <div className="h-full min-h-[32rem]">
       <Canvas
         nodes={nodes}
         edges={edges}
@@ -294,12 +295,7 @@ export default function RunGraph({
         onlyRenderVisibleElements
         minZoom={0.1}
         maxZoom={1.5}
-        fitViewOptions={{
-          nodes: focus ? [{ id: focus }] : undefined,
-          minZoom: 0.6,
-          maxZoom: 1,
-          padding: "4.5%",
-        }}
+        fitViewOptions={{ ...fit, nodes: focus ? [{ id: focus }] : undefined }}
         defaultEdgeOptions={{ style: { stroke: "var(--muted-foreground)", strokeOpacity: 0.5 } }}
         onNodeClick={(_, node) => {
           if (node.type === "step") onSelectStep(node.id)
@@ -330,11 +326,9 @@ function FollowFrontier({ frontier }: { frontier: string }) {
   React.useEffect(() => {
     const frame = requestAnimationFrame(() => {
       void flow.fitView({
+        ...fit,
         nodes: frontier ? frontier.split(" ").map((id) => ({ id })) : undefined,
         duration: reduced ? 0 : 200,
-        minZoom: 0.6,
-        maxZoom: 1,
-        padding: "4.5%",
       })
     })
     return () => cancelAnimationFrame(frame)

@@ -148,10 +148,7 @@ export function RunDetail({
         files={<RunFiles run={files} view={view} />}
       />
       <div className="flex min-h-0 flex-1">
-        <main
-          className={cn("flex min-w-0 flex-1 flex-col", covered && "hidden")}
-          data-testid="run-body"
-        >
+        <main className={cn("flex min-w-0 flex-1 flex-col", covered && "hidden")}>
           <Tabs
             value={graph ? "graph" : "steps"}
             onValueChange={(value) =>
@@ -251,7 +248,7 @@ function RunHeader({
     <header className="flex flex-col gap-2 border-b px-4 py-3 md:px-6">
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <h2 className="min-w-0 truncate font-mono text-base font-semibold">{run.name}</h2>
-        <span className="inline-flex items-center gap-1.5 text-sm" data-testid="run-status">
+        <span className="inline-flex items-center gap-1.5 text-sm">
           <Status {...statuses.run[run.status]} className="text-sm" />
           {shownDetail ? (
             <span
@@ -321,7 +318,7 @@ function RunHeader({
           </dd>
         </div>
         {run.canceled_by ? (
-          <div data-testid="run-canceled-by">
+          <div>
             <dt>Canceled by</dt>
             <dd className="flex min-w-0 items-center gap-1.5">
               <UserAvatar {...run.canceled_by} className="size-5" />
@@ -332,7 +329,7 @@ function RunHeader({
             </dd>
           </div>
         ) : null}
-        <div data-testid="run-stages">
+        <div>
           <dt>Stages</dt>
           <dd className="tabular-nums">
             <ValueFlash value={stagesIn("Succeeded") + stagesIn("Skipped")} />/{stages.length}
@@ -341,7 +338,7 @@ function RunHeader({
           </dd>
         </div>
         {steps ? (
-          <div data-testid="run-steps" title="Each step counts once, by its latest attempt">
+          <div title="Each step counts once, by its latest attempt">
             <dt>Steps</dt>
             <dd className="tabular-nums">
               <ValueFlash value={counts.Succeeded} />/{steps}
@@ -352,7 +349,7 @@ function RunHeader({
           </div>
         ) : null}
         {tokens ? (
-          <div data-testid="run-tokens">
+          <div>
             <dt>Tokens</dt>
             <dd className="tabular-nums" title={tokens.toLocaleString()}>
               <ValueFlash value={tokens}>{formatCompactNumber(tokens)}</ValueFlash>
@@ -373,7 +370,6 @@ function RunHeader({
               run.reason !== "Canceled" &&
               "border-l-2 border-destructive pl-3 text-destructive"
           )}
-          data-testid="run-message"
         >
           {run.message}
         </p>
@@ -396,7 +392,7 @@ function Inputs({ inputs }: Pick<WorkflowRunDetail, "inputs">) {
   if (inputs === null) return null
   const compact = JSON.stringify(inputs)
   return (
-    <details className="group text-xs" data-testid="run-inputs">
+    <details className="group text-xs">
       <summary className="flex cursor-pointer list-none items-center gap-1.5 text-muted-foreground [&::-webkit-details-marker]:hidden">
         <ChevronRightIcon className="size-3.5 shrink-0 transition-transform group-open:rotate-90" />
         Inputs
@@ -413,11 +409,7 @@ function Inputs({ inputs }: Pick<WorkflowRunDetail, "inputs">) {
 
 function LiveIndicator({ reconnecting }: { reconnecting: boolean }) {
   return (
-    <span
-      className="inline-flex items-center gap-1.5 text-xs text-muted-foreground"
-      data-testid="live"
-      role="status"
-    >
+    <span className="inline-flex items-center gap-1.5 text-xs text-muted-foreground" role="status">
       <span
         aria-hidden
         className={cn(
@@ -464,14 +456,15 @@ function Inspector({
   ) : (
     <span className="truncate font-mono">{stage?.node.name}</span>
   )
-  const status = step ? (
-    <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
-      <Status {...statuses.step[step.status]} />
-      <span className="truncate">· {step.node_name}</span>
-    </span>
-  ) : stage ? (
-    <Status {...stageStatus(stage)} />
-  ) : null
+  let status = stage ? <Status {...stageStatus(stage)} /> : null
+  if (step) {
+    status = (
+      <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground">
+        <Status {...statuses.step[step.status]} />
+        <span className="truncate">· {step.node_name}</span>
+      </span>
+    )
+  }
 
   if (mobile) {
     return (
@@ -481,11 +474,7 @@ function Inspector({
           if (!open) onClose()
         }}
       >
-        <SheetContent
-          side="bottom"
-          className="gap-0 p-0 data-[side=bottom]:h-svh"
-          data-testid="inspector"
-        >
+        <SheetContent side="bottom" className="gap-0 p-0 data-[side=bottom]:h-svh">
           {stage ? (
             <>
               <SheetHeader>
@@ -513,7 +502,6 @@ function Inspector({
           animate={{ opacity: 1, x: 0 }}
           exit={reduced ? { opacity: 0, transition: { duration: 0 } } : { opacity: 0, x: 12 }}
           transition={{ duration: reduced ? 0 : 0.16, ease: "easeOut" }}
-          data-testid="inspector"
         >
           <div className="flex items-start gap-2 border-b px-4 py-3">
             <div className="flex min-w-0 flex-1 flex-col gap-1">
@@ -558,6 +546,23 @@ function InspectorTabs({
   onSelectStep,
 }: InspectorProps) {
   const tabs = step ? stepTabs[step.kind] : stageTabs
+  let content = stage ? <StageTabs stage={stage} /> : null
+  if (step) {
+    content = (
+      <>
+        <StepOverview view={view} step={step} onSelectStep={onSelectStep} />
+        <TabsContent value="transcript" className={panel}>
+          <StepTranscript run={files} step={step} />
+        </TabsContent>
+        <TabsContent value="logs" className={panel}>
+          <StepLog run={files} step={step} />
+        </TabsContent>
+        <TabsContent value="files" className={panel}>
+          <StepFiles run={files} step={step} />
+        </TabsContent>
+      </>
+    )
+  }
   return (
     <Tabs
       value={tabs.find((name) => name === tab) ?? "overview"}
@@ -571,22 +576,7 @@ function InspectorTabs({
           </TabsTrigger>
         ))}
       </TabsList>
-      {step ? (
-        <>
-          <StepOverview view={view} step={step} onSelectStep={onSelectStep} />
-          <TabsContent value="transcript" className={panel}>
-            <StepTranscript run={files} step={step} />
-          </TabsContent>
-          <TabsContent value="logs" className={panel}>
-            <StepLog run={files} step={step} />
-          </TabsContent>
-          <TabsContent value="files" className={panel}>
-            <StepFiles run={files} step={step} />
-          </TabsContent>
-        </>
-      ) : stage ? (
-        <StageTabs stage={stage} />
-      ) : null}
+      {content}
     </Tabs>
   )
 }
@@ -605,7 +595,7 @@ const time = (value?: string) =>
 const span = (from?: string, to?: number) =>
   from && to ? formatDurationSeconds(elapsedSeconds(to - Date.parse(from))) : "—"
 
-const instant = (time?: string) => (time ? Date.parse(time) : undefined)
+const instant = (value?: string) => (value ? Date.parse(value) : undefined)
 
 const definitions =
   "grid grid-cols-[6.5rem_1fr] gap-x-3 gap-y-1.5 text-xs [&_dt]:text-muted-foreground"
@@ -628,21 +618,21 @@ function StepOverview({
   const supersededBy = view.supersededBy.get(step.id)
   // While a step waits or runs, its open span counts up on the shared clock.
   const now = useNow(step.status === "Queued" || step.status === "Running") || undefined
-  const link = (id: string, label: string) => (
-    <button
-      key={id}
-      type="button"
-      className="inline-flex items-center gap-1.5 text-left text-xs hover:underline"
-      data-lineage={id}
-      onClick={() => onSelectStep(id)}
-    >
-      <RotateCcwIcon className="size-3 shrink-0" />
-      {label} <span className="font-mono">{view.steps.get(id)?.name ?? id}</span>
-      {batchOf(id) ? (
-        <span className="text-muted-foreground">in batch {batchOf(id)?.number}</span>
-      ) : null}
-    </button>
-  )
+  const link = (id: string, label: string) => {
+    const linked = batchOf(id)
+    return (
+      <button
+        key={id}
+        type="button"
+        className="inline-flex items-center gap-1.5 text-left text-xs hover:underline"
+        onClick={() => onSelectStep(id)}
+      >
+        <RotateCcwIcon className="size-3 shrink-0" />
+        {label} <span className="font-mono">{view.steps.get(id)?.name ?? id}</span>
+        {linked ? <span className="text-muted-foreground">in batch {linked.number}</span> : null}
+      </button>
+    )
+  }
 
   return (
     <TabsContent value="overview" className={panel}>
@@ -657,7 +647,7 @@ function StepOverview({
         </p>
       ) : null}
       {step.retry_of || step.retried_by?.length || supersededBy ? (
-        <div className="flex flex-col items-start gap-1" data-testid="lineage">
+        <div className="flex flex-col items-start gap-1">
           {step.retry_of ? link(step.retry_of, "Redo of") : null}
           {step.retried_by?.map((id) => link(id, "Redone by"))}
           {supersededBy && !step.retried_by?.includes(supersededBy)

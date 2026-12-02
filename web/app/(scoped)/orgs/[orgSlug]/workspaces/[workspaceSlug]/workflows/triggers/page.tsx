@@ -52,9 +52,7 @@ async function WorkspaceTriggers({
   const workspace = await getWorkspaceScope(route.orgSlug, route.workspaceSlug)
   if (workspace.kind === "error")
     return <RequestError title="Could not load this workspace" error={workspace.error} />
-  if (workspace.kind !== "ready" || workspace.workspace.type === "coding") {
-    notFound()
-  }
+  if (workspace.kind !== "ready" || workspace.workspace.type === "coding") notFound()
   const parsed = workflowTriggersSearchParamsSchema.parse(search)
   const selection = resolvePageSelection(workspace, "workflows/triggers", parsed)
   const actionScope: WorkflowActionScope = {

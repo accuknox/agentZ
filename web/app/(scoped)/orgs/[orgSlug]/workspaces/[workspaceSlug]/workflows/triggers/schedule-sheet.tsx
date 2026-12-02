@@ -50,8 +50,13 @@ import { dayjs } from "@/lib/format"
 import type {
   CreateWorkflowScheduleFormState,
   UpdateWorkflowScheduleFormState,
-  WorkflowInputContractResult,
+  WorkflowActionScope,
 } from "@/data/types"
+import type {
+  createWorkflowScheduleFormAction,
+  getWorkflowInputContractAction as getWorkflowInputContractServerAction,
+  updateWorkflowScheduleFormAction,
+} from "@/data/workflow-schedule.actions"
 import {
   type WorkflowInputContract,
   type WorkflowInputFormValues,
@@ -67,6 +72,19 @@ const timeZones = dayjs.tz.names()
 const scheduleServerFieldSchema = workflowScheduleFormSchema.keyof()
 const scheduleResolver = zodResolver(workflowScheduleFormSchema)
 
+const historyLimits = [
+  {
+    name: "successful_runs_history_limit",
+    label: "Successful run history limit",
+    description: "Keep this many successful runs.",
+  },
+  {
+    name: "failed_runs_history_limit",
+    label: "Failed run history limit",
+    description: "Keep this many failed runs.",
+  },
+] as const
+
 const createDefaults: WorkflowScheduleFormValues = {
   name: "",
   workflow_name: "",
@@ -77,48 +95,38 @@ const createDefaults: WorkflowScheduleFormValues = {
   failed_runs_history_limit: historyLimitDefault,
 }
 
-type ScheduleSheetActionState = CreateWorkflowScheduleFormState | UpdateWorkflowScheduleFormState
+/** A server action with its workspace scope already bound. */
+export type ScopedAction<Action> = Action extends (
+  scope: WorkflowActionScope,
+  ...args: infer Args
+) => infer Result
+  ? (...args: Args) => Result
+  : never
 
-type ScheduleSheetAction = (
-  agentName: string,
-  state: ScheduleSheetActionState,
-  formData: FormData
-) => Promise<ScheduleSheetActionState>
+type ScheduleSheetState = CreateWorkflowScheduleFormState | UpdateWorkflowScheduleFormState
 
-type ScheduleSheetCreateProps = {
+/** Creates a schedule, or edits scheduleItem when it is set. */
+export function ScheduleSheet({
+  agentName,
+  getWorkflowInputContractAction,
+  onOpenChangeAction,
+  open,
+  saveWorkflowScheduleAction,
+  scheduleItem,
+  workflows,
+}: {
   agentName: string
-  mode: "create"
-  workflows: WorkflowSummary[]
-  createWorkflowScheduleAction: ScheduleSheetAction
-  getWorkflowInputContractAction: (
-    agentName: string,
-    workflowName: string
-  ) => Promise<WorkflowInputContractResult>
-  open: boolean
+  getWorkflowInputContractAction: ScopedAction<typeof getWorkflowInputContractServerAction>
   onOpenChangeAction: (open: boolean) => void
-}
-
-type ScheduleSheetUpdateProps = {
-  agentName: string
-  mode: "update"
-  workflows: WorkflowSummary[]
-  scheduleItem: WorkflowSchedule
-  putWorkflowScheduleAction: ScheduleSheetAction
-  getWorkflowInputContractAction: (
-    agentName: string,
-    workflowName: string
-  ) => Promise<WorkflowInputContractResult>
   open: boolean
-  onOpenChangeAction: (open: boolean) => void
-}
-
-type ScheduleSheetProps = ScheduleSheetCreateProps | ScheduleSheetUpdateProps
-
-export function ScheduleSheet(props: ScheduleSheetProps) {
+  saveWorkflowScheduleAction: ScopedAction<
+    typeof createWorkflowScheduleFormAction | typeof updateWorkflowScheduleFormAction
+  >
+  scheduleItem?: WorkflowSchedule
+  workflows: WorkflowSummary[]
+}) {
   const { orgSlug, workspaceSlug } = useParams<{ orgSlug: string; workspaceSlug: string }>()
-  const { agentName, getWorkflowInputContractAction, mode, onOpenChangeAction, open, workflows } =
-    props
-  const scheduleItem = mode === "update" ? props.scheduleItem : null
+  const isUpdate = scheduleItem !== undefined
   const [workflowInputContract, setWorkflowInputContract] = React.useState<WorkflowInputContract>({
     inputs: {},
   })
@@ -127,10 +135,7 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
   const [timeZoneOpen, setTimeZoneOpen] = React.useState(false)
   const schemaRequestRef = React.useRef(0)
   const initialValues = React.useMemo<WorkflowScheduleFormValues>(() => {
-    if (scheduleItem) {
-      return scheduleValuesFromItem(scheduleItem)
-    }
-
+    if (scheduleItem) return scheduleValuesFromItem(scheduleItem)
     return {
       ...createDefaults,
       workflow_name: workflows[0]?.workflow_name ?? "",
@@ -149,14 +154,11 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
     setError,
     formState: { errors },
   } = form
-  const [state, action, isPending] = React.useActionState<ScheduleSheetActionState, FormData>(
+  const [state, action, isPending] = React.useActionState<ScheduleSheetState, FormData>(
     async (state, formData) => {
-      const result =
-        mode === "create"
-          ? await props.createWorkflowScheduleAction(agentName, state, formData)
-          : await props.putWorkflowScheduleAction(agentName, state, formData)
+      const result = await saveWorkflowScheduleAction(agentName, state, formData)
       if (result.success) {
-        toast.success(mode === "create" ? "Schedule created" : "Schedule updated")
+        toast.success(isUpdate ? "Schedule updated" : "Schedule created")
         onOpenChangeAction(false)
       }
       return result
@@ -176,9 +178,7 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
       }
 
       const result = await getWorkflowInputContractAction(agentName, workflowName)
-      if (schemaRequestRef.current !== requestId) {
-        return
-      }
+      if (schemaRequestRef.current !== requestId) return
 
       if (!result.ok) {
         setWorkflowInputContract({ inputs: {} })
@@ -187,31 +187,25 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
         return
       }
 
-      const contract = {
-        inputs: result.inputs,
-        arbitrary_json: result.arbitrary_json,
-      }
+      const contract = { inputs: result.inputs, arbitrary_json: result.arbitrary_json }
       setWorkflowInputContract(contract)
       setSchemaError(undefined)
       inputsForm.reset(
-        mode === "create"
-          ? workflowInputFormDefaults(contract)
-          : {
+        isUpdate
+          ? {
               inputs: contract.arbitrary_json
                 ? {}
                 : mergeWorkflowInputValues(contract.inputs, currentInputs.inputs),
               arbitrary_json: contract.arbitrary_json ? currentInputs.arbitrary_json : "",
             }
+          : workflowInputFormDefaults(contract)
       )
     },
-    [agentName, getWorkflowInputContractAction, inputsForm, mode]
+    [agentName, getWorkflowInputContractAction, inputsForm, isUpdate]
   )
 
   React.useEffect(() => {
-    if (!open) {
-      return
-    }
-
+    if (!open) return
     startSchemaTransition(() => {
       void loadWorkflowInputContract(
         initialValues.workflow_name,
@@ -251,9 +245,7 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
 
   async function submitAction(formData: FormData) {
     const [scheduleValid, inputsValid] = await Promise.all([form.trigger(), inputsForm.trigger()])
-    if (!scheduleValid || !inputsValid) {
-      return
-    }
+    if (!scheduleValid || !inputsValid) return
 
     const values = inputsForm.getValues()
     formData.set("time_zone", form.getValues("time_zone"))
@@ -262,16 +254,12 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
       formData.set("arbitrary_json", values.arbitrary_json)
     } else {
       for (const [name, value] of Object.entries(values.inputs)) {
-        if (value === undefined || value === "") {
-          continue
-        }
+        if (value === undefined || value === "") continue
         formData.set(`input:${name}`, JSON.stringify(value))
       }
     }
 
-    React.startTransition(() => {
-      action(formData)
-    })
+    React.startTransition(() => action(formData))
   }
 
   function onSheetOpenChange(nextOpen: boolean) {
@@ -297,7 +285,6 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
     })
   }
 
-  const isUpdate = mode === "update"
   const title = isUpdate ? "Edit schedule" : "New schedule"
   const description = scheduleItem
     ? `Update the "${scheduleItem.name}" schedule. The schedule name cannot be changed.`
@@ -438,9 +425,7 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
                     open={timeZoneOpen}
                     onOpenChange={(nextOpen) => {
                       setTimeZoneOpen(nextOpen)
-                      if (!nextOpen) {
-                        field.onBlur()
-                      }
+                      if (!nextOpen) field.onBlur()
                     }}
                   >
                     <PopoverTrigger asChild>
@@ -523,92 +508,43 @@ export function ScheduleSheet(props: ScheduleSheetProps) {
                 </Field>
               )}
             />
-            <Controller
-              name="successful_runs_history_limit"
-              control={form.control}
-              render={({ field, fieldState }) => (
-                <Field data-invalid={fieldState.invalid}>
-                  <div className="flex items-center justify-between gap-2">
-                    <FieldLabel
-                      id="successful-runs-history-label"
-                      htmlFor="successful-runs-history-limit"
-                      required
-                    >
-                      Successful run history limit
-                    </FieldLabel>
-                    <output
-                      htmlFor="successful-runs-history-limit"
-                      className="text-sm text-muted-foreground tabular-nums"
-                    >
-                      {field.value}
-                    </output>
-                  </div>
-                  <SliderDetents
-                    id="successful-runs-history-limit"
-                    aria-labelledby="successful-runs-history-label"
-                    aria-describedby="successful-runs-history-description"
-                    detents={[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}
-                    min={1}
-                    max={10}
-                    step={1}
-                    name={field.name}
-                    ref={field.ref}
-                    value={field.value}
-                    onValueChange={field.onChange}
-                    onBlur={field.onBlur}
-                    aria-invalid={fieldState.invalid}
-                    aria-required="true"
-                  />
-                  <FieldDescription id="successful-runs-history-description">
-                    Keep this many successful runs.
-                  </FieldDescription>
-                  {fieldState.invalid ? <FieldError errors={[fieldState.error]} /> : null}
-                </Field>
-              )}
-            />
-            <Controller
-              name="failed_runs_history_limit"
-              control={form.control}
-              render={({ field, fieldState }) => (
-                <Field data-invalid={fieldState.invalid}>
-                  <div className="flex items-center justify-between gap-2">
-                    <FieldLabel
-                      id="failed-runs-history-label"
-                      htmlFor="failed-runs-history-limit"
-                      required
-                    >
-                      Failed run history limit
-                    </FieldLabel>
-                    <output
-                      htmlFor="failed-runs-history-limit"
-                      className="text-sm text-muted-foreground tabular-nums"
-                    >
-                      {field.value}
-                    </output>
-                  </div>
-                  <SliderDetents
-                    id="failed-runs-history-limit"
-                    aria-labelledby="failed-runs-history-label"
-                    aria-describedby="failed-runs-history-description"
-                    detents={[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}
-                    min={1}
-                    max={10}
-                    step={1}
-                    name={field.name}
-                    ref={field.ref}
-                    value={field.value}
-                    onValueChange={field.onChange}
-                    onBlur={field.onBlur}
-                    aria-invalid={fieldState.invalid}
-                    aria-required="true"
-                  />
-                  <FieldDescription id="failed-runs-history-description">
-                    Keep this many failed runs.
-                  </FieldDescription>
-                  {fieldState.invalid ? <FieldError errors={[fieldState.error]} /> : null}
-                </Field>
-              )}
-            />
+            {historyLimits.map(({ name, label, description }) => (
+              <Controller
+                key={name}
+                name={name}
+                control={form.control}
+                render={({ field, fieldState }) => (
+                  <Field data-invalid={fieldState.invalid}>
+                    <div className="flex items-center justify-between gap-2">
+                      <FieldLabel id={`${name}-label`} htmlFor={name} required>
+                        {label}
+                      </FieldLabel>
+                      <output htmlFor={name} className="text-sm text-muted-foreground tabular-nums">
+                        {field.value}
+                      </output>
+                    </div>
+                    <SliderDetents
+                      id={name}
+                      aria-labelledby={`${name}-label`}
+                      aria-describedby={`${name}-description`}
+                      detents={[1, 2, 3, 4, 5, 6, 7, 8, 9, 10]}
+                      min={1}
+                      max={10}
+                      step={1}
+                      name={field.name}
+                      ref={field.ref}
+                      value={field.value}
+                      onValueChange={field.onChange}
+                      onBlur={field.onBlur}
+                      aria-invalid={fieldState.invalid}
+                      aria-required="true"
+                    />
+                    <FieldDescription id={`${name}-description`}>{description}</FieldDescription>
+                    {fieldState.invalid ? <FieldError errors={[fieldState.error]} /> : null}
+                  </Field>
+                )}
+              />
+            ))}
             {workflowName ? (
               <WorkflowInputsFields
                 control={inputsForm.control}
@@ -666,11 +602,7 @@ function mergeWorkflowInputValues(
   currentInputs: WorkflowInputFormValues["inputs"]
 ) {
   const defaults = workflowInputDefaultValues(inputSchema)
-  const nextInputs: WorkflowInputFormValues["inputs"] = {}
-
-  for (const name of Object.keys(inputSchema)) {
-    nextInputs[name] = currentInputs[name] ?? defaults[name]
-  }
-
-  return nextInputs
+  return Object.fromEntries(
+    Object.keys(inputSchema).map((name) => [name, currentInputs[name] ?? defaults[name]])
+  )
 }

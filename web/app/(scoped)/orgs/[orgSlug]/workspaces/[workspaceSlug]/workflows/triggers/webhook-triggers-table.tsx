@@ -14,13 +14,14 @@ import { AdministrationState } from "@/components/administration"
 import { TokenTablePagination } from "@/components/table-pagination"
 import { Status, statuses } from "@/components/status"
 import { RelativeDateTime } from "@/components/ui/table"
+import type { listWebhookAPIKeyDisplaysCachedQuery } from "@/data/api-key.queries"
 import { cn } from "@/lib/utils"
 import { workflowPath } from "@/lib/workflow-routes"
 
-export type WebhookTriggerRow = {
+type WebhookTriggerRow = {
   apiKeyID: string
   /** Missing once the key is deleted. */
-  apiKey?: { display: string; name?: string; revoked: boolean }
+  apiKey?: Awaited<ReturnType<typeof listWebhookAPIKeyDisplaysCachedQuery>>[string]
   lastTriggeredAt: string
   workflowName: string
 }

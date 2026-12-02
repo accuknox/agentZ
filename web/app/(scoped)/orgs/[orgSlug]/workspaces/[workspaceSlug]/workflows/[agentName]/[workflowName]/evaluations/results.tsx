@@ -218,7 +218,7 @@ export function Results({
   const judging = rows.filter((row) => row.state === "judging").length
   const waitingForMetrics = queued + running > 0
   let progressLabel = "Waiting to start"
-  if (evaluation.state === "cancelling") progressLabel = "Cancelling"
+  if (evaluation.state === "cancelling") progressLabel = "Canceling"
   else if (running && judging) progressLabel = "Running and judging"
   else if (running) progressLabel = "Running workflows"
   else if (judging) progressLabel = "Judging executions"

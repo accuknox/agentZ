@@ -12,13 +12,12 @@ import (
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-
-	"github.com/accuknox/agentz/internal/authorization"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
@@ -155,9 +154,8 @@ func (s *Service) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Requ
 			}
 		}
 		if len(unfinished) > 0 {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict",
-				fmt.Sprintf("node %q has unfinished steps %s; wait for them before marking it Succeeded",
-					nodeName, strings.Join(unfinished, ", ")), nil))
+			reason := fmt.Sprintf("node %q has unfinished steps %s; wait for them before marking it Succeeded", nodeName, strings.Join(unfinished, ", "))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", reason, nil))
 			return
 		}
 	}
@@ -173,9 +171,7 @@ func (s *Service) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Requ
 			apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "workflow run node not found", err))
 		case errors.Is(err, workflow.ErrWorkflowRunTerminal):
 			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "workflow run already has a terminal status", err))
-		case errors.As(err, &phaseErr):
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", err.Error(), err))
-		case errors.As(err, &nodePhaseErr):
+		case errors.As(err, &phaseErr), errors.As(err, &nodePhaseErr):
 			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", err.Error(), err))
 		default:
 			apiutil.WriteError(w, r, mapKubeHTTPError("patch workflow run node status", err))
@@ -472,10 +468,12 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 		items := make([]gatewayapi.WorkflowRunDetail, 0, len(runs))
 		for _, run := range runs {
 			if saved == nil && run.Spec.Definition == nil {
-				if saved, err = workflow.SavedStages(r.Context(), s.db, ns, agentName); err != nil {
+				stages, err := workflow.SavedStages(r.Context(), s.db, ns, agentName)
+				if err != nil {
 					apiutil.RecordRequestError(w, "internal_error", err)
 					return false
 				}
+				saved = stages
 			}
 			items = append(items, workflow.RunDetail(run, saved))
 		}
@@ -557,9 +555,11 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 			if deleted && !sent {
 				continue
 			}
-			if err := s.authorizeRunDelivery(r.Context(), agentName, run); errors.Is(err, pgx.ErrNoRows) {
+			err := s.authorizeRunDelivery(r.Context(), agentName, run)
+			if errors.Is(err, pgx.ErrNoRows) {
 				continue
-			} else if err != nil {
+			}
+			if err != nil {
 				return
 			}
 			if !deleted {
@@ -624,8 +624,12 @@ func (s *Service) GetWorkflowRunDefinition(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	agentName, workflowName, runName = strings.TrimSpace(agentName), strings.TrimSpace(workflowName), strings.TrimSpace(runName)
-	if fields := append(workflow.ValidateLookupRequest(agentName, workflowName), workflow.ValidateRunName(runName)...); len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...))
+	fields := workflow.ValidateLookupRequest(agentName, workflowName)
+	fields = append(fields, workflow.ValidateRunName(runName)...)
+	if len(fields) > 0 {
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
+		))
 		return
 	}
 	run, err := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, runName)
@@ -771,7 +775,7 @@ func (s *Service) authorizeRunDelivery(ctx context.Context, agent string, run *a
 	return s.authorizeWorkflowDelivery(ctx, access, agent, run.Spec.Delivery)
 }
 
-// DeliverWorkflowSession hands the root a reference to canonical OpenCode execution history.
+// DeliverWorkflowSession queues a finished run's result into the chat session it delivers to.
 func (s *Service) DeliverWorkflowSession(w http.ResponseWriter, r *http.Request, agent, workflowName, name string) {
 	namespace, err := tenantNamespace(r.Context())
 	if err != nil {

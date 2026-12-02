@@ -128,23 +128,19 @@ func (s *Service) CreateWorkflow(w http.ResponseWriter, r *http.Request, agtName
 		return
 	}
 
-	apiutil.WriteJSON(
-		w,
-		http.StatusCreated,
-		gatewayapi.Workflow{
-			Lock:          row.LockState,
-			AgentName:     agtName,
-			WorkflowName:  req.WorkflowName,
-			Title:         req.Title,
-			Summary:       req.Summary,
-			Inputs:        req.Inputs,
-			ArbitraryJson: req.ArbitraryJson,
-			Nodes:         req.Nodes,
-			Edges:         req.Edges,
-			CreatedAt:     row.CreatedAt,
-			UpdatedAt:     row.UpdatedAt,
-		},
-	)
+	apiutil.WriteJSON(w, http.StatusCreated, gatewayapi.Workflow{
+		Lock:          row.LockState,
+		AgentName:     agtName,
+		WorkflowName:  req.WorkflowName,
+		Title:         req.Title,
+		Summary:       req.Summary,
+		Inputs:        req.Inputs,
+		ArbitraryJson: req.ArbitraryJson,
+		Nodes:         req.Nodes,
+		Edges:         req.Edges,
+		CreatedAt:     row.CreatedAt,
+		UpdatedAt:     row.UpdatedAt,
+	})
 }
 
 // DeleteWorkflows handles DELETE /api/workflow/{agentName}.

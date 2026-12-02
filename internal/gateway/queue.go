@@ -162,14 +162,11 @@ func (s *Service) ListChatInputs(w http.ResponseWriter, r *http.Request, agent s
 		return
 	}
 	result := gatewayapi.ChatInputs{Items: make([]gatewayapi.ChatInput, 0, len(rows))}
-	result.Stopping, err = s.queries.GatewayChatInputsStopping(
-		r.Context(),
-		gatewaydb.GatewayChatInputsStoppingParams{
-			WorkspaceID: access.workspaceID,
-			AgentName:   agent,
-			SessionID:   session,
-		},
-	)
+	result.Stopping, err = s.queries.GatewayChatInputsStopping(r.Context(), gatewaydb.GatewayChatInputsStoppingParams{
+		WorkspaceID: access.workspaceID,
+		AgentName:   agent,
+		SessionID:   session,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
@@ -516,14 +513,11 @@ func (s *Service) settleChatStop(ctx context.Context, access resourceAccess, age
 		return false, err
 	}
 	if indexed {
-		s.notifyChatInput(
-			ctx,
-			gatewaydb.ChatInput{
-				WorkspaceID: access.workspaceID,
-				AgentName:   agent,
-				SessionID:   session,
-			},
-		)
+		s.notifyChatInput(ctx, gatewaydb.ChatInput{
+			WorkspaceID: access.workspaceID,
+			AgentName:   agent,
+			SessionID:   session,
+		})
 	}
 	return interrupted, nil
 }

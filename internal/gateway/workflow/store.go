@@ -58,13 +58,10 @@ type storedInputContract struct {
 
 // ListSummaries returns workflow metadata for the named agents without loading nodes or edges.
 func ListSummaries(ctx context.Context, pool *pgxpool.Pool, tenantNamespace string, agentNames []string) ([]gatewayapi.WorkspaceWorkflow, error) {
-	rows, err := workflowdb.New(pool).WorkflowListSummaries(
-		ctx,
-		workflowdb.WorkflowListSummariesParams{
-			TenantNamespace: tenantNamespace,
-			AgentNames:      agentNames,
-		},
-	)
+	rows, err := workflowdb.New(pool).WorkflowListSummaries(ctx, workflowdb.WorkflowListSummariesParams{
+		TenantNamespace: tenantNamespace,
+		AgentNames:      agentNames,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("list workflow summaries: %w", err)
 	}
@@ -177,18 +174,15 @@ func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client
 		return workflowdb.Workflow{}, err
 	}
 
-	row, err := queries.WorkflowCreate(
-		ctx,
-		workflowdb.WorkflowCreateParams{
-			TenantNamespace: tenantNamespace,
-			AgentName:       agtName,
-			WorkflowName:    req.WorkflowName,
-			Title:           req.Title,
-			Summary:         req.Summary,
-			InputSchema:     inputsJSON,
-			ReplaceExisting: replace,
-		},
-	)
+	row, err := queries.WorkflowCreate(ctx, workflowdb.WorkflowCreateParams{
+		TenantNamespace: tenantNamespace,
+		AgentName:       agtName,
+		WorkflowName:    req.WorkflowName,
+		Title:           req.Title,
+		Summary:         req.Summary,
+		InputSchema:     inputsJSON,
+		ReplaceExisting: replace,
+	})
 	if err != nil {
 		return workflowdb.Workflow{}, fmt.Errorf("create workflow: %w", err)
 	}
@@ -208,44 +202,35 @@ func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client
 		return workflowdb.Workflow{}, err
 	}
 
-	err = queries.WorkflowCreateNodes(
-		ctx,
-		workflowdb.WorkflowCreateNodesParams{
-			TenantNamespace: tenantNamespace,
-			AgentName:       agtName,
-			WorkflowName:    req.WorkflowName,
-			Nodes:           nodesJSON,
-		},
-	)
+	err = queries.WorkflowCreateNodes(ctx, workflowdb.WorkflowCreateNodesParams{
+		TenantNamespace: tenantNamespace,
+		AgentName:       agtName,
+		WorkflowName:    req.WorkflowName,
+		Nodes:           nodesJSON,
+	})
 	if err != nil {
 		return workflowdb.Workflow{}, fmt.Errorf("create workflow nodes: %w", err)
 	}
 
 	if len(preferredToolsJSON) > 0 && string(preferredToolsJSON) != "[]" {
-		err := queries.WorkflowCreatePreferredTools(
-			ctx,
-			workflowdb.WorkflowCreatePreferredToolsParams{
-				TenantNamespace: tenantNamespace,
-				AgentName:       agtName,
-				WorkflowName:    req.WorkflowName,
-				PreferredTools:  preferredToolsJSON,
-			},
-		)
+		err := queries.WorkflowCreatePreferredTools(ctx, workflowdb.WorkflowCreatePreferredToolsParams{
+			TenantNamespace: tenantNamespace,
+			AgentName:       agtName,
+			WorkflowName:    req.WorkflowName,
+			PreferredTools:  preferredToolsJSON,
+		})
 		if err != nil {
 			return workflowdb.Workflow{}, fmt.Errorf("create preferred tools: %w", err)
 		}
 	}
 
 	if len(preferredSkillsJSON) > 0 && string(preferredSkillsJSON) != "[]" {
-		err := queries.WorkflowCreatePreferredSkills(
-			ctx,
-			workflowdb.WorkflowCreatePreferredSkillsParams{
-				TenantNamespace: tenantNamespace,
-				AgentName:       agtName,
-				WorkflowName:    req.WorkflowName,
-				PreferredSkills: preferredSkillsJSON,
-			},
-		)
+		err := queries.WorkflowCreatePreferredSkills(ctx, workflowdb.WorkflowCreatePreferredSkillsParams{
+			TenantNamespace: tenantNamespace,
+			AgentName:       agtName,
+			WorkflowName:    req.WorkflowName,
+			PreferredSkills: preferredSkillsJSON,
+		})
 		if err != nil {
 			return workflowdb.Workflow{}, fmt.Errorf("create preferred skills: %w", err)
 		}
@@ -257,15 +242,12 @@ func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client
 	}
 
 	if len(req.Edges) > 0 {
-		err := queries.WorkflowCreateEdges(
-			ctx,
-			workflowdb.WorkflowCreateEdgesParams{
-				TenantNamespace: tenantNamespace,
-				AgentName:       agtName,
-				WorkflowName:    req.WorkflowName,
-				Edges:           edgesJSON,
-			},
-		)
+		err := queries.WorkflowCreateEdges(ctx, workflowdb.WorkflowCreateEdgesParams{
+			TenantNamespace: tenantNamespace,
+			AgentName:       agtName,
+			WorkflowName:    req.WorkflowName,
+			Edges:           edgesJSON,
+		})
 		if err != nil {
 			return workflowdb.Workflow{}, fmt.Errorf("create workflow edges: %w", err)
 		}
@@ -340,14 +322,11 @@ func DeleteMany(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Cl
 		}
 	}
 
-	_, err = queries.WorkflowDeleteMany(
-		ctx,
-		workflowdb.WorkflowDeleteManyParams{
-			TenantNamespace: tenantNamespace,
-			AgentName:       agtName,
-			WorkflowNames:   names,
-		},
-	)
+	_, err = queries.WorkflowDeleteMany(ctx, workflowdb.WorkflowDeleteManyParams{
+		TenantNamespace: tenantNamespace,
+		AgentName:       agtName,
+		WorkflowNames:   names,
+	})
 	if err != nil {
 		return fmt.Errorf("delete workflows: %w", err)
 	}
@@ -368,14 +347,11 @@ func Get(ctx context.Context, pool *pgxpool.Pool, tenantNamespace string, agtNam
 	defer tx.Rollback(ctx)
 	queries := workflowdb.New(tx)
 
-	row, err := queries.WorkflowGet(
-		ctx,
-		workflowdb.WorkflowGetParams{
-			TenantNamespace: tenantNamespace,
-			AgentName:       agtName,
-			WorkflowName:    wfName,
-		},
-	)
+	row, err := queries.WorkflowGet(ctx, workflowdb.WorkflowGetParams{
+		TenantNamespace: tenantNamespace,
+		AgentName:       agtName,
+		WorkflowName:    wfName,
+	})
 	if err != nil {
 		if errors.Is(err, pgx.ErrNoRows) {
 			return gatewayapi.Workflow{}, ErrWorkflowNotFound
@@ -383,50 +359,38 @@ func Get(ctx context.Context, pool *pgxpool.Pool, tenantNamespace string, agtNam
 		return gatewayapi.Workflow{}, fmt.Errorf("get workflow: %w", err)
 	}
 
-	nodeRows, err := queries.WorkflowListNodes(
-		ctx,
-		workflowdb.WorkflowListNodesParams{
-			TenantNamespace: tenantNamespace,
-			AgentName:       agtName,
-			WorkflowName:    wfName,
-		},
-	)
+	nodeRows, err := queries.WorkflowListNodes(ctx, workflowdb.WorkflowListNodesParams{
+		TenantNamespace: tenantNamespace,
+		AgentName:       agtName,
+		WorkflowName:    wfName,
+	})
 	if err != nil {
 		return gatewayapi.Workflow{}, fmt.Errorf("list workflow nodes: %w", err)
 	}
 
-	toolRows, err := queries.WorkflowListPreferredTools(
-		ctx,
-		workflowdb.WorkflowListPreferredToolsParams{
-			TenantNamespace: tenantNamespace,
-			AgentName:       agtName,
-			WorkflowName:    wfName,
-		},
-	)
+	toolRows, err := queries.WorkflowListPreferredTools(ctx, workflowdb.WorkflowListPreferredToolsParams{
+		TenantNamespace: tenantNamespace,
+		AgentName:       agtName,
+		WorkflowName:    wfName,
+	})
 	if err != nil {
 		return gatewayapi.Workflow{}, fmt.Errorf("list preferred tools: %w", err)
 	}
 
-	skillRows, err := queries.WorkflowListPreferredSkills(
-		ctx,
-		workflowdb.WorkflowListPreferredSkillsParams{
-			TenantNamespace: tenantNamespace,
-			AgentName:       agtName,
-			WorkflowName:    wfName,
-		},
-	)
+	skillRows, err := queries.WorkflowListPreferredSkills(ctx, workflowdb.WorkflowListPreferredSkillsParams{
+		TenantNamespace: tenantNamespace,
+		AgentName:       agtName,
+		WorkflowName:    wfName,
+	})
 	if err != nil {
 		return gatewayapi.Workflow{}, fmt.Errorf("list preferred skills: %w", err)
 	}
 
-	edgeRows, err := queries.WorkflowListEdges(
-		ctx,
-		workflowdb.WorkflowListEdgesParams{
-			TenantNamespace: tenantNamespace,
-			AgentName:       agtName,
-			WorkflowName:    wfName,
-		},
-	)
+	edgeRows, err := queries.WorkflowListEdges(ctx, workflowdb.WorkflowListEdgesParams{
+		TenantNamespace: tenantNamespace,
+		AgentName:       agtName,
+		WorkflowName:    wfName,
+	})
 	if err != nil {
 		return gatewayapi.Workflow{}, fmt.Errorf("list workflow edges: %w", err)
 	}

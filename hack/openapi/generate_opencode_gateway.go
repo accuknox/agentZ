@@ -945,28 +945,7 @@ func fixSchemas(value any, schemas map[string]any) {
 			node["format"] = "double"
 		}
 		if variants, ok := node["anyOf"].([]any); ok {
-			// A named string and a literal such as "null" are still one string.
-			resolved := make([]any, len(variants))
-			for i, variant := range variants {
-				ref, _ := variant.(map[string]any)["$ref"].(string)
-				resolved[i] = variant
-				if ref != "" {
-					resolved[i] = schemas[strings.TrimPrefix(ref, "#/components/schemas/")]
-				}
-			}
-			_, enumerated := resolved[0].(map[string]any)["enum"]
-			if len(variants) == 1 && enumerated {
-				// Keep the enum a lone member names.
-				delete(node, "anyOf")
-				maps.Copy(node, variants[0].(map[string]any))
-			} else if primitive, ok := samePrimitiveUnion(resolved); ok {
-				delete(node, "anyOf")
-				node["type"] = primitive
-			} else if field, mapping, ok := discriminator(variants, schemas); ok {
-				node["oneOf"] = variants
-				delete(node, "anyOf")
-				node["discriminator"] = map[string]any{"propertyName": field, "mapping": mapping}
-			}
+			fixUnion(node, variants, schemas)
 		}
 		for _, child := range node {
 			fixSchemas(child, schemas)
@@ -975,6 +954,36 @@ func fixSchemas(value any, schemas map[string]any) {
 		for _, child := range node {
 			fixSchemas(child, schemas)
 		}
+	}
+}
+
+// fixUnion types an anyOf as a lone enum member, a single primitive, or a
+// oneOf whose variants one property tells apart.
+func fixUnion(node map[string]any, variants []any, schemas map[string]any) {
+	// A named string and a literal such as "null" are still one string.
+	resolved := make([]any, len(variants))
+	for i, variant := range variants {
+		ref, _ := variant.(map[string]any)["$ref"].(string)
+		resolved[i] = variant
+		if ref != "" {
+			resolved[i] = schemas[strings.TrimPrefix(ref, "#/components/schemas/")]
+		}
+	}
+	if _, enumerated := resolved[0].(map[string]any)["enum"]; len(variants) == 1 && enumerated {
+		// Keep the enum a lone member names.
+		delete(node, "anyOf")
+		maps.Copy(node, variants[0].(map[string]any))
+		return
+	}
+	if primitive, ok := samePrimitiveUnion(resolved); ok {
+		delete(node, "anyOf")
+		node["type"] = primitive
+		return
+	}
+	if field, mapping, ok := discriminator(variants, schemas); ok {
+		node["oneOf"] = variants
+		delete(node, "anyOf")
+		node["discriminator"] = map[string]any{"propertyName": field, "mapping": mapping}
 	}
 }
 

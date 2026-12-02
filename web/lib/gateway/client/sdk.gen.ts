@@ -3595,7 +3595,7 @@ export const deliverWorkflowSession = <ThrowOnError extends boolean = false>(
 /**
  * Set a WorkflowRun terminal status.
  *
- * Marks a running WorkflowRun as succeeded or failed. The gateway owns request validation and state-transition checks, then patches the WorkflowRun status in the configured namespace.
+ * Marks a running WorkflowRun as succeeded or failed. Repeating the status a finished run already has succeeds; any other change to a finished run conflicts.
  *
  */
 export const patchWorkflowRunStatus = <ThrowOnError extends boolean = false>(
@@ -3618,7 +3618,7 @@ export const patchWorkflowRunStatus = <ThrowOnError extends boolean = false>(
 /**
  * Set a WorkflowRun node status.
  *
- * Records execution progress for one WorkflowRun node. The gateway validates node membership and basic state transitions before patching the WorkflowRun status in the configured namespace.
+ * Records the progress of one node of a running WorkflowRun. The node must belong to the workflow the run executes, and it can be marked Succeeded only once all of its steps have finished.
  *
  */
 export const patchWorkflowRunNodeStatus = <ThrowOnError extends boolean = false>(

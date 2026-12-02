@@ -43268,7 +43268,7 @@ paths:
   /api/workflow/{agentName}/{workflowName}/run/{runName}/nodes/{nodeName}/status:
     patch:
       description: |
-        Records execution progress for one WorkflowRun node. The gateway validates node membership and basic state transitions before patching the WorkflowRun status in the configured namespace.
+        Records the progress of one node of a running WorkflowRun. The node must belong to the workflow the run executes, and it can be marked Succeeded only once all of its steps have finished.
       operationId: patchWorkflowRunNodeStatus
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -43358,7 +43358,7 @@ paths:
   /api/workflow/{agentName}/{workflowName}/run/{runName}/status:
     patch:
       description: |
-        Marks a running WorkflowRun as succeeded or failed. The gateway owns request validation and state-transition checks, then patches the WorkflowRun status in the configured namespace.
+        Marks a running WorkflowRun as succeeded or failed. Repeating the status a finished run already has succeeds; any other change to a finished run conflicts.
       operationId: patchWorkflowRunStatus
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'

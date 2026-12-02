@@ -307,7 +307,10 @@ func AgentIngress(infrastructure *ciliumapi.Rule, gatewayNamespace, gatewayAccou
 			FromEndpoints: []ciliumapi.EndpointSelector{gateway},
 		},
 		ToPorts: ciliumapi.PortRules{{Ports: []ciliumapi.PortProtocol{
-			{Port: strconv.Itoa(int(agentzv1alpha1.BrowserPort)), Protocol: ciliumapi.ProtoTCP},
+			{
+				Port:     strconv.Itoa(int(agentzv1alpha1.BrowserPort)),
+				Protocol: ciliumapi.ProtoTCP,
+			},
 		}}},
 	})
 	return agent

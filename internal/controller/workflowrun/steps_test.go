@@ -41,17 +41,27 @@ func (a *v2Agent) SessionSyntheticWithResponse(_ context.Context, _ string, sess
 	return &gatewayapi.SessionSyntheticResp{HTTPResponse: reply(http.StatusOK)}, nil
 }
 
+// scriptTemplate is an Agent's step template as far as compiling needs it.
+var scriptTemplate = &wfv1.WorkflowTemplate{
+	Spec: wfv1.WorkflowSpec{
+		Templates: []wfv1.Template{{Name: string(agentzv1alpha1.StepKindScript)}},
+	},
+}
+
 // batch submits one batch of steps for the run, all running.
 func (h *harness) batch(run *agentzv1alpha1.WorkflowRun, names ...string) *wfv1.Workflow {
 	h.t.Helper()
 	b := steps.Batch{Key: "fetch", Rationale: "fetch sources"}
 	for _, name := range names {
 		b.Steps = append(b.Steps, steps.Step{
-			Name: name, Node: "collect", Kind: agentzv1alpha1.StepKindScript,
-			Script: gatewayapi.StepScript{Interpreter: "bash", Source: "echo " + name}, Timeout: 60,
+			Name:    name,
+			Node:    "collect",
+			Kind:    agentzv1alpha1.StepKindScript,
+			Script:  gatewayapi.StepScript{Interpreter: "bash", Source: "echo " + name},
+			Timeout: 60,
 		})
 	}
-	wf, err := steps.Compile(run, "acme", b, &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: string(agentzv1alpha1.StepKindScript)}}}}, "")
+	wf, err := steps.Compile(run, "acme", b, scriptTemplate, "")
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -110,7 +120,8 @@ func TestStepNotifiedOnce(t *testing.T) {
 	h.idle(gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded, nil)
 	wf := h.batch(run, "a", "b")
 
-	if run = h.mustReconcile(); run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || h.agent.synthetics != 0 {
+	run = h.mustReconcile()
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || h.agent.synthetics != 0 {
 		t.Fatalf("phase %q with %d notifications while steps run", run.Status.Phase, h.agent.synthetics)
 	}
 
@@ -120,8 +131,8 @@ func TestStepNotifiedOnce(t *testing.T) {
 		t.Fatalf("notifications %d, ledger %v", len(h.agent.notifications), run.Status.Deliveries)
 	}
 	first := h.agent.notifications[0]
-	if first.session != run.Status.SessionID || *first.body.Delivery != gatewayapi.OpencodeSessionInboxDeliveryQueue ||
-		!strings.Contains(first.body.Text, wf.Name+".a [Succeeded]") {
+	queued := first.session == run.Status.SessionID && *first.body.Delivery == gatewayapi.OpencodeSessionInboxDeliveryQueue
+	if !queued || !strings.Contains(first.body.Text, wf.Name+".a [Succeeded]") {
 		t.Fatalf("notification = %+v %q", first, first.body.Text)
 	}
 	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
@@ -130,7 +141,8 @@ func TestStepNotifiedOnce(t *testing.T) {
 
 	h.agent.loseSynthetic = true
 	h.step(wf, "b", wfv1.NodeFailed)
-	if run, err := h.reconcile(); err == nil || deliveries(run)[wf.Name+".b"] != agentzv1alpha1.StepDeliveryPending {
+	run, err := h.reconcile()
+	if err == nil || deliveries(run)[wf.Name+".b"] != agentzv1alpha1.StepDeliveryPending {
 		t.Fatalf("lost notification: err %v, ledger %v", err, run.Status.Deliveries)
 	}
 	run = h.mustReconcile()
@@ -180,14 +192,16 @@ func TestRestartResendsClaimedNotification(t *testing.T) {
 	h.idle(gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded, nil)
 	wf := h.batch(run, "a")
 	h.step(wf, "a", wfv1.NodeSucceeded)
-	if err := h.r.patchStatus(t.Context(), run, func(status *agentzv1alpha1.WorkflowRunStatus) {
-		status.Deliveries = []agentzv1alpha1.StepDelivery{{Step: wf.Name + ".a", State: agentzv1alpha1.StepDeliveryPending, Message: "msg_claimed"}}
-	}); err != nil {
-		t.Fatal(err)
-	}
+	h.patch(run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		status.Deliveries = []agentzv1alpha1.StepDelivery{{
+			Step:    wf.Name + ".a",
+			State:   agentzv1alpha1.StepDeliveryPending,
+			Message: "msg_claimed",
+		}}
+	})
 	run = h.mustReconcile()
-	if len(h.agent.notifications) != 1 || *h.agent.notifications[0].body.Id != "msg_claimed" ||
-		deliveries(run)[wf.Name+".a"] != agentzv1alpha1.StepDeliveryNotified {
+	resent := len(h.agent.notifications) == 1 && *h.agent.notifications[0].body.Id == "msg_claimed"
+	if !resent || deliveries(run)[wf.Name+".a"] != agentzv1alpha1.StepDeliveryNotified {
 		t.Fatalf("notifications %+v, ledger %v", h.agent.notifications, run.Status.Deliveries)
 	}
 }
@@ -211,7 +225,8 @@ func TestInlineStepIsNeverNotified(t *testing.T) {
 					return err
 				}
 				current.Status.Deliveries = append(current.Status.Deliveries, agentzv1alpha1.StepDelivery{
-					Step: wf.Name + ".a", State: agentzv1alpha1.StepDeliveryInline,
+					Step:  wf.Name + ".a",
+					State: agentzv1alpha1.StepDeliveryInline,
 				})
 				if err := c.Status().Update(ctx, current); err != nil {
 					return err
@@ -244,7 +259,8 @@ func TestRestartedAgentWakesOnNextStep(t *testing.T) {
 		}
 	}
 	h.step(wf, "a", wfv1.NodeSucceeded)
-	if run = h.mustReconcile(); len(h.agent.notifications) != 1 || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
+	run = h.mustReconcile()
+	if len(h.agent.notifications) != 1 || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
 		t.Fatalf("notifications %d, phase %q", len(h.agent.notifications), run.Status.Phase)
 	}
 }
@@ -271,21 +287,20 @@ func TestQueuedTimeIsNotCounted(t *testing.T) {
 
 	// An hour in, all but 30s of it queued.
 	shift := func(by time.Duration) {
-		if err := h.r.patchStatus(t.Context(), run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		h.patch(run, func(status *agentzv1alpha1.WorkflowRunStatus) {
 			status.StartedAt = &metav1.Time{Time: status.StartedAt.Add(-by)}
 			if status.QueuedSince != nil {
 				status.QueuedSince = &metav1.Time{Time: status.StartedAt.Add(30 * time.Second)}
 			}
-		}); err != nil {
-			t.Fatal(err)
-		}
+		})
 	}
 	shift(time.Hour)
 	if run = h.mustReconcile(); run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
 		t.Fatalf("timed out while queued: %q", run.Status.Message)
 	}
 	h.step(wf, "a", wfv1.NodeRunning)
-	if run = h.mustReconcile(); run.Status.QueuedSince != nil || run.Status.Queued.Duration < 59*time.Minute {
+	run = h.mustReconcile()
+	if run.Status.QueuedSince != nil || run.Status.Queued.Duration < 59*time.Minute {
 		t.Fatalf("queued time not accumulated: %v since %v", run.Status.Queued, run.Status.QueuedSince)
 	}
 	if run = h.mustReconcile(); run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
@@ -307,13 +322,15 @@ func TestNotificationSummarizesResults(t *testing.T) {
 	b := steps.Batch{Key: "fetch", Rationale: "fetch sources"}
 	for i := range 20 {
 		b.Steps = append(b.Steps, steps.Step{
-			Name: fmt.Sprintf("s%02d", i), Node: "collect", Kind: agentzv1alpha1.StepKindScript,
+			Name:    fmt.Sprintf("s%02d", i),
+			Node:    "collect",
+			Kind:    agentzv1alpha1.StepKindScript,
 			Script:  gatewayapi.StepScript{Interpreter: "bash", Source: "echo"},
 			Outputs: []gatewayapi.StepOutput{{Name: "report", Type: gatewayapi.StepOutputTypeFile}},
 			Timeout: 60,
 		})
 	}
-	wf, err := steps.Compile(run, "acme", b, &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: string(agentzv1alpha1.StepKindScript)}}}}, "")
+	wf, err := steps.Compile(run, "acme", b, scriptTemplate, "")
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -322,8 +339,13 @@ func TestNotificationSummarizesResults(t *testing.T) {
 	for _, step := range b.Steps {
 		id := wf.Name + "-" + step.Name
 		wf.Status.Nodes[id] = wfv1.NodeStatus{
-			ID: id, Name: wf.Name + "." + step.Name, Phase: wfv1.NodeSucceeded, FinishedAt: metav1.Now(),
-			Outputs: &wfv1.Outputs{Parameters: []wfv1.Parameter{{Name: "result", Value: wfv1.AnyStringPtr(result)}}},
+			ID:         id,
+			Name:       wf.Name + "." + step.Name,
+			Phase:      wfv1.NodeSucceeded,
+			FinishedAt: metav1.Now(),
+			Outputs: &wfv1.Outputs{
+				Parameters: []wfv1.Parameter{{Name: "result", Value: wfv1.AnyStringPtr(result)}},
+			},
 		}
 	}
 	if err := h.r.Create(t.Context(), wf); err != nil {

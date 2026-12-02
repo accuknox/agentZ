@@ -128,7 +128,9 @@ func (a *v2Agent) SessionMessageListWithResponse(_ context.Context, _ string, se
 	if params.Type == nil || *params.Type != "idle" {
 		return nil, errors.New("only idle messages are faked")
 	}
-	page := &gatewayapi.OpencodeSessionMessagesResponse{Data: []gatewayapi.OpencodeSessionMessageInfo{}}
+	page := &gatewayapi.OpencodeSessionMessagesResponse{
+		Data: []gatewayapi.OpencodeSessionMessageInfo{},
+	}
 	if outcome, ok := a.outcomes[sessionID]; ok {
 		var message gatewayapi.OpencodeSessionMessageInfo
 		if err := message.FromOpencodeSessionMessageIdle(outcome); err != nil {
@@ -136,7 +138,10 @@ func (a *v2Agent) SessionMessageListWithResponse(_ context.Context, _ string, se
 		}
 		page.Data = append(page.Data, message)
 	}
-	return &gatewayapi.SessionMessageListResp{HTTPResponse: reply(http.StatusOK), JSON200: page}, nil
+	return &gatewayapi.SessionMessageListResp{
+		HTTPResponse: reply(http.StatusOK),
+		JSON200:      page,
+	}, nil
 }
 
 // SessionMessageGetWithResponse finds admitted prompts and synthetic messages.
@@ -233,10 +238,13 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 		&agentzv1alpha1.Agent{
 			ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: testNamespace},
 			Spec: agentzv1alpha1.AgentSpec{SandboxRef: agentzv1alpha1.ResourceReference{
-				Name: "sandbox", Scope: agentzv1alpha1.ResourceScopeWorkspace,
+				Name:  "sandbox",
+				Scope: agentzv1alpha1.ResourceScopeWorkspace,
 			}},
 		},
-		&agentzv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: testNamespace}},
+		&agentzv1alpha1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: testNamespace},
+		},
 		run,
 	}
 	agent := &v2Agent{
@@ -252,8 +260,21 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 	return &harness{
 		t:     t,
 		agent: agent,
-		r:     &Reconciler{Client: c, APIReader: c, GatewayClient: agent, TokenPath: t.TempDir() + "/token"},
-		key:   client.ObjectKeyFromObject(run),
+		r: &Reconciler{
+			Client:        c,
+			APIReader:     c,
+			GatewayClient: agent,
+			TokenPath:     t.TempDir() + "/token",
+		},
+		key: client.ObjectKeyFromObject(run),
+	}
+}
+
+// patch changes the stored run's status as another writer would.
+func (h *harness) patch(run *agentzv1alpha1.WorkflowRun, mutate func(*agentzv1alpha1.WorkflowRunStatus)) {
+	h.t.Helper()
+	if err := h.r.patchStatus(h.t.Context(), run, mutate); err != nil {
+		h.t.Fatal(err)
 	}
 }
 
@@ -288,24 +309,35 @@ func (h *harness) start() *agentzv1alpha1.WorkflowRun {
 
 func (h *harness) subagent(status gatewayapi.OpencodeJobStatus) {
 	h.agent.jobs["job_child"] = gatewayapi.OpencodeJobInfo{
-		Id: "job_child", Kind: "subagent", Status: status, SessionID: *h.agent.created[0].Id, ChildSessionID: new("ses_child"),
+		Id:             "job_child",
+		Kind:           "subagent",
+		Status:         status,
+		SessionID:      *h.agent.created[0].Id,
+		ChildSessionID: new("ses_child"),
 	}
 }
 
 func (h *harness) idle(outcome gatewayapi.OpencodeSessionMessageIdleOutcome, failure *gatewayapi.OpencodeSessionStructuredError) {
 	session := h.agent.created[0].Id
-	h.agent.outcomes[*session] = gatewayapi.OpencodeSessionMessageIdle{Type: "idle", Outcome: outcome, Error: failure}
+	h.agent.outcomes[*session] = gatewayapi.OpencodeSessionMessageIdle{
+		Type:    "idle",
+		Outcome: outcome,
+		Error:   failure,
+	}
 }
 
+type runOutcomeCase struct {
+	name    string
+	outcome gatewayapi.OpencodeSessionMessageIdleOutcome
+	failure *gatewayapi.OpencodeSessionStructuredError
+	phase   agentzv1alpha1.WorkflowRunPhase
+	message string
+}
+
+// TestRunOutcome explains a failed session in words a person can act on.
 func TestRunOutcome(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name    string
-		outcome gatewayapi.OpencodeSessionMessageIdleOutcome
-		failure *gatewayapi.OpencodeSessionStructuredError
-		phase   agentzv1alpha1.WorkflowRunPhase
-		message string
-	}{
+	tests := []runOutcomeCase{
 		{
 			name:    "provider has no such endpoint",
 			outcome: gatewayapi.OpencodeSessionMessageIdleOutcomeFailed,
@@ -320,14 +352,21 @@ func TestRunOutcome(t *testing.T) {
 		{
 			name:    "provider rate limit",
 			outcome: gatewayapi.OpencodeSessionMessageIdleOutcomeFailed,
-			failure: &gatewayapi.OpencodeSessionStructuredError{Type: "provider.rate-limit", Message: "Rate limit reached for gpt-x", Status: new(429)},
+			failure: &gatewayapi.OpencodeSessionStructuredError{
+				Type:    "provider.rate-limit",
+				Message: "Rate limit reached for gpt-x",
+				Status:  new(429),
+			},
 			phase:   agentzv1alpha1.WorkflowRunPhaseFailed,
 			message: "The model provider is limiting requests. Wait a moment, then try again.",
 		},
 		{
 			name:    "model unavailable",
 			outcome: gatewayapi.OpencodeSessionMessageIdleOutcomeFailed,
-			failure: &gatewayapi.OpencodeSessionStructuredError{Type: "provider.no-route", Message: "Model unavailable: e2e/missing"},
+			failure: &gatewayapi.OpencodeSessionStructuredError{
+				Type:    "provider.no-route",
+				Message: "Model unavailable: e2e/missing",
+			},
 			phase:   agentzv1alpha1.WorkflowRunPhaseFailed,
 			message: "Model unavailable: e2e/missing",
 		},
@@ -364,12 +403,10 @@ func TestReportedRunIsLeftAlone(t *testing.T) {
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
 	run := h.start()
 	h.agent.active[run.Status.SessionID] = true
-	if err := h.r.patchStatus(t.Context(), run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+	h.patch(run, func(status *agentzv1alpha1.WorkflowRunStatus) {
 		status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded
 		status.Message = "Ticket triaged."
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	run, err := h.reconcile()
 	if err != nil {
 		t.Fatal(err)
@@ -387,9 +424,16 @@ func TestReportedRunIsLeftAlone(t *testing.T) {
 func TestSessionIsAdmittedOnce(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
-		ObjectMeta: metav1.ObjectMeta{Name: "run", CreationTimestamp: metav1.NewTime(time.Unix(1796061077, 0))},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "run",
+			CreationTimestamp: metav1.NewTime(time.Unix(1796061077, 0)),
+		},
 		Spec: agentzv1alpha1.WorkflowRunSpec{
-			Model: &agentzv1alpha1.WorkflowRunModel{ProviderID: "provider", ModelID: "model", Variant: "high"},
+			Model: &agentzv1alpha1.WorkflowRunModel{
+				ProviderID: "provider",
+				ModelID:    "model",
+				Variant:    "high",
+			},
 		},
 	})
 	h.agent.loseNext = true
@@ -402,7 +446,8 @@ func TestSessionIsAdmittedOnce(t *testing.T) {
 		t.Fatalf("session settings not applied: %+v", created)
 	}
 	// The session links back to its run.
-	if tags := *created.Metadata; tags["agentz.dev/workflow"] != "triage" || tags["agentz.dev/workflow-run"] != "run" {
+	tags := *created.Metadata
+	if tags["agentz.dev/workflow"] != "triage" || tags["agentz.dev/workflow-run"] != "run" {
 		t.Fatalf("session metadata = %v", tags)
 	}
 	for id := range h.agent.admitted {
@@ -420,14 +465,16 @@ func TestSessionIsAdmittedOnce(t *testing.T) {
 	}
 }
 
+type startFailureCase struct {
+	status int
+	failed bool
+}
+
 // TestSessionStartRetriesTransientFailures keeps a run pending while its agent
 // is unreachable, and fails it once the agent rejects the session.
 func TestSessionStartRetriesTransientFailures(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		status int
-		failed bool
-	}{
+	tests := []startFailureCase{
 		{status: http.StatusBadGateway},
 		{status: http.StatusServiceUnavailable},
 		{status: http.StatusTooManyRequests},
@@ -450,7 +497,8 @@ func TestSessionStartRetriesTransientFailures(t *testing.T) {
 			run, err := h.reconcile()
 			if tt.failed {
 				ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-				if err != nil || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonGatewayError {
+				rejected := ready.Reason == agentzv1alpha1.WorkflowRunReasonGatewayError
+				if err != nil || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || !rejected {
 					t.Fatalf("status = %+v, err = %v", run.Status, err)
 				}
 				return
@@ -521,22 +569,23 @@ func TestLateReconcileKeepsSessionFailure(t *testing.T) {
 		Message: "Provider request failed with HTTP 403: external authorization failed",
 		Status:  new(403),
 	})
-	if err := h.r.patchStatus(t.Context(), run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+	h.patch(run, func(status *agentzv1alpha1.WorkflowRunStatus) {
 		status.StartedAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	run, err := h.reconcile()
 	if err != nil {
 		t.Fatal(err)
 	}
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
 	want := "The model provider refused access. Check the provider's credentials in Inference providers and that the Agent's sandbox allows this model."
-	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonFailed || run.Status.Message != want {
+	failed := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed && ready.Reason == agentzv1alpha1.WorkflowRunReasonFailed
+	if !failed || run.Status.Message != want {
 		t.Fatalf("status = %q %q %q, want Failed %q", run.Status.Phase, ready.Reason, run.Status.Message, want)
 	}
 }
 
+// TestTimeoutInterruptsSession cancels the session's background work and
+// confirms the cancellation only once the session settles.
 func TestTimeoutInterruptsSession(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
@@ -547,12 +596,13 @@ func TestTimeoutInterruptsSession(t *testing.T) {
 	// The session waits for a background subagent; interrupting it alone
 	// would leave the child running.
 	h.subagent(gatewayapi.OpencodeJobStatusRunning)
-	if err := h.r.patchStatus(t.Context(), run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+	h.patch(run, func(status *agentzv1alpha1.WorkflowRunStatus) {
 		status.StartedAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
-		status.Nodes = []agentzv1alpha1.WorkflowRunNodeStatus{{Name: "collect", Phase: agentzv1alpha1.WorkflowRunNodePhaseRunning}}
-	}); err != nil {
-		t.Fatal(err)
-	}
+		status.Nodes = []agentzv1alpha1.WorkflowRunNodeStatus{{
+			Name:  "collect",
+			Phase: agentzv1alpha1.WorkflowRunNodePhaseRunning,
+		}}
+	})
 	run, err := h.reconcile()
 	if err == nil || apimeta.IsStatusConditionTrue(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted) {
 		t.Fatal("cancellation confirmed while the cancelled job's notice is pending")
@@ -567,8 +617,8 @@ func TestTimeoutInterruptsSession(t *testing.T) {
 	}
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
 	aborted := apimeta.IsStatusConditionTrue(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted)
-	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut || !aborted ||
-		run.Status.Nodes[0].Phase != agentzv1alpha1.WorkflowRunNodePhaseFailed {
+	timedOut := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed && ready.Reason == agentzv1alpha1.WorkflowRunReasonTimedOut
+	if !timedOut || !aborted || run.Status.Nodes[0].Phase != agentzv1alpha1.WorkflowRunNodePhaseFailed {
 		t.Fatalf("status = %+v", run.Status)
 	}
 	if len(h.agent.interrupted) != 2 || len(h.agent.cancelled) != 1 {
@@ -587,7 +637,10 @@ func TestBackgroundWorkKeepsRunOpen(t *testing.T) {
 	stages := []func(){
 		func() { h.subagent(gatewayapi.OpencodeJobStatusRunning) },
 		func() { h.subagent(gatewayapi.OpencodeJobStatusCompleted) },
-		func() { delete(h.agent.jobs, "job_child"); h.agent.suspended[run.Status.SessionID] = true },
+		func() {
+			delete(h.agent.jobs, "job_child")
+			h.agent.suspended[run.Status.SessionID] = true
+		},
 	}
 	for _, stage := range stages {
 		stage()
@@ -609,16 +662,21 @@ func TestBackgroundWorkKeepsRunOpen(t *testing.T) {
 	}
 }
 
+type deleteSessionCase struct {
+	name     string
+	delivery *agentzv1alpha1.WorkflowDelivery
+	removed  int
+}
+
 // TestDeleteCleansSession removes owned sessions; a conversation keeps bound ones.
 func TestDeleteCleansSession(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name     string
-		delivery *agentzv1alpha1.WorkflowDelivery
-		removed  int
-	}{
+	tests := []deleteSessionCase{
 		{name: "owned", removed: 1},
-		{name: "bound to a conversation", delivery: &agentzv1alpha1.WorkflowDelivery{SessionID: "ses_conversation"}},
+		{
+			name:     "bound to a conversation",
+			delivery: &agentzv1alpha1.WorkflowDelivery{SessionID: "ses_conversation"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -649,21 +707,34 @@ func TestDeleteCleansSession(t *testing.T) {
 	}
 }
 
+type runDirectoryCase struct {
+	name     string
+	delivery *agentzv1alpha1.WorkflowDelivery
+	existing []string
+	location string
+}
+
 // TestRunSessionWorksInItsDirectory keeps concurrent runs of one Agent from
 // sharing a working directory.
 func TestRunSessionWorksInItsDirectory(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name     string
-		delivery *agentzv1alpha1.WorkflowDelivery
-		existing []string
-		location string
-	}{
+	tests := []runDirectoryCase{
 		{name: "first run", location: "/home/agentz/runs/run"},
-		{name: "after other runs", existing: []string{"runs", "runs/other"}, location: "/home/agentz/runs/run"},
-		{name: "restarted start", existing: []string{"runs", "runs/run"}, location: "/home/agentz/runs/run"},
+		{
+			name:     "after other runs",
+			existing: []string{"runs", "runs/other"},
+			location: "/home/agentz/runs/run",
+		},
+		{
+			name:     "restarted start",
+			existing: []string{"runs", "runs/run"},
+			location: "/home/agentz/runs/run",
+		},
 		// OpenCode places a child session at its parent's location.
-		{name: "bound to a conversation", delivery: &agentzv1alpha1.WorkflowDelivery{SessionID: "ses_conversation"}},
+		{
+			name:     "bound to a conversation",
+			delivery: &agentzv1alpha1.WorkflowDelivery{SessionID: "ses_conversation"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -715,15 +786,15 @@ func TestStoppedRunIsResumed(t *testing.T) {
 			t.Fatalf("resume %d: phase %q, sent %d, recorded %v", i, run.Status.Phase, len(resumes), run.Status.Resumes)
 		}
 		last := resumes[i-1]
-		if *last.Id != run.Status.Resumes[i-1] || *last.Delivery != gatewayapi.OpencodeSessionInboxDeliveryQueue ||
-			!strings.Contains(last.Text, "set_workflowrun_status") {
+		queued := *last.Id == run.Status.Resumes[i-1] && *last.Delivery == gatewayapi.OpencodeSessionInboxDeliveryQueue
+		if !queued || !strings.Contains(last.Text, "set_workflowrun_status") {
 			t.Fatalf("resume %d = %+v %q", i, last, last.Text)
 		}
 	}
 	run := h.mustReconcile()
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseUnacked || ready.Reason != agentzv1alpha1.WorkflowRunReasonUnacked ||
-		run.Status.Message != "The agent stopped without reporting a result." || len(h.resumes()) != 3 {
+	unacked := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseUnacked && ready.Reason == agentzv1alpha1.WorkflowRunReasonUnacked
+	if !unacked || run.Status.Message != "The agent stopped without reporting a result." || len(h.resumes()) != 3 {
 		t.Fatalf("status = %q %q %q after %d resumes", run.Status.Phase, ready.Reason, run.Status.Message, len(h.resumes()))
 	}
 	if h.agent.prompts != 1 {
@@ -749,19 +820,18 @@ func TestRestartedSessionIsResumed(t *testing.T) {
 func TestUnadmittedMessagesAreResent(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
-	run := h.start()
+	h.start()
 	clear(h.agent.admitted)
-	run = h.mustReconcile()
+	run := h.mustReconcile()
 	if h.agent.prompts != 2 || len(h.agent.admitted) != 1 || len(h.resumes()) != 0 {
 		t.Fatalf("sent %d prompts, %d resumes", h.agent.prompts, len(h.resumes()))
 	}
-	if err := h.r.patchStatus(t.Context(), run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+	h.patch(run, func(status *agentzv1alpha1.WorkflowRunStatus) {
 		status.Resumes = []string{"msg_claimed"}
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	run = h.mustReconcile()
-	if resumes := h.resumes(); len(resumes) != 1 || *resumes[0].Id != "msg_claimed" || len(run.Status.Resumes) != 1 {
+	resumes := h.resumes()
+	if len(resumes) != 1 || *resumes[0].Id != "msg_claimed" || len(run.Status.Resumes) != 1 {
 		t.Fatalf("resumes %+v, recorded %v", resumes, run.Status.Resumes)
 	}
 	run = h.mustReconcile()
@@ -780,14 +850,13 @@ func TestExpiredRunIsNotResumed(t *testing.T) {
 	})
 	run := h.start()
 	h.idle(gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded, nil)
-	if err := h.r.patchStatus(t.Context(), run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+	h.patch(run, func(status *agentzv1alpha1.WorkflowRunStatus) {
 		status.StartedAt = &metav1.Time{Time: time.Now().Add(-time.Hour)}
-	}); err != nil {
-		t.Fatal(err)
-	}
+	})
 	run = h.mustReconcile()
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut || len(h.resumes()) != 0 {
+	timedOut := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed && ready.Reason == agentzv1alpha1.WorkflowRunReasonTimedOut
+	if !timedOut || len(h.resumes()) != 0 {
 		t.Fatalf("status %q %q after %d resumes", run.Status.Phase, ready.Reason, len(h.resumes()))
 	}
 }

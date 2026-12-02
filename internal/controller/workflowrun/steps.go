@@ -94,7 +94,9 @@ func (r *Reconciler) notify(ctx context.Context, run *agentzv1alpha1.WorkflowRun
 					message = workflow.MessageID(time.Now(), hex.EncodeToString(hash[:10]))
 				}
 				status.Deliveries = append(status.Deliveries, agentzv1alpha1.StepDelivery{
-					Step: step.Id, State: agentzv1alpha1.StepDeliveryPending, Message: message,
+					Step:    step.Id,
+					State:   agentzv1alpha1.StepDeliveryPending,
+					Message: message,
 				})
 			}
 		})

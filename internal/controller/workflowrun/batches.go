@@ -19,6 +19,7 @@ package workflowrun
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -84,7 +85,8 @@ func (r *BatchReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 
 	pods := &corev1.PodList{}
-	if err := r.APIReader.List(ctx, pods, client.InNamespace(wf.Namespace), client.MatchingLabels{agentzv1alpha1.ArgoWorkflowLabel: wf.Name}); err != nil {
+	err := r.APIReader.List(ctx, pods, client.InNamespace(wf.Namespace), client.MatchingLabels{agentzv1alpha1.ArgoWorkflowLabel: wf.Name})
+	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("list pods of batch %s: %w", wf.Name, err)
 	}
 	if err := steps.RecordStarts(ctx, r.Client, wf, pods.Items); err != nil {
@@ -213,7 +215,7 @@ func (r *BatchReconciler) SetupWithManager(mgr ctrl.Manager) error {
 func (r *BatchReconciler) batchesOf(ctx context.Context, run client.Object) []reconcile.Request {
 	list := &wfv1.WorkflowList{}
 	if err := r.List(ctx, list, steps.OfRun(run)...); err != nil {
-		ctrl.LoggerFrom(ctx).Error(err, "list batches of WorkflowRun", "run", run.GetName())
+		slog.ErrorContext(ctx, "list batches of WorkflowRun", "run", run.GetName(), "error", err)
 		return nil
 	}
 	requests := make([]reconcile.Request, len(list.Items))

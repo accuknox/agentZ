@@ -98,6 +98,10 @@ func TestTenantIsolationExcludesPrivateRuntimes(t *testing.T) {
 	}
 }
 
+// TestStepQueuesMeterTenantQuota admits only the Tenant's Workspaces to its
+// queue, meters CPU and memory in one pool shared by every step kind and
+// each kind's pods on its own tainted flavor, and follows quota and Agent
+// changes.
 func TestStepQueuesMeterTenantQuota(t *testing.T) {
 	t.Parallel()
 
@@ -110,23 +114,38 @@ func TestStepQueuesMeterTenantQuota(t *testing.T) {
 		Spec: agentzv1alpha1.TenantSpec{
 			StepQuota: &agentzv1alpha1.StepQuota{
 				Resources: agentzv1alpha1.ComputeResources{
-					CPU:    resource.MustParse("4"),
-					Memory: resource.MustParse("8Gi"),
+					CPU:    resource.MustParse("1"),
+					Memory: resource.MustParse("1Gi"),
 				},
-				SubAgentSessions: 3,
-				ScriptPods:       5,
+				SubAgentSessions: 1,
+				ScriptPods:       1,
 			},
 		},
 	}
-	agent := agentzv1alpha1.Agent{
-		ObjectMeta: metav1.ObjectMeta{Name: "reviewer", Namespace: "ws-1", UID: "agent-uid"},
+	existing := agentzv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "reviewer", Namespace: "ws-1", UID: "reviewer-uid"},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant).Build()
 	r := &Reconciler{Client: c, Scheme: scheme}
-
-	err := r.reconcileStepQueues(t.Context(), tenant, []agentzv1alpha1.Agent{agent})
+	err := r.reconcileStepQueues(t.Context(), tenant, []agentzv1alpha1.Agent{existing})
 	if err != nil {
-		t.Fatalf("reconcileStepQueues() error = %v", err)
+		t.Fatalf("first reconcileStepQueues() error = %v", err)
+	}
+
+	tenant.Spec.StepQuota = &agentzv1alpha1.StepQuota{
+		Resources: agentzv1alpha1.ComputeResources{
+			CPU:    resource.MustParse("4"),
+			Memory: resource.MustParse("8Gi"),
+		},
+		SubAgentSessions: 3,
+		ScriptPods:       5,
+	}
+	added := agentzv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "writer", Namespace: "ws-2", UID: "writer-uid"},
+	}
+	err = r.reconcileStepQueues(t.Context(), tenant, []agentzv1alpha1.Agent{existing, added})
+	if err != nil {
+		t.Fatalf("second reconcileStepQueues() error = %v", err)
 	}
 
 	queue := &kueue.ClusterQueue{}
@@ -171,110 +190,39 @@ func TestStepQueuesMeterTenantQuota(t *testing.T) {
 	if !equality.Semantic.DeepEqual(queue.Spec, want) {
 		t.Fatalf("ClusterQueue spec = %+v, want %+v", queue.Spec, want)
 	}
+	assertControlledBy(t, queue, "Tenant", "tenant-uid")
 
-	for name, kind := range map[string]string{"agentz-subagent": "subagent", "agentz-script": "script"} {
+	flavorKinds := map[string]string{
+		"agentz-step":     "",
+		"agentz-subagent": "subagent",
+		"agentz-script":   "script",
+	}
+	for name, kind := range flavorKinds {
 		flavor := &kueue.ResourceFlavor{}
 		if err := c.Get(t.Context(), client.ObjectKey{Name: name}, flavor); err != nil {
 			t.Fatalf("get ResourceFlavor %s: %v", name, err)
 		}
-		taint := corev1.Taint{Key: "agentz.accuknox.com/step-kind", Value: kind, Effect: corev1.TaintEffectNoSchedule}
-		if len(flavor.Spec.NodeTaints) != 1 || flavor.Spec.NodeTaints[0] != taint {
-			t.Fatalf("ResourceFlavor %s taints = %v, want [%v]", name, flavor.Spec.NodeTaints, taint)
+		var taints []corev1.Taint
+		if kind != "" {
+			taints = []corev1.Taint{{
+				Key:    "agentz.accuknox.com/step-kind",
+				Value:  kind,
+				Effect: corev1.TaintEffectNoSchedule,
+			}}
+		}
+		if !equality.Semantic.DeepEqual(flavor.Spec.NodeTaints, taints) {
+			t.Fatalf("ResourceFlavor %s taints = %v, want %v", name, flavor.Spec.NodeTaints, taints)
 		}
 	}
-	compute := &kueue.ResourceFlavor{}
-	if err := c.Get(t.Context(), client.ObjectKey{Name: "agentz-step"}, compute); err != nil {
-		t.Fatalf("get ResourceFlavor agentz-step: %v", err)
-	}
-	if len(compute.Spec.NodeTaints) != 0 {
-		t.Fatalf("shared CPU and memory flavor must admit every step kind; taints = %v", compute.Spec.NodeTaints)
-	}
-
-	local := &kueue.LocalQueue{}
-	if err := c.Get(t.Context(), client.ObjectKey{Name: "reviewer", Namespace: "ws-1"}, local); err != nil {
-		t.Fatalf("get LocalQueue: %v", err)
-	}
-	if local.Spec.ClusterQueue != "org-a" {
-		t.Fatalf("LocalQueue clusterQueue = %q, want org-a", local.Spec.ClusterQueue)
-	}
-}
-
-func TestStepQueuesConvergeAndFollowOwners(t *testing.T) {
-	t.Parallel()
-
-	scheme := runtime.NewScheme()
-	utilruntime.Must(corev1.AddToScheme(scheme))
-	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
-	utilruntime.Must(kueue.AddToScheme(scheme))
-	tenant := &agentzv1alpha1.Tenant{
-		ObjectMeta: metav1.ObjectMeta{Name: "org-a", UID: "tenant-uid"},
-		Spec: agentzv1alpha1.TenantSpec{
-			StepQuota: &agentzv1alpha1.StepQuota{
-				Resources: agentzv1alpha1.ComputeResources{
-					CPU:    resource.MustParse("1"),
-					Memory: resource.MustParse("1Gi"),
-				},
-				SubAgentSessions: 1,
-				ScriptPods:       1,
-			},
-		},
-	}
-	existing := agentzv1alpha1.Agent{
-		ObjectMeta: metav1.ObjectMeta{Name: "reviewer", Namespace: "ws-1", UID: "reviewer-uid"},
-	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant).Build()
-	r := &Reconciler{Client: c, Scheme: scheme}
-	if err := r.reconcileStepQueues(t.Context(), tenant, []agentzv1alpha1.Agent{existing}); err != nil {
-		t.Fatalf("first reconcileStepQueues() error = %v", err)
-	}
-
-	tenant.Spec.StepQuota = &agentzv1alpha1.StepQuota{
-		Resources: agentzv1alpha1.ComputeResources{
-			CPU:    resource.MustParse("6"),
-			Memory: resource.MustParse("12Gi"),
-		},
-		SubAgentSessions: 2,
-		ScriptPods:       0,
-	}
-	added := agentzv1alpha1.Agent{
-		ObjectMeta: metav1.ObjectMeta{Name: "writer", Namespace: "ws-2", UID: "writer-uid"},
-	}
-	err := r.reconcileStepQueues(t.Context(), tenant, []agentzv1alpha1.Agent{existing, added})
-	if err != nil {
-		t.Fatalf("second reconcileStepQueues() error = %v", err)
-	}
-
-	queue := &kueue.ClusterQueue{}
-	if err := c.Get(t.Context(), client.ObjectKey{Name: "org-a"}, queue); err != nil {
-		t.Fatalf("get ClusterQueue: %v", err)
-	}
-	got := map[kueue.ResourceFlavorReference]corev1.ResourceList{}
-	for _, group := range queue.Spec.ResourceGroups {
-		for _, flavor := range group.Flavors {
-			got[flavor.Name] = corev1.ResourceList{}
-			for _, quota := range flavor.Resources {
-				got[flavor.Name][quota.Name] = quota.NominalQuota
-			}
-		}
-	}
-	want := map[kueue.ResourceFlavorReference]corev1.ResourceList{
-		"agentz-step": {
-			corev1.ResourceCPU:    resource.MustParse("6"),
-			corev1.ResourceMemory: resource.MustParse("12Gi"),
-		},
-		"agentz-subagent": {corev1.ResourcePods: resource.MustParse("2")},
-		"agentz-script":   {corev1.ResourcePods: resource.MustParse("0")},
-	}
-	if !equality.Semantic.DeepEqual(got, want) {
-		t.Fatalf("ClusterQueue quotas = %v, want %v", got, want)
-	}
-	assertControlledBy(t, queue, "Tenant", "tenant-uid")
 
 	for _, agent := range []agentzv1alpha1.Agent{existing, added} {
 		local := &kueue.LocalQueue{}
 		key := client.ObjectKey{Name: agent.Name, Namespace: agent.Namespace}
 		if err := c.Get(t.Context(), key, local); err != nil {
 			t.Fatalf("get LocalQueue %s: %v", key, err)
+		}
+		if local.Spec.ClusterQueue != "org-a" {
+			t.Fatalf("LocalQueue %s clusterQueue = %q, want org-a", key, local.Spec.ClusterQueue)
 		}
 		assertControlledBy(t, local, "Agent", agent.UID)
 	}
@@ -303,7 +251,8 @@ func TestUnsetStepQuotaTakesDefault(t *testing.T) {
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant).Build()
 	r := &Reconciler{Client: c, Scheme: scheme, DefaultStepQuota: defaults}
 
-	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(tenant)}); err != nil {
+	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(tenant)})
+	if err != nil {
 		t.Fatalf("Reconcile() error = %v", err)
 	}
 

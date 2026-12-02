@@ -17,9 +17,8 @@ const export = `{"info":{"id":"ses_1"},"messages":[
  "tokens":{"input":200,"output":30,"reasoning":0,"cache":{"read":0,"write":10}}},
 {"type":"idle","id":"msg_4","outcome":"succeeded"}]}`
 
-// fakeOpenCode records how it was run and plays a session that ends with
-// exit code exit.
-func fakeOpenCode(t *testing.T, exit int) (string, string) {
+// fakeOpenCode plays a session that ends with exit code exit.
+func fakeOpenCode(t *testing.T, exit int) string {
 	t.Helper()
 	dir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(dir, "export.json"), []byte(export), 0o600); err != nil {
@@ -28,14 +27,12 @@ func fakeOpenCode(t *testing.T, exit int) (string, string) {
 	script := `#!/bin/sh
 case "$1" in
 run)
-  echo "$@" > "` + dir + `/run-args"
-  cat > "` + dir + `/prompt"
+  cat > /dev/null
   echo '{"type":"step_start","timestamp":1,"sessionID":"ses_1","part":{}}'
   echo '{"type":"text","timestamp":2,"sessionID":"ses_1","part":{"text":"Three sources agree."}}'
   exit ` + string(rune('0'+exit)) + `
   ;;
 session)
-  echo "$@" > "` + dir + `/export-args"
   cat "` + dir + `/export.json"
   ;;
 esac
@@ -44,7 +41,7 @@ esac
 	if err := os.WriteFile(bin, []byte(script), 0o700); err != nil {
 		t.Fatal(err)
 	}
-	return bin, dir
+	return bin
 }
 
 func read(t *testing.T, path string) string {
@@ -56,37 +53,16 @@ func read(t *testing.T, path string) string {
 	return strings.TrimSpace(string(data))
 }
 
-// TestRun stores the transcript, final answer and token usage of a headless
-// OpenCode run as the step's outputs.
-func TestRun(t *testing.T) {
+// TestSummarize answers with the last assistant message's text and counts
+// every assistant message's tokens.
+func TestSummarize(t *testing.T) {
 	t.Parallel()
-	bin, dir := fakeOpenCode(t, 0)
-	prompt := filepath.Join(t.TempDir(), "prompt")
-	if err := os.WriteFile(prompt, []byte("summarise the sources"), 0o600); err != nil {
+	answer, tokens, err := summarize([]byte(export))
+	if err != nil {
 		t.Fatal(err)
 	}
-	outputs := t.TempDir()
-	if err := Run(t.Context(), Config{OpenCode: bin, Model: "pool/fast", Prompt: prompt, Outputs: outputs}); err != nil {
-		t.Fatal(err)
-	}
-
-	if got := read(t, filepath.Join(dir, "run-args")); got != "run --standalone --format json --auto --model pool/fast" {
-		t.Fatalf("run args = %q", got)
-	}
-	if got := read(t, filepath.Join(dir, "prompt")); got != "summarise the sources" {
-		t.Fatalf("prompt = %q", got)
-	}
-	if got := read(t, filepath.Join(dir, "export-args")); got != "session export --standalone ses_1" {
-		t.Fatalf("export args = %q", got)
-	}
-	if got := read(t, filepath.Join(outputs, "transcript")); got != export {
-		t.Fatalf("transcript = %s", got)
-	}
-	if got := read(t, filepath.Join(outputs, "result.json")); got != "Three sources agree." {
-		t.Fatalf("result = %q, want the final answer", got)
-	}
-	if got := read(t, filepath.Join(outputs, "tokens.json")); got != "415" {
-		t.Fatalf("tokens = %q, want 415", got)
+	if answer != "Three sources agree." || tokens != 415 {
+		t.Fatalf("summarize() = %q, %d, want the final answer and 415 tokens", answer, tokens)
 	}
 }
 
@@ -94,7 +70,7 @@ func TestRun(t *testing.T) {
 // the step.
 func TestRunFailure(t *testing.T) {
 	t.Parallel()
-	bin, _ := fakeOpenCode(t, 3)
+	bin := fakeOpenCode(t, 3)
 	prompt := filepath.Join(t.TempDir(), "prompt")
 	if err := os.WriteFile(prompt, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)

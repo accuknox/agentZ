@@ -34,7 +34,8 @@ var StepCmd = &cli.Command{
 		}
 		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
-		code, err := runStep(ctx, time.Duration(c.Int("timeout"))*time.Second, agentzv1alpha1.StepStopGraceSeconds*time.Second, c.Args().Slice())
+		timeout := time.Duration(c.Int("timeout")) * time.Second
+		code, err := runStep(ctx, timeout, agentzv1alpha1.StepStopGraceSeconds*time.Second, c.Args().Slice())
 		if err != nil {
 			return err
 		}

@@ -21,35 +21,49 @@ func TestStepExecutor(t *testing.T) {
 	utilruntime.Must(corev1.AddToScheme(scheme))
 	utilruntime.Must(rbacv1.AddToScheme(scheme))
 	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
-	workspace := &agentzv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: "ws-1", UID: "ws-uid"}}
+	workspace := &agentzv1alpha1.Workspace{
+		ObjectMeta: metav1.ObjectMeta{Name: "ws-1", UID: "ws-uid"},
+	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace).Build()
 	r := &Reconciler{Direct: c, Scheme: scheme}
 
 	for range 2 {
-		if err := r.reconcileStepExecutor(t.Context(), workspace, map[string]string{"managed": "true"}); err != nil {
+		err := r.reconcileStepExecutor(t.Context(), workspace, map[string]string{"managed": "true"})
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
 	token := &corev1.Secret{}
-	if err := c.Get(t.Context(), client.ObjectKey{Namespace: "ws-1", Name: "agentz-step-executor.service-account-token"}, token); err != nil {
+	key := client.ObjectKey{
+		Namespace: "ws-1",
+		Name:      "agentz-step-executor.service-account-token",
+	}
+	if err := c.Get(t.Context(), key, token); err != nil {
 		t.Fatal(err)
 	}
-	if token.Type != corev1.SecretTypeServiceAccountToken || token.Annotations[corev1.ServiceAccountNameKey] != "agentz-step-executor" || !metav1.IsControlledBy(token, workspace) {
+	executor := token.Annotations[corev1.ServiceAccountNameKey] == "agentz-step-executor"
+	if token.Type != corev1.SecretTypeServiceAccountToken || !executor || !metav1.IsControlledBy(token, workspace) {
 		t.Fatalf("token Secret = %+v", token)
 	}
+	key.Name = "agentz-step-executor"
 	role := &rbacv1.Role{}
-	if err := c.Get(t.Context(), client.ObjectKey{Namespace: "ws-1", Name: "agentz-step-executor"}, role); err != nil {
+	if err := c.Get(t.Context(), key, role); err != nil {
 		t.Fatal(err)
 	}
-	want := rbacv1.PolicyRule{APIGroups: []string{"argoproj.io"}, Resources: []string{"workflowtaskresults"}, Verbs: []string{"create", "patch"}}
+	want := rbacv1.PolicyRule{
+		APIGroups: []string{"argoproj.io"},
+		Resources: []string{"workflowtaskresults"},
+		Verbs:     []string{"create", "patch"},
+	}
 	if len(role.Rules) != 1 || role.Rules[0].String() != want.String() {
 		t.Fatalf("executor rules = %v", role.Rules)
 	}
 	binding := &rbacv1.RoleBinding{}
-	if err := c.Get(t.Context(), client.ObjectKey{Namespace: "ws-1", Name: "agentz-step-executor"}, binding); err != nil {
+	if err := c.Get(t.Context(), key, binding); err != nil {
 		t.Fatal(err)
 	}
-	if binding.RoleRef.Name != role.Name || len(binding.Subjects) != 1 || binding.Subjects[0].Name != "agentz-step-executor" {
+	bound := len(binding.Subjects) == 1 && binding.Subjects[0].Name == "agentz-step-executor"
+	if binding.RoleRef.Name != role.Name || !bound {
 		t.Fatalf("binding = %+v", binding)
 	}
 }

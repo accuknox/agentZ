@@ -20,13 +20,24 @@ type roundTripper func(*http.Request) (*http.Response, error)
 
 func (f roundTripper) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
 
+// baoWrite is the body of an OpenBao KV write.
+type baoWrite struct {
+	Data json.RawMessage
+}
+
+// TestCodexRefreshOutlivesTheRequestThatStartedIt saves a refresh token the
+// provider rotated even after the request that started the refresh gave up.
 func TestCodexRefreshOutlivesTheRequestThatStartedIt(t *testing.T) {
 	ctx, giveUp := context.WithCancel(t.Context())
 	defer giveUp()
 	expired := SubscriptionRecord{
 		Kind:     agentzv1alpha1.InferenceProviderKindOpenAICodex,
 		ClientID: OpenAICodexClientID,
-		Token:    &oauth2.Token{AccessToken: "expired", RefreshToken: "original", Expiry: time.Unix(1, 0)},
+		Token: &oauth2.Token{
+			AccessToken:  "expired",
+			RefreshToken: "original",
+			Expiry:       time.Unix(1, 0),
+		},
 	}
 	var stored json.RawMessage
 	stored, err := json.Marshal(expired)
@@ -39,7 +50,7 @@ func TestCodexRefreshOutlivesTheRequestThatStartedIt(t *testing.T) {
 		switch r.URL.Host {
 		case "bao.invalid":
 			if r.Method != http.MethodGet {
-				var update struct{ Data json.RawMessage }
+				var update baoWrite
 				if err := json.NewDecoder(r.Body).Decode(&update); err != nil {
 					return nil, err
 				}
@@ -85,7 +96,9 @@ func TestCodexRefreshOutlivesTheRequestThatStartedIt(t *testing.T) {
 	}
 	provider := &agentzv1alpha1.InferenceProvider{
 		ObjectMeta: metav1.ObjectMeta{Name: "codex", Namespace: "organisation"},
-		Spec:       agentzv1alpha1.InferenceProviderSpec{Kind: agentzv1alpha1.InferenceProviderKindOpenAICodex},
+		Spec: agentzv1alpha1.InferenceProviderSpec{
+			Kind: agentzv1alpha1.InferenceProviderKindOpenAICodex,
+		},
 	}
 
 	_, _, _ = ResolveSubscription(ctx, client, bao.KVv2("secrets"), provider)

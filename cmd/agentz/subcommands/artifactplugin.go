@@ -2,7 +2,7 @@ package subcommands
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"net/http"
 	"os"
 	"os/signal"
@@ -31,7 +31,7 @@ var ArtifactPluginCmd = &cli.Command{
 	},
 	Action: func(ctx context.Context, c *cli.Command) error {
 		if c.Args().Len() != 1 {
-			return fmt.Errorf("expected the plugin socket path")
+			return errors.New("expected the plugin socket path")
 		}
 		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()

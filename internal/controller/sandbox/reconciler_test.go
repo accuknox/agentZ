@@ -148,14 +148,15 @@ func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 	}
 	// Cilium matches the path rule against the path and query string.
 	gotL7Path := regexp.MustCompile(policy.Spec.Ingress[0].ToPorts[0].Rules.HTTP[0].Path)
-	for path, want := range map[string]bool{
+	admits := map[string]bool{
 		"/mcp/agents/workspace/agent/sandboxes/sandbox":                      true,
 		"/mcp/agents/workspace/agent/sandboxes/sandbox?codemode=false":       true,
 		"/mcp/agents/workspace/agent/sandboxes/sandbox/sse":                  true,
 		"/mcp/agents/workspace/agent/sandboxes/sandbox2":                     false,
 		"/mcp/agents/workspace/agent/sandboxes/sandbox2?codemode=false":      false,
 		"/mcp/agents/workspace/other/sandboxes/sandbox?x=/sandboxes/sandbox": false,
-	} {
+	}
+	for path, want := range admits {
 		if gotL7Path.MatchString(path) != want {
 			t.Errorf("MCP CiliumNetworkPolicy path %q admits %q = %v, want %v", gotL7Path, path, !want, want)
 		}

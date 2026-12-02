@@ -686,7 +686,9 @@ func (r *Reconciler) reconcileStepQueues(ctx context.Context, tenant *agentzv1al
 	reconcileFlavor := func(name string, taints []corev1.Taint) error {
 		flavor := &kueue.ResourceFlavor{ObjectMeta: metav1.ObjectMeta{Name: name}}
 		_, err := controllerutil.CreateOrPatch(ctx, r.Client, flavor, func() error {
-			flavor.Labels = map[string]string{agentzv1alpha1.TenantManagedByLabel: agentzv1alpha1.TenantManagedByValue}
+			flavor.Labels = map[string]string{
+				agentzv1alpha1.TenantManagedByLabel: agentzv1alpha1.TenantManagedByValue,
+			}
 			flavor.Spec.NodeTaints = taints
 			return nil
 		})
@@ -706,7 +708,11 @@ func (r *Reconciler) reconcileStepQueues(ctx context.Context, tenant *agentzv1al
 	podFlavors := make([]kueue.FlavorQuotas, 0, len(kindPods))
 	for _, kind := range []agentzv1alpha1.StepKind{agentzv1alpha1.StepKindSubagent, agentzv1alpha1.StepKindScript} {
 		name := agentzv1alpha1.StepFlavorPrefix + string(kind)
-		taint := corev1.Taint{Key: agentzv1alpha1.StepKindTaintKey, Value: string(kind), Effect: corev1.TaintEffectNoSchedule}
+		taint := corev1.Taint{
+			Key:    agentzv1alpha1.StepKindTaintKey,
+			Value:  string(kind),
+			Effect: corev1.TaintEffectNoSchedule,
+		}
 		if err := reconcileFlavor(name, []corev1.Taint{taint}); err != nil {
 			return err
 		}
@@ -744,7 +750,10 @@ func (r *Reconciler) reconcileStepQueues(ctx context.Context, tenant *agentzv1al
 					},
 				}},
 			},
-			{CoveredResources: []corev1.ResourceName{corev1.ResourcePods}, Flavors: podFlavors},
+			{
+				CoveredResources: []corev1.ResourceName{corev1.ResourcePods},
+				Flavors:          podFlavors,
+			},
 		}
 		queue.Spec.AdmissionScope = &kueue.AdmissionScope{AdmissionMode: kueue.UsageBasedAdmissionFairSharing}
 		return controllerutil.SetControllerReference(tenant, queue, r.Scheme)
@@ -755,7 +764,9 @@ func (r *Reconciler) reconcileStepQueues(ctx context.Context, tenant *agentzv1al
 
 	for i := range agents {
 		agent := &agents[i]
-		local := &kueue.LocalQueue{ObjectMeta: metav1.ObjectMeta{Name: agent.Name, Namespace: agent.Namespace}}
+		local := &kueue.LocalQueue{
+			ObjectMeta: metav1.ObjectMeta{Name: agent.Name, Namespace: agent.Namespace},
+		}
 		_, err := controllerutil.CreateOrPatch(ctx, r.Client, local, func() error {
 			local.Labels = labels
 			local.Spec.ClusterQueue = kueue.ClusterQueueReference(queue.Name)

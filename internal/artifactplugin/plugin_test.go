@@ -80,12 +80,9 @@ func newPlugin(t *testing.T, f *fakes) *Plugin {
 	return &Plugin{Gateway: gateway.URL, TokenPath: token, Client: http.DefaultClient}
 }
 
-func ref(key string) *artifact.Artifact {
-	return &artifact.Artifact{Plugin: &artifact.PluginArtifact{Name: "agentz", Configuration: "file", Key: key}}
-}
-
-func dirRef(key string) *artifact.Artifact {
-	return &artifact.Artifact{Plugin: &artifact.PluginArtifact{Name: "agentz", Configuration: "directory", Key: key}}
+func ref(key, kind string) *artifact.Artifact {
+	plugin := &artifact.PluginArtifact{Name: "agentz", Configuration: kind, Key: key}
+	return &artifact.Artifact{Plugin: plugin}
 }
 
 // outputs lays out a step's outputs directory beside a secret it must
@@ -112,7 +109,8 @@ func TestSaveSendsTheExactLength(t *testing.T) {
 	if err := os.WriteFile(path, []byte("seven b"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Save(t.Context(), &artifact.SaveArtifactRequest{Path: path, OutputArtifact: ref("out")}); err != nil {
+	_, err := p.Save(t.Context(), &artifact.SaveArtifactRequest{Path: path, OutputArtifact: ref("out", "file")})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if f.stored["out"] != "seven b" || len(f.lengths) != 1 || f.lengths[0] != 7 {
@@ -129,7 +127,8 @@ func TestLoad(t *testing.T) {
 	t.Parallel()
 	p := newPlugin(t, &fakes{})
 	path := filepath.Join(t.TempDir(), "in.tmp")
-	if _, err := p.Load(t.Context(), &artifact.LoadArtifactRequest{Path: path, InputArtifact: ref("in")}); err != nil {
+	_, err := p.Load(t.Context(), &artifact.LoadArtifactRequest{Path: path, InputArtifact: ref("in", "file")})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if got, _ := os.ReadFile(path); string(got) != "input bytes" {
@@ -141,7 +140,10 @@ func TestRefusalIsFinal(t *testing.T) {
 	t.Parallel()
 	f := &fakes{refuse: true}
 	p := newPlugin(t, f)
-	_, err := p.Load(t.Context(), &artifact.LoadArtifactRequest{Path: filepath.Join(t.TempDir(), "x"), InputArtifact: ref("in")})
+	_, err := p.Load(t.Context(), &artifact.LoadArtifactRequest{
+		Path:          filepath.Join(t.TempDir(), "x"),
+		InputArtifact: ref("in", "file"),
+	})
 	if err == nil || !strings.Contains(err.Error(), "403") || len(f.asked) != 1 {
 		t.Fatalf("err = %v after %d requests, want one refused request", err, len(f.asked))
 	}
@@ -151,7 +153,10 @@ func TestSaveRejectsADirectory(t *testing.T) {
 	t.Parallel()
 	f := &fakes{}
 	p := newPlugin(t, f)
-	_, err := p.Save(t.Context(), &artifact.SaveArtifactRequest{Path: t.TempDir(), OutputArtifact: ref("out")})
+	_, err := p.Save(t.Context(), &artifact.SaveArtifactRequest{
+		Path:           t.TempDir(),
+		OutputArtifact: ref("out", "file"),
+	})
 	if err == nil || !strings.Contains(err.Error(), "type directory") || len(f.asked) != 0 {
 		t.Fatalf("err = %v", err)
 	}
@@ -175,10 +180,13 @@ func TestSaveNeverFollowsALink(t *testing.T) {
 		}
 	}
 	for name := range links {
-		for _, out := range []*artifact.Artifact{ref(name), dirRef(name)} {
+		for _, out := range []*artifact.Artifact{ref(name, "file"), ref(name, "directory")} {
 			f := &fakes{}
 			p := newPlugin(t, f)
-			_, err := p.Save(t.Context(), &artifact.SaveArtifactRequest{Path: filepath.Join(dir, name), OutputArtifact: out})
+			_, err := p.Save(t.Context(), &artifact.SaveArtifactRequest{
+				Path:           filepath.Join(dir, name),
+				OutputArtifact: out,
+			})
 			if err == nil || len(f.asked) != 0 {
 				t.Fatalf("%s (%s): err = %v after %d requests, want a refusal", name, out.GetPlugin().GetConfiguration(), err, len(f.asked))
 			}
@@ -208,7 +216,11 @@ func TestSaveArchivesADirectoryWithoutFollowingLinks(t *testing.T) {
 	}
 	f := &fakes{}
 	p := newPlugin(t, f)
-	if _, err := p.Save(t.Context(), &artifact.SaveArtifactRequest{Path: tree, OutputArtifact: dirRef("out")}); err != nil {
+	_, err := p.Save(t.Context(), &artifact.SaveArtifactRequest{
+		Path:           tree,
+		OutputArtifact: ref("out", "directory"),
+	})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if f.lengths[0] != int64(len(f.stored["out"])) {
@@ -253,7 +265,10 @@ func TestSaveRejectsAFileForADirectory(t *testing.T) {
 	}
 	f := &fakes{}
 	p := newPlugin(t, f)
-	_, err := p.Save(t.Context(), &artifact.SaveArtifactRequest{Path: path, OutputArtifact: dirRef("out")})
+	_, err := p.Save(t.Context(), &artifact.SaveArtifactRequest{
+		Path:           path,
+		OutputArtifact: ref("out", "directory"),
+	})
 	if err == nil || !strings.Contains(err.Error(), "not a directory") || len(f.asked) != 0 {
 		t.Fatalf("err = %v", err)
 	}
@@ -269,7 +284,8 @@ func TestSaveAnEmptyFile(t *testing.T) {
 	if err := os.WriteFile(path, nil, 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := p.Save(t.Context(), &artifact.SaveArtifactRequest{Path: path, OutputArtifact: ref("log")}); err != nil {
+	_, err := p.Save(t.Context(), &artifact.SaveArtifactRequest{Path: path, OutputArtifact: ref("log", "file")})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if f.chunked || len(f.lengths) != 1 || f.lengths[0] != 0 {

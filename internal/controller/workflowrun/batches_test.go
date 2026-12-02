@@ -27,10 +27,15 @@ func (h *harness) gatedBatch(key string, tasks ...string) client.ObjectKey {
 	}
 	b := steps.Batch{Key: key, Rationale: key}
 	for _, task := range tasks {
-		b.Steps = append(b.Steps, steps.Step{Name: task, Node: "collect", Kind: agentzv1alpha1.StepKindScript, Timeout: 60,
-			Script: gatewayapi.StepScript{Interpreter: "bash", Source: "true"}})
+		b.Steps = append(b.Steps, steps.Step{
+			Name:    task,
+			Node:    "collect",
+			Kind:    agentzv1alpha1.StepKindScript,
+			Timeout: 60,
+			Script:  gatewayapi.StepScript{Interpreter: "bash", Source: "true"},
+		})
 	}
-	wf, err := steps.Compile(run, "acme", b, &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: string(agentzv1alpha1.StepKindScript)}}}}, "")
+	wf, err := steps.Compile(run, "acme", b, scriptTemplate, "")
 	if err != nil {
 		h.t.Fatal(err)
 	}
@@ -41,15 +46,26 @@ func (h *harness) gatedBatch(key string, tasks ...string) client.ObjectKey {
 	for _, task := range tasks {
 		pod := &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{
-				Name: wf.Name + "-script-" + task, Namespace: testNamespace, UID: types.UID(wf.Name + task),
-				Labels: map[string]string{agentzv1alpha1.ArgoWorkflowLabel: wf.Name},
+				Name:      wf.Name + "-script-" + task,
+				Namespace: testNamespace,
+				UID:       types.UID(wf.Name + task),
+				Labels:    map[string]string{agentzv1alpha1.ArgoWorkflowLabel: wf.Name},
 			},
-			Spec:   corev1.PodSpec{SchedulingGates: []corev1.PodSchedulingGate{{Name: "kueue.x-k8s.io/admission"}}},
+			Spec: corev1.PodSpec{
+				SchedulingGates: []corev1.PodSchedulingGate{{Name: "kueue.x-k8s.io/admission"}},
+			},
 			Status: corev1.PodStatus{Phase: corev1.PodPending},
 		}
 		workload := &kueue.Workload{ObjectMeta: metav1.ObjectMeta{
-			Name: "pod-" + pod.Name, Namespace: testNamespace,
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: "Pod", Name: pod.Name, UID: pod.UID, Controller: new(true)}},
+			Name:      "pod-" + pod.Name,
+			Namespace: testNamespace,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "v1",
+				Kind:       "Pod",
+				Name:       pod.Name,
+				UID:        pod.UID,
+				Controller: new(true),
+			}},
 		}}
 		for _, obj := range []client.Object{pod, workload} {
 			if err := h.r.Create(ctx, obj); err != nil {
@@ -140,7 +156,8 @@ func TestEndedRunCancelsBatches(t *testing.T) {
 	if wf.Spec.Shutdown != wfv1.ShutdownStrategyStop || !steps.Canceling(wf) || result.RequeueAfter == 0 {
 		t.Fatalf("batch of an ended run: shutdown %q, annotations %v, %+v", wf.Spec.Shutdown, wf.Annotations, result)
 	}
-	if pods := h.pods(); len(pods) != 1 || pods[0].Labels[agentzv1alpha1.ArgoWorkflowLabel] != done.Name {
+	pods := h.pods()
+	if len(pods) != 1 || pods[0].Labels[agentzv1alpha1.ArgoWorkflowLabel] != done.Name {
 		t.Fatalf("pods left: %+v", pods)
 	}
 	h.argoAndKueue(key)
@@ -167,7 +184,12 @@ func TestDeletedRunWaitsForBatchCleanup(t *testing.T) {
 	}
 	h.reconcileBatch(key)
 	// A restarted manager starts from the stored records alone.
-	h.r = &Reconciler{Client: h.r.Client, APIReader: h.r.APIReader, GatewayClient: h.agent, TokenPath: h.r.TokenPath}
+	h.r = &Reconciler{
+		Client:        h.r.Client,
+		APIReader:     h.r.APIReader,
+		GatewayClient: h.agent,
+		TokenPath:     h.r.TokenPath,
+	}
 	if _, err := h.reconcile(); err != nil {
 		t.Fatalf("run gone before its batch was cleaned up: %v", err)
 	}
@@ -185,22 +207,31 @@ func TestInadmissibleStepFails(t *testing.T) {
 	key := h.gatedBatch("fetch", "big", "waiting")
 	condition := func(task, reason, message string) {
 		workload := &kueue.Workload{}
-		if err := h.r.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "pod-" + key.Name + "-script-" + task}, workload); err != nil {
+		name := "pod-" + key.Name + "-script-" + task
+		err := h.r.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: name}, workload)
+		if err != nil {
 			t.Fatal(err)
 		}
-		workload.Status.Conditions = []metav1.Condition{{Type: kueue.WorkloadQuotaReserved, Status: metav1.ConditionFalse, Reason: reason, Message: message}}
+		workload.Status.Conditions = []metav1.Condition{{
+			Type:    kueue.WorkloadQuotaReserved,
+			Status:  metav1.ConditionFalse,
+			Reason:  reason,
+			Message: message,
+		}}
 		if err := h.r.Update(t.Context(), workload); err != nil {
 			t.Fatal(err)
 		}
 	}
-	condition("big", kueue.WorkloadQuotaReservedReasonExceedsMaxQuota, "insufficient quota for cpu in flavor agentz-step, request > maximum capacity")
+	exceeds := "insufficient quota for cpu in flavor agentz-step, request > maximum capacity"
+	condition("big", kueue.WorkloadQuotaReservedReasonExceedsMaxQuota, exceeds)
 	condition("waiting", kueue.WorkloadQuotaReservedReasonWaitingForQuota, "insufficient unused quota for cpu in flavor agentz-step")
 	h.reconcileBatch(key)
 	for _, pod := range h.pods() {
 		switch pod.Name {
 		case key.Name + "-script-big":
-			if pod.Status.Phase != corev1.PodFailed || pod.Status.Reason != steps.InadmissibleReason ||
-				pod.Status.Message != "this step can never be admitted: insufficient quota for cpu in flavor agentz-step, request > maximum capacity" {
+			want := "this step can never be admitted: " + exceeds
+			failed := pod.Status.Phase == corev1.PodFailed && pod.Status.Reason == steps.InadmissibleReason
+			if !failed || pod.Status.Message != want {
 				t.Fatalf("inadmissible pod = %s %s %q", pod.Status.Phase, pod.Status.Reason, pod.Status.Message)
 			}
 		default:

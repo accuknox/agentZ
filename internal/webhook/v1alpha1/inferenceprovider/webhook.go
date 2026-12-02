@@ -56,8 +56,7 @@ func reserved(name string) field.ErrorList {
 	if !strings.HasPrefix(name, "agentz-") {
 		return nil
 	}
-	forbidden := field.Forbidden(field.NewPath("metadata").Child("name"), "the agentz- prefix is reserved")
-	return field.ErrorList{forbidden}
+	return field.ErrorList{field.Forbidden(field.NewPath("metadata", "name"), "the agentz- prefix is reserved")}
 }
 
 // ValidateCreate validates provider creation.

@@ -72,18 +72,15 @@ var workflowRunScheduleCmd = &cli.Command{
 		},
 	},
 	Action: func(ctx context.Context, c *cli.Command) error {
-		err := workflow.RunSchedule(
-			ctx,
-			workflow.Config{
-				Namespace:      c.String("namespace"),
-				JobName:        c.String("job-name"),
-				ScheduleName:   c.String("schedule-name"),
-				AgentName:      c.String("agent-name"),
-				WorkflowName:   c.String("workflow-name"),
-				InputsJSON:     c.String("inputs-json"),
-				TimeoutSeconds: int32(c.Int("timeout-seconds")),
-			},
-		)
+		err := workflow.RunSchedule(ctx, workflow.Config{
+			Namespace:      c.String("namespace"),
+			JobName:        c.String("job-name"),
+			ScheduleName:   c.String("schedule-name"),
+			AgentName:      c.String("agent-name"),
+			WorkflowName:   c.String("workflow-name"),
+			InputsJSON:     c.String("inputs-json"),
+			TimeoutSeconds: int32(c.Int("timeout-seconds")),
+		})
 		if errors.Is(err, workflow.ErrRunUnsuccessful) {
 			return cli.Exit(err, workflow.RunUnsuccessfulExitCode)
 		}

@@ -5,31 +5,25 @@ import (
 	"slices"
 	"testing"
 
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-type renderedRule struct {
-	Action   string `json:"action"`
-	Resource string `json:"resource"`
-	Effect   string `json:"effect"`
+type permissionCase struct {
+	kind     agentzv1alpha1.WorkspaceType
+	agent    string
+	action   string
+	resource string
+	want     gatewayapi.OpencodePermissionEffect
 }
 
-type renderedConfig struct {
-	Agents map[string]struct {
-		System      string         `json:"system"`
-		Permissions []renderedRule `json:"permissions"`
-	} `json:"agents"`
-	Permissions []renderedRule `json:"permissions"`
-	Skills      []string       `json:"skills"`
-}
-
-func render(t *testing.T, agt *agentzv1alpha1.Agent, envCfg sandboxConfig) renderedConfig {
+func render(t *testing.T, agt *agentzv1alpha1.Agent, envCfg sandboxConfig) opencodeConfigFile {
 	t.Helper()
 	raw, _, err := renderOpencodeConfig(agt, envCfg)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var cfg renderedConfig
+	var cfg opencodeConfigFile
 	if err := json.Unmarshal(raw, &cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -37,13 +31,13 @@ func render(t *testing.T, agt *agentzv1alpha1.Agent, envCfg sandboxConfig) rende
 }
 
 // effect evaluates rules the way OpenCode v2 does: the last matching rule wins.
-func effect(rules []renderedRule, action, resource string) string {
+func effect(rules []gatewayapi.OpencodePermissionRule, action, resource string) gatewayapi.OpencodePermissionEffect {
 	for _, rule := range slices.Backward(rules) {
 		if (rule.Action == "*" || rule.Action == action) && (rule.Resource == "*" || rule.Resource == resource) {
 			return rule.Effect
 		}
 	}
-	return "ask"
+	return gatewayapi.Ask
 }
 
 // TestToolPermissions keeps trusted scripts executable while protecting Plan mode.
@@ -75,14 +69,10 @@ func TestToolPermissions(t *testing.T) {
 // TestPermissionRulesets checks the v2 rulesets each workspace type grants its agents.
 func TestPermissionRulesets(t *testing.T) {
 	t.Parallel()
-	agt := &agentzv1alpha1.Agent{Spec: agentzv1alpha1.AgentSpec{Memory: agentzv1alpha1.MemoryConfig{Enabled: true}}}
-	tests := []struct {
-		kind     agentzv1alpha1.WorkspaceType
-		agent    string
-		action   string
-		resource string
-		want     string
-	}{
+	agt := &agentzv1alpha1.Agent{
+		Spec: agentzv1alpha1.AgentSpec{Memory: agentzv1alpha1.MemoryConfig{Enabled: true}},
+	}
+	tests := []permissionCase{
 		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "shell", "ls", "allow"},
 		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "create_workflow", "*", "allow"},
 		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "memory", "*", "allow"},

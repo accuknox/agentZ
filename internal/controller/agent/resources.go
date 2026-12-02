@@ -169,7 +169,9 @@ func (r *Reconciler) reconcileOpenCodeSecret(ctx context.Context, agt *agentzv1a
 		if len(secret.Data[agentzv1alpha1.OpenCodePasswordKey]) == 0 {
 			secret.Data = map[string][]byte{agentzv1alpha1.OpenCodePasswordKey: []byte(rand.Text())}
 		}
-		service, err := json.Marshal(map[string]string{"password": string(secret.Data[agentzv1alpha1.OpenCodePasswordKey])})
+		service, err := json.Marshal(map[string]string{
+			"password": string(secret.Data[agentzv1alpha1.OpenCodePasswordKey]),
+		})
 		if err != nil {
 			return err
 		}
@@ -598,8 +600,10 @@ func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, m
 		{
 			Name: "OPENCODE_PASSWORD",
 			ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{Name: agt.Name + agentzv1alpha1.OpenCodeSecretSuffix},
-				Key:                  agentzv1alpha1.OpenCodePasswordKey,
+				LocalObjectReference: corev1.LocalObjectReference{
+					Name: agt.Name + agentzv1alpha1.OpenCodeSecretSuffix,
+				},
+				Key: agentzv1alpha1.OpenCodePasswordKey,
 			}},
 		},
 	}
@@ -637,20 +641,16 @@ func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, m
 	for _, item := range forced {
 		forcedNames[item.Name] = struct{}{}
 	}
-
-	env := append([]corev1.EnvVar{}, forced...)
-
+	env := forced
 	for _, item := range agt.Spec.Env {
 		if _, ok := forcedNames[item.Name]; ok {
 			continue
 		}
 		env = append(env, item)
 	}
-
 	if len(envCfg.Packages) > 0 {
 		env = append(env, packageEnv...)
 	}
-
 	return env
 }
 
@@ -710,52 +710,41 @@ func (r *Reconciler) runtimeEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig)
 // packageRuntime stages the Sandbox's Nix package closures next to the closures
 // of image. The caller provides the Agent's Nix volume.
 func packageRuntime(image string, pullPolicy corev1.PullPolicy, agentInitImage string) ([]corev1.Volume, []corev1.Container, []corev1.VolumeMount) {
-	volumes := append(
-		[]corev1.Volume(nil),
-		corev1.Volume{
-			Name: nixLinkVolume,
-			VolumeSource: corev1.VolumeSource{
-				EmptyDir: &corev1.EmptyDirVolumeSource{},
+	volumes := []corev1.Volume{
+		{
+			Name:         nixLinkVolume,
+			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+		},
+		{
+			Name:         nixRuntimeStoreVolume,
+			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+		},
+	}
+	initContainers := []corev1.Container{
+		{
+			Name:            "nix-store-init",
+			Image:           image,
+			ImagePullPolicy: pullPolicy,
+			Command: []string{
+				"/bin/sh",
+				"-lc",
+				// Seed the runtime store with the agent image's own closures
+				// before the runtime init links prepared package closures into
+				// the same namespace. The shell runs as PID 1, which ignores
+				// SIGTERM without a trap: a step that cannot start in time would
+				// otherwise hold its pod for the whole grace period.
+				"trap 'exit 143' TERM; cp -a /nix/store/. " + nixRuntimeStageMount + "/ & wait $!",
 			},
-		},
-		corev1.Volume{
-			Name: nixRuntimeStoreVolume,
-			VolumeSource: corev1.VolumeSource{
-				EmptyDir: &corev1.EmptyDirVolumeSource{},
+			SecurityContext: &corev1.SecurityContext{
+				AllowPrivilegeEscalation: new(false),
+				RunAsUser:                new(int64(0)),
+				RunAsGroup:               new(int64(0)),
+				RunAsNonRoot:             new(false),
+				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 			},
+			VolumeMounts: []corev1.VolumeMount{{Name: nixRuntimeStoreVolume, MountPath: nixRuntimeStageMount}},
 		},
-	)
-	initContainers := append([]corev1.Container(nil), corev1.Container{
-		Name:            "nix-store-init",
-		Image:           image,
-		ImagePullPolicy: pullPolicy,
-		Command: []string{
-			"/bin/sh",
-			"-lc",
-			// Seed the runtime store with the agent image's own closures
-			// before the runtime init links prepared package closures into
-			// the same namespace. The shell runs as PID 1, which ignores
-			// SIGTERM without a trap: a step that cannot start in time would
-			// otherwise hold its pod for the whole grace period.
-			"trap 'exit 143' TERM; cp -a /nix/store/. " + nixRuntimeStageMount + "/ & wait $!",
-		},
-		SecurityContext: &corev1.SecurityContext{
-			AllowPrivilegeEscalation: new(false),
-			RunAsUser:                new(int64(0)),
-			RunAsGroup:               new(int64(0)),
-			RunAsNonRoot:             new(false),
-			Capabilities: &corev1.Capabilities{
-				Drop: []corev1.Capability{"ALL"},
-			},
-		},
-		VolumeMounts: []corev1.VolumeMount{{
-			Name:      nixRuntimeStoreVolume,
-			MountPath: nixRuntimeStageMount,
-		}},
-	})
-	initContainers = append(
-		initContainers,
-		corev1.Container{
+		{
 			Name:            "nix-runtime-init",
 			Image:           agentInitImage,
 			ImagePullPolicy: corev1.PullIfNotPresent,
@@ -765,9 +754,7 @@ func packageRuntime(image string, pullPolicy corev1.PullPolicy, agentInitImage s
 				RunAsUser:                new(int64(0)),
 				RunAsGroup:               new(int64(0)),
 				RunAsNonRoot:             new(false),
-				Capabilities: &corev1.Capabilities{
-					Drop: []corev1.Capability{"ALL"},
-				},
+				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 			},
 			VolumeMounts: []corev1.VolumeMount{
 				{Name: nixAgentVolume, MountPath: nixVolumeRootMount},
@@ -776,35 +763,30 @@ func packageRuntime(image string, pullPolicy corev1.PullPolicy, agentInitImage s
 				{Name: nixRuntimeStoreVolume, MountPath: nixRuntimeStageMount},
 			},
 		},
-	)
-
-	volumeMounts := append(
-		[]corev1.VolumeMount(nil),
-		corev1.VolumeMount{
+	}
+	// The init containers stage a runnable profile at nixLinkMount so the
+	// agent can reach installed tools while /nix/store itself is backed by the
+	// shared runtime store volume.
+	volumeMounts := []corev1.VolumeMount{
+		{
 			Name:      nixAgentVolume,
 			MountPath: nixAgentMount,
 			SubPath:   nixStoreSubPath,
 			ReadOnly:  true,
 		},
-		corev1.VolumeMount{
-			// The init container stages a runnable profile here so the agent can
-			// reach installed tools while /nix/store itself is backed by the
-			// shared runtime store volume prepared by the init containers.
-			Name:      nixLinkVolume,
-			MountPath: nixLinkMount,
-		},
-		corev1.VolumeMount{
-			Name:      nixRuntimeStoreVolume,
-			MountPath: nixRuntimeStoreMount,
-		},
-	)
+		{Name: nixLinkVolume, MountPath: nixLinkMount},
+		{Name: nixRuntimeStoreVolume, MountPath: nixRuntimeStoreMount},
+	}
 	return volumes, initContainers, volumeMounts
 }
 
 // packageEnv puts the staged package profile on PATH.
 var packageEnv = []corev1.EnvVar{
 	{Name: "NIX_PROFILES", Value: nixLinkMount + "/profile"},
-	{Name: "PATH", Value: nixLinkMount + "/profile/bin:/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin"},
+	{
+		Name:  "PATH",
+		Value: nixLinkMount + "/profile/bin:/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin",
+	},
 }
 
 // sinjectorCA mounts the Workspace CA that the Agent's sinjector presents.

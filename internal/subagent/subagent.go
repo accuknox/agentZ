@@ -80,16 +80,20 @@ func Run(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return errors.Join(runErr, fmt.Errorf("export session %s: %w", session, err))
 	}
-	if err := os.WriteFile(filepath.Join(cfg.Outputs, agentzv1alpha1.StepTranscriptOutput), transcript, 0o644); err != nil {
+	err = os.WriteFile(filepath.Join(cfg.Outputs, agentzv1alpha1.StepTranscriptOutput), transcript, 0o644)
+	if err != nil {
 		return err
 	}
 	answer, tokens, err := summarize(transcript)
-	if err == nil {
-		err = os.WriteFile(filepath.Join(cfg.Outputs, filepath.Base(agentzv1alpha1.StepResultFile)), []byte(answer), 0o644)
+	if err != nil {
+		return errors.Join(runErr, err)
 	}
-	if err == nil {
-		err = os.WriteFile(filepath.Join(cfg.Outputs, filepath.Base(agentzv1alpha1.StepTokensFile)), []byte(strconv.FormatInt(tokens, 10)), 0o644)
+	err = os.WriteFile(filepath.Join(cfg.Outputs, filepath.Base(agentzv1alpha1.StepResultFile)), []byte(answer), 0o644)
+	if err != nil {
+		return errors.Join(runErr, err)
 	}
+	used := strconv.FormatInt(tokens, 10)
+	err = os.WriteFile(filepath.Join(cfg.Outputs, filepath.Base(agentzv1alpha1.StepTokensFile)), []byte(used), 0o644)
 	return errors.Join(runErr, err)
 }
 

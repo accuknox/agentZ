@@ -23,6 +23,8 @@ import (
 // client with a non-retryable 403.
 const agentGatewayExtAuthTimeout = 2 * time.Second
 
+// TestCheckAnswersRetryablyWhileKubernetesIsUnresponsive decides before
+// AgentGateway gives up, so a slow dependency surfaces as a retryable 503.
 func TestCheckAnswersRetryablyWhileKubernetesIsUnresponsive(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
@@ -93,7 +95,8 @@ func TestCheckAnswersRetryablyWhileKubernetesIsUnresponsive(t *testing.T) {
 			if ctx.Err() != nil {
 				t.Fatal("ext auth answered after AgentGateway gave up")
 			}
-			if got := response.GetDeniedResponse().GetStatus().GetCode(); got != typev3.StatusCode_ServiceUnavailable {
+			got := response.GetDeniedResponse().GetStatus().GetCode()
+			if got != typev3.StatusCode_ServiceUnavailable {
 				t.Fatalf("denied status = %v, want retryable %v", got, typev3.StatusCode_ServiceUnavailable)
 			}
 		})

@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -1192,9 +1193,9 @@ var managerCmd = &cli.Command{
 			SubAgentSessions: tenantStepQuotaSubAgentSessions,
 			ScriptPods:       tenantStepQuotaScriptPods,
 		}
-		if stepQuotaCPU.Sign() < 0 || stepQuotaMemory.Sign() < 0 ||
-			defStepQuota.SubAgentSessions < 0 || defStepQuota.ScriptPods < 0 {
-			return fmt.Errorf("tenant step quotas must not be negative")
+		negativePods := defStepQuota.SubAgentSessions < 0 || defStepQuota.ScriptPods < 0
+		if stepQuotaCPU.Sign() < 0 || stepQuotaMemory.Sign() < 0 || negativePods {
+			return errors.New("tenant step quotas must not be negative")
 		}
 		var defaultQoS corev1.PodQOSClass
 		switch tenantAgentDefaultQoS {

@@ -202,10 +202,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		err = r.pruneOrphanRuns(ctx, run)
 		if err != nil {
-			return ctrl.Result{}, fmt.Errorf(
-				"prune orphan workflow runs: %w",
-				err,
-			)
+			return ctrl.Result{}, fmt.Errorf("prune orphan workflow runs: %w", err)
 		}
 		return ctrl.Result{}, nil
 	}
@@ -311,21 +308,18 @@ func (r *Reconciler) batchesSettled(ctx context.Context, run *agentzv1alpha1.Wor
 }
 
 func (r *Reconciler) addFinalizer(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
-	return retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			current := &agentzv1alpha1.WorkflowRun{}
-			err := r.Get(ctx, client.ObjectKeyFromObject(run), current)
-			if err != nil {
-				return err
-			}
-			if ctrlutil.ContainsFinalizer(current, agentzv1alpha1.WorkflowRunSessionFinalizer) {
-				return nil
-			}
-			ctrlutil.AddFinalizer(current, agentzv1alpha1.WorkflowRunSessionFinalizer)
-			return r.Update(ctx, current)
-		},
-	)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &agentzv1alpha1.WorkflowRun{}
+		err := r.Get(ctx, client.ObjectKeyFromObject(run), current)
+		if err != nil {
+			return err
+		}
+		if ctrlutil.ContainsFinalizer(current, agentzv1alpha1.WorkflowRunSessionFinalizer) {
+			return nil
+		}
+		ctrlutil.AddFinalizer(current, agentzv1alpha1.WorkflowRunSessionFinalizer)
+		return r.Update(ctx, current)
+	})
 }
 
 func (r *Reconciler) finalizeRun(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
@@ -349,10 +343,7 @@ func (r *Reconciler) finalizeRun(ctx context.Context, run *agentzv1alpha1.Workfl
 				return fmt.Errorf("delete workflow session: %w", err)
 			}
 			if resp.StatusCode() != http.StatusNoContent && resp.StatusCode() != http.StatusNotFound {
-				return fmt.Errorf(
-					"delete workflow session returned status %d",
-					resp.StatusCode(),
-				)
+				return fmt.Errorf("delete workflow session returned status %d", resp.StatusCode())
 			}
 			files, err := r.GatewayClient.DeleteAgentEntryWithResponse(
 				ctx,
@@ -369,28 +360,25 @@ func (r *Reconciler) finalizeRun(ctx context.Context, run *agentzv1alpha1.Workfl
 		}
 	}
 
-	return retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			current := &agentzv1alpha1.WorkflowRun{}
-			err := r.Get(ctx, client.ObjectKeyFromObject(run), current)
-			if err != nil {
-				if apierrors.IsNotFound(err) {
-					return nil
-				}
-				return err
-			}
-			if !ctrlutil.ContainsFinalizer(current, agentzv1alpha1.WorkflowRunSessionFinalizer) {
-				return nil
-			}
-			ctrlutil.RemoveFinalizer(current, agentzv1alpha1.WorkflowRunSessionFinalizer)
-			err = r.Update(ctx, current)
-			if apierrors.IsNotFound(err) || errors.Is(err, context.Canceled) {
-				return nil
-			}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &agentzv1alpha1.WorkflowRun{}
+		err := r.Get(ctx, client.ObjectKeyFromObject(run), current)
+		if apierrors.IsNotFound(err) {
+			return nil
+		}
+		if err != nil {
 			return err
-		},
-	)
+		}
+		if !ctrlutil.ContainsFinalizer(current, agentzv1alpha1.WorkflowRunSessionFinalizer) {
+			return nil
+		}
+		ctrlutil.RemoveFinalizer(current, agentzv1alpha1.WorkflowRunSessionFinalizer)
+		err = r.Update(ctx, current)
+		if apierrors.IsNotFound(err) || errors.Is(err, context.Canceled) {
+			return nil
+		}
+		return err
+	})
 }
 
 func (r *Reconciler) reconcileRunning(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (ctrl.Result, error) {
@@ -512,10 +500,6 @@ func (r *Reconciler) sendResume(ctx context.Context, run *agentzv1alpha1.Workflo
 }
 
 func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
-	if r.GatewayClient == nil {
-		return fmt.Errorf("gateway client is not configured")
-	}
-
 	agt := &agentzv1alpha1.Agent{}
 	agtKey := client.ObjectKey{Name: run.Spec.AgentName, Namespace: run.Namespace}
 	err := r.Get(ctx, agtKey, agt)
@@ -532,18 +516,9 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	if err != nil {
 		return reconcile.TerminalError(fmt.Errorf("resolve workflow sandbox: %w", err))
 	}
-	sandboxKey := client.ObjectKey{
-		Name:      ref.Name,
-		Namespace: sandboxNamespace,
-	}
-	err = r.Get(ctx, sandboxKey, sandbox)
+	err = r.Get(ctx, client.ObjectKey{Name: ref.Name, Namespace: sandboxNamespace}, sandbox)
 	if err != nil {
-		return reconcile.TerminalError(fmt.Errorf(
-			"get sandbox %q for agent %q: %w",
-			agt.Spec.SandboxRef.Name,
-			run.Spec.AgentName,
-			err,
-		))
+		return reconcile.TerminalError(fmt.Errorf("get sandbox %q for agent %q: %w", ref.Name, run.Spec.AgentName, err))
 	}
 
 	permission := sessionPermissions(run, sandbox.Spec.MCPConnectionRefs)
@@ -565,7 +540,9 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		return err
 	}
 	var parentID *string
-	location := &gatewayapi.OpencodeLocationPublicRef{Directory: path.Join(agentHome, runDirectory(run))}
+	location := &gatewayapi.OpencodeLocationPublicRef{
+		Directory: path.Join(agentHome, runDirectory(run)),
+	}
 	if run.Spec.Delivery != nil {
 		parentID = &run.Spec.Delivery.SessionID
 		// OpenCode places a child session at its parent's location.
@@ -613,8 +590,7 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		if err := r.Get(ctx, client.ObjectKeyFromObject(run), current); err != nil {
 			return err
 		}
-		pending := current.DeletionTimestamp.IsZero() &&
-			current.Status.Phase == agentzv1alpha1.WorkflowRunPhasePending
+		pending := current.DeletionTimestamp.IsZero() && current.Status.Phase == agentzv1alpha1.WorkflowRunPhasePending
 		if !pending {
 			return errors.New("workflow run is no longer pending")
 		}
@@ -624,12 +600,7 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		current.Status.SessionID = sessionID
 		current.Status.StartedAt = &now
 		current.Status.Message = ""
-		r.setActiveConditions(
-			&current.Status,
-			run.Generation,
-			agentzv1alpha1.WorkflowRunReasonSessionRunning,
-			"workflow run is executing",
-		)
+		r.setActiveConditions(&current.Status, run.Generation, agentzv1alpha1.WorkflowRunReasonSessionRunning, "workflow run is executing")
 		if err := r.Status().Patch(ctx, current, patch); err != nil {
 			return err
 		}
@@ -702,13 +673,9 @@ func (r *Reconciler) failRun(ctx context.Context, run *agentzv1alpha1.WorkflowRu
 	// Record the failure and cancellation intent together before contacting the
 	// agent. An unavailable agent must not hide an expired execution deadline.
 	now := metav1.Now()
-	err := r.patchStatus(
-		ctx,
-		run,
-		func(status *agentzv1alpha1.WorkflowRunStatus) {
-			status.Fail(run.Generation, reason, message, now)
-		},
-	)
+	err := r.patchStatus(ctx, run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		status.Fail(run.Generation, reason, message, now)
+	})
 	if err != nil {
 		return err
 	}
@@ -716,63 +683,51 @@ func (r *Reconciler) failRun(ctx context.Context, run *agentzv1alpha1.WorkflowRu
 }
 
 func (r *Reconciler) patchStatus(ctx context.Context, run *agentzv1alpha1.WorkflowRun, mutate func(*agentzv1alpha1.WorkflowRunStatus)) error {
-	return retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			current := &agentzv1alpha1.WorkflowRun{}
-			err := r.Get(ctx, client.ObjectKeyFromObject(run), current)
-			if err != nil {
-				return err
-			}
-			patch := client.MergeFromWithOptions(current.DeepCopy(), client.MergeFromWithOptimisticLock{})
-			mutate(&current.Status)
-			if err := r.Status().Patch(ctx, current, patch); err != nil {
-				return err
-			}
-			run.Status = current.Status
-			return nil
-		},
-	)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &agentzv1alpha1.WorkflowRun{}
+		err := r.Get(ctx, client.ObjectKeyFromObject(run), current)
+		if err != nil {
+			return err
+		}
+		patch := client.MergeFromWithOptions(current.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		mutate(&current.Status)
+		if err := r.Status().Patch(ctx, current, patch); err != nil {
+			return err
+		}
+		run.Status = current.Status
+		return nil
+	})
 }
 
 func (r *Reconciler) syncTerminalStatus(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
-	err := r.patchStatus(
-		ctx,
-		run,
-		func(status *agentzv1alpha1.WorkflowRunStatus) {
-			reason := agentzv1alpha1.WorkflowRunReasonSucceeded
-			switch status.Phase {
-			case agentzv1alpha1.WorkflowRunPhaseFailed:
-				reason = agentzv1alpha1.WorkflowRunReasonFailed
-				ready := apimeta.FindStatusCondition(
-					status.Conditions,
-					agentzv1alpha1.WorkflowRunConditionReady,
-				)
-				if ready != nil && ready.Status == metav1.ConditionTrue {
-					reason = ready.Reason
-				}
-			case agentzv1alpha1.WorkflowRunPhaseCanceled:
-				reason = agentzv1alpha1.WorkflowRunReasonCanceled
-			case agentzv1alpha1.WorkflowRunPhaseUnacked:
-				reason = agentzv1alpha1.WorkflowRunReasonUnacked
+	err := r.patchStatus(ctx, run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		reason := agentzv1alpha1.WorkflowRunReasonSucceeded
+		switch status.Phase {
+		case agentzv1alpha1.WorkflowRunPhaseFailed:
+			reason = agentzv1alpha1.WorkflowRunReasonFailed
+			ready := apimeta.FindStatusCondition(status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
+			if ready != nil && ready.Status == metav1.ConditionTrue {
+				reason = ready.Reason
 			}
-			if status.Message == "" {
-				status.Message = "workflow run completed"
-			}
-			completedAt := status.CompletedAt
-			if completedAt == nil {
-				now := metav1.Now()
-				completedAt = &now
-			}
-			status.Finish(run.Generation, reason, status.Message, completedAt)
-		},
-	)
+		case agentzv1alpha1.WorkflowRunPhaseCanceled:
+			reason = agentzv1alpha1.WorkflowRunReasonCanceled
+		case agentzv1alpha1.WorkflowRunPhaseUnacked:
+			reason = agentzv1alpha1.WorkflowRunReasonUnacked
+		}
+		if status.Message == "" {
+			status.Message = "workflow run completed"
+		}
+		completedAt := status.CompletedAt
+		if completedAt == nil {
+			now := metav1.Now()
+			completedAt = &now
+		}
+		status.Finish(run.Generation, reason, status.Message, completedAt)
+	})
 	if err != nil {
 		return err
 	}
-	abortPending := apimeta.IsStatusConditionFalse(
-		run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted,
-	)
+	abortPending := apimeta.IsStatusConditionFalse(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted)
 	if !abortPending {
 		return nil
 	}
@@ -799,9 +754,6 @@ func (r *Reconciler) syncTerminalStatus(ctx context.Context, run *agentzv1alpha1
 func (r *Reconciler) abortRun(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
 	if run.Status.SessionID == "" {
 		return nil
-	}
-	if r.GatewayClient == nil {
-		return errors.New("gateway client is not configured")
 	}
 	resp, err := r.GatewayClient.SessionInterruptWithResponse(
 		ctx, run.Spec.AgentName, run.Status.SessionID, nil,
@@ -845,30 +797,21 @@ func (r *Reconciler) abortRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 }
 
 func (r *Reconciler) markPending(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
-	return r.patchStatus(
-		ctx,
-		run,
-		func(status *agentzv1alpha1.WorkflowRunStatus) {
-			status.Phase = agentzv1alpha1.WorkflowRunPhasePending
-			status.ObservedGeneration = run.Generation
-			r.setActiveConditions(
-				status,
-				run.Generation,
-				agentzv1alpha1.WorkflowRunReasonPending,
-				"workflow run is pending",
-			)
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.WorkflowRunConditionProgressing,
-				Status:             metav1.ConditionTrue,
-				Reason:             agentzv1alpha1.WorkflowRunReasonPending,
-				Message:            "workflow run is waiting to start",
-				ObservedGeneration: run.Generation,
-			})
-		},
-	)
+	return r.patchStatus(ctx, run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		status.Phase = agentzv1alpha1.WorkflowRunPhasePending
+		status.ObservedGeneration = run.Generation
+		r.setActiveConditions(status, run.Generation, agentzv1alpha1.WorkflowRunReasonPending, "workflow run is pending")
+		status.SetCondition(metav1.Condition{
+			Type:               agentzv1alpha1.WorkflowRunConditionProgressing,
+			Status:             metav1.ConditionTrue,
+			Reason:             agentzv1alpha1.WorkflowRunReasonPending,
+			Message:            "workflow run is waiting to start",
+			ObservedGeneration: run.Generation,
+		})
+	})
 }
 
-func (r *Reconciler) setActiveConditions(status *agentzv1alpha1.WorkflowRunStatus, generation int64, reason string, message string) {
+func (r *Reconciler) setActiveConditions(status *agentzv1alpha1.WorkflowRunStatus, generation int64, reason, message string) {
 	status.SetCondition(metav1.Condition{
 		Type:               agentzv1alpha1.WorkflowRunConditionReady,
 		Status:             metav1.ConditionFalse,
@@ -897,17 +840,14 @@ func buildPromptRequest(run *agentzv1alpha1.WorkflowRun) (gatewayapi.SessionProm
 		definition = string(run.Spec.Definition.Raw)
 	}
 	var prompt strings.Builder
-	err := promptTemplate.Execute(
-		&prompt,
-		promptTemplateData{
-			AgentName:    run.Spec.AgentName,
-			WorkflowName: run.Spec.WorkflowName,
-			RunName:      run.Name,
-			Directory:    path.Join(agentHome, runDirectory(run)),
-			InputsJSON:   inputs,
-			Definition:   definition,
-		},
-	)
+	err := promptTemplate.Execute(&prompt, promptTemplateData{
+		AgentName:    run.Spec.AgentName,
+		WorkflowName: run.Spec.WorkflowName,
+		RunName:      run.Name,
+		Directory:    path.Join(agentHome, runDirectory(run)),
+		InputsJSON:   inputs,
+		Definition:   definition,
+	})
 	if err != nil {
 		return body, fmt.Errorf("render session prompt: %w", err)
 	}
@@ -958,9 +898,6 @@ func sessionPermissions(run *agentzv1alpha1.WorkflowRun, refs []agentzv1alpha1.M
 func (r *Reconciler) sessionSettled(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (bool, error) {
 	if run.Status.SessionID == "" {
 		return false, nil
-	}
-	if r.GatewayClient == nil {
-		return false, fmt.Errorf("gateway client is not configured")
 	}
 	return workflow.SessionSettled(
 		ctx, r.GatewayClient, run.Spec.AgentName, run.Status.SessionID,

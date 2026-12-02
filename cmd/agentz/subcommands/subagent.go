@@ -2,7 +2,7 @@ package subcommands
 
 import (
 	"context"
-	"fmt"
+	"errors"
 	"os"
 	"os/signal"
 	"syscall"
@@ -29,7 +29,7 @@ var SubagentCmd = &cli.Command{
 	},
 	Action: func(ctx context.Context, c *cli.Command) error {
 		if c.Args().Len() != 1 {
-			return fmt.Errorf("expected the prompt file")
+			return errors.New("expected the prompt file")
 		}
 		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()

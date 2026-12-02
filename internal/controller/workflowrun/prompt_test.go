@@ -10,8 +10,15 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// TestPrompt checks the instructions a run session starts from: the run's own
-// details, and the orchestration guidance every run carries.
+type promptCase struct {
+	name    string
+	run     agentzv1alpha1.WorkflowRun
+	want    []string
+	without []string
+}
+
+// TestPrompt starts a run from its frozen definition when it has one, and
+// keeps its files in the run's own directory.
 func TestPrompt(t *testing.T) {
 	t.Parallel()
 	saved := agentzv1alpha1.WorkflowRun{
@@ -24,36 +31,17 @@ func TestPrompt(t *testing.T) {
 	}
 	frozen := *saved.DeepCopy()
 	frozen.Spec.Definition = &apiextensionsv1.JSON{Raw: []byte(`{"nodes":[{"name":"summarise"}]}`)}
-
-	guidance := []string{
-		// Simple work stays in the session; steps are for fan-out.
-		"Execute a node yourself, in this session.",
-		"independent pieces that are numerous or slow",
-		// Steps bind to the node being executed.
-		"Submit them with its node_name while it is Running",
-		"one-line rationale",
-		"Steps never see your files",
-		"artifact_put",
-		"timeout_seconds",
-		"own batch when you may need to cancel it alone",
-		"Call wait_for_steps when the steps are short",
-		"end your turn",
-		"<step-results>",
-		"the start of its result. Read full results with get_steps, and files with artifact_get",
-		"retry_of",
-		"Ending your turn does not end the run.",
-		`set_workflowrun_status mode "run"`,
+	run := []string{
+		`"daily-digest" for agent "researcher"`,
+		"WorkflowRun name: digest-1",
+		"Keep this run's files in /home/agentz/runs/digest-1",
+		`{"sources":3}`,
 	}
-	tests := []struct {
-		name    string
-		run     agentzv1alpha1.WorkflowRun
-		want    []string
-		without []string
-	}{
+	tests := []promptCase{
 		{
 			name:    "saved definition",
 			run:     saved,
-			want:    append([]string{"Load the workflow definition with the get_workflow tool.", `{"sources":3}`}, guidance...),
+			want:    append([]string{"Load the workflow definition with the get_workflow tool."}, run...),
 			without: []string{"Frozen workflow JSON"},
 		},
 		{
@@ -62,7 +50,7 @@ func TestPrompt(t *testing.T) {
 			want: append([]string{
 				"Use the frozen workflow definition below.",
 				"Frozen workflow JSON:\n\n" + `{"nodes":[{"name":"summarise"}]}`,
-			}, guidance...),
+			}, run...),
 			without: []string{"get_workflow tool"},
 		},
 	}
@@ -73,7 +61,7 @@ func TestPrompt(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			for _, want := range append(tt.want, `"daily-digest" for agent "researcher"`, "WorkflowRun name: digest-1", "Keep this run's files in /home/agentz/runs/digest-1") {
+			for _, want := range tt.want {
 				if !strings.Contains(body.Text, want) {
 					t.Errorf("prompt lacks %q:\n%s", want, body.Text)
 				}

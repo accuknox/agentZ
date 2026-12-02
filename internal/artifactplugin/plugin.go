@@ -206,7 +206,8 @@ func (p *Plugin) presign(ctx context.Context, req steps.ArtifactRequest) (*url.U
 	if err != nil {
 		return nil, err
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, strings.TrimSuffix(p.Gateway, "/")+steps.ArtifactRoute, bytes.NewReader(body))
+	endpoint := strings.TrimSuffix(p.Gateway, "/") + steps.ArtifactRoute
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {
 		return nil, err
 	}

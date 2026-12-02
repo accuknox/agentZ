@@ -244,7 +244,10 @@ func (installed *installation) acceptClaudeGrant(ctx context.Context, data []byt
 		return "", err
 	}
 	defer lock.Close()
-	stored := profileCredential{Token: token, GatewayRefreshToken: claudeRefreshPrefix + rand.Text()}
+	stored := profileCredential{
+		Token:               token,
+		GatewayRefreshToken: claudeRefreshPrefix + rand.Text(),
+	}
 	if err := installed.saveCredential("inference", stored); err != nil {
 		return "", err
 	}

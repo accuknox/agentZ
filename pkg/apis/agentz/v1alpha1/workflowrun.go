@@ -307,7 +307,7 @@ func (s *WorkflowRunStatus) SetCondition(cond metav1.Condition) {
 // Fail ends an active run, as Canceled for reason Canceled. A started
 // session stays marked for abort until the controller confirms it, so the
 // cancellation survives restarts.
-func (s *WorkflowRunStatus) Fail(generation int64, reason string, message string, now metav1.Time) {
+func (s *WorkflowRunStatus) Fail(generation int64, reason, message string, now metav1.Time) {
 	if s.Phase.Terminal() || s.CompletedAt != nil {
 		return
 	}
@@ -334,7 +334,7 @@ func (s *WorkflowRunStatus) Fail(generation int64, reason string, message string
 
 // Finish records the terminal conditions and closes nodes left running. A
 // canceled or failed run cut them short; any other end left them unreported.
-func (s *WorkflowRunStatus) Finish(generation int64, reason string, message string, completedAt *metav1.Time) {
+func (s *WorkflowRunStatus) Finish(generation int64, reason, message string, completedAt *metav1.Time) {
 	s.ObservedGeneration = generation
 	if s.CompletedAt == nil {
 		s.CompletedAt = completedAt

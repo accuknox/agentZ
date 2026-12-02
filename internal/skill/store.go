@@ -186,13 +186,10 @@ func (c Config) S3(ctx context.Context) (*s3.Client, error) {
 	if err != nil {
 		return nil, fmt.Errorf("load s3 config: %w", err)
 	}
-	return s3.NewFromConfig(
-		cfg,
-		func(o *s3.Options) {
-			o.BaseEndpoint = aws.String(c.Endpoint)
-			o.UsePathStyle = true
-		},
-	), nil
+	return s3.NewFromConfig(cfg, func(o *s3.Options) {
+		o.BaseEndpoint = aws.String(c.Endpoint)
+		o.UsePathStyle = true
+	}), nil
 }
 
 // The namespace is a typed stable-ID scope, so names and slugs never enter S3 keys.

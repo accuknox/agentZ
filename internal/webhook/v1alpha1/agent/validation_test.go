@@ -105,12 +105,19 @@ func TestValidatorRejectsEnvReferences(t *testing.T) {
 	agt := &agentzv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "agent"},
 		Spec: agentzv1alpha1.AgentSpec{
-			SandboxRef: agentzv1alpha1.ResourceReference{Scope: agentzv1alpha1.ResourceScopeOrganisation, Name: "python"},
+			SandboxRef: agentzv1alpha1.ResourceReference{
+				Scope: agentzv1alpha1.ResourceScopeOrganisation,
+				Name:  "python",
+			},
 			Env: []corev1.EnvVar{
 				{Name: "PLAIN", Value: "ok"},
-				{Name: "BUCKET", ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-					LocalObjectReference: corev1.LocalObjectReference{Name: "agentz-immutable-skills-bucket"}, Key: "secret-access-key",
-				}}},
+				{
+					Name: "BUCKET",
+					ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+						LocalObjectReference: corev1.LocalObjectReference{Name: "agentz-immutable-skills-bucket"},
+						Key:                  "secret-access-key",
+					}},
+				},
 			},
 		},
 	}

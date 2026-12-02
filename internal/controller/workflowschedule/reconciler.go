@@ -19,11 +19,11 @@ package workflowschedule
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"time"
 
-	"github.com/accuknox/agentz/internal/workflow"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -369,7 +370,7 @@ func (r *Reconciler) reconcileTriggers(ctx context.Context, schedule *agentzv1al
 			message := ""
 			for _, condition := range job.Status.Conditions {
 				if condition.Type == batchv1.JobFailed && condition.Status == corev1.ConditionTrue {
-					ctrl.LoggerFrom(ctx).Info("schedule trigger failed before admitting a workflow run",
+					slog.InfoContext(ctx, "schedule trigger failed before admitting a workflow run",
 						"job", job.Name, "reason", condition.Reason, "message", condition.Message)
 					message = "The schedule's trigger failed before it could start this run"
 					break

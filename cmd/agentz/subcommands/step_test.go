@@ -6,21 +6,31 @@ import (
 	"time"
 )
 
+type runStepCase struct {
+	name   string
+	script string
+	cancel bool
+	want   int
+}
+
 // TestRunStep stops a step's command once it has run for its timeout, and
 // never lets a command that ran out of time succeed.
 func TestRunStep(t *testing.T) {
 	t.Parallel()
-	tests := []struct {
-		name   string
-		script string
-		cancel bool
-		want   int
-	}{
+	tests := []runStepCase{
 		{name: "finishes in time", script: "exit 3", want: 3},
 		{name: "times out", script: "sleep 30", want: 124},
-		{name: "exits cleanly on the stop signal", script: `trap "exit 0" TERM; sleep 30 & wait`, want: 124},
+		{
+			name:   "exits cleanly on the stop signal",
+			script: `trap "exit 0" TERM; sleep 30 & wait`,
+			want:   124,
+		},
 		{name: "ignores the stop signal", script: `trap "" TERM; sleep 30`, want: 137},
-		{name: "children ignore the stop signal", script: `(trap "" TERM; sleep 30) & wait`, want: 124},
+		{
+			name:   "children ignore the stop signal",
+			script: `(trap "" TERM; sleep 30) & wait`,
+			want:   124,
+		},
 		{name: "canceled", script: "sleep 30", cancel: true, want: 143},
 	}
 	for _, tt := range tests {

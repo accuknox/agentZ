@@ -61,7 +61,7 @@ type Reconciler struct {
 }
 
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=get;list;watch;patch;update
-// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=cancel-steps;create-dashboard;create-workflow;create-workflow-schedule;delete-dashboard;delete-workflow-schedule;delete-workflows;get-artifact;get-dashboard;get-workflow;list-dashboards;list-workflow-schedules;get-steps;list-workflows;publish-dashboard-data;put-artifact;receive-steps;set-workflowrun-status;submit-steps;update-workflow-schedule
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=cancel-steps;create-dashboard;create-workflow;create-workflow-schedule;delete-dashboard;delete-workflow-schedule;delete-workflows;get-artifact;get-dashboard;get-steps;get-workflow;list-dashboards;list-workflow-schedules;list-workflows;publish-dashboard-data;put-artifact;receive-steps;set-workflowrun-status;submit-steps;update-workflow-schedule
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents/finalizers,verbs=update
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=sandboxes,verbs=get;list;watch
@@ -240,16 +240,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	if envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding {
-		err := r.reconcileServiceAccount(ctx, agt, agt.Name+agentzv1alpha1.StepWorkerSuffix, resourceLabels(agt))
-		if err == nil {
-			err = r.reconcileStepTemplate(ctx, agt, envCfg)
-		}
+		err = r.reconcileSteps(ctx, agt, envCfg)
 		if err != nil {
 			updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
 			if updateErr != nil {
 				return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
 			}
-			return ctrl.Result{}, err
+			return ctrl.Result{}, fmt.Errorf("reconcile steps: %w", err)
 		}
 	}
 

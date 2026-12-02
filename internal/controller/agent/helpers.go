@@ -249,7 +249,11 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 		plan.Permissions = append(
 			plan.Permissions,
 			deny("edit", "*"),
-			gatewayapi.OpencodePermissionRule{Action: "edit", Resource: "~/.opencode/plan/*", Effect: gatewayapi.Allow},
+			gatewayapi.OpencodePermissionRule{
+				Action:   "edit",
+				Resource: "~/.opencode/plan/*",
+				Effect:   gatewayapi.Allow,
+			},
 			deny("subagent", "general"),
 		)
 	}
@@ -349,7 +353,11 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 }
 
 func deny(action, resource string) gatewayapi.OpencodePermissionRule {
-	return gatewayapi.OpencodePermissionRule{Action: action, Resource: resource, Effect: gatewayapi.Deny}
+	return gatewayapi.OpencodePermissionRule{
+		Action:   action,
+		Resource: resource,
+		Effect:   gatewayapi.Deny,
+	}
 }
 
 // opencodeConfigFile uses OpenCode v2's native agent, permission and skill keys.

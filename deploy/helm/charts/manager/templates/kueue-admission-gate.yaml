@@ -41,8 +41,6 @@ metadata:
 spec:
   policyName: {{ include "manager.fullname" . }}-kueue-admission-gate
   validationActions: [Deny]
-{{- end }}
-{{- if .Values.enabled }}
 {{- $queue := "kueue.x-k8s.io/queue-name" }}
 ---
 # Kueue meters only pods that name a queue, so no Argo pod in a Workspace may

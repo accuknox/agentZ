@@ -20,6 +20,13 @@ func effect(rules gatewayapi.OpencodePermissionRuleset, action string) gatewayap
 	return ""
 }
 
+type permissionCase struct {
+	name   string
+	run    *agentzv1alpha1.WorkflowRun
+	action string
+	want   gatewayapi.OpencodePermissionEffect
+}
+
 // TestSessionPermissions checks what a workflow run session may do on top of the Agent's rules.
 func TestSessionPermissions(t *testing.T) {
 	t.Parallel()
@@ -30,13 +37,12 @@ func TestSessionPermissions(t *testing.T) {
 			{Name: "list_issues"},
 		},
 	}}
-	frozen := &agentzv1alpha1.WorkflowRun{Spec: agentzv1alpha1.WorkflowRunSpec{Definition: &apiextensionsv1.JSON{Raw: []byte(`{}`)}}}
-	tests := []struct {
-		name   string
-		run    *agentzv1alpha1.WorkflowRun
-		action string
-		want   gatewayapi.OpencodePermissionEffect
-	}{
+	frozen := &agentzv1alpha1.WorkflowRun{
+		Spec: agentzv1alpha1.WorkflowRunSpec{
+			Definition: &apiextensionsv1.JSON{Raw: []byte(`{}`)},
+		},
+	}
+	tests := []permissionCase{
 		{"status tool enabled", &agentzv1alpha1.WorkflowRun{}, "set_workflowrun_status", gatewayapi.Allow},
 		{"steps submittable", &agentzv1alpha1.WorkflowRun{}, "submit_steps", gatewayapi.Allow},
 		{"steps inspectable", &agentzv1alpha1.WorkflowRun{}, "get_steps", gatewayapi.Allow},

@@ -57,7 +57,7 @@ export default {
       getWorkflow,
       listWorkflows,
       deleteWorkflows(ctx),
-      setWorkflowRunStatus,
+      setWorkflowRunStatus(ctx),
       submitSteps(ctx),
       getSteps(ctx),
       waitForSteps(ctx),

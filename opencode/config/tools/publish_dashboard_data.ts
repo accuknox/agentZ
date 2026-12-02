@@ -7,6 +7,7 @@ import type { Info } from "@opencode/plugin/promise/tool"
 import { z } from "zod"
 
 import {
+  agentName,
   gatewayError,
   publishDashboardData,
   zDashboardName,
@@ -51,22 +52,11 @@ const input = z
 export default (ctx: Plugin.Context) =>
   ({
     name: "publish_dashboard_data",
-    description: `Publish one precomputed widget update. Get the dashboard first and copy the widget's current data_revision. Pass small datasets inline. For records already on disk or large enough to waste model context, pass records as {"json_file":"path"} without reading the file first. Each call still accepts 1-100 records and the configured request-byte limit. Every temporal record requires recorded_at. Latest records must omit it.`,
+    description: `Publish one precomputed widget update. Read the dashboard first and copy the widget's current data_revision. Pass a few records inline. Pass records already on disk, or too many to keep in context, as {"json_file":"path"} without reading the file first. Each call takes 1-100 records within the gateway's request-byte limit. Every record of a temporal widget needs recorded_at, and records of a latest widget must omit it.`,
     input,
     options: { codemode: false },
     async execute(args, context) {
-      const agentName = process.env.AGENTZ_AGENT_NAME?.trim() ?? ""
-      if (!agentName) {
-        throw new Error(
-          "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before publishing dashboard data."
-        )
-      }
-      await context.progress({
-        title: `Publish ${args.widget_name}`,
-        agent_name: agentName,
-        dashboard_name: args.dashboard_name,
-        widget_name: args.widget_name,
-      })
+      await context.progress({ title: `Publish ${args.widget_name}` })
 
       const directory = ctx.location.directory
       const worktree = ctx.location.project.directory
@@ -171,16 +161,9 @@ export default (ctx: Plugin.Context) =>
         data_revision: args.data_revision,
         records: recordsToPublish,
       }
-      await context.progress({
-        title: `Publish ${args.widget_name}`,
-        agent_name: agentName,
-        dashboard_name: args.dashboard_name,
-        widget_name: args.widget_name,
-        record_count: recordsToPublish.length,
-      })
       const result = await publishDashboardData({
         path: {
-          agentName,
+          agentName: agentName(),
           dashboardName: args.dashboard_name,
           widgetName: args.widget_name,
         },

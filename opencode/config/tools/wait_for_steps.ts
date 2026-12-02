@@ -24,7 +24,7 @@ export default (ctx: Plugin.Context) =>
   ({
     name: "wait_for_steps",
     description: [
-      "Block until the listed steps finish or timeout_seconds passes, then return their results; on timeout the result says which steps are still running.",
+      "Block until the listed steps finish or timeout_seconds passes, then return their results. On timeout, the result says which steps are still running.",
       "A <step-results> message never repeats results returned here.",
       "Instead of waiting, you can end your turn. A <step-results> message then wakes you with the start of each finished step's result. Read full results with get_steps.",
     ].join(" "),
@@ -33,10 +33,7 @@ export default (ctx: Plugin.Context) =>
     async execute({ step_ids, timeout_seconds }, context) {
       const run = await runRequest(ctx, context)
       const ids = [...new Set(step_ids)]
-      await context.progress({
-        title: `Wait for ${ids.length} steps`,
-        workflowrun_name: run.path.runName,
-      })
+      await context.progress({ title: `Wait for ${ids.length} steps` })
       const deadline = Date.now() + timeout_seconds * 1000
       // Polling never claims a result, so an aborted wait loses nothing.
       for (;;) {

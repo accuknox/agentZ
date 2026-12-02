@@ -39,7 +39,7 @@ export default (ctx: Plugin.Context) =>
       if (!file?.isFile()) {
         throw new Error(`${path} is not a file. Archive a directory before uploading it.`)
       }
-      await context.progress({ title: `Upload ${name}`, workflowrun_name: run.path.runName })
+      await context.progress({ title: `Upload ${name}` })
       const result = await createArtifactUpload({
         ...run,
         body: { name, size: file.size },
@@ -57,9 +57,6 @@ export default (ctx: Plugin.Context) =>
       if (!response.ok) {
         throw new Error(`Uploading failed: storage answered ${response.status}.`)
       }
-      return {
-        content: `Uploaded ${file.size} bytes as ${name}.`,
-        metadata: { name, size: file.size },
-      }
+      return { content: `Uploaded ${file.size} bytes as ${name}.` }
     },
   }) satisfies Info<typeof input>

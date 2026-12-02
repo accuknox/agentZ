@@ -19,15 +19,29 @@ client.setConfig({
   baseUrl: gatewayBaseUrl,
 })
 
+/** The Agent the gateway tools act as. */
+export function agentName() {
+  const name = process.env.AGENTZ_AGENT_NAME?.trim()
+  if (!name) {
+    throw new Error("AGENTZ_AGENT_NAME is not set. Configure the agent runtime first.")
+  }
+  return name
+}
+
 /** The Error a tool throws when the gateway rejects its call. */
 export function gatewayError(action: string, response: unknown) {
   const error = zError.safeParse(response)
   if (!error.success) {
     return new Error(`${action} failed because the gateway returned an invalid error response.`)
   }
-  const { code, message, errors, details } = error.data
+  const { code, message, errors = [], details, locked_workflows = [] } = error.data
   const lines = [`${action} failed.`, `${code}: ${message}`]
-  for (const field of errors ?? []) {
+  for (const { workflow_name, agent_name, lock } of locked_workflows) {
+    const by = lock.actor ? ` by ${lock.actor.name ?? lock.actor.email ?? lock.actor.id}` : ""
+    const since = lock.changed_at ? ` since ${lock.changed_at}` : ""
+    lines.push(`Workflow ${workflow_name} on agent ${agent_name} is locked${by}${since}.`)
+  }
+  for (const field of errors) {
     lines.push(`${field.field}: ${field.message}`)
   }
   if (details !== undefined) {
@@ -36,57 +50,5 @@ export function gatewayError(action: string, response: unknown) {
   return new Error(lines.join("\n"))
 }
 
-export {
-  cancelStepBatch,
-  createArtifactDownload,
-  createArtifactUpload,
-  createDashboard,
-  createWorkflow,
-  createWorkflowSchedule,
-  deleteDashboard,
-  deleteWorkflows,
-  deleteWorkflowSchedule,
-  getDashboard,
-  getSteps,
-  getWorkflow,
-  listAgentDashboards,
-  listAgentWorkflowSchedules,
-  listWorkflowSummaries,
-  patchWorkflowRunNodeStatus,
-  patchWorkflowRunStatus,
-  publishDashboardData,
-  receiveSteps,
-  submitSteps,
-  updateWorkflowSchedule,
-  type CreateWorkflowScheduleRequest,
-  type CreateWorkflowRequest,
-  type DashboardSummary,
-  type DeleteWorkflowsRequest,
-  type Error as GatewayError,
-  type PatchWorkflowRunNodeStatusRequest,
-  type PatchWorkflowRunStatusRequest,
-  type UpdateWorkflowScheduleRequest,
-  type Workflow,
-  type WorkflowEdge,
-  type WorkflowNode,
-  type WorkflowSchedule,
-  type WorkflowSummary,
-} from "./client"
-export {
-  zArtifactRef,
-  zCreateDashboardRequest,
-  zCreateWorkflowRequest,
-  zDashboardName,
-  zDashboardWidgetName,
-  zError,
-  zMessageActor,
-  zPublishDashboardDataRequest,
-  zStepBatchId,
-  zStepFileName,
-  zStepId,
-  zSubmitStepsRequest,
-  zWorkflowName,
-  zWorkflowNodeName,
-  zWorkflowRunName,
-  zWorkflowRunNodePatchPhase,
-} from "./client/zod.gen"
+export * from "./client"
+export * from "./client/zod.gen"

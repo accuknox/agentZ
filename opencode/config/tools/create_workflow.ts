@@ -1,142 +1,51 @@
 import type { Info } from "@opencode/plugin/promise/tool"
 
-import { createWorkflow, zCreateWorkflowRequest, zError } from "../lib/gateway"
-import {
-  formatRequestValidationError,
-  validateWorkflowDefinition,
-  workflowAgentName,
-  workflowErrorOutput,
-} from "../lib/workflow"
+import { agentName, createWorkflow, gatewayError, zCreateWorkflowRequest } from "../lib/gateway"
 
 const { shape } = zCreateWorkflowRequest
 const input = zCreateWorkflowRequest.extend({
   replace: shape.replace.describe(
-    "Replace the complete workflow definition while preserving its schedules, runs, threads, and webhook keys. Read its definition first."
+    "Replace the whole saved definition. The workflow keeps its schedules, runs, threads and webhook keys. Read the definition first."
   ),
   inputs: shape.inputs.describe(
-    "Optional flat object keyed by input name. " +
-      "Each value must be a typed schema object with explicit fields like type, required, default, and enum. " +
-      'Plain strings like {target_url: "string"} and extra JSON Schema metadata are NOT valid.'
+    'Typed inputs, keyed by input name. Each value is a schema object with fields such as type, required, default and enum. A plain string such as {"target_url": "string"} is invalid, and so is other JSON Schema metadata.'
   ),
   arbitrary_json: shape.arbitrary_json.describe(
-    "Optional arbitrary JSON input contract. Use this instead of inputs when the workflow accepts one free-form JSON payload."
+    "Use instead of inputs when the workflow takes one free-form JSON payload."
   ),
   workflow_name: shape.workflow_name.describe(
-    "Stable DNS-label workflow identifier scoped to this agent, for example triage-review."
+    "DNS label unique within this agent, such as triage-review."
   ),
-  title: shape.title.describe("Short human title that explains the workflow's purpose."),
-  summary: shape.summary.describe(
-    "High-level summary of the overall workflow, its trigger, and intended end state."
-  ),
+  title: shape.title.describe("Short title that states the workflow's purpose."),
+  summary: shape.summary.describe("What the workflow does, what triggers it, and its end state."),
   nodes: shape.nodes.describe(
-    "All workflow nodes. Each node must define concrete instructions, goal, done_criteria and can optionally declare preferred_skills and preferred_tools."
+    "Every node, each with concrete instructions, goal and done_criteria. preferred_skills and preferred_tools are optional."
   ),
   edges: shape.edges.describe(
-    "Directed edges between nodes. Use branch_label for branch names. " +
-      "When a node has multiple outgoing edges, every outgoing edge must define a non-empty branch_label and condition_summary."
+    "Directed edges between nodes. When a node has more than one outgoing edge, each of them needs a non-empty branch_label and condition_summary."
   ),
 })
 
-const description = `
-Create or replace a reusable workflow DAG.
-
-Call the workflow-creator skill before creating or revising a saved workflow definition.
-Use replace: true for an authorized revision; replacement preserves workflow identity, schedules, runs, threads, and webhook keys.
-`.trim()
-
 export default {
   name: "create_workflow",
-  description,
+  description:
+    "Create or replace a saved workflow DAG. Load the workflow-creator skill first. Set replace: true to revise a workflow you are authorized to change.",
   input,
   options: { codemode: false },
   async execute(body, context) {
-    const agentName = workflowAgentName()
-    if (!agentName) {
-      await context.progress({
-        title: "Workflow creation unavailable",
-        reason: "missing_agent_name",
-      })
-      return {
-        content:
-          "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before using create_workflow.",
-      }
-    }
-
-    await context.progress({
-      title: `Create workflow ${body.workflow_name}`,
-      agent_name: agentName,
-      workflow_name: body.workflow_name,
-    })
-
-    const validationIssues = validateWorkflowDefinition(body)
-    if (validationIssues.length > 0) {
-      await context.progress({
-        title: "Workflow save failed",
-        agent_name: agentName,
-        workflow_name: body.workflow_name,
-        reason: "invalid_workflow_definition",
-        issues: validationIssues,
-      })
-      return {
-        content: formatRequestValidationError(
-          "Workflow definition validation failed.",
-          validationIssues
-        ),
-      }
-    }
-
+    await context.progress({ title: `Create workflow ${body.workflow_name}` })
     const result = await createWorkflow({
-      path: { agentName },
+      path: { agentName: agentName() },
       body,
       signal: context.signal,
       throwOnError: false,
     })
-    if (result.data) {
-      await context.progress({
-        title: `Workflow ${result.data.workflow_name} saved`,
-        agent_name: result.data.agent_name,
-        workflow_name: result.data.workflow_name,
-        node_count: result.data.nodes.length,
-        edge_count: result.data.edges.length,
-      })
-      return {
-        content:
-          `Saved workflow ${result.data.workflow_name} for agent ` +
-          `${result.data.agent_name} with ${result.data.nodes.length} nodes ` +
-          `and ${result.data.edges.length} edges.`,
-      }
+    if (!result.data) {
+      throw gatewayError(`Saving workflow ${body.workflow_name}`, result.error)
     }
-
-    const error = zError.safeParse(result.error)
-    if (!error.success) {
-      await context.progress({
-        title: "Workflow save failed",
-        agent_name: agentName,
-        reason: "unexpected_error",
-      })
-      return {
-        content:
-          `Workflow save failed for agent ${agentName}, and the service ` +
-          "returned an unexpected error shape.",
-      }
+    const { workflow_name, nodes, edges } = result.data
+    return {
+      content: `Saved workflow ${workflow_name} with ${nodes.length} nodes and ${edges.length} edges.`,
     }
-
-    await context.progress({
-      title: "Workflow save failed",
-      agent_name: agentName,
-      workflow_name: body.workflow_name,
-      code: error.data.code,
-      errors: error.data.errors ?? [],
-    })
-
-    if (error.data.code === "conflict") {
-      return {
-        content:
-          `Workflow ${body.workflow_name} already exists for agent ${agentName}. ` +
-          "Read the saved definition and use replace: true with the complete revised definition.",
-      }
-    }
-
-    return { content: workflowErrorOutput(error.data) }
   },
 } satisfies Info<typeof input>

@@ -1,12 +1,10 @@
 import type { Plugin } from "@opencode/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
 
-type Request = {
-  action: string
-  resources: string[]
-  save?: string[]
-  metadata?: Record<string, unknown>
-}
+type Request = Omit<
+  Parameters<Plugin.Context["permission"]["assert"]>[0],
+  "sessionID" | "agent" | "source"
+>
 
 /** Evaluates the session's rules for a tool call, prompting the user when a rule asks. */
 export function ask(ctx: Plugin.Context, context: ToolContext, request: Request) {

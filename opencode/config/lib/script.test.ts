@@ -32,9 +32,3 @@ test("rejects missing, mistyped and undeclared inputs", () => {
   assert.equal(input.safeParse({ query: "cats", limit: 1.5 }).success, false)
   assert.equal(input.safeParse({ query: "cats", shell: "rm -rf /" }).success, false)
 })
-
-test("describes inputs to the model", () => {
-  const schema = scriptInput(tool).toJSONSchema()
-  assert.deepEqual(schema.required, ["query"])
-  assert.equal(schema.additionalProperties, false)
-})

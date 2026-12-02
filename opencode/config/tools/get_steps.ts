@@ -25,11 +25,11 @@ export default (ctx: Plugin.Context) =>
     options: { codemode: false },
     async execute({ step_ids }, context) {
       const run = await runRequest(ctx, context)
-      await context.progress({ title: "Check steps", workflowrun_name: run.path.runName })
+      await context.progress({ title: "Check steps" })
       const result = await getSteps({ ...run, query: { step_id: step_ids }, throwOnError: false })
-      if (result.data) {
-        return { content: renderSteps(result.data) }
+      if (!result.data) {
+        throw gatewayError("Reading steps", result.error)
       }
-      throw gatewayError("Reading steps", result.error)
+      return { content: renderSteps(result.data) }
     },
   }) satisfies Info<typeof input>

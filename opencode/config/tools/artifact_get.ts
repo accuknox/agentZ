@@ -33,7 +33,7 @@ export default (ctx: Plugin.Context) =>
         action: "edit",
         resources: [relative(ctx.location.project.directory, target)],
       })
-      await context.progress({ title: `Download to ${path}`, workflowrun_name: run.path.runName })
+      await context.progress({ title: `Download to ${path}` })
       const result = await createArtifactDownload({ ...run, body: ref, throwOnError: false })
       if (!result.data) {
         throw gatewayError("Downloading", result.error)
@@ -50,9 +50,6 @@ export default (ctx: Plugin.Context) =>
       await writeFile(target, response.body, { signal: context.signal })
       const { size } = await stat(target)
       const archive = result.data.type === "directory" ? " as a gzip-compressed tar archive" : ""
-      return {
-        content: `Saved ${size} bytes to ${target}${archive}.`,
-        metadata: { path: target, size },
-      }
+      return { content: `Saved ${size} bytes to ${target}${archive}.` }
     },
   }) satisfies Info<typeof input>

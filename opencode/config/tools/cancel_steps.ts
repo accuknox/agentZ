@@ -22,22 +22,15 @@ export default (ctx: Plugin.Context) =>
     options: { codemode: false },
     async execute({ batch_id }, context) {
       const run = await runRequest(ctx, context)
-      await context.progress({
-        title: `Cancel batch ${batch_id}`,
-        workflowrun_name: run.path.runName,
-        batch_id,
-      })
+      await context.progress({ title: `Cancel batch ${batch_id}` })
       const result = await cancelStepBatch({
         ...run,
         path: { ...run.path, batchId: batch_id },
         throwOnError: false,
       })
-      if (result.data) {
-        return {
-          content: renderCancel(result.data, result.response?.status === 200),
-          metadata: { batch_id, canceled: result.data.steps },
-        }
+      if (!result.data) {
+        throw gatewayError("Cancelling steps", result.error)
       }
-      throw gatewayError("Cancelling steps", result.error)
+      return { content: renderCancel(result.data, result.response?.status === 200) }
     },
   }) satisfies Info<typeof input>

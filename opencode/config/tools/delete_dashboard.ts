@@ -2,7 +2,7 @@ import type { Plugin } from "@opencode/plugin"
 import type { Info } from "@opencode/plugin/promise/tool"
 import { z } from "zod"
 
-import { deleteDashboard, gatewayError, zDashboardName } from "../lib/gateway"
+import { agentName, deleteDashboard, gatewayError, zDashboardName } from "../lib/gateway"
 import { ask } from "../lib/permission"
 
 const input = z.object({ dashboard_name: zDashboardName })
@@ -11,31 +11,24 @@ export default (ctx: Plugin.Context) =>
   ({
     name: "delete_dashboard",
     description:
-      "Delete a dashboard definition and all of its data. Use this to replace an immutable definition or repair corrupt stored data.",
+      "Delete a dashboard definition and all its data. Use it to replace a definition or to clear corrupt stored data.",
     input,
     options: { codemode: false },
-    async execute(args, context) {
-      const agentName = process.env.AGENTZ_AGENT_NAME?.trim() ?? ""
-      if (!agentName) {
-        throw new Error(
-          "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before deleting a dashboard."
-        )
-      }
+    async execute({ dashboard_name }, context) {
       await ask(ctx, context, {
         action: "dashboard.delete",
-        resources: [args.dashboard_name],
+        resources: [dashboard_name],
         save: [],
-        metadata: { dashboard_name: args.dashboard_name },
+        metadata: { dashboard_name },
       })
       const result = await deleteDashboard({
-        path: { agentName, dashboardName: args.dashboard_name },
+        path: { agentName: agentName(), dashboardName: dashboard_name },
         signal: context.signal,
         throwOnError: false,
       })
-      if (!result.error) return { content: `Deleted dashboard ${args.dashboard_name}.` }
-      throw gatewayError(
-        `Deleting dashboard ${args.dashboard_name} for agent ${agentName}`,
-        result.error
-      )
+      if (result.error) {
+        throw gatewayError(`Deleting dashboard ${dashboard_name}`, result.error)
+      }
+      return { content: `Deleted dashboard ${dashboard_name}.` }
     },
   }) satisfies Info<typeof input>

@@ -60,45 +60,11 @@ export default {
       throw new Error(`invalid memory request: ${z.prettifyError(parsed.error)}`)
     }
     const operation = parsed.data
-    await context.progress({
-      title: `${operation.action} ${operation.target}`,
-      action: operation.action,
-      target: operation.target,
-    })
-
-    switch (operation.action) {
-      case "list":
-        return { content: JSON.stringify(await memory.list(operation.target)) }
-      case "add": {
-        const result = await memory.change(operation.target, [operation])
-        return {
-          content: JSON.stringify({
-            changed: result.changed,
-            used: result.used,
-            limit: result.limit,
-          }),
-        }
-      }
-      case "replace": {
-        const result = await memory.change(operation.target, [operation])
-        return {
-          content: JSON.stringify({
-            changed: result.changed,
-            used: result.used,
-            limit: result.limit,
-          }),
-        }
-      }
-      case "remove": {
-        const result = await memory.change(operation.target, [operation])
-        return {
-          content: JSON.stringify({
-            changed: result.changed,
-            used: result.used,
-            limit: result.limit,
-          }),
-        }
-      }
+    await context.progress({ title: `${operation.action} ${operation.target}` })
+    if (operation.action === "list") {
+      return { content: JSON.stringify(await memory.list(operation.target)) }
     }
+    const { changed, used, limit } = await memory.change(operation.target, [operation])
+    return { content: JSON.stringify({ changed, used, limit }) }
   },
 } satisfies Info<typeof input>

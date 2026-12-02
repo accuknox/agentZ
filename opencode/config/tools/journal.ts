@@ -54,7 +54,7 @@ export default {
   input,
   options: { codemode: false },
   async execute({ operation }, context) {
-    await context.progress({ title: operation.action, action: operation.action })
+    await context.progress({ title: operation.action })
 
     switch (operation.action) {
       case "append":

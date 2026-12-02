@@ -17,6 +17,7 @@ import {
   type AdminColumnLayout,
   adminTableFeatures,
   type AdminTableFeatures,
+  whileHidden,
 } from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { Badge } from "@/components/ui/badge"
@@ -52,17 +53,17 @@ import {
 import { ProviderSheet } from "./provider-sheet"
 import { ProviderIcon, providerKindLabels } from "./provider-shared"
 
-const layout: Record<string, AdminColumnLayout> = {
+const layout = {
   display_name: { minWidth: 208, contentMaxWidth: 304 },
-  kind: { minWidth: 128, width: 128 },
-  state: { minWidth: 128, width: 128 },
-  model_count: { minWidth: 96, width: 96 },
-  usage_count: { minWidth: 96, width: 96 },
+  kind: { minWidth: 128, width: 128, hiddenBelow: "@2xl" },
+  state: { minWidth: 128, width: 128, hiddenBelow: "@md" },
+  model_count: { minWidth: 96, width: 96, hiddenBelow: "@4xl" },
+  usage_count: { minWidth: 96, width: 96, hiddenBelow: "@4xl" },
   created_by: { minWidth: 96, width: 96, hiddenBelow: "@6xl" },
   last_modified_by: { minWidth: 104, width: 104, hiddenBelow: "@6xl" },
-  updated_at: { minWidth: 128, width: 128 },
+  updated_at: { minWidth: 128, width: 128, hiddenBelow: "@3xl" },
   actions: { minWidth: 64, width: 64 },
-}
+} satisfies Record<string, AdminColumnLayout>
 
 const watchProvidersQueryOptions = (
   providers: InferenceProvider[],
@@ -133,16 +134,21 @@ export function InferenceProviderTable({
         accessorKey: "display_name",
         header: "Name",
         cell: ({ row }) => (
-          <div className="flex min-w-0 items-center gap-2">
-            <ProviderIcon
-              provider={row.original.catalog_provider}
-              kind={row.original.kind}
-              className="size-4 shrink-0"
-            />
-            <span className="min-w-0 truncate font-medium">{row.original.display_name}</span>
-            {scope.workspaceId !== undefined && row.original.scope === "Organisation" ? (
-              <Badge variant="secondary">Organization</Badge>
-            ) : null}
+          <div className="flex min-w-0 flex-col">
+            <div className="flex min-w-0 items-center gap-2">
+              <ProviderIcon
+                provider={row.original.catalog_provider}
+                kind={row.original.kind}
+                className="size-4 shrink-0"
+              />
+              <span className="min-w-0 truncate font-medium">{row.original.display_name}</span>
+              {scope.workspaceId !== undefined && row.original.scope === "Organisation" ? (
+                <Badge variant="secondary">Organization</Badge>
+              ) : null}
+            </div>
+            <div className={whileHidden(layout.state)}>
+              <ProviderStatus provider={row.original} />
+            </div>
           </div>
         ),
       },

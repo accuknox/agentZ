@@ -17,14 +17,14 @@ import { useServerSorting } from "@/lib/use-token-pagination"
 
 const layout: Record<string, AdminColumnLayout> = {
   name: { minWidth: 160, contentMaxWidth: 240 },
-  packages: { minWidth: 96, width: 96 },
-  allowed_hosts: { minWidth: 96, width: 96 },
-  models: { minWidth: 128, width: 128 },
-  mcps: { minWidth: 64, width: 64 },
-  skills: { minWidth: 80, width: 80 },
-  created_by: { minWidth: 112, width: 112, hiddenBelow: "@5xl" },
-  last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "@5xl" },
-  created_at: { minWidth: 112, width: 112 },
+  packages: { minWidth: 96, width: 96, hiddenBelow: "@lg" },
+  allowed_hosts: { minWidth: 96, width: 96, hiddenBelow: "@xl" },
+  models: { minWidth: 128, width: 128, hiddenBelow: "@md" },
+  mcps: { minWidth: 64, width: 64, hiddenBelow: "@4xl" },
+  skills: { minWidth: 80, width: 80, hiddenBelow: "@4xl" },
+  created_by: { minWidth: 112, width: 112, hiddenBelow: "@6xl" },
+  last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "@6xl" },
+  created_at: { minWidth: 112, width: 112, hiddenBelow: "@2xl" },
   actions: { minWidth: 64, width: 64 },
 }
 

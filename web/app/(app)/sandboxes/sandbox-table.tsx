@@ -22,8 +22,8 @@ const layout: Record<string, AdminColumnLayout> = {
   models: { minWidth: 128, width: 128 },
   mcps: { minWidth: 64, width: 64 },
   skills: { minWidth: 80, width: 80 },
-  created_by: { minWidth: 112, width: 112, hiddenBelow: "lg" },
-  last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "lg" },
+  created_by: { minWidth: 112, width: 112, hiddenBelow: "@5xl" },
+  last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "@5xl" },
   created_at: { minWidth: 112, width: 112 },
   actions: { minWidth: 64, width: 64 },
 }

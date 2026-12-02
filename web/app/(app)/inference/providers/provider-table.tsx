@@ -58,8 +58,8 @@ const layout: Record<string, AdminColumnLayout> = {
   state: { minWidth: 128, width: 128 },
   model_count: { minWidth: 96, width: 96 },
   usage_count: { minWidth: 96, width: 96 },
-  created_by: { minWidth: 96, width: 96, hiddenBelow: "lg" },
-  last_modified_by: { minWidth: 104, width: 104, hiddenBelow: "lg" },
+  created_by: { minWidth: 96, width: 96, hiddenBelow: "@6xl" },
+  last_modified_by: { minWidth: 104, width: 104, hiddenBelow: "@6xl" },
   updated_at: { minWidth: 128, width: 128 },
   actions: { minWidth: 64, width: 64 },
 }

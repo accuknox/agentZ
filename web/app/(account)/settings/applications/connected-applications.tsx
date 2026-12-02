@@ -50,10 +50,10 @@ export type ConnectedApplication = {
 
 const layout = {
   name: { minWidth: 224, contentMaxWidth: 320 },
-  owner: { minWidth: 160, contentMaxWidth: 224, hiddenBelow: "md" },
-  scopes: { minWidth: 160, width: 160, contentMaxWidth: 144, hiddenBelow: "md" },
-  access: { minWidth: 192, contentMaxWidth: 240, hiddenBelow: "sm" },
-  connected: { minWidth: 128, width: 128, hiddenBelow: "lg" },
+  owner: { minWidth: 160, contentMaxWidth: 224, hiddenBelow: "@4xl" },
+  scopes: { minWidth: 160, width: 160, contentMaxWidth: 144, hiddenBelow: "@4xl" },
+  access: { minWidth: 192, contentMaxWidth: 240, hiddenBelow: "@lg" },
+  connected: { minWidth: 128, width: 128, hiddenBelow: "@5xl" },
   actions: { minWidth: 64, width: 64, align: "end" },
 } satisfies Record<string, AdminColumnLayout>
 

@@ -28,8 +28,8 @@ const layout: Record<string, AdminColumnLayout> = {
   type: { minWidth: 96, width: 96 },
   status: { minWidth: 112, width: 112 },
   hosts: { minWidth: 192, contentMaxWidth: 320 },
-  created_by: { minWidth: 112, width: 112, hiddenBelow: "lg" },
-  last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "lg" },
+  created_by: { minWidth: 112, width: 112, hiddenBelow: "@5xl" },
+  last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "@5xl" },
   age: { minWidth: 112, width: 112 },
   actions: { minWidth: 64, width: 64 },
 }

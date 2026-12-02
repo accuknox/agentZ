@@ -37,6 +37,7 @@ import {
   type AdminColumnLayout,
   adminTableFeatures,
   type AdminTableFeatures,
+  whileHidden,
 } from "@/components/admin-data-grid"
 import { useTokenPagination } from "@/lib/use-token-pagination"
 import { Status, statuses } from "@/components/status"
@@ -60,6 +61,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Spinner } from "@/components/ui/spinner"
 import { RelativeDateTime } from "@/components/ui/table"
+import { cn } from "@/lib/utils"
 import type { DeleteWorkflowRunActionState } from "@/data/workflow-run.actions"
 
 export type RunFilters = Pick<
@@ -81,16 +83,17 @@ type DeleteAction = (
   formData: FormData
 ) => Promise<DeleteWorkflowRunActionState>
 
-// Narrow screens fold the hidden columns into the run cell.
-const layout: Record<string, AdminColumnLayout> = {
+// Narrow tables fold the hidden columns into the run cell. Status hides before it strictly
+// must, so phone rows keep room for the run name.
+const layout = {
   name: { minWidth: 176, contentMaxWidth: 320 },
-  status: { minWidth: 144, width: 144, hiddenBelow: "sm" },
-  trigger: { minWidth: 176, contentMaxWidth: 240, hiddenBelow: "lg" },
-  started: { minWidth: 128, width: 128, hiddenBelow: "lg" },
-  duration: { minWidth: 112, width: 112, align: "end", hiddenBelow: "md" },
-  stages: { minWidth: 112, width: 112, align: "end", hiddenBelow: "md" },
+  status: { minWidth: 128, width: 144, hiddenBelow: "@lg" },
+  trigger: { minWidth: 160, contentMaxWidth: 240, hiddenBelow: "@4xl" },
+  started: { minWidth: 112, width: 128, hiddenBelow: "@4xl" },
+  duration: { minWidth: 96, width: 112, align: "end", hiddenBelow: "@2xl" },
+  stages: { minWidth: 112, width: 112, align: "end", hiddenBelow: "@2xl" },
   actions: { minWidth: 64, width: 64 },
-}
+} satisfies Record<string, AdminColumnLayout>
 
 /** Lists runs; the first page also inserts new matching runs, up to pageSize, as they start. */
 export function RunsTable({
@@ -157,8 +160,13 @@ export function RunsTable({
         cell: ({ row: { original } }) => (
           <span className="flex min-w-0 flex-col">
             <span className="truncate font-medium">{original.name}</span>
-            <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground lg:hidden">
-              <span className="shrink-0 sm:hidden">
+            <span
+              className={cn(
+                "flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground",
+                whileHidden(layout.trigger)
+              )}
+            >
+              <span className={cn("shrink-0", whileHidden(layout.status))}>
                 <Status {...statuses.run[original.status]} message={original.message} />
               </span>
               <span className="truncate">{triggerLabel(original)}</span>

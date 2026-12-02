@@ -42,9 +42,9 @@ const layout: Record<string, AdminColumnLayout> = {
   file_count: { minWidth: 96, width: 96 },
   size_bytes: { minWidth: 112, width: 112 },
   agents: { minWidth: 208, contentMaxWidth: 288 },
-  created_by: { minWidth: 112, width: 112, hiddenBelow: "lg" },
-  last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "lg" },
-  modified_at: { minWidth: 176, width: 176 },
+  created_by: { minWidth: 112, width: 112, hiddenBelow: "@7xl" },
+  last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "@7xl" },
+  modified_at: { minWidth: 144, width: 176 },
   actions: { minWidth: 64, width: 64 },
 }
 

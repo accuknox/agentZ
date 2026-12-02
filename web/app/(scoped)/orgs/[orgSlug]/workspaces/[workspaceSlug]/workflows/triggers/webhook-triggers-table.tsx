@@ -8,11 +8,13 @@ import {
   type AdminColumnLayout,
   adminTableFeatures,
   type AdminTableFeatures,
+  whileHidden,
 } from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { TokenTablePagination } from "@/components/table-pagination"
 import { Status, statuses } from "@/components/status"
 import { RelativeDateTime } from "@/components/ui/table"
+import { cn } from "@/lib/utils"
 import { workflowPath } from "@/lib/workflow-routes"
 
 export type WebhookTriggerRow = {
@@ -23,11 +25,11 @@ export type WebhookTriggerRow = {
   workflowName: string
 }
 
-const layout: Record<string, AdminColumnLayout> = {
+const layout = {
   api_key: { minWidth: 192, contentMaxWidth: 352 },
-  workflow_name: { minWidth: 192, contentMaxWidth: 288, hiddenBelow: "lg" },
+  workflow_name: { minWidth: 192, contentMaxWidth: 288, hiddenBelow: "@xl" },
   last_triggered: { minWidth: 160, width: 160 },
-}
+} satisfies Record<string, AdminColumnLayout>
 
 export function WebhookTriggersTable({
   agentName,
@@ -59,7 +61,7 @@ export function WebhookTriggersTable({
                 <span className="truncate font-medium">
                   {original.apiKey.name || "Unnamed key"}
                 </span>
-                <code className="hidden shrink-0 text-xs text-muted-foreground sm:inline">
+                <code className="hidden shrink-0 text-xs text-muted-foreground @md:inline">
                   {original.apiKey.display}
                 </code>
                 {original.apiKey.revoked ? <Status {...statuses.apiKey.revoked} /> : null}
@@ -68,7 +70,12 @@ export function WebhookTriggersTable({
               <span className="text-muted-foreground">Deleted key</span>
             )}
             {scoped ? null : (
-              <span className="truncate font-mono text-xs text-muted-foreground lg:hidden">
+              <span
+                className={cn(
+                  "truncate font-mono text-xs text-muted-foreground",
+                  whileHidden(layout.workflow_name)
+                )}
+              >
                 {original.workflowName}
               </span>
             )}

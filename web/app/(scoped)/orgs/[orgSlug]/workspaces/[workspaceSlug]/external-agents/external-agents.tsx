@@ -128,10 +128,10 @@ const agentKindOptions = Object.keys(agentKinds) as (keyof typeof agentKinds)[]
 
 const layout = {
   name: { minWidth: 200, contentMaxWidth: 300 },
-  user: { minWidth: 200, contentMaxWidth: 260, hiddenBelow: "sm" },
+  user: { minWidth: 200, contentMaxWidth: 260, hiddenBelow: "@2xl" },
   status: { minWidth: 140, width: 160 },
-  access: { minWidth: 180, contentMaxWidth: 260, hiddenBelow: "md" },
-  created: { minWidth: 120, width: 140, hiddenBelow: "lg" },
+  access: { minWidth: 180, contentMaxWidth: 260, hiddenBelow: "@4xl" },
+  created: { minWidth: 120, width: 140, hiddenBelow: "@5xl" },
   actions: { minWidth: 64, width: 64, align: "end" },
 } satisfies Record<string, AdminColumnLayout>
 
@@ -760,10 +760,10 @@ function ExternalAgentActions({ agent, pending, onRename, onChange }: ExternalAg
 
 const studioAgentLayout = {
   name: { minWidth: 180, width: 260, contentMaxWidth: 260 },
-  agentId: { minWidth: 200, width: 240, contentMaxWidth: 240, hiddenBelow: "md" },
+  agentId: { minWidth: 200, width: 240, contentMaxWidth: 240, hiddenBelow: "@4xl" },
   status: { minWidth: 120, width: 140 },
   lastActive: { minWidth: 130, width: 150 },
-  created: { minWidth: 130, width: 150, hiddenBelow: "lg" },
+  created: { minWidth: 130, width: 150, hiddenBelow: "@5xl" },
   actions: { minWidth: 64, width: 64, align: "end" },
 } satisfies Record<string, AdminColumnLayout>
 

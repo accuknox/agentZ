@@ -12,6 +12,7 @@ import {
   type AdminColumnLayout,
   adminTableFeatures,
   type AdminTableFeatures,
+  whileHidden,
 } from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { AlertDescription, Alert } from "@/components/ui/alert"
@@ -37,17 +38,21 @@ import { EmptyValue, RelativeDateTime } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import type { UserAPIKey } from "@/data/api-key.queries"
 import type { DeleteAPIKeyFormState } from "@/data/types"
+import { cn } from "@/lib/utils"
 
+// Narrow tables fold the key under the name.
 const columnLayout = {
   name: { minWidth: 144 },
-  workspace: { minWidth: 160, width: 160 },
-  key: { minWidth: 128, width: 128 },
-  targets: { contentMaxWidth: 288, minWidth: 208 },
+  workspace: { minWidth: 128, contentMaxWidth: 160, hiddenBelow: "@4xl" },
+  key: { minWidth: 128, width: 128, hiddenBelow: "@md" },
+  targets: { contentMaxWidth: 288, minWidth: 208, hiddenBelow: "@2xl" },
   status: { minWidth: 96, width: 96 },
-  expiresAt: { minWidth: 104, width: 104 },
-  age: { minWidth: 96, width: 96 },
+  expiresAt: { minWidth: 104, width: 104, hiddenBelow: "@3xl" },
+  age: { minWidth: 128, width: 128, hiddenBelow: "@5xl" },
   actions: { align: "end", minWidth: 64, width: 64 },
 } satisfies Record<string, AdminColumnLayout>
+
+const keyHint = (key: UserAPIKey) => `${key.prefix || "key_"}...${key.id.slice(-6)}`
 
 export function APIKeysTable({
   canDelete,
@@ -69,8 +74,18 @@ export function APIKeysTable({
         id: "name",
         header: "Name",
         cell: ({ row }) => (
-          <span className="block truncate" title={row.original.name || undefined}>
-            {row.original.name || <EmptyValue />}
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate" title={row.original.name || undefined}>
+              {row.original.name || <EmptyValue />}
+            </span>
+            <code
+              className={cn(
+                "truncate text-xs text-muted-foreground",
+                whileHidden(columnLayout.key)
+              )}
+            >
+              {keyHint(row.original)}
+            </code>
           </span>
         ),
       },
@@ -86,11 +101,7 @@ export function APIKeysTable({
       {
         id: "key",
         header: "Key",
-        cell: ({ row }) => (
-          <code>
-            {row.original.prefix || "key_"}...{row.original.id.slice(-6)}
-          </code>
-        ),
+        cell: ({ row }) => <code>{keyHint(row.original)}</code>,
       },
       {
         id: "targets",

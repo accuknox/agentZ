@@ -26,8 +26,8 @@ import { useServerSorting } from "@/lib/use-token-pagination"
 const layout: Record<string, AdminColumnLayout> = {
   name: { minWidth: 224, contentMaxWidth: 320 },
   status: { minWidth: 112, width: 112 },
-  created_by: { minWidth: 112, width: 112, hiddenBelow: "lg" },
-  last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "lg" },
+  created_by: { minWidth: 112, width: 112, hiddenBelow: "@3xl" },
+  last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "@3xl" },
   created_at: { minWidth: 128, width: 128 },
   actions: { minWidth: 64, width: 64 },
 }

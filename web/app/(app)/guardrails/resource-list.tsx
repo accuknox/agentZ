@@ -239,7 +239,7 @@ export function GuardrailPolicyList(props: GuardrailPolicyListProps) {
         }
         layout={{
           displayName: { minWidth: 256, contentMaxWidth: 400 },
-          description: { minWidth: 200, contentMaxWidth: 320, hiddenBelow: "lg" },
+          description: { minWidth: 200, contentMaxWidth: 320, hiddenBelow: "@4xl" },
           checks: { minWidth: 160, width: 160 },
           status: { minWidth: 128, width: 128 },
           actions: { minWidth: 64, width: 64, align: "end" },
@@ -376,7 +376,7 @@ export function GuardrailConnectionList(props: GuardrailConnectionListProps) {
         }
         layout={{
           displayName: { minWidth: 224, contentMaxWidth: 360 },
-          description: { minWidth: 200, contentMaxWidth: 320, hiddenBelow: "lg" },
+          description: { minWidth: 200, contentMaxWidth: 320, hiddenBelow: "@4xl" },
           provider: { minWidth: 192, width: 192 },
           status: { minWidth: 128, width: 128 },
           actions: { minWidth: 64, width: 64, align: "end" },

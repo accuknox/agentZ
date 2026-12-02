@@ -35,12 +35,18 @@ export const adminTableFeatures = tableFeatures({
 
 export type AdminTableFeatures = typeof adminTableFeatures
 
+type ContainerSize = keyof typeof hiddenClasses
+
 export type AdminColumnLayout = {
+  /** Preferred width, given up down to minWidth when space is short. Columns without one share the
+   * remaining space and truncate their content down to minWidth. */
   width?: number
   minWidth: number
   contentMaxWidth?: number
   align?: "start" | "center" | "end"
-  hiddenBelow?: "sm" | "md" | "lg" | "xl"
+  /** Hides the column while the grid is narrower than this container size, which must hold the
+   * minWidth of every column still shown at it. */
+  hiddenBelow?: ContainerSize
 }
 
 type AdminDataGridProps<T extends RowData> = {
@@ -64,11 +70,35 @@ type AdminDataGridProps<T extends RowData> = {
 }
 
 const hiddenClasses = {
-  sm: "hidden sm:table-cell",
-  md: "hidden md:table-cell",
-  lg: "hidden lg:table-cell",
-  xl: "hidden xl:table-cell",
+  "@sm": "hidden @sm:table-cell",
+  "@md": "hidden @md:table-cell",
+  "@lg": "hidden @lg:table-cell",
+  "@xl": "hidden @xl:table-cell",
+  "@2xl": "hidden @2xl:table-cell",
+  "@3xl": "hidden @3xl:table-cell",
+  "@4xl": "hidden @4xl:table-cell",
+  "@5xl": "hidden @5xl:table-cell",
+  "@6xl": "hidden @6xl:table-cell",
+  "@7xl": "hidden @7xl:table-cell",
 } as const
+
+const shownClasses = {
+  "@sm": "@sm:hidden",
+  "@md": "@md:hidden",
+  "@lg": "@lg:hidden",
+  "@xl": "@xl:hidden",
+  "@2xl": "@2xl:hidden",
+  "@3xl": "@3xl:hidden",
+  "@4xl": "@4xl:hidden",
+  "@5xl": "@5xl:hidden",
+  "@6xl": "@6xl:hidden",
+  "@7xl": "@7xl:hidden",
+} as const satisfies Record<ContainerSize, string>
+
+/** Shows an element only while `column` is hidden, to fold that column's value into another cell. */
+export function whileHidden(column: AdminColumnLayout) {
+  return column.hiddenBelow ? shownClasses[column.hiddenBelow] : "hidden"
+}
 
 const alignClasses = {
   start: "text-left",
@@ -144,9 +174,18 @@ export function AdminDataGrid<T extends RowData>({
             width: columnLayout.width,
           }}
         >
-          <div className="min-w-0" style={{ maxWidth: columnLayout.contentMaxWidth }}>
-            {flexRender(item.column.columnDef.cell, item.getContext())}
-          </div>
+          {columnLayout.width === undefined ? (
+            // A minmax(0, 1fr) track has no min-content width, so the column can shrink to minWidth.
+            <div className="grid grid-cols-1" style={{ maxWidth: columnLayout.contentMaxWidth }}>
+              <div className="overflow-x-clip text-ellipsis">
+                {flexRender(item.column.columnDef.cell, item.getContext())}
+              </div>
+            </div>
+          ) : (
+            <div className="min-w-0" style={{ maxWidth: columnLayout.contentMaxWidth }}>
+              {flexRender(item.column.columnDef.cell, item.getContext())}
+            </div>
+          )}
         </TableCell>
       )
     })
@@ -161,7 +200,7 @@ export function AdminDataGrid<T extends RowData>({
           <div
             aria-label={overflowing ? ariaLabel : undefined}
             className={cn(
-              "w-full min-w-0 overscroll-x-contain border-b",
+              "@container w-full min-w-0 overscroll-x-contain border-b",
               overflowing ? "overflow-x-auto" : "overflow-x-clip",
               viewportClassName
             )}
@@ -171,7 +210,7 @@ export function AdminDataGrid<T extends RowData>({
           >
             <table
               aria-label={ariaLabel}
-              className={cn("w-max min-w-full table-auto caption-bottom text-sm", tableClassName)}
+              className={cn("w-full table-auto caption-bottom text-sm", tableClassName)}
               ref={tableRef}
             >
               <TableHeader>

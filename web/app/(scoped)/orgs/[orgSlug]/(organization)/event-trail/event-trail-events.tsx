@@ -8,6 +8,7 @@ import {
   type AdminColumnLayout,
   adminTableFeatures,
   type AdminTableFeatures,
+  whileHidden,
 } from "@/components/admin-data-grid"
 import { EventsChart } from "@/components/events-chart"
 import { TokenTablePagination } from "@/components/table-pagination"
@@ -22,18 +23,19 @@ import type {
   ListEventTrailEventsResponse,
 } from "@/lib/gateway/client"
 import { RequestError } from "@/components/request-error"
+import { cn } from "@/lib/utils"
 import type { EventsChartData } from "@/data/types"
 import { ResultBadge, targetLabels } from "./event-trail-event"
 import { EventTrailFilters } from "./event-trail-filters"
 
-const layout: Record<string, AdminColumnLayout> = {
+const layout = {
   created_at: { minWidth: 144, width: 144 },
-  actor: { minWidth: 224, contentMaxWidth: 288, hiddenBelow: "md" },
+  actor: { minWidth: 224, contentMaxWidth: 288, hiddenBelow: "@4xl" },
   action: { minWidth: 192, contentMaxWidth: 288 },
   target: { minWidth: 224, contentMaxWidth: 288 },
-  workspace: { minWidth: 224, contentMaxWidth: 288, hiddenBelow: "lg" },
+  workspace: { minWidth: 224, contentMaxWidth: 288, hiddenBelow: "@6xl" },
   result: { minWidth: 112, width: 112 },
-}
+} satisfies Record<string, AdminColumnLayout>
 
 export function EventTrailEvents({
   actorImages,
@@ -79,7 +81,9 @@ export function EventTrailEvents({
             <span className="font-mono text-sm font-medium">
               {row.original.action.replace("guardrail_connection", "guardrail_provider")}
             </span>
-            <span className="mt-1 block text-xs text-muted-foreground md:hidden">
+            <span
+              className={cn("mt-1 block text-xs text-muted-foreground", whileHidden(layout.actor))}
+            >
               {row.original.actor.name ??
                 row.original.actor.email ??
                 row.original.actor.id ??

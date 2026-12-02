@@ -20,16 +20,16 @@ export function EventTrailLoading({ workspace = false }: { workspace?: boolean }
         <Skeleton className="h-7 w-20" />
       </div>
       <EventsChartSkeleton />
-      <div className="w-full min-w-0">
+      <div className="@container w-full min-w-0">
         <Table aria-label="Loading event trail table">
           <TableHeader>
             <TableRow>
               <TableHead>Time</TableHead>
-              <TableHead className="hidden md:table-cell">Actor</TableHead>
+              <TableHead className="hidden @4xl:table-cell">Actor</TableHead>
               <TableHead>Event</TableHead>
               <TableHead>Target</TableHead>
               {!workspace ? (
-                <TableHead className="hidden lg:table-cell">Workspace</TableHead>
+                <TableHead className="hidden @6xl:table-cell">Workspace</TableHead>
               ) : null}
               <TableHead>Result</TableHead>
             </TableRow>
@@ -40,20 +40,20 @@ export function EventTrailLoading({ workspace = false }: { workspace?: boolean }
                 <TableCell className="min-w-36">
                   <Skeleton className="h-3 w-20" />
                 </TableCell>
-                <TableCell className="hidden max-w-56 md:table-cell">
+                <TableCell className="hidden max-w-56 @4xl:table-cell">
                   <Skeleton className="h-3.5 w-28" />
                   <Skeleton className="mt-1.5 h-3 w-14" />
                 </TableCell>
                 <TableCell className="min-w-48">
                   <Skeleton className="h-3.5 w-32" />
-                  <Skeleton className="mt-1.5 h-3 w-24 md:hidden" />
+                  <Skeleton className="mt-1.5 h-3 w-24 @4xl:hidden" />
                 </TableCell>
                 <TableCell className="max-w-56">
                   <Skeleton className="h-3.5 w-28" />
                   <Skeleton className="mt-1.5 h-3 w-16" />
                 </TableCell>
                 {!workspace ? (
-                  <TableCell className="hidden max-w-56 lg:table-cell">
+                  <TableCell className="hidden max-w-56 @6xl:table-cell">
                     <Skeleton className="h-3.5 w-28" />
                   </TableCell>
                 ) : null}

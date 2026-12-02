@@ -29,6 +29,7 @@ import {
   type AdminColumnLayout,
   adminTableFeatures,
   type AdminTableFeatures,
+  whileHidden,
 } from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { AlertDescription, Alert } from "@/components/ui/alert"
@@ -63,15 +64,15 @@ import { ScheduleSheet } from "./schedule-sheet"
 import { useServerSorting } from "@/lib/use-token-pagination"
 import { workflowPath } from "@/lib/workflow-routes"
 
-// Narrow screens fold the hidden columns into the name cell.
-const layout: Record<string, AdminColumnLayout> = {
+// Narrow tables fold the hidden columns into the name cell.
+const layout = {
   name: { minWidth: 192, contentMaxWidth: 288 },
-  workflow_name: { minWidth: 192, contentMaxWidth: 288, hiddenBelow: "xl" },
-  schedule: { minWidth: 192, contentMaxWidth: 272, hiddenBelow: "lg" },
-  next_run_at: { minWidth: 112, width: 128, hiddenBelow: "lg" },
-  created_at: { minWidth: 112, width: 128, hiddenBelow: "lg" },
+  workflow_name: { minWidth: 192, contentMaxWidth: 288, hiddenBelow: "@4xl" },
+  schedule: { minWidth: 192, contentMaxWidth: 272, hiddenBelow: "@2xl" },
+  next_run_at: { minWidth: 112, width: 128, hiddenBelow: "@2xl" },
+  created_at: { minWidth: 112, width: 128, hiddenBelow: "@2xl" },
   actions: { minWidth: 64, width: 64 },
-}
+} satisfies Record<string, AdminColumnLayout>
 
 type SuspendAction = (
   agentName: string,
@@ -263,7 +264,9 @@ function createColumns(
               <Status {...statuses.schedule.paused} className="font-normal text-muted-foreground" />
             ) : null}
           </span>
-          <span className="truncate text-xs text-muted-foreground lg:hidden">
+          <span
+            className={cn("truncate text-xs text-muted-foreground", whileHidden(layout.schedule))}
+          >
             {describeCron(original.schedule, original.time_zone ?? "UTC") || original.schedule}
             {original.next_run_at ? (
               <>
@@ -273,7 +276,12 @@ function createColumns(
             ) : null}
           </span>
           {scoped ? null : (
-            <span className="truncate font-mono text-xs text-muted-foreground xl:hidden">
+            <span
+              className={cn(
+                "truncate font-mono text-xs text-muted-foreground",
+                whileHidden(layout.workflow_name)
+              )}
+            >
               {original.workflow_name}
             </span>
           )}

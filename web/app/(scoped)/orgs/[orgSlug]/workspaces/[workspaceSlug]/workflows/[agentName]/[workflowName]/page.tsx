@@ -1,5 +1,5 @@
 import { RequestError } from "@/components/request-error"
-import { RememberRoute } from "@/data/route-memory"
+import { missingRoute, RememberRoute } from "@/data/route-memory"
 import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import { Suspense } from "react"
@@ -49,6 +49,8 @@ async function Graph({ params }: Props) {
     workflowName,
     scope.workspace.id
   )
+  // The gateway answers forbidden for an agent the caller cannot see, including one that doesn't exist.
+  if (error?.code === "not_found" || error?.code === "forbidden") return missingRoute()
   if (error) return <RequestError title="Could not load workflow" error={error} />
   return (
     <div className={graphLayout}>
@@ -89,9 +91,10 @@ function InputSchema({ workflow }: { workflow: WorkflowDefinition }) {
     )
   }
 
-  const entries = Object.entries(workflow.inputs ?? {}).sort(
-    ([a, left], [b, right]) => Number(right.required) - Number(left.required) || a.localeCompare(b)
-  )
+  const entries = Object.entries(workflow.inputs ?? {}).sort(([a, left], [b, right]) => {
+    if (left.required !== right.required) return left.required ? -1 : 1
+    return a.localeCompare(b)
+  })
   if (entries.length === 0) {
     return <p className="px-4 pb-3 text-sm text-muted-foreground">Takes no inputs.</p>
   }

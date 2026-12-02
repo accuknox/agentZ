@@ -1647,7 +1647,8 @@ func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, r
 				return release, apiutil.NewError(http.StatusBadRequest, "invalid_cursor", "Invalid session cursor", err)
 			}
 			var directory string
-			if err := json.Unmarshal(fields["directory"], &directory); err != nil || directory != checkout {
+			err = json.Unmarshal(fields["directory"], &directory)
+			if err != nil || directory != checkout {
 				return release, apiutil.NewError(
 					http.StatusBadRequest, "invalid_cursor",
 					"Session cursor belongs to another checkout", err,

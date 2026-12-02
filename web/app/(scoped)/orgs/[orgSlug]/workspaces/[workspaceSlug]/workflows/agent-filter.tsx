@@ -1,7 +1,6 @@
 "use client"
 
 import { useTransition } from "react"
-import type { Route } from "next"
 import { usePathname } from "next/navigation"
 import { useRouter } from "@bprogress/next/app"
 import { AgentAvatar } from "@/components/interior/agent-presence"
@@ -27,9 +26,7 @@ export function AgentFilter({ agents, selected }: { agents: Agent[]; selected?: 
       onValueChange={(value) =>
         startTransition(() =>
           router.push(
-            (value === all
-              ? pathname
-              : `${pathname}?agent_name=${encodeURIComponent(value)}`) as Route
+            value === all ? pathname : `${pathname}?agent_name=${encodeURIComponent(value)}`
           )
         )
       }

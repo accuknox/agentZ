@@ -2,13 +2,14 @@ import Image from "next/image"
 import Link from "next/link"
 import { Suspense, type ReactNode } from "react"
 import { GitHubDark, GitHubLight } from "@ridemountainpig/svgl-react"
-import { Star } from "lucide-react"
+import { MailOpen, Star } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
+import { StateIllustration } from "@/components/state-illustration"
 
 import { AuthCarousel } from "./auth-carousel"
 
-export function AuthPage({ children }: { children: ReactNode }) {
+export function AuthPage({ children, fallback }: { children: ReactNode; fallback: ReactNode }) {
   return (
     <main
       id="main-content"
@@ -32,23 +33,7 @@ export function AuthPage({ children }: { children: ReactNode }) {
         </Link>
         <div className="flex flex-1 items-center justify-center pb-6">
           <div className="w-full max-w-[360px]">
-            <Suspense
-              fallback={
-                <div
-                  role="status"
-                  aria-label="Loading sign-in options"
-                  className="flex flex-col gap-6"
-                >
-                  <Skeleton className="h-9 w-3/4" />
-                  <Skeleton className="h-4 w-full" />
-                  <Skeleton className="h-10 w-full" />
-                  <Skeleton className="h-10 w-full" />
-                  <span className="sr-only">Loading sign-in options…</span>
-                </div>
-              }
-            >
-              {children}
-            </Suspense>
+            <Suspense fallback={fallback}>{children}</Suspense>
           </div>
         </div>
       </div>
@@ -79,5 +64,64 @@ export function AuthPage({ children }: { children: ReactNode }) {
         </Button>
       </aside>
     </main>
+  )
+}
+
+/** AuthFormSkeleton holds an auth form's heading while its gate resolves; children reserve the rest. */
+export function AuthFormSkeleton({ children, label }: { children: ReactNode; label: string }) {
+  return (
+    <div aria-label={label} className="flex flex-col gap-7" role="status">
+      <div className="flex flex-col gap-2">
+        <Skeleton className="h-9 w-3/4" />
+        <Skeleton className="h-5" />
+      </div>
+      {children}
+    </div>
+  )
+}
+
+export function AuthFieldSkeleton({ described = false }: { described?: boolean }) {
+  return (
+    <div className="flex flex-col gap-2">
+      <Skeleton className="h-4.75 w-24" />
+      <Skeleton className="h-8" />
+      {described ? <Skeleton className="h-10.5" /> : null}
+    </div>
+  )
+}
+
+/** FlowPage frames a standalone flow step outside the app shell: invitations, results and setup. */
+export function FlowPage({ children }: { children: ReactNode }) {
+  return (
+    <main
+      className="flex min-h-svh w-full items-center justify-center px-6 py-12"
+      id="main-content"
+    >
+      <section className="flex w-full max-w-md flex-col items-center text-center">
+        <div className="flex items-center gap-2.5">
+          <Image src="/agentz-logo.svg" alt="" width={32} height={28} className="h-7 w-8" />
+          <span className="text-lg font-semibold tracking-tight">AgentZ</span>
+        </div>
+        {children}
+      </section>
+    </main>
+  )
+}
+
+export function InvitationSkeleton() {
+  return (
+    <FlowPage>
+      <StateIllustration icon={MailOpen} badge="+" className="mt-10" />
+      <div
+        aria-label="Loading invitation"
+        className="flex w-full flex-col items-center"
+        role="status"
+      >
+        <Skeleton className="mt-8 h-5 w-40" />
+        <Skeleton className="mt-2 h-9 w-64 max-w-full" />
+        <Skeleton className="mt-4 h-12 w-80 max-w-full" />
+        <Skeleton className="mt-8 h-10 w-full" />
+      </div>
+    </FlowPage>
   )
 }

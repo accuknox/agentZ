@@ -17,15 +17,6 @@ export default function NetworkPage({
 }: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/runtime-telemetry/network">) {
   const config: TelemetryPageConfig<NetworkTelemetryActionData> = {
     value: "network",
-    headers: [
-      "Destination Domain",
-      "Destination IP",
-      "Destination Port",
-      "Protocol",
-      "Action",
-      "Occurrences",
-      "Last Seen",
-    ],
     loadAction: getNetworkTelemetryAction,
     renderTable: (data) => <NetworkTelemetryTable data={data} />,
   }

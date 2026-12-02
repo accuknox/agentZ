@@ -184,8 +184,8 @@ function AccessSourceTable({ sources }: { sources: EffectiveAccessSource[] }) {
         <TableHeader>
           <TableRow>
             <TableHead>Source</TableHead>
-            <TableHead>Scope</TableHead>
-            <TableHead>Path</TableHead>
+            <TableHead className="hidden @2xl:table-cell">Scope</TableHead>
+            <TableHead className="hidden @2xl:table-cell">Path</TableHead>
             <TableHead>Effective grant</TableHead>
           </TableRow>
         </TableHeader>
@@ -213,11 +213,18 @@ function AccessSourceTable({ sources }: { sources: EffectiveAccessSource[] }) {
               <TableRow key={source.id}>
                 <TableCell>
                   <AccessSourceChip source={source.source} />
+                  <div className="text-xs whitespace-normal text-muted-foreground @2xl:hidden">
+                    <div>{source.scope}</div>
+                    <div>{path}</div>
+                  </div>
                 </TableCell>
-                <TableCell className="max-w-56 truncate" title={source.scope}>
+                <TableCell
+                  className="hidden max-w-56 truncate @2xl:table-cell"
+                  title={source.scope}
+                >
                   {source.scope}
                 </TableCell>
-                <TableCell className="max-w-md text-sm">{path}</TableCell>
+                <TableCell className="hidden max-w-md text-sm @2xl:table-cell">{path}</TableCell>
                 <TableCell className="max-w-md text-sm font-medium">{grant}</TableCell>
               </TableRow>
             )

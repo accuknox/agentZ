@@ -17,7 +17,6 @@ export default function FilePage({
 }: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/runtime-telemetry/file">) {
   const config: TelemetryPageConfig<FileTelemetryActionData> = {
     value: "file",
-    headers: ["File Path Accessed", "Process", "Action", "Occurrences", "Last Seen"],
     loadAction: getFileTelemetryAction,
     renderTable: (data) => <FileTelemetryTable data={data} />,
   }

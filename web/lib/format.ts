@@ -46,20 +46,6 @@ export function formatTimestamp(value: Date | string) {
   return date.format("lll")
 }
 
-/** formatTimestampWithAge renders an absolute timestamp with relative age. */
-export function formatTimestampWithAge(value: Date | string | null | undefined) {
-  if (!value) {
-    return "_"
-  }
-
-  const date = dayjs(value)
-  if (!date.isValid()) {
-    return "_"
-  }
-
-  return `${date.format("lll")} (${date.fromNow()})`
-}
-
 /** formatAge renders relative time labels for table age columns. */
 export function formatAge(value: Date | string | null | undefined) {
   if (!value) {

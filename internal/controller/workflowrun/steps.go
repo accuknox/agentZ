@@ -18,9 +18,6 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// +kubebuilder:rbac:groups=argoproj.io,resources=workflows,verbs=list
-// +kubebuilder:rbac:groups="",resources=pods,verbs=list
-
 // trackQueue pauses the run's timeout while every outstanding step waits in
 // the queue.
 func (r *Reconciler) trackQueue(ctx context.Context, run *agentzv1alpha1.WorkflowRun, all []gatewayapi.RunStep) error {
@@ -52,10 +49,10 @@ func (r *Reconciler) trackQueue(ctx context.Context, run *agentzv1alpha1.Workflo
 // timedOut reports whether the run has run, or waited to start, longer than
 // its timeout, not counting time every outstanding step spent queued.
 func timedOut(run *agentzv1alpha1.WorkflowRun) bool {
-	status := run.Status
 	if run.Spec.TimeoutSeconds <= 0 {
 		return false
 	}
+	status := &run.Status
 	start := run.CreationTimestamp
 	if status.StartedAt != nil {
 		start = *status.StartedAt

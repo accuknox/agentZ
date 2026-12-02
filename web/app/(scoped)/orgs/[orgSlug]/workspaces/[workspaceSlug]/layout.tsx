@@ -111,7 +111,7 @@ async function WorkspaceContent({
               {noAccessOrganization ? (
                 <AdministrationState
                   description="No role or team grants workspace access."
-                  kind="empty"
+                  kind="forbidden"
                   title="Access not assigned"
                 />
               ) : (

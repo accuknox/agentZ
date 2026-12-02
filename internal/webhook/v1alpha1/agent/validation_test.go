@@ -113,10 +113,12 @@ func TestValidatorRejectsEnvReferences(t *testing.T) {
 				{Name: "PLAIN", Value: "ok"},
 				{
 					Name: "BUCKET",
-					ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-						LocalObjectReference: corev1.LocalObjectReference{Name: "agentz-immutable-skills-bucket"},
-						Key:                  "secret-access-key",
-					}},
+					ValueFrom: &corev1.EnvVarSource{
+						SecretKeyRef: &corev1.SecretKeySelector{
+							LocalObjectReference: corev1.LocalObjectReference{Name: "agentz-immutable-skills-bucket"},
+							Key:                  "secret-access-key",
+						},
+					},
 				},
 			},
 		},

@@ -228,6 +228,8 @@ func TestStepQueuesMeterTenantQuota(t *testing.T) {
 	}
 }
 
+// TestUnsetStepQuotaTakesDefault gives existing Tenants the manager's default
+// StepQuota.
 func TestUnsetStepQuotaTakesDefault(t *testing.T) {
 	t.Parallel()
 

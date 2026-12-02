@@ -13,27 +13,12 @@ import {
 } from "@/lib/gateway/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { TokenTablePagination } from "@/components/table-pagination"
-import {
-  AdminDataGrid,
-  type AdminColumnLayout,
-  adminTableFeatures,
-} from "@/components/admin-data-grid"
+import { AdminDataGrid, adminTableFeatures } from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import type { DeleteMcpFormState } from "@/data/mcp.actions"
-import { createMcpColumns } from "./mcp-columns"
+import { createMcpColumns, mcpColumnLayout } from "./mcp-columns"
 import { McpViewSheet } from "./mcp-view-sheet"
 import { useServerSorting } from "@/lib/use-token-pagination"
-
-const columnLayout = {
-  name: { minWidth: 224 },
-  auth_mode: { minWidth: 96, width: 96 },
-  status: { minWidth: 112, width: 112 },
-  endpoint: { contentMaxWidth: 320, minWidth: 200 },
-  created_by: { minWidth: 96, width: 96 },
-  last_modified_by: { minWidth: 104, width: 104 },
-  age: { minWidth: 104, width: 104 },
-  actions: { align: "end", minWidth: 64, width: 64 },
-} satisfies Record<string, AdminColumnLayout>
 
 const watchMcpConnectionsQueryOptions = (
   connectionNames: string[],
@@ -87,34 +72,29 @@ const watchMcpConnectionsQueryOptions = (
     staleTime: Infinity,
   })
 
+/** Without a page, the grid holds its loading layout. */
 export function McpTable({
   canCreate,
-  mcpConnections,
-  hasNextPage,
-  nextPageToken,
   deleteMcpAction,
+  page,
+  sort,
   workspaceId,
-  sortBy,
-  sortOrder,
 }: {
   canCreate: boolean
-  mcpConnections: McpConnectionSummary[]
-  hasNextPage: boolean
-  nextPageToken: string
   deleteMcpAction: (
     name: string,
     state: DeleteMcpFormState,
     formData: FormData
   ) => Promise<DeleteMcpFormState>
+  page?: { mcpConnections: McpConnectionSummary[]; hasNextPage: boolean; nextPageToken: string }
+  sort?: { by: ResourceSortByQuery; order: SortOrderQuery }
   workspaceId?: string
-  sortBy: ResourceSortByQuery
-  sortOrder: SortOrderQuery
 }) {
   "use no memo"
 
-  const sorting: SortingState = [
-    { id: sortBy === "created_at" ? "age" : "name", desc: sortOrder === "desc" },
-  ]
+  const sorting: SortingState = sort
+    ? [{ id: sort.by === "created_at" ? "age" : "name", desc: sort.order === "desc" }]
+    : []
   const { onSortingChange } = useServerSorting({
     fields: { age: "created_at", name: "name" } satisfies Record<string, ResourceSortByQuery>,
     pageTokenKey: "page_token",
@@ -123,13 +103,10 @@ export function McpTable({
   })
 
   const [viewConnection, setViewConnection] = React.useState<McpConnectionSummary>()
-  const connectionNames = React.useMemo(
-    () =>
-      mcpConnections
-        .filter((connection) => connection.scope === (workspaceId ? "Workspace" : "Organisation"))
-        .map((connection) => connection.name),
-    [mcpConnections, workspaceId]
-  )
+  const mcpConnections = page?.mcpConnections ?? []
+  const connectionNames = mcpConnections
+    .filter((connection) => connection.scope === (workspaceId ? "Workspace" : "Organisation"))
+    .map((connection) => connection.name)
   const query = useQuery(
     watchMcpConnectionsQueryOptions(connectionNames, mcpConnections, workspaceId)
   )
@@ -160,10 +137,16 @@ export function McpTable({
         emptyState={
           <AdministrationState kind={canCreate ? "welcome" : "empty"} title="No MCP connections" />
         }
-        layout={columnLayout}
+        layout={mcpColumnLayout}
+        loading={!page}
         onRowActivate={setViewConnection}
         pagination={
-          <TokenTablePagination hasNextPage={hasNextPage} nextPageToken={nextPageToken} />
+          page ? (
+            <TokenTablePagination
+              hasNextPage={page.hasNextPage}
+              nextPageToken={page.nextPageToken}
+            />
+          ) : undefined
         }
         rowAriaLabel={(connection) => `View ${connection.name}`}
         rows={rows}

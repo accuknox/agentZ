@@ -1,8 +1,9 @@
 import { RememberRoute, missingRoute } from "@/data/route-memory"
-import { AdministrationLoadingState } from "@/components/administration"
-import { Suspense } from "react"
+import { Suspense, type ReactNode } from "react"
+import { AdministrationState } from "@/components/administration"
 import { UserIdentity } from "@/components/ui/avatar"
 import { Badge } from "@/components/ui/badge"
+import { Skeleton } from "@/components/ui/skeleton"
 import {
   Table,
   TableBody,
@@ -15,55 +16,77 @@ import { getTeamDetail } from "@/data/teams"
 
 export const metadata = { title: "Members" }
 
-export default function TeamMembersPage(
-  props: PageProps<"/orgs/[orgSlug]/teams/[teamId]/members">
-) {
+type Props = PageProps<"/orgs/[orgSlug]/teams/[teamId]/members">
+
+export default function TeamMembersPage(props: Props) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
-      <TeamMembersContent {...props} />
+    <Suspense
+      fallback={
+        <MembersTable label="Loading members">
+          {Array.from({ length: 3 }, (_, index) => (
+            <TableRow aria-hidden key={index}>
+              <TableCell>
+                <span className="flex items-center gap-2">
+                  <Skeleton className="size-6 shrink-0 rounded-full" />
+                  <span className="flex flex-col gap-1">
+                    <Skeleton className="h-3.5 w-32" />
+                    <Skeleton className="h-3 w-44" />
+                  </span>
+                </span>
+              </TableCell>
+              <TableCell>
+                <Skeleton className="h-5 w-14 rounded-4xl" />
+              </TableCell>
+            </TableRow>
+          ))}
+        </MembersTable>
+      }
+    >
+      <TeamMembers {...props} />
     </Suspense>
   )
 }
 
-async function TeamMembersContent({ params }: PageProps<"/orgs/[orgSlug]/teams/[teamId]/members">) {
-  const { orgSlug, teamId } = await params
-  const team = await getTeamDetail(orgSlug, teamId)
-  if (!team) return missingRoute()
+function MembersTable({ children, label }: { children: ReactNode; label: string }) {
   return (
     <div className="w-full min-w-0 border-b">
-      <RememberRoute />
-      <Table aria-label={`${team.name} members`}>
+      <Table aria-label={label}>
         <TableHeader>
           <TableRow>
             <TableHead>Member</TableHead>
-            <TableHead>Email</TableHead>
-            <TableHead>Status</TableHead>
+            <TableHead className="w-24">Status</TableHead>
           </TableRow>
         </TableHeader>
-        <TableBody>
-          {team.members.length ? (
-            team.members.map((member) => (
-              <TableRow key={member.id}>
-                <TableCell>
-                  <UserIdentity email={member.email} image={member.image} name={member.name} />
-                </TableCell>
-                <TableCell className="max-w-72 truncate" title={member.email}>
-                  {member.email}
-                </TableCell>
-                <TableCell>
-                  <Badge variant="success">Active</Badge>
-                </TableCell>
-              </TableRow>
-            ))
-          ) : (
-            <TableRow>
-              <TableCell className="h-24 text-center" colSpan={3}>
-                <span className="text-muted-foreground">_</span>
-              </TableCell>
-            </TableRow>
-          )}
-        </TableBody>
+        <TableBody>{children}</TableBody>
       </Table>
     </div>
+  )
+}
+
+async function TeamMembers({ params }: Props) {
+  const { orgSlug, teamId } = await params
+  const team = await getTeamDetail(orgSlug, teamId)
+  if (!team) return missingRoute()
+
+  return (
+    <>
+      <RememberRoute />
+      {team.members.length ? (
+        <MembersTable label={`${team.name} members`}>
+          {team.members.map((member) => (
+            <TableRow key={member.id}>
+              <TableCell>
+                <UserIdentity email={member.email} image={member.image} name={member.name} />
+              </TableCell>
+              <TableCell>
+                <Badge variant="success">Active</Badge>
+              </TableCell>
+            </TableRow>
+          ))}
+        </MembersTable>
+      ) : (
+        <AdministrationState kind="empty" title="No members" />
+      )}
+    </>
   )
 }

@@ -1,9 +1,9 @@
+import { RequestError } from "@/components/request-error"
 import { RememberRoute } from "@/data/route-memory"
 import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import { Suspense } from "react"
 import * as z from "zod"
-import { AdministrationLoadingState } from "@/components/administration"
 import type { WorkflowActionScope } from "@/data/types"
 import {
   createWorkflowScheduleFormAction,
@@ -14,7 +14,9 @@ import { zSortOrderQuery, zWorkflowScheduleSortByQuery } from "@/lib/gateway/cli
 import { searchParamStringSchema } from "@/lib/search-params"
 import { NewScheduleButton } from "../../../triggers/new-schedule-button"
 import { scheduleWorkflows, TriggerList, triggerTypes } from "../../../triggers/trigger-list"
-import { TriggersFilters } from "../../../triggers/triggers-filters"
+import { TriggersFilters, TriggersFiltersSkeleton } from "../../../triggers/triggers-filters"
+import { ScheduleTriggersTableSkeleton } from "../../../triggers/triggers-table"
+import { WebhookTriggersTableSkeleton } from "../../../triggers/webhook-triggers-table"
 
 export const metadata: Metadata = { title: "Triggers" }
 
@@ -32,7 +34,13 @@ type Props =
 
 export default function WorkflowTriggersPage(props: Props) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense
+      fallback={
+        <div role="status" aria-label="Loading triggers">
+          <TriggersFiltersSkeleton scoped />
+        </div>
+      }
+    >
       <Triggers {...props} />
     </Suspense>
   )
@@ -45,14 +53,23 @@ async function Triggers({ params, searchParams }: Props) {
   ])
   const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
   if (scope.kind !== "ready") notFound()
+  const parsed = searchSchema.safeParse(search)
+  if (!parsed.success)
+    return (
+      <RequestError
+        resetFilters
+        title="Invalid trigger sorting"
+        description="Choose a supported sort field and order."
+      />
+    )
+  const { type, page_token, sort_by, sort_order } = parsed.data
   const actionScope: WorkflowActionScope = {
     basePath: `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`,
     workspaceId: scope.workspace.id,
   }
-  const { type, page_token, sort_by, sort_order } = searchSchema.parse(search)
 
   return (
-    <div className="flex flex-col border-t">
+    <div className="flex flex-col">
       <RememberRoute />
       <TriggersFilters
         selectedType={type}
@@ -73,15 +90,27 @@ async function Triggers({ params, searchParams }: Props) {
           ) : null
         }
       />
-      <TriggerList
-        actionScope={actionScope}
-        agentName={agentName}
-        workflowName={workflowName}
-        type={type}
-        pageToken={page_token}
-        sortBy={sort_by}
-        sortOrder={sort_order}
-      />
+      <Suspense
+        fallback={
+          <div role="status" aria-label="Loading triggers">
+            {type === "webhook" ? (
+              <WebhookTriggersTableSkeleton scoped />
+            ) : (
+              <ScheduleTriggersTableSkeleton scoped />
+            )}
+          </div>
+        }
+      >
+        <TriggerList
+          actionScope={actionScope}
+          agentName={agentName}
+          workflowName={workflowName}
+          type={type}
+          pageToken={page_token}
+          sortBy={sort_by}
+          sortOrder={sort_order}
+        />
+      </Suspense>
     </div>
   )
 }

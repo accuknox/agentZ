@@ -798,9 +798,8 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 			return fmt.Errorf("select model: %s", model.Status())
 		}
 		if content.Agent != nil {
-			agent, err := client.SessionSwitchAgentWithResponse(ctx, row.AgentName, row.SessionID, gatewayapi.SessionSwitchAgentJSONRequestBody{
-				Agent: *content.Agent,
-			})
+			body := gatewayapi.SessionSwitchAgentJSONRequestBody{Agent: *content.Agent}
+			agent, err := client.SessionSwitchAgentWithResponse(ctx, row.AgentName, row.SessionID, body)
 			if err != nil {
 				return err
 			}
@@ -855,7 +854,8 @@ func (s *Service) admitChatInput(ctx context.Context, client gatewayapi.ClientWi
 			data.Path = string(filePath)
 			data.Filename = string(filename)
 			data.MediaType = string(mime)
-			if err := gatewayPrompts.ExecuteTemplate(&text, "attached-file.tmpl", data); err != nil {
+			err := gatewayPrompts.ExecuteTemplate(&text, "attached-file.tmpl", data)
+			if err != nil {
 				return row, fmt.Errorf("render attached file prompt: %w", err)
 			}
 			text.WriteString("\n\n")

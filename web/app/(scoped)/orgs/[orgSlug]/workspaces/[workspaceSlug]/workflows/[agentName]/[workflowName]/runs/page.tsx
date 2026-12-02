@@ -4,7 +4,6 @@ import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import { Suspense } from "react"
 import * as z from "zod"
-import { Skeleton } from "@/components/ui/skeleton"
 import { listWebhookAPIKeyDisplaysCachedQuery } from "@/data/api-key.queries"
 import { deleteWorkflowRunAction } from "@/data/workflow-run.actions"
 import { listWorkflowRunsCachedQuery } from "@/data/workflow-run.queries"
@@ -13,16 +12,16 @@ import { listWorkflowWebhookTriggersCachedQuery } from "@/data/workflow-trigger.
 import { getWorkspaceScope } from "@/data/workspaces"
 import { zWorkflowRunStatus, zWorkflowRunTriggerType } from "@/lib/gateway/client/zod.gen"
 import { searchParamStringSchema } from "@/lib/search-params"
-import { RunsFilters } from "./runs-filters"
-import { RunsTable } from "./runs-table"
+import { RunsFilters, RunsFiltersSkeleton } from "./runs-filters"
+import { RunsTable, RunsTableSkeleton } from "./runs-table"
 
 export const metadata: Metadata = { title: "Runs" }
 
 const pageSize = 25
 
 const searchSchema = z.object({
-  status: searchParamStringSchema.pipe(zWorkflowRunStatus.optional()).catch(undefined),
-  trigger_type: searchParamStringSchema.pipe(zWorkflowRunTriggerType.optional()).catch(undefined),
+  status: searchParamStringSchema.pipe(zWorkflowRunStatus.optional()),
+  trigger_type: searchParamStringSchema.pipe(zWorkflowRunTriggerType.optional()),
   schedule_name: searchParamStringSchema,
   webhook_api_key_id: searchParamStringSchema,
   page_token: searchParamStringSchema,
@@ -48,8 +47,16 @@ async function Runs({ params, searchParams }: Props) {
   if (scope.kind !== "ready") notFound()
   const workspaceId = scope.workspace.id
   const workspacePath = `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`
-  const { status, trigger_type, schedule_name, webhook_api_key_id, page_token } =
-    searchSchema.parse(search)
+  const parsed = searchSchema.safeParse(search)
+  if (!parsed.success)
+    return (
+      <RequestError
+        resetFilters
+        title="Invalid run filters"
+        description="Choose a supported status and trigger."
+      />
+    )
+  const { status, trigger_type, schedule_name, webhook_api_key_id, page_token } = parsed.data
   const filters = {
     status,
     trigger_type,
@@ -112,14 +119,9 @@ async function Runs({ params, searchParams }: Props) {
 
 function RunsSkeleton() {
   return (
-    <div className="flex flex-col gap-3 border-t px-4 py-3 md:px-6">
-      <div className="flex gap-2">
-        <Skeleton className="h-8 w-40" />
-        <Skeleton className="h-8 w-52" />
-      </div>
-      {Array.from({ length: 6 }, (_, index) => (
-        <Skeleton key={index} className="h-9 w-full" />
-      ))}
+    <div role="status" aria-label="Loading runs">
+      <RunsFiltersSkeleton />
+      <RunsTableSkeleton />
     </div>
   )
 }

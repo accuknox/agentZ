@@ -3,8 +3,7 @@ import { RequestError } from "@/components/request-error"
 import type { Metadata } from "next"
 import { Suspense } from "react"
 import * as z from "zod"
-import { AdministrationPageHeader } from "@/components/administration"
-import { Skeleton } from "@/components/ui/skeleton"
+import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { resolvePageSelection, type ResolvedPageSelection } from "@/data/page-selection"
 import { RememberPageSelection } from "@/components/page-selection"
 import { getMcpGraphAction } from "@/data/lens.actions"
@@ -13,7 +12,10 @@ import {
   McpGraph,
   McpGraphSkeleton,
 } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/mcp/mcp-graph"
-import { LensFilters } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/lens-filters"
+import {
+  LensFilters,
+  LensFiltersSkeleton,
+} from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/lens-filters"
 import { lensDateRange } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/search-params"
 import { searchParamStringSchema, type SearchParamStringInput } from "@/lib/search-params"
 import { getWorkspaceScope } from "@/data/workspaces"
@@ -79,17 +81,10 @@ export default async function McpPage({
   )
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col gap-6 p-0">
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader title="MCP Observability" />
-      <div className="flex min-w-0 flex-1 flex-col gap-0">
-        <Suspense
-          fallback={
-            <div className="flex flex-col gap-2 border-b px-4 py-2 sm:flex-row sm:px-6">
-              <Skeleton className="h-8 w-full sm:w-64" />
-              <Skeleton className="h-8 w-full sm:w-72" />
-            </div>
-          }
-        >
+      <div className="flex min-w-0 flex-1 flex-col">
+        <Suspense fallback={<LensFiltersSkeleton secondary />}>
           <Filters searchParams={resolved} selection={selection} />
         </Suspense>
         <Suspense key={contentKey} fallback={<McpGraphSkeleton />}>
@@ -101,7 +96,7 @@ export default async function McpPage({
           />
         </Suspense>
       </div>
-    </main>
+    </div>
   )
 }
 
@@ -159,13 +154,25 @@ async function Graph({
   }
 
   if (!scope.subject) {
-    return <EmptyState message="No agents or apps available" />
+    return (
+      <AdministrationState
+        description="MCP activity appears for agents and apps you can access in this workspace."
+        kind="empty"
+        title="No agents or apps"
+      />
+    )
   }
   if (range.error)
     return <RequestError resetFilters title="That date range is out of reach" error={range.error} />
 
   if (workspaceType === "coding" && scope.subject.kind === "agent" && !scope.selected.session_id) {
-    return <EmptyState message="No conversations available" />
+    return (
+      <AdministrationState
+        description="MCP activity appears once this agent has a conversation."
+        kind="empty"
+        title="No conversations"
+      />
+    )
   }
 
   const result = await getMcpGraphAction(
@@ -221,12 +228,4 @@ async function resolveMcpSearchParams(
     sessionID: params.session_id,
     range: lensDateRange(params.from, params.to),
   }
-}
-
-function EmptyState({ message }: { message: string }) {
-  return (
-    <div className="flex h-48 items-center justify-center text-sm text-muted-foreground">
-      {message}
-    </div>
-  )
 }

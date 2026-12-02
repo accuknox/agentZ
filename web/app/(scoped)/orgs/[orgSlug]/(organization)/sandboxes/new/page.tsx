@@ -13,7 +13,7 @@ export default function NewOrganizationSandboxPage(
   props: PageProps<"/orgs/[orgSlug]/sandboxes/new">
 ) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense fallback={<AdministrationLoadingState title="New sandbox" />}>
       <NewOrganizationSandboxContent {...props} />
     </Suspense>
   )

@@ -4,6 +4,7 @@ import { AgentAvatar } from "@/components/interior/agent-presence"
 import { CalendarSync, Webhook } from "lucide-react"
 import type { ReactNode } from "react"
 import type { Agent } from "@/lib/gateway/client"
+import { Skeleton } from "@/components/ui/skeleton"
 import { useSelectResource } from "@/components/page-selection"
 import {
   Select,
@@ -13,6 +14,12 @@ import {
   SelectTrigger,
   SelectValue,
 } from "@/components/ui/select"
+
+const toolbar =
+  "flex flex-col gap-2 border-y px-4 py-2 sm:flex-row sm:items-center sm:justify-between md:px-6"
+const fields = "flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center"
+const agentField = "h-8 w-full min-w-0 rounded-md sm:w-64"
+const typeField = "h-8 w-full min-w-0 rounded-md sm:w-52"
 
 /** Trigger filters; without agents the list is already scoped to one workflow. */
 export function TriggersFilters({
@@ -30,18 +37,15 @@ export function TriggersFilters({
   const disabled = agents?.length === 0 || pending
 
   return (
-    <div className="flex min-h-14 flex-col gap-3 border-b bg-background px-4 py-2 sm:flex-row sm:items-center sm:justify-between sm:px-6">
-      <div className="flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center">
+    <div className={toolbar}>
+      <div className={fields}>
         {agents ? (
           <Select
             value={selectedAgentName ?? ""}
             onValueChange={(agent_name) => select({ agent_name })}
             disabled={disabled}
           >
-            <SelectTrigger
-              aria-label="Agent"
-              className="h-8 w-full min-w-0 rounded-md sm:w-64 sm:min-w-52"
-            >
+            <SelectTrigger aria-label="Agent" className={agentField}>
               <SelectValue placeholder="Agent" />
             </SelectTrigger>
             <SelectContent>
@@ -61,10 +65,7 @@ export function TriggersFilters({
           onValueChange={(type) => select({ agent_name: selectedAgentName, type })}
           disabled={disabled}
         >
-          <SelectTrigger
-            aria-label="Type"
-            className="h-8 w-full min-w-0 rounded-md sm:w-44 sm:min-w-52"
-          >
+          <SelectTrigger aria-label="Type" className={typeField}>
             <SelectValue placeholder="Type" />
           </SelectTrigger>
           <SelectContent>
@@ -82,6 +83,18 @@ export function TriggersFilters({
         </Select>
       </div>
       {actions}
+    </div>
+  )
+}
+
+/** A workflow's trigger toolbar has no agent field. */
+export function TriggersFiltersSkeleton({ scoped }: { scoped: boolean }) {
+  return (
+    <div aria-hidden className={toolbar}>
+      <div className={fields}>
+        {scoped ? null : <Skeleton className={agentField} />}
+        <Skeleton className={typeField} />
+      </div>
     </div>
   )
 }

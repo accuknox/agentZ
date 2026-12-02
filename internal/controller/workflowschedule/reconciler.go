@@ -353,7 +353,8 @@ func (r *Reconciler) reconcileTriggers(ctx context.Context, schedule *agentzv1al
 			continue
 		}
 		finished := slices.ContainsFunc(job.Status.Conditions, func(condition batchv1.JobCondition) bool {
-			return condition.Status == corev1.ConditionTrue && (condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobFailed)
+			ended := condition.Type == batchv1.JobComplete || condition.Type == batchv1.JobFailed
+			return ended && condition.Status == corev1.ConditionTrue
 		})
 		if !finished {
 			activeJobs[job.Name] = struct{}{}
@@ -367,25 +368,24 @@ func (r *Reconciler) reconcileTriggers(ctx context.Context, schedule *agentzv1al
 			return nil, err
 		}
 		if apierrors.IsNotFound(err) {
-			message := ""
-			for _, condition := range job.Status.Conditions {
-				if condition.Type == batchv1.JobFailed && condition.Status == corev1.ConditionTrue {
-					slog.InfoContext(ctx, "schedule trigger failed before admitting a workflow run",
-						"job", job.Name, "reason", condition.Reason, "message", condition.Message)
-					message = "The schedule's trigger failed before it could start this run"
-					break
-				}
-			}
-			if message == "" {
+			failed := slices.IndexFunc(job.Status.Conditions, func(condition batchv1.JobCondition) bool {
+				return condition.Type == batchv1.JobFailed && condition.Status == corev1.ConditionTrue
+			})
+			if failed < 0 {
 				continue
 			}
+			condition := job.Status.Conditions[failed]
+			slog.InfoContext(ctx, "schedule trigger failed before admitting a workflow run",
+				"job", job.Name, "reason", condition.Reason, "message", condition.Message)
 			// A stale cached Job must not recover a run already admitted and pruned.
 			patch := client.MergeFromWithOptions(job.DeepCopy(), client.MergeFromWithOptimisticLock{})
 			if err := r.Patch(ctx, &job, patch); err != nil {
 				return nil, err
 			}
 			run = workflow.ScheduledRun(schedule, job.Name)
-			run.Annotations = map[string]string{agentzv1alpha1.WorkflowRunAnnotationTriggerFailure: message}
+			run.Annotations = map[string]string{
+				agentzv1alpha1.WorkflowRunAnnotationTriggerFailure: "The schedule's trigger failed before it could start this run",
+			}
 			if err := r.Create(ctx, run); err != nil {
 				return nil, err
 			}

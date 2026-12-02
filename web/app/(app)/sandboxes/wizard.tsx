@@ -53,6 +53,7 @@ import {
 import { Badge } from "@/components/ui/badge"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
 import {
   Empty,
   EmptyContent,
@@ -129,6 +130,11 @@ import { PackageSearch } from "./package-search"
 import { useServerSorting } from "@/lib/use-token-pagination"
 
 type SandboxWizardMode = "create" | "update"
+
+const nameHints = {
+  create: "Lowercase letters, numbers, and hyphens only. Max 32 characters.",
+  update: "Sandbox name cannot be changed.",
+} satisfies Record<SandboxWizardMode, string>
 
 const identitySchema = z.object({
   name: sandboxNameSchema,
@@ -420,12 +426,12 @@ const { Stepper } = defineStepper(steps)
 
 function IdentityForm({
   defaultValues,
-  lockName,
+  mode,
   onAdvanceAction,
   onNext,
 }: {
   defaultValues: SandboxIdentity
-  lockName: boolean
+  mode: SandboxWizardMode
   onAdvanceAction: () => void
   onNext: (data: SandboxIdentity) => void
 }) {
@@ -433,6 +439,7 @@ function IdentityForm({
     resolver: zodResolver(identitySchema),
     defaultValues,
   })
+  const lockName = mode === "update"
 
   return (
     <form
@@ -466,11 +473,7 @@ function IdentityForm({
                 aria-required="true"
                 aria-describedby="sandbox-form-name-error"
               />
-              <FieldDescription>
-                {lockName
-                  ? "Sandbox name cannot be changed."
-                  : "Lowercase letters, numbers, and hyphens only. Max 32 characters."}
-              </FieldDescription>
+              <FieldDescription>{nameHints[mode]}</FieldDescription>
               {fieldState.invalid && (
                 <FieldError errors={[fieldState.error]} id="sandbox-form-name-error" />
               )}
@@ -2194,6 +2197,37 @@ function StepActions({ children }: { children: React.ReactNode }) {
   return <div className="mt-auto flex flex-wrap justify-end gap-3 pt-4 pb-2">{children}</div>
 }
 
+/** The wizard frame with the first step's fields, while its options load. */
+export function SandboxWizardSkeleton({ mode }: { mode: SandboxWizardMode }) {
+  return (
+    <WizardShell
+      canVisitStepAction={() => false}
+      currentIndex={0}
+      currentStepId="identity"
+      direction={1}
+      onStepSelectAction={() => {}}
+      steps={steps}
+    >
+      <div
+        aria-label="Loading sandbox"
+        className="flex min-h-full w-full min-w-0 flex-col gap-5"
+        role="status"
+      >
+        <div className="flex flex-col gap-2">
+          <div className="flex h-5 items-center">
+            <Skeleton className="h-3.5 w-12" />
+          </div>
+          <Skeleton className="h-8 w-full" />
+          <FieldDescription>{nameHints[mode]}</FieldDescription>
+        </div>
+        <StepActions>
+          <Skeleton className="h-8 w-20" />
+        </StepActions>
+      </div>
+    </WizardShell>
+  )
+}
+
 export function SandboxWizard({
   initialGuardrails = { policies: [] },
   guardrailPolicies,
@@ -2306,7 +2340,7 @@ export function SandboxWizard({
               identity: () => (
                 <IdentityForm
                   defaultValues={data.identity ?? initialIdentity}
-                  lockName={mode === "update"}
+                  mode={mode}
                   onAdvanceAction={() => {
                     pendingNavigationRef.current = undefined
                   }}

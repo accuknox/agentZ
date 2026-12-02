@@ -168,7 +168,8 @@ func TestResolve(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if _, got := resolve(t, tt.batch, nodes, nil, testTemplates()); !slices.Equal(got, tt.want) {
+			_, got := resolve(t, tt.batch, nodes, nil, testTemplates())
+			if !slices.Equal(got, tt.want) {
 				t.Fatalf("resolve(t, ) = %#v, want %#v", got, tt.want)
 			}
 		})
@@ -221,8 +222,9 @@ func TestResolveSubagent(t *testing.T) {
 	scriptOnly := testTemplates()
 	scriptOnly.Spec.Templates = scriptOnly.Spec.Templates[:1]
 	_, errs := resolve(t, request(subagent("s", "x", nil)), nodes, nil, scriptOnly)
-	if want := []gatewayapi.FieldError{{Field: "steps.0.kind", Message: "the Agent cannot run subagent steps yet; retry shortly"}}; !slices.Equal(errs, want) {
-		t.Fatalf("missing template: resolve(t, ) = %#v, want %#v", errs, want)
+	missing := []gatewayapi.FieldError{{Field: "steps.0.kind", Message: "the Agent cannot run subagent steps yet; retry shortly"}}
+	if !slices.Equal(errs, missing) {
+		t.Fatalf("missing template: resolve(t, ) = %#v, want %#v", errs, missing)
 	}
 
 	earlier := *compile(batch(withFiles(subagent("s", "summarise", new("openai/gpt")), nil, gatewayapi.StepOutput{Name: "notes", Type: gatewayapi.StepOutputTypeFile})))
@@ -454,10 +456,12 @@ func TestCompileFiles(t *testing.T) {
 	if len(result) != 1 || result[0].Name != "result" || result[0].ValueFrom == nil {
 		t.Fatalf("result parameter = %#v", result)
 	}
-	if from := result[0].ValueFrom; from.Path != "/agentz/outputs/result.json" || from.Default == nil {
+	from := result[0].ValueFrom
+	if from.Path != "/agentz/outputs/result.json" || from.Default == nil {
 		t.Fatalf("result parameter = %#v", result)
 	}
-	if logs := b.ArchiveLocation; logs == nil || logs.ArchiveLogs == nil || !*logs.ArchiveLogs || !reflect.DeepEqual(logs.Plugin, plugin(wf.Name+"/b", "file")) {
+	logs := b.ArchiveLocation
+	if logs == nil || logs.ArchiveLogs == nil || !*logs.ArchiveLogs || !reflect.DeepEqual(logs.Plugin, plugin(wf.Name+"/b", "file")) {
 		t.Fatalf("log archive = %#v", logs)
 	}
 
@@ -465,7 +469,8 @@ func TestCompileFiles(t *testing.T) {
 	// inputs has no input plugin container to patch.
 	for task, wantInit := range map[string]bool{"a": false, "b": true} {
 		var patch corev1.PodSpec
-		if err := json.Unmarshal([]byte(wf.GetTemplateByName("step-"+task).PodSpecPatch), &patch); err != nil {
+		err := json.Unmarshal([]byte(wf.GetTemplateByName("step-"+task).PodSpecPatch), &patch)
+		if err != nil {
 			t.Fatal(err)
 		}
 		if len(patch.Volumes) != 1 || patch.Volumes[0].Projected == nil {
@@ -954,7 +959,8 @@ func TestOverQuota(t *testing.T) {
 	if got := OverQuota(b, queue("4", 2)); got != "" {
 		t.Fatalf("a fitting step is over quota: %s", got)
 	}
-	if got := OverQuota(b, queue("100m", 2)); got != "script steps need 250m cpu each, but this Organisation's whole step quota allows 100m; ask an administrator to raise it" {
+	got := OverQuota(b, queue("100m", 2))
+	if got != "script steps need 250m cpu each, but this Organisation's whole step quota allows 100m; ask an administrator to raise it" {
 		t.Fatalf("too little cpu = %q", got)
 	}
 	if got := OverQuota(b, queue("4", 0)); !strings.Contains(got, "need 1 pods each") {

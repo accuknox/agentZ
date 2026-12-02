@@ -1,23 +1,27 @@
 import { Suspense } from "react"
 import type { Route } from "next"
 import { redirect } from "next/navigation"
-import { AdministrationLoadingState } from "@/components/administration"
 import { searchParamStringSchema } from "@/lib/search-params"
 import { UserDetail } from "./user-detail"
 
-export default function UserSummaryPage(props: PageProps<"/orgs/[orgSlug]/users/[memberId]">) {
+type Props = PageProps<"/orgs/[orgSlug]/users/[memberId]">
+
+export default function UserSummaryPage(props: Props) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
-      <Summary {...props} />
-    </Suspense>
+    <>
+      <Suspense>
+        <LegacyTabRedirect {...props} />
+      </Suspense>
+      <UserDetail params={props.params} />
+    </>
   )
 }
 
-async function Summary({ params, searchParams }: PageProps<"/orgs/[orgSlug]/users/[memberId]">) {
+async function LegacyTabRedirect({ params, searchParams }: Props) {
   const [{ orgSlug, memberId }, search] = await Promise.all([params, searchParams])
   const tab = searchParamStringSchema.parse(search.tab)
   if (tab === "access" || tab === "agents" || tab === "keys" || tab === "activity") {
     redirect(`/orgs/${orgSlug}/users/${memberId}/${tab}` as Route)
   }
-  return <UserDetail params={params} />
+  return null
 }

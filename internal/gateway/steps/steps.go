@@ -165,7 +165,8 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 		}
 		errs = append(errs, duplicates(fmt.Sprintf("steps.%d.inputs", i), "input", inputs)...)
 		errs = append(errs, duplicates(fmt.Sprintf("steps.%d.outputs", i), "output", outputs)...)
-		if j := slices.Index(outputs, agentzv1alpha1.StepTranscriptOutput); j >= 0 && step.Kind == agentzv1alpha1.StepKindSubagent {
+		j := slices.Index(outputs, agentzv1alpha1.StepTranscriptOutput)
+		if j >= 0 && step.Kind == agentzv1alpha1.StepKindSubagent {
 			fail(fmt.Sprintf("steps.%d.outputs.%d.name", i, j),
 				"a sub-agent stores its transcript as output %q; choose another name", agentzv1alpha1.StepTranscriptOutput)
 		}

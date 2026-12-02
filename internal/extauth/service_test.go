@@ -59,9 +59,13 @@ func TestCheckAnswersRetryablyWhileKubernetesIsUnresponsive(t *testing.T) {
 		}).
 		Build()
 	service := &Service{namespace: "workspace", kube: kube}
-	source := &authv3.AttributeContext_Peer{Address: &corev3.Address{Address: &corev3.Address_SocketAddress{
-		SocketAddress: &corev3.SocketAddress{Address: "10.0.0.1"},
-	}}}
+	source := &authv3.AttributeContext_Peer{
+		Address: &corev3.Address{
+			Address: &corev3.Address_SocketAddress{
+				SocketAddress: &corev3.SocketAddress{Address: "10.0.0.1"},
+			},
+		},
+	}
 	requests := map[string]*authv3.AttributeContext{
 		"guardrail admission": {
 			ContextExtensions: map[string]string{
@@ -76,12 +80,14 @@ func TestCheckAnswersRetryablyWhileKubernetesIsUnresponsive(t *testing.T) {
 				contextNamespaceKey: "organisation",
 				contextProviderKey:  "subscription",
 			},
-			Request: &authv3.AttributeContext_Request{Http: &authv3.AttributeContext_HttpRequest{
-				Headers: map[string]string{
-					inference.SandboxHeader:          "codex",
-					inference.SandboxNamespaceHeader: "workspace",
+			Request: &authv3.AttributeContext_Request{
+				Http: &authv3.AttributeContext_HttpRequest{
+					Headers: map[string]string{
+						inference.SandboxHeader:          "codex",
+						inference.SandboxNamespaceHeader: "workspace",
+					},
 				},
-			}},
+			},
 		},
 	}
 	for name, attributes := range requests {

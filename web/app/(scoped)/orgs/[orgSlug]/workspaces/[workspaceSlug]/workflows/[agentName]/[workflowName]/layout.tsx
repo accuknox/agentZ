@@ -1,19 +1,13 @@
 import { RequestError } from "@/components/request-error"
 import { missingRoute } from "@/data/route-memory"
 import type { Metadata, Route } from "next"
-import Link from "next/link"
 import { notFound } from "next/navigation"
 import { Suspense } from "react"
-import { AdministrationLoadingState } from "@/components/administration"
-import { RouteTabs } from "@/components/route-tabs"
 import {
-  Breadcrumb,
-  BreadcrumbItem,
-  BreadcrumbLink,
-  BreadcrumbList,
-  BreadcrumbSeparator,
-} from "@/components/ui/breadcrumb"
-import { SidebarTrigger } from "@/components/ui/sidebar"
+  AdministrationPageHeader,
+  AdministrationPageHeaderSkeleton,
+} from "@/components/administration"
+import { RouteTabs } from "@/components/route-tabs"
 import { Skeleton } from "@/components/ui/skeleton"
 import { RelativeDateTime } from "@/components/ui/table"
 import { listAgentsCachedQuery } from "@/data/agent.queries"
@@ -36,23 +30,59 @@ export async function generateMetadata({ params }: Props): Promise<Metadata> {
   return { title: { default: workflowName, template: `${workflowName} - %s | AgentZ` } }
 }
 
+const actionsPlaceholder = <Skeleton className="h-8 w-28 rounded-md" />
+
 export default function WorkflowLayout({ children, params }: Props) {
   return (
-    <main className="flex min-w-0 flex-1 flex-col">
-      <Suspense fallback={<HeaderSkeleton />}>
+    <div className="flex min-w-0 flex-1 flex-col">
+      <Suspense
+        fallback={
+          <AdministrationPageHeaderSkeleton
+            actions={actionsPlaceholder}
+            breadcrumb
+            description
+            meta
+            tabs={<Skeleton className="h-8 w-80 max-w-full rounded-lg" />}
+          />
+        }
+      >
         <Header params={params} />
       </Suspense>
-      <Suspense fallback={<AdministrationLoadingState />}>{children}</Suspense>
-    </main>
+      <div className="mt-3 flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
+    </div>
   )
 }
 
+/** The page body reports a failed workflow lookup, so this header only drops what needs it. */
 async function Header({ params }: Pick<Props, "params">) {
   const { orgSlug, workspaceSlug, agentName, workflowName } = await params
   const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.kind !== "ready" || scope.workspace.type === "coding") notFound()
+  const workspacePath =
+    `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}` as const
+  const root = workflowPath(workspacePath, agentName, workflowName)
+  const parents = [
+    { href: workspacePath, label: scope.workspace.name },
+    { href: `${workspacePath}/workflows` as const, label: "Workflows" },
+    {
+      href: `${workspacePath}/workflows?agent_name=${encodeURIComponent(agentName)}` as const,
+      label: agentName,
+    },
+  ]
+  const crumb = <WorkflowBreadcrumb root={root} workflowName={workflowName} />
+  const tabs = (
+    <RouteTabs
+      label="Workflow views"
+      tabs={[
+        { href: root, label: "Graph" },
+        { href: `${root}/runs` as Route, label: "Runs" },
+        { href: `${root}/triggers` as Route, label: "Triggers" },
+        { href: `${root}/evaluations` as Route, label: "Evaluations" },
+      ]}
+    />
+  )
   const workspaceId = scope.workspace.id
   const [result, agents, runs, schedules] = await Promise.all([
     getWorkflowCachedQuery(agentName, workflowName, workspaceId),
@@ -60,12 +90,15 @@ async function Header({ params }: Pick<Props, "params">) {
     listWorkflowRunsCachedQuery(agentName, workflowName, workspaceId, { limit: 1 }),
     listWorkflowSchedulesCachedQuery(agentName, workflowName, workspaceId, { limit: 200 }),
   ])
-  if (result.error?.code === "not_found") return missingRoute()
-  if (result.error) return <RequestError title="Could not load workflow" error={result.error} />
+  // The gateway answers forbidden for an agent the caller cannot see, including one that doesn't exist.
+  if (result.error?.code === "not_found" || result.error?.code === "forbidden")
+    return missingRoute()
+  if (result.error)
+    return (
+      <AdministrationPageHeader crumb={crumb} parents={parents} tabs={tabs} title={workflowName} />
+    )
   const { workflow } = result
   const title = workflow.title || workflow.workflow_name
-  const workspacePath = `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`
-  const root = workflowPath(workspacePath, agentName, workflowName)
   const canUse = agents.agents?.[0]?.capabilities.use ?? false
   const nextRunAt = schedules.workflowSchedules
     ?.flatMap((schedule) => schedule.next_run_at ?? [])
@@ -73,66 +106,9 @@ async function Header({ params }: Pick<Props, "params">) {
     .at(0)
 
   return (
-    <header className="flex min-w-0 flex-col gap-3 px-4 pt-4 pb-3 md:px-6 md:pt-6">
-      <div className="flex min-w-0 items-center gap-2">
-        <SidebarTrigger className="-ml-1.5 shrink-0" />
-        <Breadcrumb className="min-w-0">
-          <BreadcrumbList className="flex-nowrap">
-            <BreadcrumbItem className="hidden sm:inline-flex">
-              <BreadcrumbLink asChild>
-                <Link href={workspacePath as Route}>{scope.workspace.name}</Link>
-              </BreadcrumbLink>
-            </BreadcrumbItem>
-            <BreadcrumbSeparator className="hidden sm:block" />
-            <BreadcrumbItem>
-              <BreadcrumbLink asChild>
-                <Link href={`${workspacePath}/workflows` as Route}>Workflows</Link>
-              </BreadcrumbLink>
-            </BreadcrumbItem>
-            <BreadcrumbSeparator />
-            <BreadcrumbItem className="min-w-0">
-              <BreadcrumbLink asChild className="truncate">
-                <Link
-                  href={
-                    `${workspacePath}/workflows?agent_name=${encodeURIComponent(agentName)}` as Route
-                  }
-                >
-                  {agentName}
-                </Link>
-              </BreadcrumbLink>
-            </BreadcrumbItem>
-            <BreadcrumbSeparator />
-            <WorkflowBreadcrumb root={root} workflowName={workflowName} />
-          </BreadcrumbList>
-        </Breadcrumb>
-      </div>
-      <div className="flex min-w-0 items-start justify-between gap-4">
-        <div className="min-w-0">
-          <h1 className="truncate text-2xl font-semibold tracking-normal">{title}</h1>
-          {workflow.summary ? (
-            <p className="mt-1 line-clamp-2 max-w-3xl text-sm text-muted-foreground">
-              {workflow.summary}
-            </p>
-          ) : null}
-          <p className="mt-2 flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-            {runs.workflowRuns ? (
-              <LastRun
-                run={runs.workflowRuns[0]}
-                workspacePath={workspacePath}
-                agentName={agentName}
-                workflowName={workflowName}
-                workspaceId={workspaceId}
-              />
-            ) : null}
-            {nextRunAt ? (
-              <span className="flex items-center gap-1.5">
-                <span className="text-muted-foreground">Next run</span>
-                <RelativeDateTime value={nextRunAt} className="text-foreground" />
-              </span>
-            ) : null}
-          </p>
-        </div>
-        <div className="flex shrink-0 items-center gap-2">
+    <AdministrationPageHeader
+      actions={
+        <>
           <WorkflowLock
             agentName={agentName}
             workflowName={workflowName}
@@ -151,27 +127,36 @@ async function Header({ params }: Pick<Props, "params">) {
               workflowName
             )}
           />
-        </div>
-      </div>
-      <RouteTabs
-        label="Workflow views"
-        tabs={[
-          { href: root, label: "Graph" },
-          { href: `${root}/runs` as Route, label: "Runs" },
-          { href: `${root}/triggers` as Route, label: "Triggers" },
-          { href: `${root}/evaluations` as Route, label: "Evaluations" },
-        ]}
-      />
-    </header>
-  )
-}
-
-function HeaderSkeleton() {
-  return (
-    <div className="flex flex-col gap-3 px-4 pt-4 md:px-6 md:pt-6">
-      <Skeleton className="h-5 w-72" />
-      <Skeleton className="h-8 w-56" />
-      <Skeleton className="h-9 w-80" />
-    </div>
+        </>
+      }
+      crumb={crumb}
+      parents={parents}
+      description={
+        workflow.summary ? (
+          <span className="line-clamp-2 max-w-3xl">{workflow.summary}</span>
+        ) : undefined
+      }
+      meta={
+        <>
+          {runs.workflowRuns ? (
+            <LastRun
+              run={runs.workflowRuns[0]}
+              workspacePath={workspacePath}
+              agentName={agentName}
+              workflowName={workflowName}
+              workspaceId={workspaceId}
+            />
+          ) : null}
+          {nextRunAt ? (
+            <span className="flex items-center gap-1.5">
+              <span className="text-muted-foreground">Next run</span>
+              <RelativeDateTime value={nextRunAt} />
+            </span>
+          ) : null}
+        </>
+      }
+      tabs={tabs}
+      title={title}
+    />
   )
 }

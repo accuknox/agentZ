@@ -107,7 +107,8 @@ func summarize(transcript []byte) (string, int64, error) {
 	var answer string
 	var tokens float64
 	for _, message := range session.Messages {
-		if kind, err := message.Discriminator(); err != nil || kind != "assistant" {
+		kind, err := message.Discriminator()
+		if err != nil || kind != string(gatewayapi.Assistant) {
 			continue
 		}
 		assistant, err := message.AsOpencodeSessionMessageAssistant()
@@ -119,7 +120,8 @@ func summarize(transcript []byte) (string, int64, error) {
 		}
 		var text strings.Builder
 		for _, item := range assistant.Content {
-			if kind, err := item.Discriminator(); err != nil || kind != "text" {
+			kind, err := item.Discriminator()
+			if err != nil || kind != string(gatewayapi.OpencodeSessionMessageAssistantTextTypeText) {
 				continue
 			}
 			part, err := item.AsOpencodeSessionMessageAssistantText()

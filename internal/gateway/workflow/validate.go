@@ -102,10 +102,10 @@ func ValidateCreateRequest(agtName string, req gatewayapi.CreateWorkflowRequest)
 			Message: "must be a valid DNS label",
 		})
 	}
-	if strings.TrimSpace(req.Title) == "" {
+	if req.Title == "" {
 		fields = append(fields, gatewayapi.FieldError{Field: "title", Message: "required"})
 	}
-	if strings.TrimSpace(req.Summary) == "" {
+	if req.Summary == "" {
 		fields = append(fields, gatewayapi.FieldError{Field: "summary", Message: "required"})
 	}
 	inputIssues, err := workflow.ValidateDefinition(req.Inputs, req.ArbitraryJson)
@@ -147,13 +147,13 @@ func ValidateCreateRequest(agtName string, req gatewayapi.CreateWorkflowRequest)
 		adjacency[name] = []string{}
 		undirected[name] = []string{}
 
-		if strings.TrimSpace(node.Instructions) == "" {
+		if node.Instructions == "" {
 			fields = append(fields, gatewayapi.FieldError{Field: fieldPrefix + ".instructions", Message: "required"})
 		}
-		if strings.TrimSpace(node.Goal) == "" {
+		if node.Goal == "" {
 			fields = append(fields, gatewayapi.FieldError{Field: fieldPrefix + ".goal", Message: "required"})
 		}
-		if strings.TrimSpace(node.DoneCriteria) == "" {
+		if node.DoneCriteria == "" {
 			fields = append(fields, gatewayapi.FieldError{
 				Field:   fieldPrefix + ".done_criteria",
 				Message: "required",
@@ -266,8 +266,7 @@ func ValidateCreateRequest(agtName string, req gatewayapi.CreateWorkflowRequest)
 }
 
 func isDNSLabel(value string, maxLen int) bool {
-	value = strings.TrimSpace(value)
-	return value != "" && len(value) <= maxLen && len(validation.IsDNS1123Label(value)) == 0
+	return len(value) <= maxLen && len(validation.IsDNS1123Label(value)) == 0
 }
 
 func hasCycle(adjacency map[string][]string, inDegree map[string]int) bool {
@@ -338,7 +337,7 @@ func validateBranchConditions(req gatewayapi.CreateWorkflowRequest, outDegree ma
 		if outDegree[edge.Source] <= 1 {
 			continue
 		}
-		if strings.TrimSpace(edge.ConditionSummary) != "" {
+		if edge.ConditionSummary != "" {
 			continue
 		}
 

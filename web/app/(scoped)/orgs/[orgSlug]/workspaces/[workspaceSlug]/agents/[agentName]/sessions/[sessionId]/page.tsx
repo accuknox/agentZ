@@ -3,7 +3,7 @@ import { getCodingThread, listAgents, type Workspace } from "@/lib/gateway/clien
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import type { Metadata } from "next"
 import { cache, Suspense } from "react"
-import { ChatShell } from "@/components/blocks/chat/chat-shell"
+import { ChatFrame, ChatShell, ChatSkeleton } from "@/components/blocks/chat/chat-shell"
 import { getWorkspaceScope } from "@/data/workspaces"
 import { createAgentOpencodeClient } from "@/lib/opencode/server-client"
 import { isSessionNotFoundError } from "@opencode/client"
@@ -74,7 +74,7 @@ export async function generateMetadata({ params }: ChatPageProps): Promise<Metad
 
 export default function ChatPage({ params }: ChatPageProps) {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<ChatSkeleton draft={false} />}>
       <ChatPageContent params={params} />
     </Suspense>
   )
@@ -84,20 +84,32 @@ async function ChatPageContent({ params }: ChatPageProps) {
   const { agentName, orgSlug, sessionId, workspaceSlug } = await params
   const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
   if (scope.kind === "error")
-    return <RequestError title="Could not load this workspace" error={scope.error} />
+    return (
+      <ChatFrame>
+        <RequestError title="Could not load this workspace" error={scope.error} />
+      </ChatFrame>
+    )
   if (scope.kind !== "ready") {
     return missingRoute()
   }
   const chat = await loadChat(scope.workspace.id, scope.workspace.type, agentName, sessionId)
   if (chat.error) {
-    return chat.agent ? (
-      <AgentUnavailable agent={chat.agent} error={chat.error} workspaceId={scope.workspace.id} />
-    ) : (
-      <RequestError title="Could not load this conversation" error={chat.error} />
+    return (
+      <ChatFrame>
+        {chat.agent ? (
+          <AgentUnavailable
+            agent={chat.agent}
+            error={chat.error}
+            workspaceId={scope.workspace.id}
+          />
+        ) : (
+          <RequestError title="Could not load this conversation" error={chat.error} />
+        )}
+      </ChatFrame>
     )
   }
   return (
-    <main className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden p-0">
+    <div className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <RememberRoute />
       <ChatShell
         codingThread={chat.coding}
@@ -107,6 +119,6 @@ async function ChatPageContent({ params }: ChatPageProps) {
         workspaceId={scope.workspace.id}
         workspacePath={`/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`}
       />
-    </main>
+    </div>
   )
 }

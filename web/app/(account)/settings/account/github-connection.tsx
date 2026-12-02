@@ -1,3 +1,4 @@
+import type { ReactNode } from "react"
 import { z } from "zod"
 import type { SearchParamStringInput } from "@/lib/search-params"
 import { getEnv } from "@/lib/env"
@@ -27,13 +28,7 @@ export async function GitHubConnection({
     .from(schema.githubConnections)
     .where(eq(schema.githubConnections.userId, actor.user.id))
   return (
-    <section className="flex flex-col gap-4 px-4 md:px-6">
-      <div>
-        <h2 className="text-lg font-semibold">GitHub</h2>
-        <p className="mt-1 text-sm text-muted-foreground">
-          Connect GitHub to browse repositories, push commits, and open pull requests.
-        </p>
-      </div>
+    <GitHubSection>
       {result ? (
         <Alert variant="destructive">
           <CircleAlert aria-hidden="true" />
@@ -81,6 +76,20 @@ export async function GitHubConnection({
           GitHub connections are not available yet. Contact your administrator to enable them.
         </p>
       ) : null}
+    </GitHubSection>
+  )
+}
+
+export function GitHubSection({ children }: { children: ReactNode }) {
+  return (
+    <section className="flex flex-col gap-4 px-4 md:px-6">
+      <div>
+        <h2 className="text-lg font-semibold">GitHub</h2>
+        <p className="mt-1 text-sm text-muted-foreground">
+          Connect GitHub to browse repositories, push commits, and open pull requests.
+        </p>
+      </div>
+      {children}
     </section>
   )
 }

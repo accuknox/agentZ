@@ -33,7 +33,7 @@ export function LastRun({
         <>
           <Link
             href={workflowRunPath(workspacePath, agentName, workflowName, current.name)}
-            className="rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+            className="flex rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
           >
             <Status {...statuses.run[current.status]} />
           </Link>

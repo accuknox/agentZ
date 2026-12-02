@@ -27,9 +27,6 @@ func (s *Service) GetWorkflow(w http.ResponseWriter, r *http.Request, agtName ga
 		return
 	}
 
-	agtName = strings.TrimSpace(agtName)
-	workflowName = strings.TrimSpace(workflowName)
-
 	fields := workflowstore.ValidateLookupRequest(agtName, workflowName)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", nil, fields...))
@@ -63,7 +60,6 @@ func (s *Service) CreateWorkflow(w http.ResponseWriter, r *http.Request, agtName
 		return
 	}
 
-	agtName = strings.TrimSpace(agtName)
 	req.WorkflowName = strings.TrimSpace(req.WorkflowName)
 	req.Title = strings.TrimSpace(req.Title)
 	req.Summary = strings.TrimSpace(req.Summary)
@@ -161,7 +157,6 @@ func (s *Service) DeleteWorkflows(w http.ResponseWriter, r *http.Request, agtNam
 		return
 	}
 
-	agtName = strings.TrimSpace(agtName)
 	for i := range req.WorkflowNames {
 		req.WorkflowNames[i] = strings.TrimSpace(req.WorkflowNames[i])
 	}
@@ -190,8 +185,6 @@ func (s *Service) ListWorkflowSummaries(w http.ResponseWriter, r *http.Request, 
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-
-	agtName = strings.TrimSpace(agtName)
 
 	fields := workflowstore.ValidateListRequest(agtName)
 	if len(fields) > 0 {

@@ -1,9 +1,9 @@
 "use client"
 
-import type { Route } from "next"
 import Link from "next/link"
 import { useRouter } from "next/navigation"
 import {
+  AppWindow,
   Building2,
   ChevronsUpDown,
   KeyRound,
@@ -19,7 +19,13 @@ import { resolveOrganizationDestinationAction } from "@/app/(scoped)/orgs/action
 import { useScopeTransition } from "@/components/scope-transition"
 import { authClient } from "@/lib/auth-client"
 import type { OrganizationSummary } from "@/data/organizations"
-import { Avatar, AvatarFallback, AvatarImage, OrganizationAvatar } from "@/components/ui/avatar"
+import {
+  Avatar,
+  AvatarFallback,
+  AvatarImage,
+  initialsFromLabel,
+  OrganizationAvatar,
+} from "@/components/ui/avatar"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -33,19 +39,49 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { Spinner } from "@/components/ui/spinner"
 import {
+  SidebarGroup,
+  SidebarGroupLabel,
   SidebarMenu,
   SidebarMenuButton,
   SidebarMenuItem,
   useSidebar,
 } from "@/components/ui/sidebar"
+import { SidebarNavigationLink } from "./navigation-link"
+
+const personalDestinations = [
+  { href: "/settings/account", label: "Account", icon: User2 },
+  { href: "/settings/api-keys", label: "API keys", icon: KeyRound },
+  { href: "/settings/sessions", label: "Sessions", icon: Monitor },
+  { href: "/settings/applications", label: "Connected applications", icon: AppWindow },
+  { href: "/settings/preferences", label: "Preferences", icon: SlidersHorizontal },
+] as const
+
+export function SettingsNavigation() {
+  return (
+    <SidebarGroup className="px-2 py-2">
+      <SidebarGroupLabel>Personal</SidebarGroupLabel>
+      <SidebarMenu>
+        {personalDestinations.map(({ href, icon: Icon, label }) => (
+          <SidebarMenuItem key={href}>
+            <SidebarNavigationLink href={href} label={label}>
+              <Icon aria-hidden="true" />
+            </SidebarNavigationLink>
+          </SidebarMenuItem>
+        ))}
+      </SidebarMenu>
+    </SidebarGroup>
+  )
+}
 
 export function NavUser({
   activeOrganizationId,
   organizations,
+  showPersonalLinks,
   user,
 }: {
   activeOrganizationId?: string | null
   organizations: OrganizationSummary[]
+  showPersonalLinks: boolean
   user: {
     email?: string | null
     name: string
@@ -57,12 +93,12 @@ export function NavUser({
   const { isMobile, setOpenMobile } = useSidebar()
   const { isPending: isSwitching, navigate } = useScopeTransition()
   const [isSigningOut, setIsSigningOut] = useState(false)
-  const initials = user.name
-    .split(/\s+/)
-    .filter(Boolean)
-    .slice(0, 2)
-    .map((part) => part[0]?.toUpperCase() ?? "")
-    .join("")
+  const initials = initialsFromLabel(user.name)
+  const duplicateNames = new Set(
+    organizations
+      .map(({ name }) => name)
+      .filter((name, index, names) => names.indexOf(name) !== index)
+  )
 
   async function handleSignOut() {
     if (isSigningOut) return
@@ -111,7 +147,7 @@ export function NavUser({
                   <AvatarImage src={user.image ?? undefined} alt={user.name} />
                   <AvatarFallback className="rounded-lg bg-transparent">{initials}</AvatarFallback>
                 </Avatar>
-                <div className="grid flex-1 text-left text-sm leading-tight">
+                <div className="grid min-w-0 flex-1 text-left text-sm leading-tight">
                   <span className="truncate font-medium">{user.name}</span>
                   {user.email ? (
                     <span className="truncate text-xs text-muted-foreground">{user.email}</span>
@@ -158,48 +194,38 @@ export function NavUser({
                         <span className="truncate font-medium" title={organization.name}>
                           {organization.name}
                         </span>
-                        <span className="truncate text-xs text-muted-foreground">
-                          {organization.slug}
-                        </span>
+                        {duplicateNames.has(organization.name) ? (
+                          <span className="truncate text-xs text-muted-foreground">
+                            {organization.slug}
+                          </span>
+                        ) : null}
                       </span>
                     </DropdownMenuRadioItem>
                   ))}
                 </DropdownMenuRadioGroup>
               </>
             ) : null}
-            <DropdownMenuSeparator />
-            <DropdownMenuGroup
-              onClick={() => {
-                if (isMobile) {
-                  setOpenMobile(false)
-                }
-              }}
-            >
-              <DropdownMenuItem asChild>
-                <Link href="/settings/account">
-                  <User2 />
-                  Account
-                </Link>
-              </DropdownMenuItem>
-              <DropdownMenuItem asChild>
-                <Link href="/settings/sessions">
-                  <Monitor />
-                  Sessions
-                </Link>
-              </DropdownMenuItem>
-              <DropdownMenuItem asChild>
-                <Link href="/settings/api-keys">
-                  <KeyRound />
-                  API keys
-                </Link>
-              </DropdownMenuItem>
-              <DropdownMenuItem asChild>
-                <Link href={"/settings/preferences" as Route}>
-                  <SlidersHorizontal />
-                  Preferences
-                </Link>
-              </DropdownMenuItem>
-            </DropdownMenuGroup>
+            {showPersonalLinks ? (
+              <>
+                <DropdownMenuSeparator />
+                <DropdownMenuGroup
+                  onClick={() => {
+                    if (isMobile) {
+                      setOpenMobile(false)
+                    }
+                  }}
+                >
+                  {personalDestinations.map(({ href, icon: Icon, label }) => (
+                    <DropdownMenuItem asChild key={href}>
+                      <Link href={href}>
+                        <Icon />
+                        {label}
+                      </Link>
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuGroup>
+              </>
+            ) : null}
             <DropdownMenuSeparator />
             <DropdownMenuItem
               variant="destructive"

@@ -22,9 +22,9 @@ export function ValueFlash({
         <motion.span
           key={value}
           className="inline-block"
-          initial={{ opacity: 0, y: reduced ? 0 : previous.direction * 3 }}
+          initial={{ opacity: 0, y: previous.direction * 3 }}
           animate={{ opacity: 1, y: 0 }}
-          exit={{ opacity: 0, y: reduced ? 0 : previous.direction * -3 }}
+          exit={{ opacity: 0, y: previous.direction * -3 }}
           transition={
             reduced ? { duration: 0 } : { type: "spring", stiffness: 520, damping: 34, mass: 0.45 }
           }

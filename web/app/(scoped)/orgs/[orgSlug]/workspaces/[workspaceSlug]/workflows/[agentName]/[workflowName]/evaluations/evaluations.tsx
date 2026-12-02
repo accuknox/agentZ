@@ -66,6 +66,7 @@ import {
 } from "@/components/ui/select"
 import {
   Sheet,
+  SheetBody,
   SheetContent,
   SheetHeader,
   SheetTitle,
@@ -78,6 +79,7 @@ import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip
 import { dayjs } from "@/lib/format"
 
 import { ProviderIcons } from "@/app/(app)/inference/providers/provider-shared"
+import { AdministrationState } from "@/components/administration"
 import { Results, ResultsSkeleton } from "./results"
 
 export function EvaluationsSkeleton() {
@@ -228,94 +230,219 @@ export function Evaluations({
     }
   }
 
+  let picker = <span className="text-sm font-medium">Evaluations</span>
+  if (history.isPending) {
+    picker = <Skeleton className="h-11 w-full sm:h-8 sm:w-[28rem]" />
+  } else if (history.data?.length) {
+    picker = (
+      <Select
+        value={id}
+        onValueChange={setSelected}
+        open={pickerOpen}
+        onOpenChange={(open) => {
+          setPickerOpen(open)
+          setHint(undefined)
+        }}
+      >
+        <SelectTrigger
+          aria-labelledby={pickerLabelId}
+          className="w-full min-w-0 rounded-md data-[size=default]:h-11 *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:flex-1 sm:w-[28rem] sm:data-[size=default]:h-8"
+        >
+          <SelectValue id={pickerLabelId} placeholder="Evaluation">
+            <span className="sr-only">Evaluation: </span>
+            {selectedEvaluation ? <EvaluationLabel evaluation={selectedEvaluation} /> : null}
+          </SelectValue>
+        </SelectTrigger>
+        <SelectContent
+          position="popper"
+          align="start"
+          collisionPadding={16}
+          className="w-[min(40rem,calc(100vw-2rem))] max-w-(--radix-select-content-available-width)"
+        >
+          <SelectGroup>
+            {history.data.map((item) => {
+              const label = `${dayjs(item.created_at).format("MMM D, h:mm A")} · ${
+                item.executions.map(({ model }) => model.label || model.model_id).join(", ") ||
+                "No models"
+              }`
+              return (
+                <Tooltip
+                  key={item.id}
+                  delayDuration={500}
+                  open={hint === item.id}
+                  onOpenChange={(open) => setHint(open ? item.id : undefined)}
+                >
+                  <SelectItem
+                    value={item.id}
+                    textValue={label}
+                    className="min-h-11 py-2 *:last:min-w-0 *:last:flex-1 sm:min-h-8 sm:py-1.5"
+                    onFocus={(event) => {
+                      if (event.currentTarget.matches(":focus-visible")) setHint(item.id)
+                    }}
+                    onBlur={() => setHint(undefined)}
+                  >
+                    <TooltipTrigger asChild>
+                      <span className="flex min-w-0 flex-1">
+                        <EvaluationLabel evaluation={item} />
+                      </span>
+                    </TooltipTrigger>
+                  </SelectItem>
+                  <TooltipContent
+                    className="max-w-[min(32rem,calc(100vw-2rem))] wrap-anywhere whitespace-normal"
+                    onEscapeKeyDown={() => setPickerOpen(false)}
+                  >
+                    {label}
+                  </TooltipContent>
+                </Tooltip>
+              )
+            })}
+          </SelectGroup>
+        </SelectContent>
+      </Select>
+    )
+  }
+  let body = null
+  if (history.isPending || (id && detail.isPending)) {
+    body = <ResultsSkeleton rows={selectedEvaluation?.executions.length} />
+  } else if (evaluation) {
+    body = (
+      <Results
+        key={evaluation.id}
+        evaluation={evaluation}
+        workspaceId={workspaceId}
+        providerBrands={providerBrands}
+      />
+    )
+  } else if (!history.error && !detail.error) {
+    body = (
+      <AdministrationState
+        kind="empty"
+        title="No evaluations yet"
+        description="Compare how models run this workflow with New evaluation."
+      />
+    )
+  }
+  let sheetBody
+  if (catalog.isPending) {
+    sheetBody = (
+      <div
+        role="status"
+        aria-label="Loading models"
+        className="flex min-h-0 flex-1 flex-col motion-reduce:**:data-[slot=skeleton]:animate-none"
+      >
+        <SheetBody aria-hidden>
+          <FieldGroup>
+            {!retrying ? (
+              <Field>
+                <FieldLabel>Models</FieldLabel>
+                <Skeleton className="h-8 w-full" />
+              </Field>
+            ) : null}
+            <Field>
+              <FieldLabel>
+                <Scale className="size-4 text-muted-foreground" />
+                Judge
+              </FieldLabel>
+              <Skeleton className="h-8 w-full" />
+              <FieldDescription>Use your strongest model.</FieldDescription>
+            </Field>
+            {!retrying ? (
+              <>
+                <Field>
+                  <FieldLabel>Parallel runs</FieldLabel>
+                  <Skeleton className="h-3 w-full" />
+                </Field>
+                <Field>
+                  <FieldLabel>Run timeout (seconds)</FieldLabel>
+                  <Skeleton className="h-8 w-full" />
+                </Field>
+              </>
+            ) : null}
+            {!retrying && workflow.arbitrary_json ? (
+              <Field>
+                <FieldLabel>Inputs</FieldLabel>
+                <Skeleton className="h-36 w-full" />
+              </Field>
+            ) : null}
+            {!retrying && !workflow.arbitrary_json
+              ? Object.entries(workflow.inputs ?? {}).map(([name, input]) => (
+                  <Field key={name}>
+                    <FieldLabel required={input.required}>{name}</FieldLabel>
+                    <Skeleton className="h-8 w-full" />
+                    {input.description ? (
+                      <FieldDescription>{input.description}</FieldDescription>
+                    ) : null}
+                  </Field>
+                ))
+              : null}
+          </FieldGroup>
+        </SheetBody>
+        <SheetFooter aria-hidden>
+          <Skeleton className="h-3 w-64" />
+          <Skeleton className="h-8 w-full" />
+        </SheetFooter>
+      </div>
+    )
+  } else if (catalog.error) {
+    sheetBody = (
+      <Alert variant="destructive" className="mx-4 w-auto">
+        <CircleAlert />
+        <AlertDescription>Could not load models.</AlertDescription>
+        <Button variant="outline" onClick={() => void catalog.refetch()}>
+          Retry
+        </Button>
+      </Alert>
+    )
+  } else if (!catalog.data.length) {
+    sheetBody = (
+      <p className="p-4 text-sm text-muted-foreground">No models available for this agent.</p>
+    )
+  } else {
+    sheetBody = (
+      <EvaluationForm
+        key={retrying ? `judge-${id}` : "new"}
+        workflow={workflow}
+        models={catalog.data}
+        providerBrands={providerBrands}
+        workspaceId={workspaceId}
+        retry={retrying ? evaluation : undefined}
+        onComplete={async (result) => {
+          setCreating(false)
+          setRetrying(false)
+          await refresh(result)
+        }}
+      />
+    )
+  }
+  // The listed summary holds the toolbar in place while the selected evaluation's details load.
+  const shown = evaluation ?? selectedEvaluation
+
   return (
     <>
       <div className="flex flex-wrap items-center gap-2 px-4 pt-4 pb-1 sm:px-6">
-        {history.data?.length ? (
-          <Select
-            value={id}
-            onValueChange={setSelected}
-            open={pickerOpen}
-            onOpenChange={(open) => {
-              setPickerOpen(open)
-              setHint(undefined)
-            }}
-          >
-            <SelectTrigger
-              aria-labelledby={pickerLabelId}
-              className="w-full min-w-0 rounded-md data-[size=default]:h-11 *:data-[slot=select-value]:min-w-0 *:data-[slot=select-value]:flex-1 sm:w-[28rem] sm:data-[size=default]:h-8"
-            >
-              <SelectValue id={pickerLabelId} placeholder="Evaluation">
-                <span className="sr-only">Evaluation: </span>
-                {selectedEvaluation ? <EvaluationLabel evaluation={selectedEvaluation} /> : null}
-              </SelectValue>
-            </SelectTrigger>
-            <SelectContent
-              position="popper"
-              align="start"
-              collisionPadding={16}
-              className="w-[min(40rem,calc(100vw-2rem))] max-w-(--radix-select-content-available-width)"
-            >
-              <SelectGroup>
-                {history.data.map((item) => {
-                  const label = `${dayjs(item.created_at).format("MMM D, h:mm A")} · ${
-                    item.executions.map(({ model }) => model.label || model.model_id).join(", ") ||
-                    "No models"
-                  }`
-                  return (
-                    <Tooltip
-                      key={item.id}
-                      delayDuration={500}
-                      open={hint === item.id}
-                      onOpenChange={(open) => setHint(open ? item.id : undefined)}
-                    >
-                      <SelectItem
-                        value={item.id}
-                        textValue={label}
-                        className="min-h-11 py-2 *:last:min-w-0 *:last:flex-1 sm:min-h-8 sm:py-1.5"
-                        onFocus={(event) => {
-                          if (event.currentTarget.matches(":focus-visible")) setHint(item.id)
-                        }}
-                        onBlur={() => setHint(undefined)}
-                      >
-                        <TooltipTrigger asChild>
-                          <span className="flex min-w-0 flex-1">
-                            <EvaluationLabel evaluation={item} />
-                          </span>
-                        </TooltipTrigger>
-                      </SelectItem>
-                      <TooltipContent
-                        className="max-w-[min(32rem,calc(100vw-2rem))] wrap-anywhere whitespace-normal"
-                        onEscapeKeyDown={() => setPickerOpen(false)}
-                      >
-                        {label}
-                      </TooltipContent>
-                    </Tooltip>
-                  )
-                })}
-              </SelectGroup>
-            </SelectContent>
-          </Select>
-        ) : (
-          <span className="text-sm font-medium">Evaluations</span>
-        )}
-        {evaluation ? <Status {...statuses.evaluation[evaluation.state]} /> : null}
+        {picker}
+        {shown ? <Status {...statuses.evaluation[shown.state]} /> : null}
         <div className="ml-auto flex items-center gap-2">
-          {evaluation ? (
+          {shown ? (
             <Button
               variant="destructive"
               size="sm"
               onClick={() => {
                 setActionError(undefined)
-                setDeleting(evaluation.id)
+                setDeleting(shown.id)
               }}
             >
               <Trash2 />
               Delete
             </Button>
           ) : null}
-          {evaluation?.state === "completed" ? (
-            <Button size="sm" variant="outline" onClick={() => setRetrying(true)}>
+          {shown?.state === "completed" ? (
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={!evaluation}
+              onClick={() => setRetrying(true)}
+            >
               <RefreshCw />
               Judge again
             </Button>
@@ -343,20 +470,7 @@ export function Evaluations({
           </Button>
         </Alert>
       ) : null}
-      {history.isPending || (id && detail.isPending) ? (
-        <ResultsSkeleton rows={selectedEvaluation?.executions.length} />
-      ) : evaluation ? (
-        <Results
-          key={evaluation.id}
-          evaluation={evaluation}
-          workspaceId={workspaceId}
-          providerBrands={providerBrands}
-        />
-      ) : !history.error && !detail.error ? (
-        <div className="flex h-48 items-center justify-center text-sm text-muted-foreground">
-          No evaluations yet
-        </div>
-      ) : null}
+      {body}
       <Dialog
         open={!!deleting}
         onOpenChange={(open) => {
@@ -393,12 +507,12 @@ export function Evaluations({
             </Button>
             <HoldToConfirm
               pending={actionPending}
-              pendingLabel={"Deleting…"}
+              pendingLabel="Deleting…"
               variant="destructive"
               onConfirm={remove}
             >
               <Trash2 />
-              {"Hold to delete evaluation"}
+              Hold to delete evaluation
             </HoldToConfirm>
           </DialogFooter>
         </DialogContent>
@@ -417,89 +531,7 @@ export function Evaluations({
             <SheetTitle>{retrying ? "Judge again" : "New evaluation"}</SheetTitle>
             <SheetDescription>{workflow.title}</SheetDescription>
           </SheetHeader>
-          {catalog.isPending ? (
-            <div
-              role="status"
-              aria-label="Loading models"
-              className="flex min-h-0 flex-1 flex-col motion-reduce:**:data-[slot=skeleton]:animate-none"
-            >
-              <div aria-hidden className="flex-1 overflow-y-auto px-4 pb-4">
-                <FieldGroup>
-                  {!retrying ? (
-                    <Field>
-                      <FieldLabel>Models</FieldLabel>
-                      <Skeleton className="h-8 w-full" />
-                    </Field>
-                  ) : null}
-                  <Field>
-                    <FieldLabel>
-                      <Scale className="size-4 text-muted-foreground" />
-                      Judge
-                    </FieldLabel>
-                    <Skeleton className="h-8 w-full" />
-                    <FieldDescription>Use your strongest model.</FieldDescription>
-                  </Field>
-                  {!retrying ? (
-                    <>
-                      <Field>
-                        <FieldLabel>Parallel runs</FieldLabel>
-                        <Skeleton className="h-3 w-full" />
-                      </Field>
-                      <Field>
-                        <FieldLabel>Run timeout (seconds)</FieldLabel>
-                        <Skeleton className="h-8 w-full" />
-                      </Field>
-                    </>
-                  ) : null}
-                  {!retrying && workflow.arbitrary_json ? (
-                    <Field>
-                      <FieldLabel>Inputs</FieldLabel>
-                      <Skeleton className="h-36 w-full" />
-                    </Field>
-                  ) : null}
-                  {!retrying && !workflow.arbitrary_json
-                    ? Object.entries(workflow.inputs ?? {}).map(([name, input]) => (
-                        <Field key={name}>
-                          <FieldLabel required={input.required}>{name}</FieldLabel>
-                          <Skeleton className="h-8 w-full" />
-                          {input.description ? (
-                            <FieldDescription>{input.description}</FieldDescription>
-                          ) : null}
-                        </Field>
-                      ))
-                    : null}
-                </FieldGroup>
-              </div>
-              <SheetFooter aria-hidden className="border-t">
-                <Skeleton className="h-3 w-64" />
-                <Skeleton className="h-8 w-full" />
-              </SheetFooter>
-            </div>
-          ) : catalog.error ? (
-            <Alert variant="destructive" className="mx-4 w-auto">
-              <CircleAlert />
-              <AlertDescription>Could not load models.</AlertDescription>
-              <Button variant="outline" onClick={() => void catalog.refetch()}>
-                Retry
-              </Button>
-            </Alert>
-          ) : !catalog.data?.length ? (
-            <p className="p-4 text-sm text-muted-foreground">No models available for this agent.</p>
-          ) : (
-            <EvaluationForm
-              key={retrying ? `judge-${id}` : "new"}
-              workflow={workflow}
-              models={catalog.data}
-              providerBrands={providerBrands}
-              workspaceId={workspaceId}
-              retry={retrying ? evaluation : undefined}
-              onComplete={async (result) => {
-                setCreating(false)
-                setRetrying(false)
-                await refresh(result)
-              }}
-            />
-          )}
+          {sheetBody}
         </SheetContent>
       </Sheet>
     </>
@@ -701,7 +733,7 @@ function EvaluationForm({
 
   return (
     <form onSubmit={submit} noValidate className="flex min-h-0 flex-1 flex-col">
-      <div className="flex-1 overflow-y-auto px-4 pb-4">
+      <SheetBody>
         <FieldGroup>
           {!retry ? (
             <Field data-invalid={errors.some((error) => error.field === "models")}>
@@ -983,8 +1015,8 @@ function EvaluationForm({
             </Alert>
           ) : null}
         </FieldGroup>
-      </div>
-      <SheetFooter className="border-t">
+      </SheetBody>
+      <SheetFooter>
         <p className="text-xs text-muted-foreground">
           {retry
             ? "Uses saved transcripts. Workflows will not run again."

@@ -1,7 +1,7 @@
 import { Suspense } from "react"
 import { and, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core"
-import { AdministrationLoadingState, AdministrationPageHeader } from "@/components/administration"
+import { AdministrationPageHeader } from "@/components/administration"
 import { getAuthSession } from "@/lib/auth"
 import { getDB, schema } from "@/db"
 import { ConnectedApplications, type ConnectedApplication } from "./connected-applications"
@@ -10,12 +10,12 @@ export const metadata = { title: "Connected applications" }
 
 export default function ConnectedApplicationsPage() {
   return (
-    <main className="flex min-w-0 flex-1 flex-col gap-6">
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader title="Connected applications" />
-      <Suspense fallback={<AdministrationLoadingState />}>
+      <Suspense fallback={<ConnectedApplications applications={[]} loading workspaces={{}} />}>
         <ConnectedApplicationsContent />
       </Suspense>
-    </main>
+    </div>
   )
 }
 

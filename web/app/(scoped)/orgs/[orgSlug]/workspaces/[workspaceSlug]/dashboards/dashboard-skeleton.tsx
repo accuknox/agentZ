@@ -1,4 +1,4 @@
-import type { Dashboard, DashboardWidgetKind, DashboardWidgetWidth } from "@/lib/gateway/client"
+import type { Dashboard, DashboardWidget, DashboardWidgetWidth } from "@/lib/gateway/client"
 import { Skeleton } from "@/components/ui/skeleton"
 
 export const dashboardWidgetWidthClasses = {
@@ -7,7 +7,7 @@ export const dashboardWidgetWidthClasses = {
   third: "col-span-12 md:col-span-6 xl:col-span-4",
 } satisfies Record<DashboardWidgetWidth, string>
 
-export function DashboardSkeleton({ dashboard }: { dashboard?: Dashboard }) {
+export function DashboardSkeleton({ dashboard }: { dashboard: Dashboard }) {
   return (
     <div className="flex min-w-0 flex-1 flex-col" role="status">
       <span className="sr-only">Loading dashboard</span>
@@ -20,54 +20,26 @@ export function DashboardSkeleton({ dashboard }: { dashboard?: Dashboard }) {
         </div>
       </div>
       <div className="grid grid-cols-12 gap-2 bg-muted/30 p-2">
-        {dashboard ? (
-          dashboard.widgets.map((widget) => (
-            <DashboardWidgetSkeleton
-              columnCount={widget.columns.length}
-              key={widget.name}
-              kind={widget.kind}
-              title={widget.title}
-              width={widget.width}
-            />
-          ))
-        ) : (
-          <>
-            <DashboardWidgetSkeleton kind="line" width="half" />
-            <DashboardWidgetSkeleton kind="gauge" width="half" />
-            <DashboardWidgetSkeleton columnCount={4} kind="table" width="full" />
-          </>
-        )}
+        {dashboard.widgets.map((widget) => (
+          <DashboardWidgetSkeleton key={widget.name} widget={widget} />
+        ))}
       </div>
     </div>
   )
 }
 
-function DashboardWidgetSkeleton({
-  columnCount,
-  kind,
-  title,
-  width,
-}: {
-  columnCount?: number
-  kind: DashboardWidgetKind
-  title?: string
-  width: DashboardWidgetWidth
-}) {
+function DashboardWidgetSkeleton({ widget }: { widget: DashboardWidget }) {
   return (
     <section
-      className={`h-80 min-w-0 overflow-hidden rounded-lg border bg-card shadow-[0_1px_2px_color-mix(in_oklab,var(--foreground)_5%,transparent)] ${dashboardWidgetWidthClasses[width]}`}
+      className={`h-80 min-w-0 overflow-hidden rounded-lg border bg-card shadow-[0_1px_2px_color-mix(in_oklab,var(--foreground)_5%,transparent)] ${dashboardWidgetWidthClasses[widget.width]}`}
     >
       <header className="flex h-12 items-center gap-2.5 border-b bg-gradient-to-r from-card to-muted/20 px-3.5">
         <Skeleton className="size-7 rounded-md" />
-        {title ? (
-          <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{title}</h2>
-        ) : (
-          <Skeleton className="h-4 w-32 flex-1" />
-        )}
+        <h2 className="min-w-0 flex-1 truncate text-sm font-semibold">{widget.title}</h2>
       </header>
       <div className="h-[calc(20rem-3rem)]">
-        {kind === "table" ? (
-          <DashboardTableSkeleton columnCount={columnCount ?? 4} />
+        {widget.kind === "table" ? (
+          <DashboardTableSkeleton columnCount={widget.columns.length} />
         ) : (
           <div className="h-full p-3">
             <DashboardWidgetBodySkeleton />

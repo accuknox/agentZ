@@ -59,6 +59,7 @@ import {
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import {
   Sheet,
+  SheetBody,
   SheetContent,
   SheetDescription,
   SheetFooter,
@@ -354,7 +355,7 @@ export function PoolSheet({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent size="half" className="h-full overflow-hidden">
+      <SheetContent size="half">
         <SheetHeader>
           <SheetTitle className="flex items-center gap-2">
             <Layers3 className="size-4" />
@@ -369,7 +370,7 @@ export function PoolSheet({
           onSubmit={form.handleSubmit(submit)}
           noValidate
         >
-          <div className="flex-1 space-y-7 overflow-y-auto px-4 pb-4">
+          <SheetBody className="space-y-7">
             <FieldGroup>
               <Field data-invalid={Boolean(form.formState.errors.display_name)}>
                 <FieldLabel htmlFor="pool-display-name" required>
@@ -522,14 +523,12 @@ export function PoolSheet({
                 </p>
               )}
             </section>
-          </div>
-          <SheetFooter className="border-t">
-            <div className="flex justify-end gap-2">
-              <LoadingButton pending={pending} type="submit">
-                <Save data-icon="inline-start" />
-                {pool ? "Save changes" : "Create Pool"}
-              </LoadingButton>
-            </div>
+          </SheetBody>
+          <SheetFooter>
+            <LoadingButton pending={pending} type="submit">
+              <Save data-icon="inline-start" />
+              {pool ? "Save changes" : "Create Pool"}
+            </LoadingButton>
           </SheetFooter>
         </form>
         <Dialog open={Boolean(impact)} onOpenChange={(next) => !next && setImpact(undefined)}>

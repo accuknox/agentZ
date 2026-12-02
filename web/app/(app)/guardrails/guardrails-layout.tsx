@@ -3,11 +3,6 @@ import type { Route } from "next"
 import { AdministrationPageHeader, type AdministrationPageScope } from "@/components/administration"
 import { RouteTabs } from "@/components/route-tabs"
 import type { ResourceCapabilities } from "@/lib/gateway/client"
-import {
-  GuardrailHeaderActions,
-  NewGuardrailConnectionButton,
-  NewGuardrailPolicyButton,
-} from "./resource-list"
 
 type GuardrailsLayoutProps = {
   basePath: `/orgs/${string}/guardrails`
@@ -32,51 +27,31 @@ export function GuardrailsLayout(props: GuardrailsLayoutProps) {
     workspaceId,
   } = props
 
-  let defaultSection = "events"
-  if (connectionCapabilities.read) defaultSection = "providers"
-  if (policyCapabilities.read) defaultSection = "policies"
-  const tabs = [
-    ...(policyCapabilities.read
-      ? [{ label: "Policies", href: `${basePath}/policies` as Route }]
-      : []),
-    ...(connectionCapabilities.read
-      ? [{ label: "Providers", href: `${basePath}/providers` as Route }]
-      : []),
-    ...(eventCapabilities.read ? [{ label: "Events", href: `${basePath}/events` as Route }] : []),
-    ...(!workspaceId && canAdminister && policyCapabilities.read
-      ? [{ label: "Settings", href: `${basePath}/settings` as Route }]
-      : []),
-  ]
+  const sections = [
+    { label: "Policies", section: "policies", visible: policyCapabilities.read },
+    { label: "Providers", section: "providers", visible: connectionCapabilities.read },
+    { label: "Events", section: "events", visible: eventCapabilities.read },
+    {
+      label: "Settings",
+      section: "settings",
+      visible: !workspaceId && canAdminister && policyCapabilities.read,
+    },
+  ].filter((tab) => tab.visible)
+  // The index route renders the first section, so that tab also owns the bare base path.
+  const tabs = sections.map(({ label, section }, index) => ({
+    label,
+    href: `${basePath}/${section}` as Route,
+    activePath: index === 0 ? (basePath as Route) : undefined,
+  }))
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col gap-6">
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader
-        actions={
-          <GuardrailHeaderActions
-            defaultSection={defaultSection}
-            connectionAction={
-              connectionCapabilities.create ? (
-                <NewGuardrailConnectionButton scope={{ workspaceId }} />
-              ) : null
-            }
-            policyAction={
-              policyCapabilities.create ? (
-                <NewGuardrailPolicyButton
-                  scope={{ workspaceId }}
-                  canReadConnections={connectionCapabilities.read}
-                  canCreateConnection={connectionCapabilities.create}
-                />
-              ) : null
-            }
-          />
-        }
         scope={pageScope}
+        tabs={<RouteTabs label="Guardrails" tabs={tabs} />}
         title="Guardrails"
       />
-      <div className="px-4 md:px-6">
-        <RouteTabs label="Guardrails" tabs={tabs} />
-      </div>
       {children}
-    </main>
+    </div>
   )
 }

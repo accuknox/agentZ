@@ -1,11 +1,11 @@
 "use client"
 
 import { useTransition } from "react"
-import type { Route } from "next"
 import { usePathname } from "next/navigation"
 import { useRouter } from "@bprogress/next/app"
 import type { LucideIcon } from "lucide-react"
 import { Status, statuses } from "@/components/status"
+import { Skeleton } from "@/components/ui/skeleton"
 import {
   Select,
   SelectContent,
@@ -19,6 +19,9 @@ import { zWorkflowRunStatus } from "@/lib/gateway/client/zod.gen"
 import { triggerIcons, type RunFilters } from "./runs-table"
 
 const all = "all"
+const toolbar = "flex flex-wrap items-center gap-2 border-y px-4 py-2 md:px-6"
+const statusField = "h-8 w-40 rounded-md"
+const triggerField = "h-8 w-56 rounded-md"
 
 const triggerValue = (filters: RunFilters) =>
   JSON.stringify([filters.trigger_type, filters.schedule_name ?? filters.webhook_api_key_id])
@@ -39,7 +42,7 @@ export function RunsFilters({
   function apply(next: RunFilters) {
     const search = new URLSearchParams()
     for (const [key, value] of Object.entries(next)) if (value) search.set(key, value)
-    startTransition(() => router.push((search.size ? `${pathname}?${search}` : pathname) as Route))
+    startTransition(() => router.push(search.size ? `${pathname}?${search}` : pathname))
   }
 
   const groups: {
@@ -88,10 +91,7 @@ export function RunsFilters({
   const options = groups.flatMap((group) => group.options)
 
   return (
-    <div
-      className="flex flex-wrap items-center gap-2 border-y px-4 py-2 md:px-6"
-      aria-busy={pending}
-    >
+    <div className={toolbar} aria-busy={pending}>
       <Select
         value={filters.status ?? all}
         onValueChange={(value) =>
@@ -99,7 +99,7 @@ export function RunsFilters({
         }
         disabled={pending}
       >
-        <SelectTrigger aria-label="Status" className="h-8 w-40 rounded-md">
+        <SelectTrigger aria-label="Status" className={statusField}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -121,7 +121,7 @@ export function RunsFilters({
         }
         disabled={pending}
       >
-        <SelectTrigger aria-label="Trigger" className="h-8 w-56 rounded-md">
+        <SelectTrigger aria-label="Trigger" className={triggerField}>
           <SelectValue />
         </SelectTrigger>
         <SelectContent>
@@ -139,6 +139,15 @@ export function RunsFilters({
           ))}
         </SelectContent>
       </Select>
+    </div>
+  )
+}
+
+export function RunsFiltersSkeleton() {
+  return (
+    <div aria-hidden className={toolbar}>
+      <Skeleton className={statusField} />
+      <Skeleton className={triggerField} />
     </div>
   )
 }

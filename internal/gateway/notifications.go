@@ -78,30 +78,24 @@ func (s *Service) ListChatBackground(w http.ResponseWriter, r *http.Request, age
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-	result := make([]gatewayapi.ChatBackground, 0, len(rows))
-	for _, row := range rows {
-		result = append(result, chatBackgroundView(row))
-	}
-	apiutil.WriteJSON(w, http.StatusOK, result)
-}
-
-func chatBackgroundView(row gatewaydb.ChatInput) gatewayapi.ChatBackground {
-	item := gatewayapi.ChatBackground{
-		MessageId: row.MessageID,
-		Completed: row.CompletedAt.Valid,
-		Error:     row.Error,
-	}
-	if row.Outcome.Valid {
-		outcome := gatewayapi.ChatBackgroundOutcome(row.Outcome.ChatBackgroundOutcome)
-		item.Outcome = &outcome
-	}
-	if row.WorkflowName.Valid && row.WorkflowRunName.Valid {
-		item.WorkflowRun = &gatewayapi.ChatBackgroundWorkflowRun{
-			WorkflowName: row.WorkflowName.String,
-			Name:         row.WorkflowRunName.String,
+	result := make([]gatewayapi.ChatBackground, len(rows))
+	for i, row := range rows {
+		result[i] = gatewayapi.ChatBackground{
+			MessageId: row.MessageID,
+			Completed: row.CompletedAt.Valid,
+			Error:     row.Error,
+		}
+		if row.Outcome.Valid {
+			result[i].Outcome = new(gatewayapi.ChatBackgroundOutcome(row.Outcome.ChatBackgroundOutcome))
+		}
+		if row.WorkflowName.Valid && row.WorkflowRunName.Valid {
+			result[i].WorkflowRun = &gatewayapi.ChatBackgroundWorkflowRun{
+				WorkflowName: row.WorkflowName.String,
+				Name:         row.WorkflowRunName.String,
+			}
 		}
 	}
-	return item
+	apiutil.WriteJSON(w, http.StatusOK, result)
 }
 
 func (s *Service) guardChat(r *http.Request, access resourceAccess, route *opencodeRouteMatch, agent string) (release func(), err error) {
@@ -289,7 +283,8 @@ func readNotification(history []gatewayapi.OpencodeSessionMessageInfo, id string
 			if assistant.Time.Completed == nil || finish == nil {
 				continue
 			}
-			if *finish == gatewayapi.OpencodeSessionMessageAssistantFinishToolCalls || *finish == gatewayapi.OpencodeSessionMessageAssistantFinishUnknown {
+			switch *finish {
+			case gatewayapi.OpencodeSessionMessageAssistantFinishToolCalls, gatewayapi.OpencodeSessionMessageAssistantFinishUnknown:
 				continue
 			}
 			result.terminal = true

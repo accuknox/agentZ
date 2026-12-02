@@ -28,12 +28,12 @@ export function WizardPanel({
             variants={{
               enter: (direction: number) => ({
                 opacity: 0,
-                x: reduced ? 0 : direction > 0 ? 24 : -24,
+                x: direction > 0 ? 24 : -24,
               }),
               center: { opacity: 1, x: 0 },
               exit: (direction: number) => ({
                 opacity: 0,
-                x: reduced ? 0 : direction > 0 ? -24 : 24,
+                x: direction > 0 ? -24 : 24,
               }),
             }}
             initial="enter"

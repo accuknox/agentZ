@@ -16,19 +16,23 @@ func MessageID(at time.Time, suffix string) string {
 	return fmt.Sprintf("msg_%012x%s", (at.UnixMilli()<<12)&0xffffffffffff, suffix)
 }
 
-// ErrSessionNotFound reports an OpenCode session that no longer exists.
-var ErrSessionNotFound = errors.New("session not found")
+// errSessionNotFound reports an OpenCode session that no longer exists.
+var errSessionNotFound = errors.New("session not found")
 
 // SessionJobs lists the unconsumed background jobs of a session and its
 // descendants, only those with status if it is given.
 func SessionJobs(ctx context.Context, opencode gatewayapi.ClientWithResponsesInterface, agent, session string, status *gatewayapi.OpencodeJobStatus, editors ...gatewayapi.RequestEditorFn) ([]gatewayapi.OpencodeJobInfo, error) {
-	params := &gatewayapi.ExperimentalJobListParams{SessionID: &session, Status: status, Descendants: new(true)}
+	params := &gatewayapi.ExperimentalJobListParams{
+		SessionID:   &session,
+		Status:      status,
+		Descendants: new(true),
+	}
 	jobs, err := opencode.ExperimentalJobListWithResponse(ctx, agent, params, editors...)
 	if err != nil {
 		return nil, fmt.Errorf("list background jobs: %w", err)
 	}
 	if jobs.JSON404 != nil {
-		return nil, fmt.Errorf("list background jobs of %s: %w", session, ErrSessionNotFound)
+		return nil, fmt.Errorf("list background jobs of %s: %w", session, errSessionNotFound)
 	}
 	if jobs.JSON200 == nil {
 		return nil, fmt.Errorf("list background jobs returned status %d", jobs.StatusCode())
@@ -45,7 +49,7 @@ func SessionJobs(ctx context.Context, opencode gatewayapi.ClientWithResponsesInt
 // the notices of background work a restart stopped without one.
 func SessionSettled(ctx context.Context, opencode gatewayapi.ClientWithResponsesInterface, agent, session string, editors ...gatewayapi.RequestEditorFn) (bool, error) {
 	jobs, err := SessionJobs(ctx, opencode, agent, session, nil, editors...)
-	if errors.Is(err, ErrSessionNotFound) {
+	if errors.Is(err, errSessionNotFound) {
 		return true, nil
 	}
 	if err != nil || len(jobs) > 0 {

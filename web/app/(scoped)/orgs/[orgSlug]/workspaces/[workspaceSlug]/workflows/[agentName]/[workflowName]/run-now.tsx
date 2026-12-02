@@ -8,8 +8,10 @@ import { Button } from "@/components/ui/button"
 import { LoadingButton } from "@/components/interior/loading-button"
 import {
   Sheet,
+  SheetBody,
   SheetContent,
   SheetDescription,
+  SheetFooter,
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
@@ -114,28 +116,27 @@ export function RunNow({
         Run now
       </Button>
       <Sheet open={open} onOpenChange={setOpen}>
-        <SheetContent size="half" className="h-full overflow-y-auto">
+        <SheetContent size="half">
           <SheetHeader>
             <SheetTitle>Run {title}</SheetTitle>
             <SheetDescription>Start a run now with these inputs.</SheetDescription>
           </SheetHeader>
-          <form action={submit} className="flex flex-1 flex-col gap-4 px-4 pb-4" noValidate>
-            <WorkflowInputsFields control={form.control} contract={contract} pending={false} />
-            {rootError ? (
-              <Alert variant="destructive">
-                <CircleAlert aria-hidden="true" />
-                <AlertDescription className="whitespace-pre-line">{rootError}</AlertDescription>
-              </Alert>
-            ) : null}
-            <LoadingButton
-              pending={pending}
-              type="submit"
-              disabled={pending}
-              className="mt-auto w-full"
-            >
-              <Play data-icon="inline-start" />
-              {pending ? "Starting..." : "Start run"}
-            </LoadingButton>
+          <form action={submit} className="flex min-h-0 flex-1 flex-col" noValidate>
+            <SheetBody className="flex flex-col gap-4">
+              <WorkflowInputsFields control={form.control} contract={contract} />
+              {rootError ? (
+                <Alert variant="destructive">
+                  <CircleAlert aria-hidden="true" />
+                  <AlertDescription className="whitespace-pre-line">{rootError}</AlertDescription>
+                </Alert>
+              ) : null}
+            </SheetBody>
+            <SheetFooter>
+              <LoadingButton pending={pending} pendingLabel="Starting..." type="submit">
+                <Play data-icon="inline-start" />
+                Start run
+              </LoadingButton>
+            </SheetFooter>
           </form>
         </SheetContent>
       </Sheet>

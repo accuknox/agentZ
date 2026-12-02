@@ -2,7 +2,7 @@
 
 import { useMemo, useState } from "react"
 import { type CellContext, type ColumnDef, useTable } from "@tanstack/react-table"
-import { AdministrationPageHeader } from "@/components/administration"
+import { AdministrationState } from "@/components/administration"
 import {
   AdminDataGrid,
   type AdminColumnLayout,
@@ -11,9 +11,17 @@ import {
   whileHidden,
 } from "@/components/admin-data-grid"
 import { EventsChart } from "@/components/events-chart"
+import { EventsChartSkeleton } from "@/components/events-chart-skeleton"
 import { TokenTablePagination } from "@/components/table-pagination"
 import { CodeBlock } from "@/components/ai-elements/code-block"
-import { Sheet, SheetContent, SheetTitle } from "@/components/ui/sheet"
+import {
+  Sheet,
+  SheetContent,
+  SheetDescription,
+  SheetHeader,
+  SheetTitle,
+} from "@/components/ui/sheet"
+import { Skeleton } from "@/components/ui/skeleton"
 import { UserIdentity } from "@/components/ui/avatar"
 import { RelativeDateTime } from "@/components/ui/table"
 import type {
@@ -29,32 +37,36 @@ import { ResultBadge, targetLabels } from "./event-trail-event"
 import { EventTrailFilters } from "./event-trail-filters"
 
 const layout = {
-  created_at: { minWidth: 144, width: 144 },
-  actor: { minWidth: 224, contentMaxWidth: 288, hiddenBelow: "@4xl" },
+  created_at: { minWidth: 144, width: 144, hiddenBelow: "@xl", fold: true },
+  actor: { minWidth: 224, contentMaxWidth: 288, hiddenBelow: "@4xl", fold: true },
   action: { minWidth: 192, contentMaxWidth: 288 },
-  target: { minWidth: 224, contentMaxWidth: 288 },
+  target: { minWidth: 224, contentMaxWidth: 288, hiddenBelow: "@2xl", fold: true, lines: 2 },
   workspace: { minWidth: 224, contentMaxWidth: 288, hiddenBelow: "@6xl" },
   result: { minWidth: 112, width: 112 },
 } satisfies Record<string, AdminColumnLayout>
 
+function eventAction(event: EventTrailEvent) {
+  return event.action.replace("guardrail_connection", "guardrail_provider")
+}
+
+/** Renders the event trail toolbar, chart and grid, or their loading geometry until `trail` arrives. */
 export function EventTrailEvents({
-  actorImages,
-  chart,
-  chartError,
-  eventTrail,
-  filters,
-  workspace,
+  trail,
+  workspace = false,
 }: {
-  actorImages: Record<string, string>
-  chart?: EventsChartData
-  chartError?: GatewayError
-  eventTrail: ListEventTrailEventsResponse
-  filters: EventTrailFilter[]
-  workspace?: { name: string }
+  trail?: {
+    actorImages: Record<string, string>
+    chart?: EventsChartData
+    chartError?: GatewayError
+    eventTrail: ListEventTrailEventsResponse
+    filters: EventTrailFilter[]
+  }
+  workspace?: boolean
 }) {
   "use no memo"
 
   const [selected, setSelected] = useState<EventTrailEvent>()
+  const actorImages = trail?.actorImages
   const columns = useMemo<ColumnDef<AdminTableFeatures, EventTrailEvent>[]>(
     () => [
       {
@@ -68,7 +80,7 @@ export function EventTrailEvents({
         cell: ({ row }) => (
           <UserIdentity
             email={row.original.actor.email}
-            image={row.original.actor.id ? actorImages[row.original.actor.id] : undefined}
+            image={row.original.actor.id ? actorImages?.[row.original.actor.id] : undefined}
             name={row.original.actor.name ?? row.original.actor.id ?? "System"}
           />
         ),
@@ -78,16 +90,27 @@ export function EventTrailEvents({
         header: "Event",
         cell: ({ row }) => (
           <>
-            <span className="font-mono text-sm font-medium">
-              {row.original.action.replace("guardrail_connection", "guardrail_provider")}
+            <span className="block truncate font-mono text-sm font-medium">
+              {eventAction(row.original)}
             </span>
             <span
-              className={cn("mt-1 block text-xs text-muted-foreground", whileHidden(layout.actor))}
+              className={cn(
+                "block truncate text-xs text-muted-foreground",
+                whileHidden(layout.actor)
+              )}
             >
               {row.original.actor.name ??
                 row.original.actor.email ??
                 row.original.actor.id ??
                 "System"}
+              <span className={whileHidden(layout.target)}>
+                {" · "}
+                {row.original.target.name ?? row.original.target.id}
+              </span>
+              <span className={whileHidden(layout.created_at)}>
+                {" · "}
+                <RelativeDateTime value={row.original.created_at} />
+              </span>
             </span>
           </>
         ),
@@ -103,14 +126,15 @@ export function EventTrailEvents({
             >
               {row.original.target.name ?? row.original.target.id}
             </span>
-            <span className="text-xs text-muted-foreground">
+            <span className="block text-xs text-muted-foreground">
               {targetLabels[row.original.target.type] ?? row.original.target.type}
             </span>
           </>
         ),
       },
-      ...(!workspace
-        ? [
+      ...(workspace
+        ? []
+        : [
             {
               id: "workspace",
               header: "Workspace",
@@ -123,8 +147,7 @@ export function EventTrailEvents({
                 </span>
               ),
             } satisfies ColumnDef<AdminTableFeatures, EventTrailEvent>,
-          ]
-        : []),
+          ]),
       {
         accessorKey: "result",
         header: "Result",
@@ -133,63 +156,87 @@ export function EventTrailEvents({
     ],
     [actorImages, workspace]
   )
-  const table = useTable({
-    columns,
-    data: eventTrail.events,
-    features: adminTableFeatures,
-  })
+  const events = trail?.eventTrail.events ?? []
+  const table = useTable({ columns, data: events, features: adminTableFeatures })
 
   return (
     <Sheet open={selected !== undefined} onOpenChange={(open) => !open && setSelected(undefined)}>
-      <div className="flex min-w-0 flex-col">
-        <AdministrationPageHeader title="Event trail" />
-        <EventTrailFilters
-          actorImages={actorImages}
-          filters={filters}
-          hideWorkspace={Boolean(workspace)}
-          options={eventTrail.filter_options}
-        />
-        {chartError ? (
-          <RequestError
-            compact
-            className="p-4 md:p-6"
-            title="Could not load event activity"
-            error={chartError}
+      {trail ? (
+        <>
+          <EventTrailFilters
+            actorImages={trail.actorImages}
+            filters={trail.filters}
+            hideWorkspace={workspace}
+            options={trail.eventTrail.filter_options}
           />
-        ) : null}
-        {chart ? <EventsChart data={chart} /> : null}
-        <AdminDataGrid
-          ariaLabel={
-            workspace ? `${workspace.name} event trail events` : "Organization event trail events"
-          }
-          emptyState={<p className="py-8 text-center text-muted-foreground">No events found.</p>}
-          layout={layout}
-          onRowActivate={setSelected}
-          pagination={
-            <TokenTablePagination
-              hasNextPage={Boolean(eventTrail.next_page_token)}
-              nextPageToken={eventTrail.next_page_token}
-            />
-          }
-          rowAriaLabel={(event) =>
-            `View event trail event: ${event.action.replace("guardrail_connection", "guardrail_provider")}`
-          }
-          rows={eventTrail.events}
-          table={table}
-        />
-      </div>
-      <SheetContent size="md" className="gap-0 overflow-hidden p-0">
-        <SheetTitle className="sr-only">Event trail event</SheetTitle>
-        <div className="min-h-0 flex-1 overflow-y-auto">
-          {selected ? (
-            <CodeBlock
-              className="min-h-full rounded-none border-0 [&>div]:overflow-y-visible"
-              code={JSON.stringify(selected, null, 2)}
-              language="json"
-              showLineNumbers
+          {trail.chartError ? (
+            <RequestError
+              compact
+              className="p-4 md:p-6"
+              title="Could not load event activity"
+              error={trail.chartError}
             />
           ) : null}
-        </div>
+          {trail.chart ? <EventsChart data={trail.chart} /> : null}
+        </>
+      ) : (
+        <>
+          <div
+            aria-label="Loading event trail"
+            className="mt-4 flex min-h-12 items-center gap-1.5 border-b px-4 py-2 md:px-6"
+            role="status"
+          >
+            <Skeleton className="h-7 w-58" />
+            <Skeleton className="h-7 w-21.5" />
+          </div>
+          <EventsChartSkeleton />
+        </>
+      )}
+      <AdminDataGrid
+        ariaLabel={workspace ? "Workspace event trail events" : "Organization event trail events"}
+        emptyState={
+          <AdministrationState
+            description="No events match these filters. Change the date range or filters."
+            kind="empty"
+            title="No events"
+          />
+        }
+        layout={layout}
+        loading={!trail}
+        loadingRows={8}
+        onRowActivate={setSelected}
+        pagination={
+          trail ? (
+            <TokenTablePagination
+              hasNextPage={Boolean(trail.eventTrail.next_page_token)}
+              nextPageToken={trail.eventTrail.next_page_token}
+            />
+          ) : undefined
+        }
+        rowAriaLabel={(event) => `View event trail event: ${eventAction(event)}`}
+        rows={events}
+        table={table}
+      />
+      <SheetContent size="md" className="gap-0 overflow-hidden">
+        {selected ? (
+          <>
+            <SheetHeader>
+              <SheetTitle className="truncate font-mono">{eventAction(selected)}</SheetTitle>
+              <SheetDescription className="truncate">
+                {selected.target.name ?? selected.target.id} ·{" "}
+                <RelativeDateTime value={selected.created_at} />
+              </SheetDescription>
+            </SheetHeader>
+            <div className="min-h-0 flex-1 overflow-y-auto">
+              <CodeBlock
+                className="min-h-full rounded-none border-0 [&>div]:overflow-y-visible"
+                code={JSON.stringify(selected, null, 2)}
+                language="json"
+                showLineNumbers
+              />
+            </div>
+          </>
+        ) : null}
       </SheetContent>
     </Sheet>
   )

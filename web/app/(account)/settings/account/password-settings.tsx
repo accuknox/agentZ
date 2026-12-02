@@ -40,7 +40,6 @@ export function PasswordSettings() {
   const [pendingAction, setPendingAction] = React.useState(false)
   const { clearErrors, control, formState, handleSubmit, reset, setError } =
     useForm<ChangePasswordValues>({
-      criteriaMode: "all",
       resolver: zodResolver(changePasswordSchema),
       defaultValues: {
         confirmPassword: "",
@@ -142,13 +141,18 @@ export function PasswordSettings() {
                     suppressHydrationWarning
                     aria-invalid={fieldState.invalid}
                     disabled={pendingAction}
-                    aria-describedby="account-new-password-error"
+                    aria-describedby="account-new-password-policy"
                     aria-required="true"
                   />
-                  <FieldDescription>
-                    <PasswordStrength value={field.value} />
-                  </FieldDescription>
-                  <FieldError errors={[fieldState.error]} id="account-new-password-error" />
+                  {fieldState.error ? (
+                    <FieldError id="account-new-password-policy">
+                      {fieldState.error.message}
+                    </FieldError>
+                  ) : (
+                    <FieldDescription id="account-new-password-policy">
+                      <PasswordStrength value={field.value} />
+                    </FieldDescription>
+                  )}
                 </Field>
               )}
             />

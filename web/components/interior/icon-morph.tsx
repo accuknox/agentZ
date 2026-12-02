@@ -19,9 +19,9 @@ export function IconMorph({
         <motion.span
           key={active ? "active" : "idle"}
           className="col-start-1 row-start-1 inline-flex"
-          initial={{ opacity: 0, scale: reduced ? 1 : 0.7 }}
+          initial={{ opacity: 0, scale: 0.7 }}
           animate={{ opacity: 1, scale: 1 }}
-          exit={{ opacity: 0, scale: reduced ? 1 : 0.7 }}
+          exit={{ opacity: 0, scale: 0.7 }}
           transition={
             reduced ? { duration: 0 } : { type: "spring", stiffness: 520, damping: 34, mass: 0.45 }
           }

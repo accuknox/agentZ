@@ -2,27 +2,45 @@ import { RequestError } from "@/components/request-error"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { deleteWorkspaceAction } from "@/app/(scoped)/orgs/actions"
-import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
+import { AdministrationState } from "@/components/administration"
 import { DestructiveConfirmationDialog } from "@/components/destructive-confirmation-dialog"
+import { Skeleton } from "@/components/ui/skeleton"
 import { getDestructiveImpact } from "@/data/operations"
 import { getWorkspaceScope } from "@/data/workspaces"
 import { WorkspaceGeneralForm } from "./workspace-general-form"
 
 export const metadata = { title: "Summary" }
 
-export default function ManageWorkspacePage(
-  props: PageProps<"/orgs/[orgSlug]/workspaces/manage/[workspaceSlug]">
-) {
+type Props = PageProps<"/orgs/[orgSlug]/workspaces/manage/[workspaceSlug]">
+
+export default function ManageWorkspacePage(props: Props) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
-      <ManageWorkspaceContent {...props} />
+    <Suspense
+      fallback={
+        <div aria-label="Loading workspace" className="flex flex-col gap-4" role="status">
+          <div className="flex h-7 items-center px-4 md:px-6">
+            <Skeleton className="h-5 w-40" />
+          </div>
+          <div className="flex max-w-3xl flex-col gap-5 px-4 md:px-6">
+            <div className="flex flex-col gap-2">
+              <div className="flex h-5 items-center">
+                <Skeleton className="h-3.5 w-10" />
+              </div>
+              <Skeleton className="h-8 w-full" />
+            </div>
+            <div className="flex justify-end">
+              <Skeleton className="h-8 w-40" />
+            </div>
+          </div>
+        </div>
+      }
+    >
+      <ManageWorkspace {...props} />
     </Suspense>
   )
 }
 
-async function ManageWorkspaceContent({
-  params,
-}: PageProps<"/orgs/[orgSlug]/workspaces/manage/[workspaceSlug]">) {
+async function ManageWorkspace({ params }: Props) {
   const { orgSlug, workspaceSlug } = await params
   const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
   if (scope.kind === "error")

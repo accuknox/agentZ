@@ -333,24 +333,16 @@ func (r *Reconciler) finalizeRun(ctx context.Context, run *agentzv1alpha1.Workfl
 		}
 		// The conversation owns bound execution history; deleting its root removes descendants.
 		if run.Spec.Delivery == nil {
-			resp, err := r.GatewayClient.SessionRemoveWithResponse(
-				ctx,
-				run.Spec.AgentName,
-				run.Status.SessionID,
-				gwreq.RequestEditor(r.TokenPath, run.Namespace),
-			)
+			editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
+			resp, err := r.GatewayClient.SessionRemoveWithResponse(ctx, run.Spec.AgentName, run.Status.SessionID, editor)
 			if err != nil {
 				return fmt.Errorf("delete workflow session: %w", err)
 			}
 			if resp.StatusCode() != http.StatusNoContent && resp.StatusCode() != http.StatusNotFound {
 				return fmt.Errorf("delete workflow session returned status %d", resp.StatusCode())
 			}
-			files, err := r.GatewayClient.DeleteAgentEntryWithResponse(
-				ctx,
-				run.Spec.AgentName,
-				&gatewayapi.DeleteAgentEntryParams{Path: runDirectory(run)},
-				gwreq.RequestEditor(r.TokenPath, run.Namespace),
-			)
+			params := &gatewayapi.DeleteAgentEntryParams{Path: runDirectory(run)}
+			files, err := r.GatewayClient.DeleteAgentEntryWithResponse(ctx, run.Spec.AgentName, params, editor)
 			if err != nil {
 				return fmt.Errorf("delete run directory: %w", err)
 			}
@@ -398,11 +390,10 @@ func (r *Reconciler) reconcileRunning(ctx context.Context, run *agentzv1alpha1.W
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	all := status.Steps
-	if err := r.trackQueue(ctx, run, all); err != nil {
+	if err := r.trackQueue(ctx, run, status.Steps); err != nil {
 		return ctrl.Result{}, fmt.Errorf("track queued steps: %w", err)
 	}
-	outstanding, err := r.notify(ctx, run, all, done)
+	outstanding, err := r.notify(ctx, run, status.Steps, done)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
@@ -501,12 +492,10 @@ func (r *Reconciler) sendResume(ctx context.Context, run *agentzv1alpha1.Workflo
 
 func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
 	agt := &agentzv1alpha1.Agent{}
-	agtKey := client.ObjectKey{Name: run.Spec.AgentName, Namespace: run.Namespace}
-	err := r.Get(ctx, agtKey, agt)
+	err := r.Get(ctx, client.ObjectKey{Name: run.Spec.AgentName, Namespace: run.Namespace}, agt)
 	if err != nil {
 		return reconcile.TerminalError(fmt.Errorf("get agent %q: %w", run.Spec.AgentName, err))
 	}
-	sandbox := &agentzv1alpha1.Sandbox{}
 	ref := agt.Spec.SandboxRef
 	sandboxNamespace, err := scope.SelectedNamespace(ctx, r.Client, run.Namespace, scope.Selection{
 		Scope: ref.Scope,
@@ -516,6 +505,7 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	if err != nil {
 		return reconcile.TerminalError(fmt.Errorf("resolve workflow sandbox: %w", err))
 	}
+	sandbox := &agentzv1alpha1.Sandbox{}
 	err = r.Get(ctx, client.ObjectKey{Name: ref.Name, Namespace: sandboxNamespace}, sandbox)
 	if err != nil {
 		return reconcile.TerminalError(fmt.Errorf("get sandbox %q for agent %q: %w", ref.Name, run.Spec.AgentName, err))
@@ -600,7 +590,7 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		current.Status.SessionID = sessionID
 		current.Status.StartedAt = &now
 		current.Status.Message = ""
-		r.setActiveConditions(&current.Status, run.Generation, agentzv1alpha1.WorkflowRunReasonSessionRunning, "workflow run is executing")
+		setActiveConditions(&current.Status, run.Generation, agentzv1alpha1.WorkflowRunReasonSessionRunning, "workflow run is executing")
 		if err := r.Status().Patch(ctx, current, patch); err != nil {
 			return err
 		}
@@ -755,23 +745,21 @@ func (r *Reconciler) abortRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	if run.Status.SessionID == "" {
 		return nil
 	}
-	resp, err := r.GatewayClient.SessionInterruptWithResponse(
-		ctx, run.Spec.AgentName, run.Status.SessionID, nil,
-		gwreq.RequestEditor(r.TokenPath, run.Namespace),
-	)
+	editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
+	resp, err := r.GatewayClient.SessionInterruptWithResponse(ctx, run.Spec.AgentName, run.Status.SessionID, nil, editor)
 	if err != nil {
 		return fmt.Errorf("abort workflow session: %w", err)
 	}
-	if resp.StatusCode() != http.StatusOK && resp.StatusCode() != http.StatusNotFound {
-		return fmt.Errorf("abort workflow session returned status %d", resp.StatusCode())
-	}
-	if resp.StatusCode() == http.StatusNotFound {
+	switch resp.StatusCode() {
+	case http.StatusOK:
+	case http.StatusNotFound:
 		return nil
+	default:
+		return fmt.Errorf("abort workflow session returned status %d", resp.StatusCode())
 	}
 	// Interrupting an idle session leaves the background work it started
 	// running. A cancelled job can wake the session again, so retries
 	// interrupt until the session settles.
-	editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
 	running := gatewayapi.OpencodeJobStatusRunning
 	jobs, err := workflow.SessionJobs(ctx, r.GatewayClient, run.Spec.AgentName, run.Status.SessionID, &running, editor)
 	if err != nil {
@@ -800,7 +788,7 @@ func (r *Reconciler) markPending(ctx context.Context, run *agentzv1alpha1.Workfl
 	return r.patchStatus(ctx, run, func(status *agentzv1alpha1.WorkflowRunStatus) {
 		status.Phase = agentzv1alpha1.WorkflowRunPhasePending
 		status.ObservedGeneration = run.Generation
-		r.setActiveConditions(status, run.Generation, agentzv1alpha1.WorkflowRunReasonPending, "workflow run is pending")
+		setActiveConditions(status, run.Generation, agentzv1alpha1.WorkflowRunReasonPending, "workflow run is pending")
 		status.SetCondition(metav1.Condition{
 			Type:               agentzv1alpha1.WorkflowRunConditionProgressing,
 			Status:             metav1.ConditionTrue,
@@ -811,7 +799,7 @@ func (r *Reconciler) markPending(ctx context.Context, run *agentzv1alpha1.Workfl
 	})
 }
 
-func (r *Reconciler) setActiveConditions(status *agentzv1alpha1.WorkflowRunStatus, generation int64, reason, message string) {
+func setActiveConditions(status *agentzv1alpha1.WorkflowRunStatus, generation int64, reason, message string) {
 	status.SetCondition(metav1.Condition{
 		Type:               agentzv1alpha1.WorkflowRunConditionReady,
 		Status:             metav1.ConditionFalse,
@@ -829,7 +817,6 @@ func (r *Reconciler) setActiveConditions(status *agentzv1alpha1.WorkflowRunStatu
 }
 
 func buildPromptRequest(run *agentzv1alpha1.WorkflowRun) (gatewayapi.SessionPromptJSONRequestBody, error) {
-	var body gatewayapi.SessionPromptJSONRequestBody
 	inputs := "null"
 	if len(run.Spec.Inputs.Raw) > 0 {
 		inputs = string(run.Spec.Inputs.Raw)
@@ -849,10 +836,12 @@ func buildPromptRequest(run *agentzv1alpha1.WorkflowRun) (gatewayapi.SessionProm
 		Definition:   definition,
 	})
 	if err != nil {
-		return body, fmt.Errorf("render session prompt: %w", err)
+		return gatewayapi.SessionPromptJSONRequestBody{}, fmt.Errorf("render session prompt: %w", err)
 	}
-	body.Text = prompt.String()
-	body.Id = new(promptID(run))
+	body := gatewayapi.SessionPromptJSONRequestBody{
+		Text: prompt.String(),
+		Id:   new(promptID(run)),
+	}
 	return body, nil
 }
 
@@ -959,14 +948,13 @@ func (r *Reconciler) settledFailure(ctx context.Context, run *agentzv1alpha1.Wor
 // sessionOutcome returns how the session's latest execution ended, or nil
 // before it has run.
 func (r *Reconciler) sessionOutcome(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (*gatewayapi.OpencodeSessionMessageIdle, error) {
-	limit, order, kind := "1", "desc", "idle"
-	resp, err := r.GatewayClient.SessionMessageListWithResponse(
-		ctx,
-		run.Spec.AgentName,
-		run.Status.SessionID,
-		&gatewayapi.SessionMessageListParams{Limit: &limit, Order: &order, Type: &kind},
-		gwreq.RequestEditor(r.TokenPath, run.Namespace),
-	)
+	params := &gatewayapi.SessionMessageListParams{
+		Limit: new("1"),
+		Order: new("desc"),
+		Type:  new("idle"),
+	}
+	editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
+	resp, err := r.GatewayClient.SessionMessageListWithResponse(ctx, run.Spec.AgentName, run.Status.SessionID, params, editor)
 	if err != nil {
 		return nil, fmt.Errorf("list session messages: %w", err)
 	}

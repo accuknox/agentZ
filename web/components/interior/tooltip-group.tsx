@@ -39,9 +39,9 @@ export function TooltipPanel(props: HTMLMotionProps<"div">) {
   return (
     <motion.div
       {...props}
-      initial={{ opacity: 0, scale: reduced ? 1 : 0.96 }}
+      initial={{ opacity: 0, scale: 0.96 }}
       animate={{ opacity: 1, scale: 1 }}
-      exit={{ opacity: 0, scale: reduced ? 1 : 0.96 }}
+      exit={{ opacity: 0, scale: 0.96 }}
       transition={
         reduced ? { duration: 0 } : { type: "spring", stiffness: 520, damping: 38, mass: 0.45 }
       }

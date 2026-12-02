@@ -1,22 +1,73 @@
 import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { and, asc, eq, isNull } from "drizzle-orm"
-import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
+import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
+import { Skeleton } from "@/components/ui/skeleton"
 import { resolveOrganizationSlug } from "@/data/organizations"
 import { getDB, schema } from "@/db"
 import { Applications } from "./applications"
 
 export const metadata = { title: "Applications" }
 
-export default function ApplicationsPage(props: PageProps<"/orgs/[orgSlug]/applications">) {
+type Props = PageProps<"/orgs/[orgSlug]/applications">
+
+export default function ApplicationsPage(props: Props) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
-      <ApplicationsContent {...props} />
-    </Suspense>
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
+      <AdministrationPageHeader title="Applications" />
+      <Suspense
+        fallback={
+          <div
+            aria-label="Loading applications"
+            className="flex min-w-0 flex-col gap-8 px-4 pb-6 md:px-6"
+            role="status"
+          >
+            <div className="flex max-w-4xl items-start gap-2">
+              <div className="flex flex-1 flex-col gap-0.5">
+                <div className="flex h-5 items-center">
+                  <Skeleton className="h-3.5 w-36" />
+                </div>
+                {["w-full", "w-2/3"].map((width) => (
+                  <div className="flex h-5 items-center" key={width}>
+                    <Skeleton className={`h-3.5 ${width}`} />
+                  </div>
+                ))}
+              </div>
+              <Skeleton className="h-[18.4px] w-8 rounded-full" />
+            </div>
+            <div className="flex flex-col gap-5">
+              <div className="flex flex-wrap items-start justify-between gap-3">
+                <div className="flex flex-col gap-1">
+                  <div className="flex h-6 items-center">
+                    <Skeleton className="h-4 w-48" />
+                  </div>
+                  <div className="flex h-5 items-center">
+                    <Skeleton className="h-3.5 w-80 max-w-full" />
+                  </div>
+                </div>
+                <Skeleton className="h-8 w-38" />
+              </div>
+              <div aria-hidden="true" className="-mx-4 divide-y border-b md:-mx-6">
+                <div className="flex h-8 items-center px-4">
+                  <Skeleton className="h-3 w-24" />
+                </div>
+                {Array.from({ length: 3 }, (_, index) => (
+                  <div className="flex h-12 items-center px-4" key={index}>
+                    <Skeleton className="h-4 w-1/3 max-w-64" />
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+        }
+      >
+        <ApplicationsContent {...props} />
+      </Suspense>
+    </div>
   )
 }
 
-async function ApplicationsContent({ params }: PageProps<"/orgs/[orgSlug]/applications">) {
+async function ApplicationsContent({ params }: Props) {
   const { orgSlug } = await params
   const result = await resolveOrganizationSlug(orgSlug)
   if (result.kind !== "ready") return null

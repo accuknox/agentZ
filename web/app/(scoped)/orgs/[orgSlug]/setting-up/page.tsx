@@ -8,6 +8,7 @@ import { ensureTenant } from "@/lib/gateway/client"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import { signInURL } from "@/lib/sign-in-redirect"
 import { RequestError } from "@/components/request-error"
+import { FlowPage } from "@/components/auth/auth-page"
 
 export const metadata: Metadata = {
   title: "Setting up",
@@ -21,9 +22,9 @@ export default function OrganizationProvisioningPage({
   return (
     <Suspense
       fallback={
-        <main className="flex min-h-svh w-full items-center justify-center">
-          <Shimmer className="text-center">Checking Organisation provisioning...</Shimmer>
-        </main>
+        <FlowPage>
+          <Shimmer className="mt-10">Checking Organisation provisioning…</Shimmer>
+        </FlowPage>
       }
     >
       <OrganizationProvisioning params={params} />
@@ -45,16 +46,24 @@ async function OrganizationProvisioning({ params }: { params: Promise<{ orgSlug:
     client: getGatewayServerClient(),
   })
   if (tenant.error)
-    return <RequestError title="Could not check organization setup" error={tenant.error} />
+    return (
+      <FlowPage>
+        <RequestError
+          className="mt-10"
+          title="Could not check organization setup"
+          error={tenant.error}
+        />
+      </FlowPage>
+    )
   if (tenant.data.ready) {
     redirect(`/orgs/${scope.organization.slug}` as Route)
   }
 
   return (
-    <main className="flex min-h-svh w-full items-center justify-center">
+    <FlowPage>
       <RememberRoute />
       <meta httpEquiv="refresh" content="2" />
-      <Shimmer className="text-center">We are provisioning this Organisation.</Shimmer>
-    </main>
+      <Shimmer className="mt-10">We are provisioning this Organisation.</Shimmer>
+    </FlowPage>
   )
 }

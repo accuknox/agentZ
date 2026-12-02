@@ -42,8 +42,6 @@ type scheduleSpecInput struct {
 // ValidateScheduleCreateRequest trims and validates a new schedule definition.
 func ValidateScheduleCreateRequest(agtName string, wfName string, req *gatewayapi.CreateWorkflowScheduleRequest) []gatewayapi.FieldError {
 	req.Name = strings.TrimSpace(req.Name)
-	agtName = strings.TrimSpace(agtName)
-	wfName = strings.TrimSpace(wfName)
 	var timeZone *string
 	if req.TimeZone != nil {
 		name := strings.TrimSpace(*req.TimeZone)
@@ -87,29 +85,29 @@ func ValidateScheduleUpdateRequest(agtName string, wfName string, name string, r
 	req.Schedule = specInput.schedule
 	req.TimeZone = specInput.timeZone
 
-	return validateScheduleRequest(strings.TrimSpace(agtName), strings.TrimSpace(wfName), strings.TrimSpace(name), specInput)
+	return validateScheduleRequest(agtName, wfName, name, specInput)
 }
 
 // ValidateScheduleLookup checks the names identifying a schedule.
 func ValidateScheduleLookup(agtName string, wfName string, name string) []gatewayapi.FieldError {
 	fields := make([]gatewayapi.FieldError, 0, 3)
-	fields = append(fields, validateScheduleDNSLabel("agentName", strings.TrimSpace(agtName))...)
-	fields = append(fields, validateScheduleDNSLabel("workflowName", strings.TrimSpace(wfName))...)
-	fields = append(fields, validateScheduleDNSLabel("scheduleName", strings.TrimSpace(name))...)
+	fields = append(fields, validateScheduleDNSLabel("agentName", agtName)...)
+	fields = append(fields, validateScheduleDNSLabel("workflowName", wfName)...)
+	fields = append(fields, validateScheduleDNSLabel("scheduleName", name)...)
 	return fields
 }
 
 // ValidateScheduleList checks the agent and workflow names used to list schedules.
 func ValidateScheduleList(agtName string, wfName string) []gatewayapi.FieldError {
 	fields := make([]gatewayapi.FieldError, 0, 2)
-	fields = append(fields, validateScheduleDNSLabel("agentName", strings.TrimSpace(agtName))...)
-	fields = append(fields, validateScheduleDNSLabel("workflowName", strings.TrimSpace(wfName))...)
+	fields = append(fields, validateScheduleDNSLabel("agentName", agtName)...)
+	fields = append(fields, validateScheduleDNSLabel("workflowName", wfName)...)
 	return fields
 }
 
 // ValidateAgentScheduleList checks the agent name used to list its schedules.
 func ValidateAgentScheduleList(agtName string) []gatewayapi.FieldError {
-	return validateScheduleDNSLabel("agentName", strings.TrimSpace(agtName))
+	return validateScheduleDNSLabel("agentName", agtName)
 }
 
 // ValidateScheduleInputs checks inputs while the caller holds the workflow mutation lock.
@@ -276,7 +274,8 @@ func NextRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, desti
 			continue
 		}
 		key := WorkflowKey{AgentName: schedule.Spec.AgentName, WorkflowName: schedule.Spec.WorkflowName}
-		if at, soonest := nextRun(schedule), next[key]; at != nil && (soonest == nil || at.Before(*soonest)) {
+		at, soonest := nextRun(schedule), next[key]
+		if at != nil && (soonest == nil || at.Before(*soonest)) {
 			next[key] = at
 		}
 	}

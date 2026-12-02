@@ -87,9 +87,13 @@ export const finished = (step: Pick<RunStep, "status">) =>
   step.status !== "Queued" && step.status !== "Running"
 
 // Runs only move forward: waiting, then running, then finished.
-function progress(status: WorkflowRunStatus) {
-  if (status === "Pending") return 0
-  return status === "Running" ? 1 : 2
+const progress: Record<WorkflowRunStatus, number> = {
+  Pending: 0,
+  Running: 1,
+  Succeeded: 2,
+  Failed: 2,
+  Canceled: 2,
+  Unacked: 2,
 }
 
 export function createRunState(run: WorkflowRunDetail, steps: GetStepsResponse): RunState {
@@ -110,7 +114,7 @@ export function applyRunEvents(
   const batches = new Map(state.batches)
   const steps = new Map(state.steps)
   for (const event of events) {
-    if (event.run && progress(event.run.status) >= progress(run.status)) run = event.run
+    if (event.run && progress[event.run.status] >= progress[run.status]) run = event.run
     for (const batch of event.batches) batches.set(batch.id, batch)
     for (const step of event.steps) {
       const held = steps.get(step.id)
@@ -137,7 +141,8 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
     if (redo && redo !== step.id) supersededBy.set(step.id, redo)
   }
   const latest = (step: RunStep): RunStep => {
-    const next = state.steps.get(supersededBy.get(step.id) ?? "")
+    const redo = supersededBy.get(step.id)
+    const next = redo && state.steps.get(redo)
     return next ? latest(next) : step
   }
   const current = [...state.steps.values()].filter((step) => !supersededBy.has(step.id))

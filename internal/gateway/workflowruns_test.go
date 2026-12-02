@@ -69,12 +69,14 @@ func TestWatchWorkflowRunsSkipsOtherRuns(t *testing.T) {
 		return "", nil
 	}
 
-	if _, runs := next(); len(runs) != 1 || runs[0].Name != "triage-1" || runs[0].Status != gatewayapi.WorkflowRunStatusRunning {
+	_, runs := next()
+	if len(runs) != 1 || runs[0].Name != "triage-1" || runs[0].Status != gatewayapi.WorkflowRunStatusRunning {
 		t.Fatalf("first event = %+v", runs)
 	}
 
 	run := &agentzv1alpha1.WorkflowRun{}
-	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run); err != nil {
+	err = g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run)
+	if err != nil {
 		t.Fatal(err)
 	}
 	reads.Store(0)
@@ -93,7 +95,8 @@ func TestWatchWorkflowRunsSkipsOtherRuns(t *testing.T) {
 	finished.Status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded
 	g.svc.resolver.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, finished)
 
-	if event, runs := next(); event != "" || len(runs) != 1 || runs[0].Name != "triage-1" || runs[0].Status != gatewayapi.WorkflowRunStatusSucceeded {
+	event, runs := next()
+	if event != "" || len(runs) != 1 || runs[0].Name != "triage-1" || runs[0].Status != gatewayapi.WorkflowRunStatusSucceeded {
 		t.Fatalf("second event = %q %+v, want triage-1 Succeeded", event, runs)
 	}
 	if n := reads.Load(); n != 0 {

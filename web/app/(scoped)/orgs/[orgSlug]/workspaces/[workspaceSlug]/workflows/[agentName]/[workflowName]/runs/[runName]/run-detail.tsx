@@ -30,6 +30,7 @@ import { Status, statuses } from "@/components/status"
 import { UserAvatar } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetContent, SheetHeader, SheetTitle } from "@/components/ui/sheet"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import type {
   Error,
@@ -47,10 +48,14 @@ import { triggerIcons } from "../runs-table"
 import { RunFiles, StepFiles, StepLog, StepTranscript, type FileRun } from "./run-files"
 import { KindIcon, StageSpine, stageStatus, useSettled, type CancelBatchAction } from "./run-steps"
 
-const RunGraph = dynamic(() => import("./run-graph"), {
-  ssr: false,
-  loading: () => <p className="p-6 text-sm text-muted-foreground">Loading graph…</p>,
-})
+const graphLoading = <p className="p-6 text-sm text-muted-foreground">Loading graph…</p>
+
+const RunGraph = dynamic(() => import("./run-graph"), { ssr: false, loading: () => graphLoading })
+
+const headerFrame = "flex flex-col gap-2 border-b px-4 py-3 md:px-6"
+const titleRow = "flex flex-wrap items-center gap-x-3 gap-y-2"
+const factList =
+  "flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted-foreground [&_dd]:text-foreground [&>div]:flex [&>div]:min-w-0 [&>div]:items-center [&>div]:gap-1.5"
 
 type RunDetailProps = {
   workspacePath: string
@@ -148,7 +153,7 @@ export function RunDetail({
         files={<RunFiles run={files} view={view} />}
       />
       <div className="flex min-h-0 flex-1">
-        <main className={cn("flex min-w-0 flex-1 flex-col", covered && "hidden")}>
+        <div className={cn("flex min-w-0 flex-1 flex-col", covered && "hidden")}>
           <Tabs
             value={graph ? "graph" : "steps"}
             onValueChange={(value) =>
@@ -191,7 +196,7 @@ export function RunDetail({
               />
             </div>
           )}
-        </main>
+        </div>
         <Inspector
           mobile={mobile}
           expanded={covered}
@@ -245,8 +250,8 @@ function RunHeader({
   const finished = !active(run)
 
   return (
-    <header className="flex flex-col gap-2 border-b px-4 py-3 md:px-6">
-      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+    <header className={headerFrame}>
+      <div className={titleRow}>
         <h2 className="min-w-0 truncate font-mono text-base font-semibold">{run.name}</h2>
         <span className="inline-flex items-center gap-1.5 text-sm">
           <Status {...statuses.run[run.status]} className="text-sm" />
@@ -291,7 +296,7 @@ function RunHeader({
           )}
         </div>
       </div>
-      <dl className="flex flex-wrap gap-x-5 gap-y-1 text-xs text-muted-foreground [&_dd]:text-foreground [&>div]:flex [&>div]:min-w-0 [&>div]:items-center [&>div]:gap-1.5">
+      <dl className={factList}>
         <div>
           <dt>Trigger</dt>
           <dd className="flex min-w-0 items-center gap-1">
@@ -375,6 +380,57 @@ function RunHeader({
         </p>
       ) : null}
     </header>
+  )
+}
+
+/** RunDetailSkeleton holds the run header's rows, view tabs and the selected view's body. */
+export function RunDetailSkeleton({ graph }: { graph: boolean }) {
+  return (
+    <div role="status" aria-label="Loading run" className="flex min-h-0 flex-1 flex-col border-t">
+      <div className={headerFrame}>
+        <div className={titleRow}>
+          <Skeleton className="my-1 h-4 w-44" />
+          <Skeleton className="h-4 w-24" />
+          <Skeleton className="ml-auto h-7 w-20 rounded-md" />
+        </div>
+        <dl className={factList}>
+          {(
+            [
+              ["Trigger", "w-16"],
+              ["Started", "w-28"],
+              ["Elapsed", "w-6"],
+              ["Stages", "w-20"],
+              ["Timeout", "w-8"],
+            ] as const
+          ).map(([label, width]) => (
+            <div key={label}>
+              <dt>{label}</dt>
+              <dd>
+                <Skeleton className={cn("h-3", width)} />
+              </dd>
+            </div>
+          ))}
+        </dl>
+        <Skeleton className="h-4 w-48" />
+        <Skeleton className="my-0.5 h-4 w-64 max-w-full" />
+      </div>
+      <div className="flex h-9 shrink-0 items-center gap-6 border-b px-4 md:px-6">
+        <Skeleton className="h-4 w-10" />
+        <Skeleton className="h-4 w-10" />
+      </div>
+      {graph ? (
+        graphLoading
+      ) : (
+        <div className="flex flex-col px-2 py-3 md:px-4">
+          {Array.from({ length: 5 }, (_, index) => (
+            <div key={index} className="flex h-10 items-center gap-3 pl-2.5">
+              <Skeleton className="h-4 w-24 sm:w-28" />
+              <Skeleton className="h-4 w-40 max-w-1/3" />
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
   )
 }
 

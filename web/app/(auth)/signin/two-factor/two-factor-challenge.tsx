@@ -1,7 +1,6 @@
 "use client"
 
 import { LoadingButton } from "@/components/interior/loading-button"
-import Image from "next/image"
 import * as React from "react"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { TWO_FACTOR_ERROR_CODES } from "better-auth/plugins/two-factor"
@@ -126,127 +125,118 @@ export function TwoFactorChallenge({ returnTo, oauth }: TwoFactorChallengeProps)
   }
 
   return (
-    <div className="mx-auto flex w-full max-w-sm flex-col gap-8 pt-10">
-      <div className="flex items-center justify-center gap-3">
-        <Image
-          src="/agentz-logo.svg"
-          alt="AgentZ logo"
-          width={46}
-          height={40}
-          className="h-10 w-auto"
-        />
-        <span className="text-3xl font-semibold tracking-tight text-foreground">AgentZ</span>
+    <div className="flex flex-col gap-7">
+      <div className="flex flex-col gap-2">
+        <h1 className="text-3xl font-semibold tracking-tight">Verify it&apos;s you</h1>
+        <p className="text-sm text-pretty text-muted-foreground">
+          Enter an authenticator or backup code.
+        </p>
       </div>
+      <form
+        className="flex flex-col gap-5"
+        method="post"
+        onSubmit={form.handleSubmit(submit)}
+        aria-busy={locked}
+        noValidate
+      >
+        <SegmentedControl<ChallengeMode>
+          label="Verification method"
+          className="h-9 w-full"
+          value={mode}
+          disabled={locked}
+          onValueChange={(next) => {
+            setMode(next)
+            form.resetField("code")
+            form.clearErrors("code")
+          }}
+          options={[
+            { value: "totp", label: "Authenticator code" },
+            { value: "backup", label: "Backup code" },
+          ]}
+        />
 
-      <section className="flex flex-col gap-5">
-        <form
-          className="flex flex-col gap-5"
-          method="post"
-          onSubmit={form.handleSubmit(submit)}
-          aria-busy={locked}
-          noValidate
-        >
-          <SegmentedControl<ChallengeMode>
-            label="Verification method"
-            className="h-9 w-full"
-            value={mode}
-            disabled={locked}
-            onValueChange={(next) => {
-              setMode(next)
-              form.resetField("code")
-              form.clearErrors("code")
-            }}
-            options={[
-              { value: "totp", label: "Authenticator code" },
-              { value: "backup", label: "Backup code" },
-            ]}
-          />
-
-          <FieldGroup>
-            <Field data-invalid={!!form.formState.errors.code}>
-              <FieldLabel htmlFor="two-factor-signin-code" required>
-                {mode === "totp" ? "6-digit code" : "Backup code"}
-              </FieldLabel>
-              {mode === "totp" ? (
-                <Controller
-                  name="code"
-                  control={form.control}
-                  render={({ field, fieldState }) => (
-                    <OtpInput
-                      {...field}
-                      id="two-factor-signin-code"
-                      disabled={locked}
-                      aria-invalid={fieldState.invalid}
-                      aria-required="true"
-                      aria-describedby="two-factor-signin-code-error"
-                    />
-                  )}
-                />
-              ) : (
-                <Input
-                  id="two-factor-signin-code"
-                  autoComplete="off"
-                  placeholder="Enter a backup code"
-                  disabled={locked}
-                  aria-invalid={!!form.formState.errors.code}
-                  aria-required="true"
-                  {...form.register("code")}
-                  aria-describedby="two-factor-signin-code-error"
-                />
-              )}
-              {form.formState.errors.code ? (
-                <FieldError id="two-factor-signin-code-error">
-                  {form.formState.errors.code.message}
-                </FieldError>
-              ) : null}
-            </Field>
-
-            <Field orientation="horizontal">
+        <FieldGroup>
+          <Field data-invalid={!!form.formState.errors.code}>
+            <FieldLabel htmlFor="two-factor-signin-code" required>
+              {mode === "totp" ? "6-digit code" : "Backup code"}
+            </FieldLabel>
+            {mode === "totp" ? (
               <Controller
-                name="trustDevice"
+                name="code"
                 control={form.control}
-                render={({ field }) => (
-                  <>
-                    <Checkbox
-                      id="trust-device"
-                      checked={field.value}
-                      disabled={locked}
-                      onCheckedChange={(checked) => {
-                        field.onChange(checked === true)
-                      }}
-                    />
-                    <FieldContent>
-                      <FieldLabel htmlFor="trust-device">
-                        Remember this device for 30 days
-                      </FieldLabel>
-                    </FieldContent>
-                  </>
+                render={({ field, fieldState }) => (
+                  <OtpInput
+                    {...field}
+                    id="two-factor-signin-code"
+                    disabled={locked}
+                    aria-invalid={fieldState.invalid}
+                    aria-required="true"
+                    aria-describedby="two-factor-signin-code-error"
+                  />
                 )}
               />
-            </Field>
-          </FieldGroup>
+            ) : (
+              <Input
+                id="two-factor-signin-code"
+                autoComplete="off"
+                placeholder="Enter a backup code"
+                disabled={locked}
+                aria-invalid={!!form.formState.errors.code}
+                aria-required="true"
+                {...form.register("code")}
+                aria-describedby="two-factor-signin-code-error"
+              />
+            )}
+            {form.formState.errors.code ? (
+              <FieldError id="two-factor-signin-code-error">
+                {form.formState.errors.code.message}
+              </FieldError>
+            ) : null}
+          </Field>
 
-          <div className="flex flex-col gap-3">
-            <LoadingButton pending={pending} type="submit" size="lg" disabled={locked}>
-              Continue
-              <ArrowRight data-icon="inline-end" />
-            </LoadingButton>
-            <Button
-              type="button"
-              variant="ghost"
-              disabled={locked}
-              onClick={() => {
-                setRedirecting(true)
-                window.location.replace(
-                  oauth ? `/signin${window.location.search}` : signInURL({ returnTo })
-                )
-              }}
-            >
-              Back
-            </Button>
-          </div>
-        </form>
-      </section>
+          <Field orientation="horizontal">
+            <Controller
+              name="trustDevice"
+              control={form.control}
+              render={({ field }) => (
+                <>
+                  <Checkbox
+                    id="trust-device"
+                    checked={field.value}
+                    disabled={locked}
+                    onCheckedChange={(checked) => {
+                      field.onChange(checked === true)
+                    }}
+                  />
+                  <FieldContent>
+                    <FieldLabel htmlFor="trust-device">Remember this device for 30 days</FieldLabel>
+                  </FieldContent>
+                </>
+              )}
+            />
+          </Field>
+        </FieldGroup>
+
+        <div className="flex flex-col gap-3">
+          <LoadingButton pending={pending} type="submit" size="lg" disabled={locked}>
+            Continue
+            <ArrowRight data-icon="inline-end" />
+          </LoadingButton>
+          <Button
+            type="button"
+            variant="ghost"
+            disabled={locked}
+            onClick={() => {
+              setRedirecting(true)
+              window.location.replace(
+                oauth ? `/signin${window.location.search}` : signInURL({ returnTo })
+              )
+            }}
+          >
+            Back
+          </Button>
+        </div>
+      </form>
     </div>
   )
 }

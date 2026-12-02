@@ -1,7 +1,7 @@
 "use client"
 
-import { useEffect, useState, useTransition, type ReactNode } from "react"
-import { useRouter, useSelectedLayoutSegments } from "next/navigation"
+import { useEffect, useState, useTransition } from "react"
+import { useRouter } from "next/navigation"
 import { createColumnHelper, useTable } from "@tanstack/react-table"
 import {
   Eye,
@@ -14,12 +14,7 @@ import {
   CircleAlert,
 } from "lucide-react"
 import { toast } from "sonner"
-import {
-  listGuardrailConnections,
-  type GuardrailConnection,
-  type GuardrailPolicy,
-} from "@/lib/gateway/client"
-import { LoadingButton } from "@/components/interior/loading-button"
+import type { GuardrailConnection, GuardrailPolicy } from "@/lib/gateway/client"
 import { PolicyEditor } from "./policy-editor"
 import {
   deleteGuardrailConnectionAction,
@@ -58,83 +53,21 @@ import { GuardrailProviderIcon, guardrailProviderLabels } from "./provider-share
 const policyColumn = createColumnHelper<AdminTableFeatures, GuardrailPolicy>()
 const connectionColumn = createColumnHelper<AdminTableFeatures, GuardrailConnection>()
 
-type NewGuardrailPolicyButtonProps = {
-  scope: GuardrailActionScope
-  canReadConnections: boolean
-  canCreateConnection: boolean
-}
-
-export function NewGuardrailPolicyButton(props: NewGuardrailPolicyButtonProps) {
-  const { scope, canReadConnections, canCreateConnection } = props
-
-  const [connections, setConnections] = useState<GuardrailConnection[]>()
-  const [pending, startTransition] = useTransition()
-
-  return (
-    <>
-      <LoadingButton
-        pending={pending}
-        type="button"
-        onClick={() =>
-          startTransition(async () => {
-            try {
-              const result = canReadConnections
-                ? await listGuardrailConnections({
-                    headers: scope.workspaceId
-                      ? { "X-AgentZ-Workspace-ID": scope.workspaceId }
-                      : undefined,
-                    throwOnError: true,
-                  })
-                : undefined
-              setConnections(result?.data.items ?? [])
-            } catch {
-              toast.error("Could not load guardrail providers")
-            }
-          })
-        }
-      >
-        <Plus />
-        New policy
-      </LoadingButton>
-      {connections ? (
-        <PolicyEditor
-          canCreateConnection={canCreateConnection}
-          connections={connections}
-          scope={scope}
-          onCancel={() => setConnections(undefined)}
-          onSaved={() => setConnections(undefined)}
-        />
-      ) : null}
-    </>
-  )
-}
-
-export function NewGuardrailConnectionButton({ scope }: { scope: GuardrailActionScope }) {
-  const [open, setOpen] = useState(false)
-  return (
-    <>
-      <Button onClick={() => setOpen(true)} type="button">
-        <Plus />
-        New provider
-      </Button>
-      {open ? <ConnectionSheet scope={scope} onClose={() => setOpen(false)} /> : null}
-    </>
-  )
-}
-
 type GuardrailPolicyListProps = {
   canCreate: boolean
   canCreateConnection: boolean
-  connections: GuardrailConnection[]
-  policies: GuardrailPolicy[]
+  page?: { connections: GuardrailConnection[]; policies: GuardrailPolicy[] }
   scope: GuardrailActionScope
 }
 
+/** Without a page, the grid holds its loading layout. */
 export function GuardrailPolicyList(props: GuardrailPolicyListProps) {
   "use no memo"
-  const { canCreate, canCreateConnection, connections, policies, scope } = props
+  const { canCreate, canCreateConnection, page, scope } = props
+  const connections = page?.connections ?? []
+  const policies = page?.policies ?? []
 
-  const [editing, setEditing] = useState<GuardrailPolicy>()
+  const [editor, setEditor] = useState<{ policy?: GuardrailPolicy }>()
   const [deleting, setDeleting] = useState<GuardrailPolicy>()
   const table = useTable({
     data: policies,
@@ -206,7 +139,7 @@ export function GuardrailPolicyList(props: GuardrailPolicyListProps) {
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuGroup>
-                  <DropdownMenuItem onSelect={() => setEditing(row.original)}>
+                  <DropdownMenuItem onSelect={() => setEditor({ policy: row.original })}>
                     {row.original.canModify ? <Pencil /> : <Eye />}
                     {row.original.canModify ? "Edit" : "View"}
                   </DropdownMenuItem>
@@ -229,6 +162,14 @@ export function GuardrailPolicyList(props: GuardrailPolicyListProps) {
   })
   return (
     <>
+      {canCreate ? (
+        <div className="flex justify-end px-4 md:px-6">
+          <Button disabled={!page} onClick={() => setEditor({})} type="button">
+            <Plus />
+            New policy
+          </Button>
+        </div>
+      ) : null}
       <AdminDataGrid
         ariaLabel="Guardrail policies"
         emptyState={
@@ -244,19 +185,20 @@ export function GuardrailPolicyList(props: GuardrailPolicyListProps) {
           status: { minWidth: 128, width: 128 },
           actions: { minWidth: 64, width: 64, align: "end" },
         }}
-        onRowActivate={setEditing}
+        loading={!page}
+        onRowActivate={(policy) => setEditor({ policy })}
         rowAriaLabel={(policy) => `View ${policy.displayName}`}
         rows={policies}
         table={table}
       />
-      {editing ? (
+      {editor ? (
         <PolicyEditor
           canCreateConnection={canCreateConnection}
           connections={connections}
-          policy={editing}
+          policy={editor.policy}
           scope={scope}
-          onCancel={() => setEditing(undefined)}
-          onSaved={() => setEditing(undefined)}
+          onCancel={() => setEditor(undefined)}
+          onSaved={() => setEditor(undefined)}
         />
       ) : null}
       {deleting ? (
@@ -274,18 +216,20 @@ export function GuardrailPolicyList(props: GuardrailPolicyListProps) {
 
 type GuardrailConnectionListProps = {
   canCreate: boolean
-  connections: GuardrailConnection[]
+  connections?: GuardrailConnection[]
   scope: GuardrailActionScope
 }
 
+/** Without connections, the grid holds its loading layout. */
 export function GuardrailConnectionList(props: GuardrailConnectionListProps) {
   "use no memo"
   const { canCreate, connections, scope } = props
+  const rows = connections ?? []
 
-  const [editing, setEditing] = useState<GuardrailConnection>()
+  const [editor, setEditor] = useState<{ connection?: GuardrailConnection }>()
   const [deleting, setDeleting] = useState<GuardrailConnection>()
   const table = useTable({
-    data: connections,
+    data: rows,
     features: adminTableFeatures,
     columns: connectionColumn.columns([
       connectionColumn.accessor("displayName", {
@@ -343,7 +287,7 @@ export function GuardrailConnectionList(props: GuardrailConnectionListProps) {
               </DropdownMenuTrigger>
               <DropdownMenuContent align="end">
                 <DropdownMenuGroup>
-                  <DropdownMenuItem onSelect={() => setEditing(row.original)}>
+                  <DropdownMenuItem onSelect={() => setEditor({ connection: row.original })}>
                     {row.original.canModify ? <Pencil /> : <Eye />}
                     {row.original.canModify ? "Edit" : "View"}
                   </DropdownMenuItem>
@@ -366,6 +310,14 @@ export function GuardrailConnectionList(props: GuardrailConnectionListProps) {
   })
   return (
     <>
+      {canCreate ? (
+        <div className="flex justify-end px-4 md:px-6">
+          <Button disabled={!connections} onClick={() => setEditor({})} type="button">
+            <Plus />
+            New provider
+          </Button>
+        </div>
+      ) : null}
       <AdminDataGrid
         ariaLabel="Guardrail providers"
         emptyState={
@@ -381,13 +333,18 @@ export function GuardrailConnectionList(props: GuardrailConnectionListProps) {
           status: { minWidth: 128, width: 128 },
           actions: { minWidth: 64, width: 64, align: "end" },
         }}
-        onRowActivate={setEditing}
+        loading={!connections}
+        onRowActivate={(connection) => setEditor({ connection })}
         rowAriaLabel={(connection) => `View ${connection.displayName}`}
-        rows={connections}
+        rows={rows}
         table={table}
       />
-      {editing ? (
-        <ConnectionSheet connection={editing} scope={scope} onClose={() => setEditing(undefined)} />
+      {editor ? (
+        <ConnectionSheet
+          connection={editor.connection}
+          scope={scope}
+          onClose={() => setEditor(undefined)}
+        />
       ) : null}
       {deleting ? (
         <DeleteGuardrail
@@ -483,21 +440,4 @@ export function GuardrailRolloutRefresh({ pending }: { pending: boolean }) {
       Applying configuration. Status updates automatically.
     </p>
   ) : null
-}
-
-// Only the actions follow the child route; the header stays in the parent layout.
-type GuardrailHeaderActionsProps = {
-  connectionAction: ReactNode
-  defaultSection: string
-  policyAction: ReactNode
-}
-
-export function GuardrailHeaderActions(props: GuardrailHeaderActionsProps) {
-  const { connectionAction, defaultSection, policyAction } = props
-
-  const segments = useSelectedLayoutSegments()
-  const view = segments[0] ?? defaultSection
-  if (view === "providers") return connectionAction
-  if (view === "policies") return policyAction
-  return null
 }

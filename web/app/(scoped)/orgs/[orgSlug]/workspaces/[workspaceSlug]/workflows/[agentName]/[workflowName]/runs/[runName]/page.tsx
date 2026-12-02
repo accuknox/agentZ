@@ -3,7 +3,6 @@ import { RememberRoute, missingRoute } from "@/data/route-memory"
 import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import { Suspense } from "react"
-import { Skeleton } from "@/components/ui/skeleton"
 import { listWebhookAPIKeyDisplaysCachedQuery } from "@/data/api-key.queries"
 import { cancelStepBatchAction, cancelWorkflowRunAction } from "@/data/workflow-run.actions"
 import {
@@ -12,7 +11,7 @@ import {
   getWorkflowRunDefinitionCachedQuery,
 } from "@/data/workflow-run.queries"
 import { getWorkspaceScope } from "@/data/workspaces"
-import { RunDetail } from "./run-detail"
+import { RunDetail, RunDetailSkeleton } from "./run-detail"
 
 export const metadata: Metadata = { title: "Run" }
 
@@ -21,7 +20,16 @@ type Props =
 
 export default function WorkflowRunPage(props: Props) {
   return (
-    <Suspense fallback={<RunSkeleton />}>
+    <Suspense fallback={<RunDetailSkeleton graph={false} />}>
+      <SelectedView {...props} />
+    </Suspense>
+  )
+}
+
+async function SelectedView(props: Props) {
+  const { view } = await props.searchParams
+  return (
+    <Suspense fallback={<RunDetailSkeleton graph={view === "graph"} />}>
       <Run {...props} />
     </Suspense>
   )
@@ -73,17 +81,5 @@ async function Run({ params }: Props) {
         )}
       />
     </>
-  )
-}
-
-function RunSkeleton() {
-  return (
-    <div className="flex flex-col gap-3 border-t px-4 py-4 md:px-6">
-      <Skeleton className="h-6 w-72" />
-      <Skeleton className="h-4 w-96 max-w-full" />
-      {Array.from({ length: 4 }, (_, index) => (
-        <Skeleton key={index} className="h-9 w-full" />
-      ))}
-    </div>
   )
 }

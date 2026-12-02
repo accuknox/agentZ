@@ -106,7 +106,8 @@ func TestRetriedMCPConnectionCreateKeepsCredentials(t *testing.T) {
 		t.Fatalf("retried create returned %d, want 409", code)
 	}
 	conn := &agentzv1alpha1.MCPConnection{}
-	if err := svc.k8sClient.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testOrgNamespace, Name: "tracker"}, conn); err != nil {
+	err = svc.k8sClient.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testOrgNamespace, Name: "tracker"}, conn)
+	if err != nil {
 		t.Fatal(err)
 	}
 	stored := store.secrets[conn.Spec.Auth.Bearer.SecretRef.Path]

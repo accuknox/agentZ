@@ -94,13 +94,10 @@ func (h *harness) argoAndKueue(key client.ObjectKey) {
 	}
 }
 
-func (h *harness) batches() *BatchReconciler {
-	return &BatchReconciler{Client: h.r.Client, APIReader: h.r.Client}
-}
-
 func (h *harness) reconcileBatch(key client.ObjectKey) (ctrl.Result, *wfv1.Workflow) {
 	h.t.Helper()
-	result, err := h.batches().Reconcile(h.t.Context(), ctrl.Request{NamespacedName: key})
+	batches := &BatchReconciler{Client: h.r.Client, APIReader: h.r.Client}
+	result, err := batches.Reconcile(h.t.Context(), ctrl.Request{NamespacedName: key})
 	if err != nil {
 		h.t.Fatal(err)
 	}

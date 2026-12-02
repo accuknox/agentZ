@@ -1,6 +1,6 @@
 import type { Metadata } from "next"
-import { Suspense } from "react"
-import { AdministrationLoadingState, AdministrationPageHeader } from "@/components/administration"
+import { cache, Suspense } from "react"
+import { AdministrationPageHeader } from "@/components/administration"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { listAgentsCachedQuery } from "@/data/agent.queries"
 import { createAPIKeyFormAction, deleteUserAPIKeyFormAction } from "@/data/api-key.actions"
@@ -15,49 +15,44 @@ import { Info } from "lucide-react"
 
 export const metadata: Metadata = { title: "API keys" }
 
-export default function APIKeysPage(props: PageProps<"/settings/api-keys">) {
+export default function APIKeysPage({ searchParams }: PageProps<"/settings/api-keys">) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
-      <APIKeysContent {...props} />
-    </Suspense>
-  )
-}
-
-async function APIKeysContent({ searchParams }: PageProps<"/settings/api-keys">) {
-  const { create } = await searchParams
-  const context = await getAPIKeyContext()
-  const selected = context.workspaces.find((workspace) => workspace.id === create)
-
-  return (
-    <main className="flex min-w-0 flex-1 flex-col gap-6 p-0">
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader
-        actions={<APIKeyWorkspaceMenu workspaces={context.workspaces} />}
+        actions={
+          <Suspense fallback={<APIKeyWorkspaceMenu workspaces={[]} />}>
+            <NewAPIKey searchParams={searchParams} />
+          </Suspense>
+        }
         title="API keys"
       />
-      {!context.workspaces.length ? (
-        <Alert variant="info" className="px-4 md:px-6">
-          <Info aria-hidden="true" />
-          <AlertTitle>No eligible Workspaces</AlertTitle>
-          <AlertDescription>
-            To create an API key, choose a ready Workspace that has at least one Agent.
-          </AlertDescription>
-        </Alert>
-      ) : null}
-      {selected ? <CreateDialog workspace={selected} /> : null}
-      <Suspense fallback={<TableSkeleton />}>
+      <Suspense>
+        <Eligibility />
+      </Suspense>
+      <Suspense
+        fallback={
+          <APIKeysTable
+            canDelete
+            deleteAPIKeyAction={deleteUserAPIKeyFormAction}
+            keys={[]}
+            loading
+          />
+        }
+      >
         <PersonalAPIKeys />
       </Suspense>
-    </main>
+    </div>
   )
 }
 
-async function getAPIKeyContext() {
+const eligibleWorkspaces = cache(async () => {
   const session = await getOrganizationSession()
-  const activeId = session?.activeOrganizationId
-  const organization = session?.organizations.find((item) => item.id === activeId)
-  if (!organization) return { workspaces: [] }
+  const organization = session?.organizations.find(
+    (item) => item.id === session.activeOrganizationId
+  )
+  if (!organization) return []
   const result = await getWorkspaceDirectory(organization.slug)
-  if (!result.directory) return { workspaces: [] }
+  if (!result.directory) return []
   const ready = result.directory.workspaces.filter((workspace) => workspace.state === "ready")
   const eligible = await Promise.all(
     ready.map(async (workspace) => ({
@@ -65,11 +60,37 @@ async function getAPIKeyContext() {
       agents: await listAgentsCachedQuery(undefined, workspace.id),
     }))
   )
-  return {
-    workspaces: eligible
-      .filter(({ agents }) => !agents.error && agents.agents.length > 0)
-      .map(({ workspace }) => workspace),
-  }
+  return eligible
+    .filter(({ agents }) => !agents.error && agents.agents.length > 0)
+    .map(({ workspace }) => workspace)
+})
+
+async function NewAPIKey({ searchParams }: Pick<PageProps<"/settings/api-keys">, "searchParams">) {
+  const [{ create }, workspaces] = await Promise.all([searchParams, eligibleWorkspaces()])
+  const selected = workspaces.find((workspace) => workspace.id === create)
+
+  return (
+    <>
+      <APIKeyWorkspaceMenu workspaces={workspaces} />
+      {selected ? <CreateDialog workspace={selected} /> : null}
+    </>
+  )
+}
+
+async function Eligibility() {
+  if ((await eligibleWorkspaces()).length) return null
+
+  return (
+    <div className="px-4 md:px-6">
+      <Alert variant="info">
+        <Info aria-hidden="true" />
+        <AlertTitle>No eligible Workspaces</AlertTitle>
+        <AlertDescription>
+          To create an API key, choose a ready Workspace that has at least one Agent.
+        </AlertDescription>
+      </Alert>
+    </div>
+  )
 }
 
 async function CreateDialog({ workspace }: { workspace: { id: string; name: string } }) {
@@ -95,14 +116,4 @@ async function CreateDialog({ workspace }: { workspace: { id: string; name: stri
 async function PersonalAPIKeys() {
   const keys = await listUserAPIKeysCachedQuery()
   return <APIKeysTable canDelete deleteAPIKeyAction={deleteUserAPIKeyFormAction} keys={keys} />
-}
-
-function TableSkeleton() {
-  return (
-    <div className="flex flex-col gap-3 px-4 md:px-6">
-      <div className="h-10 rounded-md bg-muted/20" />
-      <div className="h-10 rounded-md bg-muted/20" />
-      <div className="h-10 rounded-md bg-muted/20" />
-    </div>
-  )
 }

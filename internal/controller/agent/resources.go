@@ -385,10 +385,9 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 	)
 
 	caVolume, caMount := r.sinjectorCA()
-	volumes = append(volumes, caVolume)
-	volumeMounts = append(volumeMounts, caMount)
 	volumes = append(
 		volumes,
+		caVolume,
 		corev1.Volume{
 			Name: gatewayTokenVolume,
 			VolumeSource: corev1.VolumeSource{
@@ -403,9 +402,6 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 				},
 			},
 		},
-	)
-	volumes = append(
-		volumes,
 		corev1.Volume{
 			Name: opencodeServiceVolume,
 			VolumeSource: corev1.VolumeSource{
@@ -419,6 +415,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 	)
 	volumeMounts = append(
 		volumeMounts,
+		caMount,
 		corev1.VolumeMount{
 			Name:      gatewayTokenVolume,
 			MountPath: gatewayTokenMountPath,

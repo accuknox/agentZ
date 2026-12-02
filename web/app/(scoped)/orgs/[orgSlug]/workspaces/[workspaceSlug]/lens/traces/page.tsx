@@ -2,22 +2,26 @@ import { RememberRoute } from "@/data/route-memory"
 import type { Metadata } from "next"
 import { Suspense } from "react"
 import * as z from "zod"
-import { AdministrationPageHeader } from "@/components/administration"
+import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { EventsChart } from "@/components/events-chart"
 import { EventsChartSkeleton } from "@/components/events-chart-skeleton"
-import { Skeleton } from "@/components/ui/skeleton"
 import { resolvePageSelection, type ResolvedPageSelection } from "@/data/page-selection"
 import { RememberPageSelection } from "@/components/page-selection"
 import { findTraceAction, getTraceChartAction, listTracesAction } from "@/data/lens.actions"
-import { LensFilters } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/lens-filters"
+import {
+  LensFilters,
+  LensFiltersSkeleton,
+} from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/lens-filters"
 import {
   lensDateRange,
   type LensDateRange,
 } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/search-params"
-import { TracesSkeleton } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/traces/traces-skeleton"
-import { TracesTable } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/traces/traces-table"
+import {
+  TracesTable,
+  TracesTableSkeleton,
+} from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/traces/traces-table"
 import { searchParamStringSchema, type SearchParamStringInput } from "@/lib/search-params"
-import type { TraceSubject } from "@/data/types"
+import type { LensSubject, TraceSubject } from "@/data/types"
 import { getWorkspaceScope } from "@/data/workspaces"
 import { zTraceId, zSpanId } from "@/lib/gateway/client/zod.gen"
 import { AgentUnavailable, RequestError } from "@/components/request-error"
@@ -96,18 +100,10 @@ export default async function TracesPage({
   )
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col gap-6 p-0">
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader title="Traces" />
-      <div className="flex min-w-0 flex-1 flex-col gap-0">
-        <Suspense
-          fallback={
-            <div className="flex flex-col gap-2 border-b px-4 py-2 sm:flex-row sm:px-6">
-              <Skeleton className="h-8 w-full sm:w-64" />
-              <Skeleton className="h-8 w-full sm:w-72" />
-              <Skeleton className="h-8 w-full sm:w-72" />
-            </div>
-          }
-        >
+      <div className="flex min-w-0 flex-1 flex-col">
+        <Suspense fallback={<LensFiltersSkeleton secondary />}>
           <Filters searchParams={resolved} scope={scope} />
         </Suspense>
         <Suspense key={`chart:${contentKey}`} fallback={<EventsChartSkeleton />}>
@@ -120,7 +116,7 @@ export default async function TracesPage({
           <Traces searchParams={resolved} workspaceId={workspaceId} scope={scope} />
         </Suspense>
       </div>
-    </main>
+    </div>
   )
 }
 
@@ -238,11 +234,19 @@ async function Traces({
 
   const subject = selectedTraceSubject(scope)
   if (!subject) {
-    const message =
-      scope.subject?.kind === "agent"
-        ? "No trace sessions for this agent"
-        : "No accessible agents or apps"
-    return <EmptyState message={message} />
+    return scope.subject?.kind === "agent" ? (
+      <AdministrationState
+        description="Traces appear once this agent has a conversation."
+        kind="empty"
+        title="No conversations"
+      />
+    ) : (
+      <AdministrationState
+        description="Traces appear for agents and apps you can access in this workspace."
+        kind="empty"
+        title="No agents or apps"
+      />
+    )
   }
 
   if (params.traceID) {
@@ -330,11 +334,14 @@ function parseLimitParam(value?: string) {
   return Number.isInteger(limit) && limit >= 1 && limit <= 100 ? limit : defaultTraceLimit
 }
 
-function EmptyState({ message }: { message: string }) {
+async function TracesSkeleton({ subject }: { subject: Promise<LensSubject | undefined> }) {
+  const selected = await subject
   return (
-    <div className="flex h-48 items-center justify-center text-sm text-muted-foreground">
-      {message}
-    </div>
+    <TracesTableSkeleton
+      copilotStudio={
+        selected?.kind === "external-agent" && selected.providerKind === "microsoft-copilot-studio"
+      }
+    />
   )
 }
 

@@ -1,7 +1,6 @@
 "use client"
 
 import { useEffect, useMemo, useRef, useState, type ReactNode } from "react"
-import type { Route } from "next"
 import Link from "next/link"
 import { useParams } from "next/navigation"
 import { useInfiniteQuery, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -547,7 +546,7 @@ function RunSummary({
         </>
       ) : null}
       <Link
-        href={`${href}${selection.size ? `?${selection}` : ""}` as Route}
+        href={{ pathname: href, search: selection.toString() }}
         className="ms-1 font-medium text-foreground underline-offset-4 hover:underline"
       >
         Open run →

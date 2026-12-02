@@ -37,14 +37,14 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 
 const layout = {
   select: { minWidth: 48, width: 48 },
-  name: { minWidth: 288, contentMaxWidth: 384 },
-  version: { minWidth: 96, width: 96 },
-  file_count: { minWidth: 96, width: 96 },
-  size_bytes: { minWidth: 112, width: 112 },
-  agents: { minWidth: 208, contentMaxWidth: 288 },
+  name: { minWidth: 224, contentMaxWidth: 384 },
+  version: { minWidth: 96, width: 96, hiddenBelow: "@xl" },
+  file_count: { minWidth: 96, width: 96, hiddenBelow: "@2xl" },
+  size_bytes: { minWidth: 112, width: 112, hiddenBelow: "@4xl" },
+  agents: { minWidth: 208, contentMaxWidth: 288, hiddenBelow: "@5xl" },
   created_by: { minWidth: 112, width: 112, hiddenBelow: "@7xl" },
   last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "@7xl" },
-  modified_at: { minWidth: 144, width: 176 },
+  modified_at: { minWidth: 144, width: 176, hiddenBelow: "@lg" },
   actions: { minWidth: 64, width: 64 },
 } satisfies Record<string, AdminColumnLayout>
 
@@ -159,10 +159,6 @@ export function SkillTable({
 
   const emptyState = disabled ? (
     <AgentGettingReady className="flex justify-center py-8 text-sm text-muted-foreground" />
-  ) : loading ? (
-    <p aria-busy="true" className="py-8 text-center text-muted-foreground">
-      Loading skills...
-    </p>
   ) : error ? (
     <Alert variant="destructive" className="py-8">
       <CircleAlert aria-hidden="true" />
@@ -177,6 +173,7 @@ export function SkillTable({
       ariaLabel="Skills"
       emptyState={emptyState}
       layout={layout}
+      loading={loading}
       pagination={
         <TablePagination
           canGoNext={!disabled && hasNextPage}

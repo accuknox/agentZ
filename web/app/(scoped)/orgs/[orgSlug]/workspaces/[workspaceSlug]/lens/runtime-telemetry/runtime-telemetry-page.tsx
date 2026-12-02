@@ -1,10 +1,9 @@
 import { RememberRoute } from "@/data/route-memory"
 import { RequestError } from "@/components/request-error"
 import { Suspense } from "react"
-import RuntimeTelemetryLoading from "./loading"
 import { EventsChart } from "@/components/events-chart"
 import { EventsChartSkeleton } from "@/components/events-chart-skeleton"
-import { Skeleton } from "@/components/ui/skeleton"
+import { AdministrationState } from "@/components/administration"
 import * as z from "zod"
 import { resolvePageSelection, type ResolvedPageSelection } from "@/data/page-selection"
 import { RememberPageSelection } from "@/components/page-selection"
@@ -14,12 +13,14 @@ import type {
   NetworkTelemetryActionResponse,
   ProcessTelemetryActionResponse,
 } from "@/data/types"
-import { LensFilters } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/lens-filters"
+import {
+  LensFilters,
+  LensFiltersSkeleton,
+} from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/lens-filters"
 import {
   lensDateRange,
   type LensDateRange,
 } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/search-params"
-import { TelemetryTableSkeleton } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/runtime-telemetry/telemetry-table-skeleton"
 import { searchParamStringSchema } from "@/lib/search-params"
 import { getWorkspaceScope } from "@/data/workspaces"
 
@@ -42,7 +43,6 @@ type TelemetryPageResponse<TData extends TelemetryPageData> =
   { data: TData; error: undefined } | { data: undefined; error: Error }
 
 export type TelemetryPageConfig<TData extends TelemetryPageData> = {
-  headers: string[]
   loadAction: (args: {
     agent_name: string
     event_time_after: string
@@ -50,7 +50,8 @@ export type TelemetryPageConfig<TData extends TelemetryPageData> = {
     page_token?: string
     workspace_id: string
   }) => Promise<TelemetryPageResponse<TData>>
-  renderTable: (data: TData) => React.ReactNode
+  /** Renders the loading grid without data. */
+  renderTable: (data?: TData) => React.ReactNode
   value: "process" | "file" | "network"
 }
 
@@ -60,7 +61,15 @@ export function RuntimeTelemetryPage<TData extends TelemetryPageData>(
   }
 ) {
   return (
-    <Suspense fallback={<RuntimeTelemetryLoading />}>
+    <Suspense
+      fallback={
+        <div className="flex min-w-0 flex-1 flex-col">
+          <LensFiltersSkeleton />
+          <EventsChartSkeleton />
+          {props.config.renderTable()}
+        </div>
+      }
+    >
       <WorkspaceTelemetry {...props} />
     </Suspense>
   )
@@ -107,17 +116,17 @@ async function WorkspaceTelemetry<TData extends TelemetryPageData>({
 
   return (
     <div className="flex min-w-0 flex-1 flex-col">
-      <Suspense
-        fallback={
-          <div className="flex flex-col gap-2 border-b px-4 py-2 sm:flex-row sm:px-6">
-            <Skeleton className="h-8 w-full sm:w-64" />
-            <Skeleton className="h-8 w-full sm:w-72" />
-          </div>
-        }
-      >
+      <Suspense fallback={<LensFiltersSkeleton />}>
         <Filters searchParams={resolved} selection={selection} />
       </Suspense>
-      <Suspense fallback={<TelemetryTableSkeleton headers={config.headers} />}>
+      <Suspense
+        fallback={
+          <>
+            <EventsChartSkeleton />
+            {config.renderTable()}
+          </>
+        }
+      >
         <TelemetryContent
           config={config}
           searchParams={resolved}
@@ -152,7 +161,13 @@ async function TelemetryContent<TData extends TelemetryPageData>({
     return <RequestError resetFilters title="That date range is out of reach" error={range.error} />
 
   if (!agentName) {
-    return <EmptyState message="No agents available" />
+    return (
+      <AdministrationState
+        description="Runtime telemetry appears for agents you can access in this workspace."
+        kind="empty"
+        title="No agents"
+      />
+    )
   }
 
   return (
@@ -165,7 +180,7 @@ async function TelemetryContent<TData extends TelemetryPageData>({
       </Suspense>
       <Suspense
         key={`table-${config.value}-${agentName}-${range.from}-${range.to}-${pageToken ?? ""}`}
-        fallback={<TelemetryTableSkeleton headers={config.headers} />}
+        fallback={config.renderTable()}
       >
         <Table
           config={config}
@@ -252,14 +267,6 @@ async function Filters({
         to={params.range.to}
       />
     </>
-  )
-}
-
-function EmptyState({ message }: { message: string }) {
-  return (
-    <div className="flex h-48 items-center justify-center text-sm text-muted-foreground">
-      {message}
-    </div>
   )
 }
 

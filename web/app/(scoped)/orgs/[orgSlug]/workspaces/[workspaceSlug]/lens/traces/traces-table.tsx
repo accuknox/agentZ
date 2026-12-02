@@ -46,7 +46,9 @@ import {
   type AdminColumnLayout,
   adminTableFeatures,
   type AdminTableFeatures,
+  whileHidden,
 } from "@/components/admin-data-grid"
+import { AdministrationState } from "@/components/administration"
 import { RequestError } from "@/components/request-error"
 import { TablePagination, TokenTablePagination } from "@/components/table-pagination"
 import { Progress } from "@/components/interior/progress-bar"
@@ -61,23 +63,157 @@ import {
   TraceTokenMeter,
   TraceContentPanel,
 } from "@/components/trace-inspector"
-import { TelemetryTableSkeleton } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/runtime-telemetry/telemetry-table-skeleton"
 import {
-  TelemetryTable as SharedTelemetryTable,
-  ActionBadge as SharedActionBadge,
+  TelemetryTable,
+  ActionBadge,
   TruncateCell,
   type TelemetryTableColumn,
 } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/runtime-telemetry/telemetry-table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { formatCompactNumber, formatRecentTimestamp } from "@/lib/format"
+import { cn } from "@/lib/utils"
 import { TraceConversation } from "./trace-conversation"
 
-const layout: Record<string, AdminColumnLayout> = {
+const layout = {
   trace: { minWidth: 160, contentMaxWidth: 256 },
   duration: { minWidth: 208, contentMaxWidth: 320 },
   observed: { minWidth: 160, contentMaxWidth: 240 },
-  graph: { minWidth: 288, contentMaxWidth: 448 },
-  tokens: { minWidth: 192, contentMaxWidth: 288 },
+  graph: { minWidth: 288, contentMaxWidth: 448, hiddenBelow: "@2xl", fold: true },
+  tokens: { minWidth: 192, contentMaxWidth: 288, hiddenBelow: "@4xl" },
+} satisfies Record<string, AdminColumnLayout>
+
+function traceColumns(copilotStudio: boolean): ColumnDef<AdminTableFeatures, TraceListItem>[] {
+  return [
+    {
+      id: "trace",
+      header: "Trace",
+      cell: ({ row }) => {
+        const trace = row.original
+
+        return (
+          <div className="flex min-w-0 flex-col gap-0.5">
+            <span className="font-mono text-xs font-medium text-foreground">
+              {trace.traceId.slice(0, 8)}
+            </span>
+            <span className="text-xs text-muted-foreground">
+              {trace.startedDate} · {trace.startedTime}
+            </span>
+            {trace.errorCount > 0 ? (
+              <span className={cn("text-xs text-destructive", whileHidden(layout.graph))}>
+                {trace.errorCount === 1 ? "1 error" : `${trace.errorCount} errors`}
+              </span>
+            ) : null}
+          </div>
+        )
+      },
+    },
+    {
+      id: "duration",
+      header: "Duration",
+      cell: ({ row }) => {
+        const trace = row.original
+
+        return (
+          <div className="flex flex-col gap-1.5">
+            <div className="flex items-baseline gap-4">
+              <span className="text-sm font-medium">{trace.duration}</span>
+              <span className="text-xs text-muted-foreground">
+                {trace.durationMs === null ? "Last observed" : "Ended"} {trace.endedTime}
+              </span>
+            </div>
+            {trace.durationMs === null ? null : <WaterfallProgress trace={trace} />}
+          </div>
+        )
+      },
+    },
+    {
+      id: "observed",
+      header: "Last observed",
+      cell: ({ row }) => <RelativeDateTime value={row.original.endedAt} />,
+    },
+    {
+      id: "graph",
+      header: copilotStudio ? "Activity" : "Execution",
+      cell: ({ row }) => {
+        const trace = row.original
+
+        return (
+          <div className="flex flex-wrap gap-1.5">
+            <MetricBadge icon={Route} value={trace.spanCount} singular="span" />
+            <MetricBadge icon={Wrench} value={trace.toolCount} singular="tool span" />
+            {copilotStudio ? null : (
+              <MetricBadge icon={Brain} value={trace.modelCount} singular="llm span" />
+            )}
+            <MetricBadge
+              icon={CircleAlert}
+              value={trace.errorCount}
+              singular="error"
+              variant={trace.errorCount > 0 ? "destructive" : "outline"}
+            />
+          </div>
+        )
+      },
+    },
+    {
+      id: "tokens",
+      header: "Tokens",
+      cell: ({ row }) => {
+        const trace = row.original
+        if (trace.inputTokens === null || trace.outputTokens === null) {
+          return <EmptyValue />
+        }
+        const outputWidth = trace.totalTokens === 0 ? 0 : trace.tokenRatio * 100
+        const inputWidth = trace.totalTokens === 0 ? 0 : 100 - outputWidth
+
+        return (
+          <div className="flex min-w-0 flex-col gap-2">
+            <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
+              <span>{formatCompactNumber(trace.inputTokens)} in</span>
+              <span>{formatCompactNumber(trace.outputTokens)} out</span>
+            </div>
+            <div className="flex h-1.5 overflow-hidden rounded-full bg-muted">
+              <span className="h-full bg-chart-1" style={{ width: `${inputWidth}%` }} />
+              <span className="h-full bg-chart-4" style={{ width: `${outputWidth}%` }} />
+            </div>
+            <span className="sr-only">{formatCompactNumber(trace.totalTokens)} tokens</span>
+          </div>
+        )
+      },
+    },
+  ]
+}
+
+function useTraceTable(copilotStudio: boolean, traces: TraceListItem[]) {
+  "use no memo"
+  const columns = React.useMemo(() => traceColumns(copilotStudio), [copilotStudio])
+  return useTable({
+    data: traces,
+    columns,
+    features: adminTableFeatures,
+    state: {
+      columnVisibility: {
+        duration: !copilotStudio,
+        tokens: !copilotStudio,
+        observed: copilotStudio,
+      },
+    },
+  })
+}
+
+/** The traces grid in its loading layout, before the subject's traces arrive. */
+export function TracesTableSkeleton({ copilotStudio }: { copilotStudio: boolean }) {
+  "use no memo"
+  const table = useTraceTable(copilotStudio, [])
+  return (
+    <AdminDataGrid
+      ariaLabel="Traces"
+      emptyState={null}
+      layout={layout}
+      loading
+      rows={[]}
+      table={table}
+    />
+  )
 }
 
 export function TracesTable({
@@ -133,115 +269,7 @@ export function TracesTable({
     }
   }, [initialTrace, workspaceId, startTransition])
 
-  const columns = React.useMemo<ColumnDef<AdminTableFeatures, TraceListItem>[]>(
-    () => [
-      {
-        id: "trace",
-        header: "Trace",
-        cell: ({ row }) => {
-          const trace = row.original
-
-          return (
-            <div className="flex min-w-0 flex-col gap-0.5">
-              <span className="font-mono text-xs font-medium text-foreground">
-                {trace.traceId.slice(0, 8)}
-              </span>
-              <span className="text-xs text-muted-foreground">
-                {trace.startedDate} · {trace.startedTime}
-              </span>
-            </div>
-          )
-        },
-      },
-      {
-        id: "duration",
-        header: "Duration",
-        cell: ({ row }) => {
-          const trace = row.original
-
-          return (
-            <div className="flex flex-col gap-1.5">
-              <div className="flex items-baseline gap-4">
-                <span className="text-sm font-medium">{trace.duration}</span>
-                <span className="text-xs text-muted-foreground">
-                  {trace.durationMs === null ? "Last observed" : "Ended"} {trace.endedTime}
-                </span>
-              </div>
-              {trace.durationMs === null ? null : <WaterfallProgress trace={trace} />}
-            </div>
-          )
-        },
-      },
-      {
-        id: "observed",
-        header: "Last observed",
-        cell: ({ row }) => <RelativeDateTime value={row.original.endedAt} />,
-      },
-      {
-        id: "graph",
-        header: copilotStudio ? "Activity" : "Execution",
-        cell: ({ row }) => {
-          const trace = row.original
-
-          return (
-            <div className="flex flex-wrap gap-1.5">
-              <MetricBadge icon={Route} value={trace.spanCount} singular="span" />
-              <MetricBadge icon={Wrench} value={trace.toolCount} singular="tool span" />
-              {copilotStudio ? null : (
-                <MetricBadge icon={Brain} value={trace.modelCount} singular="llm span" />
-              )}
-              <MetricBadge
-                icon={CircleAlert}
-                value={trace.errorCount}
-                singular="error"
-                variant={trace.errorCount > 0 ? "destructive" : "outline"}
-              />
-            </div>
-          )
-        },
-      },
-      {
-        id: "tokens",
-        header: "Tokens",
-        cell: ({ row }) => {
-          const trace = row.original
-          if (trace.inputTokens === null || trace.outputTokens === null) {
-            return <EmptyValue />
-          }
-          const outputWidth = trace.totalTokens === 0 ? 0 : trace.tokenRatio * 100
-          const inputWidth = trace.totalTokens === 0 ? 0 : 100 - outputWidth
-
-          return (
-            <div className="flex min-w-0 flex-col gap-2">
-              <div className="flex items-center justify-between gap-3 text-xs text-muted-foreground">
-                <span>{formatCompactNumber(trace.inputTokens)} in</span>
-                <span>{formatCompactNumber(trace.outputTokens)} out</span>
-              </div>
-              <div className="flex h-1.5 overflow-hidden rounded-full bg-muted">
-                <span className="h-full bg-chart-1" style={{ width: `${inputWidth}%` }} />
-                <span className="h-full bg-chart-4" style={{ width: `${outputWidth}%` }} />
-              </div>
-              <span className="sr-only">{formatCompactNumber(trace.totalTokens)} tokens</span>
-            </div>
-          )
-        },
-      },
-    ],
-    [copilotStudio]
-  )
-
-  const table = useTable({
-    data: data?.traces ?? [],
-    columns,
-    features: adminTableFeatures,
-    state: {
-      columnVisibility: {
-        duration: !copilotStudio,
-        tokens: !copilotStudio,
-        observed: copilotStudio,
-      },
-    },
-  })
+  const table = useTraceTable(copilotStudio, data?.traces ?? [])
 
   function selectTrace(trace: TraceListItem) {
     const version = ++requestVersion.current
@@ -356,11 +384,7 @@ export function TracesTable({
   }
 
   if (!data) {
-    return (
-      <div className="flex h-48 items-center justify-center text-sm text-muted-foreground">
-        No traces
-      </div>
-    )
+    return <AdministrationState kind="empty" title="No traces found" />
   }
 
   return (
@@ -368,7 +392,13 @@ export function TracesTable({
       <div className="flex flex-col">
         <AdminDataGrid
           ariaLabel="Traces"
-          emptyState={<p className="py-8 text-center text-muted-foreground">No traces found.</p>}
+          emptyState={
+            <AdministrationState
+              description="Choose another session or widen the date range."
+              kind="empty"
+              title="No traces found"
+            />
+          }
           layout={layout}
           onRowActivate={selectTrace}
           pagination={
@@ -966,11 +996,10 @@ function RuntimeTelemetryContent({
   }
 
   const pagination = {
-    hasNextPage: telemetryPage.hasNextPage,
-    nextPageToken: telemetryPage.nextPageToken,
+    canGoNext: telemetryPage.hasNextPage,
     canGoPrevious,
-    onNextPage,
-    onPreviousPage,
+    goNext: onNextPage,
+    goPrevious: onPreviousPage,
     pending: pagePending,
   }
 
@@ -998,31 +1027,37 @@ function RuntimeTelemetryContent({
       <div className="min-h-0 flex-1 overflow-auto px-1 pt-4 pb-8">
         <TabsContent value="process">
           {telemetryPage.tab === "process" ? (
-            <SharedTelemetryTable
-              data={telemetryPage.events}
+            <TelemetryTable
               columns={processTelemetryColumns}
-              emptyText="No process events were recorded in this trace window."
-              {...pagination}
+              page={{
+                rows: telemetryPage.events,
+                emptyText: "No process events were recorded in this trace window.",
+                pagination,
+              }}
             />
           ) : null}
         </TabsContent>
         <TabsContent value="file">
           {telemetryPage.tab === "file" ? (
-            <SharedTelemetryTable
-              data={telemetryPage.events}
+            <TelemetryTable
               columns={fileTelemetryColumns}
-              emptyText="No file events were recorded in this trace window."
-              {...pagination}
+              page={{
+                rows: telemetryPage.events,
+                emptyText: "No file events were recorded in this trace window.",
+                pagination,
+              }}
             />
           ) : null}
         </TabsContent>
         <TabsContent value="network">
           {telemetryPage.tab === "network" ? (
-            <SharedTelemetryTable
-              data={telemetryPage.events}
+            <TelemetryTable
               columns={networkTelemetryColumns}
-              emptyText="No network events were recorded in this trace window."
-              {...pagination}
+              page={{
+                rows: telemetryPage.events,
+                emptyText: "No network events were recorded in this trace window.",
+                pagination,
+              }}
             />
           ) : null}
         </TabsContent>
@@ -1032,19 +1067,9 @@ function RuntimeTelemetryContent({
 }
 
 function RuntimeTelemetrySkeleton({ telemetryTab }: { telemetryTab: RuntimeTelemetryTab }) {
-  const headers =
-    telemetryTab === "process"
-      ? ["Process", "Command", "Action", "Seen At"]
-      : telemetryTab === "file"
-        ? ["File Path Accessed", "Process", "Action", "Seen At"]
-        : [
-            "Destination Domain",
-            "Destination IP",
-            "Destination Port",
-            "Protocol",
-            "Action",
-            "Seen At",
-          ]
+  let table = <TelemetryTable columns={networkTelemetryColumns} />
+  if (telemetryTab === "process") table = <TelemetryTable columns={processTelemetryColumns} />
+  if (telemetryTab === "file") table = <TelemetryTable columns={fileTelemetryColumns} />
 
   return (
     <div className="mt-4 flex h-full min-h-0 flex-col">
@@ -1060,9 +1085,7 @@ function RuntimeTelemetrySkeleton({ telemetryTab }: { telemetryTab: RuntimeTelem
             <Network /> Network
           </TabsTrigger>
         </TabsList>
-        <div className="min-h-0 flex-1 overflow-auto px-1 py-2">
-          <TelemetryTableSkeleton headers={headers} rowCount={6} />
-        </div>
+        <div className="min-h-0 flex-1 overflow-auto px-1 py-2">{table}</div>
       </Tabs>
     </div>
   )
@@ -1101,7 +1124,7 @@ const processTelemetryColumns: TelemetryTableColumn<ProcessObservabilityEvent>[]
     key: "action",
     header: "Action",
     layout: { minWidth: 112, width: 112 },
-    render: (event) => <SharedActionBadge action={event.action} />,
+    render: (event) => <ActionBadge action={event.action} />,
   },
   {
     key: "time",
@@ -1132,7 +1155,7 @@ const fileTelemetryColumns: TelemetryTableColumn<FileObservabilityEvent>[] = [
     key: "action",
     header: "Action",
     layout: { minWidth: 112, width: 112 },
-    render: (event) => <SharedActionBadge action={event.action} />,
+    render: (event) => <ActionBadge action={event.action} />,
   },
   {
     key: "time",
@@ -1175,7 +1198,7 @@ const networkTelemetryColumns: TelemetryTableColumn<NetworkObservabilityEvent>[]
     key: "action",
     header: "Action",
     layout: { minWidth: 112, width: 112 },
-    render: (event) => <SharedActionBadge action={event.action} />,
+    render: (event) => <ActionBadge action={event.action} />,
   },
   {
     key: "time",

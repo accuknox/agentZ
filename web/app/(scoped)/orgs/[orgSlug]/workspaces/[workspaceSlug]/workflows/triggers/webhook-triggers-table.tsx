@@ -28,7 +28,7 @@ type WebhookTriggerRow = {
 
 const layout = {
   api_key: { minWidth: 192, contentMaxWidth: 352 },
-  workflow_name: { minWidth: 192, contentMaxWidth: 288, hiddenBelow: "@xl" },
+  workflow_name: { minWidth: 192, contentMaxWidth: 288, hiddenBelow: "@xl", fold: true },
   last_triggered: { minWidth: 160, width: 160 },
 } satisfies Record<string, AdminColumnLayout>
 
@@ -121,6 +121,34 @@ export function WebhookTriggersTable({
         `${workflowPath(basePath, agentName, row.workflowName)}/runs?trigger_type=Webhook&webhook_api_key_id=${encodeURIComponent(row.apiKeyID)}` as Route
       }
       rows={rows}
+      table={table}
+    />
+  )
+}
+
+const skeletonColumns: ColumnDef<AdminTableFeatures, WebhookTriggerRow>[] = [
+  { id: "api_key", header: "API key" },
+  { id: "workflow_name", header: "Workflow" },
+  { id: "last_triggered", header: "Last triggered" },
+]
+
+export function WebhookTriggersTableSkeleton({ scoped }: { scoped: boolean }) {
+  "use no memo"
+
+  const table = useTable({
+    data: [],
+    columns: skeletonColumns,
+    features: adminTableFeatures,
+    state: { columnVisibility: { workflow_name: !scoped } },
+  })
+  return (
+    <AdminDataGrid
+      ariaLabel="Webhook triggers"
+      emptyState={null}
+      layout={layout}
+      loading
+      loadingRows={6}
+      rows={[]}
       table={table}
     />
   )

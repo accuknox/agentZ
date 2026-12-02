@@ -17,7 +17,6 @@ export default function RuntimeTelemetryPage({
 }: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/runtime-telemetry">) {
   const config: TelemetryPageConfig<ProcessTelemetryActionData> = {
     value: "process",
-    headers: ["Process", "Command", "Action", "Occurrences", "Last Seen"],
     loadAction: getProcessTelemetryAction,
     renderTable: (data) => <ProcessTelemetryTable data={data} />,
   }

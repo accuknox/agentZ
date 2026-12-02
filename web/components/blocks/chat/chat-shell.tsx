@@ -11,6 +11,8 @@ import { usePathname, useSearchParams } from "next/navigation"
 import { useQuery } from "@tanstack/react-query"
 import { sessionInfoQueryOptions } from "./use-opencode-chat"
 import { SidebarTrigger } from "@/components/ui/sidebar"
+import { Skeleton } from "@/components/ui/skeleton"
+import { cn } from "@/lib/utils"
 import { ArrowLeftIcon, GitBranchIcon } from "lucide-react"
 import { AgentAppearanceContext, AgentPresence } from "@/components/interior/agent-presence"
 import { defaultAgentAppearance } from "@/data/mascots"
@@ -62,13 +64,73 @@ const CodingWorkspace = dynamic(
   { ssr: false }
 )
 
-const Chat = dynamic(() => import("@/components/blocks/chat/chat"), {
-  ssr: false,
-})
 const Workspace = dynamic(
   () => import("@/components/blocks/chat/workspace").then((module) => module.Workspace),
   { ssr: false }
 )
+
+function ChatTopBar({ children }: { children: ReactNode }) {
+  return (
+    <header className="@container/header-actions flex h-(--workspace-topbar-height) min-w-0 shrink-0 items-center gap-1.5 px-3">
+      <SidebarTrigger className="shrink-0" />
+      {children}
+    </header>
+  )
+}
+
+/** A chat route's frame, keeping the top bar and its navigation while the body loads or explains a problem. */
+export function ChatFrame({ bar, children }: { bar?: ReactNode; children: ReactNode }) {
+  return (
+    <div className="relative flex h-full min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+      <ChatTopBar>{bar}</ChatTopBar>
+      <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-y-auto">
+        {children}
+      </div>
+    </div>
+  )
+}
+
+const composerColumn = "mx-auto w-[calc(100%-1.5rem)] max-w-3xl sm:w-[calc(100%-2.5rem)]"
+
+/** A draft (`data-draft` above it) centers its greeting over the composer; a session docks the
+ * composer under its transcript. */
+const chatBodySkeleton = (
+  <div role="status" aria-label="Loading chat" className="flex h-full min-h-0 flex-1 flex-col">
+    <div className={cn(composerColumn, "my-auto hidden flex-col gap-8 in-data-draft:flex")}>
+      <Skeleton className="mx-auto h-10 w-2/3" />
+      <Skeleton className="h-28 w-full rounded-2xl" />
+    </div>
+    <div className="mx-auto flex w-full max-w-3xl flex-1 flex-col gap-3 px-4 pt-4 in-data-draft:hidden">
+      <Skeleton className="h-16 w-full rounded-md" />
+      <Skeleton className="h-24 w-full rounded-md" />
+      <Skeleton className="h-16 w-2/3 rounded-md" />
+    </div>
+    <Skeleton className={cn(composerColumn, "mb-4 h-28 rounded-2xl in-data-draft:hidden")} />
+  </div>
+)
+
+const Chat = dynamic(() => import("@/components/blocks/chat/chat"), {
+  ssr: false,
+  loading: () => chatBodySkeleton,
+})
+
+export function ChatSkeleton({ draft }: { draft: boolean }) {
+  return (
+    <ChatFrame
+      bar={
+        <>
+          <Skeleton className="size-8 rounded-full" />
+          <Skeleton className="h-4 w-20" />
+          <Skeleton className="h-4 w-32" />
+        </>
+      }
+    >
+      <div data-draft={draft || undefined} className="contents">
+        {chatBodySkeleton}
+      </div>
+    </ChatFrame>
+  )
+}
 
 export function ChatShell({
   createSession,
@@ -176,7 +238,7 @@ export function ChatShell({
       id: `chat-unavailable:${workspaceId}:${agentName}:${activeSessionId}`,
     })
     router.replace(
-      `${workspacePath}/sessions/new?${new URLSearchParams({ agent: agentName, draft: nanoid() })}` as Route,
+      `${workspacePath}/sessions/new?${new URLSearchParams({ agent: agentName, draft: nanoid() })}`,
       { showProgress: false }
     )
   }, [
@@ -213,8 +275,7 @@ export function ChatShell({
     <AgentAppearanceContext value={appearance ?? null}>
       <div data-chat-workspace className="relative flex h-full min-h-0 min-w-0 overflow-hidden">
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-          <header className="@container/header-actions flex h-(--workspace-topbar-height) min-w-0 shrink-0 items-center gap-1.5 px-3">
-            <SidebarTrigger className="shrink-0" />
+          <ChatTopBar>
             <AgentPresence size={32} />
             <div className="max-w-1/3 min-w-0 truncate text-sm font-medium text-muted-foreground">
               {codingThread ? (
@@ -259,8 +320,12 @@ export function ChatShell({
                 />
               ) : null}
             </div>
-          </header>
-          <div data-chat-canvas className="relative min-h-0 min-w-0 flex-1">
+          </ChatTopBar>
+          <div
+            data-chat-canvas
+            data-draft={!activeSessionId || undefined}
+            className="relative min-h-0 min-w-0 flex-1"
+          >
             <div className="absolute inset-x-0 top-0 bottom-[var(--browser-preview-bottom,0px)]">
               {degraded ? (
                 <div className="absolute inset-y-0 right-[var(--browser-preview-right,0px)] left-0 z-10 grid place-items-center overflow-y-auto bg-background">
@@ -330,7 +395,7 @@ export function ChatShell({
                     }
                     const url = new URL(window.location.href)
                     url.searchParams.set("agent", name)
-                    router.replace(`${url.pathname}${url.search}` as Route, { showProgress: false })
+                    router.replace(`${url.pathname}${url.search}`, { showProgress: false })
                   }}
                 />
               </div>

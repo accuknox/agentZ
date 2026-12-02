@@ -1,6 +1,7 @@
 import { RequestError } from "@/components/request-error"
 import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
+import { resourceLabels } from "@/lib/resource-labels"
 import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
 import { activateOrganization, resolveOrganizationSlug } from "@/data/organizations"
 import { ensureTenant } from "@/lib/gateway/client"
@@ -11,7 +12,9 @@ export const metadata = { title: "Skills" }
 
 export default function OrganizationSkillsPage(props: PageProps<"/orgs/[orgSlug]/skills">) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense
+      fallback={<AdministrationLoadingState scope title={resourceLabels.skill.collection} />}
+    >
       <OrganizationSkillsContent {...props} />
     </Suspense>
   )

@@ -5,7 +5,11 @@ import { AgentAvatar } from "@/components/interior/agent-presence"
 
 import * as React from "react"
 import type { CellContext, ColumnDef } from "@tanstack/react-table"
-import { type AdminTableFeatures } from "@/components/admin-data-grid"
+import {
+  type AdminColumnLayout,
+  type AdminTableFeatures,
+  whileHidden,
+} from "@/components/admin-data-grid"
 import Link from "next/link"
 import { MoreHorizontal, Pencil, Settings, Trash2, CircleAlert } from "lucide-react"
 import type { Agent, Sandbox, Skill } from "@/lib/gateway/client"
@@ -31,6 +35,7 @@ import {
 import { UserAvatar } from "@/components/ui/avatar"
 import { toast } from "sonner"
 import { RelativeDateTime } from "@/components/ui/table"
+import { cn } from "@/lib/utils"
 import type { AgentActionScope } from "@/data/agent.actions"
 import type { DeleteAgentFormState } from "@/data/types"
 
@@ -49,6 +54,16 @@ export const AgentTableContext = React.createContext<{
   actionScope: AgentActionScope
 } | null>(null)
 
+// Narrow tables fold the creation time into the name cell.
+export const agentLayout = {
+  name: { minWidth: 192, contentMaxWidth: 320 },
+  status: { minWidth: 112, width: 112 },
+  created_by: { minWidth: 112, width: 112, hiddenBelow: "@3xl" },
+  last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "@3xl" },
+  created_at: { minWidth: 128, width: 128, hiddenBelow: "@lg", fold: true },
+  actions: { minWidth: 64, width: 64 },
+} satisfies Record<string, AdminColumnLayout>
+
 // Stable cell components preserve open dialogs when server data refreshes.
 export const agentColumns: ColumnDef<AdminTableFeatures, Agent>[] = [
   {
@@ -59,9 +74,15 @@ export const agentColumns: ColumnDef<AdminTableFeatures, Agent>[] = [
       const agent = row.original
 
       return (
-        <span className="flex min-w-0 items-center gap-2 font-medium">
+        <span className="flex min-w-0 items-center gap-2">
           <AgentAvatar appearance={agent.appearance} size={20} />
-          <span className="truncate">{agent.name}</span>
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate font-medium">{agent.name}</span>
+            <RelativeDateTime
+              value={agent.created_at}
+              className={cn("text-xs text-muted-foreground", whileHidden(agentLayout.created_at))}
+            />
+          </span>
         </span>
       )
     },

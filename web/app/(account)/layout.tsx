@@ -1,5 +1,6 @@
 import { Suspense } from "react"
 import { redirect } from "next/navigation"
+import { AdministrationLayout } from "@/components/administration"
 import { AppShell } from "@/components/blocks/app-shell"
 import { AppSidebar } from "@/components/blocks/sidebar/sidebar"
 import { AgentZTransition } from "@/components/scope-transition"
@@ -43,7 +44,7 @@ async function AccountGate({ children }: { children: React.ReactNode }) {
           />
         }
       >
-        {children}
+        <AdministrationLayout>{children}</AdministrationLayout>
       </AppShell>
     </>
   )

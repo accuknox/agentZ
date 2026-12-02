@@ -57,17 +57,38 @@ const Charts = dynamic(() => import("./charts").then((module) => module.Charts),
   ssr: false,
 })
 
-const resultColumns = [
-  "Model",
-  "Status",
-  "Score",
-  "Correctness",
-  "Judged efficiency",
-  "Measured efficiency",
-  "Tokens",
-  "Calls",
-  "Duration",
-]
+// Narrow tables keep the comparison; the execution inspector shows the hidden measures.
+// Fixed widths keep every column in place while results replace the skeleton.
+const resultColumns = {
+  Model: "",
+  Status: "w-32",
+  Score: "w-24 border-x border-primary/10 bg-primary/5 text-right",
+  Correctness: "hidden w-28 text-right @2xl:table-cell",
+  "Judged efficiency": "hidden w-36 text-right @2xl:table-cell",
+  "Measured efficiency": "hidden w-40 text-right @5xl:table-cell",
+  Tokens: "hidden w-24 text-right @4xl:table-cell",
+  Calls: "hidden w-16 text-right @5xl:table-cell",
+  Duration: "hidden w-24 text-right @4xl:table-cell",
+}
+const resultsTable = "w-full table-fixed"
+const judgeRow = "flex flex-wrap items-center gap-3 px-4 py-3 text-xs sm:px-6"
+
+function ResultsHeader() {
+  return (
+    <TableHeader>
+      <TableRow>
+        {Object.entries(resultColumns).map(([name, className]) => (
+          <TableHead
+            key={name}
+            className={cn(className, name === "Score" && "font-semibold text-primary")}
+          >
+            {name}
+          </TableHead>
+        ))}
+      </TableRow>
+    </TableHeader>
+  )
+}
 
 export function ResultsSkeleton({ rows = 2 }: { rows?: number }) {
   return (
@@ -76,51 +97,34 @@ export function ResultsSkeleton({ rows = 2 }: { rows?: number }) {
       aria-label="Loading evaluation"
       className="motion-reduce:**:data-[slot=skeleton]:animate-none"
     >
-      <div aria-hidden className="flex items-center gap-3 px-4 py-3 sm:px-6">
-        <Skeleton className="size-4" />
+      <div aria-hidden className={judgeRow}>
         <Skeleton className="h-4 w-36" />
-        <Skeleton className="ml-auto h-8 w-24" />
+        <Skeleton className="ml-auto h-7 w-24" />
+        <Skeleton className="h-7 w-20" />
       </div>
-      <Table aria-hidden>
-        <TableHeader>
-          <TableRow>
-            {resultColumns.map((name, index) => (
-              <TableHead
-                key={name}
-                className={cn(
-                  index > 1 && "text-right",
-                  name === "Score" &&
-                    "border-x border-primary/10 bg-primary/5 font-semibold text-primary"
-                )}
-              >
-                {name}
-              </TableHead>
-            ))}
-          </TableRow>
-        </TableHeader>
+      <Table aria-hidden className={resultsTable}>
+        <ResultsHeader />
         <TableBody>
           {Array.from({ length: rows }, (_, row) => (
             <TableRow key={row}>
-              {resultColumns.map((name, index) => (
-                <TableCell
-                  key={name}
-                  className={
-                    name === "Score" ? "border-x border-primary/10 bg-primary/5" : undefined
-                  }
-                >
-                  <Skeleton
-                    className={
-                      index === 0
-                        ? "h-4 w-36"
-                        : index === 1
-                          ? "h-5 w-20 rounded-full"
-                          : index === 2
-                            ? "ml-auto h-7 w-14 rounded-md"
-                            : "ml-auto h-4 w-12"
-                    }
-                  />
-                </TableCell>
-              ))}
+              <TableCell>
+                <Skeleton className="h-4 w-36" />
+              </TableCell>
+              <TableCell>
+                <Skeleton className="h-5 w-20 rounded-full" />
+              </TableCell>
+              {Object.entries(resultColumns)
+                .slice(2)
+                .map(([name, className]) => (
+                  <TableCell key={name} className={className}>
+                    <Skeleton
+                      className={cn(
+                        "ml-auto",
+                        name === "Score" ? "h-7 w-14 rounded-md" : "h-4 w-12"
+                      )}
+                    />
+                  </TableCell>
+                ))}
             </TableRow>
           ))}
         </TableBody>
@@ -136,14 +140,42 @@ function ChartsSkeleton() {
       aria-hidden
       className="grid min-w-0 grid-cols-1 gap-2 bg-muted/30 p-2 motion-reduce:**:data-[slot=skeleton]:animate-none xl:grid-cols-2"
     >
-      {["Score", "Score vs. usage", "Model comparison"].map((title, index) => (
+      {[
+        {
+          title: "Score",
+          plot: (
+            <div className="flex h-full flex-col justify-around py-4">
+              <Skeleton className="h-6 w-3/4 rounded-l-none" />
+              <Skeleton className="h-6 w-2/3 rounded-l-none" />
+            </div>
+          ),
+        },
+        {
+          title: "Score vs. usage",
+          plot: (
+            <div>
+              <Skeleton className="absolute top-1/4 left-2/3 size-3 rounded-full" />
+              <Skeleton className="absolute top-1/3 left-1/2 size-3 rounded-full" />
+            </div>
+          ),
+        },
+        {
+          title: "Model comparison",
+          plot: (
+            <div className="flex h-full items-end justify-around gap-6 px-6">
+              {["h-2/3", "h-1/2", "h-3/4", "h-1/3"].map((height) => (
+                <Skeleton key={height} className={cn("w-6 rounded-b-none", height)} />
+              ))}
+            </div>
+          ),
+        },
+      ].map(({ title, plot }, index) => (
         <section
           key={title}
-          className={
-            index === 2
-              ? "h-80 overflow-hidden rounded-lg border bg-card xl:col-span-2"
-              : "h-80 overflow-hidden rounded-lg border bg-card"
-          }
+          className={cn(
+            "h-80 overflow-hidden rounded-lg border bg-card",
+            index === 2 && "xl:col-span-2"
+          )}
         >
           <header className="flex h-12 items-center gap-2.5 border-b bg-linear-to-r from-card to-muted/20 px-3.5">
             <Skeleton className="size-4" />
@@ -151,25 +183,7 @@ function ChartsSkeleton() {
             {index > 0 ? <Skeleton className="ml-auto h-7 w-32" /> : null}
           </header>
           <div className="flex h-[17rem] flex-col gap-3 p-6">
-            <div className="relative min-h-0 flex-1 border-b border-l">
-              {index === 0 ? (
-                <div className="flex h-full flex-col justify-around py-4">
-                  <Skeleton className="h-6 w-3/4 rounded-l-none" />
-                  <Skeleton className="h-6 w-2/3 rounded-l-none" />
-                </div>
-              ) : index === 1 ? (
-                <>
-                  <Skeleton className="absolute top-1/4 left-2/3 size-3 rounded-full" />
-                  <Skeleton className="absolute top-1/3 left-1/2 size-3 rounded-full" />
-                </>
-              ) : (
-                <div className="flex h-full items-end justify-around gap-6 px-6">
-                  {["h-2/3", "h-1/2", "h-3/4", "h-1/3"].map((height) => (
-                    <Skeleton key={height} className={cn("w-6 rounded-b-none", height)} />
-                  ))}
-                </div>
-              )}
-            </div>
+            <div className="relative min-h-0 flex-1 border-b border-l">{plot}</div>
             <div className="flex justify-center gap-4">
               <Skeleton className="h-3 w-20" />
               <Skeleton className="h-3 w-20" />
@@ -223,9 +237,35 @@ export function Results({
   else if (running) progressLabel = "Running workflows"
   else if (judging) progressLabel = "Judging executions"
   else if (rows.length > 0 && completed === rows.length) progressLabel = "Finalizing evaluation"
+  let transcript = <p className="p-6 text-sm text-muted-foreground">No transcript available</p>
+  if (!evidenceReady) {
+    transcript = (
+      <p className="p-6 text-sm text-muted-foreground">Transcript available after execution.</p>
+    )
+  } else if (evidence.isPending) {
+    transcript = <TraceInspectorSkeleton />
+  } else if (evidence.isError) {
+    transcript = (
+      <div className="p-6">
+        <Alert variant="destructive">
+          <CircleAlert />
+          <AlertDescription className="flex flex-col items-start gap-3">
+            Could not load transcript.
+            <Button size="sm" variant="outline" onClick={() => evidence.refetch()}>
+              Retry
+            </Button>
+          </AlertDescription>
+        </Alert>
+      </div>
+    )
+  } else if (recordedExecution?.transcript?.length) {
+    transcript = (
+      <ExecutionTranscript sessions={recordedExecution.transcript} reference={reference} />
+    )
+  }
   return (
     <div className="flex min-w-0 flex-col">
-      <div className="flex flex-wrap items-center gap-3 px-4 py-3 text-xs sm:px-6">
+      <div className={judgeRow}>
         <span className="inline-flex items-center gap-2 text-muted-foreground">
           <Scale aria-hidden className="size-4" />
           Judge
@@ -379,23 +419,8 @@ export function Results({
           <AlertDescription>{evaluation.message}</AlertDescription>
         </Alert>
       ) : null}
-      <Table>
-        <TableHeader>
-          <TableRow>
-            {resultColumns.map((name, index) => (
-              <TableHead
-                key={name}
-                className={cn(
-                  index > 1 && "text-right",
-                  name === "Score" &&
-                    "border-x border-primary/10 bg-primary/5 font-semibold text-primary"
-                )}
-              >
-                {name}
-              </TableHead>
-            ))}
-          </TableRow>
-        </TableHeader>
+      <Table className={resultsTable}>
+        <ResultsHeader />
         <TableBody>
           {rows.map((row) => {
             // A run that ended without succeeding outranks the judge's verdict.
@@ -413,6 +438,44 @@ export function Results({
               (row.state === "error" && row.run_status === "Succeeded"
                 ? { ...statuses.execution.error, label: "Judge failed" }
                 : statuses.execution[row.state])
+            let score = <span className="text-muted-foreground">—</span>
+            if (row.state === "judging" || row.state === "running") {
+              score = (
+                <Skeleton className="ml-auto h-7 w-14 rounded-md motion-reduce:animate-none" />
+              )
+            } else if (row.score !== undefined) {
+              let tone =
+                "bg-destructive/10 text-[color-mix(in_oklab,var(--destructive)_95%,var(--foreground))]"
+              if (row.score >= 90)
+                tone =
+                  "bg-[color-mix(in_oklab,var(--success)_80%,var(--foreground))] text-background"
+              else if (row.score >= 70)
+                tone =
+                  "bg-success/10 text-[color-mix(in_oklab,var(--success)_75%,var(--foreground))]"
+              else if (row.score >= 50) tone = "bg-warning/10 text-warning-foreground"
+              score = (
+                <Badge
+                  variant="outline"
+                  className={cn(
+                    "h-7 min-w-14 rounded-md border-transparent text-sm font-semibold",
+                    tone
+                  )}
+                >
+                  {row.score.toFixed(1)}
+                </Badge>
+              )
+            } else if (row.judgment && waitingForMetrics) {
+              score = (
+                <Tooltip>
+                  <TooltipTrigger className="text-xs text-muted-foreground">
+                    Awaiting runs
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    Judgment is complete. The score waits for all workflow measurements.
+                  </TooltipContent>
+                </Tooltip>
+              )
+            }
             return (
               <TableRow
                 key={row.run_name}
@@ -446,52 +509,23 @@ export function Results({
                 <TableCell>
                   <Status {...status} message={reason} />
                 </TableCell>
-                <TableCell className="border-x border-primary/10 bg-primary/5 text-right tabular-nums">
-                  {row.state === "judging" || row.state === "running" ? (
-                    <Skeleton className="ml-auto h-7 w-14 rounded-md motion-reduce:animate-none" />
-                  ) : row.score !== undefined ? (
-                    <Badge
-                      variant="outline"
-                      className={cn(
-                        "h-7 min-w-14 rounded-md border-transparent text-sm font-semibold",
-                        row.score >= 90
-                          ? "bg-[color-mix(in_oklab,var(--success)_80%,var(--foreground))] text-background"
-                          : row.score >= 70
-                            ? "bg-success/10 text-[color-mix(in_oklab,var(--success)_75%,var(--foreground))]"
-                            : row.score >= 50
-                              ? "bg-warning/10 text-warning-foreground"
-                              : "bg-destructive/10 text-[color-mix(in_oklab,var(--destructive)_95%,var(--foreground))]"
-                      )}
-                    >
-                      {row.score.toFixed(1)}
-                    </Badge>
-                  ) : row.judgment && waitingForMetrics ? (
-                    <Tooltip>
-                      <TooltipTrigger className="text-xs text-muted-foreground">
-                        Awaiting runs
-                      </TooltipTrigger>
-                      <TooltipContent>
-                        Judgment is complete. The score waits for all workflow measurements.
-                      </TooltipContent>
-                    </Tooltip>
-                  ) : (
-                    <span className="text-muted-foreground">—</span>
-                  )}
-                </TableCell>
-                <TableCell className="text-right tabular-nums">
+                <TableCell className={cn(resultColumns.Score, "tabular-nums")}>{score}</TableCell>
+                <TableCell className={cn(resultColumns.Correctness, "tabular-nums")}>
                   {row.judgment ? `${row.judgment.correctness}/4` : "—"}
                 </TableCell>
-                <TableCell className="text-right tabular-nums">
+                <TableCell className={cn(resultColumns["Judged efficiency"], "tabular-nums")}>
                   {row.judgment ? `${row.judgment.efficiency}/4` : "—"}
                 </TableCell>
-                <TableCell className="text-right tabular-nums">
+                <TableCell className={cn(resultColumns["Measured efficiency"], "tabular-nums")}>
                   {row.measured_efficiency?.toFixed(3) ?? "—"}
                 </TableCell>
-                <TableCell className="text-right tabular-nums">
+                <TableCell className={cn(resultColumns.Tokens, "tabular-nums")}>
                   {row.tokens?.toLocaleString() ?? "—"}
                 </TableCell>
-                <TableCell className="text-right tabular-nums">{row.tool_calls ?? "—"}</TableCell>
-                <TableCell className="text-right tabular-nums">
+                <TableCell className={cn(resultColumns.Calls, "tabular-nums")}>
+                  {row.tool_calls ?? "—"}
+                </TableCell>
+                <TableCell className={cn(resultColumns.Duration, "tabular-nums")}>
                   {row.duration_seconds === undefined
                     ? "—"
                     : formatDurationSeconds(row.duration_seconds)}
@@ -630,32 +664,7 @@ export function Results({
                   value="transcript"
                   className="m-0 min-h-0 lg:h-full lg:overflow-hidden"
                 >
-                  {!evidenceReady ? (
-                    <p className="p-6 text-sm text-muted-foreground">
-                      Transcript available after execution.
-                    </p>
-                  ) : evidence.isPending ? (
-                    <TraceInspectorSkeleton />
-                  ) : evidence.isError ? (
-                    <div className="p-6">
-                      <Alert variant="destructive">
-                        <CircleAlert />
-                        <AlertDescription className="flex flex-col items-start gap-3">
-                          Could not load transcript.
-                          <Button size="sm" variant="outline" onClick={() => evidence.refetch()}>
-                            Retry
-                          </Button>
-                        </AlertDescription>
-                      </Alert>
-                    </div>
-                  ) : !recordedExecution?.transcript?.length ? (
-                    <p className="p-6 text-sm text-muted-foreground">No transcript available</p>
-                  ) : (
-                    <ExecutionTranscript
-                      sessions={recordedExecution.transcript}
-                      reference={reference}
-                    />
-                  )}
+                  {transcript}
                 </TabsContent>
               </>
             ) : null}

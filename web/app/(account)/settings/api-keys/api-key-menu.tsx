@@ -18,12 +18,10 @@ export function APIKeyWorkspaceMenu({
 }: {
   workspaces: { id: string; name: string }[]
 }) {
-  if (!workspaces.length) return <Button disabled>New API key</Button>
-
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        <Button>
+        <Button disabled={!workspaces.length}>
           <KeyRound data-icon="inline-start" />
           New API key
           <ChevronDown data-icon="inline-end" />

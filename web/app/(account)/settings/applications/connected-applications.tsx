@@ -59,9 +59,11 @@ const layout = {
 
 export function ConnectedApplications({
   applications,
+  loading,
   workspaces,
 }: {
   applications: ConnectedApplication[]
+  loading?: boolean
   workspaces: Record<string, string>
 }) {
   "use no memo"
@@ -172,6 +174,8 @@ export function ConnectedApplications({
         rows={applications}
         table={table}
         layout={layout}
+        loading={loading}
+        loadingRows={3}
         onRowActivate={setDetails}
         rowAriaLabel={(application) => `View access for ${application.name}`}
         emptyState={<AdministrationState kind="empty" title="No connected applications" />}
@@ -203,7 +207,7 @@ export function ConnectedApplications({
             </Button>
             <LoadingButton
               pending={pending}
-              pendingLabel={"Disconnecting…"}
+              pendingLabel="Disconnecting…"
               variant="destructive"
               onClick={() =>
                 startTransition(async () => {
@@ -224,7 +228,7 @@ export function ConnectedApplications({
               }
             >
               <Unplug aria-hidden="true" data-icon="inline-start" />
-              {"Disconnect"}
+              Disconnect
             </LoadingButton>
           </DialogFooter>
         </DialogContent>

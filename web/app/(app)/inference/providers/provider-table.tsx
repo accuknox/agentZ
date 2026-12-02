@@ -19,6 +19,7 @@ import {
   type AdminTableFeatures,
   whileHidden,
 } from "@/components/admin-data-grid"
+import { cn } from "@/lib/utils"
 import { AdministrationState } from "@/components/administration"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -56,7 +57,7 @@ import { ProviderIcon, providerKindLabels } from "./provider-shared"
 const layout = {
   display_name: { minWidth: 208, contentMaxWidth: 304 },
   kind: { minWidth: 128, width: 128, hiddenBelow: "@2xl" },
-  state: { minWidth: 128, width: 128, hiddenBelow: "@md" },
+  state: { minWidth: 128, width: 128, hiddenBelow: "@md", fold: true },
   model_count: { minWidth: 96, width: 96, hiddenBelow: "@4xl" },
   usage_count: { minWidth: 96, width: 96, hiddenBelow: "@4xl" },
   created_by: { minWidth: 96, width: 96, hiddenBelow: "@6xl" },
@@ -75,6 +76,7 @@ const watchProvidersQueryOptions = (
       scope.workspaceId ?? "organization",
       providers.map(({ id, scope }) => ({ id, scope })),
     ] as const,
+    enabled: providers.length > 0,
     placeholderData: providers,
     queryFn: streamedQuery<
       WatchInferenceProvidersEvent,
@@ -111,21 +113,19 @@ const watchProvidersQueryOptions = (
     staleTime: Infinity,
   })
 
+/** Without a page, the grid holds its loading layout. */
 export function InferenceProviderTable({
   canCreate,
-  hasNextPage,
-  nextPageToken,
-  providers,
+  page,
   scope,
 }: {
   canCreate: boolean
-  hasNextPage: boolean
-  nextPageToken: string
-  providers: InferenceProvider[]
+  page?: { providers: InferenceProvider[]; hasNextPage: boolean; nextPageToken: string }
   scope: InferenceProviderActionScope
 }) {
   "use no memo"
 
+  const providers = page?.providers ?? []
   const watched = useQuery(watchProvidersQueryOptions(providers, scope)).data ?? providers
   const [editing, setEditing] = React.useState<InferenceProvider>()
   const columns = React.useMemo<ColumnDef<AdminTableFeatures, InferenceProvider>[]>(
@@ -146,7 +146,7 @@ export function InferenceProviderTable({
                 <Badge variant="secondary">Organization</Badge>
               ) : null}
             </div>
-            <div className={whileHidden(layout.state)}>
+            <div className={cn("flex", whileHidden(layout.state))}>
               <ProviderStatus provider={row.original} />
             </div>
           </div>
@@ -214,9 +214,15 @@ export function InferenceProviderTable({
           />
         }
         layout={layout}
+        loading={!page}
         onRowActivate={setEditing}
         pagination={
-          <TokenTablePagination hasNextPage={hasNextPage} nextPageToken={nextPageToken} />
+          page ? (
+            <TokenTablePagination
+              hasNextPage={page.hasNextPage}
+              nextPageToken={page.nextPageToken}
+            />
+          ) : undefined
         }
         rowAriaLabel={(provider) => `Edit ${provider.display_name}`}
         rowCanActivate={(provider) => provider.can_modify}

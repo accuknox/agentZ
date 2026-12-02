@@ -70,7 +70,7 @@ function DisabledReason({ reason, children }: DisabledReasonProps) {
       <TooltipTrigger asChild>
         <span
           aria-describedby={descriptionId}
-          className="inline-flex cursor-not-allowed rounded-md *:pointer-events-none focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
+          className="inline-flex cursor-not-allowed rounded-md *:pointer-events-none *:grow focus-visible:ring-3 focus-visible:ring-ring/50 focus-visible:outline-none"
           tabIndex={0}
         >
           {children}

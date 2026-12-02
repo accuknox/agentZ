@@ -88,16 +88,15 @@ export function setWorkflowInputErrors(
   return rest
 }
 
+/** Shows a placeholder while contract is still loading. */
 export function WorkflowInputsFields({
   control,
   contract,
-  pending,
 }: {
   control: WorkflowInputsControl
-  contract: WorkflowInputContract
-  pending: boolean
+  contract: WorkflowInputContract | undefined
 }) {
-  if (pending) {
+  if (!contract) {
     return (
       <Field>
         <FieldLabel>Inputs</FieldLabel>
@@ -193,12 +192,6 @@ function WorkflowInputField({
         control={control}
         render={({ field, fieldState }) => (
           <Field data-invalid={fieldState.invalid}>
-            <input
-              type="hidden"
-              name={field.name}
-              value={field.value === undefined ? "" : JSON.stringify(field.value)}
-              ref={field.ref}
-            />
             <div className="flex flex-col gap-2">
               <WorkflowInputLabel name={name} input={input} />
               <Select
@@ -212,6 +205,7 @@ function WorkflowInputField({
                 }}
               >
                 <SelectTrigger
+                  ref={field.ref}
                   id={`input-${name}`}
                   className="w-full"
                   aria-invalid={fieldState.invalid}
@@ -253,20 +247,15 @@ function WorkflowInputField({
         control={control}
         render={({ field, fieldState }) => (
           <Field data-invalid={fieldState.invalid}>
-            <input
-              type="hidden"
-              name={field.name}
-              value={field.value === undefined ? "" : JSON.stringify(field.value)}
-              ref={field.ref}
-            />
             <div className="flex flex-col gap-2">
               <WorkflowInputLabel name={name} input={input} />
               <InputGroup className="h-9">
                 <div className="flex items-center gap-3 px-2.5">
                   <Checkbox
+                    ref={field.ref}
                     id={`input-${name}`}
-                    checked={Boolean(field.value)}
-                    onCheckedChange={(checked) => field.onChange(Boolean(checked))}
+                    checked={field.value === true}
+                    onCheckedChange={(checked) => field.onChange(checked === true)}
                     aria-invalid={fieldState.invalid}
                     aria-required={input.required}
                   />

@@ -22,28 +22,22 @@ import {
   DialogHeader,
   DialogTitle,
 } from "@/components/ui/dialog"
-import { formatTimestamp } from "@/lib/format"
 
 export function RoleDelete({
   name,
   orgSlug,
   roleId,
-  updatedAt,
   workspaceSlug,
 }: {
   name: string
   orgSlug: string
   roleId: string
-  updatedAt: string
   workspaceSlug?: string
 }) {
   const [open, setOpen] = useState(false)
 
   return (
-    <section className="flex flex-wrap items-center justify-between gap-3">
-      <p className="text-sm text-muted-foreground">
-        Last updated <time dateTime={updatedAt}>{formatTimestamp(updatedAt)}</time>.
-      </p>
+    <>
       <Button onClick={() => setOpen(true)} variant="destructive">
         <Trash2 data-icon="inline-start" />
         Delete
@@ -56,7 +50,7 @@ export function RoleDelete({
         roleId={roleId}
         workspaceSlug={workspaceSlug}
       />
-    </section>
+    </>
   )
 }
 
@@ -121,13 +115,13 @@ export function RoleDeleteDialog({
             </DialogClose>
             <HoldToConfirm
               pending={pending}
-              pendingLabel={"Deleting..."}
+              pendingLabel="Deleting..."
               data-dialog-submit
               type="submit"
               variant="destructive"
             >
               <Trash2 data-icon="inline-start" />
-              {"Hold to delete role"}
+              Hold to delete role
             </HoldToConfirm>
           </DialogFooter>
         </form>

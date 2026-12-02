@@ -322,10 +322,8 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 
 func inferenceRouteReady(route *gwv1.HTTPRoute) bool {
 	for _, parent := range route.Status.Parents {
-		acceptedCondition := meta.FindStatusCondition(parent.Conditions, string(gwv1.RouteConditionAccepted))
-		accepted := acceptedCondition != nil && acceptedCondition.Status == metav1.ConditionTrue && acceptedCondition.ObservedGeneration == route.Generation
-		resolvedCondition := meta.FindStatusCondition(parent.Conditions, string(gwv1.RouteConditionResolvedRefs))
-		resolved := resolvedCondition != nil && resolvedCondition.Status == metav1.ConditionTrue && resolvedCondition.ObservedGeneration == route.Generation
+		accepted := conditionCurrent(parent.Conditions, string(gwv1.RouteConditionAccepted), route.Generation)
+		resolved := conditionCurrent(parent.Conditions, string(gwv1.RouteConditionResolvedRefs), route.Generation)
 		if accepted && resolved {
 			return true
 		}
@@ -333,12 +331,17 @@ func inferenceRouteReady(route *gwv1.HTTPRoute) bool {
 	return false
 }
 
+// conditionCurrent reports whether a condition holds for the object's
+// current generation.
+func conditionCurrent(conditions []metav1.Condition, kind string, generation int64) bool {
+	condition := meta.FindStatusCondition(conditions, kind)
+	return condition != nil && condition.Status == metav1.ConditionTrue && condition.ObservedGeneration == generation
+}
+
 func inferencePolicyReady(policy *agentgatewayv1alpha1.AgentgatewayPolicy) bool {
 	for _, ancestor := range policy.Status.Ancestors {
-		acceptedCondition := meta.FindStatusCondition(ancestor.Conditions, "Accepted")
-		accepted := acceptedCondition != nil && acceptedCondition.Status == metav1.ConditionTrue && acceptedCondition.ObservedGeneration == policy.Generation
-		attachedCondition := meta.FindStatusCondition(ancestor.Conditions, "Attached")
-		attached := attachedCondition != nil && attachedCondition.Status == metav1.ConditionTrue && attachedCondition.ObservedGeneration == policy.Generation
+		accepted := conditionCurrent(ancestor.Conditions, "Accepted", policy.Generation)
+		attached := conditionCurrent(ancestor.Conditions, "Attached", policy.Generation)
 		if accepted && attached {
 			return true
 		}

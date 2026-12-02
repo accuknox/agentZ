@@ -1,5 +1,5 @@
 import { RequestError } from "@/components/request-error"
-import { Suspense } from "react"
+import { Suspense, type ComponentProps } from "react"
 import Link from "next/link"
 import * as z from "zod"
 import { Plus } from "lucide-react"
@@ -10,7 +10,7 @@ import { AdministrationPageHeader, type AdministrationPageScope } from "@/compon
 import { Button } from "@/components/ui/button"
 import { SandboxTable } from "./sandbox-table"
 import { searchParamStringSchema, type SearchParamStringInput } from "@/lib/search-params"
-import type { ResourceCapabilities } from "@/lib/gateway/client"
+import type { ListSandboxesData, ResourceCapabilities } from "@/lib/gateway/client"
 
 const sandboxesSearchParamsSchema = z.object({
   page_token: searchParamStringSchema,
@@ -37,8 +37,14 @@ export default async function SandboxesPage({
   searchParams: Promise<SandboxesSearchParams>
   workspaceId?: string
 }) {
+  const table = {
+    basePath,
+    canCreate: capabilities.create,
+    deleteSandboxAction: deleteSandboxFormAction.bind(null, { basePath, workspaceId }),
+    showOrganization: workspaceId !== undefined,
+  }
   return (
-    <main className="flex min-w-0 flex-1 flex-col gap-6 p-0">
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader
         actions={
           capabilities.create ? (
@@ -53,30 +59,23 @@ export default async function SandboxesPage({
         scope={pageScope}
         title="Sandboxes"
       />
-      <Suspense fallback={<SandboxesSkeleton />}>
-        <Sandboxes
-          basePath={basePath}
-          canCreate={capabilities.create}
-          searchParams={searchParams}
-          workspaceId={workspaceId}
-        />
+      <Suspense fallback={<SandboxTable {...table} />}>
+        <Sandboxes searchParams={searchParams} table={table} workspaceId={workspaceId} />
       </Suspense>
-    </main>
+    </div>
   )
 }
 
 async function Sandboxes({
   searchParams,
-  basePath,
-  canCreate,
+  table,
   workspaceId,
 }: {
-  basePath: string
-  canCreate: boolean
-  searchParams?: Promise<SandboxesSearchParams>
+  searchParams: Promise<SandboxesSearchParams>
+  table: Omit<ComponentProps<typeof SandboxTable>, "page" | "sort">
   workspaceId?: string
 }) {
-  const parsed = sandboxesSearchParamsSchema.safeParse(searchParams ? await searchParams : {})
+  const parsed = sandboxesSearchParamsSchema.safeParse(await searchParams)
   if (!parsed.success)
     return (
       <RequestError
@@ -85,42 +84,31 @@ async function Sandboxes({
         description="Check the filters in this link and try again."
       />
     )
-  const params = parsed.data
-  const result = await listSandboxesCachedQuery(
-    {
-      limit: 50,
-      page_token: params?.page_token,
-      sort_by: params?.sort_by,
-      sort_order: params?.sort_order,
-    },
-    workspaceId
-  )
-
-  if (result.error) {
-    return <RequestError title="Could not load sandboxes" error={result.error} />
-  }
-
+  const { page_token, sort_by, sort_order } = parsed.data
+  const sorted = { ...table, sort: { by: sort_by, order: sort_order } }
   return (
-    <SandboxTable
-      canCreate={canCreate}
-      sandboxes={result.sandboxes}
-      hasNextPage={result.hasNextPage}
-      nextPageToken={result.nextPageToken}
-      sortBy={params?.sort_by ?? "name"}
-      sortOrder={params?.sort_order ?? "asc"}
-      basePath={basePath}
-      deleteSandboxAction={deleteSandboxFormAction.bind(null, { basePath, workspaceId })}
-      showOrganization={workspaceId !== undefined}
-    />
+    <Suspense fallback={<SandboxTable {...sorted} />}>
+      <SandboxRows
+        query={{ limit: 50, page_token, sort_by, sort_order }}
+        table={sorted}
+        workspaceId={workspaceId}
+      />
+    </Suspense>
   )
 }
 
-function SandboxesSkeleton() {
-  return (
-    <div className="flex flex-col gap-3 px-4 md:px-6">
-      <div className="h-10 rounded-md bg-muted/20" />
-      <div className="h-10 rounded-md bg-muted/20" />
-      <div className="h-10 rounded-md bg-muted/20" />
-    </div>
-  )
+async function SandboxRows({
+  query,
+  table,
+  workspaceId,
+}: {
+  query: ListSandboxesData["query"]
+  table: Omit<ComponentProps<typeof SandboxTable>, "page">
+  workspaceId?: string
+}) {
+  const result = await listSandboxesCachedQuery(query, workspaceId)
+  if (result.error) {
+    return <RequestError title="Could not load sandboxes" error={result.error} />
+  }
+  return <SandboxTable {...table} page={result} />
 }

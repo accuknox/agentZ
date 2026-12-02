@@ -11,7 +11,7 @@ export const metadata = { title: "Sandboxes" }
 
 export default function OrganizationSandboxesPage(props: PageProps<"/orgs/[orgSlug]/sandboxes">) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense fallback={<AdministrationLoadingState scope title="Sandboxes" />}>
       <OrganizationSandboxesContent {...props} />
     </Suspense>
   )

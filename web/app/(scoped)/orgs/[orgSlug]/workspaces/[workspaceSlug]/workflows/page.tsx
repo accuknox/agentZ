@@ -36,12 +36,12 @@ type Props = PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/workflows">
 
 export default function WorkflowsPage(props: Props) {
   return (
-    <main className="flex min-w-0 flex-1 flex-col">
+    <div className="flex min-w-0 flex-1 flex-col">
       <AdministrationPageHeader title="Workflows" />
       <Suspense fallback={<WorkflowsSkeleton />}>
         <Workflows {...props} />
       </Suspense>
-    </main>
+    </div>
   )
 }
 
@@ -195,7 +195,7 @@ function WorkflowsSkeleton() {
     <div role="status" aria-label="Loading workflows">
       <Toolbar>
         <Skeleton className="h-8 w-full rounded-md sm:w-64" />
-        <Skeleton className="hidden h-3 w-16 sm:block" />
+        <Skeleton className="h-3 w-16 shrink-0" />
       </Toolbar>
       <WorkflowsTable>
         {Array.from({ length: 6 }, (_, index) => (

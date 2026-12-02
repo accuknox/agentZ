@@ -1,6 +1,5 @@
 import { RequestError } from "@/components/request-error"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
-import { AdministrationLoadingState } from "@/components/administration"
 import { Suspense } from "react"
 import {
   Table,
@@ -12,6 +11,7 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { UserIdentity } from "@/components/ui/avatar"
+import { Skeleton } from "@/components/ui/skeleton"
 import { getWorkspaceAgentDetail } from "@/data/agent.queries"
 import { getWorkspaceScope } from "@/data/workspaces"
 
@@ -21,7 +21,24 @@ export default function WorkspaceAgentPage(
   props: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents/[agentName]">
 ) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense
+      fallback={
+        <section role="status" aria-label="Loading agent" className="min-w-0 space-y-3">
+          <h2 className="px-4 text-lg font-medium md:px-6">Runtime configuration</h2>
+          <div className="w-full min-w-0 border-b">
+            <Table aria-hidden>
+              <TableBody>
+                {["Sandbox", "Memory", "Created", "Modified", "Last activity"].map((label) => (
+                  <SummaryRow key={label} label={label}>
+                    <Skeleton className="h-4 w-32" />
+                  </SummaryRow>
+                ))}
+              </TableBody>
+            </Table>
+          </div>
+        </section>
+      }
+    >
       <WorkspaceAgentContent {...props} />
     </Suspense>
   )

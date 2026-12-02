@@ -204,7 +204,8 @@ func TestCancelRun(t *testing.T) {
 		}
 	}
 	canceled := &agentzv1alpha1.WorkflowRun{}
-	if err := k8s.Get(ctx, types.NamespacedName{Namespace: "tenant", Name: "active"}, canceled); err != nil {
+	err := k8s.Get(ctx, types.NamespacedName{Namespace: "tenant", Name: "active"}, canceled)
+	if err != nil {
 		t.Fatal(err)
 	}
 	detail := RunDetail(canceled, nil)
@@ -217,7 +218,8 @@ func TestCancelRun(t *testing.T) {
 		t.Fatalf("session abort is not pending: %+v", canceled.Status.Conditions)
 	}
 
-	if err := CancelRun(ctx, k8s, "tenant", "done", "ada", "Canceled by Ada"); !errors.Is(err, ErrWorkflowRunTerminal) {
+	err = CancelRun(ctx, k8s, "tenant", "done", "ada", "Canceled by Ada")
+	if !errors.Is(err, ErrWorkflowRunTerminal) {
 		t.Fatalf("cancel finished run: %v, want ErrWorkflowRunTerminal", err)
 	}
 }
@@ -260,13 +262,15 @@ func TestPatchRunNodeStatusSkipped(t *testing.T) {
 	}
 	for _, step := range steps {
 		var conflict *NodePhaseConflictError
-		if err := patch(step.node, step.phase); step.conflict != errors.As(err, &conflict) || (!step.conflict && err != nil) {
+		err := patch(step.node, step.phase)
+		if step.conflict != errors.As(err, &conflict) || (!step.conflict && err != nil) {
 			t.Fatalf("%s %s: %v", step.node, step.phase, err)
 		}
 	}
 
 	current := &agentzv1alpha1.WorkflowRun{}
-	if err := k8s.Get(ctx, types.NamespacedName{Namespace: "tenant", Name: "triage-1"}, current); err != nil {
+	err := k8s.Get(ctx, types.NamespacedName{Namespace: "tenant", Name: "triage-1"}, current)
+	if err != nil {
 		t.Fatal(err)
 	}
 	detail := RunDetail(current, nil)
@@ -274,7 +278,8 @@ func TestPatchRunNodeStatusSkipped(t *testing.T) {
 	for _, node := range detail.NodeStatuses {
 		phases = append(phases, node.Name+":"+string(node.Phase))
 	}
-	if got, want := strings.Join(phases, " "), "classify:Succeeded escalate:Skipped reply:Running"; got != want {
+	got, want := strings.Join(phases, " "), "classify:Succeeded escalate:Skipped reply:Running"
+	if got != want {
 		t.Fatalf("nodes = %s, want %s", got, want)
 	}
 	if detail.StageCounts != (gatewayapi.WorkflowRunStageCounts{Total: 3, Running: 1, Succeeded: 1, Skipped: 1}) {

@@ -110,7 +110,6 @@ func ValidateRunNodePatchPhase(phase gatewayapi.WorkflowRunNodePatchPhase) []gat
 
 // ValidateRunName validates one workflow run resource name.
 func ValidateRunName(name string) []gatewayapi.FieldError {
-	name = strings.TrimSpace(name)
 	if name == "" {
 		return []gatewayapi.FieldError{{Field: "runName", Message: "required"}}
 	}
@@ -164,11 +163,11 @@ func ValidateRunListFilters(params gatewayapi.ListWorkflowRunsParams) []gatewaya
 	}
 
 	if params.ScheduleName != nil {
-		name := strings.TrimSpace(*params.ScheduleName)
-		if name == "" {
+		name := *params.ScheduleName
+		switch {
+		case name == "":
 			fields = append(fields, gatewayapi.FieldError{Field: "schedule_name", Message: "required"})
-		}
-		if errs := validation.IsDNS1123Subdomain(name); name != "" && len(errs) > 0 {
+		case len(validation.IsDNS1123Subdomain(name)) > 0:
 			fields = append(fields, gatewayapi.FieldError{
 				Field:   "schedule_name",
 				Message: "must be a valid DNS subdomain",
@@ -183,8 +182,7 @@ func ValidateRunListFilters(params gatewayapi.ListWorkflowRunsParams) []gatewaya
 	}
 
 	if params.WebhookApiKeyId != nil {
-		keyID := strings.TrimSpace(*params.WebhookApiKeyId)
-		if keyID == "" {
+		if *params.WebhookApiKeyId == "" {
 			fields = append(fields, gatewayapi.FieldError{Field: "webhook_api_key_id", Message: "required"})
 		}
 		if params.TriggerType == nil || *params.TriggerType != gatewayapi.WorkflowRunTriggerTypeWebhook {
@@ -218,7 +216,7 @@ func ValidateRunWatchNames(runNames *[]gatewayapi.WorkflowRunName) []gatewayapi.
 
 // PatchRunStatus updates one running workflow run with a terminal phase.
 func PatchRunStatus(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, runName string, req gatewayapi.PatchWorkflowRunStatusRequest, msg string) error {
-	key := types.NamespacedName{Namespace: ns, Name: strings.TrimSpace(runName)}
+	key := types.NamespacedName{Namespace: ns, Name: runName}
 	phase := agentzv1alpha1.WorkflowRunPhase(req.Phase)
 	var resultErr error
 
@@ -227,10 +225,10 @@ func PatchRunStatus(ctx context.Context, k8sClient ctrlclient.Client, ns string,
 		if err := k8sClient.Get(ctx, key, current); err != nil {
 			return err
 		}
-		if current.Spec.AgentName != strings.TrimSpace(agtName) {
+		if current.Spec.AgentName != agtName {
 			return ErrWorkflowRunScopeMismatch
 		}
-		if current.Spec.WorkflowName != strings.TrimSpace(wfName) {
+		if current.Spec.WorkflowName != wfName {
 			return ErrWorkflowRunScopeMismatch
 		}
 
@@ -271,7 +269,8 @@ func PatchRunStatus(ctx context.Context, k8sClient ctrlclient.Client, ns string,
 func CancelRun(ctx context.Context, k8sClient ctrlclient.Client, ns string, runName string, userID string, msg string) error {
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current := &agentzv1alpha1.WorkflowRun{}
-		if err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: runName}, current); err != nil {
+		err := k8sClient.Get(ctx, types.NamespacedName{Namespace: ns, Name: runName}, current)
+		if err != nil {
 			return err
 		}
 		if current.Status.Phase == agentzv1alpha1.WorkflowRunPhaseCanceled {
@@ -302,7 +301,7 @@ func RunDefinition(ctx context.Context, pool *pgxpool.Pool, run *agentzv1alpha1.
 
 // PatchRunNodeStatus updates one workflow run node phase.
 func PatchRunNodeStatus(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, runName string, nodeName string, req gatewayapi.PatchWorkflowRunNodeStatusRequest, msg string) error {
-	key := types.NamespacedName{Namespace: ns, Name: strings.TrimSpace(runName)}
+	key := types.NamespacedName{Namespace: ns, Name: runName}
 	phase := agentzv1alpha1.WorkflowRunNodePhase(req.Phase)
 	var resultErr error
 
@@ -311,10 +310,10 @@ func PatchRunNodeStatus(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlc
 		if err := k8sClient.Get(ctx, key, current); err != nil {
 			return err
 		}
-		if current.Spec.AgentName != strings.TrimSpace(agtName) {
+		if current.Spec.AgentName != agtName {
 			return ErrWorkflowRunScopeMismatch
 		}
-		if current.Spec.WorkflowName != strings.TrimSpace(wfName) {
+		if current.Spec.WorkflowName != wfName {
 			return ErrWorkflowRunScopeMismatch
 		}
 		if current.Status.Phase.Terminal() {
@@ -528,7 +527,7 @@ func ListWebhookTriggers(ctx context.Context, k8sClient ctrlclient.Client, ns st
 			continue
 		}
 
-		apiKeyID := strings.TrimSpace(run.Annotations[agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID])
+		apiKeyID := run.Annotations[agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID]
 		if apiKeyID == "" {
 			continue
 		}
@@ -579,12 +578,12 @@ func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtNa
 
 	var scheduleName string
 	if params.ScheduleName != nil {
-		scheduleName = strings.TrimSpace(*params.ScheduleName)
+		scheduleName = *params.ScheduleName
 	}
 
 	var webhookAPIKeyID string
 	if params.WebhookApiKeyId != nil {
-		webhookAPIKeyID = strings.TrimSpace(*params.WebhookApiKeyId)
+		webhookAPIKeyID = *params.WebhookApiKeyId
 	}
 
 	runs := make([]*agentzv1alpha1.WorkflowRun, 0, len(list.Items))
@@ -609,7 +608,7 @@ func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtNa
 			continue
 		}
 		if webhookAPIKeyID != "" {
-			apiKeyID := strings.TrimSpace(run.Annotations[agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID])
+			apiKeyID := run.Annotations[agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID]
 			if apiKeyID != webhookAPIKeyID {
 				continue
 			}
@@ -684,14 +683,14 @@ func newestFirst(a, b *agentzv1alpha1.WorkflowRun) int {
 // DeleteRun deletes one workflow run.
 func DeleteRun(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, runName string) error {
 	run := &agentzv1alpha1.WorkflowRun{}
-	key := types.NamespacedName{Namespace: ns, Name: strings.TrimSpace(runName)}
+	key := types.NamespacedName{Namespace: ns, Name: runName}
 	if err := k8sClient.Get(ctx, key, run); err != nil {
 		return err
 	}
-	if run.Spec.AgentName != strings.TrimSpace(agtName) {
+	if run.Spec.AgentName != agtName {
 		return ErrWorkflowRunScopeMismatch
 	}
-	if run.Spec.WorkflowName != strings.TrimSpace(wfName) {
+	if run.Spec.WorkflowName != wfName {
 		return ErrWorkflowRunScopeMismatch
 	}
 
@@ -965,14 +964,14 @@ func stageCounts(run *agentzv1alpha1.WorkflowRun, saved Stages) gatewayapi.Workf
 
 func getSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, schName string) (*agentzv1alpha1.WorkflowSchedule, error) {
 	schedule := &agentzv1alpha1.WorkflowSchedule{}
-	key := types.NamespacedName{Namespace: ns, Name: strings.TrimSpace(schName)}
+	key := types.NamespacedName{Namespace: ns, Name: schName}
 	if err := k8sClient.Get(ctx, key, schedule); err != nil {
 		return nil, err
 	}
-	if schedule.Spec.AgentName != strings.TrimSpace(agtName) {
+	if schedule.Spec.AgentName != agtName {
 		return nil, ErrWorkflowRunScopeMismatch
 	}
-	if schedule.Spec.WorkflowName != strings.TrimSpace(wfName) {
+	if schedule.Spec.WorkflowName != wfName {
 		return nil, ErrWorkflowRunScopeMismatch
 	}
 	return schedule, nil

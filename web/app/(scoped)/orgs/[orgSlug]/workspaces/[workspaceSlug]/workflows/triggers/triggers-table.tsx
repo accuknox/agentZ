@@ -69,8 +69,8 @@ import { workflowPath } from "@/lib/workflow-routes"
 // Narrow tables fold the hidden columns into the name cell.
 const layout = {
   name: { minWidth: 192, contentMaxWidth: 288 },
-  workflow_name: { minWidth: 192, contentMaxWidth: 288, hiddenBelow: "@4xl" },
-  schedule: { minWidth: 192, contentMaxWidth: 272, hiddenBelow: "@2xl" },
+  workflow_name: { minWidth: 192, contentMaxWidth: 288, hiddenBelow: "@4xl", fold: true },
+  schedule: { minWidth: 192, contentMaxWidth: 272, hiddenBelow: "@2xl", fold: true },
   next_run_at: { minWidth: 112, width: 128, hiddenBelow: "@2xl" },
   created_at: { minWidth: 112, width: 128, hiddenBelow: "@2xl" },
   actions: { minWidth: 64, width: 64 },
@@ -171,27 +171,23 @@ export function ScheduleTriggersTable({
                 />
               ) : null}
             </span>
-            <span
-              className={cn("truncate text-xs text-muted-foreground", whileHidden(layout.schedule))}
-            >
-              {describeCron(original.schedule, original.time_zone ?? "UTC") || original.schedule}
-              {original.next_run_at ? (
-                <>
-                  {" · "}
-                  <RelativeDateTime value={original.next_run_at} />
-                </>
-              ) : null}
-            </span>
-            {scoped ? null : (
-              <span
-                className={cn(
-                  "truncate font-mono text-xs text-muted-foreground",
-                  whileHidden(layout.workflow_name)
-                )}
-              >
-                {original.workflow_name}
+            <span className="truncate text-xs text-muted-foreground">
+              {scoped ? null : (
+                <span className={cn("font-mono", whileHidden(layout.workflow_name))}>
+                  {original.workflow_name}
+                </span>
+              )}
+              <span className={whileHidden(layout.schedule)}>
+                {scoped ? null : " · "}
+                {describeCron(original.schedule, original.time_zone ?? "UTC") || original.schedule}
+                {original.next_run_at ? (
+                  <>
+                    {" · "}
+                    <RelativeDateTime value={original.next_run_at} />
+                  </>
+                ) : null}
               </span>
-            )}
+            </span>
           </span>
         ),
       },
@@ -264,6 +260,37 @@ export function ScheduleTriggersTable({
         `${workflowPath(basePath, agentName, schedule.workflow_name)}/runs?trigger_type=Schedule&schedule_name=${encodeURIComponent(schedule.name)}` as Route
       }
       rows={schedules}
+      table={table}
+    />
+  )
+}
+
+const skeletonColumns: ColumnDef<AdminTableFeatures, WorkflowSchedule>[] = [
+  { id: "name", header: "Name", enableSorting: true },
+  { id: "workflow_name", header: "Workflow", enableSorting: true },
+  { id: "schedule", header: "Schedule", enableSorting: true },
+  { id: "next_run_at", header: "Next run" },
+  { id: "created_at", header: "Age", enableSorting: true },
+  { id: "actions" },
+]
+
+export function ScheduleTriggersTableSkeleton({ scoped }: { scoped: boolean }) {
+  "use no memo"
+
+  const table = useTable({
+    data: [],
+    columns: skeletonColumns,
+    features: adminTableFeatures,
+    state: { columnVisibility: { workflow_name: !scoped } },
+  })
+  return (
+    <AdminDataGrid
+      ariaLabel="Workflow schedules"
+      emptyState={null}
+      layout={layout}
+      loading
+      loadingRows={6}
+      rows={[]}
       table={table}
     />
   )

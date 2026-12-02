@@ -127,7 +127,7 @@ const agentKinds = {
 const agentKindOptions = Object.keys(agentKinds) as (keyof typeof agentKinds)[]
 
 const layout = {
-  name: { minWidth: 200, contentMaxWidth: 300 },
+  name: { minWidth: 184, contentMaxWidth: 300 },
   user: { minWidth: 200, contentMaxWidth: 260, hiddenBelow: "@2xl" },
   status: { minWidth: 140, width: 160 },
   access: { minWidth: 180, contentMaxWidth: 260, hiddenBelow: "@4xl" },
@@ -498,14 +498,9 @@ export function ExternalAgents({
   }
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col gap-6">
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader
         title="External agents"
-        scope={{
-          kind: "workspace",
-          organizationName: organization.name,
-          workspaceName: workspace.name,
-        }}
         actions={
           workspace.capabilities.external_agents.create ? (
             <Button onClick={() => setEditor({ kind: "new" })}>
@@ -692,7 +687,33 @@ export function ExternalAgents({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </main>
+    </div>
+  )
+}
+
+const skeletonColumns: ColumnDef<AdminTableFeatures, ExternalAgentRow>[] = [
+  { id: "name", header: "Agent" },
+  { id: "user", header: "User" },
+  { id: "status", header: "Status" },
+  { id: "access", header: "Approved access" },
+  { id: "created", header: "Added" },
+  { id: "actions", header: () => <span className="sr-only">Actions</span> },
+]
+
+export function ExternalAgentsTableSkeleton() {
+  "use no memo"
+
+  const table = useTable({ columns: skeletonColumns, data: [], features: adminTableFeatures })
+  return (
+    <AdminDataGrid
+      ariaLabel="External agents"
+      emptyState={null}
+      layout={layout}
+      loading
+      loadingRows={6}
+      rows={[]}
+      table={table}
+    />
   )
 }
 
@@ -1262,7 +1283,7 @@ function ExternalAgentEditor({
                   </Alert>
                 ) : null}
               </FieldGroup>
-              <SheetFooter className="mt-auto border-t">
+              <SheetFooter>
                 <LoadingButton pending={pending} type="submit">
                   {agent ? "Save" : "Add agent"}
                 </LoadingButton>

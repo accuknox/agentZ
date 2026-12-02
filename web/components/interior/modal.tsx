@@ -69,9 +69,9 @@ export function ModalPanel({
   return (
     <motion.div
       {...props}
-      initial={reduced ? { opacity: 0 } : { opacity: 0, ...offset }}
+      initial={{ opacity: 0, ...offset }}
       animate={{ opacity: 1, x: 0, y: 0, scale: 1 }}
-      exit={reduced ? { opacity: 0 } : { opacity: 0, ...offset }}
+      exit={{ opacity: 0, ...offset }}
       transition={
         reduced ? { duration: 0 } : { type: "spring", stiffness: 460, damping: 38, mass: 0.8 }
       }

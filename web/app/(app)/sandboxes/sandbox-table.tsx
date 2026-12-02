@@ -28,34 +28,29 @@ const layout = {
   actions: { minWidth: 64, width: 64 },
 } satisfies Record<string, AdminColumnLayout>
 
+/** Without a page, the grid holds its loading layout. */
 export function SandboxTable({
-  sandboxes,
   basePath,
-  hasNextPage,
-  nextPageToken,
-  sortBy,
-  sortOrder,
-  deleteSandboxAction,
   canCreate,
+  deleteSandboxAction,
+  page,
   showOrganization,
+  sort,
 }: {
-  sandboxes: Sandbox[]
   basePath: string
-  hasNextPage: boolean
-  nextPageToken: string
-  sortBy: ResourceSortByQuery
-  sortOrder: SortOrderQuery
-  showOrganization: boolean
+  canCreate: boolean
   deleteSandboxAction: (
     name: string,
     state: DeleteSandboxFormState,
     formData: FormData
   ) => Promise<DeleteSandboxFormState>
-  canCreate: boolean
+  page?: { sandboxes: Sandbox[]; hasNextPage: boolean; nextPageToken: string }
+  showOrganization: boolean
+  sort?: { by: ResourceSortByQuery; order: SortOrderQuery }
 }) {
   "use no memo"
 
-  const sorting: SortingState = [{ id: sortBy, desc: sortOrder === "desc" }]
+  const sorting: SortingState = sort ? [{ id: sort.by, desc: sort.order === "desc" }] : []
   const { onSortingChange } = useServerSorting({
     fields: { name: "name", created_at: "created_at" } satisfies Record<
       string,
@@ -71,7 +66,7 @@ export function SandboxTable({
     [basePath, deleteSandboxAction, showOrganization]
   )
   const table = useTable({
-    data: sandboxes,
+    data: page?.sandboxes ?? [],
     columns,
     features: adminTableFeatures,
     manualSorting: true,
@@ -86,13 +81,18 @@ export function SandboxTable({
         <AdministrationState kind={canCreate ? "welcome" : "empty"} title="No sandboxes" />
       }
       layout={layout}
-      pagination={<TokenTablePagination hasNextPage={hasNextPage} nextPageToken={nextPageToken} />}
+      loading={!page}
+      pagination={
+        page ? (
+          <TokenTablePagination hasNextPage={page.hasNextPage} nextPageToken={page.nextPageToken} />
+        ) : undefined
+      }
       rowHref={(sandbox) =>
         sandbox.can_modify
           ? (`${basePath}/update/${encodeURIComponent(sandbox.name)}` as Route)
           : undefined
       }
-      rows={sandboxes}
+      rows={page?.sandboxes ?? []}
       table={table}
     />
   )

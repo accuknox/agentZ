@@ -8,7 +8,7 @@ import { listSkills } from "@/lib/gateway/client"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import { listInferenceProvidersCachedQuery } from "@/data/inference-provider.queries"
 import { listInferencePoolsCachedQuery } from "@/data/inference-pool.queries"
-import { SandboxWizard } from "./wizard"
+import { SandboxWizard, SandboxWizardSkeleton } from "./wizard"
 
 type NewSandboxPageProps = {
   basePath: string
@@ -20,16 +20,16 @@ export default function NewSandboxPage(props: NewSandboxPageProps) {
   const { basePath, providersHref, workspaceId } = props
 
   return (
-    <main className="flex min-h-0 flex-1 flex-col gap-6 pb-4 sm:pb-6">
+    <div className="flex min-h-0 flex-1 flex-col gap-6 pb-4 sm:pb-6">
       <AdministrationPageHeader title="New sandbox" />
-      <Suspense fallback={<WizardSkeleton />}>
+      <Suspense fallback={<SandboxWizardSkeleton mode="create" />}>
         <NewSandboxWizard
           basePath={basePath}
           providersHref={providersHref}
           workspaceId={workspaceId}
         />
       </Suspense>
-    </main>
+    </div>
   )
 }
 
@@ -81,8 +81,4 @@ async function NewSandboxWizard(props: NewSandboxPageProps) {
       mcpConnectionsNextPageToken={result.nextPageToken ?? ""}
     />
   )
-}
-
-function WizardSkeleton() {
-  return <div className="h-96 bg-muted/20" />
 }

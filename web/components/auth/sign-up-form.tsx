@@ -62,7 +62,6 @@ export function SignUpForm({
   const [passwordActionError, setPasswordActionError] = React.useState<string>()
   const [routeErrorVisible, setRouteErrorVisible] = React.useState(true)
   const { clearErrors, control, handleSubmit, setError } = useForm<SignUpValues>({
-    criteriaMode: "all",
     resolver: zodResolver(signUpSchema),
     defaultValues: {
       confirmPassword: "",
@@ -214,13 +213,16 @@ export function SignUpForm({
                   suppressHydrationWarning
                   aria-invalid={fieldState.invalid}
                   disabled={locked}
-                  aria-describedby="signup-password-error"
+                  aria-describedby="signup-password-policy"
                   aria-required="true"
                 />
-                <FieldDescription>
-                  <PasswordStrength value={field.value} />
-                </FieldDescription>
-                <FieldError errors={[fieldState.error]} id="signup-password-error" />
+                {fieldState.error ? (
+                  <FieldError id="signup-password-policy">{fieldState.error.message}</FieldError>
+                ) : (
+                  <FieldDescription id="signup-password-policy">
+                    <PasswordStrength value={field.value} />
+                  </FieldDescription>
+                )}
               </Field>
             )}
           />

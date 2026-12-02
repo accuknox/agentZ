@@ -9,6 +9,7 @@ import { usePathname, useSearchParams } from "next/navigation"
 import { DateRangePicker } from "@/components/ui/calendar"
 import { Button } from "@/components/ui/button"
 import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Skeleton } from "@/components/ui/skeleton"
 import {
   Select,
   SelectContent,
@@ -27,6 +28,14 @@ import {
   ExternalAppOptions,
   LensSourceIcon,
 } from "@/components/lens-source-options"
+
+const frame =
+  "flex min-h-14 flex-col gap-3 border-b bg-background px-4 py-2 data-[pending=true]:opacity-70 sm:flex-row sm:items-center sm:px-6"
+const fields =
+  "flex w-full min-w-0 flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center"
+const subjectField = "h-8 w-full min-w-0 rounded-md sm:w-64"
+const secondaryField = "h-8 w-full min-w-0 rounded-md sm:w-72"
+const dateField = "h-8 w-full sm:w-58"
 
 type LensFiltersProps = {
   agents: Agent[]
@@ -90,11 +99,8 @@ export function LensFilters({
   }
 
   return (
-    <div
-      data-pending={disabled}
-      className="flex min-h-14 flex-col gap-3 border-b bg-background px-4 py-2 data-[pending=true]:opacity-70 sm:flex-row sm:items-center sm:justify-between sm:px-6"
-    >
-      <div className="flex w-full min-w-0 flex-col gap-2 sm:w-auto sm:flex-row sm:flex-wrap sm:items-center">
+    <div data-pending={disabled} className={frame}>
+      <div className={fields}>
         <Select
           value={selectedSubject}
           onValueChange={(value) => {
@@ -116,10 +122,7 @@ export function LensFilters({
           }}
           disabled={agents.length + apps.length === 0 || disabled}
         >
-          <SelectTrigger
-            aria-label="Agent or external apps"
-            className="h-8 w-full min-w-0 rounded-md sm:w-64"
-          >
+          <SelectTrigger aria-label="Agent or external apps" className={subjectField}>
             <SelectValue placeholder="Agent or external apps" />
           </SelectTrigger>
           <SelectContent position="popper">
@@ -146,10 +149,7 @@ export function LensFilters({
             onValueChange={(app_client_id) => select({ app_client_id })}
             disabled={ordinaryApps.length === 0 || disabled}
           >
-            <SelectTrigger
-              aria-label="External app"
-              className="h-8 w-full min-w-0 rounded-md sm:w-72"
-            >
+            <SelectTrigger aria-label="External app" className={secondaryField}>
               <SelectValue placeholder="External app" className="truncate" />
             </SelectTrigger>
             <SelectContent position="popper">
@@ -181,12 +181,25 @@ export function LensFilters({
           />
         ) : null}
         <DateRangePicker
-          className="w-full sm:w-auto"
+          className={dateField}
           onSelect={(range) =>
             updateDate({ from: range.from.toISOString(), to: range.to.toISOString() })
           }
           range={{ from: dayjs(from).toDate(), to: dayjs(to).toDate() }}
         />
+      </div>
+    </div>
+  )
+}
+
+/** Holds the filter bar's geometry; `secondary` reserves the session or external app picker. */
+export function LensFiltersSkeleton({ secondary = false }: { secondary?: boolean }) {
+  return (
+    <div className={frame}>
+      <div className={fields}>
+        <Skeleton className={subjectField} />
+        {secondary ? <Skeleton className={secondaryField} /> : null}
+        <Skeleton className={dateField} />
       </div>
     </div>
   )

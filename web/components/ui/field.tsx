@@ -221,7 +221,7 @@ function FieldError({
       <CircleAlert aria-hidden="true" className="mt-0.5 size-4 shrink-0" />
       <motion.div
         className="min-w-0"
-        initial={{ opacity: 0, y: reduced ? 0 : 2 }}
+        initial={{ opacity: 0, y: 2 }}
         animate={{ opacity: 1, y: 0 }}
         transition={
           reduced ? { duration: 0 } : { type: "spring", stiffness: 260, damping: 34, mass: 0.8 }

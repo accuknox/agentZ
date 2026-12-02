@@ -42,18 +42,20 @@ func TestSessionPermissions(t *testing.T) {
 			Definition: &apiextensionsv1.JSON{Raw: []byte(`{}`)},
 		},
 	}
+	plain := &agentzv1alpha1.WorkflowRun{}
+	allow, deny := gatewayapi.Allow, gatewayapi.Deny
 	tests := []permissionCase{
-		{"status tool enabled", &agentzv1alpha1.WorkflowRun{}, "set_workflowrun_status", gatewayapi.Allow},
-		{"steps submittable", &agentzv1alpha1.WorkflowRun{}, "submit_steps", gatewayapi.Allow},
-		{"steps inspectable", &agentzv1alpha1.WorkflowRun{}, "get_steps", gatewayapi.Allow},
-		{"steps awaitable", &agentzv1alpha1.WorkflowRun{}, "wait_for_steps", gatewayapi.Allow},
-		{"run files downloadable", &agentzv1alpha1.WorkflowRun{}, "artifact_get", gatewayapi.Allow},
-		{"run files uploadable", &agentzv1alpha1.WorkflowRun{}, "artifact_put", gatewayapi.Allow},
-		{"no questions", &agentzv1alpha1.WorkflowRun{}, "question", gatewayapi.Deny},
-		{"saved definition readable", &agentzv1alpha1.WorkflowRun{}, "get_workflow", ""},
-		{"frozen definition only", frozen, "get_workflow", gatewayapi.Deny},
-		{"consented MCP tool preapproved", &agentzv1alpha1.WorkflowRun{}, "github_create_issue", gatewayapi.Allow},
-		{"other MCP tool untouched", &agentzv1alpha1.WorkflowRun{}, "github_list_issues", ""},
+		{"status tool enabled", plain, "set_workflowrun_status", allow},
+		{"steps submittable", plain, "submit_steps", allow},
+		{"steps inspectable", plain, "get_steps", allow},
+		{"steps awaitable", plain, "wait_for_steps", allow},
+		{"run files downloadable", plain, "artifact_get", allow},
+		{"run files uploadable", plain, "artifact_put", allow},
+		{"no questions", plain, "question", deny},
+		{"saved definition readable", plain, "get_workflow", ""},
+		{"frozen definition only", frozen, "get_workflow", deny},
+		{"consented MCP tool preapproved", plain, "github_create_issue", allow},
+		{"other MCP tool untouched", plain, "github_list_issues", ""},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

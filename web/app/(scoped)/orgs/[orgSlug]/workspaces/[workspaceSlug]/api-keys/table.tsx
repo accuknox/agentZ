@@ -44,7 +44,7 @@ import { cn } from "@/lib/utils"
 const columnLayout = {
   name: { minWidth: 144 },
   workspace: { minWidth: 128, contentMaxWidth: 160, hiddenBelow: "@4xl" },
-  key: { minWidth: 128, width: 128, hiddenBelow: "@md" },
+  key: { minWidth: 128, width: 128, hiddenBelow: "@md", fold: true },
   targets: { contentMaxWidth: 288, minWidth: 208, hiddenBelow: "@2xl" },
   status: { minWidth: 96, width: 96 },
   expiresAt: { minWidth: 104, width: 104, hiddenBelow: "@3xl" },
@@ -63,10 +63,12 @@ export function APIKeysTable({
   canDelete,
   deleteAPIKeyAction,
   keys,
+  loading,
 }: {
   canDelete: boolean
   deleteAPIKeyAction: DeleteAPIKeyAction
   keys: UserAPIKey[]
+  loading?: boolean
 }) {
   "use no memo"
 
@@ -148,6 +150,8 @@ export function APIKeysTable({
       ariaLabel="API keys"
       emptyState={<AdministrationState kind="empty" title="No API keys" />}
       layout={columnLayout}
+      loading={loading}
+      loadingRows={3}
       rows={keys}
       table={table}
     />

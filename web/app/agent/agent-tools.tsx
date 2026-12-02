@@ -3,7 +3,7 @@
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 
 import { LoadingButton } from "@/components/interior/loading-button"
-import { useEffect, useMemo, useRef, useState, useTransition } from "react"
+import { useEffect, useMemo, useRef, useState, useTransition, type ReactNode } from "react"
 import { Controller, useFieldArray, useForm, useWatch } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query"
@@ -31,8 +31,11 @@ import {
   type AdminColumnLayout,
   adminTableFeatures,
   type AdminTableFeatures,
+  whileHidden,
 } from "@/components/admin-data-grid"
+import { AdministrationState } from "@/components/administration"
 import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
 import { Switch } from "@/components/ui/switch"
 import {
   Dialog,
@@ -49,7 +52,6 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "@/components/ui/empty"
 import {
   Field,
   FieldDescription,
@@ -91,7 +93,7 @@ import { zAgentTool } from "@/lib/gateway/client/zod.gen"
 const layout = {
   name: { minWidth: 224, contentMaxWidth: 320 },
   description: { minWidth: 256, contentMaxWidth: 320, hiddenBelow: "@4xl" },
-  filename: { minWidth: 160, contentMaxWidth: 192 },
+  filename: { minWidth: 160, contentMaxWidth: 192, hiddenBelow: "@md", fold: true },
   inputs: { minWidth: 80, width: 80, align: "end", hiddenBelow: "@xl" },
   actions: { minWidth: 64, width: 64, align: "end" },
 } satisfies Record<string, AdminColumnLayout>
@@ -128,6 +130,50 @@ const response = await fetch(\`https://wttr.in/\${encodeURIComponent(city)}?form
 })
 if (!response.ok) throw new Error(\`Weather request failed: \${response.status}\`)
 console.log(await response.text())`,
+}
+
+function ToolsHeading({ children }: { children: ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-3 px-4 md:px-6">
+      <div className="flex flex-col gap-1">
+        <h2 className="text-lg font-medium">Custom tools</h2>
+        <p className="text-sm text-muted-foreground">
+          Convert your existing bash/python/node scripts into tools your agent can call.
+        </p>
+      </div>
+      {children}
+    </div>
+  )
+}
+
+const skeletonColumns: ColumnDef<AdminTableFeatures, AgentTool>[] = [
+  { id: "name", header: "Tool" },
+  { id: "description", header: "Description" },
+  { id: "filename", header: "Script" },
+  { id: "inputs", header: "Inputs" },
+  { id: "actions" },
+]
+
+export function AgentToolsSkeleton() {
+  "use no memo"
+
+  const table = useTable({ data: [], columns: skeletonColumns, features: adminTableFeatures })
+  return (
+    <section role="status" aria-label="Loading tools" className="flex min-w-0 flex-col gap-4">
+      <ToolsHeading>
+        <Skeleton className="h-8 w-28 rounded-md" />
+      </ToolsHeading>
+      <AdminDataGrid
+        ariaLabel="Custom tools"
+        emptyState={null}
+        layout={layout}
+        loading
+        loadingRows={3}
+        rows={[]}
+        table={table}
+      />
+    </section>
+  )
 }
 
 /** AgentTools keeps uploaded definitions and rollout status scoped to one agent. */
@@ -175,8 +221,18 @@ export function AgentTools({
         accessorKey: "name",
         header: "Tool",
         cell: ({ row }) => (
-          <span className="block truncate font-mono font-medium" title={row.original.name}>
-            {row.original.name}
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate font-mono font-medium" title={row.original.name}>
+              {row.original.name}
+            </span>
+            <span
+              className={cn(
+                "truncate font-mono text-xs text-muted-foreground",
+                whileHidden(layout.filename)
+              )}
+            >
+              {row.original.filename}
+            </span>
           </span>
         ),
       },
@@ -264,20 +320,14 @@ export function AgentTools({
 
   return (
     <section className="flex min-w-0 flex-col gap-4">
-      <div className="flex flex-wrap items-start justify-between gap-3 px-4 md:px-6">
-        <div className="flex flex-col gap-1">
-          <h2 className="text-lg font-medium">Custom tools</h2>
-          <p className="text-sm text-muted-foreground">
-            Convert your existing bash/python/node scripts into tools your agent can call.
-          </p>
-        </div>
+      <ToolsHeading>
         <Button
           disabled={config.tools.length >= 32}
           onClick={() => setUpload({ version: config.resource_version })}
         >
           <Wrench aria-hidden="true" /> Create tool
         </Button>
-      </div>
+      </ToolsHeading>
 
       {!config.applied || query.error ? (
         <Alert
@@ -315,21 +365,11 @@ export function AgentTools({
         onRowActivate={(tool) => setUpload({ tool, version: config.resource_version })}
         rowAriaLabel={(tool) => `Edit tool ${tool.name}`}
         emptyState={
-          <Empty className="mx-4 min-h-64 w-auto border-2 md:mx-6">
-            <EmptyHeader>
-              <EmptyMedia variant="icon">
-                <Wrench aria-hidden="true" />
-              </EmptyMedia>
-              <EmptyTitle>No custom tools yet</EmptyTitle>
-              <EmptyDescription>
-                Upload a Bash, Python, or Node.js script. Define its inputs and the agent will know
-                how to call it.
-              </EmptyDescription>
-            </EmptyHeader>
-            <Button onClick={() => setUpload({ version: config.resource_version })}>
-              <Wrench aria-hidden="true" /> Create tool
-            </Button>
-          </Empty>
+          <AdministrationState
+            kind="empty"
+            title="No custom tools yet"
+            description="Upload a Bash, Python, or Node.js script. Define its inputs and the agent will know how to call it."
+          />
         }
       />
       {upload ? (
@@ -900,15 +940,16 @@ function ToolUpload({
             </Alert>
           ) : null}
         </form>
-        <SheetFooter className="shrink-0 flex-row justify-end border-t">
+        <SheetFooter>
           <LoadingButton
             pending={pending || reading}
-            disabled={pending || reading || !!fileError}
+            pendingLabel={pending ? "Saving…" : undefined}
+            disabled={!!fileError}
             form="tool-upload"
             type="submit"
           >
             {existing ? <Pencil aria-hidden="true" /> : <Wrench aria-hidden="true" />}
-            {pending ? "Saving…" : existing ? "Save changes" : "Create tool"}
+            {existing ? "Save changes" : "Create tool"}
           </LoadingButton>
         </SheetFooter>
         {/* Nesting keeps discard clicks from dismissing the editor. */}

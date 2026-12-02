@@ -41,7 +41,9 @@ import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { Separator } from "@/components/ui/separator"
 import {
   Sheet,
+  SheetBody,
   SheetContent,
+  SheetFooter,
   SheetDescription,
   SheetHeader,
   SheetTitle,
@@ -645,7 +647,6 @@ export function OAuthSecretSheet({
     <Sheet open={open} onOpenChange={onSheetOpenChange}>
       <SheetContent
         size="half"
-        className="h-full overflow-y-auto"
         onPointerDownOutside={(event) => {
           if (!oauthPopupFlowId) {
             return
@@ -663,334 +664,342 @@ export function OAuthSecretSheet({
           <SheetTitle>New OAuth secret</SheetTitle>
           <SheetDescription className="sr-only">New OAuth secret</SheetDescription>
         </SheetHeader>
-        {discoveryWarningVisible ? (
-          <Alert className="mt-4 px-4" variant="warning">
-            <TriangleAlert aria-hidden="true" />
-            <AlertTitle>Auto-discovery failed</AlertTitle>
-            <AlertDescription>{discoveryWarningVisible.message}</AlertDescription>
-            <AlertAction>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => {
-                  setDismissedDiscoveryWarningKey(discoveryWarningVisible.key)
-                }}
-                aria-label="Dismiss auto-discovery warning"
-              >
-                <X />
-              </Button>
-            </AlertAction>
-          </Alert>
-        ) : null}
-        <form onSubmit={onSubmit} className="flex flex-1 flex-col gap-5 px-4 pb-2" noValidate>
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor="oauth-secret-catalog">Catalog</FieldLabel>
-              <Popover open={catalogPickerOpen} onOpenChange={setCatalogPickerOpen}>
-                <PopoverAnchor asChild>
-                  <div ref={catalogFieldRef} className="relative">
-                    <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-                    <Input
-                      id="oauth-secret-catalog"
-                      value={catalogQuery || provider?.name || ""}
-                      onFocus={() => {
-                        setCatalogPickerOpen(true)
-                      }}
-                      onBlur={(event) => {
-                        if (isInCatalogField(event.relatedTarget)) {
-                          return
-                        }
-                        setCatalogPickerOpen(false)
-                        setCatalogQuery("")
-                      }}
-                      onChange={(event) => {
-                        setCatalogQuery(event.target.value)
-                        if (!catalogPickerOpen) {
+        <form onSubmit={onSubmit} className="flex min-h-0 flex-1 flex-col" noValidate>
+          <SheetBody className="flex flex-col gap-5">
+            {discoveryWarningVisible ? (
+              <Alert variant="warning">
+                <TriangleAlert aria-hidden="true" />
+                <AlertTitle>Auto-discovery failed</AlertTitle>
+                <AlertDescription>{discoveryWarningVisible.message}</AlertDescription>
+                <AlertAction>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={() => {
+                      setDismissedDiscoveryWarningKey(discoveryWarningVisible.key)
+                    }}
+                    aria-label="Dismiss auto-discovery warning"
+                  >
+                    <X />
+                  </Button>
+                </AlertAction>
+              </Alert>
+            ) : null}
+            <FieldGroup>
+              <Field>
+                <FieldLabel htmlFor="oauth-secret-catalog">Catalog</FieldLabel>
+                <Popover open={catalogPickerOpen} onOpenChange={setCatalogPickerOpen}>
+                  <PopoverAnchor asChild>
+                    <div ref={catalogFieldRef} className="relative">
+                      <Search className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+                      <Input
+                        id="oauth-secret-catalog"
+                        value={catalogQuery || provider?.name || ""}
+                        onFocus={() => {
                           setCatalogPickerOpen(true)
-                        }
-                      }}
-                      onKeyDown={(event) => {
-                        if (event.key === "Escape") {
+                        }}
+                        onBlur={(event) => {
+                          if (isInCatalogField(event.relatedTarget)) {
+                            return
+                          }
                           setCatalogPickerOpen(false)
                           setCatalogQuery("")
-                        }
-                      }}
-                      placeholder="Search catalog"
-                      className="pr-10 pl-9"
-                      aria-expanded={catalogPickerOpen}
-                      aria-autocomplete="list"
-                      aria-controls="oauth-secret-catalog-suggestions"
-                      role="combobox"
-                    />
-                    <ChevronDown className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-muted-foreground" />
-                  </div>
-                </PopoverAnchor>
-                <PopoverContent
-                  ref={catalogPopoverRef}
-                  align="start"
-                  className="w-(--radix-popper-anchor-width) p-0"
-                  onCloseAutoFocus={(event) => {
-                    event.preventDefault()
-                  }}
-                  onFocusOutside={(event) => {
-                    if (isInCatalogField(event.target)) {
+                        }}
+                        onChange={(event) => {
+                          setCatalogQuery(event.target.value)
+                          if (!catalogPickerOpen) {
+                            setCatalogPickerOpen(true)
+                          }
+                        }}
+                        onKeyDown={(event) => {
+                          if (event.key === "Escape") {
+                            setCatalogPickerOpen(false)
+                            setCatalogQuery("")
+                          }
+                        }}
+                        placeholder="Search catalog"
+                        className="pr-10 pl-9"
+                        aria-expanded={catalogPickerOpen}
+                        aria-autocomplete="list"
+                        aria-controls="oauth-secret-catalog-suggestions"
+                        role="combobox"
+                      />
+                      <ChevronDown className="pointer-events-none absolute top-1/2 right-3 size-4 -translate-y-1/2 text-muted-foreground" />
+                    </div>
+                  </PopoverAnchor>
+                  <PopoverContent
+                    ref={catalogPopoverRef}
+                    align="start"
+                    className="w-(--radix-popper-anchor-width) p-0"
+                    onCloseAutoFocus={(event) => {
                       event.preventDefault()
-                    }
-                  }}
-                  onInteractOutside={(event) => {
-                    if (isInCatalogField(event.target)) {
+                    }}
+                    onFocusOutside={(event) => {
+                      if (isInCatalogField(event.target)) {
+                        event.preventDefault()
+                      }
+                    }}
+                    onInteractOutside={(event) => {
+                      if (isInCatalogField(event.target)) {
+                        event.preventDefault()
+                      }
+                    }}
+                    onOpenAutoFocus={(event) => {
                       event.preventDefault()
-                    }
-                  }}
-                  onOpenAutoFocus={(event) => {
-                    event.preventDefault()
-                  }}
-                  sideOffset={8}
-                >
-                  <Command shouldFilter={false}>
-                    <CommandList id="oauth-secret-catalog-suggestions">
-                      <CommandEmpty>No catalog entries match.</CommandEmpty>
-                      <CommandGroup>
-                        {catalogResults.map((item) => {
-                          const ItemIcon = item.icon
-                          return (
-                            <CommandItem
-                              key={item.id}
-                              value={item.id}
-                              className="cursor-pointer"
-                              onMouseDown={(event) => {
-                                event.preventDefault()
-                              }}
-                              onSelect={() => {
-                                selectCatalogItem(item)
-                              }}
-                            >
-                              <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-background">
-                                <ItemIcon />
-                              </span>
-                              <span className="min-w-0 flex-1">
-                                <span className="block truncate font-medium">{item.name}</span>
-                                <span className="block truncate text-xs text-muted-foreground">
-                                  {item.serverUrl}
+                    }}
+                    sideOffset={8}
+                  >
+                    <Command shouldFilter={false}>
+                      <CommandList id="oauth-secret-catalog-suggestions">
+                        <CommandEmpty>No catalog entries match.</CommandEmpty>
+                        <CommandGroup>
+                          {catalogResults.map((item) => {
+                            const ItemIcon = item.icon
+                            return (
+                              <CommandItem
+                                key={item.id}
+                                value={item.id}
+                                className="cursor-pointer"
+                                onMouseDown={(event) => {
+                                  event.preventDefault()
+                                }}
+                                onSelect={() => {
+                                  selectCatalogItem(item)
+                                }}
+                              >
+                                <span className="flex size-8 shrink-0 items-center justify-center rounded-md border bg-background">
+                                  <ItemIcon />
                                 </span>
-                              </span>
-                            </CommandItem>
-                          )
-                        })}
-                      </CommandGroup>
-                    </CommandList>
-                  </Command>
-                </PopoverContent>
-              </Popover>
-            </Field>
-            <Field data-invalid={Boolean(errors.key)}>
-              <FieldLabel htmlFor="oauth-secret-key" required>
-                Name
-              </FieldLabel>
-              <Input
-                id="oauth-secret-key"
-                placeholder="SECRET_NAME"
-                aria-invalid={Boolean(errors.key)}
-                aria-required="true"
-                {...register("key")}
-                aria-describedby="oauth-secret-key-error"
+                                <span className="min-w-0 flex-1">
+                                  <span className="block truncate font-medium">{item.name}</span>
+                                  <span className="block truncate text-xs text-muted-foreground">
+                                    {item.serverUrl}
+                                  </span>
+                                </span>
+                              </CommandItem>
+                            )
+                          })}
+                        </CommandGroup>
+                      </CommandList>
+                    </Command>
+                  </PopoverContent>
+                </Popover>
+              </Field>
+              <Field data-invalid={Boolean(errors.key)}>
+                <FieldLabel htmlFor="oauth-secret-key" required>
+                  Name
+                </FieldLabel>
+                <Input
+                  id="oauth-secret-key"
+                  placeholder="SECRET_NAME"
+                  aria-invalid={Boolean(errors.key)}
+                  aria-required="true"
+                  {...register("key")}
+                  aria-describedby="oauth-secret-key-error"
+                />
+                {errors.key ? (
+                  <FieldError errors={[errors.key]} id="oauth-secret-key-error" />
+                ) : null}
+              </Field>
+              <Field data-invalid={Boolean(errors.endpoint_url)}>
+                <FieldLabel htmlFor="oauth-secret-endpoint-url" required>
+                  OAuth Server
+                </FieldLabel>
+                <div className="relative">
+                  <Icon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
+                  <Controller
+                    name="endpoint_url"
+                    control={control}
+                    render={({ field }) => (
+                      <Input
+                        id="oauth-secret-endpoint-url"
+                        name={field.name}
+                        ref={field.ref}
+                        value={field.value}
+                        onBlur={field.onBlur}
+                        onChange={(event) => {
+                          field.onChange(event)
+                          const nextValue = event.target.value.trim()
+                          if (findOAuthSecretCatalogByServerURL(nextValue) === undefined) {
+                            setValue("provider", "", {
+                              shouldDirty: true,
+                            })
+                          }
+                          if (discoveryURLOverride && discoveryURLOverride !== nextValue) {
+                            setDiscoveryURLOverride(undefined)
+                          }
+                        }}
+                        placeholder="https://www.googleapis.com/"
+                        className="pr-25 pl-9"
+                        aria-invalid={Boolean(errors.endpoint_url)}
+                        aria-required="true"
+                        aria-describedby="oauth-secret-endpoint-url-error"
+                      />
+                    )}
+                  />
+                  <input type="hidden" {...register("provider")} />
+                  <input type="hidden" {...register("oauth_discovery_state")} />
+                  <LoadingButton
+                    pending={discoveryIconState === "loading"}
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    className="absolute inset-y-0 right-2 my-auto"
+                    onClick={() => {
+                      void refreshDiscovery()
+                    }}
+                    disabled={oauthQuery.fetchStatus === "fetching"}
+                    aria-label="Discover OAuth metadata"
+                  >
+                    {discoveryIconState === "success" ? (
+                      <Check />
+                    ) : discoveryIconState === "error" ? (
+                      <CircleAlert />
+                    ) : (
+                      <RefreshCw />
+                    )}
+                  </LoadingButton>
+                </div>
+                {errors.endpoint_url ? (
+                  <FieldError errors={[errors.endpoint_url]} id="oauth-secret-endpoint-url-error" />
+                ) : null}
+              </Field>
+              <Controller
+                name="hosts"
+                control={control}
+                render={({ field, fieldState }) => (
+                  <SecretHostsField
+                    name={field.name}
+                    value={field.value}
+                    inputRef={field.ref}
+                    onBlur={field.onBlur}
+                    onChange={field.onChange}
+                    invalid={fieldState.invalid}
+                    error={fieldState.error}
+                    inputID="oauth-secret-hosts"
+                  />
+                )}
               />
-              {errors.key ? <FieldError errors={[errors.key]} id="oauth-secret-key-error" /> : null}
-            </Field>
-            <Field data-invalid={Boolean(errors.endpoint_url)}>
-              <FieldLabel htmlFor="oauth-secret-endpoint-url" required>
-                OAuth Server
-              </FieldLabel>
-              <div className="relative">
-                <Icon className="pointer-events-none absolute top-1/2 left-3 size-4 -translate-y-1/2 text-muted-foreground" />
-                <Controller
-                  name="endpoint_url"
-                  control={control}
-                  render={({ field }) => (
-                    <Input
-                      id="oauth-secret-endpoint-url"
-                      name={field.name}
-                      ref={field.ref}
-                      value={field.value}
-                      onBlur={field.onBlur}
-                      onChange={(event) => {
-                        field.onChange(event)
-                        const nextValue = event.target.value.trim()
-                        if (findOAuthSecretCatalogByServerURL(nextValue) === undefined) {
-                          setValue("provider", "", {
-                            shouldDirty: true,
-                          })
-                        }
-                        if (discoveryURLOverride && discoveryURLOverride !== nextValue) {
-                          setDiscoveryURLOverride(undefined)
-                        }
-                      }}
-                      placeholder="https://www.googleapis.com/"
-                      className="pr-25 pl-9"
-                      aria-invalid={Boolean(errors.endpoint_url)}
-                      aria-required="true"
-                      aria-describedby="oauth-secret-endpoint-url-error"
-                    />
-                  )}
-                />
-                <input type="hidden" {...register("provider")} />
-                <input type="hidden" {...register("oauth_discovery_state")} />
-                <LoadingButton
-                  pending={discoveryIconState === "loading"}
-                  type="button"
-                  variant="ghost"
-                  size="icon-sm"
-                  className="absolute inset-y-0 right-2 my-auto"
-                  onClick={() => {
-                    void refreshDiscovery()
-                  }}
-                  disabled={oauthQuery.fetchStatus === "fetching"}
-                  aria-label="Discover OAuth metadata"
-                >
-                  {discoveryIconState === "success" ? (
-                    <Check />
-                  ) : discoveryIconState === "error" ? (
-                    <CircleAlert />
-                  ) : (
-                    <RefreshCw />
-                  )}
-                </LoadingButton>
-              </div>
-              {errors.endpoint_url ? (
-                <FieldError errors={[errors.endpoint_url]} id="oauth-secret-endpoint-url-error" />
-              ) : null}
-            </Field>
-            <Controller
-              name="hosts"
-              control={control}
-              render={({ field, fieldState }) => (
-                <SecretHostsField
-                  name={field.name}
-                  value={field.value}
-                  inputRef={field.ref}
-                  onBlur={field.onBlur}
-                  onChange={field.onChange}
-                  invalid={fieldState.invalid}
-                  error={fieldState.error}
-                  inputID="oauth-secret-hosts"
-                />
-              )}
-            />
-            <Accordion
-              type="multiple"
-              className="rounded-lg border px-4"
-              value={expandedAccordions}
-              onValueChange={setUserExpandedAccordions}
-            >
-              <AccordionItem value={clientCredentialsAccordionItem} className="border-none">
-                <AccordionTrigger className="py-4 hover:no-underline">
-                  <span>OAuth client credentials</span>
-                </AccordionTrigger>
-                <AccordionContent className="[&>div]:h-auto">
-                  <FieldGroup>
-                    <Field data-invalid={Boolean(errors.client_id)}>
-                      <FieldLabel
-                        htmlFor="oauth-secret-client-id"
-                        required={oauthClientCredentialsRequired}
-                      >
-                        Client ID
-                      </FieldLabel>
-                      <Input
-                        id="oauth-secret-client-id"
-                        placeholder="Client ID"
-                        aria-invalid={Boolean(errors.client_id)}
-                        aria-required={oauthClientCredentialsRequired}
-                        {...register("client_id")}
-                        aria-describedby="oauth-secret-client-id-error"
-                      />
-                      {errors.client_id ? (
-                        <FieldError errors={[errors.client_id]} id="oauth-secret-client-id-error" />
-                      ) : null}
-                    </Field>
-                    <Field data-invalid={Boolean(errors.client_secret)}>
-                      <FieldLabel
-                        htmlFor="oauth-secret-client-secret"
-                        required={oauthClientCredentialsRequired}
-                      >
-                        Client secret
-                      </FieldLabel>
-                      <Input
-                        id="oauth-secret-client-secret"
-                        type="password"
-                        placeholder="Client secret"
-                        aria-invalid={Boolean(errors.client_secret)}
-                        aria-required={oauthClientCredentialsRequired}
-                        {...register("client_secret")}
-                        aria-describedby="oauth-secret-client-secret-error"
-                      />
-                      {errors.client_secret ? (
-                        <FieldError
-                          errors={[errors.client_secret]}
-                          id="oauth-secret-client-secret-error"
+              <Accordion
+                type="multiple"
+                className="rounded-lg border px-4"
+                value={expandedAccordions}
+                onValueChange={setUserExpandedAccordions}
+              >
+                <AccordionItem value={clientCredentialsAccordionItem} className="border-none">
+                  <AccordionTrigger className="py-4 hover:no-underline">
+                    <span>OAuth client credentials</span>
+                  </AccordionTrigger>
+                  <AccordionContent className="[&>div]:h-auto">
+                    <FieldGroup>
+                      <Field data-invalid={Boolean(errors.client_id)}>
+                        <FieldLabel
+                          htmlFor="oauth-secret-client-id"
+                          required={oauthClientCredentialsRequired}
+                        >
+                          Client ID
+                        </FieldLabel>
+                        <Input
+                          id="oauth-secret-client-id"
+                          placeholder="Client ID"
+                          aria-invalid={Boolean(errors.client_id)}
+                          aria-required={oauthClientCredentialsRequired}
+                          {...register("client_id")}
+                          aria-describedby="oauth-secret-client-id-error"
                         />
-                      ) : null}
-                    </Field>
-                  </FieldGroup>
-                </AccordionContent>
-              </AccordionItem>
-              <div className="-mx-4.25">
-                <Separator />
-              </div>
-              <AccordionItem value={advancedAccordionItem} className="border-none">
-                <AccordionTrigger className="py-4 hover:no-underline">
-                  <span>Advanced</span>
-                </AccordionTrigger>
-                <AccordionContent className="[&>div]:h-auto">
-                  <FieldGroup>
-                    {oauthAdvancedFields.map((field) => {
-                      const error = errors[field.name]
-                      const required =
-                        field.name === "scopes" || oauthAdvancedRequiredFields.includes(field.name)
-                      return (
-                        <Field key={field.name} data-invalid={Boolean(error)}>
-                          <FieldLabel
-                            htmlFor={`oauth-secret-${field.name.replaceAll("_", "-")}`}
-                            required={required}
-                          >
-                            {field.label}
-                          </FieldLabel>
-                          {field.kind === "textarea" ? (
-                            <Textarea
-                              id={`oauth-secret-${field.name.replaceAll("_", "-")}`}
-                              rows={8}
-                              placeholder={field.placeholder}
-                              className="font-mono"
-                              aria-invalid={Boolean(error)}
-                              aria-required={required}
-                              {...register(field.name)}
-                            />
-                          ) : (
-                            <Input
-                              id={`oauth-secret-${field.name.replaceAll("_", "-")}`}
-                              placeholder={field.placeholder}
-                              aria-invalid={Boolean(error)}
-                              aria-required={required}
-                              {...register(field.name)}
-                            />
-                          )}
-                          {error ? <FieldError errors={[error]} /> : null}
-                        </Field>
-                      )
-                    })}
-                  </FieldGroup>
-                </AccordionContent>
-              </AccordionItem>
-            </Accordion>
-          </FieldGroup>
-          {submitError ? (
-            <Alert variant="destructive">
-              <CircleAlert aria-hidden="true" />
-              <AlertTitle>Secret creation failed</AlertTitle>
-              <AlertDescription>{submitError}</AlertDescription>
-            </Alert>
-          ) : null}
-          <div className="flex justify-end">
+                        {errors.client_id ? (
+                          <FieldError
+                            errors={[errors.client_id]}
+                            id="oauth-secret-client-id-error"
+                          />
+                        ) : null}
+                      </Field>
+                      <Field data-invalid={Boolean(errors.client_secret)}>
+                        <FieldLabel
+                          htmlFor="oauth-secret-client-secret"
+                          required={oauthClientCredentialsRequired}
+                        >
+                          Client secret
+                        </FieldLabel>
+                        <Input
+                          id="oauth-secret-client-secret"
+                          type="password"
+                          placeholder="Client secret"
+                          aria-invalid={Boolean(errors.client_secret)}
+                          aria-required={oauthClientCredentialsRequired}
+                          {...register("client_secret")}
+                          aria-describedby="oauth-secret-client-secret-error"
+                        />
+                        {errors.client_secret ? (
+                          <FieldError
+                            errors={[errors.client_secret]}
+                            id="oauth-secret-client-secret-error"
+                          />
+                        ) : null}
+                      </Field>
+                    </FieldGroup>
+                  </AccordionContent>
+                </AccordionItem>
+                <div className="-mx-4.25">
+                  <Separator />
+                </div>
+                <AccordionItem value={advancedAccordionItem} className="border-none">
+                  <AccordionTrigger className="py-4 hover:no-underline">
+                    <span>Advanced</span>
+                  </AccordionTrigger>
+                  <AccordionContent className="[&>div]:h-auto">
+                    <FieldGroup>
+                      {oauthAdvancedFields.map((field) => {
+                        const error = errors[field.name]
+                        const required =
+                          field.name === "scopes" ||
+                          oauthAdvancedRequiredFields.includes(field.name)
+                        return (
+                          <Field key={field.name} data-invalid={Boolean(error)}>
+                            <FieldLabel
+                              htmlFor={`oauth-secret-${field.name.replaceAll("_", "-")}`}
+                              required={required}
+                            >
+                              {field.label}
+                            </FieldLabel>
+                            {field.kind === "textarea" ? (
+                              <Textarea
+                                id={`oauth-secret-${field.name.replaceAll("_", "-")}`}
+                                rows={8}
+                                placeholder={field.placeholder}
+                                className="font-mono"
+                                aria-invalid={Boolean(error)}
+                                aria-required={required}
+                                {...register(field.name)}
+                              />
+                            ) : (
+                              <Input
+                                id={`oauth-secret-${field.name.replaceAll("_", "-")}`}
+                                placeholder={field.placeholder}
+                                aria-invalid={Boolean(error)}
+                                aria-required={required}
+                                {...register(field.name)}
+                              />
+                            )}
+                            {error ? <FieldError errors={[error]} /> : null}
+                          </Field>
+                        )
+                      })}
+                    </FieldGroup>
+                  </AccordionContent>
+                </AccordionItem>
+              </Accordion>
+            </FieldGroup>
+            {submitError ? (
+              <Alert variant="destructive">
+                <CircleAlert aria-hidden="true" />
+                <AlertTitle>Secret creation failed</AlertTitle>
+                <AlertDescription>{submitError}</AlertDescription>
+              </Alert>
+            ) : null}
+          </SheetBody>
+          <SheetFooter>
             <LoadingButton
               pending={isSubmitting || oauthPopupFlowId !== undefined}
               type="submit"
@@ -1001,7 +1010,7 @@ export function OAuthSecretSheet({
               <Cable data-icon="inline-start" />
               {oauthPopupFlowId ? "Waiting for OAuth" : isSubmitting ? "Connecting" : "Connect"}
             </LoadingButton>
-          </div>
+          </SheetFooter>
         </form>
       </SheetContent>
     </Sheet>

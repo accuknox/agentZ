@@ -4,7 +4,12 @@ import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 
 import * as React from "react"
 import type { ColumnDef } from "@tanstack/react-table"
-import type { AdminTableFeatures } from "@/components/admin-data-grid"
+import {
+  type AdminColumnLayout,
+  type AdminTableFeatures,
+  whileHidden,
+} from "@/components/admin-data-grid"
+import { cn } from "@/lib/utils"
 import { MoreHorizontal, Trash2, CircleAlert } from "lucide-react"
 import type { SecretListItem } from "@/lib/gateway/client"
 import { AlertDescription, Alert } from "@/components/ui/alert"
@@ -30,6 +35,17 @@ import { UserAvatar } from "@/components/ui/avatar"
 import { toast } from "sonner"
 import type { DeleteSecretFormAction } from "@/data/types"
 
+export const secretColumnLayout = {
+  key: { minWidth: 224, contentMaxWidth: 288 },
+  type: { minWidth: 96, width: 96, hiddenBelow: "@3xl", fold: true },
+  status: { minWidth: 112, width: 112, hiddenBelow: "@md", fold: true },
+  hosts: { minWidth: 192, contentMaxWidth: 320, hiddenBelow: "@4xl" },
+  created_by: { minWidth: 112, width: 112, hiddenBelow: "@5xl" },
+  last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "@5xl" },
+  age: { minWidth: 112, width: 112, hiddenBelow: "@2xl" },
+  actions: { align: "end", minWidth: 64, width: 64 },
+} satisfies Record<string, AdminColumnLayout>
+
 export function createSecretColumns(
   agentName: string,
   deleteSecretAction: DeleteSecretFormAction,
@@ -41,9 +57,17 @@ export function createSecretColumns(
       enableSorting: true,
       header: "Key",
       cell: ({ row }) => (
-        <span className="block min-w-0 truncate font-mono text-sm" title={row.original.key}>
-          {row.original.key}
-        </span>
+        <div className="flex min-w-0 flex-col">
+          <span className="block min-w-0 truncate font-mono text-sm" title={row.original.key}>
+            {row.original.key}
+          </span>
+          <div className={cn("flex items-center gap-2", whileHidden(secretColumnLayout.type))}>
+            <span className={whileHidden(secretColumnLayout.status)}>
+              <Status {...statuses.secret[row.original.status]} message={row.original.message} />
+            </span>
+            <span className="text-xs text-muted-foreground capitalize">{row.original.type}</span>
+          </div>
+        </div>
       ),
     },
     {

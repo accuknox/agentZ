@@ -47,6 +47,10 @@ export type AdminColumnLayout = {
   /** Hides the column while the grid is narrower than this container size, which must hold the
    * minWidth of every column still shown at it. */
   hiddenBelow?: ContainerSize
+  /** While hidden, the column's value shows as a second line of the first always-shown cell. */
+  fold?: true
+  /** The cell's own content takes two lines, such as a name over an email. */
+  lines?: 2
 }
 
 type AdminDataGridProps<T extends RowData> = {
@@ -96,7 +100,7 @@ const shownClasses = {
 } as const satisfies Record<ContainerSize, string>
 
 /** Shows an element only while `column` is hidden, to fold that column's value into another cell. */
-export function whileHidden(column: AdminColumnLayout) {
+export function whileHidden(column: AdminColumnLayout & { fold: true }) {
   return column.hiddenBelow ? shownClasses[column.hiddenBelow] : "hidden"
 }
 
@@ -152,7 +156,7 @@ export function AdminDataGrid<T extends RowData>({
     observer.observe(element)
     measure()
     return () => observer.disconnect()
-  }, [rows])
+  }, [loading, rows])
 
   if (rows.length === 0 && !loading) {
     return (
@@ -188,6 +192,40 @@ export function AdminDataGrid<T extends RowData>({
         </TableCell>
       )
     })
+
+  const skeletonRows = () => {
+    const columns = table
+      .getVisibleLeafColumns()
+      .map((column) => ({ id: column.id, ...declaredLayout(column.id) }))
+    const foldHost = columns.find((column) => !column.hiddenBelow)
+    const foldedClassName = Object.entries(shownClasses).findLast(([size]) =>
+      columns.some((column) => column.fold && column.hiddenBelow === size)
+    )?.[1]
+    return Array.from({ length: loadingRows }, (_, index) => (
+      <TableRow key={index} aria-hidden className="h-12">
+        {columns.map((column) => {
+          const style = { maxWidth: column.contentMaxWidth }
+          const align = cn(
+            column.align === "end" && "ml-auto",
+            column.align === "center" && "mx-auto"
+          )
+          return (
+            <TableCell key={column.id} {...columnCellProps(column)}>
+              <div className="flex flex-col gap-2">
+                <Skeleton className={cn("h-4 w-3/4", align)} style={style} />
+                {column.lines === 2 ? (
+                  <Skeleton className={cn("h-3 w-1/2", align)} style={style} />
+                ) : null}
+                {column === foldHost && foldedClassName ? (
+                  <Skeleton className={cn("h-3 w-1/2", align, foldedClassName)} style={style} />
+                ) : null}
+              </div>
+            </TableCell>
+          )
+        })}
+      </TableRow>
+    ))
+  }
 
   return (
     <Subscribe source={table.store}>
@@ -237,7 +275,7 @@ export function AdminDataGrid<T extends RowData>({
                           >
                             {!header.isPlaceholder && columnDef.enableSorting === true ? (
                               <button
-                                className="inline-flex h-8 max-w-full items-center gap-1.5 hover:text-foreground"
+                                className="inline-flex h-7 max-w-full items-center gap-1.5 hover:text-foreground"
                                 onClick={header.column.getToggleSortingHandler()}
                                 type="button"
                               >
@@ -258,21 +296,7 @@ export function AdminDataGrid<T extends RowData>({
               </TableHeader>
               <TableBody>
                 {loading
-                  ? Array.from({ length: loadingRows }, (_, index) => (
-                      <TableRow key={index} aria-hidden className="h-12">
-                        {table.getVisibleLeafColumns().map((column) => {
-                          const columnLayout = declaredLayout(column.id)
-                          return (
-                            <TableCell key={column.id} {...columnCellProps(columnLayout)}>
-                              <Skeleton
-                                className="h-4 w-3/4"
-                                style={{ maxWidth: columnLayout.contentMaxWidth }}
-                              />
-                            </TableCell>
-                          )
-                        })}
-                      </TableRow>
-                    ))
+                  ? skeletonRows()
                   : table.getRowModel().rows.map((row) => {
                       const href = rowHref?.(row.original)
                       const canActivate = onRowActivate && (rowCanActivate?.(row.original) ?? true)

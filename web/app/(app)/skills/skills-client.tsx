@@ -256,12 +256,8 @@ function Skills({
   }
 
   function chooseType(nextType: SkillKind) {
-    const nextAgentName =
-      nextType === "immutable"
-        ? agentName || allAgentsValue
-        : agentName && agentName !== allAgentsValue
-          ? agentName
-          : firstAgentName
+    let nextAgentName = agentName && agentName !== allAgentsValue ? agentName : firstAgentName
+    if (nextType === "immutable") nextAgentName = agentName || allAgentsValue
     setSelected(new Set())
     setType(nextType)
     setAgentName(nextAgentName)
@@ -462,7 +458,7 @@ function Skills({
           error={query.error}
           exporting={exporting}
           hasNextPage={query.data?.hasNextPage ?? false}
-          loading={query.isPending}
+          loading={query.isLoading}
           nextPageToken={query.data?.nextPageToken ?? ""}
           selected={activeSelected}
           showAgents={type === "immutable" && agentName === allAgentsValue}

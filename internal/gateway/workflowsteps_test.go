@@ -204,22 +204,25 @@ func TestSubmitStepsIsIdempotent(t *testing.T) {
 		t.Fatalf("submitted = %+v", submitted)
 	}
 	wf := &wfv1.Workflow{}
-	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: submitted.BatchId}, wf); err != nil {
+	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: submitted.BatchId}, wf)
+	if err != nil {
 		t.Fatalf("compiled Workflow: %v", err)
 	}
 	if !metav1.IsControlledBy(wf, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{UID: "run-uid"}}) {
 		t.Fatalf("Workflow owner = %v", wf.OwnerReferences)
 	}
 
-	if code, again := g.do(t, http.MethodPost, "batches", threeSteps); code != http.StatusOK || again != first {
+	code, again := g.do(t, http.MethodPost, "batches", threeSteps)
+	if code != http.StatusOK || again != first {
 		t.Fatalf("resubmit = %d %s, want the first response %s", code, again, first)
 	}
 	changed := strings.Replace(threeSteps, "echo c", "echo changed", 1)
-	if code, body := g.do(t, http.MethodPost, "batches", changed); code != http.StatusConflict || !strings.Contains(body, "batch_key_conflict") {
+	code, body := g.do(t, http.MethodPost, "batches", changed)
+	if code != http.StatusConflict || !strings.Contains(body, "batch_key_conflict") {
 		t.Fatalf("conflicting resubmit = %d %s", code, body)
 	}
 
-	code, body := g.do(t, http.MethodGet, "steps?step_id="+submitted.BatchId+".c", "")
+	code, body = g.do(t, http.MethodGet, "steps?step_id="+submitted.BatchId+".c", "")
 	var status gatewayapi.GetStepsResponse
 	if err := json.Unmarshal([]byte(body), &status); code != http.StatusOK || err != nil {
 		t.Fatalf("get_steps = %d %s", code, body)
@@ -227,7 +230,8 @@ func TestSubmitStepsIsIdempotent(t *testing.T) {
 	if len(status.Batches) != 1 || len(status.Steps) != 1 {
 		t.Fatalf("get_steps = %s", body)
 	}
-	if step := status.Steps[0]; step.Status != gatewayapi.StepStatusQueued || *step.Reason != "Waiting for a, b" {
+	step := status.Steps[0]
+	if step.Status != gatewayapi.StepStatusQueued || *step.Reason != "Waiting for a, b" {
 		t.Fatalf("get_steps = %s", body)
 	}
 }
@@ -287,7 +291,8 @@ func TestOrchestrationNeedsTheRunSession(t *testing.T) {
 	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
 	for _, session := range []string{"", "ses_chat"} {
 		g.session = session
-		if code, body := g.do(t, http.MethodGet, "steps", ""); code != http.StatusForbidden || !strings.Contains(body, "own session") {
+		code, body := g.do(t, http.MethodGet, "steps", "")
+		if code != http.StatusForbidden || !strings.Contains(body, "own session") {
 			t.Fatalf("steps from session %q = %d %s, want 403", session, code, body)
 		}
 	}
@@ -302,7 +307,8 @@ func (g stepsGateway) submit(t *testing.T, phases map[string]wfv1.NodePhase) str
 		t.Fatalf("submit = %d %s", code, body)
 	}
 	wf := &wfv1.Workflow{}
-	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: submitted.BatchId}, wf); err != nil {
+	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: submitted.BatchId}, wf)
+	if err != nil {
 		t.Fatal(err)
 	}
 	wf.Status.Nodes = wfv1.Nodes{}
@@ -319,7 +325,8 @@ func (g stepsGateway) submit(t *testing.T, phases map[string]wfv1.NodePhase) str
 func (g stepsGateway) deliveries(t *testing.T) []agentzv1alpha1.StepDelivery {
 	t.Helper()
 	run := &agentzv1alpha1.WorkflowRun{}
-	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run); err != nil {
+	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run)
+	if err != nil {
 		t.Fatal(err)
 	}
 	return run.Status.Deliveries
@@ -373,7 +380,8 @@ func TestReceiveStepsClaimsFinishedSteps(t *testing.T) {
 	}
 
 	// Receiving again returns the same steps without claiming anything new.
-	if code, again := g.do(t, http.MethodPost, "steps/receive", body); code != http.StatusOK || again != res {
+	code, again := g.do(t, http.MethodPost, "steps/receive", body)
+	if code != http.StatusOK || again != res {
 		t.Fatalf("receive again = %d %s, want %s", code, again, res)
 	}
 	if got := g.deliveries(t); !slices.Equal(got, want) {
@@ -393,7 +401,8 @@ func TestNodeSucceededWaitsForSteps(t *testing.T) {
 	if code, body := node("collect", "Running"); code != http.StatusNoContent {
 		t.Fatalf("collect Running = %d %s", code, body)
 	}
-	if code, body := node("collect", "Succeeded"); code != http.StatusConflict || !strings.Contains(body, batch+".b") {
+	code, body := node("collect", "Succeeded")
+	if code != http.StatusConflict || !strings.Contains(body, batch+".b") {
 		t.Fatalf("collect Succeeded with b running = %d %s", code, body)
 	}
 	g.submit(t, map[string]wfv1.NodePhase{"a": wfv1.NodeSucceeded, "b": wfv1.NodeFailed})
@@ -441,7 +450,8 @@ func TestRedoStep(t *testing.T) {
 	first := g.post(t, threeSteps)
 	original := first.BatchId + ".c"
 	before := &wfv1.Workflow{}
-	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: first.BatchId}, before); err != nil {
+	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: first.BatchId}, before)
+	if err != nil {
 		t.Fatal(err)
 	}
 
@@ -461,12 +471,14 @@ func TestRedoStep(t *testing.T) {
 	if fixed.RetryOf == nil || *fixed.RetryOf != original {
 		t.Fatalf("repaired redo = %+v", fixed)
 	}
-	if by := steps[original].RetriedBy; by == nil || !slices.Equal(*by, []string{again.Steps[0].Id, repaired.Steps[0].Id}) {
+	by := steps[original].RetriedBy
+	if by == nil || !slices.Equal(*by, []string{again.Steps[0].Id, repaired.Steps[0].Id}) {
 		t.Fatalf("original retried_by = %v", by)
 	}
 	params := func(batch, task string) map[string]string {
 		wf := &wfv1.Workflow{}
-		if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: batch}, wf); err != nil {
+		err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: batch}, wf)
+		if err != nil {
 			t.Fatal(err)
 		}
 		out := map[string]string{}
@@ -479,14 +491,17 @@ func TestRedoStep(t *testing.T) {
 		}
 		return out
 	}
-	if got := params(again.BatchId, "c"); got["source"] != "echo c" || got["interpreter"] != "bash" {
+	got := params(again.BatchId, "c")
+	if got["source"] != "echo c" || got["interpreter"] != "bash" {
 		t.Fatalf("unchanged redo runs %v", got)
 	}
-	if got := params(repaired.BatchId, "c-fixed"); got["source"] != "print('c')" || got["interpreter"] != "python3" || got["node"] != "report" {
+	got = params(repaired.BatchId, "c-fixed")
+	if got["source"] != "print('c')" || got["interpreter"] != "python3" || got["node"] != "report" {
 		t.Fatalf("repaired redo runs %v", got)
 	}
 	after := &wfv1.Workflow{}
-	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: first.BatchId}, after); err != nil {
+	err = g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: first.BatchId}, after)
+	if err != nil {
 		t.Fatal(err)
 	}
 	if after.ResourceVersion != before.ResourceVersion {
@@ -589,11 +604,13 @@ func TestCancelStepBatch(t *testing.T) {
 		t.Fatal("confirmed a cancellation while workloads remained")
 	}
 	pods := &corev1.PodList{}
-	if err := g.k8s.List(t.Context(), pods, ctrlclient.InNamespace(testWorkspaceNS)); err != nil || len(pods.Items) != 0 {
+	err := g.k8s.List(t.Context(), pods, ctrlclient.InNamespace(testWorkspaceNS))
+	if err != nil || len(pods.Items) != 0 {
 		t.Fatalf("cancelled batch kept %d pods: %v", len(pods.Items), err)
 	}
 	// Kueue's garbage collection follows the pods; Argo then fails the batch.
-	if err := g.k8s.DeleteAllOf(t.Context(), &kueue.Workload{}, ctrlclient.InNamespace(testWorkspaceNS)); err != nil {
+	err = g.k8s.DeleteAllOf(t.Context(), &kueue.Workload{}, ctrlclient.InNamespace(testWorkspaceNS))
+	if err != nil {
 		t.Fatal(err)
 	}
 	if result := reconcile(); result.RequeueAfter == 0 {
@@ -621,7 +638,8 @@ func TestCancelStepBatch(t *testing.T) {
 			t.Fatalf("step %s = %s after the manager confirmed, want Canceled", step.Id, step.Status)
 		}
 	}
-	if err := g.k8s.Get(t.Context(), key, wf); err != nil || wf.Annotations["agentz.accuknox.com/cancel-requested-at"] != requested {
+	err = g.k8s.Get(t.Context(), key, wf)
+	if err != nil || wf.Annotations["agentz.accuknox.com/cancel-requested-at"] != requested {
 		t.Fatalf("repeating the cancel changed its record: %v %v", wf.Annotations, err)
 	}
 }
@@ -629,7 +647,8 @@ func TestCancelStepBatch(t *testing.T) {
 func TestCancelStepBatchRejects(t *testing.T) {
 	t.Parallel()
 	other := requestAuth{actorType: requestActorSystem, actorName: "other", tenantNamespace: testWorkspaceNS}
-	if code, body := newStepsGateway(t, other).do(t, http.MethodPost, "batches/steps-0/cancel", ""); code != http.StatusForbidden {
+	code, body := newStepsGateway(t, other).do(t, http.MethodPost, "batches/steps-0/cancel", "")
+	if code != http.StatusForbidden {
 		t.Fatalf("another Agent's cancel = %d %s", code, body)
 	}
 	foreign := &wfv1.Workflow{ObjectMeta: metav1.ObjectMeta{
@@ -639,11 +658,13 @@ func TestCancelStepBatchRejects(t *testing.T) {
 	}}
 	g := newStepsGateway(t, helperAgent, foreign)
 	for _, batch := range []string{"steps-0", "steps-foreign"} {
-		if code, body := g.do(t, http.MethodPost, "batches/"+batch+"/cancel", ""); code != http.StatusNotFound {
+		code, body := g.do(t, http.MethodPost, "batches/"+batch+"/cancel", "")
+		if code != http.StatusNotFound {
 			t.Fatalf("cancel of %s = %d %s, want 404", batch, code, body)
 		}
 	}
-	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKeyFromObject(foreign), foreign); err != nil || foreign.Spec.Shutdown != "" {
+	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKeyFromObject(foreign), foreign)
+	if err != nil || foreign.Spec.Shutdown != "" {
 		t.Fatalf("another run's batch was stopped: %q %v", foreign.Spec.Shutdown, err)
 	}
 }
@@ -689,7 +710,8 @@ func TestWatchWorkflowRun(t *testing.T) {
 	}
 
 	wf := &wfv1.Workflow{}
-	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: batch.BatchId}, wf); err != nil {
+	err = g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: batch.BatchId}, wf)
+	if err != nil {
 		t.Fatal(err)
 	}
 	id := batch.BatchId + "-a"
@@ -698,7 +720,8 @@ func TestWatchWorkflowRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	run := &agentzv1alpha1.WorkflowRun{}
-	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run); err != nil {
+	err = g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run)
+	if err != nil {
 		t.Fatal(err)
 	}
 	g.svc.resolver.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, run)
@@ -707,7 +730,8 @@ func TestWatchWorkflowRun(t *testing.T) {
 	if second.Run != nil || len(second.Batches) != 0 || len(second.Steps) != 1 {
 		t.Fatalf("second event = %+v, want only step a Running", second)
 	}
-	if step := second.Steps[0]; step.Id != batch.BatchId+".a" || step.Status != gatewayapi.StepStatusRunning {
+	step := second.Steps[0]
+	if step.Id != batch.BatchId+".a" || step.Status != gatewayapi.StepStatusRunning {
 		t.Fatalf("second event = %+v, want only step a Running", second)
 	}
 }

@@ -312,7 +312,8 @@ func TestChatInputRecoveryKeepsMessageID(t *testing.T) {
 		if *prompt.Id != "msg_test" || metadata[opencodeInputMetadataKey] != row.ID.String() {
 			t.Fatalf("resend used id %s, metadata %v", *prompt.Id, metadata)
 		}
-		if actor := messageActor(t, metadata); actor.Id != "author" || actor.Type != requestActorUser {
+		actor := messageActor(t, metadata)
+		if actor.Id != "author" || actor.Type != requestActorUser {
 			t.Fatalf("message actor = %+v", actor)
 		}
 	}
@@ -326,7 +327,8 @@ func TestStopParksLostInput(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if resume := agent.prompts[0].Resume; resume == nil || *resume || row.State != string(gatewayapi.ChatInputStateDelivered) {
+	resume := agent.prompts[0].Resume
+	if resume == nil || *resume || row.State != string(gatewayapi.ChatInputStateDelivered) {
 		t.Fatalf("resume = %v, state = %s", resume, row.State)
 	}
 }
@@ -360,7 +362,8 @@ func TestWorkflowResultIsSynthetic(t *testing.T) {
 	if !strings.HasSuffix(result.Text, "Report ready") || *result.Delivery != "queue" {
 		t.Fatalf("synthetic = %q via %v", result.Text, *result.Delivery)
 	}
-	if actor := messageActor(t, *result.Metadata); actor.Type != requestActorSystem || actor.Id != "workflow_result" {
+	actor := messageActor(t, *result.Metadata)
+	if actor.Type != requestActorSystem || actor.Id != "workflow_result" {
 		t.Fatalf("result actor = %+v", actor)
 	}
 }

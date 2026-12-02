@@ -1,6 +1,6 @@
 import { RequestError } from "@/components/request-error"
 import { RememberRoute } from "@/data/route-memory"
-import { Suspense } from "react"
+import { Suspense, type ComponentProps } from "react"
 import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import * as z from "zod"
@@ -22,6 +22,7 @@ import { SecretsFilters } from "./secrets-filters"
 import { NewSecretButton } from "./new-secret-button"
 import { SecretTable } from "./secret-table"
 import { searchParamStringSchema } from "@/lib/search-params"
+import type { ListSecretsData } from "@/lib/gateway/client"
 
 export const metadata: Metadata = {
   title: "Secrets",
@@ -59,25 +60,25 @@ async function WorkspaceSecrets({
   const state = await resolvePageSelection(workspace, "secrets", parsed)
   if (state.error) {
     return (
-      <main className="flex min-w-0 flex-1 flex-col gap-6 p-0">
+      <div className="flex min-w-0 flex-1 flex-col gap-6">
         <AdministrationPageHeader title="Secrets" />
         <AdministrationState
           description={state.error.code === "forbidden" ? undefined : state.error.message}
           kind={state.error.code === "forbidden" ? "forbidden" : "failed"}
           title={state.error.code === "forbidden" ? undefined : "Unable to load Agents"}
         />
-      </main>
+      </div>
     )
   }
   const readableAgents = state.agents
   const firstReadableAgent = readableAgents[0]
   if (!firstReadableAgent) {
     return (
-      <main className="flex min-w-0 flex-1 flex-col gap-6 p-0">
+      <div className="flex min-w-0 flex-1 flex-col gap-6">
         <RememberPageSelection {...state} />
         <AdministrationPageHeader title="Secrets" />
         <AdministrationState kind="forbidden" />
-      </main>
+      </div>
     )
   }
   const selectedAgent =
@@ -86,32 +87,23 @@ async function WorkspaceSecrets({
     readableAgents.find(
       (agent) => agent.name === state.selected.agent_name && agent.capabilities.write_secrets
     ) ?? readableAgents.find((agent) => agent.capabilities.write_secrets)
-  const result = await listSecretsCachedQuery(selectedAgent.name, workspace.workspace.id, {
-    limit: 50,
-    page_token:
-      state.selected.agent_name === state.requested.agent_name ? parsed.page_token : undefined,
-    sort_by: parsed.sort_by,
-    sort_order: parsed.sort_order,
-  })
-  if (result.error) {
-    return (
-      <main className="flex min-w-0 flex-1 flex-col gap-6 p-0">
-        <AdministrationPageHeader title="Secrets" />
-        <AdministrationState
-          description={result.error.code === "forbidden" ? undefined : result.error.message}
-          kind={result.error.code === "forbidden" ? "forbidden" : "failed"}
-          title={result.error.code === "forbidden" ? undefined : "Unable to load secrets"}
-        />
-      </main>
-    )
-  }
   const actionScope = {
     basePath: `/orgs/${workspace.scope.organization.slug}/workspaces/${workspace.workspace.slug}`,
     workspaceId: workspace.workspace.id,
   }
 
+  const table = {
+    agentName: selectedAgent.name,
+    canCreate: writableAgent !== undefined,
+    canDelete: selectedAgent.capabilities.delete_secrets,
+    deleteSecretAction: deleteSecretFormAction.bind(null, actionScope),
+    sortBy: parsed.sort_by,
+    sortOrder: parsed.sort_order,
+    workspaceId: workspace.workspace.id,
+  }
+
   return (
-    <main className="flex min-w-0 flex-1 flex-col gap-0 p-0">
+    <div className="flex min-w-0 flex-1 flex-col">
       <RememberRoute />
       <AdministrationPageHeader
         actions={
@@ -128,18 +120,37 @@ async function WorkspaceSecrets({
       />
       <RememberPageSelection {...state} />
       <SecretsFilters agents={readableAgents} selectedAgentName={selectedAgent.name} />
-      <SecretTable
-        agentName={selectedAgent.name}
-        canCreate={writableAgent !== undefined}
-        secrets={result.items}
-        hasNextPage={result.hasNextPage}
-        nextPageToken={result.nextPageToken}
-        deleteSecretAction={deleteSecretFormAction.bind(null, actionScope)}
-        canDelete={selectedAgent.capabilities.delete_secrets}
-        workspaceId={workspace.workspace.id}
-        sortBy={parsed.sort_by}
-        sortOrder={parsed.sort_order}
-      />
-    </main>
+      <Suspense fallback={<SecretTable {...table} />}>
+        <Secrets
+          query={{
+            limit: 50,
+            page_token:
+              state.selected.agent_name === state.requested.agent_name
+                ? parsed.page_token
+                : undefined,
+            sort_by: parsed.sort_by,
+            sort_order: parsed.sort_order,
+          }}
+          table={table}
+        />
+      </Suspense>
+    </div>
   )
+}
+
+async function Secrets({
+  query,
+  table,
+}: {
+  query: ListSecretsData["query"]
+  table: Omit<ComponentProps<typeof SecretTable>, "page">
+}) {
+  const result = await listSecretsCachedQuery(table.agentName, table.workspaceId, query)
+  if (result.error)
+    return result.error.code === "forbidden" ? (
+      <AdministrationState kind="forbidden" />
+    ) : (
+      <RequestError title="Unable to load secrets" error={result.error} />
+    )
+  return <SecretTable {...table} page={result} />
 }

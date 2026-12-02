@@ -10,6 +10,7 @@ import {
   replaceWorkspaceInheritanceAction,
   type WorkspaceInheritanceFormState,
 } from "@/app/(scoped)/orgs/actions"
+import { AdministrationState } from "@/components/administration"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import {
   AdminDataGrid,
@@ -42,12 +43,13 @@ type InheritedResourceFormProps = {
   label: string
   orgSlug: string
   resourceType: InheritedResourceType
-  resources: WorkspaceInheritedResource[]
+  resources?: WorkspaceInheritedResource[]
   sortBy: InheritedResourceSortByQuery
   sortOrder: InheritedResourceSortOrderQuery
   workspaceSlug: string
 }
 
+/** Without resources, the grid holds its loading layout. */
 export function InheritedResourceForm(props: InheritedResourceFormProps) {
   "use no memo"
   const {
@@ -56,7 +58,7 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
     label,
     orgSlug,
     resourceType,
-    resources,
+    resources = [],
     sortBy,
     sortOrder,
     workspaceSlug,
@@ -245,18 +247,25 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
       <AdminDataGrid
         ariaLabel={`Inherited organization ${label}`}
         emptyState={
-          <p className="py-8 text-center text-muted-foreground">No inherited {label} found.</p>
+          <AdministrationState
+            description={`The organization has no ${label} this workspace can inherit.`}
+            kind="empty"
+            title={`No ${label}`}
+          />
         }
         layout={layout}
+        loading={!props.resources}
         rows={resources}
         table={table}
       />
-      <div className="flex justify-end px-4 pb-6 md:px-6">
-        <LoadingButton pending={pending} pendingLabel={"Saving..."} type="submit">
-          <ListTree data-icon="inline-start" />
-          {"Save inheritance"}
-        </LoadingButton>
-      </div>
+      {resources.length ? (
+        <div className="flex justify-end px-4 pb-6 md:px-6">
+          <LoadingButton pending={pending} pendingLabel="Saving..." type="submit">
+            <ListTree data-icon="inline-start" />
+            Save inheritance
+          </LoadingButton>
+        </div>
+      ) : null}
     </form>
   )
 }

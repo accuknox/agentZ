@@ -448,7 +448,8 @@ func (s *Service) sharedRun(ctx context.Context, agentName, workflowName, runNam
 	if auth.actorType != requestActorUser {
 		return s.agentRun(ctx, agentName, workflowName, runName, session)
 	}
-	if _, apiErr := s.resolveAgentAccess(ctx, agentName, authorization.OperationUseSharedAgent); apiErr != nil {
+	_, apiErr := s.resolveAgentAccess(ctx, agentName, authorization.OperationUseSharedAgent)
+	if apiErr != nil {
 		return nil, apiErr
 	}
 	return s.tenantRun(ctx, agentName, workflowName, runName)

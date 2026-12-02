@@ -47,6 +47,8 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+// TestReconcileMCPAgentRouteIdentity admits only the Agent and its sub-agent
+// workers to the Agent's own MCP route.
 func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 	t.Parallel()
 
@@ -203,6 +205,8 @@ type inferenceExtAuthCase struct {
 	wantExtAuth bool
 }
 
+// TestReconcileInferenceGatewayExtAuthEgress lets the inference gateway reach
+// ext-auth only for subscription providers, and admits sub-agent workers.
 func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 	t.Parallel()
 

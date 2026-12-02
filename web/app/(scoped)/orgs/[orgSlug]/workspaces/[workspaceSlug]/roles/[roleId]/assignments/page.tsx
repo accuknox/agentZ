@@ -1,5 +1,4 @@
 import { RememberRoute, missingRoute } from "@/data/route-memory"
-import { AdministrationLoadingState } from "@/components/administration"
 import { Suspense } from "react"
 import { RoleAssignments } from "@/app/(scoped)/orgs/[orgSlug]/(organization)/roles/role-assignments"
 import { getWorkspaceRoleUsers } from "@/data/roles"
@@ -10,7 +9,7 @@ export default function WorkspaceRoleAssignmentsPage(
   props: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/roles/[roleId]/assignments">
 ) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense>
       <WorkspaceRoleAssignmentsContent {...props} />
     </Suspense>
   )

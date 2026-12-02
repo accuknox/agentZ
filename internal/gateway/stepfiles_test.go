@@ -123,7 +123,8 @@ func TestStepArtifactAuthorizesThePod(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperAgent)
 	run := &agentzv1alpha1.WorkflowRun{}
-	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run); err != nil {
+	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run)
+	if err != nil {
 		t.Fatal(err)
 	}
 	gather := batchOf(t, g, run, "gather", true, nil, fileStep("x", nil, output("report", gatewayapi.StepOutputTypeFile)))
@@ -204,7 +205,8 @@ func TestStepArtifactAuthorizesThePod(t *testing.T) {
 			if signed.Path != "/agentz/"+tt.key {
 				t.Fatalf("signed %s, want key %s", signed.Path, tt.key)
 			}
-			if headers := signed.Query().Get("X-Amz-SignedHeaders"); tt.req.Save != strings.Contains(headers, "content-length") {
+			headers := signed.Query().Get("X-Amz-SignedHeaders")
+			if tt.req.Save != strings.Contains(headers, "content-length") {
 				t.Fatalf("signed headers %q: a save must sign its exact length", headers)
 			}
 		})
@@ -238,7 +240,8 @@ func TestOrchestratorArtifacts(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperAgent)
 	run := &agentzv1alpha1.WorkflowRun{}
-	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run); err != nil {
+	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run)
+	if err != nil {
 		t.Fatal(err)
 	}
 	gather := batchOf(t, g, run, "gather", false, nil, fileStep("x", nil, output("tree", gatewayapi.StepOutputTypeDirectory)))
@@ -275,14 +278,16 @@ func TestOrchestratorArtifacts(t *testing.T) {
 			if signed.Path != "/agentz/"+runPrefix+tt.key || grant.Type != tt.typ {
 				t.Fatalf("signed %s %s, want %s %s", signed.Path, grant.Type, tt.key, tt.typ)
 			}
-			if headers := signed.Query().Get("X-Amz-SignedHeaders"); tt.signed != strings.Contains(headers, "content-length") {
+			headers := signed.Query().Get("X-Amz-SignedHeaders")
+			if tt.signed != strings.Contains(headers, "content-length") {
 				t.Fatalf("signed headers %q", headers)
 			}
 		})
 	}
 
 	other2 := newStepsGateway(t, requestAuth{actorType: requestActorSystem, actorName: "other", tenantNamespace: testWorkspaceNS})
-	if code, body := other2.do(t, http.MethodPost, "artifacts/upload", `{"name":"data","size":1}`); code != http.StatusForbidden {
+	code, body := other2.do(t, http.MethodPost, "artifacts/upload", `{"name":"data","size":1}`)
+	if code != http.StatusForbidden {
 		t.Fatalf("another Agent = %d %s", code, body)
 	}
 }
@@ -406,7 +411,8 @@ func TestRunFileDownload(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperUser)
 	run := &agentzv1alpha1.WorkflowRun{}
-	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run); err != nil {
+	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run)
+	if err != nil {
 		t.Fatal(err)
 	}
 	outputs := []gatewayapi.StepOutput{
@@ -417,7 +423,8 @@ func TestRunFileDownload(t *testing.T) {
 	gather := batchOf(t, g, run, "gather", true, nil, fileStep("x", nil, outputs...))
 	stored := memblob.OpenBucket(nil)
 	for _, key := range []string{"x/outputs/report", "x/outputs/tree", "x/main.log"} {
-		if err := stored.WriteAll(t.Context(), runPrefix+gather.Name+"/"+key, []byte("x"), nil); err != nil {
+		err := stored.WriteAll(t.Context(), runPrefix+gather.Name+"/"+key, []byte("x"), nil)
+		if err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -445,7 +452,8 @@ func TestRunFileDownload(t *testing.T) {
 			if signed.Host != "bucket.test" || signed.Path != "/agentz/"+runPrefix+gather.Name+"/"+tt.key {
 				t.Fatalf("signed %s%s", signed.Host, signed.Path)
 			}
-			if got := signed.Query().Get("response-content-disposition"); got != "attachment; filename="+tt.filename {
+			got := signed.Query().Get("response-content-disposition")
+			if got != "attachment; filename="+tt.filename {
 				t.Fatalf("content disposition %q", got)
 			}
 		})

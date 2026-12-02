@@ -43,7 +43,8 @@ func TestNotificationOutcomeIsTheTurns(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var history []gatewayapi.OpencodeSessionMessageInfo
-			if err := json.Unmarshal([]byte("["+strings.Join(tt.history, ",")+"]"), &history); err != nil {
+			err := json.Unmarshal([]byte("["+strings.Join(tt.history, ",")+"]"), &history)
+			if err != nil {
 				t.Fatal(err)
 			}
 			got, err := readNotification(history, "msg_n")

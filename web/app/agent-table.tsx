@@ -10,27 +10,14 @@ import type {
   Skill,
   SortOrderQuery,
 } from "@/lib/gateway/client"
-import { agentColumns, AgentTableContext } from "@/app/agent-columns"
-import {
-  AdminDataGrid,
-  type AdminColumnLayout,
-  adminTableFeatures,
-} from "@/components/admin-data-grid"
+import { agentColumns, agentLayout, AgentTableContext } from "@/app/agent-columns"
+import { AdminDataGrid, adminTableFeatures } from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { watchAgentsQueryOptions } from "@/components/agent-readiness"
 import { TokenTablePagination } from "@/components/table-pagination"
 import type { AgentActionScope } from "@/data/agent.actions"
 import type { DeleteAgentFormState } from "@/data/types"
 import { useServerSorting } from "@/lib/use-token-pagination"
-
-const layout: Record<string, AdminColumnLayout> = {
-  name: { minWidth: 224, contentMaxWidth: 320 },
-  status: { minWidth: 112, width: 112 },
-  created_by: { minWidth: 112, width: 112, hiddenBelow: "@3xl" },
-  last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "@3xl" },
-  created_at: { minWidth: 128, width: 128 },
-  actions: { minWidth: 64, width: 64 },
-}
 
 export function AgentTable({
   agents,
@@ -116,7 +103,7 @@ export function AgentTable({
         emptyState={
           <AdministrationState kind={canCreate ? "welcome" : "empty"} title="No agents" />
         }
-        layout={layout}
+        layout={agentLayout}
         pagination={
           <TokenTablePagination hasNextPage={hasNextPage} nextPageToken={nextPageToken} />
         }
@@ -127,5 +114,22 @@ export function AgentTable({
         table={table}
       />
     </AgentTableContext>
+  )
+}
+
+export function AgentTableSkeleton() {
+  "use no memo"
+
+  const table = useTable({ data: [], columns: agentColumns, features: adminTableFeatures })
+  return (
+    <AdminDataGrid
+      ariaLabel="Agents"
+      emptyState={null}
+      layout={agentLayout}
+      loading
+      loadingRows={6}
+      rows={[]}
+      table={table}
+    />
   )
 }

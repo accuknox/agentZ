@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"strings"
 
 	"github.com/jackc/pgx/v5"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
@@ -20,7 +19,7 @@ import (
 )
 
 // CreateWorkflowSchedule handles POST /api/workflow/{agentName}/{workflowName}/schedule.
-func (s *Service) CreateWorkflowSchedule(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName) {
+func (s *Service) CreateWorkflowSchedule(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
@@ -32,8 +31,6 @@ func (s *Service) CreateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	agentName := strings.TrimSpace(agtName)
-	workflowName = strings.TrimSpace(workflowName)
 	fields := workflow.ValidateScheduleCreateRequest(agentName, workflowName, &req)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
@@ -90,14 +87,13 @@ func (s *Service) CreateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 }
 
 // ListAgentWorkflowSchedules handles GET /api/workflow/{agentName}/schedule.
-func (s *Service) ListAgentWorkflowSchedules(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, params gatewayapi.ListAgentWorkflowSchedulesParams) {
+func (s *Service) ListAgentWorkflowSchedules(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, params gatewayapi.ListAgentWorkflowSchedulesParams) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
 
-	agentName := strings.TrimSpace(agtName)
 	fields := workflow.ValidateAgentScheduleList(agentName)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
@@ -151,15 +147,13 @@ func (s *Service) ListAgentWorkflowSchedules(w http.ResponseWriter, r *http.Requ
 }
 
 // ListWorkflowSchedules handles GET /api/workflow/{agentName}/{workflowName}/schedule.
-func (s *Service) ListWorkflowSchedules(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, params gatewayapi.ListWorkflowSchedulesParams) {
+func (s *Service) ListWorkflowSchedules(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, params gatewayapi.ListWorkflowSchedulesParams) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
 
-	agentName := strings.TrimSpace(agtName)
-	workflowName = strings.TrimSpace(workflowName)
 	fields := workflow.ValidateScheduleList(agentName, workflowName)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
@@ -213,16 +207,13 @@ func (s *Service) ListWorkflowSchedules(w http.ResponseWriter, r *http.Request, 
 }
 
 // DeleteWorkflowSchedule handles DELETE /api/workflow/{agentName}/{workflowName}/schedule/{scheduleName}.
-func (s *Service) DeleteWorkflowSchedule(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, scheduleName gatewayapi.WorkflowScheduleName) {
+func (s *Service) DeleteWorkflowSchedule(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, scheduleName gatewayapi.WorkflowScheduleName) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
 
-	agentName := strings.TrimSpace(agtName)
-	workflowName = strings.TrimSpace(workflowName)
-	scheduleName = strings.TrimSpace(scheduleName)
 	tx, err := s.workflowDB.Begin(r.Context())
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
@@ -268,7 +259,7 @@ func (s *Service) DeleteWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 }
 
 // UpdateWorkflowSchedule handles PUT /api/workflow/{agentName}/{workflowName}/schedule/{scheduleName}.
-func (s *Service) UpdateWorkflowSchedule(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, scheduleName gatewayapi.WorkflowScheduleName) {
+func (s *Service) UpdateWorkflowSchedule(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, scheduleName gatewayapi.WorkflowScheduleName) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
@@ -280,9 +271,6 @@ func (s *Service) UpdateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	agentName := strings.TrimSpace(agtName)
-	workflowName = strings.TrimSpace(workflowName)
-	scheduleName = strings.TrimSpace(scheduleName)
 	err = s.authorizeWorkflowSchedule(r.Context(), ns, agentName, workflowName, scheduleName)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get workflow schedule", err))
@@ -353,9 +341,6 @@ func (s *Service) CreateWorkflowRun(w http.ResponseWriter, r *http.Request, agtN
 		return
 	}
 
-	agtName = strings.TrimSpace(agtName)
-	workflowName = strings.TrimSpace(workflowName)
-	scheduleName = strings.TrimSpace(scheduleName)
 	err = s.authorizeWorkflowSchedule(r.Context(), ns, agtName, workflowName, scheduleName)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get workflow schedule", err))

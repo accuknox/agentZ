@@ -39,6 +39,7 @@ import {
   type AdminTableFeatures,
   whileHidden,
 } from "@/components/admin-data-grid"
+import { AdministrationState } from "@/components/administration"
 import { useTokenPagination } from "@/lib/use-token-pagination"
 import { Status, statuses } from "@/components/status"
 import { AlertDescription, Alert } from "@/components/ui/alert"
@@ -87,8 +88,8 @@ type DeleteAction = (
 // must, so phone rows keep room for the run name.
 const layout = {
   name: { minWidth: 176, contentMaxWidth: 320 },
-  status: { minWidth: 128, width: 144, hiddenBelow: "@lg" },
-  trigger: { minWidth: 160, contentMaxWidth: 240, hiddenBelow: "@4xl" },
+  status: { minWidth: 128, width: 144, hiddenBelow: "@lg", fold: true },
+  trigger: { minWidth: 160, contentMaxWidth: 240, hiddenBelow: "@4xl", fold: true },
   started: { minWidth: 112, width: 128, hiddenBelow: "@4xl" },
   duration: { minWidth: 96, width: 112, align: "end", hiddenBelow: "@2xl" },
   stages: { minWidth: 112, width: 112, align: "end", hiddenBelow: "@2xl" },
@@ -166,7 +167,7 @@ export function RunsTable({
                 whileHidden(layout.trigger)
               )}
             >
-              <span className={cn("shrink-0", whileHidden(layout.status))}>
+              <span className={cn("flex shrink-0", whileHidden(layout.status))}>
                 <Status {...statuses.run[original.status]} message={original.message} />
               </span>
               <span className="truncate">{triggerLabel(original)}</span>
@@ -278,9 +279,12 @@ export function RunsTable({
       <AdminDataGrid
         ariaLabel="Workflow runs"
         emptyState={
-          <p className="py-8 text-center text-muted-foreground">
-            {Object.values(filters).some(Boolean) ? "No runs match these filters." : "No runs yet."}
-          </p>
+          <AdministrationState
+            kind="empty"
+            title={
+              Object.values(filters).some(Boolean) ? "No runs match these filters" : "No runs yet"
+            }
+          />
         }
         layout={layout}
         pagination={
@@ -291,6 +295,33 @@ export function RunsTable({
         table={table}
       />
     </div>
+  )
+}
+
+const skeletonColumns: ColumnDef<AdminTableFeatures, WorkflowRunSummary>[] = [
+  { id: "name", header: "Run" },
+  { id: "status", header: "Status" },
+  { id: "trigger", header: "Trigger" },
+  { id: "started", header: "Started" },
+  { id: "duration", header: "Duration" },
+  { id: "stages", header: "Stages" },
+  { id: "actions" },
+]
+
+export function RunsTableSkeleton() {
+  "use no memo"
+
+  const table = useTable({ data: [], columns: skeletonColumns, features: adminTableFeatures })
+  return (
+    <AdminDataGrid
+      ariaLabel="Workflow runs"
+      emptyState={null}
+      layout={layout}
+      loading
+      loadingRows={8}
+      rows={[]}
+      table={table}
+    />
   )
 }
 

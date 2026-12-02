@@ -13,26 +13,11 @@ import {
 } from "@/lib/gateway/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { TokenTablePagination } from "@/components/table-pagination"
-import {
-  AdminDataGrid,
-  type AdminColumnLayout,
-  adminTableFeatures,
-} from "@/components/admin-data-grid"
+import { AdminDataGrid, adminTableFeatures } from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
-import { createSecretColumns } from "./secret-columns"
+import { createSecretColumns, secretColumnLayout } from "./secret-columns"
 import type { DeleteSecretFormAction } from "@/data/types"
 import { useServerSorting } from "@/lib/use-token-pagination"
-
-const layout: Record<string, AdminColumnLayout> = {
-  key: { minWidth: 192, contentMaxWidth: 288 },
-  type: { minWidth: 96, width: 96 },
-  status: { minWidth: 112, width: 112 },
-  hosts: { minWidth: 192, contentMaxWidth: 320 },
-  created_by: { minWidth: 112, width: 112, hiddenBelow: "@5xl" },
-  last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "@5xl" },
-  age: { minWidth: 112, width: 112 },
-  actions: { minWidth: 64, width: 64 },
-}
 
 const watchSecretsQueryOptions = (
   agentName: string,
@@ -92,28 +77,25 @@ const watchSecretsQueryOptions = (
     staleTime: Infinity,
   })
 
+/** Without a page, the grid holds its loading layout. */
 export function SecretTable({
   agentName,
   canCreate,
-  secrets,
-  hasNextPage,
-  nextPageToken,
-  deleteSecretAction,
   canDelete,
-  workspaceId,
+  deleteSecretAction,
+  page,
   sortBy,
   sortOrder,
+  workspaceId,
 }: {
   agentName: string
   canCreate: boolean
-  secrets: SecretListItem[]
-  hasNextPage: boolean
-  nextPageToken: string
-  deleteSecretAction: DeleteSecretFormAction
   canDelete: boolean
-  workspaceId: string
+  deleteSecretAction: DeleteSecretFormAction
+  page?: { items: SecretListItem[]; hasNextPage: boolean; nextPageToken: string }
   sortBy: SecretSortByQuery
   sortOrder: SortOrderQuery
+  workspaceId: string
 }) {
   "use no memo"
 
@@ -127,6 +109,7 @@ export function SecretTable({
     tokenStackKey: "token_stack",
   })
 
+  const secrets = page?.items ?? []
   const query = useQuery(watchSecretsQueryOptions(agentName, workspaceId, secrets))
   const rows = query.data ?? secrets
   const columns = React.useMemo(
@@ -147,8 +130,13 @@ export function SecretTable({
     <AdminDataGrid
       ariaLabel="Secrets"
       emptyState={<AdministrationState kind={canCreate ? "welcome" : "empty"} title="No secrets" />}
-      layout={layout}
-      pagination={<TokenTablePagination hasNextPage={hasNextPage} nextPageToken={nextPageToken} />}
+      layout={secretColumnLayout}
+      loading={!page}
+      pagination={
+        page ? (
+          <TokenTablePagination hasNextPage={page.hasNextPage} nextPageToken={page.nextPageToken} />
+        ) : undefined
+      }
       rows={rows}
       table={table}
     />

@@ -17,7 +17,6 @@ import (
 	"k8s.io/client-go/util/retry"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
-	visibility "sigs.k8s.io/kueue/apis/visibility/v1beta2"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -308,9 +307,11 @@ func (s *Service) ReceiveSteps(w http.ResponseWriter, r *http.Request, agentName
 			i := slices.IndexFunc(current.Status.Deliveries, func(d agentzv1alpha1.StepDelivery) bool { return d.Step == step.Id })
 			switch {
 			case i < 0:
-				current.Status.Deliveries = append(current.Status.Deliveries, agentzv1alpha1.StepDelivery{
-					Step: step.Id, State: agentzv1alpha1.StepDeliveryInline,
-				})
+				delivery := agentzv1alpha1.StepDelivery{
+					Step:  step.Id,
+					State: agentzv1alpha1.StepDeliveryInline,
+				}
+				current.Status.Deliveries = append(current.Status.Deliveries, delivery)
 			case current.Status.Deliveries[i].State != agentzv1alpha1.StepDeliveryInline:
 				received.Notified = append(received.Notified, step.Id)
 			}
@@ -333,18 +334,16 @@ func (s *Service) stepStatus(ctx context.Context, run *agentzv1alpha1.WorkflowRu
 	if err != nil {
 		return gatewayapi.GetStepsResponse{}, err
 	}
-	pending := &visibility.PendingWorkloadsSummary{}
 	gated := slices.ContainsFunc(pods, func(pod corev1.Pod) bool { return len(pod.Spec.SchedulingGates) > 0 })
-	if gated {
-		var err error
-		// Positions are advisory; a Kueue outage must not hide step status.
-		pending, err = s.queues.LocalQueues(run.Namespace).GetPendingWorkloadsSummary(ctx, run.Spec.AgentName, metav1.GetOptions{})
-		if err != nil {
-			slog.WarnContext(ctx, "read Kueue queue positions", "namespace", run.Namespace, "queue", run.Spec.AgentName, "error", err)
-			pending = &visibility.PendingWorkloadsSummary{}
-		}
+	if !gated {
+		return steps.Status(batches, pods, nil)
 	}
-
+	pending, err := s.queues.LocalQueues(run.Namespace).GetPendingWorkloadsSummary(ctx, run.Spec.AgentName, metav1.GetOptions{})
+	if err != nil {
+		// Positions are advisory; a Kueue outage must not hide step status.
+		slog.WarnContext(ctx, "read Kueue queue positions", "namespace", run.Namespace, "queue", run.Spec.AgentName, "error", err)
+		return steps.Status(batches, pods, nil)
+	}
 	return steps.Status(batches, pods, pending.Items)
 }
 

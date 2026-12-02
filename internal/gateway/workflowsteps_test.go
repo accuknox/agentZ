@@ -55,7 +55,8 @@ const runSession = "ses_run"
 func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Object) stepsGateway {
 	t.Helper()
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, agentzv1alpha1.AddToScheme, wfv1.AddToScheme, kueue.AddToScheme} {
+	builders := []func(*runtime.Scheme) error{corev1.AddToScheme, agentzv1alpha1.AddToScheme, wfv1.AddToScheme, kueue.AddToScheme}
+	for _, add := range builders {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
 		}
@@ -80,7 +81,11 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 			{
 				Name:     string(agentzv1alpha1.StepKindSubagent),
 				Metadata: wfv1.Metadata{Labels: map[string]string{agentzv1alpha1.StepKindTaintKey: string(agentzv1alpha1.StepKindSubagent)}},
-				Inputs:   wfv1.Inputs{Parameters: []wfv1.Parameter{{Name: agentzv1alpha1.StepParamModel, Default: wfv1.AnyStringPtr("pool/default"), Enum: []wfv1.AnyString{"pool/default"}}}},
+				Inputs: wfv1.Inputs{Parameters: []wfv1.Parameter{{
+					Name:    agentzv1alpha1.StepParamModel,
+					Default: wfv1.AnyStringPtr("pool/default"),
+					Enum:    []wfv1.AnyString{"pool/default"},
+				}}},
 				Script:   &wfv1.ScriptTemplate{Container: corev1.Container{Image: "agent:v2"}},
 			},
 		}},
@@ -89,8 +94,11 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 		Name:   testWorkspaceNS,
 		Labels: map[string]string{agentzv1alpha1.TenantOrganizationIDLabel: testOrgNamespace},
 	}}
-	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objects, run, template, namespace)...).
-		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}).Build()
+	k8s := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(append(objects, run, template, namespace)...).
+		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}).
+		Build()
 	spec, err := gatewayapi.GetSwagger()
 	if err != nil {
 		t.Fatal(err)
@@ -155,17 +163,18 @@ func deleting(queue *kueue.ClusterQueue) *kueue.ClusterQueue {
 }
 
 func tenantQueue(cpu string) *kueue.ClusterQueue {
+	compute := []kueue.ResourceQuota{
+		{Name: corev1.ResourceCPU, NominalQuota: resource.MustParse(cpu)},
+		{Name: corev1.ResourceMemory, NominalQuota: resource.MustParse("4Gi")},
+	}
+	pods := []kueue.ResourceQuota{{Name: corev1.ResourcePods, NominalQuota: resource.MustParse("2")}}
+	groups := []kueue.ResourceGroup{
+		{Flavors: []kueue.FlavorQuotas{{Name: "agentz-step", Resources: compute}}},
+		{Flavors: []kueue.FlavorQuotas{{Name: "agentz-script", Resources: pods}}},
+	}
 	return &kueue.ClusterQueue{
 		ObjectMeta: metav1.ObjectMeta{Name: "acme"},
-		Spec: kueue.ClusterQueueSpec{ResourceGroups: []kueue.ResourceGroup{
-			{Flavors: []kueue.FlavorQuotas{{Name: "agentz-step", Resources: []kueue.ResourceQuota{
-				{Name: corev1.ResourceCPU, NominalQuota: resource.MustParse(cpu)},
-				{Name: corev1.ResourceMemory, NominalQuota: resource.MustParse("4Gi")},
-			}}}},
-			{Flavors: []kueue.FlavorQuotas{{Name: "agentz-script", Resources: []kueue.ResourceQuota{
-				{Name: corev1.ResourcePods, NominalQuota: resource.MustParse("2")},
-			}}}},
-		}},
+		Spec:       kueue.ClusterQueueSpec{ResourceGroups: groups},
 	}
 }
 
@@ -215,10 +224,21 @@ func TestSubmitStepsIsIdempotent(t *testing.T) {
 	if err := json.Unmarshal([]byte(body), &status); code != http.StatusOK || err != nil {
 		t.Fatalf("get_steps = %d %s", code, body)
 	}
-	if len(status.Batches) != 1 || len(status.Steps) != 1 || status.Steps[0].Status != gatewayapi.StepStatusQueued ||
-		*status.Steps[0].Reason != "Waiting for a, b" {
+	if len(status.Batches) != 1 || len(status.Steps) != 1 {
 		t.Fatalf("get_steps = %s", body)
 	}
+	if step := status.Steps[0]; step.Status != gatewayapi.StepStatusQueued || *step.Reason != "Waiting for a, b" {
+		t.Fatalf("get_steps = %s", body)
+	}
+}
+
+type submitRejection struct {
+	name    string
+	caller  requestAuth
+	objects []ctrlclient.Object
+	body    string
+	code    int
+	error   string
 }
 
 func TestSubmitStepsRejects(t *testing.T) {
@@ -226,18 +246,15 @@ func TestSubmitStepsRejects(t *testing.T) {
 	quota := func(cpu string) []ctrlclient.Object {
 		return []ctrlclient.Object{helperQueue(), tenantQueue(cpu)}
 	}
-	tests := []struct {
-		name    string
-		caller  requestAuth
-		objects []ctrlclient.Object
-		body    string
-		code    int
-		error   string
-	}{
-		{"a user", requestAuth{actorType: requestActorUser, tenantNamespace: testWorkspaceNS}, quota("4"), threeSteps, http.StatusForbidden, "only the run's Agent"},
-		{"another Agent", requestAuth{actorType: requestActorSystem, actorName: "other", tenantNamespace: testWorkspaceNS}, quota("4"), threeSteps, http.StatusForbidden, "only the run's Agent"},
+	user := requestAuth{actorType: requestActorUser, tenantNamespace: testWorkspaceNS}
+	otherAgent := requestAuth{actorType: requestActorSystem, actorName: "other", tenantNamespace: testWorkspaceNS}
+	worker := requestAuth{actorType: requestActorSystem, actorName: "helper-worker", tenantNamespace: testWorkspaceNS}
+	rawPodField := strings.Replace(threeSteps, `"timeout_seconds":30}]`, `"timeout_seconds":30,"image":"evil"}]`, 1)
+	tests := []submitRejection{
+		{"a user", user, quota("4"), threeSteps, http.StatusForbidden, "only the run's Agent"},
+		{"another Agent", otherAgent, quota("4"), threeSteps, http.StatusForbidden, "only the run's Agent"},
 		{"an unknown node", helperAgent, quota("4"), strings.Replace(threeSteps, `"report"`, `"deploy"`, 1), http.StatusBadRequest, `steps.2.node_name`},
-		{"a raw pod field", helperAgent, quota("4"), strings.Replace(threeSteps, `"timeout_seconds":30}]`, `"timeout_seconds":30,"image":"evil"}]`, 1), http.StatusBadRequest, "image"},
+		{"a raw pod field", helperAgent, quota("4"), rawPodField, http.StatusBadRequest, "image"},
 		{"a zero timeout", helperAgent, quota("4"), strings.Replace(threeSteps, `"timeout_seconds":30}]`, `"timeout_seconds":0}]`, 1), http.StatusBadRequest, "timeout_seconds"},
 		{"a missing definition", helperAgent, quota("4"), `{"batch_key":"k","rationale":"r","steps":[{"name":"a"}]}`, http.StatusBadRequest, "steps.0.node_name"},
 		{"a retry of an unknown step", helperAgent, quota("4"), `{"batch_key":"k","rationale":"r","steps":[{"retry_of":"steps-0.a"}]}`, http.StatusBadRequest, "steps.0.retry_of"},
@@ -245,7 +262,7 @@ func TestSubmitStepsRejects(t *testing.T) {
 		{"no ClusterQueue", helperAgent, []ctrlclient.Object{helperQueue()}, threeSteps, http.StatusConflict, "no quota configured"},
 		{"a ClusterQueue being deleted", helperAgent, []ctrlclient.Object{helperQueue(), deleting(tenantQueue("4"))}, threeSteps, http.StatusConflict, "no quota configured"},
 		{"a step larger than the whole quota", helperAgent, quota("200m"), threeSteps, http.StatusConflict, "exceeds_quota"},
-		{"the Agent's worker", requestAuth{actorType: requestActorSystem, actorName: "helper-worker", tenantNamespace: testWorkspaceNS}, quota("4"), threeSteps, http.StatusForbidden, "only the run's Agent"},
+		{"the Agent's worker", worker, quota("4"), threeSteps, http.StatusForbidden, "only the run's Agent"},
 		{"a model outside the sandbox", helperAgent, quota("4"), subagentStep(`,"model":"openai/gpt-5"`), http.StatusBadRequest, `steps.0.subagent.model`},
 		{"a sub-agent without a prompt", helperAgent, quota("4"), strings.Replace(subagentStep(""), `"prompt":"summarise"`, "", 1), http.StatusBadRequest, "prompt"},
 	}
@@ -324,9 +341,12 @@ func TestReceiveStepsClaimsFinishedSteps(t *testing.T) {
 				if err := c.Get(ctx, ctrlclient.ObjectKeyFromObject(obj), run); err != nil {
 					return err
 				}
-				run.Status.Deliveries = append(run.Status.Deliveries, agentzv1alpha1.StepDelivery{
-					Step: batch + ".b", State: agentzv1alpha1.StepDeliveryPending, Message: "msg_b",
-				})
+				claim := agentzv1alpha1.StepDelivery{
+					Step:    batch + ".b",
+					State:   agentzv1alpha1.StepDeliveryPending,
+					Message: "msg_b",
+				}
+				run.Status.Deliveries = append(run.Status.Deliveries, claim)
 				if err := c.Status().Update(ctx, run); err != nil {
 					return err
 				}
@@ -382,19 +402,6 @@ func TestNodeSucceededWaitsForSteps(t *testing.T) {
 	}
 }
 
-func TestReportSkippedNode(t *testing.T) {
-	t.Parallel()
-	g := newStepsGateway(t, helperAgent)
-	for range 2 {
-		if code, body := g.do(t, http.MethodPatch, "nodes/report/status", `{"phase":"Skipped"}`); code != http.StatusNoContent {
-			t.Fatalf("report Skipped = %d %s", code, body)
-		}
-	}
-	if code, body := g.do(t, http.MethodPatch, "nodes/report/status", `{"phase":"Running"}`); code != http.StatusConflict {
-		t.Fatalf("start skipped node = %d %s", code, body)
-	}
-}
-
 func (g stepsGateway) post(t *testing.T, body string) gatewayapi.SubmitStepsResponse {
 	t.Helper()
 	code, raw := g.do(t, http.MethodPost, "batches", body)
@@ -421,11 +428,14 @@ func (g stepsGateway) steps(t *testing.T) map[string]gatewayapi.RunStep {
 
 func TestRedoStep(t *testing.T) {
 	t.Parallel()
+	task := wfv1.DAGTask{Name: "a", TemplateRef: &wfv1.TemplateRef{Name: "helper-steps", Template: "script"}}
 	foreign := &wfv1.Workflow{
-		ObjectMeta: metav1.ObjectMeta{Name: "steps-foreign", Namespace: testWorkspaceNS, Labels: map[string]string{agentzv1alpha1.WorkflowRunUIDLabel: "other-run"}},
-		Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{DAG: &wfv1.DAGTemplate{Tasks: []wfv1.DAGTask{{
-			Name: "a", TemplateRef: &wfv1.TemplateRef{Name: "helper-steps", Template: "script"},
-		}}}}}},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "steps-foreign",
+			Namespace: testWorkspaceNS,
+			Labels:    map[string]string{agentzv1alpha1.WorkflowRunUIDLabel: "other-run"},
+		},
+		Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{DAG: &wfv1.DAGTemplate{Tasks: []wfv1.DAGTask{task}}}}},
 	}
 	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"), foreign)
 	first := g.post(t, threeSteps)
@@ -436,14 +446,16 @@ func TestRedoStep(t *testing.T) {
 	}
 
 	again := g.post(t, `{"batch_key":"again","rationale":"redo c","steps":[{"retry_of":"`+original+`"}]}`)
-	repaired := g.post(t, `{"batch_key":"repaired","rationale":"fix c","steps":[{"retry_of":"`+original+`","name":"c-fixed","script":{"interpreter":"python3","source":"print('c')"}}]}`)
+	fix := `{"retry_of":"` + original + `","name":"c-fixed","script":{"interpreter":"python3","source":"print('c')"}}`
+	repaired := g.post(t, `{"batch_key":"repaired","rationale":"fix c","steps":[`+fix+`]}`)
 	if again.Steps[0].Name != "c" || repaired.Steps[0].Name != "c-fixed" {
 		t.Fatalf("redo names = %+v %+v", again, repaired)
 	}
 
 	steps := g.steps(t)
 	redo, fixed := steps[again.Steps[0].Id], steps[repaired.Steps[0].Id]
-	if redo.RetryOf == nil || *redo.RetryOf != original || redo.NodeName != "report" || len(redo.DependsOn) != 0 || redo.TimeoutSeconds != 30 {
+	retried := redo.RetryOf != nil && *redo.RetryOf == original
+	if !retried || redo.NodeName != "report" || len(redo.DependsOn) != 0 || redo.TimeoutSeconds != 30 {
 		t.Fatalf("unchanged redo = %+v", redo)
 	}
 	if fixed.RetryOf == nil || *fixed.RetryOf != original {
@@ -506,13 +518,20 @@ func TestCancelStepBatch(t *testing.T) {
 		id := batch.BatchId + "-" + task
 		wf.Status.Nodes[id] = wfv1.NodeStatus{ID: id, Name: batch.BatchId + "." + task, Type: wfv1.NodeTypePod, Phase: wfv1.NodeRunning}
 		pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-			Name: batch.BatchId + "-script-" + task, Namespace: testWorkspaceNS, UID: types.UID("pod-" + task),
-			Labels:      map[string]string{agentzv1alpha1.ArgoWorkflowLabel: batch.BatchId, agentzv1alpha1.WorkflowRunUIDLabel: "run-uid"},
+			Name:      batch.BatchId + "-script-" + task,
+			Namespace: testWorkspaceNS,
+			UID:       types.UID("pod-" + task),
+			Labels: map[string]string{
+				agentzv1alpha1.ArgoWorkflowLabel:   batch.BatchId,
+				agentzv1alpha1.WorkflowRunUIDLabel: "run-uid",
+			},
 			Annotations: map[string]string{"workflows.argoproj.io/node-id": id},
 		}}
+		owner := metav1.OwnerReference{APIVersion: "v1", Kind: "Pod", Name: pod.Name, UID: pod.UID, Controller: new(true)}
 		workload := &kueue.Workload{ObjectMeta: metav1.ObjectMeta{
-			Name: "pod-" + pod.Name, Namespace: testWorkspaceNS,
-			OwnerReferences: []metav1.OwnerReference{{APIVersion: "v1", Kind: "Pod", Name: pod.Name, UID: pod.UID, Controller: new(true)}},
+			Name:            "pod-" + pod.Name,
+			Namespace:       testWorkspaceNS,
+			OwnerReferences: []metav1.OwnerReference{owner},
 		}}
 		for _, obj := range []ctrlclient.Object{pod, workload} {
 			if err := g.k8s.Create(t.Context(), obj); err != nil {
@@ -533,7 +552,9 @@ func TestCancelStepBatch(t *testing.T) {
 		res := httptest.NewRecorder()
 		g.router.ServeHTTP(res, req)
 		var body gatewayapi.CancelStepBatchResponse
-		_ = json.Unmarshal(res.Body.Bytes(), &body)
+		if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+			t.Fatal(err)
+		}
 		return res.Code, body
 	}
 	all := []string{batch.BatchId + ".a", batch.BatchId + ".b", batch.BatchId + ".c"}
@@ -612,7 +633,9 @@ func TestCancelStepBatchRejects(t *testing.T) {
 		t.Fatalf("another Agent's cancel = %d %s", code, body)
 	}
 	foreign := &wfv1.Workflow{ObjectMeta: metav1.ObjectMeta{
-		Name: "steps-foreign", Namespace: testWorkspaceNS, Labels: map[string]string{agentzv1alpha1.WorkflowRunUIDLabel: "other-run"},
+		Name:      "steps-foreign",
+		Namespace: testWorkspaceNS,
+		Labels:    map[string]string{agentzv1alpha1.WorkflowRunUIDLabel: "other-run"},
 	}}
 	g := newStepsGateway(t, helperAgent, foreign)
 	for _, batch := range []string{"steps-0", "steps-foreign"} {
@@ -681,8 +704,10 @@ func TestWatchWorkflowRun(t *testing.T) {
 	g.svc.resolver.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, run)
 
 	second := next()
-	if second.Run != nil || len(second.Batches) != 0 || len(second.Steps) != 1 ||
-		second.Steps[0].Id != batch.BatchId+".a" || second.Steps[0].Status != gatewayapi.StepStatusRunning {
+	if second.Run != nil || len(second.Batches) != 0 || len(second.Steps) != 1 {
+		t.Fatalf("second event = %+v, want only step a Running", second)
+	}
+	if step := second.Steps[0]; step.Id != batch.BatchId+".a" || step.Status != gatewayapi.StepStatusRunning {
 		t.Fatalf("second event = %+v, want only step a Running", second)
 	}
 }

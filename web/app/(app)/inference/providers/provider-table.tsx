@@ -239,14 +239,11 @@ export function InferenceProviderTable({
 }
 
 function ProviderStatus({ provider }: { provider: InferenceProvider }) {
+  const failing = provider.conditions.find((condition) => condition.status === "False")
   return (
     <Status
       {...statuses.provider[provider.state]}
-      message={
-        provider.state === "Degraded"
-          ? provider.conditions.find((condition) => condition.status === "False")?.message
-          : undefined
-      }
+      message={provider.state === "Degraded" ? failing?.message : undefined}
     />
   )
 }

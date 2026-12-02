@@ -88,13 +88,13 @@ import {
 } from "@/lib/gateway/client"
 import { zAgentTool } from "@/lib/gateway/client/zod.gen"
 
-const layout: Record<string, AdminColumnLayout> = {
+const layout = {
   name: { minWidth: 224, contentMaxWidth: 320 },
   description: { minWidth: 256, contentMaxWidth: 320, hiddenBelow: "@4xl" },
   filename: { minWidth: 160, contentMaxWidth: 192 },
   inputs: { minWidth: 80, width: 80, align: "end", hiddenBelow: "@xl" },
   actions: { minWidth: 64, width: 64, align: "end" },
-}
+} satisfies Record<string, AdminColumnLayout>
 
 const inputTypes = [
   { value: "string", label: "Text", icon: Type },

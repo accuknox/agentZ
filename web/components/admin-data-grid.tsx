@@ -106,6 +106,16 @@ const alignClasses = {
   end: "text-right",
 } as const
 
+const sortOrders = { asc: "ascending", desc: "descending" } as const
+const sortIcons = { asc: ArrowUp, desc: ArrowDown } as const
+
+function columnCellProps({ align = "start", hiddenBelow, minWidth, width }: AdminColumnLayout) {
+  return {
+    className: cn(alignClasses[align], hiddenBelow && hiddenClasses[hiddenBelow]),
+    style: { minWidth, width },
+  }
+}
+
 export function AdminDataGrid<T extends RowData>({
   ariaLabel,
   className,
@@ -161,29 +171,18 @@ export function AdminDataGrid<T extends RowData>({
   const cell = (row: Row<AdminTableFeatures, T>) =>
     row.getVisibleCells().map((item) => {
       const columnLayout = declaredLayout(item.column.id)
+      const content = flexRender(item.column.columnDef.cell, item.getContext())
 
       return (
-        <TableCell
-          className={cn(
-            alignClasses[columnLayout.align ?? "start"],
-            columnLayout.hiddenBelow && hiddenClasses[columnLayout.hiddenBelow]
-          )}
-          key={item.id}
-          style={{
-            minWidth: columnLayout.minWidth,
-            width: columnLayout.width,
-          }}
-        >
+        <TableCell key={item.id} {...columnCellProps(columnLayout)}>
           {columnLayout.width === undefined ? (
             // A minmax(0, 1fr) track has no min-content width, so the column can shrink to minWidth.
             <div className="grid grid-cols-1" style={{ maxWidth: columnLayout.contentMaxWidth }}>
-              <div className="overflow-x-clip text-ellipsis">
-                {flexRender(item.column.columnDef.cell, item.getContext())}
-              </div>
+              <div className="overflow-x-clip text-ellipsis">{content}</div>
             </div>
           ) : (
             <div className="min-w-0" style={{ maxWidth: columnLayout.contentMaxWidth }}>
-              {flexRender(item.column.columnDef.cell, item.getContext())}
+              {content}
             </div>
           )}
         </TableCell>
@@ -217,56 +216,38 @@ export function AdminDataGrid<T extends RowData>({
                 {table.getHeaderGroups().map((group) => (
                   <TableRow key={group.id}>
                     {group.headers.map((header) => {
-                      const columnLayout = declaredLayout(header.column.id)
+                      const { columnDef } = header.column
                       const title =
-                        typeof header.column.columnDef.header === "string"
-                          ? header.column.columnDef.header
-                          : undefined
+                        typeof columnDef.header === "string" ? columnDef.header : undefined
                       const sorted = header.column.getIsSorted()
+                      const SortIcon = sorted ? sortIcons[sorted] : ArrowUpDown
+                      const content = header.isPlaceholder
+                        ? null
+                        : flexRender(columnDef.header, header.getContext())
 
                       return (
                         <TableHead
-                          aria-sort={
-                            sorted === "asc"
-                              ? "ascending"
-                              : sorted === "desc"
-                                ? "descending"
-                                : undefined
-                          }
-                          className={cn(
-                            alignClasses[columnLayout.align ?? "start"],
-                            columnLayout.hiddenBelow && hiddenClasses[columnLayout.hiddenBelow]
-                          )}
+                          aria-sort={sorted ? sortOrders[sorted] : undefined}
                           key={header.id}
-                          style={{
-                            minWidth: columnLayout.minWidth,
-                            width: columnLayout.width,
-                          }}
+                          {...columnCellProps(declaredLayout(header.column.id))}
                         >
                           <div
                             className="max-w-full min-w-0 overflow-hidden text-ellipsis whitespace-nowrap"
                             title={title}
                           >
-                            {header.isPlaceholder ? null : header.column.columnDef.enableSorting ===
-                              true ? (
+                            {!header.isPlaceholder && columnDef.enableSorting === true ? (
                               <button
                                 className="inline-flex h-8 max-w-full items-center gap-1.5 hover:text-foreground"
                                 onClick={header.column.getToggleSortingHandler()}
                                 type="button"
                               >
-                                <span className="truncate">
-                                  {flexRender(header.column.columnDef.header, header.getContext())}
-                                </span>
-                                {sorted === "asc" ? (
-                                  <ArrowUp className="size-3.5 shrink-0" />
-                                ) : sorted === "desc" ? (
-                                  <ArrowDown className="size-3.5 shrink-0" />
-                                ) : (
-                                  <ArrowUpDown className="size-3.5 shrink-0 opacity-60" />
-                                )}
+                                <span className="truncate">{content}</span>
+                                <SortIcon
+                                  className={cn("size-3.5 shrink-0", !sorted && "opacity-60")}
+                                />
                               </button>
                             ) : (
-                              flexRender(header.column.columnDef.header, header.getContext())
+                              content
                             )}
                           </div>
                         </TableHead>
@@ -282,14 +263,7 @@ export function AdminDataGrid<T extends RowData>({
                         {table.getVisibleLeafColumns().map((column) => {
                           const columnLayout = declaredLayout(column.id)
                           return (
-                            <TableCell
-                              key={column.id}
-                              className={cn(
-                                alignClasses[columnLayout.align ?? "start"],
-                                columnLayout.hiddenBelow && hiddenClasses[columnLayout.hiddenBelow]
-                              )}
-                              style={{ minWidth: columnLayout.minWidth, width: columnLayout.width }}
-                            >
+                            <TableCell key={column.id} {...columnCellProps(columnLayout)}>
                               <Skeleton
                                 className="h-4 w-3/4"
                                 style={{ maxWidth: columnLayout.contentMaxWidth }}
@@ -309,7 +283,6 @@ export function AdminDataGrid<T extends RowData>({
                           className="group"
                           data-state={row.getIsSelected() && "selected"}
                           href={href}
-                          key={row.id}
                         >
                           {cell(row)}
                         </RoutedTableRow>
@@ -322,7 +295,6 @@ export function AdminDataGrid<T extends RowData>({
                               "cursor-pointer focus-visible:ring-2 focus-visible:ring-inset"
                           )}
                           data-state={row.getIsSelected() && "selected"}
-                          key={row.id}
                           onClick={canActivate ? () => onRowActivate(row.original) : undefined}
                           onKeyDown={(event) => {
                             if (!canActivate || event.target !== event.currentTarget) return

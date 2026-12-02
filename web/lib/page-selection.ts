@@ -23,7 +23,7 @@ const selectionSchema = z.object({
 })
 
 export type PageSelection = z.infer<typeof selectionSchema>
-export type SelectionField = keyof PageSelection
+type SelectionField = keyof PageSelection
 export const selectionFields = selectionSchema.keyof().options
 
 const entrySchema = z.tuple([z.string(), z.enum(selectionPages), selectionSchema])
@@ -112,17 +112,11 @@ export function rememberSelection(
   const invalid = groups.findIndex((fields) =>
     fields.some((field) => requested[field] !== undefined && requested[field] !== selected[field])
   )
-  const parents = selectionGroups(page).slice(0, -1).flat()
+  const branch = invalid < 0 ? [] : groups.slice(0, invalid + 1).flat()
+  const parents = groups.slice(0, -1).flat()
   const retained = history.filter(([key, route, saved]) => {
     if (key !== scope || route !== page) return true
-    if (
-      invalid >= 0 &&
-      groups
-        .slice(0, invalid + 1)
-        .flat()
-        .every((field) => saved[field] === requested[field])
-    )
-      return false
+    if (branch.length && branch.every((field) => saved[field] === requested[field])) return false
     return !parents.every((field) => saved[field] === selected[field])
   })
   if (selected.agent_name || selected.app_client_id) retained.unshift([scope, page, selected])

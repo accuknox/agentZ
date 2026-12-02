@@ -57,14 +57,14 @@ type SessionRow = Awaited<ReturnType<Auth["api"]["listSessions"]>>[number]
 type IconComponent = React.ComponentType<SVGProps<SVGSVGElement>>
 type SessionSortBy = "created_at" | "updated_at"
 
-const layout: Record<string, AdminColumnLayout> = {
+const layout = {
   current: { minWidth: 112, width: 112 },
   createdAt: { minWidth: 224, width: 224 },
   updatedAt: { minWidth: 224, width: 224 },
   os: { minWidth: 144, width: 144 },
   browser: { minWidth: 144, width: 144 },
   actions: { minWidth: 64, width: 64 },
-}
+} satisfies Record<string, AdminColumnLayout>
 
 const browserIcons: Record<string, IconComponent> = {
   Arc: Arc,

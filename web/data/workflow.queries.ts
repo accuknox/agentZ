@@ -8,7 +8,6 @@ import {
   type ListWorkflowSummariesData,
   type Workflow,
   type WorkflowSummary,
-  type WorkspaceWorkflow,
 } from "@/lib/gateway/client"
 import { agentWorkflowsTag, workflowRunsTag, workflowsTag, workflowTag } from "@/data/cache"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
@@ -60,11 +59,7 @@ export async function listWorkflowSummariesCachedQuery(
   } satisfies WorkflowSummariesQueryResult
 }
 
-export async function listWorkspaceWorkflowsCachedQuery(
-  workspaceId: string
-): Promise<
-  { workflows: WorkspaceWorkflow[]; error: undefined } | { workflows: undefined; error: Error }
-> {
+export async function listWorkspaceWorkflowsCachedQuery(workspaceId: string) {
   "use cache: private"
 
   cacheLife("seconds")

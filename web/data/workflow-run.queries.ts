@@ -17,7 +17,7 @@ import type {
 import { workflowRunsTag, workflowTag } from "@/data/cache"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 
-export type ListWorkflowRunsQueryResult =
+type ListWorkflowRunsQueryResult =
   | {
       workflowRuns: WorkflowRunSummary[]
       nextPageToken: string
@@ -69,7 +69,7 @@ export async function listWorkflowRunsCachedQuery(
   }
 }
 
-export type GetWorkflowRunQueryResult =
+type GetWorkflowRunQueryResult =
   | {
       workflowRun: WorkflowRunDetail
       error: undefined

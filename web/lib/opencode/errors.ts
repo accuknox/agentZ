@@ -17,11 +17,8 @@ function describeGuardrailError({ code, message, guardrail: context }: Guardrail
   }
   const scope =
     context.matchedScope ?? (context.scopes.length === 1 ? context.scopes[0] : undefined)
-  const content = scope
-    ? scopes[scope]
-    : context.phase === "request"
-      ? "Model request"
-      : "Model response"
+  let content = context.phase === "request" ? "Model request" : "Model response"
+  if (scope) content = scopes[scope]
   const policy = context.policyName || context.policyId
   const label = policy
     ? `${content} blocked by policy named ${JSON.stringify(policy)}`
@@ -167,7 +164,7 @@ export function describeMessageError(error: SessionStructuredError | undefined):
   }
   if (error.type.startsWith("provider.")) {
     const failure = error.status === 404 ? providerNotFound : providerFailures.get(error.type)
-    // OpenCode words limits and missing models for people already.
+    // OpenCode already words the remaining provider errors for people.
     if (!failure)
       return { body: error.message || "The provider rejected the request", label: "Provider error" }
     // Only a provider's answer is detail; transport errors name in-cluster hosts.

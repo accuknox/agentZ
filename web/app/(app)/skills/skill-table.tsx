@@ -35,7 +35,7 @@ import type {
 } from "@/lib/gateway/client"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 
-const layout: Record<string, AdminColumnLayout> = {
+const layout = {
   select: { minWidth: 48, width: 48 },
   name: { minWidth: 288, contentMaxWidth: 384 },
   version: { minWidth: 96, width: 96 },
@@ -46,7 +46,7 @@ const layout: Record<string, AdminColumnLayout> = {
   last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "@7xl" },
   modified_at: { minWidth: 144, width: 176 },
   actions: { minWidth: 64, width: 64 },
-}
+} satisfies Record<string, AdminColumnLayout>
 
 export function SkillTable({
   data,

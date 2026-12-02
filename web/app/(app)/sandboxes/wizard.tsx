@@ -180,13 +180,13 @@ type SkillsStepValues = z.infer<typeof skillsStepSchema>
 type AllowedHostsStepValues = z.infer<typeof allowedHostsStepSchema>
 
 type SandboxWizardData = {
-  guardrails?: GuardrailAssignment
+  guardrails: GuardrailAssignment
   identity?: SandboxIdentity
-  packages?: string[]
-  mcps?: SelectedMcpConnectionRef[]
-  skills?: ResourceReference[]
+  packages: string[]
+  mcps: SelectedMcpConnectionRef[]
+  skills: ResourceReference[]
   inference?: SandboxInference
-  allowedHosts?: AllowedHostsDraft
+  allowedHosts: AllowedHostsDraft
 }
 
 type AllowedHostsDraft = AllowedHostsStepValues & {
@@ -2320,7 +2320,7 @@ export function SandboxWizard({
               packages: () => (
                 <PackageStep
                   installedPackages={initialPackages}
-                  selectedPackages={data.packages ?? initialPackages}
+                  selectedPackages={data.packages}
                   onAdvanceAction={() => {
                     pendingNavigationRef.current = undefined
                   }}
@@ -2334,7 +2334,7 @@ export function SandboxWizard({
               ),
               mcps: () => (
                 <McpStep
-                  initialMcpConnectionRefs={data.mcps ?? initialMcpConnectionRefs}
+                  initialMcpConnectionRefs={data.mcps}
                   initialNextPageToken={mcpConnectionsNextPageToken}
                   mcpConnections={mcpConnections}
                   workspaceId={scope.workspaceId}
@@ -2353,7 +2353,7 @@ export function SandboxWizard({
                 <SkillsStep
                   immutableSkills={immutableSkills}
                   initialNextPageToken={immutableSkillsNextPageToken}
-                  initialSkills={data.skills ?? initialSkills}
+                  initialSkills={data.skills}
                   workspaceId={scope.workspaceId}
                   onAdvanceAction={() => {
                     pendingNavigationRef.current = undefined
@@ -2397,7 +2397,7 @@ export function SandboxWizard({
                   }}
                 >
                   <GuardrailSelection
-                    assignment={data.guardrails ?? initialGuardrails}
+                    assignment={data.guardrails}
                     policies={guardrailPolicies}
                     settings={guardrailSettings}
                     onChange={(guardrails) => setData((current) => ({ ...current, guardrails }))}
@@ -2421,13 +2421,13 @@ export function SandboxWizard({
               allowedHosts: () =>
                 data.identity && data.inference ? (
                   <AllowedHostsStep
-                    guardrails={data.guardrails ?? initialGuardrails}
+                    guardrails={data.guardrails}
                     identity={data.identity}
-                    initialAllowedHosts={data.allowedHosts?.allowedHosts ?? initialAllowedHosts}
-                    initialDraft={data.allowedHosts?.draft ?? ""}
-                    mcpConnectionRefs={data.mcps ?? initialMcpConnectionRefs}
-                    packages={data.packages ?? initialPackages}
-                    skills={data.skills ?? initialSkills}
+                    initialAllowedHosts={data.allowedHosts.allowedHosts}
+                    initialDraft={data.allowedHosts.draft}
+                    mcpConnectionRefs={data.mcps}
+                    packages={data.packages}
+                    skills={data.skills}
                     inference={data.inference}
                     mode={mode}
                     scope={scope}

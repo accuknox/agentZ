@@ -9,7 +9,7 @@ import type {
 import { agentWorkflowsTag, workflowsTag } from "@/data/cache"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 
-export type ListWorkflowSchedulesQueryResult =
+type ListWorkflowSchedulesQueryResult =
   | {
       workflowSchedules: WorkflowSchedule[]
       nextPageToken: string

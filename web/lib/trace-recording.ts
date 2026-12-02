@@ -70,7 +70,7 @@ const toolContent = z.union([
 
 type RecordedContent = { format: "json" | "text"; text: string }
 
-export type RecordedStep = {
+type RecordedStep = {
   key: string
   kind: "prompt" | "response" | "tool"
   span: AppSpan | Span

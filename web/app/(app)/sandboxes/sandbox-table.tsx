@@ -15,7 +15,7 @@ import type { DeleteSandboxFormState } from "@/data/types"
 import type { Route } from "next"
 import { useServerSorting } from "@/lib/use-token-pagination"
 
-const layout: Record<string, AdminColumnLayout> = {
+const layout = {
   name: { minWidth: 160, contentMaxWidth: 240 },
   packages: { minWidth: 96, width: 96, hiddenBelow: "@lg" },
   allowed_hosts: { minWidth: 96, width: 96, hiddenBelow: "@xl" },
@@ -26,7 +26,7 @@ const layout: Record<string, AdminColumnLayout> = {
   last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "@6xl" },
   created_at: { minWidth: 112, width: 112, hiddenBelow: "@2xl" },
   actions: { minWidth: 64, width: 64 },
-}
+} satisfies Record<string, AdminColumnLayout>
 
 export function SandboxTable({
   sandboxes,

@@ -4,11 +4,11 @@ const outageAfterMs = 3000
 /**
  * follow yields the events of the streams open returns until signal aborts
  * or its caller stops reading, opening a new one whenever the last ends or
- * fails. Every stream must start
- * with what a reconnect needs to resync. Retries back off from 1s to 10s and
- * start over once a stream delivers. onOutage(true) reports a stream that
- * stayed down for 3s; onOutage(false) its recovery. Generated SSE clients
- * must not retry themselves (sseMaxRetryAttempts: 1): their backoff never resets.
+ * fails. Every stream must start with what a reconnect needs to resync.
+ * Retries back off from 1s to 10s and start over once a stream delivers.
+ * onOutage(true) reports a stream that stayed down for 3s; onOutage(false)
+ * its recovery. Generated SSE clients must not retry themselves
+ * (sseMaxRetryAttempts: 1) because their backoff never resets.
  *
  * A hidden page holds no stream: browsers share a few connections per host
  * across tabs. Its stream closes and reopens once the page shows again.

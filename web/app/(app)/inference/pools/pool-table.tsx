@@ -75,7 +75,7 @@ import {
 import { ProviderIcon } from "../providers/provider-shared"
 import { PoolSheet } from "./pool-sheet"
 
-const layout: Record<string, AdminColumnLayout> = {
+const layout = {
   display_name: { minWidth: 224, contentMaxWidth: 320 },
   state: { minWidth: 176, width: 176 },
   members: { minWidth: 256, contentMaxWidth: 320 },
@@ -83,7 +83,7 @@ const layout: Record<string, AdminColumnLayout> = {
   usage_count: { minWidth: 96, width: 96 },
   updated_at: { minWidth: 112, width: 112 },
   actions: { minWidth: 64, width: 64 },
-}
+} satisfies Record<string, AdminColumnLayout>
 
 const watchPoolsQueryOptions = (
   poolIDs: string[],
@@ -304,21 +304,15 @@ export function InferencePoolTable({
 }
 
 function PoolStatus({ pool }: { pool: InferencePool }) {
-  return (
-    <Status
-      {...statuses.pool[pool.state]}
-      message={
-        pool.state === "PartiallyDegraded"
-          ? pool.member_statuses
-              .filter((member) => !member.ready)
-              .map((member) => `${member.provider}/${member.model}: ${member.message}`)
-              .join("\n")
-          : pool.state === "Degraded"
-            ? pool.conditions.find((condition) => condition.status === "False")?.message
-            : undefined
-      }
-    />
-  )
+  let message: string | undefined
+  if (pool.state === "Degraded")
+    message = pool.conditions.find((condition) => condition.status === "False")?.message
+  if (pool.state === "PartiallyDegraded")
+    message = pool.member_statuses
+      .filter((member) => !member.ready)
+      .map((member) => `${member.provider}/${member.model}: ${member.message}`)
+      .join("\n")
+  return <Status {...statuses.pool[pool.state]} message={message} />
 }
 
 function PoolActions({

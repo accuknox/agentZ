@@ -70,27 +70,24 @@ func TestValidateDefinition(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(
-			tt.name,
-			func(t *testing.T) {
-				issues, err := ValidateDefinition(tt.inputs, tt.arbitraryJSON)
-				if err != nil {
-					t.Fatalf("ValidateDefinition() error = %v", err)
+		t.Run(tt.name, func(t *testing.T) {
+			issues, err := ValidateDefinition(tt.inputs, tt.arbitraryJSON)
+			if err != nil {
+				t.Fatalf("ValidateDefinition() error = %v", err)
+			}
+			if tt.field == "" {
+				if len(issues) != 0 {
+					t.Fatalf("ValidateDefinition() issues = %#v, want none", issues)
 				}
-				if tt.field == "" {
-					if len(issues) != 0 {
-						t.Fatalf("ValidateDefinition() issues = %#v, want none", issues)
-					}
-					return
-				}
-				if len(issues) == 0 {
-					t.Fatalf("ValidateDefinition() issues = nil, want field %q", tt.field)
-				}
-				if issues[0].Field != tt.field {
-					t.Fatalf("ValidateDefinition() field = %q, want %q", issues[0].Field, tt.field)
-				}
-			},
-		)
+				return
+			}
+			if len(issues) == 0 {
+				t.Fatalf("ValidateDefinition() issues = nil, want field %q", tt.field)
+			}
+			if issues[0].Field != tt.field {
+				t.Fatalf("ValidateDefinition() field = %q, want %q", issues[0].Field, tt.field)
+			}
+		})
 	}
 }
 
@@ -153,26 +150,23 @@ func TestValidateValues(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(
-			tt.name,
-			func(t *testing.T) {
-				issues, err := ValidateValues(tt.raw, tt.inputs, tt.arbitraryJSON, "inputs")
-				if err != nil {
-					t.Fatalf("ValidateValues() error = %v", err)
+		t.Run(tt.name, func(t *testing.T) {
+			issues, err := ValidateValues(tt.raw, tt.inputs, tt.arbitraryJSON, "inputs")
+			if err != nil {
+				t.Fatalf("ValidateValues() error = %v", err)
+			}
+			if tt.field == "" {
+				if len(issues) != 0 {
+					t.Fatalf("ValidateValues() issues = %#v, want none", issues)
 				}
-				if tt.field == "" {
-					if len(issues) != 0 {
-						t.Fatalf("ValidateValues() issues = %#v, want none", issues)
-					}
-					return
-				}
-				if len(issues) == 0 {
-					t.Fatalf("ValidateValues() issues = nil, want field %q", tt.field)
-				}
-				if issues[0].Field != tt.field {
-					t.Fatalf("ValidateValues() field = %q, want %q", issues[0].Field, tt.field)
-				}
-			},
-		)
+				return
+			}
+			if len(issues) == 0 {
+				t.Fatalf("ValidateValues() issues = nil, want field %q", tt.field)
+			}
+			if issues[0].Field != tt.field {
+				t.Fatalf("ValidateValues() field = %q, want %q", issues[0].Field, tt.field)
+			}
+		})
 	}
 }

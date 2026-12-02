@@ -234,29 +234,26 @@ func ListSchedules(ctx context.Context, k8sClient ctrlclient.Client, ns string, 
 		items = append(items, item)
 	}
 
-	slices.SortFunc(
-		items,
-		func(a, b gatewayapi.WorkflowSchedule) int {
-			order := 0
-			switch sortBy {
-			case gatewayapi.WorkflowScheduleSortByQueryWorkflowScheduleSortWorkflowName:
-				order = cmp.Compare(a.WorkflowName, b.WorkflowName)
-			case gatewayapi.WorkflowScheduleSortByQueryWorkflowScheduleSortSchedule:
-				order = cmp.Compare(a.Schedule, b.Schedule)
-			case gatewayapi.WorkflowScheduleSortByQueryWorkflowScheduleSortCreatedAt:
-				order = a.CreatedAt.Compare(b.CreatedAt)
-			default:
-				order = cmp.Compare(a.Name, b.Name)
-			}
-			if sortOrder == gatewayapi.SortOrderQueryDesc {
-				order = -order
-			}
-			if order != 0 {
-				return order
-			}
-			return cmp.Compare(a.Name, b.Name)
-		},
-	)
+	slices.SortFunc(items, func(a, b gatewayapi.WorkflowSchedule) int {
+		order := 0
+		switch sortBy {
+		case gatewayapi.WorkflowScheduleSortByQueryWorkflowScheduleSortWorkflowName:
+			order = cmp.Compare(a.WorkflowName, b.WorkflowName)
+		case gatewayapi.WorkflowScheduleSortByQueryWorkflowScheduleSortSchedule:
+			order = cmp.Compare(a.Schedule, b.Schedule)
+		case gatewayapi.WorkflowScheduleSortByQueryWorkflowScheduleSortCreatedAt:
+			order = a.CreatedAt.Compare(b.CreatedAt)
+		default:
+			order = cmp.Compare(a.Name, b.Name)
+		}
+		if sortOrder == gatewayapi.SortOrderQueryDesc {
+			order = -order
+		}
+		if order != 0 {
+			return order
+		}
+		return cmp.Compare(a.Name, b.Name)
+	})
 
 	start := min(offset, len(items))
 	end := min(start+limit, len(items))
@@ -303,28 +300,25 @@ func UpdateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns string,
 		return gatewayapi.WorkflowSchedule{}, err
 	}
 
-	err = retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			if err := k8sClient.Get(ctx, key, current); err != nil {
-				return err
-			}
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if err := k8sClient.Get(ctx, key, current); err != nil {
+			return err
+		}
 
-			if current.Spec.AgentName != agtName || current.Spec.WorkflowName != wfName {
-				return ErrScheduleAgentMismatch
-			}
+		if current.Spec.AgentName != agtName || current.Spec.WorkflowName != wfName {
+			return ErrScheduleAgentMismatch
+		}
 
-			applyScheduleSpec(&current.Spec, agtName, wfName, specInput, inputsJSON)
-			if delivery != nil {
-				current.Spec.Delivery = delivery
-			}
+		applyScheduleSpec(&current.Spec, agtName, wfName, specInput, inputsJSON)
+		if delivery != nil {
+			current.Spec.Delivery = delivery
+		}
 
-			if err := k8sClient.Update(ctx, current); err != nil {
-				return err
-			}
-			return nil
-		},
-	)
+		if err := k8sClient.Update(ctx, current); err != nil {
+			return err
+		}
+		return nil
+	})
 	if err != nil {
 		return gatewayapi.WorkflowSchedule{}, err
 	}

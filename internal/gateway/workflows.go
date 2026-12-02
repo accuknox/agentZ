@@ -212,7 +212,7 @@ func (s *Service) ListWorkflowSummaries(w http.ResponseWriter, r *http.Request, 
 }
 
 // ListWorkspaceWorkflows handles GET /api/workflow.
-func (s *Service) ListWorkspaceWorkflows(w http.ResponseWriter, r *http.Request) {
+func (s *Service) ListWorkspaceWorkflows(w http.ResponseWriter, r *http.Request, params gatewayapi.ListWorkspaceWorkflowsParams) {
 	access, apiErr := s.resolveAgentAccess(r.Context(), "", authorization.OperationListAgents)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -223,7 +223,11 @@ func (s *Service) ListWorkspaceWorkflows(w http.ResponseWriter, r *http.Request)
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-	agentNames := usableAgentNames(nil, capabilities)
+	var selected []string
+	if params.AgentName != nil {
+		selected = []string{*params.AgentName}
+	}
+	agentNames := usableAgentNames(selected, capabilities)
 	workflows, err := workflowstore.ListSummaries(r.Context(), s.db, access.namespace, agentNames)
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
@@ -254,11 +258,17 @@ func (s *Service) ListWorkspaceWorkflows(w http.ResponseWriter, r *http.Request)
 		apiutil.WriteError(w, r, mapKubeHTTPError("list workflow runs", err))
 		return
 	}
+	nextRuns, err := workflowstore.NextRuns(r.Context(), s.k8sClient, access.namespace, destinations)
+	if err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("list workflow schedules", err))
+		return
+	}
 	for i := range workflows {
 		key := workflowstore.WorkflowKey{AgentName: workflows[i].AgentName, WorkflowName: workflows[i].Workflow.WorkflowName}
 		if run, ok := runs[key]; ok {
 			workflows[i].LastRun = &run
 		}
+		workflows[i].NextRunAt = nextRuns[key]
 	}
 	apiutil.WriteJSON(w, http.StatusOK, workflows)
 }

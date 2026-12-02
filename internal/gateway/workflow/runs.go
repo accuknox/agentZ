@@ -590,7 +590,7 @@ func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtNa
 	runs := make([]*agentzv1alpha1.WorkflowRun, 0, len(list.Items))
 	for i := range list.Items {
 		run := &list.Items[i]
-		if !delivered(run, destinations) {
+		if !delivered(run.Spec.Delivery, destinations) {
 			continue
 		}
 		if run.Spec.AgentName != agtName {
@@ -649,7 +649,7 @@ func LatestRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, des
 	for i := range list.Items {
 		run := &list.Items[i]
 		sessions, ok := destinations[run.Spec.AgentName]
-		if !ok || !delivered(run, sessions) {
+		if !ok || !delivered(run.Spec.Delivery, sessions) {
 			continue
 		}
 		key := WorkflowKey{AgentName: run.Spec.AgentName, WorkflowName: run.Spec.WorkflowName}
@@ -664,9 +664,8 @@ func LatestRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, des
 	return runs, nil
 }
 
-// delivered hides runs whose delivery chat session is gone or was replaced.
-func delivered(run *agentzv1alpha1.WorkflowRun, destinations map[string]int64) bool {
-	delivery := run.Spec.Delivery
+// delivered hides runs and schedules whose delivery chat session is gone or was replaced.
+func delivered(delivery *agentzv1alpha1.WorkflowDelivery, destinations map[string]int64) bool {
 	if delivery == nil {
 		return true
 	}

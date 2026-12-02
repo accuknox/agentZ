@@ -1939,6 +1939,7 @@ export const zWorkspaceWorkflow = z.object({
   agent_name: zAgentName,
   workflow: zWorkflowSummary,
   last_run: zWorkflowRunSummary.optional(),
+  next_run_at: z.iso.datetime({ offset: true }).optional(),
 })
 
 export const zWorkflowNode = z.object({

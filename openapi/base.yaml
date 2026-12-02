@@ -4121,8 +4121,10 @@ paths:
       summary: List workflows across the workspace.
       description: >
         Lists saved workflow metadata for every agent the caller can use in the
-        workspace, each with its newest run.
+        workspace, or only the named agent, each with its newest run and next scheduled run.
       tags: [workflows]
+      parameters:
+      - $ref: '#/components/parameters/AgentNameQueryOptional'
       responses:
         '403':
           $ref: '#/components/responses/Forbidden'
@@ -11321,6 +11323,10 @@ components:
           $ref: '#/components/schemas/WorkflowSummary'
         last_run:
           $ref: '#/components/schemas/WorkflowRunSummary'
+        next_run_at:
+          type: string
+          format: date-time
+          description: When the workflow's soonest active schedule fires next. Absent when nothing is scheduled.
       required: [agent_name, workflow]
 
     WorkflowNode:

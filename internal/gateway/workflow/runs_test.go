@@ -319,3 +319,31 @@ func TestRetriedDirectRunReturnsFirstRun(t *testing.T) {
 		t.Fatalf("%d runs, want 4", len(runs.Items))
 	}
 }
+
+func TestNextRunsPicksSoonestActiveVisibleSchedulePerWorkflow(t *testing.T) {
+	schedule := func(name, workflow, cron string, suspend bool, delivery *agentzv1alpha1.WorkflowDelivery) *agentzv1alpha1.WorkflowSchedule {
+		return &agentzv1alpha1.WorkflowSchedule{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "tenant"},
+			Spec:       agentzv1alpha1.WorkflowScheduleSpec{AgentName: "a", WorkflowName: workflow, Schedule: cron, Suspend: suspend, Delivery: delivery},
+		}
+	}
+	scheme := runtime.NewScheme()
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		schedule("yearly", "triage", "@yearly", false, nil),
+		schedule("minutely", "triage", "* * * * *", false, nil),
+		schedule("paused", "report", "* * * * *", true, nil),
+		schedule("gone-chat", "report", "* * * * *", false, &agentzv1alpha1.WorkflowDelivery{SessionID: "gone", Generation: 1}),
+	).Build()
+
+	next, err := NextRuns(context.Background(), k8s, "tenant", map[string]map[string]int64{"a": {}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	triage := next[WorkflowKey{AgentName: "a", WorkflowName: "triage"}]
+	if len(next) != 1 || triage == nil || time.Until(*triage) > time.Minute {
+		t.Fatalf("next runs = %v, want only triage within a minute", next)
+	}
+}

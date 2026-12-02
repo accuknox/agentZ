@@ -6,6 +6,7 @@ import {
   type Error,
   type GetWorkflowData,
   type ListWorkflowSummariesData,
+  type ListWorkspaceWorkflowsData,
   type Workflow,
   type WorkflowSummary,
 } from "@/lib/gateway/client"
@@ -59,7 +60,10 @@ export async function listWorkflowSummariesCachedQuery(
   } satisfies WorkflowSummariesQueryResult
 }
 
-export async function listWorkspaceWorkflowsCachedQuery(workspaceId: string) {
+export async function listWorkspaceWorkflowsCachedQuery(
+  workspaceId: string,
+  query: ListWorkspaceWorkflowsData["query"]
+) {
   "use cache: private"
 
   cacheLife("seconds")
@@ -68,6 +72,7 @@ export async function listWorkspaceWorkflowsCachedQuery(workspaceId: string) {
   const { data, error } = await listWorkspaceWorkflows({
     client: getGatewayServerClient(workspaceId),
     headers: { "X-AgentZ-Workspace-ID": workspaceId },
+    query,
   })
   return error ? { workflows: undefined, error } : { workflows: data, error: undefined }
 }

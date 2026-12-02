@@ -86,16 +86,11 @@ export const active = (run: Pick<WorkflowRunDetail, "status">) =>
 export const finished = (step: Pick<RunStep, "status">) =>
   step.status !== "Queued" && step.status !== "Running"
 
-// Runs and steps only move forward: waiting, then running, then finished.
-function progress(status: StepStatus | WorkflowRunStatus) {
-  if (status === "Pending" || status === "Queued") return 0
+// Runs only move forward: waiting, then running, then finished.
+function progress(status: WorkflowRunStatus) {
+  if (status === "Pending") return 0
   return status === "Running" ? 1 : 2
 }
-
-// A record that would move backward, or lose a redo, is older than the one held.
-const stale = (next: RunStep, held: RunStep) =>
-  progress(next.status) < progress(held.status) ||
-  (next.retried_by?.length ?? 0) < (held.retried_by?.length ?? 0)
 
 export function createRunState(run: WorkflowRunDetail, steps: GetStepsResponse): RunState {
   return applyRunEvents({ run, batches: new Map(), steps: new Map() }, [steps])
@@ -104,7 +99,9 @@ export function createRunState(run: WorkflowRunDetail, steps: GetStepsResponse):
 // A record keeps the position it first arrived at, so batches stay in creation
 // order and steps in submission order, as the gateway sends them. Records an
 // event leaves out keep their object, so their rows can skip rendering. Stale
-// records, from a lagging read or a replay, never undo newer ones.
+// records, from a lagging read or a replay, never undo newer ones: a step never
+// unfinishes or loses a redo, though a running step queues again when the
+// cluster recreates its pod.
 export function applyRunEvents(
   state: RunState,
   events: readonly WatchWorkflowRunEvent[]
@@ -117,7 +114,11 @@ export function applyRunEvents(
     for (const batch of event.batches) batches.set(batch.id, batch)
     for (const step of event.steps) {
       const held = steps.get(step.id)
-      if (!held || !stale(step, held)) steps.set(step.id, step)
+      const stale =
+        held &&
+        ((finished(held) && !finished(step)) ||
+          (step.retried_by?.length ?? 0) < (held.retried_by?.length ?? 0))
+      if (!stale) steps.set(step.id, step)
     }
   }
   return { run, batches, steps }

@@ -701,6 +701,24 @@ func TestStatus(t *testing.T) {
 			},
 		},
 		{
+			name: "pod recreated after it ran",
+			wf: func() *wfv1.Workflow {
+				wf := compiled()
+				n := node(wf, "a", wfv1.NodePending, "")
+				n.Outputs = &wfv1.Outputs{ExitCode: new("0")}
+				wf.Status.Nodes = wfv1.Nodes{n.ID: n}
+				return wf
+			},
+			pods: func(wf *wfv1.Workflow) []corev1.Pod {
+				return []corev1.Pod{pod(wf, "a", "pod-a2", true)}
+			},
+			want: map[string]view{
+				"a": {status: gatewayapi.StepStatusQueued, reason: "Waiting for capacity"},
+				"b": {status: gatewayapi.StepStatusQueued, reason: "Waiting to start"},
+				"c": {status: gatewayapi.StepStatusQueued, reason: "Waiting for a, b"},
+			},
+		},
+		{
 			name: "finished without retry",
 			wf: func() *wfv1.Workflow {
 				wf := compiled()

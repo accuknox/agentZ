@@ -197,7 +197,8 @@ func observe(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod, p
 	if !node.FinishedAt.IsZero() {
 		step.CompletedAt = &node.FinishedAt.Time
 	}
-	if outputs := node.Outputs; outputs != nil {
+	// A recreated pod's node keeps the last attempt's outputs until it finishes.
+	if outputs := node.Outputs; outputs != nil && node.Phase.Completed() {
 		if outputs.ExitCode != nil {
 			if code, err := strconv.Atoi(*outputs.ExitCode); err == nil {
 				step.ExitCode = &code

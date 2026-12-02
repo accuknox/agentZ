@@ -20,6 +20,7 @@ import {
   TableHeader,
   TableRow,
 } from "@/components/ui/table"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { listAllAgentsCachedQuery } from "@/data/agent.queries"
 import { listWorkspaceWorkflowsCachedQuery } from "@/data/workflow.queries"
 import { getWorkspaceScope } from "@/data/workspaces"
@@ -55,12 +56,11 @@ async function Workflows({ params, searchParams }: Props) {
   const { agent_name } = searchSchema.parse(search)
   const [agents, result] = await Promise.all([
     listAllAgentsCachedQuery(workspaceId),
-    listWorkspaceWorkflowsCachedQuery(workspaceId),
+    listWorkspaceWorkflowsCachedQuery(workspaceId, { agent_name }),
   ])
   if (agents.error) return <RequestError title="Could not load agents" error={agents.error} />
   if (result.error) return <RequestError title="Could not load workflows" error={result.error} />
   const appearances = new Map(agents.agents.map((agent) => [agent.name, agent.appearance]))
-  const rows = result.workflows.filter((row) => !agent_name || row.agent_name === agent_name)
   let empty = {
     title: "No workflows yet",
     description: "Ask an agent in chat to create a workflow.",
@@ -78,25 +78,32 @@ async function Workflows({ params, searchParams }: Props) {
       <Toolbar>
         <AgentFilter agents={agents.agents} selected={agent_name} />
         <span className="text-xs whitespace-nowrap text-muted-foreground tabular-nums">
-          {rows.length === 1 ? "1 workflow" : `${rows.length} workflows`}
+          {result.workflows.length === 1 ? "1 workflow" : `${result.workflows.length} workflows`}
         </span>
       </Toolbar>
-      {rows.length ? (
+      {result.workflows.length ? (
         <WorkflowsTable>
-          {rows.map(({ agent_name: agentName, workflow, last_run: lastRun }) => {
-            const title = workflow.title || workflow.workflow_name
-            return (
-              <RoutedTableRow
-                key={`${agentName}/${workflow.workflow_name}`}
-                aria-label={`Open workflow ${title}`}
-                href={workflowPath(workspacePath, agentName, workflow.workflow_name)}
-              >
-                <TableCell>
-                  <div className="flex min-w-0 items-center gap-3">
-                    <span className="flex max-w-full min-w-0 shrink-0 items-center gap-1.5 md:max-w-[60%]">
-                      <span className="truncate font-medium" title={title}>
-                        {title}
-                      </span>
+          {result.workflows.map(
+            ({ agent_name: agentName, workflow, last_run: lastRun, next_run_at: nextRunAt }) => {
+              const title = workflow.title || workflow.workflow_name
+              return (
+                <RoutedTableRow
+                  key={`${agentName}/${workflow.workflow_name}`}
+                  aria-label={`Open workflow ${title}`}
+                  href={workflowPath(workspacePath, agentName, workflow.workflow_name)}
+                >
+                  <TableCell>
+                    <span className="flex min-w-0 items-center gap-1.5">
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span className="truncate font-medium">{title}</span>
+                        </TooltipTrigger>
+                        {workflow.summary ? (
+                          <TooltipContent side="bottom" align="start" className="max-w-md">
+                            {workflow.summary}
+                          </TooltipContent>
+                        ) : null}
+                      </Tooltip>
                       {workflow.lock.locked ? (
                         <Lock
                           aria-label="Locked"
@@ -104,51 +111,47 @@ async function Workflows({ params, searchParams }: Props) {
                         />
                       ) : null}
                     </span>
-                    {workflow.summary ? (
-                      <span
-                        className="hidden min-w-0 flex-1 truncate text-muted-foreground md:block"
-                        title={workflow.summary}
-                      >
-                        {workflow.summary}
-                      </span>
-                    ) : null}
-                  </div>
-                </TableCell>
-                <TableCell className="hidden md:table-cell">
-                  <span className="flex min-w-0 items-center gap-2" title={agentName}>
-                    <AgentAvatar appearance={appearances.get(agentName)} />
-                    <span className="truncate">{agentName}</span>
-                  </span>
-                </TableCell>
-                <TableCell>
-                  {lastRun ? (
-                    <span className="flex min-w-0 items-center gap-2">
-                      <Link
-                        href={workflowRunPath(
-                          workspacePath,
-                          agentName,
-                          workflow.workflow_name,
-                          lastRun.name
-                        )}
-                        className="inline-flex rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
-                      >
-                        <Status {...statuses.run[lastRun.status]} />
-                      </Link>
-                      <RelativeDateTime
-                        value={lastRun.started_at ?? lastRun.created_at}
-                        className="hidden truncate text-xs sm:inline"
-                      />
+                  </TableCell>
+                  <TableCell className="hidden md:table-cell">
+                    <span className="flex min-w-0 items-center gap-2" title={agentName}>
+                      <AgentAvatar appearance={appearances.get(agentName)} />
+                      <span className="truncate">{agentName}</span>
                     </span>
-                  ) : (
-                    <span className="text-xs text-muted-foreground">Never run</span>
-                  )}
-                </TableCell>
-                <TableCell className="hidden text-right lg:table-cell">
-                  <RelativeDateTime value={workflow.updated_at} className="text-xs" />
-                </TableCell>
-              </RoutedTableRow>
-            )
-          })}
+                  </TableCell>
+                  <TableCell>
+                    {lastRun ? (
+                      <span className="flex min-w-0 items-center gap-2">
+                        <Link
+                          href={workflowRunPath(
+                            workspacePath,
+                            agentName,
+                            workflow.workflow_name,
+                            lastRun.name
+                          )}
+                          className="inline-flex rounded-sm outline-none hover:underline focus-visible:ring-2 focus-visible:ring-ring"
+                        >
+                          <Status {...statuses.run[lastRun.status]} />
+                        </Link>
+                        <RelativeDateTime
+                          value={lastRun.started_at ?? lastRun.created_at}
+                          className="hidden truncate text-xs sm:inline"
+                        />
+                      </span>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">Never run</span>
+                    )}
+                  </TableCell>
+                  <TableCell className="hidden lg:table-cell">
+                    {nextRunAt ? (
+                      <RelativeDateTime value={nextRunAt} className="text-xs" />
+                    ) : (
+                      <span className="text-xs text-muted-foreground">Not scheduled</span>
+                    )}
+                  </TableCell>
+                </RoutedTableRow>
+              )
+            }
+          )}
         </WorkflowsTable>
       ) : (
         <AdministrationState kind="empty" {...empty} />
@@ -172,14 +175,14 @@ function WorkflowsTable({ children }: { children: ReactNode }) {
         <col />
         <col className="hidden w-44 md:table-column" />
         <col className="w-28 sm:w-48" />
-        <col className="hidden w-32 lg:table-column" />
+        <col className="hidden w-36 lg:table-column" />
       </colgroup>
       <TableHeader>
         <TableRow>
           <TableHead>Workflow</TableHead>
           <TableHead className="hidden md:table-cell">Agent</TableHead>
           <TableHead>Last run</TableHead>
-          <TableHead className="hidden text-right lg:table-cell">Updated</TableHead>
+          <TableHead className="hidden lg:table-cell">Next run</TableHead>
         </TableRow>
       </TableHeader>
       <TableBody>{children}</TableBody>
@@ -198,10 +201,7 @@ function WorkflowsSkeleton() {
         {Array.from({ length: 6 }, (_, index) => (
           <TableRow key={index} aria-hidden>
             <TableCell>
-              <div className="flex items-center gap-3">
-                <Skeleton className="h-4 w-48" />
-                <Skeleton className="hidden h-4 w-80 md:block" />
-              </div>
+              <Skeleton className="h-4 w-48" />
             </TableCell>
             <TableCell className="hidden md:table-cell">
               <Skeleton className="h-4 w-24" />
@@ -210,7 +210,7 @@ function WorkflowsSkeleton() {
               <Skeleton className="h-4 w-20" />
             </TableCell>
             <TableCell className="hidden lg:table-cell">
-              <Skeleton className="ml-auto h-4 w-16" />
+              <Skeleton className="h-4 w-16" />
             </TableCell>
           </TableRow>
         ))}

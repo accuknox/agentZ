@@ -1939,6 +1939,7 @@ export const zWorkspaceWorkflow = z.object({
   agent_name: zAgentName,
   workflow: zWorkflowSummary,
   last_run: zWorkflowRunSummary.optional(),
+  next_run_at: z.iso.datetime({ offset: true }).optional(),
 })
 
 export const zWorkflowNode = z.object({
@@ -6948,6 +6949,10 @@ export const zWatchMcpConnectionsHeaders = z.object({
  * Stream of MCP connection updates.
  */
 export const zWatchMcpConnectionsResponse = zWatchMcpConnectionsEvent
+
+export const zListWorkspaceWorkflowsQuery = z.object({
+  agent_name: zAgentName.optional(),
+})
 
 /**
  * Workflows across the workspace.

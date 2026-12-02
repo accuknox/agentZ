@@ -176,6 +176,18 @@ test("events arriving late never move a run or step backward", () => {
   assert.equal(shuffled.steps.get("parse")?.status, "Queued")
 })
 
+test("a running step queues again when the cluster recreates its pod", () => {
+  const queued = steps({
+    batches: [batch("b1", "2026-11-30T00:01:00Z")],
+    steps: [step("fetch", { status: "Queued" })],
+  })
+  const running = steps({ steps: [step("fetch", { status: "Running" })] })
+
+  const state = applyRunEvents(createRunState(run, queued), [running, queued])
+
+  assert.equal(state.steps.get("fetch")?.status, "Queued")
+})
+
 test("runs of three or more alike steps collapse into one row, failures never do", () => {
   const rows = (
     [

@@ -2099,6 +2099,10 @@ export type WorkspaceWorkflow = {
   agent_name: AgentName
   workflow: WorkflowSummary
   last_run?: WorkflowRunSummary
+  /**
+   * When the workflow's soonest active schedule fires next. Absent when nothing is scheduled.
+   */
+  next_run_at?: string
 }
 
 export type WorkflowNode = {
@@ -11542,7 +11546,12 @@ export type WatchMcpConnectionsResponse =
 export type ListWorkspaceWorkflowsData = {
   body?: never
   path?: never
-  query?: never
+  query?: {
+    /**
+     * Optional Agent name.
+     */
+    agent_name?: AgentName
+  }
   url: "/api/workflow"
 }
 

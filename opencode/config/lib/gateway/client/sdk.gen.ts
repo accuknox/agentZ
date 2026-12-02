@@ -3082,7 +3082,7 @@ export const watchMcpConnections = <ThrowOnError extends boolean = false>(
 /**
  * List workflows across the workspace.
  *
- * Lists saved workflow metadata for every agent the caller can use in the workspace, each with its newest run.
+ * Lists saved workflow metadata for every agent the caller can use in the workspace, or only the named agent, each with its newest run and next scheduled run.
  *
  */
 export const listWorkspaceWorkflows = <ThrowOnError extends boolean = false>(

@@ -24427,6 +24427,10 @@ components:
           $ref: '#/components/schemas/AgentName'
         last_run:
           $ref: '#/components/schemas/WorkflowRunSummary'
+        next_run_at:
+          description: When the workflow's soonest active schedule fires next. Absent when nothing is scheduled.
+          format: date-time
+          type: string
         workflow:
           $ref: '#/components/schemas/WorkflowSummary'
       required:
@@ -42420,8 +42424,10 @@ paths:
   /api/workflow:
     get:
       description: |
-        Lists saved workflow metadata for every agent the caller can use in the workspace, each with its newest run.
+        Lists saved workflow metadata for every agent the caller can use in the workspace, or only the named agent, each with its newest run and next scheduled run.
       operationId: listWorkspaceWorkflows
+      parameters:
+      - $ref: '#/components/parameters/AgentNameQueryOptional'
       responses:
         "200":
           content:

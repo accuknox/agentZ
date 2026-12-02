@@ -214,11 +214,8 @@ func ListSchedules(ctx context.Context, k8sClient ctrlclient.Client, ns string, 
 	items := make([]gatewayapi.WorkflowSchedule, 0, len(list.Items))
 	for i := range list.Items {
 		schedule := &list.Items[i]
-		if delivery := schedule.Spec.Delivery; delivery != nil {
-			generation, visible := destinations[delivery.SessionID]
-			if !visible || generation != delivery.Generation {
-				continue
-			}
+		if !delivered(schedule.Spec.Delivery, destinations) {
+			continue
 		}
 		if schedule.Spec.AgentName != agtName {
 			continue
@@ -262,6 +259,40 @@ func ListSchedules(ctx context.Context, k8sClient ctrlclient.Client, ns string, 
 		nextOffset = end
 	}
 	return items[start:end], nextOffset, nil
+}
+
+// NextRuns returns when each workflow's soonest active schedule fires next, for the agents in destinations.
+// destinations maps each agent to its chat sessions, as in LatestRuns.
+func NextRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, destinations map[string]map[string]int64) (map[WorkflowKey]*time.Time, error) {
+	list := &agentzv1alpha1.WorkflowScheduleList{}
+	if err := k8sClient.List(ctx, list, ctrlclient.InNamespace(ns)); err != nil {
+		return nil, err
+	}
+	next := make(map[WorkflowKey]*time.Time)
+	for i := range list.Items {
+		schedule := &list.Items[i]
+		sessions, ok := destinations[schedule.Spec.AgentName]
+		if !ok || !delivered(schedule.Spec.Delivery, sessions) {
+			continue
+		}
+		key := WorkflowKey{AgentName: schedule.Spec.AgentName, WorkflowName: schedule.Spec.WorkflowName}
+		if at, soonest := nextRun(schedule), next[key]; at != nil && (soonest == nil || at.Before(*soonest)) {
+			next[key] = at
+		}
+	}
+	return next, nil
+}
+
+// nextRun is when a schedule fires next, or nil when it is suspended or unparsable.
+// Kubernetes CronJobs parse with cron.ParseStandard and default to UTC.
+func nextRun(schedule *agentzv1alpha1.WorkflowSchedule) *time.Time {
+	cronSchedule, cronErr := cron.ParseStandard(schedule.Spec.Schedule)
+	location, locationErr := time.LoadLocation(schedule.Spec.TimeZone)
+	if schedule.Spec.Suspend || cronErr != nil || locationErr != nil {
+		return nil
+	}
+	next := cronSchedule.Next(time.Now().In(location))
+	return &next
 }
 
 // DeleteSchedule removes a schedule after checking its agent and workflow scope.
@@ -361,13 +392,7 @@ func scheduleViewFromCRD(schedule *agentzv1alpha1.WorkflowSchedule) (gatewayapi.
 	if schedule.Spec.FailedRunsHistoryLimit != nil {
 		view.FailedRunsHistoryLimit = *schedule.Spec.FailedRunsHistoryLimit
 	}
-	// Kubernetes CronJobs parse with cron.ParseStandard and default to UTC.
-	cronSchedule, cronErr := cron.ParseStandard(schedule.Spec.Schedule)
-	location, locationErr := time.LoadLocation(schedule.Spec.TimeZone)
-	if !schedule.Spec.Suspend && cronErr == nil && locationErr == nil {
-		next := cronSchedule.Next(time.Now().In(location))
-		view.NextRunAt = &next
-	}
+	view.NextRunAt = nextRun(schedule)
 	return view, nil
 }
 

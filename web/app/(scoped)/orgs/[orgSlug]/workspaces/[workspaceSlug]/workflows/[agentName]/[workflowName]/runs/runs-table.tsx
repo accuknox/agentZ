@@ -81,12 +81,13 @@ type DeleteAction = (
   formData: FormData
 ) => Promise<DeleteWorkflowRunActionState>
 
+// Narrow screens fold the hidden columns into the run cell.
 const layout: Record<string, AdminColumnLayout> = {
-  name: { minWidth: 224, contentMaxWidth: 320 },
-  status: { minWidth: 144, width: 144 },
-  trigger: { minWidth: 176, contentMaxWidth: 240 },
-  started: { minWidth: 128, width: 128 },
-  duration: { minWidth: 112, width: 112, align: "end" },
+  name: { minWidth: 176, contentMaxWidth: 320 },
+  status: { minWidth: 144, width: 144, hiddenBelow: "sm" },
+  trigger: { minWidth: 176, contentMaxWidth: 240, hiddenBelow: "lg" },
+  started: { minWidth: 128, width: 128, hiddenBelow: "lg" },
+  duration: { minWidth: 112, width: 112, align: "end", hiddenBelow: "md" },
   stages: { minWidth: 112, width: 112, align: "end", hiddenBelow: "md" },
   actions: { minWidth: 64, width: 64 },
 }
@@ -142,12 +143,32 @@ export function RunsTable({
     pageTokenKey: "page_token",
     tokenStackKey: "token_stack",
   })
-  const columns = React.useMemo<ColumnDef<AdminTableFeatures, WorkflowRunSummary>[]>(
-    () => [
+  const columns = React.useMemo<ColumnDef<AdminTableFeatures, WorkflowRunSummary>[]>(() => {
+    const triggerLabel = ({
+      trigger_type,
+      schedule_name,
+      webhook_api_key_id,
+    }: WorkflowRunSummary) =>
+      schedule_name ?? (webhook_api_key_id && webhookKeys[webhook_api_key_id]) ?? trigger_type
+    return [
       {
         id: "name",
         header: "Run",
-        cell: ({ row }) => <span className="font-medium">{row.original.name}</span>,
+        cell: ({ row: { original } }) => (
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate font-medium">{original.name}</span>
+            <span className="flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground lg:hidden">
+              <span className="shrink-0 sm:hidden">
+                <Status {...statuses.run[original.status]} message={original.message} />
+              </span>
+              <span className="truncate">{triggerLabel(original)}</span>
+              <span aria-hidden="true">·</span>
+              <span className="shrink-0">
+                <RelativeDateTime value={original.started_at ?? original.created_at} />
+              </span>
+            </span>
+          </span>
+        ),
       },
       {
         id: "status",
@@ -160,16 +181,11 @@ export function RunsTable({
         id: "trigger",
         header: "Trigger",
         cell: ({ row }) => {
-          const { trigger_type, schedule_name, webhook_api_key_id } = row.original
-          const Icon = triggerIcons[trigger_type]
+          const Icon = triggerIcons[row.original.trigger_type]
           return (
             <span className="flex min-w-0 items-center gap-2">
               <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-              <span className="truncate">
-                {schedule_name ??
-                  (webhook_api_key_id && webhookKeys[webhook_api_key_id]) ??
-                  trigger_type}
-              </span>
+              <span className="truncate">{triggerLabel(row.original)}</span>
             </span>
           )
         },
@@ -215,19 +231,18 @@ export function RunsTable({
           />
         ),
       },
-    ],
-    [
-      agentName,
-      canGoPrevious,
-      workspacePath,
-      deleteWorkflowRunAction,
-      goPrevious,
-      visible.length,
-      webhookKeys,
-      workflowName,
-      workspaceId,
     ]
-  )
+  }, [
+    agentName,
+    canGoPrevious,
+    workspacePath,
+    deleteWorkflowRunAction,
+    goPrevious,
+    visible.length,
+    webhookKeys,
+    workflowName,
+    workspaceId,
+  ])
 
   const table = useTable({
     data: visible,

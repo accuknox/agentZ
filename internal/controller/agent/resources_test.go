@@ -88,10 +88,10 @@ func TestOpenCodeServerCredential(t *testing.T) {
 			slices.Equal(volume.Secret.Items, []corev1.KeyToPath{{Key: opencodeServiceKey, Path: opencodeServiceKey}})
 	})
 	mounted := slices.ContainsFunc(opencode.VolumeMounts, func(mount corev1.VolumeMount) bool {
-		return mount.Name == opencodeServiceVolume && mount.MountPath == opencodeServiceDir && mount.ReadOnly
+		return mount.Name == opencodeServiceVolume && mount.MountPath == opencodeServicePath && mount.SubPath == opencodeServiceKey && mount.ReadOnly
 	})
 	if !served || !mounted {
-		t.Fatalf("service config is not mounted at %s", opencodeServiceDir)
+		t.Fatalf("service config is not mounted at %s", opencodeServicePath)
 	}
 	env := map[string]corev1.EnvVar{}
 	for _, item := range opencode.Env {

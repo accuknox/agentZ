@@ -88,12 +88,13 @@ const (
 	filesystemPort              = int32(4097)
 )
 
-// The agent image links OpenCode's service config, which holds the server
-// password, into opencodeServiceDir.
+// OpenCode's service config holds the server password. Agent images set
+// XDG_CONFIG_HOME=/etc, so `opencode serve --service` reads it from
+// opencodeServicePath; mounting it there keeps older images working.
 const (
 	opencodeServiceKey    = "service.json"
 	opencodeServiceVolume = "opencode-service"
-	opencodeServiceDir    = "/etc/agentz/opencode-service"
+	opencodeServicePath   = "/etc/opencode/service.json"
 )
 
 var (

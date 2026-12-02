@@ -424,7 +424,8 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 		},
 		corev1.VolumeMount{
 			Name:      opencodeServiceVolume,
-			MountPath: opencodeServiceDir,
+			MountPath: opencodeServicePath,
+			SubPath:   opencodeServiceKey,
 			ReadOnly:  true,
 		},
 	)

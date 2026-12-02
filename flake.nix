@@ -154,9 +154,6 @@
                 (pkgs.runCommand "opencode-etc" { } ''
                   mkdir -p "$out/etc/opencode"
                   cp -R ${cfg}/. "$out/etc/opencode/"
-                  # `opencode serve --service` reads its password here. The Agent
-                  # controller mounts it from the Agent's OpenCode Secret.
-                  ln -s /etc/agentz/opencode-service/service.json "$out/etc/opencode/service.json"
                 '')
                 (pkgs.runCommand "opencode-shell-paths" { } ''
                   mkdir -p "$out/usr/bin"

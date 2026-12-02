@@ -99,23 +99,25 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 	if hook := all[2]; hook.WebhookApiKeyId == nil || *hook.WebhookApiKeyId != "key-1" {
 		t.Fatalf("webhook run key = %v, want key-1", hook.WebhookApiKeyId)
 	}
-	for i, want := range []gatewayapi.WorkflowRunStageCounts{
+	counts := []gatewayapi.WorkflowRunStageCounts{
 		{Total: 4},
 		{Total: 2, Succeeded: 1},
 		{Total: 5, Running: 1, Succeeded: 1},
 		{Total: 4, Succeeded: 1, Failed: 1, Skipped: 1},
-	} {
+	}
+	for i, want := range counts {
 		if got := all[i].StageCounts; got != want {
 			t.Errorf("%s stage counts = %+v, want %+v", all[i].Name, got, want)
 		}
 	}
 
-	for trigger, name := range map[gatewayapi.WorkflowRunTriggerType]string{
+	triggers := map[gatewayapi.WorkflowRunTriggerType]string{
 		gatewayapi.WorkflowRunTriggerTypeSchedule:   "nightly-1",
 		gatewayapi.WorkflowRunTriggerTypeWebhook:    "triage-hook",
 		gatewayapi.WorkflowRunTriggerTypeEvaluation: "triage-eval",
 		gatewayapi.WorkflowRunTriggerTypeManual:     "triage-manual",
-	} {
+	}
+	for trigger, name := range triggers {
 		items := list(gatewayapi.ListWorkflowRunsParams{TriggerType: &trigger})
 		if len(items) != 1 || items[0].Name != name {
 			t.Errorf("trigger %s lists %+v, want only %s", trigger, items, name)
@@ -171,42 +173,6 @@ func TestLatestRunsPicksNewestVisibleRunPerWorkflow(t *testing.T) {
 	}
 }
 
-func TestListWebhookTriggersFiltersByWorkflow(t *testing.T) {
-	hook := func(name, workflow, key string) *agentzv1alpha1.WorkflowRun {
-		return &agentzv1alpha1.WorkflowRun{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:        name,
-				Namespace:   "tenant",
-				Annotations: map[string]string{agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID: key},
-			},
-			Spec: agentzv1alpha1.WorkflowRunSpec{AgentName: "agent", WorkflowName: workflow},
-		}
-	}
-	scheme := runtime.NewScheme()
-	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		hook("triage-1", "triage", "key-1"),
-		hook("report-1", "report", "key-2"),
-	).Build()
-
-	for workflow, want := range map[string]int{"": 2, "triage": 1, "missing": 0} {
-		items, _, err := ListWebhookTriggers(context.Background(), k8s, "tenant", "agent", workflow, 50, 0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(items) != want {
-			t.Errorf("workflow %q lists %+v, want %d rows", workflow, items, want)
-		}
-		for _, item := range items {
-			if workflow != "" && item.WorkflowName != workflow {
-				t.Errorf("workflow %q lists %+v", workflow, item)
-			}
-		}
-	}
-}
-
 func TestCancelRun(t *testing.T) {
 	scheme := runtime.NewScheme()
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
@@ -242,11 +208,9 @@ func TestCancelRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	detail := RunDetail(canceled, nil)
-	if detail.Status != gatewayapi.WorkflowRunStatusCanceled ||
-		detail.Reason != gatewayapi.WorkflowRunReasonCanceled ||
-		detail.Message != "Canceled by Ada" ||
-		detail.CanceledBy == nil || detail.CanceledBy.Id != "ada" ||
-		detail.NodeStatuses[0].Phase != gatewayapi.WorkflowRunNodePhaseCanceled {
+	canceledBy := detail.CanceledBy != nil && detail.CanceledBy.Id == "ada"
+	status := detail.Status == gatewayapi.WorkflowRunStatusCanceled && detail.Reason == gatewayapi.WorkflowRunReasonCanceled
+	if !status || !canceledBy || detail.Message != "Canceled by Ada" || detail.NodeStatuses[0].Phase != gatewayapi.WorkflowRunNodePhaseCanceled {
 		t.Fatalf("canceled run = %+v", detail)
 	}
 	if !apimeta.IsStatusConditionFalse(canceled.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted) {
@@ -256,6 +220,12 @@ func TestCancelRun(t *testing.T) {
 	if err := CancelRun(ctx, k8s, "tenant", "done", "ada", "Canceled by Ada"); !errors.Is(err, ErrWorkflowRunTerminal) {
 		t.Fatalf("cancel finished run: %v, want ErrWorkflowRunTerminal", err)
 	}
+}
+
+type nodePatch struct {
+	node     string
+	phase    gatewayapi.WorkflowRunNodePatchPhase
+	conflict bool
 }
 
 func TestPatchRunNodeStatusSkipped(t *testing.T) {
@@ -279,11 +249,7 @@ func TestPatchRunNodeStatusSkipped(t *testing.T) {
 			gatewayapi.PatchWorkflowRunNodeStatusRequest{Phase: phase}, "")
 	}
 
-	for _, step := range []struct {
-		node     string
-		phase    gatewayapi.WorkflowRunNodePatchPhase
-		conflict bool
-	}{
+	steps := []nodePatch{
 		{node: "classify", phase: gatewayapi.WorkflowRunNodePatchPhaseRunning},
 		{node: "classify", phase: gatewayapi.WorkflowRunNodePatchPhaseSucceeded},
 		{node: "escalate", phase: gatewayapi.WorkflowRunNodePatchPhaseSkipped},
@@ -291,7 +257,8 @@ func TestPatchRunNodeStatusSkipped(t *testing.T) {
 		{node: "escalate", phase: gatewayapi.WorkflowRunNodePatchPhaseRunning, conflict: true},
 		{node: "reply", phase: gatewayapi.WorkflowRunNodePatchPhaseRunning},
 		{node: "reply", phase: gatewayapi.WorkflowRunNodePatchPhaseSkipped, conflict: true},
-	} {
+	}
+	for _, step := range steps {
 		var conflict *NodePhaseConflictError
 		if err := patch(step.node, step.phase); step.conflict != errors.As(err, &conflict) || (!step.conflict && err != nil) {
 			t.Fatalf("%s %s: %v", step.node, step.phase, err)

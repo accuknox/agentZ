@@ -61,10 +61,13 @@ func batchOf(t *testing.T, g stepsGateway, run *agentzv1alpha1.WorkflowRun, key 
 // stepPod is the pod Argo runs for task of wf.
 func stepPod(t *testing.T, g stepsGateway, wf *wfv1.Workflow, task string) *corev1.Pod {
 	t.Helper()
+	owner := metav1.OwnerReference{APIVersion: "argoproj.io/v1alpha1", Kind: "Workflow", Name: wf.Name, UID: wf.UID, Controller: new(true)}
 	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-		Name: wf.Name + "-" + task, Namespace: wf.Namespace, UID: types.UID(wf.Name + "-" + task + "-uid"),
+		Name:            wf.Name + "-" + task,
+		Namespace:       wf.Namespace,
+		UID:             types.UID(wf.Name + "-" + task + "-uid"),
 		Annotations:     map[string]string{"workflows.argoproj.io/node-name": wf.Name + "." + task},
-		OwnerReferences: []metav1.OwnerReference{{APIVersion: "argoproj.io/v1alpha1", Kind: "Workflow", Name: wf.Name, UID: wf.UID, Controller: new(true)}},
+		OwnerReferences: []metav1.OwnerReference{owner},
 	}}
 	if err := g.k8s.Create(t.Context(), pod); err != nil {
 		t.Fatal(err)
@@ -93,8 +96,11 @@ func output(name string, typ gatewayapi.StepOutputType) gatewayapi.StepOutput {
 
 func fileStep(name string, inputs []gatewayapi.StepInput, outputs ...gatewayapi.StepOutput) gatewayapi.StepDefinition {
 	step := gatewayapi.StepDefinition{
-		Name: &name, NodeName: new("collect"), Kind: new(agentzv1alpha1.StepKindScript), TimeoutSeconds: new(60),
-		Script: &gatewayapi.StepScript{Interpreter: "bash", Source: "true"},
+		Name:           &name,
+		NodeName:       new("collect"),
+		Kind:           new(agentzv1alpha1.StepKindScript),
+		TimeoutSeconds: new(60),
+		Script:         &gatewayapi.StepScript{Interpreter: "bash", Source: "true"},
 	}
 	if inputs != nil {
 		step.Inputs = &inputs
@@ -103,6 +109,14 @@ func fileStep(name string, inputs []gatewayapi.StepInput, outputs ...gatewayapi.
 		step.Outputs = &outputs
 	}
 	return step
+}
+
+type artifactCase struct {
+	name  string
+	token string
+	req   steps.ArtifactRequest
+	code  int
+	key   string
 }
 
 func TestStepArtifactAuthorizesThePod(t *testing.T) {
@@ -155,13 +169,7 @@ func TestStepArtifactAuthorizesThePod(t *testing.T) {
 
 	input := gather.Name + "/x/outputs/report"
 	summary := use.Name + "/a/outputs/summary"
-	tests := []struct {
-		name  string
-		token string
-		req   steps.ArtifactRequest
-		code  int
-		key   string
-	}{
+	tests := []artifactCase{
 		{"its input", "a", steps.ArtifactRequest{Key: input}, http.StatusOK, runPrefix + input},
 		{"its output", "a", steps.ArtifactRequest{Key: summary, Save: true, Size: 7}, http.StatusOK, runPrefix + summary},
 		{"its log", "a", steps.ArtifactRequest{Key: use.Name + "/a/main.log", Save: true, Size: 1}, http.StatusOK, runPrefix + use.Name + "/a/main.log"},
@@ -216,6 +224,16 @@ func signedURL(t *testing.T, body []byte) *url.URL {
 	return u
 }
 
+type orchestratorArtifactCase struct {
+	name   string
+	path   string
+	body   string
+	code   int
+	key    string
+	typ    gatewayapi.StepOutputType
+	signed bool
+}
+
 func TestOrchestratorArtifacts(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperAgent)
@@ -231,15 +249,7 @@ func TestOrchestratorArtifacts(t *testing.T) {
 	}
 	foreign := batchOf(t, g, other, "gather", true, nil, fileStep("z", nil, output("secret", gatewayapi.StepOutputTypeFile)))
 
-	tests := []struct {
-		name   string
-		path   string
-		body   string
-		code   int
-		key    string
-		typ    gatewayapi.StepOutputType
-		signed bool
-	}{
+	tests := []orchestratorArtifactCase{
 		{"a directory output", "artifacts/download", `{"step_id":"` + gather.Name + `.x","output":"tree"}`, http.StatusOK, gather.Name + "/x/outputs/tree", gatewayapi.StepOutputTypeDirectory, false},
 		{"a step log", "artifacts/download", `{"step_id":"` + gather.Name + `.x","log":true}`, http.StatusOK, gather.Name + "/x/main.log", gatewayapi.StepOutputTypeFile, false},
 		{"an upload", "artifacts/download", `{"upload":"data"}`, http.StatusOK, "uploads/data", gatewayapi.StepOutputTypeFile, false},
@@ -259,7 +269,9 @@ func TestOrchestratorArtifacts(t *testing.T) {
 			}
 			signed := signedURL(t, []byte(body))
 			var grant gatewayapi.ArtifactURL
-			_ = json.Unmarshal([]byte(body), &grant)
+			if err := json.Unmarshal([]byte(body), &grant); err != nil {
+				t.Fatal(err)
+			}
 			if signed.Path != "/agentz/"+runPrefix+tt.key || grant.Type != tt.typ {
 				t.Fatalf("signed %s %s, want %s %s", signed.Path, grant.Type, tt.key, tt.typ)
 			}
@@ -307,6 +319,12 @@ func TestSweepStepFilesDeletesDeletedRuns(t *testing.T) {
 	}
 }
 
+type workerRequest struct {
+	method    string
+	path      string
+	namespace string
+}
+
 // TestWorkerIdentity denies a step pod's worker token every route that acts
 // as the Agent, orchestrates or reaches the Agent's OpenCode server: the
 // worker account is not the Agent's, and it holds no Organisation access.
@@ -339,11 +357,20 @@ func TestWorkerIdentity(t *testing.T) {
 		w.WriteHeader(http.StatusOK)
 	}
 	run := "/api/workflow/{agentName}/{workflowName}/run/{runName}"
-	for _, pattern := range []string{run + "/batches", run + "/steps", run + "/steps/receive", run + "/status", run + "/artifacts/download", "/api/workflow/{agentName}", "/api/opencode/{agentName}/*"} {
+	patterns := []string{
+		run + "/batches",
+		run + "/steps",
+		run + "/steps/receive",
+		run + "/status",
+		run + "/artifacts/download",
+		"/api/workflow/{agentName}",
+		"/api/opencode/{agentName}/*",
+	}
+	for _, pattern := range patterns {
 		router.HandleFunc(pattern, authenticate)
 	}
 
-	for _, tt := range []struct{ method, path, namespace string }{
+	requests := []workerRequest{
 		{http.MethodPost, "/api/workflow/helper/triage/run/triage-1/batches", ""},
 		{http.MethodGet, "/api/workflow/helper/triage/run/triage-1/steps", ""},
 		{http.MethodPost, "/api/workflow/helper/triage/run/triage-1/steps/receive", ""},
@@ -352,7 +379,8 @@ func TestWorkerIdentity(t *testing.T) {
 		{http.MethodPost, "/api/workflow/helper", ""},
 		{http.MethodPost, "/api/opencode/helper/api/session", ""},
 		{http.MethodPost, "/api/workflow/helper/triage/run/triage-1/batches", testOrgNamespace},
-	} {
+	}
+	for _, tt := range requests {
 		req := httptest.NewRequest(tt.method, tt.path, strings.NewReader("{}"))
 		req.Header.Set("Authorization", "Bearer worker")
 		if tt.namespace != "" {
@@ -366,6 +394,14 @@ func TestWorkerIdentity(t *testing.T) {
 	}
 }
 
+type downloadCase struct {
+	name     string
+	body     string
+	code     int
+	key      string
+	filename string
+}
+
 func TestRunFileDownload(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperUser)
@@ -373,7 +409,12 @@ func TestRunFileDownload(t *testing.T) {
 	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run); err != nil {
 		t.Fatal(err)
 	}
-	gather := batchOf(t, g, run, "gather", true, nil, fileStep("x", nil, output("report", gatewayapi.StepOutputTypeFile), output("tree", gatewayapi.StepOutputTypeDirectory), output("missing", gatewayapi.StepOutputTypeFile)))
+	outputs := []gatewayapi.StepOutput{
+		output("report", gatewayapi.StepOutputTypeFile),
+		output("tree", gatewayapi.StepOutputTypeDirectory),
+		output("missing", gatewayapi.StepOutputTypeFile),
+	}
+	gather := batchOf(t, g, run, "gather", true, nil, fileStep("x", nil, outputs...))
 	stored := memblob.OpenBucket(nil)
 	for _, key := range []string{"x/outputs/report", "x/outputs/tree", "x/main.log"} {
 		if err := stored.WriteAll(t.Context(), runPrefix+gather.Name+"/"+key, []byte("x"), nil); err != nil {
@@ -384,13 +425,7 @@ func TestRunFileDownload(t *testing.T) {
 	g.svc.downloads, g.svc.files = g.svc.files, stored
 	step := `"step_id":"` + gather.Name + `.x"`
 
-	tests := []struct {
-		name     string
-		body     string
-		code     int
-		key      string
-		filename string
-	}{
+	tests := []downloadCase{
 		{"a file", `{` + step + `,"output":"report"}`, http.StatusOK, "x/outputs/report", "report"},
 		{"a directory", `{` + step + `,"output":"tree"}`, http.StatusOK, "x/outputs/tree", "tree.tar.gz"},
 		{"a log", `{` + step + `,"log":true}`, http.StatusOK, "x/main.log", "x.log"},

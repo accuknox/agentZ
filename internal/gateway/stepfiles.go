@@ -360,12 +360,13 @@ func (s *Service) sweepStepFiles(ctx context.Context) error {
 				live := slices.ContainsFunc(runs.Items, func(run agentzv1alpha1.WorkflowRun) bool {
 					return prefix == workspace+string(run.UID)+"/"
 				})
-				if !live {
-					if err := s.deletePrefix(ctx, prefix); err != nil {
-						return err
-					}
-					slog.InfoContext(ctx, "deleted files of a deleted WorkflowRun", "prefix", prefix)
+				if live {
+					continue
 				}
+				if err := s.deletePrefix(ctx, prefix); err != nil {
+					return err
+				}
+				slog.InfoContext(ctx, "deleted files of a deleted WorkflowRun", "prefix", prefix)
 			}
 		}
 	}

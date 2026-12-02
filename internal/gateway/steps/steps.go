@@ -166,7 +166,8 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 		errs = append(errs, duplicates(fmt.Sprintf("steps.%d.inputs", i), "input", inputs)...)
 		errs = append(errs, duplicates(fmt.Sprintf("steps.%d.outputs", i), "output", outputs)...)
 		if j := slices.Index(outputs, agentzv1alpha1.StepTranscriptOutput); j >= 0 && step.Kind == agentzv1alpha1.StepKindSubagent {
-			fail(fmt.Sprintf("steps.%d.outputs.%d.name", i, j), "a sub-agent stores its transcript as output %q; choose another name", agentzv1alpha1.StepTranscriptOutput)
+			fail(fmt.Sprintf("steps.%d.outputs.%d.name", i, j),
+				"a sub-agent stores its transcript as output %q; choose another name", agentzv1alpha1.StepTranscriptOutput)
 		}
 		for j, dep := range step.DependsOn {
 			if _, ok := index[dep]; !ok {
@@ -255,9 +256,15 @@ func definitions(wf *wfv1.Workflow) ([]Step, error) {
 		}
 		switch step.Kind {
 		case agentzv1alpha1.StepKindScript:
-			step.Script = gatewayapi.StepScript{Interpreter: param(agentzv1alpha1.StepParamInterpreter), Source: param(agentzv1alpha1.StepParamSource)}
+			step.Script = gatewayapi.StepScript{
+				Interpreter: param(agentzv1alpha1.StepParamInterpreter),
+				Source:      param(agentzv1alpha1.StepParamSource),
+			}
 		case agentzv1alpha1.StepKindSubagent:
-			step.Subagent = gatewayapi.StepSubagent{Prompt: param(agentzv1alpha1.StepParamPrompt), Model: new(param(agentzv1alpha1.StepParamModel))}
+			step.Subagent = gatewayapi.StepSubagent{
+				Prompt: param(agentzv1alpha1.StepParamPrompt),
+				Model:  new(param(agentzv1alpha1.StepParamModel)),
+			}
 		}
 		defs[i] = step
 	}

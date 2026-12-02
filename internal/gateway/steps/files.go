@@ -156,7 +156,8 @@ func addFiles(tmpl *wfv1.Template, step Step, prefix, audience string) {
 	outputs := step.Outputs
 	tmpl.Outputs.Parameters = []wfv1.Parameter{parameter(resultParam, agentzv1alpha1.StepResultFile)}
 	if step.Kind == agentzv1alpha1.StepKindSubagent {
-		outputs = slices.Concat(outputs, []gatewayapi.StepOutput{{Name: agentzv1alpha1.StepTranscriptOutput, Type: gatewayapi.StepOutputTypeFile}})
+		transcript := gatewayapi.StepOutput{Name: agentzv1alpha1.StepTranscriptOutput, Type: gatewayapi.StepOutputTypeFile}
+		outputs = slices.Concat(outputs, []gatewayapi.StepOutput{transcript})
 		tmpl.Outputs.Parameters = append(tmpl.Outputs.Parameters, parameter(tokensParam, agentzv1alpha1.StepTokensFile))
 	}
 	for _, output := range outputs {
@@ -197,14 +198,16 @@ func plugin(file File) *wfv1.PluginArtifact {
 func tokenPatch(audience string, inputs bool) string {
 	const volume = "agentz-gateway-token"
 	mounts := []corev1.VolumeMount{{Name: volume, MountPath: path.Dir(TokenPath), ReadOnly: true}}
+	token := &corev1.ServiceAccountTokenProjection{
+		Audience:          audience,
+		ExpirationSeconds: new(int64(600)),
+		Path:              path.Base(TokenPath),
+	}
+	source := corev1.VolumeSource{
+		Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{ServiceAccountToken: token}}},
+	}
 	patch := corev1.PodSpec{
-		Volumes: []corev1.Volume{{Name: volume, VolumeSource: corev1.VolumeSource{Projected: &corev1.ProjectedVolumeSource{
-			Sources: []corev1.VolumeProjection{{ServiceAccountToken: &corev1.ServiceAccountTokenProjection{
-				Audience:          audience,
-				ExpirationSeconds: new(int64(600)),
-				Path:              path.Base(TokenPath),
-			}}},
-		}}}},
+		Volumes:    []corev1.Volume{{Name: volume, VolumeSource: source}},
 		Containers: []corev1.Container{{Name: "artifact-plugin-" + agentzv1alpha1.StepArtifactPlugin, VolumeMounts: mounts}},
 	}
 	if inputs {

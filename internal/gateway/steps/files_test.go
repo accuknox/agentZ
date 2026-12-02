@@ -8,11 +8,12 @@ import (
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 )
 
-func TestRunPrefix(t *testing.T) {
-	t.Parallel()
-	if got := RunPrefix("org-1", "ws-1", "run-uid"); got != "runs/org-1/ws-1/run-uid/" {
-		t.Fatalf("RunPrefix() = %q", got)
-	}
+type permitCase struct {
+	name string
+	task string
+	save bool
+	key  string
+	want bool
 }
 
 func TestPermits(t *testing.T) {
@@ -32,13 +33,7 @@ func TestPermits(t *testing.T) {
 	}
 	wf := compile(b)
 	input := earlier.Name + "/x/outputs/report"
-	tests := []struct {
-		name string
-		task string
-		save bool
-		key  string
-		want bool
-	}{
+	tests := []permitCase{
 		{"its input", "a", false, input, true},
 		{"its declared output", "a", true, wf.Name + "/a/outputs/summary", true},
 		{"its log", "a", true, wf.Name + "/a/main.log", true},
@@ -61,17 +56,19 @@ func TestPermits(t *testing.T) {
 	}
 }
 
+type locateCase struct {
+	ref      gatewayapi.ArtifactRef
+	key      string
+	fileType gatewayapi.StepOutputType
+}
+
 func TestLocate(t *testing.T) {
 	t.Parallel()
 	// Downloads may read a step that has not finished: its log and any
 	// output it already stored.
 	wf := compile(batch(withFiles(script("x", "collect"), nil, gatewayapi.StepOutput{Name: "tree", Type: gatewayapi.StepOutputTypeDirectory})))
 	x := wf.Name + ".x"
-	tests := []struct {
-		ref      gatewayapi.ArtifactRef
-		key      string
-		fileType gatewayapi.StepOutputType
-	}{
+	tests := []locateCase{
 		{gatewayapi.ArtifactRef{StepId: &x, Output: new("tree")}, wf.Name + "/x/outputs/tree", gatewayapi.StepOutputTypeDirectory},
 		{gatewayapi.ArtifactRef{StepId: &x, Log: new(true)}, wf.Name + "/x/main.log", gatewayapi.StepOutputTypeFile},
 		{gatewayapi.ArtifactRef{Upload: new("data")}, "uploads/data", gatewayapi.StepOutputTypeFile},

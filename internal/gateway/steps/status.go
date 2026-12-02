@@ -113,19 +113,21 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 				CreatedAt:      wf.CreationTimestamp.Time,
 			}
 			if def.Kind == agentzv1alpha1.StepKindSubagent {
-				step.Outputs = append(step.Outputs, gatewayapi.StepOutput{Name: agentzv1alpha1.StepTranscriptOutput, Type: gatewayapi.StepOutputTypeFile})
+				transcript := gatewayapi.StepOutput{Name: agentzv1alpha1.StepTranscriptOutput, Type: gatewayapi.StepOutputTypeFile}
+				step.Outputs = append(step.Outputs, transcript)
 			}
 			if def.RetryOf != "" {
 				step.RetryOf = &def.RetryOf
 				retriedBy[def.RetryOf] = append(retriedBy[def.RetryOf], step.Id)
 			}
-			if node := wf.Status.Nodes.FindByName(step.Id); node != nil {
+			switch node := wf.Status.Nodes.FindByName(step.Id); {
+			case node == nil:
+				notStarted(&step, wf)
+			default:
 				observe(&step, node, podByNode[node.ID], position)
 				if at, ok := starts[node.ID]; ok && step.StartedAt == nil {
 					step.StartedAt = &at
 				}
-			} else {
-				notStarted(&step, wf)
 			}
 			if cancel && stoppedBy(step, requested) {
 				canceling(&step, confirmed)
@@ -258,7 +260,8 @@ func failure(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod) s
 	main, wait := containerState(pod, mainContainer), containerState(pod, waitContainer)
 	// Only a command that ran for its whole timeout can have been stopped
 	// for it; a command may exit with any code by itself.
-	if ran := main.Terminated; ran != nil && ran.FinishedAt.Sub(ran.StartedAt.Time) >= time.Duration(step.TimeoutSeconds)*time.Second {
+	timeout := time.Duration(step.TimeoutSeconds) * time.Second
+	if ran := main.Terminated; ran != nil && ran.FinishedAt.Sub(ran.StartedAt.Time) >= timeout {
 		timedOut := "Timed out after " + clock(step.TimeoutSeconds)
 		switch ran.ExitCode {
 		case agentzv1alpha1.StepTimedOutExitCode:
@@ -271,7 +274,8 @@ func failure(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod) s
 	case "DeadlineExceeded":
 		// The pod's deadline leaves its command its whole timeout once it
 		// starts within StepStartupSeconds.
-		if started := startedAt(main); started == nil || started.Sub(pod.Status.StartTime.Time) > agentzv1alpha1.StepStartupSeconds*time.Second {
+		started := startedAt(main)
+		if started == nil || started.Sub(pod.Status.StartTime.Time) > agentzv1alpha1.StepStartupSeconds*time.Second {
 			return "Could not start within " + clock(agentzv1alpha1.StepStartupSeconds)
 		}
 	case InadmissibleReason:
@@ -280,9 +284,10 @@ func failure(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod) s
 	default:
 		return interrupted
 	}
-	if slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+	disrupted := slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
 		return c.Type == corev1.DisruptionTarget && c.Status == corev1.ConditionTrue
-	}) {
+	})
+	if disrupted {
 		return interrupted
 	}
 	switch {
@@ -320,20 +325,21 @@ func clock(seconds int) string {
 // queued distinguishes a pod Kueue has not admitted yet from one that holds
 // quota and is still starting.
 func queued(step *gatewayapi.RunStep, pod *corev1.Pod, position map[types.UID]int) {
-	if pod != nil && !slices.ContainsFunc(pod.Spec.SchedulingGates, func(gate corev1.PodSchedulingGate) bool {
-		return gate.Name == admissionGate
-	}) {
-		if _, waiting := position[pod.UID]; !waiting {
-			step.Status = gatewayapi.StepStatusRunning
-			return
-		}
+	gated, p, waiting := true, 0, false
+	if pod != nil {
+		gated = slices.ContainsFunc(pod.Spec.SchedulingGates, func(gate corev1.PodSchedulingGate) bool {
+			return gate.Name == admissionGate
+		})
+		p, waiting = position[pod.UID]
+	}
+	if !gated && !waiting {
+		step.Status = gatewayapi.StepStatusRunning
+		return
 	}
 	step.Status = gatewayapi.StepStatusQueued
 	step.Reason = new("Waiting for capacity")
-	if pod != nil {
-		if p, ok := position[pod.UID]; ok {
-			step.QueuePosition = &p
-		}
+	if waiting {
+		step.QueuePosition = &p
 	}
 }
 

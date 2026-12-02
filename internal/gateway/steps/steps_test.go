@@ -62,14 +62,16 @@ func batch(steps ...gatewayapi.StepDefinition) Batch {
 	return b
 }
 
+type resolveCase struct {
+	name  string
+	batch gatewayapi.SubmitStepsRequest
+	want  []gatewayapi.FieldError
+}
+
 func TestResolve(t *testing.T) {
 	t.Parallel()
 	nodes := []string{"collect", "report"}
-	tests := []struct {
-		name  string
-		batch gatewayapi.SubmitStepsRequest
-		want  []gatewayapi.FieldError
-	}{
+	tests := []resolveCase{
 		{
 			name:  "valid DAG",
 			batch: request(script("a", "collect"), script("b", "collect", "a"), script("c", "report", "a", "b")),
@@ -183,9 +185,16 @@ func TestResolveRetry(t *testing.T) {
 	original := earlier.Name + ".b"
 
 	again, errs := resolve(t, request(gatewayapi.StepDefinition{RetryOf: &original}), nodes, []wfv1.Workflow{earlier}, testTemplates())
-	want := Step{Name: "b", Node: "report", Kind: agentzv1alpha1.StepKindScript, Script: gatewayapi.StepScript{Interpreter: "bash", Source: "exit 1"},
-		DependsOn: nil, Inputs: []Input{{Name: "data", File: File{Key: "uploads/data", Type: gatewayapi.StepOutputTypeFile}}},
-		Outputs: outputs, Timeout: 60, RetryOf: original}
+	want := Step{
+		Name:    "b",
+		Node:    "report",
+		Kind:    agentzv1alpha1.StepKindScript,
+		Script:  gatewayapi.StepScript{Interpreter: "bash", Source: "exit 1"},
+		Inputs:  []Input{{Name: "data", File: File{Key: "uploads/data", Type: gatewayapi.StepOutputTypeFile}}},
+		Outputs: outputs,
+		Timeout: 60,
+		RetryOf: original,
+	}
 	if errs != nil || len(again.Steps) != 1 || !reflect.DeepEqual(again.Steps[0], want) {
 		t.Fatalf("unchanged redo = %#v %v, want %#v", again.Steps, errs, want)
 	}
@@ -219,8 +228,16 @@ func TestResolveSubagent(t *testing.T) {
 	earlier := *compile(batch(withFiles(subagent("s", "summarise", new("openai/gpt")), nil, gatewayapi.StepOutput{Name: "notes", Type: gatewayapi.StepOutputTypeFile})))
 	original := earlier.Name + ".s"
 	again, errs := resolve(t, request(gatewayapi.StepDefinition{RetryOf: &original}), nodes, []wfv1.Workflow{earlier}, testTemplates())
-	want := Step{Name: "s", Node: "collect", Kind: agentzv1alpha1.StepKindSubagent, Subagent: gatewayapi.StepSubagent{Prompt: "summarise", Model: new("openai/gpt")},
-		Inputs: []Input{}, Outputs: []gatewayapi.StepOutput{{Name: "notes", Type: gatewayapi.StepOutputTypeFile}}, Timeout: 600, RetryOf: original}
+	want := Step{
+		Name:     "s",
+		Node:     "collect",
+		Kind:     agentzv1alpha1.StepKindSubagent,
+		Subagent: gatewayapi.StepSubagent{Prompt: "summarise", Model: new("openai/gpt")},
+		Inputs:   []Input{},
+		Outputs:  []gatewayapi.StepOutput{{Name: "notes", Type: gatewayapi.StepOutputTypeFile}},
+		Timeout:  600,
+		RetryOf:  original,
+	}
 	if errs != nil || !reflect.DeepEqual(again.Steps[0], want) {
 		t.Fatalf("redo = %#v %v, want %#v", again.Steps, errs, want)
 	}
@@ -339,8 +356,9 @@ func TestCompile(t *testing.T) {
 	}
 
 	spec := wf.Spec
-	if spec.ServiceAccountName != "helper-worker" || spec.AutomountServiceAccountToken == nil || *spec.AutomountServiceAccountToken ||
-		spec.Executor == nil || spec.Executor.ServiceAccountName != "agentz-step-executor" {
+	automount := spec.AutomountServiceAccountToken == nil || *spec.AutomountServiceAccountToken
+	executor := spec.Executor != nil && spec.Executor.ServiceAccountName == "agentz-step-executor"
+	if spec.ServiceAccountName != "helper-worker" || automount || !executor {
 		t.Fatalf("pod identity = %q automount=%v executor=%v", spec.ServiceAccountName, spec.AutomountServiceAccountToken, spec.Executor)
 	}
 	wantPodLabels := map[string]string{
@@ -433,8 +451,10 @@ func TestCompileFiles(t *testing.T) {
 		t.Fatalf("outputs = %#v", b.Outputs.Artifacts)
 	}
 	result := b.Outputs.Parameters
-	if len(result) != 1 || result[0].Name != "result" || result[0].ValueFrom == nil ||
-		result[0].ValueFrom.Path != "/agentz/outputs/result.json" || result[0].ValueFrom.Default == nil {
+	if len(result) != 1 || result[0].Name != "result" || result[0].ValueFrom == nil {
+		t.Fatalf("result parameter = %#v", result)
+	}
+	if from := result[0].ValueFrom; from.Path != "/agentz/outputs/result.json" || from.Default == nil {
 		t.Fatalf("result parameter = %#v", result)
 	}
 	if logs := b.ArchiveLocation; logs == nil || logs.ArchiveLogs == nil || !*logs.ArchiveLogs || !reflect.DeepEqual(logs.Plugin, plugin(wf.Name+"/b", "file")) {
@@ -478,6 +498,13 @@ func TestCompileFiles(t *testing.T) {
 	}
 }
 
+type inputRejection struct {
+	name    string
+	from    gatewayapi.ArtifactRef
+	earlier wfv1.Workflow
+	want    string
+}
+
 func TestResolveRejectsInputs(t *testing.T) {
 	t.Parallel()
 	gather := batch(withFiles(script("x", "collect"), nil, gatewayapi.StepOutput{Name: "report", Type: gatewayapi.StepOutputTypeFile}))
@@ -485,18 +512,14 @@ func TestResolveRejectsInputs(t *testing.T) {
 	earlier := compile(gather)
 	x := earlier.Name + ".x"
 	running := *earlier.DeepCopy()
-	tests := []struct {
-		name    string
-		from    gatewayapi.ArtifactRef
-		earlier wfv1.Workflow
-		want    string
-	}{
-		{"undeclared output", gatewayapi.ArtifactRef{StepId: &x, Output: new("other")}, finished(earlier.DeepCopy()), `step ` + x + ` declares no output "other"`},
+	done := finished(earlier.DeepCopy())
+	tests := []inputRejection{
+		{"undeclared output", gatewayapi.ArtifactRef{StepId: &x, Output: new("other")}, done, `step ` + x + ` declares no output "other"`},
 		{"unfinished step", gatewayapi.ArtifactRef{StepId: &x, Output: new("report")}, running, `step ` + x + ` has not succeeded`},
-		{"unknown step", gatewayapi.ArtifactRef{StepId: new("steps-elsewhere.x"), Output: new("report")}, finished(earlier.DeepCopy()), `this run has no step "steps-elsewhere.x"`},
-		{"upload and step", gatewayapi.ArtifactRef{StepId: &x, Output: new("report"), Upload: new("data")}, finished(earlier.DeepCopy()), "name either an upload, or a step_id with an output or log"},
-		{"step without output", gatewayapi.ArtifactRef{StepId: &x}, finished(earlier.DeepCopy()), "name either an upload, or a step_id with an output or log"},
-		{"output and log", gatewayapi.ArtifactRef{StepId: &x, Output: new("report"), Log: new(true)}, finished(earlier.DeepCopy()), "name either an upload, or a step_id with an output or log"},
+		{"unknown step", gatewayapi.ArtifactRef{StepId: new("steps-elsewhere.x"), Output: new("report")}, done, `this run has no step "steps-elsewhere.x"`},
+		{"upload and step", gatewayapi.ArtifactRef{StepId: &x, Output: new("report"), Upload: new("data")}, done, errRef.Error()},
+		{"step without output", gatewayapi.ArtifactRef{StepId: &x}, done, errRef.Error()},
+		{"output and log", gatewayapi.ArtifactRef{StepId: &x, Output: new("report"), Log: new(true)}, done, errRef.Error()},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -518,12 +541,19 @@ func TestCompileSubagent(t *testing.T) {
 	wf := compile(batch(subagent("s", "summarise the sources", nil), subagent("t", "review", new("openai/gpt"))))
 
 	tasks := wf.Spec.Templates[0].DAG.Tasks
+	prompts := []string{"summarise the sources", "review"}
 	for i, wantModel := range []string{"pool/default", "openai/gpt"} {
 		params := map[string]string{}
 		for _, p := range tasks[i].Arguments.Parameters {
 			params[p.Name] = p.Value.String()
 		}
-		want := map[string]string{"step": tasks[i].Name, "node": "collect", "prompt": []string{"summarise the sources", "review"}[i], "model": wantModel, "timeout": "600"}
+		want := map[string]string{
+			"step":    tasks[i].Name,
+			"node":    "collect",
+			"prompt":  prompts[i],
+			"model":   wantModel,
+			"timeout": "600",
+		}
 		if !maps.Equal(params, want) {
 			t.Fatalf("%s params = %v, want %v", tasks[i].Name, params, want)
 		}
@@ -533,7 +563,9 @@ func TestCompileSubagent(t *testing.T) {
 		t.Fatalf("step template = %#v, want a copy of the Agent's subagent template", tmpl)
 	}
 	transcript := wfv1.Artifact{
-		Name: "transcript", Path: "/agentz/outputs/transcript", Archive: &wfv1.ArchiveStrategy{None: &wfv1.NoneStrategy{}},
+		Name:             "transcript",
+		Path:             "/agentz/outputs/transcript",
+		Archive:          &wfv1.ArchiveStrategy{None: &wfv1.NoneStrategy{}},
 		ArtifactLocation: wfv1.ArtifactLocation{Plugin: &wfv1.PluginArtifact{Name: "agentz", Configuration: "file", Key: wf.Name + "/s/outputs/transcript"}},
 	}
 	if !reflect.DeepEqual(tmpl.Outputs.Artifacts, wfv1.Artifacts{transcript}) {
@@ -565,6 +597,22 @@ func TestSpecHash(t *testing.T) {
 	}
 }
 
+type view struct {
+	status   gatewayapi.StepStatus
+	reason   string
+	position int
+	started  bool
+	exit     string
+}
+
+type statusCase struct {
+	name    string
+	wf      func() *wfv1.Workflow
+	pods    func(*wfv1.Workflow) []corev1.Pod
+	pending []visibility.PendingWorkload
+	want    map[string]view
+}
+
 func TestStatus(t *testing.T) {
 	t.Parallel()
 	submitted := metav1.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
@@ -577,18 +625,23 @@ func TestStatus(t *testing.T) {
 	}
 	node := func(wf *wfv1.Workflow, task string, phase wfv1.NodePhase, message string) wfv1.NodeStatus {
 		return wfv1.NodeStatus{
-			ID: wf.Name + "-" + task, Name: stepID(wf, task), DisplayName: task, Type: wfv1.NodeTypePod,
-			Phase: phase, Message: message, StartedAt: submitted,
+			ID:          wf.Name + "-" + task,
+			Name:        stepID(wf, task),
+			DisplayName: task,
+			Type:        wfv1.NodeTypePod,
+			Phase:       phase,
+			Message:     message,
+			StartedAt:   submitted,
 		}
 	}
 	pod := func(wf *wfv1.Workflow, task string, uid types.UID, gated bool) corev1.Pod {
 		p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: uid, Annotations: map[string]string{"workflows.argoproj.io/node-id": wf.Name + "-" + task}}}
 		if gated {
 			p.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: "kueue.x-k8s.io/admission"}}
-		} else {
-			p.Status.StartTime = &submitted
-			p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "main", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: started}}}}
+			return p
 		}
+		p.Status.StartTime = &submitted
+		p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "main", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: started}}}}
 		return p
 	}
 	pending := func(position int32, pod types.UID) visibility.PendingWorkload {
@@ -597,20 +650,7 @@ func TestStatus(t *testing.T) {
 			PositionInClusterQueue: position,
 		}
 	}
-	type view struct {
-		status   gatewayapi.StepStatus
-		reason   string
-		position int
-		started  bool
-		exit     string
-	}
-	tests := []struct {
-		name    string
-		wf      func() *wfv1.Workflow
-		pods    func(*wfv1.Workflow) []corev1.Pod
-		pending []visibility.PendingWorkload
-		want    map[string]view
-	}{
+	tests := []statusCase{
 		{
 			name: "not started",
 			wf:   compiled,
@@ -791,12 +831,14 @@ func TestStatus(t *testing.T) {
 				pods = tt.pods(wf)
 			}
 			got := status(t, []wfv1.Workflow{*wf}, pods, tt.pending)
-			if len(got.Batches) != 1 || got.Batches[0] != (gatewayapi.RunBatch{Id: wf.Name, BatchKey: "fetch", Rationale: "fetch every source", CreatedAt: submitted.Time}) {
+			batch := gatewayapi.RunBatch{Id: wf.Name, BatchKey: "fetch", Rationale: "fetch every source", CreatedAt: submitted.Time}
+			if len(got.Batches) != 1 || got.Batches[0] != batch {
 				t.Fatalf("batches = %#v", got.Batches)
 			}
 			views := map[string]view{}
 			for _, step := range got.Steps {
-				if step.DependsOn == nil || step.Id != stepID(wf, step.Name) || step.BatchId != wf.Name || !step.CreatedAt.Equal(submitted.Time) || step.TimeoutSeconds != 60 {
+				identified := step.DependsOn != nil && step.Id == stepID(wf, step.Name) && step.BatchId == wf.Name
+				if !identified || !step.CreatedAt.Equal(submitted.Time) || step.TimeoutSeconds != 60 {
 					t.Fatalf("step identity = %#v", step)
 				}
 				v := view{status: step.Status, started: step.StartedAt != nil}
@@ -824,9 +866,12 @@ func TestStatusFiles(t *testing.T) {
 	wf := compile(batch(withFiles(script("a", "collect"), nil, declared...), script("b", "collect")))
 	result := func(task, value string) {
 		id := stepID(wf, task)
-		node := wfv1.NodeStatus{ID: id, Name: id, Phase: wfv1.NodeSucceeded, Outputs: &wfv1.Outputs{
-			Parameters: []wfv1.Parameter{{Name: "result", Value: wfv1.AnyStringPtr(value)}},
-		}}
+		node := wfv1.NodeStatus{
+			ID:      id,
+			Name:    id,
+			Phase:   wfv1.NodeSucceeded,
+			Outputs: &wfv1.Outputs{Parameters: []wfv1.Parameter{{Name: "result", Value: wfv1.AnyStringPtr(value)}}},
+		}
 		if wf.Status.Nodes == nil {
 			wf.Status.Nodes = wfv1.Nodes{}
 		}
@@ -858,9 +903,11 @@ func TestStatusLineage(t *testing.T) {
 	second := compile(resolved)
 	second.CreationTimestamp = metav1.Date(2026, 11, 30, 13, 0, 0, 0, time.UTC)
 	got := status(t, []wfv1.Workflow{*first, *second}, nil, nil).Steps
-	if len(got) != 2 || got[0].Id != original || got[0].RetryOf != nil || got[0].RetriedBy == nil ||
-		!slices.Equal(*got[0].RetriedBy, []string{second.Name + ".a"}) ||
-		got[1].RetryOf == nil || *got[1].RetryOf != original || got[1].RetriedBy != nil {
+	if len(got) != 2 || got[0].Id != original || got[0].RetryOf != nil || got[0].RetriedBy == nil {
+		t.Fatalf("lineage = %+v", got)
+	}
+	retried := slices.Equal(*got[0].RetriedBy, []string{second.Name + ".a"})
+	if !retried || got[1].RetryOf == nil || *got[1].RetryOf != original || got[1].RetriedBy != nil {
 		t.Fatalf("lineage = %+v", got)
 	}
 }
@@ -871,15 +918,19 @@ func TestOverQuota(t *testing.T) {
 		quota := func(name corev1.ResourceName, q resource.Quantity) kueue.ResourceQuota {
 			return kueue.ResourceQuota{Name: name, NominalQuota: q}
 		}
-		return &kueue.ClusterQueue{Spec: kueue.ClusterQueueSpec{ResourceGroups: []kueue.ResourceGroup{
-			{Flavors: []kueue.FlavorQuotas{{Name: "agentz-step", Resources: []kueue.ResourceQuota{
-				quota(corev1.ResourceCPU, resource.MustParse(cpu)), quota(corev1.ResourceMemory, resource.MustParse("4Gi")),
-			}}}},
-			{Flavors: []kueue.FlavorQuotas{
-				{Name: "agentz-subagent", Resources: []kueue.ResourceQuota{quota(corev1.ResourcePods, *resource.NewQuantity(5, resource.DecimalSI))}},
-				{Name: "agentz-script", Resources: []kueue.ResourceQuota{quota(corev1.ResourcePods, *resource.NewQuantity(scriptPods, resource.DecimalSI))}},
-			}},
-		}}}
+		compute := []kueue.ResourceQuota{
+			quota(corev1.ResourceCPU, resource.MustParse(cpu)),
+			quota(corev1.ResourceMemory, resource.MustParse("4Gi")),
+		}
+		kinds := []kueue.FlavorQuotas{
+			{Name: "agentz-subagent", Resources: []kueue.ResourceQuota{quota(corev1.ResourcePods, *resource.NewQuantity(5, resource.DecimalSI))}},
+			{Name: "agentz-script", Resources: []kueue.ResourceQuota{quota(corev1.ResourcePods, *resource.NewQuantity(scriptPods, resource.DecimalSI))}},
+		}
+		groups := []kueue.ResourceGroup{
+			{Flavors: []kueue.FlavorQuotas{{Name: "agentz-step", Resources: compute}}},
+			{Flavors: kinds},
+		}
+		return &kueue.ClusterQueue{Spec: kueue.ClusterQueueSpec{ResourceGroups: groups}}
 	}
 	b := batch(script("a", "collect"))
 	if got := OverQuota(b, queue("4", 2)); got != "" {
@@ -899,15 +950,17 @@ func TestStatusSubagent(t *testing.T) {
 	t.Parallel()
 	wf := compile(batch(subagent("s", "summarise", nil), script("a", "collect")))
 	id := stepID(wf, "s")
-	wf.Status.Nodes = wfv1.Nodes{id: {ID: id, Name: id, Phase: wfv1.NodeSucceeded, Outputs: &wfv1.Outputs{Parameters: []wfv1.Parameter{
+	params := []wfv1.Parameter{
 		{Name: "result", Value: wfv1.AnyStringPtr("Three sources agree.")},
 		{Name: "tokens", Value: wfv1.AnyStringPtr("1234")},
-	}}}}
+	}
+	wf.Status.Nodes = wfv1.Nodes{id: {ID: id, Name: id, Phase: wfv1.NodeSucceeded, Outputs: &wfv1.Outputs{Parameters: params}}}
 
 	got := status(t, []wfv1.Workflow{*wf}, nil, nil).Steps
 	s, a := got[0], got[1]
-	if s.Kind != agentzv1alpha1.StepKindSubagent || s.Model == nil || *s.Model != "pool/default" || s.Tokens == nil || *s.Tokens != 1234 ||
-		s.Result == nil || *s.Result != "Three sources agree." {
+	model := s.Model != nil && *s.Model == "pool/default"
+	tokens := s.Tokens != nil && *s.Tokens == 1234
+	if s.Kind != agentzv1alpha1.StepKindSubagent || !model || !tokens || s.Result == nil || *s.Result != "Three sources agree." {
 		t.Fatalf("sub-agent step = %+v", s)
 	}
 	if !slices.Equal(s.Outputs, []gatewayapi.StepOutput{{Name: "transcript", Type: gatewayapi.StepOutputTypeFile}}) {
@@ -959,6 +1012,16 @@ func TestStatusKeepsStartsOfDeletedPods(t *testing.T) {
 	}
 }
 
+type failureCase struct {
+	name    string
+	phase   wfv1.NodePhase
+	message string
+	exit    string
+	host    string
+	pod     *corev1.Pod
+	want    string
+}
+
 // TestStatusFailures explains every way a step fails in AgentZ's terms. The
 // pods and Argo nodes are trimmed from real step batches.
 func TestStatusFailures(t *testing.T) {
@@ -981,114 +1044,153 @@ func TestStatusFailures(t *testing.T) {
 		status.State.Terminated.FinishedAt = metav1.NewTime(podStarted.Add(time.Duration(to) * time.Second))
 		return status
 	}
-	pod := func(reason, message string, statuses ...corev1.ContainerStatus) *corev1.Pod {
+	pod := func(reason string, statuses ...corev1.ContainerStatus) *corev1.Pod {
 		return &corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"workflows.argoproj.io/node-id": id}},
 			Spec: corev1.PodSpec{Containers: []corev1.Container{
 				{Name: "wait"},
 				{Name: "main", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}}},
 			}},
-			Status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: reason, Message: message, StartTime: &podStarted, ContainerStatuses: statuses},
+			Status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: reason, StartTime: &podStarted, ContainerStatuses: statuses},
 		}
 	}
-	tests := []struct {
-		name    string
-		phase   wfv1.NodePhase
-		message string
-		exit    string
-		host    string
-		pod     *corev1.Pod
-		want    string
-	}{
+	tests := []failureCase{
 		{
-			name: "timed out", phase: wfv1.NodeFailed, exit: "124", host: "node-1",
+			name:    "timed out",
+			phase:   wfv1.NodeFailed,
 			message: "main: Error (exit code 124)",
-			pod: pod("", "", completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 124, ""), 200, 291), completed("wait")),
-			want: "Timed out after 1m 30s",
+			exit:    "124",
+			host:    "node-1",
+			pod:     pod("", completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 124, ""), 200, 291), completed("wait")),
+			want:    "Timed out after 1m 30s",
 		},
 		{
-			name: "timed out ignoring SIGTERM", phase: wfv1.NodeFailed, exit: "137", host: "node-1",
+			name:    "timed out ignoring SIGTERM",
+			phase:   wfv1.NodeFailed,
 			message: "main: Error (exit code 137)",
-			pod: pod("", "", completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 137, ""), 200, 300), completed("wait")),
-			want: "Timed out after 1m 30s; it ignored the stop signal and was killed 10s later",
+			exit:    "137",
+			host:    "node-1",
+			pod:     pod("", completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 137, ""), 200, 300), completed("wait")),
+			want:    "Timed out after 1m 30s; it ignored the stop signal and was killed 10s later",
 		},
 		{
-			name: "exited with the timed-out code in time", phase: wfv1.NodeFailed, exit: "124", host: "node-1",
+			name:    "exited with the timed-out code in time",
+			phase:   wfv1.NodeFailed,
 			message: "main: Error (exit code 124)",
-			pod: pod("", "", completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 124, ""), 5, 20), completed("wait")),
-			want: "Exited with code 124; see its log",
+			exit:    "124",
+			host:    "node-1",
+			pod:     pod("", completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 124, ""), 5, 20), completed("wait")),
+			want:    "Exited with code 124; see its log",
 		},
 		{
-			name: "could not start", phase: wfv1.NodeFailed, host: "node-1",
+			name:    "could not start",
+			phase:   wfv1.NodeFailed,
 			message: "Pod was active on the node longer than the specified deadline",
-			pod: pod("DeadlineExceeded", "Pod was active on the node longer than the specified deadline",
+			host:    "node-1",
+			pod: pod("DeadlineExceeded",
 				waiting("artifact-plugin-agentz", "PodInitializing"), waiting("main", "PodInitializing"), waiting("wait", "PodInitializing")),
 			want: "Could not start within 15m 0s",
 		},
 		{
-			name: "started too late to finish", phase: wfv1.NodeFailed, exit: "143", host: "node-1",
+			name:    "started too late to finish",
+			phase:   wfv1.NodeFailed,
 			message: "Pod was active on the node longer than the specified deadline",
-			pod: pod("DeadlineExceeded", "Pod was active on the node longer than the specified deadline",
+			exit:    "143",
+			host:    "node-1",
+			pod: pod("DeadlineExceeded",
 				completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 143, ""), 960, 1000), completed("wait")),
 			want: "Could not start within 15m 0s",
 		},
 		{
-			name: "outputs not saved in time", phase: wfv1.NodeFailed, exit: "0", host: "node-1",
+			name:    "outputs not saved in time",
+			phase:   wfv1.NodeFailed,
 			message: "Pod was active on the node longer than the specified deadline",
-			pod: pod("DeadlineExceeded", "Pod was active on the node longer than the specified deadline",
+			exit:    "0",
+			host:    "node-1",
+			pod: pod("DeadlineExceeded",
 				completed("artifact-plugin-agentz"), ran(completed("main"), 20, 80), terminated("wait", "Error", 143, "")),
 			want: "Could not save its outputs",
 		},
 		{
-			name: "exited non-zero", phase: wfv1.NodeFailed, exit: "3", host: "node-1",
+			name:    "exited non-zero",
+			phase:   wfv1.NodeFailed,
 			message: "main: Error (exit code 3)",
-			pod:     pod("", "", completed("artifact-plugin-agentz"), terminated("main", "Error", 3, ""), completed("wait")),
+			exit:    "3",
+			host:    "node-1",
+			pod:     pod("", completed("artifact-plugin-agentz"), terminated("main", "Error", 3, ""), completed("wait")),
 			want:    "Exited with code 3; see its log",
 		},
 		{
-			name: "out of memory", phase: wfv1.NodeFailed, exit: "137", host: "node-1",
+			name:    "out of memory",
+			phase:   wfv1.NodeFailed,
 			message: "main: OOMKilled (exit code 137)",
-			pod:     pod("", "", completed("artifact-plugin-agentz"), terminated("main", "OOMKilled", 137, ""), completed("wait")),
+			exit:    "137",
+			host:    "node-1",
+			pod:     pod("", completed("artifact-plugin-agentz"), terminated("main", "OOMKilled", 137, ""), completed("wait")),
 			want:    "Ran out of memory (limit 1Gi)",
 		},
 		{
-			name: "declared output never written", phase: wfv1.NodeError, exit: "0", host: "node-1",
+			name:    "declared output never written",
+			phase:   wfv1.NodeError,
 			message: "wait: Error (exit code 64): /agentz/outputs/report no such file or directory; ",
-			pod: pod("", "", completed("artifact-plugin-agentz"), completed("main"),
-				terminated("wait", "Error", 64, "/agentz/outputs/report no such file or directory; ")),
+			exit:    "0",
+			host:    "node-1",
+			pod: pod("",
+				completed("artifact-plugin-agentz"), completed("main"), terminated("wait", "Error", 64, "/agentz/outputs/report no such file or directory; ")),
 			want: "Did not write its declared output report",
 		},
 		{
-			name: "outputs not saved", phase: wfv1.NodeError, exit: "0", host: "node-1",
+			name:    "outputs not saved",
+			phase:   wfv1.NodeError,
 			message: "wait: Error (exit code 64): failed to save outputs: plugin returned 500",
-			pod: pod("", "", completed("artifact-plugin-agentz"), completed("main"),
-				terminated("wait", "Error", 64, "failed to save outputs: plugin returned 500")),
+			exit:    "0",
+			host:    "node-1",
+			pod: pod("",
+				completed("artifact-plugin-agentz"), completed("main"), terminated("wait", "Error", 64, "failed to save outputs: plugin returned 500")),
 			want: "Could not save its outputs",
 		},
 		{
-			name: "runtime never started", phase: wfv1.NodeError, host: "node-1",
+			name:    "runtime never started",
+			phase:   wfv1.NodeError,
 			message: "Pod failed before main container starts due to CreateContainerConfigError: secret \"x\" not found",
-			pod:     pod("", "", waiting("main", "CreateContainerConfigError"), waiting("wait", "PodInitializing")),
+			host:    "node-1",
+			pod:     pod("", waiting("main", "CreateContainerConfigError"), waiting("wait", "PodInitializing")),
 			want:    "Its runtime could not start",
 		},
 		{
-			name: "evicted", phase: wfv1.NodeFailed, host: "node-1",
+			name:    "evicted",
+			phase:   wfv1.NodeFailed,
 			message: "The node was low on resource: memory. Threshold quantity: 100Mi, available: 50Mi.",
-			pod: pod("Evicted", "The node was low on resource: memory. Threshold quantity: 100Mi, available: 50Mi.",
+			host:    "node-1",
+			pod: pod("Evicted",
 				terminated("main", "ContainerStatusUnknown", 137, "The container could not be located when the pod was terminated")),
 			want: "Interrupted by the cluster before it finished",
 		},
 		{
-			name: "never admitted", phase: wfv1.NodeFailed,
+			name:    "never admitted",
+			phase:   wfv1.NodeFailed,
 			message: "couldn't assign flavors to pod set main: insufficient quota for cpu in flavor agentz-step, request > maximum capacity (24 > 8)",
-			pod: pod(InadmissibleReason, "couldn't assign flavors to pod set main: insufficient quota for cpu in flavor agentz-step, request > maximum capacity (24 > 8)",
-				waiting("main", "PodInitializing")),
-			want: "Can never start because it needs more than the organization's whole step quota",
+			pod:     pod(InadmissibleReason, waiting("main", "PodInitializing")),
+			want:    "Can never start because it needs more than the organization's whole step quota",
 		},
-		{name: "pod deleted", phase: wfv1.NodeError, host: "node-1", message: "pod deleted", want: "Interrupted by the cluster before it finished"},
-		{name: "pod deleted after exiting", phase: wfv1.NodeFailed, exit: "2", host: "node-1", message: "main: Error (exit code 2)", want: "Exited with code 2; see its log"},
 		{
-			name: "pod never created", phase: wfv1.NodeError,
+			name:    "pod deleted",
+			phase:   wfv1.NodeError,
+			message: "pod deleted",
+			host:    "node-1",
+			want:    "Interrupted by the cluster before it finished",
+		},
+		{
+			name:    "pod deleted after exiting",
+			phase:   wfv1.NodeFailed,
+			message: "main: Error (exit code 2)",
+			exit:    "2",
+			host:    "node-1",
+			want:    "Exited with code 2; see its log",
+		},
+		{
+			name:    "pod never created",
+			phase:   wfv1.NodeError,
 			message: `pods "steps-x-step-a-1" is forbidden: exceeded quota: compute, requested: limits.memory=1Gi`,
 			want:    "Its runtime could not start",
 		},

@@ -1406,6 +1406,9 @@ var managerCmd = &cli.Command{
 		if err != nil {
 			return err
 		}
+		if err := mgr.Add(environments); err != nil {
+			return err
+		}
 		sandboxReconciler := &sandboxcontroller.Reconciler{
 			Client:       mgr.GetClient(),
 			Scheme:       mgr.GetScheme(),

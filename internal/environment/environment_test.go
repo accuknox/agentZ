@@ -1,15 +1,30 @@
 package environment
 
 import (
+	"io"
+	"log"
+	"net/http/httptest"
 	"slices"
+	"strings"
 	"testing"
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
+	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/registry"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/random"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 // TestBuilderEgress lets builds of an ECR repository reach the region's STS
@@ -67,5 +82,143 @@ func TestBuilderEgress(t *testing.T) {
 				t.Fatalf("builder egress hosts = %v, want %v", hosts, want)
 			}
 		})
+	}
+}
+
+// TestSweep keeps the environments a Sandbox, an Agent Deployment, an
+// unfinished WorkflowRun or a recent build uses, and deletes the rest with
+// their queued builds, tolerating manifests a crashed sweep already deleted.
+func TestSweep(t *testing.T) {
+	t.Parallel()
+	server := httptest.NewServer(registry.New(registry.Logger(log.New(io.Discard, "", 0))))
+	t.Cleanup(server.Close)
+	repo, err := name.NewRepository(strings.TrimPrefix(server.URL, "http://")+"/agentz/environments", name.Insecure)
+	if err != nil {
+		t.Fatal(err)
+	}
+	scheme := runtime.NewScheme()
+	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
+	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
+
+	images := map[string]v1.Image{}
+	for _, tag := range []string{
+		"env-sandbox", "env-sandbox-amd64",
+		"env-deployment", "env-deployment-amd64",
+		"env-run-amd64",
+		"env-finished-amd64",
+		"env-young-amd64",
+		"env-unused", "env-unused-amd64", "env-unused-arm64",
+	} {
+		image, err := random.Image(64, 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		images[tag] = image
+	}
+	images["env-copy-amd64"] = images["env-sandbox-amd64"]
+	deployed, err := images["env-deployment"].Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	build := func(name, hash string, queued bool) *batchv1.Job {
+		return &batchv1.Job{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "agentz-system", Labels: map[string]string{HashLabel: hash}},
+			Spec:       batchv1.JobSpec{Suspend: new(queued)},
+		}
+	}
+	run := func(name, hash string, phase agentzv1alpha1.WorkflowRunPhase) *agentzv1alpha1.WorkflowRun {
+		return &agentzv1alpha1.WorkflowRun{
+			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "workspace"},
+			Status: agentzv1alpha1.WorkflowRunStatus{
+				Phase:       phase,
+				Environment: agentzv1alpha1.SandboxEnvironment{Hash: hash},
+			},
+		}
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&agentzv1alpha1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: "workspace"},
+			Status: agentzv1alpha1.SandboxStatus{
+				Environment: agentzv1alpha1.SandboxEnvironment{Hash: "sandbox"},
+			},
+		},
+		&appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "workspace"},
+			Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
+				Volumes: []corev1.Volume{{
+					Name: agentzv1alpha1.EnvironmentVolume,
+					VolumeSource: corev1.VolumeSource{
+						Image: &corev1.ImageVolumeSource{Reference: repo.Digest(deployed.String()).String()},
+					},
+				}},
+			}}},
+		},
+		run("run", "run", agentzv1alpha1.WorkflowRunPhasePending),
+		run("finished", "finished", agentzv1alpha1.WorkflowRunPhaseSucceeded),
+		build("env-young-arm64", "young", false),
+		build("env-sandbox-arm64", "sandbox", true),
+		build("env-unused-s390x", "unused", true),
+	).Build()
+	e, err := New(t.Context(), c, c, Config{
+		Namespace:        "agentz-system",
+		Repository:       repo.String(),
+		Insecure:         true,
+		NixCacheEndpoint: "https://cache.nixos.org",
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	if err := e.sweep(t.Context()); err != nil {
+		t.Fatalf("sweep() of an empty repository error = %v", err)
+	}
+	for tag, image := range images {
+		if err := remote.Write(repo.Tag(tag), image); err != nil {
+			t.Fatal(err)
+		}
+	}
+	crashed, err := images["env-unused-arm64"].Digest()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := remote.Delete(repo.Digest(crashed.String())); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if err := e.sweep(t.Context()); err != nil {
+			t.Fatalf("sweep() error = %v", err)
+		}
+	}
+
+	tags, err := remote.List(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []string{
+		"env-copy-amd64",
+		"env-deployment", "env-deployment-amd64",
+		"env-run-amd64",
+		"env-sandbox", "env-sandbox-amd64",
+		"env-young-amd64",
+	}
+	if !slices.Equal(tags, want) {
+		t.Errorf("tags = %v, want %v", tags, want)
+	}
+	for _, tag := range want {
+		if _, err := remote.Image(repo.Tag(tag)); err != nil {
+			t.Errorf("pull %s: %v", tag, err)
+		}
+	}
+	jobs := &batchv1.JobList{}
+	if err := c.List(t.Context(), jobs); err != nil {
+		t.Fatal(err)
+	}
+	names := make([]string, 0, len(jobs.Items))
+	for _, job := range jobs.Items {
+		names = append(names, job.Name)
+	}
+	if want := []string{"env-sandbox-arm64", "env-young-arm64"}; !slices.Equal(names, want) {
+		t.Errorf("build Jobs = %v, want %v", names, want)
 	}
 }

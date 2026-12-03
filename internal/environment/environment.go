@@ -29,6 +29,7 @@ import (
 	"encoding/hex"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"regexp"
 	"slices"
@@ -52,6 +53,7 @@ import (
 	"github.com/google/go-containerregistry/pkg/v1/remote"
 	"github.com/google/go-containerregistry/pkg/v1/remote/transport"
 	"github.com/google/go-containerregistry/pkg/v1/types"
+	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -60,6 +62,7 @@ import (
 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
 	"github.com/accuknox/agentz/internal/networkpolicy"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 // HashLabel carries the environment hash on build Jobs and their pods.
@@ -67,6 +70,7 @@ const HashLabel = "agentz.accuknox.com/environment"
 
 const (
 	maxActiveBuilds   = 2
+	sweepInterval     = 10 * time.Minute
 	builderAccessName = "environment-builder"
 	registriesFile    = "agentz.conf"
 	authFileDir       = "/etc/agentz/registry"
@@ -176,22 +180,9 @@ func (e *Environments) Resolve(ctx context.Context, hash string) (Environment, e
 // with build, when given.
 func (e *Environments) resolve(ctx context.Context, hash string, build func(name, arch string) *batchv1.Job) (Environment, error) {
 	env := Environment{Hash: hash}
-
-	options := []remote.Option{remote.WithContext(ctx)}
-	switch {
-	case e.config.AuthSecret != "":
-		secret := &corev1.Secret{}
-		key := client.ObjectKey{Namespace: e.config.Namespace, Name: e.config.AuthSecret}
-		if err := e.client.Get(ctx, key, secret); err != nil {
-			return env, fmt.Errorf("get registry auth Secret: %w", err)
-		}
-		keychain, err := kauth.NewFromPullSecrets(ctx, []corev1.Secret{*secret})
-		if err != nil {
-			return env, fmt.Errorf("read registry auth Secret: %w", err)
-		}
-		options = append(options, remote.WithAuthFromKeychain(keychain))
-	case e.ecr != nil:
-		options = append(options, remote.WithAuth(e.ecr))
+	options, err := e.registryOptions(ctx)
+	if err != nil {
+		return env, err
 	}
 
 	nodes := &corev1.NodeList{}
@@ -211,7 +202,6 @@ func (e *Environments) resolve(ctx context.Context, hash string, build func(name
 	slices.Sort(arches)
 	arches = slices.Compact(arches)
 
-	var missing *transport.Error
 	tag := e.repo.Tag("env-" + env.Hash)
 	index, err := remote.Index(tag, options...)
 	switch {
@@ -233,7 +223,7 @@ func (e *Environments) resolve(ctx context.Context, hash string, build func(name
 			env.Image = e.repo.Digest(digest.String()).String()
 			return env, nil
 		}
-	case !errors.As(err, &missing) || missing.StatusCode != http.StatusNotFound:
+	case !notFound(err):
 		return env, fmt.Errorf("get %s: %w", tag, err)
 	}
 
@@ -248,7 +238,7 @@ func (e *Environments) resolve(ctx context.Context, hash string, build func(name
 			})
 			continue
 		}
-		if !errors.As(err, &missing) || missing.StatusCode != http.StatusNotFound {
+		if !notFound(err) {
 			return env, fmt.Errorf("get %s: %w", name, err)
 		}
 		failure, err := e.ensureBuild(ctx, name, arch, build)
@@ -270,6 +260,33 @@ func (e *Environments) resolve(ctx context.Context, hash string, build func(name
 		return env, nil
 	}
 	return env, e.admitBuilds(ctx)
+}
+
+// registryOptions authenticates with the auth Secret or, for ECR, workload
+// identity.
+func (e *Environments) registryOptions(ctx context.Context) ([]remote.Option, error) {
+	options := []remote.Option{remote.WithContext(ctx)}
+	switch {
+	case e.config.AuthSecret != "":
+		secret := &corev1.Secret{}
+		key := client.ObjectKey{Namespace: e.config.Namespace, Name: e.config.AuthSecret}
+		if err := e.client.Get(ctx, key, secret); err != nil {
+			return nil, fmt.Errorf("get registry auth Secret: %w", err)
+		}
+		keychain, err := kauth.NewFromPullSecrets(ctx, []corev1.Secret{*secret})
+		if err != nil {
+			return nil, fmt.Errorf("read registry auth Secret: %w", err)
+		}
+		options = append(options, remote.WithAuthFromKeychain(keychain))
+	case e.ecr != nil:
+		options = append(options, remote.WithAuth(e.ecr))
+	}
+	return options, nil
+}
+
+func notFound(err error) bool {
+	var transportErr *transport.Error
+	return errors.As(err, &transportErr) && transportErr.StatusCode == http.StatusNotFound
 }
 
 // ensureBuild creates the build Job named jobName with build, queued, or
@@ -463,6 +480,142 @@ func (e *Environments) admitBuilds(ctx context.Context) error {
 		job.Spec.Suspend = new(false)
 		if err := e.client.Patch(ctx, job, patch); err != nil {
 			return fmt.Errorf("start build Job %s: %w", job.Name, err)
+		}
+	}
+	return nil
+}
+
+// Start sweeps every sweepInterval until ctx ends.
+func (e *Environments) Start(ctx context.Context) error {
+	ticker := time.NewTicker(sweepInterval)
+	defer ticker.Stop()
+	for {
+		if err := e.sweep(ctx); err != nil {
+			slog.ErrorContext(ctx, "sweep environments", slog.Any("err", err))
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-ticker.C:
+		}
+	}
+}
+
+// sweep deletes the environments no Sandbox, Agent Deployment or unfinished
+// WorkflowRun uses, and their queued builds. An environment with any other
+// build Job is young and kept: nix2container stamps images with a fixed
+// creation time and registries record no push time, but build Jobs live an
+// hour after finishing.
+func (e *Environments) sweep(ctx context.Context) error {
+	used := map[string]bool{}
+	sandboxes := &agentzv1alpha1.SandboxList{}
+	if err := e.client.List(ctx, sandboxes); err != nil {
+		return fmt.Errorf("list Sandboxes: %w", err)
+	}
+	for _, sandbox := range sandboxes.Items {
+		used[sandbox.Status.Environment.Hash] = true
+	}
+	runs := &agentzv1alpha1.WorkflowRunList{}
+	if err := e.client.List(ctx, runs); err != nil {
+		return fmt.Errorf("list WorkflowRuns: %w", err)
+	}
+	for _, run := range runs.Items {
+		if !run.Status.Phase.Terminal() {
+			used[run.Status.Environment.Hash] = true
+		}
+	}
+
+	young := map[string]bool{}
+	jobs := &batchv1.JobList{}
+	if err := e.client.List(ctx, jobs, client.InNamespace(e.config.Namespace), client.HasLabels{HashLabel}); err != nil {
+		return fmt.Errorf("list build Jobs: %w", err)
+	}
+	for _, job := range jobs.Items {
+		hash := job.Labels[HashLabel]
+		switch {
+		case used[hash]:
+		case job.Spec.Suspend != nil && *job.Spec.Suspend:
+			err := e.client.Delete(ctx, &job, client.PropagationPolicy(metav1.DeletePropagationBackground))
+			if client.IgnoreNotFound(err) != nil {
+				return fmt.Errorf("delete build Job %s: %w", job.Name, err)
+			}
+		default:
+			young[hash] = true
+		}
+	}
+
+	running := map[string]bool{}
+	deployments := &appsv1.DeploymentList{}
+	if err := e.client.List(ctx, deployments); err != nil {
+		return fmt.Errorf("list Deployments: %w", err)
+	}
+	for _, deployment := range deployments.Items {
+		for _, volume := range deployment.Spec.Template.Spec.Volumes {
+			if volume.Name == agentzv1alpha1.EnvironmentVolume && volume.Image != nil {
+				running[volume.Image.Reference] = true
+			}
+		}
+	}
+
+	options, err := e.registryOptions(ctx)
+	if err != nil {
+		return err
+	}
+	tags, err := remote.List(e.repo, options...)
+	if notFound(err) {
+		return nil
+	}
+	if err != nil {
+		return fmt.Errorf("list %s: %w", e.repo, err)
+	}
+	tagsByHash := map[string][]string{}
+	for _, tag := range tags {
+		if rest, ok := strings.CutPrefix(tag, "env-"); ok {
+			hash, _, _ := strings.Cut(rest, "-")
+			tagsByHash[hash] = append(tagsByHash[hash], tag)
+		}
+	}
+	// Identical images share a digest across environments, so a digest any
+	// kept tag points at stays.
+	digests := map[string]v1.Hash{}
+	kept := map[v1.Hash]bool{}
+	for hash, tags := range tagsByHash {
+		keep := used[hash] || young[hash]
+		for _, tag := range tags {
+			descriptor, err := remote.Head(e.repo.Tag(tag), options...)
+			if notFound(err) {
+				continue
+			}
+			if err != nil {
+				return fmt.Errorf("get %s: %w", tag, err)
+			}
+			digests[tag] = descriptor.Digest
+			keep = keep || tag == "env-"+hash && running[e.repo.Digest(descriptor.Digest.String()).String()]
+		}
+		if !keep {
+			continue
+		}
+		for _, tag := range tags {
+			if digest, ok := digests[tag]; ok {
+				kept[digest] = true
+			}
+		}
+	}
+	for tag, digest := range digests {
+		if kept[digest] {
+			continue
+		}
+		err := remote.Delete(e.repo.Digest(digest.String()), options...)
+		if err != nil && !notFound(err) {
+			return fmt.Errorf("delete %s: %w", tag, err)
+		}
+		// Most registries untag a deleted manifest; others keep the tag.
+		_, err = remote.Head(e.repo.Tag(tag), options...)
+		if err == nil {
+			err = remote.Delete(e.repo.Tag(tag), options...)
+		}
+		if err != nil && !notFound(err) {
+			return fmt.Errorf("delete %s: %w", tag, err)
 		}
 	}
 	return nil

@@ -1,6 +1,8 @@
 package agent
 
 import (
+	"slices"
+	"strings"
 	"testing"
 
 	appsv1 "k8s.io/api/apps/v1"
@@ -10,9 +12,11 @@ import (
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/accuknox/agentz/internal/resources"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -37,14 +41,39 @@ var tenantPods = resources.TenantPods{
 	Init:       requirements("", "8Mi", "48Mi"),
 }
 
-func newSizingReconciler(t *testing.T) (*Reconciler, client.Client) {
+func tierSpec(count int32, cpu, request, limit string) agentzv1alpha1.TierSpec {
+	return agentzv1alpha1.TierSpec{Agents: agentzv1alpha1.AgentTier{
+		Count:   count,
+		Request: agentzv1alpha1.ComputeResources{CPU: resource.MustParse(cpu), Memory: resource.MustParse(request)},
+		Limit:   agentzv1alpha1.MemoryLimit{Memory: resource.MustParse(limit)},
+	}}
+}
+
+var tiers = resources.Tiers{
+	Free: tierSpec(2, "10m", "256Mi", "1Gi"),
+	Pro:  tierSpec(10, "25m", "512Mi", "2Gi"),
+	Max:  tierSpec(25, "100m", "1Gi", "4Gi"),
+}
+
+const tenantName = "org-test"
+
+func newSizingReconciler(t *testing.T, tenant agentzv1alpha1.TenantSpec) (*Reconciler, client.Client) {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	utilruntime.Must(corev1.AddToScheme(scheme))
 	utilruntime.Must(appsv1.AddToScheme(scheme))
 	utilruntime.Must(batchv1.AddToScheme(scheme))
 	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
-	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name: tenantName,
+			Labels: map[string]string{
+				agentzv1alpha1.TenantNameLabel:           tenantName,
+				agentzv1alpha1.TenantOrganizationIDLabel: tenantName,
+			},
+		}},
+		&agentzv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: tenantName}, Spec: tenant},
+	).Build()
 	return &Reconciler{
 		Client: c,
 		Scheme: scheme,
@@ -53,13 +82,14 @@ func newSizingReconciler(t *testing.T) (*Reconciler, client.Client) {
 			BrowserImage:      "browser:test",
 			ControllerImage:   "controller:test",
 			TenantPods:        tenantPods,
+			Tiers:             tiers,
 		},
 	}, c
 }
 
 func sizingAgent(spec agentzv1alpha1.AgentSpec) *agentzv1alpha1.Agent {
 	return &agentzv1alpha1.Agent{
-		ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "workspace", UID: "agent-uid"},
+		ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: tenantName, UID: "agent-uid"},
 		Spec:       spec,
 	}
 }
@@ -78,7 +108,7 @@ func assertResources(t *testing.T, containers []corev1.Container, want map[strin
 
 func TestSinjectorAndPackageJobUseTenantPodSizing(t *testing.T) {
 	t.Parallel()
-	r, c := newSizingReconciler(t)
+	r, c := newSizingReconciler(t, agentzv1alpha1.TenantSpec{})
 	agt := sizingAgent(agentzv1alpha1.AgentSpec{})
 	if err := r.reconcileSinjectorDeployment(t.Context(), agt); err != nil {
 		t.Fatal(err)
@@ -106,56 +136,53 @@ func TestSinjectorAndPackageJobUseTenantPodSizing(t *testing.T) {
 	})
 }
 
-func TestAgentPodContainersFitPodResources(t *testing.T) {
+func podResources(cpu, request, limit string) *corev1.ResourceRequirements {
+	return &corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(request)},
+		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(limit)},
+	}
+}
+
+func reconcileAgentPod(t *testing.T, r *Reconciler, c client.Client, agt *agentzv1alpha1.Agent) corev1.PodSpec {
+	t.Helper()
+	if err := r.reconcileDeployment(t.Context(), agt, "hash", sandboxConfig{Packages: []string{"git"}}, true); err != nil {
+		t.Fatal(err)
+	}
+	deployment := &appsv1.Deployment{}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(agt), deployment); err != nil {
+		t.Fatal(err)
+	}
+	return deployment.Spec.Template.Spec
+}
+
+func TestAgentPodResourcesFollowTier(t *testing.T) {
 	t.Parallel()
+	custom := tierSpec(50, "200m", "2Gi", "8Gi")
 	cases := map[string]struct {
-		agent      corev1.ResourceRequirements
+		tenant     agentzv1alpha1.TenantSpec
+		override   corev1.ResourceRequirements
 		pod        *corev1.ResourceRequirements
 		browserMax string
 	}{
-		"best effort": {browserMax: "1Gi"},
-		"guaranteed": {
-			agent: corev1.ResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("800Mi")},
-				Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("800Mi")},
-			},
-			pod: &corev1.ResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("800Mi")},
-				Limits:   corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("500m"), corev1.ResourceMemory: resource.MustParse("800Mi")},
-			},
+		"free":   {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}, pod: podResources("10m", "256Mi", "1Gi"), browserMax: "1Gi"},
+		"pro":    {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierPro}, pod: podResources("25m", "512Mi", "2Gi"), browserMax: "1Gi"},
+		"max":    {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierMax}, pod: podResources("100m", "1Gi", "4Gi"), browserMax: "1Gi"},
+		"custom": {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierCustom, TierSpec: &custom}, pod: podResources("200m", "2Gi", "8Gi"), browserMax: "1Gi"},
+		"override": {
+			tenant:     agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierMax},
+			override:   *podResources("500m", "800Mi", "800Mi"),
+			pod:        podResources("500m", "800Mi", "800Mi"),
 			browserMax: "800Mi",
-		},
-		// Without an explicit pod request, Kubernetes would schedule this
-		// Agent by its sidecars' requests alone.
-		"limit only": {
-			agent: corev1.ResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
-				Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
-			},
-			pod: &corev1.ResourceRequirements{
-				Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m"), corev1.ResourceMemory: resource.MustParse("2Gi")},
-				Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
-			},
-			browserMax: "1Gi",
 		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r, c := newSizingReconciler(t)
-			agt := sizingAgent(agentzv1alpha1.AgentSpec{
-				Resources: tc.agent,
+			r, c := newSizingReconciler(t, tc.tenant)
+			pod := reconcileAgentPod(t, r, c, sizingAgent(agentzv1alpha1.AgentSpec{
+				Resources: tc.override,
 				Browser:   agentzv1alpha1.BrowserConfig{Enabled: true},
-			})
-			envCfg := sandboxConfig{Packages: []string{"git"}}
-			if err := r.reconcileDeployment(t.Context(), agt, "hash", envCfg, true); err != nil {
-				t.Fatal(err)
-			}
-			deployment := &appsv1.Deployment{}
-			if err := c.Get(t.Context(), client.ObjectKeyFromObject(agt), deployment); err != nil {
-				t.Fatal(err)
-			}
-			pod := deployment.Spec.Template.Spec
+			}))
 			if !equality.Semantic.DeepEqual(pod.Resources, tc.pod) {
 				t.Fatalf("pod resources = %+v, want %+v", pod.Resources, tc.pod)
 			}
@@ -173,5 +200,61 @@ func TestAgentPodContainersFitPodResources(t *testing.T) {
 				"browser":               *browser,
 			})
 		})
+	}
+}
+
+func TestAgentPodFollowsTierChange(t *testing.T) {
+	t.Parallel()
+	r, c := newSizingReconciler(t, agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree})
+	agt := sizingAgent(agentzv1alpha1.AgentSpec{})
+	reconcileAgentPod(t, r, c, agt)
+
+	var tenant agentzv1alpha1.Tenant
+	if err := c.Get(t.Context(), client.ObjectKey{Name: tenantName}, &tenant); err != nil {
+		t.Fatal(err)
+	}
+	tenant.Spec.Tier = agentzv1alpha1.TierMax
+	if err := c.Update(t.Context(), &tenant); err != nil {
+		t.Fatal(err)
+	}
+	r.Config.Tiers.Max = tierSpec(25, "150m", "1536Mi", "6Gi")
+
+	pod := reconcileAgentPod(t, r, c, agt)
+	if want := podResources("150m", "1536Mi", "6Gi"); !equality.Semantic.DeepEqual(pod.Resources, want) {
+		t.Fatalf("pod resources after tier change = %+v, want %+v", pod.Resources, want)
+	}
+}
+
+func TestTenantChangeEnqueuesItsAgents(t *testing.T) {
+	t.Parallel()
+	r, c := newSizingReconciler(t, agentzv1alpha1.TenantSpec{})
+	objects := []client.Object{
+		sizingAgent(agentzv1alpha1.AgentSpec{}),
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name:   "ws-test",
+			Labels: map[string]string{agentzv1alpha1.TenantOrganizationIDLabel: tenantName},
+		}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name:   "ws-other",
+			Labels: map[string]string{agentzv1alpha1.TenantOrganizationIDLabel: "org-other"},
+		}},
+		&agentzv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "a", Namespace: "ws-test"}},
+		&agentzv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "b", Namespace: "ws-other"}},
+	}
+	for _, obj := range objects {
+		if err := c.Create(t.Context(), obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	tenant := &agentzv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: tenantName}}
+	got := r.agentsForTenant(t.Context(), tenant)
+	want := []reconcile.Request{
+		{NamespacedName: types.NamespacedName{Namespace: tenantName, Name: "agent"}},
+		{NamespacedName: types.NamespacedName{Namespace: "ws-test", Name: "a"}},
+	}
+	slices.SortFunc(got, func(a, b reconcile.Request) int { return strings.Compare(a.String(), b.String()) })
+	if !slices.Equal(got, want) {
+		t.Fatalf("agentsForTenant() = %v, want %v", got, want)
 	}
 }

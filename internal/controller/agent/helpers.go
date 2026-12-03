@@ -119,6 +119,7 @@ type RuntimeConfig struct {
 	GatewayTokenAudience             string
 	SkillStore                       skill.Config
 	TenantPods                       resources.TenantPods
+	Tiers                            resources.Tiers
 }
 
 func selectorLabels(agt *agentzv1alpha1.Agent) map[string]string {

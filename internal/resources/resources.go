@@ -14,7 +14,8 @@ See the License for the specific language governing permissions and
 limitations under the License.
 */
 
-// Package resources loads the manager's resources.yaml.
+// Package resources loads the manager's resources.yaml: the tier catalog and
+// the sizing of Tenant pods.
 package resources
 
 import (
@@ -22,12 +23,40 @@ import (
 	"os"
 
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/yaml"
+
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 // Config is the content of resources.yaml.
 type Config struct {
+	Tiers      Tiers      `json:"tiers"`
 	TenantPods TenantPods `json:"tenantPods"`
+}
+
+// Tiers is the catalog of the tiers a Tenant can name.
+type Tiers struct {
+	Free agentzv1alpha1.TierSpec `json:"free"`
+	Pro  agentzv1alpha1.TierSpec `json:"pro"`
+	Max  agentzv1alpha1.TierSpec `json:"max"`
+}
+
+// For returns the TierSpec in effect for tenant.
+func (t Tiers) For(tenant *agentzv1alpha1.Tenant) (agentzv1alpha1.TierSpec, error) {
+	spec := &t.Free
+	switch tenant.Spec.Tier {
+	case agentzv1alpha1.TierPro:
+		spec = &t.Pro
+	case agentzv1alpha1.TierMax:
+		spec = &t.Max
+	case agentzv1alpha1.TierCustom:
+		spec = tenant.Spec.TierSpec
+		if spec == nil {
+			return agentzv1alpha1.TierSpec{}, fmt.Errorf("tenant %s has the custom tier but no tierSpec", tenant.Name)
+		}
+	}
+	return *spec.DeepCopy(), nil
 }
 
 // TenantPods sizes the pods and containers a Tenant owns besides the Agent
@@ -43,8 +72,8 @@ type TenantPods struct {
 	Init            corev1.ResourceRequirements `json:"init"`
 }
 
-// Load reads resources.yaml at path, rejecting unknown fields and pods that
-// lack a memory request and limit.
+// Load reads resources.yaml at path, rejecting unknown fields, invalid tiers
+// and pods that fail ValidateRequirements.
 func Load(path string) (Config, error) {
 	raw, err := os.ReadFile(path)
 	if err != nil {
@@ -54,9 +83,14 @@ func Load(path string) (Config, error) {
 	if err := yaml.UnmarshalStrict(raw, &cfg); err != nil {
 		return Config{}, fmt.Errorf("parse resources file %s: %w", path, err)
 	}
-	pods := []struct {
-		name      string
-		resources corev1.ResourceRequirements
+	tiers := field.NewPath("tiers")
+	errs := ValidateTierSpec(cfg.Tiers.Free, tiers.Child("free"))
+	errs = append(errs, ValidateTierSpec(cfg.Tiers.Pro, tiers.Child("pro"))...)
+	errs = append(errs, ValidateTierSpec(cfg.Tiers.Max, tiers.Child("max"))...)
+	pods := field.NewPath("tenantPods")
+	for _, pod := range []struct {
+		name         string
+		requirements corev1.ResourceRequirements
 	}{
 		{"sinjector", cfg.TenantPods.Sinjector},
 		{"extauth", cfg.TenantPods.ExtAuth},
@@ -66,22 +100,54 @@ func Load(path string) (Config, error) {
 		{"filesystem", cfg.TenantPods.Filesystem},
 		{"browser", cfg.TenantPods.Browser},
 		{"init", cfg.TenantPods.Init},
+	} {
+		errs = append(errs, ValidateRequirements(pod.requirements, pods.Child(pod.name))...)
 	}
-	for _, pod := range pods {
-		request, limit := pod.resources.Requests.Memory(), pod.resources.Limits.Memory()
-		_, cpuLimit := pod.resources.Limits[corev1.ResourceCPU]
-		var problem string
-		switch {
-		case request.Sign() <= 0 || limit.Sign() <= 0:
-			problem = "needs a positive memory request and limit"
-		case request.Cmp(*limit) > 0:
-			problem = "memory request exceeds its limit"
-		case cpuLimit:
-			problem = "must not set a CPU limit"
-		default:
-			continue
-		}
-		return Config{}, fmt.Errorf("resources file %s: tenantPods.%s %s", path, pod.name, problem)
+	if len(errs) > 0 {
+		return Config{}, fmt.Errorf("resources file %s: %w", path, errs.ToAggregate())
 	}
 	return cfg, nil
+}
+
+// ValidateTierSpec checks a catalog entry or a custom tierSpec.
+func ValidateTierSpec(spec agentzv1alpha1.TierSpec, path *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	agents := path.Child("agents")
+	if spec.Agents.Count < 1 {
+		errs = append(errs, field.Invalid(agents.Child("count"), spec.Agents.Count, "must be at least 1"))
+	}
+	request := spec.Agents.Request
+	if request.CPU.Sign() <= 0 {
+		errs = append(errs, field.Invalid(agents.Child("request", "cpu"), request.CPU.String(), "must be positive"))
+	}
+	if request.Memory.Sign() <= 0 {
+		errs = append(errs, field.Invalid(agents.Child("request", "memory"), request.Memory.String(), "must be positive"))
+	}
+	if limit := spec.Agents.Limit.Memory; limit.Cmp(request.Memory) < 0 || limit.Sign() <= 0 {
+		errs = append(errs, field.Invalid(agents.Child("limit", "memory"), limit.String(), "must be positive and at least the memory request"))
+	}
+	if spec.Agents.IdleTimeout.Duration < 0 {
+		errs = append(errs, field.Invalid(agents.Child("idleTimeout"), spec.Agents.IdleTimeout.Duration.String(), "must not be negative"))
+	}
+	return errs
+}
+
+// ValidateRequirements requires a positive memory request within a memory
+// limit and rejects CPU limits, so the pod is never BestEffort and never
+// CPU-throttled.
+func ValidateRequirements(requirements corev1.ResourceRequirements, path *field.Path) field.ErrorList {
+	var errs field.ErrorList
+	request, limit := requirements.Requests.Memory(), requirements.Limits.Memory()
+	if request.Sign() <= 0 {
+		errs = append(errs, field.Required(path.Child("requests").Key(string(corev1.ResourceMemory)), "must be positive"))
+	}
+	if limit.Sign() <= 0 {
+		errs = append(errs, field.Required(path.Child("limits").Key(string(corev1.ResourceMemory)), "must be positive"))
+	} else if request.Cmp(*limit) > 0 {
+		errs = append(errs, field.Invalid(path.Child("requests").Key(string(corev1.ResourceMemory)), request.String(), "must not exceed the memory limit"))
+	}
+	if _, ok := requirements.Limits[corev1.ResourceCPU]; ok {
+		errs = append(errs, field.Forbidden(path.Child("limits").Key(string(corev1.ResourceCPU)), "CPU limits are not allowed"))
+	}
+	return errs
 }

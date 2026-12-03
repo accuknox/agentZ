@@ -27,6 +27,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -34,6 +35,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/accuknox/agentz/internal/scope"
 	"github.com/accuknox/agentz/internal/skill"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -153,13 +155,25 @@ func (r *Reconciler) reconcileImmutableSkillsBucketSecret(ctx context.Context, a
 }
 
 func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, hash string, envCfg sandboxConfig, mountConfig bool) error {
-	desired := r.buildDeployment(agt, hash, envCfg, mountConfig)
+	tenantName, err := scope.Namespace(ctx, r.Client, agt.Namespace, agentzv1alpha1.ResourceScopeOrganisation)
+	if err != nil {
+		return fmt.Errorf("resolve Agent Tenant: %w", err)
+	}
+	var tenant agentzv1alpha1.Tenant
+	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &tenant); err != nil {
+		return fmt.Errorf("get Tenant: %w", err)
+	}
+	tier, err := r.Config.Tiers.For(&tenant)
+	if err != nil {
+		return err
+	}
+	desired := r.buildDeployment(agt, tier, hash, envCfg, mountConfig)
 	if err := ctrl.SetControllerReference(agt, desired, r.Scheme); err != nil {
 		return fmt.Errorf("set controller reference: %w", err)
 	}
 
 	current := &appsv1.Deployment{}
-	err := r.Get(ctx, client.ObjectKeyFromObject(desired), current)
+	err = r.Get(ctx, client.ObjectKeyFromObject(desired), current)
 	if err != nil {
 		if apierr.IsNotFound(err) {
 			err = r.Create(ctx, desired)
@@ -243,7 +257,7 @@ func (r *Reconciler) buildService(agt *agentzv1alpha1.Agent) *corev1.Service {
 	return service
 }
 
-func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, envCfg sandboxConfig, mountConfig bool) *appsv1.Deployment {
+func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, hash string, envCfg sandboxConfig, mountConfig bool) *appsv1.Deployment {
 	image := agt.Spec.Image
 	if image == "" {
 		image = r.Config.AgentDefaultImage
@@ -494,27 +508,28 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 		)
 	}
 
-	containerResources := agt.Spec.Resources.DeepCopy()
 	podResources := &corev1.ResourceRequirements{
-		Limits:   corev1.ResourceList{},
-		Requests: corev1.ResourceList{},
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    tier.Agents.Request.CPU,
+			corev1.ResourceMemory: tier.Agents.Request.Memory,
+		},
+		Limits: corev1.ResourceList{corev1.ResourceMemory: tier.Agents.Limit.Memory},
 	}
-	names := []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory}
-	for _, name := range names {
-		if quantity, ok := containerResources.Limits[name]; ok {
-			// Once sidecars set requests, the API server defaults a missing
-			// pod request to their sum instead of to this limit.
-			podResources.Limits[name] = quantity
-			podResources.Requests[name] = quantity
-			delete(containerResources.Limits, name)
+	containerResources := agt.Spec.Resources.DeepCopy()
+	// An admin override replaces the tier verbatim. The webhook guarantees it
+	// has a memory request and limit.
+	if !apiequality.Semantic.DeepEqual(agt.Spec.Resources, corev1.ResourceRequirements{}) {
+		podResources = &corev1.ResourceRequirements{Requests: corev1.ResourceList{}, Limits: corev1.ResourceList{}}
+		for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+			if quantity, ok := containerResources.Requests[name]; ok {
+				podResources.Requests[name] = quantity
+				delete(containerResources.Requests, name)
+			}
+			if quantity, ok := containerResources.Limits[name]; ok {
+				podResources.Limits[name] = quantity
+				delete(containerResources.Limits, name)
+			}
 		}
-		if quantity, ok := containerResources.Requests[name]; ok {
-			podResources.Requests[name] = quantity
-			delete(containerResources.Requests, name)
-		}
-	}
-	if len(podResources.Limits) == 0 && len(podResources.Requests) == 0 {
-		podResources = nil
 	}
 
 	deployment := &appsv1.Deployment{
@@ -634,14 +649,12 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 	if agt.Spec.Browser.Enabled {
 		r.addBrowser(agt, pod)
 	}
-	if podResources != nil {
-		// Kubernetes rejects container limits above the pod limit.
-		for i := range pod.Containers {
-			limits := pod.Containers[i].Resources.Limits
-			for name, podLimit := range podResources.Limits {
-				if limit, ok := limits[name]; ok && limit.Cmp(podLimit) > 0 {
-					limits[name] = podLimit
-				}
+	// Kubernetes rejects container limits above the pod limit.
+	for i := range pod.Containers {
+		limits := pod.Containers[i].Resources.Limits
+		for name, podLimit := range podResources.Limits {
+			if limit, ok := limits[name]; ok && limit.Cmp(podLimit) > 0 {
+				limits[name] = podLimit
 			}
 		}
 	}

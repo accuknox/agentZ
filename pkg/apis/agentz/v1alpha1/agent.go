@@ -45,6 +45,9 @@ const (
 	AgentNameMCPConnection = "mcp-connection"
 	// AgentPackageJobLabel selects package preparation Jobs and their Pods.
 	AgentPackageJobLabel = "agentz.accuknox.com/agent-package-job"
+	// AgentQuotaExceededCause marks an Agent create denied because its Tenant
+	// already has as many Agents as its tier allows.
+	AgentQuotaExceededCause metav1.CauseType = "AgentQuotaExceeded"
 
 	// ReasonConfigInvalid indicates the Agent spec cannot produce a runtime.
 	ReasonConfigInvalid = "ConfigInvalid"

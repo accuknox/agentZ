@@ -5,11 +5,22 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+	"time"
 
 	"k8s.io/apimachinery/pkg/api/resource"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 const valid = `
+tiers:
+  free:
+    agents: {count: 2, request: {cpu: 10m, memory: 256Mi}, limit: {memory: 1Gi}, priorityClassName: agentz-agent-free, idleTimeout: 30m}
+  pro:
+    agents: {count: 10, request: {cpu: 25m, memory: 512Mi}, limit: {memory: 2Gi}, priorityClassName: agentz-agent-paid, idleTimeout: 2h}
+  max:
+    agents: {count: 25, request: {cpu: 100m, memory: 1Gi}, limit: {memory: 4Gi}, priorityClassName: agentz-agent-paid}
 tenantPods:
   sinjector: {requests: {cpu: 5m, memory: 32Mi}, limits: {memory: 128Mi}}
   extauth: {requests: {cpu: 5m, memory: 32Mi}, limits: {memory: 128Mi}}
@@ -40,6 +51,12 @@ func TestLoad(t *testing.T) {
 	if !got.Equal(resource.MustParse("2Gi")) {
 		t.Fatalf("nix Job memory limit = %s, want 2Gi", got)
 	}
+	if got := cfg.Tiers.Pro.Agents.IdleTimeout.Duration; got != 2*time.Hour {
+		t.Fatalf("pro idle timeout = %s, want 2h", got)
+	}
+	if got := cfg.Tiers.Max.Agents.IdleTimeout.Duration; got != 0 {
+		t.Fatalf("max idle timeout = %s, want always on", got)
+	}
 }
 
 func TestLoadRejects(t *testing.T) {
@@ -55,19 +72,35 @@ func TestLoadRejects(t *testing.T) {
 		},
 		"missing pod": {
 			content: strings.Replace(valid, "  init:", "  #init:", 1),
-			want:    "tenantPods.init needs a positive memory request and limit",
+			want:    "tenantPods.init.requests[memory]: Required value",
 		},
 		"request above limit": {
 			content: strings.Replace(valid, "memory: 256Mi}, limits: {memory: 2Gi", "memory: 4Gi}, limits: {memory: 2Gi", 1),
-			want:    "tenantPods.nixJob memory request exceeds its limit",
+			want:    "tenantPods.nixJob.requests[memory]: Invalid value: \"4Gi\": must not exceed the memory limit",
 		},
 		"CPU limit": {
 			content: strings.Replace(valid, "limits: {memory: 1Gi}", "limits: {cpu: 1, memory: 1Gi}", 1),
-			want:    "tenantPods.browser must not set a CPU limit",
+			want:    "tenantPods.browser.limits[cpu]: Forbidden",
+		},
+		"missing tier": {
+			content: strings.Replace(valid, "  max:\n", "  max: {}\n  #", 1),
+			want:    "tiers.max.agents.count: Invalid value: 0: must be at least 1",
+		},
+		"tier without CPU request": {
+			content: strings.Replace(valid, "request: {cpu: 25m, memory: 512Mi}", "request: {memory: 512Mi}", 1),
+			want:    "tiers.pro.agents.request.cpu: Invalid value",
+		},
+		"tier limit below request": {
+			content: strings.Replace(valid, "limit: {memory: 1Gi}, priorityClassName: agentz-agent-free", "limit: {memory: 128Mi}, priorityClassName: agentz-agent-free", 1),
+			want:    "tiers.free.agents.limit.memory: Invalid value",
+		},
+		"tier CPU limit": {
+			content: strings.Replace(valid, "limit: {memory: 4Gi}", "limit: {cpu: 1, memory: 4Gi}", 1),
+			want:    `unknown field "cpu"`,
 		},
 		"empty": {
 			content: "",
-			want:    "tenantPods.sinjector needs a positive memory request and limit",
+			want:    "tenantPods.sinjector.requests[memory]: Required value",
 		},
 	}
 	for name, tc := range cases {
@@ -81,5 +114,41 @@ func TestLoadRejects(t *testing.T) {
 	}
 	if _, err := Load(filepath.Join(t.TempDir(), "missing.yaml")); err == nil {
 		t.Fatal("Load() accepted a missing file")
+	}
+}
+
+func TestTiersFor(t *testing.T) {
+	t.Parallel()
+	tier := func(count int32) agentzv1alpha1.TierSpec {
+		return agentzv1alpha1.TierSpec{Agents: agentzv1alpha1.AgentTier{Count: count}}
+	}
+	tiers := Tiers{Free: tier(2), Pro: tier(10), Max: tier(25)}
+	custom := tier(50)
+	cases := map[agentzv1alpha1.Tier]struct {
+		tierSpec *agentzv1alpha1.TierSpec
+		want     int32
+	}{
+		"":                        {want: 2},
+		agentzv1alpha1.TierFree:   {want: 2},
+		agentzv1alpha1.TierPro:    {want: 10},
+		agentzv1alpha1.TierMax:    {want: 25},
+		agentzv1alpha1.TierCustom: {tierSpec: &custom, want: 50},
+	}
+	for name, tc := range cases {
+		tenant := &agentzv1alpha1.Tenant{
+			ObjectMeta: metav1.ObjectMeta{Name: "org-a"},
+			Spec:       agentzv1alpha1.TenantSpec{Tier: name, TierSpec: tc.tierSpec},
+		}
+		got, err := tiers.For(tenant)
+		if err != nil {
+			t.Fatalf("For(%q): %v", name, err)
+		}
+		if got.Agents.Count != tc.want {
+			t.Errorf("For(%q) count = %d, want %d", name, got.Agents.Count, tc.want)
+		}
+	}
+	customWithoutSpec := &agentzv1alpha1.Tenant{Spec: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierCustom}}
+	if _, err := tiers.For(customWithoutSpec); err == nil {
+		t.Fatal("For() resolved a custom tier without a tierSpec")
 	}
 }

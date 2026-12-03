@@ -145,12 +145,6 @@ var (
 	skillsS3Region                                string
 	skillsS3Bucket                                string
 	tenantSinjectorClusterIssuerName              string
-	tenantAgentQuotaCount                         int32
-	tenantAgentQuotaCPU                           string
-	tenantAgentQuotaMemory                        string
-	tenantAgentDefaultCPU                         string
-	tenantAgentDefaultMemory                      string
-	tenantAgentDefaultQoS                         string
 	tenantDashboardQuotaDashboardsPerAgent        int32
 	tenantDashboardQuotaWidgetsPerDashboard       int32
 	tenantDashboardQuotaRequestBytes              string
@@ -362,7 +356,7 @@ var managerCmd = &cli.Command{
 		},
 		&cli.StringFlag{
 			Name:        "resources-file",
-			Usage:       "Path to resources.yaml sizing Tenant pods",
+			Usage:       "Path to resources.yaml holding the tier catalog and Tenant pod sizing",
 			Required:    true,
 			Destination: &resourcesFile,
 		},
@@ -701,42 +695,6 @@ var managerCmd = &cli.Command{
 			Config: cli.StringConfig{
 				TrimSpace: true,
 			},
-		},
-		&cli.Int32Flag{
-			Name:        "tenant-agent-quota-count",
-			Usage:       "Default maximum Agent count for new Tenants",
-			Value:       2,
-			Destination: &tenantAgentQuotaCount,
-		},
-		&cli.StringFlag{
-			Name:        "tenant-agent-quota-cpu",
-			Usage:       "Default aggregate Agent CPU quota for new Tenants",
-			Value:       "1",
-			Destination: &tenantAgentQuotaCPU,
-		},
-		&cli.StringFlag{
-			Name:        "tenant-agent-quota-memory",
-			Usage:       "Default aggregate Agent memory quota for new Tenants",
-			Value:       "1600Mi",
-			Destination: &tenantAgentQuotaMemory,
-		},
-		&cli.StringFlag{
-			Name:        "tenant-agent-default-cpu",
-			Usage:       "CPU copied to new Agents that omit resources",
-			Value:       "500m",
-			Destination: &tenantAgentDefaultCPU,
-		},
-		&cli.StringFlag{
-			Name:        "tenant-agent-default-memory",
-			Usage:       "Memory copied to new Agents that omit resources",
-			Value:       "800Mi",
-			Destination: &tenantAgentDefaultMemory,
-		},
-		&cli.StringFlag{
-			Name:        "tenant-agent-default-qos",
-			Usage:       "Resource shape copied to new Agents: guaranteed, burstable, or bestEffort",
-			Value:       "guaranteed",
-			Destination: &tenantAgentDefaultQoS,
 		},
 		&cli.Int32Flag{
 			Name:        "tenant-dashboard-quota-dashboards-per-agent",
@@ -1124,22 +1082,6 @@ var managerCmd = &cli.Command{
 		if err != nil {
 			return fmt.Errorf("parse nix store size: %w", err)
 		}
-		quotaCPU, err := resource.ParseQuantity(tenantAgentQuotaCPU)
-		if err != nil {
-			return fmt.Errorf("parse Tenant Agent CPU quota: %w", err)
-		}
-		quotaMemory, err := resource.ParseQuantity(tenantAgentQuotaMemory)
-		if err != nil {
-			return fmt.Errorf("parse Tenant Agent memory quota: %w", err)
-		}
-		defaultCPU, err := resource.ParseQuantity(tenantAgentDefaultCPU)
-		if err != nil {
-			return fmt.Errorf("parse Tenant Agent default CPU: %w", err)
-		}
-		defaultMemory, err := resource.ParseQuantity(tenantAgentDefaultMemory)
-		if err != nil {
-			return fmt.Errorf("parse Tenant Agent default memory: %w", err)
-		}
 		dashboardRequestBytes, err := resource.ParseQuantity(tenantDashboardQuotaRequestBytes)
 		if err != nil {
 			return fmt.Errorf("parse Tenant dashboard request bytes: %w", err)
@@ -1155,31 +1097,6 @@ var managerCmd = &cli.Command{
 		dashboardResponseBytes, err := resource.ParseQuantity(tenantDashboardQuotaResponseBytes)
 		if err != nil {
 			return fmt.Errorf("parse Tenant dashboard response bytes: %w", err)
-		}
-		var defaultQoS corev1.PodQOSClass
-		switch tenantAgentDefaultQoS {
-		case "guaranteed":
-			defaultQoS = corev1.PodQOSGuaranteed
-		case "burstable":
-			defaultQoS = corev1.PodQOSBurstable
-		case "bestEffort":
-			defaultQoS = corev1.PodQOSBestEffort
-		default:
-			return fmt.Errorf("invalid Tenant Agent default QoS %q", tenantAgentDefaultQoS)
-		}
-		defQuota := agentzv1alpha1.AgentQuota{
-			Count: tenantAgentQuotaCount,
-			Resources: agentzv1alpha1.ComputeResources{
-				CPU:    quotaCPU,
-				Memory: quotaMemory,
-			},
-			Defaults: agentzv1alpha1.AgentDefaults{
-				Resources: agentzv1alpha1.ComputeResources{
-					CPU:    defaultCPU,
-					Memory: defaultMemory,
-				},
-				QoSClass: defaultQoS,
-			},
 		}
 		defDashboardQuota := agentzv1alpha1.DashboardQuota{
 			DashboardsPerAgent:  tenantDashboardQuotaDashboardsPerAgent,
@@ -1202,20 +1119,6 @@ var managerCmd = &cli.Command{
 				PointsPerSeries:          tenantDashboardQuotaPointsPerSeries,
 				Timeout:                  metav1.Duration{Duration: tenantDashboardQuotaTimeout},
 			},
-		}
-		if defQuota.Count < 1 {
-			return fmt.Errorf("tenant Agent quota count must be at least 1")
-		}
-		if defQuota.Resources.CPU.Sign() <= 0 || defQuota.Resources.Memory.Sign() <= 0 {
-			return fmt.Errorf("tenant Agent CPU and memory quotas must be positive")
-		}
-		if defQuota.Defaults.Resources.CPU.Sign() <= 0 || defQuota.Defaults.Resources.Memory.Sign() <= 0 {
-			return fmt.Errorf("tenant Agent default CPU and memory must be positive")
-		}
-		defaults := defQuota.Defaults.Resources
-		quota := defQuota.Resources
-		if defaults.CPU.Cmp(quota.CPU) > 0 || defaults.Memory.Cmp(quota.Memory) > 0 {
-			return fmt.Errorf("tenant Agent defaults must not exceed aggregate quota")
 		}
 		invalidCounts := defDashboardQuota.DashboardsPerAgent < 1 || defDashboardQuota.WidgetsPerDashboard < 1 ||
 			defDashboardQuota.Publish.RecordsPerRequest < 1 ||
@@ -1275,6 +1178,7 @@ var managerCmd = &cli.Command{
 			SinjectorCAKeyPath:               sinjectorCAKeyPath,
 			AgentCABundlePath:                agentCABundlePath,
 			TenantPods:                       resourcesConfig.TenantPods,
+			Tiers:                            resourcesConfig.Tiers,
 		}
 
 		baoAddr := strings.TrimSpace(managerOpenBaoAddr)
@@ -1387,6 +1291,7 @@ var managerCmd = &cli.Command{
 				mgr,
 				agentwebhook.WebhookConfig{
 					AgentDefaultImage: agentImage,
+					Tiers:             resourcesConfig.Tiers,
 				},
 			)
 			if err != nil {
@@ -1466,7 +1371,6 @@ var managerCmd = &cli.Command{
 			err := tenantwebhook.RegisterWithManager(
 				mgr,
 				tenantwebhook.WebhookConfig{
-					AgentQuota:     defQuota,
 					DashboardQuota: defDashboardQuota,
 				},
 			)
@@ -1594,8 +1498,8 @@ var managerCmd = &cli.Command{
 			ManagerServiceAccountNamespace: managerServiceAccountNamespace,
 			GatewayServiceAccountName:      gatewayServiceAccountName,
 			GatewayServiceAccountNamespace: gatewayServiceAccountNamespace,
-			DefaultAgentQuota:              defQuota,
 			DefaultDashboardQuota:          defDashboardQuota,
+			Tiers:                          resourcesConfig.Tiers,
 		}
 		if err := tenantReconciler.SetupWithManager(mgr); err != nil {
 			setupLog.ErrorContext(ctx,

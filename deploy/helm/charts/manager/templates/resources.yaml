@@ -8,5 +8,5 @@ metadata:
     {{- include "manager.labels" . | nindent 4 }}
 data:
   resources.yaml: |
-    {{- dict "tenantPods" .Values.config.tenantPods | toYaml | nindent 4 }}
+    {{- dict "tiers" .Values.config.tiers "tenantPods" .Values.config.tenantPods | toYaml | nindent 4 }}
 {{- end }}

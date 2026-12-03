@@ -24,7 +24,6 @@ import (
 	"k8s.io/client-go/util/retry"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/accuknox/agentz/internal/agentquota"
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
@@ -437,30 +436,6 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	agt := s.agentFromCreateRequest(req, ns, access.owner, name)
-	tenant, err := tenantObject(r.Context())
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	if tenant.Spec.AgentQuota != nil {
-		agt.Spec.Resources = agentquota.Resources(tenant.Spec.AgentQuota.Defaults)
-		agents, err := agentquota.Agents(r.Context(), s.k8sClient, tenant.Name)
-		if err != nil {
-			apiutil.WriteInternalError(w, r, fmt.Errorf("measure Agent quota: %w", err))
-			return
-		}
-		exceeded := agentquota.Measure(agents).Add(agt.Spec.Resources).Exceeded(*tenant.Spec.AgentQuota)
-		if exceeded.Count || exceeded.CPU || exceeded.Memory {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"quota_exceeded",
-				"Tenant Agent quota exceeded",
-				errors.New("agent allocation exceeds tenant quota"),
-			))
-			return
-		}
-	}
-
 	row, err := q.GatewayCreateAgent(
 		r.Context(),
 		gatewaydb.GatewayCreateAgentParams{

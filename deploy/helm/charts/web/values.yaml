@@ -65,6 +65,8 @@ service:
   port: 3000
 
 env:
+  # global.secretName must contain AGENTZ_API_KEY_PEPPER, shared with the
+  # gateway chart so both sides derive identical API key digests.
   # Required public Better Auth issuer URL.
   betterAuthURL: ""
   # Required public gateway base URL used by browser clients.

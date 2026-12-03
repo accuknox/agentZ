@@ -82,6 +82,11 @@ spec:
                 secretKeyRef:
                   name: {{ $secretName }}
                   key: MCP_OAUTH_COOKIE_SECRET
+            - name: AGENTZ_API_KEY_PEPPER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: AGENTZ_API_KEY_PEPPER
             - name: ENABLE_EMAIL_PASSWORD_AUTH
               value: {{ .Values.env.enableEmailPasswordAuth | quote }}
             - name: ENABLE_ENTERPRISE_UPGRADE

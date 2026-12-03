@@ -2,10 +2,12 @@ package gateway
 
 import (
 	"context"
+	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log/slog"
 	"net/http"
 	"strings"
 	"time"
@@ -134,19 +136,61 @@ func (s *Service) resolveWebhookAPIKeyAuth(r *http.Request) (requestAuth, error)
 	}, nil
 }
 
-func (s *Service) getAPIKeyByHash(ctx context.Context, rawKey string, configID string) (gatewaydb.GatewayGetAPIKeyByHashRow, error) {
+// hashAPIKey derives the stored credential digest. The pepper keeps the
+// digest useless to an attacker who only obtains the apikeys table, since
+// HMAC cannot be reversed or brute-forced without it.
+func hashAPIKey(pepper string, rawKey string) string {
+	mac := hmac.New(sha256.New, []byte(pepper))
+	mac.Write([]byte(rawKey))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// legacyAPIKeyHash reproduces the pre-pepper digest so keys created before
+// the migration still authenticate once, then upgrade on first use.
+func legacyAPIKeyHash(rawKey string) string {
 	sum := sha256.Sum256([]byte(rawKey))
-	return s.queries.GatewayGetAPIKeyByHash(
-		ctx,
-		gatewaydb.GatewayGetAPIKeyByHashParams{
-			Key:      base64.RawURLEncoding.EncodeToString(sum[:]),
-			ConfigID: configID,
-			NowAt: pgtype.Timestamp{
-				Time:  time.Now().UTC(),
-				Valid: true,
-			},
-		},
-	)
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+type apiKeyStore interface {
+	GatewayGetAPIKeyByHash(ctx context.Context, arg gatewaydb.GatewayGetAPIKeyByHashParams) (gatewaydb.GatewayGetAPIKeyByHashRow, error)
+	GatewayRehashAPIKey(ctx context.Context, arg gatewaydb.GatewayRehashAPIKeyParams) error
+}
+
+func lookupAPIKeyByHash(ctx context.Context, store apiKeyStore, pepper string, rawKey string, configID string) (gatewaydb.GatewayGetAPIKeyByHashRow, error) {
+	now := pgtype.Timestamp{Time: time.Now().UTC(), Valid: true}
+	key, err := store.GatewayGetAPIKeyByHash(ctx, gatewaydb.GatewayGetAPIKeyByHashParams{
+		Key:      hashAPIKey(pepper, rawKey),
+		ConfigID: configID,
+		NowAt:    now,
+	})
+	if err == nil {
+		return key, nil
+	}
+	if !errors.Is(err, pgx.ErrNoRows) {
+		return gatewaydb.GatewayGetAPIKeyByHashRow{}, err
+	}
+
+	key, err = store.GatewayGetAPIKeyByHash(ctx, gatewaydb.GatewayGetAPIKeyByHashParams{
+		Key:      legacyAPIKeyHash(rawKey),
+		ConfigID: configID,
+		NowAt:    now,
+	})
+	if err != nil {
+		return gatewaydb.GatewayGetAPIKeyByHashRow{}, err
+	}
+	if rehashErr := store.GatewayRehashAPIKey(ctx, gatewaydb.GatewayRehashAPIKeyParams{
+		Key:       hashAPIKey(pepper, rawKey),
+		ID:        key.ID,
+		UpdatedAt: pgtype.Timestamp{Time: time.Now().UTC(), Valid: true},
+	}); rehashErr != nil {
+		slog.WarnContext(ctx, "rehash legacy api key failed", "error", rehashErr, "key_id", key.ID)
+	}
+	return key, nil
+}
+
+func (s *Service) getAPIKeyByHash(ctx context.Context, rawKey string, configID string) (gatewaydb.GatewayGetAPIKeyByHashRow, error) {
+	return lookupAPIKeyByHash(ctx, s.queries, s.cfg.APIKeyPepper, rawKey, configID)
 }
 
 type apiKeyScope struct {

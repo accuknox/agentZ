@@ -8376,6 +8376,24 @@ func (q *Queries) GatewayRegisterCopilotStudioAgent(ctx context.Context, arg Gat
 	return i, err
 }
 
+const gatewayRehashAPIKey = `-- name: GatewayRehashAPIKey :exec
+UPDATE apikeys
+SET key = $1,
+  updated_at = $2
+WHERE id = $3
+`
+
+type GatewayRehashAPIKeyParams struct {
+	Key       string           `json:"key"`
+	UpdatedAt pgtype.Timestamp `json:"updated_at"`
+	ID        string           `json:"id"`
+}
+
+func (q *Queries) GatewayRehashAPIKey(ctx context.Context, arg GatewayRehashAPIKeyParams) error {
+	_, err := q.db.Exec(ctx, gatewayRehashAPIKey, arg.Key, arg.UpdatedAt, arg.ID)
+	return err
+}
+
 const gatewayRenameCodingProject = `-- name: GatewayRenameCodingProject :execrows
 UPDATE coding_projects SET name = $1
 WHERE id = $2 AND workspace_id = $3 AND owner_id = $4

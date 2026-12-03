@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	agentgatewayclientset "github.com/agentgateway/agentgateway/controller/pkg/client/clientset/versioned"
@@ -33,10 +34,12 @@ import (
 	slimv1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
 	ciliumlabels "github.com/cilium/cilium/pkg/labels"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -49,6 +52,7 @@ import (
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/accuknox/agentz/internal/authorization"
+	"github.com/accuknox/agentz/internal/environment"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/networkpolicy"
@@ -65,6 +69,7 @@ type Reconciler struct {
 	TraceBackend           TraceBackend
 	InferenceMaxBufferSize *agentgatewayv1alpha1.ByteSize
 	GuardrailStoreName     string
+	Environments           *environment.Environments
 }
 
 const (
@@ -87,6 +92,10 @@ const (
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways;httproutes;referencegrants,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=agentgateway.dev,resources=agentgatewaybackends;agentgatewayparameters;agentgatewaypolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups="",resources=pods;nodes,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 
 // Reconcile prevents unsafe deletion and manages namespace MCP runtime.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -140,7 +149,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	inferenceReady, err := r.reconcileInference(ctx, sandbox)
 	if err != nil {
-		return ctrl.Result{}, errors.Join(err, r.updateStatus(ctx, sandbox, false))
+		return ctrl.Result{}, errors.Join(err, r.updateStatus(ctx, sandbox, false, nil))
 	}
 
 	packages := DefaultPackagesForWebhook(sandbox.Spec.Packages)
@@ -163,26 +172,30 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.reconcileGateway(ctx, sandbox.Namespace); err != nil {
 			return ctrl.Result{}, err
 		}
-		if err := r.updateStatus(ctx, sandbox, inferenceReady); err != nil {
+	} else {
+		if err := r.reconcileGateway(ctx, sandbox.Namespace); err != nil {
 			return ctrl.Result{}, err
 		}
-		return ctrl.Result{}, nil
+		if err := r.reconcileBackend(ctx, sandbox, conns); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.reconcileRoute(ctx, sandbox); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
-	if err := r.reconcileGateway(ctx, sandbox.Namespace); err != nil {
+	env, err := r.Environments.Ensure(ctx, packages)
+	if err != nil {
+		return ctrl.Result{}, errors.Join(fmt.Errorf("ensure environment: %w", err), r.updateStatus(ctx, sandbox, inferenceReady, nil))
+	}
+	if err := r.updateStatus(ctx, sandbox, inferenceReady, &env); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.reconcileBackend(ctx, sandbox, conns); err != nil {
-		return ctrl.Result{}, err
+	if env.Image == "" && env.Failure == "" {
+		// A finished build starts queued ones only when one of its own
+		// Sandboxes reconciles, so queued Sandboxes poll.
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
 	}
-	if err := r.reconcileRoute(ctx, sandbox); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if err := r.updateStatus(ctx, sandbox, inferenceReady); err != nil {
-		return ctrl.Result{}, err
-	}
-
 	return ctrl.Result{}, nil
 }
 
@@ -244,8 +257,9 @@ func (r *Reconciler) referencingAgents(ctx context.Context, sandbox *agentzv1alp
 	return matched, nil
 }
 
-// updateStatus computes spec-derived counters and persists them to status.
-func (r *Reconciler) updateStatus(ctx context.Context, sandbox *agentzv1alpha1.Sandbox, inferenceReady bool) error {
+// updateStatus computes spec-derived counters and persists them to status
+// with env, when known.
+func (r *Reconciler) updateStatus(ctx context.Context, sandbox *agentzv1alpha1.Sandbox, inferenceReady bool, env *environment.Environment) error {
 	return retry.RetryOnConflict(
 		retry.DefaultRetry,
 		func() error {
@@ -260,6 +274,26 @@ func (r *Reconciler) updateStatus(ctx context.Context, sandbox *agentzv1alpha1.S
 			status.MCPRefCount = len(current.Spec.MCPConnectionRefs)
 			status.ModelCount = len(current.Spec.Inference.Models)
 			status.InferenceReady = inferenceReady
+			if env != nil {
+				status.Environment = agentzv1alpha1.SandboxEnvironment{Hash: env.Hash, Image: env.Image}
+				condition := metav1.Condition{
+					Type:               agentzv1alpha1.SandboxConditionEnvironmentReady,
+					Status:             metav1.ConditionFalse,
+					ObservedGeneration: sandbox.Generation,
+					Reason:             agentzv1alpha1.SandboxReasonEnvironmentBuilding,
+					Message:            "The environment build is queued or running.",
+				}
+				switch {
+				case env.Image != "":
+					condition.Status = metav1.ConditionTrue
+					condition.Reason = agentzv1alpha1.SandboxReasonEnvironmentBuilt
+					condition.Message = "The environment is built."
+				case env.Failure != "":
+					condition.Reason = agentzv1alpha1.SandboxReasonEnvironmentBuildFailed
+					condition.Message = env.Failure
+				}
+				apimeta.SetStatusCondition(&status.Conditions, condition)
+			}
 			if reflect.DeepEqual(current.Status, *status) {
 				return nil
 			}
@@ -290,8 +324,28 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			&agentgatewayv1alpha1.AgentgatewayPolicy{},
 			handler.EnqueueRequestsFromMapFunc(r.sandboxesForInferencePolicy),
 		).
+		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForEnvironmentBuild)).
 		Named("sandbox").
 		Complete(r)
+}
+
+func (r *Reconciler) sandboxesForEnvironmentBuild(ctx context.Context, obj client.Object) []reconcile.Request {
+	hash := obj.GetLabels()[environment.HashLabel]
+	if hash == "" {
+		return nil
+	}
+	sandboxes := &agentzv1alpha1.SandboxList{}
+	if err := r.List(ctx, sandboxes); err != nil {
+		slog.ErrorContext(ctx, "list sandboxes for environment build", slog.Any("err", err))
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range sandboxes.Items {
+		if sandboxes.Items[i].Status.Environment.Hash == hash {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&sandboxes.Items[i])})
+		}
+	}
+	return requests
 }
 
 func (r *Reconciler) sandboxesForInferenceGateway(ctx context.Context, obj client.Object) []reconcile.Request {

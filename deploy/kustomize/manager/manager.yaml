@@ -81,6 +81,9 @@ spec:
         - --nix-store-size=5Gi
         - --nix-store-access-mode=ReadWriteOnce
         - --nix-cache-endpoint=https://cache.nixos.org
+        - --environment-repository=registry.example.com/agentz/environments
+        - --environment-builder-image=public.ecr.aws/k9v9d5v2/agentz/builder:latest
+        - --environment-builder-service-account=agentz-environment-builder
         - --skills-s3-endpoint=http://rustfs.rustfs.svc.cluster.local:9000
         - --skills-s3-region=us-east-1
         - --skills-s3-bucket=agentz

@@ -101,6 +101,29 @@ browser:
     # imagePullPolicy applies to the installer and defaults to image.pullPolicy.
     imagePullPolicy: ""
 
+environments:
+  registry:
+    # repository receives environment images, for example
+    # 123456789012.dkr.ecr.us-east-1.amazonaws.com/agentz/environments.
+    # Required. Nodes pull environments from it with their own credentials.
+    repository: ""
+    # insecure reaches the registry over plain HTTP.
+    insecure: false
+    # authSecretName names a kubernetes.io/dockerconfigjson Secret in the
+    # release namespace that can push and delete. Leave it empty on ECR to use
+    # workload identity: annotate serviceAccount and builder.serviceAccount.
+    authSecretName: ""
+  builder:
+    image:
+      repository: public.ecr.aws/k9v9d5v2/agentz/builder
+      # tag defaults to v<chart appVersion>. digest takes precedence.
+      tag: ""
+      digest: ""
+    serviceAccount:
+      # name defaults to <fullname>-builder.
+      name: ""
+      annotations: {}
+
 inference:
   externalSecrets:
     enabled: true
@@ -167,6 +190,7 @@ config:
   nixStoreAccessModes:
   - ReadWriteOnce
   nixStoreStorageClass: ""
+  # nixCacheEndpoint serves agent package jobs and environment builds.
   nixCacheEndpoint: https://cache.nixos.org
   # skillsS3Endpoint serves immutable Skill objects.
   skillsS3Endpoint: http://rustfs.rustfs.svc.cluster.local:9000

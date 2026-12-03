@@ -70,6 +70,7 @@ import (
 	workflowruncontroller "github.com/accuknox/agentz/internal/controller/workflowrun"
 	workflowschedulecontroller "github.com/accuknox/agentz/internal/controller/workflowschedule"
 	workspacecontroller "github.com/accuknox/agentz/internal/controller/workspace"
+	"github.com/accuknox/agentz/internal/environment"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
@@ -142,6 +143,11 @@ var (
 	nixStoreAccessModes                           []string
 	nixStoreStorageClass                          string
 	nixCacheEndpoint                              string
+	environmentRepository                         string
+	environmentRegistryInsecure                   bool
+	environmentRegistryAuthSecret                 string
+	environmentBuilderImage                       string
+	environmentBuilderServiceAccount              string
 	skillsS3Endpoint                              string
 	skillsS3Region                                string
 	skillsS3Bucket                                string
@@ -472,9 +478,49 @@ var managerCmd = &cli.Command{
 		},
 		&cli.StringFlag{
 			Name:        "nix-cache-endpoint",
-			Usage:       "Nix binary cache endpoint used by agent package jobs",
+			Usage:       "Nix binary cache endpoint used by agent package jobs and environment builds",
 			Value:       "https://cache.nixos.org",
 			Destination: &nixCacheEndpoint,
+			Config: cli.StringConfig{
+				TrimSpace: true,
+			},
+		},
+		&cli.StringFlag{
+			Name:        "environment-repository",
+			Usage:       "OCI repository receiving environment images",
+			Required:    true,
+			Destination: &environmentRepository,
+			Config: cli.StringConfig{
+				TrimSpace: true,
+			},
+		},
+		&cli.BoolFlag{
+			Name:        "environment-registry-insecure",
+			Usage:       "Reach the environment registry over plain HTTP",
+			Destination: &environmentRegistryInsecure,
+		},
+		&cli.StringFlag{
+			Name:        "environment-registry-auth-secret",
+			Usage:       "Docker-config Secret in the manager namespace that can push and delete environment images; empty uses ECR workload identity",
+			Destination: &environmentRegistryAuthSecret,
+			Config: cli.StringConfig{
+				TrimSpace: true,
+			},
+		},
+		&cli.StringFlag{
+			Name:        "environment-builder-image",
+			Usage:       "Container image that builds environment images",
+			Required:    true,
+			Destination: &environmentBuilderImage,
+			Config: cli.StringConfig{
+				TrimSpace: true,
+			},
+		},
+		&cli.StringFlag{
+			Name:        "environment-builder-service-account",
+			Usage:       "ServiceAccount in the manager namespace that runs environment builds",
+			Value:       "default",
+			Destination: &environmentBuilderServiceAccount,
 			Config: cli.StringConfig{
 				TrimSpace: true,
 			},
@@ -1402,6 +1448,19 @@ var managerCmd = &cli.Command{
 			os.Exit(1)
 		}
 
+		environments, err := environment.New(ctx, mgr.GetClient(), mgr.GetAPIReader(), environment.Config{
+			Namespace:             managerServiceAccountNamespace,
+			Repository:            environmentRepository,
+			Insecure:              environmentRegistryInsecure,
+			AuthSecret:            environmentRegistryAuthSecret,
+			BuilderImage:          environmentBuilderImage,
+			BuilderServiceAccount: environmentBuilderServiceAccount,
+			NixCacheEndpoint:      nixCacheEndpoint,
+			DefaultPackages:       sandboxcontroller.DefaultPackages,
+		})
+		if err != nil {
+			return err
+		}
 		sandboxReconciler := &sandboxcontroller.Reconciler{
 			Client:       mgr.GetClient(),
 			Scheme:       mgr.GetScheme(),
@@ -1411,6 +1470,7 @@ var managerCmd = &cli.Command{
 				Value: &bufferSize,
 			},
 			GuardrailStoreName: inferenceSecretStoreName,
+			Environments:       environments,
 		}
 		if err := sandboxReconciler.SetupWithManager(mgr); err != nil {
 			setupLog.ErrorContext(ctx,

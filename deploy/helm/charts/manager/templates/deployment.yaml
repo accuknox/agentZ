@@ -132,6 +132,13 @@ spec:
             - --nix-store-access-mode={{ . }}
             {{- end }}
             - --nix-cache-endpoint={{ required "manager.config.nixCacheEndpoint is required" .Values.config.nixCacheEndpoint }}
+            - --environment-repository={{ required "manager.environments.registry.repository is required" .Values.environments.registry.repository }}
+            - --environment-registry-insecure={{ .Values.environments.registry.insecure }}
+            {{- with .Values.environments.registry.authSecretName }}
+            - --environment-registry-auth-secret={{ . }}
+            {{- end }}
+            - --environment-builder-image={{ include "manager.builderImage" . }}
+            - --environment-builder-service-account={{ include "manager.builderServiceAccountName" . }}
             - --skills-s3-endpoint={{ required "manager.config.skillsS3Endpoint is required" .Values.config.skillsS3Endpoint }}
             - --skills-s3-region={{ required "manager.config.skillsS3Region is required" .Values.config.skillsS3Region }}
             - --skills-s3-bucket={{ required "manager.config.skillsS3Bucket is required" .Values.config.skillsS3Bucket }}

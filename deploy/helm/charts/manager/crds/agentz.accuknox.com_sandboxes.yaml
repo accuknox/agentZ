@@ -31,6 +31,10 @@ spec:
       jsonPath: .status.modelCount
       name: Models
       type: integer
+    - description: Environment build state
+      jsonPath: .status.conditions[?(@.type=="EnvironmentReady")].reason
+      name: Environment
+      type: string
     - description: Age of the Sandbox
       jsonPath: .metadata.creationTimestamp
       name: Age
@@ -428,6 +432,23 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              environment:
+                description: |-
+                  Environment identifies the environment for the admitted packages. The
+                  EnvironmentReady condition reports its build.
+                properties:
+                  hash:
+                    description: Hash identifies the environment by builder image
+                      and admitted packages.
+                    type: string
+                  image:
+                    description: |-
+                      Image is the multi-arch environment image by index digest, set once
+                      the environment for Hash is built.
+                    type: string
+                required:
+                - hash
+                type: object
               inferenceReady:
                 description: InferenceReady reports whether referenced providers and
                   models are ready.

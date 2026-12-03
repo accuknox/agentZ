@@ -182,6 +182,29 @@ manager:
       # image.pullPolicy when unset.
       imagePullPolicy: ""
 
+  environments:
+    registry:
+      # repository receives environment images, for example
+      # 123456789012.dkr.ecr.us-east-1.amazonaws.com/agentz/environments.
+      # Required. Nodes pull environments from it with their own credentials.
+      repository: ""
+      # insecure reaches the registry over plain HTTP.
+      insecure: false
+      # authSecretName names a kubernetes.io/dockerconfigjson Secret in the
+      # release namespace that can push and delete. Leave it empty on ECR to use
+      # workload identity: annotate serviceAccount and builder.serviceAccount.
+      authSecretName: ""
+    builder:
+      image:
+        repository: public.ecr.aws/k9v9d5v2/agentz/builder
+        # tag defaults to v<chart appVersion>. digest takes precedence.
+        tag: ""
+        digest: ""
+      serviceAccount:
+        # name defaults to <fullname>-builder.
+        name: ""
+        annotations: {}
+
   inference:
     externalSecrets:
       enabled: true
@@ -283,7 +306,8 @@ manager:
     # Optional storage class for scope-local nix store PVCs.
     nixStoreStorageClass: ""
 
-    # Nix binary cache endpoint used by agent package jobs.
+    # Nix binary cache endpoint used by agent package jobs and environment
+    # builds.
     nixCacheEndpoint: https://cache.nixos.org
 
     # S3-compatible endpoint for immutable Skill object storage.

@@ -4,6 +4,10 @@ SHELL := bash
 IMAGE ?= public.ecr.aws/k9v9d5v2/agentz:latest
 AGENT_IMAGE ?= public.ecr.aws/k9v9d5v2/agentz/agent:latest
 BROWSER_IMAGE ?= public.ecr.aws/k9v9d5v2/agentz/browser:latest
+BUILDER_IMAGE ?= public.ecr.aws/k9v9d5v2/agentz/builder:latest
+# Environment images are pushed by the manager and by build pods, so both must reach it.
+ENVIRONMENT_REPOSITORY ?=
+ENVIRONMENT_REGISTRY_INSECURE ?= false
 BROWSER_SECCOMP_FILES := $(wildcard deploy/helm/charts/manager/files/browser-seccomp-*.json)
 BROWSER_BUNDLED_SECCOMP_PROFILE = agentz/browser-$(shell cat $(BROWSER_SECCOMP_FILES) | sha256sum | cut -d' ' -f1).json
 # Matches install-browser-seccomp. Override for an externally managed node profile.
@@ -193,6 +197,9 @@ run-manager:
 		--nix-store-size=5Gi \
 		--nix-store-access-mode=ReadWriteOnce \
 		--nix-cache-endpoint=https://cache.nixos.org \
+		--environment-repository=$(ENVIRONMENT_REPOSITORY) \
+		--environment-registry-insecure=$(ENVIRONMENT_REGISTRY_INSECURE) \
+		--environment-builder-image=$(BUILDER_IMAGE) \
 		--skills-s3-endpoint=$(SKILLS_S3_ENDPOINT) \
 		--skills-s3-region=$(SKILLS_S3_REGION) \
 		--skills-s3-bucket=$(SKILLS_S3_BUCKET) \

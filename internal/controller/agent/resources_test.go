@@ -118,7 +118,7 @@ func TestSinjectorAndPackageJobUseTenantPodSizing(t *testing.T) {
 	t.Parallel()
 	r, c := newSizingReconciler(t, agentzv1alpha1.TenantSpec{})
 	agt := sizingAgent(agentzv1alpha1.AgentSpec{})
-	if err := r.reconcileSinjectorDeployment(t.Context(), agt, tiers.Free); err != nil {
+	if err := r.reconcileSinjectorDeployment(t.Context(), agt, tiers.Free, 1); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.reconcilePackageJob(t.Context(), agt, sandboxConfig{Packages: []string{"git"}}, agentzv1alpha1.Placement{}); err != nil {
@@ -157,7 +157,7 @@ func reconcileAgentPod(t *testing.T, r *Reconciler, c client.Client, agt *agentz
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.reconcileDeployment(t.Context(), agt, tier, "hash", sandboxConfig{Packages: []string{"git"}}); err != nil {
+	if err := r.reconcileDeployment(t.Context(), agt, tier, 1, "hash", sandboxConfig{Packages: []string{"git"}}); err != nil {
 		t.Fatal(err)
 	}
 	deployment := &appsv1.Deployment{}
@@ -262,7 +262,7 @@ func TestAgentAndSinjectorPodsCarryTierPriorityClass(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := r.reconcileSinjectorDeployment(t.Context(), agt, tier); err != nil {
+			if err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1); err != nil {
 				t.Fatal(err)
 			}
 			sinjector := &appsv1.Deployment{}
@@ -286,13 +286,13 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 		"agent": {
 			deployment: "agent",
 			reconcile: func(r *Reconciler, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec) error {
-				return r.reconcileDeployment(t.Context(), agt, tier, "hash", sandboxConfig{})
+				return r.reconcileDeployment(t.Context(), agt, tier, 1, "hash", sandboxConfig{})
 			},
 		},
 		"sinjector": {
 			deployment: "agent-sinjector",
 			reconcile: func(r *Reconciler, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec) error {
-				if err := r.reconcileSinjectorDeployment(t.Context(), agt, tier); err != nil {
+				if err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1); err != nil {
 					return err
 				}
 				_, err := r.sinjectorReady(t.Context(), agt)
@@ -402,10 +402,10 @@ func TestTierPlacementLandsOnAgentPods(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if err := r.reconcileDeployment(t.Context(), agt, tier, "hash", envCfg); err != nil {
+		if err := r.reconcileDeployment(t.Context(), agt, tier, 1, "hash", envCfg); err != nil {
 			t.Fatal(err)
 		}
-		if err := r.reconcileSinjectorDeployment(t.Context(), agt, tier); err != nil {
+		if err := r.reconcileSinjectorDeployment(t.Context(), agt, tier, 1); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := r.reconcilePackageJob(t.Context(), agt, envCfg, tier.Placement); err != nil {

@@ -45,6 +45,12 @@ const (
 	AgentNameMCPConnection = "mcp-connection"
 	// AgentPackageJobLabel selects package preparation Jobs and their Pods.
 	AgentPackageJobLabel = "agentz.accuknox.com/agent-package-job"
+	// AgentActivityLeaseLabel selects Agent activity Leases.
+	AgentActivityLeaseLabel = "agentz.accuknox.com/agent-activity"
+	// AgentActivityLeaseSuffix names the Agent-owned Lease whose renewTime
+	// records the Agent's last activity. Hibernation sleeps the Agent once
+	// renewTime is older than its tier's idle timeout.
+	AgentActivityLeaseSuffix = "-activity"
 	// AgentQuotaExceededCause marks an Agent create denied because its Tenant
 	// already has as many Agents as its tier allows.
 	AgentQuotaExceededCause metav1.CauseType = "AgentQuotaExceeded"
@@ -65,6 +71,11 @@ const (
 	ReasonDeploymentReady = "DeploymentReady"
 	// ReasonDeploymentNotReady indicates the deployment is not ready yet.
 	ReasonDeploymentNotReady = "DeploymentNotReady"
+	// ReasonAsleep indicates hibernation scaled the idle Agent to zero.
+	ReasonAsleep = "Asleep"
+	// ReasonWaking indicates a sleeping Agent was woken and its pods are not
+	// ready yet.
+	ReasonWaking = "Waking"
 	// ReasonPodCreateFailed indicates the API server refuses an Agent or
 	// sinjector pod, for example because its PriorityClass is missing.
 	ReasonPodCreateFailed = "PodCreateFailed"

@@ -324,10 +324,18 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		defer release()
 	}
 
+	ptyConnect := route.ID == "pty.connect" || route.ID == "v2.pty.connect"
+	if r.Method != http.MethodGet || ptyConnect {
+		s.wakeAgent(r.Context(), access.namespace, agentName)
+	}
 	resolved, err := s.resolver.resolveAgent(r.Context(), access.namespace, agentName)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
 		return
+	}
+	if ptyConnect {
+		ctx := r.Context()
+		w = ptyInput{ResponseWriter: w, wake: func() { s.wakeAgent(ctx, access.namespace, agentName) }}
 	}
 
 	target, err := openCodeTargetURL(resolved.Target)

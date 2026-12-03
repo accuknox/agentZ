@@ -62,8 +62,8 @@ func (s *Service) authorizeChat(ctx context.Context, access resourceAccess, agen
 
 // ListChatBackground classifies internal turns by persisted native message identity.
 func (s *Service) ListChatBackground(w http.ResponseWriter, r *http.Request, agent, session string) {
-	access, _, _, err := s.chatInputAccess(r.Context(), agent, session)
-	if err != nil && !agentNotReady(err) {
+	access, _, _, err := s.chatAccess(r.Context(), agent, session)
+	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get conversation", err))
 		return
 	}

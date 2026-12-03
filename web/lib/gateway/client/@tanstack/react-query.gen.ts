@@ -56,6 +56,7 @@ import {
   exportAgentMutableSkills,
   exportExternalAgentTraces,
   exportImmutableSkills,
+  getAgentActivity,
   getAgentOwner,
   getAgentTool,
   getAppMcpGraph,
@@ -339,6 +340,9 @@ import type {
   ExportImmutableSkillsData,
   ExportImmutableSkillsError,
   ExportImmutableSkillsResponse,
+  GetAgentActivityData,
+  GetAgentActivityError,
+  GetAgentActivityResponse,
   GetAgentOwnerData,
   GetAgentOwnerError,
   GetAgentOwnerResponse,
@@ -2823,6 +2827,33 @@ export const deleteAgentShareMutation = (
   }
   return mutationOptions
 }
+
+export const getAgentActivityQueryKey = (options: Options<GetAgentActivityData>) =>
+  createQueryKey("getAgentActivity", options)
+
+/**
+ * Report whether anything is in flight for an Agent.
+ *
+ * Internal to the Agent controller, which keeps an Agent awake while this reports work.
+ */
+export const getAgentActivityOptions = (options: Options<GetAgentActivityData>) =>
+  queryOptions<
+    GetAgentActivityResponse,
+    GetAgentActivityError,
+    GetAgentActivityResponse,
+    ReturnType<typeof getAgentActivityQueryKey>
+  >({
+    queryFn: async ({ queryKey, signal }) => {
+      const { data } = await getAgentActivity({
+        ...options,
+        ...queryKey[0],
+        signal,
+        throwOnError: true,
+      })
+      return data
+    },
+    queryKey: getAgentActivityQueryKey(options),
+  })
 
 export const listAgentAccessTargetsQueryKey = (options: Options<ListAgentAccessTargetsData>) =>
   createQueryKey("listAgentAccessTargets", options)

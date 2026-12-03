@@ -29,9 +29,11 @@ import (
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -45,6 +47,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/accuknox/agentz/internal/agentquota"
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/resources"
@@ -57,9 +60,13 @@ import (
 // Reconciler reconciles an Agent object.
 type Reconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
-	Config RuntimeConfig
-	Bao    OpenBaoProvisioner
+	// APIReader reads the few uncached objects, such as an Agent's pods.
+	APIReader     client.Reader
+	Scheme        *runtime.Scheme
+	Config        RuntimeConfig
+	Bao           OpenBaoProvisioner
+	GatewayClient *gatewayapi.ClientWithResponses
+	TokenPath     string
 }
 
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=get;list;watch;patch;update
@@ -81,6 +88,9 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowruns,verbs=get;list;watch
 
 // Reconcile moves the cluster state toward the desired Agent state.
 //
@@ -216,7 +226,17 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
-	err = r.reconcileSinjector(ctx, agt, tier, envCfg.AllowedHosts)
+	replicas, requeueAfter, err := r.reconcileActivity(ctx, agt, tier.Agents.IdleTimeout.Duration)
+	if err != nil {
+		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
+		if updateErr != nil {
+			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
+		}
+		return ctrl.Result{}, fmt.Errorf("reconcile activity: %w", err)
+	}
+	awake := replicas > 0
+
+	err = r.reconcileSinjector(ctx, agt, tier, replicas, envCfg.AllowedHosts)
 	if err != nil {
 		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
 		if updateErr != nil {
@@ -224,16 +244,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{}, fmt.Errorf("reconcile sinjector: %w", err)
 	}
-	ready, err := r.sinjectorReady(ctx, agt)
-	if err != nil {
-		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-		if updateErr != nil {
-			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
+	if awake {
+		ready, err := r.sinjectorReady(ctx, agt)
+		if err != nil {
+			updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
+			if updateErr != nil {
+				return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
+			}
+			return ctrl.Result{}, fmt.Errorf("check sinjector readiness: %w", err)
 		}
-		return ctrl.Result{}, fmt.Errorf("check sinjector readiness: %w", err)
-	}
-	if !ready {
-		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		if !ready {
+			if err := r.updateAgentStatus(ctx, req.NamespacedName, awake); err != nil {
+				return ctrl.Result{}, fmt.Errorf("update agent status: %w", err)
+			}
+			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		}
 	}
 
 	err = r.reconcileEgressPolicy(ctx, agt, envCfg)
@@ -265,7 +290,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 			return ctrl.Result{}, fmt.Errorf("delete deployment: %w", err)
 		}
-		err = r.updateAgentStatus(ctx, req.NamespacedName)
+		err = r.updateAgentStatus(ctx, req.NamespacedName, awake)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("update agent status: %w", err)
 		}
@@ -276,7 +301,16 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	err = r.reconcileDeployment(ctx, agt, tier, hash, envCfg)
+	if awake {
+		terminating, err := r.agentPodsTerminating(ctx, agt)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if terminating {
+			replicas, requeueAfter = 0, 2*time.Second
+		}
+	}
+	err = r.reconcileDeployment(ctx, agt, tier, replicas, hash, envCfg)
 	if err != nil {
 		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
 		if updateErr != nil {
@@ -285,12 +319,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, fmt.Errorf("reconcile deployment: %w", err)
 	}
 
-	err = r.updateAgentStatus(ctx, req.NamespacedName)
+	err = r.updateAgentStatus(ctx, req.NamespacedName, awake)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("update agent status: %w", err)
 	}
 
-	return ctrl.Result{}, nil
+	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -315,6 +349,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
 		Owns(&ciliumv2.CiliumNetworkPolicy{}).
+		Watches(&coordinationv1.Lease{}, handler.EnqueueRequestsFromMapFunc(r.agentForWake)).
 		Named("agent").
 		Complete(r)
 }
@@ -1042,7 +1077,7 @@ func (r *Reconciler) proxyAddress(agt *agentzv1alpha1.Agent) string {
 	)
 }
 
-func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.NamespacedName) error {
+func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.NamespacedName, awake bool) error {
 	return retry.RetryOnConflict(
 		retry.DefaultRetry,
 		func() error {
@@ -1180,6 +1215,31 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 				return writeStatus()
 			}
 
+			if !awake {
+				status.SetCondition(metav1.Condition{
+					Type:               agentzv1alpha1.ConditionTypeReady.String(),
+					Status:             metav1.ConditionFalse,
+					Reason:             agentzv1alpha1.ReasonAsleep,
+					Message:            "Agent is asleep after its idle timeout",
+					ObservedGeneration: agt.Generation,
+				})
+				status.SetCondition(metav1.Condition{
+					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
+					Status:             metav1.ConditionFalse,
+					Reason:             agentzv1alpha1.ReasonAsleep,
+					Message:            "Agent is asleep after its idle timeout",
+					ObservedGeneration: agt.Generation,
+				})
+				status.SetCondition(metav1.Condition{
+					Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
+					Status:             metav1.ConditionFalse,
+					Reason:             agentzv1alpha1.ReasonAsleep,
+					Message:            "Agent is asleep",
+					ObservedGeneration: agt.Generation,
+				})
+				return writeStatus()
+			}
+
 			if dep.Name == "" {
 				status.SetCondition(metav1.Condition{
 					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
@@ -1225,6 +1285,33 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 					Status:             metav1.ConditionFalse,
 					Reason:             agentzv1alpha1.ReasonDeploymentReady,
 					Message:            "Agent deployment is healthy",
+					ObservedGeneration: agt.Generation,
+				})
+				return writeStatus()
+			}
+
+			// Only a wake from sleep reads as Waking; rollouts keep their own reasons.
+			ready := apimeta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeReady.String())
+			if ready != nil && (ready.Reason == agentzv1alpha1.ReasonAsleep || ready.Reason == agentzv1alpha1.ReasonWaking) {
+				status.SetCondition(metav1.Condition{
+					Type:               agentzv1alpha1.ConditionTypeReady.String(),
+					Status:             metav1.ConditionFalse,
+					Reason:             agentzv1alpha1.ReasonWaking,
+					Message:            "Agent is waking up",
+					ObservedGeneration: agt.Generation,
+				})
+				status.SetCondition(metav1.Condition{
+					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
+					Status:             metav1.ConditionTrue,
+					Reason:             agentzv1alpha1.ReasonWaking,
+					Message:            "Agent is waking up",
+					ObservedGeneration: agt.Generation,
+				})
+				status.SetCondition(metav1.Condition{
+					Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
+					Status:             metav1.ConditionFalse,
+					Reason:             agentzv1alpha1.ReasonWaking,
+					Message:            "Agent is waking up",
 					ObservedGeneration: agt.Generation,
 				})
 				return writeStatus()

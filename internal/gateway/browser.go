@@ -58,10 +58,13 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 	}
 	defer cancel()
 
-	access, _, _, err := s.chatInputAccess(ctx, agent, session)
+	access, _, _, err := s.chatAccess(ctx, agent, session)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get browser session", err))
 		return
+	}
+	if r.Method != http.MethodGet {
+		s.wakeAgent(ctx, access.namespace, agent)
 	}
 	resolved, err := s.resolver.resolveAgent(ctx, access.namespace, agent)
 	if err != nil {
@@ -147,7 +150,7 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 					cancel()
 					return
 				}
-				_, _, _, err = s.chatInputAccess(check, agent, session)
+				_, _, _, err = s.chatAccess(check, agent, session)
 				done()
 				if err != nil {
 					cancel()

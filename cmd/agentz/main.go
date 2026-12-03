@@ -39,9 +39,11 @@ import (
 	externalsecretsv1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	"github.com/go-logr/logr"
 	"github.com/urfave/cli/v3"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -937,6 +939,14 @@ var managerCmd = &cli.Command{
 			mgrOptions.Cache = cache.Options{DefaultNamespaces: defaultNamespaces}
 			setupLog.InfoContext(ctx, "watching namespace(s)", "namespaces", watchNamespace)
 		}
+		// Cache only Agent activity Leases, not every node heartbeat.
+		activityLeases, err := labels.Parse(agentzv1alpha1.AgentActivityLeaseLabel)
+		if err != nil {
+			return fmt.Errorf("parse activity lease selector: %w", err)
+		}
+		mgrOptions.Cache.ByObject = map[client.Object]cache.ByObject{
+			&coordinationv1.Lease{}: {Label: activityLeases},
+		}
 
 		restCfg, err := ctrl.GetConfig()
 		if err != nil {
@@ -1205,11 +1215,23 @@ var managerCmd = &cli.Command{
 			os.Exit(1)
 		}
 
+		// Controller requests to the gateway must finish even when an agent
+		// stops responding. The timeout also covers reading the response body.
+		controlClient, err := gatewayapi.NewClientWithResponses(
+			gatewayURL,
+			gatewayapi.WithHTTPClient(&http.Client{Timeout: 15 * time.Second}),
+		)
+		if err != nil {
+			return fmt.Errorf("create gateway control client: %w", err)
+		}
 		reconciler := &agent.Reconciler{
-			Client: mgr.GetClient(),
-			Scheme: mgr.GetScheme(),
-			Config: runtimeConfig,
-			Bao:    agent.NewOpenBaoProvisioner(baoClient),
+			Client:        mgr.GetClient(),
+			APIReader:     mgr.GetAPIReader(),
+			Scheme:        mgr.GetScheme(),
+			Config:        runtimeConfig,
+			Bao:           agent.NewOpenBaoProvisioner(baoClient),
+			GatewayClient: controlClient,
+			TokenPath:     managerGatewayTokenPath,
 		}
 		if err := reconciler.SetupWithManager(mgr); err != nil {
 			setupLog.ErrorContext(ctx,
@@ -1417,18 +1439,9 @@ var managerCmd = &cli.Command{
 			os.Exit(1)
 		}
 
-		// Workflow control requests must finish even when an agent stops
-		// responding. The timeout also covers reading the response body.
-		runClient, err := gatewayapi.NewClientWithResponses(
-			gatewayURL,
-			gatewayapi.WithHTTPClient(&http.Client{Timeout: 15 * time.Second}),
-		)
-		if err != nil {
-			return fmt.Errorf("create workflow run gateway client: %w", err)
-		}
 		workflowRunReconciler := &workflowruncontroller.Reconciler{
 			Client:          mgr.GetClient(),
-			GatewayClient:   runClient,
+			GatewayClient:   controlClient,
 			OrphanRetention: workflowRunOrphanRetention,
 			TokenPath:       managerGatewayTokenPath,
 		}

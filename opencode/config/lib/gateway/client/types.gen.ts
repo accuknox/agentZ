@@ -1346,6 +1346,13 @@ export type AgentCapabilities = {
   delete_secrets: boolean
 }
 
+export type AgentActivity = {
+  /**
+   * A turn is running or retrying, or a prompt is queued or sending.
+   */
+  in_flight: boolean
+}
+
 export type AgentOwner = {
   agent_name: AgentName
   creator_user_id: string
@@ -7808,6 +7815,50 @@ export type DeleteAgentShareResponses = {
 }
 
 export type DeleteAgentShareResponse = DeleteAgentShareResponses[keyof DeleteAgentShareResponses]
+
+export type GetAgentActivityData = {
+  body?: never
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+  }
+  query?: never
+  url: "/api/agent/{agentName}/activity"
+}
+
+export type GetAgentActivityErrors = {
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type GetAgentActivityError = GetAgentActivityErrors[keyof GetAgentActivityErrors]
+
+export type GetAgentActivityResponses = {
+  /**
+   * Agent activity.
+   */
+  200: AgentActivity
+}
+
+export type GetAgentActivityResponse = GetAgentActivityResponses[keyof GetAgentActivityResponses]
 
 export type ListAgentAccessTargetsData = {
   body?: never

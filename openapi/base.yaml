@@ -2143,6 +2143,30 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/agent/{agentName}/activity:
+    get:
+      operationId: getAgentActivity
+      summary: Report whether anything is in flight for an Agent.
+      description: Internal to the Agent controller, which keeps an Agent awake while this reports work.
+      tags: [agents]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      responses:
+        '200':
+          description: Agent activity.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentActivity'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/agent/{agentName}/access-targets:
     get:
       operationId: listAgentAccessTargets
@@ -9267,6 +9291,15 @@ components:
       - write_secrets
       - delete_secrets
 
+    AgentActivity:
+      type: object
+      additionalProperties: false
+      properties:
+        in_flight:
+          type: boolean
+          description: A turn is running or retrying, or a prompt is queued or sending.
+      required:
+      - in_flight
     AgentOwner:
       type: object
       additionalProperties: false

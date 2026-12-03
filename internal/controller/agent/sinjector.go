@@ -39,7 +39,7 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, allowedHosts []string) error {
+func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, allowedHosts []string) error {
 	sipLabels := sinjectorLabels(agt)
 	sipName := sinjectorName(agt)
 	if err := r.reconcileServiceAccount(ctx, agt, sipName, sipLabels); err != nil {
@@ -70,7 +70,7 @@ func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1
 	if err := r.reconcileSinjectorService(ctx, agt); err != nil {
 		return err
 	}
-	if err := r.reconcileSinjectorDeployment(ctx, agt, tier); err != nil {
+	if err := r.reconcileSinjectorDeployment(ctx, agt, tier, replicas); err != nil {
 		return err
 	}
 	if err := r.reconcileSinjectorPolicy(ctx, agt, allowedHosts); err != nil {
@@ -213,8 +213,8 @@ func (r *Reconciler) reconcileSinjectorService(ctx context.Context, agt *agentzv
 	return nil
 }
 
-func (r *Reconciler) reconcileSinjectorDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec) error {
-	desired := r.buildSinjectorDeployment(agt, tier)
+func (r *Reconciler) reconcileSinjectorDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32) error {
+	desired := r.buildSinjectorDeployment(agt, tier, replicas)
 	if err := ctrl.SetControllerReference(agt, desired, r.Scheme); err != nil {
 		return fmt.Errorf("set controller reference: %w", err)
 	}
@@ -432,7 +432,7 @@ func kubeAPIServerEgressRule() ciliumapi.EgressRule {
 	}
 }
 
-func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec) *appsv1.Deployment {
+func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32) *appsv1.Deployment {
 	labels := sinjectorLabels(agt)
 	baoName := openBaoSinjectorName(agt)
 
@@ -457,7 +457,7 @@ func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier ag
 			Annotations: agt.Annotations,
 		},
 		Spec: appsv1.DeploymentSpec{
-			Replicas: new(int32(1)),
+			Replicas: &replicas,
 			Selector: &metav1.LabelSelector{
 				MatchLabels: sinjectorSelectorLabels(agt),
 			},

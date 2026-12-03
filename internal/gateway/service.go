@@ -153,6 +153,7 @@ type Service struct {
 	catalog             *inference.Catalog
 	openAPI             *openapi3.T
 	outboundHTTP        *http.Client
+	wakes               agentWakes
 }
 
 type statusRecorder struct {

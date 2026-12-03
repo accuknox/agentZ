@@ -149,6 +149,9 @@ import type {
   ExportImmutableSkillsData,
   ExportImmutableSkillsErrors,
   ExportImmutableSkillsResponses,
+  GetAgentActivityData,
+  GetAgentActivityErrors,
+  GetAgentActivityResponses,
   GetAgentOwnerData,
   GetAgentOwnerErrors,
   GetAgentOwnerResponses,
@@ -1823,6 +1826,20 @@ export const deleteAgentShare = <ThrowOnError extends boolean = false>(
   >({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/share/{shareId}",
+    ...options,
+  })
+
+/**
+ * Report whether anything is in flight for an Agent.
+ *
+ * Internal to the Agent controller, which keeps an Agent awake while this reports work.
+ */
+export const getAgentActivity = <ThrowOnError extends boolean = false>(
+  options: Options<GetAgentActivityData, ThrowOnError>
+) =>
+  (options.client ?? client).get<GetAgentActivityResponses, GetAgentActivityErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/agent/{agentName}/activity",
     ...options,
   })
 

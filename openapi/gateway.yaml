@@ -695,6 +695,15 @@ components:
       x-enum-varnames:
       - AgentAccessTargetKindUser
       - AgentAccessTargetKindTeam
+    AgentActivity:
+      additionalProperties: false
+      properties:
+        in_flight:
+          description: A turn is running or retrying, or a prompt is queued or sending.
+          type: boolean
+      required:
+      - in_flight
+      type: object
     AgentAppearance:
       additionalProperties: false
       properties:
@@ -29037,6 +29046,33 @@ paths:
       - GatewayBearer:
         - agent.use_shared
       summary: List Agent access targets and their eligible capabilities.
+      tags:
+      - agents
+  /api/agent/{agentName}/activity:
+    get:
+      description: Internal to the Agent controller, which keeps an Agent awake while this reports work.
+      operationId: getAgentActivity
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      responses:
+        "200":
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentActivity'
+          description: Agent activity.
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "404":
+          $ref: '#/components/responses/NotFound'
+        "409":
+          $ref: '#/components/responses/Conflict'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+      - GatewayBearer:
+        - agent.use_shared
+      summary: Report whether anything is in flight for an Agent.
       tags:
       - agents
   /api/agent/{agentName}/browser/{sessionId}:

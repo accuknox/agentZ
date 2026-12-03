@@ -45,6 +45,7 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
+	s.wakeAgent(r.Context(), access.namespace, agentName)
 	definition, err := workflow.Get(r.Context(), s.db, access.namespace, agentName, workflowName)
 	if err != nil {
 		apiutil.WriteError(w, r, workflow.MapGetError(err))

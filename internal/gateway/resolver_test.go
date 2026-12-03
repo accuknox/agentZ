@@ -8,15 +8,19 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/tools/cache"
 
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
@@ -139,17 +143,32 @@ type readinessUpstream struct {
 	*httptest.Server
 	hits   atomic.Int32
 	prompt atomic.Value
+	mu     sync.Mutex
+	// statuses answers GET /session/status for each directory query.
+	statuses map[string]string
+}
+
+func (u *readinessUpstream) setStatuses(directory, statuses string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.statuses[directory] = statuses
 }
 
 func newReadinessUpstream(t *testing.T) *readinessUpstream {
 	t.Helper()
-	upstream := &readinessUpstream{}
+	upstream := &readinessUpstream{statuses: map[string]string{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /session/{id}", func(w http.ResponseWriter, r *http.Request) {
 		json.NewEncoder(w).Encode(map[string]string{"id": r.PathValue("id"), "directory": "/home/agentz"})
 	})
-	mux.HandleFunc("GET /session/status", func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, "{}")
+	mux.HandleFunc("GET /session/status", func(w http.ResponseWriter, r *http.Request) {
+		upstream.mu.Lock()
+		statuses, ok := upstream.statuses[r.URL.Query().Get("directory")]
+		upstream.mu.Unlock()
+		if !ok {
+			statuses = "{}"
+		}
+		io.WriteString(w, statuses)
 	})
 	mux.HandleFunc("GET /permission", func(w http.ResponseWriter, _ *http.Request) {
 		io.WriteString(w, "[]")
@@ -219,6 +238,10 @@ func readinessService(t *testing.T, upstream *readinessUpstream, agents cache.In
 	}}
 	svc := sandboxTestService(t, queries)
 	svc.outboundHTTP = upstream.Client()
+	svc.k8s = k8sfake.NewClientset(&coordinationv1.Lease{
+		ObjectMeta: metav1.ObjectMeta{Name: activityLeaseName, Namespace: testWorkspaceNS},
+		Spec:       coordinationv1.LeaseSpec{RenewTime: &metav1.MicroTime{Time: time.Now().Add(-time.Hour)}},
+	})
 	svc.resolver = &resolver{
 		targetOverride: upstream.URL,
 		agents:         listersv1alpha1.NewAgentLister(agents),

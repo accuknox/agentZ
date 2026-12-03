@@ -187,6 +187,9 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 		}
 	}
 
+	if r.Method != http.MethodGet {
+		s.wakeAgent(r.Context(), ns, agentName)
+	}
 	resolved, err := s.resolver.resolveAgent(r.Context(), ns, agentName)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))

@@ -90,6 +90,43 @@ func (q *Queries) GatewayAdoptCodingWorktree(ctx context.Context, arg GatewayAdo
 	return i, err
 }
 
+const gatewayAgentActivity = `-- name: GatewayAgentActivity :one
+SELECT
+  EXISTS (
+    SELECT 1 FROM chat_inputs input
+    WHERE input.workspace_id = $1 AND input.agent_name = $2
+      AND input.state IN ('queued', 'sending')
+  )::boolean AS pending_inputs,
+  ARRAY(
+    SELECT DISTINCT tree.directory
+    FROM chat_sessions chat
+    JOIN coding_threads thread ON thread.workspace_id = chat.workspace_id
+      AND thread.agent_name = chat.agent_name AND thread.session_id = chat.session_id
+    JOIN coding_worktrees tree ON tree.id = thread.worktree_id
+    WHERE chat.workspace_id = $1 AND chat.agent_name = $2
+      AND chat.status <> 'idle'
+  )::text[] AS busy_checkouts
+`
+
+type GatewayAgentActivityParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	AgentName   string `json:"agent_name"`
+}
+
+type GatewayAgentActivityRow struct {
+	PendingInputs bool     `json:"pending_inputs"`
+	BusyCheckouts []string `json:"busy_checkouts"`
+}
+
+// Busy checkouts are where a Coding Agent may run turns; the caller confirms
+// them against the Agent, since a mirrored status goes stale without a reader.
+func (q *Queries) GatewayAgentActivity(ctx context.Context, arg GatewayAgentActivityParams) (GatewayAgentActivityRow, error) {
+	row := q.db.QueryRow(ctx, gatewayAgentActivity, arg.WorkspaceID, arg.AgentName)
+	var i GatewayAgentActivityRow
+	err := row.Scan(&i.PendingInputs, &i.BusyCheckouts)
+	return i, err
+}
+
 const gatewayAgentExists = `-- name: GatewayAgentExists :one
 SELECT EXISTS(
   SELECT 1

@@ -1,0 +1,488 @@
+package agent
+
+import (
+	"context"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"os"
+	"path/filepath"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
+	appsv1 "k8s.io/api/apps/v1"
+	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
+	"k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/skill"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
+)
+
+const idleTimeout = 30 * time.Minute
+
+type fakeBao struct{}
+
+func (fakeBao) ProvisionSinjector(context.Context, RuntimeConfig, SinjectorOpenBaoOptions) error {
+	return nil
+}
+
+func (fakeBao) CleanupSinjector(context.Context, RuntimeConfig, SinjectorOpenBaoOptions) error {
+	return nil
+}
+
+// fakeActivity is the gateway's in-flight endpoint.
+type fakeActivity struct {
+	*httptest.Server
+	status   atomic.Int32
+	inFlight atomic.Bool
+	calls    atomic.Int32
+}
+
+func newFakeActivity(t *testing.T) *fakeActivity {
+	t.Helper()
+	gateway := &fakeActivity{}
+	gateway.status.Store(http.StatusOK)
+	gateway.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gateway.calls.Add(1)
+		if r.URL.Path != "/api/agent/agent/activity" || r.Header.Get("Authorization") != "Bearer manager-token" {
+			t.Errorf("gateway got %s with %q", r.URL.Path, r.Header.Get("Authorization"))
+		}
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(int(gateway.status.Load()))
+		json.NewEncoder(w).Encode(gatewayapi.AgentActivity{InFlight: gateway.inFlight.Load()})
+	}))
+	t.Cleanup(gateway.Close)
+	return gateway
+}
+
+type hibernation struct {
+	t       *testing.T
+	r       *Reconciler
+	c       client.Client
+	agent   *agentzv1alpha1.Agent
+	gateway *fakeActivity
+}
+
+// newHibernation seeds a Tenant on a tier with the given idle timeout, the
+// catalog its Agent uses, and the Agent, whose Lease was renewed at renewed.
+func newHibernation(t *testing.T, idle time.Duration, renewed time.Time) *hibernation {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(appsv1.AddToScheme(scheme))
+	utilruntime.Must(batchv1.AddToScheme(scheme))
+	utilruntime.Must(rbacv1.AddToScheme(scheme))
+	utilruntime.Must(coordinationv1.AddToScheme(scheme))
+	utilruntime.Must(ciliumv2.AddToScheme(scheme))
+	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
+	tier := tierSpec(5, "10m", "256Mi", "1Gi", "")
+	tier.Agents.IdleTimeout = metav1.Duration{Duration: idle}
+	agt := sizingAgent(agentzv1alpha1.AgentSpec{SandboxRef: agentzv1alpha1.ResourceReference{
+		Scope: agentzv1alpha1.ResourceScopeOrganisation,
+		Name:  "sandbox",
+	}})
+	model := agentzv1alpha1.InferenceModelRef{Scope: agentzv1alpha1.ResourceScopeOrganisation, Provider: "openai", Model: "gpt"}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&agentzv1alpha1.Agent{}).WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name: tenantName,
+			Labels: map[string]string{
+				agentzv1alpha1.TenantNameLabel:           tenantName,
+				agentzv1alpha1.TenantOrganizationIDLabel: tenantName,
+			},
+		}},
+		&agentzv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: tenantName}, Spec: agentzv1alpha1.TenantSpec{
+			Tier:     agentzv1alpha1.TierCustom,
+			TierSpec: &tier,
+		}},
+		&agentzv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: tenantName}},
+		&agentzv1alpha1.InferenceProvider{
+			ObjectMeta: metav1.ObjectMeta{Name: "openai", Namespace: tenantName},
+			Spec: agentzv1alpha1.InferenceProviderSpec{
+				Kind:   agentzv1alpha1.InferenceProviderKindOpenAI,
+				Models: []agentzv1alpha1.InferenceModel{{ID: "gpt"}},
+			},
+		},
+		&agentzv1alpha1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: tenantName},
+			Spec: agentzv1alpha1.SandboxSpec{Inference: agentzv1alpha1.SandboxInference{
+				Models:       []agentzv1alpha1.InferenceModelRef{model},
+				DefaultModel: model,
+			}},
+		},
+		agt,
+		&coordinationv1.Lease{
+			ObjectMeta: metav1.ObjectMeta{Name: agt.Name + agentzv1alpha1.AgentActivityLeaseSuffix, Namespace: tenantName},
+			Spec:       coordinationv1.LeaseSpec{RenewTime: &metav1.MicroTime{Time: renewed}},
+		},
+	).Build()
+	token := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(token, []byte("manager-token"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	gateway := newFakeActivity(t)
+	gatewayClient, err := gatewayapi.NewClientWithResponses(gateway.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return &hibernation{
+		t: t,
+		r: &Reconciler{
+			Client:    c,
+			APIReader: c,
+			Scheme:    scheme,
+			Bao:       fakeBao{},
+			Config: RuntimeConfig{
+				AgentDefaultImage: "agent:test",
+				ControllerImage:   "controller:test",
+				TenantPods:        tenantPods,
+				Tiers:             tiers,
+				SkillStore: skill.Config{
+					Endpoint:        "https://s3.test",
+					Region:          "test",
+					Bucket:          "skills",
+					AccessKeyID:     "id",
+					SecretAccessKey: "secret",
+				},
+			},
+			GatewayClient: gatewayClient,
+			TokenPath:     token,
+		},
+		c:       c,
+		agent:   agt,
+		gateway: gateway,
+	}
+}
+
+// reconcile runs the Agent controller once, then lets the cluster catch up:
+// the package Job completes and each Deployment's pods become ready.
+func (h *hibernation) reconcile() ctrl.Result {
+	h.t.Helper()
+	result, err := h.r.Reconcile(h.t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(h.agent)})
+	if err != nil {
+		h.t.Fatal(err)
+	}
+	job := &batchv1.Job{}
+	if err := h.c.Get(h.t.Context(), client.ObjectKey{Namespace: tenantName, Name: packageJobName(h.agent)}, job); err == nil {
+		job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
+		if err := h.c.Status().Update(h.t.Context(), job); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	for _, name := range []string{h.agent.Name, sinjectorName(h.agent)} {
+		dep := &appsv1.Deployment{}
+		if err := h.c.Get(h.t.Context(), client.ObjectKey{Namespace: tenantName, Name: name}, dep); err != nil {
+			continue
+		}
+		dep.Status.ReadyReplicas = *dep.Spec.Replicas
+		if err := h.c.Status().Update(h.t.Context(), dep); err != nil {
+			h.t.Fatal(err)
+		}
+	}
+	return result
+}
+
+// settle reconciles until the controller stops polling for readiness, then
+// once more for the Deployment status changes its watch would deliver.
+func (h *hibernation) settle() ctrl.Result {
+	h.t.Helper()
+	for range 5 {
+		if result := h.reconcile(); result.RequeueAfter != 2*time.Second {
+			return h.reconcile()
+		}
+	}
+	h.t.Fatal("Agent did not settle")
+	return ctrl.Result{}
+}
+
+func (h *hibernation) assertReplicas(want int32) {
+	h.t.Helper()
+	for _, name := range []string{h.agent.Name, sinjectorName(h.agent)} {
+		dep := &appsv1.Deployment{}
+		if err := h.c.Get(h.t.Context(), client.ObjectKey{Namespace: tenantName, Name: name}, dep); err != nil {
+			h.t.Fatal(err)
+		}
+		if *dep.Spec.Replicas != want {
+			h.t.Errorf("%s replicas = %d, want %d", name, *dep.Spec.Replicas, want)
+		}
+	}
+}
+
+func (h *hibernation) assertReady(status metav1.ConditionStatus, reason string) {
+	h.t.Helper()
+	agt := &agentzv1alpha1.Agent{}
+	if err := h.c.Get(h.t.Context(), client.ObjectKeyFromObject(h.agent), agt); err != nil {
+		h.t.Fatal(err)
+	}
+	ready := meta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeReady.String())
+	if ready == nil || ready.Status != status || ready.Reason != reason {
+		h.t.Fatalf("Ready condition = %+v, want %s with reason %s", ready, status, reason)
+	}
+	if meta.IsStatusConditionTrue(agt.Status.Conditions, agentzv1alpha1.ConditionTypeDegraded.String()) {
+		h.t.Fatalf("Agent is Degraded: %+v", agt.Status.Conditions)
+	}
+}
+
+func (h *hibernation) renewed() time.Time {
+	h.t.Helper()
+	lease := &coordinationv1.Lease{}
+	key := client.ObjectKey{Namespace: tenantName, Name: h.agent.Name + agentzv1alpha1.AgentActivityLeaseSuffix}
+	if err := h.c.Get(h.t.Context(), key, lease); err != nil {
+		h.t.Fatal(err)
+	}
+	return lease.Spec.RenewTime.Time
+}
+
+// renew stands in for the gateway renewing the Lease for a user call.
+func (h *hibernation) renew() {
+	h.t.Helper()
+	lease := &coordinationv1.Lease{}
+	key := client.ObjectKey{Namespace: tenantName, Name: h.agent.Name + agentzv1alpha1.AgentActivityLeaseSuffix}
+	if err := h.c.Get(h.t.Context(), key, lease); err != nil {
+		h.t.Fatal(err)
+	}
+	lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now()}
+	if err := h.c.Update(h.t.Context(), lease); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+// expire makes the Lease older than the idle timeout.
+func (h *hibernation) expire() {
+	h.t.Helper()
+	lease := &coordinationv1.Lease{}
+	key := client.ObjectKey{Namespace: tenantName, Name: h.agent.Name + agentzv1alpha1.AgentActivityLeaseSuffix}
+	if err := h.c.Get(h.t.Context(), key, lease); err != nil {
+		h.t.Fatal(err)
+	}
+	lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now().Add(-idleTimeout - time.Minute)}
+	if err := h.c.Update(h.t.Context(), lease); err != nil {
+		h.t.Fatal(err)
+	}
+}
+
+func TestFreshLeaseKeepsAgentAwake(t *testing.T) {
+	t.Parallel()
+	h := newHibernation(t, idleTimeout, time.Now().Add(-10*time.Minute))
+	result := h.settle()
+	h.assertReplicas(1)
+	h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
+	if result.RequeueAfter <= 19*time.Minute || result.RequeueAfter > 20*time.Minute {
+		t.Errorf("RequeueAfter = %s, want the Lease's expiry in about 20m", result.RequeueAfter)
+	}
+	if h.gateway.calls.Load() != 0 {
+		t.Error("checked the gateway for an Agent whose Lease is fresh")
+	}
+}
+
+func TestNewAgentGetsRenewedLease(t *testing.T) {
+	t.Parallel()
+	h := newHibernation(t, idleTimeout, time.Now())
+	lease := &coordinationv1.Lease{ObjectMeta: metav1.ObjectMeta{
+		Name:      h.agent.Name + agentzv1alpha1.AgentActivityLeaseSuffix,
+		Namespace: tenantName,
+	}}
+	if err := h.c.Delete(t.Context(), lease); err != nil {
+		t.Fatal(err)
+	}
+	h.settle()
+	h.assertReplicas(1)
+	if err := h.c.Get(t.Context(), client.ObjectKeyFromObject(lease), lease); err != nil {
+		t.Fatal(err)
+	}
+	if !metav1.IsControlledBy(lease, h.agent) || lease.Labels[agentzv1alpha1.AgentActivityLeaseLabel] != h.agent.Name {
+		t.Errorf("Lease owner %v and labels %v, want the Agent's", lease.OwnerReferences, lease.Labels)
+	}
+	if time.Since(lease.Spec.RenewTime.Time) > time.Minute {
+		t.Errorf("new Lease renewed at %s, want now", lease.Spec.RenewTime)
+	}
+}
+
+func TestIdleAgentSleepsAndWakes(t *testing.T) {
+	t.Parallel()
+	h := newHibernation(t, idleTimeout, time.Now())
+	h.settle()
+	h.expire()
+
+	if result := h.settle(); result.RequeueAfter != 0 {
+		t.Errorf("asleep RequeueAfter = %s, want none until the Lease moves", result.RequeueAfter)
+	}
+	h.assertReplicas(0)
+	h.assertReady(metav1.ConditionFalse, agentzv1alpha1.ReasonAsleep)
+	calls := h.gateway.calls.Load()
+	h.settle()
+	if h.gateway.calls.Load() != calls {
+		t.Error("checked the gateway again for an Agent that is already asleep")
+	}
+
+	h.renew()
+	if _, err := h.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(h.agent)}); err != nil {
+		t.Fatal(err)
+	}
+	h.assertReady(metav1.ConditionFalse, agentzv1alpha1.ReasonWaking)
+	h.settle()
+	h.assertReplicas(1)
+	h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
+}
+
+func TestInFlightWorkKeepsAgentAwake(t *testing.T) {
+	t.Parallel()
+	h := newHibernation(t, idleTimeout, time.Now())
+	h.settle()
+	h.expire()
+	h.gateway.inFlight.Store(true)
+
+	result := h.settle()
+	h.assertReplicas(1)
+	h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
+	if time.Since(h.renewed()) > time.Minute {
+		t.Errorf("Lease renewed at %s, want now: in-flight work is activity", h.renewed())
+	}
+	if result.RequeueAfter <= idleTimeout-time.Minute || result.RequeueAfter > idleTimeout {
+		t.Errorf("RequeueAfter = %s, want a fresh %s", result.RequeueAfter, idleTimeout)
+	}
+}
+
+func TestRunningWorkflowRunKeepsAgentAwake(t *testing.T) {
+	t.Parallel()
+	h := newHibernation(t, idleTimeout, time.Now())
+	h.settle()
+	run := &agentzv1alpha1.WorkflowRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "run", Namespace: tenantName},
+		Spec:       agentzv1alpha1.WorkflowRunSpec{AgentName: h.agent.Name},
+		Status:     agentzv1alpha1.WorkflowRunStatus{Phase: agentzv1alpha1.WorkflowRunPhaseRunning},
+	}
+	if err := h.c.Create(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	h.expire()
+
+	h.settle()
+	h.assertReplicas(1)
+	if time.Since(h.renewed()) > time.Minute {
+		t.Errorf("Lease renewed at %s, want now", h.renewed())
+	}
+	if h.gateway.calls.Load() != 0 {
+		t.Error("asked the gateway although a WorkflowRun is Running")
+	}
+}
+
+func TestFailedInFlightCheckKeepsAgentAwake(t *testing.T) {
+	t.Parallel()
+	h := newHibernation(t, idleTimeout, time.Now())
+	h.settle()
+	h.expire()
+	expired := h.renewed()
+	h.gateway.status.Store(http.StatusInternalServerError)
+
+	result := h.settle()
+	h.assertReplicas(1)
+	h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
+	if result.RequeueAfter != inFlightRecheck {
+		t.Errorf("RequeueAfter = %s, want %s", result.RequeueAfter, inFlightRecheck)
+	}
+	if !h.renewed().Equal(expired) {
+		t.Error("renewed the Lease without knowing whether anything is in flight")
+	}
+
+	h.gateway.status.Store(http.StatusOK)
+	h.settle()
+	h.assertReplicas(0)
+}
+
+func TestEmptyIdleTimeoutNeverSleeps(t *testing.T) {
+	t.Parallel()
+	h := newHibernation(t, 0, time.Now().Add(-30*24*time.Hour))
+	if result := h.settle(); result.RequeueAfter != 0 {
+		t.Errorf("RequeueAfter = %s, want none", result.RequeueAfter)
+	}
+	h.assertReplicas(1)
+	if h.gateway.calls.Load() != 0 {
+		t.Error("checked the gateway for an always-on Agent")
+	}
+}
+
+func TestWakeWaitsForTerminatingAgentPod(t *testing.T) {
+	t.Parallel()
+	h := newHibernation(t, idleTimeout, time.Now())
+	h.settle()
+	h.expire()
+	h.settle()
+	h.assertReplicas(0)
+
+	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+		Name:       "agent-old",
+		Namespace:  tenantName,
+		Labels:     selectorLabels(h.agent),
+		Finalizers: []string{"test/terminating"},
+	}}
+	if err := h.c.Create(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	if err := h.c.Delete(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	h.renew()
+	for range 3 {
+		if result := h.reconcile(); result.RequeueAfter != 2*time.Second {
+			t.Fatalf("RequeueAfter = %s, want a quick recheck while the old pod terminates", result.RequeueAfter)
+		}
+	}
+	dep := &appsv1.Deployment{}
+	if err := h.c.Get(t.Context(), client.ObjectKeyFromObject(h.agent), dep); err != nil {
+		t.Fatal(err)
+	}
+	if *dep.Spec.Replicas != 0 {
+		t.Fatal("scaled the Agent up while its old pod still holds the volume")
+	}
+	h.assertReady(metav1.ConditionFalse, agentzv1alpha1.ReasonWaking)
+
+	if err := h.c.Get(t.Context(), client.ObjectKeyFromObject(pod), pod); err != nil {
+		t.Fatal(err)
+	}
+	pod.Finalizers = nil
+	if err := h.c.Update(t.Context(), pod); err != nil {
+		t.Fatal(err)
+	}
+	h.settle()
+	h.assertReplicas(1)
+	h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
+}
+
+// TestOnlySleepingAgentsReconcileOnRenewal keeps a busy user's renewals from
+// reconciling an Agent that is already awake.
+func TestOnlySleepingAgentsReconcileOnRenewal(t *testing.T) {
+	t.Parallel()
+	h := newHibernation(t, idleTimeout, time.Now())
+	h.settle()
+	lease := &coordinationv1.Lease{}
+	key := client.ObjectKey{Namespace: tenantName, Name: h.agent.Name + agentzv1alpha1.AgentActivityLeaseSuffix}
+	if err := h.c.Get(t.Context(), key, lease); err != nil {
+		t.Fatal(err)
+	}
+	if err := ctrl.SetControllerReference(h.agent, lease, h.r.Scheme); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.r.agentForWake(t.Context(), lease); len(got) != 0 {
+		t.Fatalf("awake Agent enqueued %v", got)
+	}
+
+	h.expire()
+	h.settle()
+	h.assertReplicas(0)
+	want := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(h.agent)}
+	if got := h.r.agentForWake(t.Context(), lease); len(got) != 1 || got[0] != want {
+		t.Fatalf("sleeping Agent enqueued %v, want %v", got, want)
+	}
+}

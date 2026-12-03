@@ -102,6 +102,7 @@ var baseOperationCapabilities = map[string][]string{
 		"exportAgentMutableSkills",
 		"getChatSessionPreference",
 		"importMutableSkills",
+		"getAgentActivity",
 		"getAgentOwner",
 		"getWorkflow",
 		"getDashboard",

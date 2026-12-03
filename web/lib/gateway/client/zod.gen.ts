@@ -1364,6 +1364,10 @@ export const zAgentCapabilities = z.object({
   delete_secrets: z.boolean(),
 })
 
+export const zAgentActivity = z.object({
+  in_flight: z.boolean(),
+})
+
 export const zAgentOwner = z.object({
   agent_name: zAgentName,
   creator_user_id: z.string(),
@@ -5268,6 +5272,11 @@ export const zUpsertAgentShareResponse = zAgentShare
  * Agent Share deleted.
  */
 export const zDeleteAgentShareResponse = z.void()
+
+/**
+ * Agent activity.
+ */
+export const zGetAgentActivityResponse = zAgentActivity
 
 /**
  * Active Users and Teams with their eligible Agent capabilities.

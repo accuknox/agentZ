@@ -45,6 +45,7 @@ type Config struct {
 // The manager must hold every permission delegated by this Role because
 // Kubernetes rejects RBAC privilege escalation during reconciliation.
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch
+// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;update
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=create;delete;get;list;patch;update
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents;skills;sandboxes;inferencepools;inferenceproviders;guardrailconnections;guardrailpolicies;mcpconnections,verbs=create;delete;get;list;update;watch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=secrets;workflowruns,verbs=create;delete;get;list;watch
@@ -147,6 +148,12 @@ func rules() []rbacv1.PolicyRule {
 			APIGroups: []string{""},
 			Resources: []string{"persistentvolumeclaims"},
 			Verbs:     []string{"get", "list", "watch"},
+		},
+		// User calls renew Agent activity Leases, which wakes sleeping Agents.
+		{
+			APIGroups: []string{"coordination.k8s.io"},
+			Resources: []string{"leases"},
+			Verbs:     []string{"get", "update"},
 		},
 		{
 			APIGroups: []string{group},

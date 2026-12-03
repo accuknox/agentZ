@@ -2902,6 +2902,25 @@ UPDATE chat_inputs SET state = @state, error = @error,
   message_id = @message_id, resume = @resume, revision = revision + 1, updated_at = now()
 WHERE id = @id AND revision = @revision RETURNING *;
 
+-- name: GatewayAgentActivity :one
+-- Busy checkouts are where a Coding Agent may run turns; the caller confirms
+-- them against the Agent, since a mirrored status goes stale without a reader.
+SELECT
+  EXISTS (
+    SELECT 1 FROM chat_inputs input
+    WHERE input.workspace_id = @workspace_id AND input.agent_name = @agent_name
+      AND input.state IN ('queued', 'sending')
+  )::boolean AS pending_inputs,
+  ARRAY(
+    SELECT DISTINCT tree.directory
+    FROM chat_sessions chat
+    JOIN coding_threads thread ON thread.workspace_id = chat.workspace_id
+      AND thread.agent_name = chat.agent_name AND thread.session_id = chat.session_id
+    JOIN coding_worktrees tree ON tree.id = thread.worktree_id
+    WHERE chat.workspace_id = @workspace_id AND chat.agent_name = @agent_name
+      AND chat.status <> 'idle'
+  )::text[] AS busy_checkouts;
+
 -- name: GatewayPendingChatInputs :many
 SELECT DISTINCT ON ((workspace_id || '/' || agent_name || '/' || session_id)) * FROM chat_inputs
 WHERE (state IN ('queued', 'sending', 'failed') AND (origin = 'user' OR completed_at IS NULL)

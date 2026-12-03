@@ -143,6 +143,9 @@ jobs:
         - name: agent
           repository: public.ecr.aws/k9v9d5v2/agentz/agent
           nix-package: agentImage
+        - name: builder
+          repository: public.ecr.aws/k9v9d5v2/agentz/builder
+          nix-package: builderImage
           nix-runtime: opencodeAgentRuntime
         platform:
         - arch: amd64
@@ -211,7 +214,9 @@ jobs:
       run: |
         # Archives have no store references. Root the runtime separately so GC
         # keeps its binaries available when other image inputs change.
-        nix build ".#$NIX_RUNTIME" --out-link "$RUNNER_TEMP/runtime"
+        if [[ -n "$NIX_RUNTIME" ]]; then
+          nix build ".#$NIX_RUNTIME" --out-link "$RUNNER_TEMP/runtime"
+        fi
         nix build ".#$NIX_PACKAGE" --out-link "$RUNNER_TEMP/image"
         # Skopeo uploads the Nix archive without creating an intermediate tag.
         # The local build has no source signature to verify.
@@ -255,6 +260,8 @@ jobs:
           repository: public.ecr.aws/k9v9d5v2/agentz/agentgateway
         - name: agent
           repository: public.ecr.aws/k9v9d5v2/agentz/agent
+        - name: builder
+          repository: public.ecr.aws/k9v9d5v2/agentz/builder
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: aws-actions/configure-aws-credentials@v6.2.4

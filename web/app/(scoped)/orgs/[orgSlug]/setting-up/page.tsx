@@ -23,7 +23,7 @@ export default function OrganizationProvisioningPage({
     <Suspense
       fallback={
         <FlowPage>
-          <Shimmer className="mt-10">Checking Organisation provisioning…</Shimmer>
+          <Shimmer className="mt-10">Checking Organisation provisioning...</Shimmer>
         </FlowPage>
       }
     >

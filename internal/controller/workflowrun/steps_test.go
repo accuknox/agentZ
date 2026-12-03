@@ -357,7 +357,7 @@ func TestNotificationSummarizesResults(t *testing.T) {
 		t.Fatalf("notifications %d", len(h.agent.notifications))
 	}
 	text := h.agent.notifications[0].body.Text
-	shown := strings.Count(text, "… (truncated, use get_steps)")
+	shown := strings.Count(text, "... (truncated, use get_steps)")
 	hidden := strings.Count(text, "result: not shown, use get_steps")
 	if strings.Count(text, "outputs: report (file)") != 20 || shown == 0 || hidden == 0 || shown+hidden != 20 {
 		t.Fatalf("outputs %d, shown %d, hidden %d in %q", strings.Count(text, "outputs: report (file)"), shown, hidden, text)

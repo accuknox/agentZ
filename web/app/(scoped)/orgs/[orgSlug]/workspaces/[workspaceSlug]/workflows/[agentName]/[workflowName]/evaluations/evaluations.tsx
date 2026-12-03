@@ -507,7 +507,7 @@ export function Evaluations({
             </Button>
             <HoldToConfirm
               pending={actionPending}
-              pendingLabel="Deleting…"
+              pendingLabel="Deleting..."
               variant="destructive"
               onConfirm={remove}
             >
@@ -577,13 +577,13 @@ function EvaluationLabel({ evaluation }: { evaluation: WorkflowEvaluationSummary
       <span ref={ref} aria-hidden className="relative flex min-w-0 flex-1 overflow-hidden">
         <span className="truncate">{names.slice(0, count).join(", ") || "No models"}</span>
         {remaining > 0 ? (
-          <span className="shrink-0 text-muted-foreground">, … +{remaining}</span>
+          <span className="shrink-0 text-muted-foreground">, ... +{remaining}</span>
         ) : null}
         <span className="pointer-events-none invisible absolute top-0 left-0 flex flex-col items-start">
           {names.map((_, index) => (
             <span key={index} data-fit className="w-max">
               {names.slice(0, index + 1).join(", ")}
-              {index < names.length - 1 ? `, … +${names.length - index - 1}` : ""}
+              {index < names.length - 1 ? `, ... +${names.length - index - 1}` : ""}
             </span>
           ))}
         </span>

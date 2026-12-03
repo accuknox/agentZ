@@ -166,7 +166,7 @@ func (r *Reconciler) sendNotification(ctx context.Context, run *agentzv1alpha1.W
 			case budget <= 0:
 				result = "not shown, use get_steps"
 			case len(result) > resultSummary:
-				result = strings.ToValidUTF8(result[:resultSummary], "") + "… (truncated, use get_steps)"
+				result = strings.ToValidUTF8(result[:resultSummary], "") + "... (truncated, use get_steps)"
 			}
 			budget -= len(result)
 			fmt.Fprintf(&text, "  result: %s\n", result)

@@ -357,7 +357,7 @@ function AgentMedia({
         {video && loading ? (
           <span role="status" className="flex items-center gap-2 text-sm text-neutral-300">
             <LoaderCircle aria-hidden="true" className="size-4 motion-safe:animate-spin" />
-            Loading video…
+            Loading video...
           </span>
         ) : null}
         {video && failed ? (

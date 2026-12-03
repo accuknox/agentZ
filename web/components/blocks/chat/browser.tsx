@@ -423,7 +423,7 @@ export function Browser({
           pageCanvas?.removeAttribute("data-page-pointer")
           setConnected(false)
           setControl(false)
-          setStreamError("Connection lost. Reconnecting…")
+          setStreamError("Connection lost. Reconnecting...")
           scheduleRetry()
         }
         ws.onerror = () => connection.close()
@@ -1081,7 +1081,7 @@ export function Browser({
                 <div className="flex items-center gap-2 rounded-md border bg-background px-2 py-1 text-xs text-muted-foreground">
                   <Spinner className="size-3 shrink-0" />
                   <span>
-                    {streamError ?? (connected ? "Waiting for the page…" : "Connecting…")}
+                    {streamError ?? (connected ? "Waiting for the page..." : "Connecting...")}
                   </span>
                   {streamError ? (
                     <Button

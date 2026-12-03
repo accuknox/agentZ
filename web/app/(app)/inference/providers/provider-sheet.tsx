@@ -2064,7 +2064,7 @@ export function ProviderSheet({
                                     aria-describedby="claude-callback-help claude-callback-error"
                                     value={claudeCallback}
                                     onChange={(event) => setClaudeCallback(event.target.value)}
-                                    placeholder="http://localhost:54545/callback?…"
+                                    placeholder="http://localhost:54545/callback?..."
                                   />
                                   <FieldDescription id="claude-callback-help">
                                     After approving, copy the full localhost URL from your

@@ -70,7 +70,7 @@ function PageHeaderFrame({
         <div className="flex min-w-0 flex-1 flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
           <div className="min-w-0">{heading}</div>
           {actions ? (
-            <div className="flex shrink-0 flex-wrap items-center gap-2">{actions}</div>
+            <div className="flex shrink-0 flex-wrap items-center gap-2 empty:hidden">{actions}</div>
           ) : null}
         </div>
       </div>

@@ -257,14 +257,14 @@ function ResourcePicker(props: ResourcePickerProps) {
           className="w-(--radix-popover-trigger-width) max-w-[calc(100vw-3rem)] p-0"
         >
           <Command>
-            <CommandInput aria-label={`Search ${label}`} placeholder="Search loaded resources…" />
+            <CommandInput aria-label={`Search ${label}`} placeholder="Search loaded resources..." />
             <CommandList id={`${id}-list`}>
               {query.isPending ? (
                 <div
                   className="flex items-center gap-2 p-3 text-sm text-muted-foreground"
                   role="status"
                 >
-                  <Spinner /> Loading resources…
+                  <Spinner /> Loading resources...
                 </div>
               ) : null}
               {!query.isPending && !query.error ? (
@@ -321,7 +321,7 @@ function ResourcePicker(props: ResourcePickerProps) {
                 type="button"
                 variant="outline"
               >
-                {query.isFetchingNextPage ? "Loading…" : "Load more"}
+                {query.isFetchingNextPage ? "Loading..." : "Load more"}
               </Button>
             ) : null}
           </div>

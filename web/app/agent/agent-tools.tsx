@@ -711,7 +711,7 @@ function ToolUpload({
                   )}
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-medium">
-                      {reading ? "Reading script…" : file || "Choose or drop a script"}
+                      {reading ? "Reading script..." : file || "Choose or drop a script"}
                     </span>
                     <span className="mt-1 block text-xs text-muted-foreground">
                       .sh, .py, .js · up to 64 KiB
@@ -943,7 +943,7 @@ function ToolUpload({
         <SheetFooter>
           <LoadingButton
             pending={pending || reading}
-            pendingLabel={pending ? "Saving…" : undefined}
+            pendingLabel={pending ? "Saving..." : undefined}
             disabled={!!fileError}
             form="tool-upload"
             type="submit"

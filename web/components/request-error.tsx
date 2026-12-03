@@ -87,7 +87,7 @@ export function RequestError({
             aria-hidden="true"
             className={pending ? "motion-safe:animate-spin" : undefined}
           />
-          {pending ? "Retrying…" : "Try again"}
+          {pending ? "Retrying..." : "Try again"}
         </Button>
       )}
     </Alert>

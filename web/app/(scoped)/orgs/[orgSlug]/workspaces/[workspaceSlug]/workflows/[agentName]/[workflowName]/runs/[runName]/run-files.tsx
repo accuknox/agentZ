@@ -194,7 +194,7 @@ export function StepTranscript({ run, step }: { run: FileRun; step: RunStep }) {
     })
   )
   if (!finished(step)) return <Note>The transcript is stored when the sub-agent finishes.</Note>
-  if (transcript.isPending) return <Loading>Loading transcript…</Loading>
+  if (transcript.isPending) return <Loading>Loading transcript...</Loading>
   if (transcript.isError)
     return <Unavailable step={step} error={transcript.error} file="transcript" />
   return <Transcript rows={transcript.data} scope={`step:${step.id}`} />
@@ -252,15 +252,15 @@ export function StepLog({ run, step }: { run: FileRun; step: RunStep }) {
 
   if (!ready) return <Note>The log is stored when the step finishes.</Note>
   if (log?.error) return <Unavailable step={step} error={log.error} file="log" />
-  if (!log) return <Loading>Loading log…</Loading>
-  let notice = log.done && !log.text ? "The log is empty." : null
-  if (log.trimmed) notice = `Showing the last ${maxLogLength >> 10} KB`
+  if (!log?.text && !log?.trimmed)
+    return log?.done ? <Note>The log is empty.</Note> : <Loading>Loading log...</Loading>
   return (
     <div className="flex min-w-0 flex-col gap-2">
       <div className="flex min-h-7 items-center gap-2 text-xs text-muted-foreground">
         {log.done ? null : <Spinner className="size-3" />}
-        <span className="flex-1">{notice}</span>
+        {log.trimmed ? <span>Showing the last {maxLogLength >> 10} KB</span> : null}
         <Button
+          className="ml-auto"
           size="xs"
           variant="ghost"
           onClick={() => void download(run, { step_id: step.id, log: true })}

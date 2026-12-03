@@ -48,7 +48,7 @@ import { triggerIcons } from "../runs-table"
 import { RunFiles, StepFiles, StepLog, StepTranscript, type FileRun } from "./run-files"
 import { KindIcon, StageSpine, stageStatus, useSettled, type CancelBatchAction } from "./run-steps"
 
-const graphLoading = <p className="p-6 text-sm text-muted-foreground">Loading graph…</p>
+const graphLoading = <p className="p-6 text-sm text-muted-foreground">Loading graph...</p>
 
 const RunGraph = dynamic(() => import("./run-graph"), { ssr: false, loading: () => graphLoading })
 
@@ -283,7 +283,7 @@ function RunHeader({
               size="sm"
               variant="outline"
               pending={canceling}
-              pendingLabel="Canceling…"
+              pendingLabel="Canceling..."
               onConfirm={() =>
                 startCancel(async () => {
                   const error = await cancelRunAction()
@@ -475,7 +475,7 @@ function LiveIndicator({ reconnecting }: { reconnecting: boolean }) {
             : "bg-success motion-safe:animate-[pulse_2.4s_ease-in-out_infinite]"
         )}
       />
-      {reconnecting ? "Reconnecting…" : "Live"}
+      {reconnecting ? "Reconnecting..." : "Live"}
     </span>
   )
 }

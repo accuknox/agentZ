@@ -2322,7 +2322,7 @@ export default function Chat({
                           <CommandInput className="h-auto py-3.5" placeholder="Search models..." />
                           <CommandList>
                             <CommandEmpty>
-                              {modelCatalog.isPending ? "Loading models…" : "No models found."}
+                              {modelCatalog.isPending ? "Loading models..." : "No models found."}
                             </CommandEmpty>
                             {chefs.map((chef) => (
                               <CommandGroup heading={chef} key={chef}>

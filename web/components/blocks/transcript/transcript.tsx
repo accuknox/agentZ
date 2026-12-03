@@ -436,7 +436,7 @@ function SubAgent({
       {expanded ? (
         <div className="ms-2 mt-2 border-s ps-4">
           {history.status === "pending" ? (
-            <p className="text-xs text-muted-foreground">Loading transcript…</p>
+            <p className="text-xs text-muted-foreground">Loading transcript...</p>
           ) : null}
           {history.status === "error" ? (
             <p className="text-xs text-destructive">{history.error.message}</p>

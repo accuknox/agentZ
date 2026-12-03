@@ -19,6 +19,7 @@ import { getWorkspaceScope } from "@/data/workspaces"
 import { workflowPath } from "@/lib/workflow-routes"
 import { LastRun } from "./last-run"
 import { RunNow } from "./run-now"
+import { WorkflowActions } from "./workflow-actions"
 import { WorkflowBreadcrumb } from "./workflow-breadcrumb"
 import { WorkflowLock } from "./workflow-lock"
 
@@ -108,7 +109,7 @@ async function Header({ params }: Pick<Props, "params">) {
   return (
     <AdministrationPageHeader
       actions={
-        <>
+        <WorkflowActions>
           <WorkflowLock
             agentName={agentName}
             workflowName={workflowName}
@@ -127,14 +128,16 @@ async function Header({ params }: Pick<Props, "params">) {
               workflowName
             )}
           />
-        </>
+        </WorkflowActions>
       }
       crumb={crumb}
       parents={parents}
       description={
-        workflow.summary ? (
-          <span className="line-clamp-2 max-w-3xl">{workflow.summary}</span>
-        ) : undefined
+        workflow.summary && (
+          <span className="block max-w-4xl wrap-break-word whitespace-pre-line">
+            {workflow.summary}
+          </span>
+        )
       }
       meta={
         <>

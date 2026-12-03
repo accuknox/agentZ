@@ -5,6 +5,7 @@ import { AnimatePresence, motion, useReducedMotion } from "motion/react"
 import {
   BotIcon,
   ChevronRightIcon,
+  PanelRightOpenIcon,
   RotateCcwIcon,
   SquareTerminalIcon,
   type LucideIcon,
@@ -81,7 +82,7 @@ export function StageSpine({ stages, ...props }: SpineProps & { stages: StageVie
             toggled[stage.node.name] ??
             (stage.status?.phase !== "Succeeded" || props.selectedStage === stage.node.name)
           }
-          onToggle={(open) => setToggled({ ...toggled, [stage.node.name]: open })}
+          onToggle={(open) => setToggled((current) => ({ ...current, [stage.node.name]: open }))}
         />
       ))}
     </ol>
@@ -116,6 +117,7 @@ function Stage({
   const selected = props.selectedStage === stage.node.name && !props.selectedStep
   const { steps } = stage
   const expandable = Boolean(message) || steps > 0 || planning
+  const inspect = () => props.onSelectStage(stage.node.name)
 
   return (
     <li
@@ -124,44 +126,54 @@ function Stage({
     >
       <div
         className={cn(
-          "flex min-h-10 items-center gap-2 rounded-md pr-2",
+          "flex items-center rounded-md",
           selected ? "bg-muted/70" : "hover:bg-muted/40"
         )}
       >
         <button
           type="button"
-          className="flex min-w-0 flex-1 items-center gap-3 rounded-md py-2 pl-2.5 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-ring/60"
-          aria-current={selected || undefined}
-          onClick={() => props.onSelectStage(stage.node.name)}
+          className="flex min-h-10 min-w-0 flex-1 cursor-pointer items-center gap-3 rounded-md py-2 pr-2 pl-2.5 text-left outline-hidden focus-visible:ring-2 focus-visible:ring-ring/60"
+          aria-current={(selected && !expandable) || undefined}
+          aria-expanded={expandable ? open : undefined}
+          onClick={expandable ? () => onToggle(!open) : inspect}
         >
           <span className="relative z-10 w-24 shrink-0 sm:w-28 [&_svg]:rounded-full [&_svg]:bg-background">
             <Status {...status} />
           </span>
           <span
             className={cn(
-              "shrink-0 text-sm font-semibold",
+              "min-w-0 truncate text-sm font-semibold",
               (status.status === "skipped" || status.status === "pending") &&
                 "text-muted-foreground"
             )}
           >
             {stage.node.name}
           </span>
-          <span className="hidden min-w-0 truncate text-xs text-muted-foreground sm:block">
+          <span className="hidden min-w-0 flex-1 truncate text-xs text-muted-foreground sm:block">
             {stage.node.goal}
           </span>
+          <span className="ml-auto shrink-0 text-xs text-muted-foreground tabular-nums">
+            {steps ? `${steps} ${steps === 1 ? "step" : "steps"}` : stageDuration(stage)}
+          </span>
+          {expandable ? (
+            <ChevronRightIcon
+              aria-hidden
+              className={cn("size-3 shrink-0 transition-transform", open && "rotate-90")}
+            />
+          ) : null}
         </button>
-        <span className="shrink-0 text-xs text-muted-foreground tabular-nums">
-          {steps ? `${steps} ${steps === 1 ? "step" : "steps"}` : stageDuration(stage)}
-        </span>
         {expandable ? (
           <Button
+            type="button"
             size="icon-xs"
             variant="ghost"
-            aria-label={open ? `Collapse ${stage.node.name}` : `Expand ${stage.node.name}`}
-            aria-expanded={open}
-            onClick={() => onToggle(!open)}
+            className="mr-2"
+            aria-current={selected || undefined}
+            aria-label={`Inspect ${stage.node.name}`}
+            title="Inspect stage"
+            onClick={inspect}
           >
-            <ChevronRightIcon className={cn("transition-transform", open && "rotate-90")} />
+            <PanelRightOpenIcon />
           </Button>
         ) : null}
       </div>
@@ -193,7 +205,7 @@ function Stage({
               ))}
               {planning ? (
                 <p className="py-1 text-sm">
-                  <Shimmer>Planning next batch…</Shimmer>
+                  <Shimmer>Planning next batch...</Shimmer>
                 </p>
               ) : null}
             </div>
@@ -362,7 +374,7 @@ function CancelBatch({
     <Popover open={open} onOpenChange={setOpen}>
       <PopoverTrigger asChild>
         <Button size="xs" variant="ghost" disabled={canceling}>
-          {canceling ? "Canceling…" : "Cancel batch"}
+          {canceling ? "Canceling..." : "Cancel batch"}
         </Button>
       </PopoverTrigger>
       <PopoverContent align="end" className="w-72 text-sm">

@@ -10,6 +10,13 @@ global:
     delegationEnabled: true
     # Uses the private guardrail runtime even when delegation is disabled.
     copilotStudioEnabled: false
+  # Places manager, gateway, observer, web, migrations and the delegations proxy
+  # on a dedicated node pool. A component's own nodeSelector, tolerations or
+  # priorityClassName wins.
+  controlPlane:
+    nodeSelector: {}
+    tolerations: []
+    priorityClassName: ""
 
 migrations:
   # Umbrella installs/upgrades prepare the complete shared database before
@@ -34,6 +41,7 @@ migrations:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+  priorityClassName: ""
   # Uses web.image and gateway.image, including when those services are off.
   # Supply immutable release tags or digests; latest is rejected. An enabled
   # observer must use the same Go image. Pull Secrets must already exist.

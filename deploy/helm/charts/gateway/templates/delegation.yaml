@@ -6,6 +6,7 @@
 {{- end }}
 {{- if $namespace }}
 {{- $account := include "gateway.serviceAccountName" . }}
+{{- $controlPlane := .Values.global.controlPlane | default dict }}
 apiVersion: v1
 kind: Namespace
 metadata:
@@ -69,6 +70,17 @@ spec:
           hostAliases:
             - ip: {{ .Values.delegationOnly.xdsServiceIP | quote }}
               hostnames: [agentgateway.agentgateway-system.svc.cluster.local]
+          {{- end }}
+          {{- with $controlPlane.priorityClassName }}
+          priorityClassName: {{ . }}
+          {{- end }}
+          {{- with $controlPlane.nodeSelector }}
+          nodeSelector:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
+          {{- with $controlPlane.tolerations }}
+          tolerations:
+            {{- toYaml . | nindent 12 }}
           {{- end }}
   service:
     spec:

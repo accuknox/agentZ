@@ -1,5 +1,6 @@
 {{- if .Values.enabled }}
 {{- $secretName := required "global.secretName is required" .Values.global.secretName }}
+{{- $controlPlane := .Values.global.controlPlane | default dict }}
 {{- if and .Values.config.enableWebhooks (not .Values.certManager.enabled) }}
 {{- fail "manager.config.enableWebhooks requires manager.certManager.enabled=true" }}
 {{- end }}
@@ -56,7 +57,7 @@ spec:
       serviceAccountName: {{ include "manager.serviceAccountName" . }}
       enableServiceLinks: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
-      {{- with .Values.priorityClassName }}
+      {{- with .Values.priorityClassName | default $controlPlane.priorityClassName }}
       priorityClassName: {{ . }}
       {{- end }}
       securityContext:
@@ -240,7 +241,7 @@ spec:
           secret:
             secretName: {{ include "manager.webhookSecretName" . }}
       {{- end }}
-      {{- with .Values.nodeSelector }}
+      {{- with .Values.nodeSelector | default $controlPlane.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -248,7 +249,7 @@ spec:
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.tolerations }}
+      {{- with .Values.tolerations | default $controlPlane.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}

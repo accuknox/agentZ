@@ -1,5 +1,6 @@
 {{- if .Values.enabled }}
 {{- $secretName := required "global.secretName is required" .Values.global.secretName }}
+{{- $controlPlane := .Values.global.controlPlane | default dict }}
 {{- if and (not .Values.env.githubClientID) (not .Values.env.googleClientID) (not .Values.env.enableEmailPasswordAuth) }}
 {{- fail "web requires at least one auth method (github, google, or email/password)" }}
 {{- end }}
@@ -40,7 +41,7 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
-      {{- with .Values.priorityClassName }}
+      {{- with .Values.priorityClassName | default $controlPlane.priorityClassName }}
       priorityClassName: {{ . }}
       {{- end }}
       securityContext:
@@ -219,7 +220,7 @@ spec:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-      {{- with .Values.nodeSelector }}
+      {{- with .Values.nodeSelector | default $controlPlane.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -227,7 +228,7 @@ spec:
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.tolerations }}
+      {{- with .Values.tolerations | default $controlPlane.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}

@@ -42,10 +42,17 @@ type readinessProxyCase struct {
 	want   gatewayapi.AgentStatus
 }
 
-// readinessQueries stores one conversation and its queued input.
+// readinessQueries stores one conversation, its mirrored busy status and its
+// queued input.
 type readinessQueries struct {
 	sandboxQueries
+	busy  bool
 	input gatewaydb.ChatInput
+}
+
+func (q *readinessQueries) GatewayMarkChatSessionBusy(context.Context, gatewaydb.GatewayMarkChatSessionBusyParams) error {
+	q.busy = true
+	return nil
 }
 
 func (*readinessQueries) GatewayListAgentRelationships(context.Context, gatewaydb.GatewayListAgentRelationshipsParams) ([]gatewaydb.GatewayListAgentRelationshipsRow, error) {
@@ -142,7 +149,7 @@ func (readinessUnlock) Scan(dest ...any) error {
 type readinessUpstream struct {
 	*httptest.Server
 	hits   atomic.Int32
-	prompt atomic.Value
+	prompt atomic.Pointer[string]
 	mu     sync.Mutex
 	// statuses answers GET /session/status for each directory query.
 	statuses map[string]string
@@ -181,7 +188,7 @@ func newReadinessUpstream(t *testing.T) *readinessUpstream {
 	})
 	mux.HandleFunc("POST /session/{id}/prompt_async", func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
-		upstream.prompt.Store(string(body))
+		upstream.prompt.Store(new(string(body)))
 		w.WriteHeader(http.StatusNoContent)
 	})
 	upstream.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -457,9 +464,8 @@ func TestChatInputQueuesUntilAgentReady(t *testing.T) {
 	if err := svc.deliverChatInput(ctx, queries.input); err != nil {
 		t.Fatalf("deliverChatInput() error = %v", err)
 	}
-	prompt, _ := upstream.prompt.Load().(string)
-	if !strings.Contains(prompt, "hello while restarting") {
-		t.Fatalf("prompt = %q, want the queued text", prompt)
+	if prompt := upstream.prompt.Load(); prompt == nil || !strings.Contains(*prompt, "hello while restarting") {
+		t.Fatal("the Agent did not receive the queued text")
 	}
 	if queries.input.State != string(gatewayapi.ChatInputStateSending) {
 		t.Fatalf("input state = %s, want %s", queries.input.State, gatewayapi.ChatInputStateSending)

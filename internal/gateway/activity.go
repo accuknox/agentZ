@@ -27,38 +27,47 @@ import (
 // agentWakes remembers each Agent's last renewal so a busy user costs at most
 // one Lease write a minute.
 type agentWakes struct {
-	mu sync.Mutex
-	at map[types.NamespacedName]time.Time
+	mu     sync.Mutex
+	agents map[types.NamespacedName]*agentWake
+}
+
+// agentWake serializes an Agent's renewals: a caller that arrives during a
+// write waits for it, and renews itself if that write failed.
+type agentWake struct {
+	mu      sync.Mutex
+	renewed time.Time
 }
 
 // wakeAgent records a user-initiated call by renewing the Agent's activity
 // Lease, at most once a minute per Agent. Waking a sleeping Agent is the same
 // renewal: the Agent controller scales the Agent up when the Lease moves.
 // Streams, polls, background work and Agent-originated calls never wake.
-func (s *Service) wakeAgent(ctx context.Context, namespace, agent string) {
+// It logs a failed renewal, so callers that proceed anyway may ignore it.
+func (s *Service) wakeAgent(ctx context.Context, namespace, agent string) error {
 	key := types.NamespacedName{Namespace: namespace, Name: agent}
-	now := time.Now()
 	s.wakes.mu.Lock()
-	if now.Sub(s.wakes.at[key]) < time.Minute {
-		s.wakes.mu.Unlock()
-		return
+	wake := s.wakes.agents[key]
+	if wake == nil {
+		if s.wakes.agents == nil {
+			s.wakes.agents = map[types.NamespacedName]*agentWake{}
+		}
+		wake = &agentWake{}
+		s.wakes.agents[key] = wake
 	}
-	if s.wakes.at == nil {
-		s.wakes.at = map[types.NamespacedName]time.Time{}
-	}
-	s.wakes.at[key] = now
 	s.wakes.mu.Unlock()
 
-	err := s.renewActivity(ctx, key, now)
-	if err == nil {
-		return
+	wake.mu.Lock()
+	defer wake.mu.Unlock()
+	now := time.Now()
+	if now.Sub(wake.renewed) < time.Minute {
+		return nil
 	}
-	slog.WarnContext(ctx, "renew Agent activity", "namespace", namespace, "agent", agent, "error", err)
-	s.wakes.mu.Lock()
-	if s.wakes.at[key].Equal(now) {
-		delete(s.wakes.at, key)
+	if err := s.renewActivity(ctx, key, now); err != nil {
+		slog.WarnContext(ctx, "renew Agent activity", "namespace", namespace, "agent", agent, "error", err)
+		return err
 	}
-	s.wakes.mu.Unlock()
+	wake.renewed = now
+	return nil
 }
 
 // WakeAgent lets a client warm up an Agent before its user sends anything,
@@ -69,11 +78,13 @@ func (s *Service) WakeAgent(w http.ResponseWriter, r *http.Request, agentName ga
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	s.wakeAgent(r.Context(), access.namespace, agentName)
+	if err := s.wakeAgent(r.Context(), access.namespace, agentName); err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// renewActivity moves the activity Lease's renewTime forward to now, never back.
 func (s *Service) renewActivity(ctx context.Context, agent types.NamespacedName, now time.Time) error {
 	leases := s.k8s.CoordinationV1().Leases(agent.Namespace)
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
@@ -200,8 +211,9 @@ func (s *Service) GetAgentActivity(w http.ResponseWriter, r *http.Request, agent
 // agentInFlight reports a queued or sending prompt, or a turn the Agent itself
 // reports busy or retrying. A pending permission or question keeps its turn
 // busy. The Agent, not the mirrored session status, is the authority on turns:
-// the mirror only updates while someone reads it. An Agent that cannot answer
-// is an error, so its controller keeps it awake.
+// the mirror marks every turn the gateway starts, but only sees one end while
+// someone reads it. An Agent that cannot answer is an error, so its controller
+// keeps it awake.
 func (s *Service) agentInFlight(ctx context.Context, access resourceAccess, agent string, coding bool) (bool, error) {
 	activity, err := s.queries.GatewayAgentActivity(ctx, gatewaydb.GatewayAgentActivityParams{
 		WorkspaceID: access.workspaceID,
@@ -211,7 +223,7 @@ func (s *Service) agentInFlight(ctx context.Context, access resourceAccess, agen
 		return activity.PendingInputs, err
 	}
 	// Coding turns run in checkouts; asking the Agent about a checkout would
-	// start an engine instance there, so only ask where the mirror saw work.
+	// start an engine instance there, so only ask where the mirror shows work.
 	var directories []*string
 	if !coding {
 		directories = append(directories, nil)

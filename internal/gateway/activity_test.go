@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net"
 	"net/http"
@@ -16,8 +17,10 @@ import (
 	"github.com/go-chi/chi/v5"
 	"github.com/google/uuid"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
 	"k8s.io/client-go/tools/cache"
 
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
@@ -178,8 +181,8 @@ func TestWakeRenewsOnceAMinuteAndOnlyForward(t *testing.T) {
 		t.Fatalf("Lease updates = %d, want 1 within a minute", updates())
 	}
 
-	key := types.NamespacedName{Namespace: testWorkspaceNS, Name: readinessAgentName}
-	svc.wakes.at[key] = svc.wakes.at[key].Add(-time.Minute)
+	wake := svc.wakes.agents[types.NamespacedName{Namespace: testWorkspaceNS, Name: readinessAgentName}]
+	wake.renewed = wake.renewed.Add(-time.Minute)
 	svc.wakeAgent(t.Context(), testWorkspaceNS, readinessAgentName)
 	if updates() != 2 {
 		t.Fatalf("Lease updates = %d, want 2 after a minute", updates())
@@ -194,10 +197,40 @@ func TestWakeRenewsOnceAMinuteAndOnlyForward(t *testing.T) {
 	if _, err := svc.k8s.CoordinationV1().Leases(testWorkspaceNS).Update(t.Context(), lease, metav1.UpdateOptions{}); err != nil {
 		t.Fatal(err)
 	}
-	svc.wakes.at[key] = svc.wakes.at[key].Add(-time.Minute)
+	wake.renewed = wake.renewed.Add(-time.Minute)
 	svc.wakeAgent(t.Context(), testWorkspaceNS, readinessAgentName)
 	if !renewedAt(t, svc).Equal(ahead) {
 		t.Fatal("moved the Lease backward")
+	}
+}
+
+// TestFailedWakeIsRetried fails the wake request when the Lease write fails,
+// and lets the next call renew rather than wait out the minute.
+func TestFailedWakeIsRetried(t *testing.T) {
+	svc, _, _ := activityService(t, newReadinessUpstream(t), hibernatingAgent(agentzv1alpha1.ReasonAsleep))
+	failed := false
+	svc.k8s.(*k8sfake.Clientset).PrependReactor("update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if failed {
+			return false, nil, nil
+		}
+		failed = true
+		return true, nil, errors.New("API server unavailable")
+	})
+	wake := func() int {
+		req := httptest.NewRequestWithContext(readinessUserContext(t.Context()), http.MethodPost, "/", nil)
+		res := httptest.NewRecorder()
+		svc.WakeAgent(res, req, readinessAgentName)
+		return res.Code
+	}
+
+	if status := wake(); status != http.StatusInternalServerError {
+		t.Fatalf("status = %d, want %d for a failed renewal", status, http.StatusInternalServerError)
+	}
+	if status := wake(); status != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d on retry", status, http.StatusNoContent)
+	}
+	if !woken(t, svc) {
+		t.Fatal("the retry did not renew the Lease")
 	}
 }
 
@@ -384,43 +417,108 @@ func submitChatInput(t *testing.T, svc *Service, ctx context.Context, text strin
 	}
 }
 
+// codingQueries keeps the conversation in checkout repo, and reports the
+// checkout busy once the mirror marks the conversation busy, as
+// GatewayAgentActivity does after the queue confirms delivery.
+type codingQueries struct {
+	*readinessQueries
+}
+
+func (codingQueries) GatewayResolveCodingSession(context.Context, gatewaydb.GatewayResolveCodingSessionParams) (gatewaydb.GatewayResolveCodingSessionRow, error) {
+	return gatewaydb.GatewayResolveCodingSessionRow{
+		CodingWorktree: gatewaydb.CodingWorktree{Directory: "repo", Ready: true},
+		CodingProject:  gatewaydb.CodingProject{ID: "project"},
+	}, nil
+}
+
+func (q codingQueries) GatewayAgentActivity(context.Context, gatewaydb.GatewayAgentActivityParams) (gatewaydb.GatewayAgentActivityRow, error) {
+	row := gatewaydb.GatewayAgentActivityRow{BusyCheckouts: []string{}}
+	if q.busy {
+		row.BusyCheckouts = append(row.BusyCheckouts, "repo")
+	}
+	return row, nil
+}
+
+// codingWorkspace moves the conversation into a Coding workspace's checkout.
+func codingWorkspace(svc *Service, queries *readinessQueries) {
+	queries.workspace.Type = gatewaydb.WorkspaceTypeCoding
+	svc.queries = codingQueries{queries}
+}
+
 // TestPromptWakesSleepingAgent queues a prompt to a sleeping Agent, wakes it,
 // and delivers the prompt once the Agent is ready. The queue worker retries a
 // wake that admission lost.
 func TestPromptWakesSleepingAgent(t *testing.T) {
+	workspaces := map[string]func(*Service, *readinessQueries){
+		"general": func(*Service, *readinessQueries) {},
+		"coding":  codingWorkspace,
+	}
+	for name, workspace := range workspaces {
+		t.Run(name, func(t *testing.T) {
+			upstream := newReadinessUpstream(t)
+			svc, queries, agents := activityService(t, upstream, hibernatingAgent(agentzv1alpha1.ReasonAsleep))
+			workspace(svc, queries)
+			ctx := readinessUserContext(t.Context())
+
+			submitChatInput(t, svc, ctx, "hello while asleep")
+			if !woken(t, svc) {
+				t.Fatal("prompt admission did not wake the Agent")
+			}
+
+			clear(svc.wakes.agents)
+			lease, err := svc.k8s.CoordinationV1().Leases(testWorkspaceNS).Get(t.Context(), activityLeaseName, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now().Add(-time.Hour)}
+			if _, err := svc.k8s.CoordinationV1().Leases(testWorkspaceNS).Update(t.Context(), lease, metav1.UpdateOptions{}); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.deliverChatInput(ctx, queries.input); !agentNotReady(err) {
+				t.Fatalf("deliverChatInput() error = %v, want agent not ready", err)
+			}
+			if !woken(t, svc) {
+				t.Fatal("the queue worker did not wake the Agent for a waiting prompt")
+			}
+
+			if err := agents.Update(readinessAgent(agentzv1alpha1.ConditionTypeReady)); err != nil {
+				t.Fatal(err)
+			}
+			if err := svc.deliverChatInput(ctx, queries.input); err != nil {
+				t.Fatalf("deliverChatInput() error = %v", err)
+			}
+			if prompt := upstream.prompt.Load(); prompt == nil || !strings.Contains(*prompt, "hello while asleep") {
+				t.Fatal("the Agent did not receive the queued text")
+			}
+		})
+	}
+}
+
+// TestDeliveredCodingPromptKeepsAgentAwake asks the Agent about the checkout
+// of a turn the queue started, though nobody has read its status since.
+func TestDeliveredCodingPromptKeepsAgentAwake(t *testing.T) {
 	upstream := newReadinessUpstream(t)
-	svc, queries, agents := activityService(t, upstream, hibernatingAgent(agentzv1alpha1.ReasonAsleep))
+	svc, queries, _ := activityService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeReady))
+	codingWorkspace(svc, queries)
 	ctx := readinessUserContext(t.Context())
 
-	submitChatInput(t, svc, ctx, "hello while asleep")
-	if !woken(t, svc) {
-		t.Fatal("prompt admission did not wake the Agent")
-	}
-
-	clear(svc.wakes.at)
-	lease, err := svc.k8s.CoordinationV1().Leases(testWorkspaceNS).Get(t.Context(), activityLeaseName, metav1.GetOptions{})
-	if err != nil {
-		t.Fatal(err)
-	}
-	lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now().Add(-time.Hour)}
-	if _, err := svc.k8s.CoordinationV1().Leases(testWorkspaceNS).Update(t.Context(), lease, metav1.UpdateOptions{}); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.deliverChatInput(ctx, queries.input); !agentNotReady(err) {
-		t.Fatalf("deliverChatInput() error = %v, want agent not ready", err)
-	}
-	if !woken(t, svc) {
-		t.Fatal("the queue worker did not wake the Agent for a waiting prompt")
-	}
-
-	if err := agents.Update(readinessAgent(agentzv1alpha1.ConditionTypeReady)); err != nil {
-		t.Fatal(err)
-	}
+	submitChatInput(t, svc, ctx, "hello")
 	if err := svc.deliverChatInput(ctx, queries.input); err != nil {
 		t.Fatalf("deliverChatInput() error = %v", err)
 	}
-	if prompt, _ := upstream.prompt.Load().(string); !strings.Contains(prompt, "hello while asleep") {
-		t.Fatalf("prompt = %q, want the queued text", prompt)
+	upstream.setStatuses("/home/agentz/repo", `{"ses_test":{"type":"busy"}}`)
+
+	res := httptest.NewRecorder()
+	svc.GetAgentActivity(res, systemRequest(httptest.NewRequest(http.MethodGet, "/", nil), agentzv1alpha1.WorkspaceTypeCoding), readinessAgentName)
+	if res.Code != http.StatusOK {
+		t.Fatalf("status = %d, want %d: %s", res.Code, http.StatusOK, res.Body)
+	}
+	var body gatewayapi.AgentActivity
+	if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if !body.InFlight {
+		t.Fatal("the Agent could sleep mid-turn")
 	}
 }
 

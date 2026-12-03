@@ -108,7 +108,7 @@ export function AgentUnavailable({
   error?: GatewayError
 }) {
   const router = useRouter()
-  const { status = agent.status } = useAgentReadiness(agent.name, workspaceId, agent.status)
+  const { status, isHibernating } = useAgentReadiness(agent.name, workspaceId, agent.status)
   // A route reloaded right after the Agent turns ready can still fail while its
   // Service starts routing, and render this view again. Keep reloading.
   const [recovering] = useState(agent.status !== "READY")
@@ -118,13 +118,12 @@ export function AgentUnavailable({
     const retry = setInterval(() => router.refresh(), 3_000)
     return () => clearInterval(retry)
   }, [recovering, router, status])
-  const hibernating = status === "SLEEPING" || status === "WAKING"
   const starting = status === "PROGRESSING" || (recovering && status === "READY")
   return (
     <RequestError
-      agent={{ appearance: agent.appearance, waiting: hibernating || starting }}
+      agent={{ appearance: agent.appearance, waiting: isHibernating || starting }}
       title={
-        hibernating
+        isHibernating
           ? `${agent.name} is ${status === "SLEEPING" ? "sleeping" : "waking up…"}`
           : starting
             ? `${agent.name} is getting ready`
@@ -132,7 +131,7 @@ export function AgentUnavailable({
       }
       error={error}
       description={
-        hibernating
+        isHibernating
           ? "Waking it up. This page reloads when it is ready."
           : starting
             ? "The agent is starting or applying changes. This page reloads when it is ready."

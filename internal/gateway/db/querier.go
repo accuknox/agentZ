@@ -178,6 +178,9 @@ type Querier interface {
 	GatewayLockResource(ctx context.Context, arg GatewayLockResourceParams) error
 	GatewayLockTeam(ctx context.Context, arg GatewayLockTeamParams) (string, error)
 	GatewayMarkChatDeleting(ctx context.Context, arg GatewayMarkChatDeletingParams) (GatewayMarkChatDeletingRow, error)
+	// A turn the gateway starts shows in the mirror without a status reader, so
+	// GatewayAgentActivity always names its checkout.
+	GatewayMarkChatSessionBusy(ctx context.Context, arg GatewayMarkChatSessionBusyParams) error
 	GatewayNotifyChatInputs(ctx context.Context, arg GatewayNotifyChatInputsParams) error
 	GatewayNotifyChatSessionPolicy(ctx context.Context) error
 	GatewayNotifyCoding(ctx context.Context, arg GatewayNotifyCodingParams) error

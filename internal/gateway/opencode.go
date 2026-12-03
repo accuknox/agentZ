@@ -333,6 +333,17 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
 		return
 	}
+	if input {
+		err := s.queries.GatewayMarkChatSessionBusy(r.Context(), gatewaydb.GatewayMarkChatSessionBusyParams{
+			WorkspaceID: access.workspaceID,
+			AgentName:   agentName,
+			SessionID:   sessionID,
+		})
+		if err != nil {
+			apiutil.WriteInternalError(w, r, err)
+			return
+		}
+	}
 	if ptyConnect {
 		ctx := r.Context()
 		w = ptyInput{ResponseWriter: w, wake: func() { s.wakeAgent(ctx, access.namespace, agentName) }}
@@ -921,7 +932,10 @@ func (s *Service) openCodeModifyResponse(ctx context.Context, route *opencodeRou
 		if err := s.recordOpenCodePrompt(ctx, route, auth, workspaceID, agentName); err != nil {
 			return err
 		}
-		if route.Method == http.MethodPost {
+		// An asynchronous turn can still read idle here, which would undo
+		// the busy mark its admission made.
+		async := route.ID == "session.prompt_async" || route.ID == "v2.session.prompt"
+		if route.Method == http.MethodPost && !async {
 			return s.refreshOpenCodeStatus(ctx, &target, workspaceID, agentName)
 		}
 		return nil

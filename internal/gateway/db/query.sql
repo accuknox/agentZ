@@ -313,6 +313,22 @@ LEFT JOIN coding_worktrees tree ON tree.id = thread.worktree_id
 LEFT JOIN coding_projects project ON project.id = tree.project_id
 GROUP BY changed.workspace_id, project.owner_id;
 
+-- name: GatewayMarkChatSessionBusy :exec
+-- A turn the gateway starts shows in the mirror without a status reader, so
+-- GatewayAgentActivity always names its checkout.
+WITH changed AS (
+UPDATE chat_sessions SET status = 'busy', updated_at = NOW()
+WHERE chat_sessions.workspace_id = @workspace_id AND chat_sessions.agent_name = @agent_name
+  AND chat_sessions.session_id = @session_id AND chat_sessions.status = 'idle'
+RETURNING chat_sessions.workspace_id, chat_sessions.agent_name, chat_sessions.session_id
+)
+SELECT pg_notify('agentz_chat_sessions', changed.workspace_id || COALESCE('/' || project.owner_id, ''))
+FROM changed
+LEFT JOIN coding_threads thread ON thread.workspace_id = changed.workspace_id
+  AND thread.agent_name = changed.agent_name AND thread.session_id = changed.session_id
+LEFT JOIN coding_worktrees tree ON tree.id = thread.worktree_id
+LEFT JOIN coding_projects project ON project.id = tree.project_id;
+
 -- name: GatewayTouchChatSessionParticipant :exec
 WITH participant AS (
 INSERT INTO chat_session_participants(

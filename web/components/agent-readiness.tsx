@@ -101,15 +101,23 @@ export function useAgentReadiness(
   const status = data ?? initialStatus
   const isHibernating = status === "SLEEPING" || status === "WAKING"
 
-  const { mutate: wake } = useMutation(wakeAgentMutation())
+  const { mutate: wake } = useMutation({ ...wakeAgentMutation(), retry: 3 })
   // The ref keeps Strict Mode's second run, and Activity showing a hidden view
-  // again, from waking the Agent twice.
+  // again, from waking the Agent twice. A wake that still fails after its
+  // retries is tried again on the next status change.
   const opened = useRef<string>(undefined)
   useEffect(() => {
     if (!status || opened.current === agentName) return
     opened.current = agentName
     if (isHibernating)
-      wake({ headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName } })
+      wake(
+        { headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName } },
+        {
+          onError: () => {
+            opened.current = undefined
+          },
+        }
+      )
   }, [agentName, isHibernating, status, wake, workspaceId])
 
   return {

@@ -7982,6 +7982,34 @@ func (q *Queries) GatewayMarkChatDeleting(ctx context.Context, arg GatewayMarkCh
 	return i, err
 }
 
+const gatewayMarkChatSessionBusy = `-- name: GatewayMarkChatSessionBusy :exec
+WITH changed AS (
+UPDATE chat_sessions SET status = 'busy', updated_at = NOW()
+WHERE chat_sessions.workspace_id = $1 AND chat_sessions.agent_name = $2
+  AND chat_sessions.session_id = $3 AND chat_sessions.status = 'idle'
+RETURNING chat_sessions.workspace_id, chat_sessions.agent_name, chat_sessions.session_id
+)
+SELECT pg_notify('agentz_chat_sessions', changed.workspace_id || COALESCE('/' || project.owner_id, ''))
+FROM changed
+LEFT JOIN coding_threads thread ON thread.workspace_id = changed.workspace_id
+  AND thread.agent_name = changed.agent_name AND thread.session_id = changed.session_id
+LEFT JOIN coding_worktrees tree ON tree.id = thread.worktree_id
+LEFT JOIN coding_projects project ON project.id = tree.project_id
+`
+
+type GatewayMarkChatSessionBusyParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	AgentName   string `json:"agent_name"`
+	SessionID   string `json:"session_id"`
+}
+
+// A turn the gateway starts shows in the mirror without a status reader, so
+// GatewayAgentActivity always names its checkout.
+func (q *Queries) GatewayMarkChatSessionBusy(ctx context.Context, arg GatewayMarkChatSessionBusyParams) error {
+	_, err := q.db.Exec(ctx, gatewayMarkChatSessionBusy, arg.WorkspaceID, arg.AgentName, arg.SessionID)
+	return err
+}
+
 const gatewayNotifyChatInputs = `-- name: GatewayNotifyChatInputs :exec
 SELECT pg_notify('agentz_chat_sessions', $1::text ||
   COALESCE((SELECT '/' || p.owner_id FROM coding_threads t

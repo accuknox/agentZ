@@ -231,17 +231,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, fmt.Errorf("reconcile egress policy: %w", err)
 	}
 
-	if envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding {
-		err = r.reconcileSteps(ctx, agt, envCfg)
-		if err != nil {
-			updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-			if updateErr != nil {
-				return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-			}
-			return ctrl.Result{}, fmt.Errorf("reconcile steps: %w", err)
-		}
-	}
-
 	skills, err := r.reconcileSkillsJob(ctx, agt, envCfg.Skills)
 	if err != nil {
 		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
@@ -261,7 +250,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if skills != nil {
 		replicas = 0
 	}
-	running, err := r.reconcileDeployment(ctx, agt, hash, envCfg, replicas)
+	environment, err := r.reconcileDeployment(ctx, agt, hash, envCfg, replicas)
 	if err != nil {
 		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
 		if updateErr != nil {
@@ -270,8 +259,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, fmt.Errorf("reconcile deployment: %w", err)
 	}
 
+	if environment != "" && envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding {
+		err = r.reconcileSteps(ctx, agt, envCfg, environment)
+		if err != nil {
+			updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
+			if updateErr != nil {
+				return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
+			}
+			return ctrl.Result{}, fmt.Errorf("reconcile steps: %w", err)
+		}
+	}
+
 	blocked := skills
-	if !running {
+	if environment == "" {
 		blocked = &blocker{
 			reason:  agentzv1alpha1.ReasonEnvironmentNotReady,
 			message: "Waiting for the Sandbox environment",

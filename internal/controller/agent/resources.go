@@ -187,12 +187,13 @@ func (r *Reconciler) reconcileOpenCodeSecret(ctx context.Context, agt *agentzv1a
 
 // reconcileDeployment runs the Agent on its Sandbox's ready environment. While
 // a new environment builds, or after its build fails, the Deployment keeps the
-// environment it already runs. It reports false when there is none yet.
-func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, hash string, envCfg sandboxConfig, replicas int32) (bool, error) {
+// environment it already runs. It returns the environment the Agent runs on,
+// or "" when there is none yet.
+func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, hash string, envCfg sandboxConfig, replicas int32) (string, error) {
 	current := &appsv1.Deployment{}
 	err := r.Get(ctx, client.ObjectKeyFromObject(agt), current)
 	if err != nil && !apierr.IsNotFound(err) {
-		return false, fmt.Errorf("get deployment: %w", err)
+		return "", fmt.Errorf("get deployment: %w", err)
 	}
 	environment := envCfg.Environment
 	if environment == "" {
@@ -203,18 +204,18 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha
 		}
 	}
 	if environment == "" {
-		return false, nil
+		return "", nil
 	}
 
 	desired := r.buildDeployment(agt, hash, envCfg, environment, replicas)
 	if err := ctrl.SetControllerReference(agt, desired, r.Scheme); err != nil {
-		return false, fmt.Errorf("set controller reference: %w", err)
+		return "", fmt.Errorf("set controller reference: %w", err)
 	}
 	if current.Name == "" {
 		if err := r.Create(ctx, desired); err != nil {
-			return false, fmt.Errorf("create deployment: %w", err)
+			return "", fmt.Errorf("create deployment: %w", err)
 		}
-		return true, nil
+		return environment, nil
 	}
 
 	patch := client.MergeFrom(current.DeepCopy())
@@ -228,9 +229,9 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha
 	maps.Copy(current.Labels, desired.Labels)
 	maps.Copy(current.Annotations, desired.Annotations)
 	if err := r.Patch(ctx, current, patch); err != nil {
-		return false, fmt.Errorf("patch deployment: %w", err)
+		return "", fmt.Errorf("patch deployment: %w", err)
 	}
-	return true, nil
+	return environment, nil
 }
 
 func (r *Reconciler) buildService(agt *agentzv1alpha1.Agent) *corev1.Service {

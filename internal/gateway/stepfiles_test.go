@@ -1,10 +1,14 @@
 package gateway
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -474,5 +478,81 @@ func TestRunFileDownloadIsForPeople(t *testing.T) {
 		if _, _, ok := agentRequestAccess(req); ok != want {
 			t.Errorf("Agent access to %s = %v, want %v", pattern, ok, want)
 		}
+	}
+}
+
+// TestSubmitStagesSkills archives each skill a batch's sub-agents load into
+// the run's files once, as one directory Argo unpacks, and lets the step's
+// plugin load it from there.
+func TestSubmitStagesSkills(t *testing.T) {
+	t.Parallel()
+	queue := tenantQueue("4")
+	queue.Spec.ResourceGroups[1].Flavors[0].Name = "agentz-subagent"
+	g := newStepsGateway(t, helperAgent, helperQueue(), queue)
+	files := memblob.OpenBucket(nil)
+	g.svc.files = files
+	ctx := t.Context()
+	stored := map[string]string{
+		"SKILL.md":         "---\nname: pdf\n---\n",
+		"scripts/split.sh": "echo split",
+	}
+	for name, content := range stored {
+		if err := files.WriteAll(ctx, "org-acme/immutable-skills/pdf/v3/"+name, []byte(content), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	templates := &wfv1.WorkflowTemplate{}
+	if err := g.k8s.Get(ctx, ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "helper-steps"}, templates); err != nil {
+		t.Fatal(err)
+	}
+	key := steps.SkillsDir + "org-acme/immutable-skills/pdf/v3"
+	subagent := &templates.Spec.Templates[1]
+	subagent.Inputs.Artifacts = wfv1.Artifacts{{
+		Name:    "skill-pdf",
+		Path:    "/var/lib/agentz/skills/immutable/pdf",
+		Archive: &wfv1.ArchiveStrategy{Tar: &wfv1.TarStrategy{}},
+		ArtifactLocation: wfv1.ArtifactLocation{Plugin: &wfv1.PluginArtifact{
+			Name: agentzv1alpha1.StepArtifactPlugin, Configuration: "directory", Key: key,
+		}},
+	}}
+	if err := g.k8s.Update(ctx, templates); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		if code, body := g.do(t, http.MethodPost, "batches", subagentStep("")); code != http.StatusOK {
+			t.Fatalf("submit = %d %s", code, body)
+		}
+	}
+	archive, err := files.ReadAll(ctx, runPrefix+key)
+	if err != nil {
+		t.Fatalf("staged skill: %v", err)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(zr)
+	unpacked := map[string]string{}
+	for {
+		header, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name, ok := strings.CutPrefix(header.Name, "skill/")
+		if !ok || header.Mode != 0o644 {
+			t.Fatalf("entry %s mode %o, want files of one directory", header.Name, header.Mode)
+		}
+		unpacked[name] = string(content)
+	}
+	if !maps.Equal(unpacked, stored) {
+		t.Fatalf("staged skill holds %v, want %v", unpacked, stored)
 	}
 }

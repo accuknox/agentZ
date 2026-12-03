@@ -115,6 +115,10 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
+	if err := s.stageSkills(ctx, steps.RunPrefix(tenant, run.Namespace, run.UID), wf); err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
 	err = s.k8sClient.Create(ctx, wf)
 	if apierrors.IsAlreadyExists(err) {
 		submitted := &wfv1.Workflow{}

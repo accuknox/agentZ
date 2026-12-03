@@ -257,6 +257,19 @@ func testRun() *agentzv1alpha1.WorkflowRun {
 	}
 }
 
+// skillInput is how the Agent controller's subagent template loads a skill.
+var skillInput = wfv1.Artifact{
+	Name:    "skill-pdf",
+	Path:    "/var/lib/agentz/skills/immutable/pdf",
+	Mode:    new(int32(0o755)),
+	Archive: &wfv1.ArchiveStrategy{Tar: &wfv1.TarStrategy{}},
+	ArtifactLocation: wfv1.ArtifactLocation{Plugin: &wfv1.PluginArtifact{
+		Name:          "agentz",
+		Configuration: "directory",
+		Key:           SkillsDir + "org-acme/immutable-skills/pdf/v3",
+	}},
+}
+
 // testTemplates stands in for the Agent controller's step templates.
 func testTemplates() *wfv1.WorkflowTemplate {
 	return &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{
@@ -271,11 +284,14 @@ func testTemplates() *wfv1.WorkflowTemplate {
 		{
 			Name:     string(agentzv1alpha1.StepKindSubagent),
 			Metadata: wfv1.Metadata{Labels: map[string]string{agentzv1alpha1.StepKindTaintKey: string(agentzv1alpha1.StepKindSubagent)}},
-			Inputs: wfv1.Inputs{Parameters: []wfv1.Parameter{{
-				Name:    agentzv1alpha1.StepParamModel,
-				Default: wfv1.AnyStringPtr("pool/default"),
-				Enum:    []wfv1.AnyString{"pool/default", "openai/gpt"},
-			}}},
+			Inputs: wfv1.Inputs{
+				Parameters: []wfv1.Parameter{{
+					Name:    agentzv1alpha1.StepParamModel,
+					Default: wfv1.AnyStringPtr("pool/default"),
+					Enum:    []wfv1.AnyString{"pool/default", "openai/gpt"},
+				}},
+				Artifacts: wfv1.Artifacts{skillInput},
+			},
 			Script: &wfv1.ScriptTemplate{
 				Source:    "{{inputs.parameters.prompt}}",
 				Container: corev1.Container{Image: "agent:v2", Command: []string{"agentz", "subagent"}},
@@ -540,7 +556,7 @@ func TestResolveRejectsInputs(t *testing.T) {
 }
 
 // TestCompileSubagent runs a sub-agent step on the Agent's subagent template
-// with its model, and stores its transcript and token usage.
+// with its model and skills, and stores its transcript and token usage.
 func TestCompileSubagent(t *testing.T) {
 	t.Parallel()
 	wf := compile(batch(subagent("s", "summarise the sources", nil), subagent("t", "review", new("openai/gpt"))))
@@ -582,6 +598,27 @@ func TestCompileSubagent(t *testing.T) {
 	}
 	if !maps.Equal(paths, map[string]string{"result": "/agentz/outputs/result.json", "tokens": "/agentz/outputs/tokens.json"}) {
 		t.Fatalf("output parameters = %v", paths)
+	}
+	if !reflect.DeepEqual(tmpl.Inputs.Artifacts, wfv1.Artifacts{skillInput}) {
+		t.Fatalf("inputs = %#v, want the template's skill", tmpl.Inputs.Artifacts)
+	}
+	// The plugin loads the skill in its input container, so that gets a token too.
+	var patch corev1.PodSpec
+	if err := json.Unmarshal([]byte(tmpl.PodSpecPatch), &patch); err != nil {
+		t.Fatal(err)
+	}
+	if len(patch.InitContainers) != 1 || patch.InitContainers[0].Name != "init-artifact-agentz" {
+		t.Fatalf("patched init containers = %#v", patch.InitContainers)
+	}
+	if !Permits(wf, "s", false, skillInput.Plugin.Key) {
+		t.Fatal("the step may not load its skill")
+	}
+
+	named := withFiles(subagent("u", "x", nil), []gatewayapi.StepInput{{Name: "skill-pdf", From: gatewayapi.ArtifactRef{Upload: new("data")}}})
+	_, errs := resolve(t, request(named), []string{"collect"}, nil, testTemplates())
+	want := []gatewayapi.FieldError{{Field: "steps.0.inputs.0.name", Message: `a sub-agent loads a skill as input "skill-pdf"; choose another name`}}
+	if !slices.Equal(errs, want) {
+		t.Fatalf("input named like a skill: %#v, want %#v", errs, want)
 	}
 }
 

@@ -197,13 +197,14 @@ func immutableSkillPrefix(namespace, name string) string {
 	return namespace + "/" + immutableDir + "/" + name + "/"
 }
 
-func immutableVersionPrefix(namespace, name string, version int64) string {
+// VersionPrefix is the object prefix holding one immutable skill version.
+func VersionPrefix(namespace, name string, version int64) string {
 	return immutableSkillPrefix(namespace, name) + "v" + strconv.FormatInt(version, 10) + "/"
 }
 
 // StoragePath returns the full S3 URI for one immutable skill version.
 func (c Config) StoragePath(namespace, name string, version int64) string {
-	return "s3://" + c.Bucket + "/" + immutableVersionPrefix(namespace, name, version)
+	return "s3://" + c.Bucket + "/" + VersionPrefix(namespace, name, version)
 }
 
 // ParseStoragePath splits an S3 storage URI into its bucket and object prefix.
@@ -227,7 +228,7 @@ func (c *Client) DeleteImmutableSkill(ctx context.Context, namespace, name strin
 
 // DeleteVersion deletes one stored immutable skill version.
 func (c *Client) DeleteVersion(ctx context.Context, namespace, name string, version int64) error {
-	return c.deletePrefix(ctx, c.bucket, immutableVersionPrefix(namespace, name, version))
+	return c.deletePrefix(ctx, c.bucket, VersionPrefix(namespace, name, version))
 }
 
 // Versions returns sorted immutable skill versions present in object storage.
@@ -269,7 +270,7 @@ func (c *Client) Versions(ctx context.Context, namespace, name string) ([]int64,
 
 // VersionSummary calculates file metadata for one immutable skill version.
 func (c *Client) VersionSummary(ctx context.Context, namespace, name string, version int64) (Summary, error) {
-	prefix := immutableVersionPrefix(namespace, name, version)
+	prefix := VersionPrefix(namespace, name, version)
 	var summary Summary
 	paginator := s3.NewListObjectsV2Paginator(
 		c.s3,
@@ -320,7 +321,7 @@ func (c *Client) UploadVersion(ctx context.Context, namespace string, tree Tree,
 			return strings.Compare(a.Path, b.Path)
 		},
 	)
-	prefix := immutableVersionPrefix(namespace, tree.Name, version)
+	prefix := VersionPrefix(namespace, tree.Name, version)
 	uploaded := make([]s3types.ObjectIdentifier, 0, len(files))
 	for _, file := range files {
 		key := prefix + file.Path
@@ -362,7 +363,7 @@ func (c *Client) WriteVersionsZIP(ctx context.Context, w io.Writer, selections [
 	)
 	zw := zip.NewWriter(w)
 	for _, selection := range selections {
-		prefix := immutableVersionPrefix(
+		prefix := VersionPrefix(
 			selection.Namespace,
 			selection.Name,
 			selection.Version,
@@ -521,7 +522,7 @@ func (c *Client) DownloadManifest(ctx context.Context, manifestPath, targetDir s
 			return errors.New("immutable skill storage path does not match its identity")
 		}
 		dst := filepath.Join(staging, item.Name)
-		prefix := immutableVersionPrefix(namespace, item.Name, item.Version)
+		prefix := VersionPrefix(namespace, item.Name, item.Version)
 		if err := c.downloadSkill(ctx, prefix, dst); err != nil {
 			return fmt.Errorf("download immutable skill %q: %w", item.Name, err)
 		}

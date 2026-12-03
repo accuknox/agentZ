@@ -164,6 +164,12 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 			outputs[j] = output.Name
 		}
 		errs = append(errs, duplicates(fmt.Sprintf("steps.%d.inputs", i), "input", inputs)...)
+		tmpl := kinds.GetTemplateByName(string(step.Kind))
+		for j, input := range inputs {
+			if tmpl.Inputs.GetArtifactByName(input) != nil {
+				fail(fmt.Sprintf("steps.%d.inputs.%d.name", i, j), "a sub-agent loads a skill as input %q; choose another name", input)
+			}
+		}
 		errs = append(errs, duplicates(fmt.Sprintf("steps.%d.outputs", i), "output", outputs)...)
 		j := slices.Index(outputs, agentzv1alpha1.StepTranscriptOutput)
 		if j >= 0 && step.Kind == agentzv1alpha1.StepKindSubagent {
@@ -235,9 +241,12 @@ func definitions(wf *wfv1.Workflow) ([]Step, error) {
 			return nil, fmt.Errorf("read timeout of step %s: %w", stepID(wf, task.Name), err)
 		}
 		tmpl := wf.GetTemplateByName(task.Template)
-		inputs := make([]Input, len(tmpl.Inputs.Artifacts))
-		for j, art := range tmpl.Inputs.Artifacts {
-			inputs[j] = Input{Name: art.Name, File: File{Key: art.Plugin.Key, Type: fileType(art)}}
+		inputs := make([]Input, 0, len(tmpl.Inputs.Artifacts))
+		for _, art := range tmpl.Inputs.Artifacts {
+			// A sub-agent's skills come with its template.
+			if !strings.HasPrefix(art.Plugin.Key, SkillsDir) {
+				inputs = append(inputs, Input{Name: art.Name, File: File{Key: art.Plugin.Key, Type: fileType(art)}})
+			}
 		}
 		step := Step{
 			Name:      task.Name,

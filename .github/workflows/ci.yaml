@@ -128,10 +128,6 @@ jobs:
           repository: public.ecr.aws/k9v9d5v2/agentz/web
           context: web
           file: web/Dockerfile
-        - name: init
-          repository: public.ecr.aws/k9v9d5v2/agentz/init
-          context: .
-          file: Dockerfile.init
         - name: browser
           repository: public.ecr.aws/k9v9d5v2/agentz/browser
           context: .
@@ -252,8 +248,6 @@ jobs:
           repository: public.ecr.aws/k9v9d5v2/agentz
         - name: web
           repository: public.ecr.aws/k9v9d5v2/agentz/web
-        - name: init
-          repository: public.ecr.aws/k9v9d5v2/agentz/init
         - name: browser
           repository: public.ecr.aws/k9v9d5v2/agentz/browser
         - name: agentgateway

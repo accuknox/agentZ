@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -191,6 +193,82 @@ func (s *Service) signArtifact(ctx context.Context, key string, put bool, size i
 		return gatewayapi.ArtifactURL{}, fmt.Errorf("sign %s: %w", key, err)
 	}
 	return gatewayapi.ArtifactURL{Url: url, ExpiresAt: expires, Type: gatewayapi.StepOutputTypeFile}, nil
+}
+
+// stageSkills archives into the run's files each immutable skill version
+// that wf's sub-agents load, so that a step pod only ever reads its own
+// run's files. A version never changes, so one staged before is kept.
+func (s *Service) stageSkills(ctx context.Context, prefix string, wf *wfv1.Workflow) error {
+	seen := map[string]bool{}
+	for _, tmpl := range wf.Spec.Templates {
+		for _, art := range tmpl.Inputs.Artifacts {
+			version, ok := strings.CutPrefix(art.Plugin.Key, steps.SkillsDir)
+			if !ok || seen[version] {
+				continue
+			}
+			seen[version] = true
+			key := prefix + art.Plugin.Key
+			staged, err := s.files.Exists(ctx, key)
+			if err != nil {
+				return fmt.Errorf("stage %s: %w", key, err)
+			}
+			if staged {
+				continue
+			}
+			if err := s.archiveSkill(ctx, version+"/", key); err != nil {
+				return fmt.Errorf("stage %s: %w", key, err)
+			}
+		}
+	}
+	return nil
+}
+
+// archiveSkill writes the files under version to key as a gzipped tarball
+// of one directory, which Argo unpacks to the step's input path.
+func (s *Service) archiveSkill(ctx context.Context, version, key string) (err error) {
+	ctx, abort := context.WithCancel(ctx)
+	defer abort()
+	w, err := s.files.NewWriter(ctx, key, &blob.WriterOptions{ContentType: "application/gzip"})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// Aborting before closing discards a partial archive.
+		if err != nil {
+			abort()
+		}
+		err = errors.Join(err, w.Close())
+	}()
+	zw := gzip.NewWriter(w)
+	tw := tar.NewWriter(zw)
+	iter := s.files.List(&blob.ListOptions{Prefix: version})
+	for {
+		obj, err := iter.Next(ctx)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		header := &tar.Header{
+			Name:    path.Join("skill", strings.TrimPrefix(obj.Key, version)),
+			Mode:    0o644,
+			Size:    obj.Size,
+			ModTime: obj.ModTime,
+		}
+		if err := tw.WriteHeader(header); err != nil {
+			return err
+		}
+		r, err := s.files.NewReader(ctx, obj.Key, nil)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(tw, r)
+		if err := errors.Join(err, r.Close()); err != nil {
+			return err
+		}
+	}
+	return errors.Join(tw.Close(), zw.Close())
 }
 
 // CreateArtifactDownload handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/download.

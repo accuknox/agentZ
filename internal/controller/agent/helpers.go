@@ -90,7 +90,6 @@ type RuntimeConfig struct {
 	BrowserSeccompProfile            string
 	AgentDefaultImage                string
 	GatewayURL                       string
-	AgentInitImage                   string
 	OpenBaoAddr                      string
 	OpenBaoSecretMountPath           string
 	ControllerImage                  string

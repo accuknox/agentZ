@@ -117,7 +117,6 @@ var (
 	agentgatewayTraceHost                         string
 	agentgatewayTracePort                         int
 	delegationTracePort                           int
-	agentInitImage                                string
 	openBaoAddr                                   string
 	managerOpenBaoAddr                            string
 	openBaoSecretMountPath                        string
@@ -514,14 +513,6 @@ var managerCmd = &cli.Command{
 			Usage:       "S3 bucket for immutable skill storage",
 			Destination: &skillsS3Bucket,
 			Sources:     cli.EnvVars("AGENTZ_SKILLS_S3_BUCKET"),
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
-		},
-		&cli.StringFlag{
-			Name:        "agent-init-image",
-			Usage:       "Container image for workflow step init containers",
-			Destination: &agentInitImage,
 			Config: cli.StringConfig{
 				TrimSpace: true,
 			},
@@ -1287,7 +1278,6 @@ var managerCmd = &cli.Command{
 			BrowserImage:                     browserImage,
 			BrowserSeccompProfile:            browserSeccompProfile,
 			GatewayURL:                       gatewayURL,
-			AgentInitImage:                   agentInitImage,
 			OpenBaoAddr:                      openBaoAddr,
 			OpenBaoSecretMountPath:           openBaoSecretMountPath,
 			OpenBaoK8sAuthMountPath:          openBaoK8sAuthMountPath,

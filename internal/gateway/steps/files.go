@@ -39,6 +39,9 @@ const (
 	// RunsDir holds every run's files.
 	RunsDir    = "runs/"
 	uploadsDir = "uploads/"
+	// SkillsDir holds, in a run's files, the immutable skill versions its
+	// sub-agents load, each archived under the key of its stored version.
+	SkillsDir = "skills/"
 	// logFile is the name Argo gives a step's archived main container log.
 	logFile        = "main.log"
 	resultParam    = "result"
@@ -168,7 +171,7 @@ func addFiles(tmpl *wfv1.Template, step Step, prefix, audience string) {
 		ArchiveLogs: new(true),
 		Plugin:      plugin(File{Key: prefix, Type: gatewayapi.StepOutputTypeFile}),
 	}
-	tmpl.PodSpecPatch = tokenPatch(audience, len(step.Inputs) > 0)
+	tmpl.PodSpecPatch = tokenPatch(audience, len(tmpl.Inputs.Artifacts) > 0)
 }
 
 // artifact moves file through the AgentZ plugin. Argo itself never reads a

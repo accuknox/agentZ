@@ -166,9 +166,8 @@ config:
   # Agent skill sync Jobs.
   controllerImage: ""
   # agentImage is the platform base image for Agents that set no image.
-  # It and the workflow step init image default to this chart's release.
+  # It defaults to this chart's release.
   agentImage: ""
-  agentInitImage: ""
   # gatewayURL is required for standalone installs. Umbrella installs default
   # to the bundled gateway Service.
   gatewayURL: ""

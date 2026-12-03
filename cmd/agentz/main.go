@@ -141,6 +141,7 @@ var (
 	environmentRepository                         string
 	environmentRegistryInsecure                   bool
 	environmentRegistryAuthSecret                 string
+	environmentRegistryPullSecret                 string
 	environmentBuilderImage                       string
 	environmentBuilderServiceAccount              string
 	skillsS3Endpoint                              string
@@ -467,6 +468,14 @@ var managerCmd = &cli.Command{
 			Name:        "environment-registry-auth-secret",
 			Usage:       "Docker-config Secret in the manager namespace that can push and delete environment images; empty uses ECR workload identity",
 			Destination: &environmentRegistryAuthSecret,
+			Config: cli.StringConfig{
+				TrimSpace: true,
+			},
+		},
+		&cli.StringFlag{
+			Name:        "environment-registry-pull-secret",
+			Usage:       "Read-only docker-config Secret in the manager namespace that Workspace namespaces copy for pulling environment images; empty pulls with node credentials",
+			Destination: &environmentRegistryPullSecret,
 			Config: cli.StringConfig{
 				TrimSpace: true,
 			},
@@ -1293,6 +1302,11 @@ var managerCmd = &cli.Command{
 			SinjectorCAKeyPath:               sinjectorCAKeyPath,
 			AgentCABundlePath:                agentCABundlePath,
 		}
+		var registryPullSecret client.ObjectKey
+		if environmentRegistryPullSecret != "" {
+			registryPullSecret = client.ObjectKey{Namespace: managerServiceAccountNamespace, Name: environmentRegistryPullSecret}
+			runtimeConfig.ImagePullSecrets = []corev1.LocalObjectReference{{Name: agentzv1alpha1.WorkspaceRegistryPullSecretName}}
+		}
 
 		baoAddr := strings.TrimSpace(managerOpenBaoAddr)
 		if baoAddr == "" {
@@ -1648,6 +1662,7 @@ var managerCmd = &cli.Command{
 			GatewayServiceAccountName:      gatewayServiceAccountName,
 			GatewayServiceAccountNamespace: gatewayServiceAccountNamespace,
 			SkillsS3Target:                 skillsS3Target,
+			RegistryPullSecret:             registryPullSecret,
 		}
 		if err := workspaceReconciler.SetupWithManager(mgr); err != nil {
 			setupLog.ErrorContext(ctx,

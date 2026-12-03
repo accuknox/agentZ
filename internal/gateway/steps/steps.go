@@ -424,6 +424,7 @@ func Compile(run *agentzv1alpha1.WorkflowRun, tenant string, batch Batch, kinds 
 			ServiceAccountName:           agent + agentzv1alpha1.StepWorkerSuffix,
 			AutomountServiceAccountToken: new(false),
 			Executor:                     &wfv1.ExecutorConfig{ServiceAccountName: agentzv1alpha1.StepExecutorServiceAccount},
+			ImagePullSecrets:             kinds.Spec.ImagePullSecrets,
 			PodMetadata: &wfv1.Metadata{Labels: map[string]string{
 				queueNameLabel:                     agent,
 				agentzv1alpha1.TenantNameLabel:     tenant,

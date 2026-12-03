@@ -38,7 +38,8 @@ func TestStepTemplates(t *testing.T) {
 		Spec:       agentzv1alpha1.AgentSpec{Image: "agent:test"},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agt).Build()
-	r := &Reconciler{Client: c, Scheme: scheme}
+	pullSecrets := []corev1.LocalObjectReference{{Name: agentzv1alpha1.WorkspaceRegistryPullSecretName}}
+	r := &Reconciler{Client: c, Scheme: scheme, Config: RuntimeConfig{ImagePullSecrets: pullSecrets}}
 	envCfg := sandboxConfig{
 		Model:    "pool/fast",
 		Packages: []string{"python3"},
@@ -59,6 +60,9 @@ func TestStepTemplates(t *testing.T) {
 	wft := &wfv1.WorkflowTemplate{}
 	if err := c.Get(t.Context(), key, wft); err != nil {
 		t.Fatal(err)
+	}
+	if !slices.Equal(wft.Spec.ImagePullSecrets, pullSecrets) {
+		t.Fatalf("imagePullSecrets = %v, want %v", wft.Spec.ImagePullSecrets, pullSecrets)
 	}
 
 	environment := func(mount corev1.VolumeMount) bool {

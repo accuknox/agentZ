@@ -88,7 +88,8 @@
           "properties": {
             "repository": { "type": "string" },
             "insecure": { "type": "boolean" },
-            "authSecretName": { "type": "string" }
+            "authSecretName": { "type": "string" },
+            "pullSecretName": { "type": "string" }
           }
         },
         "builder": {

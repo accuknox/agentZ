@@ -186,7 +186,7 @@ manager:
     registry:
       # repository receives environment images, for example
       # 123456789012.dkr.ecr.us-east-1.amazonaws.com/agentz/environments.
-      # Required. Nodes pull environments from it with their own credentials.
+      # Required.
       repository: ""
       # insecure reaches the registry over plain HTTP.
       insecure: false
@@ -194,6 +194,11 @@ manager:
       # release namespace that can push and delete. Leave it empty on ECR to use
       # workload identity: annotate serviceAccount and builder.serviceAccount.
       authSecretName: ""
+      # pullSecretName names a read-only kubernetes.io/dockerconfigjson Secret in
+      # the release namespace for registries that require authentication to pull.
+      # Workspace namespaces get a copy that only kubelet uses. Leave it empty
+      # when nodes pull with their own credentials, such as an ECR node role.
+      pullSecretName: ""
     builder:
       image:
         repository: public.ecr.aws/k9v9d5v2/agentz/builder

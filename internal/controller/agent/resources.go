@@ -434,6 +434,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 				Spec: corev1.PodSpec{
 					ServiceAccountName:           agt.Name,
 					AutomountServiceAccountToken: new(false),
+					ImagePullSecrets:             r.Config.ImagePullSecrets,
 					Resources:                    podResources,
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot:        new(true),

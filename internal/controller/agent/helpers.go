@@ -103,6 +103,8 @@ type RuntimeConfig struct {
 	SinjectorOpenBaoK8sAuthTokenPath string
 	GatewayTokenAudience             string
 	SkillStore                       skill.Config
+	// ImagePullSecrets reference the Workspace's registry pull Secret copy.
+	ImagePullSecrets []corev1.LocalObjectReference
 }
 
 func selectorLabels(agt *agentzv1alpha1.Agent) map[string]string {

@@ -1318,3 +1318,18 @@ func TestStatusFailures(t *testing.T) {
 		})
 	}
 }
+
+// TestCompileImagePullSecrets pulls step images with the Agent template's
+// pull Secrets.
+func TestCompileImagePullSecrets(t *testing.T) {
+	t.Parallel()
+	kinds := testTemplates()
+	kinds.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "agentz-registry-pull"}}
+	wf, err := Compile(testRun(), "acme", batch(script("a", "collect")), kinds, "gateway-aud")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(wf.Spec.ImagePullSecrets, kinds.Spec.ImagePullSecrets) {
+		t.Fatalf("imagePullSecrets = %v, want %v", wf.Spec.ImagePullSecrets, kinds.Spec.ImagePullSecrets)
+	}
+}

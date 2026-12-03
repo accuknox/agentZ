@@ -223,6 +223,29 @@ func TestAgentRunsOnReadyEnvironment(t *testing.T) {
 	}
 }
 
+// TestAgentImagePullSecrets pulls the Agent's images with the Workspace's
+// registry pull Secret only when one is configured, and no container mounts it.
+func TestAgentImagePullSecrets(t *testing.T) {
+	t.Parallel()
+	for _, pullSecrets := range [][]corev1.LocalObjectReference{
+		nil,
+		{{Name: agentzv1alpha1.WorkspaceRegistryPullSecretName}},
+	} {
+		r, c := newEnvironmentTest(t, environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.", testEnvironment))
+		r.Config.ImagePullSecrets = pullSecrets
+
+		pod := startAgent(t, r, c).Spec.Template.Spec
+		if !slices.Equal(pod.ImagePullSecrets, pullSecrets) {
+			t.Fatalf("imagePullSecrets = %v, want %v", pod.ImagePullSecrets, pullSecrets)
+		}
+		for _, volume := range pod.Volumes {
+			if volume.Secret != nil && volume.Secret.SecretName == agentzv1alpha1.WorkspaceRegistryPullSecretName {
+				t.Fatalf("volume %q mounts the registry pull Secret", volume.Name)
+			}
+		}
+	}
+}
+
 // TestAgentKeepsEnvironmentWhileBuildingOrFailed keeps the Agent running,
 // unchanged, on its environment while a package edit builds and after its
 // build fails. Agent edits still apply on that environment.

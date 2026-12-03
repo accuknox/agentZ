@@ -21,6 +21,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"time"
 
@@ -41,8 +42,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/accuknox/agentz/internal/controller/gatewayrbac"
 	"github.com/accuknox/agentz/internal/controller/sinjectorca"
@@ -70,6 +73,8 @@ type Reconciler struct {
 	GatewayServiceAccountName      string
 	GatewayServiceAccountNamespace string
 	SkillsS3Target                 networkpolicy.Target
+	// RegistryPullSecret is copied into every Workspace namespace when set.
+	RegistryPullSecret client.ObjectKey
 }
 
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workspaces,verbs=get;list;watch
@@ -79,6 +84,7 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile creates the deterministic namespace for a Workspace.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -142,6 +148,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			"Organisation infrastructure is not ready",
 		)
 	}
+	labels := map[string]string{
+		agentzv1alpha1.TenantManagedByLabel:      agentzv1alpha1.TenantManagedByValue,
+		agentzv1alpha1.WorkspaceNameLabel:        workspace.Name,
+		agentzv1alpha1.TenantOrganizationIDLabel: tenant.Name,
+	}
 	if err := r.reconcileNamespace(ctx, &workspace, tenant); err != nil {
 		if errors.Is(err, errNamespaceConflict) {
 			return r.failWorkspace(
@@ -169,11 +180,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			Namespace:               workspace.Name,
 			ServiceAccountName:      r.GatewayServiceAccountName,
 			ServiceAccountNamespace: r.GatewayServiceAccountNamespace,
-			Labels: map[string]string{
-				agentzv1alpha1.TenantManagedByLabel:      agentzv1alpha1.TenantManagedByValue,
-				agentzv1alpha1.WorkspaceNameLabel:        workspace.Name,
-				agentzv1alpha1.TenantOrganizationIDLabel: tenant.Name,
-			},
+			Labels:                  labels,
 			Owner: *metav1.NewControllerRef(
 				&workspace,
 				agentzv1alpha1.SchemeGroupVersion.WithKind("Workspace"),
@@ -190,12 +197,19 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			"workspace scoped access is not ready",
 		)
 	}
+	err = r.reconcileRegistryPullSecret(ctx, &workspace, labels)
+	if err != nil {
+		return ctrl.Result{RequeueAfter: 2 * time.Second}, r.markPending(
+			ctx,
+			&workspace,
+			attempt,
+			terminalReported,
+			agentzv1alpha1.WorkspaceReasonProvisioning,
+			"workspace registry pull Secret is not ready",
+		)
+	}
 	if workspace.Spec.Type != agentzv1alpha1.WorkspaceTypeCoding {
-		err := r.reconcileStepExecutor(ctx, &workspace, map[string]string{
-			agentzv1alpha1.TenantManagedByLabel:      agentzv1alpha1.TenantManagedByValue,
-			agentzv1alpha1.WorkspaceNameLabel:        workspace.Name,
-			agentzv1alpha1.TenantOrganizationIDLabel: tenant.Name,
-		})
+		err := r.reconcileStepExecutor(ctx, &workspace, labels)
 		if err != nil {
 			return ctrl.Result{RequeueAfter: 2 * time.Second}, r.markPending(
 				ctx,
@@ -235,11 +249,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			Name:      r.SinjectorCASecretName,
 			Namespace: workspace.Name,
 			Issuer:    r.ClusterIssuerName,
-			Labels: map[string]string{
-				agentzv1alpha1.TenantManagedByLabel:      agentzv1alpha1.TenantManagedByValue,
-				agentzv1alpha1.WorkspaceNameLabel:        workspace.Name,
-				agentzv1alpha1.TenantOrganizationIDLabel: tenant.Name,
-			},
+			Labels:    labels,
 			Owner: *metav1.NewControllerRef(
 				&workspace,
 				agentzv1alpha1.SchemeGroupVersion.WithKind("Workspace"),
@@ -339,8 +349,55 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
 		Owns(&corev1.ServiceAccount{}).
+		Owns(&corev1.Secret{}).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForRegistryPullSecret)).
 		Named("workspace").
 		Complete(r)
+}
+
+func (r *Reconciler) workspacesForRegistryPullSecret(ctx context.Context, secret client.Object) []reconcile.Request {
+	if client.ObjectKeyFromObject(secret) != r.RegistryPullSecret {
+		return nil
+	}
+	var workspaces agentzv1alpha1.WorkspaceList
+	if err := r.List(ctx, &workspaces); err != nil {
+		logf.FromContext(ctx).Error(err, "list workspaces for registry pull Secret")
+		return nil
+	}
+	requests := make([]reconcile.Request, len(workspaces.Items))
+	for i, workspace := range workspaces.Items {
+		requests[i].Name = workspace.Name
+	}
+	return requests
+}
+
+// reconcileRegistryPullSecret keeps the Workspace's copy of the registry pull
+// Secret, which only kubelet reads through imagePullSecrets.
+func (r *Reconciler) reconcileRegistryPullSecret(ctx context.Context, workspace *agentzv1alpha1.Workspace, labels map[string]string) error {
+	pull := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
+		Name:      agentzv1alpha1.WorkspaceRegistryPullSecretName,
+		Namespace: workspace.Name,
+	}}
+	if r.RegistryPullSecret.Name == "" {
+		if err := r.Direct.Delete(ctx, pull); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("delete registry pull Secret: %w", err)
+		}
+		return nil
+	}
+	source := &corev1.Secret{}
+	if err := r.Get(ctx, r.RegistryPullSecret, source); err != nil {
+		return fmt.Errorf("get registry pull Secret: %w", err)
+	}
+	_, err := controllerutil.CreateOrPatch(ctx, r.Direct, pull, func() error {
+		pull.Labels = maps.Clone(labels)
+		pull.Type = source.Type
+		pull.Data = source.Data
+		return controllerutil.SetControllerReference(workspace, pull, r.Scheme)
+	})
+	if err != nil {
+		return fmt.Errorf("reconcile registry pull Secret: %w", err)
+	}
+	return nil
 }
 
 func (r *Reconciler) readyTenant(ctx context.Context, organizationID string) (*agentzv1alpha1.Tenant, error) {

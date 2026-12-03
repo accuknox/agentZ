@@ -248,7 +248,7 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 			Namespace: agt.Namespace,
 			Labels:    labels,
 		},
-		Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{
+		Spec: wfv1.WorkflowSpec{ImagePullSecrets: r.Config.ImagePullSecrets, Templates: []wfv1.Template{
 			step(agentzv1alpha1.StepKindScript, scriptInputs, volumes, wfv1.ScriptTemplate{
 				Source: param(agentzv1alpha1.StepParamSource),
 				Container: corev1.Container{

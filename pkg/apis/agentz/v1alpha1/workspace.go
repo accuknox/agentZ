@@ -62,6 +62,9 @@ const (
 	WorkspaceIsolationPolicyName = "workspace-isolation"
 	// WorkspacePackagePolicyName is the restricted package-job Cilium policy.
 	WorkspacePackagePolicyName = "workspace-package-jobs"
+	// WorkspaceRegistryPullSecretName is the Workspace's copy of the
+	// environment registry pull Secret.
+	WorkspaceRegistryPullSecretName = "agentz-registry-pull"
 )
 
 // WorkspaceState summarizes the Workspace infrastructure lifecycle.

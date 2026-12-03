@@ -72,7 +72,7 @@ const (
 	authFileDir       = "/etc/agentz/registry"
 )
 
-var ecrRegistry = regexp.MustCompile(`^\d{12}\.dkr\.ecr(?:-fips)?\.([a-z0-9-]+)\.amazonaws\.com(?:\.cn)?$`)
+var ecrRegistry = regexp.MustCompile(`^\d{12}\.dkr\.ecr(?:-fips)?\.([a-z0-9-]+)\.(amazonaws\.com(?:\.cn)?)$`)
 
 // Config locates the registry, builder and Nix cache used for environments.
 type Config struct {
@@ -141,7 +141,12 @@ func New(ctx context.Context, c client.Client, reader client.Reader, cfg Config)
 		targets: []networkpolicy.Target{registry, cache},
 	}
 	if match := ecrRegistry.FindStringSubmatch(repo.RegistryStr()); match != nil && cfg.AuthSecret == "" {
-		awsCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(match[1]))
+		region, domain := match[1], match[2]
+		e.targets = append(e.targets,
+			networkpolicy.Target{Host: "sts." + region + "." + domain, Port: 443},
+			networkpolicy.Target{Host: "api.ecr." + region + "." + domain, Port: 443},
+		)
+		awsCfg, err := awsconfig.LoadDefaultConfig(ctx, awsconfig.WithRegion(region))
 		if err != nil {
 			return nil, fmt.Errorf("load AWS config for ECR: %w", err)
 		}
@@ -319,8 +324,9 @@ func (e *Environments) ensureBuild(ctx context.Context, jobName, arch string, bu
 	return "", nil
 }
 
-// ensureBuilderAccess limits builder egress to the registry and the Nix cache
-// and tells the builder whether the registry speaks plain HTTP.
+// ensureBuilderAccess limits builder egress to the registry, the Nix cache
+// and, for ECR workload identity, the region's STS and ECR API, and tells the
+// builder whether the registry speaks plain HTTP.
 func (e *Environments) ensureBuilderAccess(ctx context.Context) error {
 	policy := &ciliumv2.CiliumNetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: builderAccessName, Namespace: e.config.Namespace},

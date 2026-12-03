@@ -19,13 +19,19 @@ limitations under the License.
 package resources
 
 import (
+	"context"
 	"fmt"
 	"os"
 
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/util/validation/field"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/event"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/yaml"
 
+	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -57,6 +63,29 @@ func (t Tiers) For(tenant *agentzv1alpha1.Tenant) (agentzv1alpha1.TierSpec, erro
 		}
 	}
 	return *spec.DeepCopy(), nil
+}
+
+// ForNamespace returns the TierSpec in effect for the Tenant that owns an
+// Organisation or Workspace namespace.
+func (t Tiers) ForNamespace(ctx context.Context, reader client.Reader, namespace string) (agentzv1alpha1.TierSpec, error) {
+	tenantName, err := scope.Namespace(ctx, reader, namespace, agentzv1alpha1.ResourceScopeOrganisation)
+	if err != nil {
+		return agentzv1alpha1.TierSpec{}, fmt.Errorf("resolve Tenant of namespace %s: %w", namespace, err)
+	}
+	var tenant agentzv1alpha1.Tenant
+	if err := reader.Get(ctx, client.ObjectKey{Name: tenantName}, &tenant); err != nil {
+		return agentzv1alpha1.TierSpec{}, fmt.Errorf("get Tenant: %w", err)
+	}
+	return t.For(&tenant)
+}
+
+// TierChanged passes Tenant updates that can change the Tenant's TierSpec.
+var TierChanged = predicate.Funcs{
+	UpdateFunc: func(e event.UpdateEvent) bool {
+		oldSpec := e.ObjectOld.(*agentzv1alpha1.Tenant).Spec
+		newSpec := e.ObjectNew.(*agentzv1alpha1.Tenant).Spec
+		return oldSpec.Tier != newSpec.Tier || !apiequality.Semantic.DeepEqual(oldSpec.TierSpec, newSpec.TierSpec)
+	},
 }
 
 // TenantPods sizes the pods and containers a Tenant owns besides the Agent

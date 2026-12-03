@@ -33,8 +33,8 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-func (r *Reconciler) reconcilePackageJob(ctx context.Context, agt *agentzv1alpha1.Agent, envCfg sandboxConfig) (bool, error) {
-	desired, err := r.buildPackageJob(agt, envCfg)
+func (r *Reconciler) reconcilePackageJob(ctx context.Context, agt *agentzv1alpha1.Agent, envCfg sandboxConfig, placement agentzv1alpha1.Placement) (bool, error) {
+	desired, err := r.buildPackageJob(agt, envCfg, placement)
 	if err != nil {
 		return false, err
 	}
@@ -92,7 +92,7 @@ func (r *Reconciler) reconcilePackageJob(ctx context.Context, agt *agentzv1alpha
 	return false, nil
 }
 
-func (r *Reconciler) buildPackageJob(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) (*batchv1.Job, error) {
+func (r *Reconciler) buildPackageJob(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, placement agentzv1alpha1.Placement) (*batchv1.Job, error) {
 	image := r.Config.AgentInitImage
 	if image == "" {
 		image = nixInitImage
@@ -103,6 +103,7 @@ func (r *Reconciler) buildPackageJob(agt *agentzv1alpha1.Agent, envCfg sandboxCo
 		r.Config.NixCacheEndpoint,
 		r.Config.SkillStore,
 		envCfg,
+		placement,
 	)
 	if err != nil {
 		return nil, err
@@ -227,6 +228,8 @@ func (r *Reconciler) buildPackageJob(agt *agentzv1alpha1.Agent, envCfg sandboxCo
 					ServiceAccountName:           agt.Name,
 					AutomountServiceAccountToken: new(bool),
 					RestartPolicy:                corev1.RestartPolicyNever,
+					NodeSelector:                 placement.NodeSelector,
+					Tolerations:                  placement.Tolerations,
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot: new(bool),
 						FSGroup:      new(agentRuntimeGID),

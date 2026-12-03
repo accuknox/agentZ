@@ -470,10 +470,10 @@ func TestReconcileDeletionFindsOrganisationSandboxAgentAcrossWorkspaces(t *testi
 	}
 }
 
-func TestEnsureAgentgatewayParametersSizesProxies(t *testing.T) {
+func TestEnsureAgentgatewayParametersSizesAndPlacesProxies(t *testing.T) {
 	t.Parallel()
 
-	const namespace = "workspace"
+	namespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, "a")
 	delegationEnv := []corev1.EnvVar{{Name: "OTEL_BSP_MAX_EXPORT_BATCH_SIZE", Value: "1"}}
 	existing := &agentgatewayv1alpha1.AgentgatewayParameters{
 		ObjectMeta: metav1.ObjectMeta{Name: mcp.AgentgatewayParametersName, Namespace: namespace},
@@ -486,7 +486,31 @@ func TestEnsureAgentgatewayParametersSizesProxies(t *testing.T) {
 			},
 		},
 	}
+	custom := agentzv1alpha1.TierSpec{Placement: agentzv1alpha1.Placement{
+		NodeSelector: map[string]string{"pool": "acme"},
+		Tolerations: []corev1.Toleration{{
+			Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "acme", Effect: corev1.TaintEffectNoSchedule,
+		}},
+	}}
+	tenant := &agentzv1alpha1.Tenant{
+		ObjectMeta: metav1.ObjectMeta{Name: namespace},
+		Spec:       agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierCustom, TierSpec: &custom},
+	}
+	scheme := runtime.NewScheme()
+	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, agentzv1alpha1.AddToScheme} {
+		if err := add(scheme); err != nil {
+			t.Fatal(err)
+		}
+	}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name:   namespace,
+			Labels: map[string]string{agentzv1alpha1.TenantNameLabel: namespace},
+		}},
+		tenant,
+	).Build()
 	r := &Reconciler{
+		Client:       k8sClient,
 		AgentGateway: agentgatewayfake.NewSimpleClientset(),
 		ProxyResources: corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{
@@ -502,7 +526,7 @@ func TestEnsureAgentgatewayParametersSizesProxies(t *testing.T) {
 	if _, err := parameters.Create(ctx, existing, metav1.CreateOptions{}); err != nil {
 		t.Fatalf("create %s: %v", existing.Name, err)
 	}
-	assertSized := func() {
+	assertProxies := func(overlay string) {
 		t.Helper()
 		for _, name := range []string{inference.ParametersName, mcp.AgentgatewayParametersName} {
 			if err := r.ensureAgentgatewayParameters(ctx, namespace, name); err != nil {
@@ -518,13 +542,24 @@ func TestEnsureAgentgatewayParametersSizesProxies(t *testing.T) {
 			if string(got.Spec.Service.Spec.Raw) != `{"type":"ClusterIP"}` {
 				t.Fatalf("%s service = %s, want ClusterIP", name, got.Spec.Service.Spec.Raw)
 			}
+			var gotOverlay string
+			if got.Spec.Deployment != nil {
+				gotOverlay = string(got.Spec.Deployment.Spec.Raw)
+			}
+			if gotOverlay != overlay {
+				t.Fatalf("%s deployment overlay = %s, want %s", name, gotOverlay, overlay)
+			}
 		}
 	}
 
-	assertSized()
+	assertProxies(`{"template":{"spec":{"nodeSelector":{"pool":"acme"},"tolerations":[{"effect":"NoSchedule","key":"dedicated","operator":"Equal","value":"acme"}]}}}`)
 	r.ProxyResources.Requests[corev1.ResourceMemory] = resource.MustParse("32Mi")
 	r.ProxyResources.Limits[corev1.ResourceMemory] = resource.MustParse("256Mi")
-	assertSized()
+	tenant.Spec.TierSpec.Placement = agentzv1alpha1.Placement{}
+	if err := k8sClient.Update(ctx, tenant); err != nil {
+		t.Fatal(err)
+	}
+	assertProxies("")
 
 	got, err := parameters.Get(ctx, mcp.AgentgatewayParametersName, metav1.GetOptions{})
 	if err != nil {

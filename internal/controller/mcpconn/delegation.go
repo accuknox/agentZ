@@ -26,6 +26,7 @@ import (
 	"github.com/accuknox/agentz/internal/guardrails"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 //go:embed inference_session.cel
@@ -58,7 +59,7 @@ type delegationParameters struct {
 	Batch *corev1.EnvVar `json:"batch"`
 }
 
-func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Context, namespace *corev1.Namespace) error {
+func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Context, namespace *corev1.Namespace, placement agentzv1alpha1.Placement) error {
 	ns := namespace.Name
 	ownerRefs := []metav1.OwnerReference{
 		*metav1.NewControllerRef(namespace, corev1.SchemeGroupVersion.WithKind("Namespace")),
@@ -90,6 +91,10 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Contex
 	if !delegated {
 		err = client.IgnoreNotFound(r.Delete(ctx, backend))
 	}
+	if err != nil {
+		return err
+	}
+	proxyDeployment, err := sandboxcontroller.ProxyDeployment(placement)
 	if err != nil {
 		return err
 	}
@@ -219,6 +224,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Contex
 				}
 			}
 			parameters.Spec.Resources = r.ProxyResources.DeepCopy()
+			parameters.Spec.Deployment = proxyDeployment
 			parameters.Spec.Env = slices.DeleteFunc(parameters.Spec.Env, func(variable corev1.EnvVar) bool {
 				return variable.Name == "OTEL_BSP_MAX_EXPORT_BATCH_SIZE"
 			})

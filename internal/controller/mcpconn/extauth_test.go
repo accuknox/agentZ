@@ -2,6 +2,7 @@ package mcpconn
 
 import (
 	"slices"
+	"strings"
 	"testing"
 
 	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
@@ -19,6 +20,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -307,9 +309,21 @@ func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 		},
 	}
 	key := client.ObjectKeyFromObject(parameters)
-	for _, limit := range []string{"128Mi", "256Mi"} {
-		r.ProxyResources.Limits[corev1.ResourceMemory] = resource.MustParse(limit)
-		if err := r.reconcileDelegationRuntime(t.Context(), namespace); err != nil {
+	steps := []struct {
+		limit     string
+		placement agentzv1alpha1.Placement
+		overlay   string
+	}{
+		{
+			limit:     "128Mi",
+			placement: testPlacement,
+			overlay:   `{"template":{"spec":{"nodeSelector":{"pool":"acme"},"tolerations":[{"effect":"NoSchedule","key":"dedicated","operator":"Equal","value":"acme"}]}}}`,
+		},
+		{limit: "256Mi"},
+	}
+	for _, step := range steps {
+		r.ProxyResources.Limits[corev1.ResourceMemory] = resource.MustParse(step.limit)
+		if err := r.reconcileDelegationRuntime(t.Context(), namespace, step.placement); err != nil {
 			t.Fatal(err)
 		}
 		if err := c.Get(t.Context(), key, parameters); err != nil {
@@ -317,6 +331,13 @@ func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 		}
 		if !equality.Semantic.DeepEqual(parameters.Spec.Resources, &r.ProxyResources) {
 			t.Fatalf("proxy resources = %+v, want %+v", parameters.Spec.Resources, r.ProxyResources)
+		}
+		var overlay string
+		if parameters.Spec.Deployment != nil {
+			overlay = string(parameters.Spec.Deployment.Spec.Raw)
+		}
+		if overlay != step.overlay {
+			t.Fatalf("proxy deployment overlay = %s, want %s", overlay, step.overlay)
 		}
 	}
 	if !equality.Semantic.DeepEqual(parameters.Spec.Image, originalImage) {
@@ -334,7 +355,7 @@ func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 	if err := c.Delete(t.Context(), delegated); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.reconcileDelegationRuntime(t.Context(), namespace); err != nil {
+	if err := r.reconcileDelegationRuntime(t.Context(), namespace, agentzv1alpha1.Placement{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Get(t.Context(), key, parameters); err != nil {
@@ -368,6 +389,69 @@ func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 	err := c.Get(t.Context(), key, policy)
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("delegation tracing retained: %v", err)
+	}
+}
+
+var testPlacement = agentzv1alpha1.Placement{
+	NodeSelector: map[string]string{"pool": "acme"},
+	Tolerations: []corev1.Toleration{{
+		Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "acme", Effect: corev1.TaintEffectNoSchedule,
+	}},
+}
+
+func TestExtAuthDeploymentFollowsTierPlacement(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	if err := appsv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	r := &ExtAuthRuntimeReconciler{Client: c}
+	key := client.ObjectKey{Namespace: "org-a", Name: mcp.ExtAuthServiceName}
+	for _, placement := range []agentzv1alpha1.Placement{testPlacement, {}} {
+		scope := extAuthScope{
+			namespace: key.Namespace,
+			labels:    map[string]string{"app.kubernetes.io/name": extAuthLabelName},
+			placement: placement,
+		}
+		if err := r.reconcileExtAuthDeployment(t.Context(), scope); err != nil {
+			t.Fatal(err)
+		}
+		deployment := &appsv1.Deployment{}
+		if err := c.Get(t.Context(), key, deployment); err != nil {
+			t.Fatal(err)
+		}
+		pod := deployment.Spec.Template.Spec
+		if !equality.Semantic.DeepEqual(pod.NodeSelector, placement.NodeSelector) || !equality.Semantic.DeepEqual(pod.Tolerations, placement.Tolerations) {
+			t.Fatalf("extauth placement = %v %v, want %+v", pod.NodeSelector, pod.Tolerations, placement)
+		}
+	}
+}
+
+func TestTierChangeEnqueuesTenantNamespaces(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	namespace := func(name, tenant string) *corev1.Namespace {
+		return &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name:   name,
+			Labels: map[string]string{agentzv1alpha1.TenantOrganizationIDLabel: tenant},
+		}}
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		namespace("org-a", "org-a"), namespace("ws-a", "org-a"), namespace("org-b", "org-b"),
+	).Build()
+	r := &ExtAuthRuntimeReconciler{Client: c}
+	got := r.namespacesForTenant(t.Context(), &agentzv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: "org-a"}})
+	want := []reconcile.Request{
+		{NamespacedName: types.NamespacedName{Name: "org-a"}},
+		{NamespacedName: types.NamespacedName{Name: "ws-a"}},
+	}
+	slices.SortFunc(got, func(a, b reconcile.Request) int { return strings.Compare(a.Name, b.Name) })
+	if !slices.Equal(got, want) {
+		t.Fatalf("namespacesForTenant() = %v, want %v", got, want)
 	}
 }
 

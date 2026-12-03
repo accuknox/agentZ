@@ -463,6 +463,8 @@ type packageJobHashInput struct {
 	Bucket           string                `json:"bucket"`
 	Packages         []string              `json:"packages"`
 	Skills           []skill.ManifestSkill `json:"skills"`
+	// Placement is omitted when empty so Tenants without one keep their hash.
+	Placement agentzv1alpha1.Placement `json:"placement,omitzero"`
 }
 
 func configHash(opencodeCfg []byte, instructionFiles []opencodeInstructionFile, env []corev1.EnvVar, envCfg sandboxConfig, tools []agentzv1alpha1.AgentTool) (string, error) {
@@ -491,7 +493,7 @@ func configHash(opencodeCfg []byte, instructionFiles []opencodeInstructionFile, 
 	return fmt.Sprintf("%x", sum), nil
 }
 
-func packageJobHash(image, nixCacheEndpoint string, store skill.Config, envCfg sandboxConfig) (string, error) {
+func packageJobHash(image, nixCacheEndpoint string, store skill.Config, envCfg sandboxConfig, placement agentzv1alpha1.Placement) (string, error) {
 	hashInput, err := json.Marshal(packageJobHashInput{
 		Image:            strings.TrimSpace(image),
 		NixCacheEndpoint: nixCacheEndpoint,
@@ -500,6 +502,7 @@ func packageJobHash(image, nixCacheEndpoint string, store skill.Config, envCfg s
 		Bucket:           store.Bucket,
 		Packages:         envCfg.Packages,
 		Skills:           envCfg.Skills,
+		Placement:        placement,
 	})
 	if err != nil {
 		return "", fmt.Errorf("marshal package job hash input: %w", err)

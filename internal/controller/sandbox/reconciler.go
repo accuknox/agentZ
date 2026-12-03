@@ -18,6 +18,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -53,6 +54,7 @@ import (
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/sandboxutil"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -67,6 +69,7 @@ type Reconciler struct {
 	InferenceMaxBufferSize *agentgatewayv1alpha1.ByteSize
 	GuardrailStoreName     string
 	ProxyResources         corev1.ResourceRequirements
+	Tiers                  resources.Tiers
 }
 
 const (
@@ -1395,37 +1398,63 @@ func gatewayNetworkPolicySpec(namespace, gatewayName string, traceBackend TraceB
 }
 
 func (r *Reconciler) ensureAgentgatewayParameters(ctx context.Context, namespace, name string) error {
-	client := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayParameters(namespace)
+	tier, err := r.Tiers.ForNamespace(ctx, r.Client, namespace)
+	if err != nil {
+		return err
+	}
+	deployment, err := ProxyDeployment(tier.Placement)
+	if err != nil {
+		return err
+	}
+	parameters := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayParameters(namespace)
 	service := &agentgatewayv1alpha1.KubernetesResourceOverlay{
 		Spec: &apiextensionsv1.JSON{Raw: []byte(`{"type":"ClusterIP"}`)},
 	}
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		obj, err := client.Get(ctx, name, metav1.GetOptions{})
-		if apierrors.IsNotFound(err) {
-			obj = &agentgatewayv1alpha1.AgentgatewayParameters{
-				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
-			}
-			obj.Spec.Service = service
-			obj.Spec.Resources = r.ProxyResources.DeepCopy()
-			if _, err := client.Create(ctx, obj, metav1.CreateOptions{}); err != nil {
-				return fmt.Errorf("create agentgateway parameters: %w", err)
-			}
-			return nil
-		}
-		if err != nil {
+		current, err := parameters.Get(ctx, name, metav1.GetOptions{})
+		missing := apierrors.IsNotFound(err)
+		if err != nil && !missing {
 			return fmt.Errorf("get agentgateway parameters: %w", err)
 		}
-		if equality.Semantic.DeepEqual(obj.Spec.Service, service) &&
-			equality.Semantic.DeepEqual(obj.Spec.Resources, &r.ProxyResources) {
-			return nil
+		if missing {
+			current = &agentgatewayv1alpha1.AgentgatewayParameters{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+			}
 		}
-		obj.Spec.Service = service
-		obj.Spec.Resources = r.ProxyResources.DeepCopy()
-		if _, err := client.Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
-			return fmt.Errorf("update agentgateway parameters: %w", err)
+		desired := current.DeepCopy()
+		desired.Spec.Service = service
+		desired.Spec.Resources = r.ProxyResources.DeepCopy()
+		desired.Spec.Deployment = deployment
+		switch {
+		case missing:
+			_, err = parameters.Create(ctx, desired, metav1.CreateOptions{})
+		case !equality.Semantic.DeepEqual(current.Spec, desired.Spec):
+			_, err = parameters.Update(ctx, desired, metav1.UpdateOptions{})
+		}
+		if err != nil {
+			return fmt.Errorf("write agentgateway parameters: %w", err)
 		}
 		return nil
 	})
+}
+
+// ProxyDeployment is the AgentgatewayParameters Deployment overlay that pins
+// a proxy to the nodes placement selects, or nil when placement is empty.
+// Marshalling through maps sorts keys the way the API server stores the
+// overlay, so an unchanged overlay compares equal.
+func ProxyDeployment(placement agentzv1alpha1.Placement) (*agentgatewayv1alpha1.KubernetesResourceOverlay, error) {
+	podSpec, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&placement)
+	if err != nil {
+		return nil, fmt.Errorf("convert placement: %w", err)
+	}
+	if len(podSpec) == 0 {
+		return nil, nil
+	}
+	raw, err := json.Marshal(map[string]any{"template": map[string]any{"spec": podSpec}})
+	if err != nil {
+		return nil, fmt.Errorf("marshal proxy deployment overlay: %w", err)
+	}
+	return &agentgatewayv1alpha1.KubernetesResourceOverlay{Spec: &apiextensionsv1.JSON{Raw: raw}}, nil
 }
 
 func (r *Reconciler) deleteAgentgatewayParameters(ctx context.Context, namespace, name string) error {

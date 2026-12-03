@@ -1276,6 +1276,7 @@ var managerCmd = &cli.Command{
 			},
 			GuardrailStoreName: inferenceSecretStoreName,
 			ProxyResources:     resourcesConfig.TenantPods.Proxy,
+			Tiers:              resourcesConfig.Tiers,
 		}
 		if err := sandboxReconciler.SetupWithManager(mgr); err != nil {
 			setupLog.ErrorContext(ctx,
@@ -1405,6 +1406,7 @@ var managerCmd = &cli.Command{
 			Scheme:           mgr.GetScheme(),
 			ControllerImage:  controllerImage,
 			TriggerResources: resourcesConfig.TenantPods.WorkflowTrigger,
+			Tiers:            resourcesConfig.Tiers,
 		}
 		if err := workflowScheduleReconciler.SetupWithManager(mgr); err != nil {
 			setupLog.ErrorContext(ctx,
@@ -1465,6 +1467,7 @@ var managerCmd = &cli.Command{
 			DelegationNamespace:     delegationNamespace,
 			Resources:               resourcesConfig.TenantPods.ExtAuth,
 			ProxyResources:          resourcesConfig.TenantPods.Proxy,
+			Tiers:                   resourcesConfig.Tiers,
 		}
 		if err := extAuthRuntimeReconciler.SetupWithManager(mgr); err != nil {
 			setupLog.ErrorContext(ctx,

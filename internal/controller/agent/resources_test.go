@@ -1,7 +1,10 @@
 package agent
 
 import (
+	"crypto/sha256"
 	"errors"
+	"fmt"
+	"maps"
 	"slices"
 	"strings"
 	"testing"
@@ -10,6 +13,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	apierr "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -21,6 +25,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/accuknox/agentz/internal/resources"
+	"github.com/accuknox/agentz/internal/skill"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -116,7 +121,7 @@ func TestSinjectorAndPackageJobUseTenantPodSizing(t *testing.T) {
 	if err := r.reconcileSinjectorDeployment(t.Context(), agt, tiers.Free); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := r.reconcilePackageJob(t.Context(), agt, sandboxConfig{Packages: []string{"git"}}); err != nil {
+	if _, err := r.reconcilePackageJob(t.Context(), agt, sandboxConfig{Packages: []string{"git"}}, agentzv1alpha1.Placement{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -148,11 +153,11 @@ func podResources(cpu, request, limit string) *corev1.ResourceRequirements {
 
 func reconcileAgentPod(t *testing.T, r *Reconciler, c client.Client, agt *agentzv1alpha1.Agent) corev1.PodSpec {
 	t.Helper()
-	tier, err := r.resolveTier(t.Context(), agt)
+	tier, err := r.Config.Tiers.ForNamespace(t.Context(), c, agt.Namespace)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.reconcileDeployment(t.Context(), agt, tier, "hash", sandboxConfig{Packages: []string{"git"}}, true); err != nil {
+	if err := r.reconcileDeployment(t.Context(), agt, tier, "hash", sandboxConfig{Packages: []string{"git"}}); err != nil {
 		t.Fatal(err)
 	}
 	deployment := &appsv1.Deployment{}
@@ -253,7 +258,7 @@ func TestAgentAndSinjectorPodsCarryTierPriorityClass(t *testing.T) {
 				t.Errorf("agent priorityClassName = %q, want %q", pod.PriorityClassName, tc.class)
 			}
 
-			tier, err := r.resolveTier(t.Context(), agt)
+			tier, err := r.Config.Tiers.ForNamespace(t.Context(), c, agt.Namespace)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -281,7 +286,7 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 		"agent": {
 			deployment: "agent",
 			reconcile: func(r *Reconciler, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec) error {
-				return r.reconcileDeployment(t.Context(), agt, tier, "hash", sandboxConfig{}, true)
+				return r.reconcileDeployment(t.Context(), agt, tier, "hash", sandboxConfig{})
 			},
 		},
 		"sinjector": {
@@ -315,7 +320,7 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 				}
 			}
 
-			tier, err := r.resolveTier(t.Context(), agt)
+			tier, err := r.Config.Tiers.ForNamespace(t.Context(), c, agt.Namespace)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -374,5 +379,100 @@ func TestTenantChangeEnqueuesItsAgents(t *testing.T) {
 	slices.SortFunc(got, func(a, b reconcile.Request) int { return strings.Compare(a.String(), b.String()) })
 	if !slices.Equal(got, want) {
 		t.Fatalf("agentsForTenant() = %v, want %v", got, want)
+	}
+}
+
+func TestTierPlacementLandsOnAgentPods(t *testing.T) {
+	t.Parallel()
+	placement := agentzv1alpha1.Placement{
+		NodeSelector: map[string]string{"pool": "acme"},
+		Tolerations: []corev1.Toleration{{
+			Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "acme", Effect: corev1.TaintEffectNoSchedule,
+		}},
+	}
+	custom := tierSpec(5, "10m", "256Mi", "1Gi", "")
+	custom.Placement = placement
+	r, c := newSizingReconciler(t, agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierCustom, TierSpec: &custom})
+	agt := sizingAgent(agentzv1alpha1.AgentSpec{})
+	envCfg := sandboxConfig{Packages: []string{"git"}}
+
+	reconcile := func() map[string]corev1.PodSpec {
+		t.Helper()
+		tier, err := r.Config.Tiers.ForNamespace(t.Context(), c, agt.Namespace)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := r.reconcileDeployment(t.Context(), agt, tier, "hash", envCfg); err != nil {
+			t.Fatal(err)
+		}
+		if err := r.reconcileSinjectorDeployment(t.Context(), agt, tier); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := r.reconcilePackageJob(t.Context(), agt, envCfg, tier.Placement); err != nil {
+			t.Fatal(err)
+		}
+		pods := map[string]corev1.PodSpec{}
+		for _, name := range []string{agt.Name, sinjectorName(agt)} {
+			deployment := &appsv1.Deployment{}
+			if err := c.Get(t.Context(), client.ObjectKey{Namespace: agt.Namespace, Name: name}, deployment); err != nil {
+				t.Fatal(err)
+			}
+			pods[name] = deployment.Spec.Template.Spec
+		}
+		job := &batchv1.Job{}
+		err = c.Get(t.Context(), client.ObjectKey{Namespace: agt.Namespace, Name: packageJobName(agt)}, job)
+		if apierr.IsNotFound(err) {
+			return pods
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		pods[job.Name] = job.Spec.Template.Spec
+		return pods
+	}
+	assertPlacement := func(pods map[string]corev1.PodSpec, want agentzv1alpha1.Placement) {
+		t.Helper()
+		for name, pod := range pods {
+			if !equality.Semantic.DeepEqual(pod.NodeSelector, want.NodeSelector) || !equality.Semantic.DeepEqual(pod.Tolerations, want.Tolerations) {
+				t.Errorf("%s placement = %v %v, want %v %v", name, pod.NodeSelector, pod.Tolerations, want.NodeSelector, want.Tolerations)
+			}
+		}
+	}
+
+	pods := reconcile()
+	if len(pods) != 3 {
+		t.Fatalf("got pods %v, want Agent, sinjector and package Job", slices.Collect(maps.Keys(pods)))
+	}
+	assertPlacement(pods, placement)
+
+	var tenant agentzv1alpha1.Tenant
+	if err := c.Get(t.Context(), client.ObjectKey{Name: tenantName}, &tenant); err != nil {
+		t.Fatal(err)
+	}
+	tenant.Spec.TierSpec.Placement = agentzv1alpha1.Placement{}
+	if err := c.Update(t.Context(), &tenant); err != nil {
+		t.Fatal(err)
+	}
+	pods = reconcile()
+	if _, ok := pods[packageJobName(agt)]; ok {
+		t.Fatal("a placement change kept the package Job instead of replacing it")
+	}
+	assertPlacement(pods, agentzv1alpha1.Placement{})
+	pods = reconcile()
+	if _, ok := pods[packageJobName(agt)]; !ok {
+		t.Fatal("package Job was not recreated")
+	}
+	assertPlacement(pods, agentzv1alpha1.Placement{})
+}
+
+func TestPackageJobHashIgnoresEmptyPlacement(t *testing.T) {
+	t.Parallel()
+	got, err := packageJobHash("init:test", "", skill.Config{}, sandboxConfig{Packages: []string{"git"}}, agentzv1alpha1.Placement{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := `{"image":"init:test","nixCacheEndpoint":"","s3Endpoint":"","region":"","bucket":"","packages":["git"],"skills":null}`
+	if want := fmt.Sprintf("%x", sha256.Sum256([]byte(before))); got != want {
+		t.Fatalf("hash without placement = %s, want the hash Jobs had before placement existed (%s)", got, want)
 	}
 }

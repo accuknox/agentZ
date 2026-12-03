@@ -211,7 +211,7 @@ func (r *Reconciler) reconcileRunnerPolicy(ctx context.Context, schedule *agentz
 	return nil
 }
 
-func (r *Reconciler) reconcileCronJob(ctx context.Context, schedule *agentzv1alpha1.WorkflowSchedule) (*batchv1.CronJob, error) {
+func (r *Reconciler) reconcileCronJob(ctx context.Context, schedule *agentzv1alpha1.WorkflowSchedule, placement agentzv1alpha1.Placement) (*batchv1.CronJob, error) {
 	err := workflow.ValidateCronSchedule(schedule.Spec.Schedule)
 	if err != nil {
 		return nil, err
@@ -259,6 +259,8 @@ func (r *Reconciler) reconcileCronJob(ctx context.Context, schedule *agentzv1alp
 			cronJob.Spec.JobTemplate.Spec.Template.Labels = podLabels
 			cronJob.Spec.JobTemplate.Spec.Template.Spec.RestartPolicy = corev1.RestartPolicyNever
 			cronJob.Spec.JobTemplate.Spec.Template.Spec.ServiceAccountName = scheduleRunnerName(schedule)
+			cronJob.Spec.JobTemplate.Spec.Template.Spec.NodeSelector = placement.NodeSelector
+			cronJob.Spec.JobTemplate.Spec.Template.Spec.Tolerations = placement.Tolerations
 			cronJob.Spec.JobTemplate.Spec.Template.Spec.Containers = []corev1.Container{{
 				Name: "workflow-trigger",
 				Env: []corev1.EnvVar{{

@@ -7,8 +7,13 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -150,5 +155,74 @@ func TestTiersFor(t *testing.T) {
 	customWithoutSpec := &agentzv1alpha1.Tenant{Spec: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierCustom}}
 	if _, err := tiers.For(customWithoutSpec); err == nil {
 		t.Fatal("For() resolved a custom tier without a tierSpec")
+	}
+}
+
+func TestTiersForNamespace(t *testing.T) {
+	t.Parallel()
+	org := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, "a")
+	ws := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, "a")
+	custom := agentzv1alpha1.TierSpec{
+		Agents:    agentzv1alpha1.AgentTier{Count: 50},
+		Placement: agentzv1alpha1.Placement{NodeSelector: map[string]string{"pool": "acme"}},
+	}
+	scheme := runtime.NewScheme()
+	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name:   org,
+			Labels: map[string]string{agentzv1alpha1.TenantNameLabel: org},
+		}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name: ws,
+			Labels: map[string]string{
+				agentzv1alpha1.WorkspaceNameLabel:        ws,
+				agentzv1alpha1.TenantOrganizationIDLabel: org,
+			},
+		}},
+		&agentzv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{Name: ws},
+			Spec:       agentzv1alpha1.WorkspaceSpec{OrganizationID: "a"},
+		},
+		&agentzv1alpha1.Tenant{
+			ObjectMeta: metav1.ObjectMeta{Name: org},
+			Spec:       agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierCustom, TierSpec: &custom},
+		},
+	).Build()
+	for _, namespace := range []string{org, ws} {
+		got, err := (Tiers{}).ForNamespace(t.Context(), c, namespace)
+		if err != nil {
+			t.Fatalf("ForNamespace(%s): %v", namespace, err)
+		}
+		if got.Placement.NodeSelector["pool"] != "acme" {
+			t.Errorf("ForNamespace(%s) = %+v, want the custom tier", namespace, got)
+		}
+	}
+	if _, err := (Tiers{}).ForNamespace(t.Context(), c, "default"); err == nil {
+		t.Fatal("ForNamespace() resolved a namespace no Tenant owns")
+	}
+}
+
+func TestTierChanged(t *testing.T) {
+	t.Parallel()
+	placed := agentzv1alpha1.TierSpec{Placement: agentzv1alpha1.Placement{NodeSelector: map[string]string{"pool": "acme"}}}
+	cases := map[string]struct {
+		update func(*agentzv1alpha1.Tenant)
+		want   bool
+	}{
+		"tier":      {update: func(t *agentzv1alpha1.Tenant) { t.Spec.Tier = agentzv1alpha1.TierPro }, want: true},
+		"tierSpec":  {update: func(t *agentzv1alpha1.Tenant) { t.Spec.TierSpec = &placed }, want: true},
+		"other":     {update: func(t *agentzv1alpha1.Tenant) { t.Spec.AllowClaudeSubscription = true }},
+		"status":    {update: func(t *agentzv1alpha1.Tenant) { t.Status.Namespace = "org-a" }},
+		"unchanged": {update: func(*agentzv1alpha1.Tenant) {}},
+	}
+	for name, tc := range cases {
+		old := &agentzv1alpha1.Tenant{Spec: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}}
+		updated := old.DeepCopy()
+		tc.update(updated)
+		if got := TierChanged.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: updated}); got != tc.want {
+			t.Errorf("%s: TierChanged = %v, want %v", name, got, tc.want)
+		}
 	}
 }

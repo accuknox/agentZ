@@ -471,6 +471,8 @@ func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier ag
 					AutomountServiceAccountToken:  new(true),
 					TerminationGracePeriodSeconds: new(int64(5)),
 					PriorityClassName:             tier.Agents.PriorityClassName,
+					NodeSelector:                  tier.Placement.NodeSelector,
+					Tolerations:                   tier.Placement.Tolerations,
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot: new(true),
 						SeccompProfile: &corev1.SeccompProfile{

@@ -19,11 +19,11 @@ package workflowschedule
 import (
 	"context"
 	"fmt"
+	"log/slog"
 	"reflect"
 	"slices"
 	"time"
 
-	"github.com/accuknox/agentz/internal/workflow"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -33,10 +33,14 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/utils/ptr"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/accuknox/agentz/internal/resources"
+	"github.com/accuknox/agentz/internal/scope"
+	"github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -50,11 +54,13 @@ type Reconciler struct {
 	Scheme           *runtime.Scheme
 	ControllerImage  string
 	TriggerResources corev1.ResourceRequirements
+	Tiers            resources.Tiers
 }
 
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowschedules,verbs=get;list;watch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowschedules/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowruns,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=tenants,verbs=get;list;watch
 // +kubebuilder:rbac:groups=batch,resources=cronjobs;jobs,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch;delete
@@ -105,7 +111,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, r.failSchedule(ctx, schedule, err)
 	}
-	cronJob, err := r.reconcileCronJob(ctx, schedule)
+	tier, err := r.Tiers.ForNamespace(ctx, r.Client, schedule.Namespace)
+	if err != nil {
+		return ctrl.Result{}, r.failSchedule(ctx, schedule, err)
+	}
+	cronJob, err := r.reconcileCronJob(ctx, schedule, tier.Placement)
 	if err != nil {
 		return ctrl.Result{}, r.failSchedule(ctx, schedule, err)
 	}
@@ -145,8 +155,33 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
 		Owns(&agentzv1alpha1.WorkflowRun{}).
+		Watches(
+			&agentzv1alpha1.Tenant{},
+			handler.EnqueueRequestsFromMapFunc(r.schedulesForTenant),
+			builder.WithPredicates(resources.TierChanged),
+		).
 		Named("workflowschedule").
 		Complete(r)
+}
+
+func (r *Reconciler) schedulesForTenant(ctx context.Context, obj client.Object) []reconcile.Request {
+	namespaces, err := scope.TenantNamespaces(ctx, r.Client, obj.GetName())
+	if err != nil {
+		slog.ErrorContext(ctx, "list namespaces for Tenant", slog.String("tenant", obj.GetName()), slog.Any("err", err))
+		return nil
+	}
+	var requests []reconcile.Request
+	for _, namespace := range namespaces {
+		var schedules agentzv1alpha1.WorkflowScheduleList
+		if err := r.List(ctx, &schedules, client.InNamespace(namespace)); err != nil {
+			slog.ErrorContext(ctx, "list WorkflowSchedules for Tenant", slog.String("tenant", obj.GetName()), slog.Any("err", err))
+			return nil
+		}
+		for i := range schedules.Items {
+			requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&schedules.Items[i])})
+		}
+	}
+	return requests
 }
 
 // IndexWorkflowRunsBySchedule registers the WorkflowRun schedule reference index.

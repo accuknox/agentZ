@@ -31,7 +31,6 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
-	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -42,14 +41,13 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
-	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
-	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/accuknox/agentz/internal/agentquota"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/sandboxutil"
 	"github.com/accuknox/agentz/internal/scope"
 	skillpkg "github.com/accuknox/agentz/internal/skill"
@@ -127,7 +125,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, fmt.Errorf("resolve sandbox: %w", err)
 	}
 
-	tier, err := r.resolveTier(ctx, agt)
+	tier, err := r.Config.Tiers.ForNamespace(ctx, r.Client, agt.Namespace)
 	if err != nil {
 		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
 		if updateErr != nil {
@@ -247,7 +245,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, fmt.Errorf("reconcile egress policy: %w", err)
 	}
 
-	jobReady, err := r.reconcilePackageJob(ctx, agt, envCfg)
+	jobReady, err := r.reconcilePackageJob(ctx, agt, envCfg, tier.Placement)
 	if err != nil {
 		if deleteErr := r.deleteDeployment(ctx, agt); deleteErr != nil {
 			return ctrl.Result{}, fmt.Errorf("delete deployment: %w", deleteErr)
@@ -278,7 +276,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	err = r.reconcileDeployment(ctx, agt, tier, hash, envCfg, true)
+	err = r.reconcileDeployment(ctx, agt, tier, hash, envCfg)
 	if err != nil {
 		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
 		if updateErr != nil {
@@ -306,13 +304,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Watches(
 			&agentzv1alpha1.Tenant{},
 			handler.EnqueueRequestsFromMapFunc(r.agentsForTenant),
-			builder.WithPredicates(predicate.Funcs{
-				UpdateFunc: func(e event.UpdateEvent) bool {
-					oldSpec := e.ObjectOld.(*agentzv1alpha1.Tenant).Spec
-					newSpec := e.ObjectNew.(*agentzv1alpha1.Tenant).Spec
-					return oldSpec.Tier != newSpec.Tier || !apiequality.Semantic.DeepEqual(oldSpec.TierSpec, newSpec.TierSpec)
-				},
-			}),
+			builder.WithPredicates(resources.TierChanged),
 		).
 		Owns(&appsv1.Deployment{}).
 		Owns(&batchv1.Job{}).

@@ -35,7 +35,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
-	"github.com/accuknox/agentz/internal/scope"
 	"github.com/accuknox/agentz/internal/skill"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -154,20 +153,8 @@ func (r *Reconciler) reconcileImmutableSkillsBucketSecret(ctx context.Context, a
 	return nil
 }
 
-func (r *Reconciler) resolveTier(ctx context.Context, agt *agentzv1alpha1.Agent) (agentzv1alpha1.TierSpec, error) {
-	tenantName, err := scope.Namespace(ctx, r.Client, agt.Namespace, agentzv1alpha1.ResourceScopeOrganisation)
-	if err != nil {
-		return agentzv1alpha1.TierSpec{}, fmt.Errorf("resolve Agent Tenant: %w", err)
-	}
-	var tenant agentzv1alpha1.Tenant
-	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &tenant); err != nil {
-		return agentzv1alpha1.TierSpec{}, fmt.Errorf("get Tenant: %w", err)
-	}
-	return r.Config.Tiers.For(&tenant)
-}
-
-func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, hash string, envCfg sandboxConfig, mountConfig bool) error {
-	desired := r.buildDeployment(agt, tier, hash, envCfg, mountConfig)
+func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, hash string, envCfg sandboxConfig) error {
+	desired := r.buildDeployment(agt, tier, hash, envCfg)
 	if err := ctrl.SetControllerReference(agt, desired, r.Scheme); err != nil {
 		return fmt.Errorf("set controller reference: %w", err)
 	}
@@ -257,7 +244,7 @@ func (r *Reconciler) buildService(agt *agentzv1alpha1.Agent) *corev1.Service {
 	return service
 }
 
-func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, hash string, envCfg sandboxConfig, mountConfig bool) *appsv1.Deployment {
+func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, hash string, envCfg sandboxConfig) *appsv1.Deployment {
 	image := agt.Spec.Image
 	if image == "" {
 		image = r.Config.AgentDefaultImage
@@ -333,29 +320,27 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 		},
 	)
 
-	if mountConfig {
-		volumes = append(
-			volumes,
-			corev1.Volume{
-				Name: configVolume,
-				VolumeSource: corev1.VolumeSource{
-					ConfigMap: &corev1.ConfigMapVolumeSource{
-						LocalObjectReference: corev1.LocalObjectReference{
-							Name: agt.Name,
-						},
+	volumes = append(
+		volumes,
+		corev1.Volume{
+			Name: configVolume,
+			VolumeSource: corev1.VolumeSource{
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{
+						Name: agt.Name,
 					},
 				},
 			},
-		)
-		volumeMounts = append(
-			volumeMounts,
-			corev1.VolumeMount{
-				Name:      configVolume,
-				MountPath: opencodeConfigDir,
-				ReadOnly:  true,
-			},
-		)
-	}
+		},
+	)
+	volumeMounts = append(
+		volumeMounts,
+		corev1.VolumeMount{
+			Name:      configVolume,
+			MountPath: opencodeConfigDir,
+			ReadOnly:  true,
+		},
+	)
 
 	volumeMounts = append(
 		volumeMounts,
@@ -556,6 +541,8 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 					ServiceAccountName:           agt.Name,
 					AutomountServiceAccountToken: new(false),
 					PriorityClassName:            tier.Agents.PriorityClassName,
+					NodeSelector:                 tier.Placement.NodeSelector,
+					Tolerations:                  tier.Placement.Tolerations,
 					Resources:                    podResources,
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot:        new(true),
@@ -578,7 +565,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 								"--hostname=0.0.0.0",
 								"--port=4096",
 							},
-							Env:       r.agentEnv(agt, envCfg, mountConfig),
+							Env:       r.agentEnv(agt, envCfg),
 							Resources: *containerResources,
 							Ports: []corev1.ContainerPort{
 								{
@@ -662,7 +649,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 	return deployment
 }
 
-func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, mountConfig bool) []corev1.EnvVar {
+func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) []corev1.EnvVar {
 	proxy := r.proxyAddress(agt)
 	proxy = strings.TrimPrefix(proxy, "https://")
 	proxy = strings.TrimPrefix(proxy, "http://")
@@ -679,15 +666,7 @@ func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, m
 		)
 	}
 	noProxy := r.agentNoProxyHosts(agt)
-	if mountConfig {
-		forced = append(
-			forced,
-			corev1.EnvVar{
-				Name:  "OPENCODE_CONFIG",
-				Value: opencodeConfigDir + "/" + opencodeConfigKey,
-			},
-		)
-	}
+	forced = append(forced, corev1.EnvVar{Name: "OPENCODE_CONFIG", Value: opencodeConfigDir + "/" + opencodeConfigKey})
 	noProxyValue := strings.Join(noProxy, ",")
 	forced = append(
 		forced,

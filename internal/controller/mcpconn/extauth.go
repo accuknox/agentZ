@@ -5,6 +5,7 @@ import (
 	"context"
 	_ "embed"
 	"fmt"
+	"log/slog"
 	"maps"
 	"slices"
 	"strings"
@@ -22,6 +23,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
@@ -32,6 +34,7 @@ import (
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/resources"
 	resourcescope "github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -73,6 +76,7 @@ type extAuthScope struct {
 	workspaces []workspaceAccess
 	labels     map[string]string
 	ownerRefs  []metav1.OwnerReference
+	placement  agentzv1alpha1.Placement
 }
 
 // ExtAuthRuntimeReconciler owns the one shared ext-auth runtime in each tenant
@@ -88,6 +92,7 @@ type ExtAuthRuntimeReconciler struct {
 	TraceBackend            sandboxcontroller.TraceBackend
 	Resources               corev1.ResourceRequirements
 	ProxyResources          corev1.ResourceRequirements
+	Tiers                   resources.Tiers
 }
 
 // The runtime controller deletes obsolete scope-reader RBAC objects explicitly
@@ -114,6 +119,11 @@ func (r *ExtAuthRuntimeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 			&agentzv1alpha1.Workspace{},
 			handler.EnqueueRequestsFromMapFunc(r.namespaceForWorkspace),
 		).
+		Watches(
+			&agentzv1alpha1.Tenant{},
+			handler.EnqueueRequestsFromMapFunc(r.namespacesForTenant),
+			builder.WithPredicates(resources.TierChanged),
+		).
 		Named("extauth-runtime").
 		Complete(r)
 }
@@ -131,6 +141,19 @@ func (r *ExtAuthRuntimeReconciler) namespaceForWorkspace(_ context.Context, obj 
 			),
 		},
 	}}
+}
+
+func (r *ExtAuthRuntimeReconciler) namespacesForTenant(ctx context.Context, obj client.Object) []reconcile.Request {
+	namespaces, err := resourcescope.TenantNamespaces(ctx, r.Client, obj.GetName())
+	if err != nil {
+		slog.ErrorContext(ctx, "list namespaces for Tenant", slog.String("tenant", obj.GetName()), slog.Any("err", err))
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(namespaces))
+	for _, namespace := range namespaces {
+		requests = append(requests, reconcile.Request{NamespacedName: types.NamespacedName{Name: namespace}})
+	}
+	return requests
 }
 
 func (r *ExtAuthRuntimeReconciler) namespaceForObject(_ context.Context, obj client.Object) []reconcile.Request {
@@ -183,13 +206,17 @@ func (r *ExtAuthRuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	if ns.Labels[agentzv1alpha1.TenantManagedByLabel] != agentzv1alpha1.TenantManagedByValue {
 		return ctrl.Result{}, nil
 	}
+	tier, err := r.Tiers.ForNamespace(ctx, r.Client, ns.Name)
+	if err != nil {
+		return ctrl.Result{}, err
+	}
 	needed, err := r.runtimeNeeded(ctx, ns.Name)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
 	if !needed {
 		if r.DelegationNamespace != "" {
-			err := r.reconcileDelegationRuntime(ctx, ns)
+			err := r.reconcileDelegationRuntime(ctx, ns, tier.Placement)
 			if err != nil {
 				return ctrl.Result{}, err
 			}
@@ -224,6 +251,7 @@ func (r *ExtAuthRuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		workspaces: workspaces,
 		labels:     labels,
 		ownerRefs:  ownerRefs,
+		placement:  tier.Placement,
 	}
 
 	if err := networkpolicy.ReconcileRuntimeIsolation(ctx, r.Client, ns); err != nil {
@@ -233,7 +261,7 @@ func (r *ExtAuthRuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, err
 	}
 	if r.DelegationNamespace != "" {
-		if err := r.reconcileDelegationRuntime(ctx, ns); err != nil {
+		if err := r.reconcileDelegationRuntime(ctx, ns, tier.Placement); err != nil {
 			return ctrl.Result{}, err
 		}
 	}
@@ -777,6 +805,8 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthDeployment(ctx context.Contex
 						ServiceAccountName:            mcp.ExtAuthServiceName,
 						AutomountServiceAccountToken:  new(true),
 						TerminationGracePeriodSeconds: new(int64(5)),
+						NodeSelector:                  scope.placement.NodeSelector,
+						Tolerations:                   scope.placement.Tolerations,
 						SecurityContext: &corev1.PodSecurityContext{
 							RunAsNonRoot: new(true),
 							SeccompProfile: &corev1.SeccompProfile{

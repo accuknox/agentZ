@@ -202,17 +202,52 @@ func TestPendingRunWaitsForItsAgentToWake(t *testing.T) {
 	}
 }
 
-func TestPendingRunTimesOutWhenItsAgentNeverWakes(t *testing.T) {
-	h := newHarness(t, agentzv1alpha1.ReasonWaking, pendingRun(time.Now().Add(-2*time.Hour)))
-
-	h.reconcile()
-	run := h.current()
-	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready == nil || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut {
-		t.Fatalf("run = phase %q ready %+v, want Failed with TimedOut", run.Status.Phase, ready)
+func TestRunTimeout(t *testing.T) {
+	now := time.Now()
+	running := func(created, started time.Time) *agentzv1alpha1.WorkflowRun {
+		return &agentzv1alpha1.WorkflowRun{
+			ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(created)},
+			Status: agentzv1alpha1.WorkflowRunStatus{
+				Phase:     agentzv1alpha1.WorkflowRunPhaseRunning,
+				SessionID: sessionID,
+				StartedAt: &metav1.Time{Time: started},
+			},
+		}
 	}
-	if run.Status.Message != "workflow run timed out waiting for its Agent to become ready" {
-		t.Fatalf("message = %q", run.Status.Message)
+	cases := map[string]struct {
+		run     *agentzv1alpha1.WorkflowRun
+		ready   bool
+		message string
+	}{
+		"Agent still waking": {run: pendingRun(now.Add(-time.Minute))},
+		"Agent never wakes":  {run: pendingRun(now.Add(-2 * time.Hour)), message: "workflow run timed out waiting for its Agent to become ready"},
+		"slow wake":          {run: running(now.Add(-2*time.Hour), now)},
+		"execution runs over": {
+			run:     running(now.Add(-3*time.Hour), now.Add(-2*time.Hour)),
+			ready:   true,
+			message: "workflow run timed out",
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			h := newHarness(t, agentzv1alpha1.ReasonWaking, tc.run)
+			h.gateway.ready.Store(tc.ready)
+			h.reconcile()
+			run := h.current()
+			ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
+			if tc.message == "" {
+				if run.Status.Phase.Terminal() {
+					t.Fatalf("run = phase %q message %q, want it still live", run.Status.Phase, run.Status.Message)
+				}
+				return
+			}
+			if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready == nil || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut {
+				t.Fatalf("run = phase %q ready %+v, want Failed with TimedOut", run.Status.Phase, ready)
+			}
+			if run.Status.Message != tc.message {
+				t.Fatalf("message = %q, want %q", run.Status.Message, tc.message)
+			}
+		})
 	}
 }
 

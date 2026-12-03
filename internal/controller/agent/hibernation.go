@@ -144,10 +144,14 @@ func (r *Reconciler) agentForWake(ctx context.Context, lease client.Object) []re
 	return []reconcile.Request{{NamespacedName: key}}
 }
 
-// agentPodsTerminating reports pods left over from the Agent's last sleep.
-// A ReplicaSet ignores terminating pods, so scaling up now would start a
-// second writer on the Agent's ReadWriteOnce volume.
-func (r *Reconciler) agentPodsTerminating(ctx context.Context, agt *agentzv1alpha1.Agent) (bool, error) {
+// agentStopping reports whether the Agent's last sleep is still under way.
+// A ReplicaSet ignores terminating pods, and one that has not yet acted on
+// the scale-down deletes the old pod while creating the new one, so waking
+// before the Deployment has reached zero and every old pod has finished would
+// start a second writer on the Agent's ReadWriteOnce volume. The pods are read
+// from the API server because ReplicaSet status can trail a pod it has just
+// created.
+func (r *Reconciler) agentStopping(ctx context.Context, agt *agentzv1alpha1.Agent) (bool, error) {
 	dep := &appsv1.Deployment{}
 	if err := r.Get(ctx, client.ObjectKeyFromObject(agt), dep); err != nil {
 		return false, client.IgnoreNotFound(err)
@@ -155,12 +159,15 @@ func (r *Reconciler) agentPodsTerminating(ctx context.Context, agt *agentzv1alph
 	if *dep.Spec.Replicas != 0 {
 		return false, nil
 	}
+	if dep.Status.ObservedGeneration < dep.Generation || dep.Status.Replicas != 0 {
+		return true, nil
+	}
 	pods := &corev1.PodList{}
 	err := r.APIReader.List(ctx, pods, client.InNamespace(agt.Namespace), client.MatchingLabels(selectorLabels(agt)))
 	if err != nil {
 		return false, fmt.Errorf("list agent pods: %w", err)
 	}
 	return slices.ContainsFunc(pods.Items, func(pod corev1.Pod) bool {
-		return pod.DeletionTimestamp != nil
+		return pod.Status.Phase != corev1.PodSucceeded && pod.Status.Phase != corev1.PodFailed
 	}), nil
 }

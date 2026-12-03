@@ -302,11 +302,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, err
 	}
 	if awake {
-		terminating, err := r.agentPodsTerminating(ctx, agt)
+		stopping, err := r.agentStopping(ctx, agt)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if terminating {
+		if stopping {
 			replicas, requeueAfter = 0, 2*time.Second
 		}
 	}

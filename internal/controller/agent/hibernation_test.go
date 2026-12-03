@@ -185,6 +185,8 @@ func (h *hibernation) reconcile() ctrl.Result {
 		if err := h.c.Get(h.t.Context(), client.ObjectKey{Namespace: tenantName, Name: name}, dep); err != nil {
 			continue
 		}
+		dep.Status.ObservedGeneration = dep.Generation
+		dep.Status.Replicas = *dep.Spec.Replicas
 		dep.Status.ReadyReplicas = *dep.Spec.Replicas
 		if err := h.c.Status().Update(h.t.Context(), dep); err != nil {
 			h.t.Fatal(err)
@@ -413,51 +415,135 @@ func TestEmptyIdleTimeoutNeverSleeps(t *testing.T) {
 	}
 }
 
-func TestWakeWaitsForTerminatingAgentPod(t *testing.T) {
+// TestWakeWaitsForSleepToFinish keeps a woken Agent at zero replicas until
+// its old pod can no longer write to the volume.
+func TestWakeWaitsForSleepToFinish(t *testing.T) {
 	t.Parallel()
-	h := newHibernation(t, idleTimeout, time.Now())
-	h.settle()
-	h.expire()
-	h.settle()
-	h.assertReplicas(0)
+	oldPod := func(h *hibernation) *corev1.Pod {
+		return &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
+			Name:       "agent-old",
+			Namespace:  tenantName,
+			Labels:     selectorLabels(h.agent),
+			Finalizers: []string{"test/terminating"},
+		}}
+	}
+	cases := map[string]struct {
+		stop, finish func(*hibernation, *appsv1.Deployment)
+	}{
+		"scale-down not yet observed": {
+			stop: func(h *hibernation, dep *appsv1.Deployment) {
+				dep.Generation = 2
+				dep.Status.ObservedGeneration = 1
+			},
+			finish: func(h *hibernation, dep *appsv1.Deployment) {
+				dep.Status.ObservedGeneration = 2
+			},
+		},
+		"ReplicaSet still counts a pod": {
+			stop: func(h *hibernation, dep *appsv1.Deployment) {
+				dep.Status.Replicas = 1
+			},
+			finish: func(h *hibernation, dep *appsv1.Deployment) {
+				dep.Status.Replicas = 0
+			},
+		},
+		"old pod not yet deleted": {
+			stop: func(h *hibernation, _ *appsv1.Deployment) {
+				if err := h.c.Create(h.t.Context(), oldPod(h)); err != nil {
+					h.t.Fatal(err)
+				}
+			},
+			finish: func(h *hibernation, _ *appsv1.Deployment) {
+				pod := oldPod(h)
+				if err := h.c.Get(h.t.Context(), client.ObjectKeyFromObject(pod), pod); err != nil {
+					h.t.Fatal(err)
+				}
+				pod.Status.Phase = corev1.PodFailed
+				if err := h.c.Status().Update(h.t.Context(), pod); err != nil {
+					h.t.Fatal(err)
+				}
+			},
+		},
+		"old pod terminating": {
+			stop: func(h *hibernation, _ *appsv1.Deployment) {
+				pod := oldPod(h)
+				if err := h.c.Create(h.t.Context(), pod); err != nil {
+					h.t.Fatal(err)
+				}
+				if err := h.c.Delete(h.t.Context(), pod); err != nil {
+					h.t.Fatal(err)
+				}
+			},
+			finish: func(h *hibernation, _ *appsv1.Deployment) {
+				pod := oldPod(h)
+				if err := h.c.Get(h.t.Context(), client.ObjectKeyFromObject(pod), pod); err != nil {
+					h.t.Fatal(err)
+				}
+				pod.Finalizers = nil
+				if err := h.c.Update(h.t.Context(), pod); err != nil {
+					h.t.Fatal(err)
+				}
+			},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHibernation(t, idleTimeout, time.Now())
+			h.settle()
+			h.expire()
+			h.settle()
+			h.assertReplicas(0)
 
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-		Name:       "agent-old",
-		Namespace:  tenantName,
-		Labels:     selectorLabels(h.agent),
-		Finalizers: []string{"test/terminating"},
-	}}
-	if err := h.c.Create(t.Context(), pod); err != nil {
-		t.Fatal(err)
-	}
-	if err := h.c.Delete(t.Context(), pod); err != nil {
-		t.Fatal(err)
-	}
-	h.renew()
-	for range 3 {
-		if result := h.reconcile(); result.RequeueAfter != 2*time.Second {
-			t.Fatalf("RequeueAfter = %s, want a quick recheck while the old pod terminates", result.RequeueAfter)
-		}
-	}
-	dep := &appsv1.Deployment{}
-	if err := h.c.Get(t.Context(), client.ObjectKeyFromObject(h.agent), dep); err != nil {
-		t.Fatal(err)
-	}
-	if *dep.Spec.Replicas != 0 {
-		t.Fatal("scaled the Agent up while its old pod still holds the volume")
-	}
-	h.assertReady(metav1.ConditionFalse, agentzv1alpha1.ReasonWaking)
+			change := func(apply func(*hibernation, *appsv1.Deployment)) {
+				dep := &appsv1.Deployment{}
+				if err := h.c.Get(t.Context(), client.ObjectKeyFromObject(h.agent), dep); err != nil {
+					t.Fatal(err)
+				}
+				apply(h, dep)
+				status := dep.Status
+				if err := h.c.Update(t.Context(), dep); err != nil {
+					t.Fatal(err)
+				}
+				dep.Status = status
+				if err := h.c.Status().Update(t.Context(), dep); err != nil {
+					t.Fatal(err)
+				}
+			}
+			change(tc.stop)
+			sinjector := &appsv1.Deployment{}
+			if err := h.c.Get(t.Context(), client.ObjectKey{Namespace: tenantName, Name: sinjectorName(h.agent)}, sinjector); err != nil {
+				t.Fatal(err)
+			}
+			sinjector.Status.ReadyReplicas = 1
+			if err := h.c.Status().Update(t.Context(), sinjector); err != nil {
+				t.Fatal(err)
+			}
+			h.renew()
+			for range 3 {
+				result, err := h.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(h.agent)})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if result.RequeueAfter != 2*time.Second {
+					t.Fatalf("RequeueAfter = %s, want a quick recheck while the Agent stops", result.RequeueAfter)
+				}
+			}
+			dep := &appsv1.Deployment{}
+			if err := h.c.Get(t.Context(), client.ObjectKeyFromObject(h.agent), dep); err != nil {
+				t.Fatal(err)
+			}
+			if *dep.Spec.Replicas != 0 {
+				t.Fatal("scaled the Agent up while its old pod may still write to the volume")
+			}
+			h.assertReady(metav1.ConditionFalse, agentzv1alpha1.ReasonWaking)
 
-	if err := h.c.Get(t.Context(), client.ObjectKeyFromObject(pod), pod); err != nil {
-		t.Fatal(err)
+			change(tc.finish)
+			h.settle()
+			h.assertReplicas(1)
+			h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
+		})
 	}
-	pod.Finalizers = nil
-	if err := h.c.Update(t.Context(), pod); err != nil {
-		t.Fatal(err)
-	}
-	h.settle()
-	h.assertReplicas(1)
-	h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
 }
 
 // TestOnlySleepingAgentsReconcileOnRenewal keeps a busy user's renewals from

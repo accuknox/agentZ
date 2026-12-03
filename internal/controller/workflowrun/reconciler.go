@@ -139,9 +139,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 		}
 		if deliveryErr != nil {
-			expired := run.Spec.TimeoutSeconds > 0 && time.Since(run.CreationTimestamp.Time) > time.Duration(run.Spec.TimeoutSeconds)*time.Second
-			if expired && !run.Status.Phase.Terminal() {
-				failErr := r.failRun(ctx, run, agentzv1alpha1.WorkflowRunReasonTimedOut, "workflow run timed out")
+			if message := timedOut(run); message != "" {
+				failErr := r.failRun(ctx, run, agentzv1alpha1.WorkflowRunReasonTimedOut, message)
 				return ctrl.Result{}, errors.Join(deliveryErr, failErr)
 			}
 			return ctrl.Result{}, deliveryErr
@@ -196,12 +195,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 	}
 
-	// The timeout covers waking the Agent, so a schedule's trigger deadline holds.
-	if run.Spec.TimeoutSeconds > 0 && time.Since(run.CreationTimestamp.Time) > time.Duration(run.Spec.TimeoutSeconds)*time.Second {
-		message := "workflow run timed out"
-		if run.Status.Phase == agentzv1alpha1.WorkflowRunPhasePending {
-			message = "workflow run timed out waiting for its Agent to become ready"
-		}
+	if message := timedOut(run); message != "" {
 		return ctrl.Result{}, r.failRun(ctx, run, agentzv1alpha1.WorkflowRunReasonTimedOut, message)
 	}
 
@@ -213,6 +207,24 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	default:
 		return ctrl.Result{}, nil
 	}
+}
+
+// timedOut reports why a live run is out of time, or "" while it has time
+// left. Execution is timed from the start, so waking the Agent doesn't eat
+// into it; until then the run gets the same budget, from creation, to find
+// its Agent ready.
+func timedOut(run *agentzv1alpha1.WorkflowRun) string {
+	if run.Spec.TimeoutSeconds <= 0 || run.Status.Phase.Terminal() {
+		return ""
+	}
+	timeout := time.Duration(run.Spec.TimeoutSeconds) * time.Second
+	switch {
+	case run.Status.StartedAt != nil && time.Since(run.Status.StartedAt.Time) > timeout:
+		return "workflow run timed out"
+	case run.Status.StartedAt == nil && time.Since(run.CreationTimestamp.Time) > timeout:
+		return "workflow run timed out waiting for its Agent to become ready"
+	}
+	return ""
 }
 
 // SetupWithManager sets up the controller with the Manager.

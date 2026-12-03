@@ -36,16 +36,19 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// inFlightRecheck is how long an Agent stays up after the gateway could not
-// confirm it is idle.
+// inFlightRecheck is how often an awake Agent is checked for work in flight,
+// so its last renewal falls at most this long before the work ends. It is
+// also how long an Agent stays up after the gateway could not confirm it is
+// idle.
 const inFlightRecheck = time.Minute
 
 // reconcileActivity creates the Agent's activity Lease and decides how many
 // replicas the Agent and its sinjector run: one while the Lease is within the
 // tier's idle timeout, and zero once it has expired with nothing in flight.
-// It returns when the decision must be made again. Everything derives from
-// the Lease and cluster state, so a restart neither strands nor wrongly
-// sleeps an Agent.
+// Once the Lease is a recheck old, work in flight renews it each recheck, so
+// the Agent stays up a full idle timeout after the work ends. It returns when
+// the decision must be made again. Everything derives from the Lease and
+// cluster state, so a restart neither strands nor wrongly sleeps an Agent.
 func (r *Reconciler) reconcileActivity(ctx context.Context, agt *agentzv1alpha1.Agent, idle time.Duration) (int32, time.Duration, error) {
 	lease := &coordinationv1.Lease{}
 	key := client.ObjectKey{Namespace: agt.Namespace, Name: agt.Name + agentzv1alpha1.AgentActivityLeaseSuffix}
@@ -72,21 +75,26 @@ func (r *Reconciler) reconcileActivity(ctx context.Context, agt *agentzv1alpha1.
 	if lease.Spec.RenewTime != nil {
 		renewed = lease.Spec.RenewTime.Time
 	}
-	if expiry := time.Until(renewed.Add(idle)); expiry > 0 {
-		return 1, expiry, nil
+	age := time.Since(renewed)
+	recheck := min(idle, inFlightRecheck)
+	if age < recheck {
+		return 1, recheck - age, nil
 	}
 
-	dep := &appsv1.Deployment{}
-	err = r.Get(ctx, client.ObjectKeyFromObject(agt), dep)
-	// Without pods only a queued prompt can be in flight, and the gateway's
-	// queue worker wakes the Agent for that.
-	switch {
-	case apierr.IsNotFound(err):
-		return 0, 0, nil
-	case err != nil:
-		return 1, 0, fmt.Errorf("get deployment: %w", err)
-	case *dep.Spec.Replicas == 0:
-		return 0, 0, nil
+	expired := age >= idle
+	if expired {
+		dep := &appsv1.Deployment{}
+		err = r.Get(ctx, client.ObjectKeyFromObject(agt), dep)
+		// Without pods only a queued prompt can be in flight, and the
+		// gateway's queue worker wakes the Agent for that.
+		switch {
+		case apierr.IsNotFound(err):
+			return 0, 0, nil
+		case err != nil:
+			return 1, 0, fmt.Errorf("get deployment: %w", err)
+		case *dep.Spec.Replicas == 0:
+			return 0, 0, nil
+		}
 	}
 	busy, err := r.inFlight(ctx, agt)
 	if err != nil {
@@ -94,15 +102,18 @@ func (r *Reconciler) reconcileActivity(ctx context.Context, agt *agentzv1alpha1.
 			slog.String("namespace", agt.Namespace), slog.String("agent", agt.Name), slog.Any("err", err))
 		return 1, inFlightRecheck, nil
 	}
-	if !busy {
+	switch {
+	case busy:
+		// Work in flight is activity: the idle timeout restarts from now.
+		lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now()}
+		if err := r.Update(ctx, lease); err != nil {
+			return 1, 0, fmt.Errorf("renew activity lease: %w", err)
+		}
+		return 1, recheck, nil
+	case expired:
 		return 0, 0, nil
 	}
-	// Work in flight is activity: the idle timeout restarts from now.
-	lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now()}
-	if err := r.Update(ctx, lease); err != nil {
-		return 1, 0, fmt.Errorf("renew activity lease: %w", err)
-	}
-	return 1, idle, nil
+	return 1, min(recheck, idle-age), nil
 }
 
 // inFlight reports a Running WorkflowRun for the Agent, or a turn or prompt
@@ -129,8 +140,8 @@ func (r *Reconciler) inFlight(ctx context.Context, agt *agentzv1alpha1.Agent) (b
 }
 
 // agentForWake enqueues an Agent whose activity Lease moved while it sleeps.
-// An awake Agent rechecks at its Lease's expiry anyway, so the renewals of a
-// busy user cost no reconcile.
+// An awake Agent rechecks its Lease every inFlightRecheck anyway, so the
+// renewals of a busy user cost no reconcile.
 func (r *Reconciler) agentForWake(ctx context.Context, lease client.Object) []reconcile.Request {
 	owner := metav1.GetControllerOf(lease)
 	if owner == nil {

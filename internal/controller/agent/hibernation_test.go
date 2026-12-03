@@ -246,29 +246,15 @@ func (h *hibernation) renewed() time.Time {
 	return lease.Spec.RenewTime.Time
 }
 
-// renew stands in for the gateway renewing the Lease for a user call.
-func (h *hibernation) renew() {
+// renewAgo stands in for a renewal d ago.
+func (h *hibernation) renewAgo(d time.Duration) {
 	h.t.Helper()
 	lease := &coordinationv1.Lease{}
 	key := client.ObjectKey{Namespace: tenantName, Name: h.agent.Name + agentzv1alpha1.AgentActivityLeaseSuffix}
 	if err := h.c.Get(h.t.Context(), key, lease); err != nil {
 		h.t.Fatal(err)
 	}
-	lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now()}
-	if err := h.c.Update(h.t.Context(), lease); err != nil {
-		h.t.Fatal(err)
-	}
-}
-
-// expire makes the Lease older than the idle timeout.
-func (h *hibernation) expire() {
-	h.t.Helper()
-	lease := &coordinationv1.Lease{}
-	key := client.ObjectKey{Namespace: tenantName, Name: h.agent.Name + agentzv1alpha1.AgentActivityLeaseSuffix}
-	if err := h.c.Get(h.t.Context(), key, lease); err != nil {
-		h.t.Fatal(err)
-	}
-	lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now().Add(-idleTimeout - time.Minute)}
+	lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now().Add(-d)}
 	if err := h.c.Update(h.t.Context(), lease); err != nil {
 		h.t.Fatal(err)
 	}
@@ -276,12 +262,12 @@ func (h *hibernation) expire() {
 
 func TestFreshLeaseKeepsAgentAwake(t *testing.T) {
 	t.Parallel()
-	h := newHibernation(t, idleTimeout, time.Now().Add(-10*time.Minute))
+	h := newHibernation(t, idleTimeout, time.Now().Add(-20*time.Second))
 	result := h.settle()
 	h.assertReplicas(1)
 	h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
-	if result.RequeueAfter <= 19*time.Minute || result.RequeueAfter > 20*time.Minute {
-		t.Errorf("RequeueAfter = %s, want the Lease's expiry in about 20m", result.RequeueAfter)
+	if result.RequeueAfter <= 39*time.Second || result.RequeueAfter > 40*time.Second {
+		t.Errorf("RequeueAfter = %s, want the next recheck in about 40s", result.RequeueAfter)
 	}
 	if h.gateway.calls.Load() != 0 {
 		t.Error("checked the gateway for an Agent whose Lease is fresh")
@@ -315,7 +301,7 @@ func TestIdleAgentSleepsAndWakes(t *testing.T) {
 	t.Parallel()
 	h := newHibernation(t, idleTimeout, time.Now())
 	h.settle()
-	h.expire()
+	h.renewAgo(idleTimeout + time.Minute)
 
 	if result := h.settle(); result.RequeueAfter != 0 {
 		t.Errorf("asleep RequeueAfter = %s, want none until the Lease moves", result.RequeueAfter)
@@ -328,7 +314,7 @@ func TestIdleAgentSleepsAndWakes(t *testing.T) {
 		t.Error("checked the gateway again for an Agent that is already asleep")
 	}
 
-	h.renew()
+	h.renewAgo(0)
 	if _, err := h.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(h.agent)}); err != nil {
 		t.Fatal(err)
 	}
@@ -338,21 +324,102 @@ func TestIdleAgentSleepsAndWakes(t *testing.T) {
 	h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
 }
 
-func TestInFlightWorkKeepsAgentAwake(t *testing.T) {
+// TestLongTurnRenewsEveryRecheck keeps an Agent awake through a turn its
+// user started, long past the idle timeout, renewing the Lease each recheck.
+func TestLongTurnRenewsEveryRecheck(t *testing.T) {
 	t.Parallel()
 	h := newHibernation(t, idleTimeout, time.Now())
 	h.settle()
-	h.expire()
 	h.gateway.inFlight.Store(true)
 
-	result := h.settle()
-	h.assertReplicas(1)
-	h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
-	if time.Since(h.renewed()) > time.Minute {
-		t.Errorf("Lease renewed at %s, want now: in-flight work is activity", h.renewed())
+	for range 3 {
+		h.renewAgo(inFlightRecheck)
+		calls := h.gateway.calls.Load()
+		result := h.settle()
+		h.assertReplicas(1)
+		h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
+		if time.Since(h.renewed()) > time.Second {
+			t.Fatalf("Lease renewed at %s, want now: in-flight work is activity", h.renewed())
+		}
+		if result.RequeueAfter <= inFlightRecheck-time.Second || result.RequeueAfter > inFlightRecheck {
+			t.Errorf("RequeueAfter = %s, want %s", result.RequeueAfter, inFlightRecheck)
+		}
+		if got := h.gateway.calls.Load() - calls; got != 1 {
+			t.Errorf("checked the gateway %d times, want once per recheck", got)
+		}
 	}
-	if result.RequeueAfter <= idleTimeout-time.Minute || result.RequeueAfter > idleTimeout {
-		t.Errorf("RequeueAfter = %s, want a fresh %s", result.RequeueAfter, idleTimeout)
+}
+
+// TestAgentStaysUpAfterWorkEnds keeps an Agent awake a full idle timeout
+// after the last check that saw its work.
+func TestAgentStaysUpAfterWorkEnds(t *testing.T) {
+	t.Parallel()
+	h := newHibernation(t, idleTimeout, time.Now())
+	h.settle()
+	h.gateway.inFlight.Store(true)
+	h.renewAgo(idleTimeout + time.Minute)
+	h.settle()
+	h.gateway.inFlight.Store(false)
+
+	for _, age := range []time.Duration{inFlightRecheck, idleTimeout - 30*time.Second} {
+		h.renewAgo(age)
+		busy := h.renewed()
+		result := h.settle()
+		h.assertReplicas(1)
+		if !h.renewed().Equal(busy) {
+			t.Errorf("Lease renewed at %s, want the last busy renewal at %s kept", h.renewed(), busy)
+		}
+		if want := min(inFlightRecheck, idleTimeout-age); result.RequeueAfter <= want-time.Second || result.RequeueAfter > want {
+			t.Errorf("Lease %s old: RequeueAfter = %s, want %s", age, result.RequeueAfter, want)
+		}
+	}
+
+	h.renewAgo(idleTimeout + time.Minute)
+	h.settle()
+	h.assertReplicas(0)
+}
+
+// TestRestartResumesRechecks derives every decision from the Lease's age, so
+// a manager that restarts mid-turn picks up where the last one stopped, and a
+// user-started turn is rechecked like any other.
+func TestRestartResumesRechecks(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		age       time.Duration
+		inFlight  bool
+		checks    int32
+		replicas  int32
+		requeueIn time.Duration
+	}{
+		"recheck not yet due":      {age: 20 * time.Second, inFlight: true, replicas: 1, requeueIn: inFlightRecheck - 20*time.Second},
+		"busy before expiry":       {age: idleTimeout - 10*time.Second, inFlight: true, checks: 1, replicas: 1, requeueIn: inFlightRecheck},
+		"idle before expiry":       {age: idleTimeout - 10*time.Second, checks: 1, replicas: 1, requeueIn: 10 * time.Second},
+		"expired while down, busy": {age: idleTimeout + time.Minute, inFlight: true, checks: 1, replicas: 1, requeueIn: inFlightRecheck},
+		"expired while down, idle": {age: idleTimeout + time.Minute, checks: 1},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			h := newHibernation(t, idleTimeout, time.Now())
+			h.settle()
+			h.renewAgo(tc.age)
+			h.gateway.inFlight.Store(tc.inFlight)
+
+			result, err := h.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(h.agent)})
+			if err != nil {
+				t.Fatal(err)
+			}
+			h.assertReplicas(tc.replicas)
+			if got := h.gateway.calls.Load(); got != tc.checks {
+				t.Errorf("checked the gateway %d times, want %d", got, tc.checks)
+			}
+			if renewed := time.Since(h.renewed()) < time.Second; renewed != (tc.checks == 1 && tc.inFlight) {
+				t.Errorf("Lease renewed = %t, want it renewed only for work in flight", renewed)
+			}
+			if result.RequeueAfter <= tc.requeueIn-time.Second || result.RequeueAfter > tc.requeueIn {
+				t.Errorf("RequeueAfter = %s, want %s", result.RequeueAfter, tc.requeueIn)
+			}
+		})
 	}
 }
 
@@ -368,7 +435,7 @@ func TestRunningWorkflowRunKeepsAgentAwake(t *testing.T) {
 	if err := h.c.Create(t.Context(), run); err != nil {
 		t.Fatal(err)
 	}
-	h.expire()
+	h.renewAgo(idleTimeout + time.Minute)
 
 	h.settle()
 	h.assertReplicas(1)
@@ -384,7 +451,7 @@ func TestFailedInFlightCheckKeepsAgentAwake(t *testing.T) {
 	t.Parallel()
 	h := newHibernation(t, idleTimeout, time.Now())
 	h.settle()
-	h.expire()
+	h.renewAgo(idleTimeout + time.Minute)
 	expired := h.renewed()
 	h.gateway.status.Store(http.StatusInternalServerError)
 
@@ -491,7 +558,7 @@ func TestWakeWaitsForSleepToFinish(t *testing.T) {
 			t.Parallel()
 			h := newHibernation(t, idleTimeout, time.Now())
 			h.settle()
-			h.expire()
+			h.renewAgo(idleTimeout + time.Minute)
 			h.settle()
 			h.assertReplicas(0)
 
@@ -519,7 +586,7 @@ func TestWakeWaitsForSleepToFinish(t *testing.T) {
 			if err := h.c.Status().Update(t.Context(), sinjector); err != nil {
 				t.Fatal(err)
 			}
-			h.renew()
+			h.renewAgo(0)
 			for range 3 {
 				result, err := h.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(h.agent)})
 				if err != nil {
@@ -564,7 +631,7 @@ func TestOnlySleepingAgentsReconcileOnRenewal(t *testing.T) {
 		t.Fatalf("awake Agent enqueued %v", got)
 	}
 
-	h.expire()
+	h.renewAgo(idleTimeout + time.Minute)
 	h.settle()
 	h.assertReplicas(0)
 	want := ctrl.Request{NamespacedName: client.ObjectKeyFromObject(h.agent)}

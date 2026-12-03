@@ -2,7 +2,9 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net/http"
 	"strings"
 	"sync"
 	"time"
@@ -11,11 +13,14 @@ import (
 	"k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 	clientset "github.com/accuknox/agentz/pkg/controller/clientset/versioned"
 	informers "github.com/accuknox/agentz/pkg/controller/informers/externalversions"
 	listersv1alpha1 "github.com/accuknox/agentz/pkg/controller/listers/agentz/v1alpha1"
 )
+
+const agentNotReadyCode = "agent_not_ready"
 
 type resolvedAgent struct {
 	Target string
@@ -414,24 +419,38 @@ func (r *resolver) broadcastMCPConnectionEvent(typ mcpConnectionWatchEventType, 
 	}
 }
 
-func (r *resolver) resolveAgent(_ context.Context, namespace, agentName string) (*resolvedAgent, error) {
-	agentName = strings.TrimSpace(agentName)
-	if agentName == "" {
-		return nil, fmt.Errorf("agent name is required")
-	}
-	namespace = strings.TrimSpace(namespace)
-	if namespace == "" {
-		return nil, fmt.Errorf("agent namespace is required")
-	}
-
-	agt, err := r.agents.Agents(namespace).Get(agentName)
+// getAgent reads an Agent's configuration. Traffic to its pod must use resolveAgent.
+func (r *resolver) getAgent(namespace, name string) (*agentzv1alpha1.Agent, error) {
+	agt, err := r.agents.Agents(namespace).Get(name)
 	if err != nil {
 		return nil, errAgentNotFound
 	}
-	return &resolvedAgent{
-		Target: r.agentTarget(agt),
-		Agent:  agt.DeepCopy(),
-	}, nil
+	return agt.DeepCopy(), nil
+}
+
+// resolveAgent is the single gate for gateway traffic to an Agent pod.
+func (r *resolver) resolveAgent(_ context.Context, namespace, agentName string) (*resolvedAgent, error) {
+	agt, err := r.getAgent(namespace, agentName)
+	if err != nil {
+		return nil, err
+	}
+	if view := statusFromAgent(agt); view.Phase != agentPhaseReady {
+		status := statusFromView(view)
+		return nil, &apiutil.APIError{
+			Status:      http.StatusConflict,
+			Code:        agentNotReadyCode,
+			Message:     "Agent is not ready",
+			AgentStatus: &status,
+		}
+	}
+	return &resolvedAgent{Target: r.agentTarget(agt), Agent: agt}, nil
+}
+
+// agentNotReady reports whether resolveAgent refused traffic to an Agent that
+// is not ready. Background work skips such Agents and retries on its own cadence.
+func agentNotReady(err error) bool {
+	apiErr, ok := errors.AsType[*apiutil.APIError](err)
+	return ok && apiErr.Code == agentNotReadyCode
 }
 
 func (r *resolver) agentTarget(agt *agentzv1alpha1.Agent) string {

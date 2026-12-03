@@ -1749,14 +1749,6 @@ func (s *Service) resolveSkillImportAgents(ctx context.Context, names []gatewaya
 		if err != nil {
 			return nil, mapKubeHTTPError("get Agent", err)
 		}
-		if statusFromAgent(agent.Agent).Phase != agentPhaseReady {
-			return nil, apiutil.NewError(
-				http.StatusConflict,
-				"agent_not_ready",
-				"Agent is not ready",
-				errBadRequest,
-			)
-		}
 		agents = append(agents, agent)
 	}
 	return agents, nil

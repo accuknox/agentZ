@@ -187,11 +187,11 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Service) validateEvaluationModels(ctx context.Context, namespace, agentName string, models []gatewayapi.EvaluationModel, judge gatewayapi.EvaluationModel) ([]gatewayapi.FieldError, error) {
-	resolved, err := s.resolver.resolveAgent(ctx, namespace, agentName)
+	agt, err := s.resolver.getAgent(namespace, agentName)
 	if err != nil {
 		return nil, err
 	}
-	ref := resolved.Agent.Spec.SandboxRef
+	ref := agt.Spec.SandboxRef
 	ns, err := scope.SelectedNamespace(ctx, s.k8sClient, namespace, scope.Selection{
 		Scope: ref.Scope,
 		Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,

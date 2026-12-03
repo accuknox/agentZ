@@ -1210,6 +1210,7 @@ export type Error = {
   current_workflow_lock?: WorkflowLock
   locked_workflows?: Array<WorkflowLockConflict>
   details?: JsonValue
+  agent_status?: AgentStatus
 }
 
 export type FieldError = {

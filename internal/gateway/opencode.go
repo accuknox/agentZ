@@ -326,12 +326,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 
 	resolved, err := s.resolver.resolveAgent(r.Context(), access.namespace, agentName)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"agent not found",
-			err,
-		))
+		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
 		return
 	}
 

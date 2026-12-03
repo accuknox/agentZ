@@ -109,28 +109,7 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 	if !ok {
 		return
 	}
-	resolved, err := s.resolver.resolveAgent(r.Context(), ns, agentName)
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"agent not found",
-			err,
-		))
-		return
-	}
 	skillRequest := strings.HasPrefix(upstreamPath, "/skill")
-	if skillRequest {
-		if statusFromAgent(resolved.Agent).Phase != agentPhaseReady {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"agent_not_ready",
-				"agent is not ready",
-				errBadRequest,
-			))
-			return
-		}
-	}
 
 	auth, _ := requestAuthState(r.Context())
 	if auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding && !skillRequest {
@@ -208,6 +187,11 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 		}
 	}
 
+	resolved, err := s.resolver.resolveAgent(r.Context(), ns, agentName)
+	if err != nil {
+		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
+		return
+	}
 	target, err := s.filesystemTarget(resolved)
 	if err != nil {
 		if skillRequest {

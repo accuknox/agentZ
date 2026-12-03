@@ -413,11 +413,11 @@ func (s *Service) codingProjectAgents(ctx context.Context, access resourceAccess
 				return nil, nil, err
 			}
 		}
-		resolved, err := s.resolver.resolveAgent(ctx, access.namespace, name)
+		_, err = s.resolver.resolveAgent(ctx, access.namespace, name)
 		switch {
 		case !capabilities[name].Use:
 			agent.DeleteDisabledReason = new("Access to agent " + name + " is required to delete its checkouts.")
-		case err != nil || statusFromAgent(resolved.Agent).Phase != agentPhaseReady:
+		case err != nil:
 			agent.DeleteDisabledReason = new("Agent " + name + " is offline. Start it to delete its checkouts.")
 		}
 		agents = append(agents, agent)
@@ -1019,11 +1019,11 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 		}},
 	}
 	if input.Model == nil {
-		resolved, err := s.resolver.resolveAgent(ctx, access.namespace, agentName)
+		agt, err := s.resolver.getAgent(access.namespace, agentName)
 		if err != nil {
 			return gatewayapi.CodingTextSuggestion{}, err
 		}
-		ref := resolved.Agent.Spec.SandboxRef
+		ref := agt.Spec.SandboxRef
 		namespace, err := scope.SelectedNamespace(
 			ctx, s.k8sClient, access.namespace,
 			scope.Selection{

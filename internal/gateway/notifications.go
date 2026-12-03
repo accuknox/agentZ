@@ -63,7 +63,7 @@ func (s *Service) authorizeChat(ctx context.Context, access resourceAccess, agen
 // ListChatBackground classifies internal turns by persisted native message identity.
 func (s *Service) ListChatBackground(w http.ResponseWriter, r *http.Request, agent, session string) {
 	access, _, _, err := s.chatInputAccess(r.Context(), agent, session)
-	if err != nil {
+	if err != nil && !agentNotReady(err) {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get conversation", err))
 		return
 	}
@@ -388,7 +388,7 @@ func (s *Service) repairChats(ctx context.Context, cursor string) (string, error
 		}
 		if root.Deleting {
 			err = s.cleanChat(ctx, access, root)
-			if err != nil {
+			if err != nil && !agentNotReady(err) {
 				slog.ErrorContext(ctx, "clean conversation", "session", root.SessionID, "error", err)
 			}
 			continue
@@ -407,6 +407,9 @@ func (s *Service) repairChats(ctx context.Context, cursor string) (string, error
 			workspaceID:    access.workspaceID,
 		})
 		client, err := s.agentClient(executionCtx, access.namespace, root.AgentName, s.outboundHTTP)
+		if agentNotReady(err) {
+			continue
+		}
 		if err != nil {
 			return cursor, err
 		}

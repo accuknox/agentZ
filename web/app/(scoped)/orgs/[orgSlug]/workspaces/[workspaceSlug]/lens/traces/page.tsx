@@ -222,7 +222,7 @@ async function Traces({
   if (scope.error) {
     const agent = scope.agents.find((agent) => agent.name === scope.selected.agent_name)
     return agent && scope.error.code === "agent_unavailable" ? (
-      <AgentUnavailable agent={agent} />
+      <AgentUnavailable agent={agent} workspaceId={workspaceId} />
     ) : (
       <RequestError title="Could not load trace sessions" error={scope.error} />
     )

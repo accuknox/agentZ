@@ -891,7 +891,7 @@ export default function Chat({
 
   useEffect(() => {
     const id = `chat:${agentName}:${sessionId ?? "new"}:history-error`
-    if (!loadError) {
+    if (!loadError || agentReadiness.isGettingReady) {
       toast.dismiss(id)
       return
     }
@@ -905,11 +905,11 @@ export default function Chat({
     return () => {
       toast.dismiss(id)
     }
-  }, [agentName, loadError, reload, sessionId])
+  }, [agentName, agentReadiness.isGettingReady, loadError, reload, sessionId])
 
   useEffect(() => {
     const id = `chat:${agentName}:${sessionId ?? "new"}:stream-error`
-    if (!streamError) {
+    if (!streamError || agentReadiness.isGettingReady) {
       toast.dismiss(id)
       return
     }
@@ -923,7 +923,14 @@ export default function Chat({
     return () => {
       toast.dismiss(id)
     }
-  }, [agentName, reconnectStream, sessionId, streamError])
+  }, [agentName, agentReadiness.isGettingReady, reconnectStream, sessionId, streamError])
+
+  // Reconnect as soon as the Agent is ready instead of waiting out the stream's backoff.
+  const wasGettingReady = useRef(agentReadiness.isGettingReady)
+  useEffect(() => {
+    if (wasGettingReady.current && !agentReadiness.isGettingReady && streamError) reconnectStream()
+    wasGettingReady.current = agentReadiness.isGettingReady
+  }, [agentReadiness.isGettingReady, reconnectStream, streamError])
 
   useEffect(() => {
     const id = `chat:${agentName}:${sessionId ?? "new"}:retry`

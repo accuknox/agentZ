@@ -2452,19 +2452,12 @@ func (s *Service) listAgentItems(ctx context.Context, q gatewaydb.GatewayListAge
 	agents := make(map[string]*agentzv1alpha1.Agent, len(rows))
 	userIDs := make([]string, 0, len(rows)*2)
 	for _, row := range rows {
-		resolved, resolveErr := s.resolver.resolveAgent(ctx, q.TenantNamespace, row.AgentName)
-		if resolveErr != nil && !errors.Is(resolveErr, errAgentNotFound) {
-			return nil, "", resolveErr
+		agt, err := s.resolver.getAgent(q.TenantNamespace, row.AgentName)
+		if err != nil {
+			return nil, "", fmt.Errorf("resolve agent %q: %w", row.AgentName, err)
 		}
-		if resolved == nil || resolved.Agent == nil {
-			return nil, "", fmt.Errorf("resolve agent %q: %w", row.AgentName, errAgentNotFound)
-		}
-		agents[row.AgentName] = resolved.Agent
-		userIDs = append(
-			userIDs,
-			resolved.Agent.Spec.CreatedByUserID,
-			resolved.Agent.Spec.LastModifiedByUserID,
-		)
+		agents[row.AgentName] = agt
+		userIDs = append(userIDs, agt.Spec.CreatedByUserID, agt.Spec.LastModifiedByUserID)
 	}
 	actors, err := s.resourceActors(ctx, userIDs...)
 	if err != nil {
@@ -2764,12 +2757,12 @@ func (s *Service) ListAgentModelCatalog(w http.ResponseWriter, r *http.Request, 
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	resolved, err := s.resolver.resolveAgent(r.Context(), access.namespace, agentName)
+	agt, err := s.resolver.getAgent(access.namespace, agentName)
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-	ref := resolved.Agent.Spec.SandboxRef
+	ref := agt.Spec.SandboxRef
 	namespace, err := scope.SelectedNamespace(r.Context(), s.k8sClient, access.namespace, scope.Selection{
 		Scope: ref.Scope,
 		Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,

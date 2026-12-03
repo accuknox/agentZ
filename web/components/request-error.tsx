@@ -1,6 +1,6 @@
 "use client"
 
-import { useTransition } from "react"
+import { useEffect, useTransition } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { Calendar, CircleAlert, CloudOff, RefreshCw, ShieldQuestion } from "lucide-react"
@@ -11,6 +11,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { AgentPresence } from "@/components/interior/agent-presence"
 import { StateIllustration } from "@/components/state-illustration"
+import { agentIsGettingReady, useAgentReadiness } from "@/components/agent-readiness"
 
 /** RequestError keeps recoverable failures beside the content they affect. */
 export function RequestError({
@@ -93,14 +94,25 @@ export function RequestError({
   )
 }
 
-/** AgentUnavailable distinguishes a failed runtime from a missing conversation. */
+/**
+ * AgentUnavailable distinguishes a failed runtime from a missing conversation,
+ * and reloads the route once the Agent recovers.
+ */
 export function AgentUnavailable({
   agent,
+  workspaceId,
   error,
 }: {
   agent: Pick<Agent, "name" | "appearance" | "status">
+  workspaceId: string
   error?: GatewayError
 }) {
+  const router = useRouter()
+  const { isGettingReady } = useAgentReadiness(agent.name, workspaceId, agent.status)
+  const recovered = agentIsGettingReady(agent.status) && !isGettingReady
+  useEffect(() => {
+    if (recovered) router.refresh()
+  }, [recovered, router])
   const starting = agent.status === "PROGRESSING"
   return (
     <RequestError
@@ -109,7 +121,7 @@ export function AgentUnavailable({
       error={error}
       description={
         starting
-          ? "The agent is starting or applying changes. Try again shortly."
+          ? "The agent is starting or applying changes. This page reloads when it is ready."
           : "This agent cannot respond right now. Contact the platform administrator."
       }
     />

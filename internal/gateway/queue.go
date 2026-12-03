@@ -25,7 +25,9 @@ import (
 )
 
 // chatInputAccess resolves the target on every admission, including worker
-// admissions after the author's browser and bearer token have gone away.
+// admissions after the author's browser and bearer token have gone away. An
+// Agent that is not ready still yields access, so its queue stays usable, but
+// a native session's directory is unknown until the Agent is ready.
 func (s *Service) chatInputAccess(ctx context.Context, agent, session string) (resourceAccess, string, string, error) {
 	access, apiErr := s.resolveAgentAccess(ctx, agent, authorization.OperationUseSharedAgent)
 	if apiErr != nil {
@@ -147,7 +149,7 @@ func chatInputView(row gatewaydb.ChatInput) (gatewayapi.ChatInput, error) {
 // ListChatInputs returns the shared queue and only the caller's recovered drafts.
 func (s *Service) ListChatInputs(w http.ResponseWriter, r *http.Request, agent string, session string) {
 	access, _, _, err := s.chatInputAccess(r.Context(), agent, session)
-	if err != nil {
+	if err != nil && !agentNotReady(err) {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get chat", err))
 		return
 	}
@@ -215,7 +217,7 @@ func (s *Service) SubmitChatInput(w http.ResponseWriter, r *http.Request, agent 
 		return
 	}
 	access, directory, project, err := s.chatInputAccess(r.Context(), agent, session)
-	if err != nil {
+	if err != nil && !agentNotReady(err) {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get chat", err))
 		return
 	}
@@ -287,7 +289,7 @@ func (s *Service) UpdateChatInput(w http.ResponseWriter, r *http.Request, agent 
 		return
 	}
 	access, _, project, err := s.chatInputAccess(r.Context(), agent, session)
-	if err != nil {
+	if err != nil && !agentNotReady(err) {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get chat", err))
 		return
 	}
@@ -653,7 +655,7 @@ func (s *Service) runChatInputs(ctx context.Context) {
 			wg.Go(func() {
 				defer func() { <-slots }()
 				err := s.deliverChatInput(ctx, row)
-				if err != nil && ctx.Err() == nil {
+				if err != nil && ctx.Err() == nil && !agentNotReady(err) {
 					slog.ErrorContext(
 						ctx, "deliver chat input",
 						"input", row.ID, "error", err,

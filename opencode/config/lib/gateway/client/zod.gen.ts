@@ -2230,6 +2230,7 @@ export const zError = z.object({
   current_workflow_lock: zWorkflowLock.optional(),
   locked_workflows: z.array(zWorkflowLockConflict).optional(),
   details: zJsonValue.optional(),
+  agent_status: zAgentStatus.optional(),
 })
 
 export const zWorkflowSchedule = z.object({

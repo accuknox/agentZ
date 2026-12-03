@@ -32,6 +32,9 @@ func mapGatewayStoreError(action string, err error) *apiutil.APIError {
 	if errors.As(err, &apiErr) {
 		return apiErr
 	}
+	if errors.Is(err, errAgentNotFound) {
+		return apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", err)
+	}
 	if errors.Is(err, pgx.ErrNoRows) || apierrors.IsNotFound(err) {
 		return apiutil.NewError(http.StatusNotFound, "not_found", "session not found", err)
 	}

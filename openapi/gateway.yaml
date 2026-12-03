@@ -22068,6 +22068,8 @@ components:
           type: string
         created_by:
           $ref: '#/components/schemas/ResourceActor'
+        environment:
+          $ref: '#/components/schemas/SandboxEnvironment'
         guardrails:
           $ref: '#/components/schemas/GuardrailAssignment'
         inference:
@@ -22125,10 +22127,33 @@ components:
       - mcp_connection_refs
       - skills
       - inference
+      - environment
       - created_at
       - can_modify
       - can_delete
       - metadata
+      type: object
+    SandboxEnvironment:
+      additionalProperties: false
+      description: The environment built from the Sandbox's packages.
+      properties:
+        message:
+          description: Why the environment is in its state, such as the build error when it failed.
+          type: string
+        state:
+          description: building while the environment for the current packages is queued or building, ready once it is built, failed when its build failed. A failed build retries at most hourly.
+          enum:
+          - building
+          - ready
+          - failed
+          type: string
+          x-enum-varnames:
+          - SandboxEnvironmentBuilding
+          - SandboxEnvironmentReady
+          - SandboxEnvironmentFailed
+      required:
+      - state
+      - message
       type: object
     SandboxInference:
       additionalProperties: false

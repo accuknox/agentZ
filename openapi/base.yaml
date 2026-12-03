@@ -12627,6 +12627,8 @@ components:
             $ref: '#/components/schemas/ResourceReference'
         inference:
           $ref: '#/components/schemas/SandboxInference'
+        environment:
+          $ref: '#/components/schemas/SandboxEnvironment'
         can_modify:
           type: boolean
         can_delete:
@@ -12653,7 +12655,25 @@ components:
             referenced_by_agent:
               type: boolean
           required: [package_count, allowed_host_count, skill_count, referenced_by_agent]
-      required: [name, scope, created_by, last_modified_by, packages, allowed_hosts, mcp_connection_refs, skills, inference, created_at, can_modify, can_delete, metadata]
+      required: [name, scope, created_by, last_modified_by, packages, allowed_hosts, mcp_connection_refs, skills, inference, environment, created_at, can_modify, can_delete, metadata]
+
+    SandboxEnvironment:
+      type: object
+      additionalProperties: false
+      description: The environment built from the Sandbox's packages.
+      properties:
+        state:
+          type: string
+          enum: [building, ready, failed]
+          x-enum-varnames:
+          - SandboxEnvironmentBuilding
+          - SandboxEnvironmentReady
+          - SandboxEnvironmentFailed
+          description: building while the environment for the current packages is queued or building, ready once it is built, failed when its build failed. A failed build retries at most hourly.
+        message:
+          type: string
+          description: Why the environment is in its state, such as the build error when it failed.
+      required: [state, message]
 
     ListSandboxesResponse:
       type: object

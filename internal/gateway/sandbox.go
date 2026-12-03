@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/util/retry"
@@ -1112,6 +1113,17 @@ func sandboxFromCRD(sb agentzv1alpha1.Sandbox, referenced bool, access resourceA
 	out.Metadata.AllowedHostCount = int32(len(allowedHosts))
 	out.Metadata.SkillCount = int32(len(sb.Spec.Skills))
 	out.Metadata.ReferencedByAgent = referenced
+	out.Environment.State = gatewayapi.SandboxEnvironmentBuilding
+	condition := apimeta.FindStatusCondition(sb.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
+	if condition != nil && condition.ObservedGeneration == sb.Generation {
+		out.Environment.Message = condition.Message
+		switch condition.Reason {
+		case agentzv1alpha1.SandboxReasonEnvironmentBuilt:
+			out.Environment.State = gatewayapi.SandboxEnvironmentReady
+		case agentzv1alpha1.SandboxReasonEnvironmentBuildFailed:
+			out.Environment.State = gatewayapi.SandboxEnvironmentFailed
+		}
+	}
 	return out
 }
 

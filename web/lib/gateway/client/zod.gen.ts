@@ -2737,6 +2737,14 @@ export const zWatchSecretsEvent = z.object({
   items: z.array(zSecretListItem),
 })
 
+/**
+ * The environment built from the Sandbox's packages.
+ */
+export const zSandboxEnvironment = z.object({
+  state: z.enum(["building", "ready", "failed"]),
+  message: z.string(),
+})
+
 export const zSandboxInferenceModelRef = z.object({
   scope: zResourceScope,
   provider: zInferenceProviderName,
@@ -3278,6 +3286,7 @@ export const zSandbox = z.object({
   mcp_connection_refs: z.array(zMcpConnectionRef),
   skills: z.array(zResourceReference),
   inference: zSandboxInference,
+  environment: zSandboxEnvironment,
   can_modify: z.boolean(),
   can_delete: z.boolean(),
   created_at: z.iso.datetime({ offset: true }),

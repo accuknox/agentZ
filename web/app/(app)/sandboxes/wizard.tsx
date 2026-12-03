@@ -51,7 +51,8 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion"
 import { Badge } from "@/components/ui/badge"
-import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Status, statuses } from "@/components/status"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
@@ -111,6 +112,7 @@ import {
   type GuardrailSettings,
   type InferenceProvider,
   type InferencePool,
+  type SandboxEnvironment,
   type SandboxInference,
   type SandboxInferenceModelRef,
   type ResourceReference,
@@ -200,6 +202,7 @@ type AllowedHostsDraft = AllowedHostsStepValues & {
 }
 
 type SandboxWizardProps = {
+  environment?: SandboxEnvironment
   initialGuardrails?: GuardrailAssignment
   guardrailPolicies: GuardrailPolicy[]
   guardrailSettings: GuardrailSettings
@@ -222,6 +225,7 @@ type SandboxWizardProps = {
 }
 
 type PackageStepProps = {
+  environment?: SandboxEnvironment
   installedPackages: string[]
   selectedPackages: string[]
   onAdvanceAction: () => void
@@ -496,6 +500,7 @@ function IdentityForm({
 }
 
 function PackageStep({
+  environment,
   installedPackages,
   selectedPackages,
   onAdvanceAction,
@@ -521,6 +526,23 @@ function PackageStep({
       className="flex min-h-full w-full min-w-0 flex-col gap-5"
       noValidate
     >
+      {environment?.state === "failed" ? (
+        <Alert variant="destructive">
+          <CircleAlert aria-hidden />
+          <AlertTitle>Environment build failed</AlertTitle>
+          <AlertDescription className="font-mono whitespace-pre-wrap">
+            {environment.message}
+          </AlertDescription>
+        </Alert>
+      ) : environment ? (
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          Environment
+          <Status
+            {...statuses.sandboxEnvironment[environment.state]}
+            message={environment.message}
+          />
+        </div>
+      ) : null}
       <PackageSearch
         installed={installedPackages}
         selected={selected}
@@ -2229,6 +2251,7 @@ export function SandboxWizardSkeleton({ mode }: { mode: SandboxWizardMode }) {
 }
 
 export function SandboxWizard({
+  environment,
   initialGuardrails = { policies: [] },
   guardrailPolicies,
   guardrailSettings,
@@ -2353,6 +2376,7 @@ export function SandboxWizard({
               ),
               packages: () => (
                 <PackageStep
+                  environment={environment}
                   installedPackages={initialPackages}
                   selectedPackages={data.packages}
                   onAdvanceAction={() => {

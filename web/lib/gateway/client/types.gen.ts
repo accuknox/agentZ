@@ -2592,6 +2592,7 @@ export type Sandbox = {
   mcp_connection_refs: Array<McpConnectionRef>
   skills: Array<ResourceReference>
   inference: SandboxInference
+  environment: SandboxEnvironment
   can_modify: boolean
   can_delete: boolean
   created_at: string
@@ -2601,6 +2602,20 @@ export type Sandbox = {
     skill_count: number
     referenced_by_agent: boolean
   }
+}
+
+/**
+ * The environment built from the Sandbox's packages.
+ */
+export type SandboxEnvironment = {
+  /**
+   * building while the environment for the current packages is queued or building, ready once it is built, failed when its build failed. A failed build retries at most hourly.
+   */
+  state: "building" | "ready" | "failed"
+  /**
+   * Why the environment is in its state, such as the build error when it failed.
+   */
+  message: string
 }
 
 export type ListSandboxesResponse = {

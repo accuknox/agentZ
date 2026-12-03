@@ -5,6 +5,12 @@
 - Box with minimum 4 GiB memory, 2 vCPU, 50 GiB disk.
 - Supported architecture: x86_64 and ARM64.
 - Root access to the box
+- Kubernetes 1.36 or later. The chart refuses older clusters. The K3s stable channel below meets
+  this.
+
+Give every node that runs Agents and Steps at least 50 GiB of disk. Agents and Steps mount their
+packages as images. An AgentZ release rebuilds every environment, and old and new layers coexist on
+the node while Agents roll. On a single box, the registry's volume uses the same disk.
 
 ![](deployment-arch.png)
 
@@ -549,6 +555,165 @@ would also match the files of any step named `immutable-skills`
 
 Read more: <https://github.com/rustfs/helm>
 
+## Install a registry
+
+AgentZ builds each Sandbox's packages once into an environment image, pushes it to a registry, and
+pods mount it at `/nix`. Build Jobs and the manager share a push credential. Nodes pull with a
+read-only one that only kubelet uses. This guide runs [zot](https://zotregistry.dev)
+inside the cluster. On EKS or DigitalOcean, use [a managed registry](#managed-registries) instead.
+
+Create the push and pull users. `htpasswd` comes from `apache2-utils` on Debian and Ubuntu.
+
+```bash
+kubectl create namespace zot
+printf 'ZOT_PUSH_PASSWORD=%s\nZOT_PULL_PASSWORD=%s\n' "$(openssl rand -hex 32)" "$(openssl rand -hex 32)" > zot.env
+set -a
+. ./zot.env
+set +a
+{
+  htpasswd -niB agentz-push <<<"$ZOT_PUSH_PASSWORD"
+  htpasswd -niB agentz-pull <<<"$ZOT_PULL_PASSWORD"
+} > zot.htpasswd
+kubectl create secret generic zot-htpasswd -n zot --from-file=htpasswd=zot.htpasswd
+rm zot.htpasswd
+```
+
+Install zot. `agentz-push` may read, write and delete; `agentz-pull` may only read. The Service
+gets a fixed address from the static range of K3s's default Service CIDR, so nodes can reach it.
+
+```bash
+cat > zot-values.yaml <<'YAML'
+service:
+  type: ClusterIP
+  clusterIP: 10.43.0.50
+persistence: true
+pvc:
+  storage: 20Gi
+externalSecrets:
+- secretName: zot-htpasswd
+  mountPath: /etc/zot-auth
+mountConfig: true
+configFiles:
+  config.json: |-
+    {
+      "storage": {
+        "rootDirectory": "/var/lib/registry",
+        "gc": true,
+        "gcDelay": "1h",
+        "gcInterval": "24h"
+      },
+      "http": {
+        "address": "0.0.0.0",
+        "port": "5000",
+        "auth": {"htpasswd": {"path": "/etc/zot-auth/htpasswd"}},
+        "accessControl": {
+          "repositories": {
+            "**": {
+              "policies": [
+                {"users": ["agentz-push"], "actions": ["read", "create", "update", "delete"]},
+                {"users": ["agentz-pull"], "actions": ["read"]}
+              ],
+              "defaultPolicy": []
+            }
+          }
+        }
+      },
+      "log": {"level": "info"}
+    }
+test:
+  enabled: false
+YAML
+
+helm repo add project-zot https://zotregistry.dev/helm-charts
+helm upgrade --install zot project-zot/zot --namespace zot --version 0.1.136 -f zot-values.yaml --wait --timeout 5m
+```
+
+zot speaks plain HTTP and is reachable only inside the cluster. Pods reach it as
+`zot.zot.svc.cluster.local:5000`, but containerd on the node can't resolve that name. Point it at
+the Service address on every node, then restart K3s there (`k3s-agent` on agent nodes):
+
+```bash
+sudo tee /etc/rancher/k3s/registries.yaml <<'YAML'
+mirrors:
+  zot.zot.svc.cluster.local:5000:
+    endpoint:
+    - http://10.43.0.50:5000
+YAML
+sudo systemctl restart k3s
+```
+
+No network policy is needed. AgentZ limits build Jobs' egress to the registry and the Nix cache
+and admits a `*.svc.cluster.local` registry by its Service. Kubelet pulls from the node's network.
+
+AgentZ deletes environment tags it no longer references once they are an hour old. It doesn't
+reclaim storage: the registry owns blob cleanup. The config above has zot collect garbage daily,
+removing blobs unreferenced for over an hour.
+
+Read more: <https://zotregistry.dev/latest/install-guides/install-guide-k8s/>
+
+### Managed registries
+
+**Amazon ECR.** Create the repository with mutable tags (the default): AgentZ rewrites an
+environment's index tag when a node architecture joins the cluster. ECR reclaims layers itself; a
+lifecycle rule removes images left untagged.
+
+```bash
+aws ecr create-repository --repository-name agentz/environments
+aws ecr put-lifecycle-policy --repository-name agentz/environments --lifecycle-policy-text \
+  '{"rules":[{"rulePriority":1,"selection":{"tagStatus":"untagged","countType":"sinceImagePushed","countUnit":"days","countNumber":1},"action":{"type":"expire"}}]}'
+```
+
+The builder and the manager authenticate through
+[IAM roles for service accounts](https://docs.aws.amazon.com/eks/latest/userguide/iam-roles-for-service-accounts.html).
+Use IRSA rather than EKS Pod Identity: the builder's egress admits only the region's STS and ECR
+endpoints. Bind a role to `agentz-system/agentz-manager-builder` with `ecr:GetAuthorizationToken`
+and, on the repository, `ecr:BatchCheckLayerAvailability`, `ecr:BatchGetImage`,
+`ecr:GetDownloadUrlForLayer`, `ecr:InitiateLayerUpload`, `ecr:UploadLayerPart`,
+`ecr:CompleteLayerUpload` and `ecr:PutImage`. Bind a second role to `agentz-system/agentz-manager`
+with the same permissions plus `ecr:ListImages`, `ecr:DescribeImages` and `ecr:BatchDeleteImage`.
+Nodes pull with their node role, so there is no pull Secret.
+
+```yaml
+manager:
+  serviceAccount:
+    annotations:
+      eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/agentz-manager
+  environments:
+    registry:
+      repository: 123456789012.dkr.ecr.us-east-1.amazonaws.com/agentz/environments
+    builder:
+      serviceAccount:
+        annotations:
+          eks.amazonaws.com/role-arn: arn:aws:iam::123456789012:role/agentz-environment-builder
+```
+
+**DigitalOcean Container Registry.** Generate a read-write and a read-only Docker config. In
+[Create necessary AgentZ secrets](#create-necessary-agentz-secrets), store them in place of the zot
+Secrets:
+
+```bash
+doctl registry docker-config --read-write > docr-push.json
+doctl registry docker-config > docr-pull.json
+kubectl create secret generic environment-registry-push -n agentz-system \
+  --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=docr-push.json
+kubectl create secret generic environment-registry-pull -n agentz-system \
+  --type=kubernetes.io/dockerconfigjson --from-file=.dockerconfigjson=docr-pull.json
+rm docr-push.json docr-pull.json
+```
+
+```yaml
+manager:
+  environments:
+    registry:
+      repository: registry.digitalocean.com/<registry>/agentz-environments
+      authSecretName: environment-registry-push
+      pullSecretName: environment-registry-pull
+```
+
+Run `doctl registry garbage-collection start --include-untagged-manifests --force` on a schedule.
+The registry is read-only while it runs, so pick a time when no Sandbox packages change, or enroll
+in DOCR's automatic garbage collection, which has no read-only window.
+
 ## Install Kueue
 
 Kueue admits workflow step pods against each Tenant's step quota. AgentZ creates the Kueue queues.
@@ -692,6 +857,26 @@ EOF
 unset DB_URL RUSTFS_ACCESS_KEY RUSTFS_SECRET_KEY AGENTZ_FILES_SECRET_KEY AGENTZ_ASSETS_SECRET_KEY
 ```
 
+Create the registry's push and pull Secrets:
+
+```bash
+set -a
+. ./zot.env
+set +a
+
+kubectl create secret docker-registry environment-registry-push -n agentz-system \
+  --docker-server=zot.zot.svc.cluster.local:5000 \
+  --docker-username=agentz-push --docker-password="$ZOT_PUSH_PASSWORD"
+kubectl create secret docker-registry environment-registry-pull -n agentz-system \
+  --docker-server=zot.zot.svc.cluster.local:5000 \
+  --docker-username=agentz-pull --docker-password="$ZOT_PULL_PASSWORD"
+
+unset ZOT_PUSH_PASSWORD ZOT_PULL_PASSWORD
+```
+
+AgentZ copies the pull Secret into each Workspace namespace. Only kubelet uses it; no container
+mounts it.
+
 The values in the next section enable only email/password sign-in for `ADMIN_EMAIL`. For
 GitHub/Google sign in, please refer [this](./social-login.md) guide.
 
@@ -710,6 +895,15 @@ manager:
   config:
     agentImage: public.ecr.aws/k9v9d5v2/agentz/agent:${AGENTZ_VERSION}
     skillsS3Endpoint: http://rustfs-svc.rustfs.svc.cluster.local:9000
+  environments:
+    registry:
+      repository: zot.zot.svc.cluster.local:5000/agentz/environments
+      insecure: true
+      authSecretName: environment-registry-push
+      pullSecretName: environment-registry-pull
+    builder:
+      image:
+        tag: ${AGENTZ_VERSION}
 gateway:
   image:
     tag: ${AGENTZ_VERSION}
@@ -749,6 +943,9 @@ ingress:
     secretName: agentz-tls
 YAML
 ```
+
+With a managed registry, merge its values from [Managed registries](#managed-registries) in place
+of `manager.environments.registry`.
 
 For an existing Helm installation, apply the CRDs from the new chart before upgrading. Helm installs
 files in `crds/` on first install and leaves existing CRDs in place during upgrades.

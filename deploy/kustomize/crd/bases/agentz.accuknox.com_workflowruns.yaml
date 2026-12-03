@@ -230,6 +230,22 @@ spec:
                 x-kubernetes-list-map-keys:
                 - step
                 x-kubernetes-list-type: map
+              environment:
+                description: |-
+                  Environment is the environment every step of the run uses: the one its
+                  Sandbox wanted when the run was created. The run starts once Image is set.
+                properties:
+                  hash:
+                    description: Hash identifies the environment by builder image and admitted packages.
+                    type: string
+                  image:
+                    description: |-
+                      Image is the multi-arch environment image by index digest, set once
+                      the environment for Hash is built.
+                    type: string
+                required:
+                - hash
+                type: object
               message:
                 description: Message contains the current error or completion summary.
                 type: string

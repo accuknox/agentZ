@@ -39,6 +39,7 @@ import (
 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/accuknox/agentz/internal/environment"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/gateway/steps"
 	"github.com/accuknox/agentz/internal/gwreq"
@@ -95,6 +96,7 @@ type Reconciler struct {
 	// APIReader reads step batches and pods past the cache.
 	APIReader       client.Reader
 	GatewayClient   gatewayapi.ClientWithResponsesInterface
+	Environments    *environment.Environments
 	OrphanRetention time.Duration
 	TokenPath       string
 }
@@ -510,6 +512,12 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	if err != nil {
 		return reconcile.TerminalError(fmt.Errorf("get sandbox %q for agent %q: %w", ref.Name, run.Spec.AgentName, err))
 	}
+	if run.Status.Environment.Image == "" {
+		built, err := r.pinEnvironment(ctx, run, sandbox)
+		if err != nil || !built {
+			return err
+		}
+	}
 
 	permission := sessionPermissions(run, sandbox.Spec.MCPConnectionRefs)
 
@@ -608,6 +616,51 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		return fmt.Errorf("persist workflow session admission: %w", err)
 	}
 	return r.promptRun(ctx, run)
+}
+
+// pinEnvironment records the environment every step of the run uses, the one
+// its Sandbox wants when the run is first seen, and reports whether it is
+// built. A failed build fails the run.
+func (r *Reconciler) pinEnvironment(ctx context.Context, run *agentzv1alpha1.WorkflowRun, sandbox *agentzv1alpha1.Sandbox) (bool, error) {
+	pin := run.Status.Environment
+	ready := apimeta.FindStatusCondition(sandbox.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
+	if pin.Hash == "" {
+		// Until the Sandbox reports on its current spec, its environment may
+		// be the one from before a package edit.
+		if ready == nil || ready.ObservedGeneration != sandbox.Generation {
+			return false, nil
+		}
+		pin.Hash = sandbox.Status.Environment.Hash
+	}
+	var failure string
+	if pin.Hash == sandbox.Status.Environment.Hash {
+		pin.Image = sandbox.Status.Environment.Image
+		if ready.Reason == agentzv1alpha1.SandboxReasonEnvironmentBuildFailed {
+			failure = ready.Message
+		}
+	} else {
+		// The Sandbox moved on to other packages, so it no longer follows
+		// this environment's build.
+		env, err := r.Environments.Resolve(ctx, pin.Hash)
+		if err != nil {
+			return false, fmt.Errorf("resolve environment %s: %w", pin.Hash, err)
+		}
+		pin.Image, failure = env.Image, env.Failure
+	}
+	if pin != run.Status.Environment {
+		err := r.patchStatus(ctx, run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+			if status.Environment.Hash == "" || status.Environment.Hash == pin.Hash {
+				status.Environment = pin
+			}
+		})
+		if err != nil || run.Status.Environment != pin {
+			return false, err
+		}
+	}
+	if failure != "" {
+		return false, r.failRun(ctx, run, agentzv1alpha1.WorkflowRunReasonFailed, "The environment failed to build: "+failure)
+	}
+	return pin.Image != "", nil
 }
 
 // createRunDirectory makes the run's directory, keeping one an earlier

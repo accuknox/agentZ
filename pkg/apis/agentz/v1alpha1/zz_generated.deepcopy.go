@@ -2467,6 +2467,7 @@ func (in *WorkflowRunStatus) DeepCopyInto(out *WorkflowRunStatus) {
 			(*in)[i].DeepCopyInto(&(*out)[i])
 		}
 	}
+	out.Environment = in.Environment
 	if in.StartedAt != nil {
 		in, out := &in.StartedAt, &out.StartedAt
 		*out = (*in).DeepCopy()

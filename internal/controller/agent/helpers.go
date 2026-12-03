@@ -50,7 +50,6 @@ const (
 	claimRootMount              = "/pvc"
 	homeSubPath                 = "home"
 	immutableSkillsSubPath      = "immutable-skills"
-	environmentVolume           = "environment"
 	homeInitName                = "home-init"
 	agentRuntimeUID             = int64(1000)
 	agentRuntimeGID             = int64(1000)

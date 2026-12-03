@@ -1549,6 +1549,7 @@ var managerCmd = &cli.Command{
 			Client:          mgr.GetClient(),
 			APIReader:       mgr.GetAPIReader(),
 			GatewayClient:   runClient,
+			Environments:    environments,
 			OrphanRetention: workflowRunOrphanRetention,
 			TokenPath:       managerGatewayTokenPath,
 		}

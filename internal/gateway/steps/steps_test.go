@@ -250,11 +250,30 @@ func TestResolveSubagent(t *testing.T) {
 	}
 }
 
+const (
+	pinnedEnvironment = "registry.test/environments@sha256:1111111111111111111111111111111111111111111111111111111111111111"
+	agentEnvironment  = "registry.test/environments@sha256:2222222222222222222222222222222222222222222222222222222222222222"
+)
+
 func testRun() *agentzv1alpha1.WorkflowRun {
 	return &agentzv1alpha1.WorkflowRun{
 		ObjectMeta: metav1.ObjectMeta{Name: "triage-1", Namespace: "ws-1", UID: "run-uid"},
 		Spec:       agentzv1alpha1.WorkflowRunSpec{AgentName: "helper", WorkflowName: "triage"},
+		Status: agentzv1alpha1.WorkflowRunStatus{
+			Environment: agentzv1alpha1.SandboxEnvironment{Hash: "pinned", Image: pinnedEnvironment},
+		},
 	}
+}
+
+// environmentVolume is how the Agent controller's step templates mount the
+// environment the Agent runs on.
+func environmentVolume() []corev1.Volume {
+	return []corev1.Volume{{
+		Name: agentzv1alpha1.EnvironmentVolume,
+		VolumeSource: corev1.VolumeSource{
+			Image: &corev1.ImageVolumeSource{Reference: agentEnvironment, PullPolicy: corev1.PullIfNotPresent},
+		},
+	}}
 }
 
 // skillInput is how the Agent controller's subagent template loads a skill.
@@ -276,6 +295,7 @@ func testTemplates() *wfv1.WorkflowTemplate {
 		{
 			Name:     string(agentzv1alpha1.StepKindScript),
 			Metadata: wfv1.Metadata{Labels: map[string]string{agentzv1alpha1.StepKindTaintKey: string(agentzv1alpha1.StepKindScript)}},
+			Volumes:  environmentVolume(),
 			Script: &wfv1.ScriptTemplate{
 				Source:    "{{inputs.parameters.source}}",
 				Container: corev1.Container{Image: "agent:v2", Command: []string{"{{inputs.parameters.interpreter}}"}},
@@ -284,6 +304,7 @@ func testTemplates() *wfv1.WorkflowTemplate {
 		{
 			Name:     string(agentzv1alpha1.StepKindSubagent),
 			Metadata: wfv1.Metadata{Labels: map[string]string{agentzv1alpha1.StepKindTaintKey: string(agentzv1alpha1.StepKindSubagent)}},
+			Volumes:  environmentVolume(),
 			Inputs: wfv1.Inputs{
 				Parameters: []wfv1.Parameter{{
 					Name:    agentzv1alpha1.StepParamModel,
@@ -619,6 +640,27 @@ func TestCompileSubagent(t *testing.T) {
 	want := []gatewayapi.FieldError{{Field: "steps.0.inputs.0.name", Message: `a sub-agent loads a skill as input "skill-pdf"; choose another name`}}
 	if !slices.Equal(errs, want) {
 		t.Fatalf("input named like a skill: %#v, want %#v", errs, want)
+	}
+}
+
+// TestCompileRunsOnPinnedEnvironment runs every step of every batch,
+// retries included, on the run's environment, not the one the Agent has
+// moved on to.
+func TestCompileRunsOnPinnedEnvironment(t *testing.T) {
+	t.Parallel()
+	first := compile(batch(script("a", "collect"), subagent("s", "summarise", nil)))
+	retryOf := first.Name + ".a"
+	retry, errs := resolve(t, request(gatewayapi.StepDefinition{RetryOf: &retryOf}), []string{"collect"}, []wfv1.Workflow{*first}, testTemplates())
+	if errs != nil {
+		t.Fatal(errs)
+	}
+
+	for _, wf := range []*wfv1.Workflow{first, compile(retry)} {
+		for _, tmpl := range wf.Spec.Templates[1:] {
+			if got := tmpl.Volumes[0].Image.Reference; got != pinnedEnvironment {
+				t.Fatalf("%s step %s runs on %q, want the pinned %q", wf.Name, tmpl.Name, got, pinnedEnvironment)
+			}
+		}
 	}
 }
 

@@ -192,6 +192,11 @@ type WorkflowRunStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
+	// Environment is the environment every step of the run uses: the one its
+	// Sandbox wanted when the run was created. The run starts once Image is set.
+	// +optional
+	Environment SandboxEnvironment `json:"environment,omitzero"`
+
 	// SessionID is the OpenCode session created for this run.
 	// +optional
 	SessionID string `json:"sessionID,omitempty"`

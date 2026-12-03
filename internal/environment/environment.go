@@ -111,6 +111,8 @@ type Environments struct {
 	repo    name.Repository
 	targets []networkpolicy.Target
 	ecr     authn.Authenticator
+	// admitting serializes admitBuilds across controllers.
+	admitting sync.Mutex
 }
 
 // New validates cfg. reader must bypass caches: it counts active builds.
@@ -152,7 +154,23 @@ func New(ctx context.Context, c client.Client, reader client.Reader, cfg Config)
 // list, and starts any builds it still needs.
 func (e *Environments) Ensure(ctx context.Context, packages []string) (Environment, error) {
 	sum := sha256.Sum256([]byte(strings.Join(append([]string{e.config.BuilderImage}, packages...), "\n")))
-	env := Environment{Hash: hex.EncodeToString(sum[:16])}
+	hash := hex.EncodeToString(sum[:16])
+	return e.resolve(ctx, hash, func(name, arch string) *batchv1.Job {
+		return e.buildJob(name, hash, arch, packages)
+	})
+}
+
+// Resolve returns the environment hash identifies, which an earlier Ensure
+// started. It finishes builds still in progress but cannot start one again,
+// so a build that no longer exists has failed.
+func (e *Environments) Resolve(ctx context.Context, hash string) (Environment, error) {
+	return e.resolve(ctx, hash, nil)
+}
+
+// resolve returns the environment for hash and starts each missing build
+// with build, when given.
+func (e *Environments) resolve(ctx context.Context, hash string, build func(name, arch string) *batchv1.Job) (Environment, error) {
+	env := Environment{Hash: hash}
 
 	options := []remote.Option{remote.WithContext(ctx)}
 	switch {
@@ -228,7 +246,7 @@ func (e *Environments) Ensure(ctx context.Context, packages []string) (Environme
 		if !errors.As(err, &missing) || missing.StatusCode != http.StatusNotFound {
 			return env, fmt.Errorf("get %s: %w", name, err)
 		}
-		failure, err := e.ensureBuild(ctx, e.buildJob(name, env.Hash, arch, packages))
+		failure, err := e.ensureBuild(ctx, name, arch, build)
 		if err != nil {
 			return env, err
 		}
@@ -249,17 +267,20 @@ func (e *Environments) Ensure(ctx context.Context, packages []string) (Environme
 	return env, e.admitBuilds(ctx)
 }
 
-// ensureBuild creates the build Job desired, queued, or returns the failure of
-// the existing one. A succeeded Job whose image is missing has failed too.
-func (e *Environments) ensureBuild(ctx context.Context, desired *batchv1.Job) (string, error) {
-	jobName := desired.Name
+// ensureBuild creates the build Job named jobName with build, queued, or
+// returns the failure of the existing one. A succeeded Job whose image is
+// missing has failed too, and so has a missing Job without build.
+func (e *Environments) ensureBuild(ctx context.Context, jobName, arch string, build func(name, arch string) *batchv1.Job) (string, error) {
 	job := &batchv1.Job{}
-	err := e.client.Get(ctx, client.ObjectKeyFromObject(desired), job)
+	err := e.client.Get(ctx, client.ObjectKey{Namespace: e.config.Namespace, Name: jobName}, job)
 	if apierrors.IsNotFound(err) {
+		if build == nil {
+			return "build Job " + jobName + " no longer exists", nil
+		}
 		if err := e.ensureBuilderAccess(ctx); err != nil {
 			return "", err
 		}
-		if err := e.client.Create(ctx, desired); err != nil && !apierrors.IsAlreadyExists(err) {
+		if err := e.client.Create(ctx, build(jobName, arch)); err != nil && !apierrors.IsAlreadyExists(err) {
 			return "", fmt.Errorf("create build Job %s: %w", jobName, err)
 		}
 		return "", nil
@@ -403,9 +424,11 @@ func (e *Environments) buildJob(name, hash, arch string, packages []string) *bat
 }
 
 // admitBuilds resumes the oldest queued build Jobs while fewer than
-// maxActiveBuilds run. It counts from the API server because the Sandbox
-// controller, its only caller, admits one reconcile at a time.
+// maxActiveBuilds run. It counts from the API server, one caller at a time,
+// so concurrent reconciles cannot start more.
 func (e *Environments) admitBuilds(ctx context.Context) error {
+	e.admitting.Lock()
+	defer e.admitting.Unlock()
 	jobs := &batchv1.JobList{}
 	err := e.reader.List(ctx, jobs, client.InNamespace(e.config.Namespace), client.HasLabels{HashLabel})
 	if err != nil {

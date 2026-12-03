@@ -329,7 +329,8 @@ const (
 // Compile turns a resolved batch into the Argo Workflow that runs it. The
 // name is derived from the run and batch key, so a resubmission collides with
 // the first submission instead of starting duplicate work. Each step runs a
-// copy of the Agent's template for its kind.
+// copy of the Agent's template for its kind on the run's environment, so a
+// package edit never reaches a running run.
 func Compile(run *agentzv1alpha1.WorkflowRun, tenant string, batch Batch, kinds *wfv1.WorkflowTemplate, audience string) (*wfv1.Workflow, error) {
 	agent := run.Spec.AgentName
 	hash := sha256.Sum256([]byte(string(run.UID) + "\n" + batch.Key))
@@ -351,6 +352,11 @@ func Compile(run *agentzv1alpha1.WorkflowRun, tenant string, batch Batch, kinds 
 	for i, step := range batch.Steps {
 		tmpl := kinds.GetTemplateByName(string(step.Kind)).DeepCopy()
 		tmpl.Name = templatePrefix + step.Name
+		for j := range tmpl.Volumes {
+			if tmpl.Volumes[j].Name == agentzv1alpha1.EnvironmentVolume {
+				tmpl.Volumes[j].Image.Reference = run.Status.Environment.Image
+			}
+		}
 		addFiles(tmpl, step, name+"/"+step.Name, audience)
 		templates = append(templates, *tmpl)
 		param := func(name, value string) wfv1.Parameter {

@@ -180,7 +180,7 @@ func mountedEnvironment(t *testing.T, deployment *appsv1.Deployment) string {
 	pod := deployment.Spec.Template.Spec
 	var reference string
 	for _, volume := range pod.Volumes {
-		if volume.Name != environmentVolume {
+		if volume.Name != agentzv1alpha1.EnvironmentVolume {
 			continue
 		}
 		if volume.Image == nil || volume.Image.PullPolicy != corev1.PullIfNotPresent {
@@ -195,7 +195,7 @@ func mountedEnvironment(t *testing.T, deployment *appsv1.Deployment) string {
 		if container.Name != "agent" && container.Name != filesystemContainerName {
 			continue
 		}
-		want := corev1.VolumeMount{Name: environmentVolume, MountPath: "/nix", SubPath: "nix", ReadOnly: true}
+		want := corev1.VolumeMount{Name: agentzv1alpha1.EnvironmentVolume, MountPath: "/nix", SubPath: "nix", ReadOnly: true}
 		if !slices.ContainsFunc(container.VolumeMounts, func(m corev1.VolumeMount) bool { return apiequality.Semantic.DeepEqual(m, want) }) {
 			t.Fatalf("%s container does not mount the environment at /nix", container.Name)
 		}

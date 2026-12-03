@@ -11,6 +11,8 @@ import (
 	"time"
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
+	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -218,6 +220,8 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(batchv1.AddToScheme(scheme))
+	utilruntime.Must(ciliumv2.AddToScheme(scheme))
 	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(wfv1.AddToScheme(scheme))
 	utilruntime.Must(kueue.AddToScheme(scheme))
@@ -243,7 +247,16 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 			}},
 		},
 		&agentzv1alpha1.Sandbox{
-			ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: testNamespace},
+			ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: testNamespace, Generation: 1},
+			Status: agentzv1alpha1.SandboxStatus{
+				Environment: agentzv1alpha1.SandboxEnvironment{Hash: "built", Image: testImage("built")},
+				Conditions: []metav1.Condition{{
+					Type:               agentzv1alpha1.SandboxConditionEnvironmentReady,
+					Status:             metav1.ConditionTrue,
+					ObservedGeneration: 1,
+					Reason:             agentzv1alpha1.SandboxReasonEnvironmentBuilt,
+				}},
+			},
 		},
 		run,
 	}

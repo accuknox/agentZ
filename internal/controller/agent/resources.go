@@ -198,7 +198,7 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha
 	environment := envCfg.Environment
 	if environment == "" {
 		for _, volume := range current.Spec.Template.Spec.Volumes {
-			if volume.Name == environmentVolume && volume.Image != nil {
+			if volume.Name == agentzv1alpha1.EnvironmentVolume && volume.Image != nil {
 				environment = volume.Image.Reference
 			}
 		}
@@ -642,7 +642,7 @@ func (r *Reconciler) runtimeEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig)
 // index digest, so a node pulls it at most once.
 func environmentImage(reference string) (corev1.Volume, corev1.VolumeMount) {
 	return corev1.Volume{
-		Name: environmentVolume,
+		Name: agentzv1alpha1.EnvironmentVolume,
 		VolumeSource: corev1.VolumeSource{
 			Image: &corev1.ImageVolumeSource{
 				Reference:  reference,
@@ -650,7 +650,7 @@ func environmentImage(reference string) (corev1.Volume, corev1.VolumeMount) {
 			},
 		},
 	}, corev1.VolumeMount{
-		Name:      environmentVolume,
+		Name:      agentzv1alpha1.EnvironmentVolume,
 		MountPath: "/nix",
 		SubPath:   "nix",
 		ReadOnly:  true,

@@ -62,7 +62,7 @@ func TestStepTemplates(t *testing.T) {
 	}
 
 	environment := func(mount corev1.VolumeMount) bool {
-		return reflect.DeepEqual(mount, corev1.VolumeMount{Name: environmentVolume, MountPath: "/nix", SubPath: "nix", ReadOnly: true})
+		return reflect.DeepEqual(mount, corev1.VolumeMount{Name: agentzv1alpha1.EnvironmentVolume, MountPath: "/nix", SubPath: "nix", ReadOnly: true})
 	}
 	cases := []stepTemplateCase{
 		{kind: agentzv1alpha1.StepKindScript, files: "/agentz/outputs/result.json"},
@@ -88,7 +88,7 @@ func TestStepTemplates(t *testing.T) {
 			if volume.Projected != nil || volume.PersistentVolumeClaim != nil {
 				t.Fatalf("%s step mounts a token or claim volume %q", tc.kind, volume.Name)
 			}
-			if volume.Name == environmentVolume {
+			if volume.Name == agentzv1alpha1.EnvironmentVolume {
 				image = volume.Image
 			}
 		}

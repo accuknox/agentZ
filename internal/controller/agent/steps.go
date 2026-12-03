@@ -47,7 +47,8 @@ const (
 
 // reconcileSteps keeps the worker ServiceAccount that step pods run as and
 // the WorkflowTemplate that this Agent's WorkflowRun step batches reference.
-// Steps run on environment, the one the Agent runs on.
+// The template mounts environment, the one the Agent runs on; the gateway
+// runs each batch on its run's environment instead.
 func (r *Reconciler) reconcileSteps(ctx context.Context, agt *agentzv1alpha1.Agent, envCfg sandboxConfig, environment string) error {
 	err := r.reconcileServiceAccount(ctx, agt, agt.Name+agentzv1alpha1.StepWorkerSuffix, resourceLabels(agt))
 	if err != nil {

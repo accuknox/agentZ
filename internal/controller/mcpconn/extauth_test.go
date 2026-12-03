@@ -301,13 +301,23 @@ func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 			Host: "192.0.2.10",
 			Port: 4317,
 		},
-	}
-	if err := r.reconcileDelegationRuntime(t.Context(), namespace); err != nil {
-		t.Fatal(err)
+		ProxyResources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("16Mi")},
+			Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
+		},
 	}
 	key := client.ObjectKeyFromObject(parameters)
-	if err := c.Get(t.Context(), key, parameters); err != nil {
-		t.Fatal(err)
+	for _, limit := range []string{"128Mi", "256Mi"} {
+		r.ProxyResources.Limits[corev1.ResourceMemory] = resource.MustParse(limit)
+		if err := r.reconcileDelegationRuntime(t.Context(), namespace); err != nil {
+			t.Fatal(err)
+		}
+		if err := c.Get(t.Context(), key, parameters); err != nil {
+			t.Fatal(err)
+		}
+		if !equality.Semantic.DeepEqual(parameters.Spec.Resources, &r.ProxyResources) {
+			t.Fatalf("proxy resources = %+v, want %+v", parameters.Spec.Resources, r.ProxyResources)
+		}
 	}
 	if !equality.Semantic.DeepEqual(parameters.Spec.Image, originalImage) {
 		t.Fatal("delegation changed the operator's image")

@@ -27,7 +27,9 @@ import (
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -465,5 +467,70 @@ func TestReconcileDeletionFindsOrganisationSandboxAgentAcrossWorkspaces(t *testi
 	}
 	if !ctrlutil.ContainsFinalizer(current, mcp.SandboxFinalizer) {
 		t.Fatal("Reconcile() removed the finalizer from a referenced Sandbox")
+	}
+}
+
+func TestEnsureAgentgatewayParametersSizesProxies(t *testing.T) {
+	t.Parallel()
+
+	const namespace = "workspace"
+	delegationEnv := []corev1.EnvVar{{Name: "OTEL_BSP_MAX_EXPORT_BATCH_SIZE", Value: "1"}}
+	existing := &agentgatewayv1alpha1.AgentgatewayParameters{
+		ObjectMeta: metav1.ObjectMeta{Name: mcp.AgentgatewayParametersName, Namespace: namespace},
+		Spec: agentgatewayv1alpha1.AgentgatewayParametersSpec{
+			AgentgatewayParametersConfigs: agentgatewayv1alpha1.AgentgatewayParametersConfigs{
+				Env: delegationEnv,
+				Resources: &corev1.ResourceRequirements{
+					Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse("100m")},
+				},
+			},
+		},
+	}
+	r := &Reconciler{
+		AgentGateway: agentgatewayfake.NewSimpleClientset(),
+		ProxyResources: corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("5m"),
+				corev1.ResourceMemory: resource.MustParse("16Mi"),
+			},
+			Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
+		},
+	}
+	ctx := t.Context()
+	parameters := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayParameters(namespace)
+	// The fake clientset files seeded objects under a guessed plural resource, so seed through the client.
+	if _, err := parameters.Create(ctx, existing, metav1.CreateOptions{}); err != nil {
+		t.Fatalf("create %s: %v", existing.Name, err)
+	}
+	assertSized := func() {
+		t.Helper()
+		for _, name := range []string{inference.ParametersName, mcp.AgentgatewayParametersName} {
+			if err := r.ensureAgentgatewayParameters(ctx, namespace, name); err != nil {
+				t.Fatalf("ensureAgentgatewayParameters(%s) error = %v", name, err)
+			}
+			got, err := parameters.Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatalf("get %s: %v", name, err)
+			}
+			if !equality.Semantic.DeepEqual(got.Spec.Resources, &r.ProxyResources) {
+				t.Fatalf("%s resources = %+v, want %+v", name, got.Spec.Resources, r.ProxyResources)
+			}
+			if string(got.Spec.Service.Spec.Raw) != `{"type":"ClusterIP"}` {
+				t.Fatalf("%s service = %s, want ClusterIP", name, got.Spec.Service.Spec.Raw)
+			}
+		}
+	}
+
+	assertSized()
+	r.ProxyResources.Requests[corev1.ResourceMemory] = resource.MustParse("32Mi")
+	r.ProxyResources.Limits[corev1.ResourceMemory] = resource.MustParse("256Mi")
+	assertSized()
+
+	got, err := parameters.Get(ctx, mcp.AgentgatewayParametersName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatalf("get %s: %v", mcp.AgentgatewayParametersName, err)
+	}
+	if !reflect.DeepEqual(got.Spec.Env, delegationEnv) {
+		t.Fatalf("delegation env = %+v, want %+v", got.Spec.Env, delegationEnv)
 	}
 }

@@ -218,6 +218,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Contex
 					},
 				}
 			}
+			parameters.Spec.Resources = r.ProxyResources.DeepCopy()
 			parameters.Spec.Env = slices.DeleteFunc(parameters.Spec.Env, func(variable corev1.EnvVar) bool {
 				return variable.Name == "OTEL_BSP_MAX_EXPORT_BATCH_SIZE"
 			})

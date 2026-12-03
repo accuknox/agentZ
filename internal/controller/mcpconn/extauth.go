@@ -87,6 +87,7 @@ type ExtAuthRuntimeReconciler struct {
 	DelegationNamespace     string
 	TraceBackend            sandboxcontroller.TraceBackend
 	Resources               corev1.ResourceRequirements
+	ProxyResources          corev1.ResourceRequirements
 }
 
 // The runtime controller deletes obsolete scope-reader RBAC objects explicitly

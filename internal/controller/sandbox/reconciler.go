@@ -36,6 +36,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -65,6 +66,7 @@ type Reconciler struct {
 	TraceBackend           TraceBackend
 	InferenceMaxBufferSize *agentgatewayv1alpha1.ByteSize
 	GuardrailStoreName     string
+	ProxyResources         corev1.ResourceRequirements
 }
 
 const (
@@ -1394,54 +1396,36 @@ func gatewayNetworkPolicySpec(namespace, gatewayName string, traceBackend TraceB
 
 func (r *Reconciler) ensureAgentgatewayParameters(ctx context.Context, namespace, name string) error {
 	client := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayParameters(namespace)
-
-	obj, err := client.Get(ctx, name, metav1.GetOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("get agentgateway parameters: %w", err)
-	}
-	if apierrors.IsNotFound(err) {
-		obj = &agentgatewayv1alpha1.AgentgatewayParameters{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      name,
-				Namespace: namespace,
-			},
-		}
-	}
-
-	desiredService := &agentgatewayv1alpha1.KubernetesResourceOverlay{
+	service := &agentgatewayv1alpha1.KubernetesResourceOverlay{
 		Spec: &apiextensionsv1.JSON{Raw: []byte(`{"type":"ClusterIP"}`)},
 	}
-
-	if obj.CreationTimestamp.IsZero() {
-		obj.Spec.Service = desiredService
-		if _, err := client.Create(ctx, obj, metav1.CreateOptions{}); err != nil {
-			return fmt.Errorf("create agentgateway parameters: %w", err)
-		}
-		return nil
-	}
-
-	if reflect.DeepEqual(obj.Spec.Service, desiredService) {
-		return nil
-	}
-
-	return retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			current, err := client.Get(ctx, name, metav1.GetOptions{})
-			if err != nil {
-				return fmt.Errorf("get agentgateway parameters for update: %w", err)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		obj, err := client.Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			obj = &agentgatewayv1alpha1.AgentgatewayParameters{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 			}
-			if reflect.DeepEqual(current.Spec.Service, desiredService) {
-				return nil
-			}
-			current.Spec.Service = desiredService
-			_, err = client.Update(ctx, current, metav1.UpdateOptions{})
-			if err != nil {
-				return fmt.Errorf("update agentgateway parameters: %w", err)
+			obj.Spec.Service = service
+			obj.Spec.Resources = r.ProxyResources.DeepCopy()
+			if _, err := client.Create(ctx, obj, metav1.CreateOptions{}); err != nil {
+				return fmt.Errorf("create agentgateway parameters: %w", err)
 			}
 			return nil
-		},
-	)
+		}
+		if err != nil {
+			return fmt.Errorf("get agentgateway parameters: %w", err)
+		}
+		if equality.Semantic.DeepEqual(obj.Spec.Service, service) &&
+			equality.Semantic.DeepEqual(obj.Spec.Resources, &r.ProxyResources) {
+			return nil
+		}
+		obj.Spec.Service = service
+		obj.Spec.Resources = r.ProxyResources.DeepCopy()
+		if _, err := client.Update(ctx, obj, metav1.UpdateOptions{}); err != nil {
+			return fmt.Errorf("update agentgateway parameters: %w", err)
+		}
+		return nil
+	})
 }
 
 func (r *Reconciler) deleteAgentgatewayParameters(ctx context.Context, namespace, name string) error {

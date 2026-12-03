@@ -1371,6 +1371,7 @@ var managerCmd = &cli.Command{
 				Value: &bufferSize,
 			},
 			GuardrailStoreName: inferenceSecretStoreName,
+			ProxyResources:     resourcesConfig.TenantPods.Proxy,
 		}
 		if err := sandboxReconciler.SetupWithManager(mgr); err != nil {
 			setupLog.ErrorContext(ctx,
@@ -1559,6 +1560,7 @@ var managerCmd = &cli.Command{
 			OpenBaoK8sAuthMountPath: openBaoK8sAuthMountPath,
 			DelegationNamespace:     delegationNamespace,
 			Resources:               resourcesConfig.TenantPods.ExtAuth,
+			ProxyResources:          resourcesConfig.TenantPods.Proxy,
 		}
 		if err := extAuthRuntimeReconciler.SetupWithManager(mgr); err != nil {
 			setupLog.ErrorContext(ctx,

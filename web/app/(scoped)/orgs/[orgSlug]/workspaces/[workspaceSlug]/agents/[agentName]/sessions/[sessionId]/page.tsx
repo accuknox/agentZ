@@ -30,7 +30,11 @@ const loadChat = cache(
     const agent = agents.data.agents.find((item) => item.name === agentName)
     if (!agent) return missingRoute()
     if (agent.status !== "READY") {
-      return { agent, error: { code: "agent_unavailable", message: "" } }
+      // A waking Agent's queue takes prompts, and the chat loads the conversation
+      // once it is ready. Coding prompts need the Agent to resolve their mode.
+      return type === "general" && (agent.status === "SLEEPING" || agent.status === "WAKING")
+        ? { agentStatus: agent.status, title: sessionId }
+        : { agent, error: { code: "agent_unavailable", message: "" } }
     }
     const coding =
       type === "coding"
@@ -102,6 +106,7 @@ async function ChatPageContent({ params }: ChatPageProps) {
       <ChatShell
         codingThread={chat.coding}
         agentName={agentName}
+        agentStatus={chat.agentStatus}
         sessionId={sessionId}
         title={chat.title}
         workspaceId={scope.workspace.id}

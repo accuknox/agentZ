@@ -445,9 +445,9 @@ func codingWorkspace(svc *Service, queries *readinessQueries) {
 	svc.queries = codingQueries{queries}
 }
 
-// TestPromptWakesSleepingAgent queues a prompt to a sleeping Agent, wakes it,
-// and delivers the prompt once the Agent is ready. The queue worker retries a
-// wake that admission lost.
+// TestPromptWakesSleepingAgent queues a prompt without a model to a sleeping
+// Agent, wakes it, and delivers the prompt with the conversation's model once
+// the Agent is ready. The queue worker retries a wake that admission lost.
 func TestPromptWakesSleepingAgent(t *testing.T) {
 	workspaces := map[string]func(*Service, *readinessQueries){
 		"general": func(*Service, *readinessQueries) {},
@@ -487,8 +487,17 @@ func TestPromptWakesSleepingAgent(t *testing.T) {
 			if err := svc.deliverChatInput(ctx, queries.input); err != nil {
 				t.Fatalf("deliverChatInput() error = %v", err)
 			}
-			if prompt := upstream.prompt.Load(); prompt == nil || !strings.Contains(*prompt, "hello while asleep") {
+			prompt := upstream.prompt.Load()
+			if prompt == nil || !strings.Contains(*prompt, "hello while asleep") {
 				t.Fatal("the Agent did not receive the queued text")
+			}
+			var body gatewayapi.SessionPromptAsyncJSONRequestBody
+			if err := json.Unmarshal([]byte(*prompt), &body); err != nil {
+				t.Fatal(err)
+			}
+			if body.Model == nil || *body.Model != (gatewayapi.OpencodePromptModel{ProviderID: "conversation", ModelID: "model"}) ||
+				body.Variant == nil || *body.Variant != "high" {
+				t.Fatalf("prompt model = %+v variant = %v, want the conversation's", body.Model, body.Variant)
 			}
 		})
 	}

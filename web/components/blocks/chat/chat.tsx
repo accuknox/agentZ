@@ -80,7 +80,12 @@ import {
   uploadChatAttachments,
 } from "@/components/blocks/chat/attachments"
 import type { ProviderModelItem } from "@/data/types"
-import type { ChatInput, ChatSessionPreference, CodingTextRequest } from "@/lib/gateway/client"
+import type {
+  AgentStatus,
+  ChatInput,
+  ChatSessionPreference,
+  CodingTextRequest,
+} from "@/lib/gateway/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { listChatBackground, updateChatSessionPreference } from "@/lib/gateway/client"
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
@@ -323,6 +328,7 @@ export type ChatProps = {
   createSession?: CreateSession
   composerContext?: (disabled: boolean) => ReactNode
   agentName: string
+  agentStatus?: AgentStatus
   agentNames: string[]
   chatPreferences?: ChatSessionPreference
   initialMessage?: PromptInputMessage
@@ -662,6 +668,7 @@ export default function Chat({
   createSession,
   composerContext,
   agentName,
+  agentStatus,
   agentNames,
   chatPreferences,
   initialMessage,
@@ -685,7 +692,7 @@ export default function Chat({
   const showWork = useContext(ChatActivityContext)
   const followUpBehavior = useContext(ChatFollowUpContext)
   const reducedMotion = useReducedMotion()
-  const agentReadiness = useAgentReadiness(agentName, workspaceId)
+  const agentReadiness = useAgentReadiness(agentName, workspaceId, agentStatus)
   const agentNotReady = agentReadiness.isGettingReady || agentReadiness.isHibernating
   const composerRef = useRef<PromptInputController | null>(null)
 
@@ -848,6 +855,8 @@ export default function Chat({
     textByPart,
     todos,
   } = useOpencodeChat(agentName, workspaceId, resolvedSessionID, authSession?.user.id)
+  // A sleeping Agent runs nothing, so its queue takes prompts before history loads.
+  const sendWaitsForHistory = isPending && !agentReadiness.isHibernating
 
   const questionTool = questionRequest?.tool
   const planApproval =
@@ -890,9 +899,22 @@ export default function Chat({
     (!sessionId ? draftMode : undefined) ??
     "build"
 
+  // Reads fail while the Agent is not ready, and briefly after while its
+  // Service starts routing. Retry quietly until the chat catches up.
+  const [recovering, setRecovering] = useState(agentNotReady)
+  if (agentNotReady && !recovering) setRecovering(true)
+  if (recovering && !agentNotReady && !loadError && !streamError) setRecovering(false)
+  useEffect(() => {
+    if (!recovering || agentNotReady) return
+    reconnectStream()
+    reload()
+    const retry = setInterval(reload, 3_000)
+    return () => clearInterval(retry)
+  }, [agentNotReady, recovering, reconnectStream, reload])
+
   useEffect(() => {
     const id = `chat:${agentName}:${sessionId ?? "new"}:history-error`
-    if (!loadError || agentNotReady) {
+    if (!loadError || recovering) {
       toast.dismiss(id)
       return
     }
@@ -906,11 +928,11 @@ export default function Chat({
     return () => {
       toast.dismiss(id)
     }
-  }, [agentName, agentNotReady, loadError, reload, sessionId])
+  }, [agentName, loadError, recovering, reload, sessionId])
 
   useEffect(() => {
     const id = `chat:${agentName}:${sessionId ?? "new"}:stream-error`
-    if (!streamError || agentNotReady) {
+    if (!streamError || recovering) {
       toast.dismiss(id)
       return
     }
@@ -924,14 +946,7 @@ export default function Chat({
     return () => {
       toast.dismiss(id)
     }
-  }, [agentName, agentNotReady, reconnectStream, sessionId, streamError])
-
-  // Reconnect as soon as the Agent is ready instead of waiting out the stream's backoff.
-  const wasNotReady = useRef(agentNotReady)
-  useEffect(() => {
-    if (wasNotReady.current && !agentNotReady && streamError) reconnectStream()
-    wasNotReady.current = agentNotReady
-  }, [agentNotReady, reconnectStream, streamError])
+  }, [agentName, reconnectStream, recovering, sessionId, streamError])
 
   useEffect(() => {
     const id = `chat:${agentName}:${sessionId ?? "new"}:retry`
@@ -1043,6 +1058,8 @@ export default function Chat({
   const selectedModel = (() => {
     const explicitModel = model ? models.find((item) => item.id === model) : undefined
     if (explicitModel) return explicitModel
+    // Until the conversation loads, send no model so the gateway keeps its own.
+    if (sessionId && !session) return undefined
 
     if (sessionModel) {
       const match = models.find((item) => {
@@ -1297,12 +1314,12 @@ export default function Chat({
     }
     const model = models.find(
       (entry) =>
-        entry.modelID === item.content.model.modelID &&
+        entry.modelID === item.content.model?.modelID &&
         entry.providerID === item.content.model.providerID
     )
     if (model) {
       setModel(model.id)
-      setVariant(item.content.model, item.content.variant)
+      setVariant(model, item.content.variant)
       setReasoningLevel(item.content.variant ?? DEFAULT_REASONING_LEVEL)
     }
     if (coding && item.content.agent)
@@ -1449,7 +1466,7 @@ export default function Chat({
       (blocked && delivery === "steer")
     )
       throw new Error("Chat is not ready to send")
-    if (isPending || (coding && (modeHistoryPending || !modeAvailable))) {
+    if (sendWaitsForHistory || (coding && (isPending || modeHistoryPending || !modeAvailable))) {
       const error = new Error(
         isPending || modeHistoryPending
           ? "Chat is still loading"
@@ -1752,10 +1769,10 @@ export default function Chat({
   const showStop = isBusy || isStopping || queue.some((item) => item.state !== "recovered")
   const submitDisabled =
     inputDisabled ||
-    isPending ||
+    sendWaitsForHistory ||
     isStopping ||
     revertPending ||
-    !selectedModel ||
+    (!sessionId && !selectedModel) ||
     !canSubmit ||
     (coding && (isPending || !modeAvailable || modeHistoryPending))
   const modeDisabled =

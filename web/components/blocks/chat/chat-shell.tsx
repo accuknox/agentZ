@@ -3,7 +3,7 @@
 import dynamic from "next/dynamic"
 import Link from "next/link"
 import type { ChatProps } from "./chat"
-import type { ChatSessionPreference, CodingThread } from "@/lib/gateway/client"
+import type { AgentStatus, ChatSessionPreference, CodingThread } from "@/lib/gateway/client"
 import type { Route } from "next"
 import { useRouter } from "@bprogress/next/app"
 import { useEffect, useState, type ReactNode } from "react"
@@ -38,6 +38,7 @@ type ChatShellProps = Pick<
   headerContext?: ReactNode
   headerActions?: ReactNode
   agentName: string
+  agentStatus?: AgentStatus
   agentNames?: string[]
   codingThread?: CodingThread
   chatPreferences?: ChatSessionPreference
@@ -83,6 +84,7 @@ export function ChatShell({
   headerContext,
   headerActions,
   agentName: initialAgentName,
+  agentStatus,
   agentNames: initialAgentNames,
   chatPreferences,
   codingThread: initialThread,
@@ -268,6 +270,7 @@ export function ChatShell({
                   }
                   revertDisabled={codingThread?.worktree.shared}
                   agentName={agentName}
+                  agentStatus={agentName === initialAgentName ? agentStatus : undefined}
                   agentNames={agentNames}
                   chatPreferences={chatPreferences}
                   projectName={projectName}

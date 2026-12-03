@@ -1063,15 +1063,17 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 		return err
 	}
 	body := gatewayapi.SessionPromptAsyncJSONRequestBody{
-		Agent:   content.Agent,
-		Variant: content.Variant,
-		Model: &gatewayapi.OpencodePromptModel{
-			ProviderID: content.Model.ProviderID,
-			ModelID:    content.Model.ModelID,
-		},
+		Agent: content.Agent,
 		Parts: make([]gatewayapi.OpencodePromptPartInput, 0, len(content.Attachments)+1),
 	}
-	if row.Origin != gatewaydb.ChatInputOriginUser {
+	fromUser := row.Origin == gatewaydb.ChatInputOriginUser
+	if fromUser && content.Model != nil {
+		body.Model = &gatewayapi.OpencodePromptModel{
+			ProviderID: content.Model.ProviderID,
+			ModelID:    content.Model.ModelID,
+		}
+		body.Variant = content.Variant
+	} else {
 		session, err := client.SessionGetWithResponse(ctx, row.AgentName, row.SessionID, nil)
 		if err != nil {
 			return err
@@ -1079,14 +1081,16 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 		if session.JSON200 == nil || session.JSON200.Model == nil {
 			return errors.New("cannot resolve the conversation model")
 		}
-		body.Agent = session.JSON200.Agent
 		body.Model = &gatewayapi.OpencodePromptModel{
 			ProviderID: session.JSON200.Model.ProviderID,
 			ModelID:    session.JSON200.Model.Id,
 		}
 		body.Variant = session.JSON200.Model.Variant
-		instruction := strings.TrimSpace(workflowNotificationInstruction)
-		body.System = &instruction
+		if !fromUser {
+			body.Agent = session.JSON200.Agent
+			instruction := strings.TrimSpace(workflowNotificationInstruction)
+			body.System = &instruction
+		}
 	}
 	for _, file := range content.Attachments {
 		filePath, _ := json.Marshal("/home/agentz/" + file.Path)

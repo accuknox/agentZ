@@ -166,7 +166,11 @@ func newReadinessUpstream(t *testing.T) *readinessUpstream {
 	upstream := &readinessUpstream{statuses: map[string]string{}}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /session/{id}", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]string{"id": r.PathValue("id"), "directory": "/home/agentz"})
+		json.NewEncoder(w).Encode(map[string]any{
+			"id":        r.PathValue("id"),
+			"directory": "/home/agentz",
+			"model":     map[string]string{"providerID": "conversation", "id": "model", "variant": "high"},
+		})
 	})
 	mux.HandleFunc("GET /session/status", func(w http.ResponseWriter, r *http.Request) {
 		upstream.mu.Lock()
@@ -439,7 +443,13 @@ func TestChatInputQueuesUntilAgentReady(t *testing.T) {
 	body, err := json.Marshal(gatewayapi.ChatInputRequest{
 		Id:       uuid.New(),
 		Delivery: gatewayapi.ChatInputRequestDelivery(gatewayapi.ChatInputDeliverySteer),
-		Content:  gatewayapi.ChatInputContent{Text: "hello while restarting"},
+		Content: gatewayapi.ChatInputContent{
+			Text: "hello while restarting",
+			Model: &struct {
+				ModelID    string `json:"modelID"`
+				ProviderID string `json:"providerID"`
+			}{ModelID: "chosen", ProviderID: "provider"},
+		},
 	})
 	if err != nil {
 		t.Fatal(err)
@@ -464,8 +474,12 @@ func TestChatInputQueuesUntilAgentReady(t *testing.T) {
 	if err := svc.deliverChatInput(ctx, queries.input); err != nil {
 		t.Fatalf("deliverChatInput() error = %v", err)
 	}
-	if prompt := upstream.prompt.Load(); prompt == nil || !strings.Contains(*prompt, "hello while restarting") {
+	prompt := upstream.prompt.Load()
+	if prompt == nil || !strings.Contains(*prompt, "hello while restarting") {
 		t.Fatal("the Agent did not receive the queued text")
+	}
+	if !strings.Contains(*prompt, `"model":{"modelID":"chosen","providerID":"provider"}`) {
+		t.Fatalf("prompt = %s, want the chosen model", *prompt)
 	}
 	if queries.input.State != string(gatewayapi.ChatInputStateSending) {
 		t.Fatalf("input state = %s, want %s", queries.input.State, gatewayapi.ChatInputStateSending)

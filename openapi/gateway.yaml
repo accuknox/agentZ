@@ -2177,6 +2177,7 @@ components:
           type: array
         model:
           additionalProperties: false
+          description: Omit to continue with the conversation's model and variant.
           properties:
             modelID:
               minLength: 1
@@ -2196,7 +2197,6 @@ components:
       required:
       - text
       - attachments
-      - model
       type: object
     ChatInputRequest:
       additionalProperties: false

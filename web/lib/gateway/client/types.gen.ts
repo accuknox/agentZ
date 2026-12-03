@@ -546,7 +546,10 @@ export type ChatAttachment = {
 export type ChatInputContent = {
   text: string
   attachments: Array<ChatAttachment>
-  model: {
+  /**
+   * Omit to continue with the conversation's model and variant.
+   */
+  model?: {
     modelID: string
     providerID: string
   }

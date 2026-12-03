@@ -203,10 +203,12 @@ export const zChatAttachment = z.object({
 export const zChatInputContent = z.object({
   text: z.string().max(1000000),
   attachments: z.array(zChatAttachment).max(3),
-  model: z.object({
-    modelID: z.string().min(1),
-    providerID: z.string().min(1),
-  }),
+  model: z
+    .object({
+      modelID: z.string().min(1),
+      providerID: z.string().min(1),
+    })
+    .optional(),
   agent: z.string().optional(),
   variant: z.string().optional(),
 })

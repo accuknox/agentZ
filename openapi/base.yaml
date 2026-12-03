@@ -7429,7 +7429,7 @@ components:
     ChatInputContent:
       type: object
       additionalProperties: false
-      required: [text, attachments, model]
+      required: [text, attachments]
       properties:
         text: {type: string, maxLength: 1000000}
         attachments:
@@ -7437,6 +7437,7 @@ components:
           maxItems: 3
           items: {$ref: '#/components/schemas/ChatAttachment'}
         model:
+          description: Omit to continue with the conversation's model and variant.
           type: object
           additionalProperties: false
           required: [modelID, providerID]

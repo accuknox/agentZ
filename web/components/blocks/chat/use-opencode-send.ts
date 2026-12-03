@@ -150,12 +150,12 @@ export function useOpencodeSend(
       await previous
       try {
         if (queryClient.getQueryCache().find({ queryKey: queueKey, exact: true }) !== owner) return
-        if (!input.model) throw new Error("Select a model before sending")
         if (!input.text.trim() && !input.files.length) throw new Error("Message cannot be empty")
         const preparedKey = ["chatPreparedInput", workspaceId, agentName, requestID] as const
         let request = queryClient.getQueriesData<PreparedInput>({ queryKey: preparedKey })[0]?.[1]
         let id = request?.sessionID ?? input.sessionID ?? createdSession.current
         if (!id) {
+          if (!input.model) throw new Error("Select a model before sending")
           let session: Session
           setCreationStarted(true)
           if (createSession) {
@@ -202,7 +202,10 @@ export function useOpencodeSend(
                 attachments,
                 agent: input.agent,
                 variant: input.variant,
-                model: { modelID: input.model.modelID, providerID: input.model.providerID },
+                model: input.model && {
+                  modelID: input.model.modelID,
+                  providerID: input.model.providerID,
+                },
               },
             },
           }

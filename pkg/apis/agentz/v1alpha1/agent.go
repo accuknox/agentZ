@@ -65,6 +65,9 @@ const (
 	ReasonDeploymentReady = "DeploymentReady"
 	// ReasonDeploymentNotReady indicates the deployment is not ready yet.
 	ReasonDeploymentNotReady = "DeploymentNotReady"
+	// ReasonPodCreateFailed indicates the API server refuses an Agent or
+	// sinjector pod, for example because its PriorityClass is missing.
+	ReasonPodCreateFailed = "PodCreateFailed"
 	// ReasonReconcileFailed indicates an unexpected reconcile failure.
 	ReasonReconcileFailed = "ReconcileFailed"
 )

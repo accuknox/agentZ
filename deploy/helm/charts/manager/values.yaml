@@ -36,6 +36,11 @@ serviceAccount:
 rbac:
   create: true
 
+# agentPriorityClasses creates agentz-agent-paid and agentz-agent-free, which
+# the default tiers name. Disable it to point tiers at your own classes.
+agentPriorityClasses:
+  create: true
+
 podAnnotations: {}
 podLabels: {}
 

@@ -83,6 +83,11 @@
       "additionalProperties": false,
       "properties": { "create": { "type": "boolean" } }
     },
+    "agentPriorityClasses": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "create": { "type": "boolean" } }
+    },
     "podAnnotations": { "type": "object" },
     "podLabels": { "type": "object" },
     "resources": { "type": "object" },

@@ -39,7 +39,7 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1.Agent, allowedHosts []string) error {
+func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, allowedHosts []string) error {
 	sipLabels := sinjectorLabels(agt)
 	sipName := sinjectorName(agt)
 	if err := r.reconcileServiceAccount(ctx, agt, sipName, sipLabels); err != nil {
@@ -70,7 +70,7 @@ func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1
 	if err := r.reconcileSinjectorService(ctx, agt); err != nil {
 		return err
 	}
-	if err := r.reconcileSinjectorDeployment(ctx, agt); err != nil {
+	if err := r.reconcileSinjectorDeployment(ctx, agt, tier); err != nil {
 		return err
 	}
 	if err := r.reconcileSinjectorPolicy(ctx, agt, allowedHosts); err != nil {
@@ -213,8 +213,8 @@ func (r *Reconciler) reconcileSinjectorService(ctx context.Context, agt *agentzv
 	return nil
 }
 
-func (r *Reconciler) reconcileSinjectorDeployment(ctx context.Context, agt *agentzv1alpha1.Agent) error {
-	desired := r.buildSinjectorDeployment(agt)
+func (r *Reconciler) reconcileSinjectorDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec) error {
+	desired := r.buildSinjectorDeployment(agt, tier)
 	if err := ctrl.SetControllerReference(agt, desired, r.Scheme); err != nil {
 		return fmt.Errorf("set controller reference: %w", err)
 	}
@@ -432,7 +432,7 @@ func kubeAPIServerEgressRule() ciliumapi.EgressRule {
 	}
 }
 
-func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent) *appsv1.Deployment {
+func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec) *appsv1.Deployment {
 	labels := sinjectorLabels(agt)
 	baoName := openBaoSinjectorName(agt)
 
@@ -470,6 +470,7 @@ func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent) *appsv1
 					ServiceAccountName:            sinjectorName(agt),
 					AutomountServiceAccountToken:  new(true),
 					TerminationGracePeriodSeconds: new(int64(5)),
+					PriorityClassName:             tier.Agents.PriorityClassName,
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot: new(true),
 						SeccompProfile: &corev1.SeccompProfile{
@@ -526,5 +527,8 @@ func (r *Reconciler) sinjectorReady(ctx context.Context, agt *agentzv1alpha1.Age
 	if err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
-	return dep.Status.ReadyReplicas > 0, nil
+	if dep.Status.ReadyReplicas > 0 {
+		return true, nil
+	}
+	return false, podCreateFailure(dep)
 }

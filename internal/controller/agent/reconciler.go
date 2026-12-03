@@ -127,6 +127,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, fmt.Errorf("resolve sandbox: %w", err)
 	}
 
+	tier, err := r.resolveTier(ctx, agt)
+	if err != nil {
+		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
+		if updateErr != nil {
+			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
+		}
+		return ctrl.Result{}, fmt.Errorf("resolve tier: %w", err)
+	}
+
 	var opencodeCfg []byte
 	var instructionFiles []opencodeInstructionFile
 
@@ -209,7 +218,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
-	err = r.reconcileSinjector(ctx, agt, envCfg.AllowedHosts)
+	err = r.reconcileSinjector(ctx, agt, tier, envCfg.AllowedHosts)
 	if err != nil {
 		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
 		if updateErr != nil {
@@ -219,6 +228,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	ready, err := r.sinjectorReady(ctx, agt)
 	if err != nil {
+		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
+		if updateErr != nil {
+			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
+		}
 		return ctrl.Result{}, fmt.Errorf("check sinjector readiness: %w", err)
 	}
 	if !ready {
@@ -265,7 +278,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	err = r.reconcileDeployment(ctx, agt, hash, envCfg, true)
+	err = r.reconcileDeployment(ctx, agt, tier, hash, envCfg, true)
 	if err != nil {
 		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
 		if updateErr != nil {
@@ -1269,6 +1282,9 @@ func (r *Reconciler) setDegradedStatus(ctx context.Context, key types.Namespaced
 			}
 			if errors.Is(recErr, errPackageJobFailed) {
 				reason = agentzv1alpha1.ReasonPackageJobFailed
+			}
+			if errors.Is(recErr, errPodCreateFailed) {
+				reason = agentzv1alpha1.ReasonPodCreateFailed
 			}
 			status.SetCondition(metav1.Condition{
 				Type:               agentzv1alpha1.ConditionTypeReady.String(),

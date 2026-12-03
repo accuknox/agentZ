@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/accuknox/agentz/internal/mcp"
@@ -93,7 +94,23 @@ const (
 var (
 	errImageEmpty       = errors.New("agent image must not be empty")
 	errPackageJobFailed = errors.New("package job failed")
+	errPodCreateFailed  = errors.New("cannot create pods")
 )
+
+// podCreateFailure reports the ReplicaFailure dep has observed. A missing or
+// rejected PriorityClass surfaces only here, as a pod create the API server
+// refuses.
+func podCreateFailure(dep *appsv1.Deployment) error {
+	if dep.Status.ObservedGeneration != dep.Generation {
+		return nil
+	}
+	for _, c := range dep.Status.Conditions {
+		if c.Type == appsv1.DeploymentReplicaFailure && c.Status == corev1.ConditionTrue {
+			return fmt.Errorf("%w: deployment %s, priorityClassName %q: %s", errPodCreateFailed, dep.Name, dep.Spec.Template.Spec.PriorityClassName, c.Message)
+		}
+	}
+	return nil
+}
 
 // RuntimeConfig configures controller-side launch defaults.
 type RuntimeConfig struct {

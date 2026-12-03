@@ -99,6 +99,11 @@ manager:
     # Create RBAC for the manager.
     create: true
 
+  # agentPriorityClasses creates agentz-agent-paid and agentz-agent-free, which
+  # the default tiers name. Disable it to point tiers at your own classes.
+  agentPriorityClasses:
+    create: true
+
   # Extra annotations added to the manager pod template.
   podAnnotations: {}
 

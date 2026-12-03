@@ -154,26 +154,26 @@ func (r *Reconciler) reconcileImmutableSkillsBucketSecret(ctx context.Context, a
 	return nil
 }
 
-func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, hash string, envCfg sandboxConfig, mountConfig bool) error {
+func (r *Reconciler) resolveTier(ctx context.Context, agt *agentzv1alpha1.Agent) (agentzv1alpha1.TierSpec, error) {
 	tenantName, err := scope.Namespace(ctx, r.Client, agt.Namespace, agentzv1alpha1.ResourceScopeOrganisation)
 	if err != nil {
-		return fmt.Errorf("resolve Agent Tenant: %w", err)
+		return agentzv1alpha1.TierSpec{}, fmt.Errorf("resolve Agent Tenant: %w", err)
 	}
 	var tenant agentzv1alpha1.Tenant
 	if err := r.Get(ctx, client.ObjectKey{Name: tenantName}, &tenant); err != nil {
-		return fmt.Errorf("get Tenant: %w", err)
+		return agentzv1alpha1.TierSpec{}, fmt.Errorf("get Tenant: %w", err)
 	}
-	tier, err := r.Config.Tiers.For(&tenant)
-	if err != nil {
-		return err
-	}
+	return r.Config.Tiers.For(&tenant)
+}
+
+func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, hash string, envCfg sandboxConfig, mountConfig bool) error {
 	desired := r.buildDeployment(agt, tier, hash, envCfg, mountConfig)
 	if err := ctrl.SetControllerReference(agt, desired, r.Scheme); err != nil {
 		return fmt.Errorf("set controller reference: %w", err)
 	}
 
 	current := &appsv1.Deployment{}
-	err = r.Get(ctx, client.ObjectKeyFromObject(desired), current)
+	err := r.Get(ctx, client.ObjectKeyFromObject(desired), current)
 	if err != nil {
 		if apierr.IsNotFound(err) {
 			err = r.Create(ctx, desired)
@@ -202,7 +202,7 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha
 	if err != nil {
 		return fmt.Errorf("patch deployment: %w", err)
 	}
-	return nil
+	return podCreateFailure(current)
 }
 
 func (r *Reconciler) deleteDeployment(ctx context.Context, agt *agentzv1alpha1.Agent) error {
@@ -555,6 +555,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 				Spec: corev1.PodSpec{
 					ServiceAccountName:           agt.Name,
 					AutomountServiceAccountToken: new(false),
+					PriorityClassName:            tier.Agents.PriorityClassName,
 					Resources:                    podResources,
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot:        new(true),

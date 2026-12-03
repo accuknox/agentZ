@@ -1,6 +1,7 @@
 package agent
 
 import (
+	"errors"
 	"slices"
 	"strings"
 	"testing"
@@ -9,6 +10,7 @@ import (
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -41,18 +43,19 @@ var tenantPods = resources.TenantPods{
 	Init:       requirements("", "8Mi", "48Mi"),
 }
 
-func tierSpec(count int32, cpu, request, limit string) agentzv1alpha1.TierSpec {
+func tierSpec(count int32, cpu, request, limit, priorityClass string) agentzv1alpha1.TierSpec {
 	return agentzv1alpha1.TierSpec{Agents: agentzv1alpha1.AgentTier{
-		Count:   count,
-		Request: agentzv1alpha1.ComputeResources{CPU: resource.MustParse(cpu), Memory: resource.MustParse(request)},
-		Limit:   agentzv1alpha1.MemoryLimit{Memory: resource.MustParse(limit)},
+		Count:             count,
+		Request:           agentzv1alpha1.ComputeResources{CPU: resource.MustParse(cpu), Memory: resource.MustParse(request)},
+		Limit:             agentzv1alpha1.MemoryLimit{Memory: resource.MustParse(limit)},
+		PriorityClassName: priorityClass,
 	}}
 }
 
 var tiers = resources.Tiers{
-	Free: tierSpec(2, "10m", "256Mi", "1Gi"),
-	Pro:  tierSpec(10, "25m", "512Mi", "2Gi"),
-	Max:  tierSpec(25, "100m", "1Gi", "4Gi"),
+	Free: tierSpec(2, "10m", "256Mi", "1Gi", "agentz-agent-free"),
+	Pro:  tierSpec(10, "25m", "512Mi", "2Gi", "agentz-agent-paid"),
+	Max:  tierSpec(25, "100m", "1Gi", "4Gi", "agentz-agent-paid"),
 }
 
 const tenantName = "org-test"
@@ -64,7 +67,7 @@ func newSizingReconciler(t *testing.T, tenant agentzv1alpha1.TenantSpec) (*Recon
 	utilruntime.Must(appsv1.AddToScheme(scheme))
 	utilruntime.Must(batchv1.AddToScheme(scheme))
 	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&agentzv1alpha1.Agent{}).WithObjects(
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 			Name: tenantName,
 			Labels: map[string]string{
@@ -110,7 +113,7 @@ func TestSinjectorAndPackageJobUseTenantPodSizing(t *testing.T) {
 	t.Parallel()
 	r, c := newSizingReconciler(t, agentzv1alpha1.TenantSpec{})
 	agt := sizingAgent(agentzv1alpha1.AgentSpec{})
-	if err := r.reconcileSinjectorDeployment(t.Context(), agt); err != nil {
+	if err := r.reconcileSinjectorDeployment(t.Context(), agt, tiers.Free); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := r.reconcilePackageJob(t.Context(), agt, sandboxConfig{Packages: []string{"git"}}); err != nil {
@@ -145,7 +148,11 @@ func podResources(cpu, request, limit string) *corev1.ResourceRequirements {
 
 func reconcileAgentPod(t *testing.T, r *Reconciler, c client.Client, agt *agentzv1alpha1.Agent) corev1.PodSpec {
 	t.Helper()
-	if err := r.reconcileDeployment(t.Context(), agt, "hash", sandboxConfig{Packages: []string{"git"}}, true); err != nil {
+	tier, err := r.resolveTier(t.Context(), agt)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := r.reconcileDeployment(t.Context(), agt, tier, "hash", sandboxConfig{Packages: []string{"git"}}, true); err != nil {
 		t.Fatal(err)
 	}
 	deployment := &appsv1.Deployment{}
@@ -157,7 +164,7 @@ func reconcileAgentPod(t *testing.T, r *Reconciler, c client.Client, agt *agentz
 
 func TestAgentPodResourcesFollowTier(t *testing.T) {
 	t.Parallel()
-	custom := tierSpec(50, "200m", "2Gi", "8Gi")
+	custom := tierSpec(50, "200m", "2Gi", "8Gi", "")
 	cases := map[string]struct {
 		tenant     agentzv1alpha1.TenantSpec
 		override   corev1.ResourceRequirements
@@ -217,11 +224,122 @@ func TestAgentPodFollowsTierChange(t *testing.T) {
 	if err := c.Update(t.Context(), &tenant); err != nil {
 		t.Fatal(err)
 	}
-	r.Config.Tiers.Max = tierSpec(25, "150m", "1536Mi", "6Gi")
+	r.Config.Tiers.Max = tierSpec(25, "150m", "1536Mi", "6Gi", "agentz-agent-paid")
 
 	pod := reconcileAgentPod(t, r, c, agt)
 	if want := podResources("150m", "1536Mi", "6Gi"); !equality.Semantic.DeepEqual(pod.Resources, want) {
 		t.Fatalf("pod resources after tier change = %+v, want %+v", pod.Resources, want)
+	}
+}
+
+func TestAgentAndSinjectorPodsCarryTierPriorityClass(t *testing.T) {
+	t.Parallel()
+	unclassed := tierSpec(1, "10m", "256Mi", "1Gi", "")
+	cases := map[string]struct {
+		tenant agentzv1alpha1.TenantSpec
+		class  string
+	}{
+		"free":  {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}, class: "agentz-agent-free"},
+		"max":   {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierMax}, class: "agentz-agent-paid"},
+		"empty": {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierCustom, TierSpec: &unclassed}},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, c := newSizingReconciler(t, tc.tenant)
+			agt := sizingAgent(agentzv1alpha1.AgentSpec{})
+			pod := reconcileAgentPod(t, r, c, agt)
+			if pod.PriorityClassName != tc.class {
+				t.Errorf("agent priorityClassName = %q, want %q", pod.PriorityClassName, tc.class)
+			}
+
+			tier, err := r.resolveTier(t.Context(), agt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := r.reconcileSinjectorDeployment(t.Context(), agt, tier); err != nil {
+				t.Fatal(err)
+			}
+			sinjector := &appsv1.Deployment{}
+			if err := c.Get(t.Context(), client.ObjectKey{Namespace: agt.Namespace, Name: sinjectorName(agt)}, sinjector); err != nil {
+				t.Fatal(err)
+			}
+			if got := sinjector.Spec.Template.Spec.PriorityClassName; got != tc.class {
+				t.Errorf("sinjector priorityClassName = %q, want %q", got, tc.class)
+			}
+		})
+	}
+}
+
+func TestRefusedPodCreateDegradesAgent(t *testing.T) {
+	t.Parallel()
+	const refusal = `pods "agent-7c9f" is forbidden: no PriorityClass with name agentz-agent-free was found`
+	cases := map[string]struct {
+		deployment string
+		reconcile  func(*Reconciler, *agentzv1alpha1.Agent, agentzv1alpha1.TierSpec) error
+	}{
+		"agent": {
+			deployment: "agent",
+			reconcile: func(r *Reconciler, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec) error {
+				return r.reconcileDeployment(t.Context(), agt, tier, "hash", sandboxConfig{}, true)
+			},
+		},
+		"sinjector": {
+			deployment: "agent-sinjector",
+			reconcile: func(r *Reconciler, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec) error {
+				if err := r.reconcileSinjectorDeployment(t.Context(), agt, tier); err != nil {
+					return err
+				}
+				_, err := r.sinjectorReady(t.Context(), agt)
+				return err
+			},
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			r, c := newSizingReconciler(t, agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree})
+			agt := sizingAgent(agentzv1alpha1.AgentSpec{})
+			refused := &appsv1.Deployment{
+				ObjectMeta: metav1.ObjectMeta{Name: tc.deployment, Namespace: agt.Namespace},
+				Status: appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{{
+					Type:    appsv1.DeploymentReplicaFailure,
+					Status:  corev1.ConditionTrue,
+					Reason:  "FailedCreate",
+					Message: refusal,
+				}}},
+			}
+			for _, obj := range []client.Object{agt, refused} {
+				if err := c.Create(t.Context(), obj); err != nil {
+					t.Fatal(err)
+				}
+			}
+
+			tier, err := r.resolveTier(t.Context(), agt)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = tc.reconcile(r, agt, tier)
+			if !errors.Is(err, errPodCreateFailed) {
+				t.Fatalf("reconcile error = %v, want %v", err, errPodCreateFailed)
+			}
+			if err := r.setDegradedStatus(t.Context(), client.ObjectKeyFromObject(agt), agt.Generation, err); err != nil {
+				t.Fatal(err)
+			}
+
+			if err := c.Get(t.Context(), client.ObjectKeyFromObject(agt), agt); err != nil {
+				t.Fatal(err)
+			}
+			degraded := meta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeDegraded.String())
+			if degraded == nil || degraded.Status != metav1.ConditionTrue || degraded.Reason != agentzv1alpha1.ReasonPodCreateFailed {
+				t.Fatalf("Degraded condition = %+v, want True with reason %s", degraded, agentzv1alpha1.ReasonPodCreateFailed)
+			}
+			for _, want := range []string{tc.deployment, `priorityClassName "agentz-agent-free"`, refusal} {
+				if !strings.Contains(degraded.Message, want) {
+					t.Errorf("Degraded message %q does not contain %q", degraded.Message, want)
+				}
+			}
+		})
 	}
 }
 

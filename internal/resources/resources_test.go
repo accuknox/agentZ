@@ -103,6 +103,10 @@ func TestLoadRejects(t *testing.T) {
 			content: strings.Replace(valid, "limit: {memory: 4Gi}", "limit: {cpu: 1, memory: 4Gi}", 1),
 			want:    `unknown field "cpu"`,
 		},
+		"tier tolerations without nodeSelector": {
+			content: strings.Replace(valid, "idleTimeout: 30m}\n", "idleTimeout: 30m}\n    placement: {tolerations: [{key: pool, operator: Exists}]}\n", 1),
+			want:    "tiers.free.placement.nodeSelector: Required value",
+		},
 		"empty": {
 			content: "",
 			want:    "tenantPods.sinjector.requests[memory]: Required value",

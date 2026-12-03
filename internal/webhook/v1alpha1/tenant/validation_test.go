@@ -4,6 +4,7 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
@@ -113,6 +114,26 @@ func TestValidatorTier(t *testing.T) {
 				return spec
 			},
 			field: "spec.tierSpec.agents.request.cpu",
+		},
+		"placement": {
+			tier: agentzv1alpha1.TierCustom,
+			tierSpec: func() *agentzv1alpha1.TierSpec {
+				spec := valid()
+				spec.Placement = agentzv1alpha1.Placement{
+					NodeSelector: map[string]string{"pool": "acme"},
+					Tolerations:  []corev1.Toleration{{Key: "pool", Operator: corev1.TolerationOpExists}},
+				}
+				return spec
+			},
+		},
+		"tolerations without nodeSelector": {
+			tier: agentzv1alpha1.TierCustom,
+			tierSpec: func() *agentzv1alpha1.TierSpec {
+				spec := valid()
+				spec.Placement.Tolerations = []corev1.Toleration{{Key: "pool", Operator: corev1.TolerationOpExists}}
+				return spec
+			},
+			field: "spec.tierSpec.placement.nodeSelector",
 		},
 	}
 	for name, tc := range cases {

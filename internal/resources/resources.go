@@ -158,6 +158,9 @@ func ValidateTierSpec(spec agentzv1alpha1.TierSpec, path *field.Path) field.Erro
 	if spec.Agents.IdleTimeout.Duration < 0 {
 		errs = append(errs, field.Invalid(agents.Child("idleTimeout"), spec.Agents.IdleTimeout.Duration.String(), "must not be negative"))
 	}
+	if len(spec.Placement.Tolerations) > 0 && len(spec.Placement.NodeSelector) == 0 {
+		errs = append(errs, field.Required(path.Child("placement", "nodeSelector"), "tolerations alone let pods land on shared nodes"))
+	}
 	return errs
 }
 

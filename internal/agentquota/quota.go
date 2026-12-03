@@ -21,6 +21,7 @@ package agentquota
 import (
 	"context"
 	"fmt"
+	"slices"
 
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -29,19 +30,18 @@ import (
 )
 
 // Agents returns every Agent in a Tenant's Organisation and Workspace
-// namespaces, including terminating Agents.
+// namespaces, including terminating Agents. One cluster-wide list serves any
+// number of Workspaces.
 func Agents(ctx context.Context, reader client.Reader, tenantName string) ([]agentzv1alpha1.Agent, error) {
 	namespaces, err := scope.TenantNamespaces(ctx, reader, tenantName)
 	if err != nil {
 		return nil, err
 	}
-	var agents []agentzv1alpha1.Agent
-	for _, namespace := range namespaces {
-		var list agentzv1alpha1.AgentList
-		if err := reader.List(ctx, &list, client.InNamespace(namespace)); err != nil {
-			return nil, fmt.Errorf("list Agents: %w", err)
-		}
-		agents = append(agents, list.Items...)
+	var list agentzv1alpha1.AgentList
+	if err := reader.List(ctx, &list); err != nil {
+		return nil, fmt.Errorf("list Agents: %w", err)
 	}
-	return agents, nil
+	return slices.DeleteFunc(list.Items, func(agt agentzv1alpha1.Agent) bool {
+		return !slices.Contains(namespaces, agt.Namespace)
+	}), nil
 }

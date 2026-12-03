@@ -4,7 +4,10 @@ import { Spinner } from "@/components/ui/spinner"
 import { Bot } from "lucide-react"
 import { AgentAvatar } from "@/components/interior/agent-presence"
 import { defaultAgentAppearance } from "@/data/mascots"
-import { listAgentsOptions } from "@/lib/gateway/client/@tanstack/react-query.gen"
+import {
+  listAgentsOptions,
+  wakeAgentMutation,
+} from "@/lib/gateway/client/@tanstack/react-query.gen"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import {
   watchAgents,
@@ -15,12 +18,17 @@ import {
 import {
   experimental_streamedQuery as streamedQuery,
   queryOptions,
+  useMutation,
   useQuery,
 } from "@tanstack/react-query"
-import type { ReactElement } from "react"
+import { useEffect, useRef, type ReactElement } from "react"
 
 type AgentReadiness = {
+  status: AgentStatus | undefined
+  /** The Agent is starting or applying changes and takes no input. */
   isGettingReady: boolean
+  /** The Agent is asleep or waking up; input waits in its queue. */
+  isHibernating: boolean
 }
 
 const gettingReadyStatuses = new Set<AgentStatus>(["PROGRESSING", "UNSPECIFIED", "DEGRADED"])
@@ -76,20 +84,38 @@ export function watchAgentsQueryOptions(
   })
 }
 
+/**
+ * useAgentReadiness follows an Agent the view needs, and wakes it if the view
+ * opens while it sleeps. Only the status the view opens with wakes it, once:
+ * an Agent that falls asleep under an open view is left asleep.
+ */
 export function useAgentReadiness(
-  agentName: string | undefined,
+  agentName: string,
   workspaceId: string,
   initialStatus?: AgentStatus
 ): AgentReadiness {
   const { data } = useQuery({
     ...watchAgentsQueryOptions(workspaceId),
-    enabled: agentName !== undefined,
     select: (agents) => agents.find((agent) => agent.name === agentName)?.status,
   })
   const status = data ?? initialStatus
+  const isHibernating = status === "SLEEPING" || status === "WAKING"
+
+  const { mutate: wake } = useMutation(wakeAgentMutation())
+  // The ref keeps Strict Mode's second run, and Activity showing a hidden view
+  // again, from waking the Agent twice.
+  const opened = useRef<string>(undefined)
+  useEffect(() => {
+    if (!status || opened.current === agentName) return
+    opened.current = agentName
+    if (isHibernating)
+      wake({ headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName } })
+  }, [agentName, isHibernating, status, wake, workspaceId])
 
   return {
+    status,
     isGettingReady: status ? agentIsGettingReady(status) : false,
+    isHibernating,
   }
 }
 
@@ -129,11 +155,23 @@ export function AgentIcon({
   return <AgentAvatar appearance={appearance} size={size} />
 }
 
-export function AgentGettingReady({ className }: { className?: string }): ReactElement {
+export function AgentGettingReady({
+  status,
+  className,
+}: {
+  status?: AgentStatus
+  className?: string
+}): ReactElement {
   return (
     <span className={className ?? "flex min-w-0 items-center gap-2 text-sm text-muted-foreground"}>
       <Spinner aria-hidden="true" className="size-3.5" />
-      <span className="truncate">Your agent is getting ready</span>
+      <span className="truncate">
+        {status === "SLEEPING"
+          ? "Sleeping"
+          : status === "WAKING"
+            ? "Waking up…"
+            : "Your agent is getting ready"}
+      </span>
     </span>
   )
 }

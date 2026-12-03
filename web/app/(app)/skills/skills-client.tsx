@@ -171,7 +171,7 @@ function Skills({
       ? (searchParams.get("page_token") ?? "")
       : ""
   const selectedAgent = liveAgents.find((agent) => agent.name === agentName)
-  const ready = type === "immutable" || selectedAgent?.status === "IDLE"
+  const ready = type === "immutable" || selectedAgent?.status === "READY"
   const mutableOptions = listAgentMutableSkillsOptions({
     headers: scopeHeaders,
     path: { agentName },

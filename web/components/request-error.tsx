@@ -1,6 +1,6 @@
 "use client"
 
-import { useEffect, useTransition } from "react"
+import { useEffect, useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { Calendar, CircleAlert, CloudOff, RefreshCw, ShieldQuestion } from "lucide-react"
@@ -11,7 +11,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { AgentPresence } from "@/components/interior/agent-presence"
 import { StateIllustration } from "@/components/state-illustration"
-import { agentIsGettingReady, useAgentReadiness } from "@/components/agent-readiness"
+import { useAgentReadiness } from "@/components/agent-readiness"
 
 /** RequestError keeps recoverable failures beside the content they affect. */
 export function RequestError({
@@ -30,7 +30,7 @@ export function RequestError({
   onRetry?: () => void | Promise<void>
   className?: string
   compact?: boolean
-  agent?: Pick<Agent, "name" | "appearance" | "status">
+  agent?: Pick<Agent, "appearance"> & { waiting: boolean }
   resetFilters?: boolean
 }) {
   const router = useRouter()
@@ -44,7 +44,7 @@ export function RequestError({
         className
       )}
       variant="destructive"
-      role={agent?.status === "PROGRESSING" ? "status" : "alert"}
+      role={agent?.waiting ? "status" : "alert"}
     >
       {compact ? (
         <CircleAlert aria-hidden="true" />
@@ -96,7 +96,7 @@ export function RequestError({
 
 /**
  * AgentUnavailable distinguishes a failed runtime from a missing conversation,
- * and reloads the route once the Agent recovers.
+ * wakes a sleeping Agent, and reloads the route once the Agent recovers.
  */
 export function AgentUnavailable({
   agent,
@@ -108,21 +108,35 @@ export function AgentUnavailable({
   error?: GatewayError
 }) {
   const router = useRouter()
-  const { isGettingReady } = useAgentReadiness(agent.name, workspaceId, agent.status)
-  const recovered = agentIsGettingReady(agent.status) && !isGettingReady
+  const { status = agent.status } = useAgentReadiness(agent.name, workspaceId, agent.status)
+  // A route reloaded right after the Agent turns ready can still fail while its
+  // Service starts routing, and render this view again. Keep reloading.
+  const [recovering] = useState(agent.status !== "READY")
   useEffect(() => {
-    if (recovered) router.refresh()
-  }, [recovered, router])
-  const starting = agent.status === "PROGRESSING"
+    if (!recovering || status !== "READY") return
+    router.refresh()
+    const retry = setInterval(() => router.refresh(), 3_000)
+    return () => clearInterval(retry)
+  }, [recovering, router, status])
+  const hibernating = status === "SLEEPING" || status === "WAKING"
+  const starting = status === "PROGRESSING" || (recovering && status === "READY")
   return (
     <RequestError
-      agent={agent}
-      title={starting ? `${agent.name} is getting ready` : `${agent.name} needs a little help`}
+      agent={{ appearance: agent.appearance, waiting: hibernating || starting }}
+      title={
+        hibernating
+          ? `${agent.name} is ${status === "SLEEPING" ? "sleeping" : "waking up…"}`
+          : starting
+            ? `${agent.name} is getting ready`
+            : `${agent.name} needs a little help`
+      }
       error={error}
       description={
-        starting
-          ? "The agent is starting or applying changes. This page reloads when it is ready."
-          : "This agent cannot respond right now. Contact the platform administrator."
+        hibernating
+          ? "Waking it up. This page reloads when it is ready."
+          : starting
+            ? "The agent is starting or applying changes. This page reloads when it is ready."
+            : "This agent cannot respond right now. Contact the platform administrator."
       }
     />
   )
@@ -133,7 +147,7 @@ function RequestErrorArt({
   agent,
 }: {
   code?: string
-  agent?: Pick<Agent, "appearance" | "status">
+  agent?: Pick<Agent, "appearance"> & { waiting: boolean }
 }) {
   const identity = agent?.appearance ?? defaultAgentAppearance
   const character = mascots[identity.breed]
@@ -150,7 +164,7 @@ function RequestErrorArt({
 
   return (
     <StateIllustration badge={agent ? "?" : "!"}>
-      {agent?.status === "PROGRESSING" ? (
+      {agent?.waiting ? (
         <AgentPresence state="thinking" size={112} mascot={identity.breed} color={identity.color} />
       ) : agent ? (
         <svg

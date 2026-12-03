@@ -187,12 +187,12 @@ func (s *Service) tenantView(ctx context.Context, claims gatewayClaims, tenant *
 		}
 	}
 
-	phase := gatewayapi.BOOTSTRAPPING
+	phase := gatewayapi.TenantPhaseBOOTSTRAPPING
 	if ready {
-		phase = gatewayapi.READY
+		phase = gatewayapi.TenantPhaseREADY
 	}
 	if !ready && degraded {
-		phase = gatewayapi.FAILED
+		phase = gatewayapi.TenantPhaseFAILED
 	}
 
 	capabilities, err := s.resolveResourceCapabilities(ctx, claims, "")

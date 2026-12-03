@@ -927,7 +927,9 @@ components:
       - PROGRESSING
       - DEGRADED
       - DELETED
-      - IDLE
+      - READY
+      - SLEEPING
+      - WAKING
       type: string
     AgentTool:
       additionalProperties: false
@@ -30200,6 +30202,25 @@ paths:
       summary: Update agent tool.
       tags:
       - agents
+  /api/agent/{agentName}/wake:
+    post:
+      description: Renews the Agent's activity Lease, at most once a minute, so a sleeping Agent starts and an awake one stays up.
+      operationId: wakeAgent
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      responses:
+        "204":
+          description: Agent activity renewed.
+        "403":
+          $ref: '#/components/responses/Forbidden'
+        "500":
+          $ref: '#/components/responses/InternalError'
+      security:
+      - GatewayBearer:
+        - agent.use_shared
+      summary: Wake a sleeping Agent.
+      tags:
+      - agents
   /api/agent/skill/import:
     post:
       operationId: importMutableSkills
@@ -33419,6 +33440,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -33491,6 +33514,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -33563,6 +33588,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -33625,6 +33652,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.delete_shared_secret
@@ -33698,6 +33727,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.write_shared_secret
@@ -33737,6 +33768,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -33827,6 +33860,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -33904,6 +33939,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -33966,6 +34003,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -34022,6 +34061,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -34094,6 +34135,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -34169,6 +34212,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -34256,6 +34301,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.write_shared_secret
@@ -34352,6 +34399,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.write_shared_secret
@@ -34405,6 +34454,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.write_shared_secret
@@ -34470,6 +34521,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.read_shared_secret
@@ -34553,6 +34606,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.write_shared_secret
@@ -34605,6 +34660,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -34677,6 +34734,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
         "503":
           content:
             application/json:
@@ -34744,6 +34803,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -34805,6 +34866,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -34854,6 +34917,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -34926,6 +34991,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
         "503":
           content:
             application/json:
@@ -35013,6 +35080,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeProviderNotFoundError'
           description: ProviderNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
         "503":
           content:
             application/json:
@@ -35091,6 +35160,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -35182,6 +35253,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -35242,6 +35315,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodePtyNotFoundError'
           description: PtyNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -35314,6 +35389,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodePtyNotFoundError'
           description: PtyNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -35420,6 +35497,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodePtyNotFoundError'
           description: PtyNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -35493,6 +35572,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodePtyNotFoundError'
           description: PtyNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -35591,6 +35672,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodePtyNotFoundError'
           description: PtyNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -35643,6 +35726,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -35715,6 +35800,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -35811,6 +35898,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -35881,6 +35970,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -35940,6 +36031,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -36019,6 +36112,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -36077,6 +36172,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
         "503":
           content:
             application/json:
@@ -36144,6 +36241,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
         "500":
           content:
             application/json:
@@ -36274,6 +36373,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -36346,6 +36447,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -36413,6 +36516,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -36487,6 +36592,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
         "500":
           content:
             application/json:
@@ -36568,6 +36675,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError | MessageNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -36647,6 +36756,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -36708,6 +36819,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -36815,6 +36928,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -36881,6 +36996,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError | PermissionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -36969,6 +37086,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError | PermissionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -37126,6 +37245,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -37200,6 +37321,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError | QuestionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -37271,6 +37394,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError | QuestionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -37328,6 +37453,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
         "500":
           content:
             application/json:
@@ -37391,6 +37518,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -37475,6 +37604,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: MessageNotFoundError | SessionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
         "500":
           content:
             application/json:
@@ -37539,6 +37670,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
                 - $ref: '#/components/schemas/OpencodeSessionNotFoundError'
           description: SessionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
         "503":
           content:
             application/json:
@@ -37592,6 +37725,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -37664,6 +37799,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeUnauthorizedError'
           description: UnauthorizedError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -37714,6 +37851,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.delete_shared_secret
@@ -37768,6 +37907,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.write_shared_secret
@@ -37814,6 +37955,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -37866,6 +38009,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -37924,6 +38069,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -37981,6 +38128,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -38027,6 +38176,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeEvent'
           description: Event stream
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -38079,6 +38230,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -38131,6 +38284,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
         "500":
           content:
             application/json:
@@ -38219,6 +38374,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
         "500":
           content:
             application/json:
@@ -38295,6 +38452,8 @@ paths:
                 description: Switch success
                 type: boolean
           description: Switch success
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -38352,6 +38511,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeMoveSessionError'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: MoveSessionError | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -38414,6 +38575,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeProjectCopyError'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: ProjectCopyError | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -38489,6 +38652,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeProjectCopyError'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: ProjectCopyError | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -38560,6 +38725,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -38617,6 +38784,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeProjectCopyError'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: ProjectCopyError | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -38662,6 +38831,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -38757,6 +38928,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -38827,6 +39000,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -38882,6 +39057,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -38936,6 +39113,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -38991,6 +39170,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -39064,6 +39245,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: WorkspaceCreateError | BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -39115,6 +39298,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -39182,6 +39367,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -39237,6 +39424,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -39294,6 +39483,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -39370,6 +39561,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -39421,6 +39614,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeWorktreeError'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: WorktreeError | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -39468,6 +39663,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeWorktreeError'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: WorktreeError | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -39526,6 +39723,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeWorktreeError'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: WorktreeError | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -39586,6 +39785,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeWorktreeError'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: WorktreeError | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -39637,6 +39838,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -39694,6 +39897,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -39749,6 +39954,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -39863,6 +40070,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -39946,6 +40155,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -40006,6 +40217,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -40061,6 +40274,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -40103,6 +40318,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -40151,6 +40368,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -40194,6 +40413,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -40227,6 +40448,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -40281,6 +40504,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -40368,6 +40593,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -40421,6 +40648,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -40504,6 +40733,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -40550,6 +40781,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -40605,6 +40838,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -40677,6 +40912,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.write_shared_secret
@@ -40740,6 +40977,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeMcpServerNotFoundError'
           description: McpServerNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.delete_shared_secret
@@ -40814,6 +41053,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeMcpServerNotFoundError'
           description: McpServerNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.write_shared_secret
@@ -40879,6 +41120,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeMcpServerNotFoundError'
           description: McpServerNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.write_shared_secret
@@ -40955,6 +41198,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeMcpServerNotFoundError'
           description: McpServerNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.write_shared_secret
@@ -41019,6 +41264,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeMcpServerNotFoundError'
           description: McpServerNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -41082,6 +41329,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeMcpServerNotFoundError'
           description: McpServerNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -41124,6 +41373,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -41179,6 +41430,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -41272,6 +41525,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodePermissionNotFoundError'
           description: PermissionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -41318,6 +41573,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -41405,6 +41662,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeProjectNotFoundError'
           description: ProjectNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -41453,6 +41712,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -41505,6 +41766,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -41566,6 +41829,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -41628,6 +41893,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -41712,6 +41979,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeProviderAuthError1'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: ProviderAuthError | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.write_shared_secret
@@ -41786,6 +42055,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeProviderAuthError1'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: ProviderAuthError | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.write_shared_secret
@@ -41834,6 +42105,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -41889,6 +42162,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -41963,6 +42238,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -42019,6 +42296,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodePtyNotFoundError'
           description: PtyNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -42073,6 +42352,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodePtyNotFoundError'
           description: PtyNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -42162,6 +42443,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodePtyNotFoundError'
           description: PtyNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -42224,6 +42507,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: Not found
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -42303,6 +42588,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodePtyNotFoundError'
           description: PtyNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -42361,6 +42648,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -42416,6 +42705,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -42492,6 +42783,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeQuestionNotFoundError'
           description: QuestionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -42573,6 +42866,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeQuestionNotFoundError'
           description: QuestionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -42656,6 +42951,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -42732,6 +43029,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -42790,6 +43089,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -42846,6 +43147,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -42930,6 +43233,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -42991,6 +43296,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -43051,6 +43358,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -43184,6 +43493,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -43242,6 +43553,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -43327,6 +43640,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -43412,6 +43727,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -43495,6 +43812,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -43602,6 +43921,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -43746,6 +44067,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -43825,6 +44148,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -43906,6 +44231,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -43996,6 +44323,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeNotFoundError'
                 - $ref: '#/components/schemas/OpencodePermissionNotFoundError'
           description: NotFoundError | PermissionNotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -44090,6 +44419,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -44232,6 +44563,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
         "500":
           content:
             application/json:
@@ -44301,6 +44634,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
         "500":
           content:
             application/json:
@@ -44502,6 +44837,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -44562,6 +44899,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -44691,6 +45030,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -44760,6 +45101,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -44854,6 +45197,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -44952,6 +45297,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -45005,6 +45352,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -45079,6 +45428,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -45145,6 +45496,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -45198,6 +45551,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -45250,6 +45605,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -45316,6 +45673,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -45382,6 +45741,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -45435,6 +45796,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -45488,6 +45851,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -45541,6 +45906,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -45594,6 +45961,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -45658,6 +46027,8 @@ paths:
                 - $ref: '#/components/schemas/Opencodeeffect_HttpApiError_BadRequest'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: BadRequest | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -45732,6 +46103,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeNotFoundError'
           description: NotFoundError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -45810,6 +46183,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -45863,6 +46238,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -45906,6 +46283,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -45987,6 +46366,8 @@ paths:
                 - $ref: '#/components/schemas/OpencodeVcsApplyError'
                 - $ref: '#/components/schemas/OpencodeInvalidRequestError'
           description: VcsApplyError | InvalidRequestError
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -46047,6 +46428,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -46099,6 +46482,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared
@@ -46154,6 +46539,8 @@ paths:
               schema:
                 $ref: '#/components/schemas/OpencodeBadRequestError'
           description: Bad request
+        "409":
+          $ref: '#/components/responses/Conflict'
       security:
       - GatewayBearer:
         - agent.use_shared

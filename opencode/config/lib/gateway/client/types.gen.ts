@@ -1518,7 +1518,8 @@ export type UpdateSkillRequest = {
   version: number
 }
 
-export type AgentStatus = "UNSPECIFIED" | "PROGRESSING" | "DEGRADED" | "DELETED" | "IDLE"
+export type AgentStatus =
+  "UNSPECIFIED" | "PROGRESSING" | "DEGRADED" | "DELETED" | "READY" | "SLEEPING" | "WAKING"
 
 export type CreateAgentRequest = {
   /**
@@ -7859,6 +7860,40 @@ export type GetAgentActivityResponses = {
 }
 
 export type GetAgentActivityResponse = GetAgentActivityResponses[keyof GetAgentActivityResponses]
+
+export type WakeAgentData = {
+  body?: never
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+  }
+  query?: never
+  url: "/api/agent/{agentName}/wake"
+}
+
+export type WakeAgentErrors = {
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type WakeAgentError = WakeAgentErrors[keyof WakeAgentErrors]
+
+export type WakeAgentResponses = {
+  /**
+   * Agent activity renewed.
+   */
+  204: void
+}
+
+export type WakeAgentResponse = WakeAgentResponses[keyof WakeAgentResponses]
 
 export type ListAgentAccessTargetsData = {
   body?: never

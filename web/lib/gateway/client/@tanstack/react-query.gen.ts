@@ -196,6 +196,7 @@ import {
   updateWorkspaceLifecycle,
   uploadBrowserFile,
   upsertAgentShare,
+  wakeAgent,
   writeAgentFile,
   writeAgentFileRaw,
 } from "../sdk.gen"
@@ -756,6 +757,9 @@ import type {
   UpsertAgentShareData,
   UpsertAgentShareError,
   UpsertAgentShareResponse,
+  WakeAgentData,
+  WakeAgentError,
+  WakeAgentResponse,
   WriteAgentFileData,
   WriteAgentFileError,
   WriteAgentFileRawData,
@@ -2854,6 +2858,31 @@ export const getAgentActivityOptions = (options: Options<GetAgentActivityData>) 
     },
     queryKey: getAgentActivityQueryKey(options),
   })
+
+/**
+ * Wake a sleeping Agent.
+ *
+ * Renews the Agent's activity Lease, at most once a minute, so a sleeping Agent starts and an awake one stays up.
+ */
+export const wakeAgentMutation = (
+  options?: Partial<Options<WakeAgentData>>
+): UseMutationOptions<WakeAgentResponse, WakeAgentError, Options<WakeAgentData>> => {
+  const mutationOptions: UseMutationOptions<
+    WakeAgentResponse,
+    WakeAgentError,
+    Options<WakeAgentData>
+  > = {
+    mutationFn: async (fnOptions) => {
+      const { data } = await wakeAgent({
+        ...options,
+        ...fnOptions,
+        throwOnError: true,
+      })
+      return data
+    },
+  }
+  return mutationOptions
+}
 
 export const listAgentAccessTargetsQueryKey = (options: Options<ListAgentAccessTargetsData>) =>
   createQueryKey("listAgentAccessTargets", options)

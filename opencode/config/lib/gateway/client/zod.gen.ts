@@ -1558,7 +1558,15 @@ export const zUpdateSkillRequest = z.object({
   }),
 })
 
-export const zAgentStatus = z.enum(["UNSPECIFIED", "PROGRESSING", "DEGRADED", "DELETED", "IDLE"])
+export const zAgentStatus = z.enum([
+  "UNSPECIFIED",
+  "PROGRESSING",
+  "DEGRADED",
+  "DELETED",
+  "READY",
+  "SLEEPING",
+  "WAKING",
+])
 
 export const zAgentTools = z.object({
   tools: z.array(zAgentTool),
@@ -5776,6 +5784,15 @@ export const zGetAgentActivityPath = z.object({
  * Agent activity.
  */
 export const zGetAgentActivityResponse = zAgentActivity
+
+export const zWakeAgentPath = z.object({
+  agentName: zAgentName,
+})
+
+/**
+ * Agent activity renewed.
+ */
+export const zWakeAgentResponse = z.void()
 
 export const zListAgentAccessTargetsPath = z.object({
   agentName: zAgentName,

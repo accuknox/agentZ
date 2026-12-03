@@ -29,7 +29,7 @@ const loadChat = cache(
     if (agents.error) return { error: agents.error }
     const agent = agents.data.agents.find((item) => item.name === agentName)
     if (!agent) return missingRoute()
-    if (agent.status === "DEGRADED" || agent.status === "PROGRESSING") {
+    if (agent.status !== "READY") {
       return { agent, error: { code: "agent_unavailable", message: "" } }
     }
     const coding =

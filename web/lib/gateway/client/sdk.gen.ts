@@ -566,6 +566,9 @@ import type {
   UpsertAgentShareData,
   UpsertAgentShareErrors,
   UpsertAgentShareResponses,
+  WakeAgentData,
+  WakeAgentErrors,
+  WakeAgentResponses,
   WatchAgentsData,
   WatchAgentsErrors,
   WatchAgentsResponse,
@@ -1840,6 +1843,20 @@ export const getAgentActivity = <ThrowOnError extends boolean = false>(
   (options.client ?? client).get<GetAgentActivityResponses, GetAgentActivityErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/activity",
+    ...options,
+  })
+
+/**
+ * Wake a sleeping Agent.
+ *
+ * Renews the Agent's activity Lease, at most once a minute, so a sleeping Agent starts and an awake one stays up.
+ */
+export const wakeAgent = <ThrowOnError extends boolean = false>(
+  options: Options<WakeAgentData, ThrowOnError>
+) =>
+  (options.client ?? client).post<WakeAgentResponses, WakeAgentErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/agent/{agentName}/wake",
     ...options,
   })
 

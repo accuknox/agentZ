@@ -2111,17 +2111,20 @@ function AgentBadge({
   name: string
   workspaceId: string
 }) {
-  if (status && agentIsGettingReady(status)) {
+  if (status === "WAKING" || (status && agentIsGettingReady(status))) {
     return (
       <span className={status === "DEGRADED" ? "shrink-0 text-destructive" : "shrink-0"}>
-        <Spinner aria-label="Getting ready" className="size-3" />
+        <Spinner
+          aria-label={status === "WAKING" ? "Waking up…" : "Getting ready"}
+          className="size-3"
+        />
       </span>
     )
   }
   return (
     <span
-      aria-label={status === "IDLE" ? "Idle" : "Unavailable"}
-      className={cn("shrink-0", status !== "IDLE" && "opacity-50")}
+      aria-label={status === "READY" ? "Ready" : status === "SLEEPING" ? "Sleeping" : "Unavailable"}
+      className={cn("shrink-0", status !== "READY" && "opacity-50")}
       role="status"
     >
       <AgentIcon name={name} workspaceId={workspaceId} />

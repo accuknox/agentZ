@@ -543,7 +543,7 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 			CreatedAt:      row.CreatedAt,
 			ModifiedAt:     row.UpdatedAt,
 			LastActivity:   row.UpdatedAt,
-			Status:         gatewayapi.PROGRESSING,
+			Status:         gatewayapi.AgentStatusPROGRESSING,
 			CreatedBy:      actors[agt.Spec.CreatedByUserID],
 			LastModifiedBy: actors[agt.Spec.LastModifiedByUserID],
 		},
@@ -729,10 +729,7 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 	// SQL settings can commit after the Kubernetes informer event.
 	s.resolver.broadcastAgentEvent(agentWatchEventChanged, updated)
 
-	status := gatewayapi.PROGRESSING
-	if view := statusFromAgent(updated); view != nil {
-		status = statusFromView(view)
-	}
+	status, _ := agentStatus(updated)
 	actors, err := s.resourceActors(
 		r.Context(),
 		updated.Spec.CreatedByUserID,
@@ -1703,7 +1700,7 @@ func (s *Service) WatchAgents(w http.ResponseWriter, r *http.Request) {
 				item, ok := prev[evt.Agent.Name]
 				delete(prev, evt.Agent.Name)
 				if ok {
-					item.Status = gatewayapi.DELETED
+					item.Status = gatewayapi.AgentStatusDELETED
 				}
 				if ok && !send("DELETE", []gatewayapi.Agent{item}) {
 					return
@@ -2442,6 +2439,7 @@ func (s *Service) listAgentItems(ctx context.Context, q gatewaydb.GatewayListAge
 	items := make([]gatewayapi.Agent, 0, len(rows))
 	for _, row := range rows {
 		agt := agents[row.AgentName]
+		status, _ := agentStatus(agt)
 		items = append(
 			items,
 			gatewayapi.Agent{
@@ -2460,7 +2458,7 @@ func (s *Service) listAgentItems(ctx context.Context, q gatewaydb.GatewayListAge
 				LastActivity:   row.UpdatedAt,
 				CreatedAt:      row.CreatedAt,
 				ModifiedAt:     row.UpdatedAt,
-				Status:         statusFromView(statusFromAgent(agt)),
+				Status:         status,
 				Skills:         resourceReferencesFromCRD(agt.Spec.Skills),
 				CreatedBy:      actors[agt.Spec.CreatedByUserID],
 				LastModifiedBy: actors[agt.Spec.LastModifiedByUserID],
@@ -2706,21 +2704,6 @@ func applyOpencodeRequest(spec *agentzv1alpha1.AgentSpec, cfg *gatewayapi.AgentO
 
 	if cfg.Instruction != nil {
 		spec.Instruction = *cfg.Instruction
-	}
-}
-
-func statusFromView(view *agentStatusView) gatewayapi.AgentStatus {
-	switch view.Phase {
-	case agentPhaseReady:
-		return gatewayapi.IDLE
-	case agentPhaseProgressing:
-		return gatewayapi.PROGRESSING
-	case agentPhaseDegraded:
-		return gatewayapi.DEGRADED
-	case agentPhaseNotFound:
-		return gatewayapi.UNSPECIFIED
-	default:
-		return gatewayapi.UNSPECIFIED
 	}
 }
 
@@ -3029,21 +3012,21 @@ func (s *Service) agentTools(w http.ResponseWriter, r *http.Request, name, toolN
 }
 
 func agentToolsResponse(agt *agentzv1alpha1.Agent) gatewayapi.AgentTools {
-	view := statusFromAgent(agt)
+	status, message := agentStatus(agt)
 	applied := agt.Status.ObservedGeneration == agt.Generation
-	status := statusFromView(view)
-	if !applied && status != gatewayapi.DEGRADED {
-		status = gatewayapi.PROGRESSING
+	if !applied && status != gatewayapi.AgentStatusDEGRADED {
+		status = gatewayapi.AgentStatusPROGRESSING
 	}
 	tools := agt.Spec.Tools
 	if tools == nil {
 		tools = []agentzv1alpha1.AgentTool{}
 	}
+	// A sleeping Agent's Deployment already carries the tools for its next start.
 	return gatewayapi.AgentTools{
 		Tools:           tools,
 		ResourceVersion: agt.ResourceVersion,
-		Applied:         applied && status == gatewayapi.IDLE,
+		Applied:         status == gatewayapi.AgentStatusREADY || status == gatewayapi.AgentStatusSLEEPING,
 		Status:          status,
-		Message:         view.Message,
+		Message:         message,
 	}
 }

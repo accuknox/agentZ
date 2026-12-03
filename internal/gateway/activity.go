@@ -61,6 +61,18 @@ func (s *Service) wakeAgent(ctx context.Context, namespace, agent string) {
 	s.wakes.mu.Unlock()
 }
 
+// WakeAgent lets a client warm up an Agent before its user sends anything,
+// such as when a chat opens.
+func (s *Service) WakeAgent(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
+	access, apiErr := s.resolveAgentAccess(r.Context(), agentName, authorization.OperationUseSharedAgent)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	s.wakeAgent(r.Context(), access.namespace, agentName)
+	w.WriteHeader(http.StatusNoContent)
+}
+
 // renewActivity moves the activity Lease's renewTime forward to now, never back.
 func (s *Service) renewActivity(ctx context.Context, agent types.NamespacedName, now time.Time) error {
 	leases := s.k8s.CoordinationV1().Leases(agent.Namespace)

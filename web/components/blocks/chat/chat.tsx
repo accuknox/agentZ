@@ -686,6 +686,7 @@ export default function Chat({
   const followUpBehavior = useContext(ChatFollowUpContext)
   const reducedMotion = useReducedMotion()
   const agentReadiness = useAgentReadiness(agentName, workspaceId)
+  const agentNotReady = agentReadiness.isGettingReady || agentReadiness.isHibernating
   const composerRef = useRef<PromptInputController | null>(null)
 
   const { browserContext, clearBrowserContext } = useFileWorkspace()
@@ -891,7 +892,7 @@ export default function Chat({
 
   useEffect(() => {
     const id = `chat:${agentName}:${sessionId ?? "new"}:history-error`
-    if (!loadError || agentReadiness.isGettingReady) {
+    if (!loadError || agentNotReady) {
       toast.dismiss(id)
       return
     }
@@ -905,11 +906,11 @@ export default function Chat({
     return () => {
       toast.dismiss(id)
     }
-  }, [agentName, agentReadiness.isGettingReady, loadError, reload, sessionId])
+  }, [agentName, agentNotReady, loadError, reload, sessionId])
 
   useEffect(() => {
     const id = `chat:${agentName}:${sessionId ?? "new"}:stream-error`
-    if (!streamError || agentReadiness.isGettingReady) {
+    if (!streamError || agentNotReady) {
       toast.dismiss(id)
       return
     }
@@ -923,14 +924,14 @@ export default function Chat({
     return () => {
       toast.dismiss(id)
     }
-  }, [agentName, agentReadiness.isGettingReady, reconnectStream, sessionId, streamError])
+  }, [agentName, agentNotReady, reconnectStream, sessionId, streamError])
 
   // Reconnect as soon as the Agent is ready instead of waiting out the stream's backoff.
-  const wasGettingReady = useRef(agentReadiness.isGettingReady)
+  const wasNotReady = useRef(agentNotReady)
   useEffect(() => {
-    if (wasGettingReady.current && !agentReadiness.isGettingReady && streamError) reconnectStream()
-    wasGettingReady.current = agentReadiness.isGettingReady
-  }, [agentReadiness.isGettingReady, reconnectStream, streamError])
+    if (wasNotReady.current && !agentNotReady && streamError) reconnectStream()
+    wasNotReady.current = agentNotReady
+  }, [agentNotReady, reconnectStream, streamError])
 
   useEffect(() => {
     const id = `chat:${agentName}:${sessionId ?? "new"}:retry`
@@ -1024,6 +1025,8 @@ export default function Chat({
           providerDefaults: providersResult.data.default,
         }
       },
+      // Read once the Agent is ready; a cached catalog keeps sends working while it sleeps.
+      enabled: !agentNotReady,
       staleTime: 60_000,
     })
   )
@@ -2347,7 +2350,7 @@ export default function Chat({
                   <div className="col-start-1 row-start-2 min-w-0">
                     <Dialog
                       onOpenChange={setModelSelectorOpen}
-                      open={agentReadiness.isGettingReady ? false : modelSelectorOpen}
+                      open={agentNotReady ? false : modelSelectorOpen}
                     >
                       <div
                         className={cn(
@@ -2358,26 +2361,24 @@ export default function Chat({
                         <DialogTrigger asChild>
                           <PromptInputButton
                             className="h-8 max-w-56 justify-start px-1.5 text-muted-foreground"
-                            disabled={inputDisabled}
+                            disabled={inputDisabled || agentNotReady}
                           >
-                            {agentReadiness.isGettingReady ? (
-                              <AgentGettingReady />
+                            {agentNotReady ? (
+                              <AgentGettingReady status={agentReadiness.status} />
                             ) : (
                               <ProviderIcons providers={modelBrands.get(selectedModelID) ?? []} />
                             )}
-                            {agentReadiness.isGettingReady ? null : selectedModel?.name ? (
+                            {agentNotReady ? null : selectedModel?.name ? (
                               <span className="flex-1 truncate text-left">
                                 {selectedModel.name}
                               </span>
                             ) : (
                               <span className="flex-1 truncate text-left">Model</span>
                             )}
-                            {agentReadiness.isGettingReady ? null : (
-                              <ChevronDownIcon data-icon="inline-end" />
-                            )}
+                            {agentNotReady ? null : <ChevronDownIcon data-icon="inline-end" />}
                           </PromptInputButton>
                         </DialogTrigger>
-                        {!agentReadiness.isGettingReady && reasoningVariants.length > 0 ? (
+                        {!agentNotReady && reasoningVariants.length > 0 ? (
                           <Select
                             disabled={inputDisabled}
                             onValueChange={handleReasoningLevelChange}
@@ -2517,9 +2518,7 @@ export default function Chat({
                     )}
                   >
                     <PromptInputAttachmentButton disabled={inputDisabled} />
-                    {!agentReadiness.isGettingReady &&
-                    contextUsage?.maxTokens &&
-                    contextUsage.maxTokens > 0 ? (
+                    {!agentNotReady && contextUsage?.maxTokens && contextUsage.maxTokens > 0 ? (
                       <Context
                         maxTokens={contextUsage.maxTokens}
                         usage={contextUsage.usage}

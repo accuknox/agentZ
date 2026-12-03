@@ -2167,6 +2167,22 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/agent/{agentName}/wake:
+    post:
+      operationId: wakeAgent
+      summary: Wake a sleeping Agent.
+      description: Renews the Agent's activity Lease, at most once a minute, so a sleeping Agent starts and an awake one stays up.
+      tags: [agents]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      responses:
+        '204':
+          description: Agent activity renewed.
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/agent/{agentName}/access-targets:
     get:
       operationId: listAgentAccessTargets
@@ -9728,7 +9744,9 @@ components:
       - PROGRESSING
       - DEGRADED
       - DELETED
-      - IDLE
+      - READY
+      - SLEEPING
+      - WAKING
 
     CreateAgentRequest:
       type: object

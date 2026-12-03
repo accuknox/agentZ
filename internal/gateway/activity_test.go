@@ -44,12 +44,13 @@ func (q *activityQueries) GatewayAgentActivity(context.Context, gatewaydb.Gatewa
 	return q.activity, nil
 }
 
-func sleepingAgent() *agentzv1alpha1.Agent {
+// hibernatingAgent is asleep or waking, as reason says.
+func hibernatingAgent(reason string) *agentzv1alpha1.Agent {
 	agt := readinessAgent(agentzv1alpha1.ConditionTypeReady)
 	agt.Status.Conditions = []metav1.Condition{
-		{Type: agentzv1alpha1.ConditionTypeReady.String(), Status: metav1.ConditionFalse, Reason: agentzv1alpha1.ReasonAsleep},
-		{Type: agentzv1alpha1.ConditionTypeProgressing.String(), Status: metav1.ConditionFalse, Reason: agentzv1alpha1.ReasonAsleep},
-		{Type: agentzv1alpha1.ConditionTypeDegraded.String(), Status: metav1.ConditionFalse, Reason: agentzv1alpha1.ReasonAsleep},
+		{Type: agentzv1alpha1.ConditionTypeReady.String(), Status: metav1.ConditionFalse, Reason: reason},
+		{Type: agentzv1alpha1.ConditionTypeProgressing.String(), Status: metav1.ConditionFalse, Reason: reason},
+		{Type: agentzv1alpha1.ConditionTypeDegraded.String(), Status: metav1.ConditionFalse, Reason: reason},
 	}
 	return agt
 }
@@ -106,7 +107,7 @@ func TestUserCallsWakeAgent(t *testing.T) {
 	for _, call := range calls {
 		t.Run(call.name, func(t *testing.T) {
 			upstream := newReadinessUpstream(t)
-			svc, _, _ := activityService(t, upstream, sleepingAgent())
+			svc, _, _ := activityService(t, upstream, hibernatingAgent(agentzv1alpha1.ReasonAsleep))
 			router := chi.NewRouter()
 			router.HandleFunc(opencodePrefix+"/{agentName}/*", svc.handleOpenCodeProxy)
 			router.HandleFunc("/fs/file", func(w http.ResponseWriter, r *http.Request) {
@@ -128,9 +129,38 @@ func TestUserCallsWakeAgent(t *testing.T) {
 	}
 }
 
+// TestWakeAgentEndpoint wakes an Agent for whoever may use it.
+func TestWakeAgentEndpoint(t *testing.T) {
+	tests := []struct {
+		name    string
+		allowed bool
+		status  int
+	}{
+		{name: "user of the Agent", allowed: true, status: http.StatusNoContent},
+		{name: "user without access", status: http.StatusForbidden},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			svc, queries, _ := activityService(t, newReadinessUpstream(t), hibernatingAgent(agentzv1alpha1.ReasonAsleep))
+			if !tt.allowed {
+				queries.permissions = nil
+			}
+			req := httptest.NewRequestWithContext(readinessUserContext(t.Context()), http.MethodPost, "/", nil)
+			res := httptest.NewRecorder()
+			svc.WakeAgent(res, req, readinessAgentName)
+			if res.Code != tt.status {
+				t.Fatalf("status = %d, want %d: %s", res.Code, tt.status, res.Body)
+			}
+			if woken(t, svc) != tt.allowed {
+				t.Fatalf("renewed the Lease = %t, want %t", !tt.allowed, tt.allowed)
+			}
+		})
+	}
+}
+
 // TestWakeRenewsOnceAMinuteAndOnlyForward bounds Lease writes for busy users.
 func TestWakeRenewsOnceAMinuteAndOnlyForward(t *testing.T) {
-	svc, _, _ := activityService(t, newReadinessUpstream(t), sleepingAgent())
+	svc, _, _ := activityService(t, newReadinessUpstream(t), hibernatingAgent(agentzv1alpha1.ReasonAsleep))
 	clientset := svc.k8s.(*k8sfake.Clientset)
 	updates := func() int {
 		count := 0
@@ -243,7 +273,7 @@ func TestAgentActivity(t *testing.T) {
 	cases := []activityCase{
 		{
 			name:     "queued prompt",
-			agent:    sleepingAgent(),
+			agent:    hibernatingAgent(agentzv1alpha1.ReasonAsleep),
 			activity: gatewaydb.GatewayAgentActivityRow{PendingInputs: true},
 			status:   http.StatusOK,
 			inFlight: true,
@@ -359,7 +389,7 @@ func submitChatInput(t *testing.T, svc *Service, ctx context.Context, text strin
 // wake that admission lost.
 func TestPromptWakesSleepingAgent(t *testing.T) {
 	upstream := newReadinessUpstream(t)
-	svc, queries, agents := activityService(t, upstream, sleepingAgent())
+	svc, queries, agents := activityService(t, upstream, hibernatingAgent(agentzv1alpha1.ReasonAsleep))
 	ctx := readinessUserContext(t.Context())
 
 	submitChatInput(t, svc, ctx, "hello while asleep")

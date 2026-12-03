@@ -1558,7 +1558,15 @@ export const zUpdateSkillRequest = z.object({
   }),
 })
 
-export const zAgentStatus = z.enum(["UNSPECIFIED", "PROGRESSING", "DEGRADED", "DELETED", "IDLE"])
+export const zAgentStatus = z.enum([
+  "UNSPECIFIED",
+  "PROGRESSING",
+  "DEGRADED",
+  "DELETED",
+  "READY",
+  "SLEEPING",
+  "WAKING",
+])
 
 export const zAgentTools = z.object({
   tools: z.array(zAgentTool),
@@ -5277,6 +5285,11 @@ export const zDeleteAgentShareResponse = z.void()
  * Agent activity.
  */
 export const zGetAgentActivityResponse = zAgentActivity
+
+/**
+ * Agent activity renewed.
+ */
+export const zWakeAgentResponse = z.void()
 
 /**
  * Active Users and Teams with their eligible Agent capabilities.

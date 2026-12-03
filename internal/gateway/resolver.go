@@ -10,10 +10,12 @@ import (
 	"time"
 
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 	clientset "github.com/accuknox/agentz/pkg/controller/clientset/versioned"
 	informers "github.com/accuknox/agentz/pkg/controller/informers/externalversions"
@@ -434,8 +436,7 @@ func (r *resolver) resolveAgent(_ context.Context, namespace, agentName string) 
 	if err != nil {
 		return nil, err
 	}
-	if view := statusFromAgent(agt); view.Phase != agentPhaseReady {
-		status := statusFromView(view)
+	if status, _ := agentStatus(agt); status != gatewayapi.AgentStatusREADY {
 		return nil, &apiutil.APIError{
 			Status:      http.StatusConflict,
 			Code:        agentNotReadyCode,
@@ -520,62 +521,24 @@ func mcpConnectionFromInformerObject(obj any) *agentzv1alpha1.MCPConnection {
 	return nil
 }
 
-type agentPhase int
-
-const (
-	agentPhaseReady agentPhase = iota + 1
-	agentPhaseProgressing
-	agentPhaseDegraded
-	agentPhaseNotFound
-)
-
-type agentStatusView struct {
-	Name      string
-	Namespace string
-	Phase     agentPhase
-	Reason    string
-	Message   string
-}
-
-func statusFromAgent(agt *agentzv1alpha1.Agent) *agentStatusView {
-	view := &agentStatusView{
-		Name:      agt.Name,
-		Namespace: agt.Namespace,
-		Phase:     agentPhaseProgressing,
-		Reason:    "Unknown",
-		Message:   "Agent status is unknown",
+// agentStatus reports an Agent's API status and the message explaining it.
+func agentStatus(agt *agentzv1alpha1.Agent) (gatewayapi.AgentStatus, string) {
+	conditions := agt.Status.Conditions
+	if ready := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeReady.String()); ready != nil {
+		switch {
+		case ready.Status == metav1.ConditionTrue:
+			return gatewayapi.AgentStatusREADY, ready.Message
+		case ready.Reason == agentzv1alpha1.ReasonAsleep:
+			return gatewayapi.AgentStatusSLEEPING, ready.Message
+		case ready.Reason == agentzv1alpha1.ReasonWaking:
+			return gatewayapi.AgentStatusWAKING, ready.Message
+		}
 	}
-
-	cond := apimeta.FindStatusCondition(
-		agt.Status.Conditions,
-		agentzv1alpha1.ConditionTypeReady.String(),
-	)
-	if cond != nil && cond.Status == "True" {
-		view.Phase = agentPhaseReady
-		view.Reason = cond.Reason
-		view.Message = cond.Message
-		return view
+	if degraded := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeDegraded.String()); degraded != nil && degraded.Status == metav1.ConditionTrue {
+		return gatewayapi.AgentStatusDEGRADED, degraded.Message
 	}
-
-	cond = apimeta.FindStatusCondition(
-		agt.Status.Conditions,
-		agentzv1alpha1.ConditionTypeDegraded.String(),
-	)
-	if cond != nil && cond.Status == "True" {
-		view.Phase = agentPhaseDegraded
-		view.Reason = cond.Reason
-		view.Message = cond.Message
-		return view
+	if progressing := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeProgressing.String()); progressing != nil {
+		return gatewayapi.AgentStatusPROGRESSING, progressing.Message
 	}
-
-	cond = apimeta.FindStatusCondition(
-		agt.Status.Conditions,
-		agentzv1alpha1.ConditionTypeProgressing.String(),
-	)
-	if cond != nil {
-		view.Phase = agentPhaseProgressing
-		view.Reason = cond.Reason
-		view.Message = cond.Message
-	}
-	return view
+	return gatewayapi.AgentStatusPROGRESSING, "Agent status is unknown"
 }

@@ -35,11 +35,11 @@ const (
 )
 
 type readinessProxyCase struct {
-	name      string
-	path      string
-	condition agentzv1alpha1.ConditionType
-	status    int
-	want      gatewayapi.AgentStatus
+	name   string
+	path   string
+	agent  *agentzv1alpha1.Agent
+	status int
+	want   gatewayapi.AgentStatus
 }
 
 // readinessQueries stores one conversation and its queued input.
@@ -278,35 +278,103 @@ func readinessUserContext(ctx context.Context) context.Context {
 	})
 }
 
+// TestAgentStatus tells users why an Agent isn't answering.
+func TestAgentStatus(t *testing.T) {
+	conditions := func(ready metav1.ConditionStatus, reason string, progressing, degraded metav1.ConditionStatus) []metav1.Condition {
+		return []metav1.Condition{
+			{Type: agentzv1alpha1.ConditionTypeReady.String(), Status: ready, Reason: reason},
+			{Type: agentzv1alpha1.ConditionTypeProgressing.String(), Status: progressing, Reason: reason},
+			{Type: agentzv1alpha1.ConditionTypeDegraded.String(), Status: degraded, Reason: reason},
+		}
+	}
+	tests := []struct {
+		name       string
+		conditions []metav1.Condition
+		want       gatewayapi.AgentStatus
+	}{
+		{
+			name:       "ready",
+			conditions: conditions(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady, metav1.ConditionFalse, metav1.ConditionFalse),
+			want:       gatewayapi.AgentStatusREADY,
+		},
+		{
+			name:       "asleep",
+			conditions: conditions(metav1.ConditionFalse, agentzv1alpha1.ReasonAsleep, metav1.ConditionFalse, metav1.ConditionFalse),
+			want:       gatewayapi.AgentStatusSLEEPING,
+		},
+		{
+			name:       "waking",
+			conditions: conditions(metav1.ConditionFalse, agentzv1alpha1.ReasonWaking, metav1.ConditionTrue, metav1.ConditionFalse),
+			want:       gatewayapi.AgentStatusWAKING,
+		},
+		{
+			name:       "rolling out",
+			conditions: conditions(metav1.ConditionFalse, agentzv1alpha1.ReasonDeploymentNotReady, metav1.ConditionTrue, metav1.ConditionFalse),
+			want:       gatewayapi.AgentStatusPROGRESSING,
+		},
+		{
+			name:       "failed",
+			conditions: conditions(metav1.ConditionFalse, agentzv1alpha1.ReasonPackageJobFailed, metav1.ConditionFalse, metav1.ConditionTrue),
+			want:       gatewayapi.AgentStatusDEGRADED,
+		},
+		{
+			name: "never reconciled",
+			want: gatewayapi.AgentStatusPROGRESSING,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			agt := &agentzv1alpha1.Agent{Status: agentzv1alpha1.AgentStatus{Conditions: tt.conditions}}
+			if got, _ := agentStatus(agt); got != tt.want {
+				t.Fatalf("agentStatus() = %s, want %s", got, tt.want)
+			}
+		})
+	}
+}
+
 // TestOpenCodeProxyAgentNotReady keeps reads and event streams from dialing a
 // pod that is not ready, and tells the client why.
 func TestOpenCodeProxyAgentNotReady(t *testing.T) {
 	tests := []readinessProxyCase{
 		{
-			name:      "read from a starting Agent",
-			path:      "/config",
-			condition: agentzv1alpha1.ConditionTypeProgressing,
-			status:    http.StatusConflict,
-			want:      gatewayapi.PROGRESSING,
+			name:   "read from a starting Agent",
+			path:   "/config",
+			agent:  readinessAgent(agentzv1alpha1.ConditionTypeProgressing),
+			status: http.StatusConflict,
+			want:   gatewayapi.AgentStatusPROGRESSING,
 		},
 		{
-			name:      "events from a degraded Agent",
-			path:      "/event",
-			condition: agentzv1alpha1.ConditionTypeDegraded,
-			status:    http.StatusConflict,
-			want:      gatewayapi.DEGRADED,
+			name:   "events from a degraded Agent",
+			path:   "/event",
+			agent:  readinessAgent(agentzv1alpha1.ConditionTypeDegraded),
+			status: http.StatusConflict,
+			want:   gatewayapi.AgentStatusDEGRADED,
 		},
 		{
-			name:      "read from a ready Agent",
-			path:      "/config",
-			condition: agentzv1alpha1.ConditionTypeReady,
-			status:    http.StatusOK,
+			name:   "read from a sleeping Agent",
+			path:   "/config",
+			agent:  hibernatingAgent(agentzv1alpha1.ReasonAsleep),
+			status: http.StatusConflict,
+			want:   gatewayapi.AgentStatusSLEEPING,
+		},
+		{
+			name:   "events from a waking Agent",
+			path:   "/event",
+			agent:  hibernatingAgent(agentzv1alpha1.ReasonWaking),
+			status: http.StatusConflict,
+			want:   gatewayapi.AgentStatusWAKING,
+		},
+		{
+			name:   "read from a ready Agent",
+			path:   "/config",
+			agent:  readinessAgent(agentzv1alpha1.ConditionTypeReady),
+			status: http.StatusOK,
 		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			upstream := newReadinessUpstream(t)
-			svc, _ := readinessService(t, upstream, readinessAgents(t, tt.condition))
+			svc, _, _ := activityService(t, upstream, tt.agent)
 			router := chi.NewRouter()
 			router.HandleFunc(opencodePrefix+"/{agentName}/*", svc.handleOpenCodeProxy)
 			path := opencodePrefix + "/" + readinessAgentName + tt.path

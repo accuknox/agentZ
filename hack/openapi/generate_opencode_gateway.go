@@ -103,6 +103,7 @@ var baseOperationCapabilities = map[string][]string{
 		"getChatSessionPreference",
 		"importMutableSkills",
 		"getAgentActivity",
+		"wakeAgent",
 		"getAgentOwner",
 		"getWorkflow",
 		"getDashboard",
@@ -410,6 +411,14 @@ func rewriteOpenCode(doc map[string]any) (map[string]any, routeManifest, error) 
 			op["security"] = []any{map[string]any{
 				"GatewayBearer": []any{capability},
 			}}
+			responses, ok := op["responses"].(map[string]any)
+			if !ok {
+				return nil, routeManifest{}, fmt.Errorf("%s %s has no responses", method, path)
+			}
+			// The gateway refuses traffic to an Agent that isn't ready with 409 agent_not_ready.
+			if _, ok := responses["409"]; !ok {
+				responses["409"] = map[string]any{"$ref": "#/components/responses/Conflict"}
+			}
 			manifest.Routes = append(manifest.Routes, routeSpec{
 				Method:    strings.ToUpper(method),
 				Path:      gatewayPath,

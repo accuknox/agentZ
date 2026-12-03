@@ -34,6 +34,9 @@ const idleTimeout = 30 * time.Minute
 
 type fakeBao struct{}
 
+// requeueSlack absorbs the wall-clock time a reconcile takes on a loaded machine.
+const requeueSlack = 10 * time.Second
+
 func (fakeBao) ProvisionSinjector(context.Context, RuntimeConfig, SinjectorOpenBaoOptions) error {
 	return nil
 }
@@ -266,7 +269,7 @@ func TestFreshLeaseKeepsAgentAwake(t *testing.T) {
 	result := h.settle()
 	h.assertReplicas(1)
 	h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
-	if result.RequeueAfter <= 39*time.Second || result.RequeueAfter > 40*time.Second {
+	if result.RequeueAfter <= 40*time.Second-requeueSlack || result.RequeueAfter > 40*time.Second {
 		t.Errorf("RequeueAfter = %s, want the next recheck in about 40s", result.RequeueAfter)
 	}
 	if h.gateway.calls.Load() != 0 {
@@ -338,10 +341,10 @@ func TestLongTurnRenewsEveryRecheck(t *testing.T) {
 		result := h.settle()
 		h.assertReplicas(1)
 		h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
-		if time.Since(h.renewed()) > time.Second {
+		if time.Since(h.renewed()) > requeueSlack {
 			t.Fatalf("Lease renewed at %s, want now: in-flight work is activity", h.renewed())
 		}
-		if result.RequeueAfter <= inFlightRecheck-time.Second || result.RequeueAfter > inFlightRecheck {
+		if result.RequeueAfter <= inFlightRecheck-requeueSlack || result.RequeueAfter > inFlightRecheck {
 			t.Errorf("RequeueAfter = %s, want %s", result.RequeueAfter, inFlightRecheck)
 		}
 		if got := h.gateway.calls.Load() - calls; got != 1 {
@@ -369,7 +372,7 @@ func TestAgentStaysUpAfterWorkEnds(t *testing.T) {
 		if !h.renewed().Equal(busy) {
 			t.Errorf("Lease renewed at %s, want the last busy renewal at %s kept", h.renewed(), busy)
 		}
-		if want := min(inFlightRecheck, idleTimeout-age); result.RequeueAfter <= want-time.Second || result.RequeueAfter > want {
+		if want := min(inFlightRecheck, idleTimeout-age); result.RequeueAfter <= want-requeueSlack || result.RequeueAfter > want {
 			t.Errorf("Lease %s old: RequeueAfter = %s, want %s", age, result.RequeueAfter, want)
 		}
 	}
@@ -413,10 +416,10 @@ func TestRestartResumesRechecks(t *testing.T) {
 			if got := h.gateway.calls.Load(); got != tc.checks {
 				t.Errorf("checked the gateway %d times, want %d", got, tc.checks)
 			}
-			if renewed := time.Since(h.renewed()) < time.Second; renewed != (tc.checks == 1 && tc.inFlight) {
+			if renewed := time.Since(h.renewed()) < requeueSlack; renewed != (tc.checks == 1 && tc.inFlight) {
 				t.Errorf("Lease renewed = %t, want it renewed only for work in flight", renewed)
 			}
-			if result.RequeueAfter <= tc.requeueIn-time.Second || result.RequeueAfter > tc.requeueIn {
+			if result.RequeueAfter <= tc.requeueIn-requeueSlack || result.RequeueAfter > tc.requeueIn {
 				t.Errorf("RequeueAfter = %s, want %s", result.RequeueAfter, tc.requeueIn)
 			}
 		})

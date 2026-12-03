@@ -52,7 +52,12 @@ const (
 	// DefaultOrphanRetention retains terminal webhook-triggered runs for seven
 	// days before opportunistic pruning deletes them.
 	DefaultOrphanRetention = 7 * 24 * time.Hour
+	// agentNotReadyCode is the gateway's error code for traffic to an Agent
+	// that isn't ready; the refused call has already woken it.
+	agentNotReadyCode = "agent_not_ready"
 )
+
+var errAgentNotReady = errors.New("agent is not ready")
 
 //go:embed prompt.tmpl
 var promptTemplateText string
@@ -89,6 +94,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	if !run.DeletionTimestamp.IsZero() {
 		err = r.finalizeRun(ctx, run)
+		if errors.Is(err, errAgentNotReady) {
+			return ctrl.Result{RequeueAfter: runRequeueInterval}, nil
+		}
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("finalize workflow run: %w", err)
 		}
@@ -131,8 +139,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 		}
 		if deliveryErr != nil {
-			expired := run.Status.StartedAt != nil && run.Spec.TimeoutSeconds > 0 && !run.Status.Phase.Terminal()
-			if expired && time.Since(run.Status.StartedAt.Time) > time.Duration(run.Spec.TimeoutSeconds)*time.Second {
+			expired := run.Spec.TimeoutSeconds > 0 && time.Since(run.CreationTimestamp.Time) > time.Duration(run.Spec.TimeoutSeconds)*time.Second
+			if expired && !run.Status.Phase.Terminal() {
 				failErr := r.failRun(ctx, run, agentzv1alpha1.WorkflowRunReasonTimedOut, "workflow run timed out")
 				return ctrl.Result{}, errors.Join(deliveryErr, failErr)
 			}
@@ -188,20 +196,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 	}
 
-	if run.Status.StartedAt != nil && run.Spec.TimeoutSeconds > 0 {
-		deadline := run.Status.StartedAt.Add(time.Duration(run.Spec.TimeoutSeconds) * time.Second)
-		if time.Now().After(deadline) {
-			err = r.failRun(
-				ctx,
-				run,
-				agentzv1alpha1.WorkflowRunReasonTimedOut,
-				"workflow run timed out",
-			)
-			if err != nil {
-				return ctrl.Result{}, err
-			}
-			return ctrl.Result{}, nil
+	// The timeout covers waking the Agent, so a schedule's trigger deadline holds.
+	if run.Spec.TimeoutSeconds > 0 && time.Since(run.CreationTimestamp.Time) > time.Duration(run.Spec.TimeoutSeconds)*time.Second {
+		message := "workflow run timed out"
+		if run.Status.Phase == agentzv1alpha1.WorkflowRunPhasePending {
+			message = "workflow run timed out waiting for its Agent to become ready"
 		}
+		return ctrl.Result{}, r.failRun(ctx, run, agentzv1alpha1.WorkflowRunReasonTimedOut, message)
 	}
 
 	switch run.Status.Phase {
@@ -288,7 +289,17 @@ func (r *Reconciler) finalizeRun(ctx context.Context, run *agentzv1alpha1.Workfl
 		return nil
 	}
 	if run.Status.SessionID != "" {
-		err := r.abortRun(ctx, run)
+		agt := &agentzv1alpha1.Agent{}
+		err := r.Get(ctx, client.ObjectKey{Namespace: run.Namespace, Name: run.Spec.AgentName}, agt)
+		if client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("get agent %q: %w", run.Spec.AgentName, err)
+		}
+		// A deleted Agent took its sessions with it. A sleeping one is woken by
+		// the abort below, so its session is still cleaned up.
+		if apierrors.IsNotFound(err) {
+			return r.removeFinalizer(ctx, run)
+		}
+		err = r.abortRun(ctx, run)
 		if err != nil {
 			return err
 		}
@@ -312,7 +323,10 @@ func (r *Reconciler) finalizeRun(ctx context.Context, run *agentzv1alpha1.Workfl
 			}
 		}
 	}
+	return r.removeFinalizer(ctx, run)
+}
 
+func (r *Reconciler) removeFinalizer(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
 	return retry.RetryOnConflict(
 		retry.DefaultRetry,
 		func() error {
@@ -339,7 +353,7 @@ func (r *Reconciler) finalizeRun(ctx context.Context, run *agentzv1alpha1.Workfl
 
 func (r *Reconciler) reconcilePending(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (ctrl.Result, error) {
 	err := r.startRun(ctx, run)
-	if err == nil {
+	if err == nil || errors.Is(err, errAgentNotReady) {
 		return ctrl.Result{RequeueAfter: runRequeueInterval}, nil
 	}
 
@@ -511,6 +525,11 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	)
 	if err != nil {
 		return fmt.Errorf("create session: %w", err)
+	}
+	// Service routing briefly lags a just-woken Agent turning Ready, and the
+	// gateway reports that as 502. No prompt was sent, so retrying is safe.
+	if createResp.JSON409 != nil && createResp.JSON409.Code == agentNotReadyCode || createResp.StatusCode() == http.StatusBadGateway {
+		return errAgentNotReady
 	}
 	if createResp.JSON200 == nil {
 		return fmt.Errorf("create session returned status %d", createResp.StatusCode())
@@ -698,6 +717,9 @@ func (r *Reconciler) abortRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	)
 	if err != nil {
 		return fmt.Errorf("abort workflow session: %w", err)
+	}
+	if resp.JSON409 != nil && resp.JSON409.Code == agentNotReadyCode {
+		return errAgentNotReady
 	}
 	if resp.StatusCode() != http.StatusOK && resp.StatusCode() != http.StatusNotFound {
 		return fmt.Errorf("abort workflow session returned status %d", resp.StatusCode())

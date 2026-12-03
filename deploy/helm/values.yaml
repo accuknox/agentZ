@@ -360,6 +360,36 @@ manager:
     # Pre-created ClusterIssuer used for tenant sinjector CA certificates.
     tenantSinjectorClusterIssuerName: selfsigned
 
+    # tenantPods sizes every pod and container a Tenant owns besides the Agent
+    # container. Containers inside the Agent pod (filesystem, browser and init)
+    # share the Agent's pod-level resources and are capped at its memory limit.
+    tenantPods:
+      sinjector:
+        requests: {cpu: 5m, memory: 32Mi}
+        limits: {memory: 128Mi}
+      extauth:
+        requests: {cpu: 5m, memory: 32Mi}
+        limits: {memory: 128Mi}
+      proxy:
+        requests: {cpu: 5m, memory: 16Mi}
+        limits: {memory: 128Mi}
+      nixJob:
+        requests: {cpu: 100m, memory: 256Mi}
+        limits: {memory: 2Gi}
+      workflowTrigger:
+        requests: {cpu: 5m, memory: 16Mi}
+        limits: {memory: 64Mi}
+      filesystem:
+        requests: {memory: 16Mi}
+        limits: {memory: 64Mi}
+      # Chromium's /dev/shm is a 256Mi memory-backed volume charged to this limit.
+      browser:
+        requests: {memory: 128Mi}
+        limits: {memory: 1Gi}
+      init:
+        requests: {memory: 16Mi}
+        limits: {memory: 64Mi}
+
     # Cluster-admin-only policy copied to each new Tenant CR. Helm upgrades do
     # not rewrite existing Tenant quotas or existing Agent resources.
     tenantAgentQuota:

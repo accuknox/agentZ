@@ -302,6 +302,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 			Image:           agentInitImage,
 			ImagePullPolicy: corev1.PullIfNotPresent,
 			Args:            []string{"prepare-home"},
+			Resources:       *r.Config.TenantPods.Init.DeepCopy(),
 			SecurityContext: &corev1.SecurityContext{
 				AllowPrivilegeEscalation: new(false),
 				RunAsUser:                new(agentRuntimeUID),
@@ -430,6 +431,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 				// the same namespace.
 				"cp -a /nix/store/. " + nixRuntimeStageMount + "/",
 			},
+			Resources: *r.Config.TenantPods.Init.DeepCopy(),
 			SecurityContext: &corev1.SecurityContext{
 				AllowPrivilegeEscalation: new(false),
 				RunAsUser:                new(int64(0)),
@@ -451,6 +453,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 				Image:           agentInitImage,
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Args:            []string{"stage-runtime"},
+				Resources:       *r.Config.TenantPods.Init.DeepCopy(),
 				SecurityContext: &corev1.SecurityContext{
 					AllowPrivilegeEscalation: new(false),
 					RunAsUser:                new(int64(0)),
@@ -499,7 +502,10 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 	names := []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory}
 	for _, name := range names {
 		if quantity, ok := containerResources.Limits[name]; ok {
+			// Once sidecars set requests, the API server defaults a missing
+			// pod request to their sum instead of to this limit.
 			podResources.Limits[name] = quantity
+			podResources.Requests[name] = quantity
 			delete(containerResources.Limits, name)
 		}
 		if quantity, ok := containerResources.Requests[name]; ok {
@@ -589,6 +595,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 								"--addr=0.0.0.0:4097",
 								"--root=" + agentHomeDir,
 							},
+							Resources: *r.Config.TenantPods.Filesystem.DeepCopy(),
 							Ports: []corev1.ContainerPort{
 								{
 									Name:          filesystemContainerName,
@@ -623,8 +630,20 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 			},
 		},
 	}
+	pod := &deployment.Spec.Template.Spec
 	if agt.Spec.Browser.Enabled {
-		r.addBrowser(agt, &deployment.Spec.Template.Spec)
+		r.addBrowser(agt, pod)
+	}
+	if podResources != nil {
+		// Kubernetes rejects container limits above the pod limit.
+		for i := range pod.Containers {
+			limits := pod.Containers[i].Resources.Limits
+			for name, podLimit := range podResources.Limits {
+				if limit, ok := limits[name]; ok && limit.Cmp(podLimit) > 0 {
+					limits[name] = podLimit
+				}
+			}
+		}
 	}
 	return deployment
 }

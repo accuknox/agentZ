@@ -45,6 +45,7 @@ spec:
     metadata:
       annotations:
         kubectl.kubernetes.io/default-container: manager
+        checksum/resources: {{ include (print $.Template.BasePath "/resources.yaml") . | sha256sum }}
         {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
         {{- end }}
@@ -91,6 +92,7 @@ spec:
             - --enable-http2={{ .Values.config.enableHTTP2 }}
             - --workflowrun-orphan-retention={{ .Values.config.workflowRunOrphanRetention }}
             - --controller-image={{ default $image .Values.config.controllerImage }}
+            - --resources-file=/etc/agentz/resources.yaml
             - --gateway-url={{ required "manager.config.gatewayURL is required for standalone installs" $gatewayURL }}
             - --delegation-trace-port={{ .Values.config.delegationTracePort }}
             - --inference-max-buffer-size={{ .Values.config.inferenceMaxBufferSize }}
@@ -220,6 +222,9 @@ spec:
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
           volumeMounts:
+            - mountPath: /etc/agentz
+              name: resources
+              readOnly: true
             - mountPath: /var/run/secrets/agentz/gateway
               name: gateway-token
               readOnly: true
@@ -229,6 +234,9 @@ spec:
               readOnly: true
           {{- end }}
       volumes:
+        - name: resources
+          configMap:
+            name: {{ include "manager.fullname" . }}-resources
         - name: gateway-token
           projected:
             sources:

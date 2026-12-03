@@ -47,8 +47,9 @@ const WorkflowRunByScheduleIndex = "spec.scheduleRef.name"
 // Reconciler reconciles a WorkflowSchedule object.
 type Reconciler struct {
 	client.Client
-	Scheme          *runtime.Scheme
-	ControllerImage string
+	Scheme           *runtime.Scheme
+	ControllerImage  string
+	TriggerResources corev1.ResourceRequirements
 }
 
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowschedules,verbs=get;list;watch

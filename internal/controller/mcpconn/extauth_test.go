@@ -12,6 +12,7 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -357,5 +358,35 @@ func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 	err := c.Get(t.Context(), key, policy)
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("delegation tracing retained: %v", err)
+	}
+}
+
+func TestExtAuthUsesConfiguredResources(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	if err := appsv1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).Build()
+	want := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("5m"),
+			corev1.ResourceMemory: resource.MustParse("32Mi"),
+		},
+		Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
+	}
+	r := &ExtAuthRuntimeReconciler{Client: c, Resources: want}
+	scope := extAuthScope{namespace: "org-a", labels: map[string]string{"app.kubernetes.io/name": extAuthLabelName}}
+	if err := r.reconcileExtAuthDeployment(t.Context(), scope); err != nil {
+		t.Fatal(err)
+	}
+	deployment := &appsv1.Deployment{}
+	key := client.ObjectKey{Namespace: scope.namespace, Name: mcp.ExtAuthServiceName}
+	if err := c.Get(t.Context(), key, deployment); err != nil {
+		t.Fatal(err)
+	}
+	got := deployment.Spec.Template.Spec.Containers[0].Resources
+	if !equality.Semantic.DeepEqual(got, want) {
+		t.Fatalf("extauth resources = %+v, want %+v", got, want)
 	}
 }

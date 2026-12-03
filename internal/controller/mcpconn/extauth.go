@@ -86,6 +86,7 @@ type ExtAuthRuntimeReconciler struct {
 	OpenBaoK8sAuthMountPath string
 	DelegationNamespace     string
 	TraceBackend            sandboxcontroller.TraceBackend
+	Resources               corev1.ResourceRequirements
 }
 
 // The runtime controller deletes obsolete scope-reader RBAC objects explicitly
@@ -733,12 +734,6 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthDeployment(ctx context.Contex
 		},
 	}
 
-	replicas := int32(1)
-	grace := int64(5)
-	readOnly := true
-	runAsNonRoot := true
-	allowPrivilegeEscalation := false
-	automountServiceAccountToken := true
 	args := []string{
 		"extauth",
 		"serve",
@@ -769,7 +764,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthDeployment(ctx context.Contex
 			deployment.Labels = maps.Clone(labels)
 			deployment.OwnerReferences = ownerRefs
 			deployment.Spec = appsv1.DeploymentSpec{
-				Replicas: &replicas,
+				Replicas: new(int32(1)),
 				Selector: &metav1.LabelSelector{
 					MatchLabels: maps.Clone(labels),
 				},
@@ -779,10 +774,10 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthDeployment(ctx context.Contex
 					},
 					Spec: corev1.PodSpec{
 						ServiceAccountName:            mcp.ExtAuthServiceName,
-						AutomountServiceAccountToken:  &automountServiceAccountToken,
-						TerminationGracePeriodSeconds: &grace,
+						AutomountServiceAccountToken:  new(true),
+						TerminationGracePeriodSeconds: new(int64(5)),
 						SecurityContext: &corev1.PodSecurityContext{
-							RunAsNonRoot: &runAsNonRoot,
+							RunAsNonRoot: new(true),
 							SeccompProfile: &corev1.SeccompProfile{
 								Type: corev1.SeccompProfileTypeRuntimeDefault,
 							},
@@ -792,6 +787,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthDeployment(ctx context.Contex
 							Image:           r.ControllerImage,
 							ImagePullPolicy: corev1.PullIfNotPresent,
 							Args:            args,
+							Resources:       *r.Resources.DeepCopy(),
 							Ports: []corev1.ContainerPort{
 								{
 									Name:          "grpc",
@@ -805,9 +801,9 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthDeployment(ctx context.Contex
 								},
 							},
 							SecurityContext: &corev1.SecurityContext{
-								AllowPrivilegeEscalation: &allowPrivilegeEscalation,
-								ReadOnlyRootFilesystem:   &readOnly,
-								RunAsNonRoot:             &runAsNonRoot,
+								AllowPrivilegeEscalation: new(false),
+								ReadOnlyRootFilesystem:   new(true),
+								RunAsNonRoot:             new(true),
 								Capabilities: &corev1.Capabilities{
 									Drop: []corev1.Capability{"ALL"},
 								},

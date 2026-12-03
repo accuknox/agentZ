@@ -434,8 +434,6 @@ func kubeAPIServerEgressRule() ciliumapi.EgressRule {
 
 func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent) *appsv1.Deployment {
 	labels := sinjectorLabels(agt)
-	podLabels := make(map[string]string, len(labels))
-	maps.Copy(podLabels, labels)
 	baoName := openBaoSinjectorName(agt)
 
 	args := []string{
@@ -465,7 +463,7 @@ func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent) *appsv1
 			},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
-					Labels:      podLabels,
+					Labels:      maps.Clone(labels),
 					Annotations: agt.Annotations,
 				},
 				Spec: corev1.PodSpec{
@@ -495,6 +493,7 @@ func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent) *appsv1
 						Image:           r.Config.ControllerImage,
 						ImagePullPolicy: agt.Spec.ImagePullPolicy,
 						Args:            args,
+						Resources:       *r.Config.TenantPods.Sinjector.DeepCopy(),
 						Ports: []corev1.ContainerPort{{
 							Name:          "http",
 							ContainerPort: 4096,

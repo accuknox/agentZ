@@ -174,6 +174,7 @@ run-manager:
 		--workflowrun-orphan-retention=168h \
 		--delegation-namespace="$(DELEGATION_NAMESPACE)" \
 		--controller-image=$(IMAGE) \
+		--resources-file=deploy/kustomize/manager/resources.yaml \
 		--agent-image=$(AGENT_IMAGE) \
 		--browser-image="$(BROWSER_IMAGE)" \
 		--browser-seccomp-profile="$(BROWSER_SECCOMP_PROFILE)" \

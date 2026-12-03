@@ -1,0 +1,46 @@
+tenantPods:
+  sinjector:
+    requests:
+      cpu: 5m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+  extauth:
+    requests:
+      cpu: 5m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+  proxy:
+    requests:
+      cpu: 5m
+      memory: 16Mi
+    limits:
+      memory: 128Mi
+  nixJob:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 2Gi
+  workflowTrigger:
+    requests:
+      cpu: 5m
+      memory: 16Mi
+    limits:
+      memory: 64Mi
+  filesystem:
+    requests:
+      memory: 16Mi
+    limits:
+      memory: 64Mi
+  browser:
+    requests:
+      memory: 128Mi
+    limits:
+      memory: 1Gi
+  init:
+    requests:
+      memory: 16Mi
+    limits:
+      memory: 64Mi

@@ -146,6 +146,7 @@
         "sinjectorCAKeyPath": { "type": "string", "minLength": 1 },
         "agentCABundlePath": { "type": "string", "minLength": 1 },
         "tenantSinjectorClusterIssuerName": { "type": "string", "minLength": 1 },
+        "tenantPods": { "type": "object" },
         "tenantAgentQuota": {
           "type": "object",
           "additionalProperties": false,

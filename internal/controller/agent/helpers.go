@@ -29,6 +29,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/skill"
 	"github.com/accuknox/agentz/internal/tool"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -117,6 +118,7 @@ type RuntimeConfig struct {
 	SinjectorOpenBaoK8sAuthTokenPath string
 	GatewayTokenAudience             string
 	SkillStore                       skill.Config
+	TenantPods                       resources.TenantPods
 }
 
 func selectorLabels(agt *agentzv1alpha1.Agent) map[string]string {

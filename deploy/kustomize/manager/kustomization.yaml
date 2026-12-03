@@ -6,3 +6,7 @@ images:
 - name: controller
   newName: example.com/agentz
   newTag: v0.0.1
+configMapGenerator:
+- name: resources
+  files:
+  - resources.yaml

@@ -72,6 +72,7 @@ import (
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/openbao"
+	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/sandboxutil"
 	skillpkg "github.com/accuknox/agentz/internal/skill"
 	agentwebhook "github.com/accuknox/agentz/internal/webhook/v1alpha1/agent"
@@ -104,6 +105,7 @@ var (
 	browserSeccompProfile                            string
 	controllerImage                                  string
 	gatewayURL                                       string
+	resourcesFile                                    string
 
 	inferenceMaxBufferSize                        string
 	agentgatewayTraceMode                         string
@@ -357,6 +359,12 @@ var managerCmd = &cli.Command{
 			Config: cli.StringConfig{
 				TrimSpace: true,
 			},
+		},
+		&cli.StringFlag{
+			Name:        "resources-file",
+			Usage:       "Path to resources.yaml sizing Tenant pods",
+			Required:    true,
+			Destination: &resourcesFile,
 		},
 		&cli.StringFlag{
 			Name:        "gateway-url",
@@ -844,6 +852,11 @@ var managerCmd = &cli.Command{
 	Action: func(ctx context.Context, _ *cli.Command) error {
 		setupLog := slog.Default().With("logger", "setup")
 
+		resourcesConfig, err := resources.Load(resourcesFile)
+		if err != nil {
+			return err
+		}
+
 		bufferSize, err := resource.ParseQuantity(inferenceMaxBufferSize)
 		if err != nil {
 			return fmt.Errorf("invalid inference-max-buffer-size: %w", err)
@@ -1261,6 +1274,7 @@ var managerCmd = &cli.Command{
 			SinjectorCACertPath:              sinjectorCACertPath,
 			SinjectorCAKeyPath:               sinjectorCAKeyPath,
 			AgentCABundlePath:                agentCABundlePath,
+			TenantPods:                       resourcesConfig.TenantPods,
 		}
 
 		baoAddr := strings.TrimSpace(managerOpenBaoAddr)
@@ -1482,9 +1496,10 @@ var managerCmd = &cli.Command{
 		}
 
 		workflowScheduleReconciler := &workflowschedulecontroller.Reconciler{
-			Client:          mgr.GetClient(),
-			Scheme:          mgr.GetScheme(),
-			ControllerImage: controllerImage,
+			Client:           mgr.GetClient(),
+			Scheme:           mgr.GetScheme(),
+			ControllerImage:  controllerImage,
+			TriggerResources: resourcesConfig.TenantPods.WorkflowTrigger,
 		}
 		if err := workflowScheduleReconciler.SetupWithManager(mgr); err != nil {
 			setupLog.ErrorContext(ctx,
@@ -1543,6 +1558,7 @@ var managerCmd = &cli.Command{
 			OpenBaoSecretMountPath:  openBaoSecretMountPath,
 			OpenBaoK8sAuthMountPath: openBaoK8sAuthMountPath,
 			DelegationNamespace:     delegationNamespace,
+			Resources:               resourcesConfig.TenantPods.ExtAuth,
 		}
 		if err := extAuthRuntimeReconciler.SetupWithManager(mgr); err != nil {
 			setupLog.ErrorContext(ctx,

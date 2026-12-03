@@ -269,6 +269,7 @@ func (r *Reconciler) reconcileCronJob(ctx context.Context, schedule *agentzv1alp
 				}},
 				Image:           r.ControllerImage,
 				ImagePullPolicy: corev1.PullIfNotPresent,
+				Resources:       *r.TriggerResources.DeepCopy(),
 				Args: []string{
 					"workflow",
 					"run-schedule",

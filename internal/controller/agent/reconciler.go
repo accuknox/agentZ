@@ -313,7 +313,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 type sandboxConfig struct {
 	WorkspaceType agentzv1alpha1.WorkspaceType
-	Packages      []string
 	// Environment is the Sandbox's environment image, set only while its
 	// EnvironmentReady condition is true.
 	Environment             string
@@ -345,7 +344,6 @@ type mcpToolConfig struct {
 
 func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Agent) (sandboxConfig, error) {
 	cfg := sandboxConfig{
-		Packages:                []string{},
 		AllowedHosts:            []string{},
 		Providers:               map[string]*opencodeProviderFile{},
 		OpenAICodexProviderIDs:  []string{},
@@ -665,16 +663,6 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 		seenSkills[key] = struct{}{}
 		skillKeys = append(skillKeys, key)
 	}
-	packages := make([]string, 0, len(sandbox.Spec.Packages))
-	for _, pkg := range sandbox.Spec.Packages {
-		pkg = strings.TrimSpace(pkg)
-		if pkg == "" {
-			continue
-		}
-		packages = append(packages, pkg)
-	}
-	slices.Sort(packages)
-	packages = slices.Compact(packages)
 	allowedHosts := make([]string, len(sandbox.Spec.AllowedHosts))
 	copy(allowedHosts, sandbox.Spec.AllowedHosts)
 	mcpConsentPermissionIDs := make([]string, 0, len(sandbox.Spec.MCPConnectionRefs))
@@ -710,7 +698,6 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 	if err != nil {
 		return sandboxConfig{}, err
 	}
-	cfg.Packages = packages
 	cfg.EnvironmentReady = apimeta.FindStatusCondition(sandbox.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
 	if cfg.EnvironmentReady != nil && cfg.EnvironmentReady.Status == metav1.ConditionTrue {
 		cfg.Environment = sandbox.Status.Environment.Image

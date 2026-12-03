@@ -18,41 +18,30 @@ let
   kept = probe.right;
   broken = probe.wrong;
 
-  # Language packages such as python3Packages.requests only work inside
-  # their interpreter's withPackages environment.
+  # nixpkgs names language package sets <interpreter>Packages, and their
+  # modules, such as python3Packages.requests, only work inside
+  # pkgs.<interpreter>.withPackages.
   interpreterOf = name:
     let
-      pkg = getPkg name;
       path = attrPath name;
-      interpreters = lib.filter
-        (v: v.success && lib.isAttrs v.value && v.value ? withPackages && v.value ? pkgs)
-        (map builtins.tryEval (lib.attrValues pkg));
-      provides = interpreter: module:
-        let found = builtins.tryEval (lib.attrByPath module null interpreter.pkgs);
-        in found.success && lib.isDerivation found.value && found.value.outPath == pkg.outPath;
-      matches = lib.concatMap
-        (n:
-          let module = lib.drop n path;
-          in map (i: { interpreter = i.value; inherit module; })
-            (lib.filter (i: provides i.value module) interpreters))
-        (lib.reverseList (lib.range 1 (lib.length path - 1)));
+      interpreter = lib.removeSuffix "Packages" (lib.head path);
     in
-    lib.findFirst (_: true) null matches;
+    if lib.length path > 1 && lib.hasSuffix "Packages" (lib.head path) && pkgs ? ${interpreter} && pkgs.${interpreter} ? withPackages
+    then { inherit interpreter; module = lib.tail path; }
+    else null;
 
-  specs = map (name: { inherit name; pkg = getPkg name; use = interpreterOf name; }) kept;
-  outPath = drv: builtins.unsafeDiscardStringContext drv.outPath;
-  composed = lib.groupBy (spec: outPath spec.use.interpreter) (lib.filter (spec: spec.use != null) specs);
+  specs = map (name: { inherit name; use = interpreterOf name; }) kept;
+  composed = lib.groupBy (spec: spec.use.interpreter) (lib.filter (spec: spec.use != null) specs);
   entries =
     lib.mapAttrsToList
-      (_: group: {
-        inherit (lib.head group) name;
+      (interpreter: group: {
+        name = interpreter;
         rank = 0;
-        pkg = (lib.head group).use.interpreter.withPackages
-          (ps: map (spec: lib.getAttrFromPath spec.use.module ps) group);
+        pkg = pkgs.${interpreter}.withPackages (ps: map (spec: lib.getAttrFromPath spec.use.module ps) group);
       })
       composed
-    ++ map (spec: { inherit (spec) name pkg; rank = 1; })
-      (lib.filter (spec: spec.use == null && !(composed ? ${outPath spec.pkg})) specs);
+    ++ map (spec: { inherit (spec) name; pkg = getPkg spec.name; rank = 1; })
+      (lib.filter (spec: spec.use == null && !(composed ? ${spec.name})) specs);
 
   # buildEnv resolves collisions only between unequal priorities. Keep the
   # nixpkgs priority, prefer a composed interpreter on a tie, then the name, so

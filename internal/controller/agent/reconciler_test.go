@@ -59,7 +59,6 @@ func newEnvironmentTest(t *testing.T, sandboxStatus agentzv1alpha1.SandboxStatus
 	}
 	sandbox := &agentzv1alpha1.Sandbox{
 		ObjectMeta: metav1.ObjectMeta{Name: "python", Namespace: testNamespace},
-		Spec:       agentzv1alpha1.SandboxSpec{Packages: []string{"python3"}},
 		Status:     sandboxStatus,
 	}
 	c := fake.NewClientBuilder().
@@ -155,17 +154,11 @@ func agentDeployment(t *testing.T, c client.Client) *appsv1.Deployment {
 	return deployment
 }
 
-func setSandboxStatus(t *testing.T, c client.Client, status agentzv1alpha1.SandboxStatus, packages ...string) {
+func setSandboxStatus(t *testing.T, c client.Client, status agentzv1alpha1.SandboxStatus) {
 	t.Helper()
 	sandbox := &agentzv1alpha1.Sandbox{}
 	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "python"}, sandbox); err != nil {
 		t.Fatal(err)
-	}
-	if packages != nil {
-		sandbox.Spec.Packages = packages
-		if err := c.Update(t.Context(), sandbox); err != nil {
-			t.Fatal(err)
-		}
 	}
 	sandbox.Status = status
 	if err := c.Status().Update(t.Context(), sandbox); err != nil {
@@ -254,13 +247,13 @@ func TestAgentKeepsEnvironmentWhileBuildingOrFailed(t *testing.T) {
 	r, c := newEnvironmentTest(t, environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.", testEnvironment))
 	running := startAgent(t, r, c)
 
-	setSandboxStatus(t, c, environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilding, "The environment build is queued or running.", ""), "python3", "ripgrep")
+	setSandboxStatus(t, c, environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilding, "The environment build is queued or running.", ""))
 	reconcileAgent(t, r)
 	if got := agentDeployment(t, c); !apiequality.Semantic.DeepEqual(got.Spec, running.Spec) {
 		t.Fatal("a building environment changed the running Deployment")
 	}
 
-	setSandboxStatus(t, c, environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuildFailed, "unknown nix packages: nope", ""), "python3", "nope")
+	setSandboxStatus(t, c, environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuildFailed, "unknown nix packages: nope", ""))
 	reconcileAgent(t, r)
 	if got := agentDeployment(t, c); !apiequality.Semantic.DeepEqual(got.Spec, running.Spec) {
 		t.Fatal("a failed environment build changed the running Deployment")
@@ -318,7 +311,7 @@ func TestAgentRollsOnceOntoNewEnvironment(t *testing.T) {
 	r, c := newEnvironmentTest(t, environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.", testEnvironment))
 	running := startAgent(t, r, c)
 
-	setSandboxStatus(t, c, environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.", otherEnvironment), "python3", "ripgrep")
+	setSandboxStatus(t, c, environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.", otherEnvironment))
 	reconcileAgent(t, r)
 	rolled := agentDeployment(t, c)
 	if got := mountedEnvironment(t, rolled); got != otherEnvironment {

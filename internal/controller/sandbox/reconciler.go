@@ -47,8 +47,11 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -169,13 +172,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.cleanupSandboxRuntime(ctx, sandbox); err != nil {
 			return ctrl.Result{}, err
 		}
-		if err := r.reconcileGateway(ctx, sandbox.Namespace); err != nil {
-			return ctrl.Result{}, err
-		}
-	} else {
-		if err := r.reconcileGateway(ctx, sandbox.Namespace); err != nil {
-			return ctrl.Result{}, err
-		}
+	}
+	if err := r.reconcileGateway(ctx, sandbox.Namespace); err != nil {
+		return ctrl.Result{}, err
+	}
+	if len(conns) > 0 {
 		if err := r.reconcileBackend(ctx, sandbox, conns); err != nil {
 			return ctrl.Result{}, err
 		}
@@ -325,8 +326,33 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			handler.EnqueueRequestsFromMapFunc(r.sandboxesForInferencePolicy),
 		).
 		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForEnvironmentBuild)).
+		// A newly Ready architecture needs a build for every environment.
+		WatchesRawSource(source.Kind(
+			mgr.GetCache(),
+			&corev1.Node{},
+			handler.TypedEnqueueRequestsFromMapFunc(r.allSandboxes),
+			predicate.TypedFuncs[*corev1.Node]{
+				UpdateFunc: func(e event.TypedUpdateEvent[*corev1.Node]) bool {
+					return environment.ReadyArch(e.ObjectOld) != environment.ReadyArch(e.ObjectNew)
+				},
+				DeleteFunc: func(event.TypedDeleteEvent[*corev1.Node]) bool { return false },
+			},
+		)).
 		Named("sandbox").
 		Complete(r)
+}
+
+func (r *Reconciler) allSandboxes(ctx context.Context, _ *corev1.Node) []reconcile.Request {
+	sandboxes := &agentzv1alpha1.SandboxList{}
+	if err := r.List(ctx, sandboxes); err != nil {
+		slog.ErrorContext(ctx, "list sandboxes for node change", slog.Any("err", err))
+		return nil
+	}
+	requests := make([]reconcile.Request, len(sandboxes.Items))
+	for i := range sandboxes.Items {
+		requests[i] = reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&sandboxes.Items[i])}
+	}
+	return requests
 }
 
 func (r *Reconciler) sandboxesForEnvironmentBuild(ctx context.Context, obj client.Object) []reconcile.Request {

@@ -190,12 +190,8 @@ func (e *Environments) resolve(ctx context.Context, hash string, build func(name
 		return env, fmt.Errorf("list nodes: %w", err)
 	}
 	var arches []string
-	for _, node := range nodes.Items {
-		arch := node.Labels[corev1.LabelArchStable]
-		ready := slices.ContainsFunc(node.Status.Conditions, func(c corev1.NodeCondition) bool {
-			return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
-		})
-		if arch != "" && ready {
+	for i := range nodes.Items {
+		if arch := ReadyArch(&nodes.Items[i]); arch != "" {
 			arches = append(arches, arch)
 		}
 	}
@@ -282,6 +278,18 @@ func (e *Environments) registryOptions(ctx context.Context) ([]remote.Option, er
 		options = append(options, remote.WithAuth(e.ecr))
 	}
 	return options, nil
+}
+
+// ReadyArch returns the architecture of node when it is Ready, otherwise "".
+// Environments are built for every architecture with a Ready node.
+func ReadyArch(node *corev1.Node) string {
+	ready := slices.ContainsFunc(node.Status.Conditions, func(c corev1.NodeCondition) bool {
+		return c.Type == corev1.NodeReady && c.Status == corev1.ConditionTrue
+	})
+	if !ready {
+		return ""
+	}
+	return node.Labels[corev1.LabelArchStable]
 }
 
 func notFound(err error) bool {

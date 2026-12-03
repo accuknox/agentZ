@@ -709,10 +709,6 @@ func (e *environmentTest) finish(name string, condition batchv1.JobConditionType
 	}
 }
 
-func environmentReady(sandbox *agentzv1alpha1.Sandbox) *metav1.Condition {
-	return apimeta.FindStatusCondition(sandbox.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
-}
-
 // running lists the started, unfinished build Jobs.
 func running(jobs []batchv1.Job) []string {
 	var names []string
@@ -759,7 +755,7 @@ func TestEnvironmentReadyFromExistingTag(t *testing.T) {
 	if want := e.repo.Digest(digest.String()).String(); sandbox.Status.Environment.Image != want {
 		t.Fatalf("environment image = %q, want %q", sandbox.Status.Environment.Image, want)
 	}
-	if ready := environmentReady(sandbox); ready == nil || ready.Status != metav1.ConditionTrue {
+	if ready := apimeta.FindStatusCondition(sandbox.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady); ready == nil || ready.Status != metav1.ConditionTrue {
 		t.Fatalf("EnvironmentReady = %v, want True", ready)
 	}
 	if jobs := e.jobs(); len(jobs) != 0 {
@@ -779,7 +775,7 @@ func TestEnvironmentBuildsPerArchitecture(t *testing.T) {
 	if len(hash) != 32 {
 		t.Fatalf("environment hash = %q, want 32 hex characters", hash)
 	}
-	if ready := environmentReady(sandbox); ready == nil || ready.Status != metav1.ConditionFalse ||
+	if ready := apimeta.FindStatusCondition(sandbox.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady); ready == nil || ready.Status != metav1.ConditionFalse ||
 		ready.Reason != agentzv1alpha1.SandboxReasonEnvironmentBuilding {
 		t.Fatalf("EnvironmentReady = %v, want False/Building", ready)
 	}
@@ -847,8 +843,59 @@ func TestEnvironmentBuildsPerArchitecture(t *testing.T) {
 	if want := e.repo.Digest(digest.String()).String(); sandbox.Status.Environment.Image != want {
 		t.Fatalf("environment image = %q, want %q", sandbox.Status.Environment.Image, want)
 	}
-	if ready := environmentReady(sandbox); ready == nil || ready.Status != metav1.ConditionTrue {
+	if ready := apimeta.FindStatusCondition(sandbox.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady); ready == nil || ready.Status != metav1.ConditionTrue {
 		t.Fatalf("EnvironmentReady = %v, want True", ready)
+	}
+}
+
+// TestEnvironmentBuildsNewArchitecture builds a ready environment for an
+// architecture whose first node becomes Ready and republishes the index.
+func TestEnvironmentBuildsNewArchitecture(t *testing.T) {
+	t.Parallel()
+	e := newEnvironmentTest(t)
+
+	sandbox := e.sandbox("tenant", "ripgrep")
+	hash := sandbox.Status.Environment.Hash
+	e.finish("env-"+hash+"-amd64", batchv1.JobComplete)
+	e.finish("env-"+hash+"-arm64", batchv1.JobComplete)
+	sandbox = e.reconcile(sandbox)
+	before := sandbox.Status.Environment.Image
+	if before == "" {
+		t.Fatal("environment image is empty after every architecture is built")
+	}
+
+	node := &corev1.Node{}
+	if err := e.client.Get(context.Background(), client.ObjectKey{Name: "node-s390x"}, node); err != nil {
+		t.Fatalf("get Node: %v", err)
+	}
+	node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
+	if err := e.client.Status().Update(context.Background(), node); err != nil {
+		t.Fatalf("update Node status: %v", err)
+	}
+
+	sandbox = e.reconcile(sandbox)
+	if *e.job("env-" + hash + "-s390x").Spec.Suspend {
+		t.Fatal("s390x build is queued, want running")
+	}
+	if sandbox.Status.Environment.Image != "" {
+		t.Fatalf("environment image = %q while the s390x build runs", sandbox.Status.Environment.Image)
+	}
+
+	e.finish("env-"+hash+"-s390x", batchv1.JobComplete)
+	sandbox = e.reconcile(sandbox)
+	index, err := remote.Index(e.repo.Tag("env-" + hash))
+	if err != nil {
+		t.Fatalf("get index: %v", err)
+	}
+	manifest, err := index.IndexManifest()
+	if err != nil {
+		t.Fatalf("read index: %v", err)
+	}
+	if len(manifest.Manifests) != 3 {
+		t.Fatalf("index manifests = %d, want 3", len(manifest.Manifests))
+	}
+	if after := sandbox.Status.Environment.Image; after == "" || after == before {
+		t.Fatalf("environment image = %q, want a new index digest other than %q", after, before)
 	}
 }
 
@@ -926,7 +973,7 @@ func TestEnvironmentBuildFailure(t *testing.T) {
 
 	sandbox = e.reconcile(sandbox)
 
-	ready := environmentReady(sandbox)
+	ready := apimeta.FindStatusCondition(sandbox.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
 	if ready == nil || ready.Status != metav1.ConditionFalse ||
 		ready.Reason != agentzv1alpha1.SandboxReasonEnvironmentBuildFailed || ready.Message != message {
 		t.Fatalf("EnvironmentReady = %v, want False/BuildFailed with %q", ready, message)

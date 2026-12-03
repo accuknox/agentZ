@@ -248,26 +248,29 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 			Namespace: agt.Namespace,
 			Labels:    labels,
 		},
-		Spec: wfv1.WorkflowSpec{ImagePullSecrets: r.Config.ImagePullSecrets, Templates: []wfv1.Template{
-			step(agentzv1alpha1.StepKindScript, scriptInputs, volumes, wfv1.ScriptTemplate{
-				Source: param(agentzv1alpha1.StepParamSource),
-				Container: corev1.Container{
-					Command:      timed(param(agentzv1alpha1.StepParamInterpreter)),
-					Env:          append(r.egressEnv(agt, envCfg.WorkspaceType), stepEnv...),
-					VolumeMounts: mounts,
-				},
-			}),
-			// Argo writes the prompt to a file and passes its path last.
-			step(agentzv1alpha1.StepKindSubagent, subagentInputs, subagentVolumes, wfv1.ScriptTemplate{
-				Source: param(agentzv1alpha1.StepParamPrompt),
-				Container: corev1.Container{
-					Command: timed(stepRunner, "subagent", "--model="+param(agentzv1alpha1.StepParamModel)),
-					Env: slices.Concat(r.runtimeEnv(agt, envCfg), stepEnv, []corev1.EnvVar{
-						{Name: "OPENCODE_CONFIG", Value: opencodeConfigDir + "/" + opencodeConfigKey},
-					}),
-					VolumeMounts: subagentMounts,
-				},
-			}),
-		}},
+		Spec: wfv1.WorkflowSpec{
+			ImagePullSecrets: r.Config.ImagePullSecrets,
+			Templates: []wfv1.Template{
+				step(agentzv1alpha1.StepKindScript, scriptInputs, volumes, wfv1.ScriptTemplate{
+					Source: param(agentzv1alpha1.StepParamSource),
+					Container: corev1.Container{
+						Command:      timed(param(agentzv1alpha1.StepParamInterpreter)),
+						Env:          append(r.egressEnv(agt, envCfg.WorkspaceType), stepEnv...),
+						VolumeMounts: mounts,
+					},
+				}),
+				// Argo writes the prompt to a file and passes its path last.
+				step(agentzv1alpha1.StepKindSubagent, subagentInputs, subagentVolumes, wfv1.ScriptTemplate{
+					Source: param(agentzv1alpha1.StepParamPrompt),
+					Container: corev1.Container{
+						Command: timed(stepRunner, "subagent", "--model="+param(agentzv1alpha1.StepParamModel)),
+						Env: slices.Concat(r.runtimeEnv(agt, envCfg), stepEnv, []corev1.EnvVar{
+							{Name: "OPENCODE_CONFIG", Value: opencodeConfigDir + "/" + opencodeConfigKey},
+						}),
+						VolumeMounts: subagentMounts,
+					},
+				}),
+			},
+		},
 	}
 }

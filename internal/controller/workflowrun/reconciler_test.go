@@ -249,7 +249,7 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 		&agentzv1alpha1.Sandbox{
 			ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: testNamespace, Generation: 1},
 			Status: agentzv1alpha1.SandboxStatus{
-				Environment: agentzv1alpha1.SandboxEnvironment{Hash: "built", Image: testImage("built")},
+				Environment: agentzv1alpha1.SandboxEnvironment{Hash: "built", Image: "registry.test/env-built"},
 				Conditions: []metav1.Condition{{
 					Type:               agentzv1alpha1.SandboxConditionEnvironmentReady,
 					Status:             metav1.ConditionTrue,

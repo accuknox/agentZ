@@ -41,8 +41,7 @@ func TestStepTemplates(t *testing.T) {
 	pullSecrets := []corev1.LocalObjectReference{{Name: agentzv1alpha1.WorkspaceRegistryPullSecretName}}
 	r := &Reconciler{Client: c, Scheme: scheme, Config: RuntimeConfig{ImagePullSecrets: pullSecrets}}
 	envCfg := sandboxConfig{
-		Model:    "pool/fast",
-		Packages: []string{"python3"},
+		Model: "pool/fast",
 		Providers: map[string]*opencodeProviderFile{
 			"pool":   {Models: map[string]opencodeModelFile{"fast": {}, "deep": {}}},
 			"openai": {Models: map[string]opencodeModelFile{"gpt": {}}},

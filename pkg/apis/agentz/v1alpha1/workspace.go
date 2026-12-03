@@ -60,8 +60,8 @@ const (
 	WorkspaceIDAnnotation = "agentz.accuknox.com/workspace-id"
 	// WorkspaceIsolationPolicyName is the baseline Cilium policy for a Workspace.
 	WorkspaceIsolationPolicyName = "workspace-isolation"
-	// WorkspacePackagePolicyName is the restricted package-job Cilium policy.
-	WorkspacePackagePolicyName = "workspace-package-jobs"
+	// WorkspaceSkillsPolicyName is the restricted skills-Job Cilium policy.
+	WorkspaceSkillsPolicyName = "workspace-skills-jobs"
 	// WorkspaceRegistryPullSecretName is the Workspace's copy of the
 	// environment registry pull Secret.
 	WorkspaceRegistryPullSecretName = "agentz-registry-pull"

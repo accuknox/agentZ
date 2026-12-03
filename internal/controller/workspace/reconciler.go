@@ -628,7 +628,7 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 		isolation,
 		{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      agentzv1alpha1.WorkspacePackagePolicyName,
+				Name:      agentzv1alpha1.WorkspaceSkillsPolicyName,
 				Namespace: workspace.Name,
 			},
 			Spec: skillsRule,

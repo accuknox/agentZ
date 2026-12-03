@@ -25,10 +25,6 @@ import (
 
 const buildNamespace = "agentz-system"
 
-func testImage(hash string) string {
-	return "registry.test/environments@sha256:" + strings.Repeat(hash[:1], 64)
-}
-
 // sandboxReports makes the Sandbox report on its current spec, as its
 // controller does after reconciling it: the environment for hash, built
 // unless reason says otherwise.
@@ -38,7 +34,7 @@ func (h *harness) sandboxReports(hash, reason, message string) {
 	sandbox.Status.Environment = agentzv1alpha1.SandboxEnvironment{Hash: hash}
 	status := metav1.ConditionFalse
 	if reason == agentzv1alpha1.SandboxReasonEnvironmentBuilt {
-		sandbox.Status.Environment.Image = testImage(hash)
+		sandbox.Status.Environment.Image = "registry.test/env-" + hash
 		status = metav1.ConditionTrue
 	}
 	apimeta.SetStatusCondition(&sandbox.Status.Conditions, metav1.Condition{
@@ -119,7 +115,7 @@ func TestRunPinsBuiltEnvironment(t *testing.T) {
 
 	run := h.start()
 
-	want := agentzv1alpha1.SandboxEnvironment{Hash: "built", Image: testImage("built")}
+	want := agentzv1alpha1.SandboxEnvironment{Hash: "built", Image: "registry.test/env-built"}
 	if run.Status.Environment != want {
 		t.Fatalf("environment = %+v, want %+v", run.Status.Environment, want)
 	}
@@ -144,7 +140,7 @@ func TestRunWaitsForEnvironment(t *testing.T) {
 	h.sandboxReports("next", agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.")
 	run = h.mustReconcile()
 
-	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || run.Status.Environment.Image != testImage("next") {
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || run.Status.Environment.Image != "registry.test/env-next" {
 		t.Fatalf("phase = %q on %+v, want Running on the built environment", run.Status.Phase, run.Status.Environment)
 	}
 }
@@ -164,7 +160,7 @@ func TestRunWaitsForSandboxToSeeEdit(t *testing.T) {
 	h.sandboxReports("edited", agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.")
 	run = h.mustReconcile()
 
-	want := agentzv1alpha1.SandboxEnvironment{Hash: "edited", Image: testImage("edited")}
+	want := agentzv1alpha1.SandboxEnvironment{Hash: "edited", Image: "registry.test/env-edited"}
 	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || run.Status.Environment != want {
 		t.Fatalf("phase = %q on %+v, want Running on %+v", run.Status.Phase, run.Status.Environment, want)
 	}
@@ -198,12 +194,12 @@ func TestSandboxEditKeepsPin(t *testing.T) {
 	h.sandboxReports("edited", agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.")
 	run := h.mustReconcile()
 
-	want := agentzv1alpha1.SandboxEnvironment{Hash: "built", Image: testImage("built")}
+	want := agentzv1alpha1.SandboxEnvironment{Hash: "built", Image: "registry.test/env-built"}
 	if run.Status.Environment != want {
 		t.Fatalf("environment = %+v after the edit, want %+v", run.Status.Environment, want)
 	}
 	for _, retryOf := range []string{"", "steps-first.a"} {
-		if got := compileWith(t, run, retryOf, testImage("edited")); got != want.Image {
+		if got := compileWith(t, run, retryOf, "registry.test/env-edited"); got != want.Image {
 			t.Fatalf("batch retrying %q runs on %q, want the pinned %q", retryOf, got, want.Image)
 		}
 	}

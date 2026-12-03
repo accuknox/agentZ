@@ -68,6 +68,12 @@ var gatewayServeCmd = &cli.Command{
 			Sources: cli.EnvVars("CODING_GITHUB_ENCRYPTION_KEY"),
 		},
 		&cli.StringFlag{
+			Name:     "api-key-pepper",
+			Usage:    "Server-side pepper for API key hashing, shared with the web app",
+			Required: true,
+			Sources:  cli.EnvVars("AGENTZ_API_KEY_PEPPER"),
+		},
+		&cli.StringFlag{
 			Name:  "addr",
 			Usage: "Listen address",
 			Value: gateway.DefaultListenAddr,
@@ -225,6 +231,7 @@ var gatewayServeCmd = &cli.Command{
 				CodingGitHubClientID:           c.String("coding-github-client-id"),
 				CodingGitHubClientSecret:       c.String("coding-github-client-secret"),
 				CodingGitHubEncryptionKey:      c.String("coding-github-encryption-key"),
+				APIKeyPepper:                   c.String("api-key-pepper"),
 				PostgresDSN:                    c.String("postgres-dsn"),
 				DelegationNamespace:            c.String("delegation-namespace"),
 				DelegationGatewayURL:           c.String("delegation-gateway-url"),

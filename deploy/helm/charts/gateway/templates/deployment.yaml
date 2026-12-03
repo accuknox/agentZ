@@ -148,6 +148,11 @@ spec:
                 secretKeyRef:
                   name: {{ $secretName }}
                   key: AGENTZ_POSTGRES_DSN
+            - name: AGENTZ_API_KEY_PEPPER
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $secretName }}
+                  key: AGENTZ_API_KEY_PEPPER
             - name: AGENTZ_SKILLS_S3_ACCESS_KEY_ID
               valueFrom:
                 secretKeyRef:

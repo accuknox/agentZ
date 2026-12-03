@@ -18,6 +18,7 @@ migrations:
   enabled: true
   # Reuses global.secretName. The operator must create it before Helm runs.
   # DATABASE_URL is the web connection; AGENTZ_POSTGRES_DSN is the Go one.
+  # AGENTZ_API_KEY_PEPPER must be identical for the web and gateway workloads.
   # Both URLs must target the same database, using direct connections or
   # session pooling. Roles must own the objects they migrate; the Go role
   # must be able to install pg_trgm.

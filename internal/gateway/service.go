@@ -90,6 +90,7 @@ type Config struct {
 	CodingGitHubClientID           string
 	CodingGitHubClientSecret       string
 	CodingGitHubEncryptionKey      string
+	APIKeyPepper                   string
 	DelegationNamespace            string
 	GatewayServiceAccountName      string
 	GatewayServiceAccountNamespace string
@@ -239,6 +240,9 @@ func Serve(ctx context.Context, cfg Config) error {
 	}
 	if cfg.MCPProbeStaleAfter <= 0 {
 		return fmt.Errorf("mcp probe stale after is required")
+	}
+	if len(strings.TrimSpace(cfg.APIKeyPepper)) < 32 {
+		return fmt.Errorf("api key pepper is required")
 	}
 	var delegationTarget *url.URL
 	if cfg.CopilotStudioAudience != "" {

@@ -900,10 +900,10 @@ export default function Chat({
     "build"
 
   // Reads fail while the Agent is not ready, and briefly after while its
-  // Service starts routing. Retry quietly until the chat catches up.
+  // Service starts routing. Retry quietly until history has loaded.
   const [recovering, setRecovering] = useState(agentNotReady)
   if (agentNotReady && !recovering) setRecovering(true)
-  if (recovering && !agentNotReady && !loadError && !streamError) setRecovering(false)
+  if (recovering && !agentNotReady && !isPending && !loadError && !streamError) setRecovering(false)
   useEffect(() => {
     if (!recovering || agentNotReady) return
     reconnectStream()

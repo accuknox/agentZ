@@ -154,7 +154,6 @@ run-gateway:
 		--external-jwt-audience=$(GATEWAY_JWT_AUDIENCE) \
 		--internal-k8s-token-audience=$(GATEWAY_JWT_AUDIENCE) \
 		--allowed-web-origin=$(BETTER_AUTH_URL) \
-		--agent-image=$(AGENT_IMAGE) \
 		--agent-trace-endpoint=172.18.0.1:4317 \
 		--openbao-addr=http://localhost:8200 \
 		--openbao-secret-mount-path=kv \
@@ -193,9 +192,6 @@ run-manager:
 		--gateway-service-account-name=default \
 		--gateway-service-account-namespace=$(K8S_NAMESPACE) \
 		--sinjector-ca-secret-name=sinjector \
-		--nix-store-pvc=nix-store \
-		--nix-store-size=5Gi \
-		--nix-store-access-mode=ReadWriteOnce \
 		--nix-cache-endpoint=https://cache.nixos.org \
 		--environment-repository=$(ENVIRONMENT_REPOSITORY) \
 		--environment-registry-insecure=$(ENVIRONMENT_REGISTRY_INSECURE) \

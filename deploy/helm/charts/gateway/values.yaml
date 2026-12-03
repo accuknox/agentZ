@@ -122,8 +122,6 @@ config:
   # filesystemTargetOverride can point to a local port-forward. Leave empty
   # to use each agent's Kubernetes Service on port 4097.
   filesystemTargetOverride: ""
-  # Gateway-created Agents default to this chart's release image.
-  agentImage: ""
   # agentTraceEndpoint is the OTLP/gRPC destination exposed to agents.
   # Umbrella installs default to the bundled observer Service.
   agentTraceEndpoint: ""

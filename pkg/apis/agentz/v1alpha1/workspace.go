@@ -43,10 +43,6 @@ const (
 	WorkspaceReasonTenantUnavailable = "TenantUnavailable"
 	// WorkspaceReasonNamespaceConflict indicates the stable namespace belongs to another owner.
 	WorkspaceReasonNamespaceConflict = "NamespaceConflict"
-	// WorkspaceReasonStoragePending indicates shared package storage is not ready.
-	WorkspaceReasonStoragePending = "StoragePending"
-	// WorkspaceReasonStorageInvalid indicates shared package storage cannot be safely adopted.
-	WorkspaceReasonStorageInvalid = "StorageInvalid"
 	// WorkspaceReasonNetworkPolicyPending indicates Cilium has not accepted the policy yet.
 	WorkspaceReasonNetworkPolicyPending = "NetworkPolicyPending"
 	// WorkspaceReasonNetworkPolicyInvalid indicates Cilium rejected the isolation policy.

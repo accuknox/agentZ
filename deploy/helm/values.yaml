@@ -262,13 +262,13 @@ manager:
     workflowRunOrphanRetention: 168h
 
     # Empty inherits manager.image, including its digest, for extauth,
-    # sinjector and agent filesystem sidecars. Set to override.
+    # sinjector and Agent skill sync Jobs. Set to override.
     controllerImage: ""
 
-    # Default image used for Agent resources created by the system.
+    # Platform base image for Agents that set no image.
     agentImage: ""
 
-    # Optional image used for agent init containers.
+    # Optional image used for workflow step init containers.
     agentInitImage: ""
 
     # Base URL exposed to agents for gateway-backed workflow tools.
@@ -293,21 +293,7 @@ manager:
     # Separate observer port restricted to delegated gateway exporters.
     delegationTracePort: 4318
 
-    # Name of each scope-local shared PVC used by agent package jobs.
-    nixStorePVC: nix-store
-
-    # Requested storage size for each scope-local nix store PVC.
-    nixStoreSize: 5Gi
-
-    # Access modes for scope-local nix store PVCs.
-    nixStoreAccessModes:
-    - ReadWriteOnce
-
-    # Optional storage class for scope-local nix store PVCs.
-    nixStoreStorageClass: ""
-
-    # Nix binary cache endpoint used by agent package jobs and environment
-    # builds.
+    # Nix binary cache endpoint used by environment builds.
     nixCacheEndpoint: https://cache.nixos.org
 
     # S3-compatible endpoint for immutable Skill object storage.
@@ -585,9 +571,6 @@ gateway:
     # Optional filesystem service target override for local port-forwarding.
     # Leave empty to resolve each agent's in-cluster service on port 4097.
     filesystemTargetOverride: ""
-
-    # Default agent image used by the gateway when creating Agent resources.
-    agentImage: ""
 
     # OTLP/gRPC endpoint exposed to agents for OpenCode trace export. Defaults
     # to the bundled observer Service when it is enabled.

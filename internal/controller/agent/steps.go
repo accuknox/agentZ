@@ -34,9 +34,18 @@ import (
 )
 
 const (
-	stepOutputsVolume = "agentz-outputs"
-	stepRunnerVolume  = "agentz-step-runner"
-	stepRunnerDir     = "/agentz/step"
+	stepOutputsVolume     = "agentz-outputs"
+	stepRunnerVolume      = "agentz-step-runner"
+	stepRunnerDir         = "/agentz/step"
+	nixRuntimeStoreVolume = "nix-runtime-store"
+	nixAgentMount         = "/mnt/nix"
+	nixRuntimeStoreMount  = "/nix/store"
+	nixRuntimeStageMount  = "/runtime-nix-store"
+	nixStoreSubPath       = "nix"
+	nixLinkVolume         = "nix-link"
+	nixLinkMount          = "/tmp/nix-link"
+	nixLinkStage          = "/tmp/nix-link"
+	nixInitImage          = "public.ecr.aws/k9v9d5v2/agentz/init:latest"
 )
 
 // reconcileSteps keeps the worker ServiceAccount that step pods run as and
@@ -118,7 +127,7 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 		{Name: "AGENTZ_RESULT", Value: agentzv1alpha1.StepResultFile},
 	}
 	nix := corev1.Volume{
-		Name: nixAgentVolume,
+		Name: agentClaimVolume,
 		VolumeSource: corev1.VolumeSource{PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 			ClaimName: agt.Name + "-nix",
 		}},
@@ -258,7 +267,7 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 			ReadOnly:  true,
 		},
 		corev1.VolumeMount{
-			Name:      nixAgentVolume,
+			Name:      agentClaimVolume,
 			MountPath: opencodeImmutableSkillsPath,
 			SubPath:   immutableSkillsSubPath,
 			ReadOnly:  true,
@@ -293,4 +302,86 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 			}),
 		}},
 	}
+}
+
+// packageRuntime stages the Sandbox's Nix package closures next to the closures
+// of image. The caller provides the Agent's Nix volume.
+func packageRuntime(image string, pullPolicy corev1.PullPolicy, agentInitImage string) ([]corev1.Volume, []corev1.Container, []corev1.VolumeMount) {
+	volumes := []corev1.Volume{
+		{
+			Name:         nixLinkVolume,
+			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+		},
+		{
+			Name:         nixRuntimeStoreVolume,
+			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+		},
+	}
+	initContainers := []corev1.Container{
+		{
+			Name:            "nix-store-init",
+			Image:           image,
+			ImagePullPolicy: pullPolicy,
+			Command: []string{
+				"/bin/sh",
+				"-lc",
+				// Seed the runtime store with the agent image's own closures
+				// before the runtime init links prepared package closures into
+				// the same namespace. The shell runs as PID 1, which ignores
+				// SIGTERM without a trap: a step that cannot start in time would
+				// otherwise hold its pod for the whole grace period.
+				"trap 'exit 143' TERM; cp -a /nix/store/. " + nixRuntimeStageMount + "/ & wait $!",
+			},
+			SecurityContext: &corev1.SecurityContext{
+				AllowPrivilegeEscalation: new(false),
+				RunAsUser:                new(int64(0)),
+				RunAsGroup:               new(int64(0)),
+				RunAsNonRoot:             new(false),
+				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+			},
+			VolumeMounts: []corev1.VolumeMount{{Name: nixRuntimeStoreVolume, MountPath: nixRuntimeStageMount}},
+		},
+		{
+			Name:            "nix-runtime-init",
+			Image:           agentInitImage,
+			ImagePullPolicy: corev1.PullIfNotPresent,
+			Args:            []string{"stage-runtime"},
+			SecurityContext: &corev1.SecurityContext{
+				AllowPrivilegeEscalation: new(false),
+				RunAsUser:                new(int64(0)),
+				RunAsGroup:               new(int64(0)),
+				RunAsNonRoot:             new(false),
+				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
+			},
+			VolumeMounts: []corev1.VolumeMount{
+				{Name: agentClaimVolume, MountPath: claimRootMount},
+				{Name: agentClaimVolume, MountPath: nixAgentMount, SubPath: nixStoreSubPath},
+				{Name: nixLinkVolume, MountPath: nixLinkStage},
+				{Name: nixRuntimeStoreVolume, MountPath: nixRuntimeStageMount},
+			},
+		},
+	}
+	// The init containers stage a runnable profile at nixLinkMount so the
+	// agent can reach installed tools while /nix/store itself is backed by the
+	// shared runtime store volume.
+	volumeMounts := []corev1.VolumeMount{
+		{
+			Name:      agentClaimVolume,
+			MountPath: nixAgentMount,
+			SubPath:   nixStoreSubPath,
+			ReadOnly:  true,
+		},
+		{Name: nixLinkVolume, MountPath: nixLinkMount},
+		{Name: nixRuntimeStoreVolume, MountPath: nixRuntimeStoreMount},
+	}
+	return volumes, initContainers, volumeMounts
+}
+
+// packageEnv puts the staged package profile on PATH.
+var packageEnv = []corev1.EnvVar{
+	{Name: "NIX_PROFILES", Value: nixLinkMount + "/profile"},
+	{
+		Name:  "PATH",
+		Value: nixLinkMount + "/profile/bin:/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin",
+	},
 }

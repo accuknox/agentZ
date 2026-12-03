@@ -67,10 +67,6 @@ type Reconciler struct {
 	Direct                         client.Client
 	CertClient                     cmclientset.Interface
 	Scheme                         *runtime.Scheme
-	NixStorePVCName                string
-	NixStorePVCSize                resource.Quantity
-	NixStorePVCAccessModes         []corev1.PersistentVolumeAccessMode
-	NixStorePVCStorageClass        string
 	SinjectorCASecretName          string
 	ClusterIssuerName              string
 	ManagerServiceAccountName      string
@@ -87,7 +83,6 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=tenants/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;update;patch
-// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=clusterroles;clusterrolebindings,verbs=get;list;watch;create;update;patch
@@ -189,10 +184,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			)
 		}
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, err
-	}
-	if err := r.reconcileNixStorePVC(ctx, &tenant, nsName); err != nil {
-		log.Error(err, "tenant nix store pvc reconcile failed", "tenant", tenant.Name)
-		return r.failTenant(ctx, &tenant, "Organisation storage could not be reconciled", err)
 	}
 	certReady, err := sinjectorca.Reconcile(
 		ctx,
@@ -425,41 +416,6 @@ func (r *Reconciler) reconcileNamespace(ctx context.Context, tenant *agentzv1alp
 	return nil
 }
 
-func (r *Reconciler) reconcileNixStorePVC(ctx context.Context, tenant *agentzv1alpha1.Tenant, nsName string) error {
-	pvc := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      r.NixStorePVCName,
-			Namespace: nsName,
-		},
-	}
-	_, err := controllerutil.CreateOrPatch(
-		ctx,
-		r.directClient(),
-		pvc,
-		func() error {
-			pvc.Labels = map[string]string{
-				agentzv1alpha1.TenantManagedByLabel: agentzv1alpha1.TenantManagedByValue,
-				agentzv1alpha1.TenantNameLabel:      tenant.Name,
-			}
-			pvc.Spec.AccessModes = append(
-				[]corev1.PersistentVolumeAccessMode{},
-				r.NixStorePVCAccessModes...,
-			)
-			pvc.Spec.Resources.Requests = corev1.ResourceList{
-				corev1.ResourceStorage: r.NixStorePVCSize,
-			}
-			if r.NixStorePVCStorageClass != "" {
-				pvc.Spec.StorageClassName = &r.NixStorePVCStorageClass
-			}
-			return controllerutil.SetControllerReference(tenant, pvc, r.Scheme)
-		},
-	)
-	if err != nil {
-		return fmt.Errorf("reconcile nix store pvc: %w", err)
-	}
-	return nil
-}
-
 func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, tenant *agentzv1alpha1.Tenant, nsName string) error {
 	namespace := &corev1.Namespace{}
 	if err := r.directClient().Get(ctx, client.ObjectKey{Name: nsName}, namespace); err != nil {
@@ -485,7 +441,7 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, tenant *agent
 					Values:   []string{"inference", "mcp", "extauth"},
 				},
 				{
-					Key:      agentzv1alpha1.AgentPackageJobLabel,
+					Key:      agentzv1alpha1.AgentSkillsJobLabel,
 					Operator: slimv1.LabelSelectorOpDoesNotExist,
 				},
 				{
@@ -500,7 +456,7 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, tenant *agent
 		&slimv1.LabelSelector{
 			MatchExpressions: []slimv1.LabelSelectorRequirement{
 				{
-					Key:      agentzv1alpha1.AgentPackageJobLabel,
+					Key:      agentzv1alpha1.AgentSkillsJobLabel,
 					Operator: slimv1.LabelSelectorOpDoesNotExist,
 				},
 				{

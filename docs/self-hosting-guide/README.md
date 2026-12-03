@@ -360,19 +360,19 @@ helm repo add rustfs https://charts.rustfs.com
 helm upgrade --install rustfs rustfs/rustfs --namespace rustfs --version 0.12.0 -f rustfs-values.yaml --wait --timeout 5m
 ```
 
-Allow package jobs to reach the RustFS Service. AgentZ's generated FQDN rules do not admit traffic
-to Cilium-managed RustFS pods. This additional rule allows TCP 9000 for package jobs only.
+Allow skill sync Jobs to reach the RustFS Service. AgentZ's generated FQDN rules do not admit
+traffic to Cilium-managed RustFS pods. This additional rule allows TCP 9000 for skill sync Jobs only.
 
 ```bash
 kubectl apply -f - <<'YAML'
 apiVersion: cilium.io/v2
 kind: CiliumClusterwideNetworkPolicy
 metadata:
-  name: agentz-package-jobs-rustfs
+  name: agentz-skills-jobs-rustfs
 spec:
   endpointSelector:
     matchExpressions:
-    - key: k8s:agentz.accuknox.com/agent-package-job
+    - key: k8s:agentz.accuknox.com/agent-skills-job
       operator: Exists
   egress:
   - toServices:
@@ -502,7 +502,7 @@ AgentZ must not hold the RustFS root key. Give it one user per bucket instead: `
 use only `agentz`, and `agentz-assets` only `agentz-assets`. Neither can create buckets, change
 policies or use the admin API. The gateway and the manager use the `agentz` key, and so does every
 Workspace that runs Agents. A Workspace holds the key as the Secret
-`agentz-immutable-skills-bucket`, which only the package Job's skills init container mounts. A
+`agentz-immutable-skills-bucket`, which only the Agent's skill sync Job mounts. A
 leaked `agentz` key cannot reach your other buckets or administer RustFS. Create the users with the
 [MinIO Client](https://github.com/minio/mc) (`mc`), which RustFS's admin API supports:
 
@@ -715,7 +715,6 @@ gateway:
   image:
     tag: ${AGENTZ_VERSION}
   config:
-    agentImage: public.ecr.aws/k9v9d5v2/agentz/agent:${AGENTZ_VERSION}
     externalJWTIssuer: https://${AGENTZ_HOST}
     allowedWebOrigins:
     - https://${AGENTZ_HOST}

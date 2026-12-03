@@ -117,7 +117,6 @@ var (
 	agentgatewayTraceHost                         string
 	agentgatewayTracePort                         int
 	delegationTracePort                           int
-	nixStorePVC                                   string
 	agentInitImage                                string
 	openBaoAddr                                   string
 	managerOpenBaoAddr                            string
@@ -139,9 +138,6 @@ var (
 	sinjectorCACertPath                           string
 	sinjectorCAKeyPath                            string
 	agentCABundlePath                             string
-	nixStoreSize                                  string
-	nixStoreAccessModes                           []string
-	nixStoreStorageClass                          string
 	nixCacheEndpoint                              string
 	environmentRepository                         string
 	environmentRegistryInsecure                   bool
@@ -368,7 +364,7 @@ var managerCmd = &cli.Command{
 		},
 		&cli.StringFlag{
 			Name:        "agent-image",
-			Usage:       "Default container image for Agent pods",
+			Usage:       "Platform base image for Agents that set no image",
 			Destination: &agentImage,
 			Config: cli.StringConfig{
 				TrimSpace: true,
@@ -446,39 +442,8 @@ var managerCmd = &cli.Command{
 			Destination: &agentgatewayTracePort,
 		},
 		&cli.StringFlag{
-			Name:        "nix-store-pvc",
-			Usage:       "Name of each scope-local shared nix store PVC used by agent package jobs",
-			Destination: &nixStorePVC,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
-		},
-		&cli.StringFlag{
-			Name:        "nix-store-size",
-			Usage:       "Requested storage size for each scope-local nix store PVC",
-			Value:       "5Gi",
-			Destination: &nixStoreSize,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
-		},
-		&cli.StringSliceFlag{
-			Name:        "nix-store-access-mode",
-			Usage:       "Access mode for scope-local nix store PVCs; repeat for multiple values",
-			Value:       []string{"ReadWriteOnce"},
-			Destination: &nixStoreAccessModes,
-		},
-		&cli.StringFlag{
-			Name:        "nix-store-storage-class",
-			Usage:       "Optional storage class for scope-local nix store PVCs",
-			Destination: &nixStoreStorageClass,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
-		},
-		&cli.StringFlag{
 			Name:        "nix-cache-endpoint",
-			Usage:       "Nix binary cache endpoint used by agent package jobs and environment builds",
+			Usage:       "Nix binary cache endpoint used by environment builds",
 			Value:       "https://cache.nixos.org",
 			Destination: &nixCacheEndpoint,
 			Config: cli.StringConfig{
@@ -555,7 +520,7 @@ var managerCmd = &cli.Command{
 		},
 		&cli.StringFlag{
 			Name:        "agent-init-image",
-			Usage:       "Container image for nix agent init containers",
+			Usage:       "Container image for workflow step init containers",
 			Destination: &agentInitImage,
 			Config: cli.StringConfig{
 				TrimSpace: true,
@@ -1135,8 +1100,8 @@ var managerCmd = &cli.Command{
 		if sinjectorCASecretName == "" {
 			return fmt.Errorf("sinjector ca secret name is required")
 		}
-		if nixStorePVC == "" {
-			return fmt.Errorf("nix store pvc is required")
+		if agentImage == "" {
+			return fmt.Errorf("agent image is required")
 		}
 		if tenantSinjectorClusterIssuerName == "" {
 			return fmt.Errorf("tenant sinjector clusterissuer name is required")
@@ -1178,19 +1143,11 @@ var managerCmd = &cli.Command{
 		if err := skillStoreConfig.Validate(); err != nil {
 			return err
 		}
-		nixCacheTarget, err := networkpolicy.URLTarget(nixCacheEndpoint)
-		if err != nil {
-			return fmt.Errorf("parse nix cache endpoint: %w", err)
-		}
 		skillsS3Target, err := networkpolicy.URLTarget(skillStoreConfig.Endpoint)
 		if err != nil {
 			return fmt.Errorf("parse skills s3 endpoint: %w", err)
 		}
 
-		nixPVCSize, err := resource.ParseQuantity(nixStoreSize)
-		if err != nil {
-			return fmt.Errorf("parse nix store size: %w", err)
-		}
 		quotaCPU, err := resource.ParseQuantity(tenantAgentQuotaCPU)
 		if err != nil {
 			return fmt.Errorf("parse Tenant Agent CPU quota: %w", err)
@@ -1325,27 +1282,11 @@ var managerCmd = &cli.Command{
 		if invalidLimits {
 			return fmt.Errorf("tenant dashboard size and timeout quotas must be positive")
 		}
-		nixPVCAccessModes := make(
-			[]corev1.PersistentVolumeAccessMode,
-			0,
-			len(nixStoreAccessModes),
-		)
-		for _, value := range nixStoreAccessModes {
-			switch corev1.PersistentVolumeAccessMode(value) {
-			case corev1.ReadWriteOnce, corev1.ReadOnlyMany, corev1.ReadWriteMany, corev1.ReadWriteOncePod:
-				nixPVCAccessModes = append(nixPVCAccessModes, corev1.PersistentVolumeAccessMode(value))
-			default:
-				return fmt.Errorf("invalid nix store access mode %q", value)
-			}
-		}
-
 		runtimeConfig := agent.RuntimeConfig{
 			AgentDefaultImage:                agentImage,
 			BrowserImage:                     browserImage,
 			BrowserSeccompProfile:            browserSeccompProfile,
 			GatewayURL:                       gatewayURL,
-			SharedNixPVC:                     nixStorePVC,
-			NixCacheEndpoint:                 nixCacheEndpoint,
 			AgentInitImage:                   agentInitImage,
 			OpenBaoAddr:                      openBaoAddr,
 			OpenBaoSecretMountPath:           openBaoSecretMountPath,
@@ -1482,12 +1423,7 @@ var managerCmd = &cli.Command{
 		}
 
 		if enableWebhooks {
-			err = agentwebhook.RegisterWithManager(
-				mgr,
-				agentwebhook.WebhookConfig{
-					AgentDefaultImage: agentImage,
-				},
-			)
+			err = agentwebhook.RegisterWithManager(mgr)
 			if err != nil {
 				setupLog.ErrorContext(ctx,
 					"failed to create webhook",
@@ -1690,10 +1626,6 @@ var managerCmd = &cli.Command{
 			CertClient:                     cmClient,
 			Direct:                         directClient,
 			Scheme:                         mgr.GetScheme(),
-			NixStorePVCName:                nixStorePVC,
-			NixStorePVCSize:                nixPVCSize,
-			NixStorePVCAccessModes:         nixPVCAccessModes,
-			NixStorePVCStorageClass:        nixStoreStorageClass,
 			SinjectorCASecretName:          sinjectorCASecretName,
 			ClusterIssuerName:              tenantSinjectorClusterIssuerName,
 			ManagerServiceAccountName:      managerServiceAccountName,
@@ -1724,11 +1656,6 @@ var managerCmd = &cli.Command{
 			ClusterIssuerName:              tenantSinjectorClusterIssuerName,
 			GatewayServiceAccountName:      gatewayServiceAccountName,
 			GatewayServiceAccountNamespace: gatewayServiceAccountNamespace,
-			NixStorePVCName:                nixStorePVC,
-			NixStorePVCSize:                nixPVCSize,
-			NixStorePVCAccessModes:         nixPVCAccessModes,
-			NixStorePVCStorageClass:        nixStoreStorageClass,
-			NixCacheTarget:                 nixCacheTarget,
 			SkillsS3Target:                 skillsS3Target,
 		}
 		if err := workspaceReconciler.SetupWithManager(mgr); err != nil {

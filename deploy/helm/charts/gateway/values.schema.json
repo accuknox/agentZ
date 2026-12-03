@@ -92,7 +92,6 @@
         },
         "targetOverride": { "type": "string" },
         "filesystemTargetOverride": { "type": "string" },
-        "agentImage": { "type": "string" },
         "agentTraceEndpoint": { "type": "string" },
         "openBaoAddr": { "type": "string", "minLength": 1 },
         "openBaoSecretMountPath": { "type": "string", "minLength": 1 },

@@ -113,7 +113,7 @@ func (r *Reconciler) addBrowser(agt *agentzv1alpha1.Agent, pod *corev1.PodSpec) 
 			AllowPrivilegeEscalation: new(false),
 			Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
 		},
-		VolumeMounts: []corev1.VolumeMount{{Name: nixAgentVolume, MountPath: "/pvc"}},
+		VolumeMounts: []corev1.VolumeMount{{Name: agentClaimVolume, MountPath: claimRootMount}},
 	})
 	agent := &pod.Containers[0]
 	agent.Env = append(agent.Env, corev1.EnvVar{
@@ -163,7 +163,7 @@ func (r *Reconciler) addBrowser(agt *agentzv1alpha1.Agent, pod *corev1.PodSpec) 
 		},
 		VolumeMounts: []corev1.VolumeMount{
 			{Name: authVolume, MountPath: tokenDir, ReadOnly: true},
-			{Name: nixAgentVolume, MountPath: "/var/lib/browser", SubPath: "browser"},
+			{Name: agentClaimVolume, MountPath: "/var/lib/browser", SubPath: "browser"},
 			{Name: "browser-tmp", MountPath: "/tmp"},
 			{Name: "browser-shm", MountPath: "/dev/shm"},
 		},

@@ -134,13 +134,6 @@ var gatewayServeCmd = &cli.Command{
 			},
 		},
 		&cli.StringFlag{
-			Name:  "agent-image",
-			Usage: "Container image for gateway-created Agents",
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
-		},
-		&cli.StringFlag{
 			Name:     "agent-trace-endpoint",
 			Usage:    "OTLP/gRPC trace endpoint for gateway-created Agents",
 			Required: true,
@@ -245,7 +238,6 @@ var gatewayServeCmd = &cli.Command{
 				TargetOverride:                 c.String("target-override"),
 				FilesystemTargetOverride:       c.String("filesystem-target-override"),
 				BrowserTargetOverride:          c.String("browser-target-override"),
-				AgentImage:                     c.String("agent-image"),
 				AgentTraceEndpoint:             c.String("agent-trace-endpoint"),
 				OpenBaoAddr:                    c.String("openbao-addr"),
 				OpenBaoSecretMountPath:         c.String("openbao-secret-mount-path"),

@@ -162,10 +162,11 @@ config:
   # workflowRunOrphanRetention prunes orphaned terminal WorkflowRuns. Set 0
   # to disable pruning.
   workflowRunOrphanRetention: 168h
-  # controllerImage defaults to the manager image for extauth, sinjector,
-  # and agent filesystem sidecars.
+  # controllerImage defaults to the manager image for extauth, sinjector and
+  # Agent skill sync Jobs.
   controllerImage: ""
-  # Agent and Nix init images default to this chart's release.
+  # agentImage is the platform base image for Agents that set no image.
+  # It and the workflow step init image default to this chart's release.
   agentImage: ""
   agentInitImage: ""
   # gatewayURL is required for standalone installs. Umbrella installs default
@@ -184,13 +185,7 @@ config:
   agentgatewayTracePort: 4317
   # delegationTracePort is the observer port for delegated gateway exporters.
   delegationTracePort: 4318
-  # nixStorePVC is the name of each scope-local PVC used by agent package jobs.
-  nixStorePVC: nix-store
-  nixStoreSize: 5Gi
-  nixStoreAccessModes:
-  - ReadWriteOnce
-  nixStoreStorageClass: ""
-  # nixCacheEndpoint serves agent package jobs and environment builds.
+  # nixCacheEndpoint serves environment builds.
   nixCacheEndpoint: https://cache.nixos.org
   # skillsS3Endpoint serves immutable Skill objects.
   skillsS3Endpoint: http://rustfs.rustfs.svc.cluster.local:9000

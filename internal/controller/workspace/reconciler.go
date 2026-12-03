@@ -22,7 +22,6 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
-	"slices"
 	"time"
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
@@ -35,7 +34,6 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/retry"
@@ -56,7 +54,6 @@ import (
 
 var (
 	errNamespaceConflict    = errors.New("workspace namespace identity conflicts")
-	errStorageConflict      = errors.New("workspace package storage conflicts")
 	errNetworkPolicyInvalid = errors.New("workspace network policy is invalid")
 )
 
@@ -72,11 +69,6 @@ type Reconciler struct {
 	ClusterIssuerName              string
 	GatewayServiceAccountName      string
 	GatewayServiceAccountNamespace string
-	NixStorePVCName                string
-	NixStorePVCSize                resource.Quantity
-	NixStorePVCAccessModes         []corev1.PersistentVolumeAccessMode
-	NixStorePVCStorageClass        string
-	NixCacheTarget                 networkpolicy.Target
 	SkillsS3Target                 networkpolicy.Target
 }
 
@@ -84,7 +76,6 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workspaces/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=tenants,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;update;patch
-// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch
@@ -216,27 +207,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			)
 		}
 	}
-	if err := r.reconcileNixStorePVC(ctx, &workspace, tenant); err != nil {
-		if errors.Is(err, errStorageConflict) {
-			return r.failWorkspace(
-				ctx,
-				&workspace,
-				attempt,
-				agentzv1alpha1.WorkspaceReasonStorageInvalid,
-				"workspace package storage conflicts with an existing resource",
-				err,
-			)
-		}
-		return ctrl.Result{RequeueAfter: 2 * time.Second}, r.markPending(
-			ctx,
-			&workspace,
-			attempt,
-			terminalReported,
-			agentzv1alpha1.WorkspaceReasonStoragePending,
-			"workspace package storage is not ready",
-		)
-	}
-
 	err = r.reconcileIsolationPolicy(ctx, &workspace, tenant)
 	if err != nil {
 		if errors.Is(err, errNetworkPolicyInvalid) {
@@ -456,76 +426,6 @@ func (r *Reconciler) reconcileNamespace(ctx context.Context, workspace *agentzv1
 	return nil
 }
 
-func (r *Reconciler) reconcileNixStorePVC(ctx context.Context, workspace *agentzv1alpha1.Workspace, tenant *agentzv1alpha1.Tenant) error {
-	pvc := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      r.NixStorePVCName,
-			Namespace: workspace.Name,
-		},
-	}
-	_, err := controllerutil.CreateOrPatch(
-		ctx,
-		r.Direct,
-		pvc,
-		func() error {
-			if pvc.UID != "" {
-				managed := pvc.Labels[agentzv1alpha1.TenantManagedByLabel] ==
-					agentzv1alpha1.TenantManagedByValue
-				workspaceOwned := pvc.Labels[agentzv1alpha1.WorkspaceNameLabel] ==
-					workspace.Name
-				organizationOwned := pvc.Labels[agentzv1alpha1.TenantOrganizationIDLabel] ==
-					tenant.Name
-				if !managed || !workspaceOwned || !organizationOwned {
-					return errStorageConflict
-				}
-				for _, owner := range pvc.OwnerReferences {
-					if owner.Controller != nil && *owner.Controller && owner.UID != workspace.UID {
-						return errStorageConflict
-					}
-				}
-				if !slices.Equal(pvc.Spec.AccessModes, r.NixStorePVCAccessModes) {
-					return errStorageConflict
-				}
-				storageClassSet := r.NixStorePVCStorageClass != ""
-				storageClassMissing := pvc.Spec.StorageClassName == nil
-				storageClassMismatch := !storageClassMissing && *pvc.Spec.StorageClassName != r.NixStorePVCStorageClass
-				if storageClassSet && (storageClassMissing || storageClassMismatch) {
-					return errStorageConflict
-				}
-			}
-
-			if pvc.Labels == nil {
-				pvc.Labels = map[string]string{}
-			}
-			pvc.Labels[agentzv1alpha1.TenantManagedByLabel] = agentzv1alpha1.TenantManagedByValue
-			pvc.Labels[agentzv1alpha1.WorkspaceNameLabel] = workspace.Name
-			pvc.Labels[agentzv1alpha1.TenantOrganizationIDLabel] = tenant.Name
-			pvc.Spec.AccessModes = append(
-				[]corev1.PersistentVolumeAccessMode{},
-				r.NixStorePVCAccessModes...,
-			)
-			if pvc.Spec.Resources.Requests == nil {
-				pvc.Spec.Resources.Requests = corev1.ResourceList{}
-			}
-			current := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
-			if current.Cmp(r.NixStorePVCSize) < 0 {
-				pvc.Spec.Resources.Requests[corev1.ResourceStorage] = r.NixStorePVCSize
-			}
-			if r.NixStorePVCStorageClass != "" {
-				pvc.Spec.StorageClassName = &r.NixStorePVCStorageClass
-			}
-			if err := controllerutil.SetControllerReference(workspace, pvc, r.Scheme); err != nil {
-				return fmt.Errorf("%w: controller owner", errStorageConflict)
-			}
-			return nil
-		},
-	)
-	if err != nil {
-		return fmt.Errorf("reconcile workspace nix store pvc: %w", err)
-	}
-	return nil
-}
-
 func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *agentzv1alpha1.Workspace, tenant *agentzv1alpha1.Tenant) error {
 	namespace := &corev1.Namespace{}
 	key := client.ObjectKey{Name: workspace.Name}
@@ -535,7 +435,7 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 	if err := networkpolicy.ReconcileRuntimeIsolation(ctx, r.Direct, namespace); err != nil {
 		return err
 	}
-	nonPackageJobs := ciliumpolicyapi.NewESFromK8sLabelSelector(
+	nonSkillsJobs := ciliumpolicyapi.NewESFromK8sLabelSelector(
 		ciliumlabels.LabelSourceK8sKeyPrefix,
 		&slimv1.LabelSelector{
 			MatchExpressions: []slimv1.LabelSelectorRequirement{{
@@ -543,7 +443,7 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 				Operator: slimv1.LabelSelectorOpNotIn,
 				Values:   []string{"inference", "mcp", "extauth"},
 			}, {
-				Key:      agentzv1alpha1.AgentPackageJobLabel,
+				Key:      agentzv1alpha1.AgentSkillsJobLabel,
 				Operator: slimv1.LabelSelectorOpDoesNotExist,
 			}},
 		},
@@ -553,7 +453,7 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 		&slimv1.LabelSelector{
 			MatchExpressions: []slimv1.LabelSelectorRequirement{
 				{
-					Key:      agentzv1alpha1.AgentPackageJobLabel,
+					Key:      agentzv1alpha1.AgentSkillsJobLabel,
 					Operator: slimv1.LabelSelectorOpDoesNotExist,
 				},
 				{
@@ -563,11 +463,11 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 			},
 		},
 	)
-	packageJobs := ciliumpolicyapi.NewESFromK8sLabelSelector(
+	skillsJobs := ciliumpolicyapi.NewESFromK8sLabelSelector(
 		ciliumlabels.LabelSourceK8sKeyPrefix,
 		&slimv1.LabelSelector{
 			MatchExpressions: []slimv1.LabelSelectorRequirement{{
-				Key:      agentzv1alpha1.AgentPackageJobLabel,
+				Key:      agentzv1alpha1.AgentSkillsJobLabel,
 				Operator: slimv1.LabelSelectorOpExists,
 			}},
 		},
@@ -584,13 +484,10 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 			ciliumlabels.LabelSourceK8s,
 		),
 	)
-	packageRule := (&ciliumpolicyapi.Rule{
-		Description:      "Restrict package jobs to the configured Nix and Skill stores.",
-		EndpointSelector: packageJobs,
-		Egress: networkpolicy.ExternalEgress([]networkpolicy.Target{
-			r.NixCacheTarget,
-			r.SkillsS3Target,
-		}),
+	skillsRule := (&ciliumpolicyapi.Rule{
+		Description:      "Restrict skill sync Jobs to the configured Skill store.",
+		EndpointSelector: skillsJobs,
+		Egress:           networkpolicy.ExternalEgress([]networkpolicy.Target{r.SkillsS3Target}),
 	}).WithEnableDefaultDeny(true, true)
 	isolation := &ciliumv2.CiliumNetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{
@@ -599,7 +496,7 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 		},
 		Spec: &ciliumpolicyapi.Rule{
 			Description:      "Isolate Agents while allowing Workspace infrastructure and DNS.",
-			EndpointSelector: nonPackageJobs,
+			EndpointSelector: nonSkillsJobs,
 			Ingress: []ciliumpolicyapi.IngressRule{
 				{
 					IngressCommonRule: ciliumpolicyapi.IngressCommonRule{
@@ -677,7 +574,7 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 				Name:      agentzv1alpha1.WorkspacePackagePolicyName,
 				Namespace: workspace.Name,
 			},
-			Spec: packageRule,
+			Spec: skillsRule,
 		},
 	}
 	if workspace.Spec.Type != agentzv1alpha1.WorkspaceTypeCoding {

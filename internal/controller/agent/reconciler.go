@@ -33,6 +33,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -74,7 +75,7 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete
@@ -103,15 +104,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 		}
 		return ctrl.Result{}, nil
-	}
-
-	if agt.Spec.Image == "" && r.Config.AgentDefaultImage == "" {
-		err = errImageEmpty
-		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-		if updateErr != nil {
-			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-		}
-		return ctrl.Result{}, fmt.Errorf("invalid agent config: %w", err)
 	}
 
 	envCfg, err := r.resolveSandbox(ctx, agt)
@@ -250,38 +242,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
-	jobReady, err := r.reconcilePackageJob(ctx, agt, envCfg)
+	skills, err := r.reconcileSkillsJob(ctx, agt, envCfg.Skills)
 	if err != nil {
-		if deleteErr := r.deleteDeployment(ctx, agt); deleteErr != nil {
-			return ctrl.Result{}, fmt.Errorf("delete deployment: %w", deleteErr)
-		}
 		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
 		if updateErr != nil {
 			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
 		}
-		return ctrl.Result{}, fmt.Errorf("reconcile package job: %w", err)
-	}
-	if !jobReady {
-		err = r.deleteDeployment(ctx, agt)
-		if err != nil {
-			updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-			if updateErr != nil {
-				return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-			}
-			return ctrl.Result{}, fmt.Errorf("delete deployment: %w", err)
-		}
-		err = r.updateAgentStatus(ctx, req.NamespacedName)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("update agent status: %w", err)
-		}
-		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		return ctrl.Result{}, fmt.Errorf("reconcile skills job: %w", err)
 	}
 
 	hash, err := configHash(opencodeCfg, instructionFiles, agt.Spec.Env, envCfg, agt.Spec.Tools)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	err = r.reconcileDeployment(ctx, agt, hash, envCfg, true)
+	// The sync Job writes into the Agent's ReadWriteOnce claim. Scaling to
+	// zero frees the claim and keeps the template's environment.
+	replicas := int32(1)
+	if skills != nil {
+		replicas = 0
+	}
+	running, err := r.reconcileDeployment(ctx, agt, hash, envCfg, replicas)
 	if err != nil {
 		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
 		if updateErr != nil {
@@ -290,7 +270,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, fmt.Errorf("reconcile deployment: %w", err)
 	}
 
-	err = r.updateAgentStatus(ctx, req.NamespacedName)
+	blocked := skills
+	if !running {
+		blocked = &blocker{
+			reason:  agentzv1alpha1.ReasonEnvironmentNotReady,
+			message: "Waiting for the Sandbox environment",
+		}
+		if ready := envCfg.EnvironmentReady; ready != nil {
+			blocked.message = ready.Message
+			blocked.failed = ready.Reason == agentzv1alpha1.SandboxReasonEnvironmentBuildFailed
+		}
+	}
+	err = r.updateAgentStatus(ctx, req.NamespacedName, blocked)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("update agent status: %w", err)
 	}
@@ -321,8 +312,12 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 type sandboxConfig struct {
-	WorkspaceType           agentzv1alpha1.WorkspaceType
-	Packages                []string
+	WorkspaceType agentzv1alpha1.WorkspaceType
+	Packages      []string
+	// Environment is the Sandbox's environment image, set only while its
+	// EnvironmentReady condition is true.
+	Environment             string
+	EnvironmentReady        *metav1.Condition
 	AllowedHosts            []string
 	Model                   string
 	SmallModel              string
@@ -716,6 +711,10 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 		return sandboxConfig{}, err
 	}
 	cfg.Packages = packages
+	cfg.EnvironmentReady = apimeta.FindStatusCondition(sandbox.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
+	if cfg.EnvironmentReady != nil && cfg.EnvironmentReady.Status == metav1.ConditionTrue {
+		cfg.Environment = sandbox.Status.Environment.Image
+	}
 	cfg.AllowedHosts = allowedHosts
 	cfg.MCPURL = r.sandboxMCPURL(ctx, agt, sandbox)
 	cfg.SandboxNamespace = sandboxNamespace
@@ -1030,7 +1029,14 @@ func (r *Reconciler) proxyAddress(agt *agentzv1alpha1.Agent) string {
 	)
 }
 
-func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.NamespacedName) error {
+// blocker is what keeps an Agent from running.
+type blocker struct {
+	reason  string
+	message string
+	failed  bool
+}
+
+func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.NamespacedName, blocked *blocker) error {
 	return retry.RetryOnConflict(
 		retry.DefaultRetry,
 		func() error {
@@ -1044,16 +1050,6 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 			svcErr := r.Get(ctx, key, svc)
 			if svcErr != nil && !apierr.IsNotFound(svcErr) {
 				return fmt.Errorf("get service: %w", svcErr)
-			}
-
-			job := &batchv1.Job{}
-			jobKey := types.NamespacedName{
-				Name:      packageJobName(agt),
-				Namespace: agt.Namespace,
-			}
-			jobErr := r.Get(ctx, jobKey, job)
-			if jobErr != nil && !apierr.IsNotFound(jobErr) {
-				return fmt.Errorf("get package job: %w", jobErr)
 			}
 
 			dep := &appsv1.Deployment{}
@@ -1084,85 +1080,30 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 				return r.Status().Patch(ctx, agt, patch)
 			}
 
-			if job.Name == "" {
+			if blocked != nil {
 				status.SetCondition(metav1.Condition{
 					Type:               agentzv1alpha1.ConditionTypeReady.String(),
 					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonPackageJobCreating,
-					Message:            "Waiting for package job to be created",
+					Reason:             blocked.reason,
+					Message:            blocked.message,
 					ObservedGeneration: agt.Generation,
 				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-					Status:             metav1.ConditionTrue,
-					Reason:             agentzv1alpha1.ReasonPackageJobCreating,
-					Message:            "Waiting for package job to be created",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonPackageJobCreating,
-					Message:            "Package preparation has not started yet",
-					ObservedGeneration: agt.Generation,
-				})
-				return writeStatus()
-			}
-
-			failed := findJobCondition(job, batchv1.JobFailed)
-			if failed != nil && failed.Status == corev1.ConditionTrue {
-				message := strings.TrimSpace(failed.Message)
-				if message == "" {
-					message = strings.TrimSpace(failed.Reason)
-				}
-				if message == "" {
-					message = "package preparation job failed"
+				progressing, degraded := metav1.ConditionTrue, metav1.ConditionFalse
+				if blocked.failed {
+					progressing, degraded = metav1.ConditionFalse, metav1.ConditionTrue
 				}
 				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeReady.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonPackageJobFailed,
-					Message:            "Package preparation job failed",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
 					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonPackageJobFailed,
-					Message:            "Package preparation job failed",
+					Status:             progressing,
+					Reason:             blocked.reason,
+					Message:            blocked.message,
 					ObservedGeneration: agt.Generation,
 				})
 				status.SetCondition(metav1.Condition{
 					Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-					Status:             metav1.ConditionTrue,
-					Reason:             agentzv1alpha1.ReasonPackageJobFailed,
-					Message:            message,
-					ObservedGeneration: agt.Generation,
-				})
-				return writeStatus()
-			}
-
-			complete := findJobCondition(job, batchv1.JobComplete)
-			if complete == nil || complete.Status != corev1.ConditionTrue {
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeReady.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonPackageJobRunning,
-					Message:            "Waiting for package job to complete",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-					Status:             metav1.ConditionTrue,
-					Reason:             agentzv1alpha1.ReasonPackageJobRunning,
-					Message:            "Waiting for package job to complete",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonPackageJobRunning,
-					Message:            "Package preparation is still running",
+					Status:             degraded,
+					Reason:             blocked.reason,
+					Message:            blocked.message,
 					ObservedGeneration: agt.Generation,
 				})
 				return writeStatus()
@@ -1256,13 +1197,6 @@ func (r *Reconciler) setDegradedStatus(ctx context.Context, key types.Namespaced
 
 			status := agt.Status.DeepCopy()
 			status.ObservedGeneration = gen
-			reason := agentzv1alpha1.ReasonReconcileFailed
-			if errors.Is(recErr, errImageEmpty) {
-				reason = agentzv1alpha1.ReasonConfigInvalid
-			}
-			if errors.Is(recErr, errPackageJobFailed) {
-				reason = agentzv1alpha1.ReasonPackageJobFailed
-			}
 			status.SetCondition(metav1.Condition{
 				Type:               agentzv1alpha1.ConditionTypeReady.String(),
 				Status:             metav1.ConditionFalse,
@@ -1280,7 +1214,7 @@ func (r *Reconciler) setDegradedStatus(ctx context.Context, key types.Namespaced
 			status.SetCondition(metav1.Condition{
 				Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
 				Status:             metav1.ConditionTrue,
-				Reason:             reason,
+				Reason:             agentzv1alpha1.ReasonReconcileFailed,
 				Message:            recErr.Error(),
 				ObservedGeneration: gen,
 			})

@@ -2632,7 +2632,6 @@ func (s *Service) agentFromCreateRequest(req gatewayapi.CreateAgentRequest, name
 		},
 		Spec: agentzv1alpha1.AgentSpec{
 			Appearance: req.Appearance,
-			Image:      s.cfg.AgentImage,
 			Env:        env,
 			Telemetry: agentzv1alpha1.TelemetryConfig{
 				Enabled:       true,

@@ -112,7 +112,6 @@ type Config struct {
 	TargetOverride                 string
 	FilesystemTargetOverride       string
 	BrowserTargetOverride          string
-	AgentImage                     string
 	AgentTraceEndpoint             string
 	OpenBaoAddr                    string
 	OpenBaoSecretMountPath         string

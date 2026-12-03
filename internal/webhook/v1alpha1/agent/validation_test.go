@@ -86,7 +86,7 @@ func TestMetadataUpdatePreservesStoredDefaults(t *testing.T) {
 			OldObject: runtime.RawExtension{Raw: raw},
 		},
 	})
-	defaulter := NewDefaulter(nil, WebhookConfig{AgentDefaultImage: "agent:latest"})
+	defaulter := NewDefaulter(nil)
 	if err := defaulter.Default(ctx, updated); err != nil {
 		t.Fatal(err)
 	}

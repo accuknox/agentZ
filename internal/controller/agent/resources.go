@@ -23,6 +23,7 @@ import (
 	"fmt"
 	"maps"
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -184,28 +185,39 @@ func (r *Reconciler) reconcileOpenCodeSecret(ctx context.Context, agt *agentzv1a
 	return nil
 }
 
-func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, hash string, envCfg sandboxConfig, mountConfig bool) error {
-	desired := r.buildDeployment(agt, hash, envCfg, mountConfig)
-	if err := ctrl.SetControllerReference(agt, desired, r.Scheme); err != nil {
-		return fmt.Errorf("set controller reference: %w", err)
+// reconcileDeployment runs the Agent on its Sandbox's ready environment. While
+// a new environment builds, or after its build fails, the Deployment keeps the
+// environment it already runs. It reports false when there is none yet.
+func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, hash string, envCfg sandboxConfig, replicas int32) (bool, error) {
+	current := &appsv1.Deployment{}
+	err := r.Get(ctx, client.ObjectKeyFromObject(agt), current)
+	if err != nil && !apierr.IsNotFound(err) {
+		return false, fmt.Errorf("get deployment: %w", err)
+	}
+	environment := envCfg.Environment
+	if environment == "" {
+		for _, volume := range current.Spec.Template.Spec.Volumes {
+			if volume.Name == environmentVolume && volume.Image != nil {
+				environment = volume.Image.Reference
+			}
+		}
+	}
+	if environment == "" {
+		return false, nil
 	}
 
-	current := &appsv1.Deployment{}
-	err := r.Get(ctx, client.ObjectKeyFromObject(desired), current)
-	if err != nil {
-		if apierr.IsNotFound(err) {
-			err = r.Create(ctx, desired)
-			if err != nil {
-				return fmt.Errorf("create deployment: %w", err)
-			}
-			return nil
+	desired := r.buildDeployment(agt, hash, envCfg, environment, replicas)
+	if err := ctrl.SetControllerReference(agt, desired, r.Scheme); err != nil {
+		return false, fmt.Errorf("set controller reference: %w", err)
+	}
+	if current.Name == "" {
+		if err := r.Create(ctx, desired); err != nil {
+			return false, fmt.Errorf("create deployment: %w", err)
 		}
-		return fmt.Errorf("get deployment: %w", err)
+		return true, nil
 	}
 
 	patch := client.MergeFrom(current.DeepCopy())
-	current.Name = desired.Name
-	current.Namespace = desired.Namespace
 	current.Spec = desired.Spec
 	if current.Labels == nil {
 		current.Labels = map[string]string{}
@@ -215,26 +227,10 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha
 	}
 	maps.Copy(current.Labels, desired.Labels)
 	maps.Copy(current.Annotations, desired.Annotations)
-
-	err = r.Patch(ctx, current, patch)
-	if err != nil {
-		return fmt.Errorf("patch deployment: %w", err)
+	if err := r.Patch(ctx, current, patch); err != nil {
+		return false, fmt.Errorf("patch deployment: %w", err)
 	}
-	return nil
-}
-
-func (r *Reconciler) deleteDeployment(ctx context.Context, agt *agentzv1alpha1.Agent) error {
-	deployment := &appsv1.Deployment{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      agt.Name,
-			Namespace: agt.Namespace,
-		},
-	}
-	err := r.Delete(ctx, deployment)
-	if err != nil && !apierr.IsNotFound(err) {
-		return fmt.Errorf("delete deployment: %w", err)
-	}
-	return nil
+	return true, nil
 }
 
 func (r *Reconciler) buildService(agt *agentzv1alpha1.Agent) *corev1.Service {
@@ -275,12 +271,11 @@ func (r *Reconciler) buildService(agt *agentzv1alpha1.Agent) *corev1.Service {
 	return service
 }
 
-func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, envCfg sandboxConfig, mountConfig bool) *appsv1.Deployment {
+func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, envCfg sandboxConfig, environment string, replicas int32) *appsv1.Deployment {
 	image := agt.Spec.Image
 	if image == "" {
 		image = r.Config.AgentDefaultImage
 	}
-	packages := envCfg.Packages
 
 	labels := resourceLabels(agt)
 	podLabels := make(map[string]string, len(labels))
@@ -290,105 +285,41 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 	maps.Copy(podAnnotations, agt.Annotations)
 	podAnnotations["agentz.accuknox.com/config-hash"] = hash
 
-	var volumes []corev1.Volume
-	var volumeMounts []corev1.VolumeMount
-	var initContainers []corev1.Container
-
-	agentInitImage := r.Config.AgentInitImage
-	if agentInitImage == "" {
-		agentInitImage = nixInitImage
+	environmentSource, environmentMount := environmentImage(environment)
+	caVolume, caMount := r.sinjectorCA()
+	home := corev1.VolumeMount{
+		Name:      agentClaimVolume,
+		MountPath: agentHomeDir,
+		SubPath:   homeSubPath,
 	}
-
-	volumes = append(
-		volumes,
-		corev1.Volume{
-			Name: nixAgentVolume,
+	volumes := []corev1.Volume{
+		{
+			Name: agentClaimVolume,
 			VolumeSource: corev1.VolumeSource{
 				PersistentVolumeClaim: &corev1.PersistentVolumeClaimVolumeSource{
 					ClaimName: agt.Name + "-nix",
 				},
 			},
 		},
-	)
-	volumes = append(
-		volumes,
-		corev1.Volume{
+		{
 			Name: filesystemTempVolume,
 			VolumeSource: corev1.VolumeSource{
 				EmptyDir: &corev1.EmptyDirVolumeSource{},
 			},
 		},
-	)
-	volumeMounts = append(
-		volumeMounts,
-		corev1.VolumeMount{
-			Name:      nixAgentVolume,
-			MountPath: agentHomeDir,
-			SubPath:   homeStoreSubPath,
-		},
-	)
-	initContainers = append(
-		initContainers,
-		corev1.Container{
-			Name:            homeInitName,
-			Image:           agentInitImage,
-			ImagePullPolicy: corev1.PullIfNotPresent,
-			Args:            []string{"prepare-home"},
-			SecurityContext: &corev1.SecurityContext{
-				AllowPrivilegeEscalation: new(false),
-				RunAsUser:                new(agentRuntimeUID),
-				RunAsGroup:               new(agentRuntimeGID),
-				RunAsNonRoot:             new(true),
-				Capabilities: &corev1.Capabilities{
-					Drop: []corev1.Capability{"ALL"},
-				},
-			},
-			VolumeMounts: []corev1.VolumeMount{{
-				Name:      nixAgentVolume,
-				MountPath: nixVolumeRootMount,
-			}},
-		},
-	)
-
-	if mountConfig {
-		volumes = append(
-			volumes,
-			corev1.Volume{
-				Name: configVolume,
-				VolumeSource: corev1.VolumeSource{
-					ConfigMap: &corev1.ConfigMapVolumeSource{
-						LocalObjectReference: corev1.LocalObjectReference{
-							Name: agt.Name,
-						},
+		environmentSource,
+		{
+			Name: configVolume,
+			VolumeSource: corev1.VolumeSource{
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{
+						Name: agt.Name,
 					},
 				},
 			},
-		)
-		volumeMounts = append(
-			volumeMounts,
-			corev1.VolumeMount{
-				Name:      configVolume,
-				MountPath: opencodeConfigDir,
-				ReadOnly:  true,
-			},
-		)
-	}
-
-	volumeMounts = append(
-		volumeMounts,
-		corev1.VolumeMount{
-			Name:      nixAgentVolume,
-			MountPath: opencodeImmutableSkillsPath,
-			SubPath:   immutableSkillsSubPath,
-			ReadOnly:  true,
 		},
-	)
-
-	caVolume, caMount := r.sinjectorCA()
-	volumes = append(
-		volumes,
 		caVolume,
-		corev1.Volume{
+		{
 			Name: gatewayTokenVolume,
 			VolumeSource: corev1.VolumeSource{
 				Projected: &corev1.ProjectedVolumeSource{
@@ -402,39 +333,62 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 				},
 			},
 		},
-		corev1.Volume{
+		{
 			Name: opencodeServiceVolume,
 			VolumeSource: corev1.VolumeSource{
 				Secret: &corev1.SecretVolumeSource{
 					SecretName:  agt.Name + agentzv1alpha1.OpenCodeSecretSuffix,
-					Items:       []corev1.KeyToPath{{Key: opencodeServiceKey, Path: opencodeServiceKey}},
+					Items:       []corev1.KeyToPath{{Key: opencodeServiceKey, Path: "opencode/" + opencodeServiceKey}},
 					DefaultMode: new(int32(0o440)),
 				},
 			},
 		},
-	)
-	volumeMounts = append(
-		volumeMounts,
+	}
+	volumeMounts := []corev1.VolumeMount{
+		home,
+		environmentMount,
+		{
+			Name:      configVolume,
+			MountPath: opencodeConfigDir,
+			ReadOnly:  true,
+		},
+		{
+			Name:      agentClaimVolume,
+			MountPath: opencodeImmutableSkillsPath,
+			SubPath:   immutableSkillsSubPath,
+			ReadOnly:  true,
+		},
 		caMount,
-		corev1.VolumeMount{
+		{
 			Name:      gatewayTokenVolume,
 			MountPath: gatewayTokenMountPath,
 			ReadOnly:  true,
 		},
-		corev1.VolumeMount{
+		{
 			Name:      opencodeServiceVolume,
-			MountPath: opencodeServicePath,
-			SubPath:   opencodeServiceKey,
+			MountPath: opencodeConfigHome,
 			ReadOnly:  true,
 		},
-	)
-
-	if len(packages) > 0 {
-		packageVolumes, packageInits, packageMounts := packageRuntime(image, agt.Spec.ImagePullPolicy, agentInitImage)
-		volumes = append(volumes, packageVolumes...)
-		initContainers = append(initContainers, packageInits...)
-		volumeMounts = append(volumeMounts, packageMounts...)
 	}
+	initContainers := []corev1.Container{{
+		Name:            homeInitName,
+		Image:           image,
+		ImagePullPolicy: agt.Spec.ImagePullPolicy,
+		Command:         []string{"mkdir", "-p", claimRootMount + "/" + homeSubPath},
+		SecurityContext: &corev1.SecurityContext{
+			AllowPrivilegeEscalation: new(false),
+			RunAsUser:                new(agentRuntimeUID),
+			RunAsGroup:               new(agentRuntimeGID),
+			RunAsNonRoot:             new(true),
+			Capabilities: &corev1.Capabilities{
+				Drop: []corev1.Capability{"ALL"},
+			},
+		},
+		VolumeMounts: []corev1.VolumeMount{
+			{Name: agentClaimVolume, MountPath: claimRootMount},
+			environmentMount,
+		},
+	}}
 
 	containerResources := agt.Spec.Resources.DeepCopy()
 	podResources := &corev1.ResourceRequirements{
@@ -464,7 +418,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 			Annotations: agt.Annotations,
 		},
 		Spec: appsv1.DeploymentSpec{
-			Replicas: new(int32(1)),
+			Replicas: &replicas,
 			Selector: &metav1.LabelSelector{
 				MatchLabels: selectorLabels(agt),
 			},
@@ -505,7 +459,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 								"--hostname=0.0.0.0",
 								"--port=4096",
 							},
-							Env:       r.agentEnv(agt, envCfg, mountConfig),
+							Env:       r.agentEnv(agt, envCfg),
 							Resources: *containerResources,
 							// OpenCode boots the agent home location on its first request and serves
 							// empty agent and model catalogs until that location's plugins activate.
@@ -541,7 +495,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 						{
 							Name:            filesystemContainerName,
 							Image:           image,
-							Command:         []string{"/bin/agentz"},
+							Command:         []string{"agentz"},
 							ImagePullPolicy: corev1.PullIfNotPresent,
 							WorkingDir:      agentHomeDir,
 							Args: []string{
@@ -568,11 +522,8 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 								},
 							},
 							VolumeMounts: []corev1.VolumeMount{
-								{
-									Name:      nixAgentVolume,
-									MountPath: agentHomeDir,
-									SubPath:   homeStoreSubPath,
-								},
+								home,
+								environmentMount,
 								{
 									Name:      filesystemTempVolume,
 									MountPath: "/tmp",
@@ -590,48 +541,33 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 	return deployment
 }
 
-func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, mountConfig bool) []corev1.EnvVar {
-	forced := []corev1.EnvVar{
-		// Pinned so that a build channel change cannot start the Agent on an empty database.
-		{Name: "OPENCODE_DB", Value: "opencode.db"},
-		{
-			Name: "OPENCODE_PASSWORD",
-			ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
-				LocalObjectReference: corev1.LocalObjectReference{
-					Name: agt.Name + agentzv1alpha1.OpenCodeSecretSuffix,
-				},
-				Key: agentzv1alpha1.OpenCodePasswordKey,
-			}},
-		},
-	}
-	if mountConfig {
-		forced = append(
-			forced,
-			corev1.EnvVar{
-				Name:  "OPENCODE_CONFIG",
-				Value: opencodeConfigDir + "/" + opencodeConfigKey,
-			},
-		)
-	}
+func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) []corev1.EnvVar {
 	memoryEnabled := agt.Spec.Memory.Enabled && envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding
-	forced = append(forced, r.runtimeEnv(agt, envCfg)...)
-	forced = append(
-		forced,
-		corev1.EnvVar{
-			Name:  "AGENTZ_TOOLS_PATH",
-			Value: opencodeConfigDir + "/" + toolsManifestKey,
+	forced := slices.Concat(
+		[]corev1.EnvVar{
+			// Pinned so that a build channel change cannot start the Agent on an empty database.
+			{Name: "OPENCODE_DB", Value: "opencode.db"},
+			{
+				Name: "OPENCODE_PASSWORD",
+				ValueFrom: &corev1.EnvVarSource{SecretKeyRef: &corev1.SecretKeySelector{
+					LocalObjectReference: corev1.LocalObjectReference{
+						Name: agt.Name + agentzv1alpha1.OpenCodeSecretSuffix,
+					},
+					Key: agentzv1alpha1.OpenCodePasswordKey,
+				}},
+			},
+			{Name: "OPENCODE_CONFIG", Value: opencodeConfigDir + "/" + opencodeConfigKey},
+			{Name: "XDG_CONFIG_HOME", Value: opencodeConfigHome},
 		},
-		corev1.EnvVar{Name: "AGENTZ_AGENT_NAME", Value: agt.Name},
-		corev1.EnvVar{
-			Name:  "AGENTZ_WORKSPACE_TYPE",
-			Value: string(envCfg.WorkspaceType),
+		r.runtimeEnv(agt, envCfg),
+		[]corev1.EnvVar{
+			{Name: "AGENTZ_TOOLS_PATH", Value: opencodeConfigDir + "/" + toolsManifestKey},
+			{Name: "AGENTZ_AGENT_NAME", Value: agt.Name},
+			{Name: "AGENTZ_WORKSPACE_TYPE", Value: string(envCfg.WorkspaceType)},
+			{Name: "AGENTZ_MEMORY_ENABLED", Value: strconv.FormatBool(memoryEnabled)},
+			{Name: "AGENTZ_GATEWAY_URL", Value: r.Config.GatewayURL},
+			{Name: "AGENTZ_GATEWAY_TOKEN_PATH", Value: gatewayTokenPath},
 		},
-		corev1.EnvVar{
-			Name:  "AGENTZ_MEMORY_ENABLED",
-			Value: strconv.FormatBool(memoryEnabled),
-		},
-		corev1.EnvVar{Name: "AGENTZ_GATEWAY_URL", Value: r.Config.GatewayURL},
-		corev1.EnvVar{Name: "AGENTZ_GATEWAY_TOKEN_PATH", Value: gatewayTokenPath},
 	)
 
 	forcedNames := make(map[string]struct{}, len(forced))
@@ -644,9 +580,6 @@ func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, m
 			continue
 		}
 		env = append(env, item)
-	}
-	if len(envCfg.Packages) > 0 {
-		env = append(env, packageEnv...)
 	}
 	return env
 }
@@ -704,86 +637,23 @@ func (r *Reconciler) runtimeEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig)
 	)
 }
 
-// packageRuntime stages the Sandbox's Nix package closures next to the closures
-// of image. The caller provides the Agent's Nix volume.
-func packageRuntime(image string, pullPolicy corev1.PullPolicy, agentInitImage string) ([]corev1.Volume, []corev1.Container, []corev1.VolumeMount) {
-	volumes := []corev1.Volume{
-		{
-			Name:         nixLinkVolume,
-			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
+// environmentImage mounts the environment image at /nix. The reference is an
+// index digest, so a node pulls it at most once.
+func environmentImage(reference string) (corev1.Volume, corev1.VolumeMount) {
+	return corev1.Volume{
+		Name: environmentVolume,
+		VolumeSource: corev1.VolumeSource{
+			Image: &corev1.ImageVolumeSource{
+				Reference:  reference,
+				PullPolicy: corev1.PullIfNotPresent,
+			},
 		},
-		{
-			Name:         nixRuntimeStoreVolume,
-			VolumeSource: corev1.VolumeSource{EmptyDir: &corev1.EmptyDirVolumeSource{}},
-		},
+	}, corev1.VolumeMount{
+		Name:      environmentVolume,
+		MountPath: "/nix",
+		SubPath:   "nix",
+		ReadOnly:  true,
 	}
-	initContainers := []corev1.Container{
-		{
-			Name:            "nix-store-init",
-			Image:           image,
-			ImagePullPolicy: pullPolicy,
-			Command: []string{
-				"/bin/sh",
-				"-lc",
-				// Seed the runtime store with the agent image's own closures
-				// before the runtime init links prepared package closures into
-				// the same namespace. The shell runs as PID 1, which ignores
-				// SIGTERM without a trap: a step that cannot start in time would
-				// otherwise hold its pod for the whole grace period.
-				"trap 'exit 143' TERM; cp -a /nix/store/. " + nixRuntimeStageMount + "/ & wait $!",
-			},
-			SecurityContext: &corev1.SecurityContext{
-				AllowPrivilegeEscalation: new(false),
-				RunAsUser:                new(int64(0)),
-				RunAsGroup:               new(int64(0)),
-				RunAsNonRoot:             new(false),
-				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
-			},
-			VolumeMounts: []corev1.VolumeMount{{Name: nixRuntimeStoreVolume, MountPath: nixRuntimeStageMount}},
-		},
-		{
-			Name:            "nix-runtime-init",
-			Image:           agentInitImage,
-			ImagePullPolicy: corev1.PullIfNotPresent,
-			Args:            []string{"stage-runtime"},
-			SecurityContext: &corev1.SecurityContext{
-				AllowPrivilegeEscalation: new(false),
-				RunAsUser:                new(int64(0)),
-				RunAsGroup:               new(int64(0)),
-				RunAsNonRoot:             new(false),
-				Capabilities:             &corev1.Capabilities{Drop: []corev1.Capability{"ALL"}},
-			},
-			VolumeMounts: []corev1.VolumeMount{
-				{Name: nixAgentVolume, MountPath: nixVolumeRootMount},
-				{Name: nixAgentVolume, MountPath: nixAgentMount, SubPath: nixStoreSubPath},
-				{Name: nixLinkVolume, MountPath: nixLinkStage},
-				{Name: nixRuntimeStoreVolume, MountPath: nixRuntimeStageMount},
-			},
-		},
-	}
-	// The init containers stage a runnable profile at nixLinkMount so the
-	// agent can reach installed tools while /nix/store itself is backed by the
-	// shared runtime store volume.
-	volumeMounts := []corev1.VolumeMount{
-		{
-			Name:      nixAgentVolume,
-			MountPath: nixAgentMount,
-			SubPath:   nixStoreSubPath,
-			ReadOnly:  true,
-		},
-		{Name: nixLinkVolume, MountPath: nixLinkMount},
-		{Name: nixRuntimeStoreVolume, MountPath: nixRuntimeStoreMount},
-	}
-	return volumes, initContainers, volumeMounts
-}
-
-// packageEnv puts the staged package profile on PATH.
-var packageEnv = []corev1.EnvVar{
-	{Name: "NIX_PROFILES", Value: nixLinkMount + "/profile"},
-	{
-		Name:  "PATH",
-		Value: nixLinkMount + "/profile/bin:/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin",
-	},
 }
 
 // sinjectorCA mounts the Workspace CA that the Agent's sinjector presents.

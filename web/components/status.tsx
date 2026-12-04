@@ -9,6 +9,7 @@ import type {
   InferenceProvider,
   McpConnectionLifecycle,
   ResourceLifecycle,
+  SandboxEnvironment,
   SecretState,
   StepStatus,
   WorkflowEvaluationState,
@@ -158,6 +159,11 @@ export const statuses = {
     ready: { status: "succeeded", label: "Ready" },
     degraded: { status: "failed", label: "Degraded" },
   } satisfies Record<SecretState, StatusEntry>,
+  sandboxEnvironment: {
+    building: { status: "running", label: "Building" },
+    ready: { status: "succeeded", label: "Ready" },
+    failed: { status: "failed", label: "Failed" },
+  } satisfies Record<SandboxEnvironment["state"], StatusEntry>,
   resource: {
     Accepted: { status: "pending", label: "Accepted" },
     Ready: { status: "succeeded", label: "Ready" },

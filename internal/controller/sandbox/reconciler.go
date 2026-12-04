@@ -26,6 +26,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	agentgatewayclientset "github.com/agentgateway/agentgateway/controller/pkg/client/clientset/versioned"
@@ -33,10 +34,12 @@ import (
 	slimv1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
 	ciliumlabels "github.com/cilium/cilium/pkg/labels"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
@@ -44,11 +47,15 @@ import (
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/event"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
+	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
+	"sigs.k8s.io/controller-runtime/pkg/source"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/accuknox/agentz/internal/authorization"
+	"github.com/accuknox/agentz/internal/environment"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/networkpolicy"
@@ -65,6 +72,7 @@ type Reconciler struct {
 	TraceBackend           TraceBackend
 	InferenceMaxBufferSize *agentgatewayv1alpha1.ByteSize
 	GuardrailStoreName     string
+	Environments           *environment.Environments
 }
 
 const (
@@ -87,6 +95,10 @@ const (
 // +kubebuilder:rbac:groups=gateway.networking.k8s.io,resources=gateways;httproutes;referencegrants,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=agentgateway.dev,resources=agentgatewaybackends;agentgatewayparameters;agentgatewaypolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;patch
+// +kubebuilder:rbac:groups="",resources=pods;nodes,verbs=get;list;watch
+// +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch
 
 // Reconcile prevents unsafe deletion and manages namespace MCP runtime.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -140,7 +152,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	inferenceReady, err := r.reconcileInference(ctx, sandbox)
 	if err != nil {
-		return ctrl.Result{}, errors.Join(err, r.updateStatus(ctx, sandbox, false))
+		return ctrl.Result{}, errors.Join(err, r.updateStatus(ctx, sandbox, false, nil))
 	}
 
 	packages := DefaultPackagesForWebhook(sandbox.Spec.Packages)
@@ -160,29 +172,34 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err := r.cleanupSandboxRuntime(ctx, sandbox); err != nil {
 			return ctrl.Result{}, err
 		}
-		if err := r.reconcileGateway(ctx, sandbox.Namespace); err != nil {
-			return ctrl.Result{}, err
-		}
-		if err := r.updateStatus(ctx, sandbox, inferenceReady); err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{}, nil
 	}
-
 	if err := r.reconcileGateway(ctx, sandbox.Namespace); err != nil {
 		return ctrl.Result{}, err
 	}
-	if err := r.reconcileBackend(ctx, sandbox, conns); err != nil {
-		return ctrl.Result{}, err
-	}
-	if err := r.reconcileRoute(ctx, sandbox); err != nil {
-		return ctrl.Result{}, err
-	}
-
-	if err := r.updateStatus(ctx, sandbox, inferenceReady); err != nil {
-		return ctrl.Result{}, err
+	if len(conns) > 0 {
+		if err := r.reconcileBackend(ctx, sandbox, conns); err != nil {
+			return ctrl.Result{}, err
+		}
+		if err := r.reconcileRoute(ctx, sandbox); err != nil {
+			return ctrl.Result{}, err
+		}
 	}
 
+	env, err := r.Environments.Ensure(ctx, packages)
+	if err != nil {
+		return ctrl.Result{}, errors.Join(
+			fmt.Errorf("ensure environment: %w", err),
+			r.updateStatus(ctx, sandbox, inferenceReady, nil),
+		)
+	}
+	if err := r.updateStatus(ctx, sandbox, inferenceReady, &env); err != nil {
+		return ctrl.Result{}, err
+	}
+	if env.Image == "" && env.Failure == "" {
+		// A finished build starts queued ones only when one of its own
+		// Sandboxes reconciles, so queued Sandboxes poll.
+		return ctrl.Result{RequeueAfter: 30 * time.Second}, nil
+	}
 	return ctrl.Result{}, nil
 }
 
@@ -203,11 +220,7 @@ func (r *Reconciler) referencingAgentNames(ctx context.Context, sandbox *agentzv
 
 func (r *Reconciler) referencingAgents(ctx context.Context, sandbox *agentzv1alpha1.Sandbox) ([]agentzv1alpha1.Agent, error) {
 	agents := &agentzv1alpha1.AgentList{}
-	err := r.List(
-		ctx,
-		agents,
-		client.MatchingFields{sandboxutil.AgentBySandboxIndex: sandbox.Name},
-	)
+	err := r.List(ctx, agents, client.MatchingFields{sandboxutil.AgentBySandboxIndex: sandbox.Name})
 	if err != nil {
 		return nil, err
 	}
@@ -215,16 +228,11 @@ func (r *Reconciler) referencingAgents(ctx context.Context, sandbox *agentzv1alp
 	matched := make([]agentzv1alpha1.Agent, 0, len(agents.Items))
 	for i := range agents.Items {
 		agt := &agents.Items[i]
-		namespace, err := scope.SelectedNamespace(
-			ctx,
-			r.Client,
-			agt.Namespace,
-			scope.Selection{
-				Scope: agt.Spec.SandboxRef.Scope,
-				Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
-				Name:  agt.Spec.SandboxRef.Name,
-			},
-		)
+		namespace, err := scope.SelectedNamespace(ctx, r.Client, agt.Namespace, scope.Selection{
+			Scope: agt.Spec.SandboxRef.Scope,
+			Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
+			Name:  agt.Spec.SandboxRef.Name,
+		})
 		if err != nil {
 			return nil, fmt.Errorf("resolve Agent Sandbox scope: %w", err)
 		}
@@ -232,42 +240,60 @@ func (r *Reconciler) referencingAgents(ctx context.Context, sandbox *agentzv1alp
 			matched = append(matched, *agt)
 		}
 	}
-	slices.SortFunc(
-		matched,
-		func(a, b agentzv1alpha1.Agent) int {
-			if order := strings.Compare(a.Namespace, b.Namespace); order != 0 {
-				return order
-			}
-			return strings.Compare(a.Name, b.Name)
-		},
-	)
+	slices.SortFunc(matched, func(a, b agentzv1alpha1.Agent) int {
+		if order := strings.Compare(a.Namespace, b.Namespace); order != 0 {
+			return order
+		}
+		return strings.Compare(a.Name, b.Name)
+	})
 	return matched, nil
 }
 
-// updateStatus computes spec-derived counters and persists them to status.
-func (r *Reconciler) updateStatus(ctx context.Context, sandbox *agentzv1alpha1.Sandbox, inferenceReady bool) error {
-	return retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			current := &agentzv1alpha1.Sandbox{}
-			key := types.NamespacedName{Namespace: sandbox.Namespace, Name: sandbox.Name}
-			if err := r.Get(ctx, key, current); err != nil {
-				return client.IgnoreNotFound(err)
+// updateStatus computes spec-derived counters and persists them to status
+// with env, when known.
+func (r *Reconciler) updateStatus(ctx context.Context, sandbox *agentzv1alpha1.Sandbox, inferenceReady bool, env *environment.Environment) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &agentzv1alpha1.Sandbox{}
+		key := types.NamespacedName{Namespace: sandbox.Namespace, Name: sandbox.Name}
+		if err := r.Get(ctx, key, current); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		status := current.Status.DeepCopy()
+		status.PackageCount = len(current.Spec.Packages)
+		status.AllowedHostCount = len(current.Spec.AllowedHosts)
+		status.MCPRefCount = len(current.Spec.MCPConnectionRefs)
+		status.ModelCount = len(current.Spec.Inference.Models)
+		status.InferenceReady = inferenceReady
+		if env != nil {
+			status.Environment = agentzv1alpha1.SandboxEnvironment{
+				Hash:  env.Hash,
+				Image: env.Image,
 			}
-			status := current.Status.DeepCopy()
-			status.PackageCount = len(current.Spec.Packages)
-			status.AllowedHostCount = len(current.Spec.AllowedHosts)
-			status.MCPRefCount = len(current.Spec.MCPConnectionRefs)
-			status.ModelCount = len(current.Spec.Inference.Models)
-			status.InferenceReady = inferenceReady
-			if reflect.DeepEqual(current.Status, *status) {
-				return nil
+			condition := metav1.Condition{
+				Type:               agentzv1alpha1.SandboxConditionEnvironmentReady,
+				Status:             metav1.ConditionFalse,
+				ObservedGeneration: sandbox.Generation,
+				Reason:             agentzv1alpha1.SandboxReasonEnvironmentBuilding,
+				Message:            "The environment build is queued or running.",
 			}
-			patch := client.MergeFrom(current.DeepCopy())
-			current.Status = *status
-			return r.Status().Patch(ctx, current, patch)
-		},
-	)
+			switch {
+			case env.Image != "":
+				condition.Status = metav1.ConditionTrue
+				condition.Reason = agentzv1alpha1.SandboxReasonEnvironmentBuilt
+				condition.Message = "The environment is built."
+			case env.Failure != "":
+				condition.Reason = agentzv1alpha1.SandboxReasonEnvironmentBuildFailed
+				condition.Message = env.Failure
+			}
+			apimeta.SetStatusCondition(&status.Conditions, condition)
+		}
+		if reflect.DeepEqual(current.Status, *status) {
+			return nil
+		}
+		patch := client.MergeFrom(current.DeepCopy())
+		current.Status = *status
+		return r.Status().Patch(ctx, current, patch)
+	})
 }
 
 // SetupWithManager sets up the Sandbox controller with the Manager.
@@ -275,7 +301,10 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&agentzv1alpha1.Sandbox{}).
 		Watches(&agentzv1alpha1.GuardrailPolicy{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForGuardrailChange)).
-		Watches(&agentzv1alpha1.GuardrailConnection{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForGuardrailChange)).
+		Watches(
+			&agentzv1alpha1.GuardrailConnection{},
+			handler.EnqueueRequestsFromMapFunc(r.sandboxesForGuardrailChange),
+		).
 		Watches(&agentzv1alpha1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForGuardrailChange)).
 		Watches(&agentzv1alpha1.Agent{}, handler.EnqueueRequestsFromMapFunc(r.sandboxForAgent)).
 		Watches(&agentzv1alpha1.MCPConnection{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForMCPConnection)).
@@ -290,8 +319,57 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 			&agentgatewayv1alpha1.AgentgatewayPolicy{},
 			handler.EnqueueRequestsFromMapFunc(r.sandboxesForInferencePolicy),
 		).
+		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForEnvironmentBuild)).
+		// A newly Ready architecture needs a build for every environment.
+		WatchesRawSource(source.Kind(
+			mgr.GetCache(),
+			&corev1.Node{},
+			handler.TypedEnqueueRequestsFromMapFunc(r.allSandboxes),
+			predicate.TypedFuncs[*corev1.Node]{
+				UpdateFunc: func(e event.TypedUpdateEvent[*corev1.Node]) bool {
+					return environment.ReadyArch(e.ObjectOld) != environment.ReadyArch(e.ObjectNew)
+				},
+				DeleteFunc: func(event.TypedDeleteEvent[*corev1.Node]) bool { return false },
+			},
+		)).
 		Named("sandbox").
 		Complete(r)
+}
+
+func (r *Reconciler) allSandboxes(ctx context.Context, _ *corev1.Node) []reconcile.Request {
+	sandboxes := &agentzv1alpha1.SandboxList{}
+	if err := r.List(ctx, sandboxes); err != nil {
+		slog.ErrorContext(ctx, "list sandboxes for node change", slog.Any("err", err))
+		return nil
+	}
+	requests := make([]reconcile.Request, len(sandboxes.Items))
+	for i := range sandboxes.Items {
+		requests[i] = reconcile.Request{
+			NamespacedName: client.ObjectKeyFromObject(&sandboxes.Items[i]),
+		}
+	}
+	return requests
+}
+
+func (r *Reconciler) sandboxesForEnvironmentBuild(ctx context.Context, obj client.Object) []reconcile.Request {
+	hash := obj.GetLabels()[environment.HashLabel]
+	if hash == "" {
+		return nil
+	}
+	sandboxes := &agentzv1alpha1.SandboxList{}
+	if err := r.List(ctx, sandboxes); err != nil {
+		slog.ErrorContext(ctx, "list sandboxes for environment build", slog.Any("err", err))
+		return nil
+	}
+	var requests []reconcile.Request
+	for i := range sandboxes.Items {
+		if sandboxes.Items[i].Status.Environment.Hash == hash {
+			requests = append(requests, reconcile.Request{
+				NamespacedName: client.ObjectKeyFromObject(&sandboxes.Items[i]),
+			})
+		}
+	}
+	return requests
 }
 
 func (r *Reconciler) sandboxesForInferenceGateway(ctx context.Context, obj client.Object) []reconcile.Request {
@@ -327,15 +405,12 @@ func (r *Reconciler) inferenceSandboxRequests(ctx context.Context, namespace str
 		if len(sandboxes.Items[i].Spec.Inference.Models) == 0 {
 			continue
 		}
-		requests = append(
-			requests,
-			reconcile.Request{
-				NamespacedName: types.NamespacedName{
-					Namespace: namespace,
-					Name:      sandboxes.Items[i].Name,
-				},
+		requests = append(requests, reconcile.Request{
+			NamespacedName: types.NamespacedName{
+				Namespace: namespace,
+				Name:      sandboxes.Items[i].Name,
 			},
-		)
+		})
 	}
 	return requests
 }
@@ -343,11 +418,7 @@ func (r *Reconciler) inferenceSandboxRequests(ctx context.Context, namespace str
 func (r *Reconciler) sandboxesForInferenceProvider(ctx context.Context, obj client.Object) []reconcile.Request {
 	provider := obj.(*agentzv1alpha1.InferenceProvider)
 	sandboxes := &agentzv1alpha1.SandboxList{}
-	err := r.List(
-		ctx,
-		sandboxes,
-		client.MatchingFields{inference.SandboxByProviderIndex: provider.Name},
-	)
+	err := r.List(ctx, sandboxes, client.MatchingFields{inference.SandboxByProviderIndex: provider.Name})
 	if err != nil {
 		slog.ErrorContext(
 			ctx,
@@ -365,16 +436,11 @@ func (r *Reconciler) sandboxesForInferenceProvider(ctx context.Context, obj clie
 			if model.Provider != provider.Name {
 				continue
 			}
-			ns, err := scope.SelectedNamespace(
-				ctx,
-				r.Client,
-				sandbox.Namespace,
-				scope.Selection{
-					Scope: model.Scope,
-					Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-					Name:  model.Provider,
-				},
-			)
+			ns, err := scope.SelectedNamespace(ctx, r.Client, sandbox.Namespace, scope.Selection{
+				Scope: model.Scope,
+				Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
+				Name:  model.Provider,
+			})
 			if err == nil && ns == provider.Namespace {
 				matched = true
 				break
@@ -383,12 +449,9 @@ func (r *Reconciler) sandboxesForInferenceProvider(ctx context.Context, obj clie
 		if !matched {
 			continue
 		}
-		requests = append(
-			requests,
-			reconcile.Request{
-				NamespacedName: client.ObjectKeyFromObject(&sandbox),
-			},
-		)
+		requests = append(requests, reconcile.Request{
+			NamespacedName: client.ObjectKeyFromObject(&sandbox),
+		})
 	}
 	return requests
 }
@@ -396,11 +459,7 @@ func (r *Reconciler) sandboxesForInferenceProvider(ctx context.Context, obj clie
 func (r *Reconciler) sandboxesForInferencePool(ctx context.Context, obj client.Object) []reconcile.Request {
 	pool := obj.(*agentzv1alpha1.InferencePool)
 	sandboxes := &agentzv1alpha1.SandboxList{}
-	err := r.List(
-		ctx,
-		sandboxes,
-		client.MatchingFields{inference.SandboxByPoolIndex: pool.Name},
-	)
+	err := r.List(ctx, sandboxes, client.MatchingFields{inference.SandboxByPoolIndex: pool.Name})
 	if err != nil {
 		slog.ErrorContext(
 			ctx,
@@ -427,12 +486,9 @@ func (r *Reconciler) sandboxesForInferencePool(ctx context.Context, obj client.O
 		if !matched {
 			continue
 		}
-		requests = append(
-			requests,
-			reconcile.Request{
-				NamespacedName: client.ObjectKeyFromObject(&sandbox),
-			},
-		)
+		requests = append(requests, reconcile.Request{
+			NamespacedName: client.ObjectKeyFromObject(&sandbox),
+		})
 	}
 	return requests
 }
@@ -446,16 +502,11 @@ func (r *Reconciler) sandboxForAgent(ctx context.Context, obj client.Object) []r
 	if ref.Name == "" {
 		return nil
 	}
-	namespace, err := scope.SelectedNamespace(
-		ctx,
-		r.Client,
-		agt.Namespace,
-		scope.Selection{
-			Scope: ref.Scope,
-			Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
-			Name:  ref.Name,
-		},
-	)
+	namespace, err := scope.SelectedNamespace(ctx, r.Client, agt.Namespace, scope.Selection{
+		Scope: ref.Scope,
+		Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
+		Name:  ref.Name,
+	})
 	if err != nil {
 		slog.ErrorContext(ctx, "resolve Agent Sandbox scope", slog.Any("err", err))
 		return nil
@@ -475,11 +526,7 @@ func (r *Reconciler) sandboxesForMCPConnection(ctx context.Context, obj client.O
 	}
 
 	sandboxes := &agentzv1alpha1.SandboxList{}
-	err := r.List(
-		ctx,
-		sandboxes,
-		client.MatchingFields{mcp.SandboxByMCPConnectionIndex: conn.Name},
-	)
+	err := r.List(ctx, sandboxes, client.MatchingFields{mcp.SandboxByMCPConnectionIndex: conn.Name})
 	if err != nil {
 		slog.ErrorContext(
 			ctx,
@@ -498,16 +545,11 @@ func (r *Reconciler) sandboxesForMCPConnection(ctx context.Context, obj client.O
 			if ref.Name != conn.Name {
 				continue
 			}
-			ns, err := scope.SelectedNamespace(
-				ctx,
-				r.Client,
-				sandbox.Namespace,
-				scope.Selection{
-					Scope: ref.Scope,
-					Kind:  agentzv1alpha1.OrganizationResourceKindMCPConnection,
-					Name:  ref.Name,
-				},
-			)
+			ns, err := scope.SelectedNamespace(ctx, r.Client, sandbox.Namespace, scope.Selection{
+				Scope: ref.Scope,
+				Kind:  agentzv1alpha1.OrganizationResourceKindMCPConnection,
+				Name:  ref.Name,
+			})
 			if err == nil && ns == conn.Namespace {
 				matched = true
 				break
@@ -516,15 +558,12 @@ func (r *Reconciler) sandboxesForMCPConnection(ctx context.Context, obj client.O
 		if !matched {
 			continue
 		}
-		requests = append(
-			requests,
-			reconcile.Request{
-				NamespacedName: types.NamespacedName{
-					Namespace: sandbox.Namespace,
-					Name:      sandbox.Name,
-				},
+		requests = append(requests, reconcile.Request{
+			NamespacedName: types.NamespacedName{
+				Namespace: sandbox.Namespace,
+				Name:      sandbox.Name,
 			},
-		)
+		})
 	}
 	return requests
 }
@@ -591,24 +630,19 @@ func (r *Reconciler) reconcileGateway(ctx context.Context, namespace string) err
 	gw := &gwv1.Gateway{}
 	gw.Name = mcp.GatewayName
 	gw.Namespace = namespace
-	_, err = ctrlutil.CreateOrPatch(
-		ctx,
-		r.Client,
-		gw,
-		func() error {
-			desired := mcp.Gateway(namespace)
-			for _, listener := range gw.Spec.Listeners {
-				if listener.Name == "delegation" {
-					desired.Spec.Listeners = append(desired.Spec.Listeners, listener)
-				}
+	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, gw, func() error {
+		desired := mcp.Gateway(namespace)
+		for _, listener := range gw.Spec.Listeners {
+			if listener.Name == "delegation" {
+				desired.Spec.Listeners = append(desired.Spec.Listeners, listener)
 			}
-			gw.Spec = desired.Spec
-			if !delegated {
-				gw.OwnerReferences = sandboxOwnerReferences(owners)
-			}
-			return nil
-		},
-	)
+		}
+		gw.Spec = desired.Spec
+		if !delegated {
+			gw.OwnerReferences = sandboxOwnerReferences(owners)
+		}
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("reconcile gateway: %w", err)
 	}
@@ -646,22 +680,14 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 			return fmt.Errorf("sandbox %q has an mcp connection ref with an empty name", sandbox.Name)
 		}
 		if _, ok := refsByName[name]; ok {
-			return fmt.Errorf(
-				"sandbox %q references mcp connection %q more than once",
-				sandbox.Name,
-				name,
-			)
+			return fmt.Errorf("sandbox %q references mcp connection %q more than once", sandbox.Name, name)
 		}
 		tools := make([]agentzv1alpha1.SandboxMCPTool, 0, len(ref.Tools))
 		seenTools := make(map[string]struct{}, len(ref.Tools))
 		for _, rawTool := range ref.Tools {
 			toolName := strings.TrimSpace(rawTool.Name)
 			if toolName == "" {
-				return fmt.Errorf(
-					"sandbox %q mcp connection %q has an empty tool name",
-					sandbox.Name,
-					name,
-				)
+				return fmt.Errorf("sandbox %q mcp connection %q has an empty tool name", sandbox.Name, name)
 			}
 			if _, ok := seenTools[toolName]; ok {
 				return fmt.Errorf(
@@ -672,13 +698,10 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 				)
 			}
 			seenTools[toolName] = struct{}{}
-			tools = append(
-				tools,
-				agentzv1alpha1.SandboxMCPTool{
-					Name:           toolName,
-					RequireConsent: rawTool.RequireConsent,
-				},
-			)
+			tools = append(tools, agentzv1alpha1.SandboxMCPTool{
+				Name:           toolName,
+				RequireConsent: rawTool.RequireConsent,
+			})
 		}
 		refsByName[name] = agentzv1alpha1.MCPConnectionRef{
 			ResourceReference: agentzv1alpha1.ResourceReference{
@@ -696,22 +719,14 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 	for name, ref := range refsByName {
 		conn, ok := connsByName[name]
 		if !ok {
-			return fmt.Errorf(
-				"sandbox %q references missing mcp connection %q",
-				sandbox.Name,
-				name,
-			)
+			return fmt.Errorf("sandbox %q references missing mcp connection %q", sandbox.Name, name)
 		}
 		if !conn.Status.ToolCatalogReady {
-			return fmt.Errorf(
-				"sandbox %q mcp connection %q tool catalog is not ready",
-				sandbox.Name,
-				name,
-			)
+			return fmt.Errorf("sandbox %q mcp connection %q tool catalog is not ready", sandbox.Name, name)
 		}
 		if len(ref.Tools) == 0 {
 			return fmt.Errorf(
-				"sandbox %q mcp connection %q has no enabled tools; patch or recreate the Sandbox",
+				"sandbox %q mcp connection %q has no enabled tools, so patch or recreate the Sandbox",
 				sandbox.Name,
 				name,
 			)
@@ -726,12 +741,7 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 			if _, ok := toolNames[toolName]; ok {
 				continue
 			}
-			return fmt.Errorf(
-				"sandbox %q mcp connection %q enables unknown tool %q",
-				sandbox.Name,
-				name,
-				toolName,
-			)
+			return fmt.Errorf("sandbox %q mcp connection %q enables unknown tool %q", sandbox.Name, name, toolName)
 		}
 	}
 
@@ -767,19 +777,16 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 			policies = nil
 		}
 
-		targets = append(
-			targets,
-			agentgatewayv1alpha1.McpTargetSelector{
-				Name: gwv1.SectionName(conn.Name),
-				Static: &agentgatewayv1alpha1.McpTarget{
-					Host:     &target.Host,
-					Port:     target.Port,
-					Path:     target.Path,
-					Protocol: target.Protocol,
-					Policies: policies,
-				},
+		targets = append(targets, agentgatewayv1alpha1.McpTargetSelector{
+			Name: gwv1.SectionName(conn.Name),
+			Static: &agentgatewayv1alpha1.McpTarget{
+				Host:     &target.Host,
+				Port:     target.Port,
+				Path:     target.Path,
+				Protocol: target.Protocol,
+				Policies: policies,
 			},
-		)
+		})
 
 		ref, ok := refsByName[conn.Name]
 		if !ok {
@@ -789,11 +796,7 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 			matchExpressions = append(
 				matchExpressions,
 				agentgatewayv1alpha1.CELExpression(
-					fmt.Sprintf(
-						`mcp.tool.target == %q && mcp.tool.name == %q`,
-						conn.Name,
-						tool.Name,
-					),
+					fmt.Sprintf(`mcp.tool.target == %q && mcp.tool.name == %q`, conn.Name, tool.Name),
 				),
 			)
 		}
@@ -802,18 +805,15 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 		host := mcp.ExtAuthServiceName + "." + conns[0].Namespace + ".svc.cluster.local"
 		path := agentgatewayv1alpha1.LongString(mcp.ExtAuthMCPPath)
 		protocol := agentgatewayv1alpha1.MCPProtocolStreamableHTTP
-		targets = append(
-			targets,
-			agentgatewayv1alpha1.McpTargetSelector{
-				Name: gwv1.SectionName(mcp.MCPHelperTargetName),
-				Static: &agentgatewayv1alpha1.McpTarget{
-					Host:     &host,
-					Port:     mcp.ExtAuthMCPPort,
-					Path:     &path,
-					Protocol: &protocol,
-				},
+		targets = append(targets, agentgatewayv1alpha1.McpTargetSelector{
+			Name: gwv1.SectionName(mcp.MCPHelperTargetName),
+			Static: &agentgatewayv1alpha1.McpTarget{
+				Host:     &host,
+				Port:     mcp.ExtAuthMCPPort,
+				Path:     &path,
+				Protocol: &protocol,
 			},
-		)
+		})
 	}
 
 	currentSpec := obj.Spec.DeepCopy()
@@ -877,65 +877,54 @@ func (r *Reconciler) reconcileRoute(ctx context.Context, sandbox *agentzv1alpha1
 			return fmt.Errorf("delete route without valid matches: %w", err)
 		}
 		if len(agents) > 128 {
-			return fmt.Errorf("route has %d agent matches; maximum is 128", len(agents))
+			return fmt.Errorf("route has %d agent matches, but the maximum is 128", len(agents))
 		}
 		return nil
 	}
 
-	_, err = ctrlutil.CreateOrPatch(
-		ctx,
-		r.Client,
-		route,
-		func() error {
-			group := gwv1.Group("agentgateway.dev")
-			kind := gwv1.Kind("AgentgatewayBackend")
-			pathType := gwv1.PathMatchPathPrefix
-			matches := make([]gwv1.HTTPRouteMatch, 0, len(agents))
-			for i := range agents {
-				path := mcp.AgentRoutePath(
-					sandbox.Name,
-					agents[i].Namespace,
-					agents[i].Name,
-				)
-				matches = append(matches, gwv1.HTTPRouteMatch{
-					Path: &gwv1.HTTPPathMatch{
-						Type:  &pathType,
-						Value: &path,
-					},
-				})
-			}
-			backendRefs := []gwv1.HTTPBackendRef{{
-				BackendRef: gwv1.BackendRef{
-					BackendObjectReference: gwv1.BackendObjectReference{
-						Group: &group,
-						Kind:  &kind,
-						Name: gwv1.ObjectName(
-							mcp.SandboxBackendName(sandbox.Name),
-						),
-					},
+	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, route, func() error {
+		group := gwv1.Group("agentgateway.dev")
+		kind := gwv1.Kind("AgentgatewayBackend")
+		pathType := gwv1.PathMatchPathPrefix
+		matches := make([]gwv1.HTTPRouteMatch, 0, len(agents))
+		for i := range agents {
+			path := mcp.AgentRoutePath(sandbox.Name, agents[i].Namespace, agents[i].Name)
+			matches = append(matches, gwv1.HTTPRouteMatch{
+				Path: &gwv1.HTTPPathMatch{
+					Type:  &pathType,
+					Value: &path,
 				},
-			}}
-			rules := make([]gwv1.HTTPRouteRule, 0, (len(matches)+63)/64)
-			for len(matches) > 0 {
-				n := min(len(matches), 64)
-				rules = append(rules, gwv1.HTTPRouteRule{
-					Matches:     matches[:n],
-					BackendRefs: backendRefs,
-				})
-				matches = matches[n:]
-			}
-			route.Spec = gwv1.HTTPRouteSpec{
-				CommonRouteSpec: gwv1.CommonRouteSpec{
-					ParentRefs: []gwv1.ParentReference{{
-						Name:        gwv1.ObjectName(mcp.GatewayName),
-						SectionName: new(gwv1.SectionName("http")),
-					}},
+			})
+		}
+		backendRefs := []gwv1.HTTPBackendRef{{
+			BackendRef: gwv1.BackendRef{
+				BackendObjectReference: gwv1.BackendObjectReference{
+					Group: &group,
+					Kind:  &kind,
+					Name:  gwv1.ObjectName(mcp.SandboxBackendName(sandbox.Name)),
 				},
-				Rules: rules,
-			}
-			return ctrl.SetControllerReference(sandbox, route, r.Scheme)
-		},
-	)
+			},
+		}}
+		rules := make([]gwv1.HTTPRouteRule, 0, (len(matches)+63)/64)
+		for len(matches) > 0 {
+			n := min(len(matches), 64)
+			rules = append(rules, gwv1.HTTPRouteRule{
+				Matches:     matches[:n],
+				BackendRefs: backendRefs,
+			})
+			matches = matches[n:]
+		}
+		route.Spec = gwv1.HTTPRouteSpec{
+			CommonRouteSpec: gwv1.CommonRouteSpec{
+				ParentRefs: []gwv1.ParentReference{{
+					Name:        gwv1.ObjectName(mcp.GatewayName),
+					SectionName: new(gwv1.SectionName("http")),
+				}},
+			},
+			Rules: rules,
+		}
+		return ctrl.SetControllerReference(sandbox, route, r.Scheme)
+	})
 	if err != nil {
 		return fmt.Errorf("reconcile route: %w", err)
 	}
@@ -984,27 +973,21 @@ func (r *Reconciler) gatewayOwners(ctx context.Context, namespace string) ([]age
 		}
 		owners = append(owners, sandbox)
 	}
-	slices.SortFunc(
-		owners,
-		func(a, b agentzv1alpha1.Sandbox) int {
-			return strings.Compare(a.Name, b.Name)
-		},
-	)
+	slices.SortFunc(owners, func(a, b agentzv1alpha1.Sandbox) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	return owners, nil
 }
 
 func sandboxOwnerReferences(owners []agentzv1alpha1.Sandbox) []metav1.OwnerReference {
 	refs := make([]metav1.OwnerReference, 0, len(owners))
 	for _, sandbox := range owners {
-		refs = append(
-			refs,
-			metav1.OwnerReference{
-				APIVersion: agentzv1alpha1.SchemeGroupVersion.String(),
-				Kind:       "Sandbox",
-				Name:       sandbox.Name,
-				UID:        sandbox.UID,
-			},
-		)
+		refs = append(refs, metav1.OwnerReference{
+			APIVersion: agentzv1alpha1.SchemeGroupVersion.String(),
+			Kind:       "Sandbox",
+			Name:       sandbox.Name,
+			UID:        sandbox.UID,
+		})
 	}
 	return refs
 }
@@ -1228,120 +1211,93 @@ func (r *Reconciler) reconcileGatewayNetworkPolicy(ctx context.Context, namespac
 		},
 	}
 
-	_, err := ctrlutil.CreateOrPatch(
-		ctx,
-		r.Client,
-		policy,
-		func() error {
-			ingress := make([]ciliumapi.IngressRule, 0, len(owners))
-			targets := []networkpolicy.Target{}
-			extAuthNamespaces := []string{}
-			for i := range owners {
-				connections, err := mcp.LoadConnections(ctx, r.Client, &owners[i])
-				if err != nil {
-					return fmt.Errorf("load sandbox connections: %w", err)
-				}
-				for j := range connections {
-					target, err := mcp.ParseTarget(&connections[j])
-					if err != nil {
-						return fmt.Errorf("resolve MCP target: %w", err)
-					}
-					targets = append(
-						targets,
-						networkpolicy.Target{
-							Host: target.Host,
-							Port: target.Port,
-						},
-					)
-					extAuthNamespaces = append(extAuthNamespaces, connections[j].Namespace)
-				}
-				agents, err := r.referencingAgents(ctx, &owners[i])
-				if err != nil {
-					return fmt.Errorf("find sandbox agents: %w", err)
-				}
-				for j := range agents {
-					agt := &agents[j]
-					routePath := mcp.AgentRoutePath(
-						owners[i].Name,
-						agt.Namespace,
-						agt.Name,
-					)
-					// Cilium matches the path and query string: OpenCode adds ?codemode=false.
-					path := "^" + regexp.QuoteMeta(routePath) + "([/?].*)?$"
-					ingress = append(
-						ingress,
-						ciliumapi.IngressRule{
-							IngressCommonRule: ciliumapi.IngressCommonRule{
-								FromEndpoints: []ciliumapi.EndpointSelector{
-									ciliumapi.NewESFromLabels(
-										ciliumlabels.NewLabel(
-											"io.kubernetes.pod.namespace",
-											agt.Namespace,
-											ciliumlabels.LabelSourceK8s,
-										),
-										ciliumlabels.NewLabel(
-											"app.kubernetes.io/name",
-											"agentz-agent",
-											ciliumlabels.LabelSourceK8s,
-										),
-										ciliumlabels.NewLabel(
-											"app.kubernetes.io/instance",
-											agt.Name,
-											ciliumlabels.LabelSourceK8s,
-										),
-										ciliumlabels.NewLabel(
-											"agentz.accuknox.com/agent",
-											agt.Name,
-											ciliumlabels.LabelSourceK8s,
-										),
-									),
-									// Sub-agent workers use the Agent's sandbox routes.
-									networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name+agentzv1alpha1.StepWorkerSuffix),
-								},
-							},
-							ToPorts: []ciliumapi.PortRule{{
-								Ports: []ciliumapi.PortProtocol{{
-									Port:     "80",
-									Protocol: ciliumapi.ProtoTCP,
-								}},
-								Rules: &ciliumapi.L7Rules{
-									HTTP: ciliumapi.PortRulesHTTP{
-										{Method: "GET", Path: path},
-										{Method: "POST", Path: path},
-										{Method: "DELETE", Path: path},
-									},
-								},
-							}},
-						},
-					)
-				}
+	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, policy, func() error {
+		ingress := make([]ciliumapi.IngressRule, 0, len(owners))
+		targets := []networkpolicy.Target{}
+		extAuthNamespaces := []string{}
+		for i := range owners {
+			connections, err := mcp.LoadConnections(ctx, r.Client, &owners[i])
+			if err != nil {
+				return fmt.Errorf("load sandbox connections: %w", err)
 			}
-			policy.OwnerReferences = sandboxOwnerReferences(owners)
-			policy.Spec = gatewayNetworkPolicySpec(
-				namespace,
-				mcp.GatewayName,
-				r.TraceBackend,
-			)
-			policy.Spec.Ingress = ingress
+			for j := range connections {
+				target, err := mcp.ParseTarget(&connections[j])
+				if err != nil {
+					return fmt.Errorf("resolve MCP target: %w", err)
+				}
+				targets = append(targets, networkpolicy.Target{
+					Host: target.Host,
+					Port: target.Port,
+				})
+				extAuthNamespaces = append(extAuthNamespaces, connections[j].Namespace)
+			}
+			agents, err := r.referencingAgents(ctx, &owners[i])
+			if err != nil {
+				return fmt.Errorf("find sandbox agents: %w", err)
+			}
+			for j := range agents {
+				agt := &agents[j]
+				routePath := mcp.AgentRoutePath(owners[i].Name, agt.Namespace, agt.Name)
+				// Cilium matches the path and query string. OpenCode adds ?codemode=false.
+				path := "^" + regexp.QuoteMeta(routePath) + "([/?].*)?$"
+				ingress = append(ingress, ciliumapi.IngressRule{
+					IngressCommonRule: ciliumapi.IngressCommonRule{
+						FromEndpoints: []ciliumapi.EndpointSelector{
+							ciliumapi.NewESFromLabels(
+								ciliumlabels.NewLabel(
+									"io.kubernetes.pod.namespace",
+									agt.Namespace,
+									ciliumlabels.LabelSourceK8s,
+								),
+								ciliumlabels.NewLabel(
+									"app.kubernetes.io/name",
+									"agentz-agent",
+									ciliumlabels.LabelSourceK8s,
+								),
+								ciliumlabels.NewLabel(
+									"app.kubernetes.io/instance",
+									agt.Name,
+									ciliumlabels.LabelSourceK8s,
+								),
+								ciliumlabels.NewLabel(
+									"agentz.accuknox.com/agent",
+									agt.Name,
+									ciliumlabels.LabelSourceK8s,
+								),
+							),
+							// Sub-agent workers use the Agent's sandbox routes.
+							networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name+agentzv1alpha1.StepWorkerSuffix),
+						},
+					},
+					ToPorts: []ciliumapi.PortRule{{
+						Ports: []ciliumapi.PortProtocol{{
+							Port:     "80",
+							Protocol: ciliumapi.ProtoTCP,
+						}},
+						Rules: &ciliumapi.L7Rules{
+							HTTP: ciliumapi.PortRulesHTTP{
+								{Method: "GET", Path: path},
+								{Method: "POST", Path: path},
+								{Method: "DELETE", Path: path},
+							},
+						},
+					}},
+				})
+			}
+		}
+		policy.OwnerReferences = sandboxOwnerReferences(owners)
+		policy.Spec = gatewayNetworkPolicySpec(namespace, mcp.GatewayName, r.TraceBackend)
+		policy.Spec.Ingress = ingress
+		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.ExternalEgress(targets)...)
+		slices.Sort(extAuthNamespaces)
+		for _, namespace := range slices.Compact(extAuthNamespaces) {
 			policy.Spec.Egress = append(
 				policy.Spec.Egress,
-				networkpolicy.ExternalEgress(targets)...,
+				networkpolicy.ServiceEgress(namespace, mcp.ExtAuthServiceName, mcp.ExtAuthPort, mcp.ExtAuthMCPPort)...,
 			)
-			slices.Sort(extAuthNamespaces)
-			for _, namespace := range slices.Compact(extAuthNamespaces) {
-				policy.Spec.Egress = append(
-					policy.Spec.Egress,
-					networkpolicy.ServiceEgress(
-						namespace,
-						mcp.ExtAuthServiceName,
-						mcp.ExtAuthPort,
-						mcp.ExtAuthMCPPort,
-					)...,
-				)
-			}
-			return nil
-		},
-	)
+		}
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("reconcile gateway network policy: %w", err)
 	}
@@ -1351,34 +1307,15 @@ func (r *Reconciler) reconcileGatewayNetworkPolicy(ctx context.Context, namespac
 func gatewayNetworkPolicySpec(namespace, gatewayName string, traceBackend TraceBackend) *ciliumapi.Rule {
 	rule := &ciliumapi.Rule{
 		EndpointSelector: ciliumapi.NewESFromLabels(
-			ciliumlabels.NewLabel(
-				"io.kubernetes.pod.namespace",
-				namespace,
-				ciliumlabels.LabelSourceK8s,
-			),
-			ciliumlabels.NewLabel(
-				"app.kubernetes.io/name",
-				gatewayName,
-				ciliumlabels.LabelSourceK8s,
-			),
-			ciliumlabels.NewLabel(
-				"app.kubernetes.io/instance",
-				gatewayName,
-				ciliumlabels.LabelSourceK8s,
-			),
-			ciliumlabels.NewLabel(
-				"gateway.networking.k8s.io/gateway-name",
-				gatewayName,
-				ciliumlabels.LabelSourceK8s,
-			),
+			ciliumlabels.NewLabel("io.kubernetes.pod.namespace", namespace, ciliumlabels.LabelSourceK8s),
+			ciliumlabels.NewLabel("app.kubernetes.io/name", gatewayName, ciliumlabels.LabelSourceK8s),
+			ciliumlabels.NewLabel("app.kubernetes.io/instance", gatewayName, ciliumlabels.LabelSourceK8s),
+			ciliumlabels.NewLabel("gateway.networking.k8s.io/gateway-name", gatewayName, ciliumlabels.LabelSourceK8s),
 		),
 		Egress: []ciliumapi.EgressRule{{
 			EgressCommonRule: ciliumapi.EgressCommonRule{
 				ToEndpoints: []ciliumapi.EndpointSelector{
-					ciliumapi.NewESFromK8sLabelSelector(
-						ciliumlabels.LabelSourceK8sKeyPrefix,
-						&slimv1.LabelSelector{},
-					),
+					ciliumapi.NewESFromK8sLabelSelector(ciliumlabels.LabelSourceK8sKeyPrefix, &slimv1.LabelSelector{}),
 				},
 			},
 		}},
@@ -1427,24 +1364,21 @@ func (r *Reconciler) ensureAgentgatewayParameters(ctx context.Context, namespace
 		return nil
 	}
 
-	return retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			current, err := client.Get(ctx, name, metav1.GetOptions{})
-			if err != nil {
-				return fmt.Errorf("get agentgateway parameters for update: %w", err)
-			}
-			if reflect.DeepEqual(current.Spec.Service, desiredService) {
-				return nil
-			}
-			current.Spec.Service = desiredService
-			_, err = client.Update(ctx, current, metav1.UpdateOptions{})
-			if err != nil {
-				return fmt.Errorf("update agentgateway parameters: %w", err)
-			}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current, err := client.Get(ctx, name, metav1.GetOptions{})
+		if err != nil {
+			return fmt.Errorf("get agentgateway parameters for update: %w", err)
+		}
+		if reflect.DeepEqual(current.Spec.Service, desiredService) {
 			return nil
-		},
-	)
+		}
+		current.Spec.Service = desiredService
+		_, err = client.Update(ctx, current, metav1.UpdateOptions{})
+		if err != nil {
+			return fmt.Errorf("update agentgateway parameters: %w", err)
+		}
+		return nil
+	})
 }
 
 func (r *Reconciler) deleteAgentgatewayParameters(ctx context.Context, namespace, name string) error {

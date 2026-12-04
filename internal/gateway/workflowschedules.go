@@ -34,7 +34,11 @@ func (s *Service) CreateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 	fields := workflow.ValidateScheduleCreateRequest(agentName, workflowName, &req)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
+			http.StatusBadRequest,
+			"invalid_request",
+			"request validation failed",
+			errBadRequest,
+			fields...,
 		))
 		return
 	}
@@ -58,7 +62,11 @@ func (s *Service) CreateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 	}
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
+			http.StatusBadRequest,
+			"invalid_request",
+			"request validation failed",
+			errBadRequest,
+			fields...,
 		))
 		return
 	}
@@ -97,7 +105,11 @@ func (s *Service) ListAgentWorkflowSchedules(w http.ResponseWriter, r *http.Requ
 	fields := workflow.ValidateAgentScheduleList(agentName)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
+			http.StatusBadRequest,
+			"invalid_request",
+			"request validation failed",
+			errBadRequest,
+			fields...,
 		))
 		return
 	}
@@ -108,7 +120,10 @@ func (s *Service) ListAgentWorkflowSchedules(w http.ResponseWriter, r *http.Requ
 	}
 	if limit < 1 || limit > 200 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "limit must be between 1 and 200", errBadRequest,
+			http.StatusBadRequest,
+			"invalid_request",
+			"limit must be between 1 and 200",
+			errBadRequest,
 		))
 		return
 	}
@@ -157,7 +172,11 @@ func (s *Service) ListWorkflowSchedules(w http.ResponseWriter, r *http.Request, 
 	fields := workflow.ValidateScheduleList(agentName, workflowName)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
+			http.StatusBadRequest,
+			"invalid_request",
+			"request validation failed",
+			errBadRequest,
+			fields...,
 		))
 		return
 	}
@@ -168,7 +187,10 @@ func (s *Service) ListWorkflowSchedules(w http.ResponseWriter, r *http.Request, 
 	}
 	if limit < 1 || limit > 200 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "limit must be between 1 and 200", errBadRequest,
+			http.StatusBadRequest,
+			"invalid_request",
+			"limit must be between 1 and 200",
+			errBadRequest,
 		))
 		return
 	}
@@ -192,7 +214,16 @@ func (s *Service) ListWorkflowSchedules(w http.ResponseWriter, r *http.Request, 
 		return
 	}
 	items, nextOffset, err := workflow.ListSchedules(
-		r.Context(), s.k8sClient, ns, agentName, workflowName, sortBy, sortOrder, limit, offset, destinations,
+		r.Context(),
+		s.k8sClient,
+		ns,
+		agentName,
+		workflowName,
+		sortBy,
+		sortOrder,
+		limit,
+		offset,
+		destinations,
 	)
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("list workflow schedules: %w", err))
@@ -235,7 +266,11 @@ func (s *Service) DeleteWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 	fields := workflow.ValidateScheduleLookup(agentName, workflowName, scheduleName)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
+			http.StatusBadRequest,
+			"invalid_request",
+			"request validation failed",
+			errBadRequest,
+			fields...,
 		))
 		return
 	}
@@ -280,7 +315,11 @@ func (s *Service) UpdateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 	fields := workflow.ValidateScheduleUpdateRequest(agentName, workflowName, scheduleName, &req)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
+			http.StatusBadRequest,
+			"invalid_request",
+			"request validation failed",
+			errBadRequest,
+			fields...,
 		))
 		return
 	}
@@ -304,7 +343,11 @@ func (s *Service) UpdateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 	}
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
+			http.StatusBadRequest,
+			"invalid_request",
+			"request validation failed",
+			errBadRequest,
+			fields...,
 		))
 		return
 	}
@@ -315,7 +358,16 @@ func (s *Service) UpdateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer release()
-	resp, err := workflow.UpdateSchedule(r.Context(), s.k8sClient, ns, agentName, workflowName, scheduleName, req, delivery)
+	resp, err := workflow.UpdateSchedule(
+		r.Context(),
+		s.k8sClient,
+		ns,
+		agentName,
+		workflowName,
+		scheduleName,
+		req,
+		delivery,
+	)
 	if err != nil {
 		if errors.Is(err, workflow.ErrScheduleAgentMismatch) {
 			apiutil.WriteError(w, r, apiutil.NewError(
@@ -350,7 +402,11 @@ func (s *Service) CreateWorkflowRun(w http.ResponseWriter, r *http.Request, agtN
 	fields := workflow.ValidateScheduleLookup(agtName, workflowName, scheduleName)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
+			http.StatusBadRequest,
+			"invalid_request",
+			"request validation failed",
+			errBadRequest,
+			fields...,
 		))
 		return
 	}

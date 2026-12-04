@@ -51,11 +51,7 @@ func NewValidator(gatewayClient *gatewayapi.ClientWithResponses, tokenPath strin
 func (v *Validator) ValidateCreate(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (admission.Warnings, error) {
 	if run.Spec.ScheduleRef != nil && run.Spec.ScheduleRef.Name == "" {
 		return nil, apierrors.NewInvalid(run.GroupVersionKind().GroupKind(), run.Name, field.ErrorList{
-			field.Invalid(
-				field.NewPath("spec", "scheduleRef", "name"),
-				run.Spec.ScheduleRef.Name,
-				"must not be empty",
-			),
+			field.Invalid(field.NewPath("spec", "scheduleRef", "name"), run.Spec.ScheduleRef.Name, "must not be empty"),
 		})
 	}
 	if run.Spec.Definition != nil {
@@ -85,15 +81,8 @@ func (v *Validator) ValidateUpdate(_ context.Context, oldRun, newRun *agentzv1al
 		return nil, nil
 	}
 
-	fields := field.ErrorList{field.Forbidden(
-		field.NewPath("spec"),
-		"workflow run spec is immutable",
-	)}
-	return nil, apierrors.NewInvalid(
-		newRun.GroupVersionKind().GroupKind(),
-		newRun.Name,
-		fields,
-	)
+	fields := field.ErrorList{field.Forbidden(field.NewPath("spec"), "workflow run spec is immutable")}
+	return nil, apierrors.NewInvalid(newRun.GroupVersionKind().GroupKind(), newRun.Name, fields)
 }
 
 // ValidateDelete validates WorkflowRun deletion.

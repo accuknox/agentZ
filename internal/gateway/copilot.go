@@ -26,14 +26,15 @@ import (
 )
 
 // ingestCopilot accepts the documented OTLP protocol. Caller-controlled resource
-// labels never establish authority; the live registration and grant own scope.
+// labels never establish authority. The live registration and grant own scope.
 func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant gatewaydb.DelegationGrant, catalog gatewayapi.DelegationCatalog) {
 	if r.Header.Get("Origin") != "" {
 		s.delegationError(w, r, http.StatusForbidden, "access_denied", "Native telemetry requires a local client.")
 		return
 	}
 	agent, err := s.queries.GatewayGetExternalAgent(r.Context(), grant.ClientID)
-	copilot := agent.Kind == gatewaydb.ExternalAgentKindGithubCopilotCli || agent.Kind == gatewaydb.ExternalAgentKindGithubCopilotDesktop
+	copilot := agent.Kind == gatewaydb.ExternalAgentKindGithubCopilotCli ||
+		agent.Kind == gatewaydb.ExternalAgentKindGithubCopilotDesktop
 	if err != nil || !copilot || agent.UserID != grant.UserID {
 		s.delegationError(w, r, http.StatusForbidden, "access_denied", "A registered Copilot client is required.")
 		return
@@ -45,7 +46,13 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 	// Bound both a single batch and aggregate concurrent input, as for inference.
 	const limit = 32 << 20
 	if r.ContentLength > limit {
-		s.delegationError(w, r, http.StatusRequestEntityTooLarge, "invalid_request", "The telemetry batch exceeds the gateway limit.")
+		s.delegationError(
+			w,
+			r,
+			http.StatusRequestEntityTooLarge,
+			"invalid_request",
+			"The telemetry batch exceeds the gateway limit.",
+		)
 		return
 	}
 	if !s.delegationBodies.TryAcquire(limit) {
@@ -57,7 +64,13 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		s.delegationError(w, r, http.StatusRequestEntityTooLarge, "invalid_request", "The telemetry batch exceeds the gateway limit.")
+		s.delegationError(
+			w,
+			r,
+			http.StatusRequestEntityTooLarge,
+			"invalid_request",
+			"The telemetry batch exceeds the gateway limit.",
+		)
 		return
 	}
 	var batch tracev1.ExportTraceServiceRequest
@@ -68,11 +81,12 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 	// Model and orchestration exports do not need another resource's grants.
 	// Resolve MCP authority once, only if this batch actually executes MCP.
 	mcpTools := sync.OnceValues(func() (map[string]gatewayapi.DelegationMCP, error) {
-		selections, err := s.queries.GatewayListExternalAgentMCP(r.Context(), gatewaydb.GatewayListExternalAgentMCPParams{
+		params := gatewaydb.GatewayListExternalAgentMCPParams{
 			ClientID:       agent.ClientID,
 			UserID:         agent.UserID,
 			OrganizationID: pgtype.Text{String: agent.OrganizationID, Valid: true},
-		})
+		}
+		selections, err := s.queries.GatewayListExternalAgentMCP(r.Context(), params)
 		if err != nil {
 			return nil, err
 		}
@@ -181,7 +195,7 @@ func copilotOperation(span *tracepb.Span, agent gatewaydb.ExternalAgent, grantID
 	call := attrs["gen_ai.tool.call.id"].GetStringValue()
 	parent := len(span.GetParentSpanId())
 	validIDs := len(span.GetTraceId()) == 16 && len(span.GetSpanId()) == 8 && (parent == 0 || parent == 8)
-	// OTLP IDs must contain a nonzero byte; length alone also
+	// OTLP IDs must contain a nonzero byte. Length alone also
 	// admits invalid roots and parent links that Lens cannot join.
 	validIDs = validIDs && !bytes.Equal(span.GetTraceId(), zeroTrace[:])
 	validIDs = validIDs && !bytes.Equal(span.GetSpanId(), zeroSpan[:])

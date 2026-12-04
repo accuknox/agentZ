@@ -31,6 +31,7 @@ import { toast } from "sonner"
 import type { DeleteSandboxFormState } from "@/data/types"
 import { RelativeDateTime } from "@/components/ui/table"
 import { UserAvatar } from "@/components/ui/avatar"
+import { Status, statuses } from "@/components/status"
 
 type DeleteSandboxAction = (
   name: string,
@@ -60,6 +61,17 @@ export function createSandboxColumns(
           </div>
         )
       },
+    },
+    {
+      id: "environment",
+      header: "Environment",
+      accessorFn: (sandbox) => sandbox.environment.state,
+      cell: ({ row }) => (
+        <Status
+          {...statuses.sandboxEnvironment[row.original.environment.state]}
+          message={row.original.environment.message}
+        />
+      ),
     },
     {
       accessorFn: (sandbox) => sandbox.metadata.package_count,

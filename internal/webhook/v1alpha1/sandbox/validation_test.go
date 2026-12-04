@@ -67,10 +67,7 @@ func TestValidatorValidateCreateAllowsWorkspaceResources(t *testing.T) {
 	}
 
 	const workspaceName = "workspace"
-	organizationNamespace := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		"organization-id",
-	)
+	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, "organization-id")
 	workspace := &agentzv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: workspaceName},
 		Spec: agentzv1alpha1.WorkspaceSpec{

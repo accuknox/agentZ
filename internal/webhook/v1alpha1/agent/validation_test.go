@@ -86,7 +86,7 @@ func TestMetadataUpdatePreservesStoredDefaults(t *testing.T) {
 			OldObject: runtime.RawExtension{Raw: raw},
 		},
 	})
-	defaulter := NewDefaulter(nil, WebhookConfig{AgentDefaultImage: "agent:latest"})
+	defaulter := NewDefaulter(nil)
 	if err := defaulter.Default(ctx, updated); err != nil {
 		t.Fatal(err)
 	}
@@ -98,7 +98,7 @@ func TestMetadataUpdatePreservesStoredDefaults(t *testing.T) {
 	}
 }
 
-// TestValidatorRejectsEnvReferences keeps Agent env literal: a reference
+// TestValidatorRejectsEnvReferences keeps Agent env literal. A reference
 // could hand the Agent any Secret in its namespace.
 func TestValidatorRejectsEnvReferences(t *testing.T) {
 	t.Parallel()

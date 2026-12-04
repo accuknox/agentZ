@@ -216,7 +216,7 @@ export type GuardrailResourceDiscoveryInput = {
   scope: ResourceScope
   kind: "guardrails" | "versions" | "projects" | "locations" | "templates"
   /**
-   * Guardrail ID or ARN for versions; projects/PROJECT for locations; projects/PROJECT/locations/LOCATION for templates. Omit for guardrails or projects.
+   * The guardrail ID or ARN for versions, projects/PROJECT for locations, or projects/PROJECT/locations/LOCATION for templates. Omit for guardrails or projects.
    */
   parent?: string
   pageToken?: string
@@ -368,7 +368,7 @@ export type ListAppSpansResponse = {
   spans: Array<AppSpan>
   next_page_token: string
   /**
-   * Conversation content in page order when include_recording is true; otherwise empty. Model input histories are omitted except for the first model request on the initial page.
+   * Conversation content in page order when include_recording is true, otherwise empty. Model input histories are omitted except for the first model request on the initial page.
    */
   recording: Array<AppOperationResponse>
 }
@@ -741,7 +741,7 @@ export type ResourceCapabilities = {
 }
 
 /**
- * Who sent a session message. The gateway records it as the message's `agentz.dev/actor` metadata; senders cannot set it.
+ * Who sent a session message. The gateway records it as the message's `agentz.dev/actor` metadata. Senders cannot set it.
  *
  */
 export type MessageActor = {
@@ -1357,7 +1357,7 @@ export type StepSubagent = {
    */
   prompt: string
   /**
-   * One of the sandbox's models as provider/model; the sandbox's default model when omitted.
+   * One of the sandbox's models as provider/model. Omit to use the sandbox's default model.
    */
   model?: string
 }
@@ -1378,11 +1378,11 @@ export type StepDefinition = {
    */
   depends_on?: Array<StepName>
   /**
-   * Files placed at $AGENTZ_INPUTS/<name> before the step starts; a directory output arrives extracted.
+   * Files placed at $AGENTZ_INPUTS/<name> before the step starts. A directory output arrives extracted.
    */
   inputs?: Array<StepInput>
   /**
-   * Files or directories the step writes to $AGENTZ_OUTPUTS/<name>. Each is stored even if the step fails; a missing output fails the step. A sub-agent step also stores its transcript as the output named transcript.
+   * Files or directories the step writes to $AGENTZ_OUTPUTS/<name>. Each is stored even if the step fails. A missing output fails the step. A sub-agent step also stores its transcript as the output named transcript.
    */
   outputs?: Array<StepOutput>
   /**
@@ -1440,13 +1440,13 @@ export type RunStep = {
    */
   reason?: string
   /**
-   * Position in the Organisation's quota queue while waiting for quota; 1 is admitted next.
+   * Position in the Organisation's quota queue while waiting for quota. Position 1 is admitted next.
    */
   queue_position?: number
   depends_on: Array<StepName>
   outputs: Array<StepOutput>
   /**
-   * Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB; a larger result is not shown and the reason says so. A sub-agent's result is its final answer.
+   * Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB. A larger result is not shown, and the reason says so. A sub-agent's result is its final answer.
    */
   result?: string
   /**
@@ -1546,7 +1546,7 @@ export type ListWorkflowWebhookTriggersResponse = {
 
 export type Agent = {
   /**
-   * Idle hours before archival; zero disables automatic archival.
+   * Idle hours before archival. Zero disables automatic archival.
    */
   auto_archive_hours: number
   appearance?: AgentAppearance
@@ -1783,7 +1783,7 @@ export type AgentStatus = "UNSPECIFIED" | "PROGRESSING" | "DEGRADED" | "DELETED"
 
 export type CreateAgentRequest = {
   /**
-   * Idle hours before archival; zero disables automatic archival.
+   * Idle hours before archival. Zero disables automatic archival.
    */
   auto_archive_hours?: number
   appearance?: AgentAppearance
@@ -1947,7 +1947,7 @@ export type EvaluationExecution = {
   duration_seconds?: number
   judgment?: EvaluationJudgment
   /**
-   * The judge continued after native context compaction. Informational only; does not affect scoring.
+   * The judge continued after native context compaction. Informational only. It does not affect scoring.
    */
   judge_context_compacted?: boolean
   score?: number
@@ -1991,7 +1991,7 @@ export type WorkflowRunInputs = JsonValue
 export type WorkflowRunTriggerType = "Schedule" | "Webhook" | "Evaluation" | "Manual"
 
 /**
- * Progress through the stages of the workflow the run executes. total counts every stage of that workflow; the others count stages by the phase the agent reported.
+ * Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by the phase the agent reported.
  *
  */
 export type WorkflowRunStageCounts = {
@@ -2170,7 +2170,7 @@ export type DeleteWorkflowsRequest = {
 
 export type UpdateAgentRequest = {
   /**
-   * Idle hours before archival; zero disables automatic archival.
+   * Idle hours before archival. Zero disables automatic archival.
    */
   auto_archive_hours?: number
   appearance?: AgentAppearance
@@ -2258,7 +2258,7 @@ export type ListSpansResponse = {
   spans: Array<Span>
   next_page_token: string
   /**
-   * Conversation content in page order when include_recording is true; otherwise empty. Only the first model request includes input history.
+   * Conversation content in page order when include_recording is true, otherwise empty. Only the first model request includes input history.
    */
   recording: Array<SpanRecording>
 }
@@ -2592,6 +2592,7 @@ export type Sandbox = {
   mcp_connection_refs: Array<McpConnectionRef>
   skills: Array<ResourceReference>
   inference: SandboxInference
+  environment: SandboxEnvironment
   can_modify: boolean
   can_delete: boolean
   created_at: string
@@ -2601,6 +2602,20 @@ export type Sandbox = {
     skill_count: number
     referenced_by_agent: boolean
   }
+}
+
+/**
+ * The environment built from the Sandbox's packages.
+ */
+export type SandboxEnvironment = {
+  /**
+   * building while the environment for the current packages is queued or building, ready once it is built, failed when its build failed. A failed build retries at most hourly.
+   */
+  state: "building" | "ready" | "failed"
+  /**
+   * Why the environment is in its state, such as the build error when it failed.
+   */
+  message: string
 }
 
 export type ListSandboxesResponse = {
@@ -4678,7 +4693,7 @@ export type InheritedResourceSortOrderQuery = "asc" | "desc"
 export type WorkflowScheduleSortByQuery = "name" | "workflow_name" | "schedule" | "created_at"
 
 /**
- * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed; the response includes a warning.
+ * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed, and the response includes a warning.
  *
  */
 export type UpdateSandboxQuery = boolean
@@ -5886,7 +5901,7 @@ export type WatchCodingError = WatchCodingErrors[keyof WatchCodingErrors]
 
 export type WatchCodingResponses = {
   /**
-   * Invalidation notifications; read current state on every connection.
+   * Invalidation notifications. Read current state on every connection.
    */
   200: WatchChatSessionsEvent
 }
@@ -9864,7 +9879,7 @@ export type PutSecretData = {
   }
   query?: {
     /**
-     * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed; the response includes a warning.
+     * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed, and the response includes a warning.
      *
      */
     update_sandbox?: boolean
@@ -12443,7 +12458,7 @@ export type DeleteWorkflowEvaluationError =
 
 export type DeleteWorkflowEvaluationResponses = {
   /**
-   * Evaluation removed from history; resource cleanup is queued.
+   * Evaluation removed from history. Resource cleanup is queued.
    */
   202: unknown
 }

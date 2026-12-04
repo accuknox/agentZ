@@ -354,7 +354,7 @@ export async function completeClaudeSubscriptionOAuthAction(
     ) {
       return { status: "error", message: "Paste the full callback URL from this sign-in attempt." }
     }
-    // Consume the attempt before I/O; a timeout may follow a successful exchange.
+    // Consume the attempt before I/O because a timeout may follow a successful exchange.
     cookieStore.delete(inferenceOAuthCookieName)
     const response = await fetch(claudeTokenEndpoint, {
       method: "POST",

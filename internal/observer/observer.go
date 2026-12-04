@@ -97,12 +97,7 @@ func Serve(ctx context.Context, cfg Config) error {
 
 	evCh := make(chan event, cfg.BatchSize*4)
 	stats := &stats{}
-	sink := &sink{
-		store:  &dbStore{pool: pool},
-		stats:  stats,
-		cfg:    cfg,
-		events: evCh,
-	}
+	sink := &sink{store: &dbStore{pool: pool}, stats: stats, cfg: cfg, events: evCh}
 
 	var wg sync.WaitGroup
 	sinkDone := make(chan struct{})

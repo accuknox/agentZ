@@ -151,7 +151,7 @@ export function ScheduleSheet({
     values: initialValues,
   })
   const workflowName = useWatch({ control: form.control, name: "workflow_name" })
-  // Only the selected workflow's contract counts; until it arrives the form cannot submit.
+  // Only the selected workflow's contract counts. Until it arrives, the form cannot submit.
   const current = loaded?.workflowName === workflowName ? loaded : undefined
   let contract = workflowName ? undefined : noInputs
   if (current?.ok) contract = current.contract

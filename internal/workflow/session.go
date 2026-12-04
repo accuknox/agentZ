@@ -10,8 +10,8 @@ import (
 )
 
 // MessageID names an OpenCode message created at at. OpenCode orders
-// messages by id: the prefix holds the time, the suffix tells apart messages
-// of the same millisecond.
+// messages by id. The prefix holds the time, and the suffix tells apart
+// messages of the same millisecond.
 func MessageID(at time.Time, suffix string) string {
 	return fmt.Sprintf("msg_%012x%s", (at.UnixMilli()<<12)&0xffffffffffff, suffix)
 }
@@ -45,7 +45,7 @@ func SessionJobs(ctx context.Context, opencode gatewayapi.ClientWithResponsesInt
 // marks it active at once, so reading jobs before the session cannot miss
 // work in flight. A deleted session runs nothing.
 //
-// Inbox items of a settled session wait for its next wake: OpenCode admits
+// Inbox items of a settled session wait for its next wake. OpenCode admits
 // the notices of background work a restart stopped without one.
 func SessionSettled(ctx context.Context, opencode gatewayapi.ClientWithResponsesInterface, agent, session string, editors ...gatewayapi.RequestEditorFn) (bool, error) {
 	jobs, err := SessionJobs(ctx, opencode, agent, session, nil, editors...)
@@ -79,8 +79,8 @@ func SessionSettled(ctx context.Context, opencode gatewayapi.ClientWithResponses
 }
 
 // SessionBusy reports whether a session's execution started and has not
-// ended. A restart of the agent's OpenCode does not end it: OpenCode resumes
-// it on start.
+// ended. A restart of the agent's OpenCode does not end it, because OpenCode
+// resumes it on start.
 func SessionBusy(session gatewayapi.OpencodeSessionInfo) bool {
 	busy, idle := session.Time.Busy, session.Time.Idle
 	return busy != nil && (idle == nil || *busy > *idle)

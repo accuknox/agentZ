@@ -71,7 +71,7 @@ const (
 	// KubeArmorVisibilityAnnotation sets KubeArmor visibility on namespaces.
 	KubeArmorVisibilityAnnotation = "kubearmor-visibility"
 	// StepKindTaintKey is the taint on each step kind's Kueue ResourceFlavor.
-	// No node carries it: step pods tolerate their kind's value so Kueue
+	// No node carries it. Step pods tolerate their kind's value so Kueue
 	// meters them against that kind's pod count.
 	StepKindTaintKey = "agentz.accuknox.com/step-kind"
 	// StepFlavorPrefix names the ResourceFlavor that meters a step kind's

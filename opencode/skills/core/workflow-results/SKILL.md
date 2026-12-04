@@ -23,8 +23,8 @@ metadata:
 
    Read the JSON with file tools or `jq`. Inspect the original request, definition, inputs, tool
    arguments and results, errors, completed actions, and artifact paths. Read only the handed-off
-   session and its descendants. Each `subagent` tool call's metadata names its child `sessionID`;
-   export that session the same way. If the run never started a session, use its status and failure
+   session and its descendants. Each `subagent` tool call's metadata names its child `sessionID`.
+   Export that session the same way. If the run never started a session, use its status and failure
    message.
 
 3. An orchestrated run's session also records its steps, which ran in their own pods: `submit_steps`
@@ -38,7 +38,7 @@ metadata:
 ## Decide whether to report
 
 Apply the participants' reporting conditions to the result, including failures. Every subscribed
-result arrives for review; it does not require a visible message. Conditional alerts can use
+result arrives for review. A result does not require a visible message. Conditional alerts can use
 workflows that report results every run.
 
 If nothing meets the reporting conditions, return exactly `NO_UPDATE`. Otherwise report the
@@ -55,7 +55,7 @@ that permission is missing, explain the issue and ask a brief yes/no question. W
 before changing the workflow or its supporting scripts, skills, or configuration. Scheduling or
 subscribing alone does not grant repair permission.
 
-- Inspect existing side effects before retrying an interrupted action; it may already have
+- Inspect existing side effects before retrying an interrupted action. It may already have
   succeeded.
 - Call the `workflow-creator` skill before revising a saved definition.
 - Steps of a finished run cannot be redone. Repair the workflow or the logic its steps ran.

@@ -39,6 +39,7 @@ import (
 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/accuknox/agentz/internal/environment"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/gateway/steps"
 	"github.com/accuknox/agentz/internal/gwreq"
@@ -64,7 +65,7 @@ var promptTemplate = template.Must(template.New("workflowrun-prompt").Parse(prom
 
 const resumeText = "The workflow run has not finished: no final status was reported. " +
 	"Your work may have been cut short, for example by a restart. " +
-	"Continue from where you left off without repeating completed work: " +
+	"Continue from where you left off without repeating completed work. " +
 	"get_steps shows the steps you already submitted. " +
 	"Then report the outcome with set_workflowrun_status mode \"run\"."
 
@@ -95,6 +96,7 @@ type Reconciler struct {
 	// APIReader reads step batches and pods past the cache.
 	APIReader       client.Reader
 	GatewayClient   gatewayapi.ClientWithResponsesInterface
+	Environments    *environment.Environments
 	OrphanRetention time.Duration
 	TokenPath       string
 }
@@ -112,7 +114,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	if !run.DeletionTimestamp.IsZero() {
-		// The batch controller cancels every batch of a deleted run; keep the
+		// The batch controller cancels every batch of a deleted run. Keep the
 		// run until they are cleaned up.
 		settled, err := r.batchesSettled(ctx, run)
 		if err != nil || !settled {
@@ -145,7 +147,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 		}
 		response, deliveryErr := r.GatewayClient.DeliverWorkflowSessionWithResponse(
-			ctx, run.Spec.AgentName, run.Spec.WorkflowName, run.Name, gwreq.RequestEditor(r.TokenPath, run.Namespace),
+			ctx,
+			run.Spec.AgentName,
+			run.Spec.WorkflowName,
+			run.Name,
+			gwreq.RequestEditor(r.TokenPath, run.Namespace),
 		)
 		if deliveryErr == nil {
 			switch response.StatusCode() {
@@ -153,7 +159,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			case http.StatusNotFound, http.StatusForbidden:
 				if !run.Status.Phase.Terminal() {
 					return ctrl.Result{}, r.failRun(
-						ctx, run, agentzv1alpha1.WorkflowRunReasonGatewayError, "Conversation destination is no longer available",
+						ctx,
+						run,
+						agentzv1alpha1.WorkflowRunReasonGatewayError,
+						"Conversation destination is no longer available",
 					)
 				}
 			default:
@@ -179,7 +188,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, fmt.Errorf("get workflow Workspace: %w", err)
 	}
 	if workspace.Spec.Type == agentzv1alpha1.WorkspaceTypeCoding {
-		// Admission rejects these resources; never execute them if it was bypassed.
+		// Admission rejects these resources. Never execute them if admission was bypassed.
 		return ctrl.Result{}, nil
 	}
 
@@ -217,7 +226,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if timedOut(run) {
 		reason, message := agentzv1alpha1.WorkflowRunReasonTimedOut, "workflow run timed out"
 		// A stalled controller can first see a failed session after the
-		// deadline; its failure is the real cause.
+		// deadline. The session's failure is the real cause.
 		if failure := r.settledFailure(ctx, run); failure != "" {
 			reason, message = agentzv1alpha1.WorkflowRunReasonFailed, failure
 		}
@@ -227,8 +236,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	var result ctrl.Result
 	switch run.Status.Phase {
 	case agentzv1alpha1.WorkflowRunPhasePending:
-		// Session and prompt ids make retrying a start that failed transiently
-		// safe; the timeout bounds the retries.
+		// Session and prompt ids make it safe to retry a start that failed
+		// transiently. The timeout bounds the retries.
 		err = r.startRun(ctx, run)
 		if err == nil {
 			result.RequeueAfter = runRequeueInterval
@@ -331,10 +340,15 @@ func (r *Reconciler) finalizeRun(ctx context.Context, run *agentzv1alpha1.Workfl
 		if err != nil {
 			return err
 		}
-		// The conversation owns bound execution history; deleting its root removes descendants.
+		// The conversation owns bound execution history. Deleting its root removes the descendants.
 		if run.Spec.Delivery == nil {
 			editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
-			resp, err := r.GatewayClient.SessionRemoveWithResponse(ctx, run.Spec.AgentName, run.Status.SessionID, editor)
+			resp, err := r.GatewayClient.SessionRemoveWithResponse(
+				ctx,
+				run.Spec.AgentName,
+				run.Status.SessionID,
+				editor,
+			)
 			if err != nil {
 				return fmt.Errorf("delete workflow session: %w", err)
 			}
@@ -374,14 +388,14 @@ func (r *Reconciler) finalizeRun(ctx context.Context, run *agentzv1alpha1.Workfl
 }
 
 func (r *Reconciler) reconcileRunning(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (ctrl.Result, error) {
-	// Read the session before the steps: a batch submitted before the
-	// session settled is then always seen.
+	// Read the session before the steps, so a batch submitted before the
+	// session settled is always seen.
 	done, err := r.sessionSettled(ctx, run)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("inspect workflow session status: %w", err)
 	}
-	// Past the cache: a batch submitted just before the session settled
-	// must keep the run open.
+	// Read past the cache because a batch submitted just before the session
+	// settled must keep the run open.
 	batches, pods, err := steps.List(ctx, r.APIReader, run)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -431,7 +445,12 @@ func (r *Reconciler) resume(ctx context.Context, run *agentzv1alpha1.WorkflowRun
 	case !admitted:
 		return r.sendResume(ctx, run, last)
 	case resumed >= maxResumes:
-		return r.failRun(ctx, run, agentzv1alpha1.WorkflowRunReasonUnacked, "The agent stopped without reporting a result.")
+		return r.failRun(
+			ctx,
+			run,
+			agentzv1alpha1.WorkflowRunReasonUnacked,
+			"The agent stopped without reporting a result.",
+		)
 	}
 	// The claim only extends what was read, on a run still running, so a
 	// stale reconcile or a status reported meanwhile cannot add another.
@@ -510,6 +529,12 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	if err != nil {
 		return reconcile.TerminalError(fmt.Errorf("get sandbox %q for agent %q: %w", ref.Name, run.Spec.AgentName, err))
 	}
+	if run.Status.Environment.Image == "" {
+		built, err := r.pinEnvironment(ctx, run, sandbox)
+		if err != nil || !built {
+			return err
+		}
+	}
 
 	permission := sessionPermissions(run, sandbox.Spec.MCPConnectionRefs)
 
@@ -573,7 +598,7 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	sessionID := createResp.JSON200.Data.Id
 
 	// Persist admission before submitting work. Retrying an ambiguous prompt
-	// response can repeat live tool effects; recovery inspects this same session.
+	// response can repeat live tool effects. Recovery inspects this same session.
 	now := metav1.Now()
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current := &agentzv1alpha1.WorkflowRun{}
@@ -590,7 +615,12 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		current.Status.SessionID = sessionID
 		current.Status.StartedAt = &now
 		current.Status.Message = ""
-		setActiveConditions(&current.Status, run.Generation, agentzv1alpha1.WorkflowRunReasonSessionRunning, "workflow run is executing")
+		setActiveConditions(
+			&current.Status,
+			run.Generation,
+			agentzv1alpha1.WorkflowRunReasonSessionRunning,
+			"workflow run is executing",
+		)
 		if err := r.Status().Patch(ctx, current, patch); err != nil {
 			return err
 		}
@@ -608,6 +638,56 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		return fmt.Errorf("persist workflow session admission: %w", err)
 	}
 	return r.promptRun(ctx, run)
+}
+
+// pinEnvironment records the environment that every step of the run uses. It
+// is the one its Sandbox wants when the run is first seen. pinEnvironment
+// reports whether that environment is built. A failed build fails the run.
+func (r *Reconciler) pinEnvironment(ctx context.Context, run *agentzv1alpha1.WorkflowRun, sandbox *agentzv1alpha1.Sandbox) (bool, error) {
+	pin := run.Status.Environment
+	ready := apimeta.FindStatusCondition(sandbox.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
+	if pin.Hash == "" {
+		// Until the Sandbox reports on its current spec, its environment may
+		// be the one from before a package edit.
+		if ready == nil || ready.ObservedGeneration != sandbox.Generation {
+			return false, nil
+		}
+		pin.Hash = sandbox.Status.Environment.Hash
+	}
+	var failure string
+	switch {
+	case pin.Hash != sandbox.Status.Environment.Hash:
+		// The Sandbox moved on to other packages, so it no longer follows
+		// this environment's build.
+		env, err := r.Environments.Resolve(ctx, pin.Hash)
+		if err != nil {
+			return false, fmt.Errorf("resolve environment %s: %w", pin.Hash, err)
+		}
+		pin.Image, failure = env.Image, env.Failure
+	case ready.Reason == agentzv1alpha1.SandboxReasonEnvironmentBuildFailed:
+		failure = ready.Message
+	default:
+		pin.Image = sandbox.Status.Environment.Image
+	}
+	if pin != run.Status.Environment {
+		err := r.patchStatus(ctx, run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+			if status.Environment.Hash == "" || status.Environment.Hash == pin.Hash {
+				status.Environment = pin
+			}
+		})
+		if err != nil || run.Status.Environment != pin {
+			return false, err
+		}
+	}
+	if failure != "" {
+		return false, r.failRun(
+			ctx,
+			run,
+			agentzv1alpha1.WorkflowRunReasonFailed,
+			"The environment failed to build: "+failure,
+		)
+	}
+	return pin.Image != "", nil
 }
 
 // createRunDirectory makes the run's directory, keeping one an earlier
@@ -717,7 +797,10 @@ func (r *Reconciler) syncTerminalStatus(ctx context.Context, run *agentzv1alpha1
 	if err != nil {
 		return err
 	}
-	abortPending := apimeta.IsStatusConditionFalse(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted)
+	abortPending := apimeta.IsStatusConditionFalse(
+		run.Status.Conditions,
+		agentzv1alpha1.WorkflowRunConditionSessionAborted,
+	)
 	if !abortPending {
 		return nil
 	}
@@ -746,7 +829,13 @@ func (r *Reconciler) abortRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		return nil
 	}
 	editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
-	resp, err := r.GatewayClient.SessionInterruptWithResponse(ctx, run.Spec.AgentName, run.Status.SessionID, nil, editor)
+	resp, err := r.GatewayClient.SessionInterruptWithResponse(
+		ctx,
+		run.Spec.AgentName,
+		run.Status.SessionID,
+		nil,
+		editor,
+	)
 	if err != nil {
 		return fmt.Errorf("abort workflow session: %w", err)
 	}
@@ -845,15 +934,15 @@ func buildPromptRequest(run *agentzv1alpha1.WorkflowRun) (gatewayapi.SessionProm
 	return body, nil
 }
 
-// promptID names the run's prompt. OpenCode orders messages by id; the run's
-// creation precedes its execution.
+// promptID names the run's prompt. OpenCode orders messages by id, and the
+// run's creation precedes its execution.
 func promptID(run *agentzv1alpha1.WorkflowRun) string {
 	return workflow.MessageID(run.CreationTimestamp.Time, strings.ReplaceAll(string(run.UID), "-", ""))
 }
 
 // sessionPermissions is the OpenCode v2 ruleset a workflow run session applies
 // on top of its Agent's rules. Each rule names a v2 tool (the rule's
-// Permission), a resource pattern and an effect; the last matching rule wins.
+// Permission), a resource pattern and an effect. The last matching rule wins.
 func sessionPermissions(run *agentzv1alpha1.WorkflowRun, refs []agentzv1alpha1.MCPConnectionRef) gatewayapi.OpencodePermissionRuleset {
 	rule := func(tool string, effect gatewayapi.OpencodePermissionEffect) gatewayapi.OpencodePermissionRule {
 		return gatewayapi.OpencodePermissionRule{Action: tool, Resource: "*", Effect: effect}
@@ -895,7 +984,7 @@ func (r *Reconciler) sessionSettled(ctx context.Context, run *agentzv1alpha1.Wor
 }
 
 // providerFailures say what a person can do about a provider error. The
-// provider's own message addresses whoever wrote the request; the run's
+// provider's own message addresses whoever wrote the request. The run's
 // session keeps it. Keep in sync with web/lib/opencode/errors.ts.
 var providerFailures = map[string]string{
 	"provider.auth":            "The model provider refused access. Check the provider's credentials in Inference providers and that the Agent's sandbox allows this model.",
@@ -919,7 +1008,9 @@ func failureMessage(outcome *gatewayapi.OpencodeSessionMessageIdle) string {
 		return ""
 	case outcome.Error == nil:
 		return "workflow session was interrupted"
-	case strings.HasPrefix(outcome.Error.Type, "provider.") && outcome.Error.Status != nil && *outcome.Error.Status == http.StatusNotFound:
+	case strings.HasPrefix(outcome.Error.Type, "provider.") &&
+		outcome.Error.Status != nil &&
+		*outcome.Error.Status == http.StatusNotFound:
 		return providerNotFound
 	}
 	if reason, ok := providerFailures[outcome.Error.Type]; ok {
@@ -954,7 +1045,13 @@ func (r *Reconciler) sessionOutcome(ctx context.Context, run *agentzv1alpha1.Wor
 		Type:  new("idle"),
 	}
 	editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
-	resp, err := r.GatewayClient.SessionMessageListWithResponse(ctx, run.Spec.AgentName, run.Status.SessionID, params, editor)
+	resp, err := r.GatewayClient.SessionMessageListWithResponse(
+		ctx,
+		run.Spec.AgentName,
+		run.Status.SessionID,
+		params,
+		editor,
+	)
 	if err != nil {
 		return nil, fmt.Errorf("list session messages: %w", err)
 	}

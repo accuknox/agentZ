@@ -1,17 +1,17 @@
-// A dropped stream retries quietly; it counts as an outage only once it stays down.
+// A dropped stream retries quietly. It counts as an outage only once it stays down.
 const outageAfterMs = 3000
 
 /**
  * follow yields the events of the streams open returns until signal aborts
- * or its caller stops reading, opening a new one whenever the last ends or
- * fails. Every stream must start with what a reconnect needs to resync.
+ * or its caller stops reading. It opens a new stream whenever the last one
+ * ends or fails. Every stream must start with what a reconnect needs to resync.
  * Retries back off from 1s to 10s and start over once a stream delivers.
- * onOutage(true) reports a stream that stayed down for 3s; onOutage(false)
- * its recovery. Generated SSE clients must not retry themselves
+ * onOutage(true) reports a stream that stayed down for 3s, and onOutage(false)
+ * reports its recovery. Generated SSE clients must not retry themselves
  * (sseMaxRetryAttempts: 1) because their backoff never resets.
  *
- * A hidden page holds no stream: browsers share a few connections per host
- * across tabs. Its stream closes and reopens once the page shows again.
+ * A hidden page holds no stream because browsers share a few connections per
+ * host across tabs. Its stream closes and reopens once the page shows again.
  */
 export async function* follow<T>(
   signal: AbortSignal,

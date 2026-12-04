@@ -325,10 +325,7 @@ func resourceCapabilities(effective authorization.Effective, organizationID, wor
 			Modify: delegate,
 			Delete: delegate,
 		}
-		capabilities.canAuthorAgents = effective.Allows(
-			scope,
-			authorization.OperationCreateAgent,
-		)
+		capabilities.canAuthorAgents = effective.Allows(scope, authorization.OperationCreateAgent)
 		capabilities.inferencePool = gatewayapi.ResourceCapabilities{
 			Read:   effective.Allows(scope, authorization.OperationListInferencePools),
 			Create: effective.Allows(scope, authorization.OperationCreateInferencePool),
@@ -357,10 +354,7 @@ func resourceForbidden(cause error) *apiutil.APIError {
 }
 
 func (s *Service) createResourceEventTrail(ctx context.Context, access resourceAccess, target gatewaydb.EventTrailTarget, id, category, action string, result gatewaydb.EventTrailResult) error {
-	fields, err := json.Marshal([]gatewayapi.EventTrailField{{
-		Field: gatewayapi.EventTrailFieldName,
-		Value: id,
-	}})
+	fields, err := json.Marshal([]gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldName, Value: id}})
 	if err != nil {
 		return fmt.Errorf("encode %s event trail summary: %w", category, err)
 	}

@@ -38,10 +38,7 @@ func TestValidateDefinition(t *testing.T) {
 	}
 
 	tests := []validateDefinitionCase{
-		{
-			name:   "typed inputs",
-			inputs: &inputs,
-		},
+		{name: "typed inputs", inputs: &inputs},
 		{
 			name: "arbitrary json",
 			arbitraryJSON: &gatewayapi.WorkflowArbitraryJSON{
@@ -136,11 +133,7 @@ func TestValidateValues(t *testing.T) {
 			raw:           []byte(`null`),
 			arbitraryJSON: &arbitraryJSON,
 		},
-		{
-			name:          "arbitrary empty",
-			raw:           nil,
-			arbitraryJSON: &arbitraryJSON,
-		},
+		{name: "arbitrary empty", raw: nil, arbitraryJSON: &arbitraryJSON},
 		{
 			name:          "arbitrary invalid json",
 			raw:           []byte(`{"target"`),

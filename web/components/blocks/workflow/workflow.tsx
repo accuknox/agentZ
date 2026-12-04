@@ -165,7 +165,7 @@ function InitialViewport({
       x: 0,
       y: 0,
     }
-    // Centers the graph along an axis it fits; otherwise centers the entry, kept within the graph.
+    // Centers the graph along an axis it fits. Otherwise it centers the entry, kept within the graph.
     const place = (canvas: number, size: number, center: number) =>
       size * zoom <= canvas - 2 * padding
         ? (canvas - size * zoom) / 2

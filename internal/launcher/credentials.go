@@ -73,7 +73,13 @@ func (installed *installation) loginDevice(ctx context.Context, command *cli.Com
 	if err != nil {
 		return errors.New("AgentZ sign-in is unavailable. Check the server and client ID")
 	}
-	fmt.Fprintf(command.ErrWriter, "Sign in for %s at %s\nCode: %s\n", resource, device.VerificationURI, device.UserCode)
+	fmt.Fprintf(
+		command.ErrWriter,
+		"Sign in for %s at %s\nCode: %s\n",
+		resource,
+		device.VerificationURI,
+		device.UserCode,
+	)
 	if device.VerificationURIComplete != "" {
 		_ = browser.OpenURL(device.VerificationURIComplete)
 	}
@@ -202,7 +208,8 @@ func (installed *installation) accessToken(ctx context.Context, resource, sessio
 	)
 	if err != nil {
 		oauthErr, ok := errors.AsType[*oauth2.RetrieveError](err)
-		invalidGrant := ok && oauthErr.ErrorCode == "invalid_grant" && oauthErr.Response.StatusCode == http.StatusBadRequest
+		invalidGrant := ok && oauthErr.ErrorCode == "invalid_grant" &&
+			oauthErr.Response.StatusCode == http.StatusBadRequest
 		if invalidGrant {
 			if claude {
 				path := filepath.Join(installed.profile, resource+"-oauth.json")
@@ -338,9 +345,15 @@ func (installed *installation) modelCatalog(ctx context.Context) (*gatewayapi.De
 	}
 	if catalog.JSON200 == nil {
 		if catalog.StatusCode() == http.StatusUnauthorized || catalog.StatusCode() == http.StatusForbidden {
-			return nil, fmt.Errorf("AgentZ model access was revoked. Reconnect with agentz login %s using the same --profile", installed.Provider)
+			return nil, fmt.Errorf(
+				"AgentZ model access was revoked. Reconnect with agentz login %s using the same --profile",
+				installed.Provider,
+			)
 		}
-		return nil, fmt.Errorf("AgentZ model discovery is unavailable (HTTP %d). Try launching again", catalog.StatusCode())
+		return nil, fmt.Errorf(
+			"AgentZ model discovery is unavailable (HTTP %d). Try launching again",
+			catalog.StatusCode(),
+		)
 	}
 	return catalog.JSON200, nil
 }

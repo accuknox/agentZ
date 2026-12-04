@@ -119,7 +119,8 @@ func (installed *installation) claudeDesktop(ctx context.Context, command *cli.C
 			continue
 		}
 		for _, compatibility := range *model.ApiCompatibility {
-			if compatibility.Api != gatewayapi.Messages || compatibility.Support == gatewayapi.DelegationAPICompatibilitySupportUnsupported {
+			unsupported := compatibility.Support == gatewayapi.DelegationAPICompatibilitySupportUnsupported
+			if compatibility.Api != gatewayapi.Messages || unsupported {
 				continue
 			}
 			config.Models.List = append(config.Models.List, desktopModel{
@@ -217,7 +218,9 @@ func writeDesktopHeaders(writer io.Writer, profile string) error {
 		return errors.New("invalid AgentZ relay key")
 	}
 	capability := sha256.Sum256(append([]byte("agentz-local-client\x00"), key...))
-	return json.NewEncoder(writer).Encode(map[string]string{"Authorization": "Bearer " + hex.EncodeToString(capability[:])})
+	return json.NewEncoder(writer).Encode(map[string]string{
+		"Authorization": "Bearer " + hex.EncodeToString(capability[:]),
+	})
 }
 
 // Track the profile across native process replacement and launcher exits.

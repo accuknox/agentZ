@@ -38,7 +38,7 @@ type runEvent struct {
 
 // Run runs the prompt to completion in a private OpenCode server, then
 // exports the session. Permission requests are approved, as in any
-// unattended workflow run; questions cannot be answered and are cancelled.
+// unattended workflow run. Questions cannot be answered, so they are cancelled.
 // A failed run still stores its transcript and token usage, then fails the
 // step.
 func Run(ctx context.Context, cfg Config) error {
@@ -47,7 +47,11 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	defer prompt.Close()
-	run := exec.CommandContext(ctx, cfg.OpenCode, "run", "--standalone", "--format", "json", "--auto", "--model", cfg.Model)
+	run := exec.CommandContext(
+		ctx,
+		cfg.OpenCode,
+		"run", "--standalone", "--format", "json", "--auto", "--model", cfg.Model,
+	)
 	run.Stdin = prompt
 	run.Stderr = os.Stderr
 	events, err := run.StdoutPipe()

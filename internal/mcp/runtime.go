@@ -134,19 +134,13 @@ func SecretPath(namespace, name string) string {
 
 // ManagedRef returns a status reference for one namespaced object.
 func ManagedRef(namespace, name string) *agentzv1alpha1.MCPConnectionManagedResourceRef {
-	return &agentzv1alpha1.MCPConnectionManagedResourceRef{
-		Namespace: namespace,
-		Name:      name,
-	}
+	return &agentzv1alpha1.MCPConnectionManagedResourceRef{Namespace: namespace, Name: name}
 }
 
 // Gateway returns the desired namespace-local Gateway.
 func Gateway(namespace string) *gwv1.Gateway {
 	return &gwv1.Gateway{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      GatewayName,
-			Namespace: namespace,
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: GatewayName, Namespace: namespace},
 		Spec: gwv1.GatewaySpec{
 			GatewayClassName: gwv1.ObjectName(GatewayClassName),
 			Infrastructure: &gwv1.GatewayInfrastructure{
@@ -167,15 +161,10 @@ func Gateway(namespace string) *gwv1.Gateway {
 
 // IndexSandboxMCPConnections registers the sandbox MCP ref index.
 func IndexSandboxMCPConnections(ctx context.Context, idx client.FieldIndexer) error {
-	return idx.IndexField(
-		ctx,
-		&agentzv1alpha1.Sandbox{},
-		SandboxByMCPConnectionIndex,
-		func(obj client.Object) []string {
-			env := obj.(*agentzv1alpha1.Sandbox)
-			return MCPConnectionRefNames(env)
-		},
-	)
+	index := func(obj client.Object) []string {
+		return MCPConnectionRefNames(obj.(*agentzv1alpha1.Sandbox))
+	}
+	return idx.IndexField(ctx, &agentzv1alpha1.Sandbox{}, SandboxByMCPConnectionIndex, index)
 }
 
 // MCPConnectionRefNames returns trimmed, non-empty MCP connection names.
@@ -202,16 +191,11 @@ func LoadConnections(ctx context.Context, c client.Reader, env *agentzv1alpha1.S
 		if name == "" {
 			continue
 		}
-		ns, err := scope.SelectedNamespace(
-			ctx,
-			c,
-			env.Namespace,
-			scope.Selection{
-				Scope: ref.Scope,
-				Kind:  agentzv1alpha1.OrganizationResourceKindMCPConnection,
-				Name:  ref.Name,
-			},
-		)
+		ns, err := scope.SelectedNamespace(ctx, c, env.Namespace, scope.Selection{
+			Scope: ref.Scope,
+			Kind:  agentzv1alpha1.OrganizationResourceKindMCPConnection,
+			Name:  ref.Name,
+		})
 		if err != nil {
 			return nil, fmt.Errorf("resolve mcp connection %q scope: %w", name, err)
 		}
@@ -255,15 +239,12 @@ func inferProtocol(path string) *agentgatewayv1alpha1.MCPProtocol {
 
 func dnsLabel(prefix string) string {
 	value := strings.ToLower(prefix)
-	value = strings.Map(
-		func(r rune) rune {
-			if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
-				return r
-			}
-			return '-'
-		},
-		value,
-	)
+	value = strings.Map(func(r rune) rune {
+		if (r >= 'a' && r <= 'z') || (r >= '0' && r <= '9') || r == '-' {
+			return r
+		}
+		return '-'
+	}, value)
 	value = strings.Trim(value, "-")
 	if value == "" {
 		return "mcp"

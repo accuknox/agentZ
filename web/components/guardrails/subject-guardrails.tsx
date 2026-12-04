@@ -82,7 +82,7 @@ export function SubjectGuardrails(props: SubjectGuardrailsProps) {
           searchPlaceholder="Search policies..."
           value={[...mandatoryKeys, ...selected.map((ref) => `${ref.scope}/${ref.name}`)]}
           onValueChangeAction={(values) => {
-            // The picker sorts values; keep existing execution order and append new policies.
+            // The picker sorts values. Keep existing execution order and append new policies.
             onChange({
               ...assignment,
               policies: [

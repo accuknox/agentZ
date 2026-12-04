@@ -54,7 +54,7 @@ export function opencodeStatus(error: unknown): number | undefined {
 }
 
 // Declared OpenCode errors (bad request, unauthorized, not found) and a
-// gateway denial mean the caller cannot read the session; anything else is
+// gateway denial mean the caller cannot read the session. Anything else is
 // transient.
 export function opencodeUnavailable(error: unknown): boolean {
   if (error instanceof ClientError) return opencodeStatus(error) === 403
@@ -136,7 +136,7 @@ const providerNotFound = {
 }
 
 // Step and execution failures carry a structured error discriminated by type.
-// Every variant gets a stable label; provider wording stays in the detail.
+// Every variant gets a stable label. Provider wording stays in the detail.
 export function describeMessageError(error: SessionStructuredError | undefined): {
   body: string
   detail?: string
@@ -167,7 +167,7 @@ export function describeMessageError(error: SessionStructuredError | undefined):
     // OpenCode already words the remaining provider errors for people.
     if (!failure)
       return { body: error.message || "The provider rejected the request", label: "Provider error" }
-    // Only a provider's answer is detail; transport errors name in-cluster hosts.
+    // Only a provider's answer is detail, because transport errors name in-cluster hosts.
     return error.status === undefined
       ? failure
       : { ...failure, detail: `HTTP ${error.status}: ${error.message}` }

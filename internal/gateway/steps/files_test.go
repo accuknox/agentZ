@@ -18,7 +18,10 @@ type permitCase struct {
 
 func TestPermits(t *testing.T) {
 	t.Parallel()
-	gather := batch(withFiles(script("x", "collect"), nil, gatewayapi.StepOutput{Name: "report", Type: gatewayapi.StepOutputTypeFile}))
+	gather := batch(withFiles(script("x", "collect"), nil, gatewayapi.StepOutput{
+		Name: "report",
+		Type: gatewayapi.StepOutputTypeFile,
+	}))
 	gather.Key = "gather"
 	earlier := compile(gather)
 	x := earlier.Name + ".x"
@@ -66,12 +69,27 @@ func TestLocate(t *testing.T) {
 	t.Parallel()
 	// Downloads may read a step that has not finished: its log and any
 	// output it already stored.
-	wf := compile(batch(withFiles(script("x", "collect"), nil, gatewayapi.StepOutput{Name: "tree", Type: gatewayapi.StepOutputTypeDirectory})))
+	wf := compile(batch(withFiles(script("x", "collect"), nil, gatewayapi.StepOutput{
+		Name: "tree",
+		Type: gatewayapi.StepOutputTypeDirectory,
+	})))
 	x := wf.Name + ".x"
 	tests := []locateCase{
-		{gatewayapi.ArtifactRef{StepId: &x, Output: new("tree")}, wf.Name + "/x/outputs/tree", gatewayapi.StepOutputTypeDirectory},
-		{gatewayapi.ArtifactRef{StepId: &x, Log: new(true)}, wf.Name + "/x/main.log", gatewayapi.StepOutputTypeFile},
-		{gatewayapi.ArtifactRef{Upload: new("data")}, "uploads/data", gatewayapi.StepOutputTypeFile},
+		{
+			ref:      gatewayapi.ArtifactRef{StepId: &x, Output: new("tree")},
+			key:      wf.Name + "/x/outputs/tree",
+			fileType: gatewayapi.StepOutputTypeDirectory,
+		},
+		{
+			ref:      gatewayapi.ArtifactRef{StepId: &x, Log: new(true)},
+			key:      wf.Name + "/x/main.log",
+			fileType: gatewayapi.StepOutputTypeFile,
+		},
+		{
+			ref:      gatewayapi.ArtifactRef{Upload: new("data")},
+			key:      "uploads/data",
+			fileType: gatewayapi.StepOutputTypeFile,
+		},
 	}
 	for _, tt := range tests {
 		file, err := Locate(tt.ref, []wfv1.Workflow{*wf})

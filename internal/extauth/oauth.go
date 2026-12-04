@@ -122,12 +122,7 @@ func (s *Service) readBearerRecord(ctx context.Context, ref agentzv1alpha1.MCPCo
 	secretCtx, cancel := context.WithTimeout(ctx, kubeRequestTimeout)
 	defer cancel()
 
-	record, err := secretstore.ReadField[mcp.BearerSecretRecord](
-		secretCtx,
-		s.kv,
-		ref.Path,
-		ref.Key,
-	)
+	record, err := secretstore.ReadField[mcp.BearerSecretRecord](secretCtx, s.kv, ref.Path, ref.Key)
 	if errors.Is(err, baoapi.ErrSecretNotFound) {
 		return record, fmt.Errorf("%v: %w", err, errCredentialPending)
 	}
@@ -141,12 +136,7 @@ func (s *Service) readOAuthRecord(ctx context.Context, ref agentzv1alpha1.MCPCon
 	secretCtx, cancel := context.WithTimeout(ctx, kubeRequestTimeout)
 	defer cancel()
 
-	record, err := secretstore.ReadField[mcp.OAuthSecretRecord](
-		secretCtx,
-		s.kv,
-		ref.Path,
-		ref.Key,
-	)
+	record, err := secretstore.ReadField[mcp.OAuthSecretRecord](secretCtx, s.kv, ref.Path, ref.Key)
 	if err != nil {
 		var empty mcp.OAuthSecretRecord
 		if errors.Is(err, baoapi.ErrSecretNotFound) {

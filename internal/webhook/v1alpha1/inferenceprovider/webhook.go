@@ -50,8 +50,8 @@ func RegisterWithManager(mgr ctrl.Manager) error {
 		Complete()
 }
 
-// reserved forbids the names AgentZ gives its own Secrets and pools: a
-// provider's credential Secret takes the provider's name.
+// reserved forbids the names AgentZ gives its own Secrets and pools, because
+// a provider's credential Secret takes the provider's name.
 func reserved(name string) field.ErrorList {
 	if !strings.HasPrefix(name, "agentz-") {
 		return nil
@@ -77,14 +77,8 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldProvider, newProvider
 	}
 	fields := issuesToFields(inference.ValidateProvider(newProvider.Spec))
 	if oldProvider.Spec.Kind != newProvider.Spec.Kind {
-		fields = append(
-			fields,
-			field.Invalid(
-				field.NewPath("spec").Child("kind"),
-				newProvider.Spec.Kind,
-				"field is immutable",
-			),
-		)
+		path := field.NewPath("spec", "kind")
+		fields = append(fields, field.Invalid(path, newProvider.Spec.Kind, "field is immutable"))
 	}
 	fields = append(fields, reserved(newProvider.Name)...)
 
@@ -107,14 +101,7 @@ func (v *Validator) ValidateDelete(_ context.Context, _ *agentzv1alpha1.Inferenc
 func issuesToFields(issues []inference.Issue) field.ErrorList {
 	fields := make(field.ErrorList, 0, len(issues))
 	for _, issue := range issues {
-		fields = append(
-			fields,
-			field.Invalid(
-				field.NewPath("spec"),
-				"",
-				issue.Field+": "+issue.Message,
-			),
-		)
+		fields = append(fields, field.Invalid(field.NewPath("spec"), "", issue.Field+": "+issue.Message))
 	}
 	return fields
 }

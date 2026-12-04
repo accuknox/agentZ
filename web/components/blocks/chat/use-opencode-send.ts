@@ -222,7 +222,7 @@ export function useOpencodeSend(
         })
         if (result.error) throw new Error(result.error.message)
         queryClient.removeQueries({ queryKey: preparedKey })
-        // Navigation keeps the same cached query; logout or deletion removes
+        // Navigation keeps the same cached query. Logout or deletion removes
         // it. A late acknowledgement must not recreate that private state.
         if (queryClient.getQueryCache().find({ queryKey: queueKey, exact: true }) !== owner) return
         const current = queryClient.getQueryState<ChatInputs>(target.queryKey)

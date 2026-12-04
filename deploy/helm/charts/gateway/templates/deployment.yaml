@@ -126,7 +126,6 @@ spec:
             {{- if .Values.config.filesystemTargetOverride }}
             - --filesystem-target-override={{ .Values.config.filesystemTargetOverride }}
             {{- end }}
-            - --agent-image={{ default (printf "public.ecr.aws/k9v9d5v2/agentz/agent:%s" $releaseTag) .Values.config.agentImage }}
             {{- range .Values.extraArgs }}
             - {{ . | quote }}
             {{- end }}

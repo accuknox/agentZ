@@ -93,7 +93,7 @@ export function RunDetail({
   const view = React.useMemo(() => projectRun(workflow, state), [workflow, state])
   const { run } = view
   // A run that was already over when the page opened lands on its first failure.
-  // Phones only mark it: their inspector is a full-height sheet that would hide
+  // Phones only mark it. Their inspector is a full-height sheet that would hide
   // the steps, and the failed stage already shows its error inline.
   const [firstFailure] = React.useState(() => (active(run) ? undefined : view.firstFailure))
   const mobile = useIsMobile()

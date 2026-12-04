@@ -30,7 +30,7 @@ func render(t *testing.T, agt *agentzv1alpha1.Agent, envCfg sandboxConfig) openc
 	return cfg
 }
 
-// effect evaluates rules the way OpenCode v2 does: the last matching rule wins.
+// effect evaluates rules the way OpenCode v2 does. The last matching rule wins.
 func effect(rules []gatewayapi.OpencodePermissionRule, action, resource string) gatewayapi.OpencodePermissionEffect {
 	for _, rule := range slices.Backward(rules) {
 		if (rule.Action == "*" || rule.Action == action) && (rule.Resource == "*" || rule.Resource == resource) {
@@ -48,7 +48,8 @@ func TestToolPermissions(t *testing.T) {
 			Tools: []agentzv1alpha1.AgentTool{{Name: "trusted_script"}},
 		},
 	}
-	for _, kind := range []agentzv1alpha1.WorkspaceType{agentzv1alpha1.WorkspaceTypeGeneral, agentzv1alpha1.WorkspaceTypeCoding} {
+	kinds := []agentzv1alpha1.WorkspaceType{agentzv1alpha1.WorkspaceTypeGeneral, agentzv1alpha1.WorkspaceTypeCoding}
+	for _, kind := range kinds {
 		t.Run(string(kind), func(t *testing.T) {
 			cfg := render(t, agt, sandboxConfig{WorkspaceType: kind})
 			plan := slices.Concat(cfg.Permissions, cfg.Agents["plan"].Permissions)
@@ -58,7 +59,8 @@ func TestToolPermissions(t *testing.T) {
 				}
 			}
 			for _, name := range []string{"build", "general"} {
-				if effect(slices.Concat(cfg.Permissions, cfg.Agents[name].Permissions), "trusted_script", "*") != "allow" {
+				permissions := slices.Concat(cfg.Permissions, cfg.Agents[name].Permissions)
+				if effect(permissions, "trusted_script", "*") != "allow" {
 					t.Fatalf("Plan's restriction leaked into %s", name)
 				}
 			}

@@ -67,7 +67,7 @@ export function AuthPage({ children, fallback }: { children: ReactNode; fallback
   )
 }
 
-/** AuthFormSkeleton holds an auth form's heading while its gate resolves; children reserve the rest. */
+/** AuthFormSkeleton holds an auth form's heading while its gate resolves. Children reserve the rest. */
 export function AuthFormSkeleton({ children, label }: { children: ReactNode; label: string }) {
   return (
     <div aria-label={label} className="flex flex-col gap-7" role="status">

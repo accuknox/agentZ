@@ -275,7 +275,7 @@ function ChatPromptInput({
       onSubmitError={(message) => {
         if (savedDraft && !sessionDrafts.get(savedDraft.scope, savedDraft.id)) return
         queryClient.setQueryData<ChatDraft>(draftKey, (current) => {
-          // Logout and deletion remove the draft; a late failure must not
+          // Logout and deletion remove the draft. A late failure must not
           // recreate private state after either boundary.
           if (!current) return
           const untouched = !current.text && !current.files.length
@@ -1089,7 +1089,7 @@ export default function Chat({
     },
   })
 
-  // Publish the response immediately; the matching stream event may arrive later.
+  // Publish the response immediately. The matching stream event may arrive later.
   const applyRevert = useCallback(
     async (messageID?: string) => {
       if (!sessionId || isStopping || !session) return
@@ -1161,9 +1161,9 @@ export default function Chat({
     },
   })
   const restoringId = restoreMutation.isPending ? restoreMutation.variables : undefined
-  // Sending must wait for a revert/restore to apply, else the prompt can race
-  // ahead and run against the not-yet-reverted session, appending in place of
-  // replacing the selected turn.
+  // Sending must wait for a revert or restore to apply. Otherwise the prompt can
+  // race ahead and run against the not-yet-reverted session. It would then be
+  // appended instead of replacing the selected turn.
   const revertPending = isReverting || restoreMutation.isPending
 
   const [restoredInput, setRestoredInput] = useState<ChatInput>()
@@ -1567,7 +1567,7 @@ export default function Chat({
       actorProfilesQuery.data?.profiles.map((profile) => [profile.id, profile]) ?? []
     )
     const user = authSession?.user
-    // Queue acknowledgements omit photos; keep our known profile during delivery.
+    // Queue acknowledgements omit photos, so keep our known profile during delivery.
     if (user && !profiles.has(user.id))
       profiles.set(user.id, { id: user.id, name: user.name, image: user.image ?? null })
     return profiles
@@ -1644,7 +1644,7 @@ export default function Chat({
     let publishedHeight = height
     root.style.setProperty("--chat-composer-height", `${height}px`)
     const publishHeight = () => {
-      // CSS owns intermediate geometry; publish the inset once it settles.
+      // CSS owns intermediate geometry. Publish the inset once it settles.
       const transitioning = dock
         .getAnimations({ subtree: true })
         .some(
@@ -1684,7 +1684,7 @@ export default function Chat({
       if (scrollFrame.current !== undefined) cancelAnimationFrame(scrollFrame.current)
       if (!sessionId || !scroll.current) return
       const info = sessionInfoQueryOptions(agentName, workspaceId, sessionId)
-      // Logout clears metadata first; cleanup must not recreate a cleared cache.
+      // Logout clears metadata first. Cleanup must not recreate a cleared cache.
       if (!queryClient.getQueryData(info.queryKey)) return
       const state = timelineRef.current?.getState()
       const [size] = Object.values(state?.getAverageItemSizes() ?? {})

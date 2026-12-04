@@ -166,23 +166,17 @@ func (s *Service) ListAppSessions(w http.ResponseWriter, r *http.Request, client
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-	sessions, next := cursorPage(
-		rows,
-		limit,
-		func(row gatewaydb.GatewayListAppSessionsRow) gatewayapi.AppSession {
-			return gatewayapi.AppSession{
-				SessionId: row.SessionID,
-				LastSeen:  row.LastSeen,
-			}
-		},
-		func(row gatewaydb.GatewayListAppSessionsRow) appSessionPageCursor {
-			return appSessionPageCursor{
-				Scope:     scope,
-				LastSeen:  row.LastSeen,
-				SessionID: row.SessionID,
-			}
-		},
-	)
+	session := func(row gatewaydb.GatewayListAppSessionsRow) gatewayapi.AppSession {
+		return gatewayapi.AppSession{SessionId: row.SessionID, LastSeen: row.LastSeen}
+	}
+	pageCursor := func(row gatewaydb.GatewayListAppSessionsRow) appSessionPageCursor {
+		return appSessionPageCursor{
+			Scope:     scope,
+			LastSeen:  row.LastSeen,
+			SessionID: row.SessionID,
+		}
+	}
+	sessions, next := cursorPage(rows, limit, session, pageCursor)
 	result := gatewayapi.ListAppSessionsResponse{
 		Sessions:      sessions,
 		NextPageToken: next,
@@ -222,10 +216,7 @@ func (s *Service) ListAppTraces(w http.ResponseWriter, r *http.Request, clientID
 	}
 	if after.After(before) {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"started_after must not exceed started_before",
-			errBadRequest,
+			http.StatusBadRequest, "invalid_request", "started_after must not exceed started_before", errBadRequest,
 		))
 		return
 	}
@@ -320,10 +311,7 @@ func (s *Service) GetAppTraceChart(w http.ResponseWriter, r *http.Request, clien
 	}
 	if after.After(before) {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"started_after must not exceed started_before",
-			errBadRequest,
+			http.StatusBadRequest, "invalid_request", "started_after must not exceed started_before", errBadRequest,
 		))
 		return
 	}
@@ -572,10 +560,7 @@ func (s *Service) GetAppMCPGraph(w http.ResponseWriter, r *http.Request, clientI
 	after, before := params.From.UTC(), params.To.Time.UTC().Add(24*time.Hour)
 	if !after.Before(before) {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"from must not exceed to",
-			errBadRequest,
+			http.StatusBadRequest, "invalid_request", "from must not exceed to", errBadRequest,
 		))
 		return
 	}
@@ -617,7 +602,9 @@ func (s *Service) GetAppMCPGraph(w http.ResponseWriter, r *http.Request, clientI
 			}
 			if !copilotStudio {
 				object := &agentzv1alpha1.MCPConnection{}
-				err := s.k8sClient.Get(r.Context(), ctrlclient.ObjectKey{Namespace: row.ResourceNamespace, Name: row.ResourceName}, object)
+				err := s.k8sClient.Get(
+					r.Context(), ctrlclient.ObjectKey{Namespace: row.ResourceNamespace, Name: row.ResourceName}, object,
+				)
 				if err != nil && !apierrors.IsNotFound(err) {
 					apiutil.WriteInternalError(w, r, err)
 					return

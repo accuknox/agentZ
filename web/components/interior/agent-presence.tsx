@@ -86,7 +86,7 @@ export function AgentAvatar({
   )
 }
 
-// Mascot uses native animation; one observer pauses hidden instances.
+// Mascot uses native animation. One observer pauses hidden instances.
 function Mascot({
   state,
   size,

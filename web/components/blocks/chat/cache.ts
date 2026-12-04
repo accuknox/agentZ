@@ -101,7 +101,7 @@ async function open() {
   if (!database) {
     database = openDB<ChatCache>("agentz-chat-previews", 3, {
       upgrade(db, oldVersion) {
-        // Previews are disposable; older entries have older shapes.
+        // Previews are disposable. Older entries have older shapes.
         if (oldVersion > 0) db.deleteObjectStore("previews")
         const store = db.createObjectStore("previews", { keyPath: "key" })
         store.createIndex("savedAt", "savedAt")

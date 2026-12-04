@@ -17,7 +17,7 @@ import (
 )
 
 // ValidateLookupRequest checks agent and workflow names used in route lookup.
-func ValidateLookupRequest(agtName string, wfName string) []gatewayapi.FieldError {
+func ValidateLookupRequest(agtName, wfName string) []gatewayapi.FieldError {
 	fields := make([]gatewayapi.FieldError, 0, 2)
 
 	if !isDNSLabel(agtName, 32) {
@@ -39,10 +39,7 @@ func ValidateNodeName(name string) []gatewayapi.FieldError {
 		return nil
 	}
 
-	return []gatewayapi.FieldError{{
-		Field:   "nodeName",
-		Message: "must be a valid DNS label",
-	}}
+	return []gatewayapi.FieldError{{Field: "nodeName", Message: "must be a valid DNS label"}}
 }
 
 // ValidateListRequest checks the agent name used to list workflows.
@@ -51,10 +48,7 @@ func ValidateListRequest(agtName string) []gatewayapi.FieldError {
 		return nil
 	}
 
-	return []gatewayapi.FieldError{{
-		Field:   "agentName",
-		Message: "must be a valid DNS label",
-	}}
+	return []gatewayapi.FieldError{{Field: "agentName", Message: "must be a valid DNS label"}}
 }
 
 // ValidateDeleteRequest validates one agent-scoped workflow delete request.
@@ -169,7 +163,10 @@ func ValidateCreateRequest(agtName string, req gatewayapi.CreateWorkflowRequest)
 					continue
 				}
 				if _, exists := seenTools[toolName]; exists {
-					fields = append(fields, gatewayapi.FieldError{Field: field, Message: "must be unique within the node"})
+					fields = append(fields, gatewayapi.FieldError{
+						Field:   field,
+						Message: "must be unique within the node",
+					})
 					continue
 				}
 				seenTools[toolName] = struct{}{}
@@ -189,7 +186,10 @@ func ValidateCreateRequest(agtName string, req gatewayapi.CreateWorkflowRequest)
 					continue
 				}
 				if _, exists := seenSkills[skillName]; exists {
-					fields = append(fields, gatewayapi.FieldError{Field: field, Message: "must be unique within the node"})
+					fields = append(fields, gatewayapi.FieldError{
+						Field:   field,
+						Message: "must be unique within the node",
+					})
 					continue
 				}
 				seenSkills[skillName] = struct{}{}

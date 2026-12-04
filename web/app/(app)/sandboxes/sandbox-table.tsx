@@ -1,6 +1,7 @@
 "use client"
 
 import * as React from "react"
+import { useRouter } from "next/navigation"
 import { type SortingState, useTable } from "@tanstack/react-table"
 import type { ResourceSortByQuery, Sandbox, SortOrderQuery } from "@/lib/gateway/client"
 import { createSandboxColumns } from "./sandbox-columns"
@@ -17,6 +18,7 @@ import { useServerSorting } from "@/lib/use-token-pagination"
 
 const layout = {
   name: { minWidth: 160, contentMaxWidth: 240 },
+  environment: { minWidth: 112, width: 112 },
   packages: { minWidth: 96, width: 96, hiddenBelow: "@lg" },
   allowed_hosts: { minWidth: 96, width: 96, hiddenBelow: "@xl" },
   models: { minWidth: 128, width: 128, hiddenBelow: "@md" },
@@ -49,6 +51,14 @@ export function SandboxTable({
   sort?: { by: ResourceSortByQuery; order: SortOrderQuery }
 }) {
   "use no memo"
+
+  const router = useRouter()
+  const building = page?.sandboxes.some((sandbox) => sandbox.environment.state === "building")
+  React.useEffect(() => {
+    if (!building) return
+    const interval = window.setInterval(() => router.refresh(), 5000)
+    return () => window.clearInterval(interval)
+  }, [building, router])
 
   const sorting: SortingState = sort ? [{ id: sort.by, desc: sort.order === "desc" }] : []
   const { onSortingChange } = useServerSorting({

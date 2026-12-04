@@ -121,7 +121,7 @@ async function openDrafts(): ReturnType<typeof openDB<DraftDatabase>> {
         db.createObjectStore("drafts", { keyPath: ["scope", "id"] }).createIndex("scope", "scope")
         return
       }
-      // Re-key existing drafts once; route IDs alone are not unique across
+      // Re-key existing drafts once, because route IDs alone are not unique across
       // users or workspaces. Later loads still use only the scope index.
       void tx
         .objectStore("drafts")

@@ -11,6 +11,8 @@ import (
 	"time"
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
+	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -28,7 +30,7 @@ import (
 const testNamespace = "ws-test"
 
 // v2Agent fakes the OpenCode v2 routes the gateway proxies for workflow runs.
-// Sessions never execute on their own: tests set active and outcomes.
+// Sessions never execute on their own. Tests set active and outcomes.
 type v2Agent struct {
 	gatewayapi.ClientWithResponsesInterface
 	created      []gatewayapi.SessionCreateJSONRequestBody
@@ -42,8 +44,8 @@ type v2Agent struct {
 	interrupted  []string
 	removed      []string
 	jobs         map[string]gatewayapi.OpencodeJobInfo
-	// suspended holds executions a restart cut short: busy until OpenCode
-	// resumes them, but not running.
+	// suspended holds executions a restart cut short. They are busy until
+	// OpenCode resumes them, but not running.
 	suspended map[string]bool
 	cancelled []string
 
@@ -218,6 +220,8 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(batchv1.AddToScheme(scheme))
+	utilruntime.Must(ciliumv2.AddToScheme(scheme))
 	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(wfv1.AddToScheme(scheme))
 	utilruntime.Must(kueue.AddToScheme(scheme))
@@ -243,7 +247,19 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 			}},
 		},
 		&agentzv1alpha1.Sandbox{
-			ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: testNamespace},
+			ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: testNamespace, Generation: 1},
+			Status: agentzv1alpha1.SandboxStatus{
+				Environment: agentzv1alpha1.SandboxEnvironment{
+					Hash:  "built",
+					Image: "registry.test/env-built",
+				},
+				Conditions: []metav1.Condition{{
+					Type:               agentzv1alpha1.SandboxConditionEnvironmentReady,
+					Status:             metav1.ConditionTrue,
+					ObservedGeneration: 1,
+					Reason:             agentzv1alpha1.SandboxReasonEnvironmentBuilt,
+				}},
+			},
 		},
 		run,
 	}
@@ -343,7 +359,7 @@ func TestRunOutcome(t *testing.T) {
 			outcome: gatewayapi.OpencodeSessionMessageIdleOutcomeFailed,
 			failure: &gatewayapi.OpencodeSessionStructuredError{
 				Type:    "provider.invalid-request",
-				Message: "request does not match the API contract; correct the listed fields and retry",
+				Message: "request does not match the API contract. Correct the listed fields and retry",
 				Status:  new(404),
 			},
 			phase:   agentzv1alpha1.WorkflowRunPhaseFailed,
@@ -451,7 +467,7 @@ func TestSessionIsAdmittedOnce(t *testing.T) {
 		t.Fatalf("session metadata = %v", tags)
 	}
 	for id := range h.agent.admitted {
-		// OpenCode orders messages by id; the run's creation time leads it.
+		// OpenCode orders messages by id. The id starts with the run's creation time.
 		if !strings.HasPrefix(id, "msg_22d951e08000") {
 			t.Fatalf("prompt id = %q", id)
 		}
@@ -538,7 +554,8 @@ func TestUnreachableAgentTimesOutPendingRun(t *testing.T) {
 	}
 	run, err = h.reconcile()
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-	if err != nil || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut {
+	failed := err == nil && run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed
+	if !failed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut {
 		t.Fatalf("status = %+v, err = %v", run.Status, err)
 	}
 }
@@ -578,7 +595,8 @@ func TestLateReconcileKeepsSessionFailure(t *testing.T) {
 	}
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
 	want := "The model provider refused access. Check the provider's credentials in Inference providers and that the Agent's sandbox allows this model."
-	failed := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed && ready.Reason == agentzv1alpha1.WorkflowRunReasonFailed
+	failed := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed &&
+		ready.Reason == agentzv1alpha1.WorkflowRunReasonFailed
 	if !failed || run.Status.Message != want {
 		t.Fatalf("status = %q %q %q, want Failed %q", run.Status.Phase, ready.Reason, run.Status.Message, want)
 	}
@@ -593,7 +611,7 @@ func TestTimeoutInterruptsSession(t *testing.T) {
 		Spec:       agentzv1alpha1.WorkflowRunSpec{TimeoutSeconds: 60},
 	})
 	run := h.start()
-	// The session waits for a background subagent; interrupting it alone
+	// The session waits for a background subagent. Interrupting it alone
 	// would leave the child running.
 	h.subagent(gatewayapi.OpencodeJobStatusRunning)
 	h.patch(run, func(status *agentzv1alpha1.WorkflowRunStatus) {
@@ -604,7 +622,8 @@ func TestTimeoutInterruptsSession(t *testing.T) {
 		}}
 	})
 	run, err := h.reconcile()
-	if err == nil || apimeta.IsStatusConditionTrue(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted) {
+	confirmed := apimeta.IsStatusConditionTrue(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted)
+	if err == nil || confirmed {
 		t.Fatal("cancellation confirmed while the cancelled job's notice is pending")
 	}
 	if len(h.agent.cancelled) != 1 {
@@ -617,7 +636,8 @@ func TestTimeoutInterruptsSession(t *testing.T) {
 	}
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
 	aborted := apimeta.IsStatusConditionTrue(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted)
-	timedOut := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed && ready.Reason == agentzv1alpha1.WorkflowRunReasonTimedOut
+	failed := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed
+	timedOut := failed && ready.Reason == agentzv1alpha1.WorkflowRunReasonTimedOut
 	if !timedOut || !aborted || run.Status.Nodes[0].Phase != agentzv1alpha1.WorkflowRunNodePhaseFailed {
 		t.Fatalf("status = %+v", run.Status)
 	}
@@ -626,8 +646,8 @@ func TestTimeoutInterruptsSession(t *testing.T) {
 	}
 }
 
-// TestBackgroundWorkKeepsRunOpen waits for subagents and their reports: a v2
-// session goes idle while its background subagents still run. A turn an
+// TestBackgroundWorkKeepsRunOpen waits for subagents and their reports, because
+// a v2 session goes idle while its background subagents still run. A turn an
 // agent restart cut short is left to OpenCode, which resumes it on start.
 func TestBackgroundWorkKeepsRunOpen(t *testing.T) {
 	t.Parallel()
@@ -668,7 +688,7 @@ type deleteSessionCase struct {
 	removed  int
 }
 
-// TestDeleteCleansSession removes owned sessions; a conversation keeps bound ones.
+// TestDeleteCleansSession removes owned sessions. A conversation keeps bound ones.
 func TestDeleteCleansSession(t *testing.T) {
 	t.Parallel()
 	tests := []deleteSessionCase{
@@ -782,7 +802,8 @@ func TestStoppedRunIsResumed(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		run := h.mustReconcile()
 		resumes := h.resumes()
-		if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || len(resumes) != i || len(run.Status.Resumes) != i {
+		running := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseRunning
+		if !running || len(resumes) != i || len(run.Status.Resumes) != i {
 			t.Fatalf("resume %d: phase %q, sent %d, recorded %v", i, run.Status.Phase, len(resumes), run.Status.Resumes)
 		}
 		last := resumes[i-1]
@@ -793,9 +814,16 @@ func TestStoppedRunIsResumed(t *testing.T) {
 	}
 	run := h.mustReconcile()
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-	unacked := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseUnacked && ready.Reason == agentzv1alpha1.WorkflowRunReasonUnacked
+	unacked := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseUnacked &&
+		ready.Reason == agentzv1alpha1.WorkflowRunReasonUnacked
 	if !unacked || run.Status.Message != "The agent stopped without reporting a result." || len(h.resumes()) != 3 {
-		t.Fatalf("status = %q %q %q after %d resumes", run.Status.Phase, ready.Reason, run.Status.Message, len(h.resumes()))
+		t.Fatalf(
+			"status = %q %q %q after %d resumes",
+			run.Status.Phase,
+			ready.Reason,
+			run.Status.Message,
+			len(h.resumes()),
+		)
 	}
 	if h.agent.prompts != 1 {
 		t.Fatalf("sent %d prompts, want 1", h.agent.prompts)
@@ -803,7 +831,7 @@ func TestStoppedRunIsResumed(t *testing.T) {
 }
 
 // TestRestartedSessionIsResumed continues a run whose first turn the agent's
-// restart cut short: OpenCode records no outcome for it.
+// restart cut short. OpenCode records no outcome for that turn.
 func TestRestartedSessionIsResumed(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
@@ -814,9 +842,9 @@ func TestRestartedSessionIsResumed(t *testing.T) {
 	}
 }
 
-// TestUnadmittedMessagesAreResent resends, under its id, a prompt or
-// continuation that never reached OpenCode, as after a lost request or a
-// manager restart between claiming and sending it.
+// TestUnadmittedMessagesAreResent resends a prompt or continuation that never
+// reached OpenCode under its own id. That happens after a lost request, or after
+// a manager restart between claiming and sending the message.
 func TestUnadmittedMessagesAreResent(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
@@ -855,7 +883,8 @@ func TestExpiredRunIsNotResumed(t *testing.T) {
 	})
 	run = h.mustReconcile()
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-	timedOut := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed && ready.Reason == agentzv1alpha1.WorkflowRunReasonTimedOut
+	failed := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed
+	timedOut := failed && ready.Reason == agentzv1alpha1.WorkflowRunReasonTimedOut
 	if !timedOut || len(h.resumes()) != 0 {
 		t.Fatalf("status %q %q after %d resumes", run.Status.Phase, ready.Reason, len(h.resumes()))
 	}

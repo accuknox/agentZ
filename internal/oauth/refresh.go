@@ -115,12 +115,7 @@ func Refresh(ctx context.Context, client *http.Client, cfg AuthConfig, record Re
 	}
 
 	body := form.Encode()
-	req, err := http.NewRequestWithContext(
-		ctx,
-		http.MethodPost,
-		tokenEndpoint,
-		bytes.NewBufferString(body),
-	)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, tokenEndpoint, bytes.NewBufferString(body))
 	if err != nil {
 		return nil, nil, fmt.Errorf("build oauth refresh request: %w", err)
 	}

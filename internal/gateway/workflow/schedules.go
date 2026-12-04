@@ -40,7 +40,7 @@ type scheduleSpecInput struct {
 }
 
 // ValidateScheduleCreateRequest trims and validates a new schedule definition.
-func ValidateScheduleCreateRequest(agtName string, wfName string, req *gatewayapi.CreateWorkflowScheduleRequest) []gatewayapi.FieldError {
+func ValidateScheduleCreateRequest(agtName, wfName string, req *gatewayapi.CreateWorkflowScheduleRequest) []gatewayapi.FieldError {
 	req.Name = strings.TrimSpace(req.Name)
 	var timeZone *string
 	if req.TimeZone != nil {
@@ -65,7 +65,7 @@ func ValidateScheduleCreateRequest(agtName string, wfName string, req *gatewayap
 }
 
 // ValidateScheduleUpdateRequest trims and validates a replacement schedule.
-func ValidateScheduleUpdateRequest(agtName string, wfName string, name string, req *gatewayapi.UpdateWorkflowScheduleRequest) []gatewayapi.FieldError {
+func ValidateScheduleUpdateRequest(agtName, wfName, name string, req *gatewayapi.UpdateWorkflowScheduleRequest) []gatewayapi.FieldError {
 	var timeZone *string
 	if req.TimeZone != nil {
 		name := strings.TrimSpace(*req.TimeZone)
@@ -89,7 +89,7 @@ func ValidateScheduleUpdateRequest(agtName string, wfName string, name string, r
 }
 
 // ValidateScheduleLookup checks the names identifying a schedule.
-func ValidateScheduleLookup(agtName string, wfName string, name string) []gatewayapi.FieldError {
+func ValidateScheduleLookup(agtName, wfName, name string) []gatewayapi.FieldError {
 	fields := make([]gatewayapi.FieldError, 0, 3)
 	fields = append(fields, validateScheduleDNSLabel("agentName", agtName)...)
 	fields = append(fields, validateScheduleDNSLabel("workflowName", wfName)...)
@@ -98,7 +98,7 @@ func ValidateScheduleLookup(agtName string, wfName string, name string) []gatewa
 }
 
 // ValidateScheduleList checks the agent and workflow names used to list schedules.
-func ValidateScheduleList(agtName string, wfName string) []gatewayapi.FieldError {
+func ValidateScheduleList(agtName, wfName string) []gatewayapi.FieldError {
 	fields := make([]gatewayapi.FieldError, 0, 2)
 	fields = append(fields, validateScheduleDNSLabel("agentName", agtName)...)
 	fields = append(fields, validateScheduleDNSLabel("workflowName", wfName)...)
@@ -120,7 +120,7 @@ func ValidateScheduleInputs(ctx context.Context, tx pgx.Tx, ns, agentName, workf
 }
 
 // ValidateRunInputs validates runtime input values for one workflow.
-func ValidateRunInputs(ctx context.Context, db workflowdb.DBTX, tenantNamespace string, agtName string, wfName string, raw []byte) ([]gatewayapi.FieldError, error) {
+func ValidateRunInputs(ctx context.Context, db workflowdb.DBTX, tenantNamespace, agtName, wfName string, raw []byte) ([]gatewayapi.FieldError, error) {
 	row, err := workflowdb.New(db).WorkflowGet(ctx, workflowdb.WorkflowGetParams{
 		TenantNamespace: tenantNamespace,
 		AgentName:       agtName,
@@ -153,7 +153,7 @@ func ValidateRunInputs(ctx context.Context, db workflowdb.DBTX, tenantNamespace 
 }
 
 // CreateSchedule stores a schedule owned by its agent and returns the stored object.
-func CreateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, req gatewayapi.CreateWorkflowScheduleRequest, delivery *agentzv1alpha1.WorkflowDelivery) (gatewayapi.WorkflowSchedule, error) {
+func CreateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, req gatewayapi.CreateWorkflowScheduleRequest, delivery *agentzv1alpha1.WorkflowDelivery) (gatewayapi.WorkflowSchedule, error) {
 	specInput := scheduleSpecInput{
 		schedule:                   req.Schedule,
 		timeZone:                   req.TimeZone,
@@ -203,7 +203,7 @@ func CreateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns string,
 }
 
 // ListSchedules returns a sorted page of schedules for an agent and optional workflow.
-func ListSchedules(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, sortBy gatewayapi.WorkflowScheduleSortByQuery, sortOrder gatewayapi.SortOrderQuery, limit int, offset int, destinations map[string]int64) ([]gatewayapi.WorkflowSchedule, int, error) {
+func ListSchedules(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, sortBy gatewayapi.WorkflowScheduleSortByQuery, sortOrder gatewayapi.SortOrderQuery, limit, offset int, destinations map[string]int64) ([]gatewayapi.WorkflowSchedule, int, error) {
 	list := &agentzv1alpha1.WorkflowScheduleList{}
 	if err := k8sClient.List(ctx, list, ctrlclient.InNamespace(ns)); err != nil {
 		return nil, 0, err
@@ -273,7 +273,10 @@ func NextRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, desti
 		if !ok || !delivered(schedule.Spec.Delivery, sessions) {
 			continue
 		}
-		key := WorkflowKey{AgentName: schedule.Spec.AgentName, WorkflowName: schedule.Spec.WorkflowName}
+		key := WorkflowKey{
+			AgentName:    schedule.Spec.AgentName,
+			WorkflowName: schedule.Spec.WorkflowName,
+		}
 		at, soonest := nextRun(schedule), next[key]
 		if at != nil && (soonest == nil || at.Before(*soonest)) {
 			next[key] = at
@@ -295,23 +298,20 @@ func nextRun(schedule *agentzv1alpha1.WorkflowSchedule) *time.Time {
 }
 
 // DeleteSchedule removes a schedule after checking its agent and workflow scope.
-func DeleteSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, name string) error {
+func DeleteSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName, name string) error {
 	schedule := &agentzv1alpha1.WorkflowSchedule{}
 	key := ctrlclient.ObjectKey{Name: name, Namespace: ns}
 	if err := k8sClient.Get(ctx, key, schedule); err != nil {
 		return err
 	}
-	if schedule.Spec.AgentName != agtName {
-		return ErrScheduleAgentMismatch
-	}
-	if schedule.Spec.WorkflowName != wfName {
+	if schedule.Spec.AgentName != agtName || schedule.Spec.WorkflowName != wfName {
 		return ErrScheduleAgentMismatch
 	}
 	return k8sClient.Delete(ctx, schedule)
 }
 
 // UpdateSchedule replaces a schedule specification, retrying concurrent updates.
-func UpdateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, name string, req gatewayapi.UpdateWorkflowScheduleRequest, delivery *agentzv1alpha1.WorkflowDelivery) (gatewayapi.WorkflowSchedule, error) {
+func UpdateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName, name string, req gatewayapi.UpdateWorkflowScheduleRequest, delivery *agentzv1alpha1.WorkflowDelivery) (gatewayapi.WorkflowSchedule, error) {
 	current := &agentzv1alpha1.WorkflowSchedule{}
 	key := ctrlclient.ObjectKey{Name: name, Namespace: ns}
 
@@ -344,10 +344,7 @@ func UpdateSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns string,
 			current.Spec.Delivery = delivery
 		}
 
-		if err := k8sClient.Update(ctx, current); err != nil {
-			return err
-		}
-		return nil
+		return k8sClient.Update(ctx, current)
 	})
 	if err != nil {
 		return gatewayapi.WorkflowSchedule{}, err
@@ -403,7 +400,7 @@ func marshalInputsJSON(value *gatewayapi.JSONValue) ([]byte, error) {
 	return raw, nil
 }
 
-func validateScheduleRequest(agtName string, wfName string, name string, specInput scheduleSpecInput) []gatewayapi.FieldError {
+func validateScheduleRequest(agtName, wfName, name string, specInput scheduleSpecInput) []gatewayapi.FieldError {
 	fields := make([]gatewayapi.FieldError, 0, 5)
 	fields = append(fields, validateScheduleDNSLabel("agentName", agtName)...)
 	fields = append(fields, validateScheduleDNSLabel("workflowName", wfName)...)
@@ -426,7 +423,7 @@ func validateScheduleRequest(agtName string, wfName string, name string, specInp
 	return fields
 }
 
-func applyScheduleSpec(spec *agentzv1alpha1.WorkflowScheduleSpec, agtName string, wfName string, specInput scheduleSpecInput, inputsJSON []byte) {
+func applyScheduleSpec(spec *agentzv1alpha1.WorkflowScheduleSpec, agtName, wfName string, specInput scheduleSpecInput, inputsJSON []byte) {
 	spec.AgentName = agtName
 	spec.WorkflowName = wfName
 	spec.Schedule = specInput.schedule
@@ -453,21 +450,15 @@ func applyScheduleSpec(spec *agentzv1alpha1.WorkflowScheduleSpec, agtName string
 	}
 }
 
-func validateScheduleDNSLabel(fieldName string, value string) []gatewayapi.FieldError {
+func validateScheduleDNSLabel(fieldName, value string) []gatewayapi.FieldError {
 	if value == "" {
 		return []gatewayapi.FieldError{{Field: fieldName, Message: "required"}}
 	}
 	if len(value) > 32 {
-		return []gatewayapi.FieldError{{
-			Field:   fieldName,
-			Message: "must be at most 32 characters",
-		}}
+		return []gatewayapi.FieldError{{Field: fieldName, Message: "must be at most 32 characters"}}
 	}
 	if errs := validation.IsDNS1123Label(value); len(errs) > 0 {
-		return []gatewayapi.FieldError{{
-			Field:   fieldName,
-			Message: "must be a valid DNS label",
-		}}
+		return []gatewayapi.FieldError{{Field: fieldName, Message: "must be a valid DNS label"}}
 	}
 	return nil
 }

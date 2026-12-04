@@ -156,7 +156,10 @@ var workflowNotificationInstruction string
 
 func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAccess, row gatewaydb.ChatInput) error {
 	if row.State == "failed" {
-		_, err := s.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{ID: row.ID, Error: row.Error})
+		_, err := s.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
+			ID:    row.ID,
+			Error: row.Error,
+		})
 		if err == nil {
 			s.notifyChatInput(ctx, row)
 		}
@@ -233,7 +236,7 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 type notification struct {
 	superseded bool
 	terminal   bool
-	// failed is set by the turn's outcome, not by an interrupted step: the
+	// failed is set by the turn's outcome, not by an interrupted step. The
 	// turn of an agent restart continues after it.
 	failed bool
 	text   string
@@ -261,7 +264,7 @@ func readNotification(history []gatewayapi.OpencodeSessionMessageInfo, id string
 		case kind == "user":
 			result.superseded = true
 		case kind == "synthetic":
-			// Other AgentZ inputs supersede the notification; OpenCode's own
+			// Other AgentZ inputs supersede the notification. OpenCode's own
 			// synthetic messages, such as sub-agent results, continue its run.
 			synthetic, err := message.AsOpencodeSessionMessageSynthetic()
 			if err != nil {
@@ -284,7 +287,8 @@ func readNotification(history []gatewayapi.OpencodeSessionMessageInfo, id string
 				continue
 			}
 			switch *finish {
-			case gatewayapi.OpencodeSessionMessageAssistantFinishToolCalls, gatewayapi.OpencodeSessionMessageAssistantFinishUnknown:
+			case gatewayapi.OpencodeSessionMessageAssistantFinishToolCalls,
+				gatewayapi.OpencodeSessionMessageAssistantFinishUnknown:
 				continue
 			}
 			result.terminal = true
@@ -308,7 +312,7 @@ func readNotification(history []gatewayapi.OpencodeSessionMessageInfo, id string
 	return result, nil
 }
 
-// authorizeWorkflowDelivery returns pgx.ErrNoRows for confirmed denial; other failures remain retryable.
+// authorizeWorkflowDelivery returns pgx.ErrNoRows for confirmed denial. Other failures remain retryable.
 func (s *Service) authorizeWorkflowDelivery(ctx context.Context, access resourceAccess, agent string, delivery *agentzv1alpha1.WorkflowDelivery) error {
 	root, err := s.queries.GatewayGetChatSession(ctx, gatewaydb.GatewayGetChatSessionParams{
 		WorkspaceID: access.workspaceID,
@@ -318,7 +322,9 @@ func (s *Service) authorizeWorkflowDelivery(ctx context.Context, access resource
 	if err != nil {
 		return err
 	}
-	if root.Kind != gatewaydb.ChatSessionKindChat || root.ParentSessionID.Valid || root.Deleting || root.Generation != delivery.Generation {
+	current := root.Kind == gatewaydb.ChatSessionKindChat && !root.ParentSessionID.Valid && !root.Deleting &&
+		root.Generation == delivery.Generation
+	if !current {
 		return pgx.ErrNoRows
 	}
 	return nil
@@ -405,7 +411,13 @@ func (s *Service) repairChats(ctx context.Context, cursor string) (string, error
 			SessionID:   root.SessionID,
 		})
 		if err == nil && stopping {
-			_, err = s.settleChatStop(executionCtx, access, root.AgentName, root.SessionID, native.JSON200.Data.Location.Directory)
+			_, err = s.settleChatStop(
+				executionCtx,
+				access,
+				root.AgentName,
+				root.SessionID,
+				native.JSON200.Data.Location.Directory,
+			)
 		}
 		release()
 		if err != nil {
@@ -427,7 +439,8 @@ func (s *Service) cleanChat(ctx context.Context, access resourceAccess, root gat
 		SessionID:   root.SessionID,
 	})
 	schedules := &agentzv1alpha1.WorkflowScheduleList{}
-	if err := s.k8sClient.List(ctx, schedules, ctrlclient.InNamespace(access.namespace)); err != nil {
+	err = s.k8sClient.List(ctx, schedules, ctrlclient.InNamespace(access.namespace))
+	if err != nil {
 		return err
 	}
 	for i := range schedules.Items {

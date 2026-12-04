@@ -111,7 +111,7 @@ func RunStages(ctx context.Context, pool *pgxpool.Pool, run *agentzv1alpha1.Work
 }
 
 // Create stores a workflow and its graph.
-func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client, tenantNamespace string, agtName string, req gatewayapi.CreateWorkflowRequest) (workflowdb.Workflow, error) {
+func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client, tenantNamespace, agtName string, req gatewayapi.CreateWorkflowRequest) (workflowdb.Workflow, error) {
 	tx, err := pool.Begin(ctx)
 	if err != nil {
 		return workflowdb.Workflow{}, fmt.Errorf("begin tx: %w", err)
@@ -132,7 +132,7 @@ func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client
 			return workflowdb.Workflow{}, apiutil.NewError(
 				http.StatusConflict,
 				"conflict",
-				"workflow already exists; read it and use replace: true to submit a complete replacement",
+				"workflow already exists. Read it and use replace: true to submit a complete replacement",
 				nil,
 			)
 		}
@@ -140,7 +140,8 @@ func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client
 			return workflowdb.Workflow{}, err
 		}
 		schedules := &agentzv1alpha1.WorkflowScheduleList{}
-		if err := k8sClient.List(ctx, schedules, ctrlclient.InNamespace(tenantNamespace)); err != nil {
+		err := k8sClient.List(ctx, schedules, ctrlclient.InNamespace(tenantNamespace))
+		if err != nil {
 			return workflowdb.Workflow{}, fmt.Errorf("list schedules before replacement: %w", err)
 		}
 		var fields []gatewayapi.FieldError
@@ -163,7 +164,7 @@ func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client
 			return workflowdb.Workflow{}, apiutil.NewError(
 				http.StatusConflict,
 				"workflow_schedule_inputs_incompatible",
-				"replacement would invalidate saved schedule inputs; adjust the definition or affected schedules before retrying",
+				"replacement would invalidate saved schedule inputs. Adjust the definition or affected schedules before retrying",
 				nil,
 				fields...,
 			)
@@ -261,7 +262,7 @@ func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client
 }
 
 // DeleteMany removes multiple workflows for one agent.
-func DeleteMany(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client, tenantNamespace string, agtName string, wfNames []string) error {
+func DeleteMany(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client, tenantNamespace, agtName string, wfNames []string) error {
 	names := slices.Clone(wfNames)
 	slices.Sort(names)
 	names = slices.Compact(names)
@@ -339,7 +340,7 @@ func DeleteMany(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Cl
 }
 
 // Get reconstructs a stored workflow graph from its related workflow tables.
-func Get(ctx context.Context, pool *pgxpool.Pool, tenantNamespace string, agtName string, wfName string) (gatewayapi.Workflow, error) {
+func Get(ctx context.Context, pool *pgxpool.Pool, tenantNamespace, agtName, wfName string) (gatewayapi.Workflow, error) {
 	tx, err := pool.BeginTx(ctx, pgx.TxOptions{IsoLevel: pgx.RepeatableRead, AccessMode: pgx.ReadOnly})
 	if err != nil {
 		return gatewayapi.Workflow{}, fmt.Errorf("read workflow: %w", err)
@@ -442,7 +443,6 @@ func Get(ctx context.Context, pool *pgxpool.Pool, tenantNamespace string, agtNam
 	var inputs *gatewayapi.WorkflowInputs
 	var arbitraryJSON *gatewayapi.WorkflowArbitraryJSON
 	if row.InputSchema != nil {
-		var err error
 		inputs, arbitraryJSON, err = decodeInputContract(row.InputSchema)
 		if err != nil {
 			return gatewayapi.Workflow{}, err
@@ -563,10 +563,13 @@ func decodeInputContract(raw []byte) (*gatewayapi.WorkflowInputs, *gatewayapi.Wo
 }
 
 // LockDefinitions serializes workflow mutations against owning-agent deletion.
-// An empty names list selects all workflows; named lookups require every target.
+// An empty names list selects all workflows. Named lookups require every target.
 func LockDefinitions(ctx context.Context, tx pgx.Tx, ns, agentName string, names []string) ([]workflowdb.WorkflowLockDefinitionsRow, error) {
 	queries := workflowdb.New(tx)
-	_, err := queries.WorkflowLockAgent(ctx, workflowdb.WorkflowLockAgentParams{TenantNamespace: ns, AgentName: agentName})
+	_, err := queries.WorkflowLockAgent(ctx, workflowdb.WorkflowLockAgentParams{
+		TenantNamespace: ns,
+		AgentName:       agentName,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return nil, apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", err)
 	}
@@ -583,7 +586,9 @@ func LockDefinitions(ctx context.Context, tx pgx.Tx, ns, agentName string, names
 	}
 	var missing []gatewayapi.FieldError
 	for _, name := range names {
-		found := slices.ContainsFunc(rows, func(row workflowdb.WorkflowLockDefinitionsRow) bool { return row.WorkflowName == name })
+		found := slices.ContainsFunc(rows, func(row workflowdb.WorkflowLockDefinitionsRow) bool {
+			return row.WorkflowName == name
+		})
 		if !found {
 			missing = append(missing, gatewayapi.FieldError{
 				Field:   "workflow_names." + name,
@@ -593,7 +598,11 @@ func LockDefinitions(ctx context.Context, tx pgx.Tx, ns, agentName string, names
 	}
 	if len(missing) > 0 {
 		return nil, apiutil.NewError(
-			http.StatusNotFound, "not_found", "one or more workflows were not found; nothing was changed", nil, missing...,
+			http.StatusNotFound,
+			"not_found",
+			"one or more workflows were not found. Nothing was changed",
+			nil,
+			missing...,
 		)
 	}
 	return rows, nil
@@ -618,7 +627,7 @@ func RequireUnlocked(rows []workflowdb.WorkflowLockDefinitionsRow) error {
 	err := apiutil.NewError(
 		http.StatusLocked,
 		"workflow_locked",
-		"workflow is locked; ask a user with Use access to unlock it on the Workflows page before retrying; agents cannot unlock workflows",
+		"workflow is locked. Ask a user with Use access to unlock it on the Workflows page before retrying. Agents cannot unlock workflows",
 		nil,
 	)
 	err.LockedWorkflows = conflicts

@@ -57,7 +57,7 @@ const Charts = dynamic(() => import("./charts").then((module) => module.Charts),
   ssr: false,
 })
 
-// Narrow tables keep the comparison; the execution inspector shows the hidden measures.
+// Narrow tables keep the comparison. The execution inspector shows the hidden measures.
 // Fixed widths keep every column in place while results replace the skeleton.
 const resultColumns = {
   Model: "",

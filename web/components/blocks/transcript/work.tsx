@@ -78,7 +78,7 @@ export function WorkGroup({
   const anchor = parts[0]?.key
   const key = useMemo(() => ["chatActivityView", scope, anchor], [scope, anchor])
   const single = parts.length === 1 ? parts[0] : undefined
-  // A selected tool opens to its details; a selected model call only marks its work.
+  // A selected tool opens to its details. A selected model call only marks its work.
   const holdsSelection = parts.some((part) => part.key === selected)
   const marked = single
     ? isSelected(single.key, selected)

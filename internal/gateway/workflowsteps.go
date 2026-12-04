@@ -39,7 +39,7 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 		return
 	}
 	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
-		reason := fmt.Sprintf("workflow run is %s; steps can only be submitted while it is Running", run.Status.Phase)
+		reason := fmt.Sprintf("workflow run is %s. Steps can only be submitted while it is Running", run.Status.Phase)
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", reason, nil))
 		return
 	}
@@ -58,11 +58,14 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 		return
 	}
 	stepTemplates := &wfv1.WorkflowTemplate{}
-	templatesKey := ctrlclient.ObjectKey{Namespace: run.Namespace, Name: agentName + agentzv1alpha1.StepTemplateSuffix}
+	templatesKey := ctrlclient.ObjectKey{
+		Namespace: run.Namespace,
+		Name:      agentName + agentzv1alpha1.StepTemplateSuffix,
+	}
 	err = s.k8sClient.Get(ctx, templatesKey, stepTemplates)
 	if apierrors.IsNotFound(err) {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict, "conflict", "the Agent is not ready to run steps yet; retry shortly", err,
+			http.StatusConflict, "conflict", "the Agent is not ready to run steps yet. Retry shortly", err,
 		))
 		return
 	}
@@ -77,7 +80,11 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 	}
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "steps are invalid; correct the listed fields and retry", errBadRequest, fields...,
+			http.StatusBadRequest,
+			"invalid_request",
+			"steps are invalid. Correct the listed fields and retry",
+			errBadRequest,
+			fields...,
 		))
 		return
 	}
@@ -93,7 +100,12 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 		err = apierrors.NewNotFound(kueue.SchemeGroupVersion.WithResource("clusterqueues").GroupResource(), queue.Name)
 	}
 	if apierrors.IsNotFound(err) {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "no_quota", "no quota configured for this Organisation", err))
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusConflict,
+			"no_quota",
+			"no quota configured for this Organisation",
+			err,
+		))
 		return
 	}
 	if err != nil {
@@ -115,12 +127,19 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
+	if err := s.stageSkills(ctx, steps.RunPrefix(tenant, run.Namespace, run.UID), wf); err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
 	err = s.k8sClient.Create(ctx, wf)
 	if apierrors.IsAlreadyExists(err) {
 		submitted := &wfv1.Workflow{}
 		err = s.k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(wf), submitted)
 		if err == nil && !steps.SameSteps(submitted, wf) {
-			reason := fmt.Sprintf("batch_key %q was already submitted with different steps; choose a new batch_key", req.BatchKey)
+			reason := fmt.Sprintf(
+				"batch_key %q was already submitted with different steps. Choose a new batch_key",
+				req.BatchKey,
+			)
 			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "batch_key_conflict", reason, nil))
 			return
 		}
@@ -175,7 +194,12 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusInternalServerError, "internal_error", "streaming is unavailable", nil))
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusInternalServerError,
+			"internal_error",
+			"streaming is unavailable",
+			nil,
+		))
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -205,7 +229,10 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 				return !steps.Finished(step.Status)
 			})
 		}
-		event := gatewayapi.WatchWorkflowRunEvent{Batches: []gatewayapi.RunBatch{}, Steps: []gatewayapi.RunStep{}}
+		event := gatewayapi.WatchWorkflowRunEvent{
+			Batches: []gatewayapi.RunBatch{},
+			Steps:   []gatewayapi.RunStep{},
+		}
 		var marshalErr error
 		changed := func(key string, item any) bool {
 			raw, err := json.Marshal(item)
@@ -271,7 +298,7 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 			}
 		}
 	}
-	// A deleted run ends the stream; reconnecting then reads 404.
+	// A deleted run ends the stream. Reconnecting then reads 404.
 	if !apierrors.IsNotFound(err) && !errors.Is(err, context.Canceled) {
 		apiutil.RecordRequestError(w, "internal_error", err)
 	}
@@ -294,7 +321,10 @@ func (s *Service) ReceiveSteps(w http.ResponseWriter, r *http.Request, agentName
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-	received := gatewayapi.ReceiveStepsResponse{Steps: []gatewayapi.RunStep{}, Notified: []gatewayapi.StepID{}}
+	received := gatewayapi.ReceiveStepsResponse{
+		Steps:    []gatewayapi.RunStep{},
+		Notified: []gatewayapi.StepID{},
+	}
 	for _, step := range status.Steps {
 		if slices.Contains(req.StepIds, step.Id) {
 			received.Steps = append(received.Steps, step)
@@ -315,7 +345,9 @@ func (s *Service) ReceiveSteps(w http.ResponseWriter, r *http.Request, agentName
 			if !steps.Finished(step.Status) {
 				continue
 			}
-			i := slices.IndexFunc(current.Status.Deliveries, func(d agentzv1alpha1.StepDelivery) bool { return d.Step == step.Id })
+			i := slices.IndexFunc(current.Status.Deliveries, func(d agentzv1alpha1.StepDelivery) bool {
+				return d.Step == step.Id
+			})
 			switch {
 			case i < 0:
 				delivery := agentzv1alpha1.StepDelivery{
@@ -349,17 +381,27 @@ func (s *Service) stepStatus(ctx context.Context, run *agentzv1alpha1.WorkflowRu
 	if !gated {
 		return steps.Status(batches, pods, nil)
 	}
-	pending, err := s.queues.LocalQueues(run.Namespace).GetPendingWorkloadsSummary(ctx, run.Spec.AgentName, metav1.GetOptions{})
+	pending, err := s.queues.LocalQueues(run.Namespace).GetPendingWorkloadsSummary(
+		ctx,
+		run.Spec.AgentName,
+		metav1.GetOptions{},
+	)
 	if err != nil {
-		// Positions are advisory; a Kueue outage must not hide step status.
-		slog.WarnContext(ctx, "read Kueue queue positions", "namespace", run.Namespace, "queue", run.Spec.AgentName, "error", err)
+		// Positions are advisory. A Kueue outage must not hide step status.
+		slog.WarnContext(
+			ctx,
+			"read Kueue queue positions",
+			"namespace", run.Namespace,
+			"queue", run.Spec.AgentName,
+			"error", err,
+		)
 		return steps.Status(batches, pods, nil)
 	}
 	return steps.Status(batches, pods, pending.Items)
 }
 
-// batchCancelWait bounds how long cancelling a batch waits for its cleanup;
-// about ten seconds is usual.
+// batchCancelWait bounds how long cancelling a batch waits for its cleanup.
+// About ten seconds is usual.
 const batchCancelWait = time.Minute
 
 // CancelStepBatch handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/batches/{batchId}/cancel.
@@ -408,7 +450,10 @@ func (s *Service) CancelStepBatch(w http.ResponseWriter, r *http.Request, agentN
 	}
 	// Every step the cancellation stops is Canceled once it is confirmed,
 	// and unfinished until then.
-	response := gatewayapi.CancelStepBatchResponse{BatchId: wf.Name, Steps: []gatewayapi.StepID{}}
+	response := gatewayapi.CancelStepBatchResponse{
+		BatchId: wf.Name,
+		Steps:   []gatewayapi.StepID{},
+	}
 	for _, step := range status.Steps {
 		if step.Status == gatewayapi.StepStatusCanceled || !steps.Finished(step.Status) {
 			response.Steps = append(response.Steps, step.Id)
@@ -423,20 +468,28 @@ func (s *Service) CancelStepBatch(w http.ResponseWriter, r *http.Request, agentN
 
 // agentRun resolves a WorkflowRun for its own Agent acting from the run's
 // session. The Agent's ServiceAccount token alone reaches orchestration
-// routes; the session pins its tools to the run they serve.
+// routes. The session pins its tools to the run they serve.
 func (s *Service) agentRun(ctx context.Context, agentName, workflowName, runName string, session *string) (*agentzv1alpha1.WorkflowRun, *apiutil.APIError) {
 	auth, _ := requestAuthState(ctx)
 	if auth.actorType != requestActorSystem || auth.actorName != agentName {
-		return nil, apiutil.NewError(http.StatusForbidden, "forbidden",
-			"only the run's Agent can orchestrate its steps", errors.New("caller is not the Agent ServiceAccount"))
+		return nil, apiutil.NewError(
+			http.StatusForbidden,
+			"forbidden",
+			"only the run's Agent can orchestrate its steps",
+			errors.New("caller is not the Agent ServiceAccount"),
+		)
 	}
 	run, apiErr := s.tenantRun(ctx, agentName, workflowName, runName)
 	if apiErr != nil {
 		return nil, apiErr
 	}
 	if session == nil || *session != run.Status.SessionID {
-		return nil, apiutil.NewError(http.StatusForbidden, "forbidden",
-			"only the run's own session can orchestrate its steps", errors.New("caller session is not the run session"))
+		return nil, apiutil.NewError(
+			http.StatusForbidden,
+			"forbidden",
+			"only the run's own session can orchestrate its steps",
+			errors.New("caller session is not the run session"),
+		)
 	}
 	return run, nil
 }

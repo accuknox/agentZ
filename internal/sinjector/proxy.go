@@ -15,7 +15,7 @@ type proxy struct {
 	transport http.RoundTripper
 }
 
-// ServeHTTP implements http.Handler. Only CONNECT is accepted; everything else
+// ServeHTTP implements http.Handler. Only CONNECT is accepted. Everything else
 // receives 400 Bad Request.
 func (p *proxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodConnect {

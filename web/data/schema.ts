@@ -176,7 +176,7 @@ export const secretKeySchema = z
   .max(128, "Secret name must be at most 128 characters")
   .regex(
     /^[A-Za-z_][A-Za-z0-9_]*$/,
-    "Use letters, numbers, and underscores; start with a letter or underscore"
+    "Use letters, numbers, and underscores. Start with a letter or underscore"
   )
   .pipe(zSecretKey)
 

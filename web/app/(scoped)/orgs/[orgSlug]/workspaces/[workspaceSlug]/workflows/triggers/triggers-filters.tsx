@@ -21,7 +21,7 @@ const fields = "flex w-full flex-col gap-2 sm:w-auto sm:flex-row sm:items-center
 const agentField = "h-8 w-full min-w-0 rounded-md sm:w-64"
 const typeField = "h-8 w-full min-w-0 rounded-md sm:w-52"
 
-/** Trigger filters; without agents the list is already scoped to one workflow. */
+/** Trigger filters. Without agents, the list is already scoped to one workflow. */
 export function TriggersFilters({
   actions,
   agents,

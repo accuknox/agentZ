@@ -68,7 +68,7 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 		rawInputs = json.RawMessage(cfg.InputsJSON)
 	}
 	if !json.Valid(rawInputs) {
-		return fmt.Errorf("inputs json is invalid")
+		return errors.New("inputs json is invalid")
 	}
 
 	scheme := runtime.NewScheme()
@@ -105,14 +105,15 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 		if err == nil {
 			owner := metav1.GetControllerOf(run)
 			if owner == nil || owner.UID != schedule.UID {
-				return fmt.Errorf("workflow trigger identity belongs to another schedule")
+				return errors.New("workflow trigger identity belongs to another schedule")
 			}
 		}
 	}
 	if err != nil {
 		return fmt.Errorf("create workflow run: %w", err)
 	}
-	slog.InfoContext(ctx, "created workflow run", "namespace", run.Namespace, "schedule", cfg.ScheduleName, "workflowRun", run.Name)
+	slog.InfoContext(ctx, "created workflow run",
+		"namespace", run.Namespace, "schedule", cfg.ScheduleName, "workflowRun", run.Name)
 
 	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(cfg.TimeoutSeconds+300)*time.Second)
 	defer cancel()
@@ -140,18 +141,10 @@ func waitForRun(ctx context.Context, k8sClient client.Client, key types.Namespac
 	for {
 		run := &agentzv1alpha1.WorkflowRun{}
 		err := k8sClient.Get(ctx, key, run)
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-ticker.C:
-					continue
-				}
-			}
+		if err != nil && !apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("get workflow run: %w", err)
 		}
-		if run.Status.Phase.Terminal() {
+		if err == nil && run.Status.Phase.Terminal() {
 			return run, nil
 		}
 
@@ -169,9 +162,7 @@ func ScheduledRun(schedule *agentzv1alpha1.WorkflowSchedule, name string) *agent
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: schedule.Namespace,
 			Name:      name,
-			Labels: map[string]string{
-				"agentz.accuknox.com/workflow-schedule": schedule.Name,
-			},
+			Labels:    map[string]string{"agentz.accuknox.com/workflow-schedule": schedule.Name},
 			OwnerReferences: []metav1.OwnerReference{
 				*metav1.NewControllerRef(schedule, agentzv1alpha1.SchemeGroupVersion.WithKind("WorkflowSchedule")),
 			},

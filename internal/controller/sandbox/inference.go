@@ -61,33 +61,25 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 			default:
 				ready = false
 			}
-			targets = append(
-				targets,
-				inference.SandboxTarget{
-					Name:             "pool-" + pool.Name,
-					Backend:          pool.Name,
-					BackendNamespace: pool.Namespace,
-					Path:             inference.SandboxPoolPath(sandbox.Name, pool.Name),
-					Models:           []string{pool.Name},
-					Labels:           map[string]string{inference.PoolLabel: pool.Name},
-					ExtAuth:          true,
-				},
-			)
+			targets = append(targets, inference.SandboxTarget{
+				Name:             "pool-" + pool.Name,
+				Backend:          pool.Name,
+				BackendNamespace: pool.Namespace,
+				Path:             inference.SandboxPoolPath(sandbox.Name, pool.Name),
+				Models:           []string{pool.Name},
+				Labels:           map[string]string{inference.PoolLabel: pool.Name},
+				ExtAuth:          true,
+			})
 			if pool.Spec.AutomaticFailover {
 				targets[len(targets)-1].Retries = len(pool.Spec.Members) - 1
 			}
 			continue
 		}
-		ns, err = scope.SelectedNamespace(
-			ctx,
-			r.Client,
-			sandbox.Namespace,
-			scope.Selection{
-				Scope: ref.Scope,
-				Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-				Name:  ref.Provider,
-			},
-		)
+		ns, err = scope.SelectedNamespace(ctx, r.Client, sandbox.Namespace, scope.Selection{
+			Scope: ref.Scope,
+			Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
+			Name:  ref.Provider,
+		})
 		if err != nil {
 			return false, fmt.Errorf("resolve inference provider scope: %w", err)
 		}
@@ -116,35 +108,25 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 			}
 		}
 		if !found {
-			return false, fmt.Errorf(
-				"inference provider %q does not enable model %q",
-				ref.Provider,
-				ref.Model,
-			)
+			return false, fmt.Errorf("inference provider %q does not enable model %q", ref.Provider, ref.Model)
 		}
 		models[providerKey] = append(models[providerKey], ref.Model)
 	}
 	for providerKey, provider := range providers {
 		kind := provider.Spec.Kind
-		targets = append(
-			targets,
-			inference.SandboxTarget{
-				Name:             provider.Name,
-				Backend:          provider.Name,
-				BackendNamespace: provider.Namespace,
-				Path:             inference.SandboxProviderPath(sandbox.Name, provider.Name),
-				Models:           models[providerKey],
-				Labels:           map[string]string{inference.ProviderLabel: provider.Name},
-				ExtAuth:          kind == agentzv1alpha1.InferenceProviderKindOpenAICodex,
-			},
-		)
+		targets = append(targets, inference.SandboxTarget{
+			Name:             provider.Name,
+			Backend:          provider.Name,
+			BackendNamespace: provider.Namespace,
+			Path:             inference.SandboxProviderPath(sandbox.Name, provider.Name),
+			Models:           models[providerKey],
+			Labels:           map[string]string{inference.ProviderLabel: provider.Name},
+			ExtAuth:          kind == agentzv1alpha1.InferenceProviderKindOpenAICodex,
+		})
 	}
-	slices.SortFunc(
-		targets,
-		func(a, b inference.SandboxTarget) int {
-			return strings.Compare(a.Name, b.Name)
-		},
-	)
+	slices.SortFunc(targets, func(a, b inference.SandboxTarget) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	if err := r.reconcileInferenceGateway(ctx, sandbox.Namespace); err != nil {
 		return false, err
 	}
@@ -157,10 +139,7 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 		return false, fmt.Errorf("get inference gateway status: %w", err)
 	}
 	if ready {
-		ready = meta.IsStatusConditionTrue(
-			gateway.Status.Conditions,
-			string(gwv1.GatewayConditionProgrammed),
-		)
+		ready = meta.IsStatusConditionTrue(gateway.Status.Conditions, string(gwv1.GatewayConditionProgrammed))
 	}
 	tracePolicy := &agentgatewayv1alpha1.AgentgatewayPolicy{}
 	key.Name = inferenceTracePolicyName
@@ -180,7 +159,7 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 		if err := r.deleteStaleInferenceRuntime(ctx, sandbox, desired); err != nil {
 			return false, err
 		}
-		return false, fmt.Errorf("inference route has %d agent matches; maximum is 128", len(agents))
+		return false, fmt.Errorf("inference route has %d agent matches, but the maximum is 128", len(agents))
 	}
 	if len(agents) == 0 {
 		targets = nil
@@ -210,38 +189,30 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 		if target.BackendNamespace != "" && target.BackendNamespace != sandbox.Namespace {
 			grant := &gwv1.ReferenceGrant{
 				ObjectMeta: metav1.ObjectMeta{
-					Name: inference.SandboxProviderRuntimeName(
-						sandbox.Namespace+"-"+sandbox.Name,
-						target.Name,
-					),
+					Name:      inference.SandboxProviderRuntimeName(sandbox.Namespace+"-"+sandbox.Name, target.Name),
 					Namespace: target.BackendNamespace,
 				},
 			}
-			_, err := ctrlutil.CreateOrPatch(
-				ctx,
-				r.Client,
-				grant,
-				func() error {
-					backend := gwv1.ObjectName(target.Backend)
-					grant.Labels = map[string]string{
-						inference.SandboxLabel: sandbox.Name,
-						sandboxNamespaceLabel:  sandbox.Namespace,
-					}
-					grant.Spec = gwv1.ReferenceGrantSpec{
-						From: []gwv1.ReferenceGrantFrom{{
-							Group:     "gateway.networking.k8s.io",
-							Kind:      "HTTPRoute",
-							Namespace: gwv1.Namespace(sandbox.Namespace),
-						}},
-						To: []gwv1.ReferenceGrantTo{{
-							Group: "agentgateway.dev",
-							Kind:  "AgentgatewayBackend",
-							Name:  &backend,
-						}},
-					}
-					return nil
-				},
-			)
+			_, err := ctrlutil.CreateOrPatch(ctx, r.Client, grant, func() error {
+				backend := gwv1.ObjectName(target.Backend)
+				grant.Labels = map[string]string{
+					inference.SandboxLabel: sandbox.Name,
+					sandboxNamespaceLabel:  sandbox.Namespace,
+				}
+				grant.Spec = gwv1.ReferenceGrantSpec{
+					From: []gwv1.ReferenceGrantFrom{{
+						Group:     "gateway.networking.k8s.io",
+						Kind:      "HTTPRoute",
+						Namespace: gwv1.Namespace(sandbox.Namespace),
+					}},
+					To: []gwv1.ReferenceGrantTo{{
+						Group: "agentgateway.dev",
+						Kind:  "AgentgatewayBackend",
+						Name:  &backend,
+					}},
+				}
+				return nil
+			})
 			if err != nil {
 				return false, fmt.Errorf("reconcile inference backend reference grant: %w", err)
 			}
@@ -253,19 +224,14 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 				Namespace: runtime.Route.Namespace,
 			},
 		}
-		_, err := ctrlutil.CreateOrPatch(
-			ctx,
-			r.Client,
-			currentRoute,
-			func() error {
-				if currentRoute.UID != "" && !metav1.IsControlledBy(currentRoute, sandbox) {
-					return errors.New("inference route name is already in use")
-				}
-				currentRoute.Labels = runtime.Route.Labels
-				currentRoute.Spec = runtime.Route.Spec
-				return ctrl.SetControllerReference(sandbox, currentRoute, r.Scheme)
-			},
-		)
+		_, err := ctrlutil.CreateOrPatch(ctx, r.Client, currentRoute, func() error {
+			if currentRoute.UID != "" && !metav1.IsControlledBy(currentRoute, sandbox) {
+				return errors.New("inference route name is already in use")
+			}
+			currentRoute.Labels = runtime.Route.Labels
+			currentRoute.Spec = runtime.Route.Spec
+			return ctrl.SetControllerReference(sandbox, currentRoute, r.Scheme)
+		})
 		if err != nil {
 			return false, fmt.Errorf("reconcile inference route: %w", err)
 		}
@@ -278,19 +244,14 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 				Namespace: runtime.Policy.Namespace,
 			},
 		}
-		_, err = ctrlutil.CreateOrPatch(
-			ctx,
-			r.Client,
-			currentPolicy,
-			func() error {
-				if currentPolicy.UID != "" && !metav1.IsControlledBy(currentPolicy, sandbox) {
-					return errors.New("inference policy name is already in use")
-				}
-				currentPolicy.Labels = runtime.Policy.Labels
-				currentPolicy.Spec = runtime.Policy.Spec
-				return ctrl.SetControllerReference(sandbox, currentPolicy, r.Scheme)
-			},
-		)
+		_, err = ctrlutil.CreateOrPatch(ctx, r.Client, currentPolicy, func() error {
+			if currentPolicy.UID != "" && !metav1.IsControlledBy(currentPolicy, sandbox) {
+				return errors.New("inference policy name is already in use")
+			}
+			currentPolicy.Labels = runtime.Policy.Labels
+			currentPolicy.Spec = runtime.Policy.Spec
+			return ctrl.SetControllerReference(sandbox, currentPolicy, r.Scheme)
+		})
 		if err != nil {
 			return false, fmt.Errorf("reconcile inference authorization: %w", err)
 		}
@@ -360,12 +321,9 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 			owners = append(owners, sandbox)
 		}
 	}
-	slices.SortFunc(
-		owners,
-		func(a, b agentzv1alpha1.Sandbox) int {
-			return strings.Compare(a.Name, b.Name)
-		},
-	)
+	slices.SortFunc(owners, func(a, b agentzv1alpha1.Sandbox) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	grants := &gwv1.HTTPRouteList{}
 	err := r.List(ctx, grants, client.InNamespace(namespace), client.HasLabels{authorization.DelegationLabel})
 	if err != nil {
@@ -413,56 +371,46 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 	tracePolicy := &agentgatewayv1alpha1.AgentgatewayPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: inferenceTracePolicyName, Namespace: namespace},
 	}
-	_, err = ctrlutil.CreateOrPatch(
-		ctx,
-		r.Client,
-		tracePolicy,
-		func() error {
-			tracePolicy.OwnerReferences = sandboxOwnerReferences(owners)
-			tracePolicy.Spec = agentgatewayv1alpha1.AgentgatewayPolicySpec{
-				TargetRefs: []agentgatewayv1alpha1.LocalPolicyTargetReferenceWithSectionName{{
-					LocalPolicyTargetReference: agentgatewayv1alpha1.LocalPolicyTargetReference{
-						Group: gwv1.Group("gateway.networking.k8s.io"),
-						Kind:  gwv1.Kind("Gateway"),
-						Name:  gwv1.ObjectName(inference.GatewayName),
-					},
-				}},
-				Frontend: &agentgatewayv1alpha1.Frontend{
-					// CEL model authorization buffers the body before the LLM
-					// backend can apply its larger default buffer limit.
-					HTTP: &agentgatewayv1alpha1.FrontendHTTP{
-						MaxBufferSize: r.InferenceMaxBufferSize,
-					},
-					Tracing: r.inferenceTracing(namespace),
+	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, tracePolicy, func() error {
+		tracePolicy.OwnerReferences = sandboxOwnerReferences(owners)
+		tracePolicy.Spec = agentgatewayv1alpha1.AgentgatewayPolicySpec{
+			TargetRefs: []agentgatewayv1alpha1.LocalPolicyTargetReferenceWithSectionName{{
+				LocalPolicyTargetReference: agentgatewayv1alpha1.LocalPolicyTargetReference{
+					Group: gwv1.Group("gateway.networking.k8s.io"),
+					Kind:  gwv1.Kind("Gateway"),
+					Name:  gwv1.ObjectName(inference.GatewayName),
 				},
-			}
-			return nil
-		},
-	)
+			}},
+			Frontend: &agentgatewayv1alpha1.Frontend{
+				// CEL model authorization buffers the body before the LLM
+				// backend can apply its larger default buffer limit.
+				HTTP: &agentgatewayv1alpha1.FrontendHTTP{
+					MaxBufferSize: r.InferenceMaxBufferSize,
+				},
+				Tracing: r.inferenceTracing(namespace),
+			},
+		}
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("reconcile inference trace policy: %w", err)
 	}
 	gateway := &gwv1.Gateway{
 		ObjectMeta: metav1.ObjectMeta{Name: inference.GatewayName, Namespace: namespace},
 	}
-	_, err = ctrlutil.CreateOrPatch(
-		ctx,
-		r.Client,
-		gateway,
-		func() error {
-			desired := inference.Gateway(namespace)
-			for _, listener := range gateway.Spec.Listeners {
-				if listener.Name == "delegation" {
-					desired.Spec.Listeners = append(desired.Spec.Listeners, listener)
-				}
+	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, gateway, func() error {
+		desired := inference.Gateway(namespace)
+		for _, listener := range gateway.Spec.Listeners {
+			if listener.Name == "delegation" {
+				desired.Spec.Listeners = append(desired.Spec.Listeners, listener)
 			}
-			gateway.Spec = desired.Spec
-			if !delegated {
-				gateway.OwnerReferences = sandboxOwnerReferences(owners)
-			}
-			return nil
-		},
-	)
+		}
+		gateway.Spec = desired.Spec
+		if !delegated {
+			gateway.OwnerReferences = sandboxOwnerReferences(owners)
+		}
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("reconcile inference gateway: %w", err)
 	}
@@ -477,16 +425,11 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 				return fmt.Errorf("resolve inference policy reference scope: %w", err)
 			}
 			if model.Provider != agentzv1alpha1.InferencePoolProvider {
-				ns, err = scope.SelectedNamespace(
-					ctx,
-					r.Client,
-					namespace,
-					scope.Selection{
-						Scope: model.Scope,
-						Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-						Name:  model.Provider,
-					},
-				)
+				ns, err = scope.SelectedNamespace(ctx, r.Client, namespace, scope.Selection{
+					Scope: model.Scope,
+					Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
+					Name:  model.Provider,
+				})
 				if err != nil {
 					return fmt.Errorf("resolve inference policy provider scope: %w", err)
 				}
@@ -500,16 +443,11 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 				return fmt.Errorf("get inference policy pool: %w", err)
 			}
 			for _, member := range pool.Spec.Members {
-				memberNamespace, err := scope.SelectedNamespace(
-					ctx,
-					r.Client,
-					pool.Namespace,
-					scope.Selection{
-						Scope: member.Scope,
-						Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-						Name:  member.Provider,
-					},
-				)
+				memberNamespace, err := scope.SelectedNamespace(ctx, r.Client, pool.Namespace, scope.Selection{
+					Scope: member.Scope,
+					Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
+					Name:  member.Provider,
+				})
 				if err != nil {
 					return fmt.Errorf("resolve inference policy pool member scope: %w", err)
 				}
@@ -547,126 +485,101 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 		if err != nil {
 			return fmt.Errorf("render inference policy provider: %w", err)
 		}
-		egressTargets = append(
-			egressTargets,
-			networkpolicy.Target{
-				Host: target.LLM.Host,
-				Port: target.LLM.Port,
-			},
-		)
+		egressTargets = append(egressTargets, networkpolicy.Target{
+			Host: target.LLM.Host,
+			Port: target.LLM.Port,
+		})
 		for _, host := range target.AdditionalHosts {
-			egressTargets = append(
-				egressTargets,
-				networkpolicy.Target{
-					Host: host,
-					Port: target.LLM.Port,
-				},
-			)
+			egressTargets = append(egressTargets, networkpolicy.Target{
+				Host: host,
+				Port: target.LLM.Port,
+			})
 		}
 	}
 	slices.Sort(extAuthNamespaces)
 	extAuthNamespaces = slices.Compact(extAuthNamespaces)
-	_, err = ctrlutil.CreateOrPatch(
-		ctx,
-		r.Client,
-		policy,
-		func() error {
-			ingress := make([]ciliumapi.IngressRule, 0, len(owners))
-			for i := range owners {
-				agents, err := r.referencingAgents(ctx, &owners[i])
-				if err != nil {
-					return fmt.Errorf("find inference sandbox agents: %w", err)
-				}
-				for j := range agents {
-					agt := &agents[j]
-					ingress = append(
-						ingress,
-						ciliumapi.IngressRule{
-							IngressCommonRule: ciliumapi.IngressCommonRule{
-								FromEndpoints: []ciliumapi.EndpointSelector{
-									ciliumapi.NewESFromLabels(
-										ciliumlabels.NewLabel(
-											"io.kubernetes.pod.namespace",
-											agt.Namespace,
-											ciliumlabels.LabelSourceK8s,
-										),
-										ciliumlabels.NewLabel(
-											"app.kubernetes.io/name",
-											"agentz-agent",
-											ciliumlabels.LabelSourceK8s,
-										),
-										ciliumlabels.NewLabel(
-											"app.kubernetes.io/instance",
-											agt.Name,
-											ciliumlabels.LabelSourceK8s,
-										),
-										ciliumlabels.NewLabel(
-											"agentz.accuknox.com/agent",
-											agt.Name,
-											ciliumlabels.LabelSourceK8s,
-										),
-										ciliumlabels.NewLabel(
-											"agentz.accuknox.com/managed",
-											"true",
-											ciliumlabels.LabelSourceK8s,
-										),
-									),
-									// Sub-agent workers use the Agent's sandbox routes.
-									networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name+agentzv1alpha1.StepWorkerSuffix),
+	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, policy, func() error {
+		ingress := make([]ciliumapi.IngressRule, 0, len(owners))
+		for i := range owners {
+			agents, err := r.referencingAgents(ctx, &owners[i])
+			if err != nil {
+				return fmt.Errorf("find inference sandbox agents: %w", err)
+			}
+			for j := range agents {
+				agt := &agents[j]
+				ingress = append(ingress, ciliumapi.IngressRule{
+					IngressCommonRule: ciliumapi.IngressCommonRule{
+						FromEndpoints: []ciliumapi.EndpointSelector{
+							ciliumapi.NewESFromLabels(
+								ciliumlabels.NewLabel(
+									"io.kubernetes.pod.namespace",
+									agt.Namespace,
+									ciliumlabels.LabelSourceK8s,
+								),
+								ciliumlabels.NewLabel(
+									"app.kubernetes.io/name",
+									"agentz-agent",
+									ciliumlabels.LabelSourceK8s,
+								),
+								ciliumlabels.NewLabel(
+									"app.kubernetes.io/instance",
+									agt.Name,
+									ciliumlabels.LabelSourceK8s,
+								),
+								ciliumlabels.NewLabel(
+									"agentz.accuknox.com/agent",
+									agt.Name,
+									ciliumlabels.LabelSourceK8s,
+								),
+								ciliumlabels.NewLabel(
+									"agentz.accuknox.com/managed",
+									"true",
+									ciliumlabels.LabelSourceK8s,
+								),
+							),
+							// Sub-agent workers use the Agent's sandbox routes.
+							networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name+agentzv1alpha1.StepWorkerSuffix),
+						},
+					},
+					ToPorts: []ciliumapi.PortRule{{
+						Ports: []ciliumapi.PortProtocol{{
+							Port:     "80",
+							Protocol: ciliumapi.ProtoTCP,
+						}},
+						Rules: &ciliumapi.L7Rules{
+							HTTP: ciliumapi.PortRulesHTTP{
+								{
+									Path: "^" + inference.AgentRoutePath(
+										regexp.QuoteMeta(agt.Namespace),
+										regexp.QuoteMeta(agt.Name),
+										inference.SandboxProviderPath(regexp.QuoteMeta(owners[i].Name), "[^/]+"),
+									) + "/.*$",
+								},
+								{
+									Path: "^" + inference.AgentRoutePath(
+										regexp.QuoteMeta(agt.Namespace),
+										regexp.QuoteMeta(agt.Name),
+										inference.SandboxPoolPath(regexp.QuoteMeta(owners[i].Name), "[^/]+"),
+									) + "/.*$",
 								},
 							},
-							ToPorts: []ciliumapi.PortRule{{
-								Ports: []ciliumapi.PortProtocol{{
-									Port:     "80",
-									Protocol: ciliumapi.ProtoTCP,
-								}},
-								Rules: &ciliumapi.L7Rules{
-									HTTP: ciliumapi.PortRulesHTTP{
-										{
-											Path: "^" + inference.AgentRoutePath(
-												regexp.QuoteMeta(agt.Namespace),
-												regexp.QuoteMeta(agt.Name),
-												inference.SandboxProviderPath(regexp.QuoteMeta(owners[i].Name), "[^/]+"),
-											) + "/.*$",
-										},
-										{
-											Path: "^" + inference.AgentRoutePath(
-												regexp.QuoteMeta(agt.Namespace),
-												regexp.QuoteMeta(agt.Name),
-												inference.SandboxPoolPath(regexp.QuoteMeta(owners[i].Name), "[^/]+"),
-											) + "/.*$",
-										},
-									},
-								},
-							}},
 						},
-					)
-				}
+					}},
+				})
 			}
-			policy.OwnerReferences = sandboxOwnerReferences(owners)
-			policy.Spec = gatewayNetworkPolicySpec(
-				namespace,
-				inference.GatewayName,
-				r.TraceBackend,
-			)
-			policy.Spec.Ingress = ingress
+		}
+		policy.OwnerReferences = sandboxOwnerReferences(owners)
+		policy.Spec = gatewayNetworkPolicySpec(namespace, inference.GatewayName, r.TraceBackend)
+		policy.Spec.Ingress = ingress
+		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.ExternalEgress(egressTargets)...)
+		for _, namespace := range extAuthNamespaces {
 			policy.Spec.Egress = append(
 				policy.Spec.Egress,
-				networkpolicy.ExternalEgress(egressTargets)...,
+				networkpolicy.ServiceEgress(namespace, mcp.ExtAuthServiceName, mcp.ExtAuthPort)...,
 			)
-			for _, namespace := range extAuthNamespaces {
-				policy.Spec.Egress = append(
-					policy.Spec.Egress,
-					networkpolicy.ServiceEgress(
-						namespace,
-						mcp.ExtAuthServiceName,
-						mcp.ExtAuthPort,
-					)...,
-				)
-			}
-			return nil
-		},
-	)
+		}
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("reconcile inference gateway network policy: %w", err)
 	}

@@ -81,12 +81,7 @@ func TestReplacePlaceholdersLeavesDangerousSecretUnchanged(t *testing.T) {
 		values: map[string]string{"TOKEN": "secret\r\nX-Evil: yes"},
 		calls:  map[string]int{},
 	}
-	got, changed := replacePlaceholders(
-		context.Background(),
-		"Bearer agentz:resolve:env:TOKEN",
-		res,
-		"example.com:443",
-	)
+	got, changed := replacePlaceholders(context.Background(), "Bearer agentz:resolve:env:TOKEN", res, "example.com:443")
 	if changed {
 		t.Fatal("changed = true, want false")
 	}
@@ -190,16 +185,13 @@ func TestSecretHostMatchesWildcardDepth(t *testing.T) {
 	}
 
 	for _, tc := range tests {
-		t.Run(
-			tc.name,
-			func(t *testing.T) {
-				t.Parallel()
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
 
-				got := SecretHostMatches(tc.target, tc.hosts)
-				if got != tc.expected {
-					t.Fatalf("SecretHostMatches(%q, %v) = %v, want %v", tc.target, tc.hosts, got, tc.expected)
-				}
-			},
-		)
+			got := SecretHostMatches(tc.target, tc.hosts)
+			if got != tc.expected {
+				t.Fatalf("SecretHostMatches(%q, %v) = %v, want %v", tc.target, tc.hosts, got, tc.expected)
+			}
+		})
 	}
 }

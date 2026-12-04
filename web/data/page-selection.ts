@@ -45,7 +45,7 @@ export type ResolvedPageSelection = {
 export const getSelectionHistory = cache(async () => {
   const jar = await cookies()
   const value = jar.get(selectionCookie)?.value
-  // Next decodes cookie values; the browser reader receives their encoded form.
+  // Next decodes cookie values, but the browser reader receives their encoded form.
   return readSelectionHistory(value === undefined ? undefined : encodeURIComponent(value))
 })
 
@@ -123,7 +123,7 @@ export async function resolvePageSelection(
       state.invalid.push({ app_client_id: id })
       if (!search.app_client_id || remembered.has("app_client_id")) {
         const previous = state
-        // A fresh options response confirms absence; the retry cannot inherit its session.
+        // A fresh options response confirms absence. The retry cannot inherit its session.
         state = await resolveSelection(workspace, page, {})
         state.requested = previous.requested
         state.invalid = [...previous.invalid, ...state.invalid]

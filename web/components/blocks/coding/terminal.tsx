@@ -39,7 +39,7 @@ export function CodingTerminal({
   const title = `Coding · ${sessionId}`
   const queryKey = ["coding", "terminals", workspaceId, agentName, directory, title]
   // This cache survives tool switches. Only a successful list or lifecycle
-  // event may remove a session; transport failures leave it intact.
+  // event may remove a session. Transport failures leave it intact.
   const { data: sessions = [] } = useQuery(
     queryOptions<Pty[]>({ queryKey, queryFn: skipToken, initialData: [] })
   )
@@ -489,7 +489,7 @@ function TerminalSession({
         if (container.clientWidth > 0 && container.clientHeight > 0) terminal.focus()
       }
       socket.onmessage = (event: MessageEvent<string | ArrayBuffer>) => {
-        // Text frames contain output; binary frames carry replay cursor metadata.
+        // Text frames contain output. Binary frames carry replay cursor metadata.
         if (typeof event.data === "string") terminal.write(event.data)
       }
       socket.onclose = () => {

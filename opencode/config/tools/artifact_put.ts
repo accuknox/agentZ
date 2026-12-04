@@ -25,7 +25,7 @@ export default (ctx: Plugin.Context) =>
   ({
     name: "artifact_put",
     description:
-      'Upload a local file straight to this workflow run\'s storage so steps can read it: give a step the input {"name": ..., "from": {"upload": <name>}}.',
+      'Upload a local file straight to this workflow run\'s storage so steps can read it. To pass it to a step, give the step the input {"name": ..., "from": {"upload": <name>}}.',
     input,
     options: { codemode: false },
     async execute({ path, name }, context) {

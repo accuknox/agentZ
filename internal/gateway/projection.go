@@ -96,7 +96,12 @@ func (s *Service) delegationReady(ctx context.Context, grant gatewaydb.Delegatio
 		if workspaceID == "" {
 			return errors.New("guardrail workspace context is missing")
 		}
-		assignment, err := s.resolveExternalAgentGuardrails(ctx, grant.OrganizationID.String, workspaceID, grant.ClientID)
+		assignment, err := s.resolveExternalAgentGuardrails(
+			ctx,
+			grant.OrganizationID.String,
+			workspaceID,
+			grant.ClientID,
+		)
 		if err != nil {
 			return err
 		}
@@ -238,7 +243,12 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 		key := ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: selected.Provider}
 		provider := resources.providers[key]
 
-		assignment, err := s.resolveExternalAgentGuardrails(ctx, grant.OrganizationID.String, selected.WorkspaceId, grant.ClientID)
+		assignment, err := s.resolveExternalAgentGuardrails(
+			ctx,
+			grant.OrganizationID.String,
+			selected.WorkspaceId,
+			grant.ClientID,
+		)
 		if err != nil {
 			return err
 		}
@@ -265,7 +275,9 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 			provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindAzure ||
 			provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex
 		if stateless {
-			target.Policies.AI.FinalTransformations = []agw.FieldTransformation{{Field: "store", Expression: `false`}}
+			target.Policies.AI.FinalTransformations = []agw.FieldTransformation{
+				{Field: "store", Expression: `false`},
+			}
 		}
 		name := fmt.Sprintf("d-%s-model-%d", grant.ID, index)
 		ownerEgress[selected.Namespace] = append(ownerEgress[selected.Namespace], networkpolicy.Target{
@@ -327,13 +339,17 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 		}
 		switch bundle.Guard {
 		case nil:
-			if err := s.k8sClient.Delete(ctx, guardrailPolicy); ctrlclient.IgnoreNotFound(err) != nil {
+			err := s.k8sClient.Delete(ctx, guardrailPolicy)
+			if ctrlclient.IgnoreNotFound(err) != nil {
 				return err
 			}
 		default:
 			// AgentGateway selects one request transformation at a given route.
 			// Keep guard provenance and audit attribution in that same transformation.
-			maps.Copy(telemetry.Spec.Traffic.Transformation.Request.Metadata, guardrailPolicy.Spec.Traffic.Transformation.Request.Metadata)
+			maps.Copy(
+				telemetry.Spec.Traffic.Transformation.Request.Metadata,
+				guardrailPolicy.Spec.Traffic.Transformation.Request.Metadata,
+			)
 			guardrailPolicy.Spec.Traffic = nil
 			objects = append(objects, guardrailPolicy)
 		}
@@ -365,7 +381,10 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 		)
 		entry.Spec.Rules[0].Filters = nil
 		objects = append(objects, forward, entry)
-		aggregationEgress = append(aggregationEgress, networkpolicy.ServiceEgress(selected.Namespace, inference.GatewayName, 8080)...)
+		aggregationEgress = append(
+			aggregationEgress,
+			networkpolicy.ServiceEgress(selected.Namespace, inference.GatewayName, 8080)...,
+		)
 	}
 	if len(selection.Mcp) > 0 {
 		name := "d-" + grant.ID + "-mcp"
@@ -394,17 +413,16 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 				Host: target.Host,
 				Port: target.Port,
 			})
-			aggregationEgress = append(aggregationEgress, networkpolicy.ServiceEgress(selected.Namespace, mcp.GatewayName, 8080)...)
+			aggregationEgress = append(
+				aggregationEgress,
+				networkpolicy.ServiceEgress(selected.Namespace, mcp.GatewayName, 8080)...,
+			)
 			transport := &agw.BackendSimple{
-				TLS: &agw.BackendTLS{Sni: &target.Host},
-				HTTP: &agw.BackendHTTP{
-					Version: new(agw.HTTPVersion1),
-				},
+				TLS:  &agw.BackendTLS{Sni: &target.Host},
+				HTTP: &agw.BackendHTTP{Version: new(agw.HTTPVersion1)},
 			}
 			if connection.Spec.Endpoint.Timeout != nil {
-				transport.HTTP.RequestTimeout = &agw.Duration{
-					Duration: connection.Spec.Endpoint.Timeout.Duration,
-				}
+				transport.HTTP.RequestTimeout = &agw.Duration{Duration: connection.Spec.Endpoint.Timeout.Duration}
 			}
 			innerName := fmt.Sprintf("d-%s-mcp-%d", grant.ID, index)
 			section := gwv1.SectionName(selected.Id)
@@ -532,24 +550,39 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 								),
 							),
 							ciliumapi.NewESFromLabels(
-								ciliumlabels.NewLabel("gateway.networking.k8s.io/gateway-name", "delegations", ciliumlabels.LabelSourceK8s),
-								ciliumlabels.NewLabel("io.cilium.k8s.policy.serviceaccount", "delegations", ciliumlabels.LabelSourceK8s),
-								ciliumlabels.NewLabel("io.kubernetes.pod.namespace", s.cfg.DelegationNamespace, ciliumlabels.LabelSourceK8s),
+								ciliumlabels.NewLabel(
+									"gateway.networking.k8s.io/gateway-name",
+									"delegations",
+									ciliumlabels.LabelSourceK8s,
+								),
+								ciliumlabels.NewLabel(
+									"io.cilium.k8s.policy.serviceaccount",
+									"delegations",
+									ciliumlabels.LabelSourceK8s,
+								),
+								ciliumlabels.NewLabel(
+									"io.kubernetes.pod.namespace",
+									s.cfg.DelegationNamespace,
+									ciliumlabels.LabelSourceK8s,
+								),
 							),
 						},
 					},
 					ToPorts: []ciliumapi.PortRule{{
-						Ports: []ciliumapi.PortProtocol{{
-							Port:     "8080",
-							Protocol: ciliumapi.ProtoTCP,
-						}},
+						Ports: []ciliumapi.PortProtocol{{Port: "8080", Protocol: ciliumapi.ProtoTCP}},
 					}},
 				}},
 			},
 		}
 		policy.Spec.Egress = networkpolicy.ExternalEgress(targets)
-		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.ServiceEgress(namespace, mcp.ExtAuthServiceName, 18084)...)
-		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.ServiceEgress("agentgateway-system", "agentgateway", 9978)...)
+		policy.Spec.Egress = append(
+			policy.Spec.Egress,
+			networkpolicy.ServiceEgress(namespace, mcp.ExtAuthServiceName, 18084)...,
+		)
+		policy.Spec.Egress = append(
+			policy.Spec.Egress,
+			networkpolicy.ServiceEgress("agentgateway-system", "agentgateway", 9978)...,
+		)
 		mcpPolicy := policy.DeepCopy()
 		mcpPolicy.Name += "-mcp"
 		mcpPolicy.Spec.EndpointSelector = ciliumapi.NewESFromLabels(ciliumlabels.NewLabel(
@@ -675,12 +708,7 @@ func delegationRoute(namespace, gateway, name, path string, matchType gwv1.PathM
 				}},
 			},
 			Rules: []gwv1.HTTPRouteRule{{
-				Matches: []gwv1.HTTPRouteMatch{{
-					Path: &gwv1.HTTPPathMatch{
-						Type:  &matchType,
-						Value: &path,
-					},
-				}},
+				Matches: []gwv1.HTTPRouteMatch{{Path: &gwv1.HTTPPathMatch{Type: &matchType, Value: &path}}},
 				Filters: filters,
 				BackendRefs: []gwv1.HTTPBackendRef{{
 					BackendRef: gwv1.BackendRef{
@@ -730,9 +758,7 @@ func delegationTelemetry(grant gatewaydb.DelegationGrant, appName, agentKind str
 			Traffic: &agw.Traffic{
 				Transformation: &agw.TransformationOrConditional{
 					Request: &agw.Transform{
-						Metadata: map[string]agw.CELExpression{
-							"agentz_observability": agw.CELExpression(data),
-						},
+						Metadata: map[string]agw.CELExpression{"agentz_observability": agw.CELExpression(data)},
 					},
 				},
 			},
@@ -787,7 +813,12 @@ func (s *Service) projectCopilotStudioRuntime(ctx context.Context) error {
 			messages[subject.ID] = ""
 		}
 		namespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, subject.WorkspaceID)
-		bundle, resolveErr := guardrails.Resolve(ctx, s.k8sClient, namespace, agentzv1alpha1.GuardrailAssignment{Policies: subject.Policies})
+		bundle, resolveErr := guardrails.Resolve(
+			ctx,
+			s.k8sClient,
+			namespace,
+			agentzv1alpha1.GuardrailAssignment{Policies: subject.Policies},
+		)
 		if resolveErr == nil {
 			resolveErr = copilotStudioPolicyCompatibility(bundle)
 		}
@@ -810,17 +841,26 @@ func (s *Service) projectCopilotStudioRuntime(ctx context.Context) error {
 		active[name] = true
 	}
 	for id, message := range messages {
-		err = s.queries.GatewayUpdateCopilotStudioRuntime(ctx, gatewaydb.GatewayUpdateCopilotStudioRuntimeParams{ID: id, RuntimeError: message})
+		err = s.queries.GatewayUpdateCopilotStudioRuntime(ctx, gatewaydb.GatewayUpdateCopilotStudioRuntimeParams{
+			ID:           id,
+			RuntimeError: message,
+		})
 		if err != nil {
 			return err
 		}
 	}
 	lists := []ctrlclient.ObjectList{
-		&gwv1.HTTPRouteList{}, &agw.AgentgatewayBackendList{}, &agw.AgentgatewayPolicyList{}, &ciliumv2.CiliumNetworkPolicyList{},
+		&gwv1.HTTPRouteList{},
+		&agw.AgentgatewayBackendList{},
+		&agw.AgentgatewayPolicyList{},
+		&ciliumv2.CiliumNetworkPolicyList{},
 	}
 	for _, list := range lists {
-		err = s.k8sClient.List(ctx, list,
-			ctrlclient.InNamespace(s.cfg.DelegationNamespace), ctrlclient.HasLabels{"agentz.accuknox.com/guardrail-evaluation"},
+		err = s.k8sClient.List(
+			ctx,
+			list,
+			ctrlclient.InNamespace(s.cfg.DelegationNamespace),
+			ctrlclient.HasLabels{"agentz.accuknox.com/guardrail-evaluation"},
 		)
 		if err != nil {
 			return err

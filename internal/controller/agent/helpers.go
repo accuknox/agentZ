@@ -20,7 +20,6 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -47,27 +46,15 @@ const (
 	opencodePhilosophyPath      = opencodeConfigDir + "/" + opencodePhilosophyKey
 	opencodeUnslopPath          = opencodeConfigDir + "/" + opencodeUnslopKey
 	opencodeInstructionPath     = opencodeConfigDir + "/" + opencodeInstructionKey
-	nixAgentVolume              = "nix-agent"
-	nixRuntimeStoreVolume       = "nix-runtime-store"
-	nixAgentMount               = "/mnt/nix"
-	nixRuntimeStoreMount        = "/nix/store"
-	nixRuntimeStageMount        = "/runtime-nix-store"
-	nixStoreSubPath             = "nix"
-	homeStoreSubPath            = "home"
+	agentClaimVolume            = "agent-claim"
+	claimRootMount              = "/pvc"
+	homeSubPath                 = "home"
 	immutableSkillsSubPath      = "immutable-skills"
-	nixVolumeRootMount          = "/pvc"
-	nixLinkVolume               = "nix-link"
-	nixLinkMount                = "/tmp/nix-link"
-	nixLinkStage                = "/tmp/nix-link"
-	nixInitImage                = "public.ecr.aws/k9v9d5v2/agentz/init:latest"
 	homeInitName                = "home-init"
 	agentRuntimeUID             = int64(1000)
 	agentRuntimeGID             = int64(1000)
-	nixPkgEnv                   = "NIX_PACKAGES"
-	packageJobNameSuffix        = "-packages"
-	packageJobHashAnnotation    = "agentz.accuknox.com/package-job-hash"
-	packageJobRootVolume        = "nix-agent-root"
-	packageJobSharedVolume      = "nix-shared"
+	skillsJobNameSuffix         = "-skills"
+	skillsJobHashAnnotation     = "agentz.accuknox.com/skills-job-hash"
 	sinjectorNameSuffix         = "-sinjector"
 	sinjectorCAVolume           = "sinjector-ca"
 	sinjectorCAMountPath        = "/etc/agentz/sinjector-ca"
@@ -82,24 +69,18 @@ const (
 	opencodeImmutableSkillsPath = "/var/lib/agentz/skills/immutable"
 	immutableSkillsBucketVolume = "immutable-skills-bucket"
 	immutableSkillsSecretMount  = "/var/run/secrets/agentz/immutable-skills-bucket"
-	immutableSkillsInitName     = "immutable-skills-init"
 	filesystemContainerName     = "filesystem"
 	filesystemTempVolume        = "filesystem-tmp"
 	filesystemPort              = int32(4097)
 )
 
-// OpenCode's service config holds the server password. Agent images set
-// XDG_CONFIG_HOME=/etc, so `opencode serve --service` reads it from
-// opencodeServicePath; mounting it there keeps older images working.
+// OpenCode reads its service config, which holds the server password, from
+// $XDG_CONFIG_HOME/opencode. The environment provides /etc/opencode read-only,
+// so the Agent moves XDG_CONFIG_HOME to a directory holding only this file.
 const (
 	opencodeServiceKey    = "service.json"
 	opencodeServiceVolume = "opencode-service"
-	opencodeServicePath   = "/etc/opencode/service.json"
-)
-
-var (
-	errImageEmpty       = errors.New("agent image must not be empty")
-	errPackageJobFailed = errors.New("package job failed")
+	opencodeConfigHome    = "/etc/agentz/xdg"
 )
 
 // RuntimeConfig configures controller-side launch defaults.
@@ -108,9 +89,6 @@ type RuntimeConfig struct {
 	BrowserSeccompProfile            string
 	AgentDefaultImage                string
 	GatewayURL                       string
-	SharedNixPVC                     string
-	NixCacheEndpoint                 string
-	AgentInitImage                   string
 	OpenBaoAddr                      string
 	OpenBaoSecretMountPath           string
 	ControllerImage                  string
@@ -125,6 +103,8 @@ type RuntimeConfig struct {
 	SinjectorOpenBaoK8sAuthTokenPath string
 	GatewayTokenAudience             string
 	SkillStore                       skill.Config
+	// ImagePullSecrets reference the Workspace's registry pull Secret copy.
+	ImagePullSecrets []corev1.LocalObjectReference
 }
 
 func selectorLabels(agt *agentzv1alpha1.Agent) map[string]string {
@@ -136,18 +116,14 @@ func selectorLabels(agt *agentzv1alpha1.Agent) map[string]string {
 	}
 }
 
-func packageJobLabels(agt *agentzv1alpha1.Agent) map[string]string {
+func skillsJobLabels(agt *agentzv1alpha1.Agent) map[string]string {
 	labels := make(map[string]string, len(agt.Labels)+4)
 	maps.Copy(labels, agt.Labels)
-	labels["app.kubernetes.io/name"] = "agentz-agent-packages"
+	labels["app.kubernetes.io/name"] = "agentz-agent-skills"
 	labels["app.kubernetes.io/instance"] = agt.Name
-	labels[agentzv1alpha1.AgentPackageJobLabel] = agt.Name
+	labels[agentzv1alpha1.AgentSkillsJobLabel] = agt.Name
 	labels["agentz.accuknox.com/managed"] = "true"
 	return labels
-}
-
-func packageJobName(agt *agentzv1alpha1.Agent) string {
-	return agt.Name + packageJobNameSuffix
 }
 
 func sinjectorSelectorLabels(agt *agentzv1alpha1.Agent) map[string]string {
@@ -216,7 +192,8 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	general := envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding
 	var skills []gatewayapi.OpencodePermissionRule
 	if !general {
-		for _, name := range []string{"workflow-creator", "workflow-scheduler", "workflow-results", "dashboard-creator"} {
+		creators := []string{"workflow-creator", "workflow-scheduler", "workflow-results", "dashboard-creator"}
+		for _, name := range creators {
 			skills = append(skills, deny("skill", name))
 		}
 	}
@@ -245,7 +222,7 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 		plan.Permissions = append(plan.Permissions, deny(name, "*"))
 	}
 	if !general {
-		// The global allow rule overrides Plan's native restrictions; restore them.
+		// The global allow rule overrides Plan's native restrictions. Restore them.
 		plan.Permissions = append(
 			plan.Permissions,
 			deny("edit", "*"),
@@ -264,9 +241,11 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 			"general": agent,
 			"plan":    plan,
 		},
-		Permissions: []gatewayapi.OpencodePermissionRule{{Action: "*", Resource: "*", Effect: gatewayapi.Allow}},
-		Model:       envCfg.Model,
-		SmallModel:  envCfg.SmallModel,
+		Permissions: []gatewayapi.OpencodePermissionRule{
+			{Action: "*", Resource: "*", Effect: gatewayapi.Allow},
+		},
+		Model:      envCfg.Model,
+		SmallModel: envCfg.SmallModel,
 		// Later skill sources win. OpenCode loads the bundled /etc/opencode/skills
 		// and writable ~/.agents/skills itself, before these attached immutable skills.
 		Skills:           []string{opencodeImmutableSkillsPath},
@@ -433,7 +412,6 @@ type configHashInput struct {
 	Config                  json.RawMessage            `json:"config"`
 	Instructions            []string                   `json:"instructions"`
 	Env                     []corev1.EnvVar            `json:"env"`
-	Packages                []string                   `json:"packages"`
 	MCPURL                  string                     `json:"mcpUrl"`
 	MCPConsentPermissionIDs []string                   `json:"mcpConsentPermissionIds"`
 	MCPRefs                 []mcpRefConfig             `json:"mcpRefs"`
@@ -443,14 +421,11 @@ type configHashInput struct {
 	OpenAICodexPoolIDs      []string                   `json:"openAICodexPoolIds"`
 }
 
-type packageJobHashInput struct {
-	Image            string                `json:"image"`
-	NixCacheEndpoint string                `json:"nixCacheEndpoint"`
-	S3Endpoint       string                `json:"s3Endpoint"`
-	Region           string                `json:"region"`
-	Bucket           string                `json:"bucket"`
-	Packages         []string              `json:"packages"`
-	Skills           []skill.ManifestSkill `json:"skills"`
+type skillsJobHashInput struct {
+	S3Endpoint string                `json:"s3Endpoint"`
+	Region     string                `json:"region"`
+	Bucket     string                `json:"bucket"`
+	Skills     []skill.ManifestSkill `json:"skills"`
 }
 
 func configHash(opencodeCfg []byte, instructionFiles []opencodeInstructionFile, env []corev1.EnvVar, envCfg sandboxConfig, tools []agentzv1alpha1.AgentTool) (string, error) {
@@ -463,7 +438,6 @@ func configHash(opencodeCfg []byte, instructionFiles []opencodeInstructionFile, 
 		Config:                  opencodeCfg,
 		Instructions:            instructions,
 		Env:                     env,
-		Packages:                envCfg.Packages,
 		MCPURL:                  envCfg.MCPURL,
 		MCPConsentPermissionIDs: envCfg.MCPConsentPermissionIDs,
 		MCPRefs:                 envCfg.MCPRefs,
@@ -479,18 +453,15 @@ func configHash(opencodeCfg []byte, instructionFiles []opencodeInstructionFile, 
 	return fmt.Sprintf("%x", sum), nil
 }
 
-func packageJobHash(image, nixCacheEndpoint string, store skill.Config, envCfg sandboxConfig) (string, error) {
-	hashInput, err := json.Marshal(packageJobHashInput{
-		Image:            strings.TrimSpace(image),
-		NixCacheEndpoint: nixCacheEndpoint,
-		S3Endpoint:       store.Endpoint,
-		Region:           store.Region,
-		Bucket:           store.Bucket,
-		Packages:         envCfg.Packages,
-		Skills:           envCfg.Skills,
+func skillsJobHash(store skill.Config, skills []skill.ManifestSkill) (string, error) {
+	hashInput, err := json.Marshal(skillsJobHashInput{
+		S3Endpoint: store.Endpoint,
+		Region:     store.Region,
+		Bucket:     store.Bucket,
+		Skills:     skills,
 	})
 	if err != nil {
-		return "", fmt.Errorf("marshal package job hash input: %w", err)
+		return "", fmt.Errorf("marshal skills job hash input: %w", err)
 	}
 	sum := sha256.Sum256(hashInput)
 	return fmt.Sprintf("%x", sum), nil
@@ -498,13 +469,10 @@ func packageJobHash(image, nixCacheEndpoint string, store skill.Config, envCfg s
 
 func renderOpencodeInstructions(agt *agentzv1alpha1.Agent, workspaceType agentzv1alpha1.WorkspaceType) ([]opencodeInstructionFile, error) {
 	var philosophy strings.Builder
-	err := philosophyTemplate.Execute(
-		&philosophy,
-		philosophyData{
-			AgentName: agt.Name,
-			Coding:    workspaceType == agentzv1alpha1.WorkspaceTypeCoding,
-		},
-	)
+	err := philosophyTemplate.Execute(&philosophy, philosophyData{
+		AgentName: agt.Name,
+		Coding:    workspaceType == agentzv1alpha1.WorkspaceTypeCoding,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("render agent philosophy: %w", err)
 	}

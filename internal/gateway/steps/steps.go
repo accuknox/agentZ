@@ -62,7 +62,11 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 	fail := func(field, format string, args ...any) {
 		errs = append(errs, gatewayapi.FieldError{Field: field, Message: fmt.Sprintf(format, args...)})
 	}
-	batch := Batch{Key: req.BatchKey, Rationale: req.Rationale, Steps: make([]Step, len(req.Steps))}
+	batch := Batch{
+		Key:       req.BatchKey,
+		Rationale: req.Rationale,
+		Steps:     make([]Step, len(req.Steps)),
+	}
 	for i, def := range req.Steps {
 		step := &batch.Steps[i]
 		if def.RetryOf != nil {
@@ -129,7 +133,7 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 		tmpl := kinds.GetTemplateByName(string(step.Kind))
 		switch {
 		case step.Kind != "" && tmpl == nil:
-			fail(fmt.Sprintf("steps.%d.kind", i), "the Agent cannot run %s steps yet; retry shortly", step.Kind)
+			fail(fmt.Sprintf("steps.%d.kind", i), "the Agent cannot run %s steps yet. Retry shortly", step.Kind)
 		case step.Kind == agentzv1alpha1.StepKindSubagent:
 			model, err := sandboxModel(tmpl, step.Subagent.Model)
 			if err != nil {
@@ -153,11 +157,24 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 	}
 	for i, step := range batch.Steps {
 		if !slices.Contains(nodes, step.Node) {
-			fail(fmt.Sprintf("steps.%d.node_name", i), "workflow has no node %q; nodes are %s", step.Node, strings.Join(nodes, ", "))
+			fail(
+				fmt.Sprintf("steps.%d.node_name", i),
+				"workflow has no node %q. Its nodes are %s",
+				step.Node,
+				strings.Join(nodes, ", "),
+			)
 		}
+		tmpl := kinds.GetTemplateByName(string(step.Kind))
 		inputs := make([]string, len(step.Inputs))
 		for j, input := range step.Inputs {
 			inputs[j] = input.Name
+			if tmpl.Inputs.GetArtifactByName(input.Name) != nil {
+				fail(
+					fmt.Sprintf("steps.%d.inputs.%d.name", i, j),
+					"a sub-agent loads a skill as input %q. Choose another name",
+					input.Name,
+				)
+			}
 		}
 		outputs := make([]string, len(step.Outputs))
 		for j, output := range step.Outputs {
@@ -167,8 +184,11 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 		errs = append(errs, duplicates(fmt.Sprintf("steps.%d.outputs", i), "output", outputs)...)
 		j := slices.Index(outputs, agentzv1alpha1.StepTranscriptOutput)
 		if j >= 0 && step.Kind == agentzv1alpha1.StepKindSubagent {
-			fail(fmt.Sprintf("steps.%d.outputs.%d.name", i, j),
-				"a sub-agent stores its transcript as output %q; choose another name", agentzv1alpha1.StepTranscriptOutput)
+			fail(
+				fmt.Sprintf("steps.%d.outputs.%d.name", i, j),
+				"a sub-agent stores its transcript as output %q. Choose another name",
+				agentzv1alpha1.StepTranscriptOutput,
+			)
 		}
 		for j, dep := range step.DependsOn {
 			if _, ok := index[dep]; !ok {
@@ -195,7 +215,7 @@ func duplicates(field, kind string, names []string) []gatewayapi.FieldError {
 	return errs
 }
 
-func override[T any](field *T, given *T) {
+func override[T any](field, given *T) {
 	if given != nil {
 		*field = *given
 	}
@@ -235,9 +255,12 @@ func definitions(wf *wfv1.Workflow) ([]Step, error) {
 			return nil, fmt.Errorf("read timeout of step %s: %w", stepID(wf, task.Name), err)
 		}
 		tmpl := wf.GetTemplateByName(task.Template)
-		inputs := make([]Input, len(tmpl.Inputs.Artifacts))
-		for j, art := range tmpl.Inputs.Artifacts {
-			inputs[j] = Input{Name: art.Name, File: File{Key: art.Plugin.Key, Type: fileType(art)}}
+		inputs := make([]Input, 0, len(tmpl.Inputs.Artifacts))
+		for _, art := range tmpl.Inputs.Artifacts {
+			// A sub-agent's skills come with its template.
+			if !strings.HasPrefix(art.Plugin.Key, SkillsDir) {
+				inputs = append(inputs, Input{Name: art.Name, File: File{Key: art.Plugin.Key, Type: fileType(art)}})
+			}
 		}
 		step := Step{
 			Name:      task.Name,
@@ -320,7 +343,8 @@ const (
 // Compile turns a resolved batch into the Argo Workflow that runs it. The
 // name is derived from the run and batch key, so a resubmission collides with
 // the first submission instead of starting duplicate work. Each step runs a
-// copy of the Agent's template for its kind.
+// copy of the Agent's template for its kind on the run's environment, so a
+// package edit never reaches a running run.
 func Compile(run *agentzv1alpha1.WorkflowRun, tenant string, batch Batch, kinds *wfv1.WorkflowTemplate, audience string) (*wfv1.Workflow, error) {
 	agent := run.Spec.AgentName
 	hash := sha256.Sum256([]byte(string(run.UID) + "\n" + batch.Key))
@@ -342,6 +366,11 @@ func Compile(run *agentzv1alpha1.WorkflowRun, tenant string, batch Batch, kinds 
 	for i, step := range batch.Steps {
 		tmpl := kinds.GetTemplateByName(string(step.Kind)).DeepCopy()
 		tmpl.Name = templatePrefix + step.Name
+		for j := range tmpl.Volumes {
+			if tmpl.Volumes[j].Name == agentzv1alpha1.EnvironmentVolume {
+				tmpl.Volumes[j].Image.Reference = run.Status.Environment.Image
+			}
+		}
 		addFiles(tmpl, step, name+"/"+step.Name, audience)
 		templates = append(templates, *tmpl)
 		param := func(name, value string) wfv1.Parameter {
@@ -379,7 +408,10 @@ func Compile(run *agentzv1alpha1.WorkflowRun, tenant string, batch Batch, kinds 
 		}
 		annotations[retryOfAnnotation] = string(lineage)
 	}
-	templates[0] = wfv1.Template{Name: entrypoint, DAG: &wfv1.DAGTemplate{FailFast: new(false), Tasks: tasks}}
+	templates[0] = wfv1.Template{
+		Name: entrypoint,
+		DAG:  &wfv1.DAGTemplate{FailFast: new(false), Tasks: tasks},
+	}
 
 	return &wfv1.Workflow{
 		ObjectMeta: metav1.ObjectMeta{
@@ -403,19 +435,24 @@ func Compile(run *agentzv1alpha1.WorkflowRun, tenant string, batch Batch, kinds 
 		},
 		Spec: wfv1.WorkflowSpec{
 			Entrypoint: entrypoint,
-			// Step containers get no Kubernetes credential; only Argo's
+			// Step containers get no Kubernetes credential. Only Argo's
 			// executor containers get the executor's narrow token, and only
-			// the artifact plugin a token of the verb-less worker account.
+			// the artifact plugin gets a token of the verb-less worker account.
 			ServiceAccountName:           agent + agentzv1alpha1.StepWorkerSuffix,
 			AutomountServiceAccountToken: new(false),
-			Executor:                     &wfv1.ExecutorConfig{ServiceAccountName: agentzv1alpha1.StepExecutorServiceAccount},
-			PodMetadata: &wfv1.Metadata{Labels: map[string]string{
-				queueNameLabel:                     agent,
-				agentzv1alpha1.TenantNameLabel:     tenant,
-				agentzv1alpha1.AgentLabel:          agent,
-				agentzv1alpha1.WorkspaceNameLabel:  run.Namespace,
-				agentzv1alpha1.WorkflowRunUIDLabel: string(run.UID),
-			}},
+			Executor: &wfv1.ExecutorConfig{
+				ServiceAccountName: agentzv1alpha1.StepExecutorServiceAccount,
+			},
+			ImagePullSecrets: kinds.Spec.ImagePullSecrets,
+			PodMetadata: &wfv1.Metadata{
+				Labels: map[string]string{
+					queueNameLabel:                     agent,
+					agentzv1alpha1.TenantNameLabel:     tenant,
+					agentzv1alpha1.AgentLabel:          agent,
+					agentzv1alpha1.WorkspaceNameLabel:  run.Namespace,
+					agentzv1alpha1.WorkflowRunUIDLabel: string(run.UID),
+				},
+			},
 			Templates: templates,
 		},
 	}, nil
@@ -434,7 +471,7 @@ func sandboxModel(tmpl *wfv1.Template, requested *string) (string, error) {
 		allowed[i] = m.String()
 	}
 	if !slices.Contains(allowed, model) {
-		return "", fmt.Errorf("the sandbox has no model %q; choose one of %s", model, strings.Join(allowed, ", "))
+		return "", fmt.Errorf("the sandbox has no model %q. Choose one of %s", model, strings.Join(allowed, ", "))
 	}
 	return model, nil
 }
@@ -459,8 +496,8 @@ func stepID(wf *wfv1.Workflow, task string) string {
 	return wf.Name + "." + task
 }
 
-// OverQuota explains why Kueue could never admit a step of the batch: it
-// requests more than the Organisation's whole quota. It is empty when every
+// OverQuota explains why Kueue could never admit a step of the batch, because
+// it requests more than the Organisation's whole quota. It is empty when every
 // step fits.
 func OverQuota(batch Batch, queue *kueue.ClusterQueue) string {
 	requests := corev1.ResourceList{
@@ -489,7 +526,7 @@ func OverQuota(batch Batch, queue *kueue.ClusterQueue) string {
 				}
 			}
 			if request.Cmp(capacity) > 0 {
-				return fmt.Sprintf("%s steps need %s %s each, but this Organisation's whole step quota allows %s; ask an administrator to raise it",
+				return fmt.Sprintf("%s steps need %s %s each, but this Organisation's whole step quota allows %s. Ask an administrator to raise it",
 					step.Kind, request.String(), name, capacity.String())
 			}
 		}

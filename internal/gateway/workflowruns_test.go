@@ -39,7 +39,12 @@ func TestWatchWorkflowRunsSkipsOtherRuns(t *testing.T) {
 	})
 	server := httptest.NewServer(g.router)
 	defer server.Close()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodPost, server.URL+"/api/workflow/helper/triage/run/watch", strings.NewReader(`{"run_names":["triage-1"]}`))
+	req, err := http.NewRequestWithContext(
+		t.Context(),
+		http.MethodPost,
+		server.URL+"/api/workflow/helper/triage/run/watch",
+		strings.NewReader(`{"run_names":["triage-1"]}`),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,7 +101,8 @@ func TestWatchWorkflowRunsSkipsOtherRuns(t *testing.T) {
 	g.svc.resolver.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, finished)
 
 	event, runs := next()
-	if event != "" || len(runs) != 1 || runs[0].Name != "triage-1" || runs[0].Status != gatewayapi.WorkflowRunStatusSucceeded {
+	succeeded := len(runs) == 1 && runs[0].Name == "triage-1" && runs[0].Status == gatewayapi.WorkflowRunStatusSucceeded
+	if event != "" || !succeeded {
 		t.Fatalf("second event = %q %+v, want triage-1 Succeeded", event, runs)
 	}
 	if n := reads.Load(); n != 0 {
@@ -120,7 +126,12 @@ func TestWatchWorkflowRunsAnswersWithoutRuns(t *testing.T) {
 	defer server.Close()
 	ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/workflow/helper/triage/run/watch", strings.NewReader(`{"run_names":["triage-9"]}`))
+	req, err := http.NewRequestWithContext(
+		ctx,
+		http.MethodPost,
+		server.URL+"/api/workflow/helper/triage/run/watch",
+		strings.NewReader(`{"run_names":["triage-9"]}`),
+	)
 	if err != nil {
 		t.Fatal(err)
 	}

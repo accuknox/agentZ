@@ -1,10 +1,14 @@
 package gateway
 
 import (
+	"archive/tar"
 	"bytes"
+	"compress/gzip"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -32,11 +36,22 @@ import (
 const runPrefix = "runs/" + testOrgNamespace + "/" + testWorkspaceNS + "/run-uid/"
 
 // batchOf compiles a batch of run and stores it with a UID, as Argo would
-// find it; done marks its steps Succeeded.
+// find it. done marks its steps Succeeded.
 func batchOf(t *testing.T, g stepsGateway, run *agentzv1alpha1.WorkflowRun, key string, done bool, earlier []wfv1.Workflow, defs ...gatewayapi.StepDefinition) *wfv1.Workflow {
 	t.Helper()
-	templates := &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: string(agentzv1alpha1.StepKindScript), Script: &wfv1.ScriptTemplate{}}}}}
-	b, errs, err := steps.Resolve(gatewayapi.SubmitStepsRequest{BatchKey: key, Rationale: key, Steps: defs}, []string{"collect"}, earlier, templates)
+	templates := &wfv1.WorkflowTemplate{
+		Spec: wfv1.WorkflowSpec{
+			Templates: []wfv1.Template{
+				{Name: string(agentzv1alpha1.StepKindScript), Script: &wfv1.ScriptTemplate{}},
+			},
+		},
+	}
+	b, errs, err := steps.Resolve(
+		gatewayapi.SubmitStepsRequest{BatchKey: key, Rationale: key, Steps: defs},
+		[]string{"collect"},
+		earlier,
+		templates,
+	)
 	if len(errs) > 0 || err != nil {
 		t.Fatal(errs, err)
 	}
@@ -61,14 +76,22 @@ func batchOf(t *testing.T, g stepsGateway, run *agentzv1alpha1.WorkflowRun, key 
 // stepPod is the pod Argo runs for task of wf.
 func stepPod(t *testing.T, g stepsGateway, wf *wfv1.Workflow, task string) *corev1.Pod {
 	t.Helper()
-	owner := metav1.OwnerReference{APIVersion: "argoproj.io/v1alpha1", Kind: "Workflow", Name: wf.Name, UID: wf.UID, Controller: new(true)}
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{
-		Name:            wf.Name + "-" + task,
-		Namespace:       wf.Namespace,
-		UID:             types.UID(wf.Name + "-" + task + "-uid"),
-		Annotations:     map[string]string{"workflows.argoproj.io/node-name": wf.Name + "." + task},
-		OwnerReferences: []metav1.OwnerReference{owner},
-	}}
+	owner := metav1.OwnerReference{
+		APIVersion: "argoproj.io/v1alpha1",
+		Kind:       "Workflow",
+		Name:       wf.Name,
+		UID:        wf.UID,
+		Controller: new(true),
+	}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:            wf.Name + "-" + task,
+			Namespace:       wf.Namespace,
+			UID:             types.UID(wf.Name + "-" + task + "-uid"),
+			Annotations:     map[string]string{"workflows.argoproj.io/node-name": wf.Name + "." + task},
+			OwnerReferences: []metav1.OwnerReference{owner},
+		},
+	}
 	if err := g.k8s.Create(t.Context(), pod); err != nil {
 		t.Fatal(err)
 	}
@@ -127,23 +150,38 @@ func TestStepArtifactAuthorizesThePod(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gather := batchOf(t, g, run, "gather", true, nil, fileStep("x", nil, output("report", gatewayapi.StepOutputTypeFile)))
+	report := fileStep("x", nil, output("report", gatewayapi.StepOutputTypeFile))
+	gather := batchOf(t, g, run, "gather", true, nil, report)
 	x := gather.Name + ".x"
-	use := batchOf(t, g, run, "use", false, []wfv1.Workflow{*gather}, fileStep("a",
-		[]gatewayapi.StepInput{{Name: "report", From: gatewayapi.ArtifactRef{StepId: &x, Output: new("report")}}},
-		output("summary", gatewayapi.StepOutputTypeFile)))
+	inputs := []gatewayapi.StepInput{{
+		Name: "report",
+		From: gatewayapi.ArtifactRef{StepId: &x, Output: new("report")},
+	}}
+	summarize := fileStep("a", inputs, output("summary", gatewayapi.StepOutputTypeFile))
+	use := batchOf(t, g, run, "use", false, []wfv1.Workflow{*gather}, summarize)
 	a := stepPod(t, g, use, "a")
 
 	// Another run in the Workspace with its own secret output.
 	other := run.DeepCopy()
-	other.ObjectMeta = metav1.ObjectMeta{Name: "triage-2", Namespace: testWorkspaceNS, UID: "other-uid"}
+	other.ObjectMeta = metav1.ObjectMeta{
+		Name:      "triage-2",
+		Namespace: testWorkspaceNS,
+		UID:       "other-uid",
+	}
 	if err := g.k8s.Create(t.Context(), other); err != nil {
 		t.Fatal(err)
 	}
-	foreign := batchOf(t, g, other, "gather", true, nil, fileStep("z", nil, output("secret", gatewayapi.StepOutputTypeFile)))
+	secret := fileStep("z", nil, output("secret", gatewayapi.StepOutputTypeFile))
+	foreign := batchOf(t, g, other, "gather", true, nil, secret)
 	z := stepPod(t, g, foreign, "z")
 
-	agentPod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "helper-0", Namespace: testWorkspaceNS, UID: "agent-pod-uid"}}
+	agentPod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "helper-0",
+			Namespace: testWorkspaceNS,
+			UID:       "agent-pod-uid",
+		},
+	}
 	if err := g.k8s.Create(t.Context(), agentPod); err != nil {
 		t.Fatal(err)
 	}
@@ -156,7 +194,9 @@ func TestStepArtifactAuthorizesThePod(t *testing.T) {
 		"agent":   podToken(agentPod, agentPod.UID),
 		"unbound": unbound,
 		// TokenReview authenticates nothing for a token of another audience.
-		"wrong-audience": {Error: `token audiences ["other"] is invalid for the target audiences ["gateway-aud"]`},
+		"wrong-audience": {
+			Error: `token audiences ["other"] is invalid for the target audiences ["gateway-aud"]`,
+		},
 	}
 	clientset := k8sfake.NewClientset()
 	clientset.PrependReactor("create", "tokenreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
@@ -171,19 +211,86 @@ func TestStepArtifactAuthorizesThePod(t *testing.T) {
 	input := gather.Name + "/x/outputs/report"
 	summary := use.Name + "/a/outputs/summary"
 	tests := []artifactCase{
-		{"its input", "a", steps.ArtifactRequest{Key: input}, http.StatusOK, runPrefix + input},
-		{"its output", "a", steps.ArtifactRequest{Key: summary, Save: true, Size: 7}, http.StatusOK, runPrefix + summary},
-		{"its log", "a", steps.ArtifactRequest{Key: use.Name + "/a/main.log", Save: true, Size: 1}, http.StatusOK, runPrefix + use.Name + "/a/main.log"},
-		{"an output over 5 GiB", "a", steps.ArtifactRequest{Key: summary, Save: true, Size: 5<<30 + 1}, http.StatusRequestEntityTooLarge, ""},
-		{"another run's file", "a", steps.ArtifactRequest{Key: foreign.Name + "/z/outputs/secret"}, http.StatusForbidden, ""},
-		{"an undeclared file of its run", "a", steps.ArtifactRequest{Key: "uploads/report"}, http.StatusForbidden, ""},
-		{"overwriting its input", "a", steps.ArtifactRequest{Key: input, Save: true, Size: 1}, http.StatusForbidden, ""},
-		{"another run's pod", "z", steps.ArtifactRequest{Key: input}, http.StatusForbidden, ""},
-		{"a recreated pod", "stale-a", steps.ArtifactRequest{Key: input}, http.StatusForbidden, ""},
-		{"the Agent's pod", "agent", steps.ArtifactRequest{Key: input}, http.StatusForbidden, ""},
-		{"a token bound to no pod", "unbound", steps.ArtifactRequest{Key: input}, http.StatusForbidden, ""},
-		{"a wrong-audience token", "wrong-audience", steps.ArtifactRequest{Key: input}, http.StatusUnauthorized, ""},
-		{"no token", "", steps.ArtifactRequest{Key: input}, http.StatusUnauthorized, ""},
+		{
+			name:  "its input",
+			token: "a",
+			req:   steps.ArtifactRequest{Key: input},
+			code:  http.StatusOK,
+			key:   runPrefix + input,
+		},
+		{
+			name:  "its output",
+			token: "a",
+			req:   steps.ArtifactRequest{Key: summary, Save: true, Size: 7},
+			code:  http.StatusOK,
+			key:   runPrefix + summary,
+		},
+		{
+			name:  "its log",
+			token: "a",
+			req:   steps.ArtifactRequest{Key: use.Name + "/a/main.log", Save: true, Size: 1},
+			code:  http.StatusOK,
+			key:   runPrefix + use.Name + "/a/main.log",
+		},
+		{
+			name:  "an output over 5 GiB",
+			token: "a",
+			req:   steps.ArtifactRequest{Key: summary, Save: true, Size: 5<<30 + 1},
+			code:  http.StatusRequestEntityTooLarge,
+		},
+		{
+			name:  "another run's file",
+			token: "a",
+			req:   steps.ArtifactRequest{Key: foreign.Name + "/z/outputs/secret"},
+			code:  http.StatusForbidden,
+		},
+		{
+			name:  "an undeclared file of its run",
+			token: "a",
+			req:   steps.ArtifactRequest{Key: "uploads/report"},
+			code:  http.StatusForbidden,
+		},
+		{
+			name:  "overwriting its input",
+			token: "a",
+			req:   steps.ArtifactRequest{Key: input, Save: true, Size: 1},
+			code:  http.StatusForbidden,
+		},
+		{
+			name:  "another run's pod",
+			token: "z",
+			req:   steps.ArtifactRequest{Key: input},
+			code:  http.StatusForbidden,
+		},
+		{
+			name:  "a recreated pod",
+			token: "stale-a",
+			req:   steps.ArtifactRequest{Key: input},
+			code:  http.StatusForbidden,
+		},
+		{
+			name:  "the Agent's pod",
+			token: "agent",
+			req:   steps.ArtifactRequest{Key: input},
+			code:  http.StatusForbidden,
+		},
+		{
+			name:  "a token bound to no pod",
+			token: "unbound",
+			req:   steps.ArtifactRequest{Key: input},
+			code:  http.StatusForbidden,
+		},
+		{
+			name:  "a wrong-audience token",
+			token: "wrong-audience",
+			req:   steps.ArtifactRequest{Key: input},
+			code:  http.StatusUnauthorized,
+		},
+		{
+			name: "no token",
+			req:  steps.ArtifactRequest{Key: input},
+			code: http.StatusUnauthorized,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -244,22 +351,72 @@ func TestOrchestratorArtifacts(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	gather := batchOf(t, g, run, "gather", false, nil, fileStep("x", nil, output("tree", gatewayapi.StepOutputTypeDirectory)))
+	tree := fileStep("x", nil, output("tree", gatewayapi.StepOutputTypeDirectory))
+	gather := batchOf(t, g, run, "gather", false, nil, tree)
 	other := run.DeepCopy()
-	other.ObjectMeta = metav1.ObjectMeta{Name: "triage-2", Namespace: testWorkspaceNS, UID: "other-uid"}
+	other.ObjectMeta = metav1.ObjectMeta{
+		Name:      "triage-2",
+		Namespace: testWorkspaceNS,
+		UID:       "other-uid",
+	}
 	if err := g.k8s.Create(t.Context(), other); err != nil {
 		t.Fatal(err)
 	}
-	foreign := batchOf(t, g, other, "gather", true, nil, fileStep("z", nil, output("secret", gatewayapi.StepOutputTypeFile)))
+	secret := fileStep("z", nil, output("secret", gatewayapi.StepOutputTypeFile))
+	foreign := batchOf(t, g, other, "gather", true, nil, secret)
 
 	tests := []orchestratorArtifactCase{
-		{"a directory output", "artifacts/download", `{"step_id":"` + gather.Name + `.x","output":"tree"}`, http.StatusOK, gather.Name + "/x/outputs/tree", gatewayapi.StepOutputTypeDirectory, false},
-		{"a step log", "artifacts/download", `{"step_id":"` + gather.Name + `.x","log":true}`, http.StatusOK, gather.Name + "/x/main.log", gatewayapi.StepOutputTypeFile, false},
-		{"an upload", "artifacts/download", `{"upload":"data"}`, http.StatusOK, "uploads/data", gatewayapi.StepOutputTypeFile, false},
-		{"another run's step", "artifacts/download", `{"step_id":"` + foreign.Name + `.z","output":"secret"}`, http.StatusBadRequest, "", "", false},
-		{"a new upload", "artifacts/upload", `{"name":"data","size":10}`, http.StatusOK, "uploads/data", gatewayapi.StepOutputTypeFile, true},
-		{"an upload over 5 GiB", "artifacts/upload", `{"name":"data","size":5368709121}`, http.StatusBadRequest, "", "", false},
-		{"a path in an upload name", "artifacts/upload", `{"name":"../x","size":1}`, http.StatusBadRequest, "", "", false},
+		{
+			name: "a directory output",
+			path: "artifacts/download",
+			body: `{"step_id":"` + gather.Name + `.x","output":"tree"}`,
+			code: http.StatusOK,
+			key:  gather.Name + "/x/outputs/tree",
+			typ:  gatewayapi.StepOutputTypeDirectory,
+		},
+		{
+			name: "a step log",
+			path: "artifacts/download",
+			body: `{"step_id":"` + gather.Name + `.x","log":true}`,
+			code: http.StatusOK,
+			key:  gather.Name + "/x/main.log",
+			typ:  gatewayapi.StepOutputTypeFile,
+		},
+		{
+			name: "an upload",
+			path: "artifacts/download",
+			body: `{"upload":"data"}`,
+			code: http.StatusOK,
+			key:  "uploads/data",
+			typ:  gatewayapi.StepOutputTypeFile,
+		},
+		{
+			name: "another run's step",
+			path: "artifacts/download",
+			body: `{"step_id":"` + foreign.Name + `.z","output":"secret"}`,
+			code: http.StatusBadRequest,
+		},
+		{
+			name:   "a new upload",
+			path:   "artifacts/upload",
+			body:   `{"name":"data","size":10}`,
+			code:   http.StatusOK,
+			key:    "uploads/data",
+			typ:    gatewayapi.StepOutputTypeFile,
+			signed: true,
+		},
+		{
+			name: "an upload over 5 GiB",
+			path: "artifacts/upload",
+			body: `{"name":"data","size":5368709121}`,
+			code: http.StatusBadRequest,
+		},
+		{
+			name: "a path in an upload name",
+			path: "artifacts/upload",
+			body: `{"name":"../x","size":1}`,
+			code: http.StatusBadRequest,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -285,7 +442,11 @@ func TestOrchestratorArtifacts(t *testing.T) {
 		})
 	}
 
-	other2 := newStepsGateway(t, requestAuth{actorType: requestActorSystem, actorName: "other", tenantNamespace: testWorkspaceNS})
+	other2 := newStepsGateway(t, requestAuth{
+		actorType:       requestActorSystem,
+		actorName:       "other",
+		tenantNamespace: testWorkspaceNS,
+	})
 	code, body := other2.do(t, http.MethodPost, "artifacts/upload", `{"name":"data","size":1}`)
 	if code != http.StatusForbidden {
 		t.Fatalf("another Agent = %d %s", code, body)
@@ -335,7 +496,13 @@ type workerRequest struct {
 // worker account is not the Agent's, and it holds no Organisation access.
 func TestWorkerIdentity(t *testing.T) {
 	t.Parallel()
-	pod := &corev1.Pod{ObjectMeta: metav1.ObjectMeta{Name: "steps-x-s", Namespace: testWorkspaceNS, UID: "pod-uid"}}
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "steps-x-s",
+			Namespace: testWorkspaceNS,
+			UID:       "pod-uid",
+		},
+	}
 	clientset := k8sfake.NewClientset()
 	clientset.PrependReactor("create", "tokenreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		review := action.(k8stesting.CreateAction).GetObject().(*authenticationv1.TokenReview)
@@ -346,8 +513,15 @@ func TestWorkerIdentity(t *testing.T) {
 	clientset.PrependReactor("create", "subjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
 		return true, action.(k8stesting.CreateAction).GetObject(), nil
 	})
-	tenant := &agentzv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: testOrgNamespace}, Status: agentzv1alpha1.TenantStatus{Namespace: testOrgNamespace}}
-	svc := &Service{k8sClient: newStepsGateway(t, helperAgent, tenant).k8s, k8s: clientset, cfg: Config{InternalK8sTokenAudience: "gateway-aud"}}
+	tenant := &agentzv1alpha1.Tenant{
+		ObjectMeta: metav1.ObjectMeta{Name: testOrgNamespace},
+		Status:     agentzv1alpha1.TenantStatus{Namespace: testOrgNamespace},
+	}
+	svc := &Service{
+		k8sClient: newStepsGateway(t, helperAgent, tenant).k8s,
+		k8s:       clientset,
+		cfg:       Config{InternalK8sTokenAudience: "gateway-aud"},
+	}
 	router := chi.NewRouter()
 	authenticate := func(w http.ResponseWriter, r *http.Request) {
 		if _, err := svc.resolveRequestAuth(r); err != nil {
@@ -376,14 +550,30 @@ func TestWorkerIdentity(t *testing.T) {
 	}
 
 	requests := []workerRequest{
-		{http.MethodPost, "/api/workflow/helper/triage/run/triage-1/batches", ""},
-		{http.MethodGet, "/api/workflow/helper/triage/run/triage-1/steps", ""},
-		{http.MethodPost, "/api/workflow/helper/triage/run/triage-1/steps/receive", ""},
-		{http.MethodPatch, "/api/workflow/helper/triage/run/triage-1/status", ""},
-		{http.MethodPost, "/api/workflow/helper/triage/run/triage-1/artifacts/download", ""},
-		{http.MethodPost, "/api/workflow/helper", ""},
-		{http.MethodPost, "/api/opencode/helper/api/session", ""},
-		{http.MethodPost, "/api/workflow/helper/triage/run/triage-1/batches", testOrgNamespace},
+		{
+			method: http.MethodPost,
+			path:   "/api/workflow/helper/triage/run/triage-1/batches",
+		},
+		{method: http.MethodGet, path: "/api/workflow/helper/triage/run/triage-1/steps"},
+		{
+			method: http.MethodPost,
+			path:   "/api/workflow/helper/triage/run/triage-1/steps/receive",
+		},
+		{
+			method: http.MethodPatch,
+			path:   "/api/workflow/helper/triage/run/triage-1/status",
+		},
+		{
+			method: http.MethodPost,
+			path:   "/api/workflow/helper/triage/run/triage-1/artifacts/download",
+		},
+		{method: http.MethodPost, path: "/api/workflow/helper"},
+		{method: http.MethodPost, path: "/api/opencode/helper/api/session"},
+		{
+			method:    http.MethodPost,
+			path:      "/api/workflow/helper/triage/run/triage-1/batches",
+			namespace: testOrgNamespace,
+		},
 	}
 	for _, tt := range requests {
 		req := httptest.NewRequest(tt.method, tt.path, strings.NewReader("{}"))
@@ -433,11 +623,37 @@ func TestRunFileDownload(t *testing.T) {
 	step := `"step_id":"` + gather.Name + `.x"`
 
 	tests := []downloadCase{
-		{"a file", `{` + step + `,"output":"report"}`, http.StatusOK, "x/outputs/report", "report"},
-		{"a directory", `{` + step + `,"output":"tree"}`, http.StatusOK, "x/outputs/tree", "tree.tar.gz"},
-		{"a log", `{` + step + `,"log":true}`, http.StatusOK, "x/main.log", "x.log"},
-		{"a file never stored", `{` + step + `,"output":"missing"}`, http.StatusNotFound, "", ""},
-		{"an undeclared file", `{` + step + `,"output":"secret"}`, http.StatusBadRequest, "", ""},
+		{
+			name:     "a file",
+			body:     `{` + step + `,"output":"report"}`,
+			code:     http.StatusOK,
+			key:      "x/outputs/report",
+			filename: "report",
+		},
+		{
+			name:     "a directory",
+			body:     `{` + step + `,"output":"tree"}`,
+			code:     http.StatusOK,
+			key:      "x/outputs/tree",
+			filename: "tree.tar.gz",
+		},
+		{
+			name:     "a log",
+			body:     `{` + step + `,"log":true}`,
+			code:     http.StatusOK,
+			key:      "x/main.log",
+			filename: "x.log",
+		},
+		{
+			name: "a file never stored",
+			body: `{` + step + `,"output":"missing"}`,
+			code: http.StatusNotFound,
+		},
+		{
+			name: "an undeclared file",
+			body: `{` + step + `,"output":"secret"}`,
+			code: http.StatusBadRequest,
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -461,11 +677,15 @@ func TestRunFileDownload(t *testing.T) {
 }
 
 // TestRunFileDownloadIsForPeople keeps Agent tokens off the people's download
-// route; Agents have their own.
+// route. Agents have their own.
 func TestRunFileDownloadIsForPeople(t *testing.T) {
 	t.Parallel()
 	run := "/api/workflow/{agentName}/{workflowName}/run/{runName}"
-	for pattern, want := range map[string]bool{run + "/artifacts/download": true, run + "/files/download": false} {
+	agentAccess := map[string]bool{
+		run + "/artifacts/download": true,
+		run + "/files/download":     false,
+	}
+	for pattern, want := range agentAccess {
 		routes := chi.NewRouteContext()
 		routes.URLParams.Add("agentName", "helper")
 		routes.RoutePatterns = []string{pattern}
@@ -474,5 +694,88 @@ func TestRunFileDownloadIsForPeople(t *testing.T) {
 		if _, _, ok := agentRequestAccess(req); ok != want {
 			t.Errorf("Agent access to %s = %v, want %v", pattern, ok, want)
 		}
+	}
+}
+
+// TestSubmitStagesSkills archives each skill a batch's sub-agents load into
+// the run's files once, as one directory Argo unpacks, and lets the step's
+// plugin load it from there.
+func TestSubmitStagesSkills(t *testing.T) {
+	t.Parallel()
+	queue := tenantQueue("4")
+	queue.Spec.ResourceGroups[1].Flavors[0].Name = "agentz-subagent"
+	g := newStepsGateway(t, helperAgent, helperQueue(), queue)
+	files := memblob.OpenBucket(nil)
+	g.svc.files = files
+	ctx := t.Context()
+	stored := map[string]string{
+		"SKILL.md":         "---\nname: pdf\n---\n",
+		"scripts/split.sh": "echo split",
+	}
+	for name, content := range stored {
+		err := files.WriteAll(ctx, "org-acme/immutable-skills/pdf/v3/"+name, []byte(content), nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	templates := &wfv1.WorkflowTemplate{}
+	err := g.k8s.Get(ctx, ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "helper-steps"}, templates)
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := steps.SkillsDir + "org-acme/immutable-skills/pdf/v3"
+	subagent := &templates.Spec.Templates[1]
+	subagent.Inputs.Artifacts = wfv1.Artifacts{{
+		Name:    "skill-pdf",
+		Path:    "/var/lib/agentz/skills/immutable/pdf",
+		Archive: &wfv1.ArchiveStrategy{Tar: &wfv1.TarStrategy{}},
+		ArtifactLocation: wfv1.ArtifactLocation{
+			Plugin: &wfv1.PluginArtifact{
+				Name:          agentzv1alpha1.StepArtifactPlugin,
+				Configuration: "directory",
+				Key:           key,
+			},
+		},
+	}}
+	if err := g.k8s.Update(ctx, templates); err != nil {
+		t.Fatal(err)
+	}
+
+	for range 2 {
+		code, body := g.do(t, http.MethodPost, "batches", subagentStep(""))
+		if code != http.StatusOK {
+			t.Fatalf("submit = %d %s", code, body)
+		}
+	}
+	archive, err := files.ReadAll(ctx, runPrefix+key)
+	if err != nil {
+		t.Fatalf("staged skill: %v", err)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(archive))
+	if err != nil {
+		t.Fatal(err)
+	}
+	tr := tar.NewReader(zr)
+	unpacked := map[string]string{}
+	for {
+		header, err := tr.Next()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		content, err := io.ReadAll(tr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		name, ok := strings.CutPrefix(header.Name, "skill/")
+		if !ok || header.Mode != 0o644 {
+			t.Fatalf("entry %s mode %o, want files of one directory", header.Name, header.Mode)
+		}
+		unpacked[name] = string(content)
+	}
+	if !maps.Equal(unpacked, stored) {
+		t.Fatalf("staged skill holds %v, want %v", unpacked, stored)
 	}
 }

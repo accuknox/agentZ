@@ -53,10 +53,7 @@ func (c *dnsCache) put(agentName, podName, ip, domain string, now time.Time, ttl
 	}
 
 	key := dnsCacheKey{agentName: agentName, podName: podName, ip: ip}
-	c.items[key] = dnsCacheEntry{
-		domain:   domain,
-		deadline: now.Add(d),
-	}
+	c.items[key] = dnsCacheEntry{domain: domain, deadline: now.Add(d)}
 }
 
 func (c *dnsCache) get(agentName, podName, ip string, now time.Time) string {

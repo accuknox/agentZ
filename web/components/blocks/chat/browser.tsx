@@ -159,7 +159,7 @@ export function Browser({
     const previous = new Set(downloadShelf.source?.map((file) => file.id))
     const available = new Set(query.data?.downloads?.map((file) => file.id))
     // Status includes old artifacts. Only new arrivals belong in this
-    // temporary shelf; reopening the panel starts with no download history.
+    // temporary shelf. Reopening the panel starts with no download history.
     const added = downloadShelf.source
       ? (query.data?.downloads?.filter((file) => !previous.has(file.id)) ?? [])
       : []

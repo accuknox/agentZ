@@ -161,8 +161,17 @@ func TestPTYWebSocketAuthentication(t *testing.T) {
 // password of the Agent that owns the OpenCode Secret.
 func TestProxyAuthenticatesAsAgent(t *testing.T) {
 	cases := []proxyCredentialCase{
-		{name: "agent secret", controller: "agent-uid", status: http.StatusOK, upstream: true},
-		{name: "foreign secret", controller: "other-uid", status: http.StatusServiceUnavailable},
+		{
+			name:       "agent secret",
+			controller: "agent-uid",
+			status:     http.StatusOK,
+			upstream:   true,
+		},
+		{
+			name:       "foreign secret",
+			controller: "other-uid",
+			status:     http.StatusServiceUnavailable,
+		},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -217,11 +226,13 @@ func proxyTestService(t *testing.T, target, controller string) *Service {
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	agent := &agentzv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{
-		Name:      "coder",
-		Namespace: testWorkspaceNS,
-		UID:       "agent-uid",
-	}}
+	agent := &agentzv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "coder",
+			Namespace: testWorkspaceNS,
+			UID:       "agent-uid",
+		},
+	}
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:      "coder" + agentzv1alpha1.OpenCodeSecretSuffix,
@@ -236,7 +247,10 @@ func proxyTestService(t *testing.T, target, controller string) *Service {
 		},
 		Data: map[string][]byte{agentzv1alpha1.OpenCodePasswordKey: []byte("agent-password")},
 	}
-	agents := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
+	agents := cache.NewIndexer(
+		cache.MetaNamespaceKeyFunc,
+		cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc},
+	)
 	if err := agents.Add(agent); err != nil {
 		t.Fatal(err)
 	}
@@ -250,10 +264,8 @@ func proxyTestService(t *testing.T, target, controller string) *Service {
 // TestPromptAttribution makes the authenticated owner the message actor and
 // keeps queue identity server-owned.
 func TestPromptAttribution(t *testing.T) {
-	req := httptest.NewRequest(
-		http.MethodPost, "/api/session/ses_test/prompt",
-		strings.NewReader(`{"text":"hello","metadata":{"agentz.dev/actor":"forged","agentz.dev/input-id":"forged","client":"tui"}}`),
-	)
+	forged := `{"text":"hello","metadata":{"agentz.dev/actor":"forged","agentz.dev/input-id":"forged","client":"tui"}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/session/ses_test/prompt", strings.NewReader(forged))
 	auth := requestAuth{
 		actorType: requestActorAPIKey,
 		actorID:   "key_test",
@@ -351,7 +363,12 @@ func TestRejectedInputReleasesMessageID(t *testing.T) {
 func TestWorkflowResultIsSynthetic(t *testing.T) {
 	service := &Service{queries: &chatQueries{}}
 	agent := &v2Agent{messages: map[string]string{}}
-	row, err := service.admitChatInput(t.Context(), agent, chatInputRow(t, gatewaydb.ChatInputOriginWorkflowResult), true)
+	row, err := service.admitChatInput(
+		t.Context(),
+		agent,
+		chatInputRow(t, gatewaydb.ChatInputOriginWorkflowResult),
+		true,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -370,7 +387,10 @@ func TestWorkflowResultIsSynthetic(t *testing.T) {
 
 func chatInputRow(t *testing.T, origin gatewaydb.ChatInputOrigin) gatewaydb.ChatInput {
 	t.Helper()
-	content, err := json.Marshal(gatewayapi.ChatInputContent{Text: "Report ready", Attachments: []gatewayapi.ChatAttachment{}})
+	content, err := json.Marshal(gatewayapi.ChatInputContent{
+		Text:        "Report ready",
+		Attachments: []gatewayapi.ChatAttachment{},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}

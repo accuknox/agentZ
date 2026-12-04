@@ -222,7 +222,7 @@ func (installed *installation) serve(ctx context.Context) error {
 		if copilot && catalog {
 			// Copilot's service catalog has no hosted models or Fusion routing.
 			// Approved models use explicit BYOK providers with native protocols.
-			// This public metadata contains no grant or account information;
+			// This public metadata contains no grant or account information.
 			// Copilot may authenticate it with its separate GitHub credentials.
 			data := `{"data":[],"object":"list"}`
 			if r.URL.Path == "/v1/meta" {
@@ -396,10 +396,11 @@ func (installed *installation) serveControl(w http.ResponseWriter, r *http.Reque
 func (installed *installation) serveCatalog(w http.ResponseWriter, r *http.Request, api *gatewayapi.ClientWithResponses) {
 	requestCtx, requestCancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer requestCancel()
-	catalog, err := api.GetDelegatedCatalogWithResponse(requestCtx, func(_ context.Context, outgoing *http.Request) error {
+	authorize := func(_ context.Context, outgoing *http.Request) error {
 		outgoing.Header.Set("Authorization", r.Header.Get("Authorization"))
 		return nil
-	})
+	}
+	catalog, err := api.GetDelegatedCatalogWithResponse(requestCtx, authorize)
 	if err != nil {
 		http.Error(w, "AgentZ catalog is unavailable.", http.StatusBadGateway)
 		return
@@ -433,13 +434,15 @@ func (installed *installation) serveCatalog(w http.ResponseWriter, r *http.Reque
 		ModelPicker:          modelPicker{Options: []modelOption{}, ReplaceBuiltInOptions: true},
 	}
 	list := modelList{Data: []modelListItem{}}
+	messages := func(item gatewayapi.DelegationAPICompatibility) bool {
+		supported := item.Support != gatewayapi.DelegationAPICompatibilitySupportUnsupported
+		return item.Api == gatewayapi.Messages && supported
+	}
 	for _, model := range catalog.JSON200.Models {
 		if model.ApiCompatibility == nil {
 			continue
 		}
-		supported := slices.ContainsFunc(*model.ApiCompatibility, func(item gatewayapi.DelegationAPICompatibility) bool {
-			return item.Api == gatewayapi.Messages && item.Support != gatewayapi.DelegationAPICompatibilitySupportUnsupported
-		})
+		supported := slices.ContainsFunc(*model.ApiCompatibility, messages)
 		if !supported {
 			continue
 		}
@@ -490,13 +493,20 @@ func (installed *installation) serveCatalog(w http.ResponseWriter, r *http.Reque
 		}
 		w.WriteHeader(http.StatusNotFound)
 		json.NewEncoder(w).Encode(relayError{
-			Type:  "error",
-			Error: relayErrorDetail{Type: "not_found_error", Message: "The requested model is unavailable."},
+			Type: "error",
+			Error: relayErrorDetail{
+				Type:    "not_found_error",
+				Message: "The requested model is unavailable.",
+			},
 		})
 		return
 	}
 	if len(settings.AvailableModels) == 0 {
-		http.Error(w, "No approved model supports Messages. Reconnect and select a supported model.", http.StatusForbidden)
+		http.Error(
+			w,
+			"No approved model supports Messages. Reconnect and select a supported model.",
+			http.StatusForbidden,
+		)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -555,7 +565,11 @@ func (installed *installation) forwardOAuth(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		if err != nil {
-			http.Error(w, "AgentZ could not renew your authorization. Try again shortly.", http.StatusServiceUnavailable)
+			http.Error(
+				w,
+				"AgentZ could not renew your authorization. Try again shortly.",
+				http.StatusServiceUnavailable,
+			)
 			return
 		}
 		installed.writeClaudeSession(w, refresh)

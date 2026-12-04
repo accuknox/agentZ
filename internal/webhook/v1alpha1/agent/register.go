@@ -22,15 +22,10 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// WebhookConfig configures Agent defaulting behavior.
-type WebhookConfig struct {
-	AgentDefaultImage string
-}
-
 // RegisterWithManager registers the Agent webhook with the manager.
-func RegisterWithManager(mgr ctrl.Manager, cfg WebhookConfig) error {
+func RegisterWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &agentzv1alpha1.Agent{}).
 		WithValidator(NewValidator(mgr.GetAPIReader())).
-		WithDefaulter(NewDefaulter(mgr.GetAPIReader(), cfg)).
+		WithDefaulter(NewDefaulter(mgr.GetAPIReader())).
 		Complete()
 }

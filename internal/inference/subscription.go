@@ -172,7 +172,7 @@ func ResolveSubscription(ctx context.Context, client *http.Client, kv *baoapi.KV
 	}
 	if record.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
 		if record.RefreshAfter.After(time.Now()) {
-			return SubscriptionRecord{}, true, errors.New("subscription refresh is in progress or cooling down; retry shortly")
+			return SubscriptionRecord{}, true, errors.New("subscription refresh is in progress or cooling down, retry shortly")
 		}
 		// Keep an ambiguous exchange from immediately replaying a token that
 		// Anthropic may already have consumed. Success clears this cooldown.

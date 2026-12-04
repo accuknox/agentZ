@@ -43,10 +43,6 @@ const (
 	WorkspaceReasonTenantUnavailable = "TenantUnavailable"
 	// WorkspaceReasonNamespaceConflict indicates the stable namespace belongs to another owner.
 	WorkspaceReasonNamespaceConflict = "NamespaceConflict"
-	// WorkspaceReasonStoragePending indicates shared package storage is not ready.
-	WorkspaceReasonStoragePending = "StoragePending"
-	// WorkspaceReasonStorageInvalid indicates shared package storage cannot be safely adopted.
-	WorkspaceReasonStorageInvalid = "StorageInvalid"
 	// WorkspaceReasonNetworkPolicyPending indicates Cilium has not accepted the policy yet.
 	WorkspaceReasonNetworkPolicyPending = "NetworkPolicyPending"
 	// WorkspaceReasonNetworkPolicyInvalid indicates Cilium rejected the isolation policy.
@@ -64,8 +60,11 @@ const (
 	WorkspaceIDAnnotation = "agentz.accuknox.com/workspace-id"
 	// WorkspaceIsolationPolicyName is the baseline Cilium policy for a Workspace.
 	WorkspaceIsolationPolicyName = "workspace-isolation"
-	// WorkspacePackagePolicyName is the restricted package-job Cilium policy.
-	WorkspacePackagePolicyName = "workspace-package-jobs"
+	// WorkspaceSkillsPolicyName is the restricted skills-Job Cilium policy.
+	WorkspaceSkillsPolicyName = "workspace-skills-jobs"
+	// WorkspaceRegistryPullSecretName is the Workspace's copy of the
+	// environment registry pull Secret.
+	WorkspaceRegistryPullSecretName = "agentz-registry-pull"
 )
 
 // WorkspaceState summarizes the Workspace infrastructure lifecycle.

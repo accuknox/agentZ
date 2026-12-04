@@ -1923,7 +1923,7 @@ export const updateChatSessionPreferenceMutation = (
 /**
  * List Organisation event trail events.
  *
- * Lists rolling event trail history in the selected scope. An active Superadmin may read Organisation-wide or Workspace events; an active Workspace Admin may read only the Workspace bound into the bearer.
+ * Lists rolling event trail history in the selected scope. An active Superadmin may read Organisation-wide or Workspace events. An active Workspace Admin may read only the Workspace bound into the bearer.
  *
  */
 export const listEventTrailEventsMutation = (
@@ -1956,7 +1956,7 @@ export const getEventTrailEventQueryKey = (options: Options<GetEventTrailEventDa
 /**
  * Get an Organisation event trail event.
  *
- * Returns one event from the selected scope's rolling event trail history. Workspace Admins are restricted to the Workspace bound into the bearer; Superadmins may read Organisation-wide events.
+ * Returns one event from the selected scope's rolling event trail history. Workspace Admins are restricted to the Workspace bound into the bearer. Superadmins may read Organisation-wide events.
  *
  */
 export const getEventTrailEventOptions = (options: Options<GetEventTrailEventData>) =>
@@ -2818,7 +2818,7 @@ export const listAgentSharesOptions = (options: Options<ListAgentSharesData>) =>
 /**
  * Create or replace an Agent Share.
  *
- * Creates or replaces one User or Team Agent Share. UseShared permits Agent sessions, files, and workflows; it does not permit Agent modification, deletion, sharing, ownership, or secret access.
+ * Creates or replaces one User or Team Agent Share. UseShared permits Agent sessions, files, and workflows. It does not permit Agent modification, deletion, sharing, ownership, or secret access.
  *
  */
 export const upsertAgentShareMutation = (
@@ -4476,7 +4476,7 @@ export const listWorkspaceWorkflowsQueryKey = (options?: Options<ListWorkspaceWo
 /**
  * List workflows across the workspace.
  *
- * Lists saved workflow metadata for every agent the caller can use in the workspace, or only the named agent, each with its newest run and next scheduled run.
+ * Lists saved workflow metadata for every agent the caller can use in the workspace, or only for the named agent. Each workflow includes its newest run and next scheduled run.
  *
  */
 export const listWorkspaceWorkflowsOptions = (options?: Options<ListWorkspaceWorkflowsData>) =>
@@ -4559,7 +4559,7 @@ export const listWorkflowSummariesOptions = (options: Options<ListWorkflowSummar
 /**
  * Create or replace a complete workflow definition.
  *
- * Creates a normalized workflow DAG for a single agent. The workflow definition is stored as metadata, nodes, and edges, and later retrieval can derive a markdown execution playbook from the structured graph.
+ * Creates a normalized workflow DAG for a single agent. The workflow definition is stored as metadata, nodes, and edges. Later retrieval can derive a markdown execution playbook from the structured graph.
  *
  */
 export const createWorkflowMutation = (
@@ -4853,7 +4853,7 @@ export const listWorkflowWebhookTriggersQueryKey = (
 /**
  * List webhook trigger rows for an agent.
  *
- * Lists the distinct API key and workflow pairs that have produced at least a webhook-triggered WorkflowRun for the addressed agent.
+ * Lists the distinct API key and workflow pairs that have produced at least one webhook-triggered WorkflowRun for the addressed agent.
  *
  */
 export const listWorkflowWebhookTriggersOptions = (
@@ -5140,7 +5140,7 @@ export const getWorkflowRunDefinitionQueryKey = (options: Options<GetWorkflowRun
 /**
  * Get the workflow a run executes.
  *
- * Returns the workflow frozen into the run, such as an evaluation's candidate, else the saved workflow the run reads.
+ * Returns the workflow frozen into the run, such as an evaluation's candidate. Otherwise returns the saved workflow the run reads.
  *
  */
 export const getWorkflowRunDefinitionOptions = (options: Options<GetWorkflowRunDefinitionData>) =>
@@ -5222,7 +5222,7 @@ export const deliverWorkflowSessionMutation = (
 /**
  * Set a WorkflowRun terminal status.
  *
- * Marks a running WorkflowRun as succeeded or failed. Repeating the status a finished run already has succeeds; any other change to a finished run conflicts.
+ * Marks a running WorkflowRun as succeeded or failed. Repeating the status a finished run already has succeeds. Any other change to a finished run conflicts.
  *
  */
 export const patchWorkflowRunStatusMutation = (
@@ -5282,7 +5282,7 @@ export const patchWorkflowRunNodeStatusMutation = (
 /**
  * Submit a batch of WorkflowRun steps.
  *
- * Validates one batch of steps, compiles it into an Argo Workflow owned by the WorkflowRun, and returns the step ids without waiting for them. Resubmitting the same batch_key with the same steps returns the same ids; different steps under a used batch_key conflict. A step with retry_of redoes an earlier step of the run as a new step. A sub-agent step's model must be one of the sandbox's models. Steps that could never fit the Organisation's whole quota conflict with exceeds_quota, and an Organisation without quota conflicts with no_quota. Only the run's own Agent may call it.
+ * Validates one batch of steps, compiles it into an Argo Workflow owned by the WorkflowRun, and returns the step ids without waiting for them. Resubmitting the same batch_key with the same steps returns the same ids. Different steps under a used batch_key conflict. A step with retry_of redoes an earlier step of the run as a new step. A sub-agent step's model must be one of the sandbox's models. Steps that could never fit the Organisation's whole quota conflict with exceeds_quota, and an Organisation without quota conflicts with no_quota. Only the run's own Agent may call it.
  *
  */
 export const submitStepsMutation = (
@@ -5366,7 +5366,7 @@ export const getStepsOptions = (options: Options<GetStepsData>) =>
 /**
  * Receive finished WorkflowRun steps.
  *
- * Returns the current status of the listed steps and records each finished one as delivered to the caller, so the run never also notifies it. Finished steps whose result is already claimed by a notification are listed in notified. Only the run's own Agent may call it.
+ * Returns the current status of the listed steps. Each finished step is recorded as delivered to the caller, so the run never also notifies it. Finished steps whose result is already claimed by a notification are listed in notified. Only the run's own Agent may call it.
  *
  */
 export const receiveStepsMutation = (
@@ -5392,7 +5392,7 @@ export const receiveStepsMutation = (
 /**
  * Mint a download URL for a WorkflowRun file.
  *
- * Returns a presigned URL, valid for minutes, for an uploaded file, a declared step output or a step's archived log in this run. The bytes move directly between the caller and object storage. Only the run's own Agent may call it.
+ * Returns a presigned URL for an uploaded file, a declared step output or a step's archived log in this run. The URL is valid for minutes. The bytes move directly between the caller and object storage. Only the run's own Agent may call it.
  *
  */
 export const createArtifactDownloadMutation = (
@@ -5422,7 +5422,7 @@ export const createArtifactDownloadMutation = (
 /**
  * Mint an upload URL for a WorkflowRun file.
  *
- * Returns a presigned URL, valid for minutes, that stores one file of at most 5 GiB under the run's uploads, replacing any upload with the same name. Steps read uploads through inputs. Only the run's own Agent may call it.
+ * Returns a presigned URL that stores one file of at most 5 GiB under the run's uploads. The URL is valid for minutes. The file replaces any upload with the same name. Steps read uploads through inputs. Only the run's own Agent may call it.
  *
  */
 export const createArtifactUploadMutation = (
@@ -5452,7 +5452,7 @@ export const createArtifactUploadMutation = (
 /**
  * Mint a browser download URL for a WorkflowRun file.
  *
- * Returns a presigned URL, valid for minutes, that downloads a stored file of this run as an attachment, straight from the object storage endpoint browsers use. 404 when the file was never stored, for example a log of a step that never ran. People who may use the Agent can call it.
+ * Returns a presigned URL that downloads a stored file of this run as an attachment, straight from the object storage endpoint browsers use. The URL is valid for minutes. Returns 404 when the file was never stored, for example a log of a step that never ran. People who may use the Agent can call it.
  *
  */
 export const createRunFileDownloadMutation = (

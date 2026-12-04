@@ -18,28 +18,45 @@ package sandbox
 
 import (
 	"context"
+	"crypto/sha256"
+	"encoding/hex"
 	"encoding/json"
+	"io"
+	"log"
+	"net/http/httptest"
 	"reflect"
 	"regexp"
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	agentgatewayfake "github.com/agentgateway/agentgateway/controller/pkg/client/clientset/versioned/fake"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
+	"github.com/google/go-containerregistry/pkg/name"
+	"github.com/google/go-containerregistry/pkg/registry"
+	v1 "github.com/google/go-containerregistry/pkg/v1"
+	"github.com/google/go-containerregistry/pkg/v1/empty"
+	"github.com/google/go-containerregistry/pkg/v1/mutate"
+	"github.com/google/go-containerregistry/pkg/v1/random"
+	"github.com/google/go-containerregistry/pkg/v1/remote"
+	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
+	"github.com/accuknox/agentz/internal/environment"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/networkpolicy"
@@ -98,14 +115,10 @@ func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 			sandbox,
 			agt,
 		).
-		WithIndex(
-			&agentzv1alpha1.Agent{},
-			sandboxutil.AgentBySandboxIndex,
-			func(obj client.Object) []string {
-				agt := obj.(*agentzv1alpha1.Agent)
-				return []string{agt.Spec.SandboxRef.Name}
-			},
-		).
+		WithIndex(&agentzv1alpha1.Agent{}, sandboxutil.AgentBySandboxIndex, func(obj client.Object) []string {
+			agt := obj.(*agentzv1alpha1.Agent)
+			return []string{agt.Spec.SandboxRef.Name}
+		}).
 		Build()
 	r := &Reconciler{
 		Client:       k8sClient,
@@ -165,7 +178,10 @@ func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 	}
 	worker := networkpolicy.AgentPods(namespace, agentName, agentName+agentzv1alpha1.StepWorkerSuffix)
 	if !slices.ContainsFunc(policy.Spec.Ingress[0].FromEndpoints, selects(worker)) {
-		t.Fatalf("MCP CiliumNetworkPolicy sources = %v, want the Agent's sub-agent workers too", policy.Spec.Ingress[0].FromEndpoints)
+		t.Fatalf(
+			"MCP CiliumNetworkPolicy sources = %v, want the Agent's sub-agent workers too",
+			policy.Spec.Ingress[0].FromEndpoints,
+		)
 	}
 
 	tracePolicy, err := r.AgentGateway.AgentgatewayAgentgateway().
@@ -238,10 +254,7 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 				agentzv1alpha1.ResourceScopeOrganisation,
 				organizationID,
 			)
-			workspaceNamespace := agentzv1alpha1.ScopeNamespace(
-				agentzv1alpha1.ResourceScopeWorkspace,
-				workspaceID,
-			)
+			workspaceNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspaceID)
 
 			scheme := runtime.NewScheme()
 			adders := []func(*runtime.Scheme) error{
@@ -313,14 +326,10 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 			k8sClient := fake.NewClientBuilder().
 				WithScheme(scheme).
 				WithObjects(objects...).
-				WithIndex(
-					&agentzv1alpha1.Agent{},
-					sandboxutil.AgentBySandboxIndex,
-					func(obj client.Object) []string {
-						agt := obj.(*agentzv1alpha1.Agent)
-						return []string{agt.Spec.SandboxRef.Name}
-					},
-				).
+				WithIndex(&agentzv1alpha1.Agent{}, sandboxutil.AgentBySandboxIndex, func(obj client.Object) []string {
+					agt := obj.(*agentzv1alpha1.Agent)
+					return []string{agt.Spec.SandboxRef.Name}
+				}).
 				Build()
 			r := &Reconciler{
 				Client:       k8sClient,
@@ -344,14 +353,17 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 				t.Fatalf("get inference CiliumNetworkPolicy: %v", err)
 			}
 			worker := networkpolicy.AgentPods(workspaceNamespace, "helper", "helper-worker")
-			if len(policy.Spec.Ingress) != 1 || !slices.ContainsFunc(policy.Spec.Ingress[0].FromEndpoints, selects(worker)) {
-				t.Fatalf("inference CiliumNetworkPolicy ingress = %v, want the Agent's sub-agent workers admitted", policy.Spec.Ingress)
+			admitted := len(policy.Spec.Ingress) == 1
+			if admitted {
+				admitted = slices.ContainsFunc(policy.Spec.Ingress[0].FromEndpoints, selects(worker))
 			}
-			want := networkpolicy.ServiceEgress(
-				organizationNamespace,
-				mcp.ExtAuthServiceName,
-				mcp.ExtAuthPort,
-			)[0]
+			if !admitted {
+				t.Fatalf(
+					"inference CiliumNetworkPolicy ingress = %v, want the Agent's sub-agent workers admitted",
+					policy.Spec.Ingress,
+				)
+			}
+			want := networkpolicy.ServiceEgress(organizationNamespace, mcp.ExtAuthServiceName, mcp.ExtAuthPort)[0]
 			var hasExtAuth bool
 			for _, rule := range policy.Spec.Egress {
 				if !reflect.DeepEqual(rule.ToServices, want.ToServices) {
@@ -360,11 +372,7 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 				hasExtAuth = true
 			}
 			if hasExtAuth != tt.wantExtAuth {
-				t.Fatalf(
-					"inference CiliumNetworkPolicy extAuth egress = %t, want %t",
-					hasExtAuth,
-					tt.wantExtAuth,
-				)
+				t.Fatalf("inference CiliumNetworkPolicy extAuth egress = %t, want %t", hasExtAuth, tt.wantExtAuth)
 			}
 		})
 	}
@@ -378,14 +386,8 @@ func TestReconcileDeletionFindsOrganisationSandboxAgentAcrossWorkspaces(t *testi
 		workspaceID    = "workspace-id"
 		sandboxName    = "shared-sandbox"
 	)
-	organizationNamespace := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		organizationID,
-	)
-	workspaceNamespace := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeWorkspace,
-		workspaceID,
-	)
+	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, organizationID)
+	workspaceNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspaceID)
 
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
@@ -455,14 +457,10 @@ func TestReconcileDeletionFindsOrganisationSandboxAgentAcrossWorkspaces(t *testi
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithObjects(objects...).
-		WithIndex(
-			&agentzv1alpha1.Agent{},
-			sandboxutil.AgentBySandboxIndex,
-			func(obj client.Object) []string {
-				agt := obj.(*agentzv1alpha1.Agent)
-				return []string{agt.Spec.SandboxRef.Name}
-			},
-		).
+		WithIndex(&agentzv1alpha1.Agent{}, sandboxutil.AgentBySandboxIndex, func(obj client.Object) []string {
+			agt := obj.(*agentzv1alpha1.Agent)
+			return []string{agt.Spec.SandboxRef.Name}
+		}).
 		Build()
 	r := &Reconciler{Client: k8sClient, Scheme: scheme}
 	referencing, err := r.referencingAgents(context.Background(), sandbox)
@@ -470,29 +468,18 @@ func TestReconcileDeletionFindsOrganisationSandboxAgentAcrossWorkspaces(t *testi
 		t.Fatalf("referencingAgents() error = %v", err)
 	}
 	if len(referencing) != 1 || referencing[0].Namespace != workspaceNamespace {
-		t.Fatalf(
-			"referencingAgents() = %#v, want the Organisation Agent in %q",
-			referencing,
-			workspaceNamespace,
-		)
+		t.Fatalf("referencingAgents() = %#v, want the Organisation Agent in %q", referencing, workspaceNamespace)
 	}
 
-	_, err = r.Reconcile(
-		context.Background(),
-		ctrl.Request{
-			NamespacedName: client.ObjectKeyFromObject(sandbox),
-		},
-	)
+	_, err = r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: client.ObjectKeyFromObject(sandbox),
+	})
 	if err == nil || !strings.Contains(err.Error(), `agent "organisation-agent"`) {
 		t.Fatalf("Reconcile() error = %v, want Organisation Sandbox reference", err)
 	}
 
 	current := &agentzv1alpha1.Sandbox{}
-	err = k8sClient.Get(
-		context.Background(),
-		client.ObjectKeyFromObject(sandbox),
-		current,
-	)
+	err = k8sClient.Get(context.Background(), client.ObjectKeyFromObject(sandbox), current)
 	if err != nil {
 		t.Fatalf("Get(Sandbox) error = %v", err)
 	}
@@ -507,5 +494,451 @@ func selects(want ciliumapi.EndpointSelector) func(ciliumapi.EndpointSelector) b
 	return func(got ciliumapi.EndpointSelector) bool {
 		gotJSON, _ := json.Marshal(got)
 		return string(gotJSON) == string(wantJSON)
+	}
+}
+
+const (
+	environmentNamespace = "agentz-system"
+	builderImage         = "builder:test"
+)
+
+// environmentTest reconciles Sandboxes against a fake cluster with Ready amd64
+// and arm64 nodes, a NotReady s390x node and an in-memory registry.
+type environmentTest struct {
+	t      *testing.T
+	client client.Client
+	r      *Reconciler
+	repo   name.Repository
+}
+
+func newEnvironmentTest(t *testing.T) *environmentTest {
+	t.Helper()
+	server := httptest.NewServer(registry.New(registry.Logger(log.New(io.Discard, "", 0))))
+	t.Cleanup(server.Close)
+	repo, err := name.NewRepository(strings.TrimPrefix(server.URL, "http://")+"/agentz/environments", name.Insecure)
+	if err != nil {
+		t.Fatalf("NewRepository() error = %v", err)
+	}
+
+	scheme := runtime.NewScheme()
+	adders := []func(*runtime.Scheme) error{
+		corev1.AddToScheme,
+		batchv1.AddToScheme,
+		discoveryv1.AddToScheme,
+		ciliumv2.AddToScheme,
+		gwv1.Install,
+		agentgatewayv1alpha1.Install,
+		agentzv1alpha1.AddToScheme,
+	}
+	for _, add := range adders {
+		if err := add(scheme); err != nil {
+			t.Fatalf("add scheme: %v", err)
+		}
+	}
+	ready := map[string]corev1.ConditionStatus{
+		"amd64": corev1.ConditionTrue,
+		"arm64": corev1.ConditionTrue,
+		"s390x": corev1.ConditionFalse,
+	}
+	objects := make([]client.Object, 0, len(ready))
+	for arch, status := range ready {
+		objects = append(objects, &corev1.Node{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   "node-" + arch,
+				Labels: map[string]string{corev1.LabelArchStable: arch},
+			},
+			Status: corev1.NodeStatus{
+				Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: status}},
+			},
+		})
+	}
+	// The API server stamps creation times, which order queued builds.
+	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	k8sClient := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(objects...).
+		WithStatusSubresource(&agentzv1alpha1.Sandbox{}, &batchv1.Job{}).
+		WithIndex(&agentzv1alpha1.Agent{}, sandboxutil.AgentBySandboxIndex, func(obj client.Object) []string {
+			return []string{obj.(*agentzv1alpha1.Agent).Spec.SandboxRef.Name}
+		}).
+		WithInterceptorFuncs(interceptor.Funcs{
+			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
+				created = created.Add(time.Second)
+				obj.SetCreationTimestamp(metav1.NewTime(created))
+				return c.Create(ctx, obj, opts...)
+			},
+		}).
+		Build()
+	environments, err := environment.New(context.Background(), k8sClient, k8sClient, environment.Config{
+		Namespace:             environmentNamespace,
+		Repository:            repo.String(),
+		Insecure:              true,
+		BuilderImage:          builderImage,
+		BuilderServiceAccount: "builder",
+		NixCacheEndpoint:      "https://cache.nixos.org",
+		DefaultPackages:       DefaultPackages,
+	})
+	if err != nil {
+		t.Fatalf("environment.New() error = %v", err)
+	}
+	return &environmentTest{
+		t:      t,
+		client: k8sClient,
+		repo:   repo,
+		r: &Reconciler{
+			Client:       k8sClient,
+			Scheme:       scheme,
+			AgentGateway: agentgatewayfake.NewSimpleClientset(),
+			Environments: environments,
+		},
+	}
+}
+
+// sandbox creates and reconciles an Organisation Sandbox with packages.
+func (e *environmentTest) sandbox(namespace string, packages ...string) *agentzv1alpha1.Sandbox {
+	e.t.Helper()
+	tenant := []client.Object{
+		&corev1.Namespace{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:   namespace,
+				Labels: map[string]string{agentzv1alpha1.TenantNameLabel: namespace},
+			},
+		},
+		&agentzv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: namespace}},
+	}
+	for _, obj := range tenant {
+		if err := e.client.Create(context.Background(), obj); err != nil {
+			e.t.Fatalf("create %T: %v", obj, err)
+		}
+	}
+	sandbox := &agentzv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: namespace},
+		Spec:       agentzv1alpha1.SandboxSpec{Packages: packages},
+	}
+	if err := e.client.Create(context.Background(), sandbox); err != nil {
+		e.t.Fatalf("create Sandbox: %v", err)
+	}
+	return e.reconcile(sandbox)
+}
+
+func (e *environmentTest) reconcile(sandbox *agentzv1alpha1.Sandbox) *agentzv1alpha1.Sandbox {
+	e.t.Helper()
+	ctx := context.Background()
+	_, err := e.r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(sandbox)})
+	if err != nil {
+		e.t.Fatalf("Reconcile() error = %v", err)
+	}
+	current := &agentzv1alpha1.Sandbox{}
+	if err := e.client.Get(ctx, client.ObjectKeyFromObject(sandbox), current); err != nil {
+		e.t.Fatalf("get Sandbox: %v", err)
+	}
+	return current
+}
+
+func (e *environmentTest) jobs() []batchv1.Job {
+	e.t.Helper()
+	jobs := &batchv1.JobList{}
+	err := e.client.List(context.Background(), jobs, client.InNamespace(environmentNamespace))
+	if err != nil {
+		e.t.Fatalf("list Jobs: %v", err)
+	}
+	return jobs.Items
+}
+
+func (e *environmentTest) job(name string) *batchv1.Job {
+	e.t.Helper()
+	job := &batchv1.Job{}
+	err := e.client.Get(context.Background(), client.ObjectKey{Namespace: environmentNamespace, Name: name}, job)
+	if err != nil {
+		e.t.Fatalf("get Job %s: %v", name, err)
+	}
+	return job
+}
+
+// finish completes the build Job, pushing its image first when it succeeds.
+func (e *environmentTest) finish(name string, condition batchv1.JobConditionType) {
+	e.t.Helper()
+	if condition == batchv1.JobComplete {
+		image, err := random.Image(64, 1)
+		if err != nil {
+			e.t.Fatalf("random.Image() error = %v", err)
+		}
+		if err := remote.Write(e.repo.Tag(name), image); err != nil {
+			e.t.Fatalf("push %s: %v", name, err)
+		}
+	}
+	job := e.job(name)
+	job.Status.Conditions = append(job.Status.Conditions, batchv1.JobCondition{
+		Type:   condition,
+		Status: corev1.ConditionTrue,
+	})
+	if err := e.client.Status().Update(context.Background(), job); err != nil {
+		e.t.Fatalf("update Job %s status: %v", name, err)
+	}
+}
+
+// running lists the started, unfinished build Jobs.
+func running(jobs []batchv1.Job) []string {
+	var names []string
+	for _, job := range jobs {
+		if !*job.Spec.Suspend && len(job.Status.Conditions) == 0 {
+			names = append(names, job.Name)
+		}
+	}
+	return names
+}
+
+// TestEnvironmentReadyFromExistingTag uses a published environment without a build.
+func TestEnvironmentReadyFromExistingTag(t *testing.T) {
+	t.Parallel()
+	e := newEnvironmentTest(t)
+
+	packages := DefaultPackagesForWebhook([]string{"ripgrep"})
+	sum := sha256.Sum256([]byte(strings.Join(append([]string{builderImage}, packages...), "\n")))
+	hash := hex.EncodeToString(sum[:])[:32]
+	index := mutate.AppendManifests(empty.Index)
+	for _, arch := range []string{"amd64", "arm64"} {
+		image, err := random.Image(64, 1)
+		if err != nil {
+			t.Fatalf("random.Image() error = %v", err)
+		}
+		index = mutate.AppendManifests(index, mutate.IndexAddendum{
+			Add:        image,
+			Descriptor: v1.Descriptor{Platform: &v1.Platform{OS: "linux", Architecture: arch}},
+		})
+	}
+	if err := remote.WriteIndex(e.repo.Tag("env-"+hash), index); err != nil {
+		t.Fatalf("push index: %v", err)
+	}
+	digest, err := index.Digest()
+	if err != nil {
+		t.Fatalf("index digest: %v", err)
+	}
+
+	sandbox := e.sandbox("tenant", "ripgrep")
+
+	if sandbox.Status.Environment.Hash != hash {
+		t.Fatalf("environment hash = %q, want %q", sandbox.Status.Environment.Hash, hash)
+	}
+	if want := e.repo.Digest(digest.String()).String(); sandbox.Status.Environment.Image != want {
+		t.Fatalf("environment image = %q, want %q", sandbox.Status.Environment.Image, want)
+	}
+	ready := apimeta.FindStatusCondition(sandbox.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
+	if ready == nil || ready.Status != metav1.ConditionTrue {
+		t.Fatalf("EnvironmentReady = %v, want True", ready)
+	}
+	if jobs := e.jobs(); len(jobs) != 0 {
+		t.Fatalf("build Jobs = %d, want none", len(jobs))
+	}
+}
+
+// TestEnvironmentBuildsPerArchitecture builds once per Ready node
+// architecture and publishes the multi-arch index when every build succeeds.
+func TestEnvironmentBuildsPerArchitecture(t *testing.T) {
+	t.Parallel()
+	e := newEnvironmentTest(t)
+
+	sandbox := e.sandbox("tenant", "ripgrep")
+
+	hash := sandbox.Status.Environment.Hash
+	if len(hash) != 32 {
+		t.Fatalf("environment hash = %q, want 32 hex characters", hash)
+	}
+	ready := apimeta.FindStatusCondition(sandbox.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
+	pending := ready != nil && ready.Status == metav1.ConditionFalse
+	if !pending || ready.Reason != agentzv1alpha1.SandboxReasonEnvironmentBuilding {
+		t.Fatalf("EnvironmentReady = %v, want False/Building", ready)
+	}
+	jobs := e.jobs()
+	if len(jobs) != 2 {
+		t.Fatalf("build Jobs = %d, want one per Ready architecture", len(jobs))
+	}
+	for _, arch := range []string{"amd64", "arm64"} {
+		job := e.job("env-" + hash + "-" + arch)
+		if got := job.Spec.Template.Spec.NodeSelector[corev1.LabelArchStable]; got != arch {
+			t.Errorf("%s nodeSelector arch = %q, want %q", job.Name, got, arch)
+		}
+		if *job.Spec.Suspend {
+			t.Errorf("%s is queued, want running", job.Name)
+		}
+	}
+
+	e.finish("env-"+hash+"-amd64", batchv1.JobComplete)
+	sandbox = e.reconcile(sandbox)
+	if sandbox.Status.Environment.Image != "" {
+		t.Fatalf("environment image = %q before every architecture is built", sandbox.Status.Environment.Image)
+	}
+
+	e.finish("env-"+hash+"-arm64", batchv1.JobComplete)
+	sandbox = e.reconcile(sandbox)
+
+	index, err := remote.Index(e.repo.Tag("env-" + hash))
+	if err != nil {
+		t.Fatalf("get index: %v", err)
+	}
+	manifest, err := index.IndexManifest()
+	if err != nil {
+		t.Fatalf("read index: %v", err)
+	}
+	platforms := make([]string, 0, len(manifest.Manifests))
+	for _, desc := range manifest.Manifests {
+		platforms = append(platforms, desc.Platform.String())
+	}
+	if want := []string{"linux/amd64", "linux/arm64"}; !slices.Equal(platforms, want) {
+		t.Fatalf("index platforms = %v, want %v", platforms, want)
+	}
+	digest, err := index.Digest()
+	if err != nil {
+		t.Fatalf("index digest: %v", err)
+	}
+	if want := e.repo.Digest(digest.String()).String(); sandbox.Status.Environment.Image != want {
+		t.Fatalf("environment image = %q, want %q", sandbox.Status.Environment.Image, want)
+	}
+	ready = apimeta.FindStatusCondition(sandbox.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
+	if ready == nil || ready.Status != metav1.ConditionTrue {
+		t.Fatalf("EnvironmentReady = %v, want True", ready)
+	}
+}
+
+// TestEnvironmentBuildsNewArchitecture builds a ready environment for an
+// architecture whose first node becomes Ready and republishes the index.
+func TestEnvironmentBuildsNewArchitecture(t *testing.T) {
+	t.Parallel()
+	e := newEnvironmentTest(t)
+
+	sandbox := e.sandbox("tenant", "ripgrep")
+	hash := sandbox.Status.Environment.Hash
+	e.finish("env-"+hash+"-amd64", batchv1.JobComplete)
+	e.finish("env-"+hash+"-arm64", batchv1.JobComplete)
+	sandbox = e.reconcile(sandbox)
+	before := sandbox.Status.Environment.Image
+	if before == "" {
+		t.Fatal("environment image is empty after every architecture is built")
+	}
+
+	node := &corev1.Node{}
+	err := e.client.Get(context.Background(), client.ObjectKey{Name: "node-s390x"}, node)
+	if err != nil {
+		t.Fatalf("get Node: %v", err)
+	}
+	node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
+	if err := e.client.Status().Update(context.Background(), node); err != nil {
+		t.Fatalf("update Node status: %v", err)
+	}
+
+	sandbox = e.reconcile(sandbox)
+	if *e.job("env-" + hash + "-s390x").Spec.Suspend {
+		t.Fatal("s390x build is queued, want running")
+	}
+	if sandbox.Status.Environment.Image != "" {
+		t.Fatalf("environment image = %q while the s390x build runs", sandbox.Status.Environment.Image)
+	}
+
+	e.finish("env-"+hash+"-s390x", batchv1.JobComplete)
+	sandbox = e.reconcile(sandbox)
+	index, err := remote.Index(e.repo.Tag("env-" + hash))
+	if err != nil {
+		t.Fatalf("get index: %v", err)
+	}
+	manifest, err := index.IndexManifest()
+	if err != nil {
+		t.Fatalf("read index: %v", err)
+	}
+	if len(manifest.Manifests) != 3 {
+		t.Fatalf("index manifests = %d, want 3", len(manifest.Manifests))
+	}
+	if after := sandbox.Status.Environment.Image; after == "" || after == before {
+		t.Fatalf("environment image = %q, want a new index digest other than %q", after, before)
+	}
+}
+
+// TestEnvironmentSharedAcrossSandboxes builds identical package lists once,
+// whatever their order or tenant.
+func TestEnvironmentSharedAcrossSandboxes(t *testing.T) {
+	t.Parallel()
+	e := newEnvironmentTest(t)
+
+	first := e.sandbox("tenant-a", "ripgrep", "jq")
+	second := e.sandbox("tenant-b", "ripgrep")
+
+	if first.Status.Environment.Hash != second.Status.Environment.Hash {
+		t.Fatalf(
+			"environment hashes = %q and %q, want one",
+			first.Status.Environment.Hash, second.Status.Environment.Hash,
+		)
+	}
+	if jobs := e.jobs(); len(jobs) != 2 {
+		t.Fatalf("build Jobs = %d, want one per architecture", len(jobs))
+	}
+}
+
+// TestEnvironmentBuildsQueue runs at most two builds and starts queued builds
+// oldest first.
+func TestEnvironmentBuildsQueue(t *testing.T) {
+	t.Parallel()
+	e := newEnvironmentTest(t)
+
+	first := e.sandbox("tenant-a", "ripgrep")
+	second := e.sandbox("tenant-b", "fd")
+	e.sandbox("tenant-c", "bat")
+
+	if jobs := e.jobs(); len(jobs) != 6 {
+		t.Fatalf("build Jobs = %d, want 6", len(jobs))
+	}
+	firstHash := first.Status.Environment.Hash
+	want := []string{"env-" + firstHash + "-amd64", "env-" + firstHash + "-arm64"}
+	if got := running(e.jobs()); !slices.Equal(got, want) {
+		t.Fatalf("running builds = %v, want the oldest %v", got, want)
+	}
+
+	e.finish("env-"+firstHash+"-amd64", batchv1.JobFailed)
+	e.reconcile(first)
+	secondHash := second.Status.Environment.Hash
+	want = []string{"env-" + firstHash + "-arm64", "env-" + secondHash + "-amd64"}
+	if got := running(e.jobs()); !slices.Equal(got, want) {
+		t.Fatalf("running builds = %v, want %v", got, want)
+	}
+}
+
+// TestEnvironmentBuildFailure reports the build error from the termination
+// message of the build pod.
+func TestEnvironmentBuildFailure(t *testing.T) {
+	t.Parallel()
+	e := newEnvironmentTest(t)
+	const message = "attribute 'nosuchpackage' missing"
+
+	sandbox := e.sandbox("tenant", "nosuchpackage")
+	name := "env-" + sandbox.Status.Environment.Hash + "-arm64"
+	pod := &corev1.Pod{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      name + "-x",
+			Namespace: environmentNamespace,
+			Labels:    map[string]string{batchv1.JobNameLabel: name},
+		},
+		Status: corev1.PodStatus{
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name: "build",
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+					ExitCode: 1,
+					Message:  message + "\n",
+				}},
+			}},
+		},
+	}
+	if err := e.client.Create(context.Background(), pod); err != nil {
+		t.Fatalf("create build pod: %v", err)
+	}
+	e.finish(name, batchv1.JobFailed)
+
+	sandbox = e.reconcile(sandbox)
+
+	ready := apimeta.FindStatusCondition(sandbox.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
+	failed := ready != nil && ready.Status == metav1.ConditionFalse &&
+		ready.Reason == agentzv1alpha1.SandboxReasonEnvironmentBuildFailed
+	if !failed || ready.Message != message {
+		t.Fatalf("EnvironmentReady = %v, want False/BuildFailed with %q", ready, message)
+	}
+	if sandbox.Status.Environment.Image != "" {
+		t.Fatalf("environment image = %q, want none", sandbox.Status.Environment.Image)
 	}
 }

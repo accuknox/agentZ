@@ -1,6 +1,8 @@
 package gateway
 
 import (
+	"archive/tar"
+	"compress/gzip"
 	"context"
 	"errors"
 	"fmt"
@@ -36,7 +38,7 @@ import (
 const artifactURLTTL = 10 * time.Minute
 
 // stepArtifact mints the presigned URL a step pod's artifact plugin moves
-// one file with; the bytes never pass through the gateway. The caller must
+// one file with. The bytes never pass through the gateway. The caller must
 // be the exact pod its gateway-audience token was issued to, that pod must
 // run a step of a WorkflowRun batch, and the step must have declared the
 // file.
@@ -44,7 +46,9 @@ func (s *Service) stepArtifact(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	token, err := jwtrequest.BearerExtractor{}.ExtractToken(r)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token", err))
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token", err,
+		))
 		return
 	}
 	var req steps.ArtifactRequest
@@ -80,7 +84,9 @@ func (s *Service) stepArtifact(w http.ResponseWriter, r *http.Request) {
 // Workflow's WorkflowRun. The returned key lies in that run's prefix.
 func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.UserInfo, req steps.ArtifactRequest) (string, *apiutil.APIError) {
 	forbidden := func(reason string) *apiutil.APIError {
-		return apiutil.NewError(http.StatusForbidden, "forbidden", "this pod may not transfer this file", errors.New(reason))
+		return apiutil.NewError(
+			http.StatusForbidden, "forbidden", "this pod may not transfer this file", errors.New(reason),
+		)
 	}
 	podName := user.Extra["authentication.kubernetes.io/pod-name"]
 	podUID := user.Extra["authentication.kubernetes.io/pod-uid"]
@@ -93,7 +99,7 @@ func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.Use
 	}
 	ns := account.namespace
 
-	// Only a missing record denies; failing to read one is the gateway's fault.
+	// Only a missing record denies. Failing to read one is the gateway's fault.
 	unreadable := func(err error) *apiutil.APIError {
 		return apiutil.NewError(http.StatusInternalServerError, "internal_error", "unexpected server error", err)
 	}
@@ -136,8 +142,8 @@ func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.Use
 	return prefix + req.Key, nil
 }
 
-// owned reads into owner the controller of obj, if it is of kind gvk and
-// still has the UID obj references.
+// owned reads the controller of obj into owner. It reports true only if that
+// controller is of kind gvk and still has the UID that obj references.
 func (s *Service) owned(ctx context.Context, obj metav1.Object, gvk schema.GroupVersionKind, owner ctrlclient.Object) (bool, error) {
 	ref := metav1.GetControllerOf(obj)
 	if ref == nil || ref.APIVersion != gvk.GroupVersion().String() || ref.Kind != gvk.Kind {
@@ -190,7 +196,87 @@ func (s *Service) signArtifact(ctx context.Context, key string, put bool, size i
 	if err != nil {
 		return gatewayapi.ArtifactURL{}, fmt.Errorf("sign %s: %w", key, err)
 	}
-	return gatewayapi.ArtifactURL{Url: url, ExpiresAt: expires, Type: gatewayapi.StepOutputTypeFile}, nil
+	return gatewayapi.ArtifactURL{
+		Url:       url,
+		ExpiresAt: expires,
+		Type:      gatewayapi.StepOutputTypeFile,
+	}, nil
+}
+
+// stageSkills archives into the run's files each immutable skill version
+// that wf's sub-agents load, so that a step pod only ever reads its own
+// run's files. A version never changes, so one staged before is kept.
+func (s *Service) stageSkills(ctx context.Context, prefix string, wf *wfv1.Workflow) error {
+	seen := map[string]bool{}
+	for _, tmpl := range wf.Spec.Templates {
+		for _, art := range tmpl.Inputs.Artifacts {
+			version, ok := strings.CutPrefix(art.Plugin.Key, steps.SkillsDir)
+			if !ok || seen[version] {
+				continue
+			}
+			seen[version] = true
+			key := prefix + art.Plugin.Key
+			staged, err := s.files.Exists(ctx, key)
+			if err != nil {
+				return fmt.Errorf("stage %s: %w", key, err)
+			}
+			if staged {
+				continue
+			}
+			if err := s.archiveSkill(ctx, version+"/", key); err != nil {
+				return fmt.Errorf("stage %s: %w", key, err)
+			}
+		}
+	}
+	return nil
+}
+
+// archiveSkill writes the files under version to key as a gzipped tarball
+// of one directory, which Argo unpacks to the step's input path.
+func (s *Service) archiveSkill(ctx context.Context, version, key string) (err error) {
+	ctx, abort := context.WithCancel(ctx)
+	defer abort()
+	w, err := s.files.NewWriter(ctx, key, &blob.WriterOptions{ContentType: "application/gzip"})
+	if err != nil {
+		return err
+	}
+	defer func() {
+		// Aborting before closing discards a partial archive.
+		if err != nil {
+			abort()
+		}
+		err = errors.Join(err, w.Close())
+	}()
+	zw := gzip.NewWriter(w)
+	tw := tar.NewWriter(zw)
+	iter := s.files.List(&blob.ListOptions{Prefix: version})
+	for {
+		obj, err := iter.Next(ctx)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil {
+			return err
+		}
+		header := &tar.Header{
+			Name:    path.Join("skill", strings.TrimPrefix(obj.Key, version)),
+			Mode:    0o644,
+			Size:    obj.Size,
+			ModTime: obj.ModTime,
+		}
+		if err := tw.WriteHeader(header); err != nil {
+			return err
+		}
+		r, err := s.files.NewReader(ctx, obj.Key, nil)
+		if err != nil {
+			return err
+		}
+		_, err = io.Copy(tw, r)
+		if err := errors.Join(err, r.Close()); err != nil {
+			return err
+		}
+	}
+	return errors.Join(tw.Close(), zw.Close())
 }
 
 // CreateArtifactDownload handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/download.
@@ -271,14 +357,20 @@ func (s *Service) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, 
 		apiutil.WriteInternalError(w, r, fmt.Errorf("sign %s: %w", key, err))
 		return
 	}
-	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ArtifactURL{Url: url, ExpiresAt: time.Now().Add(artifactURLTTL), Type: file.Type})
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ArtifactURL{
+		Url:       url,
+		ExpiresAt: time.Now().Add(artifactURLTTL),
+		Type:      file.Type,
+	})
 }
 
 // locate resolves a reference to a file of run.
 func (s *Service) locate(ctx context.Context, run *agentzv1alpha1.WorkflowRun, ref gatewayapi.ArtifactRef) (steps.File, *apiutil.APIError) {
 	batches := &wfv1.WorkflowList{}
 	if err := s.steps.List(ctx, batches, steps.OfRun(run)...); err != nil {
-		return steps.File{}, apiutil.NewError(http.StatusInternalServerError, "internal_error", "unexpected server error", err)
+		return steps.File{}, apiutil.NewError(
+			http.StatusInternalServerError, "internal_error", "unexpected server error", err,
+		)
 	}
 	file, err := steps.Locate(ref, batches.Items)
 	if err != nil {

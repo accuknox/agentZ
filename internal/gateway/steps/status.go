@@ -38,7 +38,9 @@ const (
 func OfRun(run metav1.Object) []ctrlclient.ListOption {
 	return []ctrlclient.ListOption{
 		ctrlclient.InNamespace(run.GetNamespace()),
-		ctrlclient.MatchingLabels{agentzv1alpha1.WorkflowRunUIDLabel: string(run.GetUID())},
+		ctrlclient.MatchingLabels{
+			agentzv1alpha1.WorkflowRunUIDLabel: string(run.GetUID()),
+		},
 	}
 }
 
@@ -79,7 +81,10 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 		return cmp.Or(a.CreationTimestamp.Compare(b.CreationTimestamp.Time), strings.Compare(a.Name, b.Name))
 	})
 
-	out := gatewayapi.GetStepsResponse{Batches: []gatewayapi.RunBatch{}, Steps: []gatewayapi.RunStep{}}
+	out := gatewayapi.GetStepsResponse{
+		Batches: []gatewayapi.RunBatch{},
+		Steps:   []gatewayapi.RunStep{},
+	}
 	retriedBy := map[string][]string{}
 	for i := range wfs {
 		wf := &wfs[i]
@@ -113,7 +118,10 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 				CreatedAt:      wf.CreationTimestamp.Time,
 			}
 			if def.Kind == agentzv1alpha1.StepKindSubagent {
-				transcript := gatewayapi.StepOutput{Name: agentzv1alpha1.StepTranscriptOutput, Type: gatewayapi.StepOutputTypeFile}
+				transcript := gatewayapi.StepOutput{
+					Name: agentzv1alpha1.StepTranscriptOutput,
+					Type: gatewayapi.StepOutputTypeFile,
+				}
 				step.Outputs = append(step.Outputs, transcript)
 			}
 			if def.RetryOf != "" {
@@ -143,9 +151,9 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 	return out, nil
 }
 
-// canceling reports a step its batch's cancellation stops: Canceled once
-// confirmed, until then still in the status it had, so nothing waiting on
-// it sees it finish early.
+// canceling sets the status of a step that its batch's cancellation stops.
+// The step is Canceled once the cancellation is confirmed. Until then it keeps
+// the status it had, so nothing waiting on it sees it finish early.
 func canceling(step *gatewayapi.RunStep, confirmed bool) {
 	step.QueuePosition = nil
 	if confirmed {
@@ -165,7 +173,7 @@ func canceling(step *gatewayapi.RunStep, confirmed bool) {
 }
 
 // stoppedBy reports whether cancelling the batch at requested stopped the
-// step: it had neither succeeded nor already failed.
+// step, meaning it had neither succeeded nor already failed.
 func stoppedBy(step gatewayapi.RunStep, requested time.Time) bool {
 	switch step.Status {
 	case gatewayapi.StepStatusSucceeded:
@@ -245,9 +253,9 @@ func observe(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod, p
 func failure(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod) string {
 	exited := func(code int) string {
 		if step.Kind == agentzv1alpha1.StepKindSubagent {
-			return fmt.Sprintf("Exited with code %d; see its transcript", code)
+			return fmt.Sprintf("Exited with code %d. See its transcript", code)
 		}
-		return fmt.Sprintf("Exited with code %d; see its log", code)
+		return fmt.Sprintf("Exited with code %d. See its log", code)
 	}
 	if pod == nil {
 		switch {
@@ -260,7 +268,7 @@ func failure(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod) s
 	}
 	main, wait := containerState(pod, mainContainer), containerState(pod, waitContainer)
 	// Only a command that ran for its whole timeout can have been stopped
-	// for it; a command may exit with any code by itself.
+	// for it. A command may exit with any code by itself.
 	timeout := time.Duration(step.TimeoutSeconds) * time.Second
 	if ran := main.Terminated; ran != nil && ran.FinishedAt.Sub(ran.StartedAt.Time) >= timeout {
 		timedOut := "Timed out after " + clock(step.TimeoutSeconds)
@@ -269,7 +277,7 @@ func failure(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod) s
 			return timedOut
 		case 128 + int32(syscall.SIGKILL):
 			grace := clock(agentzv1alpha1.StepStopGraceSeconds)
-			return fmt.Sprintf("%s; it ignored the stop signal and was killed %s later", timedOut, grace)
+			return fmt.Sprintf("%s. It ignored the stop signal and was killed %s later", timedOut, grace)
 		}
 	}
 	switch pod.Status.Reason {
@@ -306,7 +314,8 @@ func failure(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod) s
 		return exited(int(main.Terminated.ExitCode))
 	}
 	for _, output := range step.Outputs {
-		if wait.Terminated != nil && strings.Contains(wait.Terminated.Message, agentzv1alpha1.StepOutputsDir+"/"+output.Name+" ") {
+		missing := agentzv1alpha1.StepOutputsDir + "/" + output.Name + " "
+		if wait.Terminated != nil && strings.Contains(wait.Terminated.Message, missing) {
 			return "Did not write its declared output " + output.Name
 		}
 	}
@@ -347,7 +356,9 @@ func queued(step *gatewayapi.RunStep, pod *corev1.Pod, position map[types.UID]in
 
 // Finished reports whether a step reached a status it never leaves.
 func Finished(status gatewayapi.StepStatus) bool {
-	return status == gatewayapi.StepStatusSucceeded || status == gatewayapi.StepStatusFailed || status == gatewayapi.StepStatusCanceled
+	return status == gatewayapi.StepStatusSucceeded ||
+		status == gatewayapi.StepStatusFailed ||
+		status == gatewayapi.StepStatusCanceled
 }
 
 func containerState(pod *corev1.Pod, name string) *corev1.ContainerState {

@@ -178,19 +178,13 @@ func (s *Service) WatchInferencePools(w http.ResponseWriter, r *http.Request, pa
 	if !writeChanges() {
 		return
 	}
-	pools, err := s.agentz.AgentzV1alpha1().InferencePools(ns).Watch(
-		r.Context(),
-		metav1.ListOptions{},
-	)
+	pools, err := s.agentz.AgentzV1alpha1().InferencePools(ns).Watch(r.Context(), metav1.ListOptions{})
 	if err != nil {
 		apiutil.RecordRequestError(w, "internal_error", fmt.Errorf("watch inference pools: %w", err))
 		return
 	}
 	defer pools.Stop()
-	sandboxes, err := s.agentz.AgentzV1alpha1().Sandboxes(ns).Watch(
-		r.Context(),
-		metav1.ListOptions{},
-	)
+	sandboxes, err := s.agentz.AgentzV1alpha1().Sandboxes(ns).Watch(r.Context(), metav1.ListOptions{})
 	if err != nil {
 		apiutil.RecordRequestError(w, "internal_error", fmt.Errorf("watch pool usage: %w", err))
 		return
@@ -428,12 +422,7 @@ func (s *Service) UpdateInferencePool(w http.ResponseWriter, r *http.Request, po
 		return
 	}
 	eventTrailed = true
-	trailErr := s.createInferencePoolEventTrail(
-		r.Context(),
-		access,
-		poolName,
-		gatewaydb.EventTrailResultSucceeded,
-	)
+	trailErr := s.createInferencePoolEventTrail(r.Context(), access, poolName, gatewaydb.EventTrailResultSucceeded)
 	if trailErr != nil {
 		apiutil.WriteInternalError(w, r, trailErr)
 		return
@@ -502,12 +491,7 @@ func (s *Service) DeleteInferencePool(w http.ResponseWriter, r *http.Request, po
 		return
 	}
 	eventTrailed = true
-	trailErr := s.createInferencePoolEventTrail(
-		r.Context(),
-		access,
-		poolName,
-		gatewaydb.EventTrailResultSucceeded,
-	)
+	trailErr := s.createInferencePoolEventTrail(r.Context(), access, poolName, gatewaydb.EventTrailResultSucceeded)
 	if trailErr != nil {
 		apiutil.WriteInternalError(w, r, trailErr)
 		return
@@ -531,10 +515,7 @@ func (s *Service) GetInferencePoolUsage(w http.ResponseWriter, r *http.Request, 
 	if !ok {
 		return
 	}
-	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.InferencePoolUsage{
-		Pool:      poolName,
-		Sandboxes: usage,
-	})
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.InferencePoolUsage{Pool: poolName, Sandboxes: usage})
 }
 
 func (s *Service) poolAndUsage(w http.ResponseWriter, r *http.Request, access resourceAccess, poolName string) (*agentzv1alpha1.InferencePool, []string, bool) {
@@ -599,10 +580,11 @@ func validateInferencePoolDependencies(access resourceAccess, pool *agentzv1alph
 		if member.Scope == agentzv1alpha1.ResourceScopeWorkspace {
 			workspaceID = access.workspaceID
 		}
-		allowed := access.effective.Allows(authorization.Scope{
+		scope := authorization.Scope{
 			OrganizationID: access.claims.OrganizationID,
 			WorkspaceID:    workspaceID,
-		}, authorization.OperationGetInferenceProvider)
+		}
+		allowed := access.effective.Allows(scope, authorization.OperationGetInferenceProvider)
 		if allowed {
 			continue
 		}

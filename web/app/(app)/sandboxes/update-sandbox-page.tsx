@@ -147,6 +147,7 @@ async function UpdateSandboxContent(props: UpdateSandboxContentProps) {
       <SandboxWizard
         key={wizardKey}
         mode="update"
+        environment={sandbox.environment}
         initialGuardrails={sandbox.guardrails}
         guardrailPolicies={policies.data.items}
         guardrailSettings={guardrailSettings.data}

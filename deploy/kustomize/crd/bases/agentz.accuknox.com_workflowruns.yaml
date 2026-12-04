@@ -230,6 +230,22 @@ spec:
                 x-kubernetes-list-map-keys:
                 - step
                 x-kubernetes-list-type: map
+              environment:
+                description: |-
+                  Environment is the environment every step of the run uses. It is the one
+                  its Sandbox wanted when the run was created. The run starts once Image is set.
+                properties:
+                  hash:
+                    description: Hash identifies the environment by builder image and admitted packages.
+                    type: string
+                  image:
+                    description: |-
+                      Image is the multi-arch environment image by index digest, set once
+                      the environment for Hash is built.
+                    type: string
+                required:
+                - hash
+                type: object
               message:
                 description: Message contains the current error or completion summary.
                 type: string
@@ -300,9 +316,9 @@ spec:
                 type: string
               resumes:
                 description: |-
-                  Resumes holds the OpenCode message ids of the messages that asked the
-                  agent to continue after it stopped without reporting the run's outcome,
-                  oldest first. Resending under one cannot duplicate it.
+                  Resumes holds the OpenCode message ids, oldest first, of the messages that
+                  asked the agent to continue. Each was sent after the agent stopped without
+                  reporting the run's outcome. Resending under one cannot duplicate it.
                 items:
                   type: string
                 maxItems: 3

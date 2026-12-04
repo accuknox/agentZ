@@ -17,28 +17,28 @@ migrations:
   # Standalone subcharts do not run migrations.
   enabled: true
   # Reuses global.secretName. The operator must create it before Helm runs.
-  # DATABASE_URL is the web connection; AGENTZ_POSTGRES_DSN is the Go one.
+  # DATABASE_URL is the web connection. AGENTZ_POSTGRES_DSN is the Go one.
   # Both URLs must target the same database, using direct connections or
-  # session pooling. Roles must own the objects they migrate; the Go role
+  # session pooling. Roles must own the objects they migrate. The Go role
   # must be able to install pg_trgm.
   # Go runner deadline. The Job allows twice this value plus 60s for both
   # phases, including Drizzle Kit connection setup and image startup.
   # Set Helm --timeout above the Job deadline plus its 20s termination grace.
-  # Old pods keep running: migrations must support the deployed application.
+  # Old pods keep running, so migrations must support the deployed application.
   # Before retrying a failed/interrupted operation, inspect the Job, then run:
   # kubectl delete job <release>-migrate --cascade=foreground --wait
   # After interruption, confirm its PostgreSQL sessions have ended as well.
-  # Use the release namespace. Retrying resumes; rollback never reverses SQL.
+  # Use the release namespace. Retrying resumes. Rollback never reverses SQL.
   timeoutSeconds: 90
   resources: {}
   nodeSelector: {}
   tolerations: []
   affinity: {}
   # Uses web.image and gateway.image, including when those services are off.
-  # Supply immutable release tags or digests; latest is rejected. An enabled
-  # observer must use the same Go image. Pull Secrets must already exist.
+  # Supply immutable release tags or digests. The latest tag is rejected. An
+  # enabled observer must use the same Go image. Pull Secrets must already exist.
   # Failed Jobs remain for 24h or until explicitly deleted. Inspect both
-  # web-migrations and go-migrations container logs; hard timeouts may remove
+  # web-migrations and go-migrations container logs. Hard timeouts may remove
   # Pods. Exactly one Helm release should manage this database's migrations.
 
 # Controller manager chart.
@@ -182,6 +182,34 @@ manager:
       # image.pullPolicy when unset.
       imagePullPolicy: ""
 
+  environments:
+    registry:
+      # repository receives environment images, for example
+      # 123456789012.dkr.ecr.us-east-1.amazonaws.com/agentz/environments.
+      # Required.
+      repository: ""
+      # insecure reaches the registry over plain HTTP.
+      insecure: false
+      # authSecretName names a kubernetes.io/dockerconfigjson Secret in the
+      # release namespace that can push and delete. Leave it empty on ECR to use
+      # workload identity, and annotate serviceAccount and builder.serviceAccount.
+      authSecretName: ""
+      # pullSecretName names a read-only kubernetes.io/dockerconfigjson Secret in
+      # the release namespace for registries that require authentication to pull.
+      # Workspace namespaces get a copy that only kubelet uses. Leave it empty
+      # when nodes pull with their own credentials, such as an ECR node role.
+      pullSecretName: ""
+    builder:
+      image:
+        repository: public.ecr.aws/k9v9d5v2/agentz/builder
+        # tag defaults to v<chart appVersion>. digest takes precedence.
+        tag: ""
+        digest: ""
+      serviceAccount:
+        # name defaults to <fullname>-builder.
+        name: ""
+        annotations: {}
+
   inference:
     externalSecrets:
       enabled: true
@@ -239,14 +267,11 @@ manager:
     workflowRunOrphanRetention: 168h
 
     # Empty inherits manager.image, including its digest, for extauth,
-    # sinjector and agent filesystem sidecars. Set to override.
+    # sinjector and Agent skill sync Jobs. Set to override.
     controllerImage: ""
 
-    # Default image used for Agent resources created by the system.
+    # Platform base image for Agents that set no image.
     agentImage: ""
-
-    # Optional image used for agent init containers.
-    agentInitImage: ""
 
     # Base URL exposed to agents for gateway-backed workflow tools.
     gatewayURL: ""
@@ -270,20 +295,7 @@ manager:
     # Separate observer port restricted to delegated gateway exporters.
     delegationTracePort: 4318
 
-    # Name of each scope-local shared PVC used by agent package jobs.
-    nixStorePVC: nix-store
-
-    # Requested storage size for each scope-local nix store PVC.
-    nixStoreSize: 5Gi
-
-    # Access modes for scope-local nix store PVCs.
-    nixStoreAccessModes:
-    - ReadWriteOnce
-
-    # Optional storage class for scope-local nix store PVCs.
-    nixStoreStorageClass: ""
-
-    # Nix binary cache endpoint used by agent package jobs.
+    # Nix binary cache endpoint used by environment builds.
     nixCacheEndpoint: https://cache.nixos.org
 
     # S3-compatible endpoint for immutable Skill object storage.
@@ -562,9 +574,6 @@ gateway:
     # Leave empty to resolve each agent's in-cluster service on port 4097.
     filesystemTargetOverride: ""
 
-    # Default agent image used by the gateway when creating Agent resources.
-    agentImage: ""
-
     # OTLP/gRPC endpoint exposed to agents for OpenCode trace export. Defaults
     # to the bundled observer Service when it is enabled.
     agentTraceEndpoint: ""
@@ -711,7 +720,7 @@ observer:
 
     # OTLP/gRPC port exposed by the observer.
     otlpGrpcPort: 4317
-    # Requires the observer ingress policy; native agents cannot export here.
+    # Requires the observer ingress policy. Native agents cannot export here.
     appGrpcPort: 4318
 
   config:

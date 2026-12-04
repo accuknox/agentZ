@@ -34,7 +34,7 @@ export function serverGatewayBaseURL(): string {
 /**
  * serverWebBaseURL returns the public web origin used for server-side callback
  * URLs (e.g. MCP OAuth redirects). BETTER_AUTH_URL is the web app's own public
- * URL; in prod the gateway and web app share the same origin, in dev they're
+ * URL. In prod the gateway and web app share the same origin. In dev they're
  * on different ports.
  */
 export function serverWebBaseURL(): string {

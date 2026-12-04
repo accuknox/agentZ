@@ -1489,6 +1489,7 @@ export type {
   RunCodingGitResponses,
   RunStep,
   Sandbox,
+  SandboxEnvironment,
   SandboxInference,
   SandboxInferenceModelRef,
   SandboxName,

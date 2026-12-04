@@ -214,10 +214,7 @@ func TestParseZIPStrictTree(t *testing.T) {
 func TestBundleExportRoundTrip(t *testing.T) {
 	t.Parallel()
 
-	original, err := Parse(
-		"skill.md",
-		bytes.NewReader(skillMarkdown("round-trip", "\r\n", true, "# Round trip\r\n")),
-	)
+	original, err := Parse("skill.md", bytes.NewReader(skillMarkdown("round-trip", "\r\n", true, "# Round trip\r\n")))
 	if err != nil {
 		t.Fatalf("parse markdown: %v", err)
 	}
@@ -254,12 +251,9 @@ func TestParseZIPRejectsInvalidEntries(t *testing.T) {
 			kind:  ImportIssueInvalidTree,
 		},
 		{
-			name: "duplicate path",
-			files: []archiveFile{
-				validSkill,
-				validSkill,
-			},
-			kind: ImportIssueInvalidTree,
+			name:  "duplicate path",
+			files: []archiveFile{validSkill, validSkill},
+			kind:  ImportIssueInvalidTree,
 		},
 		{
 			name: "symbolic link",
@@ -303,10 +297,7 @@ func TestParseZIPRejectsInvalidEntries(t *testing.T) {
 func TestBundleDecisionRenameRevalidatesName(t *testing.T) {
 	t.Parallel()
 
-	bundle, err := Parse(
-		"SKILL.md",
-		bytes.NewReader(skillMarkdown("original", "\n", false, "")),
-	)
+	bundle, err := Parse("SKILL.md", bytes.NewReader(skillMarkdown("original", "\n", false, "")))
 	if err != nil {
 		t.Fatalf("parse skill: %v", err)
 	}
@@ -326,11 +317,9 @@ func TestBundleDecisionRenameRevalidatesName(t *testing.T) {
 		t.Fatalf("name = %q", got)
 	}
 
-	_, err = bundle.Decide([]Decision{{
-		Action: DecisionRename,
-		Name:   "original",
-		Rename: strings.Repeat("a", 64),
-	}})
+	_, err = bundle.Decide([]Decision{
+		{Action: DecisionRename, Name: "original", Rename: strings.Repeat("a", 64)},
+	})
 	if err == nil || err.Error() != kubernetesNameLimitError {
 		t.Fatalf("error = %v, want Kubernetes name limit", err)
 	}

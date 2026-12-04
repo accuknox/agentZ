@@ -206,68 +206,59 @@ func insertTraceEventBatch(ctx context.Context, tx pgx.Tx, traces []traceSpanEve
 	seenTraceIDs := make(map[string]struct{}, len(traces))
 	seenTraceSessions := make(map[string]struct{}, len(traces))
 	for _, ev := range traces {
-		spans = append(
-			spans,
-			observerdb.InsertTraceSpanParams{
-				TenantNamespace:    ev.tenantNamespace,
-				AgentName:          ev.agentName,
-				SessionID:          ev.sessionID,
-				TraceID:            ev.traceID,
-				SpanID:             ev.spanID,
-				ParentSpanID:       ev.parentSpanID,
-				StartTime:          ev.startTime,
-				EndTime:            ev.endTime,
-				DurationNs:         ev.durationNS,
-				Name:               ev.name,
-				SpanClass:          ev.spanClass,
-				OperationName:      ev.operationName,
-				Kind:               ev.kind,
-				StatusCode:         ev.statusCode,
-				ErrorType:          ev.errorType,
-				ErrorMessage:       ev.errorMessage,
-				Model:              ev.model,
-				ToolName:           ev.toolName,
-				InputTokens:        ev.inputTokens,
-				OutputTokens:       ev.outputTokens,
-				CachedInputTokens:  ev.cachedInputTokens,
-				CachedWriteTokens:  ev.cachedWriteTokens,
-				CostUsd:            ev.costUSD,
-				LlmFinishReason:    ev.llmFinishReason,
-				ResourceAttributes: ev.resourceAttributes,
-				SpanAttributes:     ev.spanAttributes,
-			},
-		)
+		spans = append(spans, observerdb.InsertTraceSpanParams{
+			TenantNamespace:    ev.tenantNamespace,
+			AgentName:          ev.agentName,
+			SessionID:          ev.sessionID,
+			TraceID:            ev.traceID,
+			SpanID:             ev.spanID,
+			ParentSpanID:       ev.parentSpanID,
+			StartTime:          ev.startTime,
+			EndTime:            ev.endTime,
+			DurationNs:         ev.durationNS,
+			Name:               ev.name,
+			SpanClass:          ev.spanClass,
+			OperationName:      ev.operationName,
+			Kind:               ev.kind,
+			StatusCode:         ev.statusCode,
+			ErrorType:          ev.errorType,
+			ErrorMessage:       ev.errorMessage,
+			Model:              ev.model,
+			ToolName:           ev.toolName,
+			InputTokens:        ev.inputTokens,
+			OutputTokens:       ev.outputTokens,
+			CachedInputTokens:  ev.cachedInputTokens,
+			CachedWriteTokens:  ev.cachedWriteTokens,
+			CostUsd:            ev.costUSD,
+			LlmFinishReason:    ev.llmFinishReason,
+			ResourceAttributes: ev.resourceAttributes,
+			SpanAttributes:     ev.spanAttributes,
+		})
 		p := ev.payload
-		payloads = append(
-			payloads,
-			observerdb.InsertTraceSpanPayloadParams{
-				TraceID:        ev.traceID,
-				SpanID:         ev.spanID,
-				StartTime:      ev.startTime,
-				InputMessages:  p.inputMessages,
-				OutputMessages: p.outputMessages,
-				ToolArguments:  p.toolArguments,
-				ToolResult:     p.toolResult,
-			},
-		)
+		payloads = append(payloads, observerdb.InsertTraceSpanPayloadParams{
+			TraceID:        ev.traceID,
+			SpanID:         ev.spanID,
+			StartTime:      ev.startTime,
+			InputMessages:  p.inputMessages,
+			OutputMessages: p.outputMessages,
+			ToolArguments:  p.toolArguments,
+			ToolResult:     p.toolResult,
+		})
 		if ev.mcpToolCall != nil {
 			call := ev.mcpToolCall
-			mcpInvocations = append(
-				mcpInvocations,
-				observerdb.InsertMCPToolInvocationParams{
-					TenantNamespace:   ev.tenantNamespace,
-					AgentName:         call.agentName,
-					TraceID:           call.traceID,
-					SpanID:            call.spanID,
-					StartTime:         call.startTime,
-					EndTime:           call.endTime,
-					DurationNs:        call.durationNS,
-					McpConnectionName: call.mcpConnectionName,
-					ToolName:          call.toolName,
-					SessionID:         call.sessionID,
-					Failed:            call.failed,
-				},
-			)
+			mcpInvocations = append(mcpInvocations, observerdb.InsertMCPToolInvocationParams{
+				TenantNamespace:   ev.tenantNamespace,
+				AgentName:         call.agentName,
+				TraceID:           call.traceID,
+				SpanID:            call.spanID,
+				StartTime:         call.startTime,
+				EndTime:           call.endTime,
+				DurationNs:        call.durationNS,
+				McpConnectionName: call.mcpConnectionName,
+				ToolName:          call.toolName,
+				SessionID:         call.sessionID,
+				Failed:            call.failed,
+			})
 		}
 
 		traceKey := string(ev.traceID)
@@ -281,13 +272,10 @@ func insertTraceEventBatch(ctx context.Context, tx pgx.Tx, traces []traceSpanEve
 			continue
 		}
 		seenTraceSessions[sessionKey] = struct{}{}
-		traceSessions = append(
-			traceSessions,
-			observerdb.RefreshTraceSessionSummaryParams{
-				TraceID:   ev.traceID,
-				SessionID: ev.sessionID,
-			},
-		)
+		traceSessions = append(traceSessions, observerdb.RefreshTraceSessionSummaryParams{
+			TraceID:   ev.traceID,
+			SessionID: ev.sessionID,
+		})
 	}
 
 	var batchErr error
@@ -412,9 +400,14 @@ func insertAppOperationBatch(ctx context.Context, q *observerdb.Queries, operati
 	}
 	// Root upserts follow the same order even when batches have no invocation IDs.
 	slices.SortStableFunc(operations, func(a, b observerdb.InsertAppOperationParams) int {
-		return cmp.Or(cmp.Compare(a.OrganizationID, b.OrganizationID), cmp.Compare(a.WorkspaceID, b.WorkspaceID),
-			cmp.Compare(a.ClientID, b.ClientID), cmp.Compare(a.UserID, b.UserID),
-			cmp.Compare(a.SessionID, b.SessionID), cmp.Compare(a.TurnID, b.TurnID))
+		return cmp.Or(
+			cmp.Compare(a.OrganizationID, b.OrganizationID),
+			cmp.Compare(a.WorkspaceID, b.WorkspaceID),
+			cmp.Compare(a.ClientID, b.ClientID),
+			cmp.Compare(a.UserID, b.UserID),
+			cmp.Compare(a.SessionID, b.SessionID),
+			cmp.Compare(a.TurnID, b.TurnID),
+		)
 	})
 	ids := make([]int64, 0, len(operations))
 	var batchErr error

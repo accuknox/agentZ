@@ -38,9 +38,9 @@ Treat the workflow as a saved directed acyclic graph:
 
 ## Fan-out nodes
 
-A run executes nodes one at a time and runs simple nodes in its own session. When a node splits into
-independent pieces that are numerous or slow, such as one per source, repository or file, the run
-executes the pieces as parallel steps, each in its own pod. The run sizes the fan-out from its
+A run executes nodes one at a time and runs simple nodes in its own session. Some nodes split into
+independent pieces that are numerous or slow, such as one piece per source, repository or file. The
+run executes those pieces as parallel steps, each in its own pod. The run sizes the fan-out from its
 actual inputs. The saved graph stays plain nodes and edges.
 
 - Model a fan-out as one node whose instructions describe a single piece and how to split the work,
@@ -48,7 +48,7 @@ actual inputs. The saved graph stays plain nodes and edges.
 - During the manual execution, run the per-piece procedure on at least one real piece, then the
   combining node on real results.
 - Steps never see the agent's files or skills under `~/.agents/skills`. Sub-agent steps get the
-  sandbox's skills and MCP tools; script steps get only the image and packages. In the node
+  sandbox's skills and MCP tools. Script steps get only the image and packages. In the node
   instructions, name the script each piece runs, so the run can inline it or upload it as a step
   input.
 - Have each piece return a small JSON result or a file, so the combining node reads it directly.
@@ -92,7 +92,7 @@ actual inputs. The saved graph stays plain nodes and edges.
   retrying. Agents cannot lock or unlock workflows. Do not delete or rename it to bypass protection.
 - Replacement rejects input contracts incompatible with saved schedules. Use the returned schedule
   names and field errors to resolve the conflict. Adjust the definition or affected schedules as
-  appropriate; preserve configuration and delivery settings if a schedule must be recreated.
+  appropriate. Preserve configuration and delivery settings if a schedule must be recreated.
 - Ordinary creation still rejects an existing name. Do not rename or delete a workflow to work
   around that conflict.
 

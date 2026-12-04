@@ -128,10 +128,6 @@ jobs:
           repository: public.ecr.aws/k9v9d5v2/agentz/web
           context: web
           file: web/Dockerfile
-        - name: init
-          repository: public.ecr.aws/k9v9d5v2/agentz/init
-          context: .
-          file: Dockerfile.init
         - name: browser
           repository: public.ecr.aws/k9v9d5v2/agentz/browser
           context: .
@@ -143,7 +139,10 @@ jobs:
         - name: agent
           repository: public.ecr.aws/k9v9d5v2/agentz/agent
           nix-package: agentImage
-          nix-runtime: opencodeAgentRuntime
+        - name: builder
+          repository: public.ecr.aws/k9v9d5v2/agentz/builder
+          nix-package: builderImage
+          nix-runtime: builderRuntime
         platform:
         - arch: amd64
           runner: ubuntu-24.04
@@ -211,7 +210,9 @@ jobs:
       run: |
         # Archives have no store references. Root the runtime separately so GC
         # keeps its binaries available when other image inputs change.
-        nix build ".#$NIX_RUNTIME" --out-link "$RUNNER_TEMP/runtime"
+        if [[ -n "$NIX_RUNTIME" ]]; then
+          nix build ".#$NIX_RUNTIME" --out-link "$RUNNER_TEMP/runtime"
+        fi
         nix build ".#$NIX_PACKAGE" --out-link "$RUNNER_TEMP/image"
         # Skopeo uploads the Nix archive without creating an intermediate tag.
         # The local build has no source signature to verify.
@@ -247,14 +248,14 @@ jobs:
           repository: public.ecr.aws/k9v9d5v2/agentz
         - name: web
           repository: public.ecr.aws/k9v9d5v2/agentz/web
-        - name: init
-          repository: public.ecr.aws/k9v9d5v2/agentz/init
         - name: browser
           repository: public.ecr.aws/k9v9d5v2/agentz/browser
         - name: agentgateway
           repository: public.ecr.aws/k9v9d5v2/agentz/agentgateway
         - name: agent
           repository: public.ecr.aws/k9v9d5v2/agentz/agent
+        - name: builder
+          repository: public.ecr.aws/k9v9d5v2/agentz/builder
     steps:
     - uses: actions/checkout@v7.0.1
     - uses: aws-actions/configure-aws-credentials@v6.2.4

@@ -76,12 +76,13 @@ func (h *harness) gatedBatch(key string, tasks ...string) client.ObjectKey {
 	return client.ObjectKeyFromObject(wf)
 }
 
-// argoAndKueue finish a stopped batch: its workloads go with its pods and
+// argoAndKueue finish a stopped batch. Its workloads go with its pods and
 // Argo fails the Workflow.
 func (h *harness) argoAndKueue(key client.ObjectKey) {
 	h.t.Helper()
 	ctx := h.t.Context()
-	if err := h.r.DeleteAllOf(ctx, &kueue.Workload{}, client.InNamespace(testNamespace)); err != nil {
+	err := h.r.DeleteAllOf(ctx, &kueue.Workload{}, client.InNamespace(testNamespace))
+	if err != nil {
 		h.t.Fatal(err)
 	}
 	wf := &wfv1.Workflow{}
@@ -221,7 +222,11 @@ func TestInadmissibleStepFails(t *testing.T) {
 	}
 	exceeds := "insufficient quota for cpu in flavor agentz-step, request > maximum capacity"
 	condition("big", kueue.WorkloadQuotaReservedReasonExceedsMaxQuota, exceeds)
-	condition("waiting", kueue.WorkloadQuotaReservedReasonWaitingForQuota, "insufficient unused quota for cpu in flavor agentz-step")
+	condition(
+		"waiting",
+		kueue.WorkloadQuotaReservedReasonWaitingForQuota,
+		"insufficient unused quota for cpu in flavor agentz-step",
+	)
 	h.reconcileBatch(key)
 	for _, pod := range h.pods() {
 		switch pod.Name {

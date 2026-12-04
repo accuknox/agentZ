@@ -21,7 +21,7 @@ import (
 const ArtifactRoute = "/internal/step-artifacts"
 
 // ArtifactRequest names the file a step pod's artifact plugin is about to
-// load or save; Size is the exact length of a save.
+// load or save. Size is the exact length of a save.
 type ArtifactRequest struct {
 	Key  string `json:"key"`
 	Save bool   `json:"save"`
@@ -39,6 +39,9 @@ const (
 	// RunsDir holds every run's files.
 	RunsDir    = "runs/"
 	uploadsDir = "uploads/"
+	// SkillsDir holds, in a run's files, the immutable skill versions its
+	// sub-agents load, each archived under the key of its stored version.
+	SkillsDir = "skills/"
 	// logFile is the name Argo gives a step's archived main container log.
 	logFile        = "main.log"
 	resultParam    = "result"
@@ -136,9 +139,9 @@ func fileType(art wfv1.Artifact) gatewayapi.StepOutputType {
 	return gatewayapi.StepOutputTypeFile
 }
 
-// addFiles turns the Agent's script template into one step's template: its
-// inputs, outputs and log go through the AgentZ artifact plugin, and the
-// plugin, alone, gets a gateway token.
+// addFiles turns the Agent's script template into one step's template. Its
+// inputs, outputs and log go through the AgentZ artifact plugin, and only the
+// plugin gets a gateway token.
 func addFiles(tmpl *wfv1.Template, step Step, prefix, audience string) {
 	for _, input := range step.Inputs {
 		in := artifact(input.Name, agentzv1alpha1.StepInputsDir, input.File)
@@ -151,29 +154,38 @@ func addFiles(tmpl *wfv1.Template, step Step, prefix, audience string) {
 		tmpl.Inputs.Artifacts = append(tmpl.Inputs.Artifacts, in)
 	}
 	parameter := func(name, path string) wfv1.Parameter {
-		return wfv1.Parameter{Name: name, ValueFrom: &wfv1.ValueFrom{Path: path, Default: wfv1.AnyStringPtr("")}}
+		return wfv1.Parameter{
+			Name:      name,
+			ValueFrom: &wfv1.ValueFrom{Path: path, Default: wfv1.AnyStringPtr("")},
+		}
 	}
 	outputs := step.Outputs
 	tmpl.Outputs.Parameters = []wfv1.Parameter{parameter(resultParam, agentzv1alpha1.StepResultFile)}
 	if step.Kind == agentzv1alpha1.StepKindSubagent {
-		transcript := gatewayapi.StepOutput{Name: agentzv1alpha1.StepTranscriptOutput, Type: gatewayapi.StepOutputTypeFile}
+		transcript := gatewayapi.StepOutput{
+			Name: agentzv1alpha1.StepTranscriptOutput,
+			Type: gatewayapi.StepOutputTypeFile,
+		}
 		outputs = slices.Concat(outputs, []gatewayapi.StepOutput{transcript})
 		tmpl.Outputs.Parameters = append(tmpl.Outputs.Parameters, parameter(tokensParam, agentzv1alpha1.StepTokensFile))
 	}
 	for _, output := range outputs {
 		file := File{Key: prefix + "/outputs/" + output.Name, Type: output.Type}
-		tmpl.Outputs.Artifacts = append(tmpl.Outputs.Artifacts, artifact(output.Name, agentzv1alpha1.StepOutputsDir, file))
+		tmpl.Outputs.Artifacts = append(
+			tmpl.Outputs.Artifacts,
+			artifact(output.Name, agentzv1alpha1.StepOutputsDir, file),
+		)
 	}
 	tmpl.ArchiveLocation = &wfv1.ArtifactLocation{
 		ArchiveLogs: new(true),
 		Plugin:      plugin(File{Key: prefix, Type: gatewayapi.StepOutputTypeFile}),
 	}
-	tmpl.PodSpecPatch = tokenPatch(audience, len(step.Inputs) > 0)
+	tmpl.PodSpecPatch = tokenPatch(audience, len(tmpl.Inputs.Artifacts) > 0)
 }
 
 // artifact moves file through the AgentZ plugin. Argo itself never reads a
-// step's outputs, as its wait container holds a token: the plugin archives a
-// directory output, and Argo only unpacks a directory input.
+// step's outputs, because its wait container holds a token. The plugin archives
+// a directory output, and Argo only unpacks a directory input.
 func artifact(name, dir string, file File) wfv1.Artifact {
 	return wfv1.Artifact{
 		Name:             name,
@@ -204,14 +216,22 @@ func tokenPatch(audience string, inputs bool) string {
 		Path:              path.Base(TokenPath),
 	}
 	source := corev1.VolumeSource{
-		Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{ServiceAccountToken: token}}},
+		Projected: &corev1.ProjectedVolumeSource{
+			Sources: []corev1.VolumeProjection{{ServiceAccountToken: token}},
+		},
 	}
 	patch := corev1.PodSpec{
-		Volumes:    []corev1.Volume{{Name: volume, VolumeSource: source}},
-		Containers: []corev1.Container{{Name: "artifact-plugin-" + agentzv1alpha1.StepArtifactPlugin, VolumeMounts: mounts}},
+		Volumes: []corev1.Volume{{Name: volume, VolumeSource: source}},
+		Containers: []corev1.Container{{
+			Name:         "artifact-plugin-" + agentzv1alpha1.StepArtifactPlugin,
+			VolumeMounts: mounts,
+		}},
 	}
 	if inputs {
-		patch.InitContainers = []corev1.Container{{Name: "init-artifact-" + agentzv1alpha1.StepArtifactPlugin, VolumeMounts: mounts}}
+		patch.InitContainers = []corev1.Container{{
+			Name:         "init-artifact-" + agentzv1alpha1.StepArtifactPlugin,
+			VolumeMounts: mounts,
+		}}
 	}
 	raw, err := json.Marshal(patch)
 	if err != nil {

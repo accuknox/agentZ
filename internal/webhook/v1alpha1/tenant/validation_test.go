@@ -100,10 +100,8 @@ func TestValidatorChecksOnlyQuotaReductionsAgainstUsage(t *testing.T) {
 	reader := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
 		&corev1.Namespace{
 			ObjectMeta: metav1.ObjectMeta{
-				Name: "workspace",
-				Labels: map[string]string{
-					agentzv1alpha1.TenantOrganizationIDLabel: tenantName,
-				},
+				Name:   "workspace",
+				Labels: map[string]string{agentzv1alpha1.TenantOrganizationIDLabel: tenantName},
 			},
 		},
 		&agentzv1alpha1.Agent{
@@ -131,11 +129,7 @@ func TestValidatorChecksOnlyQuotaReductionsAgainstUsage(t *testing.T) {
 	previouslyOverQuota := tenantWithQuota(tenantName, "500m")
 	increased := previouslyOverQuota.DeepCopy()
 	increased.Spec.AgentQuota.Resources.CPU = resource.MustParse("600m")
-	issues = validator.validateAgentQuota(
-		context.Background(),
-		previouslyOverQuota,
-		increased,
-	)
+	issues = validator.validateAgentQuota(context.Background(), previouslyOverQuota, increased)
 	if len(issues) != 0 {
 		t.Fatalf("validateAgentQuota() rejected a non-decreasing quota: %v", issues)
 	}

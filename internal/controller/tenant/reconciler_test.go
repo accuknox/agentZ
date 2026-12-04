@@ -89,7 +89,7 @@ func TestTenantIsolationExcludesPrivateRuntimes(t *testing.T) {
 	}
 	owner := baseline.OwnerReferences[0]
 	if owner.Kind != "Namespace" || owner.UID != namespace.UID {
-		t.Fatalf("runtime isolation must outlive runtime pods; owner=%v", owner)
+		t.Fatalf("runtime isolation must outlive runtime pods, owner=%v", owner)
 	}
 
 	got := policy.Spec.Ingress[1].FromEndpoints[0].MatchLabels["k8s:io.kubernetes.pod.namespace"]
@@ -99,8 +99,8 @@ func TestTenantIsolationExcludesPrivateRuntimes(t *testing.T) {
 }
 
 // TestStepQueuesMeterTenantQuota admits only the Tenant's Workspaces to its
-// queue, meters CPU and memory in one pool shared by every step kind and
-// each kind's pods on its own tainted flavor, and follows quota and Agent
+// queue. It meters CPU and memory in one pool shared by every step kind, and
+// each kind's pods on its own tainted flavor. It follows quota and Agent
 // changes.
 func TestStepQueuesMeterTenantQuota(t *testing.T) {
 	t.Parallel()
@@ -175,12 +175,16 @@ func TestStepQueuesMeterTenantQuota(t *testing.T) {
 				CoveredResources: []corev1.ResourceName{corev1.ResourcePods},
 				Flavors: []kueue.FlavorQuotas{
 					{
-						Name:      "agentz-subagent",
-						Resources: []kueue.ResourceQuota{{Name: corev1.ResourcePods, NominalQuota: resource.MustParse("3")}},
+						Name: "agentz-subagent",
+						Resources: []kueue.ResourceQuota{
+							{Name: corev1.ResourcePods, NominalQuota: resource.MustParse("3")},
+						},
 					},
 					{
-						Name:      "agentz-script",
-						Resources: []kueue.ResourceQuota{{Name: corev1.ResourcePods, NominalQuota: resource.MustParse("5")}},
+						Name: "agentz-script",
+						Resources: []kueue.ResourceQuota{
+							{Name: corev1.ResourcePods, NominalQuota: resource.MustParse("5")},
+						},
 					},
 				},
 			},

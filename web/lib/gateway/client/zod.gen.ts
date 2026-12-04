@@ -534,7 +534,7 @@ export const zResourceCapabilities = z.object({
 })
 
 /**
- * Who sent a session message. The gateway records it as the message's `agentz.dev/actor` metadata; senders cannot set it.
+ * Who sent a session message. The gateway records it as the message's `agentz.dev/actor` metadata. Senders cannot set it.
  *
  */
 export const zMessageActor = z.object({
@@ -1854,7 +1854,7 @@ export const zEvaluationJudgment = z.object({
 export const zWorkflowRunTriggerType = z.enum(["Schedule", "Webhook", "Evaluation", "Manual"])
 
 /**
- * Progress through the stages of the workflow the run executes. total counts every stage of that workflow; the others count stages by the phase the agent reported.
+ * Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by the phase the agent reported.
  *
  */
 export const zWorkflowRunStageCounts = z.object({
@@ -2737,6 +2737,14 @@ export const zWatchSecretsEvent = z.object({
   items: z.array(zSecretListItem),
 })
 
+/**
+ * The environment built from the Sandbox's packages.
+ */
+export const zSandboxEnvironment = z.object({
+  state: z.enum(["building", "ready", "failed"]),
+  message: z.string(),
+})
+
 export const zSandboxInferenceModelRef = z.object({
   scope: zResourceScope,
   provider: zInferenceProviderName,
@@ -3278,6 +3286,7 @@ export const zSandbox = z.object({
   mcp_connection_refs: z.array(zMcpConnectionRef),
   skills: z.array(zResourceReference),
   inference: zSandboxInference,
+  environment: zSandboxEnvironment,
   can_modify: z.boolean(),
   can_delete: z.boolean(),
   created_at: z.iso.datetime({ offset: true }),
@@ -5061,7 +5070,7 @@ export const zWorkflowScheduleSortByQuery = z.enum([
 ])
 
 /**
- * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed; the response includes a warning.
+ * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed, and the response includes a warning.
  *
  */
 export const zUpdateSandboxQuery = z.boolean().default(false)
@@ -5303,7 +5312,7 @@ export const zStartCodingOperationResponse = zCodingOperation
 export const zGetCodingOperationResponse = zCodingOperation
 
 /**
- * Invalidation notifications; read current state on every connection.
+ * Invalidation notifications. Read current state on every connection.
  */
 export const zWatchCodingResponse = zWatchChatSessionsEvent
 

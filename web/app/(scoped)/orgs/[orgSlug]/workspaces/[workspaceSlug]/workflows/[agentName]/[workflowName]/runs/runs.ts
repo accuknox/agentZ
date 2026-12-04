@@ -22,7 +22,7 @@ const nothingSeen: SeenRuns = new Map()
 
 /**
  * useSeenRuns follows every run of the workflow. All views of a workflow in a
- * tab share one stream: browsers allow few connections per host.
+ * tab share one stream because browsers allow few connections per host.
  */
 export function useSeenRuns(workspaceId: string, agentName: string, workflowName: string) {
   const query = useQuery(
@@ -47,7 +47,7 @@ export function useSeenRuns(workspaceId: string, agentName: string, workflowName
               path: { agentName, workflowName },
               signal: connection,
               sseMaxRetryAttempts: 1,
-              // Only the SSE event name marks a deletion; the stream yields just the data.
+              // Only the SSE event name marks a deletion. The stream yields just the data.
               onSseEvent: (event) => {
                 deleted = event.event === "DELETE"
               },
@@ -68,7 +68,7 @@ export function useSeenRuns(workspaceId: string, agentName: string, workflowName
   return query.data ?? nothingSeen
 }
 
-/** A run stays while it matches the filters; a run not yet listed joins when the page admits it. */
+/** A run stays while it matches the filters. A run not yet listed joins when the page admits it. */
 export function currentRuns(
   rows: WorkflowRunSummary[],
   seen: SeenRuns,

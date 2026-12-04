@@ -17,7 +17,7 @@ import { RelativeDateTime } from "@/components/ui/table"
 import { cn } from "@/lib/utils"
 import { TeamTableActions } from "./team-table-actions"
 
-// Narrow tables fold the counts under the name; the row menu stays visible.
+// Narrow tables fold the counts under the name. The row menu stays visible.
 const layout = {
   name: { minWidth: 160, contentMaxWidth: 320 },
   memberCount: { minWidth: 112, width: 112, align: "end", hiddenBelow: "@2xl", fold: true },

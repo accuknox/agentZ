@@ -324,7 +324,7 @@ function ProviderActions({
 }
 
 /**
- * DeleteProviderDialog confirms removal and surfaces backend validation
+ * DeleteProviderDialog confirms removal and shows backend validation
  * errors, such as the provider still being referenced by a sandbox.
  */
 function DeleteProviderDialog({

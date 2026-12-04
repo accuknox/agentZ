@@ -258,7 +258,7 @@ export default function RunGraph({
     () => layout(view, workflowEdges, entering, selectedStage, selectedStep, cache, edgeCache),
     [view, workflowEdges, entering, selectedStage, selectedStep, cache, edgeCache]
   )
-  // A selection made before the graph opened keeps the viewport; otherwise it follows the run.
+  // A selection made before the graph opened keeps the viewport. Otherwise it follows the run.
   const [focus] = React.useState(
     selectedStep ?? (selectedStage ? `stage:${selectedStage}` : undefined)
   )
@@ -306,7 +306,7 @@ export default function RunGraph({
         }}
         onMoveEnd={(event, { x, y, zoom }) => {
           const start = moveStart.current
-          // A click also starts a move; only a real pan or zoom stops following.
+          // A click also starts a move, so only a real pan or zoom stops following.
           if (event && (start.x !== x || start.y !== y || start.zoom !== zoom)) {
             setFollowing(false)
           }

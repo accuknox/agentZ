@@ -32,7 +32,7 @@ const lastSeenLayout = {
   fold: true,
 } satisfies AdminColumnLayout
 
-/** The action stays visible on phones; counts and recency fold into the primary cell. */
+/** The action stays visible on phones. Counts and recency fold into the primary cell. */
 export const outcomeColumns: TelemetryTableColumn<TelemetryOutcome>[] = [
   {
     key: "action",

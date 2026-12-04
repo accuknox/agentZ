@@ -51,7 +51,8 @@ import {
   AccordionTrigger,
 } from "@/components/ui/accordion"
 import { Badge } from "@/components/ui/badge"
-import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
+import { Status, statuses } from "@/components/status"
 import { Button } from "@/components/ui/button"
 import { Skeleton } from "@/components/ui/skeleton"
 import {
@@ -111,6 +112,7 @@ import {
   type GuardrailSettings,
   type InferenceProvider,
   type InferencePool,
+  type SandboxEnvironment,
   type SandboxInference,
   type SandboxInferenceModelRef,
   type ResourceReference,
@@ -200,6 +202,7 @@ type AllowedHostsDraft = AllowedHostsStepValues & {
 }
 
 type SandboxWizardProps = {
+  environment?: SandboxEnvironment
   initialGuardrails?: GuardrailAssignment
   guardrailPolicies: GuardrailPolicy[]
   guardrailSettings: GuardrailSettings
@@ -222,6 +225,7 @@ type SandboxWizardProps = {
 }
 
 type PackageStepProps = {
+  environment?: SandboxEnvironment
   installedPackages: string[]
   selectedPackages: string[]
   onAdvanceAction: () => void
@@ -496,6 +500,7 @@ function IdentityForm({
 }
 
 function PackageStep({
+  environment,
   installedPackages,
   selectedPackages,
   onAdvanceAction,
@@ -521,6 +526,24 @@ function PackageStep({
       className="flex min-h-full w-full min-w-0 flex-col gap-5"
       noValidate
     >
+      {environment?.state === "failed" && (
+        <Alert variant="destructive">
+          <CircleAlert aria-hidden />
+          <AlertTitle>Environment build failed</AlertTitle>
+          <AlertDescription className="font-mono whitespace-pre-wrap">
+            {environment.message}
+          </AlertDescription>
+        </Alert>
+      )}
+      {environment && environment.state !== "failed" && (
+        <div className="flex items-center gap-2 text-sm text-muted-foreground">
+          Environment
+          <Status
+            {...statuses.sandboxEnvironment[environment.state]}
+            message={environment.message}
+          />
+        </div>
+      )}
       <PackageSearch
         installed={installedPackages}
         selected={selected}
@@ -1319,8 +1342,8 @@ function ModelsStep({
         inference.attachment_model.model,
       ])
     : undefined
-  // Accordion reads defaultValue only at mount: open providers that hold a
-  // selection (edit mode), or the first provider when starting empty.
+  // Accordion reads defaultValue only at mount. Open the providers that hold a
+  // selection in edit mode, or the first provider when starting empty.
   const initiallyOpenProviders = providers.some((provider) =>
     selectedCountByProvider.has(JSON.stringify([provider.scope, provider.id]))
   )
@@ -1379,8 +1402,8 @@ function ModelsStep({
     }
   }
 
-  // One options feed both selects; display names fall back to raw IDs when a
-  // provider or model no longer exists in the catalog (e.g. stale edit draft).
+  // One options list feeds both selects. Display names fall back to raw IDs when a
+  // provider or model no longer exists in the catalog, such as in a stale edit draft.
   const modelOptions = selected.map((ref) => {
     const key = JSON.stringify([ref.scope, ref.provider, ref.model])
     const provider = providersByReference.get(JSON.stringify([ref.scope, ref.provider]))
@@ -2229,6 +2252,7 @@ export function SandboxWizardSkeleton({ mode }: { mode: SandboxWizardMode }) {
 }
 
 export function SandboxWizard({
+  environment,
   initialGuardrails = { policies: [] },
   guardrailPolicies,
   guardrailSettings,
@@ -2353,6 +2377,7 @@ export function SandboxWizard({
               ),
               packages: () => (
                 <PackageStep
+                  environment={environment}
                   installedPackages={initialPackages}
                   selectedPackages={data.packages}
                   onAdvanceAction={() => {

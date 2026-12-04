@@ -90,22 +90,22 @@ func (s *Service) codingIdentity(ctx context.Context, userID string) (codingIden
 	open := func(encoded string) (string, error) {
 		data, err := base64.StdEncoding.DecodeString(encoded)
 		if err != nil || len(data) < gcm.NonceSize()+gcm.Overhead() {
-			return "", errors.New("invalid GitHub credentials; reconnect your account")
+			return "", errors.New("invalid GitHub credentials. Reconnect your account")
 		}
 		plain, err := gcm.Open(nil, data[:gcm.NonceSize()], data[gcm.NonceSize():], aad)
 		return string(plain), err
 	}
 	identity.token, err = open(conn.AccessToken)
 	if err != nil {
-		return identity, errors.New("cannot decrypt GitHub credentials; reconnect your account")
+		return identity, errors.New("cannot decrypt GitHub credentials. Reconnect your account")
 	}
 	if time.Until(conn.ExpiresAt.Time) < time.Minute {
 		if time.Now().After(conn.RefreshExpiresAt.Time) {
-			return identity, errors.New("GitHub authorization expired; reconnect your account")
+			return identity, errors.New("GitHub authorization expired. Reconnect your account")
 		}
 		refresh, err := open(conn.RefreshToken)
 		if err != nil {
-			return identity, errors.New("cannot decrypt GitHub credentials; reconnect your account")
+			return identity, errors.New("cannot decrypt GitHub credentials. Reconnect your account")
 		}
 		values := url.Values{
 			"client_id":     {s.cfg.CodingGitHubClientID},
@@ -114,10 +114,7 @@ func (s *Service) codingIdentity(ctx context.Context, userID string) (codingIden
 			"refresh_token": {refresh},
 		}
 		req, err := http.NewRequestWithContext(
-			ctx,
-			http.MethodPost,
-			"https://github.com/login/oauth/access_token",
-			strings.NewReader(values.Encode()),
+			ctx, http.MethodPost, "https://github.com/login/oauth/access_token", strings.NewReader(values.Encode()),
 		)
 		if err != nil {
 			return identity, err
@@ -135,10 +132,9 @@ func (s *Service) codingIdentity(ctx context.Context, userID string) (codingIden
 		defer resp.Body.Close()
 		var token codingTokenResponse
 		err = json.NewDecoder(io.LimitReader(resp.Body, 1<<20)).Decode(&token)
-		validToken := token.AccessToken != "" && token.RefreshToken != "" &&
-			token.ExpiresIn > 0 && token.RefreshIn > 0
+		validToken := token.AccessToken != "" && token.RefreshToken != "" && token.ExpiresIn > 0 && token.RefreshIn > 0
 		if err != nil || resp.StatusCode != http.StatusOK || !validToken {
-			return identity, errors.New("GitHub authorization expired; reconnect your account")
+			return identity, errors.New("GitHub authorization expired. Reconnect your account")
 		}
 		seal := func(token string) string {
 			nonce := make([]byte, gcm.NonceSize())
@@ -167,8 +163,7 @@ func (s *Service) codingIdentity(ctx context.Context, userID string) (codingIden
 		return identity, err
 	}
 	identity.client, err = github.NewClient(
-		github.WithAuthToken(identity.token),
-		github.WithHTTPClient(&http.Client{Timeout: 30 * time.Second}),
+		github.WithAuthToken(identity.token), github.WithHTTPClient(&http.Client{Timeout: 30 * time.Second}),
 	)
 	if err != nil {
 		return identity, err
@@ -178,7 +173,7 @@ func (s *Service) codingIdentity(ctx context.Context, userID string) (codingIden
 		return identity, err
 	}
 	if user.GetID() != conn.GithubUserID {
-		return identity, errors.New("GitHub account identity changed; reconnect your account")
+		return identity, errors.New("GitHub account identity changed. Reconnect your account")
 	}
 	identity.name = user.GetName()
 	if identity.name == "" {
@@ -200,8 +195,7 @@ func (identity codingIdentity) repositories(ctx context.Context) iter.Seq2[*gith
 			}
 			permissions := installation.GetPermissions()
 			writable := permissions.GetContents() == "write" &&
-				permissions.GetPullRequests() == "write" &&
-				permissions.GetWorkflows() == "write"
+				permissions.GetPullRequests() == "write" && permissions.GetWorkflows() == "write"
 			if installation.SuspendedAt != nil || !writable {
 				continue
 			}
@@ -246,12 +240,7 @@ func (s *Service) ListCodingRepositories(w http.ResponseWriter, r *http.Request,
 	}
 	identity, err := s.codingIdentity(r.Context(), access.claims.UserID)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadGateway,
-			"github_failed",
-			err.Error(),
-			err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadGateway, "github_failed", err.Error(), err))
 		return
 	}
 	page := 1
@@ -269,10 +258,8 @@ func (s *Service) ListCodingRepositories(w http.ResponseWriter, r *http.Request,
 	for repo, err := range identity.repositories(r.Context()) {
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadGateway,
-				"github_failed",
-				"Could not list repositories accessible to the Coding GitHub App",
-				err,
+				http.StatusBadGateway, "github_failed",
+				"Could not list repositories accessible to the Coding GitHub App", err,
 			))
 			return
 		}
@@ -306,8 +293,7 @@ func (s *Service) ListCodingRepositories(w http.ResponseWriter, r *http.Request,
 // operation. Agent configuration and executables never enter this directory.
 func newCodingRepository(ctx context.Context, repository, token string) (*codingRepository, error) {
 	owner, name, ok := strings.Cut(repository, "/")
-	invalidName := strings.ContainsAny(repository, "\\\n\r :@?#") ||
-		strings.Contains(name, "/")
+	invalidName := strings.ContainsAny(repository, "\\\n\r :@?#") || strings.Contains(name, "/")
 	if !ok || owner == "" || name == "" || invalidName {
 		return nil, errors.New("invalid GitHub repository")
 	}
@@ -364,9 +350,7 @@ func (repo *codingRepository) run(ctx context.Context, remote bool, args ...stri
 	}
 	if remote {
 		options = append(options, "-c", "protocol.https.allow=always", "-c", "http.followRedirects=false")
-		credentials := base64.StdEncoding.EncodeToString(
-			[]byte("x-access-token:" + repo.token),
-		)
+		credentials := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + repo.token))
 		env = append(
 			env,
 			"GIT_CONFIG_COUNT=1",
@@ -413,9 +397,7 @@ func (repo *codingRepository) run(ctx context.Context, remote bool, args ...stri
 	if err != nil {
 		if repo.token != "" {
 			credentials := base64.StdEncoding.EncodeToString([]byte("x-access-token:" + repo.token))
-			redact := strings.NewReplacer(
-				repo.token, "[REDACTED]", credentials, "[REDACTED]",
-			)
+			redact := strings.NewReplacer(repo.token, "[REDACTED]", credentials, "[REDACTED]")
 			detail = redact.Replace(detail)
 		}
 		if detail == "" {
@@ -439,14 +421,8 @@ func (repo *codingRepository) importBundle(ctx context.Context, bundle []byte) e
 		return err
 	}
 	_, err := repo.run(
-		ctx,
-		false,
-		"fetch",
-		"--no-tags",
-		"--no-recurse-submodules",
-		file,
-		"+refs/heads/*:refs/heads/*",
-		"+refs/agentz/export:refs/agentz/export",
+		ctx, false, "fetch", "--no-tags", "--no-recurse-submodules", file,
+		"+refs/heads/*:refs/heads/*", "+refs/agentz/export:refs/agentz/export",
 	)
 	if err != nil {
 		return err

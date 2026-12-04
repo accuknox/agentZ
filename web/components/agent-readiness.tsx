@@ -93,7 +93,7 @@ export function useAgentReadiness(
   }
 }
 
-// Observe existing watches; organization views must not open a stream per workspace.
+// Observe existing watches. Organization views must not open a stream per workspace.
 export function AgentIcon({
   name,
   workspaceId,

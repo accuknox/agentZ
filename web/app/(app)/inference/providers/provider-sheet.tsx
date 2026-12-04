@@ -694,7 +694,7 @@ const providerFormSchema = z
 /**
  * ProviderSheet hosts the create/edit form for an inference provider. The
  * sheet keeps a fixed header and footer so the primary action stays visible
- * while the long form scrolls, and it guards against accidental dismissal
+ * while the long form scrolls. It also guards against accidental dismissal
  * when the form has unsaved changes.
  */
 export function ProviderSheet({

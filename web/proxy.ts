@@ -4,8 +4,8 @@ import { signInURL } from "@/lib/sign-in-redirect"
 import { legacyWorkflowURL } from "@/lib/workflow-routes"
 
 /**
- * proxy is the Next.js 16 request gate. Checks for a session cookie on
- * every matched navigation; redirects to /signin if absent. This catches
+ * proxy is the Next.js 16 request gate. It checks for a session cookie on
+ * every matched navigation and redirects to /signin if absent. This catches
  * the no-cookie case (logged out, expired) at the boundary.
  *
  * Revoked sessions (cookie present but DB session deleted) are caught by

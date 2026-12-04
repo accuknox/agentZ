@@ -150,7 +150,7 @@ export function PageSelectionProvider({
   )
 }
 
-/** Record only committed, validated server selections; prefetch never writes preferences. */
+/** Record only committed, validated server selections. Prefetch never writes preferences. */
 export function RememberPageSelection({
   selected,
   requested,
@@ -234,7 +234,7 @@ export function SelectionLink<T extends string>({
   )
 }
 
-/** Resource changes are GET navigation; the server validates before rendering any content. */
+/** Resource changes are GET navigation. The server validates before rendering any content. */
 export function useSelectResource(replace = false) {
   const context = useContext(SelectionContext)
   const pathname = usePathname()

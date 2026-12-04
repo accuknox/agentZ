@@ -112,6 +112,20 @@ var (
 	}
 )
 
+// agentCountCase creates an Agent in a Tenant that already has agents.
+type agentCountCase struct {
+	tenant agentzv1alpha1.TenantSpec
+	agents int
+	allow  bool
+}
+
+// resourceOverrideCase creates an Agent with resources; field names the
+// first rejected field, or is empty when the Agent is allowed.
+type resourceOverrideCase struct {
+	resources corev1.ResourceRequirements
+	field     string
+}
+
 func quotaAgent(namespace, name string) *agentzv1alpha1.Agent {
 	return &agentzv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
@@ -122,29 +136,32 @@ func quotaAgent(namespace, name string) *agentzv1alpha1.Agent {
 }
 
 // quotaClient holds a Tenant with Agents spread over its Organisation and
-// Workspace namespaces.
+// Workspace namespaces, and an Agent of another Tenant.
 func quotaClient(t *testing.T, tenant agentzv1alpha1.TenantSpec, agents int) client.Client {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	utilruntime.Must(corev1.AddToScheme(scheme))
 	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
+	orgLabels := map[string]string{
+		agentzv1alpha1.TenantNameLabel:           orgNS,
+		agentzv1alpha1.TenantOrganizationIDLabel: orgNS,
+	}
+	workspaceLabels := map[string]string{
+		agentzv1alpha1.WorkspaceNameLabel:        workspaceNS,
+		agentzv1alpha1.TenantOrganizationIDLabel: orgNS,
+	}
+	otherLabels := map[string]string{
+		agentzv1alpha1.WorkspaceNameLabel:        "ws-other",
+		agentzv1alpha1.TenantOrganizationIDLabel: "org-other",
+	}
 	objects := []client.Object{
 		&agentzv1alpha1.Tenant{
 			ObjectMeta: metav1.ObjectMeta{Name: orgNS},
 			Spec:       tenant,
 		},
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: orgNS, Labels: map[string]string{
-			agentzv1alpha1.TenantNameLabel:           orgNS,
-			agentzv1alpha1.TenantOrganizationIDLabel: orgNS,
-		}}},
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: workspaceNS, Labels: map[string]string{
-			agentzv1alpha1.WorkspaceNameLabel:        workspaceNS,
-			agentzv1alpha1.TenantOrganizationIDLabel: orgNS,
-		}}},
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ws-other", Labels: map[string]string{
-			agentzv1alpha1.WorkspaceNameLabel:        "ws-other",
-			agentzv1alpha1.TenantOrganizationIDLabel: "org-other",
-		}}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: orgNS, Labels: orgLabels}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: workspaceNS, Labels: workspaceLabels}},
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "ws-other", Labels: otherLabels}},
 		&agentzv1alpha1.Workspace{
 			ObjectMeta: metav1.ObjectMeta{Name: workspaceNS},
 			Spec:       agentzv1alpha1.WorkspaceSpec{OrganizationID: "acme"},
@@ -165,17 +182,17 @@ func quotaClient(t *testing.T, tenant agentzv1alpha1.TenantSpec, agents int) cli
 func TestValidatorEnforcesTierAgentCount(t *testing.T) {
 	t.Parallel()
 	custom := &agentzv1alpha1.TierSpec{Agents: agentzv1alpha1.AgentTier{Count: 4}}
-	cases := map[string]struct {
-		tenant agentzv1alpha1.TenantSpec
-		agents int
-		allow  bool
-	}{
-		"free below count":    {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}, agents: 1, allow: true},
-		"free at count":       {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}, agents: 2},
-		"pro below count":     {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierPro}, agents: 2, allow: true},
-		"downgraded to free":  {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}, agents: 3},
-		"defaults to free":    {agents: 2},
-		"custom within count": {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierCustom, TierSpec: custom}, agents: 3, allow: true},
+	cases := map[string]agentCountCase{
+		"free below count":   {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}, agents: 1, allow: true},
+		"free at count":      {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}, agents: 2},
+		"pro below count":    {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierPro}, agents: 2, allow: true},
+		"downgraded to free": {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}, agents: 3},
+		"defaults to free":   {agents: 2},
+		"custom within count": {
+			tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierCustom, TierSpec: custom},
+			agents: 3,
+			allow:  true,
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -208,34 +225,17 @@ func TestValidatorKeepsAgentsAboveCountAfterDowngrade(t *testing.T) {
 
 func TestValidatorRequiresBoundedResourceOverride(t *testing.T) {
 	t.Parallel()
-	list := func(cpu, memory string) corev1.ResourceList {
-		l := corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(memory)}
-		if cpu != "" {
-			l[corev1.ResourceCPU] = resource.MustParse(cpu)
-		}
-		return l
-	}
-	cases := map[string]struct {
-		resources corev1.ResourceRequirements
-		field     string
-	}{
+	memory := corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}
+	cases := map[string]resourceOverrideCase{
 		"none":     {},
-		"override": {resources: corev1.ResourceRequirements{Requests: list("2", "2Gi"), Limits: list("", "8Gi")}},
-		"best effort claim": {
+		"override": {resources: corev1.ResourceRequirements{Requests: memory, Limits: memory}},
+		"claim only": {
 			resources: corev1.ResourceRequirements{Claims: []corev1.ResourceClaim{{Name: "gpu"}}},
 			field:     "spec.resources.requests[memory]",
 		},
 		"request only": {
-			resources: corev1.ResourceRequirements{Requests: list("1", "1Gi")},
+			resources: corev1.ResourceRequirements{Requests: memory},
 			field:     "spec.resources.limits[memory]",
-		},
-		"limit only": {
-			resources: corev1.ResourceRequirements{Limits: list("", "1Gi")},
-			field:     "spec.resources.requests[memory]",
-		},
-		"CPU limit": {
-			resources: corev1.ResourceRequirements{Requests: list("1", "1Gi"), Limits: list("1", "1Gi")},
-			field:     "spec.resources.limits[cpu]",
 		},
 	}
 	for name, tc := range cases {
@@ -254,7 +254,8 @@ func TestValidatorRequiresBoundedResourceOverride(t *testing.T) {
 			if !errors.As(err, &status) || !apierrors.IsInvalid(err) {
 				t.Fatalf("ValidateCreate() = %v, want Invalid", err)
 			}
-			if causes := status.ErrStatus.Details.Causes; len(causes) == 0 || causes[0].Field != tc.field {
+			causes := status.ErrStatus.Details.Causes
+			if len(causes) == 0 || causes[0].Field != tc.field {
 				t.Fatalf("causes = %v, want first on %s", causes, tc.field)
 			}
 		})

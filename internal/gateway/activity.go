@@ -200,7 +200,8 @@ func (s *Service) GetAgentActivity(w http.ResponseWriter, r *http.Request, agent
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	inFlight, err := s.agentInFlight(r.Context(), access, agentName, auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding)
+	coding := auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding
+	inFlight, err := s.agentInFlight(r.Context(), access, agentName, coding)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("check agent activity", err))
 		return
@@ -219,8 +220,11 @@ func (s *Service) agentInFlight(ctx context.Context, access resourceAccess, agen
 		WorkspaceID: access.workspaceID,
 		AgentName:   agent,
 	})
-	if err != nil || activity.PendingInputs {
-		return activity.PendingInputs, err
+	if err != nil {
+		return false, err
+	}
+	if activity.PendingInputs {
+		return true, nil
 	}
 	// Coding turns run in checkouts; asking the Agent about a checkout would
 	// start an engine instance there, so only ask where the mirror shows work.

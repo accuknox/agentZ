@@ -303,13 +303,13 @@ func (r *Reconciler) finalizeRun(ctx context.Context, run *agentzv1alpha1.Workfl
 	if run.Status.SessionID != "" {
 		agt := &agentzv1alpha1.Agent{}
 		err := r.Get(ctx, client.ObjectKey{Namespace: run.Namespace, Name: run.Spec.AgentName}, agt)
-		if client.IgnoreNotFound(err) != nil {
-			return fmt.Errorf("get agent %q: %w", run.Spec.AgentName, err)
-		}
 		// A deleted Agent took its sessions with it. A sleeping one is woken by
 		// the abort below, so its session is still cleaned up.
 		if apierrors.IsNotFound(err) {
 			return r.removeFinalizer(ctx, run)
+		}
+		if err != nil {
+			return fmt.Errorf("get agent %q: %w", run.Spec.AgentName, err)
 		}
 		err = r.abortRun(ctx, run)
 		if err != nil {
@@ -540,7 +540,8 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	}
 	// Service routing briefly lags a just-woken Agent turning Ready, and the
 	// gateway reports that as 502. No prompt was sent, so retrying is safe.
-	if createResp.JSON409 != nil && createResp.JSON409.Code == agentNotReadyCode || createResp.StatusCode() == http.StatusBadGateway {
+	notReady := createResp.JSON409 != nil && createResp.JSON409.Code == agentNotReadyCode
+	if notReady || createResp.StatusCode() == http.StatusBadGateway {
 		return errAgentNotReady
 	}
 	if createResp.JSON200 == nil {

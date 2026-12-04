@@ -524,7 +524,8 @@ func mcpConnectionFromInformerObject(obj any) *agentzv1alpha1.MCPConnection {
 // agentStatus reports an Agent's API status and the message explaining it.
 func agentStatus(agt *agentzv1alpha1.Agent) (gatewayapi.AgentStatus, string) {
 	conditions := agt.Status.Conditions
-	if ready := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeReady.String()); ready != nil {
+	ready := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeReady.String())
+	if ready != nil {
 		switch {
 		case ready.Status == metav1.ConditionTrue:
 			return gatewayapi.AgentStatusREADY, ready.Message
@@ -534,10 +535,12 @@ func agentStatus(agt *agentzv1alpha1.Agent) (gatewayapi.AgentStatus, string) {
 			return gatewayapi.AgentStatusWAKING, ready.Message
 		}
 	}
-	if degraded := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeDegraded.String()); degraded != nil && degraded.Status == metav1.ConditionTrue {
+	degraded := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeDegraded.String())
+	if degraded != nil && degraded.Status == metav1.ConditionTrue {
 		return gatewayapi.AgentStatusDEGRADED, degraded.Message
 	}
-	if progressing := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeProgressing.String()); progressing != nil {
+	progressing := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeProgressing.String())
+	if progressing != nil {
 		return gatewayapi.AgentStatusPROGRESSING, progressing.Message
 	}
 	return gatewayapi.AgentStatusPROGRESSING, "Agent status is unknown"

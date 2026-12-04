@@ -43,18 +43,18 @@ func (s *Service) chatAccess(ctx context.Context, agent, session string) (access
 	if err != nil {
 		return access, "", "", err
 	}
-	if workspace.Type == gatewaydb.WorkspaceTypeCoding {
-		row, err := s.resolveCodingSession(ctx, access, agent, session)
-		if err != nil {
-			return access, "", "", err
-		}
-		project, tree := row.CodingProject, row.CodingWorktree
-		if project.Deleting || tree.Deleting || !tree.Ready {
-			return access, "", "", errors.New("checkout is unavailable")
-		}
-		return access, "/home/agentz/" + tree.Directory, project.ID, nil
+	if workspace.Type != gatewaydb.WorkspaceTypeCoding {
+		return access, "", "", nil
 	}
-	return access, "", "", nil
+	row, err := s.resolveCodingSession(ctx, access, agent, session)
+	if err != nil {
+		return access, "", "", err
+	}
+	tree := row.CodingWorktree
+	if row.CodingProject.Deleting || tree.Deleting || !tree.Ready {
+		return access, "", "", errors.New("checkout is unavailable")
+	}
+	return access, "/home/agentz/" + tree.Directory, row.CodingProject.ID, nil
 }
 
 // reachChatAgent is chatAccess for callers that dispatch to the Agent. It
@@ -66,8 +66,11 @@ func (s *Service) reachChatAgent(ctx context.Context, agent, session string) (ac
 		return access, "", "", err
 	}
 	client, err := s.agentClient(ctx, access.namespace, agent, s.outboundHTTP)
-	if err != nil || directory != "" {
-		return access, directory, project, err
+	if err != nil {
+		return access, "", "", err
+	}
+	if directory != "" {
+		return access, directory, project, nil
 	}
 	result, err := client.SessionGetWithResponse(ctx, agent, session, nil)
 	if err != nil {
@@ -1073,7 +1076,8 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 			ModelID:    content.Model.ModelID,
 		}
 		body.Variant = content.Variant
-	} else {
+	}
+	if body.Model == nil {
 		session, err := client.SessionGetWithResponse(ctx, row.AgentName, row.SessionID, nil)
 		if err != nil {
 			return err

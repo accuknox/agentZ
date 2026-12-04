@@ -117,21 +117,14 @@ func Load(path string) (Config, error) {
 	errs = append(errs, ValidateTierSpec(cfg.Tiers.Pro, tiers.Child("pro"))...)
 	errs = append(errs, ValidateTierSpec(cfg.Tiers.Max, tiers.Child("max"))...)
 	pods := field.NewPath("tenantPods")
-	for _, pod := range []struct {
-		name         string
-		requirements corev1.ResourceRequirements
-	}{
-		{"sinjector", cfg.TenantPods.Sinjector},
-		{"extauth", cfg.TenantPods.ExtAuth},
-		{"proxy", cfg.TenantPods.Proxy},
-		{"nixJob", cfg.TenantPods.NixJob},
-		{"workflowTrigger", cfg.TenantPods.WorkflowTrigger},
-		{"filesystem", cfg.TenantPods.Filesystem},
-		{"browser", cfg.TenantPods.Browser},
-		{"init", cfg.TenantPods.Init},
-	} {
-		errs = append(errs, ValidateRequirements(pod.requirements, pods.Child(pod.name))...)
-	}
+	errs = append(errs, ValidateRequirements(cfg.TenantPods.Sinjector, pods.Child("sinjector"))...)
+	errs = append(errs, ValidateRequirements(cfg.TenantPods.ExtAuth, pods.Child("extauth"))...)
+	errs = append(errs, ValidateRequirements(cfg.TenantPods.Proxy, pods.Child("proxy"))...)
+	errs = append(errs, ValidateRequirements(cfg.TenantPods.NixJob, pods.Child("nixJob"))...)
+	errs = append(errs, ValidateRequirements(cfg.TenantPods.WorkflowTrigger, pods.Child("workflowTrigger"))...)
+	errs = append(errs, ValidateRequirements(cfg.TenantPods.Filesystem, pods.Child("filesystem"))...)
+	errs = append(errs, ValidateRequirements(cfg.TenantPods.Browser, pods.Child("browser"))...)
+	errs = append(errs, ValidateRequirements(cfg.TenantPods.Init, pods.Child("init"))...)
 	if len(errs) > 0 {
 		return Config{}, fmt.Errorf("resources file %s: %w", path, errs.ToAggregate())
 	}
@@ -152,8 +145,10 @@ func ValidateTierSpec(spec agentzv1alpha1.TierSpec, path *field.Path) field.Erro
 	if request.Memory.Sign() <= 0 {
 		errs = append(errs, field.Invalid(agents.Child("request", "memory"), request.Memory.String(), "must be positive"))
 	}
-	if limit := spec.Agents.Limit.Memory; limit.Cmp(request.Memory) < 0 || limit.Sign() <= 0 {
-		errs = append(errs, field.Invalid(agents.Child("limit", "memory"), limit.String(), "must be positive and at least the memory request"))
+	limit := spec.Agents.Limit.Memory
+	if limit.Sign() <= 0 || limit.Cmp(request.Memory) < 0 {
+		message := "must be positive and at least the memory request"
+		errs = append(errs, field.Invalid(agents.Child("limit", "memory"), limit.String(), message))
 	}
 	if spec.Agents.IdleTimeout.Duration < 0 {
 		errs = append(errs, field.Invalid(agents.Child("idleTimeout"), spec.Agents.IdleTimeout.Duration.String(), "must not be negative"))
@@ -170,13 +165,16 @@ func ValidateTierSpec(spec agentzv1alpha1.TierSpec, path *field.Path) field.Erro
 func ValidateRequirements(requirements corev1.ResourceRequirements, path *field.Path) field.ErrorList {
 	var errs field.ErrorList
 	request, limit := requirements.Requests.Memory(), requirements.Limits.Memory()
+	requestPath := path.Child("requests").Key(string(corev1.ResourceMemory))
+	limitPath := path.Child("limits").Key(string(corev1.ResourceMemory))
 	if request.Sign() <= 0 {
-		errs = append(errs, field.Required(path.Child("requests").Key(string(corev1.ResourceMemory)), "must be positive"))
+		errs = append(errs, field.Required(requestPath, "must be positive"))
 	}
-	if limit.Sign() <= 0 {
-		errs = append(errs, field.Required(path.Child("limits").Key(string(corev1.ResourceMemory)), "must be positive"))
-	} else if request.Cmp(*limit) > 0 {
-		errs = append(errs, field.Invalid(path.Child("requests").Key(string(corev1.ResourceMemory)), request.String(), "must not exceed the memory limit"))
+	switch {
+	case limit.Sign() <= 0:
+		errs = append(errs, field.Required(limitPath, "must be positive"))
+	case request.Cmp(*limit) > 0:
+		errs = append(errs, field.Invalid(requestPath, request.String(), "must not exceed the memory limit"))
 	}
 	if _, ok := requirements.Limits[corev1.ResourceCPU]; ok {
 		errs = append(errs, field.Forbidden(path.Child("limits").Key(string(corev1.ResourceCPU)), "CPU limits are not allowed"))

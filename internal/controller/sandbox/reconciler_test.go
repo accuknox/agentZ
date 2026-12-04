@@ -489,7 +489,10 @@ func TestEnsureAgentgatewayParametersSizesAndPlacesProxies(t *testing.T) {
 	custom := agentzv1alpha1.TierSpec{Placement: agentzv1alpha1.Placement{
 		NodeSelector: map[string]string{"pool": "acme"},
 		Tolerations: []corev1.Toleration{{
-			Key: "dedicated", Operator: corev1.TolerationOpEqual, Value: "acme", Effect: corev1.TaintEffectNoSchedule,
+			Key:      "dedicated",
+			Operator: corev1.TolerationOpEqual,
+			Value:    "acme",
+			Effect:   corev1.TaintEffectNoSchedule,
 		}},
 	}}
 	tenant := &agentzv1alpha1.Tenant{

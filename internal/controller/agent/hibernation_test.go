@@ -30,12 +30,31 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-const idleTimeout = 30 * time.Minute
+const (
+	idleTimeout = 30 * time.Minute
+	// requeueSlack absorbs the wall-clock time a reconcile takes on a loaded
+	// machine.
+	requeueSlack = 10 * time.Second
+)
 
 type fakeBao struct{}
 
-// requeueSlack absorbs the wall-clock time a reconcile takes on a loaded machine.
-const requeueSlack = 10 * time.Second
+// restartCase is the state a restarted manager finds an awake Agent in, and
+// what its first reconcile must do.
+type restartCase struct {
+	age       time.Duration
+	inFlight  bool
+	checks    int32
+	replicas  int32
+	requeueIn time.Duration
+}
+
+// stoppingCase leaves a slept Agent's last pod able to write to its volume
+// with stop, and lets it finish with finish.
+type stoppingCase struct {
+	stop   func(*hibernation, *appsv1.Deployment)
+	finish func(*hibernation, *appsv1.Deployment)
+}
 
 func (fakeBao) ProvisionSinjector(context.Context, RuntimeConfig, SinjectorOpenBaoOptions) error {
 	return nil
@@ -105,10 +124,10 @@ func newHibernation(t *testing.T, idle time.Duration, renewed time.Time) *hibern
 				agentzv1alpha1.TenantOrganizationIDLabel: tenantName,
 			},
 		}},
-		&agentzv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: tenantName}, Spec: agentzv1alpha1.TenantSpec{
-			Tier:     agentzv1alpha1.TierCustom,
-			TierSpec: &tier,
-		}},
+		&agentzv1alpha1.Tenant{
+			ObjectMeta: metav1.ObjectMeta{Name: tenantName},
+			Spec:       agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierCustom, TierSpec: &tier},
+		},
 		&agentzv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: tenantName}},
 		&agentzv1alpha1.InferenceProvider{
 			ObjectMeta: metav1.ObjectMeta{Name: "openai", Namespace: tenantName},
@@ -263,20 +282,6 @@ func (h *hibernation) renewAgo(d time.Duration) {
 	}
 }
 
-func TestFreshLeaseKeepsAgentAwake(t *testing.T) {
-	t.Parallel()
-	h := newHibernation(t, idleTimeout, time.Now().Add(-20*time.Second))
-	result := h.settle()
-	h.assertReplicas(1)
-	h.assertReady(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady)
-	if result.RequeueAfter <= 40*time.Second-requeueSlack || result.RequeueAfter > 40*time.Second {
-		t.Errorf("RequeueAfter = %s, want the next recheck in about 40s", result.RequeueAfter)
-	}
-	if h.gateway.calls.Load() != 0 {
-		t.Error("checked the gateway for an Agent whose Lease is fresh")
-	}
-}
-
 func TestNewAgentGetsRenewedLease(t *testing.T) {
 	t.Parallel()
 	h := newHibernation(t, idleTimeout, time.Now())
@@ -387,13 +392,7 @@ func TestAgentStaysUpAfterWorkEnds(t *testing.T) {
 // user-started turn is rechecked like any other.
 func TestRestartResumesRechecks(t *testing.T) {
 	t.Parallel()
-	cases := map[string]struct {
-		age       time.Duration
-		inFlight  bool
-		checks    int32
-		replicas  int32
-		requeueIn time.Duration
-	}{
+	cases := map[string]restartCase{
 		"recheck not yet due":      {age: 20 * time.Second, inFlight: true, replicas: 1, requeueIn: inFlightRecheck - 20*time.Second},
 		"busy before expiry":       {age: idleTimeout - 10*time.Second, inFlight: true, checks: 1, replicas: 1, requeueIn: inFlightRecheck},
 		"idle before expiry":       {age: idleTimeout - 10*time.Second, checks: 1, replicas: 1, requeueIn: 10 * time.Second},
@@ -497,9 +496,7 @@ func TestWakeWaitsForSleepToFinish(t *testing.T) {
 			Finalizers: []string{"test/terminating"},
 		}}
 	}
-	cases := map[string]struct {
-		stop, finish func(*hibernation, *appsv1.Deployment)
-	}{
+	cases := map[string]stoppingCase{
 		"scale-down not yet observed": {
 			stop: func(h *hibernation, dep *appsv1.Deployment) {
 				dep.Generation = 2

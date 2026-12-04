@@ -222,7 +222,6 @@ kubectl get crd tenants.agentz.accuknox.com -o json |
         | has("tierSpec") and (has("agentQuota") | not)' >/dev/null ||
     die 'the live Tenant CRD is not the tiers version'
 
-
 echo '==> 5. Clearing Agent spec.resources'
 if [[ -n "$agent_writes" ]]; then
     while IFS=$'\t' read -r ns name; do

@@ -106,7 +106,8 @@ func podCreateFailure(dep *appsv1.Deployment) error {
 	}
 	for _, c := range dep.Status.Conditions {
 		if c.Type == appsv1.DeploymentReplicaFailure && c.Status == corev1.ConditionTrue {
-			return fmt.Errorf("%w: deployment %s, priorityClassName %q: %s", errPodCreateFailed, dep.Name, dep.Spec.Template.Spec.PriorityClassName, c.Message)
+			class := dep.Spec.Template.Spec.PriorityClassName
+			return fmt.Errorf("%w: deployment %s, priorityClassName %q: %s", errPodCreateFailed, dep.Name, class, c.Message)
 		}
 	}
 	return nil

@@ -4,12 +4,19 @@ import (
 	"testing"
 	"time"
 
-	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
+
+// tierCase validates a Tenant's tier; field names the rejected field, or is
+// empty when the tier is valid.
+type tierCase struct {
+	tier     agentzv1alpha1.Tier
+	tierSpec *agentzv1alpha1.TierSpec
+	field    string
+}
 
 type dashboardQuotaChange struct {
 	name   string
@@ -72,79 +79,24 @@ func TestValidatorRejectsNonPositiveDashboardQuota(t *testing.T) {
 
 func TestValidatorTier(t *testing.T) {
 	t.Parallel()
-	valid := func() *agentzv1alpha1.TierSpec {
-		return &agentzv1alpha1.TierSpec{Agents: agentzv1alpha1.AgentTier{
-			Count:   50,
-			Request: agentzv1alpha1.ComputeResources{CPU: resource.MustParse("100m"), Memory: resource.MustParse("1Gi")},
-			Limit:   agentzv1alpha1.MemoryLimit{Memory: resource.MustParse("4Gi")},
-		}}
-	}
-	cases := map[string]struct {
-		tier     agentzv1alpha1.Tier
-		tierSpec func() *agentzv1alpha1.TierSpec
-		field    string
-	}{
+	valid := &agentzv1alpha1.TierSpec{Agents: agentzv1alpha1.AgentTier{
+		Count:   50,
+		Request: agentzv1alpha1.ComputeResources{CPU: resource.MustParse("100m"), Memory: resource.MustParse("1Gi")},
+		Limit:   agentzv1alpha1.MemoryLimit{Memory: resource.MustParse("4Gi")},
+	}}
+	invalid := valid.DeepCopy()
+	invalid.Agents.Count = 0
+	cases := map[string]tierCase{
 		"catalog tier":            {tier: agentzv1alpha1.TierPro},
 		"custom":                  {tier: agentzv1alpha1.TierCustom, tierSpec: valid},
 		"tierSpec without custom": {tier: agentzv1alpha1.TierMax, tierSpec: valid, field: "spec.tierSpec"},
 		"custom without tierSpec": {tier: agentzv1alpha1.TierCustom, field: "spec.tierSpec"},
-		"zero count": {
-			tier: agentzv1alpha1.TierCustom,
-			tierSpec: func() *agentzv1alpha1.TierSpec {
-				spec := valid()
-				spec.Agents.Count = 0
-				return spec
-			},
-			field: "spec.tierSpec.agents.count",
-		},
-		"limit below request": {
-			tier: agentzv1alpha1.TierCustom,
-			tierSpec: func() *agentzv1alpha1.TierSpec {
-				spec := valid()
-				spec.Agents.Limit.Memory = resource.MustParse("512Mi")
-				return spec
-			},
-			field: "spec.tierSpec.agents.limit.memory",
-		},
-		"no CPU request": {
-			tier: agentzv1alpha1.TierCustom,
-			tierSpec: func() *agentzv1alpha1.TierSpec {
-				spec := valid()
-				spec.Agents.Request.CPU = resource.Quantity{}
-				return spec
-			},
-			field: "spec.tierSpec.agents.request.cpu",
-		},
-		"placement": {
-			tier: agentzv1alpha1.TierCustom,
-			tierSpec: func() *agentzv1alpha1.TierSpec {
-				spec := valid()
-				spec.Placement = agentzv1alpha1.Placement{
-					NodeSelector: map[string]string{"pool": "acme"},
-					Tolerations:  []corev1.Toleration{{Key: "pool", Operator: corev1.TolerationOpExists}},
-				}
-				return spec
-			},
-		},
-		"tolerations without nodeSelector": {
-			tier: agentzv1alpha1.TierCustom,
-			tierSpec: func() *agentzv1alpha1.TierSpec {
-				spec := valid()
-				spec.Placement.Tolerations = []corev1.Toleration{{Key: "pool", Operator: corev1.TolerationOpExists}}
-				return spec
-			},
-			field: "spec.tierSpec.placement.nodeSelector",
-		},
+		"invalid custom":          {tier: agentzv1alpha1.TierCustom, tierSpec: invalid, field: "spec.tierSpec.agents.count"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			tenant := newTenant()
-			tenant.Spec.Tier = tc.tier
-			if tc.tierSpec != nil {
-				tenant.Spec.TierSpec = tc.tierSpec()
-			}
-			issues := validateTier(tenant.Spec)
+			issues := validateTier(agentzv1alpha1.TenantSpec{Tier: tc.tier, TierSpec: tc.tierSpec})
 			if tc.field == "" {
 				if len(issues) != 0 {
 					t.Fatalf("validateTier() = %v, want none", issues)

@@ -1312,11 +1312,10 @@ export default function Chat({
       toast.error("Send or clear your current draft before restoring this message")
       return
     }
-    const model = models.find(
-      (entry) =>
-        entry.modelID === item.content.model?.modelID &&
-        entry.providerID === item.content.model.providerID
-    )
+    const sent = item.content.model
+    const model =
+      sent &&
+      models.find((entry) => entry.modelID === sent.modelID && entry.providerID === sent.providerID)
     if (model) {
       setModel(model.id)
       setVariant(model, item.content.variant)
@@ -2367,7 +2366,7 @@ export default function Chat({
                   <div className="col-start-1 row-start-2 min-w-0">
                     <Dialog
                       onOpenChange={setModelSelectorOpen}
-                      open={agentNotReady ? false : modelSelectorOpen}
+                      open={!agentNotReady && modelSelectorOpen}
                     >
                       <div
                         className={cn(
@@ -2383,16 +2382,14 @@ export default function Chat({
                             {agentNotReady ? (
                               <AgentGettingReady status={agentReadiness.status} />
                             ) : (
-                              <ProviderIcons providers={modelBrands.get(selectedModelID) ?? []} />
+                              <>
+                                <ProviderIcons providers={modelBrands.get(selectedModelID) ?? []} />
+                                <span className="flex-1 truncate text-left">
+                                  {selectedModel?.name || "Model"}
+                                </span>
+                                <ChevronDownIcon data-icon="inline-end" />
+                              </>
                             )}
-                            {agentNotReady ? null : selectedModel?.name ? (
-                              <span className="flex-1 truncate text-left">
-                                {selectedModel.name}
-                              </span>
-                            ) : (
-                              <span className="flex-1 truncate text-left">Model</span>
-                            )}
-                            {agentNotReady ? null : <ChevronDownIcon data-icon="inline-end" />}
                           </PromptInputButton>
                         </DialogTrigger>
                         {!agentNotReady && reasoningVariants.length > 0 ? (

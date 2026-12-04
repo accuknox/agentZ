@@ -109,15 +109,15 @@ export function useAgentReadiness(
   useEffect(() => {
     if (!status || opened.current === agentName) return
     opened.current = agentName
-    if (isHibernating)
-      wake(
-        { headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName } },
-        {
-          onError: () => {
-            opened.current = undefined
-          },
-        }
-      )
+    if (!isHibernating) return
+    wake(
+      { headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName } },
+      {
+        onError: () => {
+          opened.current = undefined
+        },
+      }
+    )
   }, [agentName, isHibernating, status, wake, workspaceId])
 
   return {
@@ -170,16 +170,13 @@ export function AgentGettingReady({
   status?: AgentStatus
   className?: string
 }): ReactElement {
+  let label = "Your agent is getting ready"
+  if (status === "SLEEPING") label = "Sleeping"
+  if (status === "WAKING") label = "Waking up…"
   return (
     <span className={className ?? "flex min-w-0 items-center gap-2 text-sm text-muted-foreground"}>
       <Spinner aria-hidden="true" className="size-3.5" />
-      <span className="truncate">
-        {status === "SLEEPING"
-          ? "Sleeping"
-          : status === "WAKING"
-            ? "Waking up…"
-            : "Your agent is getting ready"}
-      </span>
+      <span className="truncate">{label}</span>
     </span>
   )
 }

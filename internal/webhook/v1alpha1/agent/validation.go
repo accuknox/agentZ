@@ -31,7 +31,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
-	"github.com/accuknox/agentz/internal/agentquota"
 	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/scope"
 	"github.com/accuknox/agentz/internal/skill"
@@ -80,7 +79,7 @@ func (v *Validator) ValidateCreate(ctx context.Context, agt *agentzv1alpha1.Agen
 	if err != nil {
 		return nil, err
 	}
-	agents, err := agentquota.Agents(ctx, v.reader, tenantName)
+	agents, err := scope.TenantAgents(ctx, v.reader, tenantName)
 	if err != nil {
 		return nil, err
 	}

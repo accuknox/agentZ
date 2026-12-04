@@ -14,7 +14,6 @@ import (
 	"time"
 
 	"github.com/go-chi/chi/v5"
-	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -223,9 +222,15 @@ func readinessAgent(condition agentzv1alpha1.ConditionType) *agentzv1alpha1.Agen
 	}
 }
 
-// readinessService routes Agent pod traffic to upstream.
-func readinessService(t *testing.T, upstream *readinessUpstream, agents cache.Indexer) (*Service, *readinessQueries) {
+// readinessService serves agent and routes its pod traffic to upstream.
+func readinessService(t *testing.T, upstream *readinessUpstream, agent *agentzv1alpha1.Agent) (*Service, *readinessQueries, cache.Indexer) {
 	t.Helper()
+	agents := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{
+		cache.NamespaceIndex: cache.MetaNamespaceIndexFunc,
+	})
+	if err := agents.Add(agent); err != nil {
+		t.Fatal(err)
+	}
 	queries := &readinessQueries{sandboxQueries: sandboxQueries{
 		permissions: []gatewaydb.GatewayResolvePermissionsRow{{
 			Active:      true,
@@ -257,18 +262,7 @@ func readinessService(t *testing.T, upstream *readinessUpstream, agents cache.In
 		targetOverride: upstream.URL,
 		agents:         listersv1alpha1.NewAgentLister(agents),
 	}
-	return svc, queries
-}
-
-func readinessAgents(t *testing.T, condition agentzv1alpha1.ConditionType) cache.Indexer {
-	t.Helper()
-	agents := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{
-		cache.NamespaceIndex: cache.MetaNamespaceIndexFunc,
-	})
-	if err := agents.Add(readinessAgent(condition)); err != nil {
-		t.Fatal(err)
-	}
-	return agents
+	return svc, queries, agents
 }
 
 func readinessUserContext(ctx context.Context) context.Context {
@@ -287,60 +281,6 @@ func readinessUserContext(ctx context.Context) context.Context {
 		workspaceID:    testWorkspaceID,
 		organizationID: testOrganizationID,
 	})
-}
-
-// TestAgentStatus tells users why an Agent isn't answering.
-func TestAgentStatus(t *testing.T) {
-	conditions := func(ready metav1.ConditionStatus, reason string, progressing, degraded metav1.ConditionStatus) []metav1.Condition {
-		return []metav1.Condition{
-			{Type: agentzv1alpha1.ConditionTypeReady.String(), Status: ready, Reason: reason},
-			{Type: agentzv1alpha1.ConditionTypeProgressing.String(), Status: progressing, Reason: reason},
-			{Type: agentzv1alpha1.ConditionTypeDegraded.String(), Status: degraded, Reason: reason},
-		}
-	}
-	tests := []struct {
-		name       string
-		conditions []metav1.Condition
-		want       gatewayapi.AgentStatus
-	}{
-		{
-			name:       "ready",
-			conditions: conditions(metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentReady, metav1.ConditionFalse, metav1.ConditionFalse),
-			want:       gatewayapi.AgentStatusREADY,
-		},
-		{
-			name:       "asleep",
-			conditions: conditions(metav1.ConditionFalse, agentzv1alpha1.ReasonAsleep, metav1.ConditionFalse, metav1.ConditionFalse),
-			want:       gatewayapi.AgentStatusSLEEPING,
-		},
-		{
-			name:       "waking",
-			conditions: conditions(metav1.ConditionFalse, agentzv1alpha1.ReasonWaking, metav1.ConditionTrue, metav1.ConditionFalse),
-			want:       gatewayapi.AgentStatusWAKING,
-		},
-		{
-			name:       "rolling out",
-			conditions: conditions(metav1.ConditionFalse, agentzv1alpha1.ReasonDeploymentNotReady, metav1.ConditionTrue, metav1.ConditionFalse),
-			want:       gatewayapi.AgentStatusPROGRESSING,
-		},
-		{
-			name:       "failed",
-			conditions: conditions(metav1.ConditionFalse, agentzv1alpha1.ReasonPackageJobFailed, metav1.ConditionFalse, metav1.ConditionTrue),
-			want:       gatewayapi.AgentStatusDEGRADED,
-		},
-		{
-			name: "never reconciled",
-			want: gatewayapi.AgentStatusPROGRESSING,
-		},
-	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
-			agt := &agentzv1alpha1.Agent{Status: agentzv1alpha1.AgentStatus{Conditions: tt.conditions}}
-			if got, _ := agentStatus(agt); got != tt.want {
-				t.Fatalf("agentStatus() = %s, want %s", got, tt.want)
-			}
-		})
-	}
 }
 
 // TestOpenCodeProxyAgentNotReady keeps reads and event streams from dialing a
@@ -385,7 +325,7 @@ func TestOpenCodeProxyAgentNotReady(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			upstream := newReadinessUpstream(t)
-			svc, _, _ := activityService(t, upstream, tt.agent)
+			svc, _, _ := readinessService(t, upstream, tt.agent)
 			router := chi.NewRouter()
 			router.HandleFunc(opencodePrefix+"/{agentName}/*", svc.handleOpenCodeProxy)
 			path := opencodePrefix + "/" + readinessAgentName + tt.path
@@ -423,7 +363,7 @@ func TestOpenCodeProxyAgentNotReady(t *testing.T) {
 // reporting the repair pass as failed.
 func TestRepairChatsSkipsAgentNotReady(t *testing.T) {
 	upstream := newReadinessUpstream(t)
-	svc, _ := readinessService(t, upstream, readinessAgents(t, agentzv1alpha1.ConditionTypeProgressing))
+	svc, _, _ := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeProgressing))
 	if _, err := svc.repairChats(t.Context(), ""); err != nil {
 		t.Fatalf("repairChats() error = %v", err)
 	}
@@ -436,30 +376,14 @@ func TestRepairChatsSkipsAgentNotReady(t *testing.T) {
 // and delivers it once the Agent is ready.
 func TestChatInputQueuesUntilAgentReady(t *testing.T) {
 	upstream := newReadinessUpstream(t)
-	agents := readinessAgents(t, agentzv1alpha1.ConditionTypeProgressing)
-	svc, queries := readinessService(t, upstream, agents)
+	svc, queries, agents := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeProgressing))
+	content := gatewayapi.ChatInputContent{Text: "hello while restarting"}
+	content.Model = &struct {
+		ModelID    string `json:"modelID"`
+		ProviderID string `json:"providerID"`
+	}{ModelID: "chosen", ProviderID: "provider"}
 	ctx := readinessUserContext(t.Context())
-
-	body, err := json.Marshal(gatewayapi.ChatInputRequest{
-		Id:       uuid.New(),
-		Delivery: gatewayapi.ChatInputRequestDelivery(gatewayapi.ChatInputDeliverySteer),
-		Content: gatewayapi.ChatInputContent{
-			Text: "hello while restarting",
-			Model: &struct {
-				ModelID    string `json:"modelID"`
-				ProviderID string `json:"providerID"`
-			}{ModelID: "chosen", ProviderID: "provider"},
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
-	req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", strings.NewReader(string(body)))
-	res := httptest.NewRecorder()
-	svc.SubmitChatInput(res, req, readinessAgentName, readinessSessionID)
-	if res.Code != http.StatusAccepted {
-		t.Fatalf("submit status = %d, want %d: %s", res.Code, http.StatusAccepted, res.Body)
-	}
+	submitChatInput(t, svc, ctx, content)
 
 	if err := svc.deliverChatInput(ctx, queries.input); !agentNotReady(err) {
 		t.Fatalf("deliverChatInput() error = %v, want agent not ready", err)

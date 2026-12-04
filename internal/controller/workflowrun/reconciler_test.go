@@ -1,7 +1,6 @@
 package workflowrun
 
 import (
-	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -80,6 +79,14 @@ func (g *fakeGateway) called(call string) bool {
 	return slices.Contains(g.calls, call)
 }
 
+// timeoutCase reconciles run once; message is the timeout failure it must
+// get, or empty when it must stay live.
+type timeoutCase struct {
+	run     *agentzv1alpha1.WorkflowRun
+	ready   bool
+	message string
+}
+
 type harness struct {
 	t       *testing.T
 	r       *Reconciler
@@ -88,9 +95,8 @@ type harness struct {
 	gateway *fakeGateway
 }
 
-// newHarness seeds a Workspace, its Sandbox, an Agent whose Ready condition
-// has the given reason, and the run.
-func newHarness(t *testing.T, agentReason string, run *agentzv1alpha1.WorkflowRun) *harness {
+// newHarness seeds a Workspace, its Sandbox, an Agent and the run.
+func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 	t.Helper()
 	scheme := runtime.NewScheme()
 	utilruntime.Must(corev1.AddToScheme(scheme))
@@ -102,11 +108,6 @@ func newHarness(t *testing.T, agentReason string, run *agentzv1alpha1.WorkflowRu
 			Name:  "sandbox",
 		}},
 	}
-	apimeta.SetStatusCondition(&agt.Status.Conditions, metav1.Condition{
-		Type:   agentzv1alpha1.ConditionTypeReady.String(),
-		Status: metav1.ConditionFalse,
-		Reason: agentReason,
-	})
 	run.Namespace = namespace
 	run.Name = "run"
 	run.Finalizers = []string{agentzv1alpha1.WorkflowRunSessionFinalizer}
@@ -149,7 +150,7 @@ func newHarness(t *testing.T, agentReason string, run *agentzv1alpha1.WorkflowRu
 
 func (h *harness) reconcile() ctrl.Result {
 	h.t.Helper()
-	result, err := h.r.Reconcile(context.Background(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(h.run)})
+	result, err := h.r.Reconcile(h.t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(h.run)})
 	if err != nil {
 		h.t.Fatalf("Reconcile() error = %v", err)
 	}
@@ -160,7 +161,7 @@ func (h *harness) reconcile() ctrl.Result {
 func (h *harness) current() *agentzv1alpha1.WorkflowRun {
 	h.t.Helper()
 	run := &agentzv1alpha1.WorkflowRun{}
-	err := h.c.Get(context.Background(), client.ObjectKeyFromObject(h.run), run)
+	err := h.c.Get(h.t.Context(), client.ObjectKeyFromObject(h.run), run)
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
@@ -178,7 +179,7 @@ func pendingRun(created time.Time) *agentzv1alpha1.WorkflowRun {
 }
 
 func TestPendingRunWaitsForItsAgentToWake(t *testing.T) {
-	h := newHarness(t, agentzv1alpha1.ReasonWaking, pendingRun(time.Now()))
+	h := newHarness(t, pendingRun(time.Now()))
 
 	if result := h.reconcile(); result.RequeueAfter == 0 {
 		t.Fatal("waiting run was not requeued")
@@ -214,14 +215,13 @@ func TestRunTimeout(t *testing.T) {
 			},
 		}
 	}
-	cases := map[string]struct {
-		run     *agentzv1alpha1.WorkflowRun
-		ready   bool
-		message string
-	}{
+	cases := map[string]timeoutCase{
 		"Agent still waking": {run: pendingRun(now.Add(-time.Minute))},
-		"Agent never wakes":  {run: pendingRun(now.Add(-2 * time.Hour)), message: "workflow run timed out waiting for its Agent to become ready"},
-		"slow wake":          {run: running(now.Add(-2*time.Hour), now)},
+		"Agent never wakes": {
+			run:     pendingRun(now.Add(-2 * time.Hour)),
+			message: "workflow run timed out waiting for its Agent to become ready",
+		},
+		"slow wake": {run: running(now.Add(-2*time.Hour), now)},
 		"execution runs over": {
 			run:     running(now.Add(-3*time.Hour), now.Add(-2*time.Hour)),
 			ready:   true,
@@ -230,7 +230,7 @@ func TestRunTimeout(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			h := newHarness(t, agentzv1alpha1.ReasonWaking, tc.run)
+			h := newHarness(t, tc.run)
 			h.gateway.ready.Store(tc.ready)
 			h.reconcile()
 			run := h.current()
@@ -241,7 +241,8 @@ func TestRunTimeout(t *testing.T) {
 				}
 				return
 			}
-			if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready == nil || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut {
+			timedOut := ready != nil && ready.Reason == agentzv1alpha1.WorkflowRunReasonTimedOut
+			if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || !timedOut {
 				t.Fatalf("run = phase %q ready %+v, want Failed with TimedOut", run.Status.Phase, ready)
 			}
 			if run.Status.Message != tc.message {
@@ -262,16 +263,10 @@ func deletedRun() *agentzv1alpha1.WorkflowRun {
 	}
 }
 
-func TestDeletingARunOfAHibernatingAgentAbortsOnceReady(t *testing.T) {
-	for _, reason := range []string{agentzv1alpha1.ReasonAsleep, agentzv1alpha1.ReasonWaking} {
-		t.Run(reason, func(t *testing.T) {
-			testDeletingARunAbortsOnceReady(t, reason)
-		})
-	}
-}
-
-func testDeletingARunAbortsOnceReady(t *testing.T, reason string) {
-	h := newHarness(t, reason, deletedRun())
+// TestDeletingARunOfASleepingAgentAbortsOnceReady keeps the finalizer until
+// the woken Agent's session is aborted and deleted.
+func TestDeletingARunOfASleepingAgentAbortsOnceReady(t *testing.T) {
+	h := newHarness(t, deletedRun())
 
 	if result := h.reconcile(); result.RequeueAfter == 0 {
 		t.Fatal("finalizer was not requeued while the Agent wakes")
@@ -285,10 +280,11 @@ func testDeletingARunAbortsOnceReady(t *testing.T, reason string) {
 	if h.current() != nil {
 		t.Fatal("finalizer still holds the run")
 	}
-	for _, call := range []string{
+	calls := []string{
 		"POST /api/opencode/agent/session/" + sessionID + "/abort",
 		"DELETE /api/opencode/agent/session/" + sessionID,
-	} {
+	}
+	for _, call := range calls {
 		if !h.gateway.called(call) {
 			t.Fatalf("finalizer did not call %s", call)
 		}

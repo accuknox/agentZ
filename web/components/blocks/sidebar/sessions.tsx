@@ -2121,9 +2121,12 @@ function AgentBadge({
       </span>
     )
   }
+  let label = "Unavailable"
+  if (status === "READY") label = "Ready"
+  if (status === "SLEEPING") label = "Sleeping"
   return (
     <span
-      aria-label={status === "READY" ? "Ready" : status === "SLEEPING" ? "Sleeping" : "Unavailable"}
+      aria-label={label}
       className={cn("shrink-0", status !== "READY" && "opacity-50")}
       role="status"
     >

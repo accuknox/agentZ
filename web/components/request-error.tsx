@@ -119,24 +119,22 @@ export function AgentUnavailable({
     return () => clearInterval(retry)
   }, [recovering, router, status])
   const starting = status === "PROGRESSING" || (recovering && status === "READY")
+  let title = `${agent.name} needs a little help`
+  let description = "This agent cannot respond right now. Contact the platform administrator."
+  if (starting) {
+    title = `${agent.name} is getting ready`
+    description = "The agent is starting or applying changes. This page reloads when it is ready."
+  }
+  if (isHibernating) {
+    title = `${agent.name} is ${status === "SLEEPING" ? "sleeping" : "waking up…"}`
+    description = "Waking it up. This page reloads when it is ready."
+  }
   return (
     <RequestError
       agent={{ appearance: agent.appearance, waiting: isHibernating || starting }}
-      title={
-        isHibernating
-          ? `${agent.name} is ${status === "SLEEPING" ? "sleeping" : "waking up…"}`
-          : starting
-            ? `${agent.name} is getting ready`
-            : `${agent.name} needs a little help`
-      }
+      title={title}
       error={error}
-      description={
-        isHibernating
-          ? "Waking it up. This page reloads when it is ready."
-          : starting
-            ? "The agent is starting or applying changes. This page reloads when it is ready."
-            : "This agent cannot respond right now. Contact the platform administrator."
-      }
+      description={description}
     />
   )
 }

@@ -46,11 +46,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
-	"github.com/accuknox/agentz/internal/agentquota"
 	"github.com/accuknox/agentz/internal/controller/gatewayrbac"
 	"github.com/accuknox/agentz/internal/controller/sinjectorca"
 	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/resources"
+	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -243,7 +243,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return r.failTenant(ctx, &tenant, "Organisation tier is invalid", err)
 	}
-	agents, err := agentquota.Agents(ctx, r.directClient(), tenant.Name)
+	agents, err := scope.TenantAgents(ctx, r.directClient(), tenant.Name)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("count Tenant Agents: %w", err)
 	}

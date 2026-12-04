@@ -100,15 +100,16 @@ func TestSweep(t *testing.T) {
 	utilruntime.Must(clientgoscheme.AddToScheme(scheme))
 	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
 
-	images := map[string]v1.Image{}
-	for _, tag := range []string{
+	tags := []string{
 		"env-sandbox", "env-sandbox-amd64",
 		"env-deployment", "env-deployment-amd64",
 		"env-run-amd64",
 		"env-finished-amd64",
 		"env-young-amd64",
 		"env-unused", "env-unused-amd64", "env-unused-arm64",
-	} {
+	}
+	images := map[string]v1.Image{}
+	for _, tag := range tags {
 		image, err := random.Image(64, 1)
 		if err != nil {
 			t.Fatal(err)
@@ -191,7 +192,7 @@ func TestSweep(t *testing.T) {
 		}
 	}
 
-	tags, err := remote.List(repo)
+	kept, err := remote.List(repo)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -202,8 +203,8 @@ func TestSweep(t *testing.T) {
 		"env-sandbox", "env-sandbox-amd64",
 		"env-young-amd64",
 	}
-	if !slices.Equal(tags, want) {
-		t.Errorf("tags = %v, want %v", tags, want)
+	if !slices.Equal(kept, want) {
+		t.Errorf("tags = %v, want %v", kept, want)
 	}
 	for _, tag := range want {
 		if _, err := remote.Image(repo.Tag(tag)); err != nil {

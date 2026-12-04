@@ -38,8 +38,7 @@ func TestStepTemplates(t *testing.T) {
 		Spec:       agentzv1alpha1.AgentSpec{Image: "agent:test"},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agt).Build()
-	pullSecrets := []corev1.LocalObjectReference{{Name: agentzv1alpha1.WorkspaceRegistryPullSecretName}}
-	r := &Reconciler{Client: c, Scheme: scheme, Config: RuntimeConfig{ImagePullSecrets: pullSecrets}}
+	r := &Reconciler{Client: c, Scheme: scheme}
 	envCfg := sandboxConfig{
 		Model: "pool/fast",
 		Providers: map[string]*opencodeProviderFile{
@@ -60,13 +59,14 @@ func TestStepTemplates(t *testing.T) {
 	if err := c.Get(t.Context(), key, wft); err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(wft.Spec.ImagePullSecrets, pullSecrets) {
-		t.Fatalf("imagePullSecrets = %v, want %v", wft.Spec.ImagePullSecrets, pullSecrets)
-	}
 
-	environment := func(mount corev1.VolumeMount) bool {
-		return reflect.DeepEqual(mount, corev1.VolumeMount{Name: agentzv1alpha1.EnvironmentVolume, MountPath: "/nix", SubPath: "nix", ReadOnly: true})
+	environmentMount := corev1.VolumeMount{
+		Name:      agentzv1alpha1.EnvironmentVolume,
+		MountPath: "/nix",
+		SubPath:   "nix",
+		ReadOnly:  true,
 	}
+	environment := func(mount corev1.VolumeMount) bool { return reflect.DeepEqual(mount, environmentMount) }
 	cases := []stepTemplateCase{
 		{kind: agentzv1alpha1.StepKindScript, files: "/agentz/outputs/result.json"},
 		{

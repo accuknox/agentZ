@@ -89,17 +89,23 @@ func compileWith(t *testing.T, run *agentzv1alpha1.WorkflowRun, retryOf, agentEn
 		Volumes: []corev1.Volume{{
 			Name: agentzv1alpha1.EnvironmentVolume,
 			VolumeSource: corev1.VolumeSource{
-				Image: &corev1.ImageVolumeSource{Reference: agentEnvironment, PullPolicy: corev1.PullIfNotPresent},
+				Image: &corev1.ImageVolumeSource{
+					Reference:  agentEnvironment,
+					PullPolicy: corev1.PullIfNotPresent,
+				},
 			},
 		}},
 	}}}}
-	batch := steps.Batch{Key: "batch-" + retryOf, Steps: []steps.Step{{
-		Name:    "a",
-		Node:    "collect",
-		Kind:    agentzv1alpha1.StepKindScript,
-		Timeout: 60,
-		RetryOf: retryOf,
-	}}}
+	batch := steps.Batch{
+		Key: "batch-" + retryOf,
+		Steps: []steps.Step{{
+			Name:    "a",
+			Node:    "collect",
+			Kind:    agentzv1alpha1.StepKindScript,
+			Timeout: 60,
+			RetryOf: retryOf,
+		}},
+	}
 	wf, err := steps.Compile(run, "tenant", batch, kinds, "gateway")
 	if err != nil {
 		t.Fatal(err)

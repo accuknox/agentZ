@@ -159,8 +159,8 @@ func New(ctx context.Context, c client.Client, reader client.Reader, cfg Config)
 	return e, nil
 }
 
-// Ensure returns the environment for packages, the sorted admitted package
-// list, and starts any builds it still needs.
+// Ensure returns the environment for packages, which must be the sorted
+// admitted package list, and starts any builds it still needs.
 func (e *Environments) Ensure(ctx context.Context, packages []string) (Environment, error) {
 	sum := sha256.Sum256([]byte(strings.Join(append([]string{e.config.BuilderImage}, packages...), "\n")))
 	hash := hex.EncodeToString(sum[:16])
@@ -206,12 +206,13 @@ func (e *Environments) resolve(ctx context.Context, hash string, build func(name
 		if err != nil {
 			return env, fmt.Errorf("read %s: %w", tag, err)
 		}
-		covered := func(arch string) bool {
-			return slices.ContainsFunc(manifest.Manifests, func(d v1.Descriptor) bool {
-				return d.Platform != nil && d.Platform.Architecture == arch
-			})
+		covered := map[string]bool{}
+		for _, d := range manifest.Manifests {
+			if d.Platform != nil {
+				covered[d.Platform.Architecture] = true
+			}
 		}
-		if !slices.ContainsFunc(arches, func(arch string) bool { return !covered(arch) }) {
+		if !slices.ContainsFunc(arches, func(arch string) bool { return !covered[arch] }) {
 			digest, err := index.Digest()
 			if err != nil {
 				return env, fmt.Errorf("digest %s: %w", tag, err)
@@ -338,8 +339,11 @@ func (e *Environments) ensureBuild(ctx context.Context, jobName, arch string, bu
 			}
 			for _, pod := range pods.Items {
 				for _, status := range pod.Status.ContainerStatuses {
-					if status.State.Terminated != nil && strings.TrimSpace(status.State.Terminated.Message) != "" {
-						return strings.TrimSpace(status.State.Terminated.Message), nil
+					if status.State.Terminated == nil {
+						continue
+					}
+					if message := strings.TrimSpace(status.State.Terminated.Message); message != "" {
+						return message, nil
 					}
 				}
 			}
@@ -637,6 +641,8 @@ type ecrAuth struct {
 	expiry time.Time
 }
 
+// Authorization implements authn.Authenticator, renewing the token an hour
+// before it expires.
 func (a *ecrAuth) Authorization() (*authn.AuthConfig, error) {
 	a.mu.Lock()
 	defer a.mu.Unlock()

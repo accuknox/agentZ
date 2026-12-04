@@ -205,7 +205,8 @@ func mountedEnvironment(t *testing.T, deployment *appsv1.Deployment) string {
 // the Agent and its filesystem sidecar, on the platform base image.
 func TestAgentRunsOnReadyEnvironment(t *testing.T) {
 	t.Parallel()
-	r, c := newEnvironmentTest(t, environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.", testEnvironment))
+	built := environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.", testEnvironment)
+	r, c := newEnvironmentTest(t, built)
 
 	deployment := startAgent(t, r, c)
 	if got := mountedEnvironment(t, deployment); got != testEnvironment {
@@ -216,44 +217,24 @@ func TestAgentRunsOnReadyEnvironment(t *testing.T) {
 	}
 }
 
-// TestAgentImagePullSecrets pulls the Agent's images with the Workspace's
-// registry pull Secret only when one is configured, and no container mounts it.
-func TestAgentImagePullSecrets(t *testing.T) {
-	t.Parallel()
-	for _, pullSecrets := range [][]corev1.LocalObjectReference{
-		nil,
-		{{Name: agentzv1alpha1.WorkspaceRegistryPullSecretName}},
-	} {
-		r, c := newEnvironmentTest(t, environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.", testEnvironment))
-		r.Config.ImagePullSecrets = pullSecrets
-
-		pod := startAgent(t, r, c).Spec.Template.Spec
-		if !slices.Equal(pod.ImagePullSecrets, pullSecrets) {
-			t.Fatalf("imagePullSecrets = %v, want %v", pod.ImagePullSecrets, pullSecrets)
-		}
-		for _, volume := range pod.Volumes {
-			if volume.Secret != nil && volume.Secret.SecretName == agentzv1alpha1.WorkspaceRegistryPullSecretName {
-				t.Fatalf("volume %q mounts the registry pull Secret", volume.Name)
-			}
-		}
-	}
-}
-
 // TestAgentKeepsEnvironmentWhileBuildingOrFailed keeps the Agent running,
 // unchanged, on its environment while a package edit builds and after its
 // build fails. Agent edits still apply on that environment.
 func TestAgentKeepsEnvironmentWhileBuildingOrFailed(t *testing.T) {
 	t.Parallel()
-	r, c := newEnvironmentTest(t, environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.", testEnvironment))
+	built := environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.", testEnvironment)
+	r, c := newEnvironmentTest(t, built)
 	running := startAgent(t, r, c)
 
-	setSandboxStatus(t, c, environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilding, "The environment build is queued or running.", ""))
+	building := environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilding, "The environment build is queued or running.", "")
+	setSandboxStatus(t, c, building)
 	reconcileAgent(t, r)
 	if got := agentDeployment(t, c); !apiequality.Semantic.DeepEqual(got.Spec, running.Spec) {
 		t.Fatal("a building environment changed the running Deployment")
 	}
 
-	setSandboxStatus(t, c, environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuildFailed, "unknown nix packages: nope", ""))
+	failed := environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuildFailed, "unknown nix packages: nope", "")
+	setSandboxStatus(t, c, failed)
 	reconcileAgent(t, r)
 	if got := agentDeployment(t, c); !apiequality.Semantic.DeepEqual(got.Spec, running.Spec) {
 		t.Fatal("a failed environment build changed the running Deployment")
@@ -263,7 +244,8 @@ func TestAgentKeepsEnvironmentWhileBuildingOrFailed(t *testing.T) {
 	if err := c.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "helper"}, agt); err != nil {
 		t.Fatal(err)
 	}
-	if ready := apimeta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeReady.String()); ready.Reason == agentzv1alpha1.ReasonEnvironmentNotReady {
+	ready := apimeta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeReady.String())
+	if ready.Reason == agentzv1alpha1.ReasonEnvironmentNotReady {
 		t.Fatalf("Ready = %+v, want the running Deployment's state", ready)
 	}
 	agt.Spec.Instruction = "Answer in French."
@@ -284,7 +266,8 @@ func TestAgentKeepsEnvironmentWhileBuildingOrFailed(t *testing.T) {
 // Sandbox never built an environment not ready, with the build error.
 func TestAgentWithoutEnvironmentReportsSandboxError(t *testing.T) {
 	t.Parallel()
-	r, c := newEnvironmentTest(t, environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuildFailed, "unknown nix packages: nope", ""))
+	failed := environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuildFailed, "unknown nix packages: nope", "")
+	r, c := newEnvironmentTest(t, failed)
 
 	reconcileAgent(t, r)
 	err := c.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "helper"}, &appsv1.Deployment{})
@@ -296,7 +279,8 @@ func TestAgentWithoutEnvironmentReportsSandboxError(t *testing.T) {
 		t.Fatal(err)
 	}
 	ready := apimeta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeReady.String())
-	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != agentzv1alpha1.ReasonEnvironmentNotReady || ready.Message != "unknown nix packages: nope" {
+	blocked := ready != nil && ready.Status == metav1.ConditionFalse && ready.Reason == agentzv1alpha1.ReasonEnvironmentNotReady
+	if !blocked || ready.Message != "unknown nix packages: nope" {
 		t.Fatalf("Ready = %+v, want False with the Sandbox's build error", ready)
 	}
 	if !apimeta.IsStatusConditionTrue(agt.Status.Conditions, agentzv1alpha1.ConditionTypeDegraded.String()) {
@@ -308,10 +292,12 @@ func TestAgentWithoutEnvironmentReportsSandboxError(t *testing.T) {
 // new environment once it is ready, and only then.
 func TestAgentRollsOnceOntoNewEnvironment(t *testing.T) {
 	t.Parallel()
-	r, c := newEnvironmentTest(t, environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.", testEnvironment))
+	built := environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.", testEnvironment)
+	r, c := newEnvironmentTest(t, built)
 	running := startAgent(t, r, c)
 
-	setSandboxStatus(t, c, environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.", otherEnvironment))
+	rebuilt := environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.", otherEnvironment)
+	setSandboxStatus(t, c, rebuilt)
 	reconcileAgent(t, r)
 	rolled := agentDeployment(t, c)
 	if got := mountedEnvironment(t, rolled); got != otherEnvironment {

@@ -155,21 +155,19 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 		if !slices.Contains(nodes, step.Node) {
 			fail(fmt.Sprintf("steps.%d.node_name", i), "workflow has no node %q; nodes are %s", step.Node, strings.Join(nodes, ", "))
 		}
+		tmpl := kinds.GetTemplateByName(string(step.Kind))
 		inputs := make([]string, len(step.Inputs))
 		for j, input := range step.Inputs {
 			inputs[j] = input.Name
+			if tmpl.Inputs.GetArtifactByName(input.Name) != nil {
+				fail(fmt.Sprintf("steps.%d.inputs.%d.name", i, j), "a sub-agent loads a skill as input %q; choose another name", input.Name)
+			}
 		}
 		outputs := make([]string, len(step.Outputs))
 		for j, output := range step.Outputs {
 			outputs[j] = output.Name
 		}
 		errs = append(errs, duplicates(fmt.Sprintf("steps.%d.inputs", i), "input", inputs)...)
-		tmpl := kinds.GetTemplateByName(string(step.Kind))
-		for j, input := range inputs {
-			if tmpl.Inputs.GetArtifactByName(input) != nil {
-				fail(fmt.Sprintf("steps.%d.inputs.%d.name", i, j), "a sub-agent loads a skill as input %q; choose another name", input)
-			}
-		}
 		errs = append(errs, duplicates(fmt.Sprintf("steps.%d.outputs", i), "output", outputs)...)
 		j := slices.Index(outputs, agentzv1alpha1.StepTranscriptOutput)
 		if j >= 0 && step.Kind == agentzv1alpha1.StepKindSubagent {

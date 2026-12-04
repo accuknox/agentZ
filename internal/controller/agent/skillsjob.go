@@ -17,9 +17,9 @@ limitations under the License.
 package agent
 
 import (
+	"cmp"
 	"context"
 	"fmt"
-	"maps"
 	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
@@ -67,20 +67,17 @@ func (r *Reconciler) reconcileSkillsJob(ctx context.Context, agt *agentzv1alpha1
 		return syncing, nil
 	}
 
-	failed := findJobCondition(current, batchv1.JobFailed)
-	if failed != nil && failed.Status == corev1.ConditionTrue {
-		msg := strings.TrimSpace(failed.Message)
-		if msg == "" {
-			msg = strings.TrimSpace(failed.Reason)
+	for _, condition := range current.Status.Conditions {
+		if condition.Status != corev1.ConditionTrue {
+			continue
 		}
-		if msg == "" {
-			msg = "immutable skill sync failed"
+		switch condition.Type {
+		case batchv1.JobFailed:
+			message := cmp.Or(strings.TrimSpace(condition.Message), strings.TrimSpace(condition.Reason), "immutable skill sync failed")
+			return &blocker{reason: agentzv1alpha1.ReasonSkillsSyncFailed, message: message, failed: true}, nil
+		case batchv1.JobComplete:
+			return nil, nil
 		}
-		return &blocker{reason: agentzv1alpha1.ReasonSkillsSyncFailed, message: msg, failed: true}, nil
-	}
-	complete := findJobCondition(current, batchv1.JobComplete)
-	if complete != nil && complete.Status == corev1.ConditionTrue {
-		return nil, nil
 	}
 	return syncing, nil
 }
@@ -93,9 +90,6 @@ func (r *Reconciler) buildSkillsJob(agt *agentzv1alpha1.Agent, skills []skill.Ma
 		return nil, err
 	}
 	labels := skillsJobLabels(agt)
-	podLabels := make(map[string]string, len(labels))
-	maps.Copy(podLabels, labels)
-
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        agt.Name + skillsJobNameSuffix,
@@ -106,7 +100,7 @@ func (r *Reconciler) buildSkillsJob(agt *agentzv1alpha1.Agent, skills []skill.Ma
 		Spec: batchv1.JobSpec{
 			BackoffLimit: new(int32(1)),
 			Template: corev1.PodTemplateSpec{
-				ObjectMeta: metav1.ObjectMeta{Labels: podLabels},
+				ObjectMeta: metav1.ObjectMeta{Labels: labels},
 				Spec: corev1.PodSpec{
 					ServiceAccountName:           agt.Name,
 					AutomountServiceAccountToken: new(false),
@@ -171,14 +165,4 @@ func (r *Reconciler) buildSkillsJob(agt *agentzv1alpha1.Agent, skills []skill.Ma
 			},
 		},
 	}, nil
-}
-
-func findJobCondition(job *batchv1.Job, typ batchv1.JobConditionType) *batchv1.JobCondition {
-	for i := range job.Status.Conditions {
-		cond := &job.Status.Conditions[i]
-		if cond.Type == typ {
-			return cond
-		}
-	}
-	return nil
 }

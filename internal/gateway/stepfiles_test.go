@@ -512,7 +512,9 @@ func TestSubmitStagesSkills(t *testing.T) {
 		Path:    "/var/lib/agentz/skills/immutable/pdf",
 		Archive: &wfv1.ArchiveStrategy{Tar: &wfv1.TarStrategy{}},
 		ArtifactLocation: wfv1.ArtifactLocation{Plugin: &wfv1.PluginArtifact{
-			Name: agentzv1alpha1.StepArtifactPlugin, Configuration: "directory", Key: key,
+			Name:          agentzv1alpha1.StepArtifactPlugin,
+			Configuration: "directory",
+			Key:           key,
 		}},
 	}}
 	if err := g.k8s.Update(ctx, templates); err != nil {

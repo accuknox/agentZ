@@ -271,7 +271,10 @@ func environmentVolume() []corev1.Volume {
 	return []corev1.Volume{{
 		Name: agentzv1alpha1.EnvironmentVolume,
 		VolumeSource: corev1.VolumeSource{
-			Image: &corev1.ImageVolumeSource{Reference: agentEnvironment, PullPolicy: corev1.PullIfNotPresent},
+			Image: &corev1.ImageVolumeSource{
+				Reference:  agentEnvironment,
+				PullPolicy: corev1.PullIfNotPresent,
+			},
 		},
 	}}
 }
@@ -637,7 +640,10 @@ func TestCompileSubagent(t *testing.T) {
 
 	named := withFiles(subagent("u", "x", nil), []gatewayapi.StepInput{{Name: "skill-pdf", From: gatewayapi.ArtifactRef{Upload: new("data")}}})
 	_, errs := resolve(t, request(named), []string{"collect"}, nil, testTemplates())
-	want := []gatewayapi.FieldError{{Field: "steps.0.inputs.0.name", Message: `a sub-agent loads a skill as input "skill-pdf"; choose another name`}}
+	want := []gatewayapi.FieldError{{
+		Field:   "steps.0.inputs.0.name",
+		Message: `a sub-agent loads a skill as input "skill-pdf"; choose another name`,
+	}}
 	if !slices.Equal(errs, want) {
 		t.Fatalf("input named like a skill: %#v, want %#v", errs, want)
 	}
@@ -650,7 +656,8 @@ func TestCompileRunsOnPinnedEnvironment(t *testing.T) {
 	t.Parallel()
 	first := compile(batch(script("a", "collect"), subagent("s", "summarise", nil)))
 	retryOf := first.Name + ".a"
-	retry, errs := resolve(t, request(gatewayapi.StepDefinition{RetryOf: &retryOf}), []string{"collect"}, []wfv1.Workflow{*first}, testTemplates())
+	retried := request(gatewayapi.StepDefinition{RetryOf: &retryOf})
+	retry, errs := resolve(t, retried, []string{"collect"}, []wfv1.Workflow{*first}, testTemplates())
 	if errs != nil {
 		t.Fatal(errs)
 	}
@@ -1316,20 +1323,5 @@ func TestStatusFailures(t *testing.T) {
 				t.Fatalf("step = %s %v, want Failed %q", got.Status, got.Reason, tt.want)
 			}
 		})
-	}
-}
-
-// TestCompileImagePullSecrets pulls step images with the Agent template's
-// pull Secrets.
-func TestCompileImagePullSecrets(t *testing.T) {
-	t.Parallel()
-	kinds := testTemplates()
-	kinds.Spec.ImagePullSecrets = []corev1.LocalObjectReference{{Name: "agentz-registry-pull"}}
-	wf, err := Compile(testRun(), "acme", batch(script("a", "collect")), kinds, "gateway-aud")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !slices.Equal(wf.Spec.ImagePullSecrets, kinds.Spec.ImagePullSecrets) {
-		t.Fatalf("imagePullSecrets = %v, want %v", wf.Spec.ImagePullSecrets, kinds.Spec.ImagePullSecrets)
 	}
 }

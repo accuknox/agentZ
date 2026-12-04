@@ -526,7 +526,7 @@ function PackageStep({
       className="flex min-h-full w-full min-w-0 flex-col gap-5"
       noValidate
     >
-      {environment?.state === "failed" ? (
+      {environment?.state === "failed" && (
         <Alert variant="destructive">
           <CircleAlert aria-hidden />
           <AlertTitle>Environment build failed</AlertTitle>
@@ -534,7 +534,8 @@ function PackageStep({
             {environment.message}
           </AlertDescription>
         </Alert>
-      ) : environment ? (
+      )}
+      {environment && environment.state !== "failed" && (
         <div className="flex items-center gap-2 text-sm text-muted-foreground">
           Environment
           <Status
@@ -542,7 +543,7 @@ function PackageStep({
             message={environment.message}
           />
         </div>
-      ) : null}
+      )}
       <PackageSearch
         installed={installedPackages}
         selected={selected}

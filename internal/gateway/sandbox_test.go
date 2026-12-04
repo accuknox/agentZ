@@ -60,6 +60,13 @@ type generatedSandboxListCase struct {
 	wantSandbox  string
 }
 
+type sandboxEnvironmentCase struct {
+	name      string
+	condition *metav1.Condition
+	stale     bool
+	want      gatewayapi.SandboxEnvironment
+}
+
 type sandboxMutationAuthorizationCase struct {
 	name       string
 	userID     string
@@ -116,62 +123,60 @@ func TestGeneratedSandboxListSelectsAuthorizedNamespace(t *testing.T) {
 		},
 	}
 	for _, tt := range tests {
-		t.Run(
-			tt.name,
-			func(t *testing.T) {
-				t.Parallel()
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-				queries := &sandboxQueries{
-					permissions: []gatewaydb.GatewayResolvePermissionsRow{{
-						Active: true,
-						WorkspaceID: pgtype.Text{
-							String: tt.permissionNS,
-							Valid:  tt.permissionNS != "",
-						},
-						Resource: gatewaydb.NullPermissionResource{
-							PermissionResource: gatewaydb.PermissionResourceSandbox,
-							Valid:              true,
-						},
-						Action: gatewaydb.NullPermissionAction{
-							PermissionAction: gatewaydb.PermissionActionRead,
-							Valid:            true,
-						},
-					}},
-					workspace: gatewaydb.Workspace{
-						ID:             testWorkspaceID,
-						OrganizationID: testOrganizationID,
-						Namespace:      testWorkspaceNS,
-						State:          gatewaydb.WorkspaceStateReady,
+			queries := &sandboxQueries{
+				permissions: []gatewaydb.GatewayResolvePermissionsRow{{
+					Active: true,
+					WorkspaceID: pgtype.Text{
+						String: tt.permissionNS,
+						Valid:  tt.permissionNS != "",
 					},
-				}
-				svc := sandboxTestService(t, queries)
-				router := chi.NewRouter()
-				gatewayapi.HandlerWithOptions(
-					svc,
-					gatewayapi.ChiServerOptions{
-						BaseRouter:  router,
-						Middlewares: []gatewayapi.MiddlewareFunc{sandboxTestAuth},
+					Resource: gatewaydb.NullPermissionResource{
+						PermissionResource: gatewaydb.PermissionResourceSandbox,
+						Valid:              true,
 					},
-				)
+					Action: gatewaydb.NullPermissionAction{
+						PermissionAction: gatewaydb.PermissionActionRead,
+						Valid:            true,
+					},
+				}},
+				workspace: gatewaydb.Workspace{
+					ID:             testWorkspaceID,
+					OrganizationID: testOrganizationID,
+					Namespace:      testWorkspaceNS,
+					State:          gatewaydb.WorkspaceStateReady,
+				},
+			}
+			svc := sandboxTestService(t, queries)
+			router := chi.NewRouter()
+			gatewayapi.HandlerWithOptions(
+				svc,
+				gatewayapi.ChiServerOptions{
+					BaseRouter:  router,
+					Middlewares: []gatewayapi.MiddlewareFunc{sandboxTestAuth},
+				},
+			)
 
-				req := httptest.NewRequest(http.MethodGet, "/api/sandbox", nil)
-				if tt.workspaceID != "" {
-					req.Header.Set("X-AgentZ-Workspace-ID", tt.workspaceID)
-				}
-				res := httptest.NewRecorder()
-				router.ServeHTTP(res, req)
-				if res.Code != http.StatusOK {
-					t.Fatalf("status = %d, body = %s", res.Code, res.Body.String())
-				}
+			req := httptest.NewRequest(http.MethodGet, "/api/sandbox", nil)
+			if tt.workspaceID != "" {
+				req.Header.Set("X-AgentZ-Workspace-ID", tt.workspaceID)
+			}
+			res := httptest.NewRecorder()
+			router.ServeHTTP(res, req)
+			if res.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", res.Code, res.Body.String())
+			}
 
-				var body gatewayapi.ListSandboxesResponse
-				if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
-					t.Fatalf("decode response: %v", err)
-				}
-				if len(body.Sandboxes) != 1 || body.Sandboxes[0].Name != tt.wantSandbox {
-					t.Fatalf("sandboxes = %#v, want only %q", body.Sandboxes, tt.wantSandbox)
-				}
-			},
+			var body gatewayapi.ListSandboxesResponse
+			if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if len(body.Sandboxes) != 1 || body.Sandboxes[0].Name != tt.wantSandbox {
+				t.Fatalf("sandboxes = %#v, want only %q", body.Sandboxes, tt.wantSandbox)
+			}
+		},
 		)
 	}
 }
@@ -181,97 +186,108 @@ func TestGeneratedSandboxListSelectsAuthorizedNamespace(t *testing.T) {
 func TestSandboxEnvironmentFollowsCurrentCondition(t *testing.T) {
 	t.Parallel()
 
-	tests := []struct {
-		name      string
-		condition *metav1.Condition
-		stale     bool
-		want      gatewayapi.SandboxEnvironment
-	}{
+	tests := []sandboxEnvironmentCase{
 		{
 			name: "NotReconciled",
 			want: gatewayapi.SandboxEnvironment{State: gatewayapi.SandboxEnvironmentBuilding},
 		},
 		{
-			name:      "Building",
-			condition: &metav1.Condition{Status: metav1.ConditionFalse, Reason: agentzv1alpha1.SandboxReasonEnvironmentBuilding, Message: "queued"},
-			want:      gatewayapi.SandboxEnvironment{State: gatewayapi.SandboxEnvironmentBuilding, Message: "queued"},
+			name: "Building",
+			condition: &metav1.Condition{
+				Status:  metav1.ConditionFalse,
+				Reason:  agentzv1alpha1.SandboxReasonEnvironmentBuilding,
+				Message: "queued",
+			},
+			want: gatewayapi.SandboxEnvironment{State: gatewayapi.SandboxEnvironmentBuilding, Message: "queued"},
 		},
 		{
-			name:      "Built",
-			condition: &metav1.Condition{Status: metav1.ConditionTrue, Reason: agentzv1alpha1.SandboxReasonEnvironmentBuilt, Message: "built"},
-			want:      gatewayapi.SandboxEnvironment{State: gatewayapi.SandboxEnvironmentReady, Message: "built"},
+			name: "Built",
+			condition: &metav1.Condition{
+				Status:  metav1.ConditionTrue,
+				Reason:  agentzv1alpha1.SandboxReasonEnvironmentBuilt,
+				Message: "built",
+			},
+			want: gatewayapi.SandboxEnvironment{State: gatewayapi.SandboxEnvironmentReady, Message: "built"},
 		},
 		{
-			name:      "BuiltForEarlierSpec",
-			condition: &metav1.Condition{Status: metav1.ConditionTrue, Reason: agentzv1alpha1.SandboxReasonEnvironmentBuilt, Message: "built"},
-			stale:     true,
-			want:      gatewayapi.SandboxEnvironment{State: gatewayapi.SandboxEnvironmentBuilding},
+			name: "BuiltForEarlierSpec",
+			condition: &metav1.Condition{
+				Status:  metav1.ConditionTrue,
+				Reason:  agentzv1alpha1.SandboxReasonEnvironmentBuilt,
+				Message: "built",
+			},
+			stale: true,
+			want:  gatewayapi.SandboxEnvironment{State: gatewayapi.SandboxEnvironmentBuilding},
 		},
 		{
-			name:      "BuildFailed",
-			condition: &metav1.Condition{Status: metav1.ConditionFalse, Reason: agentzv1alpha1.SandboxReasonEnvironmentBuildFailed, Message: "attribute 'nope' missing"},
-			want:      gatewayapi.SandboxEnvironment{State: gatewayapi.SandboxEnvironmentFailed, Message: "attribute 'nope' missing"},
+			name: "BuildFailed",
+			condition: &metav1.Condition{
+				Status:  metav1.ConditionFalse,
+				Reason:  agentzv1alpha1.SandboxReasonEnvironmentBuildFailed,
+				Message: "attribute 'nope' missing",
+			},
+			want: gatewayapi.SandboxEnvironment{
+				State:   gatewayapi.SandboxEnvironmentFailed,
+				Message: "attribute 'nope' missing",
+			},
 		},
 	}
 	for _, tt := range tests {
-		t.Run(
-			tt.name,
-			func(t *testing.T) {
-				t.Parallel()
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
 
-				queries := &sandboxQueries{
-					permissions: []gatewaydb.GatewayResolvePermissionsRow{{
-						Active: true,
-						Resource: gatewaydb.NullPermissionResource{
-							PermissionResource: gatewaydb.PermissionResourceSandbox,
-							Valid:              true,
-						},
-						Action: gatewaydb.NullPermissionAction{
-							PermissionAction: gatewaydb.PermissionActionRead,
-							Valid:            true,
-						},
-					}},
+			queries := &sandboxQueries{
+				permissions: []gatewaydb.GatewayResolvePermissionsRow{{
+					Active: true,
+					Resource: gatewaydb.NullPermissionResource{
+						PermissionResource: gatewaydb.PermissionResourceSandbox,
+						Valid:              true,
+					},
+					Action: gatewaydb.NullPermissionAction{
+						PermissionAction: gatewaydb.PermissionActionRead,
+						Valid:            true,
+					},
+				}},
+			}
+			svc := sandboxTestService(t, queries)
+			sandbox := &agentzv1alpha1.Sandbox{}
+			key := ctrlclient.ObjectKey{Namespace: testOrgNamespace, Name: "organization-sandbox"}
+			if err := svc.k8sClient.Get(t.Context(), key, sandbox); err != nil {
+				t.Fatal(err)
+			}
+			if tt.condition != nil {
+				tt.condition.Type = agentzv1alpha1.SandboxConditionEnvironmentReady
+				tt.condition.ObservedGeneration = sandbox.Generation
+				if tt.stale {
+					tt.condition.ObservedGeneration--
 				}
-				svc := sandboxTestService(t, queries)
-				sandbox := &agentzv1alpha1.Sandbox{}
-				key := ctrlclient.ObjectKey{Namespace: testOrgNamespace, Name: "organization-sandbox"}
-				if err := svc.k8sClient.Get(t.Context(), key, sandbox); err != nil {
+				sandbox.Status.Conditions = []metav1.Condition{*tt.condition}
+				if err := svc.k8sClient.Update(t.Context(), sandbox); err != nil {
 					t.Fatal(err)
 				}
-				if tt.condition != nil {
-					tt.condition.Type = agentzv1alpha1.SandboxConditionEnvironmentReady
-					tt.condition.ObservedGeneration = sandbox.Generation
-					if tt.stale {
-						tt.condition.ObservedGeneration--
-					}
-					sandbox.Status.Conditions = []metav1.Condition{*tt.condition}
-					if err := svc.k8sClient.Update(t.Context(), sandbox); err != nil {
-						t.Fatal(err)
-					}
-				}
-				router := chi.NewRouter()
-				gatewayapi.HandlerWithOptions(
-					svc,
-					gatewayapi.ChiServerOptions{
-						BaseRouter:  router,
-						Middlewares: []gatewayapi.MiddlewareFunc{sandboxTestAuth},
-					},
-				)
+			}
+			router := chi.NewRouter()
+			gatewayapi.HandlerWithOptions(
+				svc,
+				gatewayapi.ChiServerOptions{
+					BaseRouter:  router,
+					Middlewares: []gatewayapi.MiddlewareFunc{sandboxTestAuth},
+				},
+			)
 
-				res := httptest.NewRecorder()
-				router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/sandbox", nil))
-				if res.Code != http.StatusOK {
-					t.Fatalf("status = %d, body = %s", res.Code, res.Body.String())
-				}
-				var body gatewayapi.ListSandboxesResponse
-				if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
-					t.Fatalf("decode response: %v", err)
-				}
-				if len(body.Sandboxes) != 1 || body.Sandboxes[0].Environment != tt.want {
-					t.Fatalf("sandboxes = %#v, want environment %#v", body.Sandboxes, tt.want)
-				}
-			},
-		)
+			res := httptest.NewRecorder()
+			router.ServeHTTP(res, httptest.NewRequest(http.MethodGet, "/api/sandbox", nil))
+			if res.Code != http.StatusOK {
+				t.Fatalf("status = %d, body = %s", res.Code, res.Body.String())
+			}
+			var body gatewayapi.ListSandboxesResponse
+			if err := json.Unmarshal(res.Body.Bytes(), &body); err != nil {
+				t.Fatalf("decode response: %v", err)
+			}
+			if len(body.Sandboxes) != 1 || body.Sandboxes[0].Environment != tt.want {
+				t.Fatalf("sandboxes = %#v, want environment %#v", body.Sandboxes, tt.want)
+			}
+		})
 	}
 }
 

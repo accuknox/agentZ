@@ -633,12 +633,8 @@ func (r *Reconciler) pinEnvironment(ctx context.Context, run *agentzv1alpha1.Wor
 		pin.Hash = sandbox.Status.Environment.Hash
 	}
 	var failure string
-	if pin.Hash == sandbox.Status.Environment.Hash {
-		pin.Image = sandbox.Status.Environment.Image
-		if ready.Reason == agentzv1alpha1.SandboxReasonEnvironmentBuildFailed {
-			failure = ready.Message
-		}
-	} else {
+	switch {
+	case pin.Hash != sandbox.Status.Environment.Hash:
 		// The Sandbox moved on to other packages, so it no longer follows
 		// this environment's build.
 		env, err := r.Environments.Resolve(ctx, pin.Hash)
@@ -646,6 +642,10 @@ func (r *Reconciler) pinEnvironment(ctx context.Context, run *agentzv1alpha1.Wor
 			return false, fmt.Errorf("resolve environment %s: %w", pin.Hash, err)
 		}
 		pin.Image, failure = env.Image, env.Failure
+	case ready.Reason == agentzv1alpha1.SandboxReasonEnvironmentBuildFailed:
+		failure = ready.Message
+	default:
+		pin.Image = sandbox.Status.Environment.Image
 	}
 	if pin != run.Status.Environment {
 		err := r.patchStatus(ctx, run, func(status *agentzv1alpha1.WorkflowRunStatus) {

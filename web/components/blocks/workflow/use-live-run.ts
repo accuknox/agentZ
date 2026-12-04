@@ -52,7 +52,8 @@ function liveRunOptions(
   return queryOptions({
     queryKey: ["watchWorkflowRun", workspaceId, agentName, workflowName, runName] as const,
     queryFn: async ({ signal, client, queryKey }) => {
-      const read = () => client.getQueryData<LiveRun>(queryKey) ?? fresh()
+      // initialData fills the entry, and gcTime only drops it after this fetch aborts.
+      const read = () => client.getQueryData<LiveRun>(queryKey)!
       const following = new AbortController()
       const stop = () => following.abort()
       signal.addEventListener("abort", stop)

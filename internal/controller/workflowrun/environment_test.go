@@ -62,7 +62,8 @@ func (h *harness) editSandbox() {
 func (h *harness) sandbox() *agentzv1alpha1.Sandbox {
 	h.t.Helper()
 	sandbox := &agentzv1alpha1.Sandbox{}
-	if err := h.r.Get(h.t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "sandbox"}, sandbox); err != nil {
+	err := h.r.Get(h.t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "sandbox"}, sandbox)
+	if err != nil {
 		h.t.Fatal(err)
 	}
 	return sandbox
@@ -121,7 +122,10 @@ func TestRunPinsBuiltEnvironment(t *testing.T) {
 
 	run := h.start()
 
-	want := agentzv1alpha1.SandboxEnvironment{Hash: "built", Image: "registry.test/env-built"}
+	want := agentzv1alpha1.SandboxEnvironment{
+		Hash:  "built",
+		Image: "registry.test/env-built",
+	}
 	if run.Status.Environment != want {
 		t.Fatalf("environment = %+v, want %+v", run.Status.Environment, want)
 	}
@@ -132,7 +136,11 @@ func TestRunPinsBuiltEnvironment(t *testing.T) {
 func TestRunWaitsForEnvironment(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
-	h.sandboxReports("next", agentzv1alpha1.SandboxReasonEnvironmentBuilding, "The environment build is queued or running.")
+	h.sandboxReports(
+		"next",
+		agentzv1alpha1.SandboxReasonEnvironmentBuilding,
+		"The environment build is queued or running.",
+	)
 
 	run := h.reconcileTimes(4)
 
@@ -146,7 +154,8 @@ func TestRunWaitsForEnvironment(t *testing.T) {
 	h.sandboxReports("next", agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.")
 	run = h.mustReconcile()
 
-	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || run.Status.Environment.Image != "registry.test/env-next" {
+	running := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseRunning
+	if !running || run.Status.Environment.Image != "registry.test/env-next" {
 		t.Fatalf("phase = %q on %+v, want Running on the built environment", run.Status.Phase, run.Status.Environment)
 	}
 }
@@ -166,7 +175,10 @@ func TestRunWaitsForSandboxToSeeEdit(t *testing.T) {
 	h.sandboxReports("edited", agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.")
 	run = h.mustReconcile()
 
-	want := agentzv1alpha1.SandboxEnvironment{Hash: "edited", Image: "registry.test/env-edited"}
+	want := agentzv1alpha1.SandboxEnvironment{
+		Hash:  "edited",
+		Image: "registry.test/env-edited",
+	}
 	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || run.Status.Environment != want {
 		t.Fatalf("phase = %q on %+v, want Running on %+v", run.Status.Phase, run.Status.Environment, want)
 	}
@@ -185,7 +197,11 @@ func TestFailedEnvironmentFailsRun(t *testing.T) {
 		t.Fatalf("status = %q %q, want Failed %q", run.Status.Phase, run.Status.Message, want)
 	}
 	if run.Status.Environment.Hash != "broken" || len(h.agent.created) != 0 {
-		t.Fatalf("environment = %+v after %d sessions, want the broken pin and none", run.Status.Environment, len(h.agent.created))
+		t.Fatalf(
+			"environment = %+v after %d sessions, want the broken pin and none",
+			run.Status.Environment,
+			len(h.agent.created),
+		)
 	}
 }
 
@@ -200,7 +216,10 @@ func TestSandboxEditKeepsPin(t *testing.T) {
 	h.sandboxReports("edited", agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.")
 	run := h.mustReconcile()
 
-	want := agentzv1alpha1.SandboxEnvironment{Hash: "built", Image: "registry.test/env-built"}
+	want := agentzv1alpha1.SandboxEnvironment{
+		Hash:  "built",
+		Image: "registry.test/env-built",
+	}
 	if run.Status.Environment != want {
 		t.Fatalf("environment = %+v after the edit, want %+v", run.Status.Environment, want)
 	}
@@ -234,7 +253,8 @@ func TestMovedOnSandboxKeepsBuildingPin(t *testing.T) {
 			}
 
 			job := &batchv1.Job{}
-			if err := h.r.Get(t.Context(), client.ObjectKey{Namespace: buildNamespace, Name: "env-" + pinned + "-amd64"}, job); err != nil {
+			err := h.r.Get(t.Context(), client.ObjectKey{Namespace: buildNamespace, Name: "env-" + pinned + "-amd64"}, job)
+			if err != nil {
 				t.Fatal(err)
 			}
 			if build == batchv1.JobComplete {
@@ -246,7 +266,11 @@ func TestMovedOnSandboxKeepsBuildingPin(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
-			job.Status.Conditions = []batchv1.JobCondition{{Type: build, Status: corev1.ConditionTrue, Message: "deadline exceeded"}}
+			job.Status.Conditions = []batchv1.JobCondition{{
+				Type:    build,
+				Status:  corev1.ConditionTrue,
+				Message: "deadline exceeded",
+			}}
 			if err := h.r.Status().Update(t.Context(), job); err != nil {
 				t.Fatal(err)
 			}
@@ -267,7 +291,10 @@ func TestMovedOnSandboxKeepsBuildingPin(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			want := agentzv1alpha1.SandboxEnvironment{Hash: pinned, Image: repo.Digest(digest.String()).String()}
+			want := agentzv1alpha1.SandboxEnvironment{
+				Hash:  pinned,
+				Image: repo.Digest(digest.String()).String(),
+			}
 			if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || run.Status.Environment != want {
 				t.Fatalf("phase = %q on %+v, want Running on %+v", run.Status.Phase, run.Status.Environment, want)
 			}
@@ -286,7 +313,10 @@ func (h *harness) environments() name.Repository {
 		h.t.Fatal(err)
 	}
 	node := &corev1.Node{
-		ObjectMeta: metav1.ObjectMeta{Name: "node", Labels: map[string]string{corev1.LabelArchStable: "amd64"}},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "node",
+			Labels: map[string]string{corev1.LabelArchStable: "amd64"},
+		},
 		Status: corev1.NodeStatus{
 			Conditions: []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}},
 		},

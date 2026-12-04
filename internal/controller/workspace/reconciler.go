@@ -107,10 +107,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		workspace.Status.State == agentzv1alpha1.WorkspaceStateFailed
 	terminalReported := reportedReady || reportedFailed
 
-	expectedName := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeWorkspace,
-		workspace.Spec.WorkspaceID,
-	)
+	expectedName := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspace.Spec.WorkspaceID)
 	if workspace.Name != expectedName {
 		cause := fmt.Errorf("workspace name must equal deterministic namespace %q", expectedName)
 		return r.failWorkspace(
@@ -173,20 +170,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			"workspace namespace is not ready",
 		)
 	}
-	err = gatewayrbac.Reconcile(
-		ctx,
-		r.Direct,
-		gatewayrbac.Config{
-			Namespace:               workspace.Name,
-			ServiceAccountName:      r.GatewayServiceAccountName,
-			ServiceAccountNamespace: r.GatewayServiceAccountNamespace,
-			Labels:                  labels,
-			Owner: *metav1.NewControllerRef(
-				&workspace,
-				agentzv1alpha1.SchemeGroupVersion.WithKind("Workspace"),
-			),
-		},
-	)
+	owner := *metav1.NewControllerRef(&workspace, agentzv1alpha1.SchemeGroupVersion.WithKind("Workspace"))
+	err = gatewayrbac.Reconcile(ctx, r.Direct, gatewayrbac.Config{
+		Namespace:               workspace.Name,
+		ServiceAccountName:      r.GatewayServiceAccountName,
+		ServiceAccountNamespace: r.GatewayServiceAccountNamespace,
+		Labels:                  labels,
+		Owner:                   owner,
+	})
 	if err != nil {
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, r.markPending(
 			ctx,
@@ -242,20 +233,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			"workspace network isolation is not ready",
 		)
 	}
-	certReady, err := sinjectorca.Reconcile(
-		ctx,
-		r.CertClient,
-		sinjectorca.Config{
-			Name:      r.SinjectorCASecretName,
-			Namespace: workspace.Name,
-			Issuer:    r.ClusterIssuerName,
-			Labels:    labels,
-			Owner: *metav1.NewControllerRef(
-				&workspace,
-				agentzv1alpha1.SchemeGroupVersion.WithKind("Workspace"),
-			),
-		},
-	)
+	certReady, err := sinjectorca.Reconcile(ctx, r.CertClient, sinjectorca.Config{
+		Name:      r.SinjectorCASecretName,
+		Namespace: workspace.Name,
+		Issuer:    r.ClusterIssuerName,
+		Labels:    labels,
+		Owner:     owner,
+	})
 	if err != nil {
 		if errors.Is(err, sinjectorca.ErrOwnershipConflict) {
 			return r.failWorkspace(
@@ -288,24 +272,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if reportedFailed {
 		failureReason := "workspace infrastructure provisioning failed"
-		degraded := apimeta.FindStatusCondition(
-			workspace.Status.Conditions,
-			agentzv1alpha1.WorkspaceConditionDegraded,
-		)
+		degraded := apimeta.FindStatusCondition(workspace.Status.Conditions, agentzv1alpha1.WorkspaceConditionDegraded)
 		if degraded != nil && degraded.Message != "" {
 			failureReason = degraded.Message
 		}
-		err := r.reportLifecycleState(
-			ctx,
-			&workspace,
-			attempt,
-			gatewayapi.UpdateWorkspaceLifecycleRequestStateFailed,
-			&failureReason,
-		)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{}, nil
+		state := gatewayapi.UpdateWorkspaceLifecycleRequestStateFailed
+		return ctrl.Result{}, r.reportLifecycleState(ctx, &workspace, attempt, state, &failureReason)
 	}
 
 	if !reportedReady {
@@ -321,27 +293,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, fmt.Errorf("mark workspace ready: %w", err)
 		}
 	}
-	err = r.reportLifecycleState(
-		ctx,
-		&workspace,
-		attempt,
-		gatewayapi.UpdateWorkspaceLifecycleRequestStateReady,
-		nil,
-	)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	return ctrl.Result{}, nil
+	state := gatewayapi.UpdateWorkspaceLifecycleRequestStateReady
+	return ctrl.Result{}, r.reportLifecycleState(ctx, &workspace, attempt, state, nil)
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(
-			&agentzv1alpha1.Workspace{},
-			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
-		).
+		For(&agentzv1alpha1.Workspace{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&corev1.Namespace{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&ciliumv2.CiliumNetworkPolicy{}).
@@ -374,10 +333,12 @@ func (r *Reconciler) workspacesForRegistryPullSecret(ctx context.Context, secret
 // reconcileRegistryPullSecret keeps the Workspace's copy of the registry pull
 // Secret, which only kubelet reads through imagePullSecrets.
 func (r *Reconciler) reconcileRegistryPullSecret(ctx context.Context, workspace *agentzv1alpha1.Workspace, labels map[string]string) error {
-	pull := &corev1.Secret{ObjectMeta: metav1.ObjectMeta{
-		Name:      agentzv1alpha1.WorkspaceRegistryPullSecretName,
-		Namespace: workspace.Name,
-	}}
+	pull := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      agentzv1alpha1.WorkspaceRegistryPullSecretName,
+			Namespace: workspace.Name,
+		},
+	}
 	if r.RegistryPullSecret.Name == "" {
 		if err := r.Direct.Delete(ctx, pull); client.IgnoreNotFound(err) != nil {
 			return fmt.Errorf("delete registry pull Secret: %w", err)
@@ -401,10 +362,7 @@ func (r *Reconciler) reconcileRegistryPullSecret(ctx context.Context, workspace 
 }
 
 func (r *Reconciler) readyTenant(ctx context.Context, organizationID string) (*agentzv1alpha1.Tenant, error) {
-	name := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		organizationID,
-	)
+	name := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, organizationID)
 	var tenant agentzv1alpha1.Tenant
 	if err := r.Direct.Get(ctx, client.ObjectKey{Name: name}, &tenant); err != nil {
 		return nil, fmt.Errorf("get organization tenant %q: %w", name, err)
@@ -413,10 +371,7 @@ func (r *Reconciler) readyTenant(ctx context.Context, organizationID string) (*a
 		return nil, fmt.Errorf("organization tenant %q has a different organization ID", name)
 	}
 
-	ready := apimeta.FindStatusCondition(
-		tenant.Status.Conditions,
-		agentzv1alpha1.TenantConditionReady,
-	)
+	ready := apimeta.FindStatusCondition(tenant.Status.Conditions, agentzv1alpha1.TenantConditionReady)
 	if ready == nil || ready.Status != metav1.ConditionTrue {
 		return nil, fmt.Errorf("organization tenant %q is not ready", name)
 	}
@@ -433,50 +388,45 @@ func (r *Reconciler) readyTenant(ctx context.Context, organizationID string) (*a
 
 func (r *Reconciler) reconcileNamespace(ctx context.Context, workspace *agentzv1alpha1.Workspace, tenant *agentzv1alpha1.Tenant) error {
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: workspace.Name}}
-	_, err := controllerutil.CreateOrPatch(
-		ctx,
-		r.Direct,
-		ns,
-		func() error {
-			if ns.UID != "" {
-				managed := ns.Labels[agentzv1alpha1.TenantManagedByLabel] == agentzv1alpha1.TenantManagedByValue
-				workspaceOwned := ns.Labels[agentzv1alpha1.WorkspaceNameLabel] == workspace.Name
-				organizationOwned := ns.Labels[agentzv1alpha1.TenantOrganizationIDLabel] == tenant.Name
-				workspaceMatches := ns.Annotations[agentzv1alpha1.WorkspaceIDAnnotation] == workspace.Spec.WorkspaceID
-				organizationID := ns.Annotations[agentzv1alpha1.TenantOrganizationIDAnnotation]
-				organizationMatches := organizationID == workspace.Spec.OrganizationID
-				identityMatches := managed && workspaceOwned && organizationOwned &&
-					workspaceMatches && organizationMatches
-				if !identityMatches {
+	_, err := controllerutil.CreateOrPatch(ctx, r.Direct, ns, func() error {
+		if ns.UID != "" {
+			managed := ns.Labels[agentzv1alpha1.TenantManagedByLabel] == agentzv1alpha1.TenantManagedByValue
+			workspaceOwned := ns.Labels[agentzv1alpha1.WorkspaceNameLabel] == workspace.Name
+			organizationOwned := ns.Labels[agentzv1alpha1.TenantOrganizationIDLabel] == tenant.Name
+			workspaceMatches := ns.Annotations[agentzv1alpha1.WorkspaceIDAnnotation] == workspace.Spec.WorkspaceID
+			organizationID := ns.Annotations[agentzv1alpha1.TenantOrganizationIDAnnotation]
+			organizationMatches := organizationID == workspace.Spec.OrganizationID
+			identityMatches := managed && workspaceOwned && organizationOwned &&
+				workspaceMatches && organizationMatches
+			if !identityMatches {
+				return errNamespaceConflict
+			}
+			for _, owner := range ns.OwnerReferences {
+				if owner.Controller != nil && *owner.Controller && owner.UID != workspace.UID {
 					return errNamespaceConflict
 				}
-				for _, owner := range ns.OwnerReferences {
-					if owner.Controller != nil && *owner.Controller && owner.UID != workspace.UID {
-						return errNamespaceConflict
-					}
-				}
 			}
-			if ns.Labels == nil {
-				ns.Labels = map[string]string{}
-			}
-			ns.Labels[agentzv1alpha1.TenantManagedByLabel] = agentzv1alpha1.TenantManagedByValue
-			ns.Labels[agentzv1alpha1.WorkspaceNameLabel] = workspace.Name
-			ns.Labels[agentzv1alpha1.TenantOrganizationIDLabel] = tenant.Name
+		}
+		if ns.Labels == nil {
+			ns.Labels = map[string]string{}
+		}
+		ns.Labels[agentzv1alpha1.TenantManagedByLabel] = agentzv1alpha1.TenantManagedByValue
+		ns.Labels[agentzv1alpha1.WorkspaceNameLabel] = workspace.Name
+		ns.Labels[agentzv1alpha1.TenantOrganizationIDLabel] = tenant.Name
 
-			if ns.Annotations == nil {
-				ns.Annotations = map[string]string{}
-			}
-			ns.Annotations[agentzv1alpha1.WorkspaceIDAnnotation] = workspace.Spec.WorkspaceID
-			ns.Annotations[agentzv1alpha1.TenantOrganizationIDAnnotation] = workspace.Spec.OrganizationID
-			ns.Annotations[agentzv1alpha1.KubeArmorVisibilityAnnotation] = "process"
+		if ns.Annotations == nil {
+			ns.Annotations = map[string]string{}
+		}
+		ns.Annotations[agentzv1alpha1.WorkspaceIDAnnotation] = workspace.Spec.WorkspaceID
+		ns.Annotations[agentzv1alpha1.TenantOrganizationIDAnnotation] = workspace.Spec.OrganizationID
+		ns.Annotations[agentzv1alpha1.KubeArmorVisibilityAnnotation] = "process"
 
-			err := controllerutil.SetControllerReference(workspace, ns, r.Scheme)
-			if err != nil {
-				return fmt.Errorf("%w: controller owner", errNamespaceConflict)
-			}
-			return nil
-		},
-	)
+		err := controllerutil.SetControllerReference(workspace, ns, r.Scheme)
+		if err != nil {
+			return fmt.Errorf("%w: controller owner", errNamespaceConflict)
+		}
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("reconcile workspace namespace: %w", err)
 	}
@@ -513,22 +463,16 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 					Key:      agentzv1alpha1.AgentSkillsJobLabel,
 					Operator: slimv1.LabelSelectorOpDoesNotExist,
 				},
-				{
-					Key:      "agentz.accuknox.com/agent",
-					Operator: slimv1.LabelSelectorOpDoesNotExist,
-				},
+				{Key: "agentz.accuknox.com/agent", Operator: slimv1.LabelSelectorOpDoesNotExist},
 			},
 		},
 	)
-	skillsJobs := ciliumpolicyapi.NewESFromK8sLabelSelector(
-		ciliumlabels.LabelSourceK8sKeyPrefix,
-		&slimv1.LabelSelector{
-			MatchExpressions: []slimv1.LabelSelectorRequirement{{
-				Key:      agentzv1alpha1.AgentSkillsJobLabel,
-				Operator: slimv1.LabelSelectorOpExists,
-			}},
-		},
-	)
+	skillsJobs := ciliumpolicyapi.NewESFromK8sLabelSelector(ciliumlabels.LabelSourceK8sKeyPrefix, &slimv1.LabelSelector{
+		MatchExpressions: []slimv1.LabelSelectorRequirement{{
+			Key:      agentzv1alpha1.AgentSkillsJobLabel,
+			Operator: slimv1.LabelSelectorOpExists,
+		}},
+	})
 	gateway := ciliumpolicyapi.NewESFromLabels(
 		ciliumlabels.NewLabel(
 			"io.kubernetes.pod.namespace",
@@ -599,7 +543,11 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 			},
 		},
 	}
-	agentRule := networkpolicy.AgentIngress(isolation.Spec, r.GatewayServiceAccountNamespace, r.GatewayServiceAccountName)
+	agentRule := networkpolicy.AgentIngress(
+		isolation.Spec,
+		r.GatewayServiceAccountNamespace,
+		r.GatewayServiceAccountName,
+	)
 	stepRule := &ciliumpolicyapi.Rule{
 		Description: "Let Argo's executor in WorkflowRun step pods reach the Kubernetes API.",
 		EndpointSelector: ciliumpolicyapi.NewESFromK8sLabelSelector(
@@ -655,22 +603,17 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 
 	for _, policy := range policies {
 		spec := policy.Spec
-		_, err := controllerutil.CreateOrPatch(
-			ctx,
-			r.Direct,
-			policy,
-			func() error {
-				if policy.Labels == nil {
-					policy.Labels = map[string]string{}
-				}
-				policy.Labels[agentzv1alpha1.TenantManagedByLabel] = agentzv1alpha1.TenantManagedByValue
-				policy.Labels[agentzv1alpha1.WorkspaceNameLabel] = workspace.Name
-				policy.Labels[agentzv1alpha1.TenantOrganizationIDLabel] = tenant.Name
-				policy.Spec = spec
-				policy.Specs = nil
-				return controllerutil.SetControllerReference(workspace, policy, r.Scheme)
-			},
-		)
+		_, err := controllerutil.CreateOrPatch(ctx, r.Direct, policy, func() error {
+			if policy.Labels == nil {
+				policy.Labels = map[string]string{}
+			}
+			policy.Labels[agentzv1alpha1.TenantManagedByLabel] = agentzv1alpha1.TenantManagedByValue
+			policy.Labels[agentzv1alpha1.WorkspaceNameLabel] = workspace.Name
+			policy.Labels[agentzv1alpha1.TenantOrganizationIDLabel] = tenant.Name
+			policy.Spec = spec
+			policy.Specs = nil
+			return controllerutil.SetControllerReference(workspace, policy, r.Scheme)
+		})
 		if err != nil {
 			return fmt.Errorf("reconcile workspace network policy: %w", err)
 		}
@@ -693,37 +636,14 @@ func (r *Reconciler) markPending(ctx context.Context, workspace *agentzv1alpha1.
 }
 
 func (r *Reconciler) failWorkspace(ctx context.Context, workspace *agentzv1alpha1.Workspace, attempt int64, reason, message string, cause error) (ctrl.Result, error) {
-	logf.FromContext(ctx).Error(
-		cause,
-		"workspace namespace provisioning failed",
-		"workspace",
-		workspace.Name,
-		"attempt",
-		attempt,
-	)
-	failureReason := message
-	err := r.updateLifecycleStatus(
-		ctx,
-		workspace.Name,
-		attempt,
-		agentzv1alpha1.WorkspaceStateFailed,
-		reason,
-		message,
-	)
+	logf.FromContext(ctx).Error(cause, "workspace namespace provisioning failed",
+		"workspace", workspace.Name, "attempt", attempt)
+	err := r.updateLifecycleStatus(ctx, workspace.Name, attempt, agentzv1alpha1.WorkspaceStateFailed, reason, message)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("mark workspace failed: %w", err)
 	}
-	err = r.reportLifecycleState(
-		ctx,
-		workspace,
-		attempt,
-		gatewayapi.UpdateWorkspaceLifecycleRequestStateFailed,
-		&failureReason,
-	)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	return ctrl.Result{}, nil
+	state := gatewayapi.UpdateWorkspaceLifecycleRequestStateFailed
+	return ctrl.Result{}, r.reportLifecycleState(ctx, workspace, attempt, state, &message)
 }
 
 func (r *Reconciler) reportLifecycleState(ctx context.Context, workspace *agentzv1alpha1.Workspace, attempt int64, state gatewayapi.UpdateWorkspaceLifecycleRequestState, failureReason *string) error {
@@ -755,45 +675,42 @@ func (r *Reconciler) reportLifecycleState(ctx context.Context, workspace *agentz
 }
 
 func (r *Reconciler) updateLifecycleStatus(ctx context.Context, name string, attempt int64, state agentzv1alpha1.WorkspaceState, reason, message string) error {
-	return retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			var workspace agentzv1alpha1.Workspace
-			if err := r.Direct.Get(ctx, client.ObjectKey{Name: name}, &workspace); err != nil {
-				return err
-			}
-			if workspace.Spec.ProvisioningAttempt != attempt {
-				return nil
-			}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var workspace agentzv1alpha1.Workspace
+		if err := r.Direct.Get(ctx, client.ObjectKey{Name: name}, &workspace); err != nil {
+			return err
+		}
+		if workspace.Spec.ProvisioningAttempt != attempt {
+			return nil
+		}
 
-			workspace.Status.Namespace = workspace.Name
-			workspace.Status.ObservedGeneration = workspace.Generation
-			workspace.Status.ObservedAttempt = attempt
-			workspace.Status.State = state
-			workspace.Status.SetCondition(workspaceCondition(
-				agentzv1alpha1.WorkspaceConditionProgressing,
-				state == agentzv1alpha1.WorkspaceStateProvisioning,
-				reason,
-				message,
-				workspace.Generation,
-			))
-			workspace.Status.SetCondition(workspaceCondition(
-				agentzv1alpha1.WorkspaceConditionReady,
-				state == agentzv1alpha1.WorkspaceStateReady,
-				reason,
-				message,
-				workspace.Generation,
-			))
-			workspace.Status.SetCondition(workspaceCondition(
-				agentzv1alpha1.WorkspaceConditionDegraded,
-				state == agentzv1alpha1.WorkspaceStateFailed,
-				reason,
-				message,
-				workspace.Generation,
-			))
-			return r.Direct.Status().Update(ctx, &workspace)
-		},
-	)
+		workspace.Status.Namespace = workspace.Name
+		workspace.Status.ObservedGeneration = workspace.Generation
+		workspace.Status.ObservedAttempt = attempt
+		workspace.Status.State = state
+		workspace.Status.SetCondition(workspaceCondition(
+			agentzv1alpha1.WorkspaceConditionProgressing,
+			state == agentzv1alpha1.WorkspaceStateProvisioning,
+			reason,
+			message,
+			workspace.Generation,
+		))
+		workspace.Status.SetCondition(workspaceCondition(
+			agentzv1alpha1.WorkspaceConditionReady,
+			state == agentzv1alpha1.WorkspaceStateReady,
+			reason,
+			message,
+			workspace.Generation,
+		))
+		workspace.Status.SetCondition(workspaceCondition(
+			agentzv1alpha1.WorkspaceConditionDegraded,
+			state == agentzv1alpha1.WorkspaceStateFailed,
+			reason,
+			message,
+			workspace.Generation,
+		))
+		return r.Direct.Status().Update(ctx, &workspace)
+	})
 }
 
 func workspaceCondition(conditionType string, isTrue bool, reason, message string, generation int64) metav1.Condition {

@@ -43,11 +43,6 @@ type Validator struct{}
 
 var _ admission.Validator[*agentzv1alpha1.Secret] = &Validator{}
 
-// NewValidator builds a Secret validator.
-func NewValidator() *Validator {
-	return &Validator{}
-}
-
 // Validate checks one Secret resource against the admission rules.
 func Validate(secret *agentzv1alpha1.Secret) error {
 	fields := validateSpec(secret.Spec, field.NewPath("spec"))
@@ -140,14 +135,10 @@ func validateSpec(spec agentzv1alpha1.SecretSpec, path *field.Path) field.ErrorL
 	default:
 		fields = append(
 			fields,
-			field.NotSupported(
-				path.Child("type"),
-				spec.Type,
-				[]string{
-					string(agentzv1alpha1.SecretTypeStatic),
-					string(agentzv1alpha1.SecretTypeOAuth),
-				},
-			),
+			field.NotSupported(path.Child("type"), spec.Type, []string{
+				string(agentzv1alpha1.SecretTypeStatic),
+				string(agentzv1alpha1.SecretTypeOAuth),
+			}),
 		)
 	}
 

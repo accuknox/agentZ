@@ -118,8 +118,7 @@ func (s *Service) lockChatInputs(ctx context.Context, workspace, agent, session,
 			return nil, pgx.ErrNoRows
 		}
 	}
-	_, release, err = lockGatewayResource(ctx, s.controlDB,
-		"session-admission/"+workspace+"/"+agent+"/"+session, false)
+	_, release, err = lockGatewayResource(ctx, s.controlDB, "session-admission/"+workspace+"/"+agent+"/"+session, false)
 	if err != nil {
 		return nil, err
 	}
@@ -311,7 +310,12 @@ func (s *Service) UpdateChatInput(w http.ResponseWriter, r *http.Request, agent 
 	switch input.Action {
 	case gatewayapi.ChatInputUpdateActionEdit:
 		if input.Content == nil {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_input", "Edited content is required.", nil))
+			apiutil.WriteError(w, r, apiutil.NewError(
+				http.StatusBadRequest,
+				"invalid_input",
+				"Edited content is required.",
+				nil,
+			))
 			return
 		}
 		if err := validateChatInput(*input.Content); err != nil {
@@ -332,7 +336,12 @@ func (s *Service) UpdateChatInput(w http.ResponseWriter, r *http.Request, agent 
 		}
 	case gatewayapi.ChatInputUpdateActionSteer:
 		if row.State != string(gatewayapi.ChatInputStateQueued) {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "input_changed", "This message is no longer queued.", nil))
+			apiutil.WriteError(w, r, apiutil.NewError(
+				http.StatusConflict,
+				"input_changed",
+				"This message is no longer queued.",
+				nil,
+			))
 			return
 		}
 		row.Delivery = string(gatewayapi.ChatInputDeliverySteer)
@@ -578,7 +587,9 @@ func (s *Service) runChatInputs(ctx context.Context) {
 		for _, row := range rows {
 			cursor = row.WorkspaceID + "/" + row.AgentName + "/" + row.SessionID
 			state := gatewayapi.ChatInputState(row.State)
-			if row.Origin == gatewaydb.ChatInputOriginUser && state == gatewayapi.ChatInputStateFailed && row.MessageID == "" {
+			unsent := row.Origin == gatewaydb.ChatInputOriginUser && state == gatewayapi.ChatInputStateFailed &&
+				row.MessageID == ""
+			if unsent {
 				continue
 			}
 			select {
@@ -784,13 +795,14 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 		}
 		// Model and agent belong to the session in v2. Selecting the current
 		// ones again is a no-op.
-		model, err := client.SessionSwitchModelWithResponse(ctx, row.AgentName, row.SessionID, gatewayapi.SessionSwitchModelJSONRequestBody{
+		selection := gatewayapi.SessionSwitchModelJSONRequestBody{
 			Model: gatewayapi.OpencodeModelRef{
 				Id:         content.Model.ModelID,
 				ProviderID: content.Model.ProviderID,
 				Variant:    content.Variant,
 			},
-		})
+		}
+		model, err := client.SessionSwitchModelWithResponse(ctx, row.AgentName, row.SessionID, selection)
 		if err != nil {
 			return err
 		}
@@ -817,8 +829,12 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 		return err
 	}
 	row, err = s.admitChatInput(ctx, client, row, true)
-	if err != nil || row.Origin != gatewaydb.ChatInputOriginUser || row.State != string(gatewayapi.ChatInputStateDelivered) {
+	if err != nil {
 		return err
+	}
+	delivered := row.Origin == gatewaydb.ChatInputOriginUser && row.State == string(gatewayapi.ChatInputStateDelivered)
+	if !delivered {
+		return nil
 	}
 	route := &opencodeRouteMatch{
 		Method: http.MethodPost,
@@ -872,26 +888,32 @@ func (s *Service) admitChatInput(ctx context.Context, client gatewayapi.ClientWi
 		if len(content.Attachments) > 0 {
 			metadata[opencodeAttachmentsMetadataKey] = content.Attachments
 		}
-		response, err := client.SessionPromptWithResponse(ctx, row.AgentName, row.SessionID, gatewayapi.SessionPromptJSONRequestBody{
+		prompt := gatewayapi.SessionPromptJSONRequestBody{
 			Id:       &row.MessageID,
 			Text:     text.String(),
 			Metadata: attributeMessage(&metadata, author, row.ID.String()),
 			Delivery: &delivery,
 			Resume:   resume,
-		})
+		}
+		response, err := client.SessionPromptWithResponse(ctx, row.AgentName, row.SessionID, prompt)
 		if err != nil {
 			return row, err
 		}
 		status = response.StatusCode()
 	default:
-		system := requestAuth{actorType: requestActorSystem, actorID: string(row.Origin), actorName: "AgentZ"}
-		response, err := client.SessionSyntheticWithResponse(ctx, row.AgentName, row.SessionID, gatewayapi.SessionSyntheticJSONRequestBody{
+		system := requestAuth{
+			actorType: requestActorSystem,
+			actorID:   string(row.Origin),
+			actorName: "AgentZ",
+		}
+		synthetic := gatewayapi.SessionSyntheticJSONRequestBody{
 			Id:       &row.MessageID,
 			Text:     strings.TrimSpace(workflowNotificationInstruction) + "\n\n" + strings.TrimSpace(content.Text),
 			Metadata: attributeMessage(nil, system, row.ID.String()),
 			Delivery: &delivery,
 			Resume:   resume,
-		})
+		}
+		response, err := client.SessionSyntheticWithResponse(ctx, row.AgentName, row.SessionID, synthetic)
 		if err != nil {
 			return row, err
 		}

@@ -62,7 +62,11 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 	fail := func(field, format string, args ...any) {
 		errs = append(errs, gatewayapi.FieldError{Field: field, Message: fmt.Sprintf(format, args...)})
 	}
-	batch := Batch{Key: req.BatchKey, Rationale: req.Rationale, Steps: make([]Step, len(req.Steps))}
+	batch := Batch{
+		Key:       req.BatchKey,
+		Rationale: req.Rationale,
+		Steps:     make([]Step, len(req.Steps)),
+	}
 	for i, def := range req.Steps {
 		step := &batch.Steps[i]
 		if def.RetryOf != nil {
@@ -153,14 +157,23 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 	}
 	for i, step := range batch.Steps {
 		if !slices.Contains(nodes, step.Node) {
-			fail(fmt.Sprintf("steps.%d.node_name", i), "workflow has no node %q. Its nodes are %s", step.Node, strings.Join(nodes, ", "))
+			fail(
+				fmt.Sprintf("steps.%d.node_name", i),
+				"workflow has no node %q. Its nodes are %s",
+				step.Node,
+				strings.Join(nodes, ", "),
+			)
 		}
 		tmpl := kinds.GetTemplateByName(string(step.Kind))
 		inputs := make([]string, len(step.Inputs))
 		for j, input := range step.Inputs {
 			inputs[j] = input.Name
 			if tmpl.Inputs.GetArtifactByName(input.Name) != nil {
-				fail(fmt.Sprintf("steps.%d.inputs.%d.name", i, j), "a sub-agent loads a skill as input %q. Choose another name", input.Name)
+				fail(
+					fmt.Sprintf("steps.%d.inputs.%d.name", i, j),
+					"a sub-agent loads a skill as input %q. Choose another name",
+					input.Name,
+				)
 			}
 		}
 		outputs := make([]string, len(step.Outputs))
@@ -171,8 +184,11 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 		errs = append(errs, duplicates(fmt.Sprintf("steps.%d.outputs", i), "output", outputs)...)
 		j := slices.Index(outputs, agentzv1alpha1.StepTranscriptOutput)
 		if j >= 0 && step.Kind == agentzv1alpha1.StepKindSubagent {
-			fail(fmt.Sprintf("steps.%d.outputs.%d.name", i, j),
-				"a sub-agent stores its transcript as output %q. Choose another name", agentzv1alpha1.StepTranscriptOutput)
+			fail(
+				fmt.Sprintf("steps.%d.outputs.%d.name", i, j),
+				"a sub-agent stores its transcript as output %q. Choose another name",
+				agentzv1alpha1.StepTranscriptOutput,
+			)
 		}
 		for j, dep := range step.DependsOn {
 			if _, ok := index[dep]; !ok {
@@ -199,7 +215,7 @@ func duplicates(field, kind string, names []string) []gatewayapi.FieldError {
 	return errs
 }
 
-func override[T any](field *T, given *T) {
+func override[T any](field, given *T) {
 	if given != nil {
 		*field = *given
 	}
@@ -392,7 +408,10 @@ func Compile(run *agentzv1alpha1.WorkflowRun, tenant string, batch Batch, kinds 
 		}
 		annotations[retryOfAnnotation] = string(lineage)
 	}
-	templates[0] = wfv1.Template{Name: entrypoint, DAG: &wfv1.DAGTemplate{FailFast: new(false), Tasks: tasks}}
+	templates[0] = wfv1.Template{
+		Name: entrypoint,
+		DAG:  &wfv1.DAGTemplate{FailFast: new(false), Tasks: tasks},
+	}
 
 	return &wfv1.Workflow{
 		ObjectMeta: metav1.ObjectMeta{
@@ -421,15 +440,19 @@ func Compile(run *agentzv1alpha1.WorkflowRun, tenant string, batch Batch, kinds 
 			// the artifact plugin gets a token of the verb-less worker account.
 			ServiceAccountName:           agent + agentzv1alpha1.StepWorkerSuffix,
 			AutomountServiceAccountToken: new(false),
-			Executor:                     &wfv1.ExecutorConfig{ServiceAccountName: agentzv1alpha1.StepExecutorServiceAccount},
-			ImagePullSecrets:             kinds.Spec.ImagePullSecrets,
-			PodMetadata: &wfv1.Metadata{Labels: map[string]string{
-				queueNameLabel:                     agent,
-				agentzv1alpha1.TenantNameLabel:     tenant,
-				agentzv1alpha1.AgentLabel:          agent,
-				agentzv1alpha1.WorkspaceNameLabel:  run.Namespace,
-				agentzv1alpha1.WorkflowRunUIDLabel: string(run.UID),
-			}},
+			Executor: &wfv1.ExecutorConfig{
+				ServiceAccountName: agentzv1alpha1.StepExecutorServiceAccount,
+			},
+			ImagePullSecrets: kinds.Spec.ImagePullSecrets,
+			PodMetadata: &wfv1.Metadata{
+				Labels: map[string]string{
+					queueNameLabel:                     agent,
+					agentzv1alpha1.TenantNameLabel:     tenant,
+					agentzv1alpha1.AgentLabel:          agent,
+					agentzv1alpha1.WorkspaceNameLabel:  run.Namespace,
+					agentzv1alpha1.WorkflowRunUIDLabel: string(run.UID),
+				},
+			},
 			Templates: templates,
 		},
 	}, nil

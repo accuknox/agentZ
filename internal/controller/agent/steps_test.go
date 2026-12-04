@@ -81,7 +81,9 @@ func TestStepTemplates(t *testing.T) {
 		}
 		main := tmpl.Script.Container
 		for _, item := range main.Env {
-			credential := item.ValueFrom != nil || item.Name == "OPENCODE_PASSWORD" || item.Name == "AGENTZ_GATEWAY_TOKEN_PATH"
+			credential := item.ValueFrom != nil ||
+				item.Name == "OPENCODE_PASSWORD" ||
+				item.Name == "AGENTZ_GATEWAY_TOKEN_PATH"
 			if credential {
 				t.Fatalf("%s step inherits the Agent's %s", tc.kind, item.Name)
 			}
@@ -109,7 +111,13 @@ func TestStepTemplates(t *testing.T) {
 		}
 		deadline := "{{=asInt(inputs.parameters.timeout) + 910}}"
 		if tmpl.Timeout != "" || tmpl.RetryStrategy != nil || tmpl.ActiveDeadlineSeconds.String() != deadline {
-			t.Fatalf("%s deadline = timeout %q retry %v ADS %v", tc.kind, tmpl.Timeout, tmpl.RetryStrategy, tmpl.ActiveDeadlineSeconds)
+			t.Fatalf(
+				"%s deadline = timeout %q retry %v ADS %v",
+				tc.kind,
+				tmpl.Timeout,
+				tmpl.RetryStrategy,
+				tmpl.ActiveDeadlineSeconds,
+			)
 		}
 		toleration := corev1.Toleration{
 			Key:      agentzv1alpha1.StepKindTaintKey,
@@ -124,17 +132,24 @@ func TestStepTemplates(t *testing.T) {
 			t.Fatalf("%s init containers = %d, want only outputs-init", tc.kind, len(tmpl.InitContainers))
 		}
 		init := tmpl.InitContainers[0]
-		want := []string{"/bin/sh", "-c", "touch " + tc.files + " && chmod 0666 " + tc.files + " && chmod +t /agentz/outputs"}
-		if !slices.Equal(init.Command, want) || *init.SecurityContext.RunAsUser != 0 || !slices.ContainsFunc(init.VolumeMounts, environment) {
+		want := []string{
+			"/bin/sh",
+			"-c",
+			"touch " + tc.files + " && chmod 0666 " + tc.files + " && chmod +t /agentz/outputs",
+		}
+		asRoot := *init.SecurityContext.RunAsUser == 0
+		if !slices.Equal(init.Command, want) || !asRoot || !slices.ContainsFunc(init.VolumeMounts, environment) {
 			t.Fatalf("%s first init = %+v, want root running %q on the environment", tc.kind, init.Container, want)
 		}
-		timed := main.Command[0] == "/nix/var/agentz/runtime/bin/agentz" && main.Command[2] == "--timeout={{inputs.parameters.timeout}}"
+		timed := main.Command[0] == "/nix/var/agentz/runtime/bin/agentz" &&
+			main.Command[2] == "--timeout={{inputs.parameters.timeout}}"
 		if !timed {
 			t.Fatalf("%s step is not timed by the environment's runner: %v", tc.kind, main.Command)
 		}
 	}
 
-	if skills := wft.GetTemplateByName(string(agentzv1alpha1.StepKindScript)).Inputs.Artifacts; len(skills) != 0 {
+	skills := wft.GetTemplateByName(string(agentzv1alpha1.StepKindScript)).Inputs.Artifacts
+	if len(skills) != 0 {
 		t.Fatalf("script inputs = %v, want none", skills)
 	}
 	subagent := wft.GetTemplateByName(string(agentzv1alpha1.StepKindSubagent))

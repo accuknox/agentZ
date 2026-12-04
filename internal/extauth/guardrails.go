@@ -33,7 +33,13 @@ func (s *Service) evaluateGuardrailRevision(ctx context.Context, attrs *authv3.A
 		}
 	}
 	if err != nil {
-		slog.WarnContext(ctx, "guardrail admission unavailable", "namespace", namespace, "sandbox", sandboxName, "err", err)
+		slog.WarnContext(
+			ctx,
+			"guardrail admission unavailable",
+			"namespace", namespace,
+			"sandbox", sandboxName,
+			"err", err,
+		)
 	}
 	return denyDecision(
 		codes.Unavailable, typev3.StatusCode_ServiceUnavailable,

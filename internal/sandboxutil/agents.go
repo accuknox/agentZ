@@ -16,19 +16,14 @@ const AgentBySandboxIndex = "spec.sandboxRef.name"
 
 // IndexAgentsBySandbox registers the agent sandbox reference index.
 func IndexAgentsBySandbox(ctx context.Context, idx client.FieldIndexer) error {
-	return idx.IndexField(
-		ctx,
-		&agentzv1alpha1.Agent{},
-		AgentBySandboxIndex,
-		func(obj client.Object) []string {
-			agt := obj.(*agentzv1alpha1.Agent)
-			ref := agt.Spec.SandboxRef
-			if ref.Name == "" {
-				return nil
-			}
-			return []string{ref.Name}
-		},
-	)
+	return idx.IndexField(ctx, &agentzv1alpha1.Agent{}, AgentBySandboxIndex, func(obj client.Object) []string {
+		agt := obj.(*agentzv1alpha1.Agent)
+		ref := agt.Spec.SandboxRef
+		if ref.Name == "" {
+			return nil
+		}
+		return []string{ref.Name}
+	})
 }
 
 // ReferencedNames returns sandbox names referenced by agents.

@@ -33,7 +33,8 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 		return
 	}
 	agent, err := s.queries.GatewayGetExternalAgent(r.Context(), grant.ClientID)
-	copilot := agent.Kind == gatewaydb.ExternalAgentKindGithubCopilotCli || agent.Kind == gatewaydb.ExternalAgentKindGithubCopilotDesktop
+	copilot := agent.Kind == gatewaydb.ExternalAgentKindGithubCopilotCli ||
+		agent.Kind == gatewaydb.ExternalAgentKindGithubCopilotDesktop
 	if err != nil || !copilot || agent.UserID != grant.UserID {
 		s.delegationError(w, r, http.StatusForbidden, "access_denied", "A registered Copilot client is required.")
 		return
@@ -45,7 +46,13 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 	// Bound both a single batch and aggregate concurrent input, as for inference.
 	const limit = 32 << 20
 	if r.ContentLength > limit {
-		s.delegationError(w, r, http.StatusRequestEntityTooLarge, "invalid_request", "The telemetry batch exceeds the gateway limit.")
+		s.delegationError(
+			w,
+			r,
+			http.StatusRequestEntityTooLarge,
+			"invalid_request",
+			"The telemetry batch exceeds the gateway limit.",
+		)
 		return
 	}
 	if !s.delegationBodies.TryAcquire(limit) {
@@ -57,7 +64,13 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 	r.Body = http.MaxBytesReader(w, r.Body, limit)
 	body, err := io.ReadAll(r.Body)
 	if err != nil {
-		s.delegationError(w, r, http.StatusRequestEntityTooLarge, "invalid_request", "The telemetry batch exceeds the gateway limit.")
+		s.delegationError(
+			w,
+			r,
+			http.StatusRequestEntityTooLarge,
+			"invalid_request",
+			"The telemetry batch exceeds the gateway limit.",
+		)
 		return
 	}
 	var batch tracev1.ExportTraceServiceRequest
@@ -68,11 +81,12 @@ func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant ga
 	// Model and orchestration exports do not need another resource's grants.
 	// Resolve MCP authority once, only if this batch actually executes MCP.
 	mcpTools := sync.OnceValues(func() (map[string]gatewayapi.DelegationMCP, error) {
-		selections, err := s.queries.GatewayListExternalAgentMCP(r.Context(), gatewaydb.GatewayListExternalAgentMCPParams{
+		params := gatewaydb.GatewayListExternalAgentMCPParams{
 			ClientID:       agent.ClientID,
 			UserID:         agent.UserID,
 			OrganizationID: pgtype.Text{String: agent.OrganizationID, Valid: true},
-		})
+		}
+		selections, err := s.queries.GatewayListExternalAgentMCP(r.Context(), params)
 		if err != nil {
 			return nil, err
 		}

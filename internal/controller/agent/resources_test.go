@@ -71,7 +71,8 @@ func TestOpenCodeServerCredential(t *testing.T) {
 		t.Fatalf("service config %q does not hold the password: %v", secret.Data[opencodeServiceKey], err)
 	}
 
-	if _, err := r.reconcileDeployment(t.Context(), agt, "hash", sandboxConfig{Environment: "registry.test/env@sha256:1"}, 1); err != nil {
+	_, err = r.reconcileDeployment(t.Context(), agt, "hash", sandboxConfig{Environment: "registry.test/env@sha256:1"}, 1)
+	if err != nil {
 		t.Fatal(err)
 	}
 	deployment := &appsv1.Deployment{}
@@ -80,11 +81,15 @@ func TestOpenCodeServerCredential(t *testing.T) {
 	}
 	opencode := deployment.Spec.Template.Spec.Containers[0]
 	if !slices.Contains(opencode.Args, "--service") {
-		t.Fatalf("args = %v, want OpenCode to run as a service, which recovers interrupted work on start", opencode.Args)
+		t.Fatalf(
+			"args = %v, want OpenCode to run as a service, which recovers interrupted work on start",
+			opencode.Args,
+		)
 	}
 	served := slices.ContainsFunc(deployment.Spec.Template.Spec.Volumes, func(v corev1.Volume) bool {
 		items := []corev1.KeyToPath{{Key: opencodeServiceKey, Path: "opencode/" + opencodeServiceKey}}
-		return v.Name == opencodeServiceVolume && v.Secret != nil && v.Secret.SecretName == key.Name && slices.Equal(v.Secret.Items, items)
+		return v.Name == opencodeServiceVolume && v.Secret != nil && v.Secret.SecretName == key.Name &&
+			slices.Equal(v.Secret.Items, items)
 	})
 	mounted := slices.ContainsFunc(opencode.VolumeMounts, func(m corev1.VolumeMount) bool {
 		return m.Name == opencodeServiceVolume && m.MountPath == opencodeConfigHome && m.ReadOnly
@@ -109,8 +114,12 @@ func TestOpenCodeServerCredential(t *testing.T) {
 	if ref.Value != "" || ref.ValueFrom == nil || ref.ValueFrom.SecretKeyRef == nil {
 		t.Fatalf("OPENCODE_PASSWORD = %+v, want a Secret reference", ref)
 	}
-	if ref.ValueFrom.SecretKeyRef.Name != key.Name || ref.ValueFrom.SecretKeyRef.Key != agentzv1alpha1.OpenCodePasswordKey {
-		t.Fatalf("OPENCODE_PASSWORD references %+v, want %s/%s", ref.ValueFrom.SecretKeyRef, key.Name, agentzv1alpha1.OpenCodePasswordKey)
+	secretRef := ref.ValueFrom.SecretKeyRef
+	if secretRef.Name != key.Name || secretRef.Key != agentzv1alpha1.OpenCodePasswordKey {
+		t.Fatalf(
+			"OPENCODE_PASSWORD references %+v, want %s/%s",
+			secretRef, key.Name, agentzv1alpha1.OpenCodePasswordKey,
+		)
 	}
 	if _, ok := env["OPENCODE_ENABLE_TELEMETRY"]; ok {
 		t.Fatal("OPENCODE_ENABLE_TELEMETRY is set, but any value enables the otel plugin")

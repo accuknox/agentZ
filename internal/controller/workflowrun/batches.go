@@ -85,7 +85,12 @@ func (r *BatchReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 
 	pods := &corev1.PodList{}
-	err := r.APIReader.List(ctx, pods, client.InNamespace(wf.Namespace), client.MatchingLabels{agentzv1alpha1.ArgoWorkflowLabel: wf.Name})
+	err := r.APIReader.List(
+		ctx,
+		pods,
+		client.InNamespace(wf.Namespace),
+		client.MatchingLabels{agentzv1alpha1.ArgoWorkflowLabel: wf.Name},
+	)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("list pods of batch %s: %w", wf.Name, err)
 	}

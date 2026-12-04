@@ -51,7 +51,11 @@ func subagent(name, prompt string, model *string) gatewayapi.StepDefinition {
 }
 
 func request(steps ...gatewayapi.StepDefinition) gatewayapi.SubmitStepsRequest {
-	return gatewayapi.SubmitStepsRequest{BatchKey: "fetch", Rationale: "fetch every source", Steps: steps}
+	return gatewayapi.SubmitStepsRequest{
+		BatchKey:  "fetch",
+		Rationale: "fetch every source",
+		Steps:     steps,
+	}
 }
 
 func batch(steps ...gatewayapi.StepDefinition) Batch {
@@ -79,28 +83,42 @@ func TestResolve(t *testing.T) {
 		{
 			name:  "duplicate name",
 			batch: request(script("a", "collect"), script("a", "collect")),
-			want:  []gatewayapi.FieldError{{Field: "steps.1.name", Message: `duplicate step name "a"`}},
+			want: []gatewayapi.FieldError{
+				{Field: "steps.1.name", Message: `duplicate step name "a"`},
+			},
 		},
 		{
 			name:  "unknown node",
 			batch: request(script("a", "deploy")),
-			want:  []gatewayapi.FieldError{{Field: "steps.0.node_name", Message: `workflow has no node "deploy". Its nodes are collect, report`}},
+			want: []gatewayapi.FieldError{
+				{Field: "steps.0.node_name", Message: `workflow has no node "deploy". Its nodes are collect, report`},
+			},
 		},
 		{
 			name:  "dependency outside the batch",
 			batch: request(script("a", "collect", "earlier")),
-			want:  []gatewayapi.FieldError{{Field: "steps.0.depends_on.0", Message: `no step "earlier" in this batch`}},
+			want: []gatewayapi.FieldError{
+				{Field: "steps.0.depends_on.0", Message: `no step "earlier" in this batch`},
+			},
 		},
 		{
 			name:  "self dependency",
 			batch: request(script("a", "collect", "a")),
-			want:  []gatewayapi.FieldError{{Field: "steps.0.depends_on", Message: "dependencies form a cycle through a"}},
+			want: []gatewayapi.FieldError{
+				{Field: "steps.0.depends_on", Message: "dependencies form a cycle through a"},
+			},
 		},
 		{
 			name: "duplicate file names",
-			batch: request(withFiles(script("a", "collect"),
-				[]gatewayapi.StepInput{{Name: "in", From: gatewayapi.ArtifactRef{Upload: new("x")}}, {Name: "in", From: gatewayapi.ArtifactRef{Upload: new("y")}}},
-				gatewayapi.StepOutput{Name: "out", Type: gatewayapi.StepOutputTypeFile}, gatewayapi.StepOutput{Name: "out", Type: gatewayapi.StepOutputTypeDirectory})),
+			batch: request(withFiles(
+				script("a", "collect"),
+				[]gatewayapi.StepInput{
+					{Name: "in", From: gatewayapi.ArtifactRef{Upload: new("x")}},
+					{Name: "in", From: gatewayapi.ArtifactRef{Upload: new("y")}},
+				},
+				gatewayapi.StepOutput{Name: "out", Type: gatewayapi.StepOutputTypeFile},
+				gatewayapi.StepOutput{Name: "out", Type: gatewayapi.StepOutputTypeDirectory},
+			)),
 			want: []gatewayapi.FieldError{
 				{Field: "steps.0.inputs.1.name", Message: `duplicate input "in"`},
 				{Field: "steps.0.outputs.1.name", Message: `duplicate output "out"`},
@@ -109,21 +127,32 @@ func TestResolve(t *testing.T) {
 		{
 			name:  "cycle",
 			batch: request(script("a", "collect", "c"), script("b", "collect", "a"), script("c", "collect", "b")),
-			want:  []gatewayapi.FieldError{{Field: "steps.0.depends_on", Message: "dependencies form a cycle through a"}},
-		},
-		{
-			name:  "missing definition without retry_of",
-			batch: request(gatewayapi.StepDefinition{Name: new("a"), Kind: new(agentzv1alpha1.StepKindScript)}),
 			want: []gatewayapi.FieldError{
-				{Field: "steps.0.node_name", Message: "required unless retry_of names an earlier step"},
-				{Field: "steps.0.script", Message: "required unless retry_of names an earlier step"},
-				{Field: "steps.0.timeout_seconds", Message: "required unless retry_of names an earlier step"},
+				{Field: "steps.0.depends_on", Message: "dependencies form a cycle through a"},
 			},
 		},
 		{
-			name:  "valid sub-agent",
-			batch: request(subagent("s", "summarise", nil)),
+			name: "missing definition without retry_of",
+			batch: request(gatewayapi.StepDefinition{
+				Name: new("a"),
+				Kind: new(agentzv1alpha1.StepKindScript),
+			}),
+			want: []gatewayapi.FieldError{
+				{
+					Field:   "steps.0.node_name",
+					Message: "required unless retry_of names an earlier step",
+				},
+				{
+					Field:   "steps.0.script",
+					Message: "required unless retry_of names an earlier step",
+				},
+				{
+					Field:   "steps.0.timeout_seconds",
+					Message: "required unless retry_of names an earlier step",
+				},
+			},
 		},
+		{name: "valid sub-agent", batch: request(subagent("s", "summarise", nil))},
 		{
 			name: "definition of another kind",
 			batch: request(
@@ -144,25 +173,47 @@ func TestResolve(t *testing.T) {
 			},
 		},
 		{
-			name:  "sub-agent without a prompt",
-			batch: request(gatewayapi.StepDefinition{Name: new("s"), NodeName: new("collect"), Kind: new(agentzv1alpha1.StepKindSubagent), TimeoutSeconds: new(60)}),
-			want:  []gatewayapi.FieldError{{Field: "steps.0.subagent", Message: "required unless retry_of names an earlier step"}},
+			name: "sub-agent without a prompt",
+			batch: request(gatewayapi.StepDefinition{
+				Name:           new("s"),
+				NodeName:       new("collect"),
+				Kind:           new(agentzv1alpha1.StepKindSubagent),
+				TimeoutSeconds: new(60),
+			}),
+			want: []gatewayapi.FieldError{
+				{
+					Field:   "steps.0.subagent",
+					Message: "required unless retry_of names an earlier step",
+				},
+			},
 		},
 		{
 			name:  "model outside the sandbox",
 			batch: request(subagent("s", "x", new("openai/other"))),
-			want:  []gatewayapi.FieldError{{Field: "steps.0.subagent.model", Message: `the sandbox has no model "openai/other". Choose one of pool/default, openai/gpt`}},
+			want: []gatewayapi.FieldError{
+				{
+					Field:   "steps.0.subagent.model",
+					Message: `the sandbox has no model "openai/other". Choose one of pool/default, openai/gpt`,
+				},
+			},
 		},
 		{
 			name: "sub-agent output named transcript",
 			batch: request(withFiles(subagent("s", "summarise", nil), nil,
 				gatewayapi.StepOutput{Name: "transcript", Type: gatewayapi.StepOutputTypeFile})),
-			want: []gatewayapi.FieldError{{Field: "steps.0.outputs.0.name", Message: `a sub-agent stores its transcript as output "transcript". Choose another name`}},
+			want: []gatewayapi.FieldError{
+				{
+					Field:   "steps.0.outputs.0.name",
+					Message: `a sub-agent stores its transcript as output "transcript". Choose another name`,
+				},
+			},
 		},
 		{
 			name:  "retry of an unknown step",
 			batch: request(gatewayapi.StepDefinition{RetryOf: new("steps-other.a")}),
-			want:  []gatewayapi.FieldError{{Field: "steps.0.retry_of", Message: `no step "steps-other.a" in this run`}},
+			want: []gatewayapi.FieldError{
+				{Field: "steps.0.retry_of", Message: `no step "steps-other.a" in this run`},
+			},
 		},
 	}
 	for _, tt := range tests {
@@ -180,18 +231,31 @@ func TestResolveRetry(t *testing.T) {
 	t.Parallel()
 	nodes := []string{"collect", "report"}
 	outputs := []gatewayapi.StepOutput{{Name: "tree", Type: gatewayapi.StepOutputTypeDirectory}}
-	failed := withFiles(script("b", "report", "a"), []gatewayapi.StepInput{{Name: "data", From: gatewayapi.ArtifactRef{Upload: new("data")}}}, outputs...)
+	failed := withFiles(
+		script("b", "report", "a"),
+		[]gatewayapi.StepInput{{Name: "data", From: gatewayapi.ArtifactRef{Upload: new("data")}}},
+		outputs...,
+	)
 	failed.Script.Source = "exit 1"
 	earlier := *compile(batch(script("a", "collect"), failed))
 	original := earlier.Name + ".b"
 
-	again, errs := resolve(t, request(gatewayapi.StepDefinition{RetryOf: &original}), nodes, []wfv1.Workflow{earlier}, testTemplates())
+	again, errs := resolve(
+		t,
+		request(gatewayapi.StepDefinition{RetryOf: &original}),
+		nodes,
+		[]wfv1.Workflow{earlier},
+		testTemplates(),
+	)
 	want := Step{
-		Name:    "b",
-		Node:    "report",
-		Kind:    agentzv1alpha1.StepKindScript,
-		Script:  gatewayapi.StepScript{Interpreter: "bash", Source: "exit 1"},
-		Inputs:  []Input{{Name: "data", File: File{Key: "uploads/data", Type: gatewayapi.StepOutputTypeFile}}},
+		Name:   "b",
+		Node:   "report",
+		Kind:   agentzv1alpha1.StepKindScript,
+		Script: gatewayapi.StepScript{Interpreter: "bash", Source: "exit 1"},
+		Inputs: []Input{{
+			Name: "data",
+			File: File{Key: "uploads/data", Type: gatewayapi.StepOutputTypeFile},
+		}},
 		Outputs: outputs,
 		Timeout: 60,
 		RetryOf: original,
@@ -200,7 +264,11 @@ func TestResolveRetry(t *testing.T) {
 		t.Fatalf("unchanged redo = %#v %v, want %#v", again.Steps, errs, want)
 	}
 
-	repaired := gatewayapi.StepDefinition{RetryOf: &original, Name: new("b2"), Script: &gatewayapi.StepScript{Interpreter: "python3", Source: "print(1)"}}
+	repaired := gatewayapi.StepDefinition{
+		RetryOf: &original,
+		Name:    new("b2"),
+		Script:  &gatewayapi.StepScript{Interpreter: "python3", Source: "print(1)"},
+	}
 	fixed, errs := resolve(t, request(repaired), nodes, []wfv1.Workflow{earlier}, testTemplates())
 	want.Name, want.Script = "b2", gatewayapi.StepScript{Interpreter: "python3", Source: "print(1)"}
 	if errs != nil || !reflect.DeepEqual(fixed.Steps[0], want) {
@@ -222,14 +290,27 @@ func TestResolveSubagent(t *testing.T) {
 	scriptOnly := testTemplates()
 	scriptOnly.Spec.Templates = scriptOnly.Spec.Templates[:1]
 	_, errs := resolve(t, request(subagent("s", "x", nil)), nodes, nil, scriptOnly)
-	missing := []gatewayapi.FieldError{{Field: "steps.0.kind", Message: "the Agent cannot run subagent steps yet. Retry shortly"}}
+	missing := []gatewayapi.FieldError{{
+		Field:   "steps.0.kind",
+		Message: "the Agent cannot run subagent steps yet. Retry shortly",
+	}}
 	if !slices.Equal(errs, missing) {
 		t.Fatalf("missing template: resolve(t, ) = %#v, want %#v", errs, missing)
 	}
 
-	earlier := *compile(batch(withFiles(subagent("s", "summarise", new("openai/gpt")), nil, gatewayapi.StepOutput{Name: "notes", Type: gatewayapi.StepOutputTypeFile})))
+	earlier := *compile(batch(withFiles(
+		subagent("s", "summarise", new("openai/gpt")),
+		nil,
+		gatewayapi.StepOutput{Name: "notes", Type: gatewayapi.StepOutputTypeFile},
+	)))
 	original := earlier.Name + ".s"
-	again, errs := resolve(t, request(gatewayapi.StepDefinition{RetryOf: &original}), nodes, []wfv1.Workflow{earlier}, testTemplates())
+	again, errs := resolve(
+		t,
+		request(gatewayapi.StepDefinition{RetryOf: &original}),
+		nodes,
+		[]wfv1.Workflow{earlier},
+		testTemplates(),
+	)
 	want := Step{
 		Name:     "s",
 		Node:     "collect",
@@ -243,9 +324,14 @@ func TestResolveSubagent(t *testing.T) {
 	if errs != nil || !reflect.DeepEqual(again.Steps[0], want) {
 		t.Fatalf("redo = %#v %v, want %#v", again.Steps, errs, want)
 	}
-	asScript := gatewayapi.StepDefinition{RetryOf: &original, Kind: new(agentzv1alpha1.StepKindScript), Script: &gatewayapi.StepScript{Interpreter: "sh", Source: "true"}}
+	asScript := gatewayapi.StepDefinition{
+		RetryOf: &original,
+		Kind:    new(agentzv1alpha1.StepKindScript),
+		Script:  &gatewayapi.StepScript{Interpreter: "sh", Source: "true"},
+	}
 	changed, errs := resolve(t, request(asScript), nodes, []wfv1.Workflow{earlier}, testTemplates())
-	if errs != nil || changed.Steps[0].Subagent != (gatewayapi.StepSubagent{}) || changed.Steps[0].Script.Source != "true" {
+	dropped := errs == nil && changed.Steps[0].Subagent == (gatewayapi.StepSubagent{})
+	if !dropped || changed.Steps[0].Script.Source != "true" {
 		t.Fatalf("redo as a script = %#v %v, want the copied sub-agent definition dropped", changed.Steps, errs)
 	}
 }
@@ -285,43 +371,60 @@ var skillInput = wfv1.Artifact{
 	Path:    "/var/lib/agentz/skills/immutable/pdf",
 	Mode:    new(int32(0o755)),
 	Archive: &wfv1.ArchiveStrategy{Tar: &wfv1.TarStrategy{}},
-	ArtifactLocation: wfv1.ArtifactLocation{Plugin: &wfv1.PluginArtifact{
-		Name:          "agentz",
-		Configuration: "directory",
-		Key:           SkillsDir + "org-acme/immutable-skills/pdf/v3",
-	}},
+	ArtifactLocation: wfv1.ArtifactLocation{
+		Plugin: &wfv1.PluginArtifact{
+			Name:          "agentz",
+			Configuration: "directory",
+			Key:           SkillsDir + "org-acme/immutable-skills/pdf/v3",
+		},
+	},
 }
 
 // testTemplates stands in for the Agent controller's step templates.
 func testTemplates() *wfv1.WorkflowTemplate {
-	return &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{
-		{
-			Name:     string(agentzv1alpha1.StepKindScript),
-			Metadata: wfv1.Metadata{Labels: map[string]string{agentzv1alpha1.StepKindTaintKey: string(agentzv1alpha1.StepKindScript)}},
-			Volumes:  environmentVolume(),
-			Script: &wfv1.ScriptTemplate{
-				Source:    "{{inputs.parameters.source}}",
-				Container: corev1.Container{Image: "agent:v2", Command: []string{"{{inputs.parameters.interpreter}}"}},
+	return &wfv1.WorkflowTemplate{
+		Spec: wfv1.WorkflowSpec{
+			Templates: []wfv1.Template{
+				{
+					Name: string(agentzv1alpha1.StepKindScript),
+					Metadata: wfv1.Metadata{
+						Labels: map[string]string{
+							agentzv1alpha1.StepKindTaintKey: string(agentzv1alpha1.StepKindScript),
+						},
+					},
+					Volumes: environmentVolume(),
+					Script: &wfv1.ScriptTemplate{
+						Source: "{{inputs.parameters.source}}",
+						Container: corev1.Container{
+							Image:   "agent:v2",
+							Command: []string{"{{inputs.parameters.interpreter}}"},
+						},
+					},
+				},
+				{
+					Name: string(agentzv1alpha1.StepKindSubagent),
+					Metadata: wfv1.Metadata{
+						Labels: map[string]string{
+							agentzv1alpha1.StepKindTaintKey: string(agentzv1alpha1.StepKindSubagent),
+						},
+					},
+					Volumes: environmentVolume(),
+					Inputs: wfv1.Inputs{
+						Parameters: []wfv1.Parameter{{
+							Name:    agentzv1alpha1.StepParamModel,
+							Default: wfv1.AnyStringPtr("pool/default"),
+							Enum:    []wfv1.AnyString{"pool/default", "openai/gpt"},
+						}},
+						Artifacts: wfv1.Artifacts{skillInput},
+					},
+					Script: &wfv1.ScriptTemplate{
+						Source:    "{{inputs.parameters.prompt}}",
+						Container: corev1.Container{Image: "agent:v2", Command: []string{"agentz", "subagent"}},
+					},
+				},
 			},
 		},
-		{
-			Name:     string(agentzv1alpha1.StepKindSubagent),
-			Metadata: wfv1.Metadata{Labels: map[string]string{agentzv1alpha1.StepKindTaintKey: string(agentzv1alpha1.StepKindSubagent)}},
-			Volumes:  environmentVolume(),
-			Inputs: wfv1.Inputs{
-				Parameters: []wfv1.Parameter{{
-					Name:    agentzv1alpha1.StepParamModel,
-					Default: wfv1.AnyStringPtr("pool/default"),
-					Enum:    []wfv1.AnyString{"pool/default", "openai/gpt"},
-				}},
-				Artifacts: wfv1.Artifacts{skillInput},
-			},
-			Script: &wfv1.ScriptTemplate{
-				Source:    "{{inputs.parameters.prompt}}",
-				Container: corev1.Container{Image: "agent:v2", Command: []string{"agentz", "subagent"}},
-			},
-		},
-	}}}
+	}
 }
 
 func compile(b Batch) *wfv1.Workflow {
@@ -381,7 +484,8 @@ func TestCompile(t *testing.T) {
 		t.Fatal("different batch keys share a Workflow name")
 	}
 	owner := wf.OwnerReferences
-	if len(owner) != 1 || owner[0].Kind != "WorkflowRun" || owner[0].UID != "run-uid" || owner[0].Controller == nil || !*owner[0].Controller {
+	ownedByRun := len(owner) == 1 && owner[0].Kind == "WorkflowRun" && owner[0].UID == "run-uid"
+	if !ownedByRun || owner[0].Controller == nil || !*owner[0].Controller {
 		t.Fatalf("owner = %#v", owner)
 	}
 	wantLabels := map[string]string{
@@ -393,7 +497,9 @@ func TestCompile(t *testing.T) {
 	if !maps.Equal(wf.Labels, wantLabels) {
 		t.Fatalf("labels = %v", wf.Labels)
 	}
-	if wf.Annotations["agentz.accuknox.com/batch-key"] != "fetch" || wf.Annotations["agentz.accuknox.com/rationale"] != "fetch every source" {
+	key := wf.Annotations["agentz.accuknox.com/batch-key"]
+	rationale := wf.Annotations["agentz.accuknox.com/rationale"]
+	if key != "fetch" || rationale != "fetch every source" {
 		t.Fatalf("annotations = %v", wf.Annotations)
 	}
 
@@ -401,7 +507,12 @@ func TestCompile(t *testing.T) {
 	automount := spec.AutomountServiceAccountToken == nil || *spec.AutomountServiceAccountToken
 	executor := spec.Executor != nil && spec.Executor.ServiceAccountName == "agentz-step-executor"
 	if spec.ServiceAccountName != "helper-worker" || automount || !executor {
-		t.Fatalf("pod identity = %q automount=%v executor=%v", spec.ServiceAccountName, spec.AutomountServiceAccountToken, spec.Executor)
+		t.Fatalf(
+			"pod identity = %q automount=%v executor=%v",
+			spec.ServiceAccountName,
+			spec.AutomountServiceAccountToken,
+			spec.Executor,
+		)
 	}
 	wantPodLabels := map[string]string{
 		"kueue.x-k8s.io/queue-name":            "helper",
@@ -420,7 +531,8 @@ func TestCompile(t *testing.T) {
 		t.Fatalf("templates = %#v", spec.Templates)
 	}
 	dag := spec.Templates[0]
-	if dag.DAG == nil || dag.DAG.FailFast == nil || *dag.DAG.FailFast || dag.RetryStrategy != nil || dag.Timeout != "" || dag.ActiveDeadlineSeconds != nil {
+	limited := dag.RetryStrategy != nil || dag.Timeout != "" || dag.ActiveDeadlineSeconds != nil
+	if dag.DAG == nil || dag.DAG.FailFast == nil || *dag.DAG.FailFast || limited {
 		t.Fatalf("dag template = %#v", dag)
 	}
 	b := dag.DAG.Tasks[1]
@@ -428,17 +540,29 @@ func TestCompile(t *testing.T) {
 	for _, p := range b.Arguments.Parameters {
 		params[p.Name] = p.Value.String()
 	}
-	want := map[string]string{"step": "b", "node": "report", "interpreter": "bash", "source": "echo b", "timeout": "60"}
-	if b.Name != "b" || !slices.Equal(b.Dependencies, []string{"a"}) || !maps.Equal(params, want) || b.TemplateRef != nil {
+	want := map[string]string{
+		"step":        "b",
+		"node":        "report",
+		"interpreter": "bash",
+		"source":      "echo b",
+		"timeout":     "60",
+	}
+	dependsOnA := slices.Equal(b.Dependencies, []string{"a"})
+	if b.Name != "b" || !dependsOnA || !maps.Equal(params, want) || b.TemplateRef != nil {
 		t.Fatalf("task = %#v params=%v", b, params)
 	}
 	tmpl := wf.GetTemplateByName(b.Template)
-	if tmpl == nil || tmpl.Script == nil || tmpl.Script.Image != "agent:v2" || tmpl.Metadata.Labels[agentzv1alpha1.StepKindTaintKey] != "script" {
+	copied := tmpl != nil && tmpl.Script != nil && tmpl.Script.Image == "agent:v2"
+	if !copied || tmpl.Metadata.Labels[agentzv1alpha1.StepKindTaintKey] != "script" {
 		t.Fatalf("step template = %#v, want a copy of the Agent's script template", tmpl)
 	}
 
 	got := Submitted(wf)
-	if got.BatchId != wf.Name || !slices.Equal(got.Steps, []gatewayapi.SubmittedStep{{Id: wf.Name + ".a", Name: "a"}, {Id: wf.Name + ".b", Name: "b"}}) {
+	submitted := []gatewayapi.SubmittedStep{
+		{Id: wf.Name + ".a", Name: "a"},
+		{Id: wf.Name + ".b", Name: "b"},
+	}
+	if got.BatchId != wf.Name || !slices.Equal(got.Steps, submitted) {
 		t.Fatalf("submitted = %#v", got)
 	}
 }
@@ -452,14 +576,21 @@ func TestCompileFiles(t *testing.T) {
 	earlier := compile(gather)
 	x := earlier.Name + ".x"
 	inputs := []gatewayapi.StepInput{
-		{Name: "report", From: gatewayapi.ArtifactRef{StepId: &x, Output: new("report")}},
+		{
+			Name: "report",
+			From: gatewayapi.ArtifactRef{StepId: &x, Output: new("report")},
+		},
 		{Name: "tree", From: gatewayapi.ArtifactRef{StepId: &x, Output: new("tree")}},
 		{Name: "data", From: gatewayapi.ArtifactRef{Upload: new("data")}},
 		{Name: "log", From: gatewayapi.ArtifactRef{StepId: &x, Log: new(true)}},
 	}
 	resolved, errs := resolve(t, request(
 		script("a", "collect"),
-		withFiles(script("b", "report"), inputs, gatewayapi.StepOutput{Name: "summary", Type: gatewayapi.StepOutputTypeFile}),
+		withFiles(
+			script("b", "report"),
+			inputs,
+			gatewayapi.StepOutput{Name: "summary", Type: gatewayapi.StepOutputTypeFile},
+		),
 	), []string{"collect", "report"}, []wfv1.Workflow{finished(earlier)}, testTemplates())
 	if errs != nil {
 		t.Fatal(errs)
@@ -471,7 +602,12 @@ func TestCompileFiles(t *testing.T) {
 	}
 	none := &wfv1.ArchiveStrategy{None: &wfv1.NoneStrategy{}}
 	artifact := func(name, path, key string) wfv1.Artifact {
-		return wfv1.Artifact{Name: name, Path: path, Archive: none, ArtifactLocation: wfv1.ArtifactLocation{Plugin: plugin(key, "file")}}
+		return wfv1.Artifact{
+			Name:             name,
+			Path:             path,
+			Archive:          none,
+			ArtifactLocation: wfv1.ArtifactLocation{Plugin: plugin(key, "file")},
+		}
 	}
 	b := wf.GetTemplateByName(wf.Spec.Templates[0].DAG.Tasks[1].Template)
 	// Argo unpacks a directory input, which the plugin archived.
@@ -501,7 +637,8 @@ func TestCompileFiles(t *testing.T) {
 		t.Fatalf("result parameter = %#v", result)
 	}
 	logs := b.ArchiveLocation
-	if logs == nil || logs.ArchiveLogs == nil || !*logs.ArchiveLogs || !reflect.DeepEqual(logs.Plugin, plugin(wf.Name+"/b", "file")) {
+	archived := logs != nil && logs.ArchiveLogs != nil && *logs.ArchiveLogs
+	if !archived || !reflect.DeepEqual(logs.Plugin, plugin(wf.Name+"/b", "file")) {
 		t.Fatalf("log archive = %#v", logs)
 	}
 
@@ -517,13 +654,16 @@ func TestCompileFiles(t *testing.T) {
 			t.Fatalf("%s token volume = %#v", task, patch.Volumes)
 		}
 		token := patch.Volumes[0].Projected.Sources[0].ServiceAccountToken
-		if token == nil || token.Audience != "gateway-aud" || token.ExpirationSeconds == nil || *token.ExpirationSeconds != 600 {
+		forGateway := token != nil && token.Audience == "gateway-aud" && token.ExpirationSeconds != nil
+		if !forGateway || *token.ExpirationSeconds != 600 {
 			t.Fatalf("%s token = %#v", task, token)
 		}
 		names := func(containers []corev1.Container) []string {
 			out := make([]string, 0, len(containers))
 			for _, c := range containers {
-				if len(c.VolumeMounts) != 1 || c.VolumeMounts[0].Name != patch.Volumes[0].Name || c.VolumeMounts[0].MountPath+"/token" != TokenPath {
+				mounts := c.VolumeMounts
+				tokenVolume := len(mounts) == 1 && mounts[0].Name == patch.Volumes[0].Name
+				if !tokenVolume || mounts[0].MountPath+"/token" != TokenPath {
 					t.Fatalf("%s mounts = %#v", c.Name, c.VolumeMounts)
 				}
 				out = append(out, c.Name)
@@ -552,25 +692,65 @@ type inputRejection struct {
 
 func TestResolveRejectsInputs(t *testing.T) {
 	t.Parallel()
-	gather := batch(withFiles(script("x", "collect"), nil, gatewayapi.StepOutput{Name: "report", Type: gatewayapi.StepOutputTypeFile}))
+	gather := batch(withFiles(
+		script("x", "collect"),
+		nil,
+		gatewayapi.StepOutput{Name: "report", Type: gatewayapi.StepOutputTypeFile},
+	))
 	gather.Key = "gather"
 	earlier := compile(gather)
 	x := earlier.Name + ".x"
 	running := *earlier.DeepCopy()
 	done := finished(earlier.DeepCopy())
 	tests := []inputRejection{
-		{"undeclared output", gatewayapi.ArtifactRef{StepId: &x, Output: new("other")}, done, `step ` + x + ` declares no output "other"`},
-		{"unfinished step", gatewayapi.ArtifactRef{StepId: &x, Output: new("report")}, running, `step ` + x + ` has not succeeded`},
-		{"unknown step", gatewayapi.ArtifactRef{StepId: new("steps-elsewhere.x"), Output: new("report")}, done, `this run has no step "steps-elsewhere.x"`},
-		{"upload and step", gatewayapi.ArtifactRef{StepId: &x, Output: new("report"), Upload: new("data")}, done, errRef.Error()},
-		{"step without output", gatewayapi.ArtifactRef{StepId: &x}, done, errRef.Error()},
-		{"output and log", gatewayapi.ArtifactRef{StepId: &x, Output: new("report"), Log: new(true)}, done, errRef.Error()},
+		{
+			name:    "undeclared output",
+			from:    gatewayapi.ArtifactRef{StepId: &x, Output: new("other")},
+			earlier: done,
+			want:    `step ` + x + ` declares no output "other"`,
+		},
+		{
+			name:    "unfinished step",
+			from:    gatewayapi.ArtifactRef{StepId: &x, Output: new("report")},
+			earlier: running,
+			want:    `step ` + x + ` has not succeeded`,
+		},
+		{
+			name:    "unknown step",
+			from:    gatewayapi.ArtifactRef{StepId: new("steps-elsewhere.x"), Output: new("report")},
+			earlier: done,
+			want:    `this run has no step "steps-elsewhere.x"`,
+		},
+		{
+			name:    "upload and step",
+			from:    gatewayapi.ArtifactRef{StepId: &x, Output: new("report"), Upload: new("data")},
+			earlier: done,
+			want:    errRef.Error(),
+		},
+		{
+			name:    "step without output",
+			from:    gatewayapi.ArtifactRef{StepId: &x},
+			earlier: done,
+			want:    errRef.Error(),
+		},
+		{
+			name:    "output and log",
+			from:    gatewayapi.ArtifactRef{StepId: &x, Output: new("report"), Log: new(true)},
+			earlier: done,
+			want:    errRef.Error(),
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			step := withFiles(script("b", "report"), []gatewayapi.StepInput{{Name: "in", From: tt.from}})
-			_, errs := resolve(t, request(script("a", "collect"), step), []string{"collect", "report"}, []wfv1.Workflow{tt.earlier}, testTemplates())
+			_, errs := resolve(
+				t,
+				request(script("a", "collect"), step),
+				[]string{"collect", "report"},
+				[]wfv1.Workflow{tt.earlier},
+				testTemplates(),
+			)
 			want := []gatewayapi.FieldError{{Field: "steps.1.inputs.0.from", Message: tt.want}}
 			if !slices.Equal(errs, want) {
 				t.Fatalf("resolve(t, ) = %#v, want %#v", errs, want)
@@ -604,14 +784,21 @@ func TestCompileSubagent(t *testing.T) {
 		}
 	}
 	tmpl := wf.GetTemplateByName(tasks[0].Template)
-	if tmpl.Script == nil || !slices.Equal(tmpl.Script.Command, []string{"agentz", "subagent"}) || tmpl.Metadata.Labels[agentzv1alpha1.StepKindTaintKey] != "subagent" {
+	subagentKind := tmpl.Metadata.Labels[agentzv1alpha1.StepKindTaintKey] == "subagent"
+	if tmpl.Script == nil || !slices.Equal(tmpl.Script.Command, []string{"agentz", "subagent"}) || !subagentKind {
 		t.Fatalf("step template = %#v, want a copy of the Agent's subagent template", tmpl)
 	}
 	transcript := wfv1.Artifact{
-		Name:             "transcript",
-		Path:             "/agentz/outputs/transcript",
-		Archive:          &wfv1.ArchiveStrategy{None: &wfv1.NoneStrategy{}},
-		ArtifactLocation: wfv1.ArtifactLocation{Plugin: &wfv1.PluginArtifact{Name: "agentz", Configuration: "file", Key: wf.Name + "/s/outputs/transcript"}},
+		Name:    "transcript",
+		Path:    "/agentz/outputs/transcript",
+		Archive: &wfv1.ArchiveStrategy{None: &wfv1.NoneStrategy{}},
+		ArtifactLocation: wfv1.ArtifactLocation{
+			Plugin: &wfv1.PluginArtifact{
+				Name:          "agentz",
+				Configuration: "file",
+				Key:           wf.Name + "/s/outputs/transcript",
+			},
+		},
 	}
 	if !reflect.DeepEqual(tmpl.Outputs.Artifacts, wfv1.Artifacts{transcript}) {
 		t.Fatalf("outputs = %#v", tmpl.Outputs.Artifacts)
@@ -620,7 +807,11 @@ func TestCompileSubagent(t *testing.T) {
 	for _, p := range tmpl.Outputs.Parameters {
 		paths[p.Name] = p.ValueFrom.Path
 	}
-	if !maps.Equal(paths, map[string]string{"result": "/agentz/outputs/result.json", "tokens": "/agentz/outputs/tokens.json"}) {
+	wantPaths := map[string]string{
+		"result": "/agentz/outputs/result.json",
+		"tokens": "/agentz/outputs/tokens.json",
+	}
+	if !maps.Equal(paths, wantPaths) {
 		t.Fatalf("output parameters = %v", paths)
 	}
 	if !reflect.DeepEqual(tmpl.Inputs.Artifacts, wfv1.Artifacts{skillInput}) {
@@ -638,7 +829,10 @@ func TestCompileSubagent(t *testing.T) {
 		t.Fatal("the step may not load its skill")
 	}
 
-	named := withFiles(subagent("u", "x", nil), []gatewayapi.StepInput{{Name: "skill-pdf", From: gatewayapi.ArtifactRef{Upload: new("data")}}})
+	named := withFiles(
+		subagent("u", "x", nil),
+		[]gatewayapi.StepInput{{Name: "skill-pdf", From: gatewayapi.ArtifactRef{Upload: new("data")}}},
+	)
 	_, errs := resolve(t, request(named), []string{"collect"}, nil, testTemplates())
 	want := []gatewayapi.FieldError{{
 		Field:   "steps.0.inputs.0.name",
@@ -726,18 +920,30 @@ func TestStatus(t *testing.T) {
 		}
 	}
 	pod := func(wf *wfv1.Workflow, task string, uid types.UID, gated bool) corev1.Pod {
-		p := corev1.Pod{ObjectMeta: metav1.ObjectMeta{UID: uid, Annotations: map[string]string{"workflows.argoproj.io/node-id": wf.Name + "-" + task}}}
+		p := corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				UID:         uid,
+				Annotations: map[string]string{"workflows.argoproj.io/node-id": wf.Name + "-" + task},
+			},
+		}
 		if gated {
 			p.Spec.SchedulingGates = []corev1.PodSchedulingGate{{Name: "kueue.x-k8s.io/admission"}}
 			return p
 		}
 		p.Status.StartTime = &submitted
-		p.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "main", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: started}}}}
+		p.Status.ContainerStatuses = []corev1.ContainerStatus{{
+			Name: "main",
+			State: corev1.ContainerState{
+				Running: &corev1.ContainerStateRunning{StartedAt: started},
+			},
+		}}
 		return p
 	}
 	pending := func(position int32, pod types.UID) visibility.PendingWorkload {
 		return visibility.PendingWorkload{
-			ObjectMeta:             metav1.ObjectMeta{OwnerReferences: []metav1.OwnerReference{{Kind: "Pod", UID: pod}}},
+			ObjectMeta: metav1.ObjectMeta{
+				OwnerReferences: []metav1.OwnerReference{{Kind: "Pod", UID: pod}},
+			},
 			PositionInClusterQueue: position,
 		}
 	}
@@ -768,7 +974,11 @@ func TestStatus(t *testing.T) {
 			pending: []visibility.PendingWorkload{pending(2, "pod-b"), pending(0, "someone-else")},
 			want: map[string]view{
 				"a": {status: gatewayapi.StepStatusRunning, started: true},
-				"b": {status: gatewayapi.StepStatusQueued, reason: "Waiting for capacity", position: 3},
+				"b": {
+					status:   gatewayapi.StepStatusQueued,
+					reason:   "Waiting for capacity",
+					position: 3,
+				},
 				"c": {status: gatewayapi.StepStatusQueued, reason: "Waiting for a, b"},
 			},
 		},
@@ -826,7 +1036,11 @@ func TestStatus(t *testing.T) {
 			},
 			want: map[string]view{
 				"a": {status: gatewayapi.StepStatusSucceeded, exit: "0"},
-				"b": {status: gatewayapi.StepStatusFailed, reason: "Exited with code 1. See its log", exit: "1"},
+				"b": {
+					status: gatewayapi.StepStatusFailed,
+					reason: "Exited with code 1. See its log",
+					exit:   "1",
+				},
 				"c": {status: gatewayapi.StepStatusFailed, reason: "A dependency did not succeed"},
 			},
 		},
@@ -847,8 +1061,16 @@ func TestStatus(t *testing.T) {
 				return []corev1.Pod{pod(wf, "b", "pod-b", false)}
 			},
 			want: map[string]view{
-				"a": {status: gatewayapi.StepStatusFailed, reason: "Exited with code 1. See its log", exit: "1"},
-				"b": {status: gatewayapi.StepStatusRunning, reason: "Its batch is being canceled", started: true},
+				"a": {
+					status: gatewayapi.StepStatusFailed,
+					reason: "Exited with code 1. See its log",
+					exit:   "1",
+				},
+				"b": {
+					status:  gatewayapi.StepStatusRunning,
+					reason:  "Its batch is being canceled",
+					started: true,
+				},
 				"c": {status: gatewayapi.StepStatusQueued, reason: "Its batch is being canceled"},
 			},
 		},
@@ -889,7 +1111,11 @@ func TestStatus(t *testing.T) {
 				return wf
 			},
 			want: map[string]view{
-				"a": {status: gatewayapi.StepStatusFailed, reason: "Exited with code 1. See its log", exit: "1"},
+				"a": {
+					status: gatewayapi.StepStatusFailed,
+					reason: "Exited with code 1. See its log",
+					exit:   "1",
+				},
 				"b": {status: gatewayapi.StepStatusCanceled, reason: "Its batch was canceled"},
 				"c": {status: gatewayapi.StepStatusCanceled, reason: "Its batch was canceled"},
 			},
@@ -925,9 +1151,18 @@ func TestStatus(t *testing.T) {
 				return wf
 			},
 			want: map[string]view{
-				"a": {status: gatewayapi.StepStatusFailed, reason: "Its batch ended before it started"},
-				"b": {status: gatewayapi.StepStatusFailed, reason: "Its batch ended before it started"},
-				"c": {status: gatewayapi.StepStatusFailed, reason: "Its batch ended before it started"},
+				"a": {
+					status: gatewayapi.StepStatusFailed,
+					reason: "Its batch ended before it started",
+				},
+				"b": {
+					status: gatewayapi.StepStatusFailed,
+					reason: "Its batch ended before it started",
+				},
+				"c": {
+					status: gatewayapi.StepStatusFailed,
+					reason: "Its batch ended before it started",
+				},
 			},
 		},
 	}
@@ -940,7 +1175,12 @@ func TestStatus(t *testing.T) {
 				pods = tt.pods(wf)
 			}
 			got := status(t, []wfv1.Workflow{*wf}, pods, tt.pending)
-			batch := gatewayapi.RunBatch{Id: wf.Name, BatchKey: "fetch", Rationale: "fetch every source", CreatedAt: submitted.Time}
+			batch := gatewayapi.RunBatch{
+				Id:        wf.Name,
+				BatchKey:  "fetch",
+				Rationale: "fetch every source",
+				CreatedAt: submitted.Time,
+			}
 			if len(got.Batches) != 1 || got.Batches[0] != batch {
 				t.Fatalf("batches = %#v", got.Batches)
 			}
@@ -971,15 +1211,22 @@ func TestStatus(t *testing.T) {
 
 func TestStatusFiles(t *testing.T) {
 	t.Parallel()
-	declared := []gatewayapi.StepOutput{{Name: "report", Type: gatewayapi.StepOutputTypeFile}, {Name: "tree", Type: gatewayapi.StepOutputTypeDirectory}}
+	declared := []gatewayapi.StepOutput{
+		{Name: "report", Type: gatewayapi.StepOutputTypeFile},
+		{Name: "tree", Type: gatewayapi.StepOutputTypeDirectory},
+	}
 	wf := compile(batch(withFiles(script("a", "collect"), nil, declared...), script("b", "collect")))
 	result := func(task, value string) {
 		id := stepID(wf, task)
 		node := wfv1.NodeStatus{
-			ID:      id,
-			Name:    id,
-			Phase:   wfv1.NodeSucceeded,
-			Outputs: &wfv1.Outputs{Parameters: []wfv1.Parameter{{Name: "result", Value: wfv1.AnyStringPtr(value)}}},
+			ID:    id,
+			Name:  id,
+			Phase: wfv1.NodeSucceeded,
+			Outputs: &wfv1.Outputs{
+				Parameters: []wfv1.Parameter{
+					{Name: "result", Value: wfv1.AnyStringPtr(value)},
+				},
+			},
 		}
 		if wf.Status.Nodes == nil {
 			wf.Status.Nodes = wfv1.Nodes{}
@@ -994,8 +1241,14 @@ func TestStatusFiles(t *testing.T) {
 		t.Fatalf("a = outputs %v result %v", got[0].Outputs, got[0].Result)
 	}
 	const tooLarge = "Result not shown because it is 68.4 KiB, over the 64 KiB limit. Write large output to a declared output file."
-	if got[1].Outputs == nil || len(got[1].Outputs) != 0 || got[1].Result != nil || got[1].Reason == nil || *got[1].Reason != tooLarge {
-		t.Fatalf("b = outputs %#v result %v reason %v, want none, no result and why", got[1].Outputs, got[1].Result, got[1].Reason)
+	withheld := got[1].Outputs != nil && len(got[1].Outputs) == 0 && got[1].Result == nil
+	if !withheld || got[1].Reason == nil || *got[1].Reason != tooLarge {
+		t.Fatalf(
+			"b = outputs %#v result %v reason %v, want none, no result and why",
+			got[1].Outputs,
+			got[1].Result,
+			got[1].Reason,
+		)
 	}
 }
 
@@ -1032,8 +1285,18 @@ func TestOverQuota(t *testing.T) {
 			quota(corev1.ResourceMemory, resource.MustParse("4Gi")),
 		}
 		kinds := []kueue.FlavorQuotas{
-			{Name: "agentz-subagent", Resources: []kueue.ResourceQuota{quota(corev1.ResourcePods, *resource.NewQuantity(5, resource.DecimalSI))}},
-			{Name: "agentz-script", Resources: []kueue.ResourceQuota{quota(corev1.ResourcePods, *resource.NewQuantity(scriptPods, resource.DecimalSI))}},
+			{
+				Name: "agentz-subagent",
+				Resources: []kueue.ResourceQuota{
+					quota(corev1.ResourcePods, *resource.NewQuantity(5, resource.DecimalSI)),
+				},
+			},
+			{
+				Name: "agentz-script",
+				Resources: []kueue.ResourceQuota{
+					quota(corev1.ResourcePods, *resource.NewQuantity(scriptPods, resource.DecimalSI)),
+				},
+			},
 		}
 		groups := []kueue.ResourceGroup{
 			{Flavors: []kueue.FlavorQuotas{{Name: "agentz-step", Resources: compute}}},
@@ -1064,13 +1327,21 @@ func TestStatusSubagent(t *testing.T) {
 		{Name: "result", Value: wfv1.AnyStringPtr("Three sources agree.")},
 		{Name: "tokens", Value: wfv1.AnyStringPtr("1234")},
 	}
-	wf.Status.Nodes = wfv1.Nodes{id: {ID: id, Name: id, Phase: wfv1.NodeSucceeded, Outputs: &wfv1.Outputs{Parameters: params}}}
+	wf.Status.Nodes = wfv1.Nodes{
+		id: {
+			ID:      id,
+			Name:    id,
+			Phase:   wfv1.NodeSucceeded,
+			Outputs: &wfv1.Outputs{Parameters: params},
+		},
+	}
 
 	got := status(t, []wfv1.Workflow{*wf}, nil, nil).Steps
 	s, a := got[0], got[1]
 	model := s.Model != nil && *s.Model == "pool/default"
 	tokens := s.Tokens != nil && *s.Tokens == 1234
-	if s.Kind != agentzv1alpha1.StepKindSubagent || !model || !tokens || s.Result == nil || *s.Result != "Three sources agree." {
+	answered := s.Result != nil && *s.Result == "Three sources agree."
+	if s.Kind != agentzv1alpha1.StepKindSubagent || !model || !tokens || !answered {
 		t.Fatalf("sub-agent step = %+v", s)
 	}
 	if !slices.Equal(s.Outputs, []gatewayapi.StepOutput{{Name: "transcript", Type: gatewayapi.StepOutputTypeFile}}) {
@@ -1094,11 +1365,25 @@ func TestStatusKeepsStartsOfDeletedPods(t *testing.T) {
 	pods := make([]corev1.Pod, 0, 2)
 	for _, task := range []string{"a", "b"} {
 		id := wf.Name + "-" + task
-		wf.Status.Nodes[id] = wfv1.NodeStatus{ID: id, Name: stepID(wf, task), Type: wfv1.NodeTypePod, Phase: wfv1.NodeRunning}
-		pod := corev1.Pod{ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"workflows.argoproj.io/node-id": id}}}
+		wf.Status.Nodes[id] = wfv1.NodeStatus{
+			ID:    id,
+			Name:  stepID(wf, task),
+			Type:  wfv1.NodeTypePod,
+			Phase: wfv1.NodeRunning,
+		}
+		pod := corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{
+				Annotations: map[string]string{"workflows.argoproj.io/node-id": id},
+			},
+		}
 		pod.Status.StartTime = &metav1.Time{Time: started.Add(-time.Minute)}
 		if task == "a" {
-			pod.Status.ContainerStatuses = []corev1.ContainerStatus{{Name: "main", State: corev1.ContainerState{Running: &corev1.ContainerStateRunning{StartedAt: started}}}}
+			pod.Status.ContainerStatuses = []corev1.ContainerStatus{{
+				Name: "main",
+				State: corev1.ContainerState{
+					Running: &corev1.ContainerStateRunning{StartedAt: started},
+				},
+			}}
 		}
 		pods = append(pods, pod)
 	}
@@ -1138,13 +1423,29 @@ func TestStatusFailures(t *testing.T) {
 	t.Parallel()
 	step := script("a", "collect")
 	step.TimeoutSeconds = new(90)
-	wf := compile(batch(withFiles(step, nil, gatewayapi.StepOutput{Name: "report", Type: gatewayapi.StepOutputTypeFile})))
+	wf := compile(batch(withFiles(
+		step,
+		nil,
+		gatewayapi.StepOutput{Name: "report", Type: gatewayapi.StepOutputTypeFile},
+	)))
 	id := stepID(wf, "a")
 	terminated := func(name, reason string, code int32, message string) corev1.ContainerStatus {
-		return corev1.ContainerStatus{Name: name, State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: code, Reason: reason, Message: message}}}
+		return corev1.ContainerStatus{
+			Name: name,
+			State: corev1.ContainerState{
+				Terminated: &corev1.ContainerStateTerminated{
+					ExitCode: code,
+					Reason:   reason,
+					Message:  message,
+				},
+			},
+		}
 	}
 	waiting := func(name, reason string) corev1.ContainerStatus {
-		return corev1.ContainerStatus{Name: name, State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}}}
+		return corev1.ContainerStatus{
+			Name:  name,
+			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}},
+		}
 	}
 	completed := func(name string) corev1.ContainerStatus { return terminated(name, "Completed", 0, "") }
 	podStarted := metav1.Date(2026, 11, 30, 12, 0, 0, 0, time.UTC)
@@ -1156,12 +1457,26 @@ func TestStatusFailures(t *testing.T) {
 	}
 	pod := func(reason string, statuses ...corev1.ContainerStatus) *corev1.Pod {
 		return &corev1.Pod{
-			ObjectMeta: metav1.ObjectMeta{Annotations: map[string]string{"workflows.argoproj.io/node-id": id}},
-			Spec: corev1.PodSpec{Containers: []corev1.Container{
-				{Name: "wait"},
-				{Name: "main", Resources: corev1.ResourceRequirements{Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}}},
-			}},
-			Status: corev1.PodStatus{Phase: corev1.PodFailed, Reason: reason, StartTime: &podStarted, ContainerStatuses: statuses},
+			ObjectMeta: metav1.ObjectMeta{
+				Annotations: map[string]string{"workflows.argoproj.io/node-id": id},
+			},
+			Spec: corev1.PodSpec{
+				Containers: []corev1.Container{
+					{Name: "wait"},
+					{
+						Name: "main",
+						Resources: corev1.ResourceRequirements{
+							Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+						},
+					},
+				},
+			},
+			Status: corev1.PodStatus{
+				Phase:             corev1.PodFailed,
+				Reason:            reason,
+				StartTime:         &podStarted,
+				ContainerStatuses: statuses,
+			},
 		}
 	}
 	tests := []failureCase{
@@ -1171,8 +1486,9 @@ func TestStatusFailures(t *testing.T) {
 			message: "main: Error (exit code 124)",
 			exit:    "124",
 			host:    "node-1",
-			pod:     pod("", completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 124, ""), 200, 291), completed("wait")),
-			want:    "Timed out after 1m 30s",
+			pod: pod("",
+				completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 124, ""), 200, 291), completed("wait")),
+			want: "Timed out after 1m 30s",
 		},
 		{
 			name:    "timed out ignoring SIGTERM",
@@ -1180,8 +1496,9 @@ func TestStatusFailures(t *testing.T) {
 			message: "main: Error (exit code 137)",
 			exit:    "137",
 			host:    "node-1",
-			pod:     pod("", completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 137, ""), 200, 300), completed("wait")),
-			want:    "Timed out after 1m 30s. It ignored the stop signal and was killed 10s later",
+			pod: pod("",
+				completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 137, ""), 200, 300), completed("wait")),
+			want: "Timed out after 1m 30s. It ignored the stop signal and was killed 10s later",
 		},
 		{
 			name:    "exited with the timed-out code in time",
@@ -1189,8 +1506,9 @@ func TestStatusFailures(t *testing.T) {
 			message: "main: Error (exit code 124)",
 			exit:    "124",
 			host:    "node-1",
-			pod:     pod("", completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 124, ""), 5, 20), completed("wait")),
-			want:    "Exited with code 124. See its log",
+			pod: pod("",
+				completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 124, ""), 5, 20), completed("wait")),
+			want: "Exited with code 124. See its log",
 		},
 		{
 			name:    "could not start",
@@ -1198,7 +1516,9 @@ func TestStatusFailures(t *testing.T) {
 			message: "Pod was active on the node longer than the specified deadline",
 			host:    "node-1",
 			pod: pod("DeadlineExceeded",
-				waiting("artifact-plugin-agentz", "PodInitializing"), waiting("main", "PodInitializing"), waiting("wait", "PodInitializing")),
+				waiting("artifact-plugin-agentz", "PodInitializing"),
+				waiting("main", "PodInitializing"),
+				waiting("wait", "PodInitializing")),
 			want: "Could not start within 15m 0s",
 		},
 		{
@@ -1236,8 +1556,9 @@ func TestStatusFailures(t *testing.T) {
 			message: "main: OOMKilled (exit code 137)",
 			exit:    "137",
 			host:    "node-1",
-			pod:     pod("", completed("artifact-plugin-agentz"), terminated("main", "OOMKilled", 137, ""), completed("wait")),
-			want:    "Ran out of memory (limit 1Gi)",
+			pod: pod("",
+				completed("artifact-plugin-agentz"), terminated("main", "OOMKilled", 137, ""), completed("wait")),
+			want: "Ran out of memory (limit 1Gi)",
 		},
 		{
 			name:    "declared output never written",
@@ -1246,7 +1567,9 @@ func TestStatusFailures(t *testing.T) {
 			exit:    "0",
 			host:    "node-1",
 			pod: pod("",
-				completed("artifact-plugin-agentz"), completed("main"), terminated("wait", "Error", 64, "/agentz/outputs/report no such file or directory; ")),
+				completed("artifact-plugin-agentz"),
+				completed("main"),
+				terminated("wait", "Error", 64, "/agentz/outputs/report no such file or directory; ")),
 			want: "Did not write its declared output report",
 		},
 		{
@@ -1256,7 +1579,9 @@ func TestStatusFailures(t *testing.T) {
 			exit:    "0",
 			host:    "node-1",
 			pod: pod("",
-				completed("artifact-plugin-agentz"), completed("main"), terminated("wait", "Error", 64, "failed to save outputs: plugin returned 500")),
+				completed("artifact-plugin-agentz"),
+				completed("main"),
+				terminated("wait", "Error", 64, "failed to save outputs: plugin returned 500")),
 			want: "Could not save its outputs",
 		},
 		{
@@ -1309,7 +1634,14 @@ func TestStatusFailures(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
 			wf := wf.DeepCopy()
-			node := wfv1.NodeStatus{ID: id, Name: id, Type: wfv1.NodeTypePod, Phase: tt.phase, Message: tt.message, HostNodeName: tt.host}
+			node := wfv1.NodeStatus{
+				ID:           id,
+				Name:         id,
+				Type:         wfv1.NodeTypePod,
+				Phase:        tt.phase,
+				Message:      tt.message,
+				HostNodeName: tt.host,
+			}
 			if tt.exit != "" {
 				node.Outputs = &wfv1.Outputs{ExitCode: &tt.exit}
 			}

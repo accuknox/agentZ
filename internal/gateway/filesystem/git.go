@@ -85,16 +85,12 @@ func (s *service) git(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	result, err := s.runGit(ctx, req)
 	if err != nil {
-		writeFailure(
-			w,
-			r,
-			&failure{
-				status:  http.StatusConflict,
-				code:    "git_conflict",
-				message: err.Error(),
-				cause:   err,
-			},
-		)
+		writeFailure(w, r, &failure{
+			status:  http.StatusConflict,
+			code:    "git_conflict",
+			message: err.Error(),
+			cause:   err,
+		})
 		return
 	}
 	writeJSON(w, http.StatusOK, result)
@@ -264,14 +260,8 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 				entry.Reason = new("Checkout belongs to another repository")
 			}
 		}
-		raw, err = run(
-			repo,
-			"",
-			"for-each-ref",
-			"--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(symref)",
-			"refs/heads/",
-			"refs/remotes/",
-		)
+		raw, err = run(repo, "", "for-each-ref",
+			"--format=%(refname)%00%(objectname)%00%(committerdate:unix)%00%(symref)", "refs/heads/", "refs/remotes/")
 		if err != nil {
 			return result, err
 		}
@@ -324,16 +314,8 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 		if req.Git.Operation == gatewayapi.CodingGitApplyCommit {
 			namespace = "refs/agentz/incoming/"
 		}
-		_, err = run(
-			cwd,
-			"",
-			"fetch",
-			"--prune",
-			"--no-tags",
-			"--no-recurse-submodules",
-			file.Name(),
-			"+refs/heads/*:"+namespace+"*",
-		)
+		_, err = run(cwd, "", "fetch", "--prune", "--no-tags", "--no-recurse-submodules",
+			file.Name(), "+refs/heads/*:"+namespace+"*")
 		return err
 	}
 	if req.Prepare {
@@ -380,14 +362,7 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 			}
 		}
 		if headErr != nil {
-			_, err = run(
-				repo,
-				"",
-				"checkout",
-				"-B",
-				req.BaseBranch,
-				"refs/remotes/origin/"+req.BaseBranch,
-			)
+			_, err = run(repo, "", "checkout", "-B", req.BaseBranch, "refs/remotes/origin/"+req.BaseBranch)
 			if err != nil {
 				return result, err
 			}
@@ -455,15 +430,12 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 			if err != nil {
 				return nil, fmt.Errorf("read stash date: %w", err)
 			}
-			stashes = append(
-				stashes,
-				gatewayapi.CodingGitStash{
-					Reference: strings.TrimSpace(entries[i]),
-					Oid:       entries[i+1],
-					CreatedAt: created,
-					Message:   entries[i+3],
-				},
-			)
+			stashes = append(stashes, gatewayapi.CodingGitStash{
+				Reference: strings.TrimSpace(entries[i]),
+				Oid:       entries[i+1],
+				CreatedAt: created,
+				Message:   entries[i+3],
+			})
 		}
 		return stashes, nil
 	}
@@ -629,21 +601,8 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 			switch len(untracked) {
 			case 0:
 			case 1:
-				patch, err := run(
-					directory,
-					"",
-					"diff",
-					"--no-index",
-					"--no-ext-diff",
-					"--no-textconv",
-					"--no-color",
-					"--full-index",
-					"--src-prefix=a/",
-					"--dst-prefix=b/",
-					"--",
-					"/dev/null",
-					untracked[0],
-				)
+				patch, err := run(directory, "", "diff", "--no-index", "--no-ext-diff", "--no-textconv", "--no-color",
+					"--full-index", "--src-prefix=a/", "--dst-prefix=b/", "--", "/dev/null", untracked[0])
 				if err != nil {
 					return nil, err
 				}
@@ -662,29 +621,13 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 				if err != nil {
 					return nil, err
 				}
-				_, err = run(
-					directory,
-					index,
-					"--literal-pathspecs",
-					"add",
-					"--intent-to-add",
-					"--pathspec-from-file="+spec,
-					"--pathspec-file-nul",
-				)
+				_, err = run(directory, index, "--literal-pathspecs", "add", "--intent-to-add",
+					"--pathspec-from-file="+spec, "--pathspec-file-nul")
 				if err != nil {
 					return nil, err
 				}
-				patch, err := run(
-					directory,
-					index,
-					"diff",
-					"--no-ext-diff",
-					"--no-textconv",
-					"--no-color",
-					"--full-index",
-					"--src-prefix=a/",
-					"--dst-prefix=b/",
-				)
+				patch, err := run(directory, index, "diff", "--no-ext-diff", "--no-textconv", "--no-color",
+					"--full-index", "--src-prefix=a/", "--dst-prefix=b/")
 				if err != nil {
 					return nil, err
 				}
@@ -723,17 +666,14 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 				if file.IsDelete {
 					name = file.OldName
 				}
-				patches = append(
-					patches,
-					gatewayapi.CodingGitPatch{
-						Path:     name,
-						Patch:    patch,
-						Revision: fmt.Sprintf("%x", sha256.Sum256([]byte(patch))),
-						Binary:   file.IsBinary,
-						CanStageHunks: !file.IsBinary && !file.IsRename && !file.IsCopy &&
-							file.NewMode == 0 && !file.IsDelete && text,
-					},
-				)
+				plain := !file.IsBinary && !file.IsRename && !file.IsCopy && !file.IsDelete && file.NewMode == 0
+				patches = append(patches, gatewayapi.CodingGitPatch{
+					Path:          name,
+					Patch:         patch,
+					Revision:      fmt.Sprintf("%x", sha256.Sum256([]byte(patch))),
+					Binary:        file.IsBinary,
+					CanStageHunks: plain && text,
+				})
 			}
 		}
 		return patches, nil
@@ -774,10 +714,9 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 		if err != nil {
 			return result, err
 		}
-		index := slices.IndexFunc(
-			stashes,
-			func(stash gatewayapi.CodingGitStash) bool { return stash.Oid == *req.Git.Stash },
-		)
+		index := slices.IndexFunc(stashes, func(stash gatewayapi.CodingGitStash) bool {
+			return stash.Oid == *req.Git.Stash
+		})
 		if index < 0 {
 			return result, errors.New("stash changed. Refresh before retrying")
 		}
@@ -922,13 +861,7 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 			return result, errors.New("invalid branch")
 		}
 		if req.Git.Operation == gatewayapi.CodingGitImport {
-			_, err = run(
-				directory,
-				"",
-				"merge",
-				"--ff-only",
-				"refs/remotes/origin/"+*req.Git.Ref,
-			)
+			_, err = run(directory, "", "merge", "--ff-only", "refs/remotes/origin/"+*req.Git.Ref)
 			if err != nil {
 				return result, err
 			}
@@ -1149,18 +1082,8 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 		defer os.Remove(file.Name())
 		// Export the staged tree through an unsigned transport commit. The trusted
 		// worker constructs the actual user commit after reviewing this tree.
-		commit, err := run(
-			directory,
-			"",
-			"-c",
-			"commit.gpgSign=false",
-			"commit-tree",
-			*result.Tree,
-			"-p",
-			result.Head,
-			"-m",
-			"Staged tree transport",
-		)
+		commit, err := run(directory, "", "-c", "commit.gpgSign=false",
+			"commit-tree", *result.Tree, "-p", result.Head, "-m", "Staged tree transport")
 		if err != nil {
 			return result, errors.New("could not export staged tree")
 		}

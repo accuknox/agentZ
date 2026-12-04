@@ -77,7 +77,8 @@ func ValidateDefinition(inputs *gatewayapi.WorkflowInputs, arbitraryJSON *gatewa
 			return nil, fmt.Errorf("marshal workflow input schema %q: %w", name, err)
 		}
 
-		inputIssues := append(validateValue(definitionSchema, doc, inputField), validateSchemaRelationships(schema, inputField)...)
+		inputIssues := validateValue(definitionSchema, doc, inputField)
+		inputIssues = append(inputIssues, validateSchemaRelationships(schema, inputField)...)
 		issues = append(issues, inputIssues...)
 		if len(inputIssues) > 0 {
 			continue
@@ -348,7 +349,7 @@ func validateValue(schema *jsonschema.Schema, value any, fieldPrefix string) []I
 	return issues
 }
 
-func joinField(fieldPrefix string, instanceLocation string) string {
+func joinField(fieldPrefix, instanceLocation string) string {
 	if instanceLocation == "" || instanceLocation == "/" {
 		return fieldPrefix
 	}

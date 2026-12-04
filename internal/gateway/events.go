@@ -48,10 +48,11 @@ func (s *Service) ListGuardrailEventSources(w http.ResponseWriter, r *http.Reque
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	rows, err := s.queries.GatewayListGuardrailEventSources(r.Context(), gatewaydb.GatewayListGuardrailEventSourcesParams{
+	params := gatewaydb.GatewayListGuardrailEventSourcesParams{
 		OrganizationID: access.claims.OrganizationID,
 		WorkspaceID:    access.workspaceID,
-	})
+	}
+	rows, err := s.queries.GatewayListGuardrailEventSources(r.Context(), params)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("list guardrail event sources", err))
 		return
@@ -128,10 +129,7 @@ func (s *Service) serveGuardrailEvents(w http.ResponseWriter, r *http.Request, p
 	}
 	if limit < 1 || limit > 100 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"limit must be between 1 and 100",
-			errBadRequest,
+			http.StatusBadRequest, "invalid_request", "limit must be between 1 and 100", errBadRequest,
 		))
 		return
 	}
@@ -152,10 +150,7 @@ func (s *Service) serveGuardrailEvents(w http.ResponseWriter, r *http.Request, p
 	}
 	if !after.Before(before) || before.Sub(after) > 30*24*time.Hour {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"Select a time range of up to 30 days",
-			errBadRequest,
+			http.StatusBadRequest, "invalid_request", "Select a time range of up to 30 days", errBadRequest,
 		))
 		return
 	}
@@ -169,10 +164,8 @@ func (s *Service) serveGuardrailEvents(w http.ResponseWriter, r *http.Request, p
 	if params.WorkspaceId != nil {
 		if access.workspaceID != "" && *params.WorkspaceId != access.workspaceID {
 			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_request",
-				"Workspace filter must match the request scope",
-				errBadRequest,
+				http.StatusBadRequest, "invalid_request",
+				"Workspace filter must match the request scope", errBadRequest,
 			))
 			return
 		}
@@ -186,19 +179,13 @@ func (s *Service) serveGuardrailEvents(w http.ResponseWriter, r *http.Request, p
 	}
 	if filters.AgentName != "" && filters.ClientID != "" {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"Select an agent or an external source",
-			errBadRequest,
+			http.StatusBadRequest, "invalid_request", "Select an agent or an external source", errBadRequest,
 		))
 		return
 	}
 	if filters.AgentName != "" && filters.WorkspaceID == "" {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"Select a workspace with the agent",
-			errBadRequest,
+			http.StatusBadRequest, "invalid_request", "Select a workspace with the agent", errBadRequest,
 		))
 		return
 	}
@@ -222,10 +209,8 @@ func (s *Service) serveGuardrailEvents(w http.ResponseWriter, r *http.Request, p
 		trace, err := hex.DecodeString(filters.TraceID)
 		if err != nil || len(trace) != 16 {
 			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_request",
-				"Trace ID must contain 32 hexadecimal characters",
-				errBadRequest,
+				http.StatusBadRequest, "invalid_request",
+				"Trace ID must contain 32 hexadecimal characters", errBadRequest,
 			))
 			return
 		}
@@ -255,7 +240,10 @@ func (s *Service) serveGuardrailEvents(w http.ResponseWriter, r *http.Request, p
 			BucketSeconds: int64(seconds),
 		}
 		for _, row := range rows {
-			result.Points = append(result.Points, gatewayapi.GuardrailEventChartPoint{Time: row.Time, Count: row.Count})
+			result.Points = append(result.Points, gatewayapi.GuardrailEventChartPoint{
+				Time:  row.Time,
+				Count: row.Count,
+			})
 			result.Total += row.Count
 		}
 		apiutil.WriteJSON(w, http.StatusOK, result)

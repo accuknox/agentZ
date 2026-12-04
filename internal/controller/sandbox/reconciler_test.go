@@ -115,14 +115,10 @@ func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 			sandbox,
 			agt,
 		).
-		WithIndex(
-			&agentzv1alpha1.Agent{},
-			sandboxutil.AgentBySandboxIndex,
-			func(obj client.Object) []string {
-				agt := obj.(*agentzv1alpha1.Agent)
-				return []string{agt.Spec.SandboxRef.Name}
-			},
-		).
+		WithIndex(&agentzv1alpha1.Agent{}, sandboxutil.AgentBySandboxIndex, func(obj client.Object) []string {
+			agt := obj.(*agentzv1alpha1.Agent)
+			return []string{agt.Spec.SandboxRef.Name}
+		}).
 		Build()
 	r := &Reconciler{
 		Client:       k8sClient,
@@ -182,7 +178,10 @@ func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 	}
 	worker := networkpolicy.AgentPods(namespace, agentName, agentName+agentzv1alpha1.StepWorkerSuffix)
 	if !slices.ContainsFunc(policy.Spec.Ingress[0].FromEndpoints, selects(worker)) {
-		t.Fatalf("MCP CiliumNetworkPolicy sources = %v, want the Agent's sub-agent workers too", policy.Spec.Ingress[0].FromEndpoints)
+		t.Fatalf(
+			"MCP CiliumNetworkPolicy sources = %v, want the Agent's sub-agent workers too",
+			policy.Spec.Ingress[0].FromEndpoints,
+		)
 	}
 
 	tracePolicy, err := r.AgentGateway.AgentgatewayAgentgateway().
@@ -255,10 +254,7 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 				agentzv1alpha1.ResourceScopeOrganisation,
 				organizationID,
 			)
-			workspaceNamespace := agentzv1alpha1.ScopeNamespace(
-				agentzv1alpha1.ResourceScopeWorkspace,
-				workspaceID,
-			)
+			workspaceNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspaceID)
 
 			scheme := runtime.NewScheme()
 			adders := []func(*runtime.Scheme) error{
@@ -330,14 +326,10 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 			k8sClient := fake.NewClientBuilder().
 				WithScheme(scheme).
 				WithObjects(objects...).
-				WithIndex(
-					&agentzv1alpha1.Agent{},
-					sandboxutil.AgentBySandboxIndex,
-					func(obj client.Object) []string {
-						agt := obj.(*agentzv1alpha1.Agent)
-						return []string{agt.Spec.SandboxRef.Name}
-					},
-				).
+				WithIndex(&agentzv1alpha1.Agent{}, sandboxutil.AgentBySandboxIndex, func(obj client.Object) []string {
+					agt := obj.(*agentzv1alpha1.Agent)
+					return []string{agt.Spec.SandboxRef.Name}
+				}).
 				Build()
 			r := &Reconciler{
 				Client:       k8sClient,
@@ -361,14 +353,17 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 				t.Fatalf("get inference CiliumNetworkPolicy: %v", err)
 			}
 			worker := networkpolicy.AgentPods(workspaceNamespace, "helper", "helper-worker")
-			if len(policy.Spec.Ingress) != 1 || !slices.ContainsFunc(policy.Spec.Ingress[0].FromEndpoints, selects(worker)) {
-				t.Fatalf("inference CiliumNetworkPolicy ingress = %v, want the Agent's sub-agent workers admitted", policy.Spec.Ingress)
+			admitted := len(policy.Spec.Ingress) == 1
+			if admitted {
+				admitted = slices.ContainsFunc(policy.Spec.Ingress[0].FromEndpoints, selects(worker))
 			}
-			want := networkpolicy.ServiceEgress(
-				organizationNamespace,
-				mcp.ExtAuthServiceName,
-				mcp.ExtAuthPort,
-			)[0]
+			if !admitted {
+				t.Fatalf(
+					"inference CiliumNetworkPolicy ingress = %v, want the Agent's sub-agent workers admitted",
+					policy.Spec.Ingress,
+				)
+			}
+			want := networkpolicy.ServiceEgress(organizationNamespace, mcp.ExtAuthServiceName, mcp.ExtAuthPort)[0]
 			var hasExtAuth bool
 			for _, rule := range policy.Spec.Egress {
 				if !reflect.DeepEqual(rule.ToServices, want.ToServices) {
@@ -377,11 +372,7 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 				hasExtAuth = true
 			}
 			if hasExtAuth != tt.wantExtAuth {
-				t.Fatalf(
-					"inference CiliumNetworkPolicy extAuth egress = %t, want %t",
-					hasExtAuth,
-					tt.wantExtAuth,
-				)
+				t.Fatalf("inference CiliumNetworkPolicy extAuth egress = %t, want %t", hasExtAuth, tt.wantExtAuth)
 			}
 		})
 	}
@@ -395,14 +386,8 @@ func TestReconcileDeletionFindsOrganisationSandboxAgentAcrossWorkspaces(t *testi
 		workspaceID    = "workspace-id"
 		sandboxName    = "shared-sandbox"
 	)
-	organizationNamespace := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		organizationID,
-	)
-	workspaceNamespace := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeWorkspace,
-		workspaceID,
-	)
+	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, organizationID)
+	workspaceNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspaceID)
 
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
@@ -472,14 +457,10 @@ func TestReconcileDeletionFindsOrganisationSandboxAgentAcrossWorkspaces(t *testi
 	k8sClient := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithObjects(objects...).
-		WithIndex(
-			&agentzv1alpha1.Agent{},
-			sandboxutil.AgentBySandboxIndex,
-			func(obj client.Object) []string {
-				agt := obj.(*agentzv1alpha1.Agent)
-				return []string{agt.Spec.SandboxRef.Name}
-			},
-		).
+		WithIndex(&agentzv1alpha1.Agent{}, sandboxutil.AgentBySandboxIndex, func(obj client.Object) []string {
+			agt := obj.(*agentzv1alpha1.Agent)
+			return []string{agt.Spec.SandboxRef.Name}
+		}).
 		Build()
 	r := &Reconciler{Client: k8sClient, Scheme: scheme}
 	referencing, err := r.referencingAgents(context.Background(), sandbox)
@@ -487,29 +468,18 @@ func TestReconcileDeletionFindsOrganisationSandboxAgentAcrossWorkspaces(t *testi
 		t.Fatalf("referencingAgents() error = %v", err)
 	}
 	if len(referencing) != 1 || referencing[0].Namespace != workspaceNamespace {
-		t.Fatalf(
-			"referencingAgents() = %#v, want the Organisation Agent in %q",
-			referencing,
-			workspaceNamespace,
-		)
+		t.Fatalf("referencingAgents() = %#v, want the Organisation Agent in %q", referencing, workspaceNamespace)
 	}
 
-	_, err = r.Reconcile(
-		context.Background(),
-		ctrl.Request{
-			NamespacedName: client.ObjectKeyFromObject(sandbox),
-		},
-	)
+	_, err = r.Reconcile(context.Background(), ctrl.Request{
+		NamespacedName: client.ObjectKeyFromObject(sandbox),
+	})
 	if err == nil || !strings.Contains(err.Error(), `agent "organisation-agent"`) {
 		t.Fatalf("Reconcile() error = %v, want Organisation Sandbox reference", err)
 	}
 
 	current := &agentzv1alpha1.Sandbox{}
-	err = k8sClient.Get(
-		context.Background(),
-		client.ObjectKeyFromObject(sandbox),
-		current,
-	)
+	err = k8sClient.Get(context.Background(), client.ObjectKeyFromObject(sandbox), current)
 	if err != nil {
 		t.Fatalf("Get(Sandbox) error = %v", err)
 	}
@@ -588,13 +558,9 @@ func newEnvironmentTest(t *testing.T) *environmentTest {
 		WithScheme(scheme).
 		WithObjects(objects...).
 		WithStatusSubresource(&agentzv1alpha1.Sandbox{}, &batchv1.Job{}).
-		WithIndex(
-			&agentzv1alpha1.Agent{},
-			sandboxutil.AgentBySandboxIndex,
-			func(obj client.Object) []string {
-				return []string{obj.(*agentzv1alpha1.Agent).Spec.SandboxRef.Name}
-			},
-		).
+		WithIndex(&agentzv1alpha1.Agent{}, sandboxutil.AgentBySandboxIndex, func(obj client.Object) []string {
+			return []string{obj.(*agentzv1alpha1.Agent).Spec.SandboxRef.Name}
+		}).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Create: func(ctx context.Context, c client.WithWatch, obj client.Object, opts ...client.CreateOption) error {
 				created = created.Add(time.Second)
@@ -603,20 +569,15 @@ func newEnvironmentTest(t *testing.T) *environmentTest {
 			},
 		}).
 		Build()
-	environments, err := environment.New(
-		context.Background(),
-		k8sClient,
-		k8sClient,
-		environment.Config{
-			Namespace:             environmentNamespace,
-			Repository:            repo.String(),
-			Insecure:              true,
-			BuilderImage:          builderImage,
-			BuilderServiceAccount: "builder",
-			NixCacheEndpoint:      "https://cache.nixos.org",
-			DefaultPackages:       DefaultPackages,
-		},
-	)
+	environments, err := environment.New(context.Background(), k8sClient, k8sClient, environment.Config{
+		Namespace:             environmentNamespace,
+		Repository:            repo.String(),
+		Insecure:              true,
+		BuilderImage:          builderImage,
+		BuilderServiceAccount: "builder",
+		NixCacheEndpoint:      "https://cache.nixos.org",
+		DefaultPackages:       DefaultPackages,
+	})
 	if err != nil {
 		t.Fatalf("environment.New() error = %v", err)
 	}
@@ -663,7 +624,8 @@ func (e *environmentTest) sandbox(namespace string, packages ...string) *agentzv
 func (e *environmentTest) reconcile(sandbox *agentzv1alpha1.Sandbox) *agentzv1alpha1.Sandbox {
 	e.t.Helper()
 	ctx := context.Background()
-	if _, err := e.r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(sandbox)}); err != nil {
+	_, err := e.r.Reconcile(ctx, ctrl.Request{NamespacedName: client.ObjectKeyFromObject(sandbox)})
+	if err != nil {
 		e.t.Fatalf("Reconcile() error = %v", err)
 	}
 	current := &agentzv1alpha1.Sandbox{}
@@ -676,7 +638,8 @@ func (e *environmentTest) reconcile(sandbox *agentzv1alpha1.Sandbox) *agentzv1al
 func (e *environmentTest) jobs() []batchv1.Job {
 	e.t.Helper()
 	jobs := &batchv1.JobList{}
-	if err := e.client.List(context.Background(), jobs, client.InNamespace(environmentNamespace)); err != nil {
+	err := e.client.List(context.Background(), jobs, client.InNamespace(environmentNamespace))
+	if err != nil {
 		e.t.Fatalf("list Jobs: %v", err)
 	}
 	return jobs.Items
@@ -685,7 +648,8 @@ func (e *environmentTest) jobs() []batchv1.Job {
 func (e *environmentTest) job(name string) *batchv1.Job {
 	e.t.Helper()
 	job := &batchv1.Job{}
-	if err := e.client.Get(context.Background(), client.ObjectKey{Namespace: environmentNamespace, Name: name}, job); err != nil {
+	err := e.client.Get(context.Background(), client.ObjectKey{Namespace: environmentNamespace, Name: name}, job)
+	if err != nil {
 		e.t.Fatalf("get Job %s: %v", name, err)
 	}
 	return job
@@ -704,7 +668,10 @@ func (e *environmentTest) finish(name string, condition batchv1.JobConditionType
 		}
 	}
 	job := e.job(name)
-	job.Status.Conditions = append(job.Status.Conditions, batchv1.JobCondition{Type: condition, Status: corev1.ConditionTrue})
+	job.Status.Conditions = append(job.Status.Conditions, batchv1.JobCondition{
+		Type:   condition,
+		Status: corev1.ConditionTrue,
+	})
 	if err := e.client.Status().Update(context.Background(), job); err != nil {
 		e.t.Fatalf("update Job %s status: %v", name, err)
 	}
@@ -778,7 +745,8 @@ func TestEnvironmentBuildsPerArchitecture(t *testing.T) {
 		t.Fatalf("environment hash = %q, want 32 hex characters", hash)
 	}
 	ready := apimeta.FindStatusCondition(sandbox.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
-	if ready == nil || ready.Status != metav1.ConditionFalse || ready.Reason != agentzv1alpha1.SandboxReasonEnvironmentBuilding {
+	pending := ready != nil && ready.Status == metav1.ConditionFalse
+	if !pending || ready.Reason != agentzv1alpha1.SandboxReasonEnvironmentBuilding {
 		t.Fatalf("EnvironmentReady = %v, want False/Building", ready)
 	}
 	jobs := e.jobs()
@@ -849,7 +817,8 @@ func TestEnvironmentBuildsNewArchitecture(t *testing.T) {
 	}
 
 	node := &corev1.Node{}
-	if err := e.client.Get(context.Background(), client.ObjectKey{Name: "node-s390x"}, node); err != nil {
+	err := e.client.Get(context.Background(), client.ObjectKey{Name: "node-s390x"}, node)
+	if err != nil {
 		t.Fatalf("get Node: %v", err)
 	}
 	node.Status.Conditions = []corev1.NodeCondition{{Type: corev1.NodeReady, Status: corev1.ConditionTrue}}
@@ -893,7 +862,10 @@ func TestEnvironmentSharedAcrossSandboxes(t *testing.T) {
 	second := e.sandbox("tenant-b", "ripgrep")
 
 	if first.Status.Environment.Hash != second.Status.Environment.Hash {
-		t.Fatalf("environment hashes = %q and %q, want one", first.Status.Environment.Hash, second.Status.Environment.Hash)
+		t.Fatalf(
+			"environment hashes = %q and %q, want one",
+			first.Status.Environment.Hash, second.Status.Environment.Hash,
+		)
 	}
 	if jobs := e.jobs(); len(jobs) != 2 {
 		t.Fatalf("build Jobs = %d, want one per architecture", len(jobs))
@@ -945,8 +917,11 @@ func TestEnvironmentBuildFailure(t *testing.T) {
 		},
 		Status: corev1.PodStatus{
 			ContainerStatuses: []corev1.ContainerStatus{{
-				Name:  "build",
-				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 1, Message: message + "\n"}},
+				Name: "build",
+				State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{
+					ExitCode: 1,
+					Message:  message + "\n",
+				}},
 			}},
 		},
 	}
@@ -958,7 +933,8 @@ func TestEnvironmentBuildFailure(t *testing.T) {
 	sandbox = e.reconcile(sandbox)
 
 	ready := apimeta.FindStatusCondition(sandbox.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
-	failed := ready != nil && ready.Status == metav1.ConditionFalse && ready.Reason == agentzv1alpha1.SandboxReasonEnvironmentBuildFailed
+	failed := ready != nil && ready.Status == metav1.ConditionFalse &&
+		ready.Reason == agentzv1alpha1.SandboxReasonEnvironmentBuildFailed
 	if !failed || ready.Message != message {
 		t.Fatalf("EnvironmentReady = %v, want False/BuildFailed with %q", ready, message)
 	}

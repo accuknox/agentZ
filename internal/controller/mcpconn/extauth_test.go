@@ -31,20 +31,15 @@ func TestExtAuthAccessIsLimitedToOrganizationWorkspaces(t *testing.T) {
 	t.Parallel()
 
 	const organizationID = "organization-a"
-	org := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		organizationID,
-	)
+	org := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, organizationID)
 	allowed := workspaceForExtAuth("workspace-a", organizationID)
 	allowed.Spec.SelectedOrganizationResources.MCPConnections = []string{"mcp-a"}
 	foreign := workspaceForExtAuth("workspace-b", "organization-b")
 	ns := &corev1.Namespace{
 		ObjectMeta: metav1.ObjectMeta{
-			Name:   org,
-			Labels: map[string]string{agentzv1alpha1.TenantNameLabel: org},
-			Annotations: map[string]string{
-				agentzv1alpha1.TenantOrganizationIDAnnotation: organizationID,
-			},
+			Name:        org,
+			Labels:      map[string]string{agentzv1alpha1.TenantNameLabel: org},
+			Annotations: map[string]string{agentzv1alpha1.TenantOrganizationIDAnnotation: organizationID},
 		},
 	}
 
@@ -133,10 +128,7 @@ func workspaceForExtAuth(id, organizationID string) *agentzv1alpha1.Workspace {
 	name := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, id)
 	return &agentzv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: name, UID: types.UID("uid-" + name)},
-		Spec: agentzv1alpha1.WorkspaceSpec{
-			WorkspaceID:    id,
-			OrganizationID: organizationID,
-		},
+		Spec:       agentzv1alpha1.WorkspaceSpec{WorkspaceID: id, OrganizationID: organizationID},
 	}
 }
 
@@ -160,12 +152,8 @@ func TestExtAuthCallerIdentities(t *testing.T) {
 		OpenBaoAddr:         "http://openbao.bao.svc.cluster.local:8200",
 	}
 	scope := extAuthScope{
-		namespace: "owner",
-		workspaces: []workspaceAccess{{
-			namespace: "related",
-			mcp:       true,
-			inference: true,
-		}},
+		namespace:  "owner",
+		workspaces: []workspaceAccess{{namespace: "related", mcp: true, inference: true}},
 	}
 	if err := r.reconcileExtAuthPolicy(t.Context(), scope); err != nil {
 		t.Fatal(err)
@@ -253,7 +241,8 @@ func TestExtAuthCallerIdentities(t *testing.T) {
 
 func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, gwv1.Install, agw.Install, ciliumv2.AddToScheme} {
+	adders := []func(*runtime.Scheme) error{corev1.AddToScheme, gwv1.Install, agw.Install, ciliumv2.AddToScheme}
+	for _, add := range adders {
 		if err := add(scheme); err != nil {
 			t.Fatal(err)
 		}

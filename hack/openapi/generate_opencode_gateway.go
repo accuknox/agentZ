@@ -47,16 +47,10 @@ type operationCapability struct {
 }
 
 var baseOperationCapabilities = map[string][]string{
-	"inference:use": {"getDelegatedCatalog", "exportExternalAgentTraces"},
-	"agent.author": {
-		"createAgent",
-	},
-	"agent.delete_shared_secret": {
-		"deleteSecret",
-	},
-	"agent.read_shared_secret": {
-		"listSecrets", "watchSecrets",
-	},
+	"inference:use":              {"getDelegatedCatalog", "exportExternalAgentTraces"},
+	"agent.author":               {"createAgent"},
+	"agent.delete_shared_secret": {"deleteSecret"},
+	"agent.read_shared_secret":   {"listSecrets", "watchSecrets"},
 	"agent.use_shared": {
 		"runBrowser", "streamBrowser", "uploadBrowserFile",
 		"listChatBackground",
@@ -155,47 +149,43 @@ var baseOperationCapabilities = map[string][]string{
 		"writeAgentFile",
 		"writeAgentFileRaw",
 	},
-	"agent.write_shared_secret": {
-		"putSecret",
-	},
-	"api_key.workflow_invoke": {
-		"invokeWorkflowWebhook",
-	},
+	"agent.write_shared_secret":   {"putSecret"},
+	"api_key.workflow_invoke":     {"invokeWorkflowWebhook"},
 	"guardrail_connection.create": {"createGuardrailConnection"},
 	"guardrail_connection.modify": {"updateGuardrailConnection"},
 	"guardrail_connection.delete": {"deleteGuardrailConnection"},
-	"guardrail_connection.read":   {"getGuardrailConnection", "listGuardrailConnections", "discoverGuardrailConnectionResources"},
-	"guardrail_policy.create":     {"createGuardrailPolicy"},
-	"guardrail_policy.modify":     {"updateGuardrailPolicy", "updateGuardrailSettings"},
-	"guardrail_policy.delete":     {"deleteGuardrailPolicy"},
-	"guardrail_policy.read":       {"getGuardrailPolicy", "listGuardrailPolicies", "getGuardrailSettings", "getEffectiveGuardrails"},
-	"guardrail_event.read":        {"listGuardrailEvents", "getGuardrailEvent", "getGuardrailEventChart", "listGuardrailEventSources"},
-	"inference_pool.create": {
-		"createInferencePool",
+	"guardrail_connection.read": {
+		"getGuardrailConnection",
+		"listGuardrailConnections",
+		"discoverGuardrailConnectionResources",
 	},
-	"inference_pool.delete": {
-		"deleteInferencePool",
+	"guardrail_policy.create": {"createGuardrailPolicy"},
+	"guardrail_policy.modify": {"updateGuardrailPolicy", "updateGuardrailSettings"},
+	"guardrail_policy.delete": {"deleteGuardrailPolicy"},
+	"guardrail_policy.read": {
+		"getGuardrailPolicy",
+		"listGuardrailPolicies",
+		"getGuardrailSettings",
+		"getEffectiveGuardrails",
 	},
-	"inference_pool.modify": {
-		"updateInferencePool",
+	"guardrail_event.read": {
+		"listGuardrailEvents",
+		"getGuardrailEvent",
+		"getGuardrailEventChart",
+		"listGuardrailEventSources",
 	},
+	"inference_pool.create": {"createInferencePool"},
+	"inference_pool.delete": {"deleteInferencePool"},
+	"inference_pool.modify": {"updateInferencePool"},
 	"inference_pool.read": {
 		"getInferencePool",
 		"getInferencePoolUsage",
 		"listInferencePools",
 		"watchInferencePools",
 	},
-	"inference_provider.create": {
-		"createInferenceProvider",
-		"createInferenceProviderOAuthTicket",
-	},
-	"inference_provider.delete": {
-		"deleteInferenceProvider",
-	},
-	"inference_provider.modify": {
-		"updateInferenceProvider",
-		"reauthenticateInferenceProviderOAuthTicket",
-	},
+	"inference_provider.create": {"createInferenceProvider", "createInferenceProviderOAuthTicket"},
+	"inference_provider.delete": {"deleteInferenceProvider"},
+	"inference_provider.modify": {"updateInferenceProvider", "reauthenticateInferenceProviderOAuthTicket"},
 	"inference_provider.read": {
 		"getInferenceProvider",
 		"getInferenceProviderUsage",
@@ -205,18 +195,10 @@ var baseOperationCapabilities = map[string][]string{
 		"refreshInferenceProviderModels",
 		"watchInferenceProviders",
 	},
-	"mcp_connection.create": {
-		"createMCPConnection",
-	},
+	"mcp_connection.create": {"createMCPConnection"},
 	"mcp_connection.modify": {"reauthenticateMCPConnection"},
-	"mcp_connection.delete": {
-		"deleteMCPConnection",
-	},
-	"mcp_connection.read": {
-		"getMCPConnection",
-		"listMCPConnections",
-		"watchMCPConnections",
-	},
+	"mcp_connection.delete": {"deleteMCPConnection"},
+	"mcp_connection.read":   {"getMCPConnection", "listMCPConnections", "watchMCPConnections"},
 	"observability.read": {
 		"listLensApps",
 		"listAppSessions",
@@ -260,29 +242,13 @@ var baseOperationCapabilities = map[string][]string{
 		"listWorkspaces",
 		"resolveWorkspaceSlug",
 	},
-	"sandbox.create": {
-		"createSandbox",
-	},
-	"sandbox.delete": {
-		"deleteSandbox",
-	},
-	"sandbox.modify": {
-		"updateSandbox",
-	},
-	"sandbox.read": {
-		"listSandboxes",
-	},
-	"skill.create": {
-		"createSkill",
-		"importImmutableSkills",
-	},
-	"skill.delete": {
-		"deleteImmutableSkills",
-		"deleteSkill",
-	},
-	"skill.modify": {
-		"updateSkill",
-	},
+	"sandbox.create": {"createSandbox"},
+	"sandbox.delete": {"deleteSandbox"},
+	"sandbox.modify": {"updateSandbox"},
+	"sandbox.read":   {"listSandboxes"},
+	"skill.create":   {"createSkill", "importImmutableSkills"},
+	"skill.delete":   {"deleteImmutableSkills", "deleteSkill"},
+	"skill.modify":   {"updateSkill"},
 	"skill.read": {
 		"exportImmutableSkills",
 		"getSkillReferences",
@@ -427,9 +393,7 @@ func rewriteOpenCode(doc map[string]any) (map[string]any, routeManifest, error) 
 			if err != nil {
 				return nil, routeManifest{}, fmt.Errorf("map %s %s: %w", method, path, err)
 			}
-			op["security"] = []any{map[string]any{
-				"GatewayBearer": []any{capability},
-			}}
+			op["security"] = []any{map[string]any{"GatewayBearer": []any{capability}}}
 			manifest.Routes = append(manifest.Routes, routeSpec{
 				Method:    strings.ToUpper(method),
 				Path:      gatewayPath,
@@ -502,9 +466,7 @@ func applyBaseCapabilities(doc map[string]any) error {
 			if !mapped {
 				return fmt.Errorf("base operation %s %s (%q) has no capability mapping", method, path, operation)
 			}
-			op["security"] = []any{map[string]any{
-				capability.Scheme: []any{capability.Scope},
-			}}
+			op["security"] = []any{map[string]any{capability.Scheme: []any{capability.Scope}}}
 			seen[operation] = struct{}{}
 		}
 	}
@@ -672,15 +634,7 @@ func filterTags(tagsAny any, paths map[string]any) []any {
 
 func pathMethods(item map[string]any) []string {
 	var out []string
-	methods := []string{
-		"get",
-		"post",
-		"put",
-		"patch",
-		"delete",
-		"head",
-		"options",
-	}
+	methods := []string{"get", "post", "put", "patch", "delete", "head", "options"}
 	for _, method := range methods {
 		if _, ok := item[method]; ok {
 			out = append(out, method)

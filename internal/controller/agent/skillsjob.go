@@ -36,7 +36,10 @@ import (
 // reconcileSkillsJob syncs the Agent's immutable skills into its claim. It
 // returns what keeps the Agent from running until the sync completes.
 func (r *Reconciler) reconcileSkillsJob(ctx context.Context, agt *agentzv1alpha1.Agent, skills []skill.ManifestSkill) (*blocker, error) {
-	syncing := &blocker{reason: agentzv1alpha1.ReasonSkillsSyncing, message: "Waiting for immutable skills to sync"}
+	syncing := &blocker{
+		reason:  agentzv1alpha1.ReasonSkillsSyncing,
+		message: "Waiting for immutable skills to sync",
+	}
 	desired, err := r.buildSkillsJob(agt, skills)
 	if err != nil {
 		return nil, err
@@ -73,8 +76,16 @@ func (r *Reconciler) reconcileSkillsJob(ctx context.Context, agt *agentzv1alpha1
 		}
 		switch condition.Type {
 		case batchv1.JobFailed:
-			message := cmp.Or(strings.TrimSpace(condition.Message), strings.TrimSpace(condition.Reason), "immutable skill sync failed")
-			return &blocker{reason: agentzv1alpha1.ReasonSkillsSyncFailed, message: message, failed: true}, nil
+			message := cmp.Or(
+				strings.TrimSpace(condition.Message),
+				strings.TrimSpace(condition.Reason),
+				"immutable skill sync failed",
+			)
+			return &blocker{
+				reason:  agentzv1alpha1.ReasonSkillsSyncFailed,
+				message: message,
+				failed:  true,
+			}, nil
 		case batchv1.JobComplete:
 			return nil, nil
 		}
@@ -158,7 +169,11 @@ func (r *Reconciler) buildSkillsJob(agt *agentzv1alpha1.Agent, skills []skill.Ma
 						VolumeMounts: []corev1.VolumeMount{
 							{Name: agentClaimVolume, MountPath: claimRootMount},
 							{Name: configVolume, MountPath: opencodeConfigDir, ReadOnly: true},
-							{Name: immutableSkillsBucketVolume, MountPath: immutableSkillsSecretMount, ReadOnly: true},
+							{
+								Name:      immutableSkillsBucketVolume,
+								MountPath: immutableSkillsSecretMount,
+								ReadOnly:  true,
+							},
 						},
 					}},
 				},

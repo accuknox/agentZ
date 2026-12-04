@@ -56,22 +56,11 @@ func (v *Validator) ValidateDelete(_ context.Context, _ *agentzv1alpha1.Workspac
 }
 
 func validateWorkspace(obj *agentzv1alpha1.Workspace) error {
-	expectedName := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeWorkspace,
-		obj.Spec.WorkspaceID,
-	)
+	expectedName := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, obj.Spec.WorkspaceID)
 	if obj.Name == expectedName {
 		return nil
 	}
-	return apierrors.NewInvalid(
-		workspaceGroupKind,
-		obj.Name,
-		field.ErrorList{
-			field.Invalid(
-				field.NewPath("metadata").Child("name"),
-				obj.Name,
-				fmt.Sprintf("must equal %q", expectedName),
-			),
-		},
-	)
+	return apierrors.NewInvalid(workspaceGroupKind, obj.Name, field.ErrorList{
+		field.Invalid(field.NewPath("metadata").Child("name"), obj.Name, fmt.Sprintf("must equal %q", expectedName)),
+	})
 }

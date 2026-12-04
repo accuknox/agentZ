@@ -104,10 +104,7 @@ func (p *proxy) handleTLS(ctx context.Context, client net.Conn, upstream net.Con
 
 	upstreamHost := stripPort(host)
 	// Keep the upstream on HTTP/1.1 for request inspection.
-	tlsUpstream := tls.Client(upstream, &tls.Config{
-		ServerName: upstreamHost,
-		NextProtos: []string{"http/1.1"},
-	})
+	tlsUpstream := tls.Client(upstream, &tls.Config{ServerName: upstreamHost, NextProtos: []string{"http/1.1"}})
 	if err := tlsUpstream.HandshakeContext(ctx); err != nil {
 		slog.DebugContext(ctx, "tls upstream handshake failed", slog.Any("err", err))
 		return
@@ -270,16 +267,7 @@ func relay(a, b net.Conn) {
 
 // looksLikeTLS reports whether the first bytes look like a TLS handshake.
 func looksLikeTLS(peek []byte) bool {
-	if len(peek) < 3 {
-		return false
-	}
-	if peek[0] != 0x16 {
-		return false
-	}
-	if peek[1] != 0x03 {
-		return false
-	}
-	return peek[2] <= 0x04
+	return len(peek) >= 3 && peek[0] == 0x16 && peek[1] == 0x03 && peek[2] <= 0x04
 }
 
 // looksLikeHTTP reports whether the first bytes look like an HTTP/1.1
@@ -297,7 +285,7 @@ func looksLikeHTTP(peek []byte) bool {
 		"CONNECT ",
 	}
 	for _, m := range methods {
-		if len(peek) >= len(m) && string(peek[:len(m)]) == m {
+		if strings.HasPrefix(string(peek), m) {
 			return true
 		}
 	}

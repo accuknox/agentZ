@@ -69,24 +69,47 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 		return
 	}
 	if !resolved.Agent.Spec.Browser.Enabled {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "browser_disabled", "Browser use is disabled for this agent", nil))
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusConflict,
+			"browser_disabled",
+			"Browser use is disabled for this agent",
+			nil,
+		))
 		return
 	}
 	secret := &corev1.Secret{}
-	key := types.NamespacedName{Namespace: resolved.Agent.Namespace, Name: agent + agentzv1alpha1.BrowserSecretSuffix}
+	key := types.NamespacedName{
+		Namespace: resolved.Agent.Namespace,
+		Name:      agent + agentzv1alpha1.BrowserSecretSuffix,
+	}
 	err = s.k8sClient.Get(ctx, key, secret)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, "browser_unavailable", "Browser is starting", err))
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusServiceUnavailable,
+			"browser_unavailable",
+			"Browser is starting",
+			err,
+		))
 		return
 	}
 	owner := metav1.GetControllerOf(secret)
 	if owner == nil || owner.UID != resolved.Agent.UID {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, "browser_unavailable", "Browser credential is starting", nil))
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusServiceUnavailable,
+			"browser_unavailable",
+			"Browser credential is starting",
+			nil,
+		))
 		return
 	}
 	token := string(secret.Data[agentzv1alpha1.BrowserGatewayTokenKey])
 	if token == "" {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, "browser_unavailable", "Browser credential is unavailable", nil))
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusServiceUnavailable,
+			"browser_unavailable",
+			"Browser credential is unavailable",
+			nil,
+		))
 		return
 	}
 	viewer := r.URL.Query().Get("viewer")
@@ -183,7 +206,12 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 			return nil
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadGateway, "browser_unavailable", "Browser is unavailable", err))
+			apiutil.WriteError(w, r, apiutil.NewError(
+				http.StatusBadGateway,
+				"browser_unavailable",
+				"Browser is unavailable",
+				err,
+			))
 		},
 	}
 	proxy.ServeHTTP(w, r.WithContext(ctx))

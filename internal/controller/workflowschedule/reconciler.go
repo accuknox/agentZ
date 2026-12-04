@@ -82,11 +82,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	if r.ControllerImage == "" {
-		return ctrl.Result{}, r.failSchedule(
-			ctx,
-			schedule,
-			fmt.Errorf("controller image is not configured"),
-		)
+		return ctrl.Result{}, r.failSchedule(ctx, schedule, fmt.Errorf("controller image is not configured"))
 	}
 
 	err = r.reconcileServiceAccount(ctx, schedule)
@@ -133,13 +129,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&agentzv1alpha1.WorkflowSchedule{}).
 		Owns(&batchv1.CronJob{}).
-		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(func(_ context.Context, object client.Object) []reconcile.Request {
-			name := object.GetLabels()[workflowScheduleLabel]
-			if name == "" {
-				return nil
-			}
-			return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: object.GetNamespace(), Name: name}}}
-		})).
+		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(scheduleForJob)).
 		Owns(&corev1.ServiceAccount{}).
 		Owns(&ciliumv2.CiliumNetworkPolicy{}).
 		Owns(&rbacv1.Role{}).
@@ -147,6 +137,14 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&agentzv1alpha1.WorkflowRun{}).
 		Named("workflowschedule").
 		Complete(r)
+}
+
+func scheduleForJob(_ context.Context, object client.Object) []reconcile.Request {
+	name := object.GetLabels()[workflowScheduleLabel]
+	if name == "" {
+		return nil
+	}
+	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: object.GetNamespace(), Name: name}}}
 }
 
 // IndexWorkflowRunsBySchedule registers the WorkflowRun schedule reference index.
@@ -169,27 +167,23 @@ func IndexWorkflowRunsBySchedule(ctx context.Context, idx client.FieldIndexer) e
 }
 
 func (r *Reconciler) failSchedule(ctx context.Context, schedule *agentzv1alpha1.WorkflowSchedule, err error) error {
-	updateErr := r.updateStatus(
-		ctx,
-		schedule,
-		func(status *agentzv1alpha1.WorkflowScheduleStatus) {
-			status.ObservedGeneration = schedule.Generation
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.WorkflowScheduleConditionReady,
-				Status:             metav1.ConditionFalse,
-				Reason:             agentzv1alpha1.WorkflowScheduleReasonReconcileFailed,
-				Message:            err.Error(),
-				ObservedGeneration: schedule.Generation,
-			})
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.WorkflowScheduleConditionProgressing,
-				Status:             metav1.ConditionFalse,
-				Reason:             agentzv1alpha1.WorkflowScheduleReasonReconcileFailed,
-				Message:            err.Error(),
-				ObservedGeneration: schedule.Generation,
-			})
-		},
-	)
+	updateErr := r.updateStatus(ctx, schedule, func(status *agentzv1alpha1.WorkflowScheduleStatus) {
+		status.ObservedGeneration = schedule.Generation
+		status.SetCondition(metav1.Condition{
+			Type:               agentzv1alpha1.WorkflowScheduleConditionReady,
+			Status:             metav1.ConditionFalse,
+			Reason:             agentzv1alpha1.WorkflowScheduleReasonReconcileFailed,
+			Message:            err.Error(),
+			ObservedGeneration: schedule.Generation,
+		})
+		status.SetCondition(metav1.Condition{
+			Type:               agentzv1alpha1.WorkflowScheduleConditionProgressing,
+			Status:             metav1.ConditionFalse,
+			Reason:             agentzv1alpha1.WorkflowScheduleReasonReconcileFailed,
+			Message:            err.Error(),
+			ObservedGeneration: schedule.Generation,
+		})
+	})
 	if updateErr != nil {
 		return fmt.Errorf("update schedule status: %w", updateErr)
 	}
@@ -210,37 +204,33 @@ func (r *Reconciler) refreshStatus(ctx context.Context, schedule *agentzv1alpha1
 		}
 	}
 
-	return r.updateStatus(
-		ctx,
-		schedule,
-		func(status *agentzv1alpha1.WorkflowScheduleStatus) {
-			status.ObservedGeneration = schedule.Generation
-			status.CronJobName = cronJob.Name
-			status.LastScheduledAt = cronJob.Status.LastScheduleTime
-			status.LastRunName = ""
-			if lastRun != nil {
-				status.LastRunName = lastRun.Name
-			}
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.WorkflowScheduleConditionReady,
-				Status:             metav1.ConditionTrue,
-				Reason:             agentzv1alpha1.WorkflowScheduleReasonCronJobReady,
-				Message:            "cronjob is ready",
-				ObservedGeneration: schedule.Generation,
-			})
-			progressing := metav1.ConditionTrue
-			if schedule.Spec.Suspend {
-				progressing = metav1.ConditionFalse
-			}
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.WorkflowScheduleConditionProgressing,
-				Status:             progressing,
-				Reason:             agentzv1alpha1.WorkflowScheduleReasonCronJobReady,
-				Message:            "cronjob is reconciled",
-				ObservedGeneration: schedule.Generation,
-			})
-		},
-	)
+	return r.updateStatus(ctx, schedule, func(status *agentzv1alpha1.WorkflowScheduleStatus) {
+		status.ObservedGeneration = schedule.Generation
+		status.CronJobName = cronJob.Name
+		status.LastScheduledAt = cronJob.Status.LastScheduleTime
+		status.LastRunName = ""
+		if lastRun != nil {
+			status.LastRunName = lastRun.Name
+		}
+		status.SetCondition(metav1.Condition{
+			Type:               agentzv1alpha1.WorkflowScheduleConditionReady,
+			Status:             metav1.ConditionTrue,
+			Reason:             agentzv1alpha1.WorkflowScheduleReasonCronJobReady,
+			Message:            "cronjob is ready",
+			ObservedGeneration: schedule.Generation,
+		})
+		progressing := metav1.ConditionTrue
+		if schedule.Spec.Suspend {
+			progressing = metav1.ConditionFalse
+		}
+		status.SetCondition(metav1.Condition{
+			Type:               agentzv1alpha1.WorkflowScheduleConditionProgressing,
+			Status:             progressing,
+			Reason:             agentzv1alpha1.WorkflowScheduleReasonCronJobReady,
+			Message:            "cronjob is reconciled",
+			ObservedGeneration: schedule.Generation,
+		})
+	})
 }
 
 func (r *Reconciler) pruneRuns(ctx context.Context, schedule *agentzv1alpha1.WorkflowSchedule, activeJobs map[string]struct{}) error {
@@ -269,33 +259,17 @@ func (r *Reconciler) pruneRuns(ctx context.Context, schedule *agentzv1alpha1.Wor
 	slices.SortFunc(successful, newerFirst)
 	slices.SortFunc(failed, newerFirst)
 
-	err = r.deleteRunsAfterLimit(
-		ctx,
-		successful,
-		ptr.Deref(schedule.Spec.SuccessfulRunsHistoryLimit, int32(0)),
-	)
+	err = r.deleteRunsAfterLimit(ctx, successful, ptr.Deref(schedule.Spec.SuccessfulRunsHistoryLimit, int32(0)))
 	if err != nil {
 		return err
 	}
-	err = r.deleteRunsAfterLimit(
-		ctx,
-		failed,
-		ptr.Deref(schedule.Spec.FailedRunsHistoryLimit, int32(0)),
-	)
-	if err != nil {
-		return err
-	}
-	return nil
+	return r.deleteRunsAfterLimit(ctx, failed, ptr.Deref(schedule.Spec.FailedRunsHistoryLimit, int32(0)))
 }
 
 func (r *Reconciler) listOwnedRuns(ctx context.Context, schedule *agentzv1alpha1.WorkflowSchedule) ([]agentzv1alpha1.WorkflowRun, error) {
 	runList := &agentzv1alpha1.WorkflowRunList{}
-	err := r.List(
-		ctx,
-		runList,
-		client.InNamespace(schedule.Namespace),
-		client.MatchingFields{WorkflowRunByScheduleIndex: schedule.Name},
-	)
+	selector := client.MatchingFields{WorkflowRunByScheduleIndex: schedule.Name}
+	err := r.List(ctx, runList, client.InNamespace(schedule.Namespace), selector)
 	if err != nil {
 		return nil, fmt.Errorf("list workflow runs: %w", err)
 	}
@@ -311,9 +285,6 @@ func (r *Reconciler) listOwnedRuns(ctx context.Context, schedule *agentzv1alpha1
 }
 
 func (r *Reconciler) deleteRunsAfterLimit(ctx context.Context, runs []agentzv1alpha1.WorkflowRun, limit int32) error {
-	if len(runs) <= int(limit) {
-		return nil
-	}
 	for i := int(limit); i < len(runs); i++ {
 		err := r.Delete(ctx, &runs[i])
 		if err != nil && !apierrors.IsNotFound(err) {
@@ -342,7 +313,8 @@ func (r *Reconciler) updateStatus(ctx context.Context, schedule *agentzv1alpha1.
 // reconcileTriggers records admission before pruning runs, recovering ticks that failed to admit one.
 func (r *Reconciler) reconcileTriggers(ctx context.Context, schedule *agentzv1alpha1.WorkflowSchedule, cronJob *batchv1.CronJob) (map[string]struct{}, error) {
 	jobs := &batchv1.JobList{}
-	err := r.List(ctx, jobs, client.InNamespace(schedule.Namespace), client.MatchingLabels{workflowScheduleLabel: schedule.Name})
+	selector := client.MatchingLabels{workflowScheduleLabel: schedule.Name}
+	err := r.List(ctx, jobs, client.InNamespace(schedule.Namespace), selector)
 	if err != nil {
 		return nil, err
 	}

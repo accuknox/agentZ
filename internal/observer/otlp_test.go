@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"maps"
 	"strings"
 	"testing"
 	"time"
@@ -80,10 +81,8 @@ func TestGuardrailRequestSnapshot(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			sp := guardrailSpanFixture(`[{"phase":"request","guard":"regex","action":"mask"}]`)
 			sp.Attributes = append(sp.Attributes, &commonpb.KeyValue{
-				Key: "agentz.guardrail_request",
-				Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{
-					StringValue: body,
-				}},
+				Key:   "agentz.guardrail_request",
+				Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: body}},
 			})
 			events, err := guardrailEventsFromSpan(sp)
 			if err != nil || len(events) != 1 {
@@ -240,7 +239,8 @@ func TestAppNativeIdentityRequiresRegistration(t *testing.T) {
 				}
 				return
 			}
-			if op.AgentKind != kind || op.SessionID != "native-conversation" || op.TurnID != "native-turn" || op.ToolCallID != "native-call" {
+			conversation := op.SessionID == "native-conversation" && op.TurnID == "native-turn"
+			if op.AgentKind != kind || !conversation || op.ToolCallID != "native-call" {
 				t.Fatalf("native identity lost: %+v", op)
 			}
 			span.Attributes = append(span.Attributes, &commonpb.KeyValue{
@@ -380,7 +380,14 @@ func TestNativeGuardrailIdentityAndMetadata(t *testing.T) {
 	if err := json.Unmarshal(events[0].row.Evaluation, &metadata); err != nil {
 		t.Fatal(err)
 	}
-	if len(metadata) != 5 || metadata["phase"] != "request" || metadata["guard"] != "bedrockGuardrails" || metadata["action"] != "mask" || metadata["guardrailId"] != "resource" || metadata["guardrailVersion"] != "3" {
+	want := map[string]string{
+		"phase":            "request",
+		"guard":            "bedrockGuardrails",
+		"action":           "mask",
+		"guardrailId":      "resource",
+		"guardrailVersion": "3",
+	}
+	if !maps.Equal(metadata, want) {
 		t.Fatalf("metadata allowlist changed: %s", events[0].row.Evaluation)
 	}
 	span.SpanId = bytes.Repeat([]byte{3}, 8)
@@ -409,13 +416,9 @@ func TestGuardrailCallerScope(t *testing.T) {
 	}
 	span.Attributes = append(span.Attributes,
 		&commonpb.KeyValue{Key: attrAgentZAgentName,
-			Value: &commonpb.AnyValue{
-				Value: &commonpb.AnyValue_StringValue{StringValue: "billy"},
-			}},
+			Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "billy"}}},
 		&commonpb.KeyValue{Key: attrSessionID,
-			Value: &commonpb.AnyValue{
-				Value: &commonpb.AnyValue_StringValue{StringValue: "session"},
-			}},
+			Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "session"}}},
 	)
 	request := &tracev1.ExportTraceServiceRequest{
 		ResourceSpans: []*tracepb.ResourceSpans{{
@@ -497,10 +500,8 @@ func TestNativeGuardrailInvalidEvidence(t *testing.T) {
 			name: "conflicting caller",
 			change: func(sp *tracepb.Span) {
 				sp.Attributes = append(sp.Attributes, &commonpb.KeyValue{
-					Key: attrAgentZAgentName,
-					Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{
-						StringValue: "billy",
-					}},
+					Key:   attrAgentZAgentName,
+					Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "billy"}},
 				})
 			},
 		},

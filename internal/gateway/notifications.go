@@ -156,7 +156,10 @@ var workflowNotificationInstruction string
 
 func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAccess, row gatewaydb.ChatInput) error {
 	if row.State == "failed" {
-		_, err := s.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{ID: row.ID, Error: row.Error})
+		_, err := s.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
+			ID:    row.ID,
+			Error: row.Error,
+		})
 		if err == nil {
 			s.notifyChatInput(ctx, row)
 		}
@@ -284,7 +287,8 @@ func readNotification(history []gatewayapi.OpencodeSessionMessageInfo, id string
 				continue
 			}
 			switch *finish {
-			case gatewayapi.OpencodeSessionMessageAssistantFinishToolCalls, gatewayapi.OpencodeSessionMessageAssistantFinishUnknown:
+			case gatewayapi.OpencodeSessionMessageAssistantFinishToolCalls,
+				gatewayapi.OpencodeSessionMessageAssistantFinishUnknown:
 				continue
 			}
 			result.terminal = true
@@ -318,7 +322,9 @@ func (s *Service) authorizeWorkflowDelivery(ctx context.Context, access resource
 	if err != nil {
 		return err
 	}
-	if root.Kind != gatewaydb.ChatSessionKindChat || root.ParentSessionID.Valid || root.Deleting || root.Generation != delivery.Generation {
+	current := root.Kind == gatewaydb.ChatSessionKindChat && !root.ParentSessionID.Valid && !root.Deleting &&
+		root.Generation == delivery.Generation
+	if !current {
 		return pgx.ErrNoRows
 	}
 	return nil
@@ -405,7 +411,13 @@ func (s *Service) repairChats(ctx context.Context, cursor string) (string, error
 			SessionID:   root.SessionID,
 		})
 		if err == nil && stopping {
-			_, err = s.settleChatStop(executionCtx, access, root.AgentName, root.SessionID, native.JSON200.Data.Location.Directory)
+			_, err = s.settleChatStop(
+				executionCtx,
+				access,
+				root.AgentName,
+				root.SessionID,
+				native.JSON200.Data.Location.Directory,
+			)
 		}
 		release()
 		if err != nil {
@@ -427,7 +439,8 @@ func (s *Service) cleanChat(ctx context.Context, access resourceAccess, root gat
 		SessionID:   root.SessionID,
 	})
 	schedules := &agentzv1alpha1.WorkflowScheduleList{}
-	if err := s.k8sClient.List(ctx, schedules, ctrlclient.InNamespace(access.namespace)); err != nil {
+	err = s.k8sClient.List(ctx, schedules, ctrlclient.InNamespace(access.namespace))
+	if err != nil {
 		return err
 	}
 	for i := range schedules.Items {

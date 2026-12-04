@@ -38,7 +38,9 @@ const (
 func OfRun(run metav1.Object) []ctrlclient.ListOption {
 	return []ctrlclient.ListOption{
 		ctrlclient.InNamespace(run.GetNamespace()),
-		ctrlclient.MatchingLabels{agentzv1alpha1.WorkflowRunUIDLabel: string(run.GetUID())},
+		ctrlclient.MatchingLabels{
+			agentzv1alpha1.WorkflowRunUIDLabel: string(run.GetUID()),
+		},
 	}
 }
 
@@ -79,7 +81,10 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 		return cmp.Or(a.CreationTimestamp.Compare(b.CreationTimestamp.Time), strings.Compare(a.Name, b.Name))
 	})
 
-	out := gatewayapi.GetStepsResponse{Batches: []gatewayapi.RunBatch{}, Steps: []gatewayapi.RunStep{}}
+	out := gatewayapi.GetStepsResponse{
+		Batches: []gatewayapi.RunBatch{},
+		Steps:   []gatewayapi.RunStep{},
+	}
 	retriedBy := map[string][]string{}
 	for i := range wfs {
 		wf := &wfs[i]
@@ -113,7 +118,10 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 				CreatedAt:      wf.CreationTimestamp.Time,
 			}
 			if def.Kind == agentzv1alpha1.StepKindSubagent {
-				transcript := gatewayapi.StepOutput{Name: agentzv1alpha1.StepTranscriptOutput, Type: gatewayapi.StepOutputTypeFile}
+				transcript := gatewayapi.StepOutput{
+					Name: agentzv1alpha1.StepTranscriptOutput,
+					Type: gatewayapi.StepOutputTypeFile,
+				}
 				step.Outputs = append(step.Outputs, transcript)
 			}
 			if def.RetryOf != "" {
@@ -306,7 +314,8 @@ func failure(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod) s
 		return exited(int(main.Terminated.ExitCode))
 	}
 	for _, output := range step.Outputs {
-		if wait.Terminated != nil && strings.Contains(wait.Terminated.Message, agentzv1alpha1.StepOutputsDir+"/"+output.Name+" ") {
+		missing := agentzv1alpha1.StepOutputsDir + "/" + output.Name + " "
+		if wait.Terminated != nil && strings.Contains(wait.Terminated.Message, missing) {
 			return "Did not write its declared output " + output.Name
 		}
 	}
@@ -347,7 +356,9 @@ func queued(step *gatewayapi.RunStep, pod *corev1.Pod, position map[types.UID]in
 
 // Finished reports whether a step reached a status it never leaves.
 func Finished(status gatewayapi.StepStatus) bool {
-	return status == gatewayapi.StepStatusSucceeded || status == gatewayapi.StepStatusFailed || status == gatewayapi.StepStatusCanceled
+	return status == gatewayapi.StepStatusSucceeded ||
+		status == gatewayapi.StepStatusFailed ||
+		status == gatewayapi.StepStatusCanceled
 }
 
 func containerState(pod *corev1.Pod, name string) *corev1.ContainerState {

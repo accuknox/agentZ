@@ -249,7 +249,10 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 		&agentzv1alpha1.Sandbox{
 			ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: testNamespace, Generation: 1},
 			Status: agentzv1alpha1.SandboxStatus{
-				Environment: agentzv1alpha1.SandboxEnvironment{Hash: "built", Image: "registry.test/env-built"},
+				Environment: agentzv1alpha1.SandboxEnvironment{
+					Hash:  "built",
+					Image: "registry.test/env-built",
+				},
 				Conditions: []metav1.Condition{{
 					Type:               agentzv1alpha1.SandboxConditionEnvironmentReady,
 					Status:             metav1.ConditionTrue,
@@ -551,7 +554,8 @@ func TestUnreachableAgentTimesOutPendingRun(t *testing.T) {
 	}
 	run, err = h.reconcile()
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-	if err != nil || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut {
+	failed := err == nil && run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed
+	if !failed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut {
 		t.Fatalf("status = %+v, err = %v", run.Status, err)
 	}
 }
@@ -591,7 +595,8 @@ func TestLateReconcileKeepsSessionFailure(t *testing.T) {
 	}
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
 	want := "The model provider refused access. Check the provider's credentials in Inference providers and that the Agent's sandbox allows this model."
-	failed := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed && ready.Reason == agentzv1alpha1.WorkflowRunReasonFailed
+	failed := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed &&
+		ready.Reason == agentzv1alpha1.WorkflowRunReasonFailed
 	if !failed || run.Status.Message != want {
 		t.Fatalf("status = %q %q %q, want Failed %q", run.Status.Phase, ready.Reason, run.Status.Message, want)
 	}
@@ -617,7 +622,8 @@ func TestTimeoutInterruptsSession(t *testing.T) {
 		}}
 	})
 	run, err := h.reconcile()
-	if err == nil || apimeta.IsStatusConditionTrue(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted) {
+	confirmed := apimeta.IsStatusConditionTrue(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted)
+	if err == nil || confirmed {
 		t.Fatal("cancellation confirmed while the cancelled job's notice is pending")
 	}
 	if len(h.agent.cancelled) != 1 {
@@ -630,7 +636,8 @@ func TestTimeoutInterruptsSession(t *testing.T) {
 	}
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
 	aborted := apimeta.IsStatusConditionTrue(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted)
-	timedOut := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed && ready.Reason == agentzv1alpha1.WorkflowRunReasonTimedOut
+	failed := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed
+	timedOut := failed && ready.Reason == agentzv1alpha1.WorkflowRunReasonTimedOut
 	if !timedOut || !aborted || run.Status.Nodes[0].Phase != agentzv1alpha1.WorkflowRunNodePhaseFailed {
 		t.Fatalf("status = %+v", run.Status)
 	}
@@ -795,7 +802,8 @@ func TestStoppedRunIsResumed(t *testing.T) {
 	for i := 1; i <= 3; i++ {
 		run := h.mustReconcile()
 		resumes := h.resumes()
-		if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || len(resumes) != i || len(run.Status.Resumes) != i {
+		running := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseRunning
+		if !running || len(resumes) != i || len(run.Status.Resumes) != i {
 			t.Fatalf("resume %d: phase %q, sent %d, recorded %v", i, run.Status.Phase, len(resumes), run.Status.Resumes)
 		}
 		last := resumes[i-1]
@@ -806,9 +814,16 @@ func TestStoppedRunIsResumed(t *testing.T) {
 	}
 	run := h.mustReconcile()
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-	unacked := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseUnacked && ready.Reason == agentzv1alpha1.WorkflowRunReasonUnacked
+	unacked := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseUnacked &&
+		ready.Reason == agentzv1alpha1.WorkflowRunReasonUnacked
 	if !unacked || run.Status.Message != "The agent stopped without reporting a result." || len(h.resumes()) != 3 {
-		t.Fatalf("status = %q %q %q after %d resumes", run.Status.Phase, ready.Reason, run.Status.Message, len(h.resumes()))
+		t.Fatalf(
+			"status = %q %q %q after %d resumes",
+			run.Status.Phase,
+			ready.Reason,
+			run.Status.Message,
+			len(h.resumes()),
+		)
 	}
 	if h.agent.prompts != 1 {
 		t.Fatalf("sent %d prompts, want 1", h.agent.prompts)
@@ -868,7 +883,8 @@ func TestExpiredRunIsNotResumed(t *testing.T) {
 	})
 	run = h.mustReconcile()
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-	timedOut := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed && ready.Reason == agentzv1alpha1.WorkflowRunReasonTimedOut
+	failed := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed
+	timedOut := failed && ready.Reason == agentzv1alpha1.WorkflowRunReasonTimedOut
 	if !timedOut || len(h.resumes()) != 0 {
 		t.Fatalf("status %q %q after %d resumes", run.Status.Phase, ready.Reason, len(h.resumes()))
 	}

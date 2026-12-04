@@ -87,7 +87,10 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 	// mirrors it into its wait container like every other mount.
 	caVolume, caMount := r.sinjectorCA()
 	environmentSource, environmentMount := environmentImage(environment)
-	outputsMount := corev1.VolumeMount{Name: stepOutputsVolume, MountPath: agentzv1alpha1.StepOutputsDir}
+	outputsMount := corev1.VolumeMount{
+		Name:      stepOutputsVolume,
+		MountPath: agentzv1alpha1.StepOutputsDir,
+	}
 	volumes := []corev1.Volume{
 		caVolume,
 		{
@@ -106,7 +109,14 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 	labels := resourceLabels(agt)
 	labels[agentzv1alpha1.ArgoInstanceIDLabel] = agentzv1alpha1.ArgoInstanceID
 	inputs := func(names ...string) []wfv1.Parameter {
-		names = append([]string{agentzv1alpha1.StepParamName, agentzv1alpha1.StepParamNode, agentzv1alpha1.StepParamTimeout}, names...)
+		names = append(
+			[]string{
+				agentzv1alpha1.StepParamName,
+				agentzv1alpha1.StepParamNode,
+				agentzv1alpha1.StepParamTimeout,
+			},
+			names...,
+		)
 		params := make([]wfv1.Parameter, len(names))
 		for i, name := range names {
 			params[i].Name = name
@@ -115,10 +125,21 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 	}
 	// The pod's deadline starts when its node starts it, so queue time never
 	// counts. It bounds start-up, and agentz step times the command itself.
-	deadline := intstr.FromString(fmt.Sprintf("{{=asInt(inputs.parameters.%s) + %d}}",
-		agentzv1alpha1.StepParamTimeout, agentzv1alpha1.StepStartupSeconds+agentzv1alpha1.StepStopGraceSeconds))
+	deadline := intstr.FromString(fmt.Sprintf(
+		"{{=asInt(inputs.parameters.%s) + %d}}",
+		agentzv1alpha1.StepParamTimeout,
+		agentzv1alpha1.StepStartupSeconds+agentzv1alpha1.StepStopGraceSeconds,
+	))
 	timed := func(command ...string) []string {
-		return append([]string{stepRunner, "step", "--timeout=" + param(agentzv1alpha1.StepParamTimeout), "--"}, command...)
+		return append(
+			[]string{
+				stepRunner,
+				"step",
+				"--timeout=" + param(agentzv1alpha1.StepParamTimeout),
+				"--",
+			},
+			command...,
+		)
 	}
 	step := func(kind agentzv1alpha1.StepKind, inputs wfv1.Inputs, volumes []corev1.Volume, script wfv1.ScriptTemplate) wfv1.Template {
 		// Argo's wait container, which holds the executor token, reads the
@@ -234,8 +255,13 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 			}},
 		}
 	}
-	scriptInputs := wfv1.Inputs{Parameters: inputs(agentzv1alpha1.StepParamInterpreter, agentzv1alpha1.StepParamSource)}
-	subagentInputs := wfv1.Inputs{Parameters: append(inputs(agentzv1alpha1.StepParamPrompt), model), Artifacts: skills}
+	scriptInputs := wfv1.Inputs{
+		Parameters: inputs(agentzv1alpha1.StepParamInterpreter, agentzv1alpha1.StepParamSource),
+	}
+	subagentInputs := wfv1.Inputs{
+		Parameters: append(inputs(agentzv1alpha1.StepParamPrompt), model),
+		Artifacts:  skills,
+	}
 	subagentMounts := append(slices.Clone(mounts), corev1.VolumeMount{
 		Name:      configVolume,
 		MountPath: opencodeConfigDir,
@@ -265,7 +291,10 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 					Container: corev1.Container{
 						Command: timed(stepRunner, "subagent", "--model="+param(agentzv1alpha1.StepParamModel)),
 						Env: slices.Concat(r.runtimeEnv(agt, envCfg), stepEnv, []corev1.EnvVar{
-							{Name: "OPENCODE_CONFIG", Value: opencodeConfigDir + "/" + opencodeConfigKey},
+							{
+								Name:  "OPENCODE_CONFIG",
+								Value: opencodeConfigDir + "/" + opencodeConfigKey,
+							},
 						}),
 						VolumeMounts: subagentMounts,
 					},

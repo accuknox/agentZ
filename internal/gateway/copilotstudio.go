@@ -79,13 +79,14 @@ func (s *Service) ListCopilotStudioIntegrations(w http.ResponseWriter, r *http.R
 		writeInvalidPageToken(w, r, errBadRequest)
 		return
 	}
-	rows, err := s.queries.GatewayListCopilotStudioIntegrations(r.Context(), gatewaydb.GatewayListCopilotStudioIntegrationsParams{
+	query := gatewaydb.GatewayListCopilotStudioIntegrationsParams{
 		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 		CursorSet:      set,
 		CursorID:       cursor.ID,
 		PageSize:       int32(limit + 1),
-	})
+	}
+	rows, err := s.queries.GatewayListCopilotStudioIntegrations(r.Context(), query)
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
@@ -174,7 +175,7 @@ func (s *Service) ListCopilotStudioAgents(w http.ResponseWriter, r *http.Request
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-	items, next := cursorPage(rows, limit, func(row gatewaydb.GatewayListCopilotStudioAgentsRow) gatewayapi.CopilotStudioAgentSummary {
+	summary := func(row gatewaydb.GatewayListCopilotStudioAgentsRow) gatewayapi.CopilotStudioAgentSummary {
 		item := gatewayapi.CopilotStudioAgentSummary{
 			ClientId:  row.ClientID,
 			AgentId:   row.AgentID,
@@ -186,10 +187,17 @@ func (s *Service) ListCopilotStudioAgents(w http.ResponseWriter, r *http.Request
 			item.LastActiveAt = &row.LastSeenAt.Time
 		}
 		return item
-	}, func(row gatewaydb.GatewayListCopilotStudioAgentsRow) copilotStudioPageCursor {
-		return copilotStudioPageCursor{Scope: pageScope, ID: row.AgentID}
+	}
+	items, next := cursorPage(
+		rows, limit, summary,
+		func(row gatewaydb.GatewayListCopilotStudioAgentsRow) copilotStudioPageCursor {
+			return copilotStudioPageCursor{Scope: pageScope, ID: row.AgentID}
+		},
+	)
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListCopilotStudioAgentsResponse{
+		Agents:        items,
+		NextPageToken: next,
 	})
-	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListCopilotStudioAgentsResponse{Agents: items, NextPageToken: next})
 }
 
 // CreateCopilotStudioIntegration binds an authenticated Microsoft caller to one workspace.
@@ -260,7 +268,12 @@ func (s *Service) saveCopilotStudioIntegration(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if s.cfg.CopilotStudioAudience == "" {
-		apiutil.WriteError(w, r, apiutil.NewError(503, "unavailable", "Copilot Studio is not configured on this installation.", nil))
+		apiutil.WriteError(w, r, apiutil.NewError(
+			503,
+			"unavailable",
+			"Copilot Studio is not configured on this installation.",
+			nil,
+		))
 		return
 	}
 	var input gatewayapi.CopilotStudioIntegrationInput
@@ -293,7 +306,7 @@ func (s *Service) saveCopilotStudioIntegration(w http.ResponseWriter, r *http.Re
 			return
 		}
 	}
-	row, err := s.queries.GatewaySaveCopilotStudioIntegration(r.Context(), gatewaydb.GatewaySaveCopilotStudioIntegrationParams{
+	save := gatewaydb.GatewaySaveCopilotStudioIntegrationParams{
 		ID:             id,
 		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
@@ -305,7 +318,8 @@ func (s *Service) saveCopilotStudioIntegration(w http.ResponseWriter, r *http.Re
 		Enabled:        input.Enabled,
 		FailureMode:    string(input.FailureMode),
 		Policies:       assignment.Policies,
-	})
+	}
+	row, err := s.queries.GatewaySaveCopilotStudioIntegration(r.Context(), save)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("save integration", err))
 		return
@@ -359,7 +373,11 @@ func copilotStudioPolicyCompatibility(bundle *guardrails.Bundle) error {
 			return fmt.Errorf("%w: check %q requires an output hook", errCopilotStudioPolicy, check.Name)
 		}
 		if check.Action == "mask" && check.Mode == "enforce" {
-			return fmt.Errorf("%w: check %q masks content, but the webhook accepts only allow or block", errCopilotStudioPolicy, check.Name)
+			return fmt.Errorf(
+				"%w: check %q masks content, but the webhook accepts only allow or block",
+				errCopilotStudioPolicy,
+				check.Name,
+			)
 		}
 		available := false
 		for _, scope := range check.Scopes {
@@ -369,7 +387,11 @@ func copilotStudioPolicyCompatibility(bundle *guardrails.Bundle) error {
 			}
 		}
 		if !available {
-			return fmt.Errorf("%w: check %q requires unavailable system instructions", errCopilotStudioPolicy, check.Name)
+			return fmt.Errorf(
+				"%w: check %q requires unavailable system instructions",
+				errCopilotStudioPolicy,
+				check.Name,
+			)
 		}
 	}
 	return nil
@@ -409,13 +431,17 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 		jwt.WithAudience(s.cfg.CopilotStudioAudience), jwt.WithIssuer(issuer),
 	)
 	authenticated := err == nil && claims.Version == "2.0" && claims.TenantID == integration.TenantID
-	authenticated = authenticated && claims.ApplicationID == integration.ApplicationID && claims.IdentityType == "app" && claims.Scope == ""
+	authenticated = authenticated && claims.ApplicationID == integration.ApplicationID &&
+		claims.IdentityType == "app" && claims.Scope == ""
 	if !authenticated {
 		http.Error(w, "Invalid Microsoft application token", http.StatusUnauthorized)
 		return
 	}
 	if strings.HasSuffix(r.URL.Path, "/validate") {
-		err = s.queries.GatewayTouchCopilotStudio(ctx, gatewaydb.GatewayTouchCopilotStudioParams{ID: integration.ID, Validated: true})
+		err = s.queries.GatewayTouchCopilotStudio(ctx, gatewaydb.GatewayTouchCopilotStudioParams{
+			ID:        integration.ID,
+			Validated: true,
+		})
 		if err != nil {
 			apiutil.WriteInternalError(w, r, err)
 			return
@@ -438,8 +464,13 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		var schemaError *openapi3.SchemaError
 		if errors.As(err, &schemaError) {
-			slog.WarnContext(ctx, "Invalid Copilot Studio webhook contract", "integration", integration.ID,
-				"field", schemaError.JSONPointer(), "reason", schemaError.Reason)
+			slog.WarnContext(
+				ctx,
+				"Invalid Copilot Studio webhook contract",
+				"integration", integration.ID,
+				"field", schemaError.JSONPointer(),
+				"reason", schemaError.Reason,
+			)
 		}
 		http.Error(w, "Evaluation does not match the Microsoft webhook contract", http.StatusBadRequest)
 		return
@@ -483,11 +514,12 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	assignment := api.GuardrailAssignment{Policies: integration.Policies}
-	selected, selectErr := s.queries.GatewayGetExternalAgentGuardrails(ctx, gatewaydb.GatewayGetExternalAgentGuardrailsParams{
+	guardrailsQuery := gatewaydb.GatewayGetExternalAgentGuardrailsParams{
 		OrganizationID: integration.OrganizationID,
 		WorkspaceID:    integration.WorkspaceID,
 		ClientID:       clientID,
-	})
+	}
+	selected, selectErr := s.queries.GatewayGetExternalAgentGuardrails(ctx, guardrailsQuery)
 	if selectErr == nil {
 		assignment.Policies = selected
 	}
@@ -520,7 +552,8 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 	currentMessageIncluded := false
 	if len(messages) > 0 {
 		last := messages[len(messages)-1]
-		currentMessageIncluded = last.Role == gatewayapi.GuardrailEvaluationMessageRoleUser && last.Content == input.PlannerContext.UserMessage
+		currentMessageIncluded = last.Role == gatewayapi.GuardrailEvaluationMessageRoleUser &&
+			last.Content == input.PlannerContext.UserMessage
 	}
 	if !currentMessageIncluded {
 		messages = append(messages, gatewayapi.GuardrailEvaluationMessage{
@@ -569,13 +602,28 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 			Action: action,
 			Error:  &message,
 		})
-		slog.WarnContext(ctx, "Copilot Studio guardrail evaluation unavailable", "integration", integration.ID, "error", err)
+		slog.WarnContext(
+			ctx,
+			"Copilot Studio guardrail evaluation unavailable",
+			"integration",
+			integration.ID,
+			"error",
+			err,
+		)
 	}
 	// Evaluation deadlines and caller disconnects must not erase the decision.
 	recordCtx, cancelRecording := context.WithTimeout(context.WithoutCancel(r.Context()), 200*time.Millisecond)
 	defer cancelRecording()
 	err = s.storeCopilotStudioObservation(
-		recordCtx, integration, registered, input, messages, result, decision, r.Header.Get("x-ms-correlation-id"), body,
+		recordCtx,
+		integration,
+		registered,
+		input,
+		messages,
+		result,
+		decision,
+		r.Header.Get("x-ms-correlation-id"),
+		body,
 	)
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)

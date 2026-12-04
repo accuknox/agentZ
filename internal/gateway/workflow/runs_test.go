@@ -66,7 +66,9 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 		}),
 	).Build()
 
-	stages := Stages{{AgentName: "agent", WorkflowName: "triage"}: {"fetch", "branch", "report", "notify"}}
+	stages := Stages{
+		{AgentName: "agent", WorkflowName: "triage"}: {"fetch", "branch", "report", "notify"},
+	}
 	list := func(params gatewayapi.ListWorkflowRunsParams) []gatewayapi.WorkflowRunSummary {
 		t.Helper()
 		items, _, err := ListRuns(context.Background(), k8s, "tenant", "agent", "triage", params, 50, 0, nil, stages)
@@ -129,8 +131,16 @@ func TestLatestRunsPicksNewestVisibleRunPerWorkflow(t *testing.T) {
 	now := time.Now()
 	run := func(name, agent, workflow string, age time.Duration, delivery *agentzv1alpha1.WorkflowDelivery) *agentzv1alpha1.WorkflowRun {
 		return &agentzv1alpha1.WorkflowRun{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "tenant", CreationTimestamp: metav1.NewTime(now.Add(-age))},
-			Spec:       agentzv1alpha1.WorkflowRunSpec{AgentName: agent, WorkflowName: workflow, Delivery: delivery},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:              name,
+				Namespace:         "tenant",
+				CreationTimestamp: metav1.NewTime(now.Add(-age)),
+			},
+			Spec: agentzv1alpha1.WorkflowRunSpec{
+				AgentName:    agent,
+				WorkflowName: workflow,
+				Delivery:     delivery,
+			},
 		}
 	}
 	scheme := runtime.NewScheme()
@@ -194,7 +204,10 @@ func TestCancelRun(t *testing.T) {
 	k8s := fake.NewClientBuilder().
 		WithScheme(scheme).
 		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}).
-		WithObjects(run("active", agentzv1alpha1.WorkflowRunPhaseRunning), run("done", agentzv1alpha1.WorkflowRunPhaseSucceeded)).
+		WithObjects(
+			run("active", agentzv1alpha1.WorkflowRunPhaseRunning),
+			run("done", agentzv1alpha1.WorkflowRunPhaseSucceeded),
+		).
 		Build()
 	ctx := context.Background()
 
@@ -210,8 +223,10 @@ func TestCancelRun(t *testing.T) {
 	}
 	detail := RunDetail(canceled, nil)
 	canceledBy := detail.CanceledBy != nil && detail.CanceledBy.Id == "ada"
-	status := detail.Status == gatewayapi.WorkflowRunStatusCanceled && detail.Reason == gatewayapi.WorkflowRunReasonCanceled
-	if !status || !canceledBy || detail.Message != "Canceled by Ada" || detail.NodeStatuses[0].Phase != gatewayapi.WorkflowRunNodePhaseCanceled {
+	status := detail.Status == gatewayapi.WorkflowRunStatusCanceled &&
+		detail.Reason == gatewayapi.WorkflowRunReasonCanceled
+	nodeCanceled := detail.NodeStatuses[0].Phase == gatewayapi.WorkflowRunNodePhaseCanceled
+	if !status || !canceledBy || detail.Message != "Canceled by Ada" || !nodeCanceled {
 		t.Fatalf("canceled run = %+v", detail)
 	}
 	if !apimeta.IsStatusConditionFalse(canceled.Status.Conditions, agentzv1alpha1.WorkflowRunConditionSessionAborted) {
@@ -256,9 +271,17 @@ func TestPatchRunNodeStatusSkipped(t *testing.T) {
 		{node: "classify", phase: gatewayapi.WorkflowRunNodePatchPhaseSucceeded},
 		{node: "escalate", phase: gatewayapi.WorkflowRunNodePatchPhaseSkipped},
 		{node: "escalate", phase: gatewayapi.WorkflowRunNodePatchPhaseSkipped},
-		{node: "escalate", phase: gatewayapi.WorkflowRunNodePatchPhaseRunning, conflict: true},
+		{
+			node:     "escalate",
+			phase:    gatewayapi.WorkflowRunNodePatchPhaseRunning,
+			conflict: true,
+		},
 		{node: "reply", phase: gatewayapi.WorkflowRunNodePatchPhaseRunning},
-		{node: "reply", phase: gatewayapi.WorkflowRunNodePatchPhaseSkipped, conflict: true},
+		{
+			node:     "reply",
+			phase:    gatewayapi.WorkflowRunNodePatchPhaseSkipped,
+			conflict: true,
+		},
 	}
 	for _, step := range steps {
 		var conflict *NodePhaseConflictError
@@ -282,7 +305,13 @@ func TestPatchRunNodeStatusSkipped(t *testing.T) {
 	if got != want {
 		t.Fatalf("nodes = %s, want %s", got, want)
 	}
-	if detail.StageCounts != (gatewayapi.WorkflowRunStageCounts{Total: 3, Running: 1, Succeeded: 1, Skipped: 1}) {
+	wantCounts := gatewayapi.WorkflowRunStageCounts{
+		Total:     3,
+		Running:   1,
+		Succeeded: 1,
+		Skipped:   1,
+	}
+	if detail.StageCounts != wantCounts {
 		t.Fatalf("stage counts = %+v", detail.StageCounts)
 	}
 }
@@ -295,7 +324,9 @@ func TestRetriedDirectRunReturnsFirstRun(t *testing.T) {
 		t.Fatal(err)
 	}
 	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		&agentzv1alpha1.Agent{ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "tenant"}},
+		&agentzv1alpha1.Agent{
+			ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "tenant"},
+		},
 	).Build()
 	start := func(key, inputs string) string {
 		t.Helper()
@@ -329,7 +360,13 @@ func TestNextRunsPicksSoonestActiveVisibleSchedulePerWorkflow(t *testing.T) {
 	schedule := func(name, workflow, cron string, suspend bool, delivery *agentzv1alpha1.WorkflowDelivery) *agentzv1alpha1.WorkflowSchedule {
 		return &agentzv1alpha1.WorkflowSchedule{
 			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "tenant"},
-			Spec:       agentzv1alpha1.WorkflowScheduleSpec{AgentName: "a", WorkflowName: workflow, Schedule: cron, Suspend: suspend, Delivery: delivery},
+			Spec: agentzv1alpha1.WorkflowScheduleSpec{
+				AgentName:    "a",
+				WorkflowName: workflow,
+				Schedule:     cron,
+				Suspend:      suspend,
+				Delivery:     delivery,
+			},
 		}
 	}
 	scheme := runtime.NewScheme()

@@ -45,10 +45,7 @@ func TestBuilderEgress(t *testing.T) {
 			"cache.nixos.org",
 			"sts.cn-north-1.amazonaws.com.cn",
 		},
-		"registry.example.com/agentz/environments": {
-			"cache.nixos.org",
-			"registry.example.com",
-		},
+		"registry.example.com/agentz/environments": {"cache.nixos.org", "registry.example.com"},
 	}
 	for repository, want := range cases {
 		t.Run(repository, func(t *testing.T) {
@@ -69,7 +66,8 @@ func TestBuilderEgress(t *testing.T) {
 				t.Fatal(err)
 			}
 			policy := &ciliumv2.CiliumNetworkPolicy{}
-			if err := c.Get(t.Context(), client.ObjectKey{Namespace: "agentz-system", Name: builderAccessName}, policy); err != nil {
+			key := client.ObjectKey{Namespace: "agentz-system", Name: builderAccessName}
+			if err := c.Get(t.Context(), key, policy); err != nil {
 				t.Fatal(err)
 			}
 			var hosts []string
@@ -124,8 +122,12 @@ func TestSweep(t *testing.T) {
 
 	build := func(name, hash string, queued bool) *batchv1.Job {
 		return &batchv1.Job{
-			ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: "agentz-system", Labels: map[string]string{HashLabel: hash}},
-			Spec:       batchv1.JobSpec{Suspend: new(queued)},
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      name,
+				Namespace: "agentz-system",
+				Labels:    map[string]string{HashLabel: hash},
+			},
+			Spec: batchv1.JobSpec{Suspend: new(queued)},
 		}
 	}
 	run := func(name, hash string, phase agentzv1alpha1.WorkflowRunPhase) *agentzv1alpha1.WorkflowRun {
@@ -146,14 +148,18 @@ func TestSweep(t *testing.T) {
 		},
 		&appsv1.Deployment{
 			ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "workspace"},
-			Spec: appsv1.DeploymentSpec{Template: corev1.PodTemplateSpec{Spec: corev1.PodSpec{
-				Volumes: []corev1.Volume{{
-					Name: agentzv1alpha1.EnvironmentVolume,
-					VolumeSource: corev1.VolumeSource{
-						Image: &corev1.ImageVolumeSource{Reference: repo.Digest(deployed.String()).String()},
+			Spec: appsv1.DeploymentSpec{
+				Template: corev1.PodTemplateSpec{
+					Spec: corev1.PodSpec{
+						Volumes: []corev1.Volume{{
+							Name: agentzv1alpha1.EnvironmentVolume,
+							VolumeSource: corev1.VolumeSource{
+								Image: &corev1.ImageVolumeSource{Reference: repo.Digest(deployed.String()).String()},
+							},
+						}},
 					},
-				}},
-			}}},
+				},
+			},
 		},
 		run("run", "run", agentzv1alpha1.WorkflowRunPhasePending),
 		run("finished", "finished", agentzv1alpha1.WorkflowRunPhaseSucceeded),

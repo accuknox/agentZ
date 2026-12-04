@@ -176,12 +176,7 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 			case gatewayapi.ChatSessionGroupByStatus:
 				activeGroup = string(row.Status)
 			case gatewayapi.ChatSessionGroupByDate:
-				activeGroup = chatSessionDateGroup(
-					row.SourceUpdatedAt.Time,
-					today,
-					yesterday,
-					previousWeek,
-				)
+				activeGroup = chatSessionDateGroup(row.SourceUpdatedAt.Time, today, yesterday, previousWeek)
 			}
 		}
 	}
@@ -482,13 +477,10 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 				GroupBefore:         groupBefore,
 				ParticipantUserIds:  participantIDs,
 				CursorSet:           params.PageToken != nil,
-				CursorUpdatedAt: pgtype.Timestamptz{
-					Time:  cursor.UpdatedAt,
-					Valid: params.PageToken != nil,
-				},
-				CursorAgentName: cursor.AgentName,
-				CursorSessionID: cursor.SessionID,
-				PageSize:        limit + 1,
+				CursorUpdatedAt:     pgtype.Timestamptz{Time: cursor.UpdatedAt, Valid: params.PageToken != nil},
+				CursorAgentName:     cursor.AgentName,
+				CursorSessionID:     cursor.SessionID,
+				PageSize:            limit + 1,
 			},
 		)
 		if listErr != nil {
@@ -767,11 +759,7 @@ func (s *Service) UpdateChatSessionPreference(w http.ResponseWriter, r *http.Req
 		if name == nil {
 			continue
 		}
-		_, apiErr = s.resolveAgentAccess(
-			r.Context(),
-			*name,
-			authorization.OperationUseSharedAgent,
-		)
+		_, apiErr = s.resolveAgentAccess(r.Context(), *name, authorization.OperationUseSharedAgent)
 		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
@@ -860,9 +848,7 @@ func (s *Service) WatchChatSessions(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 			continue
 		}
-		raw, err := json.Marshal(gatewayapi.WatchChatSessionsEvent{
-			Revision: strconv.FormatUint(revision, 10),
-		})
+		raw, err := json.Marshal(gatewayapi.WatchChatSessionsEvent{Revision: strconv.FormatUint(revision, 10)})
 		if err != nil {
 			apiutil.RecordRequestError(w, "internal_error", err)
 			return
@@ -1119,7 +1105,12 @@ func (s *Service) UpdateChatSession(w http.ResponseWriter, r *http.Request, agen
 		return
 	}
 	if body.Shelf == nil || body.ExpectedVersion != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Choose a shelf or a pin/lock update", nil))
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusBadRequest,
+			"invalid_request",
+			"Choose a shelf or a pin/lock update",
+			nil,
+		))
 		return
 	}
 	switch *body.Shelf {
@@ -1179,12 +1170,7 @@ func (s *Service) UpdateChatSession(w http.ResponseWriter, r *http.Request, agen
 		if result.Protected {
 			message = "Pinned or locked chats cannot be archived or snoozed"
 		}
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"invalid_transition",
-			message,
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "invalid_transition", message, nil))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -1287,7 +1273,8 @@ func (s *Service) setChatSessionState(w http.ResponseWriter, r *http.Request, ac
 	}
 	auth, _ := requestAuthState(r.Context())
 	if auth.actorType != requestActorUser || auth.claims == nil || auth.claims.BrowserSessionID == "" {
-		apiutil.WriteError(w, r, resourceForbidden(errors.New("thread pins and locks can only be changed by a browser user")))
+		denied := errors.New("thread pins and locks can only be changed by a browser user")
+		apiutil.WriteError(w, r, resourceForbidden(denied))
 		return
 	}
 	expiry, err := s.queries.GatewayGetBrowserSessionExpiry(r.Context(), gatewaydb.GatewayGetBrowserSessionExpiryParams{
@@ -1295,7 +1282,12 @@ func (s *Service) setChatSessionState(w http.ResponseWriter, r *http.Request, ac
 		UserID: access.userID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !expiry.After(time.Now()) {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusUnauthorized, "unauthorized", "browser session has expired", nil))
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusUnauthorized,
+			"unauthorized",
+			"browser session has expired",
+			nil,
+		))
 		return
 	}
 	if err != nil {
@@ -1304,7 +1296,12 @@ func (s *Service) setChatSessionState(w http.ResponseWriter, r *http.Request, ac
 	}
 	if auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding {
 		if body.Locked != nil {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Coding threads do not support locking", nil))
+			apiutil.WriteError(w, r, apiutil.NewError(
+				http.StatusBadRequest,
+				"invalid_request",
+				"Coding threads do not support locking",
+				nil,
+			))
 			return
 		}
 		if _, err := s.resolveCodingSession(r.Context(), access, agent, session); err != nil {
@@ -1421,7 +1418,12 @@ func (s *Service) guardThread(ctx context.Context, access resourceAccess, root g
 		return err
 	}
 	if !state.IsParticipant {
-		return apiutil.NewError(http.StatusForbidden, "thread_locked", "This chat is locked. Only existing participants can send messages.", nil)
+		return apiutil.NewError(
+			http.StatusForbidden,
+			"thread_locked",
+			"This chat is locked. Only existing participants can send messages.",
+			nil,
+		)
 	}
 	return nil
 }

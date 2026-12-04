@@ -72,7 +72,9 @@ func timedOut(run *agentzv1alpha1.WorkflowRun) bool {
 // notification is still outstanding.
 func (r *Reconciler) notify(ctx context.Context, run *agentzv1alpha1.WorkflowRun, all []gatewayapi.RunStep, settled bool) (bool, error) {
 	delivered := func(status *agentzv1alpha1.WorkflowRunStatus, id string) bool {
-		return slices.ContainsFunc(status.Deliveries, func(d agentzv1alpha1.StepDelivery) bool { return d.Step == id })
+		return slices.ContainsFunc(status.Deliveries, func(d agentzv1alpha1.StepDelivery) bool {
+			return d.Step == id
+		})
 	}
 	unclaimed := slices.ContainsFunc(all, func(step gatewayapi.RunStep) bool {
 		return steps.Finished(step.Status) && !delivered(&run.Status, step.Id)

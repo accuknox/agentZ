@@ -217,6 +217,7 @@ func appOperationFromOTLPSpan(sp *tracepb.Span) (observerdb.InsertAppOperationPa
 		return observerdb.InsertAppOperationParams{}, errors.New("invalid app operation span")
 	}
 	attrs := attrsMap(sp.GetAttributes())
+	model := cmp.Or(attrs[attrGenAIResponseModel].GetStringValue(), attrs[attrGenAIRequestModel].GetStringValue())
 	operation := observerdb.InsertAppOperationParams{
 		OrganizationID:    attrs["agentz.organization_id"].GetStringValue(),
 		WorkspaceID:       attrs["agentz.workspace_id"].GetStringValue(),
@@ -238,7 +239,7 @@ func appOperationFromOTLPSpan(sp *tracepb.Span) (observerdb.InsertAppOperationPa
 		StatusCode:        statusCode(sp.GetStatus()),
 		ErrorType:         attrs[attrErrorType].GetStringValue(),
 		ErrorMessage:      cmp.Or(attrs[attrErrorMessage].GetStringValue(), sp.GetStatus().GetMessage()),
-		Model:             cmp.Or(attrs[attrGenAIResponseModel].GetStringValue(), attrs[attrGenAIRequestModel].GetStringValue()),
+		Model:             model,
 		ToolName:          attrs[attrGenAIToolName].GetStringValue(),
 	}
 	switch kind := attrs["agentz.agent_kind"].GetStringValue(); kind {
@@ -331,9 +332,7 @@ func traceEventFromOTLPSpan(sp *tracepb.Span, resourceAttrs map[string]*commonpb
 
 	spanAttrs := attrsMap(sp.GetAttributes())
 
-	agentName := strings.TrimSpace(
-		firstStringAttr(spanAttrs, resourceAttrs, attrAgentZAgentName),
-	)
+	agentName := strings.TrimSpace(firstStringAttr(spanAttrs, resourceAttrs, attrAgentZAgentName))
 	if agentName == "" {
 		return traceSpanEvent{}, errTraceAgentNameMissing
 	}

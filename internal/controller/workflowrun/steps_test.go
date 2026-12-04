@@ -31,7 +31,8 @@ type notification struct {
 // OpenCode does.
 func (a *v2Agent) SessionSyntheticWithResponse(_ context.Context, _ string, sessionID gatewayapi.OpencodeSessionID, body gatewayapi.SessionSyntheticJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionSyntheticResp, error) {
 	a.synthetics++
-	if !slices.ContainsFunc(a.notifications, func(n notification) bool { return *n.body.Id == *body.Id }) {
+	admitted := slices.ContainsFunc(a.notifications, func(n notification) bool { return *n.body.Id == *body.Id })
+	if !admitted {
 		a.notifications = append(a.notifications, notification{session: sessionID, body: body})
 	}
 	if a.loseSynthetic {
@@ -131,7 +132,8 @@ func TestStepNotifiedOnce(t *testing.T) {
 		t.Fatalf("notifications %d, ledger %v", len(h.agent.notifications), run.Status.Deliveries)
 	}
 	first := h.agent.notifications[0]
-	queued := first.session == run.Status.SessionID && *first.body.Delivery == gatewayapi.OpencodeSessionInboxDeliveryQueue
+	queued := first.session == run.Status.SessionID &&
+		*first.body.Delivery == gatewayapi.OpencodeSessionInboxDeliveryQueue
 	if !queued || !strings.Contains(first.body.Text, wf.Name+".a [Succeeded]") {
 		t.Fatalf("notification = %+v %q", first, first.body.Text)
 	}
@@ -146,14 +148,21 @@ func TestStepNotifiedOnce(t *testing.T) {
 		t.Fatalf("lost notification: err %v, ledger %v", err, run.Status.Deliveries)
 	}
 	run = h.mustReconcile()
-	if h.agent.synthetics != 3 || len(h.agent.notifications) != 2 || deliveries(run)[wf.Name+".b"] != agentzv1alpha1.StepDeliveryNotified {
-		t.Fatalf("sent %d, admitted %d, ledger %v", h.agent.synthetics, len(h.agent.notifications), run.Status.Deliveries)
+	notified := deliveries(run)[wf.Name+".b"] == agentzv1alpha1.StepDeliveryNotified
+	if h.agent.synthetics != 3 || len(h.agent.notifications) != 2 || !notified {
+		t.Fatalf(
+			"sent %d, admitted %d, ledger %v",
+			h.agent.synthetics, len(h.agent.notifications), run.Status.Deliveries,
+		)
 	}
 
 	// With everything delivered, only the run's outcome is missing.
 	run = h.mustReconcile()
 	if h.agent.synthetics != 4 || len(h.resumes()) != 1 || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
-		t.Fatalf("sent %d, resumed %d, phase %q once everything was delivered", h.agent.synthetics, len(h.resumes()), run.Status.Phase)
+		t.Fatalf(
+			"sent %d, resumed %d, phase %q once everything was delivered",
+			h.agent.synthetics, len(h.resumes()), run.Status.Phase,
+		)
 	}
 }
 
@@ -360,7 +369,10 @@ func TestNotificationSummarizesResults(t *testing.T) {
 	shown := strings.Count(text, "... (truncated, use get_steps)")
 	hidden := strings.Count(text, "result: not shown, use get_steps")
 	if strings.Count(text, "outputs: report (file)") != 20 || shown == 0 || hidden == 0 || shown+hidden != 20 {
-		t.Fatalf("outputs %d, shown %d, hidden %d in %q", strings.Count(text, "outputs: report (file)"), shown, hidden, text)
+		t.Fatalf(
+			"outputs %d, shown %d, hidden %d in %q",
+			strings.Count(text, "outputs: report (file)"), shown, hidden, text,
+		)
 	}
 	if !utf8.ValidString(text) || len(text) > 2*resultBudget {
 		t.Fatalf("notification of %d bytes is not bounded valid UTF-8", len(text))
@@ -392,7 +404,8 @@ func TestReportBeatsResume(t *testing.T) {
 		},
 	})
 	run := h.mustReconcile()
-	if !raced || len(h.resumes()) != 0 || len(run.Status.Resumes) != 0 || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseSucceeded {
+	succeeded := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseSucceeded
+	if !raced || len(h.resumes()) != 0 || len(run.Status.Resumes) != 0 || !succeeded {
 		t.Fatalf("raced %v, sent %d resumes, status %+v", raced, len(h.resumes()), run.Status)
 	}
 }

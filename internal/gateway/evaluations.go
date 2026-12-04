@@ -136,7 +136,12 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 			WorkflowName:    workflowName,
 		})
 		if getErr != nil {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "Evaluation ID is already in use", nil))
+			apiutil.WriteError(w, r, apiutil.NewError(
+				http.StatusConflict,
+				"conflict",
+				"Evaluation ID is already in use",
+				nil,
+			))
 			return
 		}
 		var original gatewayapi.WorkflowEvaluationRequest
@@ -150,7 +155,12 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if !bytes.Equal(canonical, request) {
-			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "Evaluation ID belongs to different settings", nil))
+			apiutil.WriteError(w, r, apiutil.NewError(
+				http.StatusConflict,
+				"conflict",
+				"Evaluation ID belongs to different settings",
+				nil,
+			))
 			return
 		}
 		if err = json.Unmarshal(previous.Result, &result); err != nil {
@@ -208,13 +218,14 @@ func (s *Service) validateEvaluationModels(ctx context.Context, namespace, agent
 		}
 		catalog = response.JSON200.Data
 	}
+	sandboxModels := sandbox.Spec.Inference.Models
 	var fields []gatewayapi.FieldError
 	for i, model := range configs {
 		field := "models"
 		if i == len(models) {
 			field = "judge"
 		}
-		available := slices.ContainsFunc(sandbox.Spec.Inference.Models, func(candidate agentzv1alpha1.InferenceModelRef) bool {
+		available := slices.ContainsFunc(sandboxModels, func(candidate agentzv1alpha1.InferenceModelRef) bool {
 			return candidate.Provider == model.ProviderId && candidate.Model == model.ModelId
 		})
 		if !available {
@@ -359,7 +370,12 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if input.Judge == nil || row.State != "completed" {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "Choose a judge after execution finishes", nil))
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusConflict,
+			"conflict",
+			"Choose a judge after execution finishes",
+			nil,
+		))
 		return
 	}
 	fields, err := s.validateEvaluationModels(r.Context(), access.namespace, agentName, nil, *input.Judge)
@@ -368,7 +384,13 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Judge is unavailable", nil, fields...))
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusBadRequest,
+			"invalid_request",
+			"Judge is unavailable",
+			nil,
+			fields...,
+		))
 		return
 	}
 	ready := false
@@ -415,7 +437,12 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if affected == 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "Evaluation changed. Refresh and try again.", nil))
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusConflict,
+			"conflict",
+			"Evaluation changed. Refresh and try again.",
+			nil,
+		))
 		return
 	}
 	for i := range result.Executions {
@@ -456,7 +483,10 @@ func (s *Service) runEvaluations(ctx context.Context, cleanup bool) {
 			if err != nil {
 				slog.ErrorContext(ctx, "delete workflow evaluation", "id", job.ID, "error", err)
 			}
-			err = q.RunEvaluationRelease(ctx, workflowdb.RunEvaluationReleaseParams{ID: job.ID, LeaseToken: job.LeaseToken})
+			err = q.RunEvaluationRelease(ctx, workflowdb.RunEvaluationReleaseParams{
+				ID:         job.ID,
+				LeaseToken: job.LeaseToken,
+			})
 			if err != nil {
 				slog.ErrorContext(ctx, "release evaluation cleanup", "id", job.ID, "error", err)
 			}
@@ -852,7 +882,10 @@ func (s *Service) deleteEvaluation(ctx context.Context, job workflowdb.WorkflowR
 			break
 		}
 	}
-	_, err = workflowdb.New(s.db).RunEvaluationDelete(ctx, workflowdb.RunEvaluationDeleteParams{ID: job.ID, LeaseToken: job.LeaseToken})
+	_, err = workflowdb.New(s.db).RunEvaluationDelete(ctx, workflowdb.RunEvaluationDeleteParams{
+		ID:         job.ID,
+		LeaseToken: job.LeaseToken,
+	})
 	return err
 }
 
@@ -861,7 +894,9 @@ func (s *Service) cancelEvaluation(ctx context.Context, job workflowdb.WorkflowR
 	for i := range result.Executions {
 		execution := &result.Executions[i]
 		switch execution.State {
-		case gatewayapi.EvaluationExecutionStateCompleted, gatewayapi.EvaluationExecutionStateError, gatewayapi.EvaluationExecutionStateCancelled:
+		case gatewayapi.EvaluationExecutionStateCompleted,
+			gatewayapi.EvaluationExecutionStateError,
+			gatewayapi.EvaluationExecutionStateCancelled:
 			continue
 		case gatewayapi.EvaluationExecutionStateJudging:
 			execution.State = gatewayapi.EvaluationExecutionStateCancelled
@@ -1000,7 +1035,8 @@ func (s *Service) collectEvaluationTranscript(ctx context.Context, namespace, ag
 					return fmt.Errorf("tool %s is incomplete", tool.Id)
 				}
 				// Workflow bookkeeping is not work the model chose to do.
-				if !slices.Contains([]string{"get_workflow", "set_workflowrun_status", "report_progress"}, tool.Name) {
+				bookkeeping := []string{"get_workflow", "set_workflowrun_status", "report_progress"}
+				if !slices.Contains(bookkeeping, tool.Name) {
 					calls++
 				}
 				if tool.Name != "subagent" || state != "completed" {
@@ -1128,10 +1164,8 @@ func (s *Service) judgeEvaluation(ctx context.Context, namespace string, evaluat
 
 	for attempt := range 2 {
 		messageID := inputworkflow.MessageID(time.Now(), rand.Text()[:14])
-		response, err := upstream.SessionPromptWithResponse(ctx, agent, sessionID, gatewayapi.SessionPromptJSONRequestBody{
-			Id:   &messageID,
-			Text: prompt.String(),
-		})
+		body := gatewayapi.SessionPromptJSONRequestBody{Id: &messageID, Text: prompt.String()}
+		response, err := upstream.SessionPromptWithResponse(ctx, agent, sessionID, body)
 		if err != nil {
 			return err
 		}
@@ -1156,7 +1190,11 @@ func (s *Service) judgeEvaluation(ctx context.Context, namespace string, evaluat
 			return fmt.Errorf("read judge compactions: HTTP %d", compactions.StatusCode())
 		}
 		execution.JudgeContextCompacted = new(len(compactions.JSON200.Data) > 0)
-		last := &gatewayapi.SessionMessageListParams{Limit: new("1"), Order: new("desc"), Type: new("assistant")}
+		last := &gatewayapi.SessionMessageListParams{
+			Limit: new("1"),
+			Order: new("desc"),
+			Type:  new("assistant"),
+		}
 		replies, err := upstream.SessionMessageListWithResponse(ctx, agent, sessionID, last)
 		if err != nil {
 			return err

@@ -17,6 +17,7 @@ import (
 	corev3 "github.com/envoyproxy/go-control-plane/envoy/config/core/v3"
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 	typev3 "github.com/envoyproxy/go-control-plane/envoy/type/v3"
+	mcpsdk "github.com/modelcontextprotocol/go-sdk/mcp"
 	baoapi "github.com/openbao/openbao/api/v2"
 	"golang.org/x/sync/errgroup"
 	"golang.org/x/sync/singleflight"
@@ -177,12 +178,8 @@ func Serve(ctx context.Context, cfg Config) error {
 		probeTimeout:  cfg.MCPProbeTimeout,
 		kube:          kubeClient,
 		kv:            baoClient.KVv2(cfg.OpenBaoSecretMountPath),
-		http: &http.Client{
-			Timeout: httpClientTimeout,
-		},
-		probeQueue: workqueue.NewTypedWithConfig(workqueue.TypedQueueConfig[string]{
-			Name: probeQueueName,
-		}),
+		http:          &http.Client{Timeout: httpClientTimeout},
+		probeQueue:    workqueue.NewTypedWithConfig(workqueue.TypedQueueConfig[string]{Name: probeQueueName}),
 	}
 
 	informerFactory := agentzinformers.NewSharedInformerFactoryWithOptions(
@@ -259,9 +256,11 @@ func Serve(ctx context.Context, cfg Config) error {
 	healthSrv := health.NewServer()
 	healthpb.RegisterHealthServer(srv, healthSrv)
 	healthSrv.SetServingStatus("", healthpb.HealthCheckResponse_SERVING)
+	mcpHelper := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "agentz-extauth", Version: "v0.0.1"}, nil)
+	mcpHandler := mcpsdk.NewStreamableHTTPHandler(func(*http.Request) *mcpsdk.Server { return mcpHelper }, nil)
 	mcpServer := &http.Server{
 		Addr:              mcpAddr,
-		Handler:           newMCPHandler(),
+		Handler:           mcpHandler,
 		ReadHeaderTimeout: httpClientTimeout,
 	}
 
@@ -395,7 +394,8 @@ func (s *Service) inferenceCredentials(ctx context.Context, provider *agentzv1al
 		return response, nil
 	}
 	if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
-		if err := inference.AuthorizeClaudeSubscription(ctx, s.kube, provider.Namespace); err != nil {
+		err := inference.AuthorizeClaudeSubscription(ctx, s.kube, provider.Namespace)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -474,9 +474,7 @@ type checkDecision struct {
 }
 
 func (s *Service) evaluate(ctx context.Context, req *authv3.CheckRequest) (checkDecision, requestAttrs) {
-	attrs := requestAttrs{
-		namespace: s.namespace,
-	}
+	attrs := requestAttrs{namespace: s.namespace}
 
 	checkAttrs := req.GetAttributes()
 	if checkAttrs == nil {
@@ -491,14 +489,10 @@ func (s *Service) evaluate(ctx context.Context, req *authv3.CheckRequest) (check
 	if checkAttrs.GetContextExtensions()["agentz.guardrail_revision"] != "" {
 		return s.evaluateGuardrailRevision(ctx, checkAttrs, attrs)
 	}
-	providerName := strings.TrimSpace(
-		checkAttrs.GetContextExtensions()[contextProviderKey],
-	)
+	providerName := strings.TrimSpace(checkAttrs.GetContextExtensions()[contextProviderKey])
 	if providerName != "" {
 		attrs.provider = providerName
-		attrs.pool = strings.TrimSpace(
-			checkAttrs.GetContextExtensions()[contextPoolKey],
-		)
+		attrs.pool = strings.TrimSpace(checkAttrs.GetContextExtensions()[contextPoolKey])
 		return s.evaluateInference(ctx, checkAttrs, attrs)
 	}
 
@@ -513,9 +507,7 @@ func (s *Service) evaluate(ctx context.Context, req *authv3.CheckRequest) (check
 		), attrs
 	}
 	attrs.connection = connName
-	attrs.connectionNamespace = strings.TrimSpace(
-		checkAttrs.GetContextExtensions()[contextConnectionNamespaceKey],
-	)
+	attrs.connectionNamespace = strings.TrimSpace(checkAttrs.GetContextExtensions()[contextConnectionNamespaceKey])
 	if attrs.connectionNamespace == "" {
 		return denyDecision(
 			codes.Unavailable,
@@ -568,13 +560,7 @@ func (s *Service) evaluate(ctx context.Context, req *authv3.CheckRequest) (check
 	}
 	attrs.sourceIP = sourceIP
 
-	conn, err := s.authorizeMCPTarget(
-		ctx,
-		attrs.namespace,
-		sandboxName,
-		attrs.connectionNamespace,
-		connName,
-	)
+	conn, err := s.authorizeMCPTarget(ctx, attrs.namespace, sandboxName, attrs.connectionNamespace, connName)
 	if err != nil {
 		if errors.Is(err, errCredentialUnavailable) {
 			return denyDecision(
@@ -616,29 +602,17 @@ func (s *Service) authorizeMCPTarget(ctx context.Context, sandboxNamespace, sand
 	defer cancel()
 
 	sandbox := &agentzv1alpha1.Sandbox{}
-	sandboxKey := ctrlclient.ObjectKey{
-		Namespace: sandboxNamespace,
-		Name:      sandboxName,
-	}
+	sandboxKey := ctrlclient.ObjectKey{Namespace: sandboxNamespace, Name: sandboxName}
 	if err := s.kube.Get(targetCtx, sandboxKey, sandbox); err != nil {
 		if apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("sandbox %q does not exist", sandboxName)
 		}
-		return nil, fmt.Errorf(
-			"get sandbox %q: %w: %w",
-			sandboxName,
-			err,
-			errCredentialUnavailable,
-		)
+		return nil, fmt.Errorf("get sandbox %q: %w: %w", sandboxName, err, errCredentialUnavailable)
 	}
 
 	connections, err := mcp.LoadConnections(targetCtx, s.kube, sandbox)
 	if err != nil {
-		return nil, fmt.Errorf(
-			"load sandbox mcp connections: %w: %w",
-			err,
-			errCredentialUnavailable,
-		)
+		return nil, fmt.Errorf("load sandbox mcp connections: %w: %w", err, errCredentialUnavailable)
 	}
 	for i := range connections {
 		conn := &connections[i]
@@ -650,11 +624,7 @@ func (s *Service) authorizeMCPTarget(ctx context.Context, sandboxNamespace, sand
 		}
 		return conn, nil
 	}
-	return nil, fmt.Errorf(
-		"sandbox %q does not include mcp connection %q",
-		sandboxName,
-		connectionName,
-	)
+	return nil, fmt.Errorf("sandbox %q does not include mcp connection %q", sandboxName, connectionName)
 }
 
 type injectedRequest struct {
@@ -751,10 +721,7 @@ func headerLocation(location *agentzv1alpha1.MCPConnectionAuthLocation) (authHea
 		prefix = strings.TrimSpace(*location.Header.Prefix)
 	}
 
-	return authHeaderLocation{
-		name:   name,
-		prefix: prefix,
-	}, nil
+	return authHeaderLocation{name: name, prefix: prefix}, nil
 }
 
 func injectionForLocation(location *agentzv1alpha1.MCPConnectionAuthLocation, token string) (injectedRequest, error) {
@@ -768,21 +735,13 @@ func injectionForLocation(location *agentzv1alpha1.MCPConnectionAuthLocation, to
 			value = prefix + " " + token
 		}
 		return injectedRequest{
-			headers: []*corev3.HeaderValueOption{{
-				Header: &corev3.HeaderValue{
-					Key:   header.name,
-					Value: value,
-				},
-			}},
+			headers: []*corev3.HeaderValueOption{{Header: &corev3.HeaderValue{Key: header.name, Value: value}}},
 		}, nil
 	}
 
 	if location.QueryParameter != nil {
 		return injectedRequest{
-			queryParameters: []*corev3.QueryParameter{{
-				Key:   location.QueryParameter.Name,
-				Value: token,
-			}},
+			queryParameters: []*corev3.QueryParameter{{Key: location.QueryParameter.Name, Value: token}},
 		}, nil
 	}
 
@@ -811,12 +770,8 @@ func allowDecision(injection injectedRequest) checkDecision {
 
 	return checkDecision{
 		response: &authv3.CheckResponse{
-			Status: &statuspb.Status{
-				Code: int32(codes.OK),
-			},
-			HttpResponse: &authv3.CheckResponse_OkResponse{
-				OkResponse: okResp,
-			},
+			Status:       &statuspb.Status{Code: int32(codes.OK)},
+			HttpResponse: &authv3.CheckResponse_OkResponse{OkResponse: okResp},
 		},
 		outcome: "allow",
 		reason:  "authorized",
@@ -827,21 +782,13 @@ func allowDecision(injection injectedRequest) checkDecision {
 func denyDecision(code codes.Code, httpCode typev3.StatusCode, message string, reason string, level slog.Level) checkDecision {
 	return checkDecision{
 		response: &authv3.CheckResponse{
-			Status: &statuspb.Status{
-				Code:    int32(code),
-				Message: message,
-			},
+			Status: &statuspb.Status{Code: int32(code), Message: message},
 			HttpResponse: &authv3.CheckResponse_DeniedResponse{
 				DeniedResponse: &authv3.DeniedHttpResponse{
-					Status: &typev3.HttpStatus{
-						Code: httpCode,
-					},
-					Body: message,
+					Status: &typev3.HttpStatus{Code: httpCode},
+					Body:   message,
 					Headers: []*corev3.HeaderValueOption{{
-						Header: &corev3.HeaderValue{
-							Key:   "content-type",
-							Value: "text/plain; charset=utf-8",
-						},
+						Header: &corev3.HeaderValue{Key: "content-type", Value: "text/plain; charset=utf-8"},
 					}},
 				},
 			},

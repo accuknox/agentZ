@@ -77,7 +77,8 @@ func Validate(tools []agentzv1alpha1.AgentTool, p *field.Path) field.ErrorList {
 			errs = append(errs, field.Forbidden(at.Child("name"), "reserved runtime tool name"))
 		}
 		if strings.TrimSpace(t.Description) == "" || utf8.RuneCountInString(t.Description) > 4096 {
-			errs = append(errs, field.Invalid(at.Child("description"), "", "provide a description of at most 4096 characters"))
+			errs = append(errs, field.Invalid(at.Child("description"), "",
+				"provide a description of at most 4096 characters"))
 		}
 		ext := ""
 		switch t.Language {
@@ -88,14 +89,11 @@ func Validate(tools []agentzv1alpha1.AgentTool, p *field.Path) field.ErrorList {
 		case agentzv1alpha1.ToolLanguageNode:
 			ext = ".js"
 		default:
-			errs = append(errs, field.NotSupported(
-				at.Child("language"), t.Language,
-				[]agentzv1alpha1.ToolLanguage{
-					agentzv1alpha1.ToolLanguageBash,
-					agentzv1alpha1.ToolLanguagePython,
-					agentzv1alpha1.ToolLanguageNode,
-				},
-			))
+			errs = append(errs, field.NotSupported(at.Child("language"), t.Language, []agentzv1alpha1.ToolLanguage{
+				agentzv1alpha1.ToolLanguageBash,
+				agentzv1alpha1.ToolLanguagePython,
+				agentzv1alpha1.ToolLanguageNode,
+			}))
 		}
 		badFile := t.Filename == "" || len(t.Filename) > 255 ||
 			path.Base(t.Filename) != t.Filename || strings.ContainsAny(t.Filename, "\\\x00\r\n") ||
@@ -119,7 +117,8 @@ func Validate(tools []agentzv1alpha1.AgentTool, p *field.Path) field.ErrorList {
 			errs = append(errs, field.Forbidden(at.Child("script"), "script must not exceed 64 KiB"))
 		}
 		if t.Inputs == nil {
-			errs = append(errs, field.Required(at.Child("inputs"), "provide an array, or an empty array for tools without inputs"))
+			errs = append(errs, field.Required(at.Child("inputs"),
+				"provide an array, or an empty array for tools without inputs"))
 		}
 		if len(t.Inputs) > 32 {
 			errs = append(errs, field.TooMany(at.Child("inputs"), len(t.Inputs), 32))

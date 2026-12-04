@@ -175,12 +175,16 @@ func TestStepQueuesMeterTenantQuota(t *testing.T) {
 				CoveredResources: []corev1.ResourceName{corev1.ResourcePods},
 				Flavors: []kueue.FlavorQuotas{
 					{
-						Name:      "agentz-subagent",
-						Resources: []kueue.ResourceQuota{{Name: corev1.ResourcePods, NominalQuota: resource.MustParse("3")}},
+						Name: "agentz-subagent",
+						Resources: []kueue.ResourceQuota{
+							{Name: corev1.ResourcePods, NominalQuota: resource.MustParse("3")},
+						},
 					},
 					{
-						Name:      "agentz-script",
-						Resources: []kueue.ResourceQuota{{Name: corev1.ResourcePods, NominalQuota: resource.MustParse("5")}},
+						Name: "agentz-script",
+						Resources: []kueue.ResourceQuota{
+							{Name: corev1.ResourcePods, NominalQuota: resource.MustParse("5")},
+						},
 					},
 				},
 			},

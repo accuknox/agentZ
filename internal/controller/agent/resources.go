@@ -59,41 +59,36 @@ func (r *Reconciler) reconcileConfigMap(ctx context.Context, agt *agentzv1alpha1
 	current.Name = agt.Name
 	current.Namespace = agt.Namespace
 
-	_, err := ctrlutil.CreateOrPatch(
-		ctx,
-		r.Client,
-		current,
-		func() error {
-			current.Labels = resourceLabels(agt)
-			current.Annotations = agt.Annotations
-			current.Data = map[string]string{opencodeConfigKey: opencodeCfg}
-			for _, item := range instructionFiles {
-				current.Data[path.Base(item.Path)] = item.Content
-			}
-			raw, err := json.MarshalIndent(
-				skill.Manifest{
-					Namespace: agt.Namespace,
-					Skills:    skills,
-				},
-				"",
-				"  ",
-			)
-			if err != nil {
-				return fmt.Errorf("marshal immutable skills manifest: %w", err)
-			}
-			current.Data[immutableSkillsManifestKey] = string(append(raw, '\n'))
-			tools := agt.Spec.Tools
-			if tools == nil {
-				tools = []agentzv1alpha1.AgentTool{}
-			}
-			raw, err = json.Marshal(tools)
-			if err != nil {
-				return fmt.Errorf("marshal tools manifest: %w", err)
-			}
-			current.Data[toolsManifestKey] = string(raw)
-			return ctrl.SetControllerReference(agt, current, r.Scheme)
-		},
-	)
+	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, current, func() error {
+		current.Labels = resourceLabels(agt)
+		current.Annotations = agt.Annotations
+		current.Data = map[string]string{opencodeConfigKey: opencodeCfg}
+		for _, item := range instructionFiles {
+			current.Data[path.Base(item.Path)] = item.Content
+		}
+		raw, err := json.MarshalIndent(
+			skill.Manifest{
+				Namespace: agt.Namespace,
+				Skills:    skills,
+			},
+			"",
+			"  ",
+		)
+		if err != nil {
+			return fmt.Errorf("marshal immutable skills manifest: %w", err)
+		}
+		current.Data[immutableSkillsManifestKey] = string(append(raw, '\n'))
+		tools := agt.Spec.Tools
+		if tools == nil {
+			tools = []agentzv1alpha1.AgentTool{}
+		}
+		raw, err = json.Marshal(tools)
+		if err != nil {
+			return fmt.Errorf("marshal tools manifest: %w", err)
+		}
+		current.Data[toolsManifestKey] = string(raw)
+		return ctrl.SetControllerReference(agt, current, r.Scheme)
+	})
 	if err != nil {
 		return fmt.Errorf("create or patch configmap: %w", err)
 	}
@@ -106,19 +101,14 @@ func (r *Reconciler) reconcileService(ctx context.Context, agt *agentzv1alpha1.A
 	current.Name = desired.Name
 	current.Namespace = desired.Namespace
 
-	_, err := ctrlutil.CreateOrPatch(
-		ctx,
-		r.Client,
-		current,
-		func() error {
-			current.Labels = desired.Labels
-			current.Annotations = desired.Annotations
-			current.Spec.Ports = desired.Spec.Ports
-			current.Spec.Selector = desired.Spec.Selector
-			current.Spec.Type = desired.Spec.Type
-			return ctrl.SetControllerReference(agt, current, r.Scheme)
-		},
-	)
+	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, current, func() error {
+		current.Labels = desired.Labels
+		current.Annotations = desired.Annotations
+		current.Spec.Ports = desired.Spec.Ports
+		current.Spec.Selector = desired.Spec.Selector
+		current.Spec.Type = desired.Spec.Type
+		return ctrl.SetControllerReference(agt, current, r.Scheme)
+	})
 	if err != nil {
 		return fmt.Errorf("create or patch service: %w", err)
 	}
@@ -134,20 +124,15 @@ func (r *Reconciler) reconcileImmutableSkillsBucketSecret(ctx context.Context, a
 	current.Name = skill.BucketSecretName
 	current.Namespace = agt.Namespace
 
-	_, err := ctrlutil.CreateOrPatch(
-		ctx,
-		r.Client,
-		current,
-		func() error {
-			current.Labels = map[string]string{
-				"app.kubernetes.io/name":      "agentz-immutable-skills",
-				"agentz.accuknox.com/managed": "true",
-			}
-			current.Type = corev1.SecretTypeOpaque
-			current.Data = r.Config.SkillStore.SecretData()
-			return nil
-		},
-	)
+	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, current, func() error {
+		current.Labels = map[string]string{
+			"app.kubernetes.io/name":      "agentz-immutable-skills",
+			"agentz.accuknox.com/managed": "true",
+		}
+		current.Type = corev1.SecretTypeOpaque
+		current.Data = r.Config.SkillStore.SecretData()
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("create or patch immutable skills bucket secret: %w", err)
 	}
@@ -338,8 +323,10 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 			Name: opencodeServiceVolume,
 			VolumeSource: corev1.VolumeSource{
 				Secret: &corev1.SecretVolumeSource{
-					SecretName:  agt.Name + agentzv1alpha1.OpenCodeSecretSuffix,
-					Items:       []corev1.KeyToPath{{Key: opencodeServiceKey, Path: "opencode/" + opencodeServiceKey}},
+					SecretName: agt.Name + agentzv1alpha1.OpenCodeSecretSuffix,
+					Items: []corev1.KeyToPath{
+						{Key: opencodeServiceKey, Path: "opencode/" + opencodeServiceKey},
+					},
 					DefaultMode: new(int32(0o440)),
 				},
 			},

@@ -67,10 +67,9 @@ func TestValidateProvider(t *testing.T) {
 			spec: func() agentzv1alpha1.InferenceProviderSpec {
 				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
 				spec.OpenAICompatible.AllowPrivateEndpoint = true
-				spec.OpenAICompatible.Headers = []agentzv1alpha1.InferenceProviderHeader{{
-					Name:  "x-api-key",
-					Value: "not-secret",
-				}}
+				spec.OpenAICompatible.Headers = []agentzv1alpha1.InferenceProviderHeader{
+					{Name: "x-api-key", Value: "not-secret"},
+				}
 				return spec
 			}(),
 		},
@@ -98,10 +97,9 @@ func TestValidateProvider(t *testing.T) {
 			spec: func() agentzv1alpha1.InferenceProviderSpec {
 				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
 				spec.OpenAICompatible.AllowPrivateEndpoint = true
-				spec.OpenAICompatible.Headers = []agentzv1alpha1.InferenceProviderHeader{{
-					Name:  "x-environment",
-					Value: "safe\r\nforwarded: injected",
-				}}
+				spec.OpenAICompatible.Headers = []agentzv1alpha1.InferenceProviderHeader{
+					{Name: "x-environment", Value: "safe\r\nforwarded: injected"},
+				}
 				return spec
 			}(),
 		},
@@ -125,19 +123,16 @@ func TestValidateProvider(t *testing.T) {
 	}
 
 	for _, test := range tests {
-		t.Run(
-			test.name,
-			func(t *testing.T) {
-				t.Parallel()
-				issues := ValidateProvider(test.spec)
-				if test.valid && len(issues) > 0 {
-					t.Fatalf("ValidateProvider() issues = %v", issues)
-				}
-				if !test.valid && len(issues) == 0 {
-					t.Fatal("ValidateProvider() unexpectedly succeeded")
-				}
-			},
-		)
+		t.Run(test.name, func(t *testing.T) {
+			t.Parallel()
+			issues := ValidateProvider(test.spec)
+			if test.valid && len(issues) > 0 {
+				t.Fatalf("ValidateProvider() issues = %v", issues)
+			}
+			if !test.valid && len(issues) == 0 {
+				t.Fatal("ValidateProvider() unexpectedly succeeded")
+			}
+		})
 	}
 }
 
@@ -154,13 +149,7 @@ func TestCredentials(t *testing.T) {
 	if err == nil {
 		t.Fatal("CredentialsForUpdate() unexpectedly accepted partial AWS credentials")
 	}
-	record, changed, err := CredentialsForUpdate(
-		bedrock,
-		CredentialValues{
-			AccessKey: "access",
-			SecretKey: "secret",
-		},
-	)
+	record, changed, err := CredentialsForUpdate(bedrock, CredentialValues{AccessKey: "access", SecretKey: "secret"})
 	if err != nil || !changed {
 		t.Fatalf("CredentialsForUpdate() error = %v, changed = %t", err, changed)
 	}
@@ -177,22 +166,11 @@ func TestCredentials(t *testing.T) {
 	}
 
 	bedrock.Bedrock.AuthMode = agentzv1alpha1.BedrockAuthModeBearerToken
-	record, changed, err = CredentialsForUpdate(
-		bedrock,
-		CredentialValues{
-			BearerToken: "token",
-		},
-	)
+	record, changed, err = CredentialsForUpdate(bedrock, CredentialValues{BearerToken: "token"})
 	if err != nil || !changed || record[credentialBearerToken] != "token" {
 		t.Fatalf("CredentialsForUpdate() = %#v, %t, %v", record, changed, err)
 	}
-	_, _, err = CredentialsForUpdate(
-		bedrock,
-		CredentialValues{
-			AccessKey: "access",
-			SecretKey: "secret",
-		},
-	)
+	_, _, err = CredentialsForUpdate(bedrock, CredentialValues{AccessKey: "access", SecretKey: "secret"})
 	if err == nil {
 		t.Fatal("CredentialsForUpdate() accepted access keys in bearer-token mode")
 	}
@@ -206,12 +184,7 @@ func TestRenderProviderTargetVertexModelNames(t *testing.T) {
 		Spec:       providerSpec(agentzv1alpha1.InferenceProviderKindVertexAI),
 	}
 	provider.Spec.Models[0].ID = "gemini-2.5-flash"
-	provider.Spec.Models = append(
-		provider.Spec.Models,
-		agentzv1alpha1.InferenceModel{
-			ID: "claude-haiku-4-5@20251001",
-		},
-	)
+	provider.Spec.Models = append(provider.Spec.Models, agentzv1alpha1.InferenceModel{ID: "claude-haiku-4-5@20251001"})
 
 	direct, err := RenderProviderTarget(provider, "")
 	if err != nil {
@@ -230,10 +203,7 @@ func TestRenderProviderTargetVertexModelNames(t *testing.T) {
 	}
 	got := direct.Policies.AI.ModelAliases["gemini-2.5-flash"]
 	if got != "google/gemini-2.5-flash" {
-		t.Fatalf(
-			"RenderProviderTarget() direct alias = %q, want google/gemini-2.5-flash",
-			got,
-		)
+		t.Fatalf("RenderProviderTarget() direct alias = %q, want google/gemini-2.5-flash", got)
 	}
 	if _, ok := direct.Policies.AI.ModelAliases["claude-haiku-4-5@20251001"]; ok {
 		t.Fatal("RenderProviderTarget() aliases the native Vertex Claude model")
@@ -247,10 +217,7 @@ func TestRenderProviderTargetVertexModelNames(t *testing.T) {
 		t.Fatal("RenderProviderTarget() pool model is nil")
 	}
 	if *pool.LLM.VertexAI.Model != "google/gemini-2.5-flash" {
-		t.Fatalf(
-			"RenderProviderTarget() pool model = %v, want google/gemini-2.5-flash",
-			pool.LLM.VertexAI.Model,
-		)
+		t.Fatalf("RenderProviderTarget() pool model = %v, want google/gemini-2.5-flash", pool.LLM.VertexAI.Model)
 	}
 
 	pool, err = RenderProviderTarget(provider, "claude-haiku-4-5@20251001")
@@ -370,9 +337,7 @@ func providerSpec(providerKind agentzv1alpha1.InferenceProviderKind) agentzv1alp
 		}
 	}
 	for i := range spec.Models {
-		spec.Models[i].Catalog = &agentzv1alpha1.InferenceModelCatalog{
-			Provider: spec.CatalogProvider,
-		}
+		spec.Models[i].Catalog = &agentzv1alpha1.InferenceModelCatalog{Provider: spec.CatalogProvider}
 	}
 	return spec
 }
@@ -739,7 +704,8 @@ func TestDelegatedResponsesClientTools(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := input.ValidateProvider(agentzv1alpha1.InferenceProviderKindOpenAI); err != nil {
+			err = input.ValidateProvider(agentzv1alpha1.InferenceProviderKindOpenAI)
+			if err != nil {
 				t.Fatal(err)
 			}
 			err = input.ValidateProvider(agentzv1alpha1.InferenceProviderKindOpenAICompatible)

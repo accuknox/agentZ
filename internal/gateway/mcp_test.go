@@ -31,6 +31,7 @@ type baoWrite struct {
 	Data json.RawMessage `json:"data"`
 }
 
+// RoundTrip serves the KV v2 reads, writes, and deletes the tests use.
 func (b *baoStore) RoundTrip(r *http.Request) (*http.Response, error) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
@@ -51,7 +52,9 @@ func (b *baoStore) RoundTrip(r *http.Request) (*http.Response, error) {
 			status, body = http.StatusNotFound, []byte(`{"errors":[]}`)
 			break
 		}
-		body, _ = json.Marshal(map[string]any{"data": map[string]any{"data": secret, "metadata": map[string]any{}}})
+		body, _ = json.Marshal(map[string]any{
+			"data": map[string]any{"data": secret, "metadata": map[string]any{}},
+		})
 	case isMetadata && r.Method == http.MethodDelete:
 		delete(b.secrets, metadata)
 		status, body = http.StatusNoContent, nil
@@ -67,13 +70,23 @@ func (b *baoStore) RoundTrip(r *http.Request) (*http.Response, error) {
 // response was lost: the existing connection keeps working credentials.
 func TestRetriedMCPConnectionCreateKeepsCredentials(t *testing.T) {
 	t.Parallel()
-	svc := sandboxTestService(t, &sandboxQueries{permissions: []gatewaydb.GatewayResolvePermissionsRow{{
-		Active:   true,
-		Resource: gatewaydb.NullPermissionResource{PermissionResource: gatewaydb.PermissionResourceMcpConnection, Valid: true},
-		Action:   gatewaydb.NullPermissionAction{PermissionAction: gatewaydb.PermissionActionCreate, Valid: true},
-	}}})
+	permissions := []gatewaydb.GatewayResolvePermissionsRow{{
+		Active: true,
+		Resource: gatewaydb.NullPermissionResource{
+			PermissionResource: gatewaydb.PermissionResourceMcpConnection,
+			Valid:              true,
+		},
+		Action: gatewaydb.NullPermissionAction{
+			PermissionAction: gatewaydb.PermissionActionCreate,
+			Valid:            true,
+		},
+	}}
+	svc := sandboxTestService(t, &sandboxQueries{permissions: permissions})
 	store := &baoStore{secrets: map[string]json.RawMessage{}}
-	bao, err := baoapi.NewClient(&baoapi.Config{Address: "http://bao.invalid", HttpClient: &http.Client{Transport: store}})
+	bao, err := baoapi.NewClient(&baoapi.Config{
+		Address:    "http://bao.invalid",
+		HttpClient: &http.Client{Transport: store},
+	})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -81,21 +94,24 @@ func TestRetriedMCPConnectionCreateKeepsCredentials(t *testing.T) {
 
 	create := func(token string) int {
 		body, err := json.Marshal(gatewayapi.CreateMCPConnectionRequest{
-			Name:        "tracker",
-			Endpoint:    gatewayapi.MCPConnectionEndpoint{Url: "https://mcp.example.com/mcp"},
-			Auth:        gatewayapi.MCPConnectionAuth{Bearer: &gatewayapi.MCPConnectionBearerAuth{}},
-			Credentials: gatewayapi.MCPConnectionCredentials{Bearer: &gatewayapi.MCPConnectionBearerCredentials{Token: token}},
+			Name:     "tracker",
+			Endpoint: gatewayapi.MCPConnectionEndpoint{Url: "https://mcp.example.com/mcp"},
+			Auth:     gatewayapi.MCPConnectionAuth{Bearer: &gatewayapi.MCPConnectionBearerAuth{}},
+			Credentials: gatewayapi.MCPConnectionCredentials{
+				Bearer: &gatewayapi.MCPConnectionBearerCredentials{Token: token},
+			},
 		})
 		if err != nil {
 			t.Fatal(err)
 		}
 		response := httptest.NewRecorder()
 		request := httptest.NewRequest(http.MethodPost, "/api/mcp-connection", bytes.NewReader(body))
-		sandboxTestAuth(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			scope, _ := authorization.OperationCreateMCPConnection.BearerScope()
 			ctx := context.WithValue(r.Context(), gatewayapi.GatewayBearerScopes, []string{scope}) //nolint:staticcheck
 			svc.CreateMCPConnection(w, r.WithContext(ctx), gatewayapi.CreateMCPConnectionParams{})
-		})).ServeHTTP(response, request)
+		})
+		sandboxTestAuth(handler).ServeHTTP(response, request)
 		return response.Code
 	}
 

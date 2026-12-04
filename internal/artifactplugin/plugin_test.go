@@ -188,7 +188,13 @@ func TestSaveNeverFollowsALink(t *testing.T) {
 				OutputArtifact: out,
 			})
 			if err == nil || len(f.asked) != 0 {
-				t.Fatalf("%s (%s): err = %v after %d requests, want a refusal", name, out.GetPlugin().GetConfiguration(), err, len(f.asked))
+				t.Fatalf(
+					"%s (%s): err = %v after %d requests, want a refusal",
+					name,
+					out.GetPlugin().GetConfiguration(),
+					err,
+					len(f.asked),
+				)
 			}
 		}
 	}
@@ -201,7 +207,8 @@ func TestSaveArchivesADirectoryWithoutFollowingLinks(t *testing.T) {
 	if err := os.MkdirAll(filepath.Join(tree, "sub"), 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(tree, "sub", "a.txt"), []byte("alpha"), 0o644); err != nil {
+	err := os.WriteFile(filepath.Join(tree, "sub", "a.txt"), []byte("alpha"), 0o644)
+	if err != nil {
 		t.Fatal(err)
 	}
 	links := map[string]string{
@@ -216,7 +223,7 @@ func TestSaveArchivesADirectoryWithoutFollowingLinks(t *testing.T) {
 	}
 	f := &fakes{}
 	p := newPlugin(t, f)
-	_, err := p.Save(t.Context(), &artifact.SaveArtifactRequest{
+	_, err = p.Save(t.Context(), &artifact.SaveArtifactRequest{
 		Path:           tree,
 		OutputArtifact: ref("out", "directory"),
 	})

@@ -181,7 +181,12 @@ type GuardrailPolicyList struct {
 }
 
 func init() {
-	SchemeBuilder.Register(&GuardrailConnection{}, &GuardrailConnectionList{}, &GuardrailPolicy{}, &GuardrailPolicyList{})
+	SchemeBuilder.Register(
+		&GuardrailConnection{},
+		&GuardrailConnectionList{},
+		&GuardrailPolicy{},
+		&GuardrailPolicyList{},
+	)
 }
 
 // CredentialPath identifies the active OpenBao key, including legacy connections.

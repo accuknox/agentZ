@@ -662,12 +662,7 @@ func (s *Service) drainCleanupJobs(ctx context.Context) {
 					},
 				)
 				if failErr != nil {
-					slog.ErrorContext(
-						ctx,
-						"fail cleanup job",
-						slog.String("job_id", job.ID),
-						slog.Any("err", failErr),
-					)
+					slog.ErrorContext(ctx, "fail cleanup job", slog.String("job_id", job.ID), slog.Any("err", failErr))
 					continue
 				}
 				if updated == 0 {
@@ -766,9 +761,7 @@ func (s *Service) processCleanupJob(ctx context.Context, job gatewaydb.CleanupJo
 			err = s.agentz.AgentzV1alpha1().WorkflowSchedules(workspace.Namespace).Delete(
 				ctx,
 				schedules.Items[i].Name,
-				metav1.DeleteOptions{
-					PropagationPolicy: new(metav1.DeletePropagationBackground),
-				},
+				metav1.DeleteOptions{PropagationPolicy: new(metav1.DeletePropagationBackground)},
 			)
 			if err != nil && !apierrors.IsNotFound(err) {
 				return fmt.Errorf(
@@ -780,10 +773,7 @@ func (s *Service) processCleanupJob(ctx context.Context, job gatewaydb.CleanupJo
 			}
 		}
 
-		runs, err := s.agentz.AgentzV1alpha1().WorkflowRuns(workspace.Namespace).List(
-			ctx,
-			metav1.ListOptions{},
-		)
+		runs, err := s.agentz.AgentzV1alpha1().WorkflowRuns(workspace.Namespace).List(ctx, metav1.ListOptions{})
 		if err != nil {
 			return fmt.Errorf("list Agent %q WorkflowRuns: %w", agent.AgentName, err)
 		}
@@ -794,26 +784,17 @@ func (s *Service) processCleanupJob(ctx context.Context, job gatewaydb.CleanupJo
 			err = s.agentz.AgentzV1alpha1().WorkflowRuns(workspace.Namespace).Delete(
 				ctx,
 				runs.Items[i].Name,
-				metav1.DeleteOptions{
-					PropagationPolicy: new(metav1.DeletePropagationBackground),
-				},
+				metav1.DeleteOptions{PropagationPolicy: new(metav1.DeletePropagationBackground)},
 			)
 			if err != nil && !apierrors.IsNotFound(err) {
-				return fmt.Errorf(
-					"delete Agent %q WorkflowRun %q: %w",
-					agent.AgentName,
-					runs.Items[i].Name,
-					err,
-				)
+				return fmt.Errorf("delete Agent %q WorkflowRun %q: %w", agent.AgentName, runs.Items[i].Name, err)
 			}
 		}
 
 		err = s.resolver.client.AgentzV1alpha1().Agents(workspace.Namespace).Delete(
 			ctx,
 			agent.AgentName,
-			metav1.DeleteOptions{
-				PropagationPolicy: new(metav1.DeletePropagationForeground),
-			},
+			metav1.DeleteOptions{PropagationPolicy: new(metav1.DeletePropagationForeground)},
 		)
 		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("delete Agent %q: %w", agent.AgentName, err)
@@ -840,20 +821,13 @@ func (s *Service) processCleanupJob(ctx context.Context, job gatewaydb.CleanupJo
 			}
 		}
 
-		runs, err = s.agentz.AgentzV1alpha1().WorkflowRuns(workspace.Namespace).List(
-			ctx,
-			metav1.ListOptions{},
-		)
+		runs, err = s.agentz.AgentzV1alpha1().WorkflowRuns(workspace.Namespace).List(ctx, metav1.ListOptions{})
 		if err != nil {
 			return fmt.Errorf("confirm Agent %q WorkflowRun cleanup: %w", agent.AgentName, err)
 		}
 		for i := range runs.Items {
 			if runs.Items[i].Spec.AgentName == agent.AgentName {
-				return fmt.Errorf(
-					"agent %q WorkflowRun %q cleanup is pending",
-					agent.AgentName,
-					runs.Items[i].Name,
-				)
+				return fmt.Errorf("agent %q WorkflowRun %q cleanup is pending", agent.AgentName, runs.Items[i].Name)
 			}
 		}
 
@@ -905,10 +879,11 @@ func (s *Service) processWorkspaceCleanup(ctx context.Context, job gatewaydb.Cle
 	if err != nil {
 		return fmt.Errorf("get Workspace %q for cleanup: %w", payload.WorkspaceID, err)
 	}
-	err = s.queries.GatewayRevokeWorkspaceCopilotStudioIntegrations(ctx, gatewaydb.GatewayRevokeWorkspaceCopilotStudioIntegrationsParams{
+	revoke := gatewaydb.GatewayRevokeWorkspaceCopilotStudioIntegrationsParams{
 		WorkspaceID:    workspace.ID,
 		OrganizationID: job.OrganizationID,
-	})
+	}
+	err = s.queries.GatewayRevokeWorkspaceCopilotStudioIntegrations(ctx, revoke)
 	if err != nil {
 		return fmt.Errorf("revoke Workspace %q integrations: %w", workspace.ID, err)
 	}
@@ -920,11 +895,7 @@ func (s *Service) processWorkspaceCleanup(ctx context.Context, job gatewaydb.Cle
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete Workspace %q: %w", workspace.Namespace, err)
 	}
-	_, err = s.agentz.AgentzV1alpha1().Workspaces().Get(
-		ctx,
-		workspace.Namespace,
-		metav1.GetOptions{},
-	)
+	_, err = s.agentz.AgentzV1alpha1().Workspaces().Get(ctx, workspace.Namespace, metav1.GetOptions{})
 	if err == nil {
 		return fmt.Errorf("workspace %q cleanup is pending", workspace.Namespace)
 	}
@@ -992,7 +963,14 @@ func (s *Service) routes() http.Handler {
 			r.Post("/messages", s.handleDelegatedRequest)
 			r.Post("/messages/count_tokens", s.handleDelegatedRequest)
 			r.Post("/traces", s.handleDelegatedRequest)
-			paths := []string{"/models", "/catalog", "/chat/completions", "/responses", "/messages", "/messages/count_tokens"}
+			paths := []string{
+				"/models",
+				"/catalog",
+				"/chat/completions",
+				"/responses",
+				"/messages",
+				"/messages/count_tokens",
+			}
 			for _, path := range paths {
 				r.Options(path, func(w http.ResponseWriter, _ *http.Request) {
 					w.WriteHeader(http.StatusNoContent)
@@ -1002,7 +980,13 @@ func (s *Service) routes() http.Handler {
 				s.delegationError(w, r, http.StatusNotFound, "not_found", "This inference endpoint is unavailable.")
 			})
 			r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
-				s.delegationError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "Use the supported HTTP method for this endpoint.")
+				s.delegationError(
+					w,
+					r,
+					http.StatusMethodNotAllowed,
+					"method_not_allowed",
+					"Use the supported HTTP method for this endpoint.",
+				)
 			})
 		})
 		r.With(s.delegationCORS).HandleFunc("/api/mcp", s.handleDelegatedRequest)

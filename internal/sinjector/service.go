@@ -204,9 +204,7 @@ func Serve(ctx context.Context, cfg Config) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.InfoContext(
-			ctx,
-			"starting secret injection proxy",
+		slog.InfoContext(ctx, "starting secret injection proxy",
 			slog.String("addr", cfg.Addr),
 			slog.String("agent_name", cfg.AgentName),
 		)
@@ -292,52 +290,32 @@ func (r *resolver) resolve(ctx context.Context, name string) (resolvedSecret, er
 		r.writeStatusForKey(ctx, name, acceptedSecretStatus())
 		return resolvedSecret{}, fmt.Errorf("openbao secret %q not found", name)
 	}
-	typ, err := secretstore.RecordType(rawSecret.Data)
-	if err != nil {
+	invalid := func(err error) (resolvedSecret, error) {
 		r.writeStatusForKey(ctx, name, degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error()))
 		return resolvedSecret{}, fmt.Errorf("%w: %s", errBadSecret, name)
+	}
+	typ, err := secretstore.RecordType(rawSecret.Data)
+	if err != nil {
+		return invalid(err)
 	}
 	switch typ {
 	case agentzv1alpha1.SecretTypeStatic:
 		record, err := secretstore.DecodeRecord[secretstore.StaticRecord](rawSecret.Data)
 		if err != nil {
-			r.writeStatusForKey(
-				ctx,
-				name,
-				degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error()),
-			)
-			return resolvedSecret{}, fmt.Errorf("%w: %s", errBadSecret, name)
+			return invalid(err)
 		}
 		hosts, err := ParseSecretHosts(record.Hosts)
 		if err != nil {
-			r.writeStatusForKey(
-				ctx,
-				name,
-				degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error()),
-			)
-			return resolvedSecret{}, fmt.Errorf("%w: %s", errBadSecret, name)
+			return invalid(err)
 		}
 		if err := validateSecretValue(record.Value); err != nil {
-			r.writeStatusForKey(
-				ctx,
-				name,
-				degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, err.Error()),
-			)
-			return resolvedSecret{}, fmt.Errorf("%w: %s", errBadSecret, name)
+			return invalid(err)
 		}
 		return resolvedSecret{value: record.Value, hosts: hosts}, nil
 	case agentzv1alpha1.SecretTypeOAuth:
 		return r.resolveOAuth(ctx, name, rawSecret.Data)
 	default:
-		r.writeStatusForKey(
-			ctx,
-			name,
-			degradedSecretStatus(
-				agentzv1alpha1.SecretReasonReconcileFailed,
-				fmt.Sprintf("unsupported secret type %q", typ),
-			),
-		)
-		return resolvedSecret{}, fmt.Errorf("%w: %s", errBadSecret, name)
+		return invalid(fmt.Errorf("unsupported secret type %q", typ))
 	}
 }
 
@@ -370,10 +348,7 @@ func (r *resolver) resolveOAuth(ctx context.Context, key string, raw map[string]
 	expiry := refreshed.Token.Expiry.UTC()
 	refreshTime := time.Now().UTC()
 	r.writeStatusForKey(ctx, key, readySecretStatus(&expiry, &refreshTime))
-	return resolvedSecret{
-		value: refreshed.Token.AccessToken,
-		hosts: hosts,
-	}, nil
+	return resolvedSecret{value: refreshed.Token.AccessToken, hosts: hosts}, nil
 }
 
 func (r *resolver) refreshOAuth(ctx context.Context, key string, record secretstore.OAuthRecord) (secretstore.OAuthRecord, error) {
@@ -382,16 +357,12 @@ func (r *resolver) refreshOAuth(ctx context.Context, key string, record secretst
 		return record, nil
 	}
 
-	token, scopes, err := oauth.Refresh(
-		ctx,
-		r.http,
-		oauth.AuthConfig{
-			TokenEndpoint: record.Config.TokenEndpoint,
-			Resource:      record.Config.Resource,
-			Scopes:        record.Config.Scopes,
-		},
-		record.Record,
-	)
+	auth := oauth.AuthConfig{
+		TokenEndpoint: record.Config.TokenEndpoint,
+		Resource:      record.Config.Resource,
+		Scopes:        record.Config.Scopes,
+	}
+	token, scopes, err := oauth.Refresh(ctx, r.http, auth, record.Record)
 	if err != nil {
 		return secretstore.OAuthRecord{}, err
 	}

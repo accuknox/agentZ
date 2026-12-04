@@ -42,13 +42,17 @@ func ValidateTimeZone(name string) error {
 // ValidateInputs loads one workflow definition and validates runtime inputs.
 func ValidateInputs(ctx context.Context, c *gatewayapi.ClientWithResponses, tknPath, ns string, gk schema.GroupKind, name, agtName, wfName string, raw []byte, path *field.Path) error {
 	if c == nil {
-		fields := field.ErrorList{field.InternalError(path, fmt.Errorf("workflow validation client is not configured"))}
+		fields := field.ErrorList{
+			field.InternalError(path, fmt.Errorf("workflow validation client is not configured")),
+		}
 		return apierrors.NewInvalid(gk, name, fields)
 	}
 
 	resp, err := c.GetWorkflowWithResponse(ctx, agtName, wfName, gwreq.RequestEditor(tknPath, ns))
 	if err != nil {
-		fields := field.ErrorList{field.InternalError(path, fmt.Errorf("get workflow definition: %w", err))}
+		fields := field.ErrorList{
+			field.InternalError(path, fmt.Errorf("get workflow definition: %w", err)),
+		}
 		return apierrors.NewInvalid(gk, name, fields)
 	}
 
@@ -79,7 +83,9 @@ func ValidateInputs(ctx context.Context, c *gatewayapi.ClientWithResponses, tknP
 func ValidateWorkflowInputs(definition *gatewayapi.Workflow, gk schema.GroupKind, name string, raw []byte, path *field.Path) error {
 	issues, err := ValidateValues(raw, definition.Inputs, definition.ArbitraryJson, path.String())
 	if err != nil {
-		fields := field.ErrorList{field.InternalError(path, fmt.Errorf("validate workflow inputs: %w", err))}
+		fields := field.ErrorList{
+			field.InternalError(path, fmt.Errorf("validate workflow inputs: %w", err)),
+		}
 		return apierrors.NewInvalid(gk, name, fields)
 	}
 	if len(issues) == 0 {

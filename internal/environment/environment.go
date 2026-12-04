@@ -144,7 +144,8 @@ func New(ctx context.Context, c client.Client, reader client.Reader, cfg Config)
 		repo:    repo,
 		targets: []networkpolicy.Target{registry, cache},
 	}
-	if match := ecrRegistry.FindStringSubmatch(repo.RegistryStr()); match != nil && cfg.AuthSecret == "" {
+	match := ecrRegistry.FindStringSubmatch(repo.RegistryStr())
+	if match != nil && cfg.AuthSecret == "" {
 		region, domain := match[1], match[2]
 		e.targets = append(e.targets,
 			networkpolicy.Target{Host: "sts." + region + "." + domain, Port: 443},
@@ -162,7 +163,8 @@ func New(ctx context.Context, c client.Client, reader client.Reader, cfg Config)
 // Ensure returns the environment for packages, which must be the sorted
 // admitted package list, and starts any builds it still needs.
 func (e *Environments) Ensure(ctx context.Context, packages []string) (Environment, error) {
-	sum := sha256.Sum256([]byte(strings.Join(append([]string{e.config.BuilderImage}, packages...), "\n")))
+	inputs := append([]string{e.config.BuilderImage}, packages...)
+	sum := sha256.Sum256([]byte(strings.Join(inputs, "\n")))
 	hash := hex.EncodeToString(sum[:16])
 	return e.resolve(ctx, hash, func(name, arch string) *batchv1.Job {
 		return e.buildJob(name, hash, arch, packages)
@@ -311,7 +313,8 @@ func (e *Environments) ensureBuild(ctx context.Context, jobName, arch string, bu
 		if err := e.ensureBuilderAccess(ctx); err != nil {
 			return "", err
 		}
-		if err := e.client.Create(ctx, build(jobName, arch)); err != nil && !apierrors.IsAlreadyExists(err) {
+		err := e.client.Create(ctx, build(jobName, arch))
+		if err != nil && !apierrors.IsAlreadyExists(err) {
 			return "", fmt.Errorf("create build Job %s: %w", jobName, err)
 		}
 		return "", nil
@@ -325,7 +328,8 @@ func (e *Environments) ensureBuild(ctx context.Context, jobName, arch string, bu
 		}
 		switch condition.Type {
 		case batchv1.JobComplete:
-			return fmt.Sprintf("build Job %s succeeded but %s is not in the registry", jobName, e.repo.Tag(jobName)), nil
+			image := e.repo.Tag(jobName)
+			return fmt.Sprintf("build Job %s succeeded but %s is not in the registry", jobName, image), nil
 		case batchv1.JobFailed:
 			pods := &corev1.PodList{}
 			err := e.client.List(
@@ -342,7 +346,8 @@ func (e *Environments) ensureBuild(ctx context.Context, jobName, arch string, bu
 					if status.State.Terminated == nil {
 						continue
 					}
-					if message := strings.TrimSpace(status.State.Terminated.Message); message != "" {
+					message := strings.TrimSpace(status.State.Terminated.Message)
+					if message != "" {
 						return message, nil
 					}
 				}
@@ -384,7 +389,11 @@ func (e *Environments) ensureBuilderAccess(ctx context.Context) error {
 	}
 	_, err = ctrlutil.CreateOrPatch(ctx, e.client, registries, func() error {
 		registries.Data = map[string]string{
-			registriesFile: fmt.Sprintf("[[registry]]\nlocation = %q\ninsecure = %t\n", e.repo.RegistryStr(), e.config.Insecure),
+			registriesFile: fmt.Sprintf(
+				"[[registry]]\nlocation = %q\ninsecure = %t\n",
+				e.repo.RegistryStr(),
+				e.config.Insecure,
+			),
 		}
 		return nil
 	})
@@ -416,8 +425,15 @@ func (e *Environments) buildJob(name, hash, arch string, packages []string) *bat
 		},
 	}}
 	if e.config.AuthSecret != "" {
-		env = append(env, corev1.EnvVar{Name: "REGISTRY_AUTH_FILE", Value: authFileDir + "/" + corev1.DockerConfigJsonKey})
-		mounts = append(mounts, corev1.VolumeMount{Name: "registry-auth", MountPath: authFileDir, ReadOnly: true})
+		env = append(env, corev1.EnvVar{
+			Name:  "REGISTRY_AUTH_FILE",
+			Value: authFileDir + "/" + corev1.DockerConfigJsonKey,
+		})
+		mounts = append(mounts, corev1.VolumeMount{
+			Name:      "registry-auth",
+			MountPath: authFileDir,
+			ReadOnly:  true,
+		})
 		volumes = append(volumes, corev1.Volume{
 			Name: "registry-auth",
 			VolumeSource: corev1.VolumeSource{
@@ -443,13 +459,11 @@ func (e *Environments) buildJob(name, hash, arch string, packages []string) *bat
 						SeccompProfile: &corev1.SeccompProfile{Type: corev1.SeccompProfileTypeRuntimeDefault},
 					},
 					Containers: []corev1.Container{{
-						Name:  "build",
-						Image: e.config.BuilderImage,
-						Env:   env,
-						SecurityContext: &corev1.SecurityContext{
-							AllowPrivilegeEscalation: new(false),
-						},
-						VolumeMounts: mounts,
+						Name:            "build",
+						Image:           e.config.BuilderImage,
+						Env:             env,
+						SecurityContext: &corev1.SecurityContext{AllowPrivilegeEscalation: new(false)},
+						VolumeMounts:    mounts,
 					}},
 					Volumes: volumes,
 				},
@@ -487,7 +501,8 @@ func (e *Environments) admitBuilds(ctx context.Context) error {
 	slices.SortFunc(queued, func(a, b *batchv1.Job) int {
 		return cmp.Or(a.CreationTimestamp.Compare(b.CreationTimestamp.Time), strings.Compare(a.Name, b.Name))
 	})
-	for _, job := range queued[:min(len(queued), max(maxActiveBuilds-active, 0))] {
+	slots := max(maxActiveBuilds-active, 0)
+	for _, job := range queued[:min(len(queued), slots)] {
 		patch := client.MergeFrom(job.DeepCopy())
 		job.Spec.Suspend = new(false)
 		if err := e.client.Patch(ctx, job, patch); err != nil {
@@ -539,7 +554,8 @@ func (e *Environments) sweep(ctx context.Context) error {
 
 	young := map[string]bool{}
 	jobs := &batchv1.JobList{}
-	if err := e.client.List(ctx, jobs, client.InNamespace(e.config.Namespace), client.HasLabels{HashLabel}); err != nil {
+	err := e.client.List(ctx, jobs, client.InNamespace(e.config.Namespace), client.HasLabels{HashLabel})
+	if err != nil {
 		return fmt.Errorf("list build Jobs: %w", err)
 	}
 	for _, job := range jobs.Items {
@@ -602,7 +618,9 @@ func (e *Environments) sweep(ctx context.Context) error {
 				return fmt.Errorf("get %s: %w", tag, err)
 			}
 			digests[tag] = descriptor.Digest
-			keep = keep || tag == "env-"+hash && running[e.repo.Digest(descriptor.Digest.String()).String()]
+			if !keep && tag == "env-"+hash {
+				keep = running[e.repo.Digest(descriptor.Digest.String()).String()]
+			}
 		}
 		if !keep {
 			continue

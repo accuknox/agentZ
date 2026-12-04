@@ -26,6 +26,6 @@ import (
 func RegisterWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewWebhookManagedBy(mgr, &agentzv1alpha1.Sandbox{}).
 		WithValidator(NewValidator(mgr.GetAPIReader())).
-		WithDefaulter(NewDefaulter()).
+		WithDefaulter(&Defaulter{}).
 		Complete()
 }

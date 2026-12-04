@@ -29,41 +29,31 @@ var workflowRunScheduleCmd = &cli.Command{
 			Name:     "namespace",
 			Usage:    "Namespace for the WorkflowSchedule and WorkflowRun",
 			Required: true,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:   cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:     "schedule-name",
 			Usage:    "Owning WorkflowSchedule name",
 			Required: true,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:   cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:     "agent-name",
 			Usage:    "Target agent name",
 			Required: true,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:   cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:     "workflow-name",
 			Usage:    "Target workflow name",
 			Required: true,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:   cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
-			Name:  "inputs-json",
-			Usage: "JSON value copied into the WorkflowRun spec",
-			Value: "null",
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Name:   "inputs-json",
+			Usage:  "JSON value copied into the WorkflowRun spec",
+			Value:  "null",
+			Config: cli.StringConfig{TrimSpace: true},
 		},
 		&cli.IntFlag{
 			Name:     "timeout-seconds",

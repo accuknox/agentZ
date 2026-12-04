@@ -192,7 +192,8 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	general := envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding
 	var skills []gatewayapi.OpencodePermissionRule
 	if !general {
-		for _, name := range []string{"workflow-creator", "workflow-scheduler", "workflow-results", "dashboard-creator"} {
+		creators := []string{"workflow-creator", "workflow-scheduler", "workflow-results", "dashboard-creator"}
+		for _, name := range creators {
 			skills = append(skills, deny("skill", name))
 		}
 	}
@@ -240,9 +241,11 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 			"general": agent,
 			"plan":    plan,
 		},
-		Permissions: []gatewayapi.OpencodePermissionRule{{Action: "*", Resource: "*", Effect: gatewayapi.Allow}},
-		Model:       envCfg.Model,
-		SmallModel:  envCfg.SmallModel,
+		Permissions: []gatewayapi.OpencodePermissionRule{
+			{Action: "*", Resource: "*", Effect: gatewayapi.Allow},
+		},
+		Model:      envCfg.Model,
+		SmallModel: envCfg.SmallModel,
 		// Later skill sources win. OpenCode loads the bundled /etc/opencode/skills
 		// and writable ~/.agents/skills itself, before these attached immutable skills.
 		Skills:           []string{opencodeImmutableSkillsPath},
@@ -466,13 +469,10 @@ func skillsJobHash(store skill.Config, skills []skill.ManifestSkill) (string, er
 
 func renderOpencodeInstructions(agt *agentzv1alpha1.Agent, workspaceType agentzv1alpha1.WorkspaceType) ([]opencodeInstructionFile, error) {
 	var philosophy strings.Builder
-	err := philosophyTemplate.Execute(
-		&philosophy,
-		philosophyData{
-			AgentName: agt.Name,
-			Coding:    workspaceType == agentzv1alpha1.WorkspaceTypeCoding,
-		},
-	)
+	err := philosophyTemplate.Execute(&philosophy, philosophyData{
+		AgentName: agt.Name,
+		Coding:    workspaceType == agentzv1alpha1.WorkspaceTypeCoding,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("render agent philosophy: %w", err)
 	}

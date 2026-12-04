@@ -230,7 +230,8 @@ func (installed *installation) copilot(ctx context.Context, command *cli.Command
 	management := false
 	if !desktop && len(args) > 0 {
 		switch args[0] {
-		case "login", "mcp", "help", "config", "completion", "version", "update", "sessions", "memories", "plugin", "skill", "instruction", "lsp", "sandbox", "--help", "-h", "--version":
+		case "login", "mcp", "help", "config", "completion", "version", "update", "sessions", "memories",
+			"plugin", "skill", "instruction", "lsp", "sandbox", "--help", "-h", "--version":
 			management = true
 		}
 	}
@@ -446,6 +447,7 @@ func (installed *installation) copilotModels(ctx context.Context) (copilotRegist
 			}
 			registry.Providers = append(registry.Providers, connection)
 		}
+		vision := slices.Contains(model.ModelInfo.Modalities.Input, gatewayapi.InferenceModelModalityImage)
 		registry.Models = append(registry.Models, copilotModel{
 			ID:                     model.Id,
 			Provider:               provider,
@@ -461,17 +463,14 @@ func (installed *installation) copilotModels(ctx context.Context) (copilotRegist
 					Context: model.ModelInfo.Limits.Context,
 					Output:  model.ModelInfo.Limits.Output,
 				},
-				Supports: copilotSupport{
-					Vision:    slices.Contains(model.ModelInfo.Modalities.Input, gatewayapi.InferenceModelModalityImage),
-					ToolCalls: true,
-					Streaming: true,
-				},
+				Supports: copilotSupport{Vision: vision, ToolCalls: true, Streaming: true},
 			},
 		})
 	}
 	if len(registry.Models) == 0 {
 		return copilotRegistry{}, fmt.Errorf(
-			"no approved model supports Copilot tool calls. Run agentz login %s and select a compatible model", installed.Provider,
+			"no approved model supports Copilot tool calls. Run agentz login %s and select a compatible model",
+			installed.Provider,
 		)
 	}
 	return registry, nil

@@ -154,18 +154,27 @@ func addFiles(tmpl *wfv1.Template, step Step, prefix, audience string) {
 		tmpl.Inputs.Artifacts = append(tmpl.Inputs.Artifacts, in)
 	}
 	parameter := func(name, path string) wfv1.Parameter {
-		return wfv1.Parameter{Name: name, ValueFrom: &wfv1.ValueFrom{Path: path, Default: wfv1.AnyStringPtr("")}}
+		return wfv1.Parameter{
+			Name:      name,
+			ValueFrom: &wfv1.ValueFrom{Path: path, Default: wfv1.AnyStringPtr("")},
+		}
 	}
 	outputs := step.Outputs
 	tmpl.Outputs.Parameters = []wfv1.Parameter{parameter(resultParam, agentzv1alpha1.StepResultFile)}
 	if step.Kind == agentzv1alpha1.StepKindSubagent {
-		transcript := gatewayapi.StepOutput{Name: agentzv1alpha1.StepTranscriptOutput, Type: gatewayapi.StepOutputTypeFile}
+		transcript := gatewayapi.StepOutput{
+			Name: agentzv1alpha1.StepTranscriptOutput,
+			Type: gatewayapi.StepOutputTypeFile,
+		}
 		outputs = slices.Concat(outputs, []gatewayapi.StepOutput{transcript})
 		tmpl.Outputs.Parameters = append(tmpl.Outputs.Parameters, parameter(tokensParam, agentzv1alpha1.StepTokensFile))
 	}
 	for _, output := range outputs {
 		file := File{Key: prefix + "/outputs/" + output.Name, Type: output.Type}
-		tmpl.Outputs.Artifacts = append(tmpl.Outputs.Artifacts, artifact(output.Name, agentzv1alpha1.StepOutputsDir, file))
+		tmpl.Outputs.Artifacts = append(
+			tmpl.Outputs.Artifacts,
+			artifact(output.Name, agentzv1alpha1.StepOutputsDir, file),
+		)
 	}
 	tmpl.ArchiveLocation = &wfv1.ArtifactLocation{
 		ArchiveLogs: new(true),
@@ -207,14 +216,22 @@ func tokenPatch(audience string, inputs bool) string {
 		Path:              path.Base(TokenPath),
 	}
 	source := corev1.VolumeSource{
-		Projected: &corev1.ProjectedVolumeSource{Sources: []corev1.VolumeProjection{{ServiceAccountToken: token}}},
+		Projected: &corev1.ProjectedVolumeSource{
+			Sources: []corev1.VolumeProjection{{ServiceAccountToken: token}},
+		},
 	}
 	patch := corev1.PodSpec{
-		Volumes:    []corev1.Volume{{Name: volume, VolumeSource: source}},
-		Containers: []corev1.Container{{Name: "artifact-plugin-" + agentzv1alpha1.StepArtifactPlugin, VolumeMounts: mounts}},
+		Volumes: []corev1.Volume{{Name: volume, VolumeSource: source}},
+		Containers: []corev1.Container{{
+			Name:         "artifact-plugin-" + agentzv1alpha1.StepArtifactPlugin,
+			VolumeMounts: mounts,
+		}},
 	}
 	if inputs {
-		patch.InitContainers = []corev1.Container{{Name: "init-artifact-" + agentzv1alpha1.StepArtifactPlugin, VolumeMounts: mounts}}
+		patch.InitContainers = []corev1.Container{{
+			Name:         "init-artifact-" + agentzv1alpha1.StepArtifactPlugin,
+			VolumeMounts: mounts,
+		}}
 	}
 	raw, err := json.Marshal(patch)
 	if err != nil {

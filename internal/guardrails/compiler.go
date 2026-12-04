@@ -91,7 +91,8 @@ func validatePolicy(spec api.GuardrailPolicySpec) error {
 		if check.ID == "" || check.Name == "" || ids[check.ID] {
 			return errors.New("check IDs must be nonempty and unique, and every check needs a name")
 		}
-		metadata := check.ID + check.Name + check.SafeExplanation + check.GuardrailID + check.GuardrailVersion + check.Template
+		metadata := check.ID + check.Name + check.SafeExplanation + check.GuardrailID +
+			check.GuardrailVersion + check.Template
 		if strings.ContainsRune(metadata, 0) {
 			return errors.New("check metadata cannot contain a null character")
 		}
@@ -160,7 +161,10 @@ func validatePolicy(spec api.GuardrailPolicySpec) error {
 				}
 				width, bounded := boundedPatternWidth(parsed)
 				if !bounded || width > 256 {
-					return fmt.Errorf("check %q requires whole-output regex context, so use a bounded pattern without anchors or use audit mode", check.ID)
+					return fmt.Errorf(
+						"check %q requires whole-output regex context, so use a bounded pattern without anchors or use audit mode",
+						check.ID,
+					)
 				}
 			}
 		}
@@ -241,7 +245,8 @@ func resolve(ctx context.Context, reader client.Reader, namespace, orgNamespace 
 		if !policy.DeletionTimestamp.IsZero() {
 			return nil, fmt.Errorf("guardrail policy %q is terminating", ref.Name)
 		}
-		if err := bundle.appendPolicy(ctx, reader, policy.Namespace, policy, mandatory); err != nil {
+		err = bundle.appendPolicy(ctx, reader, policy.Namespace, policy, mandatory)
+		if err != nil {
 			return nil, err
 		}
 	}
@@ -359,7 +364,8 @@ func (b *Bundle) compile(namespace string) error {
 			case "ModelArmor":
 				context.Guard = "googleModelArmor"
 				parts := strings.Split(check.Template, "/")
-				if len(parts) != 6 || parts[0] != "projects" || parts[2] != "locations" || parts[4] != "templates" {
+				valid := len(parts) == 6 && parts[0] == "projects" && parts[2] == "locations" && parts[4] == "templates"
+				if !valid {
 					return errors.New("template must use projects/{project}/locations/{location}/templates/{template} for Model Armor")
 				}
 				gcp := &agw.GcpAuth{}
@@ -410,10 +416,7 @@ func (b *Bundle) compile(namespace string) error {
 		if err != nil {
 			return err
 		}
-		customResponse := &agw.CustomResponse{
-			StatusCode: 422,
-			Message:    new(string(body)),
-		}
+		customResponse := &agw.CustomResponse{StatusCode: 422, Message: new(string(body))}
 		request.CustomResponse = customResponse
 		response.CustomResponse = customResponse
 		if check.Phase == "input" {

@@ -174,15 +174,8 @@ func (c Config) S3(ctx context.Context) (*s3.Client, error) {
 	if err := c.Validate(); err != nil {
 		return nil, err
 	}
-	cfg, err := config.LoadDefaultConfig(
-		ctx,
-		config.WithRegion(c.Region),
-		config.WithCredentialsProvider(credentials.NewStaticCredentialsProvider(
-			c.AccessKeyID,
-			c.SecretAccessKey,
-			"",
-		)),
-	)
+	creds := credentials.NewStaticCredentialsProvider(c.AccessKeyID, c.SecretAccessKey, "")
+	cfg, err := config.LoadDefaultConfig(ctx, config.WithRegion(c.Region), config.WithCredentialsProvider(creds))
 	if err != nil {
 		return nil, fmt.Errorf("load s3 config: %w", err)
 	}
@@ -235,14 +228,11 @@ func (c *Client) DeleteVersion(ctx context.Context, namespace, name string, vers
 func (c *Client) Versions(ctx context.Context, namespace, name string) ([]int64, error) {
 	prefix := immutableSkillPrefix(namespace, name)
 	versions := []int64{}
-	paginator := s3.NewListObjectsV2Paginator(
-		c.s3,
-		&s3.ListObjectsV2Input{
-			Bucket:    aws.String(c.bucket),
-			Delimiter: aws.String("/"),
-			Prefix:    aws.String(prefix),
-		},
-	)
+	paginator := s3.NewListObjectsV2Paginator(c.s3, &s3.ListObjectsV2Input{
+		Bucket:    aws.String(c.bucket),
+		Delimiter: aws.String("/"),
+		Prefix:    aws.String(prefix),
+	})
 	for paginator.HasMorePages() {
 		page, err := paginator.NextPage(ctx)
 		if err != nil {
@@ -272,13 +262,8 @@ func (c *Client) Versions(ctx context.Context, namespace, name string) ([]int64,
 func (c *Client) VersionSummary(ctx context.Context, namespace, name string, version int64) (Summary, error) {
 	prefix := VersionPrefix(namespace, name, version)
 	var summary Summary
-	paginator := s3.NewListObjectsV2Paginator(
-		c.s3,
-		&s3.ListObjectsV2Input{
-			Bucket: aws.String(c.bucket),
-			Prefix: aws.String(prefix),
-		},
-	)
+	input := &s3.ListObjectsV2Input{Bucket: aws.String(c.bucket), Prefix: aws.String(prefix)}
+	paginator := s3.NewListObjectsV2Paginator(c.s3, input)
 	for paginator.HasMorePages() {
 		page, err := paginator.NextPage(ctx)
 		if err != nil {
@@ -306,21 +291,18 @@ func (c *Client) VersionSummary(ctx context.Context, namespace, name string, ver
 // UploadVersion conditionally creates one complete immutable skill version.
 func (c *Client) UploadVersion(ctx context.Context, namespace string, tree Tree, version int64) error {
 	files := slices.Clone(tree.Files)
-	slices.SortFunc(
-		files,
-		func(a, b File) int {
-			if a.Path == b.Path {
-				return 0
-			}
-			if a.Path == skillFileName {
-				return -1
-			}
-			if b.Path == skillFileName {
-				return 1
-			}
-			return strings.Compare(a.Path, b.Path)
-		},
-	)
+	slices.SortFunc(files, func(a, b File) int {
+		if a.Path == b.Path {
+			return 0
+		}
+		if a.Path == skillFileName {
+			return -1
+		}
+		if b.Path == skillFileName {
+			return 1
+		}
+		return strings.Compare(a.Path, b.Path)
+	})
 	prefix := VersionPrefix(namespace, tree.Name, version)
 	uploaded := make([]s3types.ObjectIdentifier, 0, len(files))
 	for _, file := range files {
@@ -355,26 +337,14 @@ func (c *Client) UploadVersion(ctx context.Context, namespace string, tree Tree,
 // WriteVersionsZIP streams immutable skill versions into a portable ZIP.
 func (c *Client) WriteVersionsZIP(ctx context.Context, w io.Writer, selections []VersionSelection) error {
 	selections = slices.Clone(selections)
-	slices.SortFunc(
-		selections,
-		func(a, b VersionSelection) int {
-			return strings.Compare(a.Name, b.Name)
-		},
-	)
+	slices.SortFunc(selections, func(a, b VersionSelection) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	zw := zip.NewWriter(w)
 	for _, selection := range selections {
-		prefix := VersionPrefix(
-			selection.Namespace,
-			selection.Name,
-			selection.Version,
-		)
-		paginator := s3.NewListObjectsV2Paginator(
-			c.s3,
-			&s3.ListObjectsV2Input{
-				Bucket: aws.String(c.bucket),
-				Prefix: aws.String(prefix),
-			},
-		)
+		prefix := VersionPrefix(selection.Namespace, selection.Name, selection.Version)
+		input := &s3.ListObjectsV2Input{Bucket: aws.String(c.bucket), Prefix: aws.String(prefix)}
+		paginator := s3.NewListObjectsV2Paginator(c.s3, input)
 		for paginator.HasMorePages() {
 			page, err := paginator.NextPage(ctx)
 			if err != nil {
@@ -388,20 +358,11 @@ func (c *Client) WriteVersionsZIP(ctx context.Context, w io.Writer, selections [
 				if !ok || !fs.ValidPath(rel) {
 					return errors.Join(errors.New("immutable skill object key is unsafe"), zw.Close())
 				}
-				object, err := c.s3.GetObject(
-					ctx,
-					&s3.GetObjectInput{
-						Bucket: aws.String(c.bucket),
-						Key:    item.Key,
-					},
-				)
+				object, err := c.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(c.bucket), Key: item.Key})
 				if err != nil {
 					return errors.Join(fmt.Errorf("get immutable skill export object: %w", err), zw.Close())
 				}
-				h := &zip.FileHeader{
-					Name:   path.Join(selection.Name, rel),
-					Method: zip.Deflate,
-				}
+				h := &zip.FileHeader{Name: path.Join(selection.Name, rel), Method: zip.Deflate}
 				dst, err := zw.CreateHeader(h)
 				if err != nil {
 					return errors.Join(
@@ -426,13 +387,8 @@ func (c *Client) WriteVersionsZIP(ctx context.Context, w io.Writer, selections [
 
 func (c *Client) deletePrefix(ctx context.Context, bucket, prefix string) error {
 	var keys []s3types.ObjectIdentifier
-	paginator := s3.NewListObjectsV2Paginator(
-		c.s3,
-		&s3.ListObjectsV2Input{
-			Bucket: aws.String(bucket),
-			Prefix: aws.String(prefix),
-		},
-	)
+	input := &s3.ListObjectsV2Input{Bucket: aws.String(bucket), Prefix: aws.String(prefix)}
+	paginator := s3.NewListObjectsV2Paginator(c.s3, input)
 	for paginator.HasMorePages() {
 		page, err := paginator.NextPage(ctx)
 		if err != nil {
@@ -469,16 +425,14 @@ func (c *Client) DownloadManifest(ctx context.Context, manifestPath, targetDir s
 	if err := json.NewDecoder(file).Decode(&manifest); err != nil {
 		return fmt.Errorf("decode immutable skill manifest: %w", err)
 	}
-	invalidNamespace := manifest.Namespace == "" || len(manifest.Namespace) > 63 || !namespaceNameRE.MatchString(manifest.Namespace)
+	invalidNamespace := manifest.Namespace == "" || len(manifest.Namespace) > 63 ||
+		!namespaceNameRE.MatchString(manifest.Namespace)
 	if invalidNamespace {
 		return errors.New("immutable skill manifest namespace is invalid")
 	}
-	slices.SortFunc(
-		manifest.Skills,
-		func(a, b ManifestSkill) int {
-			return strings.Compare(a.Name, b.Name)
-		},
-	)
+	slices.SortFunc(manifest.Skills, func(a, b ManifestSkill) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 
 	targetDir, err = filepath.Abs(targetDir)
 	if err != nil {
@@ -513,11 +467,7 @@ func (c *Client) DownloadManifest(ctx context.Context, manifestPath, targetDir s
 		if len(namespace) > 63 || !namespaceNameRE.MatchString(namespace) {
 			return errors.New("immutable skill namespace is invalid")
 		}
-		storagePath := (Config{Bucket: c.bucket}).StoragePath(
-			namespace,
-			item.Name,
-			item.Version,
-		)
+		storagePath := (Config{Bucket: c.bucket}).StoragePath(namespace, item.Name, item.Version)
 		if item.StoragePath != storagePath {
 			return errors.New("immutable skill storage path does not match its identity")
 		}
@@ -547,13 +497,8 @@ func (c *Client) downloadSkill(ctx context.Context, prefix, targetDir string) er
 	var fileCount int
 	var totalBytes int64
 	var hasSkillFile bool
-	paginator := s3.NewListObjectsV2Paginator(
-		c.s3,
-		&s3.ListObjectsV2Input{
-			Bucket: aws.String(c.bucket),
-			Prefix: aws.String(prefix),
-		},
-	)
+	input := &s3.ListObjectsV2Input{Bucket: aws.String(c.bucket), Prefix: aws.String(prefix)}
+	paginator := s3.NewListObjectsV2Paginator(c.s3, input)
 	for paginator.HasMorePages() {
 		page, err := paginator.NextPage(ctx)
 		if err != nil {
@@ -611,16 +556,10 @@ func readSecretFile(dir, name string) (string, error) {
 }
 
 func (c *Client) deleteKeys(ctx context.Context, bucket string, keys []s3types.ObjectIdentifier) error {
-	result, err := c.s3.DeleteObjects(
-		ctx,
-		&s3.DeleteObjectsInput{
-			Bucket: aws.String(bucket),
-			Delete: &s3types.Delete{
-				Objects: keys,
-				Quiet:   aws.Bool(true),
-			},
-		},
-	)
+	result, err := c.s3.DeleteObjects(ctx, &s3.DeleteObjectsInput{
+		Bucket: aws.String(bucket),
+		Delete: &s3types.Delete{Objects: keys, Quiet: aws.Bool(true)},
+	})
 	if err != nil {
 		return fmt.Errorf("delete s3 objects: %w", err)
 	}
@@ -634,23 +573,14 @@ func (c *Client) downloadObject(ctx context.Context, root *os.Root, key, rel str
 	if err := root.MkdirAll(path.Dir(rel), 0o755); err != nil {
 		return 0, fmt.Errorf("create immutable skill directory: %w", err)
 	}
-	object, err := c.s3.GetObject(
-		ctx,
-		&s3.GetObjectInput{
-			Bucket: aws.String(c.bucket),
-			Key:    aws.String(key),
-		},
-	)
+	object, err := c.s3.GetObject(ctx, &s3.GetObjectInput{Bucket: aws.String(c.bucket), Key: aws.String(key)})
 	if err != nil {
 		return 0, fmt.Errorf("get s3 object: %w", err)
 	}
 
 	file, err := root.Create(rel)
 	if err != nil {
-		return 0, errors.Join(
-			fmt.Errorf("open immutable skill file: %w", err),
-			object.Body.Close(),
-		)
+		return 0, errors.Join(fmt.Errorf("open immutable skill file: %w", err), object.Body.Close())
 	}
 	n, copyErr := io.Copy(file, io.LimitReader(object.Body, limit+1))
 	err = errors.Join(copyErr, file.Close(), object.Body.Close())
@@ -679,10 +609,7 @@ func replaceDirectory(staging, target string) error {
 		if !hadTarget {
 			return fmt.Errorf("activate immutable skills: %w", err)
 		}
-		return errors.Join(
-			fmt.Errorf("activate immutable skills: %w", err),
-			os.Rename(backup, target),
-		)
+		return errors.Join(fmt.Errorf("activate immutable skills: %w", err), os.Rename(backup, target))
 	}
 	if !hadTarget {
 		return nil

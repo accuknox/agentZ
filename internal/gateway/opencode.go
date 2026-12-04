@@ -88,20 +88,12 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	if route == nil {
 		if methodAllowed {
 			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusMethodNotAllowed,
-				"method_not_allowed",
-				"method is not allowed for this route",
-				nil,
+				http.StatusMethodNotAllowed, "method_not_allowed", "method is not allowed for this route", nil,
 			))
 			return
 		}
 
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"route not found",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "route not found", nil))
 		return
 	}
 	endpoint := strings.TrimPrefix(route.Path, opencodePrefix+"/{agentName}")
@@ -136,10 +128,8 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	case http.MethodPost, http.MethodPatch, http.MethodPut, http.MethodDelete:
 		if r.ContentLength > opencodeProxyBodyLimitBytes {
 			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusRequestEntityTooLarge,
-				"request_too_large",
-				"request body exceeds the maximum allowed size",
-				nil,
+				http.StatusRequestEntityTooLarge, "request_too_large",
+				"request body exceeds the maximum allowed size", nil,
 			))
 			return
 		}
@@ -182,10 +172,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		directory, err := url.PathUnescape(r.Header.Get("X-Opencode-Directory"))
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_directory",
-				"Invalid checkout directory",
-				err,
+				http.StatusBadRequest, "invalid_directory", "Invalid checkout directory", err,
 			))
 			return
 		}
@@ -237,9 +224,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 			defer releaseLocks()
 		}
 		r = r.WithContext(ctx)
-		release, err := s.lockChatInputs(
-			r.Context(), access.workspaceID, agentName, sessionID, "",
-		)
+		release, err := s.lockChatInputs(r.Context(), access.workspaceID, agentName, sessionID, "")
 		if err != nil {
 			apiutil.WriteError(w, r, mapGatewayStoreError("submit input", err))
 			return
@@ -286,14 +271,11 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		case !input:
 			defer release()
 		default:
-			stopping, err := s.queries.GatewayChatInputsStopping(
-				r.Context(),
-				gatewaydb.GatewayChatInputsStoppingParams{
-					WorkspaceID: access.workspaceID,
-					AgentName:   agentName,
-					SessionID:   sessionID,
-				},
-			)
+			stopping, err := s.queries.GatewayChatInputsStopping(r.Context(), gatewaydb.GatewayChatInputsStoppingParams{
+				WorkspaceID: access.workspaceID,
+				AgentName:   agentName,
+				SessionID:   sessionID,
+			})
 			if err != nil || stopping {
 				release()
 				if err != nil {
@@ -301,10 +283,8 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 					return
 				}
 				apiutil.WriteError(w, r, apiutil.NewError(
-					http.StatusConflict,
-					"session_stopping",
-					"The session is stopping. Retry Stop before sending another input",
-					nil,
+					http.StatusConflict, "session_stopping",
+					"The session is stopping. Retry Stop before sending another input", nil,
 				))
 				return
 			}
@@ -331,20 +311,12 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 
 	target, err := s.openCodeTarget(r.Context(), access.namespace, agentName)
 	if errors.Is(err, errAgentNotFound) {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"agent not found",
-			err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", err))
 		return
 	}
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusServiceUnavailable,
-			"agent_unavailable",
-			"The agent is starting. Retry shortly",
-			err,
+			http.StatusServiceUnavailable, "agent_unavailable", "The agent is starting. Retry shortly", err,
 		))
 		return
 	}
@@ -356,22 +328,12 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 
 	path, rawPath, err := openCodeUpstreamPath(r.URL, agentName)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"route not found",
-			err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "route not found", err))
 		return
 	}
 
 	if err := attributeOpenCodePrompt(r, route, auth); err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"bad_request",
-			"invalid OpenCode prompt",
-			err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "bad_request", "invalid OpenCode prompt", err))
 		return
 	}
 	proxy := &httputil.ReverseProxy{
@@ -398,17 +360,13 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 			preq.SetXForwarded()
 			preq.Out.Header.Set("X-Request-ID", requestID(preq.In))
 		},
-		ModifyResponse: s.openCodeModifyResponse(
-			r.Context(), route, target, auth, access.workspaceID, agentName,
-		),
-		FlushInterval: -1,
+		ModifyResponse: s.openCodeModifyResponse(r.Context(), route, target, auth, access.workspaceID, agentName),
+		FlushInterval:  -1,
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
 			if _, ok := errors.AsType[*http.MaxBytesError](proxyErr); ok {
 				apiutil.WriteError(rw, req, apiutil.NewError(
-					http.StatusRequestEntityTooLarge,
-					"request_too_large",
-					"request body exceeds the maximum allowed size",
-					proxyErr,
+					http.StatusRequestEntityTooLarge, "request_too_large",
+					"request body exceeds the maximum allowed size", proxyErr,
 				))
 				return
 			}
@@ -419,10 +377,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 			}
 
 			apiutil.WriteError(rw, req, apiutil.NewError(
-				http.StatusBadGateway,
-				"proxy_error",
-				"request failed",
-				proxyErr,
+				http.StatusBadGateway, "proxy_error", "request failed", proxyErr,
 			))
 		},
 	}
@@ -460,10 +415,7 @@ func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, t
 	resp, err := client.Do(req)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadGateway,
-			"event_failed",
-			"Could not connect to agent events",
-			err,
+			http.StatusBadGateway, "event_failed", "Could not connect to agent events", err,
 		))
 		return
 	}
@@ -534,8 +486,7 @@ func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, t
 			err = s.refreshOpenCodeStatus(r.Context(), &upstream, access.workspaceID, agentName)
 		}
 		if err != nil {
-			slog.ErrorContext(r.Context(), "persist agent event",
-				"agent", agentName, "session", sessionID, "error", err)
+			slog.ErrorContext(r.Context(), "persist agent event", "agent", agentName, "session", sessionID, "error", err)
 			return
 		}
 		var message sse.Message
@@ -623,14 +574,12 @@ func (s *Service) syncOpenCodeStatuses(ctx context.Context, active map[string]ga
 	if directory.Valid {
 		auth, _ := requestAuthState(ctx)
 		for sessionID := range active {
-			row, err := s.queries.GatewayResolveCodingSession(
-				ctx, gatewaydb.GatewayResolveCodingSessionParams{
-					WorkspaceID: workspaceID,
-					AgentName:   agentName,
-					OwnerID:     auth.userID,
-					SessionID:   sessionID,
-				},
-			)
+			row, err := s.queries.GatewayResolveCodingSession(ctx, gatewaydb.GatewayResolveCodingSessionParams{
+				WorkspaceID: workspaceID,
+				AgentName:   agentName,
+				OwnerID:     auth.userID,
+				SessionID:   sessionID,
+			})
 			if err != nil && !errors.Is(err, pgx.ErrNoRows) {
 				return err
 			}
@@ -639,16 +588,13 @@ func (s *Service) syncOpenCodeStatuses(ctx context.Context, active map[string]ga
 			}
 		}
 	}
-	err := s.queries.GatewaySyncAgentChatSessionStatuses(
-		ctx,
-		gatewaydb.GatewaySyncAgentChatSessionStatusesParams{
-			CodingDirectory: directory,
-			WorkspaceID:     workspaceID,
-			AgentName:       agentName,
-			RetrySessionIds: []string{},
-			BusySessionIds:  slices.Collect(maps.Keys(active)),
-		},
-	)
+	err := s.queries.GatewaySyncAgentChatSessionStatuses(ctx, gatewaydb.GatewaySyncAgentChatSessionStatusesParams{
+		CodingDirectory: directory,
+		WorkspaceID:     workspaceID,
+		AgentName:       agentName,
+		RetrySessionIds: []string{},
+		BusySessionIds:  slices.Collect(maps.Keys(active)),
+	})
 	if err != nil {
 		return fmt.Errorf("sync chat session statuses: %w", err)
 	}
@@ -834,7 +780,9 @@ func (s *Service) openCodeModifyResponse(ctx context.Context, route *opencodeRou
 			if result.JSON200 == nil {
 				return errors.New("invalid active sessions response")
 			}
-			err = s.syncOpenCodeStatuses(ctx, result.JSON200.Data, workspaceID, agentName, codingDirectory(ctx, &target))
+			err = s.syncOpenCodeStatuses(
+				ctx, result.JSON200.Data, workspaceID, agentName, codingDirectory(ctx, &target),
+			)
 			if err != nil {
 				return err
 			}
@@ -858,9 +806,7 @@ func (s *Service) openCodeModifyResponse(ctx context.Context, route *opencodeRou
 				"Could not save the workspace record for session %s. Read this session to retry persistence before creating another.",
 				sessionID,
 			)
-			return apiutil.NewError(
-				http.StatusBadGateway, "session_persistence_failed", message, err,
-			)
+			return apiutil.NewError(http.StatusBadGateway, "session_persistence_failed", message, err)
 		}
 		if err := s.recordOpenCodePrompt(ctx, route, auth, workspaceID, agentName); err != nil {
 			return err
@@ -885,15 +831,13 @@ func (s *Service) recordOpenCodePrompt(ctx context.Context, route *opencodeRoute
 	if route.Method != http.MethodPost || auth.actorType == requestActorSystem || !openCodeInput(route.ID) {
 		return nil
 	}
-	err := s.queries.GatewayTouchChatSessionParticipant(
-		ctx, gatewaydb.GatewayTouchChatSessionParticipantParams{
-			WorkspaceID: workspaceID,
-			AgentName:   agentName,
-			SessionID:   route.Params["sessionID"],
-			UserID:      auth.userID,
-			MessagedAt:  pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true},
-		},
-	)
+	err := s.queries.GatewayTouchChatSessionParticipant(ctx, gatewaydb.GatewayTouchChatSessionParticipantParams{
+		WorkspaceID: workspaceID,
+		AgentName:   agentName,
+		SessionID:   route.Params["sessionID"],
+		UserID:      auth.userID,
+		MessagedAt:  pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true},
+	})
 	if err != nil {
 		return fmt.Errorf("record chat session participant: %w", err)
 	}
@@ -992,26 +936,20 @@ func (s *Service) storeOpenCodeSession(ctx context.Context, workspaceID, agentNa
 			}
 		}
 	}
-	err = q.GatewayUpsertChatSession(
-		ctx,
-		gatewaydb.GatewayUpsertChatSessionParams{
-			WorkspaceID:     workspaceID,
-			AgentName:       agentName,
-			SessionID:       session.Id,
-			ParentSessionID: parentID,
-			Title:           title,
-			Kind:            kind,
-			Status:          gatewaydb.ChatSessionStatusIdle,
-			SourceCreatedAt: pgtype.Timestamptz{
-				Time:  created,
-				Valid: true,
-			},
-			SourceUpdatedAt: pgtype.Timestamptz{
-				Time:  time.UnixMilli(int64(session.Time.Updated)),
-				Valid: true,
-			},
+	err = q.GatewayUpsertChatSession(ctx, gatewaydb.GatewayUpsertChatSessionParams{
+		WorkspaceID:     workspaceID,
+		AgentName:       agentName,
+		SessionID:       session.Id,
+		ParentSessionID: parentID,
+		Title:           title,
+		Kind:            kind,
+		Status:          gatewaydb.ChatSessionStatusIdle,
+		SourceCreatedAt: pgtype.Timestamptz{Time: created, Valid: true},
+		SourceUpdatedAt: pgtype.Timestamptz{
+			Time:  time.UnixMilli(int64(session.Time.Updated)),
+			Valid: true,
 		},
-	)
+	})
 	if err != nil {
 		return fmt.Errorf("store OpenCode session: %w", err)
 	}
@@ -1123,7 +1061,10 @@ func (s *Service) openCodeTarget(ctx context.Context, namespace, agentName strin
 	password := cached.password
 	if !ok || cached.agent != agent.UID {
 		var secret corev1.Secret
-		key := types.NamespacedName{Namespace: agent.Namespace, Name: agent.Name + agentzv1alpha1.OpenCodeSecretSuffix}
+		key := types.NamespacedName{
+			Namespace: agent.Namespace,
+			Name:      agent.Name + agentzv1alpha1.OpenCodeSecretSuffix,
+		}
 		if err := s.k8sClient.Get(ctx, key, &secret); err != nil {
 			return nil, fmt.Errorf("get OpenCode credential: %w", err)
 		}
@@ -1183,6 +1124,7 @@ type openCodeTransport struct {
 	s    *Service
 }
 
+// RoundTrip forwards req and forgets the password when the server rejects it.
 func (t openCodeTransport) RoundTrip(req *http.Request) (*http.Response, error) {
 	resp, err := t.next.RoundTrip(req)
 	if err == nil {
@@ -1195,13 +1137,16 @@ func (t openCodeTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 // routes, which mirror the native ones under the agent prefix.
 func (s *Service) openCodeClient(target *url.URL, agentName string, httpClient *http.Client) (*gatewayapi.ClientWithResponses, error) {
 	client := *httpClient
-	client.Transport = openCodeTransport{next: cmp.Or[http.RoundTripper](client.Transport, http.DefaultTransport), s: s}
-	return gatewayapi.NewClientWithResponses(target.String(),
-		gatewayapi.WithHTTPClient(&client),
-		gatewayapi.WithRequestEditorFn(func(_ context.Context, req *http.Request) error {
-			req.URL.Path = strings.TrimPrefix(req.URL.Path, opencodePrefix+"/"+agentName)
-			return nil
-		}),
+	client.Transport = openCodeTransport{
+		next: cmp.Or[http.RoundTripper](client.Transport, http.DefaultTransport),
+		s:    s,
+	}
+	stripPrefix := func(_ context.Context, req *http.Request) error {
+		req.URL.Path = strings.TrimPrefix(req.URL.Path, opencodePrefix+"/"+agentName)
+		return nil
+	}
+	return gatewayapi.NewClientWithResponses(
+		target.String(), gatewayapi.WithHTTPClient(&client), gatewayapi.WithRequestEditorFn(stripPrefix),
 	)
 }
 

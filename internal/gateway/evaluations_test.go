@@ -33,7 +33,13 @@ type evaluationScoreCase struct {
 func TestCopilotStudioWithoutOptionalPolicies(t *testing.T) {
 	service := sandboxTestService(t, nil)
 	assignment := agentzv1alpha1.GuardrailAssignment{}
-	result, err := service.evaluateCopilotStudio(t.Context(), testWorkspaceNS, assignment, gatewayapi.CopilotStudioEvaluationRequest{}, nil)
+	result, err := service.evaluateCopilotStudio(
+		t.Context(),
+		testWorkspaceNS,
+		assignment,
+		gatewayapi.CopilotStudioEvaluationRequest{},
+		nil,
+	)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -52,7 +58,13 @@ func TestCopilotStudioWithoutOptionalPolicies(t *testing.T) {
 	if err := service.k8sClient.Update(t.Context(), tenant); err != nil {
 		t.Fatal(err)
 	}
-	_, err = service.evaluateCopilotStudio(t.Context(), testWorkspaceNS, assignment, gatewayapi.CopilotStudioEvaluationRequest{}, nil)
+	_, err = service.evaluateCopilotStudio(
+		t.Context(),
+		testWorkspaceNS,
+		assignment,
+		gatewayapi.CopilotStudioEvaluationRequest{},
+		nil,
+	)
 	if err == nil {
 		t.Fatal("empty optional policies must not bypass a missing organization baseline")
 	}
@@ -460,7 +472,12 @@ func TestEvaluationTranscriptFollowsSubagents(t *testing.T) {
 				t.Fatalf("transcript sessions = %v", sessions)
 			}
 			if *execution.ToolCalls != 3 || *execution.DurationSeconds != 4 || *execution.Tokens != 25 {
-				t.Fatalf("metrics = %d calls, %vs, %v tokens", *execution.ToolCalls, *execution.DurationSeconds, *execution.Tokens)
+				t.Fatalf(
+					"metrics = %d calls, %vs, %v tokens",
+					*execution.ToolCalls,
+					*execution.DurationSeconds,
+					*execution.Tokens,
+				)
 			}
 		})
 	}

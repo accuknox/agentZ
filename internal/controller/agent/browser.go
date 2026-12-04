@@ -70,7 +70,10 @@ func (r *Reconciler) addBrowser(agt *agentzv1alpha1.Agent, pod *corev1.PodSpec) 
 				DefaultMode: new(int32(0o440)),
 				Items: []corev1.KeyToPath{
 					{Key: browserAgentTokenKey, Path: browserAgentTokenKey},
-					{Key: agentzv1alpha1.BrowserGatewayTokenKey, Path: agentzv1alpha1.BrowserGatewayTokenKey},
+					{
+						Key:  agentzv1alpha1.BrowserGatewayTokenKey,
+						Path: agentzv1alpha1.BrowserGatewayTokenKey,
+					},
 				},
 			}},
 		},

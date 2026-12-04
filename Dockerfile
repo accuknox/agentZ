@@ -19,7 +19,8 @@ COPY . .
 # For example, make docker-build on an Apple Silicon Mac sets the docker BUILDPLATFORM arg to linux/arm64.
 # On an Intel Mac it is linux/amd64. Leaving GOARCH empty keeps the container and its binary on the same
 # platform.
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -a -o agentz ./cmd/agentz
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o agentz ./cmd/agentz
 
 # The gateway uses native Git for authenticated repository operations.
 FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2

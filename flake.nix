@@ -2,7 +2,6 @@
   description = "Zero-trust agentic AI platform. Secure by design.";
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-    nixpkgs-opencode.url = "github:NixOS/nixpkgs/cc7b3085faa8afd50cde4251e4dba9fa86c0cedd";
     nixpkgs-oapi-codegen.url = "github:NixOS/nixpkgs/e7a3ca8092b61ff85b6a45bf863ea2b2d6a661b3";
     flake-utils.url = "github:numtide/flake-utils";
     nix2container = {
@@ -10,7 +9,7 @@
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
-  outputs = { nixpkgs, nixpkgs-opencode, nixpkgs-oapi-codegen, flake-utils, nix2container, ... }:
+  outputs = { nixpkgs, nixpkgs-oapi-codegen, flake-utils, nix2container, ... }:
     flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" ]
       (system:
         let
@@ -25,14 +24,42 @@
           otel = pkgs.callPackage ./opencode/plugin-otel/default.nix { };
           agentgateway = pkgs.callPackage ./hack/agentgateway/default.nix { };
           # OpenCode ships breaking changes in minor releases, so pin the exact version.
-          opencode = nixpkgs-opencode.legacyPackages.${system}.opencode.overrideAttrs (finalAttrs: old: {
-            version = "2.4.3";
-            src = old.src.override {
-              tag = "v${finalAttrs.version}";
-              hash = "sha256-pNxwS2rlG+P3513tUl2XojZBLzbMfaO3gr/EkgYZgfA=";
-            };
-            node_modules = old.node_modules.overrideAttrs { outputHash = "sha256-9xt5sfN+IaNltITuhitVM2ffRZZgFcwDLlxTu1H7bWY="; };
-          });
+          opencode = pkgs.stdenvNoCC.mkDerivation (finalAttrs:
+            let
+              release = {
+                x86_64-linux = {
+                  arch = "x64-baseline";
+                  hash = "sha256-G/UJ6AVbAGk78U0WI/10cSp8bBB1ZeKs84BElE51Ndc=";
+                };
+                aarch64-linux = {
+                  arch = "arm64";
+                  hash = "sha256-bHOQo5GRewwkGhUwsu+0CsclXZosSd02P1x9yBeK2us=";
+                };
+              }.${system};
+            in
+            {
+              pname = "opencode";
+              version = "2.4.3";
+              src = pkgs.fetchurl {
+                url = "https://github.com/anomalyco/opencode/releases/download/v${finalAttrs.version}/opencode-linux-${release.arch}.tar.gz";
+                inherit (release) hash;
+              };
+              nativeBuildInputs = [ pkgs.autoPatchelfHook pkgs.makeBinaryWrapper ];
+              dontBuild = true;
+              dontStrip = true;
+              sourceRoot = ".";
+              installPhase = ''
+                runHook preInstall
+                install -Dm755 opencode "$out/bin/opencode"
+                runHook postInstall
+              '';
+              postFixup = ''
+                wrapProgram "$out/bin/opencode" \
+                  --set OPENCODE_DISABLE_AUTOUPDATE true \
+                  --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.ripgrep ]} \
+                  --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib pkgs.wayland ]}
+              '';
+            });
           cli = pkgs.buildGo127Module {
             pname = "agentz";
             version = "0.1.0";
@@ -212,7 +239,7 @@
               defaultPackages = words defaultPackages;
             }
           '';
-          buildEnvironment = pkgs.writeShellApplication {
+          builderRuntime = pkgs.writeShellApplication {
             name = "build-environment";
             runtimeInputs = [
               pkgs.amazon-ecr-credential-helper
@@ -220,6 +247,7 @@
               pkgs.gnugrep
               pkgs.gnused
               pkgs.nix
+              n2c.nix2container-bin
               n2c.skopeo-nix2container
             ];
             runtimeEnv.environment = environmentNix;
@@ -253,7 +281,7 @@
             };
             opencodePluginOtel = otel;
             opencodeConfigDir = cfg;
-            inherit opencodeAgentRuntime;
+            inherit opencodeAgentRuntime builderRuntime;
             # Agents mount an environment image at /nix, so the base image holds
             # no store paths. It holds only the agentz identity and links into the runtime.
             agentImage = pkgs.dockerTools.buildLayeredImage {
@@ -287,9 +315,7 @@
               name = "public.ecr.aws/k9v9d5v2/agentz/builder";
               tag = "latest";
               contents = [
-                buildEnvironment
-                # Not in the binary cache, so environment builds must find it here.
-                n2c.nix2container-bin
+                builderRuntime
                 pkgs.bashInteractive
                 pkgs.coreutils
                 pkgs.dockerTools.fakeNss
@@ -308,7 +334,7 @@
               includeNixDB = true;
               extraCommands = "mkdir -p root var && mkdir -m 1777 tmp var/tmp";
               config = {
-                Entrypoint = [ "${buildEnvironment}/bin/build-environment" ];
+                Entrypoint = [ "${builderRuntime}/bin/build-environment" ];
                 Env = [
                   "HOME=/root"
                   "USER=root"

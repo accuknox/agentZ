@@ -43,12 +43,12 @@ var StepCmd = &cli.Command{
 	},
 }
 
-// runStep runs argv in its own process group and stops the group once argv
-// has run for timeout or ctx ends: SIGTERM, then SIGKILL after grace. A
+// runStep runs argv in its own process group. Once argv has run for timeout
+// or ctx ends, it sends the group SIGTERM, then SIGKILL after grace. A
 // command stopped for its timeout exits with StepTimedOutExitCode, or 137 if
-// it had to be killed, whatever its own status, so a step never succeeds
-// past its timeout. Otherwise the command's status is returned as a shell
-// reports it.
+// it had to be killed, whatever its own status. This way a step never
+// succeeds past its timeout. Otherwise runStep returns the command's status
+// as a shell reports it.
 func runStep(ctx context.Context, timeout, grace time.Duration, argv []string) (int, error) {
 	cmd := exec.Command(argv[0], argv[1:]...)
 	cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr

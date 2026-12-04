@@ -128,7 +128,7 @@ export function QuestionDock({
       replied.current = true
       queryClient.removeQueries({ queryKey: draftKey, exact: true })
     } catch {
-      // The mutation reports the error; keep the selected answers for retry.
+      // The mutation reports the error. Keep the selected answers for retry.
     }
   }
   const reject = async () => {

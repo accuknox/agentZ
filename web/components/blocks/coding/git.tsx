@@ -290,7 +290,7 @@ export function GitChanges({
       await queryClient.cancelQueries({ queryKey: mutationKey })
       queryClient.setQueriesData({ queryKey: mutationKey }, result)
     } else await status.refetch()
-    // Replace pre-mutation diffs; otherwise join the status-triggered refresh.
+    // Replace pre-mutation diffs. Otherwise, join the status-triggered refresh.
     await Promise.all([
       queryClient.invalidateQueries(
         { queryKey: queries.review.queryKey.slice(0, 4) },
@@ -326,12 +326,12 @@ export function GitChanges({
     },
     onError: (error) => {
       const stale =
-        error.message === "checkout changed since review; refresh before staging" ||
-        error.message === "file changed since review; refresh before staging" ||
-        error.message === "checkout changed; refresh before retrying"
+        error.message === "checkout changed since review. Refresh before staging" ||
+        error.message === "file changed since review. Refresh before staging" ||
+        error.message === "checkout changed. Refresh before retrying"
       toast.error(
         stale
-          ? "Files changed since your last review. Refreshing; review them before trying again."
+          ? "Files changed since your last review. Refreshing now. Review them before trying again."
           : error.message
       )
     },
@@ -475,7 +475,7 @@ export function GitChanges({
   }, [pool, items, expanded])
 
   const stagingDisabled = mutation.isPending || busy || !data || status.isError
-  // Whole-file operations use the checkout revision; hunks also need a current diff.
+  // Whole-file operations use the checkout revision. Hunks also need a current diff.
   const hunkStagingDisabled =
     stagingDisabled ||
     review.isPending ||

@@ -192,8 +192,8 @@ type WorkflowRunStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
-	// Environment is the environment every step of the run uses: the one its
-	// Sandbox wanted when the run was created. The run starts once Image is set.
+	// Environment is the environment every step of the run uses. It is the one
+	// its Sandbox wanted when the run was created. The run starts once Image is set.
 	// +optional
 	Environment SandboxEnvironment `json:"environment,omitzero"`
 
@@ -230,9 +230,9 @@ type WorkflowRunStatus struct {
 	// +optional
 	Deliveries []StepDelivery `json:"deliveries,omitempty"`
 
-	// Resumes holds the OpenCode message ids of the messages that asked the
-	// agent to continue after it stopped without reporting the run's outcome,
-	// oldest first. Resending under one cannot duplicate it.
+	// Resumes holds the OpenCode message ids, oldest first, of the messages that
+	// asked the agent to continue. Each was sent after the agent stopped without
+	// reporting the run's outcome. Resending under one cannot duplicate it.
 	// +listType=atomic
 	// +kubebuilder:validation:MaxItems=3
 	// +optional
@@ -309,9 +309,9 @@ func (s *WorkflowRunStatus) SetCondition(cond metav1.Condition) {
 	apimeta.SetStatusCondition(&s.Conditions, cond)
 }
 
-// Fail ends an active run, as Canceled for reason Canceled. A started
-// session stays marked for abort until the controller confirms it, so the
-// cancellation survives restarts.
+// Fail ends an active run. Reason Canceled ends it as Canceled, reason Unacked
+// as Unacked, and any other reason as Failed. A started session stays marked for
+// abort until the controller confirms it, so the cancellation survives restarts.
 func (s *WorkflowRunStatus) Fail(generation int64, reason, message string, now metav1.Time) {
 	if s.Phase.Terminal() || s.CompletedAt != nil {
 		return
@@ -338,7 +338,7 @@ func (s *WorkflowRunStatus) Fail(generation int64, reason, message string, now m
 }
 
 // Finish records the terminal conditions and closes nodes left running. A
-// canceled or failed run cut them short; any other end left them unreported.
+// canceled or failed run cut them short. Any other end left them unreported.
 func (s *WorkflowRunStatus) Finish(generation int64, reason, message string, completedAt *metav1.Time) {
 	s.ObservedGeneration = generation
 	if s.CompletedAt == nil {

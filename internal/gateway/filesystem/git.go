@@ -545,13 +545,13 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 		return result, err
 	}
 	if req.Git.ExpectedHead != nil && *req.Git.ExpectedHead != result.Head {
-		return result, errors.New("checkout changed; refresh before retrying")
+		return result, errors.New("checkout changed. Refresh before retrying")
 	}
 	comparison := gatewayapi.CodingGitUnstaged
 	if req.Git.Comparison != nil {
 		comparison = *req.Git.Comparison
 	}
-	// Git owns patch bodies. Reads parse only file headers; full hunk parsing is
+	// Git owns patch bodies. Reads parse only file headers. Full hunk parsing is
 	// reserved for mutations so reviewing large files does not build a second AST.
 	readPatches := func() ([]gatewayapi.CodingGitPatch, error) {
 		args := []string{
@@ -748,7 +748,7 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 		return result, nil
 	case gatewayapi.CodingGitStashCreate:
 		if req.Git.Revision == nil || *req.Git.Revision != result.Revision {
-			return result, errors.New("checkout changed; review before stashing")
+			return result, errors.New("checkout changed. Review before stashing")
 		}
 		if result.Tree == nil {
 			return result, errors.New("resolve conflicts before stashing")
@@ -779,7 +779,7 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 			func(stash gatewayapi.CodingGitStash) bool { return stash.Oid == *req.Git.Stash },
 		)
 		if index < 0 {
-			return result, errors.New("stash changed; refresh before retrying")
+			return result, errors.New("stash changed. Refresh before retrying")
 		}
 		selected := stashes[index]
 		if req.Git.Operation != gatewayapi.CodingGitStashDrop {
@@ -798,7 +798,7 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 				return result, err
 			}
 			if !slices.Equal(stashes, current) {
-				return result, errors.New("stash list changed; saved entry was kept, refresh before removing it")
+				return result, errors.New("stash list changed. The saved entry was kept, so refresh before removing it")
 			}
 			if _, err := run(directory, "", "stash", "drop", selected.Reference); err != nil {
 				return result, err
@@ -813,7 +813,7 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 		return result, nil
 	case gatewayapi.CodingGitPrepareCommit:
 		if req.Git.Revision == nil || *req.Git.Revision != result.Revision {
-			return result, errors.New("checkout changed; refresh before committing")
+			return result, errors.New("checkout changed. Refresh before committing")
 		}
 		if result.Head == "" || result.Tree == nil {
 			return result, errors.New("resolve conflicts and create an initial commit first")
@@ -837,7 +837,7 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 		}
 		if req.Git.Hunk == nil {
 			if req.Git.Revision != nil && *req.Git.Revision != result.Revision {
-				return result, errors.New("checkout changed since review; refresh before staging")
+				return result, errors.New("checkout changed since review. Refresh before staging")
 			}
 			args := []string{"--literal-pathspecs", "add", "--"}
 			if req.Git.Operation == gatewayapi.CodingGitUnstage {
@@ -866,7 +866,7 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 			return result, err
 		}
 		if len(patches) != 1 || patches[0].Revision != *req.Git.Revision {
-			return result, errors.New("file changed since review; refresh before staging")
+			return result, errors.New("file changed since review. Refresh before staging")
 		}
 		if !patches[0].CanStageHunks {
 			return result, errors.New("this change must be staged as a whole file")
@@ -898,7 +898,7 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 			args = append(args, "--reverse")
 		}
 		// Git applies the exact reviewed patch under its index lock. Failure leaves
-		// the index unchanged; never use --reject or stage regenerated contents.
+		// the index unchanged. Never use --reject or stage regenerated contents.
 		if _, err := run(directory, "", append(args, "--", patch.Name())...); err != nil {
 			return result, err
 		}
@@ -935,14 +935,14 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 			break
 		}
 		if result.Branch != *req.Git.Ref {
-			return result, errors.New("branch changed; refresh before committing")
+			return result, errors.New("branch changed. Refresh before committing")
 		}
 		staged, err := run(directory, "", "write-tree")
 		if err != nil {
 			return result, err
 		}
 		if strings.TrimSpace(staged) != *req.Git.ExpectedTree {
-			return result, errors.New("staged changes changed; review the diff again")
+			return result, errors.New("staged changes changed. Review the diff again")
 		}
 		commit, err := run(directory, "", "rev-parse", "--verify", "refs/agentz/incoming/"+*req.Git.Ref+"^{commit}")
 		if err != nil {
@@ -980,7 +980,7 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 			return result, errors.New("invalid branch")
 		}
 		if result.Branch != req.Branch {
-			return result, errors.New("branch changed; refresh before naming it")
+			return result, errors.New("branch changed. Refresh before naming it")
 		}
 		if req.Branch == *req.Git.Ref {
 			break
@@ -1040,7 +1040,7 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 		args := []string{"rev-list", "HEAD"}
 		if result.Head == "" && directory == repo {
 			// Preparation can fail after init and fetch but before checkout.
-			// Only an absent branch qualifies; broken refs must still fail.
+			// Only an absent branch qualifies. Broken refs must still fail.
 			ref, err := run(directory, "", "symbolic-ref", "HEAD")
 			if err != nil {
 				return result, err
@@ -1057,7 +1057,7 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 				return result, err
 			}
 			if files != "" {
-				return result, errors.New("worktree has local files; remove them before cleanup")
+				return result, errors.New("worktree has local files. Remove them before cleanup")
 			}
 			args = []string{"rev-list"}
 		}
@@ -1070,7 +1070,7 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 			return result, err
 		}
 		if unpushed != "" {
-			return result, errors.New("worktree has unpushed commits; push or explicitly resolve them first")
+			return result, errors.New("worktree has unpushed commits. Push or explicitly resolve them first")
 		}
 		if directory == repo {
 			stashes, err := readStashes()
@@ -1078,7 +1078,7 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 				return result, err
 			}
 			if len(stashes) > 0 {
-				return result, errors.New("repository has saved stashes; apply or drop them before removing it")
+				return result, errors.New("repository has saved stashes. Apply or drop them before removing it")
 			}
 			worktrees, err := run(repo, "", "worktree", "list", "--porcelain")
 			if err != nil {

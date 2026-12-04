@@ -47,7 +47,7 @@ const (
 
 // reconcileSteps keeps the worker ServiceAccount that step pods run as and
 // the WorkflowTemplate that this Agent's WorkflowRun step batches reference.
-// The template mounts environment, the one the Agent runs on; the gateway
+// The template mounts environment, the one the Agent runs on. The gateway
 // runs each batch on its run's environment instead.
 func (r *Reconciler) reconcileSteps(ctx context.Context, agt *agentzv1alpha1.Agent, envCfg sandboxConfig, environment string) error {
 	err := r.reconcileServiceAccount(ctx, agt, agt.Name+agentzv1alpha1.StepWorkerSuffix, resourceLabels(agt))
@@ -70,8 +70,8 @@ func (r *Reconciler) reconcileSteps(ctx context.Context, agt *agentzv1alpha1.Age
 }
 
 // buildStepTemplate runs steps on the Agent's image, environment and
-// sinjector egress, without any of its credentials: scripts, and sub-agents
-// that run OpenCode headless with the Agent's configuration and the
+// sinjector egress, without any of its credentials. Steps are scripts, or
+// sub-agents that run OpenCode headless with the Agent's configuration and the
 // sandbox's models and skills. Steps mount no claim, so they run on any
 // node. The gateway's compiled Workflow supplies pod identity and quota
 // labels.
@@ -114,7 +114,7 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 		return params
 	}
 	// The pod's deadline starts when its node starts it, so queue time never
-	// counts. It bounds start-up; agentz step times the command itself.
+	// counts. It bounds start-up, and agentz step times the command itself.
 	deadline := intstr.FromString(fmt.Sprintf("{{=asInt(inputs.parameters.%s) + %d}}",
 		agentzv1alpha1.StepParamTimeout, agentzv1alpha1.StepStartupSeconds+agentzv1alpha1.StepStopGraceSeconds))
 	timed := func(command ...string) []string {
@@ -124,7 +124,7 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 		// Argo's wait container, which holds the executor token, reads the
 		// result and token count as output parameters, following links. Each
 		// exists before the step runs, owned by root in the sticky outputs
-		// directory: the step can write it but never replace it with a link.
+		// directory. The step can write it but never replace it with a link.
 		files := agentzv1alpha1.StepResultFile
 		if kind == agentzv1alpha1.StepKindSubagent {
 			files += " " + agentzv1alpha1.StepTokensFile
@@ -182,7 +182,7 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 			}},
 			// A template timeout or Workflow deadline would count queue time.
 			ActiveDeadlineSeconds: &deadline,
-			// Non-root is enforced per container: Argo's executor image runs as root.
+			// Non-root is enforced per container because Argo's executor image runs as root.
 			SecurityContext: &corev1.PodSecurityContext{
 				FSGroup:             new(agentRuntimeGID),
 				FSGroupChangePolicy: new(corev1.FSGroupChangeOnRootMismatch),

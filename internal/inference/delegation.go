@@ -31,7 +31,7 @@ type DelegatedRequest struct {
 
 // DelegatedProviderEndpoints returns the client APIs that Agentgateway can
 // translate to the provider's configured format. Routes alone do not establish
-// support: Responses cannot be translated to Anthropic Messages or Gemini.
+// support. For example, Responses cannot be translated to Anthropic Messages or Gemini.
 func DelegatedProviderEndpoints(kind agentzv1alpha1.InferenceProviderKind) []string {
 	switch kind {
 	case agentzv1alpha1.InferenceProviderKindClaudeSubscription:
@@ -58,7 +58,7 @@ func (input *DelegatedRequest) ValidateProvider(kind agentzv1alpha1.InferencePro
 		return errors.New("this model has no supported inference endpoint")
 	}
 	if !slices.Contains(endpoints, input.endpoint) {
-		return fmt.Errorf("this model supports %s; choose a supported endpoint", strings.Join(endpoints, ", "))
+		return fmt.Errorf("this model supports only %s, so choose one of those endpoints", strings.Join(endpoints, ", "))
 	}
 	nativeResponses := kind == agentzv1alpha1.InferenceProviderKindOpenAI ||
 		kind == agentzv1alpha1.InferenceProviderKindAzure || kind == agentzv1alpha1.InferenceProviderKindOpenAICodex
@@ -114,13 +114,13 @@ func ValidateDelegatedRequest(body []byte, responses bool) (*DelegatedRequest, e
 	storedResponse := responses && (input.Store == nil || input.Background || input.PreviousResponseID != "")
 	conversation := len(input.Conversation) != 0 && string(input.Conversation) != "null"
 	if input.Store != nil && *input.Store || storedResponse || responses && conversation {
-		return nil, errors.New("use store:false and explicit conversation input; stored and background responses are unavailable")
+		return nil, errors.New("stored and background responses are unavailable, so use store:false and explicit conversation input")
 	}
 	// A model grant never authorizes the owner's stored data or hosted tools.
 	storedPrompt := len(input.Prompt) != 0 && string(input.Prompt) != "null"
 	hostedSearch := !responses && len(input.WebSearchOptions) != 0 && string(input.WebSearchOptions) != "null"
 	if storedPrompt || hostedSearch {
-		return nil, errors.New("use inline prompts and client-side function tools; provider account resources are unavailable")
+		return nil, errors.New("provider account resources are unavailable, so use inline prompts and client-side function tools")
 	}
 	items := input.Messages
 	if responses {
@@ -136,13 +136,13 @@ func ValidateDelegatedRequest(body []byte, responses bool) (*DelegatedRequest, e
 	tools := slices.Clone(input.Tools)
 	for _, item := range items {
 		if !responses && len(item.Audio) != 0 && string(item.Audio) != "null" {
-			return nil, errors.New("stored audio is unavailable; provide inline audio input")
+			return nil, errors.New("stored audio is unavailable, so provide inline audio input")
 		}
-		// ItemReference permits omitting its type; explicit messages with IDs
+		// ItemReference permits omitting its type. Explicit messages with IDs
 		// carry type:"message" in the Responses input contract.
 		implicitReference := responses && item.Type == "" && item.ID != ""
 		if item.Type == "item_reference" || implicitReference {
-			return nil, errors.New("stored input items are unavailable; provide explicit input")
+			return nil, errors.New("stored input items are unavailable, so provide explicit input")
 		}
 		var content []inferenceContentPart
 		if len(item.Content) != 0 && item.Content[0] == '[' {
@@ -180,7 +180,7 @@ func ValidateDelegatedRequest(body []byte, responses bool) (*DelegatedRequest, e
 		}
 		for _, part := range content {
 			if part.FileID != "" || part.File != nil && part.File.FileID != "" {
-				return nil, errors.New("stored provider files are unavailable; provide inline content or a URL")
+				return nil, errors.New("stored provider files are unavailable, so provide inline content or a URL")
 			}
 		}
 	}
@@ -205,7 +205,7 @@ func ValidateDelegatedRequest(body []byte, responses bool) (*DelegatedRequest, e
 				continue
 			}
 		}
-		return nil, errors.New("use client-side tools; provider account resources are unavailable")
+		return nil, errors.New("provider account resources are unavailable, so use client-side tools")
 	}
 	return &input, nil
 }
@@ -272,7 +272,7 @@ func ValidateDelegatedMessages(body []byte, countTokens bool) (*DelegatedRequest
 		for _, part := range parts {
 			storedSource := part.Source != nil && (part.Source.Type == "file" || part.Source.FileID != "")
 			if part.Type == "file" || part.Type == "container_upload" || part.FileID != "" || storedSource {
-				return nil, errors.New("provider files are unavailable; provide inline content or a URL")
+				return nil, errors.New("provider files are unavailable, so provide inline content or a URL")
 			}
 			if part.Type == "tool_addition" {
 				if part.Tool == nil || part.Tool.Type != "tool_definition" {
@@ -297,7 +297,7 @@ func ValidateDelegatedMessages(body []byte, countTokens bool) (*DelegatedRequest
 		builtIn := strings.HasPrefix(tool.Type, "computer_") || strings.HasPrefix(tool.Type, "bash_") ||
 			strings.HasPrefix(tool.Type, "text_editor_")
 		if !clientTool && !builtIn {
-			return nil, errors.New("use client-side tools; provider hosted tools are unavailable")
+			return nil, errors.New("provider hosted tools are unavailable, so use client-side tools")
 		}
 	}
 	endpoint := "/messages"

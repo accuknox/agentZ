@@ -40,7 +40,7 @@ type Plugin struct {
 	// every attempt because the kubelet rotates it.
 	TokenPath string
 	Client    *http.Client
-	// Backoff is the wait before the second attempt; it doubles after each.
+	// Backoff is the wait before the second attempt. It doubles after each attempt.
 	Backoff time.Duration
 }
 
@@ -75,8 +75,8 @@ func (p *Plugin) Load(ctx context.Context, req *artifact.LoadArtifactRequest) (*
 	return &artifact.LoadArtifactResponse{Success: true}, nil
 }
 
-// Save uploads the output at path. It reads only the step's own files: it
-// never follows a link, and archives a directory output itself.
+// Save uploads the output at path. It reads only the step's own files. It
+// never follows a link, and it archives a directory output itself.
 func (p *Plugin) Save(ctx context.Context, req *artifact.SaveArtifactRequest) (*artifact.SaveArtifactResponse, error) {
 	location := req.GetOutputArtifact().GetPlugin()
 	key := location.GetKey()
@@ -120,9 +120,9 @@ func open(path string, directory bool) (*os.File, error) {
 	case directory:
 		return nil, fmt.Errorf("%s is not a directory", path)
 	case info.IsDir():
-		return nil, fmt.Errorf("%s is a directory; declare the output with type directory", path)
+		return nil, fmt.Errorf("%s is a directory, so declare the output with type directory", path)
 	case !info.Mode().IsRegular():
-		return nil, fmt.Errorf("%s is not a regular file; links are not followed", path)
+		return nil, fmt.Errorf("%s is not a regular file, and links are not followed", path)
 	}
 	return root.Open(name)
 }
@@ -177,7 +177,7 @@ func archive(root *os.Root, name string) (*os.File, error) {
 	return file, nil
 }
 
-// final marks an error retrying cannot fix: the gateway refused the file.
+// final marks an error that retrying cannot fix because the gateway refused the file.
 type final struct{ error }
 
 func (p *Plugin) retry(ctx context.Context, transfer func() error) error {

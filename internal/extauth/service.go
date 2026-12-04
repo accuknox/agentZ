@@ -920,7 +920,7 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 		changed := string(provider.UID) != extensions["agentz.uid"] ||
 			strconv.FormatInt(provider.Generation, 10) != extensions["agentz.generation"]
 		if err == nil && changed {
-			err = errors.New("provider changed; waiting for its delegated route")
+			err = errors.New("provider changed, waiting for its delegated route")
 		}
 		if err == nil {
 			injection, err = s.inferenceCredentials(ctx, provider)
@@ -931,7 +931,7 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 		changed := string(connection.UID) != extensions["agentz.uid"] ||
 			strconv.FormatInt(connection.Generation, 10) != extensions["agentz.generation"]
 		if err == nil && changed {
-			err = errors.New("MCP connection changed; waiting for its delegated route")
+			err = errors.New("MCP connection changed, waiting for its delegated route")
 		}
 		if err == nil {
 			injection, err = s.mcpCredentials(ctx, connection)

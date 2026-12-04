@@ -29,23 +29,23 @@ packages your agents have access to.
    Anthropic-compatible endpoints. Enable `allowClaudeSubscription` on the tenant to use a Claude
    subscription with external Claude Code and Claude Desktop agents.
 
-2. **Skills**: There are two kinds of skills - mutable and immutable. Mutable skills are those that
+2. **Skills**: There are two kinds of skills: mutable and immutable. Mutable skills are those that
    can be modified by the agents, and in fact, are often produced by the agents themselves.
-   Immutable skills are user uploaded and supporting versioning and rollbacks.
+   Immutable skills are uploaded by users and support versioning and rollbacks.
 
 3. **MCP tools**: Similar to inference providers, we also provide a catalog for MCP servers. If
    there's a provider we do not support, you can add a custom server.
 
 4. **Sandbox**: A set of reusable configuration (models, skills, mcp tools, software packages and
-   allowed hosts). Agents inherit all the properties of their sandbox. An agent's sandbox can be
-   swapped / re-configured anytime, resulting in its properties to also change.
+   allowed hosts). Agents inherit all the properties of their sandbox. You can swap or reconfigure
+   an agent's sandbox at any time, and the agent's properties change with it.
 
 5. **Agents**: An agent is a Kubernetes Pod that runs an OpenCode server with custom plugins and
    tools under the hood. AgentZ uses Cilium network policies to implement a default-deny posture. An
    agent pod cannot send traffic to any destination unless an explicit rule permits it.
 
-   Agents are stateful, and must be treated as such. Their home directory is backed by a Kubernetes
-   PVC i.e. it persists across restarts.
+   Agents are stateful and must be treated as such. A Kubernetes PVC backs their home directory, so
+   it persists across restarts.
 
 6. **Secrets**: MCP is not without its problems. Often, using a CLI tool is simpler and more
    effective. CLI tools that connect to external services, such as Gmail and Google Calendar,

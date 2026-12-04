@@ -59,7 +59,7 @@ func ValidateConnection(spec api.GuardrailConnectionSpec) error {
 			return errors.New("webhook endpoint must be an HTTP or HTTPS URL without credentials, query, or fragment")
 		}
 		if u.Path != "" && u.Path != "/" {
-			return errors.New("webhook endpoint must use its root; AgentGateway calls /request and /response")
+			return errors.New("webhook endpoint must use its root because AgentGateway calls /request and /response")
 		}
 	case "Bedrock":
 		if spec.Region == "" {
@@ -89,7 +89,7 @@ func validatePolicy(spec api.GuardrailPolicySpec) error {
 	ids := make(map[string]bool, len(spec.Checks))
 	for _, check := range spec.Checks {
 		if check.ID == "" || check.Name == "" || ids[check.ID] {
-			return errors.New("check IDs must be nonempty and unique; every check needs a name")
+			return errors.New("check IDs must be nonempty and unique, and every check needs a name")
 		}
 		metadata := check.ID + check.Name + check.SafeExplanation + check.GuardrailID + check.GuardrailVersion + check.Template
 		if strings.ContainsRune(metadata, 0) {
@@ -110,7 +110,7 @@ func validatePolicy(spec api.GuardrailPolicySpec) error {
 		}
 		if check.Connection != nil && check.Action == "mask" {
 			return fmt.Errorf(
-				"check %q cannot override a remote provider's masking decision; configure masking in the provider and select deny to enforce its verdict",
+				"check %q cannot override a remote provider's masking decision, so configure masking in the provider and select deny to enforce its verdict",
 				check.ID,
 			)
 		}
@@ -160,7 +160,7 @@ func validatePolicy(spec api.GuardrailPolicySpec) error {
 				}
 				width, bounded := boundedPatternWidth(parsed)
 				if !bounded || width > 256 {
-					return fmt.Errorf("check %q requires whole-output regex context; use a bounded pattern without anchors or audit mode", check.ID)
+					return fmt.Errorf("check %q requires whole-output regex context, so use a bounded pattern without anchors or use audit mode", check.ID)
 				}
 			}
 		}

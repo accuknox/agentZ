@@ -197,7 +197,7 @@ func (s *Service) validateEvaluationModels(ctx context.Context, namespace, agent
 		return model.Variant != nil && *model.Variant != ""
 	})
 	if variants {
-		const unavailable = "Could not load the agent's model variants; try again"
+		const unavailable = "Could not load the agent's model variants. Try again"
 		upstream, err := s.agentClient(ctx, namespace, agentName, s.outboundHTTP)
 		if err != nil {
 			return nil, apiutil.NewError(http.StatusServiceUnavailable, "model_catalog_unavailable", unavailable, err)
@@ -597,7 +597,7 @@ func (s *Service) advanceEvaluation(ctx context.Context, job workflowdb.Workflow
 		if err := s.advanceEvaluationRuns(ctx, job, result); err != nil {
 			return err
 		}
-		// Judgments can finish before the cohort; scores wait for all run metrics.
+		// Judgments can finish before the cohort, but scores wait for all run metrics.
 		scoreEvaluation(result)
 		var pending, ready bool
 		for _, execution := range result.Executions {
@@ -881,7 +881,7 @@ func (s *Service) cancelEvaluation(ctx context.Context, job workflowdb.WorkflowR
 		matches := run.Spec.AgentName == job.AgentName && run.Spec.WorkflowName == job.WorkflowName
 		if !owned || !matches {
 			execution.State = gatewayapi.EvaluationExecutionStateError
-			execution.Message = new("Run identity changed; cancellation skipped.")
+			execution.Message = new("Run identity changed. Cancellation skipped.")
 			continue
 		}
 		if err = s.k8sClient.Delete(ctx, &run); err != nil && !apierrors.IsNotFound(err) {
@@ -1145,7 +1145,7 @@ func (s *Service) judgeEvaluation(ctx context.Context, namespace string, evaluat
 		if waited.StatusCode() != http.StatusNoContent {
 			return fmt.Errorf("wait for judge: HTTP %d", waited.StatusCode())
 		}
-		// Compaction replaces the judge's conversation with a summary; the
+		// Compaction replaces the judge's conversation with a summary. The
 		// result records that it happened without changing the score.
 		compacted := &gatewayapi.SessionMessageListParams{Limit: new("1"), Type: new("compaction")}
 		compactions, err := upstream.SessionMessageListWithResponse(ctx, agent, sessionID, compacted)

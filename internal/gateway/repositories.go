@@ -116,7 +116,7 @@ func (s *Service) ListCodingRefs(w http.ResponseWriter, r *http.Request, project
 			apiutil.WriteError(w, r, apiutil.NewError(
 				http.StatusConflict,
 				"snapshot_changed",
-				"Branches changed; restart the search",
+				"Branches changed. Restart the search",
 				nil,
 			))
 			return
@@ -337,12 +337,12 @@ func (s *Service) refreshCodingSnapshot(ctx context.Context, snapshot gatewaydb.
 		switch {
 		case errors.As(err, &rate):
 			interval = max(interval, time.Until(rate.Rate.Reset.Time))
-			message = "GitHub rate limit reached; refresh will retry automatically"
+			message = "GitHub rate limit reached. Refresh will retry automatically"
 		case errors.As(err, &abuse):
 			if abuse.RetryAfter != nil {
 				interval = max(interval, *abuse.RetryAfter)
 			}
-			message = "GitHub requested a cooldown; refresh will retry automatically"
+			message = "GitHub requested a cooldown. Refresh will retry automatically"
 		}
 		if rate != nil || abuse != nil {
 			retry := now.Add(interval)
@@ -676,7 +676,7 @@ func (s *Service) loadCodingSnapshot(ctx context.Context, access resourceAccess,
 	return remoteErr
 }
 
-// WatchCoding sends invalidations; reconnecting readers obtain persisted state.
+// WatchCoding sends invalidations. Reconnecting readers obtain persisted state.
 func (s *Service) WatchCoding(w http.ResponseWriter, r *http.Request) {
 	access, apiErr := s.codingAccess(r.Context(), "")
 	if apiErr != nil {

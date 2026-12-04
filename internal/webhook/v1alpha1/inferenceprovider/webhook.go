@@ -50,8 +50,8 @@ func RegisterWithManager(mgr ctrl.Manager) error {
 		Complete()
 }
 
-// reserved forbids the names AgentZ gives its own Secrets and pools: a
-// provider's credential Secret takes the provider's name.
+// reserved forbids the names AgentZ gives its own Secrets and pools, because
+// a provider's credential Secret takes the provider's name.
 func reserved(name string) field.ErrorList {
 	if !strings.HasPrefix(name, "agentz-") {
 		return nil

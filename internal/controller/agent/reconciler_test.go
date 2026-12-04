@@ -262,8 +262,8 @@ func TestAgentKeepsEnvironmentWhileBuildingOrFailed(t *testing.T) {
 	}
 }
 
-// TestAgentWithoutEnvironmentReportsSandboxError keeps an Agent whose
-// Sandbox never built an environment not ready, with the build error.
+// TestAgentWithoutEnvironmentReportsSandboxError keeps an Agent not ready when
+// its Sandbox never built an environment, and reports the build error.
 func TestAgentWithoutEnvironmentReportsSandboxError(t *testing.T) {
 	t.Parallel()
 	failed := environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuildFailed, "unknown nix packages: nope", "")

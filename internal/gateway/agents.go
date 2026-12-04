@@ -2997,7 +2997,7 @@ func (s *Service) agentTools(w http.ResponseWriter, r *http.Request, name, toolN
 		apiutil.WriteError(w, r, apiutil.NewError(
 			http.StatusConflict,
 			"conflict",
-			"agent changed; refresh the tools before saving again",
+			"agent changed. Refresh the tools before saving again",
 			nil,
 		))
 		return

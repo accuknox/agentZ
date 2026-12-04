@@ -132,7 +132,7 @@ func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client
 			return workflowdb.Workflow{}, apiutil.NewError(
 				http.StatusConflict,
 				"conflict",
-				"workflow already exists; read it and use replace: true to submit a complete replacement",
+				"workflow already exists. Read it and use replace: true to submit a complete replacement",
 				nil,
 			)
 		}
@@ -163,7 +163,7 @@ func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client
 			return workflowdb.Workflow{}, apiutil.NewError(
 				http.StatusConflict,
 				"workflow_schedule_inputs_incompatible",
-				"replacement would invalidate saved schedule inputs; adjust the definition or affected schedules before retrying",
+				"replacement would invalidate saved schedule inputs. Adjust the definition or affected schedules before retrying",
 				nil,
 				fields...,
 			)
@@ -563,7 +563,7 @@ func decodeInputContract(raw []byte) (*gatewayapi.WorkflowInputs, *gatewayapi.Wo
 }
 
 // LockDefinitions serializes workflow mutations against owning-agent deletion.
-// An empty names list selects all workflows; named lookups require every target.
+// An empty names list selects all workflows. Named lookups require every target.
 func LockDefinitions(ctx context.Context, tx pgx.Tx, ns, agentName string, names []string) ([]workflowdb.WorkflowLockDefinitionsRow, error) {
 	queries := workflowdb.New(tx)
 	_, err := queries.WorkflowLockAgent(ctx, workflowdb.WorkflowLockAgentParams{TenantNamespace: ns, AgentName: agentName})
@@ -593,7 +593,7 @@ func LockDefinitions(ctx context.Context, tx pgx.Tx, ns, agentName string, names
 	}
 	if len(missing) > 0 {
 		return nil, apiutil.NewError(
-			http.StatusNotFound, "not_found", "one or more workflows were not found; nothing was changed", nil, missing...,
+			http.StatusNotFound, "not_found", "one or more workflows were not found. Nothing was changed", nil, missing...,
 		)
 	}
 	return rows, nil
@@ -618,7 +618,7 @@ func RequireUnlocked(rows []workflowdb.WorkflowLockDefinitionsRow) error {
 	err := apiutil.NewError(
 		http.StatusLocked,
 		"workflow_locked",
-		"workflow is locked; ask a user with Use access to unlock it on the Workflows page before retrying; agents cannot unlock workflows",
+		"workflow is locked. Ask a user with Use access to unlock it on the Workflows page before retrying. Agents cannot unlock workflows",
 		nil,
 	)
 	err.LockedWorkflows = conflicts

@@ -379,8 +379,8 @@ func (s *Service) DeleteCodingProject(w http.ResponseWriter, r *http.Request, pr
 }
 
 // codingProjectAgents includes inaccessible checkouts and identifies deleted
-// agents separately. Only the API server and database together prove deletion;
-// a missing informer entry may just reflect a watch delay.
+// agents separately. Only the API server and database together prove deletion.
+// A missing informer entry may just reflect a watch delay.
 func (s *Service) codingProjectAgents(ctx context.Context, access resourceAccess, projectID string) ([]gatewayapi.CodingProjectAgent, []string, error) {
 	names, err := s.queries.GatewayCodingProjectAgents(ctx, projectID)
 	if err != nil {
@@ -426,7 +426,7 @@ func (s *Service) codingProjectAgents(ctx context.Context, access resourceAccess
 }
 
 func (s *Service) deleteCodingProject(ctx context.Context, access resourceAccess, project gatewaydb.CodingProject) error {
-	// Serialize deletion separately: a running prompt holds the project lock
+	// Serialize deletion separately. A running prompt holds the project lock
 	// until it finishes, and must be aborted before we wait for that lock.
 	q, unlock, err := lockGatewayResource(ctx, s.lockDB, project.ID+"/delete", false)
 	if err != nil {
@@ -452,7 +452,7 @@ func (s *Service) deleteCodingProject(ctx context.Context, access resourceAccess
 		}
 		health, err := client.ServerInfoWithResponse(ctx, agent.Name)
 		if err != nil || health.StatusCode() != http.StatusOK {
-			return fmt.Errorf("agent %s is unavailable; retry when it is online", agent.Name)
+			return fmt.Errorf("agent %s is unavailable. Retry when it is online", agent.Name)
 		}
 	}
 	trees, err := s.queries.GatewayListCodingWorktrees(ctx, gatewaydb.GatewayListCodingWorktreesParams{
@@ -941,7 +941,7 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(
 				http.StatusConflict,
 				"stale_diff",
-				"Staged changes changed; refresh before generating a message",
+				"Staged changes changed. Refresh before generating a message",
 				nil,
 			)
 		}
@@ -1086,7 +1086,7 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 		return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(
 			http.StatusBadGateway,
 			"invalid_suggestion",
-			"The model returned an invalid suggestion; try again",
+			"The model returned an invalid suggestion. Try again",
 			nil,
 		)
 	}
@@ -1100,7 +1100,7 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(
 				http.StatusBadGateway,
 				"invalid_suggestion",
-				"The model returned invalid PR content; try again",
+				"The model returned invalid PR content. Try again",
 				err,
 			)
 		}
@@ -1674,7 +1674,7 @@ func (s *Service) checkCodingAgentIdle(ctx context.Context, access resourceAcces
 	directory := "/home/agentz/" + tree.Directory
 	active, err := client.SessionActiveWithResponse(ctx, tree.AgentName)
 	if err != nil {
-		return errors.New("agent is unavailable; retry cleanup when it is running")
+		return errors.New("agent is unavailable. Retry cleanup when it is running")
 	}
 	if active.JSON200 == nil {
 		return errors.New("could not confirm agent session status")

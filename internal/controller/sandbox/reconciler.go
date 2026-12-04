@@ -791,7 +791,7 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 		}
 		if len(ref.Tools) == 0 {
 			return fmt.Errorf(
-				"sandbox %q mcp connection %q has no enabled tools; patch or recreate the Sandbox",
+				"sandbox %q mcp connection %q has no enabled tools, so patch or recreate the Sandbox",
 				sandbox.Name,
 				name,
 			)
@@ -957,7 +957,7 @@ func (r *Reconciler) reconcileRoute(ctx context.Context, sandbox *agentzv1alpha1
 			return fmt.Errorf("delete route without valid matches: %w", err)
 		}
 		if len(agents) > 128 {
-			return fmt.Errorf("route has %d agent matches; maximum is 128", len(agents))
+			return fmt.Errorf("route has %d agent matches, but the maximum is 128", len(agents))
 		}
 		return nil
 	}
@@ -1346,7 +1346,7 @@ func (r *Reconciler) reconcileGatewayNetworkPolicy(ctx context.Context, namespac
 						agt.Namespace,
 						agt.Name,
 					)
-					// Cilium matches the path and query string: OpenCode adds ?codemode=false.
+					// Cilium matches the path and query string. OpenCode adds ?codemode=false.
 					path := "^" + regexp.QuoteMeta(routePath) + "([/?].*)?$"
 					ingress = append(
 						ingress,

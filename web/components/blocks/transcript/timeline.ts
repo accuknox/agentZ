@@ -18,7 +18,7 @@ import { agentzMetadata } from "@/lib/opencode/metadata"
 import { z } from "zod"
 
 // Tool input and metadata are open JSON. Read only the native question and
-// todo contracts; never turn raw output into transcript markup.
+// todo contracts. Never turn raw output into transcript markup.
 const questionResultSchema = z.object({
   input: z.object({ questions: z.array(z.object({ question: z.string() })) }),
   metadata: z.object({ answers: z.array(z.array(z.string())) }).optional(),
@@ -40,7 +40,7 @@ const changing = { running: "Changing", completed: "Changed", error: "Could not 
 const searching = { running: "Searching", completed: "Searched", error: "Could not search" }
 
 // Native tools own these input fields: field names a call's target, body its
-// main input. A call's label reads its state; the renderer picks icons by action.
+// main input. A call's label reads its state, and the renderer picks icons by action.
 export const toolKinds: Record<
   string,
   {
@@ -99,7 +99,7 @@ export type ToolCall = {
   session?: string
 }
 
-// Content items carry no ids; a key from the message position stays stable
+// Content items carry no ids. A key from the message position stays stable
 // while the message streams.
 export type WorkPart = { type: "reasoning"; key: string; text: string; done: boolean } | ToolCall
 
@@ -277,8 +277,8 @@ type ProjectInput = {
   messages: SessionMessageInfo[]
   // Inbox items admitted but not yet delivered into the running turn.
   pending?: string[]
-  // Messages at or after this id are rolled back: hidden from the transcript
-  // and shown in the revert dock instead.
+  // Messages at or after this id are rolled back. They are hidden from the
+  // transcript and shown in the revert dock instead.
   revertMessageID?: string
   textByPart?: Record<string, string>
 }
@@ -560,7 +560,7 @@ const idleStatuses = {
   interrupted: "Canceled",
 } as const satisfies Record<SessionMessageIdle["outcome"], StepStatus>
 
-// A sub-agent reads as a step: its session's latest run decides the status.
+// A sub-agent reads as a step. Its session's latest run decides the status.
 export function subAgentState(messages: SessionMessageInfo[]): {
   status: StepStatus
   started?: number

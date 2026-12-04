@@ -909,7 +909,7 @@ func requestAuthState(ctx context.Context) (requestAuth, bool) {
 }
 
 // authorizeStream binds browser streams to their live login session. Legacy
-// bearers retain their expiry; authority changes reconnect all external streams.
+// bearers retain their expiry. Authority changes reconnect all external streams.
 func (s *Service) authorizeStream(ctx context.Context) (context.Context, context.CancelFunc, *apiutil.APIError) {
 	auth, _ := requestAuthState(ctx)
 	if auth.actorType == requestActorSystem {

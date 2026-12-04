@@ -133,7 +133,7 @@ func Run(ctx context.Context, command *cli.Command) error {
 	if directoryFlag != "" {
 		for _, arg := range args {
 			if arg == directoryFlag || strings.HasPrefix(arg, directoryFlag+"=") {
-				return errors.New("AgentZ manages the desktop data directory; use --profile to select an agent")
+				return errors.New("AgentZ manages the desktop data directory. Use --profile to select an agent")
 			}
 		}
 	}
@@ -680,7 +680,7 @@ func (lifetime appLifetime) running(ctx context.Context, path string) (bool, err
 	if err != nil || created != lifetime.Started {
 		return false, err
 	}
-	// Windows process existence excludes exited processes; it has no zombie status.
+	// Windows process existence excludes exited processes. Windows has no zombie status.
 	if runtime.GOOS == "windows" {
 		return true, nil
 	}

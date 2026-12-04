@@ -206,7 +206,7 @@ async function UserAccess({ data, orgSlug }: TabProps) {
   )
 }
 
-// Narrow tables fold the hidden columns under the first cell; the status or action stays visible.
+// Narrow tables fold the hidden columns under the first cell. The status or action stays visible.
 const agentColumns = {
   agent: "",
   workspace: "hidden @md:table-cell",

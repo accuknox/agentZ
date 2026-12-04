@@ -41,8 +41,8 @@ import (
 )
 
 const (
-	// cleanupPoll paces a cancelled batch's cleanup: pods leave without events
-	// this controller watches.
+	// cleanupPoll paces a cancelled batch's cleanup, because pods leave without
+	// events this controller watches.
 	cleanupPoll = 2 * time.Second
 	// admissionPoll paces the search for steps Kueue can never admit.
 	admissionPoll = 15 * time.Second
@@ -128,8 +128,7 @@ func (r *BatchReconciler) runEnded(ctx context.Context, wf *wfv1.Workflow) (bool
 	return run.UID != owner.UID || !run.DeletionTimestamp.IsZero() || run.Status.Phase.Terminal(), nil
 }
 
-// workloads lists the Kueue workloads of the batch's pods: those a pod of the
-// batch controls. Argo names every pod of a Workflow after it.
+// workloads lists the Kueue workloads that a pod of the batch controls. Argo names every pod of a Workflow after it.
 func (r *BatchReconciler) workloads(ctx context.Context, wf *wfv1.Workflow) ([]kueue.Workload, error) {
 	list := &kueue.WorkloadList{}
 	if err := r.List(ctx, list, client.InNamespace(wf.Namespace)); err != nil {
@@ -146,7 +145,7 @@ func (r *BatchReconciler) workloads(ctx context.Context, wf *wfv1.Workflow) ([]k
 }
 
 // failInadmissible fails each gated step whose workload Kueue can never
-// admit. Failing the pod records the reason on the Argo node; deleting a pod
+// admit. Failing the pod records the reason on the Argo node. Deleting a pod
 // that is still pending would only make Argo create it again.
 func (r *BatchReconciler) failInadmissible(ctx context.Context, wf *wfv1.Workflow) error {
 	workloads, err := r.workloads(ctx, wf)

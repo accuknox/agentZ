@@ -343,8 +343,8 @@ func (s *Service) serveGuardrailConnections(w http.ResponseWriter, r *http.Reque
 		err = s.k8sClient.Update(r.Context(), item)
 	}
 	// A transport error can follow a committed Kubernetes write. Only discard
-	// credentials after an authoritative rejection; uncertain revisions remain
-	// available and the connection finalizer removes them on deletion.
+	// credentials after an authoritative rejection. Uncertain revisions remain
+	// available, and the connection finalizer removes them on deletion.
 	rejected := apierrors.IsConflict(err) || apierrors.IsInvalid(err) || apierrors.IsForbidden(err) ||
 		apierrors.IsUnauthorized(err) || apierrors.IsAlreadyExists(err) || apierrors.IsNotFound(err) || apierrors.IsBadRequest(err)
 	if rejected && credentialPath != "" {

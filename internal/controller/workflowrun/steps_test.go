@@ -157,7 +157,7 @@ func TestStepNotifiedOnce(t *testing.T) {
 	}
 }
 
-// TestBusySessionHoldsNotifications never interrupts a turn: steps that
+// TestBusySessionHoldsNotifications never interrupts a turn. Steps that
 // finish meanwhile reach the session together once it settles.
 func TestBusySessionHoldsNotifications(t *testing.T) {
 	t.Parallel()

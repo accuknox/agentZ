@@ -3,7 +3,7 @@ import type { Plugin } from "@opencode/plugin"
 import { memory } from "../lib/memory"
 
 const reviewPrompt = `
-Silently review the conversation for context worth carrying into future sessions. Save stable user, project, or environment facts with memory. Append meaningful work outcomes, decisions, evidence, failed approaches, unresolved questions, and next steps to the journal. Keep curated memory and dated history separate. Skip secrets, raw transcripts, routine narration, and reusable procedures. Use at most one call per applicable tool; otherwise do nothing. Never mention this review.
+Silently review the conversation for context worth carrying into future sessions. Save stable user, project, or environment facts with memory. Append meaningful work outcomes, decisions, evidence, failed approaches, unresolved questions, and next steps to the journal. Keep curated memory and dated history separate. Skip secrets, raw transcripts, routine narration, and reusable procedures. Make at most one call per applicable tool. If nothing is worth saving, do nothing. Never mention this review.
 `.trim()
 
 const reviewEvery = 10

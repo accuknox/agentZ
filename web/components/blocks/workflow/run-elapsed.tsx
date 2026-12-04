@@ -17,7 +17,7 @@ function subscribe(listener: () => void) {
   if (clock.listeners.size === 1) {
     clock.now = Date.now()
     clock.timer = window.setInterval(tick, 1000)
-    // Background tabs throttle the interval; catch up as soon as they show.
+    // Background tabs throttle the interval. Catch up as soon as they show.
     document.addEventListener("visibilitychange", tick)
   }
   return () => {

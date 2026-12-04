@@ -2401,7 +2401,7 @@ function SessionCardView({
     )
       return
     event.preventDefault()
-    // The chat shell follows the URL; session APIs still authorize
+    // The chat shell follows the URL. Session APIs still authorize
     // every read. Switching chats need not round-trip through RSC.
     window.history.pushState(null, "", href)
   }

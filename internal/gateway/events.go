@@ -351,7 +351,7 @@ func (s *Service) guardrailTraceSource(ctx context.Context, access resourceAcces
 		return nil, fmt.Errorf("find guardrail trace source: %w", err)
 	}
 	// Independent gateway and SDK traces share a session and time interval.
-	// Multiple matching model calls are ambiguous; never pick a nearby call.
+	// Multiple matching model calls are ambiguous, so never pick a nearby call.
 	if len(rows) != 1 {
 		return nil, nil
 	}

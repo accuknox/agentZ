@@ -28,7 +28,7 @@ var gatewayServeCmd = &cli.Command{
 		},
 		&cli.StringFlag{
 			Name:  "copilot-studio-audience",
-			Usage: "Entra resource application ID; enables Copilot Studio",
+			Usage: "Entra resource application ID. Setting it enables Copilot Studio",
 		},
 		&cli.StringFlag{
 			Name:  "guardrail-stub-url",
@@ -188,7 +188,7 @@ var gatewayServeCmd = &cli.Command{
 		},
 		&cli.StringSliceFlag{
 			Name:     "allowed-web-origin",
-			Usage:    "Web origin allowed to call the gateway; repeat for multiple origins",
+			Usage:    "Web origin allowed to call the gateway. Repeat for multiple origins",
 			Required: true,
 		},
 		&cli.StringFlag{
@@ -199,7 +199,7 @@ var gatewayServeCmd = &cli.Command{
 		},
 		&cli.StringFlag{
 			Name:   "skills-s3-public-endpoint",
-			Usage:  "Skill storage bucket endpoint that browsers use to download workflow run files; defaults to --skills-s3-endpoint",
+			Usage:  "Skill storage bucket endpoint that browsers use to download workflow run files. Defaults to --skills-s3-endpoint",
 			Config: cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{

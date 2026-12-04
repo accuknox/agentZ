@@ -92,7 +92,7 @@ export function ChatFrame({ bar, children }: { bar?: ReactNode; children: ReactN
 
 const composerColumn = "mx-auto w-[calc(100%-1.5rem)] max-w-3xl sm:w-[calc(100%-2.5rem)]"
 
-/** A draft (`data-draft` above it) centers its greeting over the composer; a session docks the
+/** A draft (`data-draft` above it) centers its greeting over the composer. A session docks the
  * composer under its transcript. */
 const chatBodySkeleton = (
   <div role="status" aria-label="Loading chat" className="flex h-full min-h-0 flex-1 flex-col">
@@ -264,7 +264,7 @@ export function ChatShell({
     initialData: initialThread?.session_id === activeSessionId ? initialThread : undefined,
     initialDataUpdatedAt: 0,
   })
-  // GitActions owns fetching; both branch labels observe the same status.
+  // GitActions owns fetching. Both branch labels observe the same status.
   const gitStatus = useQuery({
     ...codingGitOptions(workspaceId, codingThread?.worktree.id, actor?.user.id),
     enabled: false,

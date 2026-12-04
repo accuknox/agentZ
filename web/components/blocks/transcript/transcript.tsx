@@ -56,7 +56,7 @@ type TranscriptAgent = {
 }
 
 type RowProps = {
-  // Namespaces remembered expansion state; each embedded transcript needs its own.
+  // Namespaces remembered expansion state. Each embedded transcript needs its own.
   scope: string
   active?: boolean
   selected?: string

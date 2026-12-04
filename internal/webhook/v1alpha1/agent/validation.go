@@ -123,7 +123,7 @@ func (v *Validator) validateAgent(ctx context.Context, agt *agentzv1alpha1.Agent
 		}
 	}
 
-	// Agents carry literal env values only; a reference could hand the Agent
+	// Agents carry literal env values only. A reference could hand the Agent
 	// any Secret or ConfigMap in its namespace.
 	for i, item := range agt.Spec.Env {
 		if item.ValueFrom != nil {

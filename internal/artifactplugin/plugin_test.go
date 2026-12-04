@@ -274,7 +274,7 @@ func TestSaveRejectsAFileForADirectory(t *testing.T) {
 	}
 }
 
-// TestSaveAnEmptyFile sends an explicit zero length: a chunked body would
+// TestSaveAnEmptyFile sends an explicit zero length. A chunked body would
 // not match the length the URL is signed for.
 func TestSaveAnEmptyFile(t *testing.T) {
 	t.Parallel()

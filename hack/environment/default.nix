@@ -43,9 +43,9 @@ let
     ++ map (spec: { inherit (spec) name; pkg = getPkg spec.name; rank = 1; })
       (lib.filter (spec: spec.use == null && !(composed ? ${spec.name})) specs);
 
-  # buildEnv resolves collisions only between unequal priorities. Keep the
-  # nixpkgs priority, prefer a composed interpreter on a tie, then the name, so
-  # every path has a stable winner.
+  # buildEnv resolves collisions only between unequal priorities. Sort by
+  # nixpkgs priority, then prefer a composed interpreter, then sort by name.
+  # That gives every path a stable winner.
   priority = entry: entry.pkg.meta.priority or lib.meta.defaultPriority;
   ordered = lib.sort
     (a: b:
@@ -62,8 +62,8 @@ let
       (i: entry: entry.pkg // { meta = entry.pkg.meta // { priority = i - lib.length ordered; }; })
       ordered;
     pathsToLink = [ "/" ];
-    # Priorities cannot resolve file-versus-directory collisions; the sort
-    # already put the preferred shape first.
+    # Priorities cannot resolve file-versus-directory collisions, but the
+    # sort already put the preferred shape first.
     ignoreCollisions = true;
   };
 

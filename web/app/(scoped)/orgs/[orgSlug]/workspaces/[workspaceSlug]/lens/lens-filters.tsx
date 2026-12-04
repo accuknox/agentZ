@@ -192,7 +192,7 @@ export function LensFilters({
   )
 }
 
-/** Holds the filter bar's geometry; `secondary` reserves the session or external app picker. */
+/** Holds the filter bar's geometry. `secondary` reserves the session or external app picker. */
 export function LensFiltersSkeleton({ secondary = false }: { secondary?: boolean }) {
   return (
     <div className={frame}>

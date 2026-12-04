@@ -222,7 +222,7 @@ func (installed *installation) serve(ctx context.Context) error {
 		if copilot && catalog {
 			// Copilot's service catalog has no hosted models or Fusion routing.
 			// Approved models use explicit BYOK providers with native protocols.
-			// This public metadata contains no grant or account information;
+			// This public metadata contains no grant or account information.
 			// Copilot may authenticate it with its separate GitHub credentials.
 			data := `{"data":[],"object":"list"}`
 			if r.URL.Path == "/v1/meta" {

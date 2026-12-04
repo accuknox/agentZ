@@ -645,7 +645,7 @@ test("native errors preserve partial output and ignore forged guardrail metadata
 })
 
 test("a provider failure says what to fix and keeps the provider's words as detail", () => {
-  const message = "request does not match the API contract; correct the listed fields and retry"
+  const message = "request does not match the API contract. Correct the listed fields and retry"
   assert.deepEqual(
     describeMessageError({
       type: "provider.invalid-request",

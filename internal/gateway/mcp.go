@@ -587,7 +587,7 @@ func (s *Service) ReauthenticateMCPConnection(w http.ResponseWriter, r *http.Req
 		apiutil.WriteError(w, r, apiutil.NewError(
 			http.StatusConflict,
 			"conflict",
-			"connection changed; reload before retrying",
+			"connection changed. Reload before retrying",
 			nil,
 		))
 		return
@@ -1378,8 +1378,8 @@ func (s *Service) putMCPConnectionCredentials(ctx context.Context, spec agentzv1
 }
 
 // setMCPConnectionSecretRef points the credentials at a new revision, so
-// writing them never touches another connection's or revision's credentials:
-// a retried create that loses to an existing connection deletes only its own.
+// writing them never touches another connection's or revision's credentials.
+// A retried create that loses to an existing connection deletes only its own.
 func setMCPConnectionSecretRef(namespace, name string, spec *agentzv1alpha1.MCPConnectionSpec) {
 	if spec.Auth == nil {
 		return

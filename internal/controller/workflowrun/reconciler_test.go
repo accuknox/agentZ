@@ -30,7 +30,7 @@ import (
 const testNamespace = "ws-test"
 
 // v2Agent fakes the OpenCode v2 routes the gateway proxies for workflow runs.
-// Sessions never execute on their own: tests set active and outcomes.
+// Sessions never execute on their own. Tests set active and outcomes.
 type v2Agent struct {
 	gatewayapi.ClientWithResponsesInterface
 	created      []gatewayapi.SessionCreateJSONRequestBody
@@ -44,8 +44,8 @@ type v2Agent struct {
 	interrupted  []string
 	removed      []string
 	jobs         map[string]gatewayapi.OpencodeJobInfo
-	// suspended holds executions a restart cut short: busy until OpenCode
-	// resumes them, but not running.
+	// suspended holds executions a restart cut short. They are busy until
+	// OpenCode resumes them, but not running.
 	suspended map[string]bool
 	cancelled []string
 
@@ -356,7 +356,7 @@ func TestRunOutcome(t *testing.T) {
 			outcome: gatewayapi.OpencodeSessionMessageIdleOutcomeFailed,
 			failure: &gatewayapi.OpencodeSessionStructuredError{
 				Type:    "provider.invalid-request",
-				Message: "request does not match the API contract; correct the listed fields and retry",
+				Message: "request does not match the API contract. Correct the listed fields and retry",
 				Status:  new(404),
 			},
 			phase:   agentzv1alpha1.WorkflowRunPhaseFailed,
@@ -464,7 +464,7 @@ func TestSessionIsAdmittedOnce(t *testing.T) {
 		t.Fatalf("session metadata = %v", tags)
 	}
 	for id := range h.agent.admitted {
-		// OpenCode orders messages by id; the run's creation time leads it.
+		// OpenCode orders messages by id. The id starts with the run's creation time.
 		if !strings.HasPrefix(id, "msg_22d951e08000") {
 			t.Fatalf("prompt id = %q", id)
 		}
@@ -606,7 +606,7 @@ func TestTimeoutInterruptsSession(t *testing.T) {
 		Spec:       agentzv1alpha1.WorkflowRunSpec{TimeoutSeconds: 60},
 	})
 	run := h.start()
-	// The session waits for a background subagent; interrupting it alone
+	// The session waits for a background subagent. Interrupting it alone
 	// would leave the child running.
 	h.subagent(gatewayapi.OpencodeJobStatusRunning)
 	h.patch(run, func(status *agentzv1alpha1.WorkflowRunStatus) {
@@ -639,8 +639,8 @@ func TestTimeoutInterruptsSession(t *testing.T) {
 	}
 }
 
-// TestBackgroundWorkKeepsRunOpen waits for subagents and their reports: a v2
-// session goes idle while its background subagents still run. A turn an
+// TestBackgroundWorkKeepsRunOpen waits for subagents and their reports, because
+// a v2 session goes idle while its background subagents still run. A turn an
 // agent restart cut short is left to OpenCode, which resumes it on start.
 func TestBackgroundWorkKeepsRunOpen(t *testing.T) {
 	t.Parallel()
@@ -681,7 +681,7 @@ type deleteSessionCase struct {
 	removed  int
 }
 
-// TestDeleteCleansSession removes owned sessions; a conversation keeps bound ones.
+// TestDeleteCleansSession removes owned sessions. A conversation keeps bound ones.
 func TestDeleteCleansSession(t *testing.T) {
 	t.Parallel()
 	tests := []deleteSessionCase{
@@ -816,7 +816,7 @@ func TestStoppedRunIsResumed(t *testing.T) {
 }
 
 // TestRestartedSessionIsResumed continues a run whose first turn the agent's
-// restart cut short: OpenCode records no outcome for it.
+// restart cut short. OpenCode records no outcome for that turn.
 func TestRestartedSessionIsResumed(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
@@ -827,9 +827,9 @@ func TestRestartedSessionIsResumed(t *testing.T) {
 	}
 }
 
-// TestUnadmittedMessagesAreResent resends, under its id, a prompt or
-// continuation that never reached OpenCode, as after a lost request or a
-// manager restart between claiming and sending it.
+// TestUnadmittedMessagesAreResent resends a prompt or continuation that never
+// reached OpenCode under its own id. That happens after a lost request, or after
+// a manager restart between claiming and sending the message.
 func TestUnadmittedMessagesAreResent(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})

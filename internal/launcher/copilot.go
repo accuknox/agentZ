@@ -207,7 +207,7 @@ func (installed *installation) copilot(ctx context.Context, command *cli.Command
 		if _, err := exec.LookPath(binary); err != nil {
 			return fmt.Errorf("install GitHub Copilot Desktop or set desktopExecutable in this profile: %w", err)
 		}
-		// Serialize cold launches; neither process may be visible to the other yet.
+		// Serialize cold launches. Neither process may be visible to the other yet.
 		launch := flock.New(filepath.Join(installed.profile, "desktop.lock"))
 		defer launch.Close()
 		locked, err := launch.TryLock()

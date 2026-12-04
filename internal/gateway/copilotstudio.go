@@ -359,7 +359,7 @@ func copilotStudioPolicyCompatibility(bundle *guardrails.Bundle) error {
 			return fmt.Errorf("%w: check %q requires an output hook", errCopilotStudioPolicy, check.Name)
 		}
 		if check.Action == "mask" && check.Mode == "enforce" {
-			return fmt.Errorf("%w: check %q masks content; the webhook accepts only allow or block", errCopilotStudioPolicy, check.Name)
+			return fmt.Errorf("%w: check %q masks content, but the webhook accepts only allow or block", errCopilotStudioPolicy, check.Name)
 		}
 		available := false
 		for _, scope := range check.Scopes {
@@ -755,7 +755,7 @@ func (s *Service) storeCopilotStudioObservation(ctx context.Context, integration
 	tool.ResourceKind = "tool"
 	tool.ResourceName = input.ToolDefinition.Type
 	// Definition IDs can be reused. Attach output only when its ID matches
-	// exactly one call in this session; delivery IDs cannot identify results.
+	// exactly one call in this session. Delivery IDs cannot identify results.
 	tool.ExternalToolID = input.ToolDefinition.Id
 	tool.ResourceUid = integration.ID + ":" + input.ToolDefinition.Type
 	tool.Name = input.ToolDefinition.Name

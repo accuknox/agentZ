@@ -180,7 +180,7 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 		if err := r.deleteStaleInferenceRuntime(ctx, sandbox, desired); err != nil {
 			return false, err
 		}
-		return false, fmt.Errorf("inference route has %d agent matches; maximum is 128", len(agents))
+		return false, fmt.Errorf("inference route has %d agent matches, but the maximum is 128", len(agents))
 	}
 	if len(agents) == 0 {
 		targets = nil

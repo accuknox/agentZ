@@ -23,10 +23,10 @@ type stepTemplateCase struct {
 	files string
 }
 
-// TestStepTemplates runs every step kind on the Agent's environment and
-// without the Agent's credentials or claim, as non-root, metered on its
-// kind's flavor, with a pod deadline that bounds start-up but that queue
-// time never consumes. Sub-agents load the sandbox's skills as inputs.
+// TestStepTemplates runs every step kind on the Agent's environment, as
+// non-root, and without the Agent's credentials or claim. Each step is metered
+// on its kind's flavor. Its pod deadline bounds start-up, but queue time never
+// consumes it. Sub-agents load the sandbox's skills as inputs.
 func TestStepTemplates(t *testing.T) {
 	t.Parallel()
 	scheme := runtime.NewScheme()
@@ -168,9 +168,9 @@ type bucketEgressCase struct {
 	fqdn     string
 }
 
-// TestBucketEgress lets general Workspaces' Agent and step pods reach the
-// bucket host their presigned URLs name, bypassing the sinjector, and coding
-// Workspaces not.
+// TestBucketEgress lets the Agent and step pods of general Workspaces reach the
+// bucket host their presigned URLs name, bypassing the sinjector. Coding
+// Workspaces cannot reach it.
 func TestBucketEgress(t *testing.T) {
 	t.Parallel()
 	agt := &agentzv1alpha1.Agent{
@@ -219,7 +219,7 @@ func TestBucketEgress(t *testing.T) {
 		host := endpointHost(tc.endpoint)
 		direct := slices.Contains(r.agentNoProxyHosts(agt, agentzv1alpha1.WorkspaceTypeGeneral), host)
 		if !direct || slices.Contains(r.agentNoProxyHosts(agt, agentzv1alpha1.WorkspaceTypeCoding), host) {
-			t.Fatalf("%s: NO_PROXY holds the bucket host for general %v; coding must not", tc.endpoint, direct)
+			t.Fatalf("%s: NO_PROXY holds the bucket host for general %v, but coding must not", tc.endpoint, direct)
 		}
 	}
 }

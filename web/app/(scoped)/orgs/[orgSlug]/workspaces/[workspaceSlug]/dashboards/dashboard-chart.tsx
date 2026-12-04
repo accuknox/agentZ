@@ -464,7 +464,7 @@ function DashboardScatterChart({
     let width = chart.width
     const scheduleThemeUpdate = () => {
       clearTimeout(themeTimer)
-      // Mutation observers share a microtask; render each chart in its own task.
+      // Mutation observers share a microtask, so render each chart in its own task.
       themeTimer = setTimeout(() => {
         if (!nearViewport || !themePending) return
         chart.update("none")

@@ -619,7 +619,7 @@ function ToolUpload({
         toast.success(existing ? "Tool updated" : "Tool uploaded")
       } catch {
         setError(
-          "The upload could not be confirmed. Your changes are still here; refresh the tools before trying again."
+          "The upload could not be confirmed. Your changes are still here. Refresh the tools before trying again."
         )
       }
     })
@@ -898,7 +898,7 @@ function ToolUpload({
               {"{}"}.
             </p>
             <p className="mt-3 text-muted-foreground">
-              For e.g., a weather tool with a Text input named city receives:
+              For example, a weather tool with a Text input named city receives:
             </p>
             <pre className="mt-2 overflow-auto rounded-md bg-muted p-3">
               <code>{'{"city":"Mumbai"}'}</code>

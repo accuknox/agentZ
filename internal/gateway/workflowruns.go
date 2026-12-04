@@ -146,7 +146,7 @@ func (s *Service) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Requ
 			}
 		}
 		if len(unfinished) > 0 {
-			reason := fmt.Sprintf("node %q has unfinished steps %s; wait for them before marking it Succeeded",
+			reason := fmt.Sprintf("node %q has unfinished steps %s. Wait for them before marking it Succeeded",
 				nodeName, strings.Join(unfinished, ", "))
 			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", reason, nil))
 			return

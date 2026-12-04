@@ -199,7 +199,7 @@ function agentFilesQueryOptions(
   return queryOptions({
     queryFn: async ({ signal }) => {
       const client = await createAgentOpencodeClient(agentName, workspaceId)
-      // OpenCode scopes paths to the checkout; file operations use agent-home paths.
+      // OpenCode scopes paths to the checkout, but file operations use agent-home paths.
       const rootPath = root === "/home/agentz" ? "." : root.slice("/home/agentz/".length)
       const { data } = await client.file.list(
         {

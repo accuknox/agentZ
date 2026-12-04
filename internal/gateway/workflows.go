@@ -313,7 +313,7 @@ func (s *Service) SetWorkflowLock(w http.ResponseWriter, r *http.Request, agentN
 	state := rows[0].LockState
 	if state.Version != req.ExpectedVersion {
 		apiErr := apiutil.NewError(
-			http.StatusConflict, "workflow_lock_conflict", "workflow lock changed; review its current state and try again", nil,
+			http.StatusConflict, "workflow_lock_conflict", "workflow lock changed. Review its current state and try again", nil,
 		)
 		apiErr.CurrentWorkflowLock = &state
 		apiutil.WriteError(w, r, apiErr)

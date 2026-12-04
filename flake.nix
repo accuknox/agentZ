@@ -15,7 +15,7 @@
       (system:
         let
           pkgs = import nixpkgs { inherit system; };
-          # Shared by Make and the development shell; versions come from flake.lock.
+          # Shared by Make and the development shell. Versions come from flake.lock.
           generators = {
             controller-gen = pkgs.kubernetes-controller-tools;
             oapi-codegen = nixpkgs-oapi-codegen.legacyPackages.${system}.oapi-codegen;
@@ -24,7 +24,7 @@
           };
           otel = pkgs.callPackage ./opencode/plugin-otel/default.nix { };
           agentgateway = pkgs.callPackage ./hack/agentgateway/default.nix { };
-          # OpenCode ships breaking changes in minor releases; pin the exact version.
+          # OpenCode ships breaking changes in minor releases, so pin the exact version.
           opencode = nixpkgs-opencode.legacyPackages.${system}.opencode.overrideAttrs (finalAttrs: old: {
             version = "2.4.3";
             src = old.src.override {
@@ -63,7 +63,7 @@
 
               export HOME="$TMPDIR"
               export BUN_INSTALL_CACHE_DIR="$(mktemp -d)"
-              # Plugins import the OpenCode SDK for types only; the host supplies it at runtime.
+              # Plugins import the OpenCode SDK for types only. The host supplies it at runtime.
               bun install --frozen-lockfile --ignore-scripts --production
 
               runHook postBuild
@@ -79,7 +79,7 @@
             dontFixup = true;
             outputHashMode = "recursive";
             outputHashAlgo = "sha256";
-            # Optional native packages differ by platform; sharing a hash
+            # Optional native packages differ by platform. Sharing a hash
             # would let an Arm build reuse x64 node_modules from the cache.
             outputHash = {
               x86_64-linux = "sha256-Zuls5PNn+6qKz3Ie72J9SrzlVkCvovvPFjjEkSXF+Aw=";
@@ -255,7 +255,7 @@
             opencodeConfigDir = cfg;
             inherit opencodeAgentRuntime;
             # Agents mount an environment image at /nix, so the base image holds
-            # no store paths: only the agentz identity and links into the runtime.
+            # no store paths. It holds only the agentz identity and links into the runtime.
             agentImage = pkgs.dockerTools.buildLayeredImage {
               name = "public.ecr.aws/k9v9d5v2/agentz/agent";
               tag = "latest";
@@ -288,7 +288,7 @@
               tag = "latest";
               contents = [
                 buildEnvironment
-                # Not in the binary cache: environment builds must find it here.
+                # Not in the binary cache, so environment builds must find it here.
                 n2c.nix2container-bin
                 pkgs.bashInteractive
                 pkgs.coreutils

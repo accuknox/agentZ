@@ -76,7 +76,7 @@ func (h *harness) gatedBatch(key string, tasks ...string) client.ObjectKey {
 	return client.ObjectKeyFromObject(wf)
 }
 
-// argoAndKueue finish a stopped batch: its workloads go with its pods and
+// argoAndKueue finish a stopped batch. Its workloads go with its pods and
 // Argo fails the Workflow.
 func (h *harness) argoAndKueue(key client.ObjectKey) {
 	h.t.Helper()

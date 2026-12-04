@@ -338,7 +338,7 @@ var managerCmd = &cli.Command{
 		},
 		&cli.DurationFlag{
 			Name:        "workflowrun-orphan-retention",
-			Usage:       "Age limit for orphan terminal WorkflowRuns; 0 disables pruning",
+			Usage:       "Age limit for orphan terminal WorkflowRuns. 0 disables pruning",
 			Value:       workflowruncontroller.DefaultOrphanRetention,
 			Destination: &workflowRunOrphanRetention,
 		},
@@ -466,7 +466,7 @@ var managerCmd = &cli.Command{
 		},
 		&cli.StringFlag{
 			Name:        "environment-registry-auth-secret",
-			Usage:       "Docker-config Secret in the manager namespace that can push and delete environment images; empty uses ECR workload identity",
+			Usage:       "Docker-config Secret in the manager namespace that can push and delete environment images. If empty, the manager uses ECR workload identity",
 			Destination: &environmentRegistryAuthSecret,
 			Config: cli.StringConfig{
 				TrimSpace: true,
@@ -474,7 +474,7 @@ var managerCmd = &cli.Command{
 		},
 		&cli.StringFlag{
 			Name:        "environment-registry-pull-secret",
-			Usage:       "Read-only docker-config Secret in the manager namespace that Workspace namespaces copy for pulling environment images; empty pulls with node credentials",
+			Usage:       "Read-only docker-config Secret in the manager namespace. Workspace namespaces copy it to pull environment images. If empty, nodes pull with their own credentials",
 			Destination: &environmentRegistryPullSecret,
 			Config: cli.StringConfig{
 				TrimSpace: true,

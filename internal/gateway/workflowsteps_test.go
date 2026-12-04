@@ -41,7 +41,7 @@ type stepsGateway struct {
 	k8s    ctrlclient.WithWatch
 	svc    *Service
 	router http.Handler
-	// caller makes every request; session is the OpenCode session the
+	// caller makes every request. session is the OpenCode session the
 	// Agent's calls come from.
 	caller  *requestAuth
 	session string
@@ -145,7 +145,7 @@ func (g stepsGateway) do(t *testing.T, method, path, body string) (int, string) 
 
 var helperAgent = requestAuth{actorType: requestActorSystem, actorName: "helper", tenantNamespace: testWorkspaceNS}
 
-// helperUser is a person who may use the Agent; an API key authorizes them
+// helperUser is a person who may use the Agent. An API key authorizes them
 // without a database.
 var helperUser = requestAuth{actorType: requestActorUser, apiKeyID: "key", tenantNamespace: testWorkspaceNS}
 
@@ -526,7 +526,7 @@ func TestCancelStepBatch(t *testing.T) {
 	if err := g.k8s.Get(t.Context(), key, wf); err != nil {
 		t.Fatal(err)
 	}
-	// Argo ran a and b; b waits for quota, c waits for both.
+	// Argo ran a and b. b waits for quota, and c waits for both.
 	wf.Status.Phase = wfv1.WorkflowRunning
 	wf.Status.Nodes = wfv1.Nodes{}
 	for _, task := range []string{"a", "b"} {
@@ -608,7 +608,7 @@ func TestCancelStepBatch(t *testing.T) {
 	if err != nil || len(pods.Items) != 0 {
 		t.Fatalf("cancelled batch kept %d pods: %v", len(pods.Items), err)
 	}
-	// Kueue's garbage collection follows the pods; Argo then fails the batch.
+	// Kueue's garbage collection follows the pods, and Argo then fails the batch.
 	err = g.k8s.DeleteAllOf(t.Context(), &kueue.Workload{}, ctrlclient.InNamespace(testWorkspaceNS))
 	if err != nil {
 		t.Fatal(err)

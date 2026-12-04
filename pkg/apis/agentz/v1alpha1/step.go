@@ -48,7 +48,7 @@ const (
 	// It holds one template per step kind, named after the kind.
 	StepTemplateSuffix = "-steps"
 	// EnvironmentVolume is the image volume that mounts the environment at
-	// /nix. The gateway points each step's at its run's environment.
+	// /nix. The gateway points each step's volume at its run's environment.
 	EnvironmentVolume = "environment"
 	// StepExecutorServiceAccount is the only identity Argo's executor
 	// containers receive in a Workspace namespace.

@@ -98,7 +98,7 @@ function liveRunOptions(
     initialData: fresh,
     enabled: (query) => !settled((query.state.data ?? fresh()).state),
     gcTime: 0,
-    // Every new view resumes the shared stream; one already open is reused.
+    // Every new view resumes the shared stream. One already open is reused.
     refetchOnMount: "always",
     staleTime: Infinity,
     structuralSharing: false,

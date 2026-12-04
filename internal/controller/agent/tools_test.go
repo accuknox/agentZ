@@ -30,7 +30,7 @@ func render(t *testing.T, agt *agentzv1alpha1.Agent, envCfg sandboxConfig) openc
 	return cfg
 }
 
-// effect evaluates rules the way OpenCode v2 does: the last matching rule wins.
+// effect evaluates rules the way OpenCode v2 does. The last matching rule wins.
 func effect(rules []gatewayapi.OpencodePermissionRule, action, resource string) gatewayapi.OpencodePermissionEffect {
 	for _, rule := range slices.Backward(rules) {
 		if (rule.Action == "*" || rule.Action == action) && (rule.Resource == "*" || rule.Resource == resource) {

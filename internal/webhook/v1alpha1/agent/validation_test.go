@@ -98,7 +98,7 @@ func TestMetadataUpdatePreservesStoredDefaults(t *testing.T) {
 	}
 }
 
-// TestValidatorRejectsEnvReferences keeps Agent env literal: a reference
+// TestValidatorRejectsEnvReferences keeps Agent env literal. A reference
 // could hand the Agent any Secret in its namespace.
 func TestValidatorRejectsEnvReferences(t *testing.T) {
 	t.Parallel()

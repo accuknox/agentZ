@@ -221,7 +221,7 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 		plan.Permissions = append(plan.Permissions, deny(name, "*"))
 	}
 	if !general {
-		// The global allow rule overrides Plan's native restrictions; restore them.
+		// The global allow rule overrides Plan's native restrictions. Restore them.
 		plan.Permissions = append(
 			plan.Permissions,
 			deny("edit", "*"),

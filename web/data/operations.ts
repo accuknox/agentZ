@@ -784,7 +784,7 @@ export async function analyzeDestructiveImpact(
         severity: "critical" as const,
       })),
       ...roles.map<DestructiveImpactItem>((role) => ({
-        detail: `${role.workspace ?? "Organisation"} scope; the direct Role assignment is removed from the effective permission union.`,
+        detail: `${role.workspace ?? "Organisation"} scope. The direct Role assignment is removed from the effective permission union.`,
         group: "Access loss" as const,
         href: {
           pathname: role.workspaceSlug
@@ -839,7 +839,7 @@ export async function analyzeDestructiveImpact(
     )
     if (agents.length) {
       items.push({
-        detail: "Missing objects are treated as complete; temporary failures are retried durably.",
+        detail: "Missing objects are treated as complete. Temporary failures are retried durably.",
         group: "External cleanup",
         id: "external:member-agents",
         label: "Kubernetes and OpenBao Agent resources",

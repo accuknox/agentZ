@@ -129,7 +129,7 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 		tmpl := kinds.GetTemplateByName(string(step.Kind))
 		switch {
 		case step.Kind != "" && tmpl == nil:
-			fail(fmt.Sprintf("steps.%d.kind", i), "the Agent cannot run %s steps yet; retry shortly", step.Kind)
+			fail(fmt.Sprintf("steps.%d.kind", i), "the Agent cannot run %s steps yet. Retry shortly", step.Kind)
 		case step.Kind == agentzv1alpha1.StepKindSubagent:
 			model, err := sandboxModel(tmpl, step.Subagent.Model)
 			if err != nil {
@@ -153,14 +153,14 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 	}
 	for i, step := range batch.Steps {
 		if !slices.Contains(nodes, step.Node) {
-			fail(fmt.Sprintf("steps.%d.node_name", i), "workflow has no node %q; nodes are %s", step.Node, strings.Join(nodes, ", "))
+			fail(fmt.Sprintf("steps.%d.node_name", i), "workflow has no node %q. Its nodes are %s", step.Node, strings.Join(nodes, ", "))
 		}
 		tmpl := kinds.GetTemplateByName(string(step.Kind))
 		inputs := make([]string, len(step.Inputs))
 		for j, input := range step.Inputs {
 			inputs[j] = input.Name
 			if tmpl.Inputs.GetArtifactByName(input.Name) != nil {
-				fail(fmt.Sprintf("steps.%d.inputs.%d.name", i, j), "a sub-agent loads a skill as input %q; choose another name", input.Name)
+				fail(fmt.Sprintf("steps.%d.inputs.%d.name", i, j), "a sub-agent loads a skill as input %q. Choose another name", input.Name)
 			}
 		}
 		outputs := make([]string, len(step.Outputs))
@@ -172,7 +172,7 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 		j := slices.Index(outputs, agentzv1alpha1.StepTranscriptOutput)
 		if j >= 0 && step.Kind == agentzv1alpha1.StepKindSubagent {
 			fail(fmt.Sprintf("steps.%d.outputs.%d.name", i, j),
-				"a sub-agent stores its transcript as output %q; choose another name", agentzv1alpha1.StepTranscriptOutput)
+				"a sub-agent stores its transcript as output %q. Choose another name", agentzv1alpha1.StepTranscriptOutput)
 		}
 		for j, dep := range step.DependsOn {
 			if _, ok := index[dep]; !ok {
@@ -416,9 +416,9 @@ func Compile(run *agentzv1alpha1.WorkflowRun, tenant string, batch Batch, kinds 
 		},
 		Spec: wfv1.WorkflowSpec{
 			Entrypoint: entrypoint,
-			// Step containers get no Kubernetes credential; only Argo's
+			// Step containers get no Kubernetes credential. Only Argo's
 			// executor containers get the executor's narrow token, and only
-			// the artifact plugin a token of the verb-less worker account.
+			// the artifact plugin gets a token of the verb-less worker account.
 			ServiceAccountName:           agent + agentzv1alpha1.StepWorkerSuffix,
 			AutomountServiceAccountToken: new(false),
 			Executor:                     &wfv1.ExecutorConfig{ServiceAccountName: agentzv1alpha1.StepExecutorServiceAccount},
@@ -448,7 +448,7 @@ func sandboxModel(tmpl *wfv1.Template, requested *string) (string, error) {
 		allowed[i] = m.String()
 	}
 	if !slices.Contains(allowed, model) {
-		return "", fmt.Errorf("the sandbox has no model %q; choose one of %s", model, strings.Join(allowed, ", "))
+		return "", fmt.Errorf("the sandbox has no model %q. Choose one of %s", model, strings.Join(allowed, ", "))
 	}
 	return model, nil
 }
@@ -473,8 +473,8 @@ func stepID(wf *wfv1.Workflow, task string) string {
 	return wf.Name + "." + task
 }
 
-// OverQuota explains why Kueue could never admit a step of the batch: it
-// requests more than the Organisation's whole quota. It is empty when every
+// OverQuota explains why Kueue could never admit a step of the batch, because
+// it requests more than the Organisation's whole quota. It is empty when every
 // step fits.
 func OverQuota(batch Batch, queue *kueue.ClusterQueue) string {
 	requests := corev1.ResourceList{
@@ -503,7 +503,7 @@ func OverQuota(batch Batch, queue *kueue.ClusterQueue) string {
 				}
 			}
 			if request.Cmp(capacity) > 0 {
-				return fmt.Sprintf("%s steps need %s %s each, but this Organisation's whole step quota allows %s; ask an administrator to raise it",
+				return fmt.Sprintf("%s steps need %s %s each, but this Organisation's whole step quota allows %s. Ask an administrator to raise it",
 					step.Kind, request.String(), name, capacity.String())
 			}
 		}

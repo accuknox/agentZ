@@ -31,7 +31,7 @@ Save compact, high-signal facts that persist across sessions. The best memory pr
 
 WHEN: save preferences, corrections, expectations, personal details, and stable environment or project facts. Prioritize user preferences and recurring corrections over procedural details.
 
-TARGETS: "profile" is who the user is - preferences, role, style, and workflow. "memory" is durable project or environment facts, conventions, tool quirks, and lessons.
+TARGETS: "profile" is who the user is: preferences, role, style, and workflow. "memory" is durable project or environment facts, conventions, tool quirks, and lessons.
 
 WRITE declarative facts, not instructions. Keep each entry compact and information-dense.
 

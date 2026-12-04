@@ -42,7 +42,7 @@ export type FileRun = Pick<WorkflowRunDetail, "agent_name" | "workflow_name" | "
   workspaceId: string
 }
 
-// The gateway only signs the URL; the bytes come from the bucket.
+// The gateway only signs the URL. The bytes come from the bucket.
 async function fileURL(run: FileRun, ref: ArtifactRef, signal?: AbortSignal) {
   const { data, error } = await createRunFileDownload({
     baseUrl: await getGatewayBaseURL(),

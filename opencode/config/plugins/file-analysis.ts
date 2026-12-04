@@ -166,7 +166,7 @@ export default {
 
           const mediaType = imageMediaTypes.get(extension)
           if (!mediaType) {
-            throw new Error("unsupported format; use read or shell for text files and archives")
+            throw new Error("unsupported format. Use read or shell for text files and archives")
           }
           return {
             metadata,

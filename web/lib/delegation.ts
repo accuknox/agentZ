@@ -468,7 +468,7 @@ export function agentZOAuthProvider(issuer: string) {
       const organizationId = z.string().nullish().parse(session?.activeOrganizationId)
       const workspaceId = headers.get("X-AgentZ-Workspace-ID")
       // Registration endpoints are server-only or disabled. The onboarding
-      // action supplies fixed native metadata; workspace authority is still live.
+      // action supplies fixed native metadata, but workspace authority is still live.
       if (action === "create" && user && organizationId && workspaceId) {
         const { getGatewayAuthToken } = await import("@/lib/gateway/auth")
         const { serverGatewayBaseURL } = await import("@/lib/gateway/server-base-url")
@@ -714,7 +714,7 @@ export function agentZOAuthProvider(issuer: string) {
         {
           matcher: (ctx) => ctx.path === "/oauth2/introspect",
           handler: createAuthMiddleware(async (ctx) => {
-            // Native introspection skips claim extensions; check the live grant too.
+            // Native introspection skips claim extensions, so check the live grant too.
             const result = z
               .object({
                 active: z.boolean(),

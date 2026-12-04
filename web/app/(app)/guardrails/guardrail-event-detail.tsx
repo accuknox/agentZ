@@ -165,7 +165,7 @@ export function GuardrailEventDetail({
     ? `${resourcePath}/guardrails/policies/${encodeURIComponent(context.policyId)}`
     : undefined
   let heading = "Policy finding recorded"
-  let consequence = "Finding logged; processing continued."
+  let consequence = "Finding logged. Processing continued."
   if (evaluation.action === "reject") {
     heading = `${content} blocked`
     consequence =
@@ -175,7 +175,7 @@ export function GuardrailEventDetail({
   }
   if (evaluation.action === "mask") {
     heading = `${content} masked`
-    consequence = "Matched content redacted; processing continued."
+    consequence = "Matched content redacted. Processing continued."
   }
   if (failed || evaluation.action === "failOpen") {
     heading = evaluation.action === "reject" ? "Guardrail failed closed" : "Guardrail failed open"

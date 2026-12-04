@@ -512,7 +512,7 @@ func (s *Service) checkSkillDeletion(ctx context.Context, access resourceAccess,
 		http.StatusConflict,
 		"skill_in_use",
 		fmt.Sprintf(
-			"skill %q is in use by %s; remove these references before deleting",
+			"skill %q is in use by %s. Remove these references before deleting",
 			name,
 			strings.Join(refs, ", "),
 		),

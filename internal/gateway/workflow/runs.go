@@ -447,7 +447,7 @@ func CreateScheduledRun(ctx context.Context, k8sClient ctrlclient.Client, ns str
 }
 
 // CreateDirectRun creates one workflow run outside any schedule. apiKeyID
-// names the webhook key that started it; empty means a person started it.
+// names the webhook key that started it. Empty means a person started it.
 // A non-empty key names the run, so retrying with the same key, inputs and
 // timeout returns the run the first attempt created.
 func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns string, agtName string, wfName string, inputs []byte, timeoutSeconds int32, apiKeyID string, key string, stages Stages) (gatewayapi.WorkflowRunSummary, error) {
@@ -846,7 +846,7 @@ func workflowRunStatus(phase agentzv1alpha1.WorkflowRunPhase) gatewayapi.Workflo
 }
 
 // workflowRunReason trusts the Ready condition only once it agrees with the
-// phase: the agent's terminal report lands before the controller's conditions.
+// phase. The agent's terminal report lands before the controller's conditions.
 func workflowRunReason(run *agentzv1alpha1.WorkflowRun) gatewayapi.WorkflowRunReason {
 	terminal := run.Status.Phase.Terminal()
 	ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)

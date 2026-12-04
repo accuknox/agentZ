@@ -84,9 +84,9 @@ export async function getGoogleUserInfo(token: OAuth2Tokens) {
     }
   }
 
-  // An unset allowlist means unrestricted sign-up: skip the domain gate. When
+  // An unset allowlist means unrestricted sign-up, so skip the domain gate. When
   // set, only emails whose domain is in the (lowercased, deduped) list are
-  // permitted
+  // permitted.
   const allowedDomains = env.GOOGLE_ALLOWED_EMAIL_DOMAINS
   if (allowedDomains && !socialAdmission) {
     const domain = (profile.email.split("@").pop() ?? "").toLowerCase()

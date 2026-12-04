@@ -157,7 +157,7 @@ func (s *Service) probeMCPConnection(ctx context.Context, conn *agentzv1alpha1.M
 		Steps:    mcpProbeAttempts,
 	}
 
-	// The outcome retains the last result; backoff errors only stop retries.
+	// The outcome retains the last result. Backoff errors only stop retries.
 	wait.ExponentialBackoffWithContext(
 		ctx,
 		backoff,

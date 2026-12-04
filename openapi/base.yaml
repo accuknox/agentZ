@@ -775,7 +775,7 @@ paths:
       tags: [coding]
       responses:
         '200':
-          description: Invalidation notifications; read current state on every connection.
+          description: Invalidation notifications. Read current state on every connection.
           content:
             text/event-stream:
               schema: {$ref: '#/components/schemas/WatchChatSessionsEvent'}
@@ -1042,7 +1042,7 @@ paths:
       summary: List Organisation event trail events.
       description: >
         Lists rolling event trail history in the selected scope. An active
-        Superadmin may read Organisation-wide or Workspace events; an active
+        Superadmin may read Organisation-wide or Workspace events. An active
         Workspace Admin may read only the Workspace bound into the bearer.
       tags: [event-trail]
       parameters:
@@ -1076,7 +1076,7 @@ paths:
       description: >
         Returns one event from the selected scope's rolling event trail history.
         Workspace Admins are restricted to the Workspace bound into the
-        bearer; Superadmins may read Organisation-wide events.
+        bearer. Superadmins may read Organisation-wide events.
       tags: [event-trail]
       parameters:
       - $ref: '#/components/parameters/EventTrailEventIDPath'
@@ -2090,7 +2090,7 @@ paths:
       summary: Create or replace an Agent Share.
       description: >
         Creates or replaces one User or Team Agent Share. UseShared permits
-        Agent sessions, files, and workflows; it does not permit Agent
+        Agent sessions, files, and workflows. It does not permit Agent
         modification, deletion, sharing, ownership, or secret access.
       tags: [agents]
       parameters:
@@ -4121,7 +4121,8 @@ paths:
       summary: List workflows across the workspace.
       description: >
         Lists saved workflow metadata for every agent the caller can use in the
-        workspace, or only the named agent, each with its newest run and next scheduled run.
+        workspace, or only for the named agent. Each workflow includes its newest
+        run and next scheduled run.
       tags: [workflows]
       parameters:
       - $ref: '#/components/parameters/AgentNameQueryOptional'
@@ -4169,8 +4170,8 @@ paths:
       summary: Create or replace a complete workflow definition.
       description: >
         Creates a normalized workflow DAG for a single agent. The workflow
-        definition is stored as metadata, nodes, and edges, and later retrieval
-        can derive a markdown execution playbook from the structured graph.
+        definition is stored as metadata, nodes, and edges. Later retrieval can
+        derive a markdown execution playbook from the structured graph.
       tags: [workflows]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -4605,7 +4606,7 @@ paths:
       summary: List webhook trigger rows for an agent.
       description: >
         Lists the distinct API key and workflow pairs that have produced at
-        least a webhook-triggered WorkflowRun for the addressed agent.
+        least one webhook-triggered WorkflowRun for the addressed agent.
       tags: [workflow-webhooks]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -4701,7 +4702,7 @@ paths:
       summary: Permanently delete an evaluation and stop its work.
       responses:
         '202':
-          description: Evaluation removed from history; resource cleanup is queued.
+          description: Evaluation removed from history. Resource cleanup is queued.
         default: {$ref: '#/components/responses/InternalError'}
     patch:
       operationId: updateWorkflowEvaluation
@@ -4950,7 +4951,7 @@ paths:
       summary: Get the workflow a run executes.
       description: >
         Returns the workflow frozen into the run, such as an evaluation's
-        candidate, else the saved workflow the run reads.
+        candidate. Otherwise returns the saved workflow the run reads.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -5040,7 +5041,7 @@ paths:
       summary: Set a WorkflowRun terminal status.
       description: >
         Marks a running WorkflowRun as succeeded or failed. Repeating the
-        status a finished run already has succeeds; any other change to a
+        status a finished run already has succeeds. Any other change to a
         finished run conflicts.
       tags: [workflow-runs]
       parameters:
@@ -5142,7 +5143,7 @@ paths:
         Validates one batch of steps, compiles it into an Argo Workflow owned by
         the WorkflowRun, and returns the step ids without waiting for them.
         Resubmitting the same batch_key with the same steps returns the same
-        ids; different steps under a used batch_key conflict. A step with
+        ids. Different steps under a used batch_key conflict. A step with
         retry_of redoes an earlier step of the run as a new step. A sub-agent
         step's model must be one of the sandbox's models. Steps that could
         never fit the Organisation's whole quota conflict with exceeds_quota,
@@ -5297,7 +5298,7 @@ paths:
       description: >
         Returns an SSE stream. Each event data payload is a JSON object matching
         WatchWorkflowRunEvent. The first event carries the run with every batch
-        and step; later events carry only what changed. People who may use the
+        and step. Later events carry only what changed. People who may use the
         Agent can call it.
       tags: [workflow-runs]
       parameters:
@@ -5331,9 +5332,9 @@ paths:
       operationId: receiveSteps
       summary: Receive finished WorkflowRun steps.
       description: >
-        Returns the current status of the listed steps and records each
-        finished one as delivered to the caller, so the run never also
-        notifies it. Finished steps whose result is already claimed by a
+        Returns the current status of the listed steps. Each finished step is
+        recorded as delivered to the caller, so the run never also notifies
+        it. Finished steps whose result is already claimed by a
         notification are listed in notified. Only the run's own Agent may call
         it.
       tags: [workflow-runs]
@@ -5381,8 +5382,8 @@ paths:
       operationId: createArtifactDownload
       summary: Mint a download URL for a WorkflowRun file.
       description: >
-        Returns a presigned URL, valid for minutes, for an uploaded file, a
-        declared step output or a step's archived log in this run. The bytes
+        Returns a presigned URL for an uploaded file, a declared step output or
+        a step's archived log in this run. The URL is valid for minutes. The bytes
         move directly between the caller and object storage. Only the run's own
         Agent may call it.
       tags: [workflow-runs]
@@ -5430,9 +5431,9 @@ paths:
       operationId: createArtifactUpload
       summary: Mint an upload URL for a WorkflowRun file.
       description: >
-        Returns a presigned URL, valid for minutes, that stores one file of at
-        most 5 GiB under the run's uploads, replacing any upload with the same
-        name. Steps read uploads through inputs. Only the run's own Agent may
+        Returns a presigned URL that stores one file of at most 5 GiB under the
+        run's uploads. The URL is valid for minutes. The file replaces any upload
+        with the same name. Steps read uploads through inputs. Only the run's own Agent may
         call it.
       tags: [workflow-runs]
       parameters:
@@ -5479,10 +5480,10 @@ paths:
       operationId: createRunFileDownload
       summary: Mint a browser download URL for a WorkflowRun file.
       description: >
-        Returns a presigned URL, valid for minutes, that downloads a stored
-        file of this run as an attachment, straight from the object storage
-        endpoint browsers use. 404 when the file was never stored, for
-        example a log of a step that never ran. People who may use the Agent
+        Returns a presigned URL that downloads a stored file of this run as an
+        attachment, straight from the object storage endpoint browsers use. The
+        URL is valid for minutes. Returns 404 when the file was never stored,
+        for example a log of a step that never ran. People who may use the Agent
         can call it.
       tags: [workflow-runs]
       parameters:
@@ -6532,7 +6533,7 @@ components:
       description: >
         When true, append compatible secret hosts that are missing from the
         agent sandbox allowed host list before creating the secret. Inherited
-        Organisation sandboxes are not changed; the response includes a warning.
+        Organisation sandboxes are not changed, and the response includes a warning.
       schema:
         type: boolean
         default: false
@@ -6789,7 +6790,7 @@ components:
       required:
       - role
       - content
-    # Microsoft payload objects stay open to future fields; raw requests retain them.
+    # Microsoft payload objects stay open to future fields, and raw requests retain them.
     CopilotStudioChatMessage:
       type: object
       properties:
@@ -7215,7 +7216,7 @@ components:
         parent:
           type: string
           maxLength: 2048
-          description: Guardrail ID or ARN for versions; projects/PROJECT for locations; projects/PROJECT/locations/LOCATION for templates. Omit for guardrails or projects.
+          description: The guardrail ID or ARN for versions, projects/PROJECT for locations, or projects/PROJECT/locations/LOCATION for templates. Omit for guardrails or projects.
         pageToken: {type: string, maxLength: 8192}
         pageSize: {type: integer, minimum: 1, maximum: 100, default: 50}
       required: [scope, kind]
@@ -7587,7 +7588,7 @@ components:
           type: string
         recording:
           type: array
-          description: Conversation content in page order when include_recording is true; otherwise empty. Model input histories are omitted except for the first model request on the initial page.
+          description: Conversation content in page order when include_recording is true, otherwise empty. Model input histories are omitted except for the first model request on the initial page.
           items:
             $ref: '#/components/schemas/AppOperationResponse'
       required:
@@ -8337,7 +8338,7 @@ components:
     MessageActor:
       description: >
         Who sent a session message. The gateway records it as the message's
-        `agentz.dev/actor` metadata; senders cannot set it.
+        `agentz.dev/actor` metadata. Senders cannot set it.
       type: object
       additionalProperties: false
       required: [version, type, id, name]
@@ -9719,7 +9720,7 @@ components:
           type: string
           minLength: 1
           maxLength: 256
-          description: One of the sandbox's models as provider/model; the sandbox's default model when omitted.
+          description: One of the sandbox's models as provider/model. Omit to use the sandbox's default model.
 
     StepDefinition:
       type: object
@@ -9753,13 +9754,13 @@ components:
         inputs:
           type: array
           maxItems: 20
-          description: Files placed at $AGENTZ_INPUTS/<name> before the step starts; a directory output arrives extracted.
+          description: Files placed at $AGENTZ_INPUTS/<name> before the step starts. A directory output arrives extracted.
           items:
             $ref: '#/components/schemas/StepInput'
         outputs:
           type: array
           maxItems: 20
-          description: Files or directories the step writes to $AGENTZ_OUTPUTS/<name>. Each is stored even if the step fails; a missing output fails the step. A sub-agent step also stores its transcript as the output named transcript.
+          description: Files or directories the step writes to $AGENTZ_OUTPUTS/<name>. Each is stored even if the step fails. A missing output fails the step. A sub-agent step also stores its transcript as the output named transcript.
           items:
             $ref: '#/components/schemas/StepOutput'
         timeout_seconds:
@@ -9863,7 +9864,7 @@ components:
         queue_position:
           type: integer
           minimum: 1
-          description: Position in the Organisation's quota queue while waiting for quota; 1 is admitted next.
+          description: Position in the Organisation's quota queue while waiting for quota. Position 1 is admitted next.
         depends_on:
           type: array
           items:
@@ -9874,7 +9875,7 @@ components:
             $ref: '#/components/schemas/StepOutput'
         result:
           type: string
-          description: Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB; a larger result is not shown and the reason says so. A sub-agent's result is its final answer.
+          description: Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB. A larger result is not shown, and the reason says so. A sub-agent's result is its final answer.
         model:
           type: string
           description: The model a sub-agent step runs.
@@ -10070,7 +10071,7 @@ components:
           format: int32
           minimum: 0
           maximum: 8760
-          description: Idle hours before archival; zero disables automatic archival.
+          description: Idle hours before archival. Zero disables automatic archival.
         appearance:
           $ref: '#/components/schemas/AgentAppearance'
 
@@ -10692,7 +10693,7 @@ components:
           format: int32
           minimum: 0
           maximum: 8760
-          description: Idle hours before archival; zero disables automatic archival.
+          description: Idle hours before archival. Zero disables automatic archival.
         appearance:
           $ref: '#/components/schemas/AgentAppearance'
 
@@ -10983,7 +10984,7 @@ components:
         judgment: {$ref: '#/components/schemas/EvaluationJudgment'}
         judge_context_compacted:
           type: boolean
-          description: The judge continued after native context compaction. Informational only; does not affect scoring.
+          description: The judge continued after native context compaction. Informational only. It does not affect scoring.
         score: {type: number, format: double, minimum: 0, maximum: 100}
     EvaluationTranscriptSession:
       type: object
@@ -11043,9 +11044,9 @@ components:
       type: object
       additionalProperties: false
       description: >
-        Progress through the stages of the workflow the run executes. total
-        counts every stage of that workflow; the others count stages by the
-        phase the agent reported.
+        Progress through the stages of the workflow the run executes. The total
+        field counts every stage of that workflow. The other fields count stages
+        by the phase the agent reported.
       properties:
         total: {type: integer, format: int32, minimum: 0}
         running: {type: integer, format: int32, minimum: 0}
@@ -11507,7 +11508,7 @@ components:
           format: int32
           minimum: 0
           maximum: 8760
-          description: Idle hours before archival; zero disables automatic archival.
+          description: Idle hours before archival. Zero disables automatic archival.
         appearance:
           $ref: '#/components/schemas/AgentAppearance'
 
@@ -11774,7 +11775,7 @@ components:
           type: string
         recording:
           type: array
-          description: Conversation content in page order when include_recording is true; otherwise empty. Only the first model request includes input history.
+          description: Conversation content in page order when include_recording is true, otherwise empty. Only the first model request includes input history.
           items:
             $ref: '#/components/schemas/SpanRecording'
       required: [spans, next_page_token, recording]

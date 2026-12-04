@@ -970,7 +970,7 @@ func fixUnion(node map[string]any, variants []any, schemas map[string]any) {
 		}
 	}
 	if _, enumerated := resolved[0].(map[string]any)["enum"]; len(variants) == 1 && enumerated {
-		// Keep the enum a lone member names.
+		// Keep the enum that a lone member names.
 		delete(node, "anyOf")
 		maps.Copy(node, variants[0].(map[string]any))
 		return

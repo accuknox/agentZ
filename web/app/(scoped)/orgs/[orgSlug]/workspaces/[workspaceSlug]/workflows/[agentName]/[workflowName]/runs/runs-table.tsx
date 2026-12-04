@@ -96,7 +96,7 @@ const layout = {
   actions: { minWidth: 64, width: 64 },
 } satisfies Record<string, AdminColumnLayout>
 
-/** Lists runs; the first page also inserts new matching runs, up to pageSize, as they start. */
+/** Lists runs. The first page also inserts new matching runs as they start, up to pageSize. */
 export function RunsTable({
   workspacePath,
   agentName,

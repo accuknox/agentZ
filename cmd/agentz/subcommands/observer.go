@@ -58,7 +58,7 @@ var observerServeCmd = &cli.Command{
 		},
 		&cli.StringFlag{
 			Name:   "otlp-app-grpc-addr",
-			Usage:  "App OTLP listen address; expose only behind gateway ingress isolation",
+			Usage:  "App OTLP listen address. Expose it only behind gateway ingress isolation",
 			Value:  observer.DefaultOTLPAppGRPCAddr,
 			Config: cli.StringConfig{TrimSpace: true},
 		},

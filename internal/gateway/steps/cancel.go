@@ -60,7 +60,8 @@ func ConfirmCanceled(ctx context.Context, c ctrlclient.Client, wf *wfv1.Workflow
 }
 
 // Settled reports whether a batch holds no more quota and starts no more
-// pods: it finished on its own, or its cancellation is confirmed.
+// pods. That is the case once it finished on its own or its cancellation is
+// confirmed.
 func Settled(wf *wfv1.Workflow) bool {
 	_, requested := cancelRequested(wf)
 	return Canceled(wf) || !requested && wf.Status.Phase.Completed()

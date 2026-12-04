@@ -304,7 +304,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, fmt.Errorf("update tenant status: %w", err)
 	}
 
-	// Step queues come last and never degrade the Tenant: a Kueue outage
+	// Step queues come last and never degrade the Tenant. A Kueue outage
 	// must only delay steps, not block Workspaces or Agents.
 	if err := r.reconcileStepQueues(ctx, &tenant, agents); err != nil {
 		return ctrl.Result{}, err
@@ -636,7 +636,7 @@ func (r *Reconciler) reconcileGatewayAccess(ctx context.Context, tenant *agentzv
 
 // reconcileStepQueues meters workflow step pods against the Tenant's
 // StepQuota. CPU and memory form one pool shared by every step kind, so they
-// live on an untainted flavor; each kind's pod count lives on its own flavor,
+// live on an untainted flavor. Each kind's pod count lives on its own flavor,
 // which Kueue assigns only to pods tolerating that kind's taint.
 func (r *Reconciler) reconcileStepQueues(ctx context.Context, tenant *agentzv1alpha1.Tenant, agents []agentzv1alpha1.Agent) error {
 	reconcileFlavor := func(name string, taints []corev1.Taint) error {

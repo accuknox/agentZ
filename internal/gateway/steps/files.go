@@ -21,7 +21,7 @@ import (
 const ArtifactRoute = "/internal/step-artifacts"
 
 // ArtifactRequest names the file a step pod's artifact plugin is about to
-// load or save; Size is the exact length of a save.
+// load or save. Size is the exact length of a save.
 type ArtifactRequest struct {
 	Key  string `json:"key"`
 	Save bool   `json:"save"`
@@ -139,9 +139,9 @@ func fileType(art wfv1.Artifact) gatewayapi.StepOutputType {
 	return gatewayapi.StepOutputTypeFile
 }
 
-// addFiles turns the Agent's script template into one step's template: its
-// inputs, outputs and log go through the AgentZ artifact plugin, and the
-// plugin, alone, gets a gateway token.
+// addFiles turns the Agent's script template into one step's template. Its
+// inputs, outputs and log go through the AgentZ artifact plugin, and only the
+// plugin gets a gateway token.
 func addFiles(tmpl *wfv1.Template, step Step, prefix, audience string) {
 	for _, input := range step.Inputs {
 		in := artifact(input.Name, agentzv1alpha1.StepInputsDir, input.File)
@@ -175,8 +175,8 @@ func addFiles(tmpl *wfv1.Template, step Step, prefix, audience string) {
 }
 
 // artifact moves file through the AgentZ plugin. Argo itself never reads a
-// step's outputs, as its wait container holds a token: the plugin archives a
-// directory output, and Argo only unpacks a directory input.
+// step's outputs, because its wait container holds a token. The plugin archives
+// a directory output, and Argo only unpacks a directory input.
 func artifact(name, dir string, file File) wfv1.Artifact {
 	return wfv1.Artifact{
 		Name:             name,

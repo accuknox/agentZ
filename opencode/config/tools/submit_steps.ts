@@ -19,7 +19,7 @@ export default (ctx: Plugin.Context) =>
       "A script finds each input at $AGENTZ_INPUTS/<name>. An input is an upload, or a declared output or log of a Succeeded step from an earlier batch.",
       "A script writes each declared output to $AGENTZ_OUTPUTS/<name>, at most 5 GiB per file. A directory output is stored as one archive. A script may also write a JSON result of at most 64 KiB to $AGENTZ_RESULT.",
       "Resubmitting the same batch_key and steps returns the same ids, so a retried call is safe. The gateway rejects different steps under a used batch_key.",
-      "To redo a finished step, submit a step with retry_of set to its id. Give no other field to run it unchanged, inputs and outputs included, or give only the fields to change, such as a repaired script.",
+      "To redo a finished step, submit a step with retry_of set to its id. To run it unchanged, inputs and outputs included, give no other field. Otherwise give only the fields to change, such as a repaired script.",
       "The redo is a new step. The original keeps its result, and get_steps links the two. A redo has no depends_on unless you give it.",
       "Cancel a batch you no longer need with cancel_steps.",
       "wait_for_steps returns results when steps finish. After your turn ends, a <step-results> message reports finished steps instead.",

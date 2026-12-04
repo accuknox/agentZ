@@ -95,7 +95,7 @@ export function AdministrationPageHeader<T extends string>({
   description?: ReactNode
   /** A line of small facts under the description, such as when something last ran. */
   meta?: ReactNode
-  /** Pages above this one, broadest first; phones drop the broadest when there are several. */
+  /** Pages above this one, broadest first. Phones drop the broadest when there are several. */
   parents?: { href: Route<T>; label: string }[]
   scope?: AdministrationPageScope
   tabs?: ReactNode
@@ -316,7 +316,7 @@ export function AdministrationState({
 }
 
 /** Stands in for a page whose scope is still resolving. Known routes keep their real header. */
-/** Holds a page while its scope resolves; pass the header facts already known to the route. */
+/** Holds a page while its scope resolves. Pass the header facts already known to the route. */
 export function AdministrationLoadingState({ scope, title }: { scope?: boolean; title?: string }) {
   return (
     <div aria-label="Loading page" className="flex min-w-0 flex-1 flex-col gap-6" role="status">

@@ -442,7 +442,7 @@ func (s *Service) settleChatStop(ctx context.Context, access resourceAccess, age
 			if row.MessageID == "" || row.State == string(gatewayapi.ChatInputStateDelivered) {
 				continue
 			}
-			// Park a send whose response was lost; it reaches the agent on its next run.
+			// Park a send whose response was lost. It reaches the agent on its next run.
 			row, err = s.admitChatInput(ctx, client, row, false)
 			if err != nil {
 				admitted = false
@@ -465,7 +465,7 @@ func (s *Service) settleChatStop(ctx context.Context, access resourceAccess, age
 			break
 		}
 		admitted = admitted && !active
-		// Interrupt again after observing admission: an admitted input can
+		// Interrupt again after observing admission. An admitted input can
 		// start its run just after the first interrupt.
 		if admitted && !running && settled {
 			stopped = true
@@ -479,9 +479,9 @@ func (s *Service) settleChatStop(ctx context.Context, access resourceAccess, age
 		}
 	}
 	if !stopped {
-		message := "Could not confirm the agent stopped; retry Stop."
+		message := "Could not confirm the agent stopped. Retry Stop."
 		if indexed {
-			message = "Could not confirm the agent stopped. Queued messages are held; retry Stop."
+			message = "Could not confirm the agent stopped. Queued messages are held. Retry Stop."
 		}
 		return false, apiutil.NewError(http.StatusBadGateway, "stop_failed", message, nil)
 	}
@@ -782,7 +782,7 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 		if err := json.Unmarshal(row.Content, &content); err != nil {
 			return err
 		}
-		// Model and agent belong to the session in v2; selecting the current
+		// Model and agent belong to the session in v2. Selecting the current
 		// ones again is a no-op.
 		model, err := client.SessionSwitchModelWithResponse(ctx, row.AgentName, row.SessionID, gatewayapi.SessionSwitchModelJSONRequestBody{
 			Model: gatewayapi.OpencodeModelRef{

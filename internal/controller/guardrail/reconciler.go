@@ -72,7 +72,7 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	status := api.GuardrailResourceStatus{
 		ObservedGeneration: connection.Generation,
 		State:              "Ready",
-		Message:            "Configuration accepted; workloads report enforcement rollout separately.",
+		Message:            "Configuration accepted. Workloads report enforcement rollout separately.",
 	}
 	if err != nil {
 		status.State = "Error"
@@ -190,7 +190,7 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	status := api.GuardrailResourceStatus{
 		ObservedGeneration: policy.Generation,
 		State:              "Ready",
-		Message:            "Configuration accepted; workloads report enforcement rollout separately.",
+		Message:            "Configuration accepted. Workloads report enforcement rollout separately.",
 	}
 	switch err {
 	case nil:

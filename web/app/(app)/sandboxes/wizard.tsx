@@ -1342,8 +1342,8 @@ function ModelsStep({
         inference.attachment_model.model,
       ])
     : undefined
-  // Accordion reads defaultValue only at mount: open providers that hold a
-  // selection (edit mode), or the first provider when starting empty.
+  // Accordion reads defaultValue only at mount. Open the providers that hold a
+  // selection in edit mode, or the first provider when starting empty.
   const initiallyOpenProviders = providers.some((provider) =>
     selectedCountByProvider.has(JSON.stringify([provider.scope, provider.id]))
   )
@@ -1402,8 +1402,8 @@ function ModelsStep({
     }
   }
 
-  // One options feed both selects; display names fall back to raw IDs when a
-  // provider or model no longer exists in the catalog (e.g. stale edit draft).
+  // One options list feeds both selects. Display names fall back to raw IDs when a
+  // provider or model no longer exists in the catalog, such as in a stale edit draft.
   const modelOptions = selected.map((ref) => {
     const key = JSON.stringify([ref.scope, ref.provider, ref.model])
     const provider = providersByReference.get(JSON.stringify([ref.scope, ref.provider]))

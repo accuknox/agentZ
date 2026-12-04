@@ -26,8 +26,8 @@ import (
 const buildNamespace = "agentz-system"
 
 // sandboxReports makes the Sandbox report on its current spec, as its
-// controller does after reconciling it: the environment for hash, built
-// unless reason says otherwise.
+// controller does after reconciling it. It reports the environment for hash,
+// built unless reason says otherwise.
 func (h *harness) sandboxReports(hash, reason, message string) {
 	h.t.Helper()
 	sandbox := h.sandbox()

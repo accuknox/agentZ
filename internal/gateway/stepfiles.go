@@ -38,7 +38,7 @@ import (
 const artifactURLTTL = 10 * time.Minute
 
 // stepArtifact mints the presigned URL a step pod's artifact plugin moves
-// one file with; the bytes never pass through the gateway. The caller must
+// one file with. The bytes never pass through the gateway. The caller must
 // be the exact pod its gateway-audience token was issued to, that pod must
 // run a step of a WorkflowRun batch, and the step must have declared the
 // file.
@@ -95,7 +95,7 @@ func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.Use
 	}
 	ns := account.namespace
 
-	// Only a missing record denies; failing to read one is the gateway's fault.
+	// Only a missing record denies. Failing to read one is the gateway's fault.
 	unreadable := func(err error) *apiutil.APIError {
 		return apiutil.NewError(http.StatusInternalServerError, "internal_error", "unexpected server error", err)
 	}
@@ -138,8 +138,8 @@ func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.Use
 	return prefix + req.Key, nil
 }
 
-// owned reads into owner the controller of obj, if it is of kind gvk and
-// still has the UID obj references.
+// owned reads the controller of obj into owner. It reports true only if that
+// controller is of kind gvk and still has the UID that obj references.
 func (s *Service) owned(ctx context.Context, obj metav1.Object, gvk schema.GroupVersionKind, owner ctrlclient.Object) (bool, error) {
 	ref := metav1.GetControllerOf(obj)
 	if ref == nil || ref.APIVersion != gvk.GroupVersion().String() || ref.Kind != gvk.Kind {

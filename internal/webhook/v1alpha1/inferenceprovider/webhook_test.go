@@ -10,7 +10,7 @@ import (
 )
 
 // TestReservedNames keeps providers off the names of AgentZ's own Secrets
-// and pools: a provider's credential Secret takes the provider's name.
+// and pools, because a provider's credential Secret takes the provider's name.
 func TestReservedNames(t *testing.T) {
 	t.Parallel()
 	names := map[string]bool{

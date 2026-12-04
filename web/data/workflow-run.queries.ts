@@ -130,7 +130,7 @@ export async function getStepsCachedQuery(
   return error ? { error } : { steps: data, error: undefined }
 }
 
-/** The workflow a run executes: its frozen copy, else the saved one. */
+/** The workflow a run executes, which is its frozen copy or else the saved one. */
 export async function getWorkflowRunDefinitionCachedQuery(
   agentName: GetWorkflowRunDefinitionData["path"]["agentName"],
   workflowName: GetWorkflowRunDefinitionData["path"]["workflowName"],

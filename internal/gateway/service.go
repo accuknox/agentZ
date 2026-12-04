@@ -156,7 +156,7 @@ type Service struct {
 	externalJWTKeyfunc jwt.Keyfunc
 	skillStore         *skill.Client
 	// files is the bucket holding WorkflowRun step files. Only the gateway
-	// holds its credential; everyone else gets presigned URLs.
+	// holds its credential. Everyone else gets presigned URLs.
 	files *blob.Bucket
 	// downloads signs people's downloads of step files for the bucket's
 	// public endpoint. It is never used to transfer bytes.
@@ -1045,7 +1045,7 @@ func (s *Service) routes() http.Handler {
 				apiutil.WriteError(w, r, apiutil.NewError(
 					status,
 					"invalid_request",
-					"request does not match the API contract; correct the listed fields and retry",
+					"request does not match the API contract. Correct the listed fields and retry",
 					err,
 					fields...,
 				))

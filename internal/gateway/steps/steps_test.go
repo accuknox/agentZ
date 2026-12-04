@@ -84,7 +84,7 @@ func TestResolve(t *testing.T) {
 		{
 			name:  "unknown node",
 			batch: request(script("a", "deploy")),
-			want:  []gatewayapi.FieldError{{Field: "steps.0.node_name", Message: `workflow has no node "deploy"; nodes are collect, report`}},
+			want:  []gatewayapi.FieldError{{Field: "steps.0.node_name", Message: `workflow has no node "deploy". Its nodes are collect, report`}},
 		},
 		{
 			name:  "dependency outside the batch",
@@ -151,13 +151,13 @@ func TestResolve(t *testing.T) {
 		{
 			name:  "model outside the sandbox",
 			batch: request(subagent("s", "x", new("openai/other"))),
-			want:  []gatewayapi.FieldError{{Field: "steps.0.subagent.model", Message: `the sandbox has no model "openai/other"; choose one of pool/default, openai/gpt`}},
+			want:  []gatewayapi.FieldError{{Field: "steps.0.subagent.model", Message: `the sandbox has no model "openai/other". Choose one of pool/default, openai/gpt`}},
 		},
 		{
 			name: "sub-agent output named transcript",
 			batch: request(withFiles(subagent("s", "summarise", nil), nil,
 				gatewayapi.StepOutput{Name: "transcript", Type: gatewayapi.StepOutputTypeFile})),
-			want: []gatewayapi.FieldError{{Field: "steps.0.outputs.0.name", Message: `a sub-agent stores its transcript as output "transcript"; choose another name`}},
+			want: []gatewayapi.FieldError{{Field: "steps.0.outputs.0.name", Message: `a sub-agent stores its transcript as output "transcript". Choose another name`}},
 		},
 		{
 			name:  "retry of an unknown step",
@@ -222,7 +222,7 @@ func TestResolveSubagent(t *testing.T) {
 	scriptOnly := testTemplates()
 	scriptOnly.Spec.Templates = scriptOnly.Spec.Templates[:1]
 	_, errs := resolve(t, request(subagent("s", "x", nil)), nodes, nil, scriptOnly)
-	missing := []gatewayapi.FieldError{{Field: "steps.0.kind", Message: "the Agent cannot run subagent steps yet; retry shortly"}}
+	missing := []gatewayapi.FieldError{{Field: "steps.0.kind", Message: "the Agent cannot run subagent steps yet. Retry shortly"}}
 	if !slices.Equal(errs, missing) {
 		t.Fatalf("missing template: resolve(t, ) = %#v, want %#v", errs, missing)
 	}
@@ -505,7 +505,7 @@ func TestCompileFiles(t *testing.T) {
 		t.Fatalf("log archive = %#v", logs)
 	}
 
-	// The gateway token reaches the plugin containers only; a step without
+	// The gateway token reaches only the plugin containers. A step without
 	// inputs has no input plugin container to patch.
 	for task, wantInit := range map[string]bool{"a": false, "b": true} {
 		var patch corev1.PodSpec
@@ -642,7 +642,7 @@ func TestCompileSubagent(t *testing.T) {
 	_, errs := resolve(t, request(named), []string{"collect"}, nil, testTemplates())
 	want := []gatewayapi.FieldError{{
 		Field:   "steps.0.inputs.0.name",
-		Message: `a sub-agent loads a skill as input "skill-pdf"; choose another name`,
+		Message: `a sub-agent loads a skill as input "skill-pdf". Choose another name`,
 	}}
 	if !slices.Equal(errs, want) {
 		t.Fatalf("input named like a skill: %#v, want %#v", errs, want)
@@ -826,7 +826,7 @@ func TestStatus(t *testing.T) {
 			},
 			want: map[string]view{
 				"a": {status: gatewayapi.StepStatusSucceeded, exit: "0"},
-				"b": {status: gatewayapi.StepStatusFailed, reason: "Exited with code 1; see its log", exit: "1"},
+				"b": {status: gatewayapi.StepStatusFailed, reason: "Exited with code 1. See its log", exit: "1"},
 				"c": {status: gatewayapi.StepStatusFailed, reason: "A dependency did not succeed"},
 			},
 		},
@@ -847,7 +847,7 @@ func TestStatus(t *testing.T) {
 				return []corev1.Pod{pod(wf, "b", "pod-b", false)}
 			},
 			want: map[string]view{
-				"a": {status: gatewayapi.StepStatusFailed, reason: "Exited with code 1; see its log", exit: "1"},
+				"a": {status: gatewayapi.StepStatusFailed, reason: "Exited with code 1. See its log", exit: "1"},
 				"b": {status: gatewayapi.StepStatusRunning, reason: "Its batch is being canceled", started: true},
 				"c": {status: gatewayapi.StepStatusQueued, reason: "Its batch is being canceled"},
 			},
@@ -889,7 +889,7 @@ func TestStatus(t *testing.T) {
 				return wf
 			},
 			want: map[string]view{
-				"a": {status: gatewayapi.StepStatusFailed, reason: "Exited with code 1; see its log", exit: "1"},
+				"a": {status: gatewayapi.StepStatusFailed, reason: "Exited with code 1. See its log", exit: "1"},
 				"b": {status: gatewayapi.StepStatusCanceled, reason: "Its batch was canceled"},
 				"c": {status: gatewayapi.StepStatusCanceled, reason: "Its batch was canceled"},
 			},
@@ -1046,7 +1046,7 @@ func TestOverQuota(t *testing.T) {
 		t.Fatalf("a fitting step is over quota: %s", got)
 	}
 	got := OverQuota(b, queue("100m", 2))
-	if got != "script steps need 250m cpu each, but this Organisation's whole step quota allows 100m; ask an administrator to raise it" {
+	if got != "script steps need 250m cpu each, but this Organisation's whole step quota allows 100m. Ask an administrator to raise it" {
 		t.Fatalf("too little cpu = %q", got)
 	}
 	if got := OverQuota(b, queue("4", 0)); !strings.Contains(got, "need 1 pods each") {
@@ -1181,7 +1181,7 @@ func TestStatusFailures(t *testing.T) {
 			exit:    "137",
 			host:    "node-1",
 			pod:     pod("", completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 137, ""), 200, 300), completed("wait")),
-			want:    "Timed out after 1m 30s; it ignored the stop signal and was killed 10s later",
+			want:    "Timed out after 1m 30s. It ignored the stop signal and was killed 10s later",
 		},
 		{
 			name:    "exited with the timed-out code in time",
@@ -1190,7 +1190,7 @@ func TestStatusFailures(t *testing.T) {
 			exit:    "124",
 			host:    "node-1",
 			pod:     pod("", completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 124, ""), 5, 20), completed("wait")),
-			want:    "Exited with code 124; see its log",
+			want:    "Exited with code 124. See its log",
 		},
 		{
 			name:    "could not start",
@@ -1228,7 +1228,7 @@ func TestStatusFailures(t *testing.T) {
 			exit:    "3",
 			host:    "node-1",
 			pod:     pod("", completed("artifact-plugin-agentz"), terminated("main", "Error", 3, ""), completed("wait")),
-			want:    "Exited with code 3; see its log",
+			want:    "Exited with code 3. See its log",
 		},
 		{
 			name:    "out of memory",
@@ -1296,7 +1296,7 @@ func TestStatusFailures(t *testing.T) {
 			message: "main: Error (exit code 2)",
 			exit:    "2",
 			host:    "node-1",
-			want:    "Exited with code 2; see its log",
+			want:    "Exited with code 2. See its log",
 		},
 		{
 			name:    "pod never created",

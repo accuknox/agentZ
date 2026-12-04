@@ -12,8 +12,9 @@ import {
 } from "./gateway"
 
 /**
- * Request options for a run-scoped gateway call: the WorkflowRun the calling session executes, read
- * from the session metadata the manager sets, and the session the gateway requires such calls from.
+ * Request options for a run-scoped gateway call. They name the WorkflowRun the calling session
+ * executes, read from the session metadata the manager sets. They also name the calling session,
+ * because the gateway accepts such calls only from the run's own session.
  */
 export async function runRequest(ctx: Plugin.Context, context: ToolContext) {
   const { metadata } = await ctx.session.get({ sessionID: context.sessionID })

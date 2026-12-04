@@ -233,7 +233,7 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 type notification struct {
 	superseded bool
 	terminal   bool
-	// failed is set by the turn's outcome, not by an interrupted step: the
+	// failed is set by the turn's outcome, not by an interrupted step. The
 	// turn of an agent restart continues after it.
 	failed bool
 	text   string
@@ -261,7 +261,7 @@ func readNotification(history []gatewayapi.OpencodeSessionMessageInfo, id string
 		case kind == "user":
 			result.superseded = true
 		case kind == "synthetic":
-			// Other AgentZ inputs supersede the notification; OpenCode's own
+			// Other AgentZ inputs supersede the notification. OpenCode's own
 			// synthetic messages, such as sub-agent results, continue its run.
 			synthetic, err := message.AsOpencodeSessionMessageSynthetic()
 			if err != nil {
@@ -308,7 +308,7 @@ func readNotification(history []gatewayapi.OpencodeSessionMessageInfo, id string
 	return result, nil
 }
 
-// authorizeWorkflowDelivery returns pgx.ErrNoRows for confirmed denial; other failures remain retryable.
+// authorizeWorkflowDelivery returns pgx.ErrNoRows for confirmed denial. Other failures remain retryable.
 func (s *Service) authorizeWorkflowDelivery(ctx context.Context, access resourceAccess, agent string, delivery *agentzv1alpha1.WorkflowDelivery) error {
 	root, err := s.queries.GatewayGetChatSession(ctx, gatewaydb.GatewayGetChatSessionParams{
 		WorkspaceID: access.workspaceID,

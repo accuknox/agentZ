@@ -36,7 +36,7 @@ import (
 
 // reconcileStepExecutor provisions the identity Argo's executor containers
 // use in step pods. Argo mounts its legacy token Secret into those containers
-// only; it may report task results and nothing else.
+// only. The identity may report task results and nothing else.
 func (r *Reconciler) reconcileStepExecutor(ctx context.Context, workspace *agentzv1alpha1.Workspace, labels map[string]string) error {
 	name := agentzv1alpha1.StepExecutorServiceAccount
 	reconcile := func(obj client.Object, objectName string, mutate func()) error {

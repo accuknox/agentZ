@@ -18,7 +18,7 @@ import { RelativeDateTime } from "@/components/ui/table"
 import { cn } from "@/lib/utils"
 import { WorkspaceTableActions } from "./workspace-table-actions"
 
-// Narrow tables fold the administrator count under the name; status and actions stay visible.
+// Narrow tables fold the administrator count under the name. Status and actions stay visible.
 const layout = {
   name: { minWidth: 160, contentMaxWidth: 320 },
   state: { minWidth: 144, width: 144 },

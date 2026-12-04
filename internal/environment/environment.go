@@ -17,8 +17,8 @@ limitations under the License.
 // Package environment builds environments, the OCI images of the AgentZ
 // runtime plus a package list that pods mount at /nix, and publishes them to
 // the environment registry. The registry tag is the record that an
-// environment exists; build Jobs named after the environment merge concurrent
-// requests across Sandboxes and tenants.
+// environment exists. Build Jobs are named after the environment, so concurrent
+// requests across Sandboxes and tenants share one build.
 package environment
 
 import (
@@ -119,7 +119,7 @@ type Environments struct {
 	admitting sync.Mutex
 }
 
-// New validates cfg. reader must bypass caches: it counts active builds.
+// New validates cfg. reader must bypass caches because it counts active builds.
 func New(ctx context.Context, c client.Client, reader client.Reader, cfg Config) (*Environments, error) {
 	var opts []name.Option
 	if cfg.Insecure {
@@ -515,9 +515,9 @@ func (e *Environments) Start(ctx context.Context) error {
 
 // sweep deletes the environments no Sandbox, Agent Deployment or unfinished
 // WorkflowRun uses, and their queued builds. An environment with any other
-// build Job is young and kept: nix2container stamps images with a fixed
-// creation time and registries record no push time, but build Jobs live an
-// hour after finishing.
+// build Job is young, so it is kept. Image age is unknown because nix2container
+// stamps images with a fixed creation time and registries record no push time.
+// Build Jobs live an hour after finishing, so they mark recent builds.
 func (e *Environments) sweep(ctx context.Context) error {
 	used := map[string]bool{}
 	sandboxes := &agentzv1alpha1.SandboxList{}
@@ -621,7 +621,7 @@ func (e *Environments) sweep(ctx context.Context) error {
 		if err != nil && !notFound(err) {
 			return fmt.Errorf("delete %s: %w", tag, err)
 		}
-		// Most registries untag a deleted manifest; others keep the tag.
+		// Most registries untag a deleted manifest, but others keep the tag.
 		_, err = remote.Head(e.repo.Tag(tag), options...)
 		if err == nil {
 			err = remote.Delete(e.repo.Tag(tag), options...)

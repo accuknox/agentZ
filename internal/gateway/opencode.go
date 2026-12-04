@@ -276,7 +276,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 			})
 			release()
 			if err := s.cleanChat(r.Context(), access, root); err != nil {
-				// The tombstone already accepted deletion; the cleanup worker retries it.
+				// The tombstone already accepted deletion. The cleanup worker retries it.
 				slog.ErrorContext(r.Context(), "defer conversation cleanup", "session", sessionID, "error", err)
 			}
 			w.WriteHeader(http.StatusNoContent)
@@ -303,7 +303,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 				apiutil.WriteError(w, r, apiutil.NewError(
 					http.StatusConflict,
 					"session_stopping",
-					"The session is stopping; retry Stop before sending another input",
+					"The session is stopping. Retry Stop before sending another input",
 					nil,
 				))
 				return
@@ -343,7 +343,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, apiutil.NewError(
 			http.StatusServiceUnavailable,
 			"agent_unavailable",
-			"The agent is starting; retry shortly",
+			"The agent is starting. Retry shortly",
 			err,
 		))
 		return
@@ -947,7 +947,7 @@ func (s *Service) storeOpenCodeSession(ctx context.Context, workspaceID, agentNa
 		parentID = pgtype.Text{String: *session.ParentID, Valid: true}
 	}
 	created := time.UnixMilli(int64(session.Time.Created)).UTC()
-	// v2 titles a session only after its first turn; keep v1's placeholder.
+	// v2 titles a session only after its first turn, so keep v1's placeholder.
 	title := "New session - " + created.Format("2006-01-02T15:04:05.000Z")
 	if session.Title != nil && strings.TrimSpace(*session.Title) != "" {
 		title = *session.Title
@@ -1109,7 +1109,7 @@ type openCodeCredential struct {
 }
 
 // openCodeTarget addresses an Agent's OpenCode server as its Basic auth user.
-// Passwords are cached by server address until the server refuses one; the
+// Passwords are cached by server address until the server refuses one. The
 // Agent UID tells a recreated Agent apart.
 func (s *Service) openCodeTarget(ctx context.Context, namespace, agentName string) (*url.URL, error) {
 	resolved, err := s.resolver.resolveAgent(ctx, namespace, agentName)

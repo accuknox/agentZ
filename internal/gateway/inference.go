@@ -519,7 +519,7 @@ func (s *Service) createInferenceOAuthTicket(w http.ResponseWriter, r *http.Requ
 			apiutil.WriteError(w, r, apiutil.NewError(
 				http.StatusConflict,
 				"conflict",
-				"provider changed; reload before retrying",
+				"provider changed. Reload before retrying",
 				nil,
 			))
 			return

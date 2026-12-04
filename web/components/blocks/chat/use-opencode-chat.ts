@@ -32,7 +32,7 @@ import { browserQueryOptions } from "./browser-query"
 
 type SessionMessagePage = {
   cursor?: string
-  // Pages are chronological; only the newest page carries the inbox.
+  // Pages are chronological. Only the newest page carries the inbox.
   inbox: SessionInboxInfo[]
   messages: SessionMessageInfo[]
   revision: number
@@ -463,7 +463,7 @@ function applyHitlEvent(store: HitlStore, event: OpenCodeEvent): HitlStore {
   }
 }
 
-// Sub-agents run in child sessions; their requests surface in the parent chat.
+// Sub-agents run in child sessions. Their requests show up in the parent chat.
 function visibleSessionIDs(sessions: HitlStore["sessions"], sessionID: string) {
   const result = [sessionID]
   for (const id of result) {
@@ -572,7 +572,7 @@ function reconcileHistory(
   }
 }
 
-// Pages arrive newest first; the transcript reads oldest first.
+// Pages arrive newest first, but the transcript reads oldest first.
 const historyStore = (pages: SessionMessagePage[]): ChatStore => ({
   inbox: pages[0]?.inbox ?? [],
   messages: pages.toReversed().flatMap((page) => page.messages),
@@ -741,7 +741,7 @@ export function useOpencodeChat(
 ) {
   const queryClient = useQueryClient()
   const [liveStore, setLiveStore] = useState<{ store: ChatStore; version: object }>()
-  // Several event batches can arrive before React renders; each builds on the last.
+  // Several event batches can arrive before React renders. Each builds on the last.
   const latestLive = useRef(liveStore)
   const [streamError, setStreamError] = useState<string>()
   const [streamEpoch, setStreamEpoch] = useState(0)
@@ -892,7 +892,7 @@ export function useOpencodeChat(
       let next =
         latestLive.current?.version === baseStoreVersion ? latestLive.current.store : baseStore
       for (const event of storeEvents) {
-        // Admitted before this view loaded its inbox: only history has the prompt.
+        // Admitted before this view loaded its inbox, so only history has the prompt.
         if (
           event.type === "session.inbox.delivered" &&
           !next.inbox.some((item) => item.id === event.data.inboxID) &&
@@ -985,7 +985,7 @@ export function useOpencodeChat(
           continue
         }
 
-        // Bound raw delta processing; visible paragraphs are gated below.
+        // Bound raw delta processing. Visible paragraphs are gated below.
         // Lifecycle events flush preceding text immediately, so approvals
         // and final output never wait. Only adjacent deltas can safely merge.
         if (event.type === "session.text.delta") {

@@ -93,7 +93,7 @@ func (r *Reconciler) buildEgressPolicySpec(agt *agentzv1alpha1.Agent, envCfg san
 	dnsHosts = append(dnsHosts, dnsHostForEndpoint(envCfg.InferenceURL)...)
 	services := []string{r.Config.GatewayURL, agt.Spec.Telemetry.TraceEndpoint}
 	if envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding {
-		// The policy selects the Agent and its step pods; both move
+		// The policy selects the Agent and its step pods. Both move
 		// WorkflowRun files to and from the bucket through presigned URLs.
 		bucket := r.Config.SkillStore.Endpoint
 		egressHosts = append(egressHosts, egressHostForEndpoint(bucket)...)
@@ -292,7 +292,7 @@ func (r *Reconciler) agentNoProxyHosts(agt *agentzv1alpha1.Agent, workspace agen
 		".svc",
 	}
 	endpoints := []string{r.Config.GatewayURL}
-	// Presigned bucket URLs carry their own authorization; the sinjector
+	// Presigned bucket URLs carry their own authorization. The sinjector
 	// proxy has nothing to add to them. Only general Workspaces may reach
 	// the bucket.
 	if workspace != agentzv1alpha1.WorkspaceTypeCoding {

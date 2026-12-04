@@ -60,8 +60,8 @@ func (s *Service) codingWorkerAccess(ctx context.Context, project gatewaydb.Gate
 	return access, nil
 }
 
-// StartCodingOperation persists intent before returning; the browser does not
-// own execution and resubmitting a lost response cannot repeat a remote write.
+// StartCodingOperation persists intent before returning. The browser does not
+// own execution, and resubmitting a lost response cannot repeat a remote write.
 func (s *Service) StartCodingOperation(w http.ResponseWriter, r *http.Request) {
 	var input gatewayapi.CodingOperationRequest
 	if !decodeJSONBody(w, r, &input, false) {
@@ -439,7 +439,7 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 		return err
 	}
 	if current.Branch != input.Branch || current.Revision != input.Revision {
-		return errors.New("checkout changed; refresh before retrying")
+		return errors.New("checkout changed. Refresh before retrying")
 	}
 	identity, err := s.codingIdentity(ctx, job.OwnerID)
 	if err != nil {
@@ -545,7 +545,7 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 				return err
 			}
 		case current.Tree == nil || *current.Tree != *input.ExpectedTree:
-			return errors.New("staged changes changed; review before committing")
+			return errors.New("staged changes changed. Review before committing")
 		}
 		if current.Tree == nil {
 			return errors.New("resolve conflicts before committing")
@@ -674,7 +674,7 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 		remote = ""
 	}
 	if remote != current.RemoteHead {
-		return errors.New("remote branch changed; fetch and review before publishing")
+		return errors.New("remote branch changed. Fetch and review before publishing")
 	}
 	if remote != current.Head {
 		if err := publish("Pushing"); err != nil {
@@ -693,7 +693,7 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 		if remote != "" {
 			_, err = repo.run(ctx, false, "merge-base", "--is-ancestor", remote, current.Head)
 			if err != nil {
-				return errors.New("remote branch diverged; reconcile before pushing")
+				return errors.New("remote branch diverged. Reconcile before pushing")
 			}
 		}
 		if _, err := s.codingWorkerAccess(ctx, project, input.AgentName); err != nil {
@@ -711,7 +711,7 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 			current.Head+":refs/heads/"+current.Branch,
 		)
 		if err != nil {
-			return fmt.Errorf("push failed; refresh remote state before retrying: %w", err)
+			return fmt.Errorf("push failed. Refresh remote state before retrying: %w", err)
 		}
 		result.Pushed = true
 		if err := publish("Pushed"); err != nil {
@@ -817,7 +817,7 @@ func (s *Service) executeCodingOperation(ctx context.Context, job gatewaydb.Codi
 	if err != nil {
 		pulls, _, lookupErr := identity.client.PullRequests.List(ctx, owner, name, filter)
 		if lookupErr != nil || len(pulls) == 0 {
-			return errors.New("could not confirm PR creation; refresh before retrying")
+			return errors.New("could not confirm PR creation. Refresh before retrying")
 		}
 		pr = pulls[0]
 	}

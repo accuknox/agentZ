@@ -108,7 +108,7 @@ test("says which waited-for steps are still running", () => {
           name: "b",
           node_name: "collect",
           status: "Failed",
-          reason: "Exited with code 1; see its log",
+          reason: "Exited with code 1. See its log",
           result: '{"done":2}',
         },
         { ...base, id: "steps-1.c", name: "c", node_name: "collect", status: "Running" },
@@ -118,7 +118,7 @@ test("says which waited-for steps are still running", () => {
     [
       "Still running: 1 of 3 steps. Wait again, or end your turn and a <step-results> message will report them when they finish.",
       "- steps-1.a [Succeeded] node collect, exit code 0",
-      "- steps-1.b [Failed] node collect: Exited with code 1; see its log (also reported in a <step-results> message)",
+      "- steps-1.b [Failed] node collect: Exited with code 1. See its log (also reported in a <step-results> message)",
       '  result: {"done":2}',
       "- steps-1.c [Running] node collect",
     ].join("\n")

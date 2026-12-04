@@ -10,7 +10,7 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// effect evaluates a session ruleset the way OpenCode v2 does: the last matching rule wins.
+// effect evaluates a session ruleset the way OpenCode v2 does. The last matching rule wins.
 func effect(rules gatewayapi.OpencodePermissionRuleset, action string) gatewayapi.OpencodePermissionEffect {
 	for _, rule := range slices.Backward(rules) {
 		if rule.Action == "*" || rule.Action == action {

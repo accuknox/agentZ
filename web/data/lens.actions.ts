@@ -66,7 +66,7 @@ const maxChartPoints = 25
 const chartSourceLimit = 100
 
 /** Resolve an exact trace even when it is outside the first list page. */
-// ponytail: scan session pages; add a server trace filter if large sessions need it.
+// ponytail: scan session pages. Add a server trace filter if large sessions need it.
 export async function findTraceAction(subject: TraceSubject, traceID: string, workspaceId: string) {
   let pageToken: string | undefined
   do {
@@ -373,7 +373,7 @@ export async function getMcpGraphAction(
   workspaceId: string
 ): Promise<McpGraphActionResponse> {
   const client = getGatewayServerClient(workspaceId)
-  // MCP endpoints aggregate inclusive UTC dates; other Lens APIs use timestamps.
+  // MCP endpoints aggregate inclusive UTC dates. Other Lens APIs use timestamps.
   const dates = {
     ...query,
     from: dayjs.utc(query.from).format("YYYY-MM-DD"),

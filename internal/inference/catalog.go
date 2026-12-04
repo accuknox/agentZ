@@ -245,8 +245,8 @@ func (c *Catalog) loadSuggestions(ctx context.Context, providerID string, provid
 }
 
 // SubscriptionModels verifies credentials and returns provider model metadata.
-// Codex supplies an entitlement list; Claude uses Anthropic catalog metadata,
-// matching CLIProxyAPI's catalog approach.
+// Codex supplies an entitlement list. Claude uses Anthropic catalog metadata,
+// the same approach CLIProxyAPI takes.
 func (c *Catalog) SubscriptionModels(ctx context.Context, record SubscriptionRecord) ([]agentzv1alpha1.InferenceModel, CatalogProvenance, error) {
 	if record.Token == nil || strings.TrimSpace(record.Token.AccessToken) == "" {
 		return nil, "", fmt.Errorf("subscription access token is unavailable")

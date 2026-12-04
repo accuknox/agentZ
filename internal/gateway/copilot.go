@@ -26,7 +26,7 @@ import (
 )
 
 // ingestCopilot accepts the documented OTLP protocol. Caller-controlled resource
-// labels never establish authority; the live registration and grant own scope.
+// labels never establish authority. The live registration and grant own scope.
 func (s *Service) ingestCopilot(w http.ResponseWriter, r *http.Request, grant gatewaydb.DelegationGrant, catalog gatewayapi.DelegationCatalog) {
 	if r.Header.Get("Origin") != "" {
 		s.delegationError(w, r, http.StatusForbidden, "access_denied", "Native telemetry requires a local client.")
@@ -181,7 +181,7 @@ func copilotOperation(span *tracepb.Span, agent gatewaydb.ExternalAgent, grantID
 	call := attrs["gen_ai.tool.call.id"].GetStringValue()
 	parent := len(span.GetParentSpanId())
 	validIDs := len(span.GetTraceId()) == 16 && len(span.GetSpanId()) == 8 && (parent == 0 || parent == 8)
-	// OTLP IDs must contain a nonzero byte; length alone also
+	// OTLP IDs must contain a nonzero byte. Length alone also
 	// admits invalid roots and parent links that Lens cannot join.
 	validIDs = validIDs && !bytes.Equal(span.GetTraceId(), zeroTrace[:])
 	validIDs = validIDs && !bytes.Equal(span.GetSpanId(), zeroSpan[:])

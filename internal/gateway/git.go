@@ -90,22 +90,22 @@ func (s *Service) codingIdentity(ctx context.Context, userID string) (codingIden
 	open := func(encoded string) (string, error) {
 		data, err := base64.StdEncoding.DecodeString(encoded)
 		if err != nil || len(data) < gcm.NonceSize()+gcm.Overhead() {
-			return "", errors.New("invalid GitHub credentials; reconnect your account")
+			return "", errors.New("invalid GitHub credentials. Reconnect your account")
 		}
 		plain, err := gcm.Open(nil, data[:gcm.NonceSize()], data[gcm.NonceSize():], aad)
 		return string(plain), err
 	}
 	identity.token, err = open(conn.AccessToken)
 	if err != nil {
-		return identity, errors.New("cannot decrypt GitHub credentials; reconnect your account")
+		return identity, errors.New("cannot decrypt GitHub credentials. Reconnect your account")
 	}
 	if time.Until(conn.ExpiresAt.Time) < time.Minute {
 		if time.Now().After(conn.RefreshExpiresAt.Time) {
-			return identity, errors.New("GitHub authorization expired; reconnect your account")
+			return identity, errors.New("GitHub authorization expired. Reconnect your account")
 		}
 		refresh, err := open(conn.RefreshToken)
 		if err != nil {
-			return identity, errors.New("cannot decrypt GitHub credentials; reconnect your account")
+			return identity, errors.New("cannot decrypt GitHub credentials. Reconnect your account")
 		}
 		values := url.Values{
 			"client_id":     {s.cfg.CodingGitHubClientID},
@@ -138,7 +138,7 @@ func (s *Service) codingIdentity(ctx context.Context, userID string) (codingIden
 		validToken := token.AccessToken != "" && token.RefreshToken != "" &&
 			token.ExpiresIn > 0 && token.RefreshIn > 0
 		if err != nil || resp.StatusCode != http.StatusOK || !validToken {
-			return identity, errors.New("GitHub authorization expired; reconnect your account")
+			return identity, errors.New("GitHub authorization expired. Reconnect your account")
 		}
 		seal := func(token string) string {
 			nonce := make([]byte, gcm.NonceSize())
@@ -178,7 +178,7 @@ func (s *Service) codingIdentity(ctx context.Context, userID string) (codingIden
 		return identity, err
 	}
 	if user.GetID() != conn.GithubUserID {
-		return identity, errors.New("GitHub account identity changed; reconnect your account")
+		return identity, errors.New("GitHub account identity changed. Reconnect your account")
 	}
 	identity.name = user.GetName()
 	if identity.name == "" {

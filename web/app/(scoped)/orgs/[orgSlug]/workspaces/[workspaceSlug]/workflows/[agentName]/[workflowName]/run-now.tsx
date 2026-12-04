@@ -40,8 +40,8 @@ export function RunNow({
 }) {
   const router = useRouter()
   const [open, setOpen] = React.useState(false)
-  // One key per opened form: a retry after a lost response finds the run it
-  // started instead of starting another.
+  // Each opened form gets one key, so a retry after a lost response finds the
+  // run it started instead of starting another.
   const [idempotencyKey, setIdempotencyKey] = React.useState("")
   const form = useWorkflowInputsForm(contract)
   const [state, action, pending] = React.useActionState<TriggerWorkflowRunActionState, FormData>(

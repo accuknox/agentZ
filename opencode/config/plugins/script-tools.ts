@@ -98,7 +98,7 @@ export default {
                   child.once("close", resolve)
                   child.stdin.on("error", (error: NodeJS.ErrnoException) => {
                     // Scripts may exit without reading stdin. Their exit status
-                    // determines success; an early closed pipe must not crash OpenCode.
+                    // determines success, so an early closed pipe must not crash OpenCode.
                     if (error.code !== "EPIPE" && error.code !== "ERR_STREAM_DESTROYED") {
                       failure ??= error
                       stop()

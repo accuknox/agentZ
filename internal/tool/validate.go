@@ -119,7 +119,7 @@ func Validate(tools []agentzv1alpha1.AgentTool, p *field.Path) field.ErrorList {
 			errs = append(errs, field.Forbidden(at.Child("script"), "script must not exceed 64 KiB"))
 		}
 		if t.Inputs == nil {
-			errs = append(errs, field.Required(at.Child("inputs"), "provide an array; use an empty array for tools without inputs"))
+			errs = append(errs, field.Required(at.Child("inputs"), "provide an array, or an empty array for tools without inputs"))
 		}
 		if len(t.Inputs) > 32 {
 			errs = append(errs, field.TooMany(at.Child("inputs"), len(t.Inputs), 32))

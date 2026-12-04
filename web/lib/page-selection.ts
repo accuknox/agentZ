@@ -56,7 +56,7 @@ export function invalidateSelections(
   })
 }
 
-/** Cookie data is the only untyped boundary; malformed preferences are disposable. */
+/** Cookie data is the only untyped boundary. Malformed preferences are disposable. */
 export function readSelectionHistory(value: string | undefined): SelectionHistory {
   if (!value || value.length + selectionCookie.length > 3500) return []
   try {
@@ -79,7 +79,7 @@ export function selectionGroups(page: SelectionPage): SelectionField[][] {
   }
 }
 
-/** Explicit groups win; omitted children come from the most recent matching parent. */
+/** Explicit groups win. Omitted children come from the most recent matching parent. */
 export function restoreSelection(
   history: SelectionHistory,
   scope: string,

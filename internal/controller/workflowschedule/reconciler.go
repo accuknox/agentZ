@@ -77,7 +77,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, fmt.Errorf("get workflow Workspace: %w", err)
 	}
 	if workspace.Spec.Type == agentzv1alpha1.WorkspaceTypeCoding {
-		// Admission rejects these resources; never execute them if it was bypassed.
+		// Admission rejects these resources. Never execute them if admission was bypassed.
 		return ctrl.Result{}, nil
 	}
 

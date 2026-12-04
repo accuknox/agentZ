@@ -86,7 +86,7 @@ export const mascots: Record<
   },
 }
 
-// Dark-theme colors preserve the review palette; light-theme shades retain
+// Dark-theme colors preserve the review palette. Light-theme shades retain
 // the silhouette against a white transcript without adding outlines.
 export const mascotColors: Record<
   MascotColor,

@@ -503,7 +503,7 @@ func unwatchAll[E any](watchers map[chan E]struct{}) {
 }
 
 // broadcast hands evt to every watcher. A watcher that cannot keep up loses
-// its channel rather than an event: its stream ends and the client resyncs
+// its channel rather than an event. Its stream ends, and the client resyncs
 // from a fresh snapshot when it reconnects. Callers hold watchMu.
 func broadcast[E any](watchers map[chan E]struct{}, evt E) {
 	for ch := range watchers {

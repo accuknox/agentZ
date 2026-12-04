@@ -6,7 +6,7 @@ import { Controller, useForm, useFormState, useWatch, type Control } from "react
 import { zodResolver } from "@hookform/resolvers/zod"
 import { Box, Plus, Save, Wrench, CircleAlert } from "lucide-react"
 import { useRouter } from "next/navigation"
-// The closed dialog keeps the editor unmounted; only its code loads here.
+// The closed dialog keeps the editor unmounted. Only its code loads here.
 // A lazy fallback would resize the dialog when the editor becomes ready.
 import AgentInstructions from "./agent-instructions"
 import { AlertDescription, Alert } from "@/components/ui/alert"

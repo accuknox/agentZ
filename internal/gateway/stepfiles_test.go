@@ -36,7 +36,7 @@ import (
 const runPrefix = "runs/" + testOrgNamespace + "/" + testWorkspaceNS + "/run-uid/"
 
 // batchOf compiles a batch of run and stores it with a UID, as Argo would
-// find it; done marks its steps Succeeded.
+// find it. done marks its steps Succeeded.
 func batchOf(t *testing.T, g stepsGateway, run *agentzv1alpha1.WorkflowRun, key string, done bool, earlier []wfv1.Workflow, defs ...gatewayapi.StepDefinition) *wfv1.Workflow {
 	t.Helper()
 	templates := &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{Name: string(agentzv1alpha1.StepKindScript), Script: &wfv1.ScriptTemplate{}}}}}
@@ -465,7 +465,7 @@ func TestRunFileDownload(t *testing.T) {
 }
 
 // TestRunFileDownloadIsForPeople keeps Agent tokens off the people's download
-// route; Agents have their own.
+// route. Agents have their own.
 func TestRunFileDownloadIsForPeople(t *testing.T) {
 	t.Parallel()
 	run := "/api/workflow/{agentName}/{workflowName}/run/{runName}"

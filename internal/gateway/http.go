@@ -62,7 +62,7 @@ func mapKubeHTTPError(action string, err error) *apiutil.APIError {
 		return apiutil.NewError(http.StatusNotFound, "not_found", action+" not found", err)
 	}
 	if apierrors.IsConflict(err) {
-		return apiutil.NewError(http.StatusConflict, "conflict", action+" changed concurrently; retry", err)
+		return apiutil.NewError(http.StatusConflict, "conflict", action+" changed concurrently. Retry", err)
 	}
 	if apierrors.IsAlreadyExists(err) {
 		if action == "create agent" {

@@ -418,7 +418,7 @@ spec:
                       minLength: 1
                       type: string
                     inputs:
-                      description: Inputs define the model's arguments; no inputs produces an empty JSON object.
+                      description: Inputs define the model's arguments. With no inputs, the script receives an empty JSON object.
                       items:
                         description: ToolInput describes one named argument passed to the script through JSON stdin.
                         properties:

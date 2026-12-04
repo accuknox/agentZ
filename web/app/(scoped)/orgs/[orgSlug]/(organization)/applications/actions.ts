@@ -56,7 +56,7 @@ export async function changeApplicationAction(
         current === undefined ? undefined : encodeURIComponent(current)
       )
       const previous = encodeSelectionHistory(history)
-      // Client IDs are global; the deleted app cannot remain valid in another saved scope.
+      // Client IDs are global, so the deleted app cannot remain valid in another saved scope.
       for (const scope of new Set(history.map(([scope]) => scope))) {
         history = invalidateSelections(history, scope, [{ app_client_id: clientId }])
       }

@@ -633,10 +633,8 @@ export function sessionMessagesQueryOptions(
       signal: AbortSignal
     }): Promise<SessionMessagePage> => {
       const client = await createAgentOpencodeClient(agentName, workspaceId)
-      try {
-        const inbox = pageParam.cursor
-          ? Promise.resolve([])
-          : client.session.inbox.list({ sessionID }, { signal })
+
+      async function loadMessages() {
         const messages: SessionMessageInfo[] = []
         let { cursor, limit } = pageParam
         // OpenCode pages individual messages, while the timeline renders turns
@@ -651,9 +649,17 @@ export function sessionMessagesQueryOptions(
           cursor = page.data.length < limit ? undefined : (page.cursor.next ?? undefined)
           const first = messages[0]
           if (!cursor || first?.type === "user" || first?.type === "synthetic")
-            return { cursor, inbox: await inbox, messages, revision: ++historyRevision }
+            return { cursor, messages }
           limit = historyMessagePageSize
         }
+      }
+
+      try {
+        const [inbox, { cursor, messages }] = await Promise.all([
+          pageParam.cursor ? [] : client.session.inbox.list({ sessionID }, { signal }),
+          loadMessages(),
+        ])
+        return { cursor, inbox, messages, revision: ++historyRevision }
       } catch (error) {
         throw new Error(opencodeErrorMessage(error, "Failed to load session messages"))
       }

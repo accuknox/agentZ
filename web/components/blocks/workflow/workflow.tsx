@@ -2,22 +2,11 @@
 
 import * as React from "react"
 import dagre from "@dagrejs/dagre"
-import {
-  BotIcon,
-  FlagIcon,
-  HammerIcon,
-  MergeIcon,
-  PlayIcon,
-  ScrollTextIcon,
-  SplitIcon,
-  XIcon,
-  type LucideIcon,
-} from "lucide-react"
+import { HammerIcon, ScrollTextIcon, XIcon, type LucideIcon } from "lucide-react"
 import {
   BaseEdge,
   EdgeLabelRenderer,
   Handle,
-  MarkerType,
   Panel,
   Position,
   useReactFlow,
@@ -40,8 +29,8 @@ import type {
   WorkflowEdge,
   WorkflowNode,
 } from "@/lib/gateway/client"
+import { card, edgeCounts, edgeStyle, RoleIcon, roles, stepRole, type Role } from "./graph"
 
-type Role = keyof typeof roles
 type Direction = "LR" | "TB"
 type StepData = {
   node: WorkflowNode
@@ -62,15 +51,6 @@ const padding = 32
 // Step names are unreadable below this zoom, so a large graph opens at its entry instead.
 const readableZoom = 0.7
 const labelWidth = 160
-const edgeColor = "color-mix(in oklab, var(--muted-foreground) 50%, transparent)"
-
-const roles = {
-  start: { icon: PlayIcon, label: "Start", tone: "bg-success/12 text-success" },
-  branch: { icon: SplitIcon, label: "Branch", tone: "bg-warning/14 text-warning-foreground" },
-  join: { icon: MergeIcon, label: "Join", tone: "bg-chart-4/12 text-chart-4" },
-  end: { icon: FlagIcon, label: "End", tone: "bg-chart-5/12 text-chart-5" },
-  step: { icon: BotIcon, label: "Step", tone: "bg-primary/10 text-primary" },
-} satisfies Record<string, { icon: LucideIcon; label: string; tone: string }>
 
 const nodeTypes = { step: StepCard } satisfies NodeTypes
 const edgeTypes = { route: Route } satisfies EdgeTypes
@@ -186,7 +166,6 @@ function Route({
   id,
   data,
   label,
-  markerEnd,
   style,
   sourceX,
   sourceY,
@@ -205,7 +184,7 @@ function Route({
   }
   return (
     <>
-      <BaseEdge id={id} markerEnd={markerEnd} path={path} style={style} />
+      <BaseEdge id={id} path={path} style={style} />
       {label && data.labelAt ? (
         <EdgeLabelRenderer>
           <div
@@ -223,16 +202,12 @@ function Route({
 }
 
 function StepCard({ data, selected }: FlowNodeProps<StepNode>) {
-  const role = roles[data.role]
   const skills = data.node.preferred_skills?.length ?? 0
   const tools = data.node.preferred_tools?.length ?? 0
 
   return (
     <div
-      className={cn(
-        "flex items-center gap-3 rounded-lg border bg-background px-3 shadow-xs transition-[border-color,box-shadow] duration-150 hover:border-foreground/25 dark:bg-card",
-        selected && "border-primary ring-3 ring-primary/20 hover:border-primary"
-      )}
+      className={cn("flex items-center gap-3 px-3", card(selected))}
       style={{ width: nodeWidth, height: nodeHeight }}
     >
       {data.incoming ? (
@@ -249,13 +224,7 @@ function StepCard({ data, selected }: FlowNodeProps<StepNode>) {
           className="opacity-0"
         />
       ) : null}
-      <span
-        aria-label={role.label}
-        className={cn("flex size-8 shrink-0 items-center justify-center rounded-md", role.tone)}
-        role="img"
-      >
-        <role.icon aria-hidden className="size-4" />
-      </span>
+      <RoleIcon role={data.role} />
       <span className="flex min-w-0 flex-1 flex-col">
         <span className="flex items-center gap-2">
           <span className="truncate text-[15px] font-medium">{data.node.name}</span>
@@ -379,12 +348,7 @@ function Preferences({
 }
 
 function layoutWorkflow(workflow: WorkflowDefinition, direction: Direction): Layout {
-  const incoming = new Map<string, number>()
-  const outgoing = new Map<string, number>()
-  for (const edge of workflow.edges) {
-    incoming.set(edge.target, (incoming.get(edge.target) ?? 0) + 1)
-    outgoing.set(edge.source, (outgoing.get(edge.source) ?? 0) + 1)
-  }
+  const counts = edgeCounts(workflow.edges)
   const graph = new dagre.graphlib.Graph()
   graph.setGraph(
     direction === "LR"
@@ -407,8 +371,7 @@ function layoutWorkflow(workflow: WorkflowDefinition, direction: Direction): Lay
 
   const nodes = workflow.nodes.map((node): StepNode => {
     const { x, y } = graph.node(node.name)
-    const into = incoming.get(node.name) ?? 0
-    const out = outgoing.get(node.name) ?? 0
+    const count = counts(node.name)
     return {
       id: node.name,
       type: "step",
@@ -416,9 +379,9 @@ function layoutWorkflow(workflow: WorkflowDefinition, direction: Direction): Lay
       data: {
         node,
         direction,
-        incoming: into > 0,
-        outgoing: out > 0,
-        role: stepRole(into, out),
+        incoming: count.into > 0,
+        outgoing: count.out > 0,
+        role: stepRole(count),
       },
     }
   })
@@ -435,8 +398,7 @@ function layoutWorkflow(workflow: WorkflowDefinition, direction: Direction): Lay
         vertical: direction === "TB",
         labelAt: x === undefined || y === undefined ? undefined : { x, y },
       },
-      markerEnd: { type: MarkerType.ArrowClosed, width: 16, height: 16, color: edgeColor },
-      style: { stroke: edgeColor, strokeWidth: 1.5 },
+      style: edgeStyle,
       label: label ? (
         <span
           className="block truncate font-medium text-foreground"
@@ -452,11 +414,3 @@ function layoutWorkflow(workflow: WorkflowDefinition, direction: Direction): Lay
 }
 
 const branchLabel = (edge: WorkflowEdge) => edge.branch_label || edge.condition_summary
-
-function stepRole(incoming: number, outgoing: number): Role {
-  if (incoming === 0) return "start"
-  if (outgoing > 1) return "branch"
-  if (incoming > 1) return "join"
-  if (outgoing === 0) return "end"
-  return "step"
-}

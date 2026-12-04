@@ -18,7 +18,16 @@ import { Controls } from "@/components/ai-elements/controls"
 import { GraphEdge } from "@/components/ai-elements/edge"
 import type { BatchView, RunView } from "@/components/blocks/workflow/run-view"
 import { Status, statuses } from "@/components/status"
+import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { RunStep, StepStatus, WorkflowEdge } from "@/lib/gateway/client"
+import {
+  card,
+  edgeCounts,
+  edgeStyle,
+  RoleIcon,
+  stepRole,
+  type Role,
+} from "@/components/blocks/workflow/graph"
 import { cn } from "@/lib/utils"
 import { stageStatus } from "./run-steps"
 
@@ -34,6 +43,7 @@ type StepNode = Node<StepCardData, "step">
 type StageNode = Node<
   {
     name: string
+    role: Role
     status: ReturnType<typeof stageStatus>
     steps: number
     width: number
@@ -50,8 +60,8 @@ const rowGap = 8
 const columnGap = 24
 const batchGap = 40
 const maxRows = 16
-const stageWidth = 240
-const stageHeight = 36
+const stageWidth = 232
+const stageHeight = 64
 const batchTop = stageHeight + 16
 const stepsTop = batchTop + 24
 const stageGap = 40
@@ -125,6 +135,7 @@ function layout(
       if (next > (rank.get(target) ?? next)) rank.set(target, next)
     }
   }
+  const counts = edgeCounts(workflowEdges)
   const blocks = view.stages.map((stage) => {
     let width = 0
     let rows = 0
@@ -157,6 +168,7 @@ function layout(
           position: { x, y },
           data: {
             name: stage.node.name,
+            role: stepRole(counts(stage.node.name)),
             status: stageStatus(stage),
             steps: stage.steps,
             width: block.width,
@@ -208,7 +220,7 @@ function layout(
                 id: `${step.retry_of}~${step.id}`,
                 source: step.retry_of,
                 target: step.id,
-                style: { strokeDasharray: "4 3" },
+                style: { ...edgeStyle, strokeDasharray: "4 3" },
               })
             }
           })
@@ -229,7 +241,7 @@ function layout(
       source: `stage:${source}`,
       target: `stage:${target}`,
       label: branch_label || undefined,
-      ...(phases.get(target) === "Skipped" ? { style: { strokeOpacity: 0.2 } } : {}),
+      ...(phases.get(target) === "Skipped" ? { style: { ...edgeStyle, strokeOpacity: 0.2 } } : {}),
     })
   }
   return { nodes, edges }
@@ -296,7 +308,7 @@ export default function RunGraph({
         minZoom={0.1}
         maxZoom={1.5}
         fitViewOptions={{ ...fit, nodes: focus ? [{ id: focus }] : undefined }}
-        defaultEdgeOptions={{ style: { stroke: "var(--muted-foreground)", strokeOpacity: 0.5 } }}
+        defaultEdgeOptions={{ style: edgeStyle }}
         onNodeClick={(_, node) => {
           if (node.type === "step") onSelectStep(node.id)
           if (node.type === "stage") onSelectStage(node.data.name)
@@ -342,15 +354,15 @@ function StepCard({
   return (
     <div
       className={cn(
-        "flex h-[44px] w-[176px] flex-col justify-center gap-0.5 rounded-md border bg-background px-2.5",
-        selected && "border-primary ring-1 ring-primary/40",
+        "flex h-[44px] w-[176px] flex-col justify-center gap-1 px-3",
+        card(selected),
         superseded && "opacity-50",
         entering &&
           "duration-180 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1"
       )}
     >
       <Handle type="target" position={Position.Left} className="opacity-0!" isConnectable={false} />
-      <span className="truncate font-mono text-[11px] leading-none">{name}</span>
+      <span className="truncate text-[13px] leading-none font-medium">{name}</span>
       <Status {...statuses.step[status]} message={reason} className="text-[11px]" />
       <Handle
         type="source"
@@ -362,25 +374,25 @@ function StepCard({
   )
 }
 
-function StageCard({ data: { name, status, steps, width, selected } }: NodeProps<StageNode>) {
-  const idle = status.status === "pending" || status.status === "skipped"
+function StageCard({ data: { name, role, status, steps, width, selected } }: NodeProps<StageNode>) {
   return (
     <div
-      className={cn(
-        "flex h-[36px] cursor-pointer items-center gap-3 rounded-md border bg-background px-2.5 text-xs",
-        idle && "text-muted-foreground",
-        selected && "border-primary ring-1 ring-primary/40"
-      )}
-      style={{ width }}
+      className={cn("flex cursor-pointer items-center gap-3 px-3", card(selected))}
+      style={{ width, height: stageHeight }}
     >
       <Handle type="target" position={Position.Left} className="opacity-0!" isConnectable={false} />
-      <span className="truncate text-sm font-semibold">{name}</span>
-      <Status {...status} />
-      {steps ? (
-        <span className="ml-auto shrink-0 text-muted-foreground tabular-nums">
-          {steps} {steps === 1 ? "step" : "steps"}
+      <RoleIcon role={role} />
+      <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+        <span className="flex items-center gap-2">
+          <span className="truncate text-[15px] font-medium">{name}</span>
+          {steps ? (
+            <span className="ml-auto shrink-0 text-[11px] text-muted-foreground tabular-nums">
+              {steps} {steps === 1 ? "step" : "steps"}
+            </span>
+          ) : null}
         </span>
-      ) : null}
+        <Status {...status} className="text-[13px]" />
+      </span>
       <Handle
         type="source"
         position={Position.Right}
@@ -393,8 +405,13 @@ function StageCard({ data: { name, status, steps, width, selected } }: NodeProps
 
 function BatchLabel({ data: { label, rationale, width } }: NodeProps<BatchNode>) {
   return (
-    <p className="pointer-events-none truncate text-xs text-muted-foreground" style={{ width }}>
-      <span className="font-medium">{label}</span> · {rationale}
-    </p>
+    <Tooltip>
+      <TooltipTrigger asChild>
+        <p className="cursor-default truncate text-xs text-muted-foreground" style={{ width }}>
+          <span className="font-medium">{label}</span> · {rationale}
+        </p>
+      </TooltipTrigger>
+      <TooltipContent>{rationale}</TooltipContent>
+    </Tooltip>
   )
 }

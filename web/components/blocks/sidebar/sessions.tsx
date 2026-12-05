@@ -84,7 +84,10 @@ import { deleteAgentSessionAction } from "@/data/opencode.actions"
 import type { DeleteSessionFormState, ListAgentActionResponse, WorkspacePath } from "@/data/types"
 import {
   AgentIcon,
-  agentIsGettingReady,
+  AgentStatusGlyph,
+  agentStatusLabel,
+  useAgentReadinessState,
+  useWhenAwake,
   watchAgentsQueryOptions,
 } from "@/components/agent-readiness"
 import { AgentAvatar } from "@/components/interior/agent-presence"
@@ -142,7 +145,6 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { Spinner } from "@/components/ui/spinner"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { SidebarMenuSub, SidebarMenuSubItem, useSidebar } from "@/components/ui/sidebar"
@@ -2111,24 +2113,16 @@ function AgentBadge({
   name: string
   workspaceId: string
 }) {
-  if (status === "WAKING" || (status && agentIsGettingReady(status))) {
-    return (
-      <span className={status === "DEGRADED" ? "shrink-0 text-destructive" : "shrink-0"}>
-        <Spinner
-          aria-label={status === "WAKING" ? "Waking up…" : "Getting ready"}
-          className="size-3"
-        />
-      </span>
-    )
-  }
-  let label = "Unavailable"
-  if (status === "READY") label = "Ready"
-  if (status === "SLEEPING") label = "Sleeping"
+  const readiness = useAgentReadinessState(name, workspaceId, { initial: status, observe: true })
+  const label = agentStatusLabel(readiness) ?? (readiness.kind === "ready" ? "Ready" : undefined)
+  if (readiness.kind === "waking" || readiness.kind === "starting" || readiness.kind === "failed")
+    return <AgentStatusGlyph readiness={readiness} />
   return (
     <span
       aria-label={label}
-      className={cn("shrink-0", status !== "READY" && "opacity-50")}
-      role="status"
+      title={label}
+      className={cn("shrink-0", readiness.kind !== "ready" && "opacity-60")}
+      role="img"
     >
       <AgentIcon name={name} workspaceId={workspaceId} />
     </span>
@@ -2304,10 +2298,19 @@ function SessionCardView({
     `${workspacePath}/agents/${encodeURIComponent(session.agent_name)}/sessions/${encodeURIComponent(session.session_id)}` as Route
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const queryClient = useQueryClient()
+  const whenAwake = useWhenAwake(session.agent_name, workspaceId)
   const [pendingState, action, isPending] = useActionState<DeleteSessionFormState, FormData>(
     async (state, formData) => {
       if (session.state.locked)
         return { error: { code: "thread_locked", message: "Unlock this chat before deleting it" } }
+      try {
+        await whenAwake()
+      } catch (error) {
+        return {
+          error: { code: "agent_not_ready", message: (error as Error).message },
+          success: false,
+        }
+      }
       const result = await deleteAgentSessionAction(
         session.agent_name,
         workspaceId,
@@ -2342,6 +2345,7 @@ function SessionCardView({
   const edit = useMutation({
     mutationFn: async (change: UpdateChatSessionRequest | { title: string }) => {
       if ("title" in change) {
+        await whenAwake()
         const client = await createAgentOpencodeClient(session.agent_name, workspaceId)
         const result = await client.session.update({
           sessionID: session.session_id,

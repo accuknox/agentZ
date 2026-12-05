@@ -1,12 +1,16 @@
 import { RememberRoute, missingRoute } from "@/data/route-memory"
-import { getCodingThread, listAgents, type Workspace } from "@/lib/gateway/client"
+import {
+  getChatSessionState,
+  getCodingThread,
+  listAgents,
+  type Workspace,
+} from "@/lib/gateway/client"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import type { Metadata } from "next"
 import { cache, Suspense } from "react"
 import { ChatShell } from "@/components/blocks/chat/chat-shell"
 import { getWorkspaceScope } from "@/data/workspaces"
-import { createAgentOpencodeClient } from "@/lib/opencode/server-client"
-import { AgentUnavailable, RequestError } from "@/components/request-error"
+import { RequestError } from "@/components/request-error"
 
 type ChatPageParams = Promise<{
   agentName: string
@@ -19,50 +23,29 @@ type ChatPageProps = {
   params: ChatPageParams
 }
 
-// Metadata shares the lookup, but runtime failures remain renderable page data.
+// Metadata shares the lookup. The gateway knows every conversation, so the
+// page renders without waking or calling the Agent.
 const loadChat = cache(
   async (workspaceId: string, type: Workspace["type"], agentName: string, sessionId: string) => {
-    const agents = await listAgents({
-      client: getGatewayServerClient(workspaceId),
-      query: { agent_name: [agentName], limit: 1 },
-    })
+    const client = getGatewayServerClient(workspaceId)
+    const agents = await listAgents({ client, query: { agent_name: [agentName], limit: 1 } })
     if (agents.error) return { error: agents.error }
     const agent = agents.data.agents.find((item) => item.name === agentName)
     if (!agent) return missingRoute()
-    // A hibernating Agent's queue takes prompts, and the chat loads the
-    // conversation once it is ready. Coding prompts need the Agent to resolve
-    // their mode.
-    const hibernating = agent.status === "SLEEPING" || agent.status === "WAKING"
-    if (type === "general" && hibernating) return { agentStatus: agent.status, title: sessionId }
-    if (agent.status !== "READY")
-      return { agent, error: { code: "agent_unavailable", message: "" } }
-    const coding =
+    const [state, coding] = await Promise.all([
+      getChatSessionState({ client, path: { agentName, sessionId } }),
       type === "coding"
-        ? await getCodingThread({
-            client: getGatewayServerClient(workspaceId),
-            path: { agentName, sessionId },
-          })
-        : undefined
-    if (coding?.response?.status === 404) return missingRoute()
+        ? getCodingThread({ client, path: { agentName, sessionId } })
+        : Promise.resolve(undefined),
+    ])
+    if (state.response?.status === 404 || coding?.response?.status === 404) return missingRoute()
+    if (state.error) return { error: state.error }
     if (coding?.error) return { error: coding.error }
-    const client = await createAgentOpencodeClient(agentName, { workspaceId })
-    // The OpenCode SDK rejects on transport errors, unlike the gateway SDK.
-    const session = await client.session.get({ path: { id: sessionId } }).catch(() => undefined)
-    if (session?.response.status === 404 && session.error?.name === "NotFoundError") {
-      return missingRoute()
+    return {
+      agentStatus: agent.status,
+      coding: coding?.data,
+      title: state.data.title.trim() || sessionId,
     }
-    if (session?.response.status === 403) {
-      return {
-        error: { code: "forbidden", message: "You no longer have access to this conversation." },
-      }
-    }
-    if (!session?.data) {
-      return {
-        agent,
-        error: { code: "agent_unavailable", message: "The agent could not be reached." },
-      }
-    }
-    return { coding: coding?.data, title: session.data.title?.trim() || sessionId }
   }
 )
 
@@ -93,13 +76,8 @@ async function ChatPageContent({ params }: ChatPageProps) {
     return missingRoute()
   }
   const chat = await loadChat(scope.workspace.id, scope.workspace.type, agentName, sessionId)
-  if (chat.error) {
-    return chat.agent ? (
-      <AgentUnavailable agent={chat.agent} workspaceId={scope.workspace.id} error={chat.error} />
-    ) : (
-      <RequestError title="Could not load this conversation" error={chat.error} />
-    )
-  }
+  if (chat.error)
+    return <RequestError title="Could not load this conversation" error={chat.error} />
   return (
     <main className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden p-0">
       <RememberRoute />

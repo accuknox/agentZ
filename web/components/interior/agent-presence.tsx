@@ -9,11 +9,14 @@ import styles from "./agent-presence.module.css"
 export const AgentAppearanceContext = createContext<AgentAppearance | null>(defaultAgentAppearance)
 
 type PresenceProps = {
-  state?: "idle" | "thinking" | "working" | "waiting"
+  state?: "idle" | "thinking" | "working" | "waiting" | "asleep" | "waking" | "starting"
   size: number
   mascot?: AgentAppearance["breed"]
   color?: AgentAppearance["color"]
 }
+
+// Drowsy states rest in CSS poses, so a static frame and reduced motion read alike.
+const drowsy = new Set<PresenceProps["state"]>(["asleep", "waking", "starting"])
 
 const targets = new Map<Element, boolean>()
 let observer: IntersectionObserver | undefined
@@ -70,20 +73,71 @@ export function AgentPresence({
 export function AgentAvatar({
   appearance,
   size = 16,
+  asleep = false,
 }: {
   appearance: AgentAppearance | undefined
   size?: number
+  asleep?: boolean
 }) {
   const identity = appearance ?? defaultAgentAppearance
   return (
     <Mascot
-      state="idle"
+      state={asleep ? "asleep" : "idle"}
       size={size}
       mascot={identity.breed}
       color={identity.color}
       animated={false}
     />
   )
+}
+
+// gesture plays the one-shot greeting used on hover and when an Agent wakes.
+function gesture(target: HTMLElement) {
+  const gestures: [string, Keyframe[]][] = [
+    [
+      "gesture",
+      [
+        { transform: "none", offset: 0 },
+        { transform: "translateY(1.3px) rotate(5deg) scale(1.025,.96)", offset: 0.2 },
+        { transform: "translateY(-1.4px) rotate(-3deg) scale(.98,1.025)", offset: 0.52 },
+        { transform: "translateY(.3px) rotate(.5deg)", offset: 0.8 },
+        { transform: "none", offset: 1 },
+      ],
+    ],
+    [
+      "eyelid",
+      [
+        { opacity: 1, offset: 0 },
+        { opacity: 0, offset: 0.18 },
+        { opacity: 0, offset: 0.65 },
+        { opacity: 1, offset: 0.82 },
+        { opacity: 1, offset: 1 },
+      ],
+    ],
+    [
+      "happy",
+      [
+        { opacity: 0, offset: 0 },
+        { opacity: 1, offset: 0.18 },
+        { opacity: 1, offset: 0.65 },
+        { opacity: 0, offset: 0.82 },
+        { opacity: 0, offset: 1 },
+      ],
+    ],
+  ]
+  for (const [part, frames] of gestures) {
+    const element = target.querySelector(`[data-part=${part}]`)
+    if (!element) continue
+    for (const animation of element.getAnimations()) {
+      if (animation.effect?.getTiming().iterations === 1) animation.cancel()
+    }
+    const animation = element.animate(frames, {
+      duration: 490,
+      easing: "linear",
+      fill: "both",
+    })
+    animation.onfinish = () => animation.cancel()
+  }
 }
 
 // Mascot uses native animation; one observer pauses hidden instances.
@@ -99,6 +153,8 @@ function Mascot({
   const [x, y, x2, y2] = character.eyes
   const ref = useRef<HTMLSpanElement>(null)
   const motionAllowed = useRef(false)
+  const previousState = useRef(state)
+  const restingPose = useRef<(string | undefined)[]>(undefined)
 
   // Cancel animations before detachment, when getAnimations still finds them.
   useLayoutEffect(() => {
@@ -137,12 +193,17 @@ function Mascot({
     const seed = mascotNames.indexOf(mascot)
     const k = size < 48 ? 0.7 : 1
     const lag = -seed * 110
+    const woke = drowsy.has(previousState.current) && state === "idle"
+    previousState.current = state
 
-    const start = () => {
+    const start = (greet = false) => {
+      const eyelid = target.querySelector("[data-part=eyelid]")
+      const parts = [body, face, eyelid]
       const previous = target.getAnimations({ subtree: true })
+      // Static poses live in CSS, which already shows the next state here.
       const from = previous.length
-        ? [body && getComputedStyle(body).transform, face && getComputedStyle(face).transform]
-        : undefined
+        ? parts.map((part) => (part ? getComputedStyle(part).transform : undefined))
+        : restingPose.current
       for (const animation of previous) animation.cancel()
       motionAllowed.current = !media.matches
       if (!motionAllowed.current) return
@@ -151,13 +212,14 @@ function Mascot({
         element: Element | null,
         frames: Keyframe[],
         duration: number,
-        delay = lag
+        delay = lag,
+        iterations = Infinity
       ) => {
         if (!element) return
         const animation = element.animate(frames, {
           duration,
           delay,
-          iterations: Infinity,
+          iterations,
           easing: "linear",
           fill: "both",
         })
@@ -175,19 +237,33 @@ function Mascot({
         }))
         animate(element, frames, duration)
       }
-      animate(
-        target.querySelector("[data-part=eyelid]"),
-        [
-          { transform: "scaleY(1)", offset: 0 },
-          { transform: "scaleY(1)", offset: 0.55 },
-          { transform: "scaleY(.1)", offset: 0.565 },
-          { transform: "scaleY(1)", offset: 0.585 },
-          { transform: "scaleY(1)", offset: 1 },
-        ],
-        3900 + seed * 270,
-        -seed * 320
-      )
+      if (!drowsy.has(state))
+        animate(
+          eyelid,
+          [
+            { transform: "scaleY(1)", offset: 0 },
+            { transform: "scaleY(1)", offset: 0.55 },
+            { transform: "scaleY(.1)", offset: 0.565 },
+            { transform: "scaleY(1)", offset: 0.585 },
+            { transform: "scaleY(1)", offset: 1 },
+          ],
+          3900 + seed * 270,
+          -seed * 320
+        )
 
+      if (state === "waking") {
+        animate(
+          body,
+          [
+            { transform: "translateY(.35px) scale(1.005,.99)", offset: 0 },
+            { transform: "translateY(-.35px) scale(1.005,1.005)", offset: 0.5 },
+            { transform: "translateY(.35px) scale(1.005,.99)", offset: 1 },
+          ].map((frame) => ({ ...frame, easing: "cubic-bezier(.22,.75,.22,1)" })),
+          2400,
+          160,
+          2
+        )
+      }
       if (state === "thinking") {
         const period = 2350 + seed * 90
         track(
@@ -331,23 +407,23 @@ function Mascot({
       }
       // Blend from the in-flight pose, preserving the reference's 160ms state
       // changes instead of snapping a moving character back to its origin.
-      if (from) {
-        for (const [index, element] of [body, face].entries()) {
-          if (!element || !from[index]) continue
-          const to = getComputedStyle(element).transform
-          if (from[index] === to) continue
-          const animation = element.animate([{ transform: from[index] }, { transform: to }], {
-            duration: 160,
-            easing: "cubic-bezier(.16,1,.3,1)",
-          })
-          animation.pause()
-        }
+      const to = parts.map((part) => (part ? getComputedStyle(part).transform : undefined))
+      restingPose.current = to
+      for (const [index, element] of parts.entries()) {
+        if (!element || !from?.[index] || from[index] === to[index]) continue
+        const animation = element.animate([{ transform: from[index] }, { transform: to[index] }], {
+          duration: 160,
+          easing: "cubic-bezier(.16,1,.3,1)",
+        })
+        animation.pause()
       }
       updateVisibility()
+      if (greet && targets.get(target) && !document.hidden) gesture(target)
     }
-    start()
-    media.addEventListener("change", start)
-    return () => media.removeEventListener("change", start)
+    start(woke)
+    const restart = () => start()
+    media.addEventListener("change", restart)
+    return () => media.removeEventListener("change", restart)
   }, [animated, character, mascot, size, state])
 
   return (
@@ -362,52 +438,9 @@ function Mascot({
       aria-hidden="true"
       onPointerEnter={() => {
         const target = ref.current
-        if (!target || !motionAllowed.current || document.hidden || !targets.get(target)) return
-        const gestures: [string, Keyframe[]][] = [
-          [
-            "gesture",
-            [
-              { transform: "none", offset: 0 },
-              { transform: "translateY(1.3px) rotate(5deg) scale(1.025,.96)", offset: 0.2 },
-              { transform: "translateY(-1.4px) rotate(-3deg) scale(.98,1.025)", offset: 0.52 },
-              { transform: "translateY(.3px) rotate(.5deg)", offset: 0.8 },
-              { transform: "none", offset: 1 },
-            ],
-          ],
-          [
-            "eyelid",
-            [
-              { opacity: 1, offset: 0 },
-              { opacity: 0, offset: 0.18 },
-              { opacity: 0, offset: 0.65 },
-              { opacity: 1, offset: 0.82 },
-              { opacity: 1, offset: 1 },
-            ],
-          ],
-          [
-            "happy",
-            [
-              { opacity: 0, offset: 0 },
-              { opacity: 1, offset: 0.18 },
-              { opacity: 1, offset: 0.65 },
-              { opacity: 0, offset: 0.82 },
-              { opacity: 0, offset: 1 },
-            ],
-          ],
-        ]
-        for (const [part, frames] of gestures) {
-          const element = target.querySelector(`[data-part=${part}]`)
-          if (!element) continue
-          for (const animation of element.getAnimations()) {
-            if (animation.effect?.getTiming().iterations === 1) animation.cancel()
-          }
-          const animation = element.animate(frames, {
-            duration: 490,
-            easing: "linear",
-            fill: "both",
-          })
-          animation.onfinish = () => animation.cancel()
-        }
+        if (!target || !motionAllowed.current || drowsy.has(state)) return
+        if (document.hidden || !targets.get(target)) return
+        gesture(target)
       }}
     >
       <svg viewBox="0 0 124 128" focusable="false">
@@ -432,12 +465,6 @@ function Mascot({
                   strokeLinecap="round"
                 />
               )}
-              {mascot === "pi" && (
-                <g fill="#fff">
-                  <ellipse cx={x} cy={y} rx="11.5" ry="12" />
-                  <ellipse cx={x2} cy={y2} rx="11.5" ry="12" />
-                </g>
-              )}
               {/* Fixed SVG pivots keep nested eye scaling independent of animated bounds. */}
               <g
                 data-part="eyelid"
@@ -446,6 +473,12 @@ function Mascot({
                   transformOrigin: `${(x + x2) / 2}px ${(y + y2) / 2}px`,
                 }}
               >
+                {mascot === "pi" && (
+                  <g fill="#fff">
+                    <ellipse cx={x} cy={y} rx="11.5" ry="12" />
+                    <ellipse cx={x2} cy={y2} rx="11.5" ry="12" />
+                  </g>
+                )}
                 <ellipse
                   data-part="near"
                   cx={x}

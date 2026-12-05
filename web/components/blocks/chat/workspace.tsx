@@ -64,8 +64,9 @@ export function Workspace({
 }): React.JSX.Element {
   const { pendingPreview } = useFileWorkspace()
   const { data: agents = [] } = useQuery(watchAgentsQueryOptions(workspaceId))
-  const browserAvailable =
-    !!sessionId && (agents.find((agent) => agent.name === agentName)?.browser.enabled ?? false)
+  const agent = agents.find((agent) => agent.name === agentName)
+  // Only a ready Agent has a browser to report; polling a sleeping one is waste.
+  const browserAvailable = !!sessionId && agent?.status === "READY" && agent.browser.enabled
   const [panel, setPanel] = useState<WorkspacePanel>({ tab: initialTool, mode: "closed" })
   const { tab } = panel
   const docked = panel.mode === "docked"

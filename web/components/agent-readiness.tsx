@@ -1,7 +1,9 @@
 "use client"
 
 import { Spinner } from "@/components/ui/spinner"
-import { Bot } from "lucide-react"
+import { Bot, CircleAlert, Moon } from "lucide-react"
+import { cn } from "@/lib/utils"
+import { toast } from "sonner"
 import { AgentAvatar } from "@/components/interior/agent-presence"
 import { defaultAgentAppearance } from "@/data/mascots"
 import {
@@ -13,6 +15,7 @@ import {
   watchAgents,
   type Agent,
   type AgentStatus,
+  type AgentWakeStage,
   type WatchAgentsResponse,
 } from "@/lib/gateway/client"
 import {
@@ -20,22 +23,9 @@ import {
   queryOptions,
   useMutation,
   useQuery,
+  useQueryClient,
 } from "@tanstack/react-query"
-import { useEffect, useRef, type ReactElement } from "react"
-
-type AgentReadiness = {
-  status: AgentStatus | undefined
-  /** The Agent is starting or applying changes and takes no input. */
-  isGettingReady: boolean
-  /** The Agent is asleep or waking up; input waits in its queue. */
-  isHibernating: boolean
-}
-
-const gettingReadyStatuses = new Set<AgentStatus>(["PROGRESSING", "UNSPECIFIED", "DEGRADED"])
-
-export function agentIsGettingReady(status: AgentStatus): boolean {
-  return gettingReadyStatuses.has(status)
-}
+import { useCallback, useEffect, useRef, useState, type ReactElement } from "react"
 
 export function watchAgentsQueryOptions(
   workspaceId: string,
@@ -84,47 +74,182 @@ export function watchAgentsQueryOptions(
   })
 }
 
+export type AgentReadiness =
+  | { kind: "ready" }
+  | { kind: "unknown" }
+  | { kind: "asleep" }
+  | { kind: "waking"; stage: AgentWakeStage | undefined; since: number | undefined }
+  | { kind: "starting"; since: number | undefined }
+  | { kind: "failed" }
+
+function readinessOf(
+  agent: Pick<Agent, "status" | "wake_stage" | "status_since"> | undefined
+): AgentReadiness {
+  const since = agent?.status_since ? Date.parse(agent.status_since) : undefined
+  switch (agent?.status) {
+    case undefined:
+    case "DELETED":
+      return { kind: "unknown" }
+    case "READY":
+      return { kind: "ready" }
+    case "SLEEPING":
+      return { kind: "asleep" }
+    case "WAKING":
+      return { kind: "waking", stage: agent.wake_stage, since }
+    case "DEGRADED":
+      return { kind: "failed" }
+    case "PROGRESSING":
+    case "UNSPECIFIED":
+      return { kind: "starting", since }
+  }
+}
+
 /**
- * useAgentReadiness follows an Agent the view needs, and wakes it if the view
- * opens while it sleeps. Only the status the view opens with wakes it, once:
- * an Agent that falls asleep under an open view is left asleep.
+ * useAgentReadinessState reads an Agent's readiness. Observers never open a
+ * watch of their own; lists and pickers reuse the one their view keeps.
  */
-export function useAgentReadiness(
+export function useAgentReadinessState(
   agentName: string,
   workspaceId: string,
-  initialStatus?: AgentStatus
-): AgentReadiness {
-  const { data } = useQuery({
+  { initial, observe = false }: { initial?: AgentStatus; observe?: boolean } = {}
+) {
+  const { data: agent } = useQuery({
     ...watchAgentsQueryOptions(workspaceId),
-    select: (agents) => agents.find((agent) => agent.name === agentName)?.status,
+    enabled: !observe,
+    select: (agents) => agents.find((agent) => agent.name === agentName),
   })
-  const status = data ?? initialStatus
-  const isHibernating = status === "SLEEPING" || status === "WAKING"
+  return readinessOf(agent ?? (initial && { status: initial }))
+}
 
-  const { mutate: wake } = useMutation({ ...wakeAgentMutation(), retry: 3 })
-  // The ref keeps Strict Mode's second run, and Activity showing a hidden view
-  // again, from waking the Agent twice. A wake that still fails after its
-  // retries is tried again on the next status change.
-  const opened = useRef<string>(undefined)
+/**
+ * useAgentReadiness follows an Agent a view needs. Waking is explicit: call
+ * wake() for an intent such as opening a conversation, typing, or Try again.
+ */
+export function useAgentReadiness(agentName: string, workspaceId: string, initial?: AgentStatus) {
+  const observed = useAgentReadinessState(agentName, workspaceId, { initial })
+  // A requested wake reads as waking at once, until the Agent's status moves.
+  const [requestedFrom, setRequestedFrom] = useState<AgentReadiness["kind"]>()
+  if (requestedFrom && observed.kind !== requestedFrom) setRequestedFrom(undefined)
+  const { mutate, isPending } = useMutation({
+    ...wakeAgentMutation(),
+    mutationKey: ["wakeAgent", workspaceId, agentName],
+    retry: 3,
+    onError: () => setRequestedFrom(undefined),
+  })
+  const wake = useCallback(() => {
+    setRequestedFrom(observed.kind)
+    mutate({ headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName } })
+  }, [agentName, mutate, observed.kind, workspaceId])
+  const readiness: AgentReadiness =
+    requestedFrom && (observed.kind === "asleep" || observed.kind === "failed")
+      ? { kind: "waking", stage: undefined, since: undefined }
+      : observed
+  return { readiness, wake, waking: isPending }
+}
+
+/**
+ * useWhenAwake returns a function that resolves once the Agent is ready,
+ * waking it first. Actions that need the Agent, like rename, await it.
+ */
+export function useWhenAwake(agentName: string, workspaceId: string) {
+  const queryClient = useQueryClient()
+  const { mutateAsync } = useMutation({ ...wakeAgentMutation(), retry: 3 })
+  return useCallback(async () => {
+    const { queryKey } = watchAgentsQueryOptions(workspaceId)
+    const status = () =>
+      queryClient.getQueryData<Agent[]>(queryKey)?.find((agent) => agent.name === agentName)?.status
+    if (status() === "READY") return
+    const toastId = toast.loading(`Waking ${agentName}…`)
+    try {
+      await mutateAsync({ headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName } })
+      await new Promise<void>((resolve, reject) => {
+        const settle = (error?: Error) => {
+          unsubscribe()
+          clearTimeout(timer)
+          if (error) reject(error)
+          else resolve()
+        }
+        const check = () => {
+          const current = status()
+          if (current === "READY") settle()
+          if (current === "DEGRADED") settle(new Error(`${agentName} couldn't wake up. Try again.`))
+        }
+        const unsubscribe = queryClient.getQueryCache().subscribe(check)
+        const timer = setTimeout(
+          () => settle(new Error(`${agentName} is taking longer than usual. Try again.`)),
+          180_000
+        )
+        check()
+      })
+    } finally {
+      toast.dismiss(toastId)
+    }
+  }, [agentName, mutateAsync, queryClient, workspaceId])
+}
+
+/**
+ * useWakeWhenOpened wakes an Agent that was asleep when the view opened, once
+ * the tab is visible. One that falls asleep under an open view stays asleep.
+ */
+export function useWakeWhenOpened(readiness: AgentReadiness, wake: () => void, enabled = true) {
+  const [openedAsleep, setOpenedAsleep] = useState<boolean>()
+  if (openedAsleep === undefined && readiness.kind !== "unknown")
+    setOpenedAsleep(readiness.kind === "asleep")
+  const due = enabled && openedAsleep === true && readiness.kind === "asleep"
+  const woken = useRef(false)
   useEffect(() => {
-    if (!status || opened.current === agentName) return
-    opened.current = agentName
-    if (!isHibernating) return
-    wake(
-      { headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName } },
-      {
-        onError: () => {
-          opened.current = undefined
-        },
-      }
-    )
-  }, [agentName, isHibernating, status, wake, workspaceId])
+    if (!due || woken.current) return
+    const wakeWhenVisible = () => {
+      if (document.visibilityState !== "visible") return
+      document.removeEventListener("visibilitychange", wakeWhenVisible)
+      woken.current = true
+      wake()
+    }
+    wakeWhenVisible()
+    document.addEventListener("visibilitychange", wakeWhenVisible)
+    return () => document.removeEventListener("visibilitychange", wakeWhenVisible)
+  }, [due, wake])
+}
 
-  return {
-    status,
-    isGettingReady: status ? agentIsGettingReady(status) : false,
-    isHibernating,
-  }
+/** wakePhase is the public line for a wake; it never names infrastructure. */
+export function wakePhase(readiness: AgentReadiness): string | undefined {
+  if (readiness.kind === "waking")
+    return readiness.stage === "STARTING" ? "Starting up…" : "Getting ready…"
+  if (readiness.kind === "starting") return "Getting ready…"
+  return undefined
+}
+
+/**
+ * useElapsed counts seconds since a wake began. It ticks only while the page
+ * is visible, every second at first and every five seconds after 90.
+ */
+export function useElapsed(since: number | undefined) {
+  const [now, setNow] = useState(() => Date.now())
+  const [start] = useState(() => Date.now())
+  const origin = since ?? start
+  const seconds = Math.max(0, Math.floor((now - origin) / 1000))
+  const slow = seconds >= 90
+  useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | undefined
+    const sync = () => {
+      clearInterval(timer)
+      timer = undefined
+      if (document.hidden) return
+      setNow(Date.now())
+      timer = setInterval(() => setNow(Date.now()), slow ? 5000 : 1000)
+    }
+    sync()
+    document.addEventListener("visibilitychange", sync)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener("visibilitychange", sync)
+    }
+  }, [slow])
+  return seconds
+}
+
+export function formatElapsed(seconds: number) {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
 }
 
 // Observe existing watches; organization views must not open a stream per workspace.
@@ -142,7 +267,7 @@ export function AgentIcon({
     enabled: false,
     select: (agents) => {
       const agent = agents.find((agent) => agent.name === name)
-      return agent ? (agent.appearance ?? defaultAgentAppearance) : null
+      return agent ? agentLook(agent) : null
     },
   })
   const snapshot = useQuery({
@@ -154,29 +279,64 @@ export function AgentIcon({
     staleTime: 60_000,
     select: ({ agents }) => {
       const [agent] = agents
-      return agent ? (agent.appearance ?? defaultAgentAppearance) : null
+      return agent ? agentLook(agent) : null
     },
   })
-  const appearance = watch.data ?? snapshot.data
-  if (!appearance)
+  const look = watch.data ?? snapshot.data
+  if (!look)
     return <Bot aria-hidden="true" style={{ width: size, height: size }} className="shrink-0" />
-  return <AgentAvatar appearance={appearance} size={size} />
+  return <AgentAvatar appearance={look.appearance} asleep={look.asleep} size={size} />
 }
 
-export function AgentGettingReady({
-  status,
+function agentLook(agent: Agent) {
+  return {
+    appearance: agent.appearance ?? defaultAgentAppearance,
+    asleep: agent.status === "SLEEPING",
+  }
+}
+
+/** agentStatusLabel uses the same words for an Agent everywhere it appears. */
+export function agentStatusLabel(readiness: AgentReadiness): string | undefined {
+  switch (readiness.kind) {
+    case "asleep":
+      return "Sleeping"
+    case "waking":
+      return "Waking up"
+    case "starting":
+      return "Getting ready"
+    case "failed":
+      return "Couldn't wake"
+    default:
+      return undefined
+  }
+}
+
+export function AgentStatusGlyph({
+  readiness,
   className,
 }: {
-  status?: AgentStatus
+  readiness: AgentReadiness
   className?: string
-}): ReactElement {
-  let label = "Your agent is getting ready"
-  if (status === "SLEEPING") label = "Sleeping"
-  if (status === "WAKING") label = "Waking up…"
+}): ReactElement | null {
+  const label = agentStatusLabel(readiness)
+  if (!label) return null
+  const tooltip = readiness.kind === "waking" ? wakePhase(readiness) : label
+  let glyph = <Moon aria-hidden="true" className="size-3" />
+  if (readiness.kind === "waking" || readiness.kind === "starting")
+    glyph = <Spinner aria-hidden="true" role="presentation" className="size-3" />
+  if (readiness.kind === "failed") glyph = <CircleAlert aria-hidden="true" className="size-3" />
   return (
-    <span className={className ?? "flex min-w-0 items-center gap-2 text-sm text-muted-foreground"}>
-      <Spinner aria-hidden="true" className="size-3.5" />
-      <span className="truncate">{label}</span>
+    <span
+      aria-label={label}
+      title={tooltip}
+      role="img"
+      className={cn(
+        "inline-flex shrink-0 items-center text-muted-foreground",
+        readiness.kind === "failed" && "text-destructive",
+        className
+      )}
+    >
+      {glyph}
     </span>
   )
 }

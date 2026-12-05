@@ -9,7 +9,6 @@ import {
 } from "@tanstack/react-table"
 import { Download, MoreHorizontal, Pencil, Trash2, CircleAlert } from "lucide-react"
 import { useServerSorting, useTokenPagination } from "@/lib/use-token-pagination"
-import { AgentGettingReady } from "@/components/agent-readiness"
 import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
 import { TablePagination } from "@/components/table-pagination"
 import { Button } from "@/components/ui/button"
@@ -51,6 +50,7 @@ const layout: Record<string, AdminColumnLayout> = {
 export function SkillTable({
   data,
   disabled,
+  waitingLabel,
   error,
   exporting,
   hasNextPage,
@@ -69,6 +69,7 @@ export function SkillTable({
 }: {
   data: Skill[]
   disabled: boolean
+  waitingLabel?: string
   error: { message: string } | null
   exporting: boolean
   hasNextPage: boolean
@@ -160,7 +161,9 @@ export function SkillTable({
   }
 
   const emptyState = disabled ? (
-    <AgentGettingReady className="flex justify-center py-8 text-sm text-muted-foreground" />
+    <p role="status" className="py-8 text-center text-sm text-muted-foreground">
+      {waitingLabel}
+    </p>
   ) : loading ? (
     <p aria-busy="true" className="py-8 text-center text-muted-foreground">
       Loading skills...

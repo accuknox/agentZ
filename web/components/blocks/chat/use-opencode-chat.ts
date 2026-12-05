@@ -710,11 +710,17 @@ function sessionStatusQueryOptions(agentName: string, workspaceId: string, direc
   })
 }
 
+/**
+ * useOpencodeChat reads a conversation from its Agent. While the Agent isn't
+ * live it makes no Agent calls, and shows the local preview only when the
+ * gateway has confirmed access (previewAllowed).
+ */
 export function useOpencodeChat(
   agentName: string,
   workspaceId: string,
   sessionID?: string,
-  userID?: string
+  userID?: string,
+  { live = true, previewAllowed = false }: { live?: boolean; previewAllowed?: boolean } = {}
 ) {
   const queryClient = useQueryClient()
   const [liveStore, setLiveStore] = useState<{
@@ -727,7 +733,7 @@ export function useOpencodeChat(
   const [openingSession] = useState(() => queryClient.getQueryState(sessionOptions.queryKey))
   const session = useQuery({
     ...sessionOptions,
-    enabled: Boolean(sessionID),
+    enabled: Boolean(sessionID) && live,
   })
   const previewKey = JSON.stringify([userID, workspaceId, agentName, sessionID])
   const historyOptions = sessionMessagesQueryOptions(
@@ -739,7 +745,7 @@ export function useOpencodeChat(
   const [openingHistory] = useState(() => queryClient.getQueryState(historyOptions.queryKey))
   const history = useInfiniteQuery({
     ...historyOptions,
-    enabled: Boolean(sessionID && session.data?.directory),
+    enabled: Boolean(sessionID && session.data?.directory) && live,
   })
   const preview = useQuery(
     queryOptions({
@@ -754,7 +760,7 @@ export function useOpencodeChat(
   const hitlOptions = sessionTreeQueryOptions(agentName, workspaceId, session.data?.directory ?? "")
   const hitl = useQuery({
     ...hitlOptions,
-    enabled: Boolean(sessionID && session.data?.directory),
+    enabled: Boolean(sessionID && session.data?.directory) && live,
   })
   const refetchSession = session.refetch
   const refetchHistory = history.refetch
@@ -767,7 +773,7 @@ export function useOpencodeChat(
   const sessionStatusKey = sessionStatusOptions.queryKey
   const status = useQuery({
     ...sessionStatusOptions,
-    enabled: Boolean(sessionID && session.data?.directory),
+    enabled: Boolean(sessionID && session.data?.directory) && live,
   })
   const refetchStatus = status.refetch
   const sessionUnavailable = session.data === null
@@ -776,10 +782,16 @@ export function useOpencodeChat(
     !openingSession?.isInvalidated || session.dataUpdatedAt !== openingSession.dataUpdatedAt
   const historyReady =
     !openingHistory?.isInvalidated || history.dataUpdatedAt !== openingHistory.dataUpdatedAt
+  // The preview bridges until the Agent confirms the conversation itself.
+  const previewing = previewAllowed && session.data === undefined && !session.error
   const previewRecords =
-    authorized && !history.data && !openingSession?.isInvalidated ? preview.data : undefined
+    (authorized && !openingSession?.isInvalidated) || previewing
+      ? history.data
+        ? undefined
+        : preview.data
+      : undefined
   const baseStore = useMemo(() => {
-    if (!sessionID || !authorized || !sessionReady || !historyReady) {
+    if (!sessionID || !(previewing || (authorized && sessionReady && historyReady))) {
       return {
         part: {},
         message: {},
@@ -793,7 +805,7 @@ export function useOpencodeChat(
       for (const record of page.records) records.set(record.info.id, record)
     }
     return buildStore(sessionID, [...records.values()])
-  }, [authorized, history.data, historyReady, sessionID, sessionReady, previewRecords])
+  }, [authorized, history.data, historyReady, previewing, sessionID, sessionReady, previewRecords])
   // Only server reads replace the live baseline. Publishing settled events
   // into the cache must not discard events arriving during that publication.
   const firstHistoryPage = history.data?.pages[0]
@@ -985,7 +997,7 @@ export function useOpencodeChat(
   })
 
   useEffect(() => {
-    if (!sessionID || !session.data?.directory) return
+    if (!sessionID || !session.data?.directory || !live) return
 
     const directory = session.data.directory
     const { queryKey } = sessionDiffQueryOptions(agentName, workspaceId, sessionID)
@@ -1108,6 +1120,7 @@ export function useOpencodeChat(
     refetchHitl,
     refetchSession,
     refetchStatus,
+    live,
     session.data?.directory,
     sessionID,
     streamEpoch,
@@ -1301,9 +1314,12 @@ export function useOpencodeChat(
       !sessionUnavailable &&
       (session.isPending || history.isPending || !sessionReady || !historyReady),
     loadEarlier,
+    loaded: Boolean(history.data),
     messages,
     partsByMessage,
     permissionRequest,
+    previewing: previewing && Boolean(previewRecords?.length),
+    previewPending: Boolean(userID && sessionID && !history.data) && preview.isPending,
     questionRequest,
     reconnectStream,
     reload,

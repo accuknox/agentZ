@@ -37,3 +37,21 @@
 .bot[data-running="false"] + :global(.activity-shimmer) {
   animation-play-state: paused;
 }
+.bot[data-state="asleep"] [data-part="body"] {
+  transform: translateY(1px) scale(1.015, 0.97);
+}
+.bot[data-state="asleep"] [data-part="face"] {
+  transform: translateY(0.35px);
+}
+.bot[data-state="asleep"] [data-part="eyelid"] {
+  transform: scaleY(0.1);
+}
+.bot[data-state="waking"] [data-part="body"] {
+  transform: translateY(0.35px) scale(1.005, 0.99);
+}
+.bot[data-state="waking"] [data-part="eyelid"] {
+  transform: scaleY(0.62);
+}
+.bot[data-state="starting"] [data-part="eyelid"] {
+  transform: scaleY(0.85);
+}

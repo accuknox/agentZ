@@ -16,7 +16,14 @@ import {
   inferAttachmentMediaType,
 } from "@/components/ai-elements/attachments"
 import { ChatMessage, MessageResponse } from "@/components/ai-elements/message"
-import { AgentGettingReady, AgentIcon, useAgentReadiness } from "@/components/agent-readiness"
+import {
+  AgentIcon,
+  AgentStatusGlyph,
+  useAgentReadiness,
+  useAgentReadinessState,
+  useWakeWhenOpened,
+} from "@/components/agent-readiness"
+import { AgentStatusRow, AgentWake, WakeSendLabel } from "./agent-wake"
 import { Separator } from "@/components/ui/separator"
 import { AgentPresence } from "@/components/interior/agent-presence"
 import { ProviderIcons } from "@/app/(app)/inference/providers/provider-shared"
@@ -92,6 +99,7 @@ import { createAgentOpencodeClient } from "@/lib/opencode/client"
 import {
   listAgentModelCatalogOptions,
   readAgentFileRawOptions,
+  wakeAgentMutation,
 } from "@/lib/gateway/client/@tanstack/react-query.gen"
 import { formatByteSize } from "@/lib/format"
 import { RelativeDateTime } from "@/components/relative-date-time"
@@ -692,8 +700,14 @@ export default function Chat({
   const showWork = useContext(ChatActivityContext)
   const followUpBehavior = useContext(ChatFollowUpContext)
   const reducedMotion = useReducedMotion()
-  const agentReadiness = useAgentReadiness(agentName, workspaceId, agentStatus)
-  const agentNotReady = agentReadiness.isGettingReady || agentReadiness.isHibernating
+  const {
+    readiness,
+    wake,
+    waking: wakeRequested,
+  } = useAgentReadiness(agentName, workspaceId, agentStatus)
+  // Agent calls wait until it is live; the gateway still takes queued input.
+  const live = readiness.kind === "ready" || readiness.kind === "unknown"
+  useWakeWhenOpened(readiness, wake, Boolean(sessionId))
   const composerRef = useRef<PromptInputController | null>(null)
 
   const { browserContext, clearBrowserContext } = useFileWorkspace()
@@ -832,6 +846,8 @@ export default function Chat({
     },
     scope: { id: `chat-preferences:${workspaceId}` },
   })
+  const threadUserId = authSession?.user.id ?? ""
+  const thread = useQuery(threadStateOptions(workspaceId, agentName, sessionId ?? "", threadUserId))
   const {
     updateSession,
     blocked,
@@ -842,9 +858,12 @@ export default function Chat({
     isBusy,
     isPending,
     loadEarlier,
+    loaded,
     messages,
     partsByMessage,
     permissionRequest,
+    previewing,
+    previewPending,
     questionRequest,
     reconnectStream,
     reload,
@@ -854,9 +873,20 @@ export default function Chat({
     streamError,
     textByPart,
     todos,
-  } = useOpencodeChat(agentName, workspaceId, resolvedSessionID, authSession?.user.id)
-  // A sleeping Agent runs nothing, so its queue takes prompts before history loads.
-  const sendWaitsForHistory = isPending && !agentReadiness.isHibernating
+  } = useOpencodeChat(agentName, workspaceId, resolvedSessionID, authSession?.user.id, {
+    live,
+    // The gateway confirms access, so a local preview can show while the Agent wakes.
+    previewAllowed: thread.isSuccess,
+  })
+  const transcriptShown = loaded || previewing
+  // Hold the pane for the brief gateway and local reads that decide between
+  // a preview and the wake view, so neither flashes.
+  const deciding = Boolean(sessionId) && !live && (thread.isPending || previewPending)
+  const waitingForAgent = Boolean(sessionId) && !live && !transcriptShown && !deciding
+  const [wokeHere, setWokeHere] = useState(false)
+  if (waitingForAgent && !wokeHere) setWokeHere(true)
+  const opening = wokeHere && live && !transcriptShown && !sessionUnavailable && !loadError
+  const showWake = waitingForAgent || opening
 
   const questionTool = questionRequest?.tool
   const planApproval =
@@ -899,54 +929,39 @@ export default function Chat({
     (!sessionId ? draftMode : undefined) ??
     "build"
 
-  // Reads fail while the Agent is not ready, and briefly after while its
-  // Service starts routing. Retry quietly until history has loaded.
-  const [recovering, setRecovering] = useState(agentNotReady)
-  if (agentNotReady && !recovering) setRecovering(true)
-  if (recovering && !agentNotReady && !isPending && !loadError && !streamError) setRecovering(false)
-  useEffect(() => {
-    if (!recovering || agentNotReady) return
-    reconnectStream()
-    reload()
-    const retry = setInterval(reload, 3_000)
-    return () => clearInterval(retry)
-  }, [agentNotReady, recovering, reconnectStream, reload])
-
   useEffect(() => {
     const id = `chat:${agentName}:${sessionId ?? "new"}:history-error`
-    if (!loadError || recovering) {
+    if (!loadError || !live) {
       toast.dismiss(id)
       return
     }
 
-    toast.error("Failed to load chat", {
+    toast.error("Couldn't load this chat", {
       action: { label: "Retry", onClick: reload },
-      description: loadError,
       duration: Infinity,
       id,
     })
     return () => {
       toast.dismiss(id)
     }
-  }, [agentName, loadError, recovering, reload, sessionId])
+  }, [agentName, live, loadError, reload, sessionId])
 
   useEffect(() => {
     const id = `chat:${agentName}:${sessionId ?? "new"}:stream-error`
-    if (!streamError || recovering) {
+    if (!streamError || !live) {
       toast.dismiss(id)
       return
     }
 
-    toast.error("Live session disconnected", {
+    toast.error("Live updates paused", {
       action: { label: "Reconnect", onClick: reconnectStream },
-      description: streamError,
       duration: Infinity,
       id,
     })
     return () => {
       toast.dismiss(id)
     }
-  }, [agentName, reconnectStream, recovering, sessionId, streamError])
+  }, [agentName, live, reconnectStream, sessionId, streamError])
 
   useEffect(() => {
     const id = `chat:${agentName}:${sessionId ?? "new"}:retry`
@@ -1041,7 +1056,7 @@ export default function Chat({
         }
       },
       // Read once the Agent is ready; a cached catalog keeps sends working while it sleeps.
-      enabled: !agentNotReady,
+      enabled: live,
       staleTime: 60_000,
     })
   )
@@ -1058,7 +1073,7 @@ export default function Chat({
   const selectedModel = (() => {
     const explicitModel = model ? models.find((item) => item.id === model) : undefined
     if (explicitModel) return explicitModel
-    // Until the conversation loads, send no model so the gateway keeps its own.
+    // Until the conversation loads, its model is unknown.
     if (sessionId && !session) return undefined
 
     if (sessionModel) {
@@ -1102,6 +1117,18 @@ export default function Chat({
 
     return models[0]
   })()
+  // A conversation loaded before its Agent slept can queue; anything else waits.
+  const sendWaiting =
+    !live && (readiness.kind === "failed" || !loaded || !session || !selectedModel)
+  const [nudge, setNudge] = useState(0)
+  const wakePicked = useMutation({ ...wakeAgentMutation(), retry: 3 })
+  const lastIntentWake = useRef(0)
+  const wakeOnIntent = () => {
+    // Typing wakes an asleep Agent; keystrokes before its status updates don't repeat it.
+    if (readiness.kind !== "asleep" || Date.now() - lastIntentWake.current < 5_000) return
+    lastIntentWake.current = Date.now()
+    wake()
+  }
   const selectedModelID = selectedModel?.id ?? ""
   const reasoningVariants = selectedModel?.variants ?? []
   let fallbackReasoningLevel = DEFAULT_REASONING_LEVEL
@@ -1459,13 +1486,14 @@ export default function Chat({
   ) => {
     if (
       sessionUnavailable ||
-      agentReadiness.isGettingReady ||
+      sendWaiting ||
+      !selectedModel ||
       isStopping ||
       revertPending ||
       (blocked && delivery === "steer")
     )
       throw new Error("Chat is not ready to send")
-    if (sendWaitsForHistory || (coding && (isPending || modeHistoryPending || !modeAvailable))) {
+    if ((live && isPending) || (coding && (isPending || modeHistoryPending || !modeAvailable))) {
       const error = new Error(
         isPending || modeHistoryPending
           ? "Chat is still loading"
@@ -1736,8 +1764,8 @@ export default function Chat({
       profiles.set(user.id, { id: user.id, name: user.name, image: user.image ?? null })
     return profiles
   }, [actorProfilesQuery.data, authSession?.user])
-  const threadUserId = authSession?.user.id ?? ""
-  const thread = useQuery(threadStateOptions(workspaceId, agentName, sessionId ?? "", threadUserId))
+  // Rows re-render when profiles load or the Agent's readiness changes.
+  const timelineExtra = useMemo(() => [actorProfiles, live] as const, [actorProfiles, live])
   useQuery({
     ...chatSessionWatchOptions(workspaceId, threadUserId),
     enabled: Boolean(sessionId && threadUserId),
@@ -1747,7 +1775,8 @@ export default function Chat({
   const inputDisabled =
     lockedOut ||
     sessionUnavailable ||
-    agentReadiness.isGettingReady ||
+    showWake ||
+    deciding ||
     navigationPending ||
     (!sessionId && sendState === "submitted")
   const running =
@@ -1768,10 +1797,11 @@ export default function Chat({
   const showStop = isBusy || isStopping || queue.some((item) => item.state !== "recovered")
   const submitDisabled =
     inputDisabled ||
-    sendWaitsForHistory ||
+    sendWaiting ||
+    (live && isPending) ||
     isStopping ||
     revertPending ||
-    (!sessionId && !selectedModel) ||
+    !selectedModel ||
     !canSubmit ||
     (coding && (isPending || !modeAvailable || modeHistoryPending))
   const modeDisabled =
@@ -1884,7 +1914,17 @@ export default function Chat({
       <div
         className={cn("relative min-h-0 flex-1", showStarter && "pointer-events-none opacity-0")}
       >
-        {!showStarter ? (
+        {showWake ? (
+          <div className="absolute top-0 right-[var(--browser-preview-right,0px)] bottom-(--chat-composer-height) left-0">
+            <AgentWake
+              name={agentName}
+              readiness={readiness}
+              opening={opening}
+              retrying={wakeRequested}
+              onRetry={wake}
+            />
+          </div>
+        ) : deciding ? null : !showStarter ? (
           <div className="relative h-full" aria-busy={showHistorySkeleton}>
             {showHistorySkeleton ? (
               <div
@@ -1912,7 +1952,7 @@ export default function Chat({
                 data={timelineRows}
                 // Leave capacity for short rows when earlier turns are loaded.
                 estimatedItemSize={Math.min(initialScroll?.estimatedItemSize ?? 48, 48)}
-                extraData={actorProfiles}
+                extraData={timelineExtra}
                 initialScrollAtEnd={initialScroll?.atEnd ?? true}
                 initialScrollOffset={initialAnchorIndex < 0 ? initialScroll?.offset : undefined}
                 initialScrollIndex={
@@ -1958,7 +1998,8 @@ export default function Chat({
                       onRestore={restoreInput}
                       editingID={queueEdit?.queueEdit?.item.id}
                       editDisabled={blocked || Boolean(queueEdit)}
-                      sendDisabled={blocked || isStopping || !canSubmit}
+                      sendDisabled={blocked || isStopping || !canSubmit || !live}
+                      asleep={!live}
                       onEdit={beginQueueEdit}
                     />
                     <RevertDock
@@ -2061,6 +2102,7 @@ export default function Chat({
                       }
                       agentName={agentName}
                       actorProfiles={actorProfiles}
+                      asleep={!live}
                       onRevert={handleRevert}
                       revertDisabled={revertDisabled || isBusy || isStopping || revertPending}
                       row={item}
@@ -2164,7 +2206,17 @@ export default function Chat({
               ) : null}
             </Alert>
           ) : null}
-          {isBusy &&
+          {sessionId && transcriptShown && !live ? (
+            <AgentStatusRow
+              className="mb-3"
+              name={agentName}
+              readiness={readiness}
+              retrying={wakeRequested}
+              onRetry={wake}
+            />
+          ) : null}
+          {live &&
+          isBusy &&
           !activity?.responding &&
           (!showWork ||
             blocked ||
@@ -2346,7 +2398,20 @@ export default function Chat({
                   defaultValue={draftMessage?.text}
                   className="col-span-full col-start-1 row-start-1 self-stretch px-0 py-0 text-[15px] leading-6 placeholder:text-muted-foreground/80"
                   disabled={inputDisabled}
+                  placeholder={
+                    showWake ? `You can message ${agentName} once it's awake` : undefined
+                  }
+                  onInput={wakeOnIntent}
                   onKeyDown={(event) => {
+                    if (
+                      sendWaiting &&
+                      event.key === "Enter" &&
+                      !event.shiftKey &&
+                      !event.altKey &&
+                      !event.repeat &&
+                      !event.nativeEvent.isComposing
+                    )
+                      setNudge((count) => count + 1)
                     if (
                       !coding ||
                       modeDisabled ||
@@ -2364,37 +2429,28 @@ export default function Chat({
                 />
                 <div className="contents">
                   <div className="col-start-1 row-start-2 min-w-0">
-                    <Dialog
-                      onOpenChange={setModelSelectorOpen}
-                      open={!agentNotReady && modelSelectorOpen}
-                    >
+                    <Dialog onOpenChange={setModelSelectorOpen} open={live && modelSelectorOpen}>
                       <div
                         className={cn(
                           "hidden min-w-0 items-center justify-start gap-2",
-                          !promptMobile && "@xl/chat:flex"
+                          !promptMobile && (live || selectedModel) && "@xl/chat:flex"
                         )}
                       >
                         <DialogTrigger asChild>
                           <PromptInputButton
                             className="h-8 max-w-56 justify-start px-1.5 text-muted-foreground"
-                            disabled={inputDisabled || agentNotReady}
+                            disabled={inputDisabled || !live}
                           >
-                            {agentNotReady ? (
-                              <AgentGettingReady status={agentReadiness.status} />
-                            ) : (
-                              <>
-                                <ProviderIcons providers={modelBrands.get(selectedModelID) ?? []} />
-                                <span className="flex-1 truncate text-left">
-                                  {selectedModel?.name || "Model"}
-                                </span>
-                                <ChevronDownIcon data-icon="inline-end" />
-                              </>
-                            )}
+                            <ProviderIcons providers={modelBrands.get(selectedModelID) ?? []} />
+                            <span className="flex-1 truncate text-left">
+                              {selectedModel?.name || "Model"}
+                            </span>
+                            <ChevronDownIcon data-icon="inline-end" />
                           </PromptInputButton>
                         </DialogTrigger>
-                        {!agentNotReady && reasoningVariants.length > 0 ? (
+                        {reasoningVariants.length > 0 ? (
                           <Select
-                            disabled={inputDisabled}
+                            disabled={inputDisabled || !live}
                             onValueChange={handleReasoningLevelChange}
                             value={selectedReasoningLevel}
                           >
@@ -2532,12 +2588,18 @@ export default function Chat({
                     )}
                   >
                     <PromptInputAttachmentButton disabled={inputDisabled} />
-                    {!agentNotReady && contextUsage?.maxTokens && contextUsage.maxTokens > 0 ? (
+                    {contextUsage?.maxTokens && contextUsage.maxTokens > 0 ? (
                       <Context
                         maxTokens={contextUsage.maxTokens}
                         usage={contextUsage.usage}
                         usedTokens={contextUsage.usedTokens}
                       />
+                    ) : null}
+                    {sendWaiting &&
+                    !showWake &&
+                    readiness.kind !== "failed" &&
+                    readiness.kind !== "asleep" ? (
+                      <WakeSendLabel readiness={readiness} nudge={nudge} />
                     ) : null}
                     <PromptInputAction
                       busy={showStop || running}
@@ -2565,6 +2627,11 @@ export default function Chat({
                   agentNames.length < 2
                 }
                 onValueChange={(name) => {
+                  // Picking an Agent is intent to use it, unlike its preselection.
+                  wakePicked.mutate({
+                    headers: { "X-AgentZ-Workspace-ID": workspaceId },
+                    path: { agentName: name },
+                  })
                   onAgentChange(name)
                   const previous =
                     queryClient.getQueryData<ChatSessionPreference>(preferenceKey) ??
@@ -2589,11 +2656,35 @@ export default function Chat({
                       <SelectItem key={name} value={name}>
                         <AgentIcon name={name} workspaceId={workspaceId} />
                         {name}
+                        <AgentNameStatus name={name} workspaceId={workspaceId} />
                       </SelectItem>
                     ))}
                   </SelectGroup>
                 </SelectContent>
               </Select>
+              {!sessionId && readiness.kind === "asleep" ? (
+                <span className="truncate pb-1.5 text-xs text-muted-foreground">
+                  Asleep · wakes when you start typing
+                </span>
+              ) : null}
+              {!sessionId && readiness.kind === "failed" ? (
+                <span className="flex min-w-0 items-center gap-1.5 pb-1 text-xs text-muted-foreground">
+                  <span className="truncate">Couldn&apos;t wake up</span>
+                  <Button
+                    type="button"
+                    size="sm"
+                    variant="link"
+                    className="h-auto p-0 text-xs"
+                    disabled={wakeRequested}
+                    onClick={wake}
+                  >
+                    Try again
+                  </Button>
+                </span>
+              ) : null}
+              <span className="sr-only" role="status" aria-live="polite">
+                {nudge && sendWaiting ? "Still waking. Your message is a draft." : ""}
+              </span>
               {composerContext?.(inputDisabled || hasSession || sendState === "submitted")}
             </div>
           </motion.div>
@@ -2601,6 +2692,11 @@ export default function Chat({
       </div>
     </div>
   )
+}
+
+function AgentNameStatus({ name, workspaceId }: { name: string; workspaceId: string }) {
+  const readiness = useAgentReadinessState(name, workspaceId, { observe: true })
+  return <AgentStatusGlyph readiness={readiness} className="ml-auto" />
 }
 
 function QuickTurnNav({
@@ -2812,6 +2908,7 @@ function TimelineRowView({
   workActive,
   agentName,
   actorProfiles,
+  asleep,
   onRevert,
   revertDisabled,
   row,
@@ -2820,6 +2917,7 @@ function TimelineRowView({
   workActive: boolean
   agentName: string
   actorProfiles: Map<string, MessageActorProfile>
+  asleep: boolean
   onRevert: (messageID: string) => void
   revertDisabled: boolean
   row: TimelineRow | PendingTimelineRow
@@ -2856,7 +2954,11 @@ function TimelineRowView({
             <>
               {row.type === "pending" ? (
                 <div className="flex h-6 w-full max-w-[80%] items-center justify-end pe-11 text-xs text-muted-foreground">
-                  {row.progress ? <span role="status">{row.progress}</span> : null}
+                  {row.progress ? (
+                    <span role="status">{row.progress}</span>
+                  ) : asleep ? (
+                    <span role="status">Sends when {agentName} is awake</span>
+                  ) : null}
                 </div>
               ) : row.isWaiting ? (
                 <div role="status" className="pe-11 text-xs text-muted-foreground">

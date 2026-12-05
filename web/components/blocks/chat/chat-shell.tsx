@@ -19,7 +19,7 @@ import { authClient } from "@/lib/auth-client"
 import { codingGitOptions, codingThreadOptions } from "@/lib/coding/review"
 import { toast } from "sonner"
 import { nanoid } from "nanoid"
-import { AgentUnavailable } from "@/components/request-error"
+import { threadStateOptions } from "./thread"
 
 type ChatShellProps = Pick<
   ChatProps,
@@ -118,7 +118,6 @@ export function ChatShell({
   const agentNames =
     initialAgentNames ?? agents.filter((agent) => agent.capabilities.use).map((agent) => agent.name)
   const appearance = agent ? (agent.appearance ?? defaultAgentAppearance) : null
-  const degraded = agent?.status === "DEGRADED"
   const coding = initialThread !== undefined || createSession !== undefined
   const draftKey = search.get("draft")
   const [placeholderId] = useState(nanoid)
@@ -153,10 +152,15 @@ export function ChatShell({
     url.searchParams.set("draft", activeDraftId)
     window.history.replaceState(null, "", `${url.pathname}${url.search}`)
   }, [activeDraftId, agentName, coding, draftKey, draftPath, pathname])
+  // The Agent's own copy is current, but only the gateway answers while it sleeps.
   const sessionTitle = useQuery({
     ...sessionInfoQueryOptions(agentName, workspaceId, activeSessionId ?? ""),
-    enabled: Boolean(activeSessionId),
+    enabled: Boolean(activeSessionId) && agent?.status === "READY",
     select: (session) => (session === null ? null : session?.title),
+  })
+  const savedTitle = useQuery({
+    ...threadStateOptions(workspaceId, agentName, activeSessionId ?? "", actor?.user.id ?? ""),
+    select: (state) => state.title,
   })
 
   useEffect(() => {
@@ -179,7 +183,7 @@ export function ChatShell({
   ])
 
   const chatTitle = activeSessionId
-    ? (sessionTitle.data ?? (activeSessionId === sessionId ? title : "Chat"))
+    ? (sessionTitle.data ?? savedTitle.data ?? (activeSessionId === sessionId ? title : "Chat"))
     : "New chat"
   useEffect(() => {
     document.title = activeSessionId ? `${agentName} - ${chatTitle} | AgentZ` : "New chat | AgentZ"
@@ -237,79 +241,72 @@ export function ChatShell({
           </header>
           <div data-chat-canvas className="relative min-h-0 min-w-0 flex-1">
             <div className="absolute inset-x-0 top-0 bottom-[var(--browser-preview-bottom,0px)]">
-              {degraded ? (
-                <div className="absolute inset-y-0 right-[var(--browser-preview-right,0px)] left-0 z-10 grid place-items-center overflow-y-auto bg-background">
-                  <AgentUnavailable agent={agent} workspaceId={workspaceId} />
-                </div>
-              ) : null}
-              <div className="contents" inert={degraded} aria-hidden={degraded || undefined}>
-                <Chat
-                  key={chatKey}
-                  coding={coding}
-                  draftId={activeDraftId}
-                  draftMode={draftMode}
-                  onDraftModeChange={activeSessionId ? undefined : onDraftModeChange}
-                  createSession={createSession}
-                  initialMessage={activeSessionId ? undefined : initialMessage}
-                  draftModel={activeSessionId ? undefined : draftModel}
-                  onDraftModelChange={activeSessionId ? undefined : onDraftModelChange}
-                  composerContext={
-                    codingThread
-                      ? () => (
-                          <span
-                            className="flex h-7 max-w-60 min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
-                            title={`${branch || "Detached HEAD"}\n${codingThread.worktree.directory}`}
-                          >
-                            <GitBranchIcon aria-hidden="true" className="size-3.5 shrink-0" />
-                            <span className="truncate">
-                              {branch || codingThread.worktree.directory.split("/").at(-1)}
-                            </span>
+              <Chat
+                key={chatKey}
+                coding={coding}
+                draftId={activeDraftId}
+                draftMode={draftMode}
+                onDraftModeChange={activeSessionId ? undefined : onDraftModeChange}
+                createSession={createSession}
+                initialMessage={activeSessionId ? undefined : initialMessage}
+                draftModel={activeSessionId ? undefined : draftModel}
+                onDraftModelChange={activeSessionId ? undefined : onDraftModelChange}
+                composerContext={
+                  codingThread
+                    ? () => (
+                        <span
+                          className="flex h-7 max-w-60 min-w-0 items-center gap-1.5 text-xs text-muted-foreground"
+                          title={`${branch || "Detached HEAD"}\n${codingThread.worktree.directory}`}
+                        >
+                          <GitBranchIcon aria-hidden="true" className="size-3.5 shrink-0" />
+                          <span className="truncate">
+                            {branch || codingThread.worktree.directory.split("/").at(-1)}
                           </span>
-                        )
-                      : composerContext
-                  }
-                  revertDisabled={codingThread?.worktree.shared}
-                  agentName={agentName}
-                  agentStatus={agentName === initialAgentName ? agentStatus : undefined}
-                  agentNames={agentNames}
-                  chatPreferences={chatPreferences}
-                  projectName={projectName}
-                  firstName={firstName ?? actor?.user.name.trim().split(/\s+/, 1)[0]}
-                  greetingIndex={greetingIndex}
-                  onSessionCreated={(id) => {
-                    setPromotedSession({ chatKey: routeChatKey, sessionId: id })
-                    onDraftPromoted?.(id)
+                        </span>
+                      )
+                    : composerContext
+                }
+                revertDisabled={codingThread?.worktree.shared}
+                agentName={agentName}
+                agentStatus={agentName === initialAgentName ? agentStatus : undefined}
+                agentNames={agentNames}
+                chatPreferences={chatPreferences}
+                projectName={projectName}
+                firstName={firstName ?? actor?.user.name.trim().split(/\s+/, 1)[0]}
+                greetingIndex={greetingIndex}
+                onSessionCreated={(id) => {
+                  setPromotedSession({ chatKey: routeChatKey, sessionId: id })
+                  onDraftPromoted?.(id)
 
-                    const url = new URL(window.location.href)
-                    if (
-                      url.pathname !== draftPath ||
-                      url.searchParams.toString() !== search.toString()
-                    ) {
-                      return
-                    }
-
-                    const sessionPath =
-                      `${workspacePath}/agents/${encodeURIComponent(agentName)}/sessions/` +
-                      encodeURIComponent(id)
-                    window.history.replaceState(null, "", sessionPath)
-                  }}
-                  promptMobile={previewerOpen}
-                  navigationPending={
-                    activePromotion !== undefined && routeSessionId !== activePromotion.sessionId
+                  const url = new URL(window.location.href)
+                  if (
+                    url.pathname !== draftPath ||
+                    url.searchParams.toString() !== search.toString()
+                  ) {
+                    return
                   }
-                  sessionId={activeSessionId}
-                  workspaceId={workspaceId}
-                  onAgentChange={(name) => {
-                    if (onDraftAgentChange) {
-                      onDraftAgentChange(name)
-                      return
-                    }
-                    const url = new URL(window.location.href)
-                    url.searchParams.set("agent", name)
-                    router.replace(`${url.pathname}${url.search}` as Route, { showProgress: false })
-                  }}
-                />
-              </div>
+
+                  const sessionPath =
+                    `${workspacePath}/agents/${encodeURIComponent(agentName)}/sessions/` +
+                    encodeURIComponent(id)
+                  window.history.replaceState(null, "", sessionPath)
+                }}
+                promptMobile={previewerOpen}
+                navigationPending={
+                  activePromotion !== undefined && routeSessionId !== activePromotion.sessionId
+                }
+                sessionId={activeSessionId}
+                workspaceId={workspaceId}
+                onAgentChange={(name) => {
+                  if (onDraftAgentChange) {
+                    onDraftAgentChange(name)
+                    return
+                  }
+                  const url = new URL(window.location.href)
+                  url.searchParams.set("agent", name)
+                  router.replace(`${url.pathname}${url.search}` as Route, { showProgress: false })
+                }}
+              />
             </div>
           </div>
         </div>

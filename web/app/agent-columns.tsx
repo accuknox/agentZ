@@ -54,9 +54,9 @@ type DeleteAgentAction = (
 const agentStatusMeta = {
   READY: { icon: CheckCircle2, label: "Ready", variant: "success" },
   SLEEPING: { icon: Moon, label: "Sleeping", variant: "pending" },
-  WAKING: { icon: LoaderCircle, label: "Waking up…", variant: "pending" },
-  PROGRESSING: { icon: LoaderCircle, label: "Progressing", variant: "pending" },
-  DEGRADED: { icon: XCircle, label: "Degraded", variant: "destructive" },
+  WAKING: { icon: LoaderCircle, label: "Waking up", variant: "pending" },
+  PROGRESSING: { icon: LoaderCircle, label: "Getting ready", variant: "pending" },
+  DEGRADED: { icon: XCircle, label: "Couldn't wake", variant: "destructive" },
   UNSPECIFIED: { icon: CircleDashed, label: "Unknown", variant: "pending" },
   DELETED: { icon: Trash2, label: "Deleted", variant: "destructive" },
 } satisfies Record<

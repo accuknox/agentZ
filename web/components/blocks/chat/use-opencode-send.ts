@@ -32,7 +32,7 @@ export type CreateSession = (input: {
 type SendMessageInput = PromptInputMessage & {
   draft?: Pick<SessionDraft, "scope" | "id">
   agent?: Session["agent"]
-  model?: ProviderModelItem
+  model: ProviderModelItem
   sessionID?: string
   variant?: string
   delivery: ChatInputRequest["delivery"]
@@ -155,7 +155,6 @@ export function useOpencodeSend(
         let request = queryClient.getQueriesData<PreparedInput>({ queryKey: preparedKey })[0]?.[1]
         let id = request?.sessionID ?? input.sessionID ?? createdSession.current
         if (!id) {
-          if (!input.model) throw new Error("Select a model before sending")
           let session: Session
           setCreationStarted(true)
           if (createSession) {
@@ -202,10 +201,7 @@ export function useOpencodeSend(
                 attachments,
                 agent: input.agent,
                 variant: input.variant,
-                model: input.model && {
-                  modelID: input.model.modelID,
-                  providerID: input.model.providerID,
-                },
+                model: { modelID: input.model.modelID, providerID: input.model.providerID },
               },
             },
           }

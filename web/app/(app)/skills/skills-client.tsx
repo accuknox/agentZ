@@ -6,7 +6,7 @@ import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 import { LoadingButton } from "@/components/interior/loading-button"
 import * as React from "react"
 import { useRouter } from "@bprogress/next/app"
-import { useQuery, useQueryClient } from "@tanstack/react-query"
+import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import {
   Download,
@@ -22,7 +22,11 @@ import {
 } from "lucide-react"
 import { usePathname, useSearchParams } from "next/navigation"
 import * as z from "zod"
-import { watchAgentsQueryOptions } from "@/components/agent-readiness"
+import {
+  useAgentReadinessState,
+  useWakeWhenOpened,
+  watchAgentsQueryOptions,
+} from "@/components/agent-readiness"
 import {
   AdministrationPageHeader,
   AdministrationState,
@@ -74,6 +78,7 @@ import {
   listAgentMutableSkillsOptions,
   listImmutableSkillSummariesOptions,
   listImmutableSkillVersionsOptions,
+  wakeAgentMutation,
 } from "@/lib/gateway/client/@tanstack/react-query.gen"
 import { SkillImportDialog } from "./skill-import-dialog"
 import { SkillTable } from "./skill-table"
@@ -172,6 +177,20 @@ function Skills({
       : ""
   const selectedAgent = liveAgents.find((agent) => agent.name === agentName)
   const ready = type === "immutable" || selectedAgent?.status === "READY"
+  // An Agent's own skills live with it, so opening them wakes it like a conversation.
+  const readiness = useAgentReadinessState(agentName, workspaceId ?? "", {
+    initial: selectedAgent?.status,
+    observe: true,
+  })
+  const { mutate: wakeAgent } = useMutation({ ...wakeAgentMutation(), retry: 3 })
+  const wake = React.useCallback(() => {
+    if (workspaceId)
+      wakeAgent({ headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName } })
+  }, [agentName, wakeAgent, workspaceId])
+  useWakeWhenOpened(readiness, wake, type === "mutable" && Boolean(selectedAgent))
+  let waitingLabel = `Waking ${agentName}…`
+  if (readiness.kind === "asleep") waitingLabel = `${agentName}'s skills appear when it wakes.`
+  if (readiness.kind === "failed") waitingLabel = `${agentName} couldn't wake up.`
   const mutableOptions = listAgentMutableSkillsOptions({
     headers: scopeHeaders,
     path: { agentName },
@@ -459,6 +478,7 @@ function Skills({
         <SkillTable
           data={skills}
           disabled={!ready}
+          waitingLabel={waitingLabel}
           error={query.error}
           exporting={exporting}
           hasNextPage={query.data?.hasNextPage ?? false}

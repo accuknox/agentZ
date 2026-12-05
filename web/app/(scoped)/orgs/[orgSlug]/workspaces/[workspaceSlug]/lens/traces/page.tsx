@@ -20,7 +20,7 @@ import { searchParamStringSchema, type SearchParamStringInput } from "@/lib/sear
 import type { TraceSubject } from "@/data/types"
 import { getWorkspaceScope } from "@/data/workspaces"
 import { zTraceId, zSpanId } from "@/lib/gateway/client/zod.gen"
-import { AgentUnavailable, RequestError } from "@/components/request-error"
+import { RequestError } from "@/components/request-error"
 import type { Error as GatewayError } from "@/lib/gateway/client"
 
 export const metadata: Metadata = {
@@ -219,14 +219,7 @@ async function Traces({
   const scope = await scopePromise
   if (params.error)
     return <RequestError resetFilters title="Invalid trace filters" error={params.error} />
-  if (scope.error) {
-    const agent = scope.agents.find((agent) => agent.name === scope.selected.agent_name)
-    return agent && scope.error.code === "agent_unavailable" ? (
-      <AgentUnavailable agent={agent} workspaceId={workspaceId} />
-    ) : (
-      <RequestError title="Could not load trace sessions" error={scope.error} />
-    )
-  }
+  if (scope.error) return <RequestError title="Could not load trace sessions" error={scope.error} />
   if (params.range.error)
     return (
       <RequestError

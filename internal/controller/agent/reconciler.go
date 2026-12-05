@@ -88,7 +88,7 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update
-// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowruns,verbs=get;list;watch
 
 // Reconcile moves the cluster state toward the desired Agent state.
@@ -288,6 +288,7 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&rbacv1.RoleBinding{}).
 		Owns(&ciliumv2.CiliumNetworkPolicy{}).
 		Watches(&coordinationv1.Lease{}, handler.EnqueueRequestsFromMapFunc(r.agentForWake)).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(agentForPod)).
 		Named("agent").
 		Complete(r)
 }
@@ -1236,16 +1237,17 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 			ready := apimeta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeReady.String())
 			if ready != nil && (ready.Reason == agentzv1alpha1.ReasonAsleep || ready.Reason == agentzv1alpha1.ReasonWaking) {
 				pods := &corev1.PodList{}
-				err := r.APIReader.List(ctx, pods, client.InNamespace(agt.Namespace), client.MatchingLabels(selectorLabels(agt)))
+				err := r.List(ctx, pods, client.InNamespace(agt.Namespace), client.MatchingLabels(selectorLabels(agt)))
 				if err != nil {
 					return fmt.Errorf("list agent pods: %w", err)
 				}
-				progress, cause := wakeProgress(pods.Items, time.Now())
+				failed := agt.Status.FailedWake() != ""
+				progress, cause := wakeProgress(pods.Items, failed, time.Now())
 				waking = progress != agentzv1alpha1.ReasonWakeFailed
 				message, progressing, degraded := "Agent is waking up", metav1.ConditionTrue, metav1.ConditionFalse
 				if !waking {
 					message, progressing, degraded = "Agent could not wake up", metav1.ConditionFalse, metav1.ConditionTrue
-					if wakeFailure(agt) == nil {
+					if !failed {
 						slog.WarnContext(ctx, "Agent wake failed",
 							slog.String("namespace", agt.Namespace), slog.String("agent", agt.Name), slog.String("cause", cause))
 					}

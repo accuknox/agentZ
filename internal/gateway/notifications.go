@@ -157,7 +157,7 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 		}
 		return err
 	}
-	client, err := s.agentClient(ctx, access.namespace, row.AgentName, s.outboundHTTP)
+	client, err := s.agentClient(ctx, access.namespace, row.AgentName, s.agentHTTP)
 	if err != nil {
 		return err
 	}
@@ -406,7 +406,7 @@ func (s *Service) repairChats(ctx context.Context, cursor string) (string, error
 			organizationID: access.organizationID,
 			workspaceID:    access.workspaceID,
 		})
-		client, err := s.agentClient(executionCtx, access.namespace, root.AgentName, s.outboundHTTP)
+		client, err := s.agentClient(executionCtx, access.namespace, root.AgentName, s.agentHTTP)
 		if agentNotReady(err) {
 			continue
 		}
@@ -471,7 +471,7 @@ func (s *Service) cleanChat(ctx context.Context, access resourceAccess, root gat
 		}
 	}
 	// Remove future triggers even when the agent cannot yet stop its sessions.
-	client, err := s.agentClient(ctx, access.namespace, root.AgentName, s.outboundHTTP)
+	client, err := s.agentClient(ctx, access.namespace, root.AgentName, s.agentHTTP)
 	if err != nil {
 		return err
 	}

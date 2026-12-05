@@ -939,13 +939,15 @@ var managerCmd = &cli.Command{
 			mgrOptions.Cache = cache.Options{DefaultNamespaces: defaultNamespaces}
 			setupLog.InfoContext(ctx, "watching namespace(s)", "namespaces", watchNamespace)
 		}
-		// Cache only Agent activity Leases, not every node heartbeat.
+		// Cache only Agent activity Leases and pods, not every node heartbeat
+		// or tenant pod.
 		activityLeases, err := labels.Parse(agentzv1alpha1.AgentActivityLeaseLabel)
 		if err != nil {
 			return fmt.Errorf("parse activity lease selector: %w", err)
 		}
 		mgrOptions.Cache.ByObject = map[client.Object]cache.ByObject{
 			&coordinationv1.Lease{}: {Label: activityLeases},
+			&corev1.Pod{}:           {Label: agent.PodLabels, Transform: cache.TransformStripManagedFields()},
 		}
 
 		restCfg, err := ctrl.GetConfig()

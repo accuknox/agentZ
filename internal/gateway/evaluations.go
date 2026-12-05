@@ -212,7 +212,7 @@ func (s *Service) validateEvaluationModels(ctx context.Context, namespace, agent
 		return model.Variant != nil && *model.Variant != ""
 	})
 	if variants {
-		upstream, err := s.agentClient(ctx, namespace, agentName, s.outboundHTTP)
+		upstream, err := s.agentClient(ctx, namespace, agentName, s.agentHTTP)
 		if err != nil {
 			return nil, apiutil.NewError(503, "model_catalog_unavailable",
 				"Could not load the agent's model variants; try again", err)
@@ -847,7 +847,7 @@ func (s *Service) deleteEvaluation(ctx context.Context, job workflowdb.WorkflowR
 	if len(runs.Items) > 0 {
 		return nil
 	}
-	upstream, err := s.agentClient(ctx, job.TenantNamespace, job.AgentName, s.outboundHTTP)
+	upstream, err := s.agentClient(ctx, job.TenantNamespace, job.AgentName, s.agentHTTP)
 	if err != nil {
 		return err
 	}
@@ -955,7 +955,7 @@ type evaluationTaskMetadata struct {
 }
 
 func (s *Service) collectEvaluationTranscript(ctx context.Context, namespace, agent string, execution *gatewayapi.EvaluationExecution) error {
-	httpClient := *s.outboundHTTP
+	httpClient := *s.agentHTTP
 	httpClient.Timeout = 30 * time.Second
 	upstream, err := s.agentClient(ctx, namespace, agent, &httpClient)
 	if err != nil {
@@ -1129,7 +1129,7 @@ type evaluationJudgePrompt struct {
 }
 
 func (s *Service) judgeEvaluation(ctx context.Context, namespace string, evaluation *gatewayapi.WorkflowEvaluation, execution *gatewayapi.EvaluationExecution) error {
-	httpClient := *s.outboundHTTP
+	httpClient := *s.agentHTTP
 	httpClient.Timeout = 110 * time.Second
 	upstream, err := s.agentClient(ctx, namespace, evaluation.Workflow.AgentName, &httpClient)
 	if err != nil {

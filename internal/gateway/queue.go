@@ -65,7 +65,7 @@ func (s *Service) reachChatAgent(ctx context.Context, agent, session string) (ac
 	if err != nil {
 		return access, "", "", err
 	}
-	client, err := s.agentClient(ctx, access.namespace, agent, s.outboundHTTP)
+	client, err := s.agentClient(ctx, access.namespace, agent, s.agentHTTP)
 	if err != nil {
 		return access, "", "", err
 	}
@@ -468,7 +468,7 @@ func (s *Service) settleChatStop(ctx context.Context, access resourceAccess, age
 			return err
 		}
 	}
-	client, err := s.agentClient(ctx, access.namespace, agent, s.outboundHTTP)
+	client, err := s.agentClient(ctx, access.namespace, agent, s.agentHTTP)
 	if err != nil {
 		return err
 	}
@@ -922,7 +922,7 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 	if stopping {
 		return s.settleChatStop(ctx, access, row.AgentName, row.SessionID, directory, false)
 	}
-	client, err := s.agentClient(ctx, access.namespace, row.AgentName, s.outboundHTTP)
+	client, err := s.agentClient(ctx, access.namespace, row.AgentName, s.agentHTTP)
 	if err != nil {
 		return err
 	}

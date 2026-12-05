@@ -27,8 +27,8 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
-	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -43,9 +43,13 @@ import (
 // idle.
 const inFlightRecheck = time.Minute
 
-// wakePoll is how often an Agent is checked while it stops or wakes, because
-// only its pods show the progress and they are not watched.
-const wakePoll = 2 * time.Second
+// wakePoll is how often an Agent is checked while it stops or wakes, for the
+// time limits on a wake. Events on its pods and Deployment report the rest.
+const wakePoll = 15 * time.Second
+
+// PodLabels selects the pods of every Agent, the only pods the Agent
+// controller watches.
+var PodLabels = labels.SelectorFromSet(labels.Set{"app.kubernetes.io/name": agentPodName})
 
 // reconcileActivity creates the Agent's activity Lease and decides how many
 // replicas the Agent and its sinjector run: one while the Lease is within the
@@ -156,42 +160,48 @@ func (r *Reconciler) agentForWake(ctx context.Context, lease client.Object) []re
 	dep := &appsv1.Deployment{}
 	if err := r.Get(ctx, key, dep); err == nil && *dep.Spec.Replicas != 0 {
 		agt := &agentzv1alpha1.Agent{}
-		if err := r.Get(ctx, key, agt); err == nil && wakeFailure(agt) == nil {
+		if err := r.Get(ctx, key, agt); err == nil && agt.Status.FailedWake() == "" {
 			return nil
 		}
 	}
 	return []reconcile.Request{{NamespacedName: key}}
 }
 
-// wakeFailure returns the condition recording that the Agent's wake failed.
-func wakeFailure(agt *agentzv1alpha1.Agent) *metav1.Condition {
-	degraded := apimeta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeDegraded.String())
-	if degraded == nil || degraded.Status != metav1.ConditionTrue || degraded.Reason != agentzv1alpha1.ReasonWakeFailed {
-		return nil
-	}
-	return degraded
+// agentForPod enqueues the Agent a pod belongs to, whose wake it may advance.
+func agentForPod(_ context.Context, pod client.Object) []reconcile.Request {
+	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: pod.GetNamespace(), Name: pod.GetLabels()[agentLabel]}}}
 }
 
-// wakeRetried reports activity since the Agent's wake failed, which asks to
-// try again. The Agent then stops like a sleep, so its next pod starts with
-// fresh backoff and never beside the failed one on the same volume.
+// wakeRetried reports a request to retry the Agent's failed wake. The Agent
+// then stops like a sleep, so its next pod starts with fresh backoff and never
+// beside the failed one on the same volume.
 func (r *Reconciler) wakeRetried(ctx context.Context, agt *agentzv1alpha1.Agent) (bool, error) {
-	failure := wakeFailure(agt)
-	if failure == nil {
+	failed := agt.Status.FailedWake()
+	if failed == "" {
 		return false, nil
 	}
 	lease := &coordinationv1.Lease{}
 	key := client.ObjectKey{Namespace: agt.Namespace, Name: agt.Name + agentzv1alpha1.AgentActivityLeaseSuffix}
-	if err := r.Get(ctx, key, lease); err != nil || lease.Spec.RenewTime == nil {
+	if err := r.Get(ctx, key, lease); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
-	// Condition times have second precision.
-	return lease.Spec.RenewTime.Truncate(time.Second).After(failure.LastTransitionTime.Time), nil
+	// No wake fails within stuckLimit of creating its pod, so a retried failure
+	// and the next one never share a time.
+	return lease.Annotations[agentzv1alpha1.AgentWakeRetryAnnotation] == failed, nil
 }
 
-// unschedulableLimit is how long a waking Agent's pod may wait for a node
-// before the wake fails. It leaves a cluster autoscaler time to add one.
-const unschedulableLimit = 5 * time.Minute
+const (
+	// unschedulableLimit is how long a waking Agent's pod may wait for a node
+	// before the wake fails. It leaves a cluster autoscaler time to add one.
+	unschedulableLimit = 5 * time.Minute
+	// stuckLimit is how long after its pod starts a container may wait for one
+	// of stuckReasons before the wake fails, so a failure the kubelet's next
+	// attempt clears is not reported.
+	stuckLimit = time.Minute
+	// wakeLimit is how long a waking Agent's pod may take to become ready,
+	// such as when a volume never mounts.
+	wakeLimit = 10 * time.Minute
+)
 
 // stuckReasons are container waiting reasons that only end with a change to
 // the cluster or the Agent, while the kubelet retries with growing backoff.
@@ -205,13 +215,18 @@ var stuckReasons = []string{
 
 // wakeProgress reports how far a waking Agent's pods have come as its
 // Progressing reason, or ReasonWakeFailed and the cause once a pod cannot
-// become ready without help. Pods on their way out are ignored.
-func wakeProgress(pods []corev1.Pod, now time.Time) (string, string) {
+// become ready without help. A failed wake stays failed while a pod remains,
+// because a crash loop keeps leaving its failing state for a moment. Pods on
+// their way out are ignored.
+func wakeProgress(pods []corev1.Pod, failed bool, now time.Time) (string, string) {
 	stages := []string{agentzv1alpha1.ReasonScheduling, agentzv1alpha1.ReasonLoading, agentzv1alpha1.ReasonStarting}
 	stage := 0
 	for _, pod := range pods {
 		if pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
 			continue
+		}
+		if failed {
+			return agentzv1alpha1.ReasonWakeFailed, ""
 		}
 		if cause := podFailure(&pod, now); cause != "" {
 			return agentzv1alpha1.ReasonWakeFailed, pod.Name + ": " + cause
@@ -236,16 +251,15 @@ func podFailure(pod *corev1.Pod, now time.Time) string {
 			return "unschedulable: " + c.Message
 		}
 	}
-	for _, c := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
-		if waiting := c.State.Waiting; waiting != nil && slices.Contains(stuckReasons, waiting.Reason) {
-			return c.Name + ": " + waiting.Reason + ": " + waiting.Message
+	if pod.Status.StartTime != nil && now.Sub(pod.Status.StartTime.Time) >= stuckLimit {
+		for _, c := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
+			if waiting := c.State.Waiting; waiting != nil && slices.Contains(stuckReasons, waiting.Reason) {
+				return c.Name + ": " + waiting.Reason + ": " + waiting.Message
+			}
 		}
-		// Between crashes a container runs or waits for a moment, which must
-		// not read as progress.
-		done := c.State.Terminated != nil && c.State.Terminated.ExitCode == 0
-		if c.RestartCount > 0 && !c.Ready && !done {
-			return fmt.Sprintf("%s: restarted %d times", c.Name, c.RestartCount)
-		}
+	}
+	if now.Sub(pod.CreationTimestamp.Time) >= wakeLimit {
+		return "not ready after " + wakeLimit.String()
 	}
 	return ""
 }

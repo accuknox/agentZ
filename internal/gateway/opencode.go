@@ -381,7 +381,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proxy := &httputil.ReverseProxy{
-		Transport: s.outboundHTTP.Transport,
+		Transport: s.agentHTTP.Transport,
 		Rewrite: func(preq *httputil.ProxyRequest) {
 			preq.Out.URL.Scheme = target.Scheme
 			preq.Out.URL.Host = target.Host
@@ -454,7 +454,7 @@ func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, r
 		return
 	}
 	req.Header.Set("Accept", "text/event-stream")
-	client := *s.outboundHTTP
+	client := *s.agentHTTP
 	client.Timeout = 0
 	resp, err := client.Do(req)
 	if err != nil {
@@ -595,7 +595,7 @@ func (s *Service) refreshOpenCodeStatus(ctx context.Context, target *url.URL, wo
 	if err != nil {
 		return err
 	}
-	resp, err := s.outboundHTTP.Do(req)
+	resp, err := s.agentHTTP.Do(req)
 	if err != nil {
 		return err
 	}
@@ -1040,7 +1040,7 @@ func (s *Service) refreshOpenCodeSession(ctx context.Context, target *url.URL, w
 	if err != nil {
 		return err
 	}
-	resp, err := s.outboundHTTP.Do(req)
+	resp, err := s.agentHTTP.Do(req)
 	if err != nil {
 		return fmt.Errorf("refresh OpenCode session: %w", err)
 	}

@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"time"
+
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -51,6 +53,10 @@ const (
 	// records the Agent's last activity. Hibernation sleeps the Agent once
 	// renewTime is older than its tier's idle timeout.
 	AgentActivityLeaseSuffix = "-activity"
+	// AgentWakeRetryAnnotation on an Agent's activity Lease asks to retry the
+	// failed wake that AgentStatus.FailedWake identifies. Activity alone never
+	// retries a failed wake.
+	AgentWakeRetryAnnotation = "agentz.accuknox.com/wake-retry"
 	// AgentQuotaExceededCause marks an Agent create denied because its Tenant
 	// already has as many Agents as its tier allows.
 	AgentQuotaExceededCause metav1.CauseType = "AgentQuotaExceeded"
@@ -85,7 +91,7 @@ const (
 	// ready yet.
 	ReasonStarting = "Starting"
 	// ReasonWakeFailed indicates a waking Agent's pod cannot become ready
-	// without help. Activity after the failure restarts the wake.
+	// without help.
 	ReasonWakeFailed = "WakeFailed"
 	// ReasonPodCreateFailed indicates the API server refuses an Agent or
 	// sinjector pod, for example because its PriorityClass is missing.
@@ -244,6 +250,16 @@ type AgentStatus struct {
 // SetCondition adds or updates a condition in the status.
 func (s *AgentStatus) SetCondition(cond metav1.Condition) {
 	apimeta.SetStatusCondition(&s.Conditions, cond)
+}
+
+// FailedWake identifies the Agent's failed wake by when it failed, or returns
+// "" while its wake has not failed.
+func (s *AgentStatus) FailedWake() string {
+	degraded := apimeta.FindStatusCondition(s.Conditions, ConditionTypeDegraded.String())
+	if degraded == nil || degraded.Status != metav1.ConditionTrue || degraded.Reason != ReasonWakeFailed {
+		return ""
+	}
+	return degraded.LastTransitionTime.UTC().Format(time.RFC3339)
 }
 
 // +genclient

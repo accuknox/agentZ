@@ -264,7 +264,10 @@ func readinessService(t *testing.T, upstream *readinessUpstream, agent *agentzv1
 		},
 	}}
 	svc := sandboxTestService(t, queries)
-	svc.outboundHTTP = upstream.Client()
+	if err := svc.k8sClient.Create(t.Context(), agent.DeepCopy()); err != nil {
+		t.Fatal(err)
+	}
+	svc.agentHTTP = upstream.Client()
 	svc.k8s = k8sfake.NewClientset(&coordinationv1.Lease{
 		ObjectMeta: metav1.ObjectMeta{Name: activityLeaseName, Namespace: testWorkspaceNS},
 		Spec:       coordinationv1.LeaseSpec{RenewTime: &metav1.MicroTime{Time: time.Now().Add(-time.Hour)}},

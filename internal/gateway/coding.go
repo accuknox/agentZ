@@ -446,7 +446,7 @@ func (s *Service) deleteCodingProject(ctx context.Context, access resourceAccess
 		if slices.Contains(deleted, agent.Name) {
 			continue
 		}
-		client, err := s.agentClient(ctx, access.namespace, agent.Name, s.outboundHTTP)
+		client, err := s.agentClient(ctx, access.namespace, agent.Name, s.agentHTTP)
 		if err != nil {
 			return err
 		}
@@ -562,7 +562,7 @@ func (s *Service) deleteCodingProject(ctx context.Context, access resourceAccess
 // stopCodingWorktree shuts down only this checkout's runs and terminals. Native
 // abort requests bypass the project lock held by synchronous prompts.
 func (s *Service) stopCodingWorktree(ctx context.Context, access resourceAccess, tree gatewaydb.CodingWorktree) error {
-	client, err := s.agentClient(ctx, access.namespace, tree.AgentName, s.outboundHTTP)
+	client, err := s.agentClient(ctx, access.namespace, tree.AgentName, s.agentHTTP)
 	if err != nil {
 		return err
 	}
@@ -1002,7 +1002,7 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 	}
 	// Model generation uses the request's deadline instead of the short
 	// timeout used for ordinary gateway lookups. Keep the shared transport.
-	httpClient := *s.outboundHTTP
+	httpClient := *s.agentHTTP
 	httpClient.Timeout = 0
 	client, err := s.agentClient(ctx, access.namespace, agentName, &httpClient)
 	if err != nil {
@@ -1453,7 +1453,7 @@ func (s *Service) codingFilesystem(ctx context.Context, namespace string, tree g
 	}
 	request.Header.Set("Content-Type", "application/json")
 	// Match the filesystem operation deadline, including bundle transfer time.
-	httpClient := *s.outboundHTTP
+	httpClient := *s.agentHTTP
 	httpClient.Timeout = 0
 	response, err := httpClient.Do(request)
 	if err != nil {
@@ -1486,7 +1486,7 @@ func (s *Service) resolveCodingSession(ctx context.Context, access resourceAcces
 	if !errors.Is(err, pgx.ErrNoRows) {
 		return row, err
 	}
-	client, err := s.agentClient(ctx, access.namespace, agentName, s.outboundHTTP)
+	client, err := s.agentClient(ctx, access.namespace, agentName, s.agentHTTP)
 	if err != nil {
 		return row, err
 	}
@@ -1754,7 +1754,7 @@ func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, r
 		}
 	}
 	if route.ID == "project.directories" {
-		client, err := s.agentClient(r.Context(), access.namespace, agentName, s.outboundHTTP)
+		client, err := s.agentClient(r.Context(), access.namespace, agentName, s.agentHTTP)
 		if err != nil {
 			return release, mapGatewayStoreError("get project", err)
 		}
@@ -1819,7 +1819,7 @@ func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, r
 
 // checkCodingAgentIdle refuses cleanup when an agent cannot confirm it is idle.
 func (s *Service) checkCodingAgentIdle(ctx context.Context, access resourceAccess, tree gatewaydb.CodingWorktree) error {
-	client, err := s.agentClient(ctx, access.namespace, tree.AgentName, s.outboundHTTP)
+	client, err := s.agentClient(ctx, access.namespace, tree.AgentName, s.agentHTTP)
 	if err != nil {
 		return err
 	}
@@ -1860,7 +1860,7 @@ func (s *Service) checkCodingAgentIdle(ctx context.Context, access resourceAcces
 }
 
 func (s *Service) deleteCodingConversations(ctx context.Context, access resourceAccess, tree gatewaydb.CodingWorktree) error {
-	client, err := s.agentClient(ctx, access.namespace, tree.AgentName, s.outboundHTTP)
+	client, err := s.agentClient(ctx, access.namespace, tree.AgentName, s.agentHTTP)
 	if err != nil {
 		return err
 	}

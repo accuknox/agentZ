@@ -140,11 +140,16 @@ type RuntimeConfig struct {
 	Tiers                            resources.Tiers
 }
 
+const (
+	agentPodName = "agentz-agent"
+	agentLabel   = "agentz.accuknox.com/agent"
+)
+
 func selectorLabels(agt *agentzv1alpha1.Agent) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":      "agentz-agent",
+		"app.kubernetes.io/name":      agentPodName,
 		"app.kubernetes.io/instance":  agt.Name,
-		"agentz.accuknox.com/agent":   agt.Name,
+		agentLabel:                    agt.Name,
 		"agentz.accuknox.com/managed": "true",
 	}
 }

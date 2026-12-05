@@ -153,6 +153,7 @@ type Service struct {
 	catalog             *inference.Catalog
 	openAPI             *openapi3.T
 	outboundHTTP        *http.Client
+	agentHTTP           *http.Client
 	wakes               agentWakes
 }
 
@@ -449,7 +450,8 @@ func Serve(ctx context.Context, cfg Config) error {
 		chatExpiryWake:     make(chan struct{}, 1),
 		catalog:            inference.NewCatalog(nil),
 		openAPI:            openAPISpec,
-		outboundHTTP:       &http.Client{Timeout: 10 * time.Second, Transport: agentTransport()},
+		outboundHTTP:       &http.Client{Timeout: 10 * time.Second},
+		agentHTTP:          &http.Client{Timeout: 10 * time.Second, Transport: agentTransport()},
 	}
 	if err := svc.recoverWorkspaceProvisioning(ctx); err != nil {
 		return err

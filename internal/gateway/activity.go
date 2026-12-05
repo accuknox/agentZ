@@ -16,6 +16,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -62,7 +63,7 @@ func (s *Service) wakeAgent(ctx context.Context, namespace, agent string) error 
 	if now.Sub(wake.renewed) < time.Minute {
 		return nil
 	}
-	if err := s.renewActivity(ctx, key, now); err != nil {
+	if err := s.renewActivity(ctx, key, now, ""); err != nil {
 		slog.WarnContext(ctx, "renew Agent activity", "namespace", namespace, "agent", agent, "error", err)
 		return err
 	}
@@ -71,22 +72,25 @@ func (s *Service) wakeAgent(ctx context.Context, namespace, agent string) error 
 }
 
 // WakeAgent lets a client warm up an Agent before its user sends anything,
-// such as when a chat opens. On a degraded Agent it renews the Lease at once:
-// activity after a failed wake makes the controller try again.
+// such as when a chat opens. On an Agent whose wake failed it is Try again:
+// it asks the Agent controller to retry that failure. The Agent is read from
+// the API server because this gateway's informer may not have seen the
+// failure the client is retrying.
 func (s *Service) WakeAgent(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
 	access, apiErr := s.resolveAgentAccess(r.Context(), agentName, authorization.OperationUseSharedAgent)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	degraded := false
-	if agt, err := s.resolver.getAgent(access.namespace, agentName); err == nil {
-		status, _ := agentStatus(agt)
-		degraded = status == gatewayapi.AgentStatusDEGRADED
+	key := types.NamespacedName{Namespace: access.namespace, Name: agentName}
+	agt := &agentzv1alpha1.Agent{}
+	if err := s.k8sClient.Get(r.Context(), key, agt); ctrlclient.IgnoreNotFound(err) != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
 	}
 	var err error
-	if degraded {
-		err = s.renewActivity(r.Context(), types.NamespacedName{Namespace: access.namespace, Name: agentName}, time.Now())
+	if failed := agt.Status.FailedWake(); failed != "" {
+		err = s.renewActivity(r.Context(), key, time.Now(), failed)
 	} else {
 		err = s.wakeAgent(r.Context(), access.namespace, agentName)
 	}
@@ -97,7 +101,9 @@ func (s *Service) WakeAgent(w http.ResponseWriter, r *http.Request, agentName ga
 	w.WriteHeader(http.StatusNoContent)
 }
 
-func (s *Service) renewActivity(ctx context.Context, agent types.NamespacedName, now time.Time) error {
+// renewActivity moves the Agent's activity Lease forward to now and, given a
+// failed wake, records the request to retry it.
+func (s *Service) renewActivity(ctx context.Context, agent types.NamespacedName, now time.Time, failedWake string) error {
 	leases := s.k8s.CoordinationV1().Leases(agent.Namespace)
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		lease, err := leases.Get(ctx, agent.Name+agentzv1alpha1.AgentActivityLeaseSuffix, metav1.GetOptions{})
@@ -108,10 +114,20 @@ func (s *Service) renewActivity(ctx context.Context, agent types.NamespacedName,
 		if err != nil {
 			return err
 		}
-		if lease.Spec.RenewTime != nil && !lease.Spec.RenewTime.Time.Before(now) {
-			return nil
+		renewed := lease.Spec.RenewTime != nil && !lease.Spec.RenewTime.Time.Before(now)
+		if failedWake == "" {
+			if renewed {
+				return nil
+			}
+		} else {
+			if lease.Annotations[agentzv1alpha1.AgentWakeRetryAnnotation] == failedWake {
+				return nil
+			}
+			metav1.SetMetaDataAnnotation(&lease.ObjectMeta, agentzv1alpha1.AgentWakeRetryAnnotation, failedWake)
 		}
-		lease.Spec.RenewTime = &metav1.MicroTime{Time: now}
+		if !renewed {
+			lease.Spec.RenewTime = &metav1.MicroTime{Time: now}
+		}
 		_, err = leases.Update(ctx, lease, metav1.UpdateOptions{})
 		return err
 	})
@@ -250,7 +266,7 @@ func (s *Service) agentInFlight(ctx context.Context, access resourceAccess, agen
 	if len(directories) == 0 {
 		return false, nil
 	}
-	client, err := s.agentClient(ctx, access.namespace, agent, s.outboundHTTP)
+	client, err := s.agentClient(ctx, access.namespace, agent, s.agentHTTP)
 	if err != nil {
 		return false, err
 	}

@@ -156,21 +156,66 @@ func TestWakeAgentEndpoint(t *testing.T) {
 	}
 }
 
-// TestTryAgainAfterFailedWake renews a degraded Agent's Lease on every wake
-// request, so trying again never waits out the minute.
+// TestTryAgainAfterFailedWake records a request to retry the failed wake the
+// API server reports, even before this gateway's informer has seen it, and
+// records it once however often it is repeated.
 func TestTryAgainAfterFailedWake(t *testing.T) {
-	svc, _, _ := readinessService(t, newReadinessUpstream(t), readinessAgent(agentzv1alpha1.ConditionTypeDegraded))
-	for range 2 {
-		renew(t, svc, time.Now().Add(-time.Hour))
+	svc, _, _ := readinessService(t, newReadinessUpstream(t), hibernatingAgent(agentzv1alpha1.ReasonWaking))
+	wake := func() {
+		t.Helper()
 		req := httptest.NewRequestWithContext(readinessUserContext(t.Context()), http.MethodPost, "/", nil)
 		res := httptest.NewRecorder()
 		svc.WakeAgent(res, req, readinessAgentName)
 		if res.Code != http.StatusNoContent {
 			t.Fatalf("status = %d, want %d: %s", res.Code, http.StatusNoContent, res.Body)
 		}
-		if !woken(t, svc) {
-			t.Fatal("a wake request after a failed wake did not renew the Lease")
+	}
+	retry := func() string {
+		t.Helper()
+		lease, err := svc.k8s.CoordinationV1().Leases(testWorkspaceNS).Get(t.Context(), activityLeaseName, metav1.GetOptions{})
+		if err != nil {
+			t.Fatal(err)
 		}
+		return lease.Annotations[agentzv1alpha1.AgentWakeRetryAnnotation]
+	}
+
+	wake()
+	if retry() != "" {
+		t.Fatal("a wake request on a waking Agent asked to retry")
+	}
+
+	agt := &agentzv1alpha1.Agent{}
+	if err := svc.k8sClient.Get(t.Context(), types.NamespacedName{Namespace: testWorkspaceNS, Name: readinessAgentName}, agt); err != nil {
+		t.Fatal(err)
+	}
+	agt.Status.SetCondition(metav1.Condition{
+		Type:   agentzv1alpha1.ConditionTypeDegraded.String(),
+		Status: metav1.ConditionTrue,
+		Reason: agentzv1alpha1.ReasonWakeFailed,
+	})
+	if err := svc.k8sClient.Update(t.Context(), agt); err != nil {
+		t.Fatal(err)
+	}
+	renew(t, svc, time.Now().Add(-time.Hour))
+	clientset := svc.k8s.(*k8sfake.Clientset)
+	clientset.ClearActions()
+	for range 2 {
+		wake()
+	}
+	if got, want := retry(), agt.Status.FailedWake(); got != want {
+		t.Fatalf("retry = %q, want %q", got, want)
+	}
+	if !woken(t, svc) {
+		t.Fatal("trying again did not renew the Lease")
+	}
+	updates := 0
+	for _, action := range clientset.Actions() {
+		if action.Matches("update", "leases") {
+			updates++
+		}
+	}
+	if updates != 1 {
+		t.Fatalf("Lease updates = %d, want 1 for a repeated Try again", updates)
 	}
 }
 

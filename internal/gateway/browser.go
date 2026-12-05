@@ -176,7 +176,7 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 		}()
 	}
 	proxy := httputil.ReverseProxy{
-		Transport: s.outboundHTTP.Transport,
+		Transport: s.agentHTTP.Transport,
 		Rewrite: func(req *httputil.ProxyRequest) {
 			req.SetURL(target)
 			req.Out.URL.Path = "/"

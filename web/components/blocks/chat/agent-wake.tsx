@@ -63,10 +63,10 @@ function FadeLine({ text, className }: { text: string | undefined; className?: s
 }
 
 function useWakeText(name: string, readiness: AgentReadiness, opening: boolean) {
-  const phase = useDwell(opening ? "Opening your chat…" : wakePhase(readiness))
-  const since =
-    readiness.kind === "waking" || readiness.kind === "starting" ? readiness.since : undefined
-  const seconds = useElapsed(since)
+  const target = opening ? "Opening your chat…" : wakePhase(readiness)
+  const phase = useDwell(target) ?? target
+  const waiting = readiness.kind === "waking" || readiness.kind === "starting"
+  const seconds = useElapsed(waiting ? readiness.since : undefined, waiting && !opening)
   let title = `Waking ${name}`
   if (readiness.kind === "starting") title = `Getting ${name} ready`
   if (readiness.kind === "failed") title = `${name} couldn't wake up`
@@ -166,7 +166,7 @@ export function AgentStatusRow({
   const { title, phase, seconds } = useWakeText(name, readiness, false)
   const asleep = readiness.kind === "asleep"
   const failed = readiness.kind === "failed"
-  let text = `${title} · ${phase}`
+  let text = phase ? `${title} · ${phase}` : title
   if (asleep) text = `${name} went to sleep. Your next message wakes it.`
   if (failed) text = `${title}.`
   if (!failed && !asleep && seconds >= 90) text = `${title} · Taking longer than usual`

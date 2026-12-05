@@ -160,11 +160,14 @@ export function ChatShell({
   })
   const savedTitle = useQuery({
     ...threadStateOptions(workspaceId, agentName, activeSessionId ?? "", actor?.user.id ?? ""),
-    select: (state) => state.title,
+    select: (state) => state && state.title,
   })
 
   useEffect(() => {
-    if (!activeSessionId || sessionTitle.data !== null || sessionTitle.isFetching) return
+    const gone =
+      (sessionTitle.data === null && !sessionTitle.isFetching) ||
+      (savedTitle.data === null && !savedTitle.isFetching)
+    if (!activeSessionId || !gone) return
     toast("This chat is no longer available", {
       id: `chat-unavailable:${workspaceId}:${agentName}:${activeSessionId}`,
     })
@@ -176,6 +179,8 @@ export function ChatShell({
     activeSessionId,
     agentName,
     router,
+    savedTitle.data,
+    savedTitle.isFetching,
     sessionTitle.data,
     sessionTitle.isFetching,
     workspaceId,

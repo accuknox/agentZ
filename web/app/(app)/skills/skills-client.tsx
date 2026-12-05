@@ -22,11 +22,7 @@ import {
 } from "lucide-react"
 import { usePathname, useSearchParams } from "next/navigation"
 import * as z from "zod"
-import {
-  useAgentReadinessState,
-  useWakeWhenOpened,
-  watchAgentsQueryOptions,
-} from "@/components/agent-readiness"
+import { useAgentReadinessState, watchAgentsQueryOptions } from "@/components/agent-readiness"
 import {
   AdministrationPageHeader,
   AdministrationState,
@@ -177,20 +173,37 @@ function Skills({
       : ""
   const selectedAgent = liveAgents.find((agent) => agent.name === agentName)
   const ready = type === "immutable" || selectedAgent?.status === "READY"
-  // An Agent's own skills live with it, so opening them wakes it like a conversation.
+  // An Agent's own skills live with it. Viewing stays passive; waking is a choice.
   const readiness = useAgentReadinessState(agentName, workspaceId ?? "", {
     initial: selectedAgent?.status,
     observe: true,
   })
-  const { mutate: wakeAgent } = useMutation({ ...wakeAgentMutation(), retry: 3 })
-  const wake = React.useCallback(() => {
+  const { mutate: wakeAgent, isPending: wakePending } = useMutation({
+    ...wakeAgentMutation(),
+    retry: 3,
+  })
+  const wake = () => {
     if (workspaceId)
       wakeAgent({ headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName } })
-  }, [agentName, wakeAgent, workspaceId])
-  useWakeWhenOpened(readiness, wake, type === "mutable" && Boolean(selectedAgent))
-  let waitingLabel = `Waking ${agentName}…`
-  if (readiness.kind === "asleep") waitingLabel = `${agentName}'s skills appear when it wakes.`
-  if (readiness.kind === "failed") waitingLabel = `${agentName} couldn't wake up.`
+  }
+  let waiting: React.ReactNode = `Waking ${agentName}…`
+  if (readiness.kind === "asleep" || readiness.kind === "failed")
+    waiting = (
+      <span className="flex flex-col items-center gap-3">
+        {readiness.kind === "asleep"
+          ? `${agentName} is asleep. Its skills show once it's awake.`
+          : `${agentName} couldn't wake up.`}
+        <LoadingButton
+          size="sm"
+          variant="outline"
+          pending={wakePending}
+          pendingLabel="Waking…"
+          onClick={wake}
+        >
+          {readiness.kind === "asleep" ? `Wake ${agentName}` : "Try again"}
+        </LoadingButton>
+      </span>
+    )
   const mutableOptions = listAgentMutableSkillsOptions({
     headers: scopeHeaders,
     path: { agentName },
@@ -478,7 +491,7 @@ function Skills({
         <SkillTable
           data={skills}
           disabled={!ready}
-          waitingLabel={waitingLabel}
+          waiting={waiting}
           error={query.error}
           exporting={exporting}
           hasNextPage={query.data?.hasNextPage ?? false}

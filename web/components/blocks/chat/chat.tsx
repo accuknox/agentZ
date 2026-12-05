@@ -702,12 +702,13 @@ export default function Chat({
   const reducedMotion = useReducedMotion()
   const {
     readiness,
+    current: readinessCurrent,
     wake,
     waking: wakeRequested,
   } = useAgentReadiness(agentName, workspaceId, agentStatus)
-  // Agent calls wait until it is live; the gateway still takes queued input.
-  const live = readiness.kind === "ready" || readiness.kind === "unknown"
-  useWakeWhenOpened(readiness, wake, Boolean(sessionId))
+  // Agent calls wait until it is ready; the gateway still takes queued input.
+  const live = readiness.kind === "ready"
+  useWakeWhenOpened(readiness, wake, Boolean(sessionId) && readinessCurrent)
   const composerRef = useRef<PromptInputController | null>(null)
 
   const { browserContext, clearBrowserContext } = useFileWorkspace()
@@ -847,7 +848,12 @@ export default function Chat({
     scope: { id: `chat-preferences:${workspaceId}` },
   })
   const threadUserId = authSession?.user.id ?? ""
-  const thread = useQuery(threadStateOptions(workspaceId, agentName, sessionId ?? "", threadUserId))
+  const thread = useQuery({
+    ...threadStateOptions(workspaceId, agentName, sessionId ?? "", threadUserId),
+    // Cached transcripts show only after a fresh access check from this open.
+    refetchOnMount: "always",
+  })
+  const accessConfirmed = Boolean(thread.data) && thread.isFetchedAfterMount
   const {
     updateSession,
     blocked,
@@ -876,12 +882,18 @@ export default function Chat({
   } = useOpencodeChat(agentName, workspaceId, resolvedSessionID, authSession?.user.id, {
     live,
     // The gateway confirms access, so a local preview can show while the Agent wakes.
-    previewAllowed: thread.isSuccess,
+    previewAllowed: accessConfirmed,
   })
-  const transcriptShown = loaded || previewing
+  // While the Agent can't confirm access itself, the gateway's fresh check gates any transcript.
+  const transcriptShown = (live || accessConfirmed) && (loaded || previewing)
   // Hold the pane for the brief gateway and local reads that decide between
   // a preview and the wake view, so neither flashes.
-  const deciding = Boolean(sessionId) && !live && (thread.isPending || previewPending)
+  const deciding =
+    Boolean(sessionId) &&
+    !live &&
+    (readiness.kind === "unknown" ||
+      (!thread.isFetchedAfterMount && !thread.isError) ||
+      previewPending)
   const waitingForAgent = Boolean(sessionId) && !live && !transcriptShown && !deciding
   const [wokeHere, setWokeHere] = useState(false)
   if (waitingForAgent && !wokeHere) setWokeHere(true)
@@ -972,7 +984,6 @@ export default function Chat({
 
     const attempt = sessionStatus.attempt > 0 ? ` (attempt ${sessionStatus.attempt})` : ""
     toast.warning(`Retrying turn${attempt}`, {
-      description: sessionStatus.message,
       duration: Infinity,
       id,
     })
@@ -1204,10 +1215,8 @@ export default function Chat({
         throw new Error(opencodeErrorMessage(result.error, "Failed to answer question"))
       }
     },
-    onError: (error) => {
-      toast.error("Couldn't submit answers", {
-        description: error.message,
-      })
+    onError: () => {
+      toast.error("Couldn't submit answers", { description: "Try again in a moment." })
     },
   })
 
@@ -1226,10 +1235,8 @@ export default function Chat({
         throw new Error(opencodeErrorMessage(result.error, "Failed to reject question"))
       }
     },
-    onError: (error) => {
-      toast.error("Couldn't dismiss question", {
-        description: error.message,
-      })
+    onError: () => {
+      toast.error("Couldn't dismiss question", { description: "Try again in a moment." })
     },
   })
 
@@ -1249,10 +1256,8 @@ export default function Chat({
         throw new Error(opencodeErrorMessage(result.error, "Failed to respond to permission"))
       }
     },
-    onError: (error) => {
-      toast.error("Couldn't reply to permission", {
-        description: error.message,
-      })
+    onError: () => {
+      toast.error("Couldn't reply to permission", { description: "Try again in a moment." })
     },
   })
 
@@ -1295,10 +1300,8 @@ export default function Chat({
 
   const { isPending: isReverting, mutate: revertMessage } = useMutation({
     mutationFn: applyRevert,
-    onError: (error) => {
-      toast.error("Couldn't revert message", {
-        description: error.message,
-      })
+    onError: () => {
+      toast.error("Couldn't revert message", { description: "Try again in a moment." })
     },
   })
 
@@ -1320,10 +1323,8 @@ export default function Chat({
       composerRef.current?.setMessage(next ? composerMessageFor(next.id) : { files: [], text: "" })
       return applyRevert(next?.id)
     },
-    onError: (error) => {
-      toast.error("Couldn't restore message", {
-        description: error.message,
-      })
+    onError: () => {
+      toast.error("Couldn't restore message", { description: "Try again in a moment." })
     },
   })
   const restoringId = restoreMutation.isPending ? restoreMutation.variables : undefined
@@ -1505,6 +1506,12 @@ export default function Chat({
     if (message.text.trim().length === 0 && message.files.length === 0) {
       toast.error("Message cannot be empty")
       return
+    }
+    // Files go to the Agent itself, so they wait for it; the draft comes back.
+    if (!live && message.files.length > 0) {
+      wakeOnIntent()
+      toast(`Files can be sent once ${agentName} is awake`)
+      throw new Error("Agent is not ready for files")
     }
     if (delivery === "steer") {
       following.current = true

@@ -436,7 +436,10 @@ export function sessionInfoQueryOptions(agentName: string, workspaceId: string, 
         if (status === 401 || status === 403 || status === 404) {
           await removeSessionState(queryClient, agentName, workspaceId, sessionID)
         }
-        throw new Error(opencodeErrorMessage(result.error, "Failed to load session"))
+        throw Object.assign(
+          new Error(opencodeErrorMessage(result.error, "Failed to load session")),
+          { status }
+        )
       }
 
       // An event may have advanced metadata while this snapshot was in flight.
@@ -447,7 +450,9 @@ export function sessionInfoQueryOptions(agentName: string, workspaceId: string, 
       return result.data
     },
     queryKey: ["opencode", "sessionInfo", workspaceId, agentName, sessionID] as const,
-    retry: false,
+    // A just-woken Agent can briefly miss a request; a denial or missing chat is final.
+    retry: (count, error: Error & { status?: number }) =>
+      count < 3 && ![401, 403, 404].includes(error.status ?? 0),
     staleTime: 60_000,
   })
 }
@@ -1281,7 +1286,7 @@ export function useOpencodeChat(
     setStreamEpoch((current) => current + 1)
   }, [])
   const loadEarlier = useCallback(async () => {
-    if (!sessionID) return
+    if (!sessionID || !live) return
 
     const result = await fetchNextHistoryPage({ cancelRefetch: false })
     const page = result.data?.pages.at(-1)
@@ -1295,7 +1300,7 @@ export function useOpencodeChat(
       ),
       version: baseStoreVersion,
     }))
-  }, [baseStore, baseStoreVersion, fetchNextHistoryPage, sessionID])
+  }, [baseStore, baseStoreVersion, fetchNextHistoryPage, live, sessionID])
 
   return {
     updateSession,
@@ -1306,7 +1311,7 @@ export function useOpencodeChat(
       hitl.error?.message ??
       status.error?.message,
     isBusy,
-    hasEarlierMessages: history.hasNextPage,
+    hasEarlierMessages: live && history.hasNextPage,
     isLoadingEarlier: history.isFetchingNextPage,
     isRefreshingHistory: history.isFetching && !history.isFetchingNextPage,
     isPending:

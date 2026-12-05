@@ -24,6 +24,9 @@ export function threadStateOptions(
         path: { agentName, sessionId },
         signal,
       })
+      // null means the viewer can't open this conversation, like a missing session.
+      const status = result.response?.status
+      if (status === 403 || status === 404) return null
       if (result.error) throw new Error(result.error.message)
       return result.data
     },

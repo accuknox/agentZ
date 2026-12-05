@@ -126,10 +126,22 @@ export function useAgentReadinessState(
  * wake() for an intent such as opening a conversation, typing, or Try again.
  */
 export function useAgentReadiness(agentName: string, workspaceId: string, initial?: AgentStatus) {
-  const observed = useAgentReadinessState(agentName, workspaceId, { initial })
+  const { data: agent } = useQuery({
+    ...watchAgentsQueryOptions(workspaceId),
+    select: (agents) => agents.find((agent) => agent.name === agentName),
+  })
+  const observed = readinessOf(agent ?? (initial && { status: initial }))
+  // The live watch describes the Agent now; a status rendered with the page may be stale.
+  const current = agent !== undefined
   // A requested wake reads as waking at once, until the Agent's status moves.
   const [requestedFrom, setRequestedFrom] = useState<AgentReadiness["kind"]>()
   if (requestedFrom && observed.kind !== requestedFrom) setRequestedFrom(undefined)
+  useEffect(() => {
+    if (!requestedFrom) return
+    // A wake that never moves the status must not hide Try again for good.
+    const timer = setTimeout(() => setRequestedFrom(undefined), 20_000)
+    return () => clearTimeout(timer)
+  }, [requestedFrom])
   const { mutate, isPending } = useMutation({
     ...wakeAgentMutation(),
     mutationKey: ["wakeAgent", workspaceId, agentName],
@@ -144,7 +156,7 @@ export function useAgentReadiness(agentName: string, workspaceId: string, initia
     requestedFrom && (observed.kind === "asleep" || observed.kind === "failed")
       ? { kind: "waking", stage: undefined, since: undefined }
       : observed
-  return { readiness, wake, waking: isPending }
+  return { readiness, current, wake, waking: isPending }
 }
 
 /**
@@ -160,8 +172,16 @@ export function useWhenAwake(agentName: string, workspaceId: string) {
       queryClient.getQueryData<Agent[]>(queryKey)?.find((agent) => agent.name === agentName)?.status
     if (status() === "READY") return
     const toastId = toast.loading(`Waking ${agentName}…`)
+    const failed = new Error(`${agentName} couldn't wake up. Try again.`)
+    // A failure seen before this attempt moves on is the previous one.
+    let moved = status() !== "DEGRADED"
     try {
-      await mutateAsync({ headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName } })
+      await mutateAsync({
+        headers: { "X-AgentZ-Workspace-ID": workspaceId },
+        path: { agentName },
+      }).catch(() => {
+        throw failed
+      })
       await new Promise<void>((resolve, reject) => {
         const settle = (error?: Error) => {
           unsubscribe()
@@ -171,14 +191,13 @@ export function useWhenAwake(agentName: string, workspaceId: string) {
         }
         const check = () => {
           const current = status()
+          if (current !== "DEGRADED") moved = true
           if (current === "READY") settle()
-          if (current === "DEGRADED") settle(new Error(`${agentName} couldn't wake up. Try again.`))
+          else if (current === "DEGRADED" && moved) settle(failed)
         }
         const unsubscribe = queryClient.getQueryCache().subscribe(check)
-        const timer = setTimeout(
-          () => settle(new Error(`${agentName} is taking longer than usual. Try again.`)),
-          180_000
-        )
+        // Longer than the wait a wake allows for room on the cluster.
+        const timer = setTimeout(() => settle(failed), 360_000)
         check()
       })
     } finally {
@@ -193,7 +212,7 @@ export function useWhenAwake(agentName: string, workspaceId: string) {
  */
 export function useWakeWhenOpened(readiness: AgentReadiness, wake: () => void, enabled = true) {
   const [openedAsleep, setOpenedAsleep] = useState<boolean>()
-  if (openedAsleep === undefined && readiness.kind !== "unknown")
+  if (openedAsleep === undefined && enabled && readiness.kind !== "unknown")
     setOpenedAsleep(readiness.kind === "asleep")
   const due = enabled && openedAsleep === true && readiness.kind === "asleep"
   const woken = useRef(false)
@@ -223,7 +242,7 @@ export function wakePhase(readiness: AgentReadiness): string | undefined {
  * useElapsed counts seconds since a wake began. It ticks only while the page
  * is visible, every second at first and every five seconds after 90.
  */
-export function useElapsed(since: number | undefined) {
+export function useElapsed(since: number | undefined, active = true) {
   const [now, setNow] = useState(() => Date.now())
   const [start] = useState(() => Date.now())
   const origin = since ?? start
@@ -234,7 +253,7 @@ export function useElapsed(since: number | undefined) {
     const sync = () => {
       clearInterval(timer)
       timer = undefined
-      if (document.hidden) return
+      if (!active || document.hidden) return
       setNow(Date.now())
       timer = setInterval(() => setNow(Date.now()), slow ? 5000 : 1000)
     }
@@ -244,7 +263,7 @@ export function useElapsed(since: number | undefined) {
       clearInterval(timer)
       document.removeEventListener("visibilitychange", sync)
     }
-  }, [slow])
+  }, [active, slow])
   return seconds
 }
 

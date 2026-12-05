@@ -99,7 +99,7 @@ export function useOpencodeSend(
       void queryClient.invalidateQueries({ queryKey: queueKey, refetchType: "none" })
       return queryClient.fetchQuery(options)
     },
-    onError: (error) => toast.error("Could not stop the run", { description: error.message }),
+    onError: () => toast.error("Couldn't stop the run", { description: "Try again in a moment." }),
   })
   const update = useMutation({
     mutationFn: async ({
@@ -254,7 +254,8 @@ export function useOpencodeSend(
         next.resolve()
       }
     },
-    onError: (error) => toast.error("Message was not saved", { description: error.message }),
+    onError: () =>
+      toast.error("Message was not saved", { description: "Your draft is still here." }),
   })
   return {
     creationStarted,

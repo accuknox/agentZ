@@ -50,7 +50,7 @@ const layout: Record<string, AdminColumnLayout> = {
 export function SkillTable({
   data,
   disabled,
-  waitingLabel,
+  waiting,
   error,
   exporting,
   hasNextPage,
@@ -69,7 +69,7 @@ export function SkillTable({
 }: {
   data: Skill[]
   disabled: boolean
-  waitingLabel?: string
+  waiting?: React.ReactNode
   error: { message: string } | null
   exporting: boolean
   hasNextPage: boolean
@@ -161,9 +161,12 @@ export function SkillTable({
   }
 
   const emptyState = disabled ? (
-    <p role="status" className="py-8 text-center text-sm text-muted-foreground">
-      {waitingLabel}
-    </p>
+    <div
+      role="status"
+      className="flex justify-center py-8 text-center text-sm text-muted-foreground"
+    >
+      {waiting}
+    </div>
   ) : loading ? (
     <p aria-busy="true" className="py-8 text-center text-muted-foreground">
       Loading skills...

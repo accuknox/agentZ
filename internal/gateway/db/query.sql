@@ -895,48 +895,41 @@ ORDER BY
 LIMIT sqlc.arg(page_size) OFFSET sqlc.arg(page_offset);
 
 -- name: GatewayListTraceSessions :many
+-- A conversation's trace includes its subagents, whose spans join the
+-- parent's trace under their own session IDs. Pages follow the session's own
+-- start, which is the trace's start unless the session is a subagent.
 SELECT
-  trace_id,
-  session_id,
-  agent_name,
-  root_span_id,
-  started_at,
-  ended_at,
-  duration_ns,
-  span_count,
-  error_count,
-  tool_count,
-  model_count,
-  input_tokens,
-  output_tokens,
-  cached_input_tokens,
-  cached_write_tokens,
-  cost_usd,
-  status_code,
-  updated_at
-FROM observer_trace_sessions
-WHERE tenant_namespace = sqlc.arg(tenant_namespace)
-  AND agent_name = sqlc.arg(agent_name)
-  AND (
-    sqlc.narg(session_id)::text IS NULL
-    OR session_id = sqlc.narg(session_id)::text
-  )
-  AND started_at >= sqlc.arg(started_after)
-  AND started_at <= sqlc.arg(started_before)
+  t.trace_id,
+  ots.session_id,
+  t.agent_name,
+  t.root_span_id,
+  ots.started_at AS session_started_at,
+  t.started_at,
+  t.ended_at,
+  t.duration_ns,
+  t.span_count,
+  t.error_count,
+  t.tool_count,
+  t.model_count,
+  t.input_tokens,
+  t.output_tokens,
+  t.cached_input_tokens,
+  t.cached_write_tokens,
+  t.cost_usd,
+  t.status_code,
+  t.updated_at
+FROM observer_trace_sessions ots
+JOIN observer_traces t ON t.trace_id = ots.trace_id
+WHERE ots.tenant_namespace = sqlc.arg(tenant_namespace)
+  AND ots.agent_name = sqlc.arg(agent_name)
+  AND ots.session_id = sqlc.arg(session_id)
+  AND ots.started_at >= sqlc.arg(started_after)
+  AND ots.started_at <= sqlc.arg(started_before)
   AND (
     NOT sqlc.arg(cursor_set)::bool
-    OR started_at < sqlc.arg(cursor_started_at)
-    OR (
-      started_at = sqlc.arg(cursor_started_at)
-      AND trace_id < sqlc.arg(cursor_trace_id)
-    )
-    OR (
-      started_at = sqlc.arg(cursor_started_at)
-      AND trace_id = sqlc.arg(cursor_trace_id)
-      AND session_id < sqlc.arg(cursor_session_id)
-    )
+    OR (ots.started_at, ots.trace_id) < (sqlc.arg(cursor_started_at)::timestamptz, sqlc.arg(cursor_trace_id)::bytea)
   )
-ORDER BY started_at DESC, trace_id DESC, session_id DESC
+ORDER BY ots.started_at DESC, ots.trace_id DESC
 LIMIT sqlc.arg(page_size);
 
 -- name: GatewayGetMCPGraph :many
@@ -952,7 +945,12 @@ WITH range_rows AS (
   FROM observer_mcp_tool_invocations inv
   WHERE inv.tenant_namespace = sqlc.arg(tenant_namespace)
     AND inv.agent_name = sqlc.arg(agent_name)
-    AND (sqlc.arg(session_id)::text = '' OR inv.session_id = sqlc.arg(session_id))
+    AND (sqlc.arg(session_id)::text = '' OR inv.trace_id IN (
+      SELECT ots.trace_id FROM observer_trace_sessions ots
+      WHERE ots.tenant_namespace = sqlc.arg(tenant_namespace)
+        AND ots.agent_name = sqlc.arg(agent_name)
+        AND ots.session_id = sqlc.arg(session_id)
+    ))
     AND inv.start_time >= sqlc.arg(start_time_after)
     AND inv.start_time < sqlc.arg(start_time_before)
   GROUP BY
@@ -1026,10 +1024,19 @@ LEFT JOIN observer_trace_span_payloads p
   AND p.trace_id = sp.trace_id
   AND p.span_id = sp.span_id
   AND p.start_time = sp.start_time
-WHERE tenant_namespace = sqlc.arg(tenant_namespace)
-  AND agent_name = sqlc.arg(agent_name)
-  AND session_id = sqlc.arg(session_id)
+WHERE sp.tenant_namespace = sqlc.arg(tenant_namespace)
+  AND sp.agent_name = sqlc.arg(agent_name)
   AND sp.trace_id = sqlc.arg(trace_id)
+  AND EXISTS (
+    SELECT 1 FROM observer_trace_sessions ots
+    WHERE ots.trace_id = sqlc.arg(trace_id)
+      AND ots.session_id = sqlc.arg(session_id)
+      AND ots.tenant_namespace = sqlc.arg(tenant_namespace)
+      AND ots.agent_name = sqlc.arg(agent_name)
+  )
+  -- A recording is the conversation itself; subagents report through its
+  -- task tool.
+  AND (NOT sqlc.arg(include_recording)::bool OR sp.session_id = sqlc.arg(session_id))
   AND (
     NOT sqlc.arg(cursor_set)::bool
     OR sp.start_time > sqlc.arg(cursor_start_time)
@@ -1072,9 +1079,15 @@ WITH span_row AS (
   FROM observer_trace_spans sp
   WHERE sp.tenant_namespace = sqlc.arg(tenant_namespace)
     AND sp.agent_name = sqlc.arg(agent_name)
-    AND sp.session_id = sqlc.arg(session_id)
     AND sp.trace_id = sqlc.arg(trace_id)
     AND sp.span_id = sqlc.arg(span_id)
+    AND EXISTS (
+      SELECT 1 FROM observer_trace_sessions ots
+      WHERE ots.trace_id = sqlc.arg(trace_id)
+        AND ots.session_id = sqlc.arg(session_id)
+        AND ots.tenant_namespace = sqlc.arg(tenant_namespace)
+        AND ots.agent_name = sqlc.arg(agent_name)
+    )
   ORDER BY sp.start_time ASC, sp.id ASC
   LIMIT 1
 )

@@ -158,6 +158,9 @@ type Querier interface {
 	GatewayListProvisioningWorkspaces(ctx context.Context) ([]Workspace, error)
 	GatewayListSpans(ctx context.Context, arg GatewayListSpansParams) ([]GatewayListSpansRow, error)
 	GatewayListTeamAgentShareCapabilities(ctx context.Context, arg GatewayListTeamAgentShareCapabilitiesParams) ([]PermissionAction, error)
+	// A conversation's trace includes its subagents, whose spans join the
+	// parent's trace under their own session IDs. Pages follow the session's own
+	// start, which is the trace's start unless the session is a subagent.
 	GatewayListTraceSessions(ctx context.Context, arg GatewayListTraceSessionsParams) ([]GatewayListTraceSessionsRow, error)
 	GatewayListUsersByID(ctx context.Context, userIds []string) ([]GatewayListUsersByIDRow, error)
 	GatewayListWorkspaceAdminCandidates(ctx context.Context, arg GatewayListWorkspaceAdminCandidatesParams) ([]GatewayListWorkspaceAdminCandidatesRow, error)

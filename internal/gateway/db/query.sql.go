@@ -3261,7 +3261,12 @@ WITH range_rows AS (
   FROM observer_mcp_tool_invocations inv
   WHERE inv.tenant_namespace = $1
     AND inv.agent_name = $2
-    AND ($3::text = '' OR inv.session_id = $3)
+    AND ($3::text = '' OR inv.trace_id IN (
+      SELECT ots.trace_id FROM observer_trace_sessions ots
+      WHERE ots.tenant_namespace = $1
+        AND ots.agent_name = $2
+        AND ots.session_id = $3
+    ))
     AND inv.start_time >= $4
     AND inv.start_time < $5
   GROUP BY
@@ -3366,9 +3371,15 @@ WITH span_row AS (
   FROM observer_trace_spans sp
   WHERE sp.tenant_namespace = $1
     AND sp.agent_name = $2
-    AND sp.session_id = $3
-    AND sp.trace_id = $4
-    AND sp.span_id = $5
+    AND sp.trace_id = $3
+    AND sp.span_id = $4
+    AND EXISTS (
+      SELECT 1 FROM observer_trace_sessions ots
+      WHERE ots.trace_id = $3
+        AND ots.session_id = $5
+        AND ots.tenant_namespace = $1
+        AND ots.agent_name = $2
+    )
   ORDER BY sp.start_time ASC, sp.id ASC
   LIMIT 1
 )
@@ -3412,9 +3423,9 @@ LEFT JOIN observer_trace_span_payloads p
 type GatewayGetSpanDetailParams struct {
 	TenantNamespace string `json:"tenant_namespace"`
 	AgentName       string `json:"agent_name"`
-	SessionID       string `json:"session_id"`
 	TraceID         []byte `json:"trace_id"`
 	SpanID          []byte `json:"span_id"`
+	SessionID       string `json:"session_id"`
 }
 
 type GatewayGetSpanDetailRow struct {
@@ -3453,9 +3464,9 @@ func (q *Queries) GatewayGetSpanDetail(ctx context.Context, arg GatewayGetSpanDe
 	row := q.db.QueryRow(ctx, gatewayGetSpanDetail,
 		arg.TenantNamespace,
 		arg.AgentName,
-		arg.SessionID,
 		arg.TraceID,
 		arg.SpanID,
+		arg.SessionID,
 	)
 	var i GatewayGetSpanDetailRow
 	err := row.Scan(
@@ -7115,10 +7126,19 @@ LEFT JOIN observer_trace_span_payloads p
   AND p.trace_id = sp.trace_id
   AND p.span_id = sp.span_id
   AND p.start_time = sp.start_time
-WHERE tenant_namespace = $2
-  AND agent_name = $3
-  AND session_id = $4
+WHERE sp.tenant_namespace = $2
+  AND sp.agent_name = $3
   AND sp.trace_id = $5
+  AND EXISTS (
+    SELECT 1 FROM observer_trace_sessions ots
+    WHERE ots.trace_id = $5
+      AND ots.session_id = $4
+      AND ots.tenant_namespace = $2
+      AND ots.agent_name = $3
+  )
+  -- A recording is the conversation itself; subagents report through its
+  -- task tool.
+  AND (NOT $1::bool OR sp.session_id = $4)
   AND (
     NOT $6::bool
     OR sp.start_time > $7
@@ -7293,61 +7313,50 @@ func (q *Queries) GatewayListTeamAgentShareCapabilities(ctx context.Context, arg
 
 const gatewayListTraceSessions = `-- name: GatewayListTraceSessions :many
 SELECT
-  trace_id,
-  session_id,
-  agent_name,
-  root_span_id,
-  started_at,
-  ended_at,
-  duration_ns,
-  span_count,
-  error_count,
-  tool_count,
-  model_count,
-  input_tokens,
-  output_tokens,
-  cached_input_tokens,
-  cached_write_tokens,
-  cost_usd,
-  status_code,
-  updated_at
-FROM observer_trace_sessions
-WHERE tenant_namespace = $1
-  AND agent_name = $2
-  AND (
-    $3::text IS NULL
-    OR session_id = $3::text
-  )
-  AND started_at >= $4
-  AND started_at <= $5
+  t.trace_id,
+  ots.session_id,
+  t.agent_name,
+  t.root_span_id,
+  ots.started_at AS session_started_at,
+  t.started_at,
+  t.ended_at,
+  t.duration_ns,
+  t.span_count,
+  t.error_count,
+  t.tool_count,
+  t.model_count,
+  t.input_tokens,
+  t.output_tokens,
+  t.cached_input_tokens,
+  t.cached_write_tokens,
+  t.cost_usd,
+  t.status_code,
+  t.updated_at
+FROM observer_trace_sessions ots
+JOIN observer_traces t ON t.trace_id = ots.trace_id
+WHERE ots.tenant_namespace = $1
+  AND ots.agent_name = $2
+  AND ots.session_id = $3
+  AND ots.started_at >= $4
+  AND ots.started_at <= $5
   AND (
     NOT $6::bool
-    OR started_at < $7
-    OR (
-      started_at = $7
-      AND trace_id < $8
-    )
-    OR (
-      started_at = $7
-      AND trace_id = $8
-      AND session_id < $9
-    )
+    OR (ots.started_at, ots.trace_id) < ($7::timestamptz, $8::bytea)
   )
-ORDER BY started_at DESC, trace_id DESC, session_id DESC
-LIMIT $10
+ORDER BY ots.started_at DESC, ots.trace_id DESC
+LIMIT $9
 `
 
 type GatewayListTraceSessionsParams struct {
-	TenantNamespace string      `json:"tenant_namespace"`
-	AgentName       string      `json:"agent_name"`
-	SessionID       pgtype.Text `json:"session_id"`
-	StartedAfter    time.Time   `json:"started_after"`
-	StartedBefore   time.Time   `json:"started_before"`
-	CursorSet       bool        `json:"cursor_set"`
-	CursorStartedAt time.Time   `json:"cursor_started_at"`
-	CursorTraceID   []byte      `json:"cursor_trace_id"`
-	CursorSessionID string      `json:"cursor_session_id"`
-	PageSize        int32       `json:"page_size"`
+	TenantNamespace string    `json:"tenant_namespace"`
+	AgentName       string    `json:"agent_name"`
+	SessionID       string    `json:"session_id"`
+	StartedAfter    time.Time `json:"started_after"`
+	StartedBefore   time.Time `json:"started_before"`
+	CursorSet       bool      `json:"cursor_set"`
+	CursorStartedAt time.Time `json:"cursor_started_at"`
+	CursorTraceID   []byte    `json:"cursor_trace_id"`
+	PageSize        int32     `json:"page_size"`
 }
 
 type GatewayListTraceSessionsRow struct {
@@ -7355,6 +7364,7 @@ type GatewayListTraceSessionsRow struct {
 	SessionID         string    `json:"session_id"`
 	AgentName         string    `json:"agent_name"`
 	RootSpanID        []byte    `json:"root_span_id"`
+	SessionStartedAt  time.Time `json:"session_started_at"`
 	StartedAt         time.Time `json:"started_at"`
 	EndedAt           time.Time `json:"ended_at"`
 	DurationNs        int64     `json:"duration_ns"`
@@ -7371,6 +7381,9 @@ type GatewayListTraceSessionsRow struct {
 	UpdatedAt         time.Time `json:"updated_at"`
 }
 
+// A conversation's trace includes its subagents, whose spans join the
+// parent's trace under their own session IDs. Pages follow the session's own
+// start, which is the trace's start unless the session is a subagent.
 func (q *Queries) GatewayListTraceSessions(ctx context.Context, arg GatewayListTraceSessionsParams) ([]GatewayListTraceSessionsRow, error) {
 	rows, err := q.db.Query(ctx, gatewayListTraceSessions,
 		arg.TenantNamespace,
@@ -7381,7 +7394,6 @@ func (q *Queries) GatewayListTraceSessions(ctx context.Context, arg GatewayListT
 		arg.CursorSet,
 		arg.CursorStartedAt,
 		arg.CursorTraceID,
-		arg.CursorSessionID,
 		arg.PageSize,
 	)
 	if err != nil {
@@ -7396,6 +7408,7 @@ func (q *Queries) GatewayListTraceSessions(ctx context.Context, arg GatewayListT
 			&i.SessionID,
 			&i.AgentName,
 			&i.RootSpanID,
+			&i.SessionStartedAt,
 			&i.StartedAt,
 			&i.EndedAt,
 			&i.DurationNs,

@@ -64,7 +64,7 @@ spec:
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
               definition:
-                description: Definition freezes the workflow graph for evaluation executions.
+                description: Definition freezes the workflow graph the run executes, captured at creation.
                 x-kubernetes-preserve-unknown-fields: true
               delivery:
                 description: Delivery keeps this run bound to its original conversation.

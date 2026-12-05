@@ -145,7 +145,7 @@ type WorkflowRunSpec struct {
 	// +optional
 	Model *WorkflowRunModel `json:"model,omitempty"`
 
-	// Definition freezes the workflow graph for evaluation executions.
+	// Definition freezes the workflow graph the run executes, captured at creation.
 	// +optional
 	Definition *apiextensionsv1.JSON `json:"definition,omitempty"`
 

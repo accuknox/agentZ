@@ -41,11 +41,21 @@ func ValidateTimeZone(name string) error {
 
 // ValidateInputs loads one workflow definition and validates runtime inputs.
 func ValidateInputs(ctx context.Context, c *gatewayapi.ClientWithResponses, tknPath, ns string, gk schema.GroupKind, name, agtName, wfName string, raw []byte, path *field.Path) error {
+	definition, err := Load(ctx, c, tknPath, ns, gk, name, agtName, wfName, path)
+	if err != nil {
+		return err
+	}
+	return ValidateWorkflowInputs(definition, gk, name, raw, path)
+}
+
+// Load reads one tenant's saved workflow definition through the gateway,
+// reporting failures as admission errors on path.
+func Load(ctx context.Context, c *gatewayapi.ClientWithResponses, tknPath, ns string, gk schema.GroupKind, name, agtName, wfName string, path *field.Path) (*gatewayapi.Workflow, error) {
 	if c == nil {
 		fields := field.ErrorList{
 			field.InternalError(path, fmt.Errorf("workflow validation client is not configured")),
 		}
-		return apierrors.NewInvalid(gk, name, fields)
+		return nil, apierrors.NewInvalid(gk, name, fields)
 	}
 
 	resp, err := c.GetWorkflowWithResponse(ctx, agtName, wfName, gwreq.RequestEditor(tknPath, ns))
@@ -53,7 +63,7 @@ func ValidateInputs(ctx context.Context, c *gatewayapi.ClientWithResponses, tknP
 		fields := field.ErrorList{
 			field.InternalError(path, fmt.Errorf("get workflow definition: %w", err)),
 		}
-		return apierrors.NewInvalid(gk, name, fields)
+		return nil, apierrors.NewInvalid(gk, name, fields)
 	}
 
 	if resp.JSON200 == nil {
@@ -72,10 +82,10 @@ func ValidateInputs(ctx context.Context, c *gatewayapi.ClientWithResponses, tknP
 		}
 
 		fields := field.ErrorList{field.Invalid(path, wfName, message)}
-		return apierrors.NewInvalid(gk, name, fields)
+		return nil, apierrors.NewInvalid(gk, name, fields)
 	}
 
-	return ValidateWorkflowInputs(resp.JSON200, gk, name, raw, path)
+	return resp.JSON200, nil
 }
 
 // ValidateWorkflowInputs checks inputs against the supplied definition so frozen

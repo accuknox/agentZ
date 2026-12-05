@@ -33,44 +33,33 @@ import (
 // Validator validates WorkflowRun resources.
 //
 // +kubebuilder:object:generate=false
-type Validator struct {
-	gatewayClient *gatewayapi.ClientWithResponses
-	tokenPath     string
-}
+type Validator struct{}
 
 var _ admission.Validator[*agentzv1alpha1.WorkflowRun] = &Validator{}
-
-// NewValidator builds a WorkflowRun validator.
-func NewValidator(gatewayClient *gatewayapi.ClientWithResponses, tokenPath string) *Validator {
-	return &Validator{gatewayClient: gatewayClient, tokenPath: tokenPath}
-}
 
 // +kubebuilder:webhook:path=/validate-agentz-accuknox-com-v1alpha1-workflowrun,mutating=false,failurePolicy=fail,sideEffects=None,groups=agentz.accuknox.com,resources=workflowruns,verbs=create;update,versions=v1alpha1,name=vworkflowrun-v1alpha1.kb.io,admissionReviewVersions=v1
 
 // ValidateCreate validates WorkflowRun creation.
-func (v *Validator) ValidateCreate(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (admission.Warnings, error) {
+func (v *Validator) ValidateCreate(_ context.Context, run *agentzv1alpha1.WorkflowRun) (admission.Warnings, error) {
 	if run.Spec.ScheduleRef != nil && run.Spec.ScheduleRef.Name == "" {
 		return nil, apierrors.NewInvalid(run.GroupVersionKind().GroupKind(), run.Name, field.ErrorList{
 			field.Invalid(field.NewPath("spec", "scheduleRef", "name"), run.Spec.ScheduleRef.Name, "must not be empty"),
 		})
 	}
-	if run.Spec.Definition != nil {
-		var definition gatewayapi.Workflow
-		err := json.Unmarshal(run.Spec.Definition.Raw, &definition)
-		if err != nil {
-			return nil, apierrors.NewInvalid(run.GroupVersionKind().GroupKind(), run.Name, field.ErrorList{
-				field.Invalid(field.NewPath("spec", "definition"), nil, "invalid frozen workflow: "+err.Error()),
-			})
-		}
-		return nil, workflow.ValidateWorkflowInputs(
-			&definition, run.GroupVersionKind().GroupKind(), run.Name,
-			run.Spec.Inputs.Raw, field.NewPath("spec", "inputs"),
-		)
+	if run.Spec.Definition == nil {
+		return nil, apierrors.NewInvalid(run.GroupVersionKind().GroupKind(), run.Name, field.ErrorList{
+			field.Required(field.NewPath("spec", "definition"), "frozen workflow is required"),
+		})
 	}
-	return nil, workflow.ValidateInputs(
-		ctx, v.gatewayClient, v.tokenPath, run.Namespace,
-		run.GroupVersionKind().GroupKind(), run.Name,
-		run.Spec.AgentName, run.Spec.WorkflowName,
+	var definition gatewayapi.Workflow
+	err := json.Unmarshal(run.Spec.Definition.Raw, &definition)
+	if err != nil {
+		return nil, apierrors.NewInvalid(run.GroupVersionKind().GroupKind(), run.Name, field.ErrorList{
+			field.Invalid(field.NewPath("spec", "definition"), nil, "invalid frozen workflow: "+err.Error()),
+		})
+	}
+	return nil, workflow.ValidateWorkflowInputs(
+		&definition, run.GroupVersionKind().GroupKind(), run.Name,
 		run.Spec.Inputs.Raw, field.NewPath("spec", "inputs"),
 	)
 }

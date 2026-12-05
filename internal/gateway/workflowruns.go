@@ -267,13 +267,8 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 		return
 	}
 
-	stages, err := workflow.SavedStages(r.Context(), s.db, ns, agentName)
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
 	resp, err := workflow.CreateDirectRun(
-		r.Context(), s.k8sClient, ns, agentName, workflowName, rawInputs, timeoutSeconds, apiKeyID, key, stages,
+		r.Context(), s.k8sClient, ns, agentName, workflowName, rawInputs, timeoutSeconds, apiKeyID, key,
 	)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("start workflow run", err))

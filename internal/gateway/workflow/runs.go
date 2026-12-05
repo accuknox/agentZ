@@ -411,7 +411,7 @@ func applyNodeStatusPatch(nodes []agentzv1alpha1.WorkflowRunNodeStatus, nodeName
 }
 
 // CreateScheduledRun creates one run from one workflow schedule.
-func CreateScheduledRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName, schName string, stages Stages) (gatewayapi.WorkflowRunSummary, error) {
+func CreateScheduledRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName, schName string) (gatewayapi.WorkflowRunSummary, error) {
 	schedule, err := getSchedule(ctx, k8sClient, ns, agtName, wfName, schName)
 	if err != nil {
 		return gatewayapi.WorkflowRunSummary{}, err
@@ -422,14 +422,14 @@ func CreateScheduledRun(ctx context.Context, k8sClient ctrlclient.Client, ns, ag
 		return gatewayapi.WorkflowRunSummary{}, err
 	}
 
-	return createRun(ctx, k8sClient, inputworkflow.ScheduledRun(schedule, name), stages)
+	return createRun(ctx, k8sClient, inputworkflow.ScheduledRun(schedule, name))
 }
 
 // CreateDirectRun creates one workflow run outside any schedule. apiKeyID
 // names the webhook key that started it. Empty means a person started it.
 // A non-empty key names the run, so retrying with the same key, inputs and
 // timeout returns the run the first attempt created.
-func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, inputs []byte, timeoutSeconds int32, apiKeyID, key string, stages Stages) (gatewayapi.WorkflowRunSummary, error) {
+func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, inputs []byte, timeoutSeconds int32, apiKeyID, key string) (gatewayapi.WorkflowRunSummary, error) {
 	agent := &agentzv1alpha1.Agent{}
 	agentKey := ctrlclient.ObjectKey{Name: agtName, Namespace: ns}
 	if err := k8sClient.Get(ctx, agentKey, agent); err != nil {
@@ -473,7 +473,7 @@ func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNa
 		run.Annotations = map[string]string{agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID: apiKeyID}
 	}
 
-	summary, err := createRun(ctx, k8sClient, run, stages)
+	summary, err := createRun(ctx, k8sClient, run)
 	if key == "" || !apierrors.IsAlreadyExists(err) {
 		return summary, err
 	}
@@ -484,7 +484,7 @@ func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNa
 	if existing.Spec.AgentName != agtName || existing.Spec.WorkflowName != wfName {
 		return gatewayapi.WorkflowRunSummary{}, err
 	}
-	return runSummaryFromCRD(existing, stages), nil
+	return runSummaryFromCRD(existing, nil), nil
 }
 
 // ListWebhookTriggers lists distinct webhook trigger rows for one agent.
@@ -693,14 +693,14 @@ func DeleteRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wf
 	}
 }
 
-func createRun(ctx context.Context, k8sClient ctrlclient.Client, run *agentzv1alpha1.WorkflowRun, stages Stages) (gatewayapi.WorkflowRunSummary, error) {
+func createRun(ctx context.Context, k8sClient ctrlclient.Client, run *agentzv1alpha1.WorkflowRun) (gatewayapi.WorkflowRunSummary, error) {
 	if err := k8sClient.Create(ctx, run); err != nil {
 		return gatewayapi.WorkflowRunSummary{}, err
 	}
 	if err := k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(run), run); err != nil {
 		return gatewayapi.WorkflowRunSummary{}, err
 	}
-	return runSummaryFromCRD(run, stages), nil
+	return runSummaryFromCRD(run, nil), nil
 }
 
 func runSummaryFromCRD(run *agentzv1alpha1.WorkflowRun, stages Stages) gatewayapi.WorkflowRunSummary {

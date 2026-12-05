@@ -171,10 +171,7 @@ export function useWhenAwake(agentName: string, workspaceId: string) {
     const status = () =>
       queryClient.getQueryData<Agent[]>(queryKey)?.find((agent) => agent.name === agentName)?.status
     if (status() === "READY") return
-    const toastId = toast(`Waking ${agentName}…`, {
-      icon: <Spinner aria-hidden="true" role="presentation" className="size-4" />,
-      duration: Infinity,
-    })
+    const toastId = toast.loading(`Waking ${agentName}…`)
     const failed = new Error(`${agentName} couldn't wake up. Try again.`)
     // A failure seen before this attempt moves on is the previous one.
     let moved = status() !== "DEGRADED"

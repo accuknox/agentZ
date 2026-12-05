@@ -4,29 +4,29 @@ import { LoadingButton } from "@/components/interior/loading-button"
 import Link from "next/link"
 import * as React from "react"
 import { toast } from "sonner"
-import { CheckCircle2, CircleAlert, CircleDashed, ListTree, XCircle } from "lucide-react"
-import {
-  getCoreRowModel,
-  type ColumnDef,
-  type SortingState,
-  useReactTable,
-} from "@tanstack/react-table"
+import { CircleAlert, ListTree } from "lucide-react"
+import { type ColumnDef, type SortingState, useTable } from "@tanstack/react-table"
 import {
   replaceWorkspaceInheritanceAction,
   type WorkspaceInheritanceFormState,
 } from "@/app/(scoped)/orgs/actions"
+import { AdministrationState } from "@/components/administration"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
-import { Badge } from "@/components/ui/badge"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { Checkbox } from "@/components/ui/checkbox"
+import { Status, statuses } from "@/components/status"
 import type {
   InheritedResourceType,
   InheritedResourceSortByQuery,
   InheritedResourceSortOrderQuery,
-  ResourceLifecycle,
   WorkspaceInheritedResource,
 } from "@/lib/gateway/client"
-import { DisabledReason, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { DisabledReason } from "@/components/ui/tooltip"
 import { useServerSorting } from "@/lib/use-token-pagination"
 
 const layout: Record<string, AdminColumnLayout> = {
@@ -37,33 +37,19 @@ const layout: Record<string, AdminColumnLayout> = {
   consumers: { minWidth: 256, contentMaxWidth: 384 },
 }
 
-const statusMeta = {
-  Accepted: { icon: CircleDashed, label: "Accepted", variant: "pending" },
-  Ready: { icon: CheckCircle2, label: "Ready", variant: "success" },
-  NotReady: { icon: CircleAlert, label: "Not ready", variant: "warning" },
-  Degraded: { icon: XCircle, label: "Degraded", variant: "destructive" },
-  Error: { icon: XCircle, label: "Error", variant: "destructive" },
-} satisfies Record<
-  ResourceLifecycle,
-  {
-    icon: React.ComponentType<React.ComponentProps<"svg">>
-    label: string
-    variant: React.ComponentProps<typeof Badge>["variant"]
-  }
->
-
 type InheritedResourceFormProps = {
   displayNames?: Record<string, string>
   icons: Record<string, React.ReactNode>
   label: string
   orgSlug: string
   resourceType: InheritedResourceType
-  resources: WorkspaceInheritedResource[]
+  resources?: WorkspaceInheritedResource[]
   sortBy: InheritedResourceSortByQuery
   sortOrder: InheritedResourceSortOrderQuery
   workspaceSlug: string
 }
 
+/** Without resources, the grid holds its loading layout. */
 export function InheritedResourceForm(props: InheritedResourceFormProps) {
   "use no memo"
   const {
@@ -72,7 +58,7 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
     label,
     orgSlug,
     resourceType,
-    resources,
+    resources = [],
     sortBy,
     sortOrder,
     workspaceSlug,
@@ -114,7 +100,7 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
     if (result.saved) toast.success("Inherited resources updated")
     return result
   }, {})
-  const columns = React.useMemo<ColumnDef<WorkspaceInheritedResource>[]>(
+  const columns = React.useMemo<ColumnDef<AdminTableFeatures, WorkspaceInheritedResource>[]>(
     () => [
       {
         id: "selected",
@@ -189,23 +175,9 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
         accessorKey: "status",
         enableSorting: true,
         header: "Readiness",
-        cell: ({ row }) => {
-          const meta = statusMeta[row.original.status]
-          const badge = (
-            <Badge variant={meta.variant}>
-              <meta.icon data-icon="inline-start" />
-              {meta.label}
-            </Badge>
-          )
-          const message = row.original.message?.trim()
-          if (!message) return badge
-          return (
-            <Tooltip>
-              <TooltipTrigger asChild>{badge}</TooltipTrigger>
-              <TooltipContent>{message}</TooltipContent>
-            </Tooltip>
-          )
-        },
+        cell: ({ row }) => (
+          <Status {...statuses.resource[row.original.status]} message={row.original.message} />
+        ),
       },
       {
         id: "consumers",
@@ -251,11 +223,10 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
     ],
     [displayNames, icons, orgSlug, pending, selected, workspaceSlug]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: resources,
     columns,
-    getCoreRowModel: getCoreRowModel(),
+    features: adminTableFeatures,
     manualSorting: true,
     onSortingChange,
     state: { sorting },
@@ -276,18 +247,25 @@ export function InheritedResourceForm(props: InheritedResourceFormProps) {
       <AdminDataGrid
         ariaLabel={`Inherited organization ${label}`}
         emptyState={
-          <p className="py-8 text-center text-muted-foreground">No inherited {label} found.</p>
+          <AdministrationState
+            description={`The organization has no ${label} this workspace can inherit.`}
+            kind="empty"
+            title={`No ${label}`}
+          />
         }
         layout={layout}
+        loading={!props.resources}
         rows={resources}
         table={table}
       />
-      <div className="flex justify-end px-4 pb-6 md:px-6">
-        <LoadingButton pending={pending} pendingLabel={"Saving..."} type="submit">
-          <ListTree data-icon="inline-start" />
-          {"Save inheritance"}
-        </LoadingButton>
-      </div>
+      {resources.length ? (
+        <div className="flex justify-end px-4 pb-6 md:px-6">
+          <LoadingButton pending={pending} pendingLabel="Saving..." type="submit">
+            <ListTree data-icon="inline-start" />
+            Save inheritance
+          </LoadingButton>
+        </div>
+      ) : null}
     </form>
   )
 }

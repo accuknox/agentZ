@@ -25,6 +25,22 @@ type AgentListerExpansion interface{}
 // AgentNamespaceLister.
 type AgentNamespaceListerExpansion interface{}
 
+// GuardrailConnectionListerExpansion allows custom methods to be added to
+// GuardrailConnectionLister.
+type GuardrailConnectionListerExpansion interface{}
+
+// GuardrailConnectionNamespaceListerExpansion allows custom methods to be added to
+// GuardrailConnectionNamespaceLister.
+type GuardrailConnectionNamespaceListerExpansion interface{}
+
+// GuardrailPolicyListerExpansion allows custom methods to be added to
+// GuardrailPolicyLister.
+type GuardrailPolicyListerExpansion interface{}
+
+// GuardrailPolicyNamespaceListerExpansion allows custom methods to be added to
+// GuardrailPolicyNamespaceLister.
+type GuardrailPolicyNamespaceListerExpansion interface{}
+
 // InferencePoolListerExpansion allows custom methods to be added to
 // InferencePoolLister.
 type InferencePoolListerExpansion interface{}

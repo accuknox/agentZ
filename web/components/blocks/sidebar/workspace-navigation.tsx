@@ -269,12 +269,8 @@ export function WorkspaceNavigation(props: WorkspaceNavigationProps) {
                     <>
                       <SidebarMenuItem data-tour="workflows">
                         <SidebarNavigationLink
-                          href={`${root}/workflows/graphs`}
-                          match={
-                            pathname.startsWith(`${root}/workflows/evaluations`)
-                              ? `${root}/workflows/evaluations`
-                              : undefined
-                          }
+                          href={`${root}/workflows`}
+                          exact={pathname.startsWith(`${root}/workflows/triggers`)}
                           label={resourceLabels.workflow.collection}
                         >
                           <Workflow aria-hidden="true" />

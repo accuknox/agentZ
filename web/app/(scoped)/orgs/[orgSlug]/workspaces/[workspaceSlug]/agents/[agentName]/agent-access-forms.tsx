@@ -14,7 +14,7 @@ import {
   UserRound,
   UsersRound,
 } from "lucide-react"
-import { type ColumnDef, getCoreRowModel, useReactTable } from "@tanstack/react-table"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
 import {
   deleteAgentShareFormAction,
   transferAgentOwnerFormAction,
@@ -25,8 +25,13 @@ import {
 } from "@/data/agent.actions"
 import type { AgentShareRow, AgentShareTarget } from "@/data/agent.queries"
 import type { AgentShareCapability } from "@/lib/gateway/client"
-import { AccessSourceChip } from "@/components/administration"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import { AccessSourceChip, AdministrationState } from "@/components/administration"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { TokenTablePagination } from "@/components/table-pagination"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Avatar, AvatarFallback, AvatarImage, UserIdentity } from "@/components/ui/avatar"
@@ -61,13 +66,13 @@ import {
 } from "@/components/ui/select"
 import { DisabledReason } from "@/components/ui/tooltip"
 
-const shareLayout: Record<string, AdminColumnLayout> = {
+const shareLayout = {
   target_label: { minWidth: 224, contentMaxWidth: 320 },
-  source: { minWidth: 144, width: 144 },
-  capabilities: { minWidth: 224, contentMaxWidth: 352 },
-  created_by_label: { minWidth: 224, contentMaxWidth: 288 },
+  source: { minWidth: 144, width: 144, hiddenBelow: "@2xl" },
+  capabilities: { minWidth: 224, contentMaxWidth: 352, hiddenBelow: "@lg" },
+  created_by_label: { minWidth: 224, contentMaxWidth: 288, hiddenBelow: "@4xl" },
   actions: { minWidth: 64, width: 64, align: "end" },
-}
+} satisfies Record<string, AdminColumnLayout>
 
 const capabilityLabels = {
   use_shared: "Use shared Agent",
@@ -144,9 +149,9 @@ export function AgentOwnerForm({
           </FieldGroup>
           <div className="flex justify-end">
             {pending || owner ? (
-              <LoadingButton pending={pending} pendingLabel={"Transferring..."} type="submit">
+              <LoadingButton pending={pending} pendingLabel="Transferring..." type="submit">
                 <RefreshCw />
-                {"Transfer owner"}
+                Transfer owner
               </LoadingButton>
             ) : (
               <DisabledReason reason="Choose a different eligible user to transfer ownership.">
@@ -394,9 +399,14 @@ function AgentShareDialogForm({
               </Button>
             </DisabledReason>
           ) : (
-            <LoadingButton pending={pending} data-dialog-submit type="submit">
+            <LoadingButton
+              pending={pending}
+              pendingLabel="Saving..."
+              data-dialog-submit
+              type="submit"
+            >
               <Share2 data-icon="inline-start" />
-              {pending ? "Saving..." : editing ? "Save changes" : "Save share"}
+              {editing ? "Save changes" : "Save share"}
             </LoadingButton>
           )}
         </DialogFooter>
@@ -422,7 +432,7 @@ export function AgentSharesTable({
 }) {
   "use no memo"
 
-  const columns = useMemo<ColumnDef<AgentShareRow>[]>(
+  const columns = useMemo<ColumnDef<AdminTableFeatures, AgentShareRow>[]>(
     () => [
       {
         accessorKey: "target_label",
@@ -504,23 +514,50 @@ export function AgentSharesTable({
     ],
     [actionScope, agentName, teams, users]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     columns,
     data: shares,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
   })
 
   return (
     <AdminDataGrid
       ariaLabel={`${agentName} shares`}
-      emptyState={<p className="py-8 text-center text-muted-foreground">No shares found.</p>}
+      emptyState={<AdministrationState kind="empty" title="No shares found" />}
       layout={shareLayout}
       pagination={
         <TokenTablePagination hasNextPage={Boolean(nextPageToken)} nextPageToken={nextPageToken} />
       }
       rows={shares}
+      table={table}
+    />
+  )
+}
+
+const shareSkeletonColumns: ColumnDef<AdminTableFeatures, AgentShareRow>[] = [
+  { id: "target_label", header: "Target" },
+  { id: "source", header: "Source" },
+  { id: "capabilities", header: "Capabilities" },
+  { id: "created_by_label", header: "Created by" },
+  { id: "actions", header: "Actions" },
+]
+
+export function AgentSharesTableSkeleton() {
+  "use no memo"
+
+  const table = useTable({
+    columns: shareSkeletonColumns,
+    data: [],
+    features: adminTableFeatures,
+  })
+  return (
+    <AdminDataGrid
+      ariaLabel="Agent shares"
+      emptyState={null}
+      layout={shareLayout}
+      loading
+      loadingRows={3}
+      rows={[]}
       table={table}
     />
   )

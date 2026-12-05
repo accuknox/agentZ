@@ -32,8 +32,10 @@ import {
 } from "@/components/ui/select"
 import {
   Sheet,
+  SheetBody,
   SheetContent,
   SheetDescription,
+  SheetFooter,
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
@@ -149,7 +151,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
         if (!open && !pending) onClose()
       }}
     >
-      <SheetContent size="half" className="h-full overflow-y-auto">
+      <SheetContent size="half">
         <SheetHeader>
           <SheetTitle className="flex items-center gap-2">
             <GuardrailProviderIcon provider={provider} />
@@ -165,7 +167,7 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
           ) : null}
         </SheetHeader>
         <form
-          className="flex flex-1 flex-col gap-5 px-4 pb-2"
+          className="flex min-h-0 flex-1 flex-col"
           onSubmit={(event) => {
             event.preventDefault()
             const formData = new FormData(event.currentTarget)
@@ -229,311 +231,319 @@ export function ConnectionSheet(props: ConnectionSheetProps) {
             })
           }}
         >
-          <FieldGroup>
-            <Field>
-              <FieldLabel htmlFor={`${idPrefix}-guardrail-provider-display`} required={!readOnly}>
-                Name
-              </FieldLabel>
-              <Input
-                defaultValue={connection?.displayName}
-                disabled={readOnly || pending}
-                id={`${idPrefix}-guardrail-provider-display`}
-                maxLength={128}
-                name="displayName"
-                required
-                placeholder="Company guardrail service"
-              />
-            </Field>
-            <Field>
-              <FieldLabel htmlFor={`${idPrefix}-guardrail-provider-provider`} required={!readOnly}>
-                Service
-              </FieldLabel>
-              <Select
-                disabled={readOnly || pending || connection !== undefined}
-                value={provider}
-                onValueChange={(value) =>
-                  setProvider(zGuardrailConnectionInputWritable.shape.provider.parse(value))
-                }
-              >
-                <SelectTrigger id={`${idPrefix}-guardrail-provider-provider`} className="w-full">
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {zGuardrailConnectionInputWritable.shape.provider.options.map((value) => (
-                      <SelectItem key={value} value={value}>
-                        <GuardrailProviderIcon provider={value} />
-                        {guardrailProviderLabels[value]}
-                      </SelectItem>
-                    ))}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-              {!connection && providerDescriptions[provider] ? (
-                <FieldDescription>{providerDescriptions[provider]}</FieldDescription>
-              ) : null}
-            </Field>
-            {provider === "Webhook" ? (
+          <SheetBody>
+            <FieldGroup>
               <Field>
-                <FieldLabel
-                  htmlFor={`${idPrefix}-guardrail-provider-endpoint`}
-                  required={!readOnly}
-                >
-                  Webhook service URL
+                <FieldLabel htmlFor={`${idPrefix}-guardrail-provider-display`} required={!readOnly}>
+                  Name
                 </FieldLabel>
                 <Input
-                  defaultValue={connection?.endpoint}
+                  defaultValue={connection?.displayName}
                   disabled={readOnly || pending}
-                  id={`${idPrefix}-guardrail-provider-endpoint`}
-                  name="endpoint"
-                  placeholder="https://guardrails.example.com"
+                  id={`${idPrefix}-guardrail-provider-display`}
+                  maxLength={128}
+                  name="displayName"
                   required
-                  type="url"
+                  placeholder="Company guardrail service"
                 />
-                {!readOnly ? (
-                  <FieldDescription>
-                    Root URL without a path or query. Uses /request and /response.
-                  </FieldDescription>
-                ) : null}
               </Field>
-            ) : null}
-            {provider === "Bedrock" ? (
               <Field>
-                <FieldLabel htmlFor={`${idPrefix}-guardrail-provider-region`} required={!readOnly}>
-                  AWS region
+                <FieldLabel
+                  htmlFor={`${idPrefix}-guardrail-provider-provider`}
+                  required={!readOnly}
+                >
+                  Service
                 </FieldLabel>
-                <input name="region" type="hidden" value={region} />
-                <Popover open={regionOpen} onOpenChange={setRegionOpen}>
-                  <PopoverTrigger asChild>
-                    <Button
-                      aria-expanded={regionOpen}
-                      className="w-full justify-between font-normal"
-                      disabled={readOnly || pending}
-                      id={`${idPrefix}-guardrail-provider-region`}
-                      role="combobox"
-                      type="button"
-                      variant="outline"
-                    >
-                      <span className="truncate">
-                        {awsRegions.find(([value]) => value === region)?.[1] ?? region}
-                        <span className="ml-2 text-muted-foreground">{region}</span>
-                      </span>
-                      <ChevronsUpDown className="shrink-0 text-muted-foreground" />
-                    </Button>
-                  </PopoverTrigger>
-                  <PopoverContent align="start" className="w-(--radix-popover-trigger-width) p-0">
-                    <Command>
-                      <CommandInput placeholder="Search AWS regions..." />
-                      <CommandList>
-                        <CommandEmpty>No matching regions.</CommandEmpty>
-                        <CommandGroup>
-                          {awsRegions.map(([value, label]) => (
-                            <CommandItem
-                              data-checked={region === value}
-                              key={value}
-                              onSelect={() => {
-                                setRegion(value)
-                                setRegionOpen(false)
-                              }}
-                              value={`${label} ${value}`}
-                            >
-                              <span className="min-w-0 flex-1">
-                                <span className="block">{label}</span>
-                                <span className="text-xs text-muted-foreground">{value}</span>
-                              </span>
-                            </CommandItem>
-                          ))}
-                        </CommandGroup>
-                      </CommandList>
-                    </Command>
-                  </PopoverContent>
-                </Popover>
-                {!readOnly ? (
-                  <FieldDescription>
-                    We list the guardrails available in this region.
-                  </FieldDescription>
+                <Select
+                  disabled={readOnly || pending || connection !== undefined}
+                  value={provider}
+                  onValueChange={(value) =>
+                    setProvider(zGuardrailConnectionInputWritable.shape.provider.parse(value))
+                  }
+                >
+                  <SelectTrigger id={`${idPrefix}-guardrail-provider-provider`} className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectGroup>
+                      {zGuardrailConnectionInputWritable.shape.provider.options.map((value) => (
+                        <SelectItem key={value} value={value}>
+                          <GuardrailProviderIcon provider={value} />
+                          {guardrailProviderLabels[value]}
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                {!connection && providerDescriptions[provider] ? (
+                  <FieldDescription>{providerDescriptions[provider]}</FieldDescription>
                 ) : null}
               </Field>
-            ) : null}
-            <div className="flex flex-col gap-4" key={provider}>
-              {credentialStatus ? (
-                <p className="text-xs text-muted-foreground">{credentialStatus}</p>
+              {provider === "Webhook" ? (
+                <Field>
+                  <FieldLabel
+                    htmlFor={`${idPrefix}-guardrail-provider-endpoint`}
+                    required={!readOnly}
+                  >
+                    Webhook service URL
+                  </FieldLabel>
+                  <Input
+                    defaultValue={connection?.endpoint}
+                    disabled={readOnly || pending}
+                    id={`${idPrefix}-guardrail-provider-endpoint`}
+                    name="endpoint"
+                    placeholder="https://guardrails.example.com"
+                    required
+                    type="url"
+                  />
+                  {!readOnly ? (
+                    <FieldDescription>
+                      Root URL without a path or query. Uses /request and /response.
+                    </FieldDescription>
+                  ) : null}
+                </Field>
               ) : null}
-              {!readOnly ? (
-                <>
-                  {provider === "Bedrock" ? (
-                    <>
-                      <Field>
-                        <FieldLabel
-                          htmlFor={`${idPrefix}-guardrail-aws-key`}
-                          required={!connection?.credentialsConfigured}
-                        >
-                          AWS access key ID
-                        </FieldLabel>
-                        <Input
-                          autoComplete="off"
-                          disabled={pending}
-                          id={`${idPrefix}-guardrail-aws-key`}
-                          name="accessKeyId"
-                          type="password"
-                          required={!connection?.credentialsConfigured}
-                        />
-                      </Field>
-                      <Field>
-                        <FieldLabel
-                          htmlFor={`${idPrefix}-guardrail-aws-secret`}
-                          required={!connection?.credentialsConfigured}
-                        >
-                          AWS secret access key
-                        </FieldLabel>
-                        <Input
-                          autoComplete="new-password"
-                          disabled={pending}
-                          id={`${idPrefix}-guardrail-aws-secret`}
-                          name="secretAccessKey"
-                          type="password"
-                          required={!connection?.credentialsConfigured}
-                        />
-                      </Field>
-                      <Field>
-                        <FieldLabel htmlFor={`${idPrefix}-guardrail-aws-session`}>
-                          AWS session token
-                        </FieldLabel>
-                        <Input
-                          autoComplete="new-password"
-                          disabled={pending}
-                          id={`${idPrefix}-guardrail-aws-session`}
-                          name="sessionToken"
-                          type="password"
-                        />
-                        <FieldDescription>Optional for temporary credentials.</FieldDescription>
-                      </Field>
-                    </>
-                  ) : (
-                    <Field>
-                      <FieldLabel
-                        htmlFor={`${idPrefix}-guardrail-provider-secret`}
-                        required={credentialsRequired}
+              {provider === "Bedrock" ? (
+                <Field>
+                  <FieldLabel
+                    htmlFor={`${idPrefix}-guardrail-provider-region`}
+                    required={!readOnly}
+                  >
+                    AWS region
+                  </FieldLabel>
+                  <input name="region" type="hidden" value={region} />
+                  <Popover open={regionOpen} onOpenChange={setRegionOpen}>
+                    <PopoverTrigger asChild>
+                      <Button
+                        aria-expanded={regionOpen}
+                        className="w-full justify-between font-normal"
+                        disabled={readOnly || pending}
+                        id={`${idPrefix}-guardrail-provider-region`}
+                        role="combobox"
+                        type="button"
+                        variant="outline"
                       >
-                        {credentialLabels[provider]}
-                      </FieldLabel>
-                      {provider === "ModelArmor" ? (
-                        <Textarea
-                          autoComplete="off"
-                          className="min-h-40 font-mono"
-                          disabled={pending}
-                          id={`${idPrefix}-guardrail-provider-secret`}
-                          name="googleCredentialsJson"
-                          placeholder="Paste supported Google ADC credential JSON"
-                          required={!connection?.credentialsConfigured}
-                          spellCheck={false}
-                        />
-                      ) : (
-                        <Input
-                          autoComplete="new-password"
-                          disabled={pending}
-                          id={`${idPrefix}-guardrail-provider-secret`}
-                          name="apiKey"
-                          type="password"
-                          required={credentialsRequired}
-                        />
-                      )}
-                      {provider === "ModelArmor" ? (
-                        <FieldDescription>
-                          Use supported Google ADC credential JSON.
-                        </FieldDescription>
-                      ) : null}
-                    </Field>
-                  )}
-                </>
+                        <span className="truncate">
+                          {awsRegions.find(([value]) => value === region)?.[1] ?? region}
+                          <span className="ml-2 text-muted-foreground">{region}</span>
+                        </span>
+                        <ChevronsUpDown className="shrink-0 text-muted-foreground" />
+                      </Button>
+                    </PopoverTrigger>
+                    <PopoverContent align="start" className="w-(--radix-popover-trigger-width) p-0">
+                      <Command>
+                        <CommandInput placeholder="Search AWS regions..." />
+                        <CommandList>
+                          <CommandEmpty>No matching regions.</CommandEmpty>
+                          <CommandGroup>
+                            {awsRegions.map(([value, label]) => (
+                              <CommandItem
+                                data-checked={region === value}
+                                key={value}
+                                onSelect={() => {
+                                  setRegion(value)
+                                  setRegionOpen(false)
+                                }}
+                                value={`${label} ${value}`}
+                              >
+                                <span className="min-w-0 flex-1">
+                                  <span className="block">{label}</span>
+                                  <span className="text-xs text-muted-foreground">{value}</span>
+                                </span>
+                              </CommandItem>
+                            ))}
+                          </CommandGroup>
+                        </CommandList>
+                      </Command>
+                    </PopoverContent>
+                  </Popover>
+                  {!readOnly ? (
+                    <FieldDescription>
+                      We list the guardrails available in this region.
+                    </FieldDescription>
+                  ) : null}
+                </Field>
               ) : null}
-            </div>
-            {provider === "Webhook" && !readOnly ? (
-              <FieldDescription>
-                Implement the{" "}
-                <a
-                  className="underline underline-offset-4"
-                  href="https://agentgateway.dev/docs/standalone/latest/documentation/llm/prompt-guards/webhooks/"
-                  rel="noreferrer"
-                  target="_blank"
-                >
-                  AgentGateway webhook contract
-                </a>
-                .
-              </FieldDescription>
-            ) : null}
-            <Accordion
-              collapsible
-              type="single"
-              value={advanced ? "advanced" : ""}
-              onValueChange={(value) => setAdvanced(value === "advanced")}
-            >
-              <AccordionItem value="advanced">
-                <AccordionTrigger>Advanced</AccordionTrigger>
-                <AccordionContent forceMount hidden={!advanced}>
-                  <FieldGroup>
-                    {provider === "AccuKnox" ? (
+              <div className="flex flex-col gap-4" key={provider}>
+                {credentialStatus ? (
+                  <p className="text-xs text-muted-foreground">{credentialStatus}</p>
+                ) : null}
+                {!readOnly ? (
+                  <>
+                    {provider === "Bedrock" ? (
+                      <>
+                        <Field>
+                          <FieldLabel
+                            htmlFor={`${idPrefix}-guardrail-aws-key`}
+                            required={!connection?.credentialsConfigured}
+                          >
+                            AWS access key ID
+                          </FieldLabel>
+                          <Input
+                            autoComplete="off"
+                            disabled={pending}
+                            id={`${idPrefix}-guardrail-aws-key`}
+                            name="accessKeyId"
+                            type="password"
+                            required={!connection?.credentialsConfigured}
+                          />
+                        </Field>
+                        <Field>
+                          <FieldLabel
+                            htmlFor={`${idPrefix}-guardrail-aws-secret`}
+                            required={!connection?.credentialsConfigured}
+                          >
+                            AWS secret access key
+                          </FieldLabel>
+                          <Input
+                            autoComplete="new-password"
+                            disabled={pending}
+                            id={`${idPrefix}-guardrail-aws-secret`}
+                            name="secretAccessKey"
+                            type="password"
+                            required={!connection?.credentialsConfigured}
+                          />
+                        </Field>
+                        <Field>
+                          <FieldLabel htmlFor={`${idPrefix}-guardrail-aws-session`}>
+                            AWS session token
+                          </FieldLabel>
+                          <Input
+                            autoComplete="new-password"
+                            disabled={pending}
+                            id={`${idPrefix}-guardrail-aws-session`}
+                            name="sessionToken"
+                            type="password"
+                          />
+                          <FieldDescription>Optional for temporary credentials.</FieldDescription>
+                        </Field>
+                      </>
+                    ) : (
                       <Field>
-                        <FieldLabel htmlFor={`${idPrefix}-guardrail-provider-endpoint`}>
-                          Webhook service URL
+                        <FieldLabel
+                          htmlFor={`${idPrefix}-guardrail-provider-secret`}
+                          required={credentialsRequired}
+                        >
+                          {credentialLabels[provider]}
                         </FieldLabel>
-                        <Input
-                          defaultValue={
-                            connection?.endpoint !== accuknoxEndpoint ? connection?.endpoint : ""
-                          }
-                          disabled={readOnly || pending}
-                          id={`${idPrefix}-guardrail-provider-endpoint`}
-                          name="endpoint"
-                          onInvalid={() => setAdvanced(true)}
-                          placeholder={accuknoxEndpoint}
-                          type="url"
-                        />
-                        {!readOnly ? (
+                        {provider === "ModelArmor" ? (
+                          <Textarea
+                            autoComplete="off"
+                            className="min-h-40 font-mono"
+                            disabled={pending}
+                            id={`${idPrefix}-guardrail-provider-secret`}
+                            name="googleCredentialsJson"
+                            placeholder="Paste supported Google ADC credential JSON"
+                            required={!connection?.credentialsConfigured}
+                            spellCheck={false}
+                          />
+                        ) : (
+                          <Input
+                            autoComplete="new-password"
+                            disabled={pending}
+                            id={`${idPrefix}-guardrail-provider-secret`}
+                            name="apiKey"
+                            type="password"
+                            required={credentialsRequired}
+                          />
+                        )}
+                        {provider === "ModelArmor" ? (
                           <FieldDescription>
-                            Leave blank to use {accuknoxEndpoint}. Overrides must be a root URL
-                            without a path or query.
+                            Use supported Google ADC credential JSON.
                           </FieldDescription>
                         ) : null}
                       </Field>
-                    ) : null}
-                    <Field>
-                      <FieldLabel htmlFor={`${idPrefix}-guardrail-provider-description`}>
-                        Description
-                      </FieldLabel>
-                      <Textarea
-                        defaultValue={connection?.description}
-                        disabled={readOnly || pending}
-                        id={`${idPrefix}-guardrail-provider-description`}
-                        maxLength={2048}
-                        name="description"
-                      />
-                    </Field>
-                  </FieldGroup>
-                </AccordionContent>
-              </AccordionItem>
-            </Accordion>
-            {connection?.status.state === "Error" && connection.status.message ? (
-              <Alert variant="destructive">
-                <CircleAlert aria-hidden />
-                <AlertTitle>Provider error</AlertTitle>
-                <AlertDescription>{connection.status.message}</AlertDescription>
-              </Alert>
-            ) : null}
-            {error ? (
-              <Alert variant="destructive">
-                <CircleAlert aria-hidden />
-                <AlertTitle>Provider not saved</AlertTitle>
-                <AlertDescription>{error}</AlertDescription>
-              </Alert>
-            ) : null}
-          </FieldGroup>
+                    )}
+                  </>
+                ) : null}
+              </div>
+              {provider === "Webhook" && !readOnly ? (
+                <FieldDescription>
+                  Implement the{" "}
+                  <a
+                    className="underline underline-offset-4"
+                    href="https://agentgateway.dev/docs/standalone/latest/documentation/llm/prompt-guards/webhooks/"
+                    rel="noreferrer"
+                    target="_blank"
+                  >
+                    AgentGateway webhook contract
+                  </a>
+                  .
+                </FieldDescription>
+              ) : null}
+              <Accordion
+                collapsible
+                type="single"
+                value={advanced ? "advanced" : ""}
+                onValueChange={(value) => setAdvanced(value === "advanced")}
+              >
+                <AccordionItem value="advanced">
+                  <AccordionTrigger>Advanced</AccordionTrigger>
+                  <AccordionContent forceMount hidden={!advanced}>
+                    <FieldGroup>
+                      {provider === "AccuKnox" ? (
+                        <Field>
+                          <FieldLabel htmlFor={`${idPrefix}-guardrail-provider-endpoint`}>
+                            Webhook service URL
+                          </FieldLabel>
+                          <Input
+                            defaultValue={
+                              connection?.endpoint !== accuknoxEndpoint ? connection?.endpoint : ""
+                            }
+                            disabled={readOnly || pending}
+                            id={`${idPrefix}-guardrail-provider-endpoint`}
+                            name="endpoint"
+                            onInvalid={() => setAdvanced(true)}
+                            placeholder={accuknoxEndpoint}
+                            type="url"
+                          />
+                          {!readOnly ? (
+                            <FieldDescription>
+                              Leave blank to use {accuknoxEndpoint}. Overrides must be a root URL
+                              without a path or query.
+                            </FieldDescription>
+                          ) : null}
+                        </Field>
+                      ) : null}
+                      <Field>
+                        <FieldLabel htmlFor={`${idPrefix}-guardrail-provider-description`}>
+                          Description
+                        </FieldLabel>
+                        <Textarea
+                          defaultValue={connection?.description}
+                          disabled={readOnly || pending}
+                          id={`${idPrefix}-guardrail-provider-description`}
+                          maxLength={2048}
+                          name="description"
+                        />
+                      </Field>
+                    </FieldGroup>
+                  </AccordionContent>
+                </AccordionItem>
+              </Accordion>
+              {connection?.status.state === "Error" && connection.status.message ? (
+                <Alert variant="destructive">
+                  <CircleAlert aria-hidden />
+                  <AlertTitle>Provider error</AlertTitle>
+                  <AlertDescription>{connection.status.message}</AlertDescription>
+                </Alert>
+              ) : null}
+              {error ? (
+                <Alert variant="destructive">
+                  <CircleAlert aria-hidden />
+                  <AlertTitle>Provider not saved</AlertTitle>
+                  <AlertDescription>{error}</AlertDescription>
+                </Alert>
+              ) : null}
+            </FieldGroup>
+          </SheetBody>
           {!readOnly ? (
-            <div className="flex justify-end">
+            <SheetFooter>
               <LoadingButton pending={pending} pendingLabel="Saving..." type="submit">
                 <Save data-icon="inline-start" />
                 {connection ? "Save changes" : "Add provider"}
               </LoadingButton>
-            </div>
+            </SheetFooter>
           ) : null}
         </form>
       </SheetContent>

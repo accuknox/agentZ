@@ -19,6 +19,7 @@ package inferenceprovider
 
 import (
 	"context"
+	"strings"
 
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -49,18 +50,19 @@ func RegisterWithManager(mgr ctrl.Manager) error {
 		Complete()
 }
 
+// reserved forbids the names AgentZ gives its own Secrets and pools, because
+// a provider's credential Secret takes the provider's name.
+func reserved(name string) field.ErrorList {
+	if !strings.HasPrefix(name, "agentz-") {
+		return nil
+	}
+	return field.ErrorList{field.Forbidden(field.NewPath("metadata", "name"), "the agentz- prefix is reserved")}
+}
+
 // ValidateCreate validates provider creation.
 func (v *Validator) ValidateCreate(_ context.Context, provider *agentzv1alpha1.InferenceProvider) (admission.Warnings, error) {
 	fields := issuesToFields(inference.ValidateProvider(provider.Spec))
-	if provider.Name == agentzv1alpha1.InferencePoolProvider {
-		fields = append(
-			fields,
-			field.Forbidden(
-				field.NewPath("metadata").Child("name"),
-				"name is reserved for inference pools",
-			),
-		)
-	}
+	fields = append(fields, reserved(provider.Name)...)
 	if len(fields) == 0 {
 		return nil, nil
 	}
@@ -75,24 +77,10 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldProvider, newProvider
 	}
 	fields := issuesToFields(inference.ValidateProvider(newProvider.Spec))
 	if oldProvider.Spec.Kind != newProvider.Spec.Kind {
-		fields = append(
-			fields,
-			field.Invalid(
-				field.NewPath("spec").Child("kind"),
-				newProvider.Spec.Kind,
-				"field is immutable",
-			),
-		)
+		path := field.NewPath("spec", "kind")
+		fields = append(fields, field.Invalid(path, newProvider.Spec.Kind, "field is immutable"))
 	}
-	if newProvider.Name == agentzv1alpha1.InferencePoolProvider {
-		fields = append(
-			fields,
-			field.Forbidden(
-				field.NewPath("metadata").Child("name"),
-				"name is reserved for inference pools",
-			),
-		)
-	}
+	fields = append(fields, reserved(newProvider.Name)...)
 
 	modelIssues, err := inference.ValidateModelRemoval(ctx, v.client, oldProvider, newProvider)
 	if err != nil {
@@ -113,14 +101,7 @@ func (v *Validator) ValidateDelete(_ context.Context, _ *agentzv1alpha1.Inferenc
 func issuesToFields(issues []inference.Issue) field.ErrorList {
 	fields := make(field.ErrorList, 0, len(issues))
 	for _, issue := range issues {
-		fields = append(
-			fields,
-			field.Invalid(
-				field.NewPath("spec"),
-				"",
-				issue.Field+": "+issue.Message,
-			),
-		)
+		fields = append(fields, field.Invalid(field.NewPath("spec"), "", issue.Field+": "+issue.Message))
 	}
 	return fields
 }

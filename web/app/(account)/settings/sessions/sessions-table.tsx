@@ -5,8 +5,6 @@ import * as React from "react"
 import { toast } from "sonner"
 import Bowser from "bowser"
 import {
-  Android,
-  AppleDark,
   Arc,
   BraveBrowser,
   Chrome,
@@ -14,17 +12,15 @@ import {
   DuckDuckGo,
   Edge,
   Firefox,
-  Linux,
   Opera,
   Safari,
-  Ubuntu,
-  Windows,
 } from "@ridemountainpig/svgl-react"
 import type { ColumnDef, SortingState } from "@tanstack/react-table"
-import { getCoreRowModel, useReactTable } from "@tanstack/react-table"
+import { useTable } from "@tanstack/react-table"
 import { Globe, LogOut, Monitor, MoreHorizontal, CircleAlert } from "lucide-react"
-import { formatTimestampWithAge } from "@/lib/format"
+import { deleteSessionFormAction } from "@/data/session.actions"
 import type { DeleteSessionFormState } from "@/data/types"
+import { AdministrationState } from "@/components/administration"
 import { AlertDescription, Alert } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -43,68 +39,59 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { EmptyValue, RelativeDateTime } from "@/components/ui/table"
 import type { SVGProps } from "react"
-import type { Auth } from "@/lib/auth"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import type { schema } from "@/db"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+  whileHidden,
+} from "@/components/admin-data-grid"
 import { useServerSorting } from "@/lib/use-token-pagination"
+import { cn } from "@/lib/utils"
 
-type SessionRow = Awaited<ReturnType<Auth["api"]["listSessions"]>>[number]
-type IconComponent = React.ComponentType<SVGProps<SVGSVGElement>>
+type SessionRow = Pick<
+  typeof schema.sessions.$inferSelect,
+  "createdAt" | "token" | "updatedAt" | "userAgent"
+>
 type SessionSortBy = "created_at" | "updated_at"
 
-const layout: Record<string, AdminColumnLayout> = {
-  current: { minWidth: 112, width: 112 },
-  createdAt: { minWidth: 224, width: 224 },
-  updatedAt: { minWidth: 224, width: 224 },
-  os: { minWidth: 144, width: 144 },
-  browser: { minWidth: 144, width: 144 },
-  actions: { minWidth: 64, width: 64 },
-}
+export type SessionSorting = { sort_by: SessionSortBy; sort_order: "asc" | "desc" }
 
-const browserIcons: Record<string, IconComponent> = {
-  Arc: Arc,
+// Narrow tables fold Created under the device.
+const layout = {
+  device: { minWidth: 176 },
+  updatedAt: { minWidth: 112, width: 160 },
+  createdAt: { minWidth: 112, width: 160, hiddenBelow: "@lg", fold: true },
+  actions: { minWidth: 64, width: 64, align: "end" },
+} satisfies Record<string, AdminColumnLayout>
+
+const browserIcons: Record<string, React.ComponentType<SVGProps<SVGSVGElement>>> = {
+  Arc,
   "Brave Browser": BraveBrowser,
-  Chrome: Chrome,
-  Chromium: Chromium,
+  Chrome,
+  Chromium,
   "DuckDuckGo Browser": DuckDuckGo,
-  Edge: Edge,
-  Firefox: Firefox,
-  Opera: Opera,
-  Safari: Safari,
+  Edge,
+  Firefox,
+  Opera,
+  Safari,
 }
 
-const osIcons: Record<string, IconComponent> = {
-  Android: Android,
-  Linux: Linux,
-  MacOS: AppleDark,
-  Ubuntu: Ubuntu,
-  Windows: Windows,
-  iOS: AppleDark,
-}
-
+/** Lists the user's active sessions, or their loading rows while `sessions` is pending. */
 export function SessionsTable({
-  currentToken,
-  deleteSessionAction,
   sessions,
-  sortBy,
-  sortOrder,
+  sorting: { sort_by, sort_order },
 }: {
-  currentToken: string
-  deleteSessionAction: (
-    state: DeleteSessionFormState,
-    formData: FormData
-  ) => Promise<DeleteSessionFormState>
-  sessions: SessionRow[]
-  sortBy: SessionSortBy
-  sortOrder: "asc" | "desc"
+  sessions?: { currentToken: string; rows: SessionRow[] }
+  sorting: SessionSorting
 }) {
   "use no memo"
 
   const sorting: SortingState = [
-    {
-      id: sortBy === "created_at" ? "createdAt" : "updatedAt",
-      desc: sortOrder === "desc",
-    },
+    { id: sort_by === "created_at" ? "createdAt" : "updatedAt", desc: sort_order === "desc" },
   ]
   const { onSortingChange } = useServerSorting({
     fields: { createdAt: "created_at", updatedAt: "updated_at" } satisfies Record<
@@ -113,74 +100,54 @@ export function SessionsTable({
     >,
     sorting,
   })
+  const currentToken = sessions?.currentToken
+  const rows = sessions?.rows ?? []
 
-  const columns = React.useMemo<ColumnDef<SessionRow>[]>(
+  const columns = React.useMemo<ColumnDef<AdminTableFeatures, SessionRow>[]>(
     () => [
       {
-        id: "current",
-        accessorFn: (row) => Number(row.token === currentToken),
-        header: () => <span className="sr-only">Current session</span>,
-        cell: ({ row }) =>
-          row.original.token === currentToken ? (
-            <Badge variant="success">
-              <Monitor data-icon="inline-start" />
-              Current
-            </Badge>
-          ) : null,
-      },
-      {
-        id: "createdAt",
-        accessorFn: (row) => row.createdAt,
-        enableSorting: true,
-        header: "Created",
-        cell: ({ row }) => (
-          <span className="text-muted-foreground">
-            {formatTimestampWithAge(row.original.createdAt)}
-          </span>
-        ),
+        id: "device",
+        header: "Device",
+        cell: ({ row }) => <SessionDevice session={row.original} />,
       },
       {
         id: "updatedAt",
         accessorFn: (row) => row.updatedAt,
         enableSorting: true,
         header: "Last seen",
-        cell: ({ row }) => (
-          <span className="text-muted-foreground">
-            {formatTimestampWithAge(row.original.updatedAt)}
-          </span>
-        ),
+        cell: ({ row }) =>
+          row.original.token === currentToken ? (
+            <Badge variant="success">
+              <Monitor data-icon="inline-start" />
+              Current
+            </Badge>
+          ) : (
+            <RelativeDateTime value={row.original.updatedAt} />
+          ),
       },
       {
-        id: "os",
-        accessorFn: (row) => readUserAgent(row.userAgent).os,
-        header: "OS",
-        cell: ({ row }) => <SessionUserAgentValue kind="os" value={row.original.userAgent} />,
-      },
-      {
-        id: "browser",
-        accessorFn: (row) => readUserAgent(row.userAgent).browser,
-        header: "Browser",
-        cell: ({ row }) => <SessionUserAgentValue kind="browser" value={row.original.userAgent} />,
+        id: "createdAt",
+        accessorFn: (row) => row.createdAt,
+        enableSorting: true,
+        header: "Created",
+        cell: ({ row }) => <RelativeDateTime value={row.original.createdAt} />,
       },
       {
         id: "actions",
-        cell: ({ row }) => (
-          <DeleteSessionButton
-            currentToken={currentToken}
-            deleteSessionAction={deleteSessionAction}
-            session={row.original}
-          />
-        ),
+        header: () => <span className="sr-only">Actions</span>,
+        cell: ({ row }) =>
+          row.original.token === currentToken ? null : (
+            <RevokeSessionButton token={row.original.token} />
+          ),
       },
     ],
-    [currentToken, deleteSessionAction]
+    [currentToken]
   )
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
-    data: sessions,
+  const table = useTable({
+    data: rows,
     columns,
-    getCoreRowModel: getCoreRowModel(),
+    features: adminTableFeatures,
     manualSorting: true,
     onSortingChange,
     state: { sorting },
@@ -189,54 +156,43 @@ export function SessionsTable({
   return (
     <AdminDataGrid
       ariaLabel="Account sessions"
-      emptyState={<p className="py-8 text-center text-muted-foreground">No sessions found.</p>}
+      emptyState={<AdministrationState kind="empty" title="No active sessions" />}
       layout={layout}
-      rows={sessions}
+      loading={!sessions}
+      loadingRows={3}
+      rows={rows}
       table={table}
     />
   )
 }
 
-function SessionUserAgentValue({ kind, value }: { kind: "browser" | "os"; value?: string | null }) {
-  const parsed = readUserAgent(value)
-  const label = kind === "os" ? parsed.os : parsed.browser
-  if (!label) return <span className="text-muted-foreground">_</span>
-
-  const Icon = kind === "os" ? (osIcons[label] ?? Globe) : (browserIcons[label] ?? Globe)
+function SessionDevice({ session }: { session: SessionRow }) {
+  const { browser, os } = Bowser.parse(session.userAgent ?? "")
+  const label = [browser.name, os.name].filter(Boolean).join(" on ")
+  const Icon = (browser.name && browserIcons[browser.name]) || Globe
 
   return (
-    <div className="flex items-center gap-2">
+    <span className="flex min-w-0 items-center gap-3">
       <Icon aria-hidden="true" className="size-4 shrink-0" />
-      <span>{label}</span>
-    </div>
+      <span className="flex min-w-0 flex-col">
+        <span className="truncate font-medium" title={label || undefined}>
+          {label || <EmptyValue />}
+        </span>
+        <span
+          className={cn("truncate text-xs text-muted-foreground", whileHidden(layout.createdAt))}
+        >
+          Created <RelativeDateTime value={session.createdAt} />
+        </span>
+      </span>
+    </span>
   )
 }
 
-function readUserAgent(value?: string | null) {
-  const parsed = Bowser.parse(value ?? "")
-
-  return {
-    os: parsed.os.name?.trim() || null,
-    browser: parsed.browser.name?.trim() || null,
-  }
-}
-
-function DeleteSessionButton({
-  currentToken,
-  deleteSessionAction,
-  session,
-}: {
-  currentToken: string
-  deleteSessionAction: (
-    state: DeleteSessionFormState,
-    formData: FormData
-  ) => Promise<DeleteSessionFormState>
-  session: SessionRow
-}) {
+function RevokeSessionButton({ token }: { token: string }) {
   const [open, setOpen] = React.useState(false)
   const [state, action, pending] = React.useActionState(
     async (state: DeleteSessionFormState, formData: FormData) => {
-      const result = await deleteSessionAction(state, formData)
+      const result = await deleteSessionFormAction(state, formData)
       if (result.success) {
         toast.success("Session revoked")
         setOpen(false)
@@ -245,40 +201,28 @@ function DeleteSessionButton({
     },
     {}
   )
-  const isCurrent = session.token === currentToken
 
   return (
     <>
-      <div className="flex justify-end">
-        <DropdownMenu>
-          <DropdownMenuTrigger asChild>
-            <Button
-              variant="ghost"
-              size="icon"
-              className="size-8"
-              disabled={isCurrent}
-              title={isCurrent ? "The current session cannot be revoked." : "Open menu"}
-            >
-              <span className="sr-only">
-                {isCurrent ? "Current session cannot be revoked" : "Open menu"}
-              </span>
-              <MoreHorizontal />
-            </Button>
-          </DropdownMenuTrigger>
-          <DropdownMenuContent align="end">
-            <DropdownMenuItem
-              variant="destructive"
-              onSelect={(event) => {
-                event.preventDefault()
-                setOpen(true)
-              }}
-            >
-              <LogOut />
-              Revoke
-            </DropdownMenuItem>
-          </DropdownMenuContent>
-        </DropdownMenu>
-      </div>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button variant="ghost" size="icon" aria-label="Session actions">
+            <MoreHorizontal />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuItem
+            variant="destructive"
+            onSelect={(event) => {
+              event.preventDefault()
+              setOpen(true)
+            }}
+          >
+            <LogOut />
+            Revoke
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
       <Dialog open={open} onOpenChange={setOpen}>
         <DialogContent>
           <DialogHeader>
@@ -300,7 +244,7 @@ function DeleteSessionButton({
               </Button>
             </DialogClose>
             <form action={action}>
-              <input type="hidden" name="token" value={session.token} />
+              <input type="hidden" name="token" value={token} />
               <LoadingButton pending={pending} type="submit" variant="destructive">
                 <LogOut />
                 Revoke

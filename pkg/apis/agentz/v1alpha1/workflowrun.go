@@ -17,11 +17,19 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"time"
+
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+// WorkflowRunTokenWindow bounds how long after a run ends its
+// OrchestratorTokens can still be recorded. The run's session usually settles
+// within seconds of the run's outcome; the window outlasts a slow final model
+// turn and controller retries, and bounds the work for one that never settles.
+const WorkflowRunTokenWindow = 5 * time.Minute
 
 // WorkflowRunSessionFinalizer retains execution until its session handoff and cleanup are complete.
 const WorkflowRunSessionFinalizer = "agentz.accuknox.com/workflowrun-session"
@@ -39,11 +47,14 @@ const (
 	WorkflowRunPhaseSucceeded WorkflowRunPhase = "Succeeded"
 	// WorkflowRunPhaseFailed means the run completed unsuccessfully.
 	WorkflowRunPhaseFailed WorkflowRunPhase = "Failed"
+	// WorkflowRunPhaseCanceled means someone cancelled the run before it
+	// finished.
+	WorkflowRunPhaseCanceled WorkflowRunPhase = "Canceled"
 )
 
 const (
-	// WorkflowRunNodePhaseDisabled means the node has not started execution.
-	WorkflowRunNodePhaseDisabled WorkflowRunNodePhase = "Disabled"
+	// WorkflowRunNodePhaseSkipped means the agent did not take the node.
+	WorkflowRunNodePhaseSkipped WorkflowRunNodePhase = "Skipped"
 	// WorkflowRunNodePhaseRunning means the agent is executing the node.
 	WorkflowRunNodePhaseRunning WorkflowRunNodePhase = "Running"
 	// WorkflowRunNodePhaseUnacked means the agent advanced past the node
@@ -53,6 +64,8 @@ const (
 	WorkflowRunNodePhaseSucceeded WorkflowRunNodePhase = "Succeeded"
 	// WorkflowRunNodePhaseFailed means the node completed unsuccessfully.
 	WorkflowRunNodePhaseFailed WorkflowRunNodePhase = "Failed"
+	// WorkflowRunNodePhaseCanceled means the run was canceled while the node ran.
+	WorkflowRunNodePhaseCanceled WorkflowRunNodePhase = "Canceled"
 )
 
 const (
@@ -91,6 +104,9 @@ const WorkflowRunAnnotationTriggerFailure = "agentz.accuknox.com/trigger-failure
 // created one webhook-triggered run.
 const WorkflowRunAnnotationWebhookAPIKeyID = "agentz.accuknox.com/webhook-api-key-id"
 
+// WorkflowRunLabelEvaluation stores the ID of the evaluation that created one run.
+const WorkflowRunLabelEvaluation = "agentz.accuknox.com/evaluation"
+
 // WorkflowRunPhase identifies the lifecycle state of a WorkflowRun.
 type WorkflowRunPhase string
 
@@ -99,7 +115,8 @@ type WorkflowRunNodePhase string
 
 // Terminal returns true when the phase is terminal.
 func (p WorkflowRunPhase) Terminal() bool {
-	return p == WorkflowRunPhaseSucceeded || p == WorkflowRunPhaseFailed || p == WorkflowRunPhaseUnacked
+	return p == WorkflowRunPhaseSucceeded || p == WorkflowRunPhaseFailed ||
+		p == WorkflowRunPhaseCanceled || p == WorkflowRunPhaseUnacked
 }
 
 // Terminal returns true when the node phase is terminal.
@@ -136,7 +153,7 @@ type WorkflowRunSpec struct {
 	// +optional
 	Model *WorkflowRunModel `json:"model,omitempty"`
 
-	// Definition freezes the workflow graph for evaluation executions.
+	// Definition freezes the workflow graph the run executes, captured at creation.
 	// +optional
 	Definition *apiextensionsv1.JSON `json:"definition,omitempty"`
 
@@ -170,7 +187,7 @@ type WorkflowRunSpec struct {
 // WorkflowRunStatus defines the observed state of WorkflowRun.
 type WorkflowRunStatus struct {
 	// Phase is the lifecycle state tracked by controllers and the agent.
-	// +kubebuilder:validation:Enum=Pending;Running;Unacked;Succeeded;Failed
+	// +kubebuilder:validation:Enum=Pending;Running;Unacked;Succeeded;Failed;Canceled
 	// +optional
 	Phase WorkflowRunPhase `json:"phase,omitempty"`
 
@@ -184,9 +201,21 @@ type WorkflowRunStatus struct {
 	// +optional
 	ObservedGeneration int64 `json:"observedGeneration,omitempty"`
 
+	// Environment is the environment every step of the run uses. It is the one
+	// its Sandbox wanted when the run was created. The run starts once Image is set.
+	// +optional
+	Environment SandboxEnvironment `json:"environment,omitzero"`
+
 	// SessionID is the OpenCode session created for this run.
 	// +optional
 	SessionID string `json:"sessionID,omitempty"`
+
+	// OrchestratorTokens is what the session and the native sub-agent
+	// sessions it started used, recorded if they settle within five minutes
+	// of the run's end. Zero means no usage was reported or the session is
+	// gone.
+	// +optional
+	OrchestratorTokens *int64 `json:"orchestratorTokens,omitempty"`
 
 	// StartedAt is when the controller started execution.
 	// +optional
@@ -200,11 +229,70 @@ type WorkflowRunStatus struct {
 	// +optional
 	Message string `json:"message,omitempty"`
 
+	// CanceledBy is the ID of the user who canceled the run.
+	// +optional
+	CanceledBy string `json:"canceledBy,omitempty"`
+
 	// Nodes tracks execution status for each node in the workflow graph.
 	// +listType=map
 	// +listMapKey=name
 	// +optional
 	Nodes []WorkflowRunNodeStatus `json:"nodes,omitempty"`
+
+	// Deliveries records how each finished step's result reached the
+	// orchestrator, so each one reaches it exactly once.
+	// +listType=map
+	// +listMapKey=step
+	// +optional
+	Deliveries []StepDelivery `json:"deliveries,omitempty"`
+
+	// Resumes holds the OpenCode message ids, oldest first, of the messages that
+	// asked the agent to continue. Each was sent after the agent stopped without
+	// reporting the run's outcome. Resending under one cannot duplicate it.
+	// +listType=atomic
+	// +kubebuilder:validation:MaxItems=3
+	// +optional
+	Resumes []string `json:"resumes,omitempty"`
+
+	// QueuedSince is when every outstanding step last began waiting in the
+	// queue. The timeout excludes the time since then.
+	// +optional
+	QueuedSince *metav1.Time `json:"queuedSince,omitempty"`
+
+	// Queued is the earlier time every outstanding step spent waiting in the
+	// queue. The timeout excludes it.
+	// +optional
+	Queued metav1.Duration `json:"queued,omitzero"`
+}
+
+// StepDeliveryState is how a finished step's result reaches the orchestrator.
+type StepDeliveryState string
+
+const (
+	// StepDeliveryInline means wait_for_steps returned the result.
+	StepDeliveryInline StepDeliveryState = "Inline"
+	// StepDeliveryPending means the result is claimed for a notification
+	// OpenCode has not accepted yet.
+	StepDeliveryPending StepDeliveryState = "Pending"
+	// StepDeliveryNotified means OpenCode accepted the notification.
+	StepDeliveryNotified StepDeliveryState = "Notified"
+)
+
+// StepDelivery is one finished step's entry in the delivery ledger.
+type StepDelivery struct {
+	// Step is the step id.
+	// +kubebuilder:validation:MinLength=1
+	// +kubebuilder:validation:MaxLength=128
+	Step string `json:"step"`
+
+	// State is how the result reaches the orchestrator.
+	// +kubebuilder:validation:Enum=Inline;Pending;Notified
+	State StepDeliveryState `json:"state"`
+
+	// Message is the notification's OpenCode message id. Steps notified
+	// together share it, and resending under it cannot duplicate the message.
+	// +optional
+	Message string `json:"message,omitempty"`
 }
 
 // WorkflowRunNodeStatus defines the observed state of one WorkflowRun node.
@@ -216,7 +304,7 @@ type WorkflowRunNodeStatus struct {
 	Name string `json:"name"`
 
 	// Phase is the lifecycle state tracked by the executing agent.
-	// +kubebuilder:validation:Enum=Disabled;Running;Unacked;Succeeded;Failed
+	// +kubebuilder:validation:Enum=Skipped;Running;Unacked;Succeeded;Failed;Canceled
 	Phase WorkflowRunNodePhase `json:"phase"`
 
 	// Message contains current node context or failure details.
@@ -232,9 +320,86 @@ type WorkflowRunNodeStatus struct {
 	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
 }
 
+// OrchestratorTokensPending reports whether OrchestratorTokens can still be
+// recorded.
+func (s *WorkflowRunStatus) OrchestratorTokensPending(now time.Time) bool {
+	if s.OrchestratorTokens != nil {
+		return false
+	}
+	if s.CompletedAt == nil {
+		return true
+	}
+	return s.SessionID != "" && now.Before(s.CompletedAt.Add(WorkflowRunTokenWindow))
+}
+
 // SetCondition adds or updates a WorkflowRun condition.
 func (s *WorkflowRunStatus) SetCondition(cond metav1.Condition) {
 	apimeta.SetStatusCondition(&s.Conditions, cond)
+}
+
+// Fail ends an active run. Reason Canceled ends it as Canceled, reason Unacked
+// as Unacked, and any other reason as Failed. A started session stays marked for
+// abort until the controller confirms it, so the cancellation survives restarts.
+func (s *WorkflowRunStatus) Fail(generation int64, reason, message string, now metav1.Time) {
+	if s.Phase.Terminal() || s.CompletedAt != nil {
+		return
+	}
+	switch reason {
+	case WorkflowRunReasonCanceled:
+		s.Phase = WorkflowRunPhaseCanceled
+	case WorkflowRunReasonUnacked:
+		s.Phase = WorkflowRunPhaseUnacked
+	default:
+		s.Phase = WorkflowRunPhaseFailed
+	}
+	s.Message = message
+	s.Finish(generation, reason, message, &now)
+	if s.SessionID != "" {
+		s.SetCondition(metav1.Condition{
+			Type:               WorkflowRunConditionSessionAborted,
+			Status:             metav1.ConditionFalse,
+			ObservedGeneration: generation,
+			Reason:             reason,
+			Message:            "workflow session cancellation is pending",
+		})
+	}
+}
+
+// Finish records the terminal conditions and closes nodes left running. A
+// canceled or failed run cut them short. Any other end left them unreported.
+func (s *WorkflowRunStatus) Finish(generation int64, reason, message string, completedAt *metav1.Time) {
+	s.ObservedGeneration = generation
+	if s.CompletedAt == nil {
+		s.CompletedAt = completedAt
+	}
+	closed := WorkflowRunNodePhaseUnacked
+	switch s.Phase {
+	case WorkflowRunPhaseCanceled:
+		closed = WorkflowRunNodePhaseCanceled
+	case WorkflowRunPhaseFailed:
+		closed = WorkflowRunNodePhaseFailed
+	}
+	for i := range s.Nodes {
+		if s.Nodes[i].Phase != WorkflowRunNodePhaseRunning {
+			continue
+		}
+		s.Nodes[i].Phase = closed
+		s.Nodes[i].CompletedAt = completedAt
+	}
+	s.SetCondition(metav1.Condition{
+		Type:               WorkflowRunConditionReady,
+		Status:             metav1.ConditionTrue,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: generation,
+	})
+	s.SetCondition(metav1.Condition{
+		Type:               WorkflowRunConditionProgressing,
+		Status:             metav1.ConditionFalse,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: generation,
+	})
 }
 
 // +genclient

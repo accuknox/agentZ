@@ -19,6 +19,7 @@ package main
 import (
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -33,6 +34,7 @@ import (
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	agentgatewayclientset "github.com/agentgateway/agentgateway/controller/pkg/client/clientset/versioned"
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
 	cmclientset "github.com/cert-manager/cert-manager/pkg/client/clientset/versioned"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
@@ -53,6 +55,7 @@ import (
 	metricsserver "sigs.k8s.io/controller-runtime/pkg/metrics/server"
 	"sigs.k8s.io/controller-runtime/pkg/webhook"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
+	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
 	"github.com/accuknox/agentz/cmd/agentz/subcommands"
 	"github.com/accuknox/agentz/internal/controller/agent"
@@ -67,6 +70,7 @@ import (
 	workflowruncontroller "github.com/accuknox/agentz/internal/controller/workflowrun"
 	workflowschedulecontroller "github.com/accuknox/agentz/internal/controller/workflowschedule"
 	workspacecontroller "github.com/accuknox/agentz/internal/controller/workspace"
+	"github.com/accuknox/agentz/internal/environment"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
@@ -113,8 +117,6 @@ var (
 	agentgatewayTraceHost                         string
 	agentgatewayTracePort                         int
 	delegationTracePort                           int
-	nixStorePVC                                   string
-	agentInitImage                                string
 	openBaoAddr                                   string
 	managerOpenBaoAddr                            string
 	openBaoSecretMountPath                        string
@@ -135,10 +137,13 @@ var (
 	sinjectorCACertPath                           string
 	sinjectorCAKeyPath                            string
 	agentCABundlePath                             string
-	nixStoreSize                                  string
-	nixStoreAccessModes                           []string
-	nixStoreStorageClass                          string
 	nixCacheEndpoint                              string
+	environmentRepository                         string
+	environmentRegistryInsecure                   bool
+	environmentRegistryAuthSecret                 string
+	environmentRegistryPullSecret                 string
+	environmentBuilderImage                       string
+	environmentBuilderServiceAccount              string
 	skillsS3Endpoint                              string
 	skillsS3Region                                string
 	skillsS3Bucket                                string
@@ -165,6 +170,10 @@ var (
 	tenantDashboardQuotaResponseBytes             string
 	tenantDashboardQuotaPointsPerSeries           int32
 	tenantDashboardQuotaTimeout                   time.Duration
+	tenantStepQuotaCPU                            string
+	tenantStepQuotaMemory                         string
+	tenantStepQuotaSubAgentSessions               int32
+	tenantStepQuotaScriptPods                     int32
 	watchNamespace                                string
 	enableWebhooks                                bool
 	workflowRunOrphanRetention                    time.Duration
@@ -191,10 +200,7 @@ func newLogger(level, format string, withSource bool) *slog.Logger {
 		slogLvl = slog.LevelInfo
 	}
 
-	opts := &slog.HandlerOptions{
-		Level:     slogLvl,
-		AddSource: withSource,
-	}
+	opts := &slog.HandlerOptions{Level: slogLvl, AddSource: withSource}
 	if format == "json" {
 		return slog.New(slog.NewJSONHandler(os.Stderr, opts))
 	}
@@ -219,20 +225,16 @@ var cmd = &cli.Command{
 			Usage:       "Private native MCP aggregator namespace",
 		},
 		&cli.StringFlag{
-			Name:  "log-level",
-			Usage: "Set log level: debug, info, warn, error",
-			Value: "info",
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Name:   "log-level",
+			Usage:  "Set log level: debug, info, warn, error",
+			Value:  "info",
+			Config: cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
-			Name:  "log-format",
-			Usage: "Set log format: text, json",
-			Value: "text",
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Name:   "log-format",
+			Usage:  "Set log format: text, json",
+			Value:  "text",
+			Config: cli.StringConfig{TrimSpace: true},
 		},
 		&cli.BoolFlag{
 			Name:  "log-with-source",
@@ -241,6 +243,9 @@ var cmd = &cli.Command{
 		},
 	},
 	Commands: []*cli.Command{
+		subcommands.ArtifactPluginCmd,
+		subcommands.SubagentCmd,
+		subcommands.StepCmd,
 		subcommands.ExtAuthCmd,
 		subcommands.FilesystemCmd,
 		managerCmd,
@@ -286,15 +291,8 @@ var managerCmd = &cli.Command{
 			Value:       false,
 			Destination: &enableLeaderElection,
 		},
-		&cli.BoolFlag{
-			Name:        "metrics-secure",
-			Value:       true,
-			Destination: &secureMetrics,
-		},
-		&cli.StringFlag{
-			Name:        "webhook-cert-path",
-			Destination: &webhookCertPath,
-		},
+		&cli.BoolFlag{Name: "metrics-secure", Value: true, Destination: &secureMetrics},
+		&cli.StringFlag{Name: "webhook-cert-path", Destination: &webhookCertPath},
 		&cli.StringFlag{
 			Name:        "webhook-cert-name",
 			Value:       "tls.crt",
@@ -305,10 +303,7 @@ var managerCmd = &cli.Command{
 			Value:       "tls.key",
 			Destination: &webhookCertKey,
 		},
-		&cli.StringFlag{
-			Name:        "metrics-cert-path",
-			Destination: &metricsCertPath,
-		},
+		&cli.StringFlag{Name: "metrics-cert-path", Destination: &metricsCertPath},
 		&cli.StringFlag{
 			Name:        "metrics-cert-name",
 			Value:       "tls.crt",
@@ -319,14 +314,10 @@ var managerCmd = &cli.Command{
 			Value:       "tls.key",
 			Destination: &metricsCertKey,
 		},
-		&cli.BoolFlag{
-			Name:        "enable-http2",
-			Value:       false,
-			Destination: &enableHTTP2,
-		},
+		&cli.BoolFlag{Name: "enable-http2", Value: false, Destination: &enableHTTP2},
 		&cli.DurationFlag{
 			Name:        "workflowrun-orphan-retention",
-			Usage:       "Age limit for orphan terminal WorkflowRuns; 0 disables pruning",
+			Usage:       "Age limit for orphan terminal WorkflowRuns. 0 disables pruning",
 			Value:       workflowruncontroller.DefaultOrphanRetention,
 			Destination: &workflowRunOrphanRetention,
 		},
@@ -334,9 +325,7 @@ var managerCmd = &cli.Command{
 			Name:        "controller-image",
 			Usage:       "Container image for workflow schedule CronJob pods",
 			Destination: &controllerImage,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "browser-seccomp-profile",
@@ -352,56 +341,44 @@ var managerCmd = &cli.Command{
 		},
 		&cli.StringFlag{
 			Name:        "agent-image",
-			Usage:       "Default container image for Agent pods",
+			Usage:       "Platform base image for Agents that set no image",
 			Destination: &agentImage,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "gateway-url",
 			Usage:       "Gateway base URL exposed to Agent workflow tools",
 			Value:       "http://localhost:8090",
 			Destination: &gatewayURL,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "inference-max-buffer-size",
 			Usage:       "Inference gateway body buffer size as a Kubernetes quantity",
 			Value:       "32Mi",
 			Destination: &inferenceMaxBufferSize,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "agentgateway-trace-mode",
 			Usage:       "OTLP/gRPC backend mode used by agentgateway for MCP traces: service or static",
 			Value:       string(sandboxcontroller.TraceBackendModeService),
 			Destination: &agentgatewayTraceMode,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "agentgateway-trace-service-name",
 			Usage:       "Kubernetes Service name for the agentgateway MCP trace backend",
 			Value:       "observer",
 			Destination: &agentgatewayTraceServiceName,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "agentgateway-trace-service-namespace",
 			Usage:       "Kubernetes namespace for the agentgateway MCP trace Service backend",
 			Value:       "agentz-system",
 			Destination: &agentgatewayTraceServiceNamespace,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.IntFlag{
 			Name:        "agentgateway-trace-service-port",
@@ -413,9 +390,7 @@ var managerCmd = &cli.Command{
 			Name:        "agentgateway-trace-host",
 			Usage:       "Static host or IP for the agentgateway MCP trace backend",
 			Destination: &agentgatewayTraceHost,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.IntFlag{
 			Name:        "delegation-trace-port",
@@ -430,53 +405,56 @@ var managerCmd = &cli.Command{
 			Destination: &agentgatewayTracePort,
 		},
 		&cli.StringFlag{
-			Name:        "nix-store-pvc",
-			Usage:       "Name of each scope-local shared nix store PVC used by agent package jobs",
-			Destination: &nixStorePVC,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
-		},
-		&cli.StringFlag{
-			Name:        "nix-store-size",
-			Usage:       "Requested storage size for each scope-local nix store PVC",
-			Value:       "5Gi",
-			Destination: &nixStoreSize,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
-		},
-		&cli.StringSliceFlag{
-			Name:        "nix-store-access-mode",
-			Usage:       "Access mode for scope-local nix store PVCs; repeat for multiple values",
-			Value:       []string{"ReadWriteOnce"},
-			Destination: &nixStoreAccessModes,
-		},
-		&cli.StringFlag{
-			Name:        "nix-store-storage-class",
-			Usage:       "Optional storage class for scope-local nix store PVCs",
-			Destination: &nixStoreStorageClass,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
-		},
-		&cli.StringFlag{
 			Name:        "nix-cache-endpoint",
-			Usage:       "Nix binary cache endpoint used by agent package jobs",
+			Usage:       "Nix binary cache endpoint used by environment builds",
 			Value:       "https://cache.nixos.org",
 			Destination: &nixCacheEndpoint,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
+		},
+		&cli.StringFlag{
+			Name:        "environment-repository",
+			Usage:       "OCI repository receiving environment images",
+			Required:    true,
+			Destination: &environmentRepository,
+			Config:      cli.StringConfig{TrimSpace: true},
+		},
+		&cli.BoolFlag{
+			Name:        "environment-registry-insecure",
+			Usage:       "Reach the environment registry over plain HTTP",
+			Destination: &environmentRegistryInsecure,
+		},
+		&cli.StringFlag{
+			Name:        "environment-registry-auth-secret",
+			Usage:       "Docker-config Secret in the manager namespace that can push and delete environment images. If empty, the manager uses ECR workload identity",
+			Destination: &environmentRegistryAuthSecret,
+			Config:      cli.StringConfig{TrimSpace: true},
+		},
+		&cli.StringFlag{
+			Name:        "environment-registry-pull-secret",
+			Usage:       "Read-only docker-config Secret in the manager namespace. Workspace namespaces copy it to pull environment images. If empty, nodes pull with their own credentials",
+			Destination: &environmentRegistryPullSecret,
+			Config:      cli.StringConfig{TrimSpace: true},
+		},
+		&cli.StringFlag{
+			Name:        "environment-builder-image",
+			Usage:       "Container image that builds environment images",
+			Required:    true,
+			Destination: &environmentBuilderImage,
+			Config:      cli.StringConfig{TrimSpace: true},
+		},
+		&cli.StringFlag{
+			Name:        "environment-builder-service-account",
+			Usage:       "ServiceAccount in the manager namespace that runs environment builds",
+			Value:       "default",
+			Destination: &environmentBuilderServiceAccount,
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "skills-s3-endpoint",
 			Usage:       "S3-compatible endpoint for immutable skill storage",
 			Destination: &skillsS3Endpoint,
 			Sources:     cli.EnvVars("AGENTZ_SKILLS_S3_ENDPOINT"),
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "skills-s3-region",
@@ -484,107 +462,77 @@ var managerCmd = &cli.Command{
 			Value:       "us-east-1",
 			Destination: &skillsS3Region,
 			Sources:     cli.EnvVars("AGENTZ_SKILLS_S3_REGION"),
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "skills-s3-bucket",
 			Usage:       "S3 bucket for immutable skill storage",
 			Destination: &skillsS3Bucket,
 			Sources:     cli.EnvVars("AGENTZ_SKILLS_S3_BUCKET"),
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
-		},
-		&cli.StringFlag{
-			Name:        "agent-init-image",
-			Usage:       "Container image for nix agent init containers",
-			Destination: &agentInitImage,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "openbao-addr",
 			Usage:       "OpenBao server address",
 			Value:       "http://openbao.openbao.svc.cluster.local:8200",
 			Destination: &openBaoAddr,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "manager-openbao-addr",
 			Usage:       "Controller-manager OpenBao address for provisioning",
 			Hidden:      true,
 			Destination: &managerOpenBaoAddr,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "openbao-secret-mount-path",
 			Usage:       "OpenBao KV v2 secret engine mount path",
 			Value:       "kv",
 			Destination: &openBaoSecretMountPath,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "openbao-k8s-auth-mount-path",
 			Usage:       "OpenBao Kubernetes auth mount path",
 			Value:       "kubernetes",
 			Destination: &openBaoK8sAuthMountPath,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "sinjector-openbao-k8s-auth-token-path",
 			Usage:       "SIP Kubernetes service account token path",
 			Value:       "/var/run/secrets/kubernetes.io/serviceaccount/token",
 			Destination: &sinjectorOpenBaoK8sAuthTokenPath,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "manager-openbao-k8s-auth-role",
 			Usage:       "OpenBao Kubernetes auth role for controller-manager provisioning",
 			Value:       "manager",
 			Destination: &managerOpenBaoK8sAuthRole,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "manager-openbao-k8s-auth-token-path",
 			Usage:       "Kubernetes service account token path for manager OpenBao auth",
 			Value:       "/var/run/secrets/kubernetes.io/serviceaccount/token",
 			Destination: &managerOpenBaoK8sAuthTokenPath,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "manager-gateway-token-path",
 			Usage:       "Projected Kubernetes service account token path for gateway auth",
 			Value:       "/var/run/secrets/agentz/gateway/token",
 			Destination: &managerGatewayTokenPath,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "inference-secret-store-name",
 			Usage:       "ClusterSecretStore used for inference provider credentials",
 			Value:       "agentz-inference",
 			Destination: &inferenceSecretStoreName,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.DurationFlag{
 			Name:        "inference-secret-refresh-interval",
@@ -597,52 +545,40 @@ var managerCmd = &cli.Command{
 			Usage:       "Audience for projected Kubernetes service account tokens used for gateway auth",
 			Value:       "agentz-gateway",
 			Destination: &managerGatewayTokenAudience,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "manager-service-account-name",
 			Usage:       "Manager ServiceAccount name granted tenant gateway access",
 			Destination: &managerServiceAccountName,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "manager-service-account-namespace",
 			Usage:       "Manager ServiceAccount namespace granted tenant gateway access",
 			Destination: &managerServiceAccountNamespace,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "gateway-service-account-name",
 			Usage:       "Gateway ServiceAccount granted access in managed namespaces",
 			Value:       "gateway",
 			Destination: &gatewayServiceAccountName,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "gateway-service-account-namespace",
 			Usage:       "Namespace containing the Gateway ServiceAccount",
 			Value:       "agentz-system",
 			Destination: &gatewayServiceAccountNamespace,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "sinjector-ca-secret-name",
 			Usage:       "Tenant-scoped cert-manager Secret containing SIP CA cert/key/bundle",
 			Value:       "sinjector",
 			Destination: &sinjectorCASecretName,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
 			Name:        "sinjector-ca-secret-cert-key",
@@ -690,9 +626,7 @@ var managerCmd = &cli.Command{
 			Name:        "tenant-sinjector-clusterissuer-name",
 			Usage:       "Pre-created cert-manager ClusterIssuer used for tenant sinjector CA certificates",
 			Destination: &tenantSinjectorClusterIssuerName,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.Int32Flag{
 			Name:        "tenant-agent-quota-count",
@@ -827,12 +761,34 @@ var managerCmd = &cli.Command{
 			Destination: &tenantDashboardQuotaTimeout,
 		},
 		&cli.StringFlag{
+			Name:        "tenant-step-quota-cpu",
+			Usage:       "Default aggregate CPU of running workflow steps for new Tenants",
+			Value:       "2",
+			Destination: &tenantStepQuotaCPU,
+		},
+		&cli.StringFlag{
+			Name:        "tenant-step-quota-memory",
+			Usage:       "Default aggregate memory of running workflow steps for new Tenants",
+			Value:       "4Gi",
+			Destination: &tenantStepQuotaMemory,
+		},
+		&cli.Int32Flag{
+			Name:        "tenant-step-quota-subagent-sessions",
+			Usage:       "Default maximum running sub-agent steps for new Tenants",
+			Value:       2,
+			Destination: &tenantStepQuotaSubAgentSessions,
+		},
+		&cli.Int32Flag{
+			Name:        "tenant-step-quota-script-pods",
+			Usage:       "Default maximum running script steps for new Tenants",
+			Value:       4,
+			Destination: &tenantStepQuotaScriptPods,
+		},
+		&cli.StringFlag{
 			Name:        "watch-namespace",
 			Usage:       "Namespace(s) to watch and manage. Use commas for multiple.",
 			Destination: &watchNamespace,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Config:      cli.StringConfig{TrimSpace: true},
 		},
 		&cli.BoolFlag{
 			Name:        "enable-webhooks",
@@ -871,20 +827,13 @@ var managerCmd = &cli.Command{
 
 		// initial webhook TLS options
 		webhookTLSOpts := tlsOpts
-		webhookServerOptions := webhook.Options{
-			TLSOpts: webhookTLSOpts,
-		}
+		webhookServerOptions := webhook.Options{TLSOpts: webhookTLSOpts}
 
 		if len(webhookCertPath) > 0 {
-			setupLog.InfoContext(
-				ctx,
-				"initializing webhook certificate watcher using provided certificates",
-				"webhook-cert-path",
-				webhookCertPath,
-				"webhook-cert-name",
-				webhookCertName,
-				"webhook-cert-key",
-				webhookCertKey,
+			setupLog.InfoContext(ctx, "initializing webhook certificate watcher using provided certificates",
+				"webhook-cert-path", webhookCertPath,
+				"webhook-cert-name", webhookCertName,
+				"webhook-cert-key", webhookCertKey,
 			)
 			webhookServerOptions.CertDir = webhookCertPath
 			webhookServerOptions.CertName = webhookCertName
@@ -922,15 +871,10 @@ var managerCmd = &cli.Command{
 		// not recommended for production.
 		//
 		if len(metricsCertPath) > 0 {
-			setupLog.InfoContext(
-				ctx,
-				"initializing metrics certificate watcher using provided certificates",
-				"metrics-cert-path",
-				metricsCertPath,
-				"metrics-cert-name",
-				metricsCertName,
-				"metrics-cert-key",
-				metricsCertKey,
+			setupLog.InfoContext(ctx, "initializing metrics certificate watcher using provided certificates",
+				"metrics-cert-path", metricsCertPath,
+				"metrics-cert-name", metricsCertName,
+				"metrics-cert-key", metricsCertKey,
 			)
 			metricsServerOptions.CertDir = metricsCertPath
 			metricsServerOptions.CertName = metricsCertName
@@ -978,62 +922,44 @@ var managerCmd = &cli.Command{
 			setupLog.ErrorContext(ctx, "failed to start manager", "error", err)
 			os.Exit(1)
 		}
-		err = mcp.IndexSandboxMCPConnections(
-			context.Background(),
-			mgr.GetFieldIndexer(),
-		)
+		err = mcp.IndexSandboxMCPConnections(context.Background(), mgr.GetFieldIndexer())
 		if err != nil {
-			setupLog.ErrorContext(ctx, "failed to register shared field index", "error", err,
-				"index",
-				mcp.SandboxByMCPConnectionIndex,
+			setupLog.ErrorContext(ctx, "failed to register shared field index",
+				"error", err,
+				"index", mcp.SandboxByMCPConnectionIndex,
 			)
 			os.Exit(1)
 		}
-		err = sandboxutil.IndexAgentsBySandbox(
-			context.Background(),
-			mgr.GetFieldIndexer(),
-		)
+		err = sandboxutil.IndexAgentsBySandbox(context.Background(), mgr.GetFieldIndexer())
 		if err != nil {
-			setupLog.ErrorContext(ctx, "failed to register shared field index", "error", err,
-				"index",
-				sandboxutil.AgentBySandboxIndex,
+			setupLog.ErrorContext(ctx, "failed to register shared field index",
+				"error", err,
+				"index", sandboxutil.AgentBySandboxIndex,
 			)
 			os.Exit(1)
 		}
 		err = inference.IndexSandboxes(context.Background(), mgr.GetFieldIndexer())
 		if err != nil {
-			setupLog.ErrorContext(ctx,
-				"failed to register inference provider field indexes",
-				"error", err,
-			)
+			setupLog.ErrorContext(ctx, "failed to register inference provider field indexes", "error", err)
 			os.Exit(1)
 		}
 		err = inference.IndexPools(context.Background(), mgr.GetFieldIndexer())
 		if err != nil {
-			setupLog.ErrorContext(ctx,
-				"failed to register inference pool field indexes",
-				"error", err,
-			)
+			setupLog.ErrorContext(ctx, "failed to register inference pool field indexes", "error", err)
 			os.Exit(1)
 		}
-		err = workflowschedulecontroller.IndexWorkflowRunsBySchedule(
-			context.Background(),
-			mgr.GetFieldIndexer(),
-		)
+		err = workflowschedulecontroller.IndexWorkflowRunsBySchedule(context.Background(), mgr.GetFieldIndexer())
 		if err != nil {
-			setupLog.ErrorContext(ctx, "failed to register shared field index", "error", err,
-				"index",
-				workflowschedulecontroller.WorkflowRunByScheduleIndex,
+			setupLog.ErrorContext(ctx, "failed to register shared field index",
+				"error", err,
+				"index", workflowschedulecontroller.WorkflowRunByScheduleIndex,
 			)
 			os.Exit(1)
 		}
 
 		gwClient, err := gatewayapi.NewClientWithResponses(gatewayURL, gatewayapi.WithHTTPClient(&http.Client{}))
 		if err != nil {
-			setupLog.ErrorContext(ctx, "failed to create gateway client", "error", err,
-				"gatewayURL",
-				gatewayURL,
-			)
+			setupLog.ErrorContext(ctx, "failed to create gateway client", "error", err, "gatewayURL", gatewayURL)
 			os.Exit(1)
 		}
 		agClient, err := agentgatewayclientset.NewForConfig(restCfg)
@@ -1055,8 +981,8 @@ var managerCmd = &cli.Command{
 		if sinjectorCASecretName == "" {
 			return fmt.Errorf("sinjector ca secret name is required")
 		}
-		if nixStorePVC == "" {
-			return fmt.Errorf("nix store pvc is required")
+		if agentImage == "" {
+			return fmt.Errorf("agent image is required")
 		}
 		if tenantSinjectorClusterIssuerName == "" {
 			return fmt.Errorf("tenant sinjector clusterissuer name is required")
@@ -1098,19 +1024,11 @@ var managerCmd = &cli.Command{
 		if err := skillStoreConfig.Validate(); err != nil {
 			return err
 		}
-		nixCacheTarget, err := networkpolicy.URLTarget(nixCacheEndpoint)
-		if err != nil {
-			return fmt.Errorf("parse nix cache endpoint: %w", err)
-		}
 		skillsS3Target, err := networkpolicy.URLTarget(skillStoreConfig.Endpoint)
 		if err != nil {
 			return fmt.Errorf("parse skills s3 endpoint: %w", err)
 		}
 
-		nixPVCSize, err := resource.ParseQuantity(nixStoreSize)
-		if err != nil {
-			return fmt.Errorf("parse nix store size: %w", err)
-		}
 		quotaCPU, err := resource.ParseQuantity(tenantAgentQuotaCPU)
 		if err != nil {
 			return fmt.Errorf("parse Tenant Agent CPU quota: %w", err)
@@ -1143,6 +1061,23 @@ var managerCmd = &cli.Command{
 		if err != nil {
 			return fmt.Errorf("parse Tenant dashboard response bytes: %w", err)
 		}
+		stepQuotaCPU, err := resource.ParseQuantity(tenantStepQuotaCPU)
+		if err != nil {
+			return fmt.Errorf("parse Tenant step CPU quota: %w", err)
+		}
+		stepQuotaMemory, err := resource.ParseQuantity(tenantStepQuotaMemory)
+		if err != nil {
+			return fmt.Errorf("parse Tenant step memory quota: %w", err)
+		}
+		defStepQuota := agentzv1alpha1.StepQuota{
+			Resources:        agentzv1alpha1.ComputeResources{CPU: stepQuotaCPU, Memory: stepQuotaMemory},
+			SubAgentSessions: tenantStepQuotaSubAgentSessions,
+			ScriptPods:       tenantStepQuotaScriptPods,
+		}
+		negativePods := defStepQuota.SubAgentSessions < 0 || defStepQuota.ScriptPods < 0
+		if stepQuotaCPU.Sign() < 0 || stepQuotaMemory.Sign() < 0 || negativePods {
+			return errors.New("tenant step quotas must not be negative")
+		}
 		var defaultQoS corev1.PodQOSClass
 		switch tenantAgentDefaultQoS {
 		case "guaranteed":
@@ -1155,17 +1090,11 @@ var managerCmd = &cli.Command{
 			return fmt.Errorf("invalid Tenant Agent default QoS %q", tenantAgentDefaultQoS)
 		}
 		defQuota := agentzv1alpha1.AgentQuota{
-			Count: tenantAgentQuotaCount,
-			Resources: agentzv1alpha1.ComputeResources{
-				CPU:    quotaCPU,
-				Memory: quotaMemory,
-			},
+			Count:     tenantAgentQuotaCount,
+			Resources: agentzv1alpha1.ComputeResources{CPU: quotaCPU, Memory: quotaMemory},
 			Defaults: agentzv1alpha1.AgentDefaults{
-				Resources: agentzv1alpha1.ComputeResources{
-					CPU:    defaultCPU,
-					Memory: defaultMemory,
-				},
-				QoSClass: defaultQoS,
+				Resources: agentzv1alpha1.ComputeResources{CPU: defaultCPU, Memory: defaultMemory},
+				QoSClass:  defaultQoS,
 			},
 		}
 		defDashboardQuota := agentzv1alpha1.DashboardQuota{
@@ -1204,7 +1133,8 @@ var managerCmd = &cli.Command{
 		if defaults.CPU.Cmp(quota.CPU) > 0 || defaults.Memory.Cmp(quota.Memory) > 0 {
 			return fmt.Errorf("tenant Agent defaults must not exceed aggregate quota")
 		}
-		invalidCounts := defDashboardQuota.DashboardsPerAgent < 1 || defDashboardQuota.WidgetsPerDashboard < 1 ||
+		invalidCounts := defDashboardQuota.DashboardsPerAgent < 1 ||
+			defDashboardQuota.WidgetsPerDashboard < 1 ||
 			defDashboardQuota.Publish.RecordsPerRequest < 1 ||
 			defDashboardQuota.Publish.RequestsPerMinutePerAgent < 1 ||
 			defDashboardQuota.Publish.TemporalRecordsPerDay < 1 ||
@@ -1225,28 +1155,11 @@ var managerCmd = &cli.Command{
 		if invalidLimits {
 			return fmt.Errorf("tenant dashboard size and timeout quotas must be positive")
 		}
-		nixPVCAccessModes := make(
-			[]corev1.PersistentVolumeAccessMode,
-			0,
-			len(nixStoreAccessModes),
-		)
-		for _, value := range nixStoreAccessModes {
-			switch corev1.PersistentVolumeAccessMode(value) {
-			case corev1.ReadWriteOnce, corev1.ReadOnlyMany, corev1.ReadWriteMany, corev1.ReadWriteOncePod:
-				nixPVCAccessModes = append(nixPVCAccessModes, corev1.PersistentVolumeAccessMode(value))
-			default:
-				return fmt.Errorf("invalid nix store access mode %q", value)
-			}
-		}
-
 		runtimeConfig := agent.RuntimeConfig{
 			AgentDefaultImage:                agentImage,
 			BrowserImage:                     browserImage,
 			BrowserSeccompProfile:            browserSeccompProfile,
 			GatewayURL:                       gatewayURL,
-			SharedNixPVC:                     nixStorePVC,
-			NixCacheEndpoint:                 nixCacheEndpoint,
-			AgentInitImage:                   agentInitImage,
 			OpenBaoAddr:                      openBaoAddr,
 			OpenBaoSecretMountPath:           openBaoSecretMountPath,
 			OpenBaoK8sAuthMountPath:          openBaoK8sAuthMountPath,
@@ -1261,6 +1174,16 @@ var managerCmd = &cli.Command{
 			SinjectorCACertPath:              sinjectorCACertPath,
 			SinjectorCAKeyPath:               sinjectorCAKeyPath,
 			AgentCABundlePath:                agentCABundlePath,
+		}
+		var registryPullSecret client.ObjectKey
+		if environmentRegistryPullSecret != "" {
+			registryPullSecret = client.ObjectKey{
+				Namespace: managerServiceAccountNamespace,
+				Name:      environmentRegistryPullSecret,
+			}
+			runtimeConfig.ImagePullSecrets = []corev1.LocalObjectReference{
+				{Name: agentzv1alpha1.WorkspaceRegistryPullSecretName},
+			}
 		}
 
 		baoAddr := strings.TrimSpace(managerOpenBaoAddr)
@@ -1294,11 +1217,7 @@ var managerCmd = &cli.Command{
 			Bao:    agent.NewOpenBaoProvisioner(baoClient),
 		}
 		if err := reconciler.SetupWithManager(mgr); err != nil {
-			setupLog.ErrorContext(ctx,
-				"failed to create controller",
-				"error", err,
-				"controller", "Agent",
-			)
+			setupLog.ErrorContext(ctx, "failed to create controller", "error", err, "controller", "Agent")
 			os.Exit(1)
 		}
 
@@ -1327,11 +1246,7 @@ var managerCmd = &cli.Command{
 			},
 		}
 		if err := inferenceProviderReconciler.SetupWithManager(mgr); err != nil {
-			setupLog.ErrorContext(ctx,
-				"failed to create controller",
-				"error", err,
-				"controller", "InferenceProvider",
-			)
+			setupLog.ErrorContext(ctx, "failed to create controller", "error", err, "controller", "InferenceProvider")
 			os.Exit(1)
 		}
 
@@ -1340,143 +1255,90 @@ var managerCmd = &cli.Command{
 			Scheme: mgr.GetScheme(),
 		}
 		if err := inferencePoolReconciler.SetupWithManager(mgr); err != nil {
-			setupLog.ErrorContext(ctx,
-				"failed to create controller",
-				"error", err,
-				"controller", "InferencePool",
-			)
+			setupLog.ErrorContext(ctx, "failed to create controller", "error", err, "controller", "InferencePool")
 			os.Exit(1)
 		}
 
+		environments, err := environment.New(ctx, mgr.GetClient(), mgr.GetAPIReader(), environment.Config{
+			Namespace:             managerServiceAccountNamespace,
+			Repository:            environmentRepository,
+			Insecure:              environmentRegistryInsecure,
+			AuthSecret:            environmentRegistryAuthSecret,
+			BuilderImage:          environmentBuilderImage,
+			BuilderServiceAccount: environmentBuilderServiceAccount,
+			NixCacheEndpoint:      nixCacheEndpoint,
+			DefaultPackages:       sandboxcontroller.DefaultPackages,
+		})
+		if err != nil {
+			return err
+		}
+		if err := mgr.Add(environments); err != nil {
+			return err
+		}
 		sandboxReconciler := &sandboxcontroller.Reconciler{
-			Client:       mgr.GetClient(),
-			Scheme:       mgr.GetScheme(),
-			AgentGateway: agClient,
-			TraceBackend: appTraceBackend,
-			InferenceMaxBufferSize: &agentgatewayv1alpha1.ByteSize{
-				Value: &bufferSize,
-			},
-			GuardrailStoreName: inferenceSecretStoreName,
+			Client:                 mgr.GetClient(),
+			Scheme:                 mgr.GetScheme(),
+			AgentGateway:           agClient,
+			TraceBackend:           appTraceBackend,
+			InferenceMaxBufferSize: &agentgatewayv1alpha1.ByteSize{Value: &bufferSize},
+			GuardrailStoreName:     inferenceSecretStoreName,
+			Environments:           environments,
 		}
 		if err := sandboxReconciler.SetupWithManager(mgr); err != nil {
-			setupLog.ErrorContext(ctx,
-				"failed to create controller",
-				"error", err,
-				"controller", "Sandbox",
-			)
+			setupLog.ErrorContext(ctx, "failed to create controller", "error", err, "controller", "Sandbox")
 			os.Exit(1)
 		}
 
 		if enableWebhooks {
-			err = agentwebhook.RegisterWithManager(
-				mgr,
-				agentwebhook.WebhookConfig{
-					AgentDefaultImage: agentImage,
-				},
-			)
-			if err != nil {
-				setupLog.ErrorContext(ctx,
-					"failed to create webhook",
-					"error", err,
-					"webhook", "Agent",
-				)
+			if err := agentwebhook.RegisterWithManager(mgr); err != nil {
+				setupLog.ErrorContext(ctx, "failed to create webhook", "error", err, "webhook", "Agent")
 				os.Exit(1)
 			}
 			if err := sandboxwebhook.RegisterWithManager(mgr); err != nil {
-				setupLog.ErrorContext(ctx,
-					"failed to create webhook",
-					"error", err,
-					"webhook", "Sandbox",
-				)
+				setupLog.ErrorContext(ctx, "failed to create webhook", "error", err, "webhook", "Sandbox")
 				os.Exit(1)
 			}
 			if err := skillwebhook.RegisterWithManager(mgr); err != nil {
-				setupLog.ErrorContext(ctx,
-					"failed to create webhook",
-					"error", err,
-					"webhook", "Skill",
-				)
+				setupLog.ErrorContext(ctx, "failed to create webhook", "error", err, "webhook", "Skill")
 				os.Exit(1)
 			}
 			if err := inferenceproviderwebhook.RegisterWithManager(mgr); err != nil {
-				setupLog.ErrorContext(ctx,
-					"failed to create webhook",
-					"error", err,
-					"webhook", "InferenceProvider",
-				)
+				setupLog.ErrorContext(ctx, "failed to create webhook", "error", err, "webhook", "InferenceProvider")
 				os.Exit(1)
 			}
 			if err := inferencepoolwebhook.RegisterWithManager(mgr); err != nil {
-				setupLog.ErrorContext(ctx,
-					"failed to create webhook",
-					"error", err,
-					"webhook", "InferencePool",
-				)
+				setupLog.ErrorContext(ctx, "failed to create webhook", "error", err, "webhook", "InferencePool")
 				os.Exit(1)
 			}
-			err = workflowschedulewebhook.RegisterWithManager(
-				mgr,
-				gwClient,
-				managerGatewayTokenPath,
-			)
+			err = workflowschedulewebhook.RegisterWithManager(mgr, gwClient, managerGatewayTokenPath)
 			if err != nil {
-				setupLog.ErrorContext(ctx,
-					"failed to create webhook",
-					"error", err,
-					"webhook", "WorkflowSchedule",
-				)
+				setupLog.ErrorContext(ctx, "failed to create webhook", "error", err, "webhook", "WorkflowSchedule")
 				os.Exit(1)
 			}
-			err = workflowrunwebhook.RegisterWithManager(
-				mgr,
-				gwClient,
-				managerGatewayTokenPath,
-			)
+			err = workflowrunwebhook.RegisterWithManager(mgr, gwClient, managerGatewayTokenPath)
 			if err != nil {
-				setupLog.ErrorContext(ctx,
-					"failed to create webhook",
-					"error", err,
-					"webhook", "WorkflowRun",
-				)
+				setupLog.ErrorContext(ctx, "failed to create webhook", "error", err, "webhook", "WorkflowRun")
 				os.Exit(1)
 			}
 			if err := mcpconnwebhook.RegisterWithManager(mgr, mgr.GetClient()); err != nil {
-				setupLog.ErrorContext(ctx,
-					"failed to create webhook",
-					"error", err,
-					"webhook", "MCPConnection",
-				)
+				setupLog.ErrorContext(ctx, "failed to create webhook", "error", err, "webhook", "MCPConnection")
 				os.Exit(1)
 			}
-			err := tenantwebhook.RegisterWithManager(
-				mgr,
-				tenantwebhook.WebhookConfig{
-					AgentQuota:     defQuota,
-					DashboardQuota: defDashboardQuota,
-				},
-			)
+			err := tenantwebhook.RegisterWithManager(mgr, tenantwebhook.WebhookConfig{
+				AgentQuota:     defQuota,
+				DashboardQuota: defDashboardQuota,
+				StepQuota:      defStepQuota,
+			})
 			if err != nil {
-				setupLog.ErrorContext(ctx,
-					"failed to create webhook",
-					"error", err,
-					"webhook", "Tenant",
-				)
+				setupLog.ErrorContext(ctx, "failed to create webhook", "error", err, "webhook", "Tenant")
 				os.Exit(1)
 			}
 			if err := workspacewebhook.RegisterWithManager(mgr); err != nil {
-				setupLog.ErrorContext(ctx,
-					"failed to create webhook",
-					"error", err,
-					"webhook", "Workspace",
-				)
+				setupLog.ErrorContext(ctx, "failed to create webhook", "error", err, "webhook", "Workspace")
 				os.Exit(1)
 			}
 			if err := secretwebhook.RegisterWithManager(mgr); err != nil {
-				setupLog.ErrorContext(ctx,
-					"failed to create webhook",
-					"error", err,
-					"webhook", "Secret",
-				)
+				setupLog.ErrorContext(ctx, "failed to create webhook", "error", err, "webhook", "Secret")
 				os.Exit(1)
 			}
 		}
@@ -1487,11 +1349,7 @@ var managerCmd = &cli.Command{
 			ControllerImage: controllerImage,
 		}
 		if err := workflowScheduleReconciler.SetupWithManager(mgr); err != nil {
-			setupLog.ErrorContext(ctx,
-				"failed to create controller",
-				"error", err,
-				"controller", "WorkflowSchedule",
-			)
+			setupLog.ErrorContext(ctx, "failed to create controller", "error", err, "controller", "WorkflowSchedule")
 			os.Exit(1)
 		}
 
@@ -1506,16 +1364,22 @@ var managerCmd = &cli.Command{
 		}
 		workflowRunReconciler := &workflowruncontroller.Reconciler{
 			Client:          mgr.GetClient(),
+			APIReader:       mgr.GetAPIReader(),
 			GatewayClient:   runClient,
+			Environments:    environments,
 			OrphanRetention: workflowRunOrphanRetention,
 			TokenPath:       managerGatewayTokenPath,
 		}
 		if err := workflowRunReconciler.SetupWithManager(mgr); err != nil {
-			setupLog.ErrorContext(ctx,
-				"failed to create controller",
-				"error", err,
-				"controller", "WorkflowRun",
-			)
+			setupLog.ErrorContext(ctx, "failed to create controller", "error", err, "controller", "WorkflowRun")
+			os.Exit(1)
+		}
+		batchReconciler := &workflowruncontroller.BatchReconciler{
+			Client:    mgr.GetClient(),
+			APIReader: mgr.GetAPIReader(),
+		}
+		if err := batchReconciler.SetupWithManager(mgr); err != nil {
+			setupLog.ErrorContext(ctx, "failed to create controller", "error", err, "controller", "StepBatch")
 			os.Exit(1)
 		}
 
@@ -1527,11 +1391,7 @@ var managerCmd = &cli.Command{
 			OpenBaoSecretMountPath: openBaoSecretMountPath,
 		}
 		if err := mcpConnReconciler.SetupWithManager(mgr); err != nil {
-			setupLog.ErrorContext(ctx,
-				"failed to create controller",
-				"error", err,
-				"controller", "MCPConnection",
-			)
+			setupLog.ErrorContext(ctx, "failed to create controller", "error", err, "controller", "MCPConnection")
 			os.Exit(1)
 		}
 		extAuthRuntimeReconciler := &mcpconn.ExtAuthRuntimeReconciler{
@@ -1545,20 +1405,13 @@ var managerCmd = &cli.Command{
 			DelegationNamespace:     delegationNamespace,
 		}
 		if err := extAuthRuntimeReconciler.SetupWithManager(mgr); err != nil {
-			setupLog.ErrorContext(ctx,
-				"failed to create controller",
-				"error", err,
-				"controller", "ExtAuthRuntime",
-			)
+			setupLog.ErrorContext(ctx, "failed to create controller", "error", err, "controller", "ExtAuthRuntime")
 			os.Exit(1)
 		}
 
 		directClient, err := client.New(restCfg, client.Options{Scheme: mgr.GetScheme()})
 		if err != nil {
-			setupLog.ErrorContext(ctx,
-				"failed to create direct controller client",
-				"error", err,
-			)
+			setupLog.ErrorContext(ctx, "failed to create direct controller client", "error", err)
 			os.Exit(1)
 		}
 		tenantReconciler := &tenant.Reconciler{
@@ -1566,10 +1419,6 @@ var managerCmd = &cli.Command{
 			CertClient:                     cmClient,
 			Direct:                         directClient,
 			Scheme:                         mgr.GetScheme(),
-			NixStorePVCName:                nixStorePVC,
-			NixStorePVCSize:                nixPVCSize,
-			NixStorePVCAccessModes:         nixPVCAccessModes,
-			NixStorePVCStorageClass:        nixStoreStorageClass,
 			SinjectorCASecretName:          sinjectorCASecretName,
 			ClusterIssuerName:              tenantSinjectorClusterIssuerName,
 			ManagerServiceAccountName:      managerServiceAccountName,
@@ -1578,13 +1427,10 @@ var managerCmd = &cli.Command{
 			GatewayServiceAccountNamespace: gatewayServiceAccountNamespace,
 			DefaultAgentQuota:              defQuota,
 			DefaultDashboardQuota:          defDashboardQuota,
+			DefaultStepQuota:               defStepQuota,
 		}
 		if err := tenantReconciler.SetupWithManager(mgr); err != nil {
-			setupLog.ErrorContext(ctx,
-				"failed to create controller",
-				"error", err,
-				"controller", "Tenant",
-			)
+			setupLog.ErrorContext(ctx, "failed to create controller", "error", err, "controller", "Tenant")
 			os.Exit(1)
 		}
 
@@ -1599,19 +1445,11 @@ var managerCmd = &cli.Command{
 			ClusterIssuerName:              tenantSinjectorClusterIssuerName,
 			GatewayServiceAccountName:      gatewayServiceAccountName,
 			GatewayServiceAccountNamespace: gatewayServiceAccountNamespace,
-			NixStorePVCName:                nixStorePVC,
-			NixStorePVCSize:                nixPVCSize,
-			NixStorePVCAccessModes:         nixPVCAccessModes,
-			NixStorePVCStorageClass:        nixStoreStorageClass,
-			NixCacheTarget:                 nixCacheTarget,
 			SkillsS3Target:                 skillsS3Target,
+			RegistryPullSecret:             registryPullSecret,
 		}
 		if err := workspaceReconciler.SetupWithManager(mgr); err != nil {
-			setupLog.ErrorContext(ctx,
-				"failed to create controller",
-				"error", err,
-				"controller", "Workspace",
-			)
+			setupLog.ErrorContext(ctx, "failed to create controller", "error", err, "controller", "Workspace")
 			os.Exit(1)
 		}
 
@@ -1621,11 +1459,7 @@ var managerCmd = &cli.Command{
 			OpenBaoSecretMountPath: openBaoSecretMountPath,
 		}
 		if err := secretReconciler.SetupWithManager(mgr); err != nil {
-			setupLog.ErrorContext(ctx,
-				"failed to create controller",
-				"error", err,
-				"controller", "Secret",
-			)
+			setupLog.ErrorContext(ctx, "failed to create controller", "error", err, "controller", "Secret")
 			os.Exit(1)
 		}
 
@@ -1635,11 +1469,7 @@ var managerCmd = &cli.Command{
 			StoreConfig: skillStoreConfig,
 		}
 		if err := skillReconciler.SetupWithManager(mgr); err != nil {
-			setupLog.ErrorContext(ctx,
-				"failed to create controller",
-				"error", err,
-				"controller", "Skill",
-			)
+			setupLog.ErrorContext(ctx, "failed to create controller", "error", err, "controller", "Skill")
 			os.Exit(1)
 		}
 
@@ -1649,7 +1479,7 @@ var managerCmd = &cli.Command{
 			setupLog.ErrorContext(ctx, "failed to set up health check", "error", err)
 			os.Exit(1)
 		}
-		if err := mgr.AddReadyzCheck("readyz", healthz.Ping); err != nil {
+		if err := mgr.AddReadyzCheck("webhook", webhookServer.StartedChecker()); err != nil {
 			setupLog.ErrorContext(ctx, "failed to set up ready check", "error", err)
 			os.Exit(1)
 		}
@@ -1669,6 +1499,8 @@ func init() {
 	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
 	utilruntime.Must(cmapi.AddToScheme(scheme))
 	utilruntime.Must(ciliumv2.AddToScheme(scheme))
+	utilruntime.Must(kueue.AddToScheme(scheme))
+	utilruntime.Must(wfv1.AddToScheme(scheme))
 	utilruntime.Must(externalsecretsv1.AddToScheme(scheme))
 	utilruntime.Must(gwv1.Install(scheme))
 	utilruntime.Must(agentgatewayv1alpha1.Install(scheme))

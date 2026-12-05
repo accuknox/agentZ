@@ -1,17 +1,20 @@
-import { tool } from "@opencode-ai/plugin"
 import { createHash } from "node:crypto"
 import { open, realpath } from "node:fs/promises"
 import { dirname, join, relative, resolve, sep } from "node:path"
 import { TextDecoder } from "node:util"
+import type { Plugin } from "@opencode/plugin"
+import type { Info } from "@opencode/plugin/promise/tool"
+import { z } from "zod"
 
 import {
-  gatewayErrorOutput,
+  agentName,
+  gatewayError,
   publishDashboardData,
   zDashboardName,
   zDashboardWidgetName,
-  zError,
   zPublishDashboardDataRequest,
 } from "../lib/gateway"
+import { ask } from "../lib/permission"
 
 const maxFileBytes = 8 * 1024 * 1024
 const agentHome = process.env.AGENTZ_HOME ?? "/home/agentz"
@@ -20,11 +23,11 @@ const records = zPublishDashboardDataRequest.shape.records.describe(
   "Publish 1-100 small records inline when they are already in context."
 )
 
-const recordInput = tool.schema.union([
+const recordInput = z.union([
   records,
-  tool.schema
+  z
     .object({
-      json_file: tool.schema
+      json_file: z
         .string()
         .min(1)
         .describe(
@@ -37,7 +40,7 @@ const recordInput = tool.schema.union([
     ),
 ])
 
-const input = tool.schema
+const input = z
   .object({
     dashboard_name: zDashboardName,
     widget_name: zDashboardWidgetName,
@@ -46,179 +49,144 @@ const input = tool.schema
   })
   .strict()
 
-export default tool({
-  description: `Publish one precomputed widget update. Get the dashboard first and copy the widget's current data_revision. Pass small datasets inline. For records already on disk or large enough to waste model context, pass records as {"json_file":"path"} without reading the file first. Each call still accepts 1-100 records and the configured request-byte limit. Every temporal record requires recorded_at. Latest records must omit it.`,
-  args: input.shape,
-  async execute(args, context) {
-    const agentName = process.env.AGENTZ_AGENT_NAME?.trim() ?? ""
-    if (!agentName) {
-      throw new Error(
-        "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before publishing dashboard data."
-      )
-    }
-    context.metadata({
-      title: `Publish ${args.widget_name}`,
-      metadata: {
-        agent_name: agentName,
-        dashboard_name: args.dashboard_name,
-        widget_name: args.widget_name,
-      },
-    })
+export default (ctx: Plugin.Context) =>
+  ({
+    name: "publish_dashboard_data",
+    description: `Publish one precomputed widget update. Read the dashboard first and copy the widget's current data_revision. Pass a few records inline. Pass records already on disk, or too many to keep in context, as {"json_file":"path"} without reading the file first. Each call takes 1-100 records within the gateway's request-byte limit. Every record of a temporal widget needs recorded_at, and records of a latest widget must omit it.`,
+    input,
+    options: { codemode: false },
+    async execute(args, context) {
+      await context.progress({ title: `Publish ${args.widget_name}` })
 
-    let recordsToPublish = args.records
-    if (!Array.isArray(recordsToPublish)) {
-      let paths: [string, string, string, string]
-      try {
-        paths = await Promise.all([
-          realpath(agentHome),
-          realpath(resolve(context.directory, recordsToPublish.json_file)),
-          realpath(context.directory),
-          realpath(context.worktree),
-        ])
-      } catch {
-        context.abort.throwIfAborted()
-        throw new Error("records.json_file: file does not exist or is not accessible.")
-      }
+      const directory = ctx.location.directory
+      const worktree = ctx.location.project.directory
+      let recordsToPublish = args.records
+      if (!Array.isArray(recordsToPublish)) {
+        let paths: [string, string, string, string]
+        try {
+          paths = await Promise.all([
+            realpath(agentHome),
+            realpath(resolve(directory, recordsToPublish.json_file)),
+            realpath(directory),
+            realpath(worktree),
+          ])
+        } catch {
+          context.signal.throwIfAborted()
+          throw new Error("records.json_file: file does not exist or is not accessible.")
+        }
 
-      const [homePath, path, directoryPath, worktreePath] = paths
-      const withinHome = relative(homePath, path)
-      if (withinHome === "" || withinHome === ".." || withinHome.startsWith(`..${sep}`)) {
-        throw new Error("records.json_file: file must be below the agent home directory.")
-      }
+        const [homePath, path, directoryPath, worktreePath] = paths
+        const withinHome = relative(homePath, path)
+        if (withinHome === "" || withinHome === ".." || withinHome.startsWith(`..${sep}`)) {
+          throw new Error("records.json_file: file must be below the agent home directory.")
+        }
 
-      const fromDirectory = relative(directoryPath, path)
-      const fromWorktree = relative(worktreePath, path)
-      const outsideDirectory = fromDirectory === ".." || fromDirectory.startsWith(`..${sep}`)
-      const outsideWorktree =
-        worktreePath === "/" || fromWorktree === ".." || fromWorktree.startsWith(`..${sep}`)
-      if (outsideDirectory && outsideWorktree) {
-        const parentDir = dirname(path)
-        const pattern = join(parentDir, "*").replaceAll("\\", "/")
-        await context.ask({
-          permission: "external_directory",
-          patterns: [pattern],
-          always: [pattern],
-          metadata: { filepath: path, parentDir },
+        const fromDirectory = relative(directoryPath, path)
+        const fromWorktree = relative(worktreePath, path)
+        const outsideDirectory = fromDirectory === ".." || fromDirectory.startsWith(`..${sep}`)
+        const outsideWorktree =
+          worktreePath === "/" || fromWorktree === ".." || fromWorktree.startsWith(`..${sep}`)
+        if (outsideDirectory && outsideWorktree) {
+          const parentDir = dirname(path)
+          const pattern = join(parentDir, "*").replaceAll("\\", "/")
+          await ask(ctx, context, {
+            action: "external_directory",
+            resources: [pattern],
+            save: [pattern],
+            metadata: { filepath: path, parentDir },
+          })
+        }
+
+        await ask(ctx, context, {
+          action: "read",
+          resources: [relative(worktree, path)],
+          save: ["*"],
         })
-      }
 
-      await context.ask({
-        permission: "read",
-        patterns: [relative(context.worktree, path)],
-        always: ["*"],
-        metadata: {},
-      })
-
-      const file = await open(path, "r").catch(() => {
-        context.abort.throwIfAborted()
-        throw new Error("records.json_file: file could not be read.")
-      })
-      let bytes: Buffer
-      try {
-        const info = await file.stat().catch(() => {
-          context.abort.throwIfAborted()
+        const file = await open(path, "r").catch(() => {
+          context.signal.throwIfAborted()
           throw new Error("records.json_file: file could not be read.")
         })
-        if (!info.isFile()) {
-          throw new Error("records.json_file: path is not a regular file.")
+        let bytes: Buffer
+        try {
+          const info = await file.stat().catch(() => {
+            context.signal.throwIfAborted()
+            throw new Error("records.json_file: file could not be read.")
+          })
+          if (!info.isFile()) {
+            throw new Error("records.json_file: path is not a regular file.")
+          }
+          if (info.size > maxFileBytes) {
+            throw new Error("records.json_file: file exceeds 8 MiB.")
+          }
+          try {
+            bytes = await file.readFile({ signal: context.signal })
+          } catch {
+            context.signal.throwIfAborted()
+            throw new Error("records.json_file: file could not be read.")
+          }
+        } finally {
+          await file.close()
         }
-        if (info.size > maxFileBytes) {
+        if (bytes.byteLength > maxFileBytes) {
           throw new Error("records.json_file: file exceeds 8 MiB.")
         }
+
+        let contents: string
         try {
-          bytes = await file.readFile({ signal: context.abort })
+          contents = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
         } catch {
-          context.abort.throwIfAborted()
-          throw new Error("records.json_file: file could not be read.")
+          throw new Error("records.json_file: file is not valid UTF-8.")
         }
-      } finally {
-        await file.close()
-      }
-      if (bytes.byteLength > maxFileBytes) {
-        throw new Error("records.json_file: file exceeds 8 MiB.")
-      }
 
-      let contents: string
-      try {
-        contents = new TextDecoder("utf-8", { fatal: true }).decode(bytes)
-      } catch {
-        throw new Error("records.json_file: file is not valid UTF-8.")
-      }
+        let value: unknown
+        try {
+          value = JSON.parse(contents)
+        } catch {
+          throw new Error("records.json_file: file is not valid JSON.")
+        }
 
-      let value: unknown
-      try {
-        value = JSON.parse(contents)
-      } catch {
-        throw new Error("records.json_file: file is not valid JSON.")
-      }
-
-      const result = records.safeParse(value)
-      if (!result.success) {
-        throw new Error(
-          result.error.issues
-            .map((issue) => `${["records", ...issue.path].join(".")}: ${issue.message}`)
-            .join("\n")
-        )
-      }
-      recordsToPublish = result.data
-    }
-
-    const body = {
-      data_revision: args.data_revision,
-      records: recordsToPublish,
-    }
-    context.metadata({
-      title: `Publish ${args.widget_name}`,
-      metadata: {
-        agent_name: agentName,
-        dashboard_name: args.dashboard_name,
-        widget_name: args.widget_name,
-        record_count: recordsToPublish.length,
-      },
-    })
-    const result = await publishDashboardData({
-      path: {
-        agentName,
-        dashboardName: args.dashboard_name,
-        widgetName: args.widget_name,
-      },
-      headers: {
-        "Idempotency-Key": `${context.messageID}:${createHash("sha256")
-          .update(
-            JSON.stringify({
-              dashboard_name: args.dashboard_name,
-              widget_name: args.widget_name,
-              ...body,
-            })
+        const result = records.safeParse(value)
+        if (!result.success) {
+          throw new Error(
+            result.error.issues
+              .map((issue) => `${["records", ...issue.path].join(".")}: ${issue.message}`)
+              .join("\n")
           )
-          .digest("hex")}`,
-      },
-      body,
-      signal: context.abort,
-      throwOnError: false,
-    })
-    if (result.data) {
-      return `${result.data.replayed ? "Replayed" : "Accepted"} ${result.data.accepted_records} records for ${args.widget_name} at ${result.data.received_at}.`
-    }
-    const error = zError.safeParse(result.error)
-    if (!error.success) {
-      throw new Error(
-        `Publishing ${recordsToPublish.length} records to ${args.dashboard_name}/${args.widget_name} failed because the gateway returned an invalid error response.`
-      )
-    }
-    context.metadata({
-      title: `Publish ${args.widget_name} failed`,
-      metadata: {
-        agent_name: agentName,
-        dashboard_name: args.dashboard_name,
-        widget_name: args.widget_name,
-        record_count: recordsToPublish.length,
-        code: error.data.code,
-        errors: error.data.errors ?? [],
-      },
-    })
-    throw new Error(
-      `Publishing to ${args.dashboard_name}/${args.widget_name} failed.\n${gatewayErrorOutput(error.data)}`
-    )
-  },
-})
+        }
+        recordsToPublish = result.data
+      }
+
+      const body = {
+        data_revision: args.data_revision,
+        records: recordsToPublish,
+      }
+      const result = await publishDashboardData({
+        path: {
+          agentName: agentName(),
+          dashboardName: args.dashboard_name,
+          widgetName: args.widget_name,
+        },
+        headers: {
+          "Idempotency-Key": `${context.messageID}:${createHash("sha256")
+            .update(
+              JSON.stringify({
+                dashboard_name: args.dashboard_name,
+                widget_name: args.widget_name,
+                ...body,
+              })
+            )
+            .digest("hex")}`,
+        },
+        body,
+        signal: context.signal,
+        throwOnError: false,
+      })
+      if (result.data) {
+        return {
+          content: `${result.data.replayed ? "Replayed" : "Accepted"} ${result.data.accepted_records} records for ${args.widget_name} at ${result.data.received_at}.`,
+        }
+      }
+      throw gatewayError(`Publishing to ${args.dashboard_name}/${args.widget_name}`, result.error)
+    },
+  }) satisfies Info<typeof input>

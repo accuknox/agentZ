@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bufio"
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -20,6 +21,7 @@ import (
 
 	keyfunc "github.com/MicahParks/keyfunc/v3"
 	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	esv1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	"github.com/getkin/kin-openapi/openapi3"
@@ -36,19 +38,26 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/selection"
 	"k8s.io/client-go/kubernetes"
 	ctrlcache "sigs.k8s.io/controller-runtime/pkg/cache"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlconfig "sigs.k8s.io/controller-runtime/pkg/client/config"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
+	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
+	visibilityclient "sigs.k8s.io/kueue/client-go/clientset/versioned/typed/visibility/v1beta2"
 
+	"gocloud.dev/blob"
+	"gocloud.dev/blob/s3blob"
 	"golang.org/x/sync/semaphore"
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	dashboarddb "github.com/accuknox/agentz/internal/gateway/dashboard/db"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/gateway/steps"
 	"github.com/accuknox/agentz/internal/inference"
 	baoclient "github.com/accuknox/agentz/internal/openbao"
 	"github.com/accuknox/agentz/internal/skill"
@@ -103,7 +112,6 @@ type Config struct {
 	TargetOverride                 string
 	FilesystemTargetOverride       string
 	BrowserTargetOverride          string
-	AgentImage                     string
 	AgentTraceEndpoint             string
 	OpenBaoAddr                    string
 	OpenBaoSecretMountPath         string
@@ -113,6 +121,9 @@ type Config struct {
 	MCPProbeStaleAfter             time.Duration
 	AllowedWebOrigins              []string
 	SkillStore                     skill.Config
+	// FilesPublicEndpoint is where browsers reach the step file bucket,
+	// when that differs from SkillStore.Endpoint.
+	FilesPublicEndpoint string
 }
 
 // Service implements the agent gateway HTTP API.
@@ -136,11 +147,20 @@ type Service struct {
 	bao                 *baoapi.Client
 	baoKV               *baoapi.KVv2
 	k8sClient           ctrlclient.Client
+	queues              visibilityclient.VisibilityV1beta2Interface
 	usageReader         ctrlclient.Reader
-	k8s                 kubernetes.Interface
-	agentz              agentzclient.Interface
-	externalJWTKeyfunc  jwt.Keyfunc
-	skillStore          *skill.Client
+	// steps caches every WorkflowRun's step batches and their pods.
+	steps              ctrlclient.Reader
+	k8s                kubernetes.Interface
+	agentz             agentzclient.Interface
+	externalJWTKeyfunc jwt.Keyfunc
+	skillStore         *skill.Client
+	// files is the bucket holding WorkflowRun step files. Only the gateway
+	// holds its credential. Everyone else gets presigned URLs.
+	files *blob.Bucket
+	// downloads signs people's downloads of step files for the bucket's
+	// public endpoint. It is never used to transfer bytes.
+	downloads           *blob.Bucket
 	skillImports        chan struct{}
 	chatSessionEvents   chatSessionEvents
 	streamAuthEvents    chatSessionEvents
@@ -153,6 +173,8 @@ type Service struct {
 	catalog             *inference.Catalog
 	openAPI             *openapi3.T
 	outboundHTTP        *http.Client
+	openCodePasswordsMu sync.Mutex
+	openCodePasswords   map[string]openCodeCredential
 }
 
 type statusRecorder struct {
@@ -315,6 +337,12 @@ func Serve(ctx context.Context, cfg Config) error {
 	if err := ciliumv2.AddToScheme(scheme); err != nil {
 		return fmt.Errorf("add Cilium scheme: %w", err)
 	}
+	if err := wfv1.AddToScheme(scheme); err != nil {
+		return fmt.Errorf("add Argo Workflows scheme: %w", err)
+	}
+	if err := kueue.AddToScheme(scheme); err != nil {
+		return fmt.Errorf("add Kueue scheme: %w", err)
+	}
 	kubeCfg, err := ctrlconfig.GetConfig()
 	if err != nil {
 		return fmt.Errorf("load kube config: %w", err)
@@ -323,7 +351,12 @@ func Serve(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("create k8s client: %w", err)
 	}
-	usageCache, err := ctrlcache.New(
+	ofRuns, err := labels.NewRequirement(agentzv1alpha1.WorkflowRunUIDLabel, selection.Exists, nil)
+	if err != nil {
+		return fmt.Errorf("select step objects: %w", err)
+	}
+	stepObjects := ctrlcache.ByObject{Label: labels.NewSelector().Add(*ofRuns)}
+	kubeCache, err := ctrlcache.New(
 		kubeCfg,
 		ctrlcache.Options{
 			Scheme:                      scheme,
@@ -331,26 +364,35 @@ func Serve(ctx context.Context, cfg Config) error {
 			ByObject: map[ctrlclient.Object]ctrlcache.ByObject{
 				&agentzv1alpha1.Sandbox{}:       {},
 				&agentzv1alpha1.InferencePool{}: {},
+				// Live runs re-read their step batches and pods every
+				// couple of seconds.
+				&wfv1.Workflow{}: stepObjects,
+				&corev1.Pod{}:    stepObjects,
 			},
 		},
 	)
 	if err != nil {
-		return fmt.Errorf("create inference usage cache: %w", err)
+		return fmt.Errorf("create kubernetes cache: %w", err)
 	}
-	if err := inference.IndexSandboxes(ctx, usageCache); err != nil {
+	if err := inference.IndexSandboxes(ctx, kubeCache); err != nil {
 		return fmt.Errorf("index sandboxes by inference provider: %w", err)
 	}
-	if err := inference.IndexPools(ctx, usageCache); err != nil {
+	if err := inference.IndexPools(ctx, kubeCache); err != nil {
 		return fmt.Errorf("index inference pool references: %w", err)
+	}
+	for _, obj := range []ctrlclient.Object{&wfv1.Workflow{}, &corev1.Pod{}} {
+		if _, err := kubeCache.GetInformer(ctx, obj); err != nil {
+			return fmt.Errorf("watch %T: %w", obj, err)
+		}
 	}
 	runCtx, stopRun := context.WithCancel(ctx)
 	defer stopRun()
 	cacheErrCh := make(chan error, 1)
 	go func() {
-		cacheErrCh <- usageCache.Start(runCtx)
+		cacheErrCh <- kubeCache.Start(runCtx)
 	}()
-	if !usageCache.WaitForCacheSync(runCtx) {
-		return fmt.Errorf("sync inference usage cache")
+	if !kubeCache.WaitForCacheSync(runCtx) {
+		return fmt.Errorf("sync kubernetes cache")
 	}
 	k8s, err := kubernetes.NewForConfig(kubeCfg)
 	if err != nil {
@@ -359,6 +401,10 @@ func Serve(ctx context.Context, cfg Config) error {
 	agentz, err := agentzclient.NewForConfig(kubeCfg)
 	if err != nil {
 		return fmt.Errorf("create agentz clientset: %w", err)
+	}
+	queues, err := visibilityclient.NewForConfig(kubeCfg)
+	if err != nil {
+		return fmt.Errorf("create Kueue visibility client: %w", err)
 	}
 
 	db, err := pgxpool.New(ctx, cfg.PostgresDSN)
@@ -419,6 +465,26 @@ func Serve(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("create immutable skill store: %w", err)
 	}
+	s3Client, err := cfg.SkillStore.S3(ctx)
+	if err != nil {
+		return fmt.Errorf("create step file store: %w", err)
+	}
+	files, err := s3blob.OpenBucket(ctx, s3Client, cfg.SkillStore.Bucket, nil)
+	if err != nil {
+		return fmt.Errorf("open step file bucket: %w", err)
+	}
+	defer files.Close()
+	public := cfg.SkillStore
+	public.Endpoint = cmp.Or(cfg.FilesPublicEndpoint, public.Endpoint)
+	publicClient, err := public.S3(ctx)
+	if err != nil {
+		return fmt.Errorf("create step file download signer: %w", err)
+	}
+	downloads, err := s3blob.OpenBucket(ctx, publicClient, public.Bucket, nil)
+	if err != nil {
+		return fmt.Errorf("open step file download signer: %w", err)
+	}
+	defer downloads.Close()
 	openAPISpec, err := gatewayapi.GetSwagger()
 	if err != nil {
 		return fmt.Errorf("load gateway OpenAPI schema: %w", err)
@@ -438,11 +504,15 @@ func Serve(ctx context.Context, cfg Config) error {
 		bao:                baoClient,
 		baoKV:              baoClient.KVv2(cfg.OpenBaoSecretMountPath),
 		k8sClient:          k8sClient,
-		usageReader:        usageCache,
+		usageReader:        kubeCache,
+		steps:              kubeCache,
 		k8s:                k8s,
 		agentz:             agentz,
+		queues:             queues,
 		externalJWTKeyfunc: externalKeys.Keyfunc,
 		skillStore:         skillStore,
+		files:              files,
+		downloads:          downloads,
 		skillImports:       make(chan struct{}, 4),
 		chatInputWake:      make(chan struct{}, 1),
 		chatExpiryWake:     make(chan struct{}, 1),
@@ -464,6 +534,7 @@ func Serve(ctx context.Context, cfg Config) error {
 		svc.runCleanupJobs,
 		svc.runChatSessionNotifications,
 		svc.runChatSessionExpiry,
+		svc.runStepFileCleanup,
 	}
 	for _, job := range backgroundJobs {
 		workers.Go(func() { job(runCtx) })
@@ -591,12 +662,7 @@ func (s *Service) drainCleanupJobs(ctx context.Context) {
 					},
 				)
 				if failErr != nil {
-					slog.ErrorContext(
-						ctx,
-						"fail cleanup job",
-						slog.String("job_id", job.ID),
-						slog.Any("err", failErr),
-					)
+					slog.ErrorContext(ctx, "fail cleanup job", slog.String("job_id", job.ID), slog.Any("err", failErr))
 					continue
 				}
 				if updated == 0 {
@@ -695,9 +761,7 @@ func (s *Service) processCleanupJob(ctx context.Context, job gatewaydb.CleanupJo
 			err = s.agentz.AgentzV1alpha1().WorkflowSchedules(workspace.Namespace).Delete(
 				ctx,
 				schedules.Items[i].Name,
-				metav1.DeleteOptions{
-					PropagationPolicy: new(metav1.DeletePropagationBackground),
-				},
+				metav1.DeleteOptions{PropagationPolicy: new(metav1.DeletePropagationBackground)},
 			)
 			if err != nil && !apierrors.IsNotFound(err) {
 				return fmt.Errorf(
@@ -709,10 +773,7 @@ func (s *Service) processCleanupJob(ctx context.Context, job gatewaydb.CleanupJo
 			}
 		}
 
-		runs, err := s.agentz.AgentzV1alpha1().WorkflowRuns(workspace.Namespace).List(
-			ctx,
-			metav1.ListOptions{},
-		)
+		runs, err := s.agentz.AgentzV1alpha1().WorkflowRuns(workspace.Namespace).List(ctx, metav1.ListOptions{})
 		if err != nil {
 			return fmt.Errorf("list Agent %q WorkflowRuns: %w", agent.AgentName, err)
 		}
@@ -723,26 +784,17 @@ func (s *Service) processCleanupJob(ctx context.Context, job gatewaydb.CleanupJo
 			err = s.agentz.AgentzV1alpha1().WorkflowRuns(workspace.Namespace).Delete(
 				ctx,
 				runs.Items[i].Name,
-				metav1.DeleteOptions{
-					PropagationPolicy: new(metav1.DeletePropagationBackground),
-				},
+				metav1.DeleteOptions{PropagationPolicy: new(metav1.DeletePropagationBackground)},
 			)
 			if err != nil && !apierrors.IsNotFound(err) {
-				return fmt.Errorf(
-					"delete Agent %q WorkflowRun %q: %w",
-					agent.AgentName,
-					runs.Items[i].Name,
-					err,
-				)
+				return fmt.Errorf("delete Agent %q WorkflowRun %q: %w", agent.AgentName, runs.Items[i].Name, err)
 			}
 		}
 
 		err = s.resolver.client.AgentzV1alpha1().Agents(workspace.Namespace).Delete(
 			ctx,
 			agent.AgentName,
-			metav1.DeleteOptions{
-				PropagationPolicy: new(metav1.DeletePropagationForeground),
-			},
+			metav1.DeleteOptions{PropagationPolicy: new(metav1.DeletePropagationForeground)},
 		)
 		if err != nil && !apierrors.IsNotFound(err) {
 			return fmt.Errorf("delete Agent %q: %w", agent.AgentName, err)
@@ -769,20 +821,13 @@ func (s *Service) processCleanupJob(ctx context.Context, job gatewaydb.CleanupJo
 			}
 		}
 
-		runs, err = s.agentz.AgentzV1alpha1().WorkflowRuns(workspace.Namespace).List(
-			ctx,
-			metav1.ListOptions{},
-		)
+		runs, err = s.agentz.AgentzV1alpha1().WorkflowRuns(workspace.Namespace).List(ctx, metav1.ListOptions{})
 		if err != nil {
 			return fmt.Errorf("confirm Agent %q WorkflowRun cleanup: %w", agent.AgentName, err)
 		}
 		for i := range runs.Items {
 			if runs.Items[i].Spec.AgentName == agent.AgentName {
-				return fmt.Errorf(
-					"agent %q WorkflowRun %q cleanup is pending",
-					agent.AgentName,
-					runs.Items[i].Name,
-				)
+				return fmt.Errorf("agent %q WorkflowRun %q cleanup is pending", agent.AgentName, runs.Items[i].Name)
 			}
 		}
 
@@ -834,10 +879,11 @@ func (s *Service) processWorkspaceCleanup(ctx context.Context, job gatewaydb.Cle
 	if err != nil {
 		return fmt.Errorf("get Workspace %q for cleanup: %w", payload.WorkspaceID, err)
 	}
-	err = s.queries.GatewayRevokeWorkspaceCopilotStudioIntegrations(ctx, gatewaydb.GatewayRevokeWorkspaceCopilotStudioIntegrationsParams{
+	revoke := gatewaydb.GatewayRevokeWorkspaceCopilotStudioIntegrationsParams{
 		WorkspaceID:    workspace.ID,
 		OrganizationID: job.OrganizationID,
-	})
+	}
+	err = s.queries.GatewayRevokeWorkspaceCopilotStudioIntegrations(ctx, revoke)
 	if err != nil {
 		return fmt.Errorf("revoke Workspace %q integrations: %w", workspace.ID, err)
 	}
@@ -849,11 +895,7 @@ func (s *Service) processWorkspaceCleanup(ctx context.Context, job gatewaydb.Cle
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete Workspace %q: %w", workspace.Namespace, err)
 	}
-	_, err = s.agentz.AgentzV1alpha1().Workspaces().Get(
-		ctx,
-		workspace.Namespace,
-		metav1.GetOptions{},
-	)
+	_, err = s.agentz.AgentzV1alpha1().Workspaces().Get(ctx, workspace.Namespace, metav1.GetOptions{})
 	if err == nil {
 		return fmt.Errorf("workspace %q cleanup is pending", workspace.Namespace)
 	}
@@ -921,7 +963,14 @@ func (s *Service) routes() http.Handler {
 			r.Post("/messages", s.handleDelegatedRequest)
 			r.Post("/messages/count_tokens", s.handleDelegatedRequest)
 			r.Post("/traces", s.handleDelegatedRequest)
-			paths := []string{"/models", "/catalog", "/chat/completions", "/responses", "/messages", "/messages/count_tokens"}
+			paths := []string{
+				"/models",
+				"/catalog",
+				"/chat/completions",
+				"/responses",
+				"/messages",
+				"/messages/count_tokens",
+			}
 			for _, path := range paths {
 				r.Options(path, func(w http.ResponseWriter, _ *http.Request) {
 					w.WriteHeader(http.StatusNoContent)
@@ -931,11 +980,19 @@ func (s *Service) routes() http.Handler {
 				s.delegationError(w, r, http.StatusNotFound, "not_found", "This inference endpoint is unavailable.")
 			})
 			r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
-				s.delegationError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "Use the supported HTTP method for this endpoint.")
+				s.delegationError(
+					w,
+					r,
+					http.StatusMethodNotAllowed,
+					"method_not_allowed",
+					"Use the supported HTTP method for this endpoint.",
+				)
 			})
 		})
 		r.With(s.delegationCORS).HandleFunc("/api/mcp", s.handleDelegatedRequest)
 	}
+
+	r.Post(steps.ArtifactRoute, s.stepArtifact)
 
 	if s.cfg.CopilotStudioAudience != "" {
 		r.Post("/api/copilot-studio/webhooks/{integrationId}/validate", s.copilotStudioWebhook)
@@ -972,7 +1029,7 @@ func (s *Service) routes() http.Handler {
 				apiutil.WriteError(w, r, apiutil.NewError(
 					status,
 					"invalid_request",
-					"request does not match the API contract; correct the listed fields and retry",
+					"request does not match the API contract. Correct the listed fields and retry",
 					err,
 					fields...,
 				))

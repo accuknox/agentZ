@@ -119,12 +119,7 @@ export async function listWorkspaceEventTrailEvents(
   }
 
   const headers = { "X-AgentZ-Workspace-ID": scope.workspace.id }
-  const events = await loadEventTrail(body, getGatewayServerClient(scope.workspace.id), headers)
-
-  return {
-    ...events,
-    workspace: { name: scope.workspace.name },
-  }
+  return loadEventTrail(body, getGatewayServerClient(scope.workspace.id), headers)
 }
 
 function eventTrailChart(events: EventTrailEvent[]): EventsChartData {

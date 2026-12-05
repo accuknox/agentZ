@@ -43,6 +43,7 @@ export function TokenTablePagination({
   tokenStackKey?: string
 }) {
   const pagination = useTokenPagination({ pageTokenKey, tokenStackKey })
+  if (!hasNextPage && !pagination.canGoPrevious) return null
 
   return (
     <TablePagination

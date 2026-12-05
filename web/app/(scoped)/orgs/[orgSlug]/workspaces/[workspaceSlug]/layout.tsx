@@ -80,13 +80,8 @@ async function WorkspaceContent({
       </AppShell>
     )
   }
-  if (
-    result.scope.kind === "forbidden" ||
-    result.scope.kind === "disabled" ||
-    result.scope.kind === "zero-access"
-  ) {
+  if (result.scope.kind === "disabled" || result.scope.kind === "zero-access") {
     const { organizationSession } = result.scope
-    const disabled = result.scope.kind === "disabled"
     const noAccessOrganization =
       result.scope.kind === "zero-access" ? result.scope.organization : undefined
     return (
@@ -113,23 +108,19 @@ async function WorkspaceContent({
           <div className="flex min-w-0 flex-1 flex-col gap-6">
             <AdministrationPageHeader title="Workspace" />
             <div className="px-4 md:px-6">
-              <AdministrationState
-                description={
-                  disabled
-                    ? "Your organization membership is disabled."
-                    : noAccessOrganization
-                      ? "No role or team grants workspace access."
-                      : "Your organization access was revoked."
-                }
-                kind={noAccessOrganization ? "empty" : "forbidden"}
-                title={
-                  disabled
-                    ? "Organization membership disabled"
-                    : noAccessOrganization
-                      ? "Access not assigned"
-                      : "Access revoked"
-                }
-              />
+              {noAccessOrganization ? (
+                <AdministrationState
+                  description="No role or team grants workspace access."
+                  kind="forbidden"
+                  title="Access not assigned"
+                />
+              ) : (
+                <AdministrationState
+                  description="Your organization membership is disabled."
+                  kind="forbidden"
+                  title="Organization membership disabled"
+                />
+              )}
             </div>
           </div>
         </AppShell>

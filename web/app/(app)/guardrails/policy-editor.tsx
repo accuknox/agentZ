@@ -54,8 +54,10 @@ import {
 } from "@/components/ui/dropdown-menu"
 import {
   Sheet,
+  SheetBody,
   SheetContent,
   SheetDescription,
+  SheetFooter,
   SheetHeader,
   SheetTitle,
 } from "@/components/ui/sheet"
@@ -159,7 +161,7 @@ export function PolicyEditor(props: PolicyEditorProps) {
         if (!open) close()
       }}
     >
-      <SheetContent size="half" className="h-full overflow-y-auto">
+      <SheetContent size="half">
         <SheetHeader>
           <SheetTitle className="flex items-center gap-2">
             <BrickWallShield aria-hidden className="size-4 shrink-0 text-muted-foreground" />
@@ -178,8 +180,7 @@ export function PolicyEditor(props: PolicyEditorProps) {
           ) : null}
         </SheetHeader>
         <form
-          className="flex flex-1 flex-col gap-5 px-4 pb-2"
-          id={`${id}-form`}
+          className="flex min-h-0 flex-1 flex-col"
           onSubmit={(event) => {
             event.preventDefault()
             setError("")
@@ -226,175 +227,181 @@ export function PolicyEditor(props: PolicyEditorProps) {
             })
           }}
         >
-          {policy?.status.state === "Error" && policy.status.message ? (
-            <Alert variant="destructive">
-              <CircleAlert aria-hidden />
-              <AlertTitle>Policy error</AlertTitle>
-              <AlertDescription>{policy.status.message}</AlertDescription>
-            </Alert>
-          ) : null}
-          <Field>
-            <FieldLabel htmlFor={`${id}-display`} required>
-              Name
-            </FieldLabel>
-            <Input
-              disabled={readOnly || pending}
-              id={`${id}-display`}
-              maxLength={128}
-              onChange={(event) =>
-                setDraft({
-                  ...draft,
-                  displayName: event.target.value,
-                  name:
-                    draft.name ||
-                    `policy-${customAlphabet("abcdefghijklmnopqrstuvwxyz0123456789")(16)}`,
-                })
-              }
-              placeholder="Protect sensitive data"
-              required
-              value={draft.displayName}
-            />
-          </Field>
-          <section>
-            <div className="mb-1 flex items-center justify-between gap-2">
-              <h2 className="flex items-center gap-2 text-sm font-medium">
-                Checks
-                <span className="text-xs font-normal text-muted-foreground tabular-nums">
-                  {draft.checks.length}
-                </span>
-              </h2>
-              {!readOnly ? (
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <Button
-                      disabled={pending || draft.checks.length >= 16}
-                      size="sm"
-                      type="button"
-                      variant="ghost"
-                    >
-                      <Plus /> Add check <ChevronDown />
-                    </Button>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="end">
-                    <DropdownMenuGroup>
-                      <DropdownMenuItem onSelect={() => addCheck()}>
-                        <Regex /> Regex pattern
-                      </DropdownMenuItem>
-                      {connections.map((connection) => (
-                        <DropdownMenuItem
-                          key={`${connection.scope}/${connection.name}`}
-                          onSelect={() => addCheck(connection)}
-                        >
-                          <GuardrailProviderIcon provider={connection.provider} />
-                          {connection.displayName}
+          <SheetBody className="flex flex-col gap-5">
+            {policy?.status.state === "Error" && policy.status.message ? (
+              <Alert variant="destructive">
+                <CircleAlert aria-hidden />
+                <AlertTitle>Policy error</AlertTitle>
+                <AlertDescription>{policy.status.message}</AlertDescription>
+              </Alert>
+            ) : null}
+            <Field>
+              <FieldLabel htmlFor={`${id}-display`} required>
+                Name
+              </FieldLabel>
+              <Input
+                disabled={readOnly || pending}
+                id={`${id}-display`}
+                maxLength={128}
+                onChange={(event) =>
+                  setDraft({
+                    ...draft,
+                    displayName: event.target.value,
+                    name:
+                      draft.name ||
+                      `policy-${customAlphabet("abcdefghijklmnopqrstuvwxyz0123456789")(16)}`,
+                  })
+                }
+                placeholder="Protect sensitive data"
+                required
+                value={draft.displayName}
+              />
+            </Field>
+            <section>
+              <div className="mb-1 flex items-center justify-between gap-2">
+                <h2 className="flex items-center gap-2 text-sm font-medium">
+                  Checks
+                  <span className="text-xs font-normal text-muted-foreground tabular-nums">
+                    {draft.checks.length}
+                  </span>
+                </h2>
+                {!readOnly ? (
+                  <DropdownMenu>
+                    <DropdownMenuTrigger asChild>
+                      <Button
+                        disabled={pending || draft.checks.length >= 16}
+                        size="sm"
+                        type="button"
+                        variant="ghost"
+                      >
+                        <Plus /> Add check <ChevronDown />
+                      </Button>
+                    </DropdownMenuTrigger>
+                    <DropdownMenuContent align="end">
+                      <DropdownMenuGroup>
+                        <DropdownMenuItem onSelect={() => addCheck()}>
+                          <Regex /> Regex pattern
                         </DropdownMenuItem>
-                      ))}
-                    </DropdownMenuGroup>
-                    {canCreateConnection ? (
-                      <>
-                        <DropdownMenuSeparator />
-                        <DropdownMenuGroup>
-                          <DropdownMenuItem onSelect={() => setAddingConnection(true)}>
-                            <Plus /> New provider
+                        {connections.map((connection) => (
+                          <DropdownMenuItem
+                            key={`${connection.scope}/${connection.name}`}
+                            onSelect={() => addCheck(connection)}
+                          >
+                            <GuardrailProviderIcon provider={connection.provider} />
+                            {connection.displayName}
                           </DropdownMenuItem>
-                        </DropdownMenuGroup>
-                      </>
-                    ) : null}
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              ) : null}
-            </div>
-            {draft.checks.length ? (
-              <DndContext
-                sensors={sensors}
-                collisionDetection={closestCenter}
-                modifiers={[restrictToVerticalAxis, restrictToParentElement]}
-                onDragStart={() => flushSync(() => setEditingCheck(undefined))}
-                onDragEnd={reorder}
-              >
-                <SortableContext
-                  items={draft.checks.map((check) => check.id)}
-                  strategy={verticalListSortingStrategy}
+                        ))}
+                      </DropdownMenuGroup>
+                      {canCreateConnection ? (
+                        <>
+                          <DropdownMenuSeparator />
+                          <DropdownMenuGroup>
+                            <DropdownMenuItem onSelect={() => setAddingConnection(true)}>
+                              <Plus /> New provider
+                            </DropdownMenuItem>
+                          </DropdownMenuGroup>
+                        </>
+                      ) : null}
+                    </DropdownMenuContent>
+                  </DropdownMenu>
+                ) : null}
+              </div>
+              {draft.checks.length ? (
+                <DndContext
+                  sensors={sensors}
+                  collisionDetection={closestCenter}
+                  modifiers={[restrictToVerticalAxis, restrictToParentElement]}
+                  onDragStart={() => flushSync(() => setEditingCheck(undefined))}
+                  onDragEnd={reorder}
                 >
-                  <div>
-                    {draft.checks.map((check, index) => (
-                      <CheckEditor
-                        reorderable={draft.checks.length > 1}
-                        check={check}
-                        connections={connections}
+                  <SortableContext
+                    items={draft.checks.map((check) => check.id)}
+                    strategy={verticalListSortingStrategy}
+                  >
+                    <div>
+                      {draft.checks.map((check, index) => (
+                        <CheckEditor
+                          reorderable={draft.checks.length > 1}
+                          check={check}
+                          connections={connections}
+                          disabled={readOnly || pending}
+                          expanded={editingCheck === check.id}
+                          index={index}
+                          scope={scope}
+                          validationVisible={validationVisible}
+                          key={check.id}
+                          onExpandedChange={(open) => {
+                            if (open) {
+                              setEditingCheck(check.id)
+                              return
+                            }
+                            setEditingCheck((current) =>
+                              current === check.id ? undefined : current
+                            )
+                          }}
+                          onChange={(value) => {
+                            setDraft({
+                              ...draft,
+                              checks: draft.checks.map((item) =>
+                                item.id === check.id ? value : item
+                              ),
+                            })
+                          }}
+                          onRemove={() => {
+                            setDraft({
+                              ...draft,
+                              checks: draft.checks.filter((item) => item.id !== check.id),
+                            })
+                            setEditingCheck(undefined)
+                          }}
+                        />
+                      ))}
+                    </div>
+                  </SortableContext>
+                </DndContext>
+              ) : (
+                <p className="rounded-lg border-2 border-dashed border-muted-foreground/50 p-4 text-center text-sm text-muted-foreground">
+                  No checks
+                </p>
+              )}
+            </section>
+            <Accordion
+              collapsible
+              type="single"
+              value={detailsOpen ? "details" : ""}
+              onValueChange={(value) => setDetailsOpen(value === "details")}
+            >
+              <AccordionItem value="details">
+                <AccordionTrigger>Details</AccordionTrigger>
+                <AccordionContent forceMount hidden={!detailsOpen}>
+                  <FieldGroup>
+                    <Field>
+                      <FieldLabel htmlFor={`${id}-description`}>Description</FieldLabel>
+                      <Textarea
                         disabled={readOnly || pending}
-                        expanded={editingCheck === check.id}
-                        index={index}
-                        scope={scope}
-                        validationVisible={validationVisible}
-                        key={check.id}
-                        onExpandedChange={(open) => {
-                          if (open) {
-                            setEditingCheck(check.id)
-                            return
-                          }
-                          setEditingCheck((current) => (current === check.id ? undefined : current))
-                        }}
-                        onChange={(value) => {
-                          setDraft({
-                            ...draft,
-                            checks: draft.checks.map((item) =>
-                              item.id === check.id ? value : item
-                            ),
-                          })
-                        }}
-                        onRemove={() => {
-                          setDraft({
-                            ...draft,
-                            checks: draft.checks.filter((item) => item.id !== check.id),
-                          })
-                          setEditingCheck(undefined)
-                        }}
+                        id={`${id}-description`}
+                        maxLength={2048}
+                        onChange={(event) =>
+                          setDraft({ ...draft, description: event.target.value })
+                        }
+                        rows={2}
+                        value={draft.description ?? ""}
                       />
-                    ))}
-                  </div>
-                </SortableContext>
-              </DndContext>
-            ) : (
-              <p className="rounded-lg border-2 border-dashed border-muted-foreground/50 p-4 text-center text-sm text-muted-foreground">
-                No checks
-              </p>
-            )}
-          </section>
-          <Accordion
-            collapsible
-            type="single"
-            value={detailsOpen ? "details" : ""}
-            onValueChange={(value) => setDetailsOpen(value === "details")}
-          >
-            <AccordionItem value="details">
-              <AccordionTrigger>Details</AccordionTrigger>
-              <AccordionContent forceMount hidden={!detailsOpen}>
-                <FieldGroup>
-                  <Field>
-                    <FieldLabel htmlFor={`${id}-description`}>Description</FieldLabel>
-                    <Textarea
-                      disabled={readOnly || pending}
-                      id={`${id}-description`}
-                      maxLength={2048}
-                      onChange={(event) => setDraft({ ...draft, description: event.target.value })}
-                      rows={2}
-                      value={draft.description ?? ""}
-                    />
-                  </Field>
-                </FieldGroup>
-              </AccordionContent>
-            </AccordionItem>
-          </Accordion>
-          {error ? (
-            <Alert variant="destructive">
-              <CircleAlert aria-hidden />
-              <AlertTitle>Policy not saved</AlertTitle>
-              <AlertDescription>{error}</AlertDescription>
-            </Alert>
-          ) : null}
+                    </Field>
+                  </FieldGroup>
+                </AccordionContent>
+              </AccordionItem>
+            </Accordion>
+            {error ? (
+              <Alert variant="destructive">
+                <CircleAlert aria-hidden />
+                <AlertTitle>Policy not saved</AlertTitle>
+                <AlertDescription>{error}</AlertDescription>
+              </Alert>
+            ) : null}
+          </SheetBody>
           {!readOnly ? (
-            <div className="flex justify-end">
+            <SheetFooter>
               <LoadingButton
                 disabled={!draft.checks.length}
                 pending={pending}
@@ -404,7 +411,7 @@ export function PolicyEditor(props: PolicyEditorProps) {
                 <Save data-icon="inline-start" />
                 {policy ? "Save changes" : "Add policy"}
               </LoadingButton>
-            </div>
+            </SheetFooter>
           ) : null}
         </form>
         {addingConnection ? (

@@ -70,6 +70,16 @@ const (
 	TenantIsolationPolicyName = "tenant-isolation"
 	// KubeArmorVisibilityAnnotation sets KubeArmor visibility on namespaces.
 	KubeArmorVisibilityAnnotation = "kubearmor-visibility"
+	// StepKindTaintKey is the taint on each step kind's Kueue ResourceFlavor.
+	// No node carries it. Step pods tolerate their kind's value so Kueue
+	// meters them against that kind's pod count.
+	StepKindTaintKey = "agentz.accuknox.com/step-kind"
+	// StepFlavorPrefix names the ResourceFlavor that meters a step kind's
+	// pods: agentz-<kind>.
+	StepFlavorPrefix = "agentz-"
+	// StepComputeFlavor is the ResourceFlavor that meters every step's CPU
+	// and memory.
+	StepComputeFlavor = StepFlavorPrefix + "step"
 )
 
 // TenantSpec defines the desired state of Tenant.
@@ -100,6 +110,26 @@ type TenantSpec struct {
 	// limits for Agents in this Tenant.
 	// +optional
 	DashboardQuota *DashboardQuota `json:"dashboardQuota,omitempty"`
+
+	// StepQuota is the pool Kueue admits workflow step pods against. Steps
+	// queue when the pool is exhausted and are never preempted.
+	// +optional
+	StepQuota *StepQuota `json:"stepQuota,omitempty"`
+}
+
+// StepQuota limits workflow step pods running at once across the
+// Organisation.
+type StepQuota struct {
+	// Resources is the aggregate CPU and memory requested by running steps.
+	Resources ComputeResources `json:"resources"`
+
+	// SubAgentSessions is the maximum number of running sub-agent steps.
+	// +kubebuilder:validation:Minimum=0
+	SubAgentSessions int32 `json:"subAgentSessions"`
+
+	// ScriptPods is the maximum number of running script steps.
+	// +kubebuilder:validation:Minimum=0
+	ScriptPods int32 `json:"scriptPods"`
 }
 
 // DashboardQuota limits dashboard definitions, ingestion, and queries.

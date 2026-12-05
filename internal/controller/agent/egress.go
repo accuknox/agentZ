@@ -56,17 +56,12 @@ func (r *Reconciler) reconcileEgressPolicy(ctx context.Context, agt *agentzv1alp
 	current := &ciliumv2.CiliumNetworkPolicy{}
 	current.Name = name
 	current.Namespace = agt.Namespace
-	_, err = ctrlutil.CreateOrPatch(
-		ctx,
-		r.Client,
-		current,
-		func() error {
-			current.Labels = resourceLabels(agt)
-			current.Annotations = agt.Annotations
-			current.Spec = spec
-			return ctrl.SetControllerReference(agt, current, r.Scheme)
-		},
-	)
+	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, current, func() error {
+		current.Labels = resourceLabels(agt)
+		current.Annotations = agt.Annotations
+		current.Spec = spec
+		return ctrl.SetControllerReference(agt, current, r.Scheme)
+	})
 	if err != nil {
 		return fmt.Errorf("create or patch egress policy: %w", err)
 	}
@@ -91,18 +86,18 @@ func (r *Reconciler) buildEgressPolicySpec(agt *agentzv1alpha1.Agent, envCfg san
 	dnsHosts = append(dnsHosts, dnsHostForEndpoint(r.proxyAddress(agt))...)
 	dnsHosts = append(dnsHosts, dnsHostForEndpoint(envCfg.MCPURL)...)
 	dnsHosts = append(dnsHosts, dnsHostForEndpoint(envCfg.InferenceURL)...)
+	services := []string{r.Config.GatewayURL, agt.Spec.Telemetry.TraceEndpoint}
+	if envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding {
+		// The policy selects the Agent and its step pods. Both move
+		// WorkflowRun files to and from the bucket through presigned URLs.
+		bucket := r.Config.SkillStore.Endpoint
+		egressHosts = append(egressHosts, egressHostForEndpoint(bucket)...)
+		dnsHosts = append(dnsHosts, dnsHostForEndpoint(bucket)...)
+		services = append(services, bucket)
+	}
 
-	egress := buildHostEgressRules(
-		uniqueHosts(egressHosts),
-		uniqueHosts(dnsHosts),
-	)
-	egress = append(
-		egress,
-		serviceEgressRules(
-			r.Config.GatewayURL,
-			agt.Spec.Telemetry.TraceEndpoint,
-		)...,
-	)
+	egress := buildHostEgressRules(uniqueHosts(egressHosts), uniqueHosts(dnsHosts))
+	egress = append(egress, serviceEgressRules(services...)...)
 	if envCfg.MCPURL != "" {
 		egress = append(egress, serviceEgressRules(envCfg.MCPURL)...)
 	}
@@ -116,11 +111,7 @@ func (r *Reconciler) buildEgressPolicySpec(agt *agentzv1alpha1.Agent, envCfg san
 
 	return &ciliumapi.Rule{
 		EndpointSelector: ciliumapi.NewESFromLabels(
-			ciliumlabels.NewLabel(
-				"agentz.accuknox.com/agent",
-				agt.Name,
-				ciliumlabels.LabelSourceK8s,
-			),
+			ciliumlabels.NewLabel("agentz.accuknox.com/agent", agt.Name, ciliumlabels.LabelSourceK8s),
 		),
 		Egress: egress,
 	}, nil
@@ -149,12 +140,9 @@ func buildHostEgressRules(hosts []sandboxutil.Host, dnsHosts []sandboxutil.Host)
 		egress = append(egress, ciliumapi.EgressRule{ToFQDNs: fqdns})
 	}
 	if len(cidrs) > 0 {
-		egress = append(
-			egress,
-			ciliumapi.EgressRule{
-				EgressCommonRule: ciliumapi.EgressCommonRule{ToCIDRSet: cidrs},
-			},
-		)
+		egress = append(egress, ciliumapi.EgressRule{
+			EgressCommonRule: ciliumapi.EgressCommonRule{ToCIDRSet: cidrs},
+		})
 	}
 	return egress
 }
@@ -190,16 +178,8 @@ func dnsEgressRule(hosts []sandboxutil.Host) *ciliumapi.EgressRule {
 		EgressCommonRule: ciliumapi.EgressCommonRule{
 			ToEndpoints: []ciliumapi.EndpointSelector{
 				ciliumapi.NewESFromLabels(
-					ciliumlabels.NewLabel(
-						"io.kubernetes.pod.namespace",
-						"kube-system",
-						ciliumlabels.LabelSourceK8s,
-					),
-					ciliumlabels.NewLabel(
-						"k8s-app",
-						"kube-dns",
-						ciliumlabels.LabelSourceK8s,
-					),
+					ciliumlabels.NewLabel("io.kubernetes.pod.namespace", "kube-system", ciliumlabels.LabelSourceK8s),
+					ciliumlabels.NewLabel("k8s-app", "kube-dns", ciliumlabels.LabelSourceK8s),
 				),
 			},
 		},
@@ -219,21 +199,9 @@ func gatewayEgressRule(namespace, gatewayName string) ciliumapi.EgressRule {
 		EgressCommonRule: ciliumapi.EgressCommonRule{
 			ToEndpoints: []ciliumapi.EndpointSelector{
 				ciliumapi.NewESFromLabels(
-					ciliumlabels.NewLabel(
-						"io.kubernetes.pod.namespace",
-						namespace,
-						ciliumlabels.LabelSourceK8s,
-					),
-					ciliumlabels.NewLabel(
-						"app.kubernetes.io/name",
-						gatewayName,
-						ciliumlabels.LabelSourceK8s,
-					),
-					ciliumlabels.NewLabel(
-						"app.kubernetes.io/instance",
-						gatewayName,
-						ciliumlabels.LabelSourceK8s,
-					),
+					ciliumlabels.NewLabel("io.kubernetes.pod.namespace", namespace, ciliumlabels.LabelSourceK8s),
+					ciliumlabels.NewLabel("app.kubernetes.io/name", gatewayName, ciliumlabels.LabelSourceK8s),
+					ciliumlabels.NewLabel("app.kubernetes.io/instance", gatewayName, ciliumlabels.LabelSourceK8s),
 					ciliumlabels.NewLabel(
 						"gateway.networking.k8s.io/gateway-name",
 						gatewayName,
@@ -256,16 +224,8 @@ func sinjectorEgressRule(agt *agentzv1alpha1.Agent) ciliumapi.EgressRule {
 		EgressCommonRule: ciliumapi.EgressCommonRule{
 			ToEndpoints: []ciliumapi.EndpointSelector{
 				ciliumapi.NewESFromLabels(
-					ciliumlabels.NewLabel(
-						"io.kubernetes.pod.namespace",
-						agt.Namespace,
-						ciliumlabels.LabelSourceK8s,
-					),
-					ciliumlabels.NewLabel(
-						"agentz.accuknox.com/sinjector",
-						agt.Name,
-						ciliumlabels.LabelSourceK8s,
-					),
+					ciliumlabels.NewLabel("io.kubernetes.pod.namespace", agt.Namespace, ciliumlabels.LabelSourceK8s),
+					ciliumlabels.NewLabel("agentz.accuknox.com/sinjector", agt.Name, ciliumlabels.LabelSourceK8s),
 				),
 			},
 		},
@@ -280,7 +240,7 @@ func sinjectorEgressRule(agt *agentzv1alpha1.Agent) ciliumapi.EgressRule {
 	}
 }
 
-func (r *Reconciler) agentNoProxyHosts(agt *agentzv1alpha1.Agent) []string {
+func (r *Reconciler) agentNoProxyHosts(agt *agentzv1alpha1.Agent, workspace agentzv1alpha1.WorkspaceType) []string {
 	rawHosts := []string{
 		"127.0.0.1",
 		"::1",
@@ -288,9 +248,17 @@ func (r *Reconciler) agentNoProxyHosts(agt *agentzv1alpha1.Agent) []string {
 		".cluster.local",
 		".svc",
 	}
-	gatewayHost := endpointHost(r.Config.GatewayURL)
-	if gatewayHost != "" {
-		rawHosts = append(rawHosts, gatewayHost)
+	endpoints := []string{r.Config.GatewayURL}
+	// Presigned bucket URLs carry their own authorization. The sinjector
+	// proxy has nothing to add to them. Only general Workspaces may reach
+	// the bucket.
+	if workspace != agentzv1alpha1.WorkspaceTypeCoding {
+		endpoints = append(endpoints, r.Config.SkillStore.Endpoint)
+	}
+	for _, endpoint := range endpoints {
+		if host := endpointHost(endpoint); host != "" {
+			rawHosts = append(rawHosts, host)
+		}
 	}
 	if agt.Spec.Telemetry.Enabled {
 		host := endpointHost(agt.Spec.Telemetry.TraceEndpoint)
@@ -386,25 +354,22 @@ func serviceEgressRules(endpoints ...string) []ciliumapi.EgressRule {
 			continue
 		}
 		seen[target] = struct{}{}
-		rules = append(
-			rules,
-			ciliumapi.EgressRule{
-				EgressCommonRule: ciliumapi.EgressCommonRule{
-					ToServices: []ciliumapi.Service{{
-						K8sService: &ciliumapi.K8sServiceNamespace{
-							ServiceName: target.name,
-							Namespace:   target.namespace,
-						},
-					}},
-				},
-				ToPorts: ciliumapi.PortRules{{
-					Ports: []ciliumapi.PortProtocol{{
-						Port:     target.port,
-						Protocol: ciliumapi.ProtoTCP,
-					}},
+		rules = append(rules, ciliumapi.EgressRule{
+			EgressCommonRule: ciliumapi.EgressCommonRule{
+				ToServices: []ciliumapi.Service{{
+					K8sService: &ciliumapi.K8sServiceNamespace{
+						ServiceName: target.name,
+						Namespace:   target.namespace,
+					},
 				}},
 			},
-		)
+			ToPorts: ciliumapi.PortRules{{
+				Ports: []ciliumapi.PortProtocol{{
+					Port:     target.port,
+					Protocol: ciliumapi.ProtoTCP,
+				}},
+			}},
+		})
 	}
 	return rules
 }

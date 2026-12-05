@@ -109,11 +109,22 @@ function SheetHeader({ className, ...props }: React.ComponentProps<"div">) {
   )
 }
 
+/** Scrolls between a pinned SheetHeader and SheetFooter; wrap both body and footer in a flex-1 form. */
+function SheetBody({ className, ...props }: React.ComponentProps<"div">) {
+  return (
+    <div
+      data-slot="sheet-body"
+      className={cn("min-h-0 flex-1 overflow-y-auto px-4 pb-4", className)}
+      {...props}
+    />
+  )
+}
+
 function SheetFooter({ className, ...props }: React.ComponentProps<"div">) {
   return (
     <div
       data-slot="sheet-footer"
-      className={cn("mt-auto flex flex-col gap-2 p-4", className)}
+      className={cn("mt-auto flex shrink-0 flex-col gap-2 border-t p-4", className)}
       {...props}
     />
   )
@@ -142,4 +153,12 @@ function SheetDescription({
   )
 }
 
-export { Modal as Sheet, SheetContent, SheetHeader, SheetFooter, SheetTitle, SheetDescription }
+export {
+  Modal as Sheet,
+  SheetBody,
+  SheetContent,
+  SheetHeader,
+  SheetFooter,
+  SheetTitle,
+  SheetDescription,
+}

@@ -8,7 +8,7 @@ import { toast } from "sonner"
 import { authClient } from "@/lib/auth-client"
 import { ChatShell } from "@/components/blocks/chat/chat-shell"
 import { Spinner } from "@/components/ui/spinner"
-import { opencodeErrorMessage } from "@/components/blocks/chat/errors"
+import { opencodeErrorMessage } from "@/lib/opencode/errors"
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import {
@@ -193,12 +193,14 @@ export function CodingChat({
         const worktree = result.data
         onProgress("Starting chat...")
         const client = await createAgentOpencodeClient(agentName, workspaceId)
-        const session = draft.sessionID
-          ? await client.session.get({ sessionID: draft.sessionID })
-          : await client.session.create({ directory: worktree.directory })
-        if (session.error)
-          throw new Error(opencodeErrorMessage(session.error, "Could not start the conversation"))
-        sessionDrafts.update(scope, draft.id, { sessionID: session.data.id })
+        const session = await (
+          draft.sessionID
+            ? client.session.get({ sessionID: draft.sessionID })
+            : client.session.create({ location: { directory: worktree.directory } })
+        ).catch((error) => {
+          throw new Error(opencodeErrorMessage(error, "Could not start the conversation"))
+        })
+        sessionDrafts.update(scope, draft.id, { sessionID: session.id })
         if (draft.checkout === "new" && text && worktree.branch === `chore/${worktree.id}`) {
           try {
             const status = await runWorkspaceGit(workspaceId, worktree.id, {
@@ -207,7 +209,7 @@ export function CodingChat({
             await startWorkspaceOperation(workspaceId, {
               id: draft.id,
               agent_name: agentName,
-              session_id: session.data.id,
+              session_id: session.id,
               action: "name_branch",
               branch: status.branch,
               expected_head: status.head,
@@ -222,7 +224,7 @@ export function CodingChat({
             })
           }
         }
-        return session.data
+        return session
       }}
     />
   )

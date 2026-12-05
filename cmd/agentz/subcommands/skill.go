@@ -22,13 +22,9 @@ const (
 
 // SkillCmd runs skill-related commands.
 var SkillCmd = &cli.Command{
-	Name:  "skill",
-	Usage: "Skill lifecycle commands",
-	Commands: []*cli.Command{
-		skillInitCmd,
-		skillSyncImmutableCmd,
-		skillValidateCmd,
-	},
+	Name:     "skill",
+	Usage:    "Skill lifecycle commands",
+	Commands: []*cli.Command{skillInitCmd, skillSyncImmutableCmd, skillValidateCmd},
 }
 
 var skillInitCmd = &cli.Command{
@@ -70,28 +66,22 @@ var skillSyncImmutableCmd = &cli.Command{
 	Usage: "Sync immutable skill versions from object storage",
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "bucket-secret-dir",
-			Usage: "Directory containing immutable skill bucket secret files",
-			Value: defaultImmutableSkillSecretDir,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Name:   "bucket-secret-dir",
+			Usage:  "Directory containing immutable skill bucket secret files",
+			Value:  defaultImmutableSkillSecretDir,
+			Config: cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
-			Name:  "manifest",
-			Usage: "Immutable skill manifest JSON path",
-			Value: defaultImmutableSkillManifest,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Name:   "manifest",
+			Usage:  "Immutable skill manifest JSON path",
+			Value:  defaultImmutableSkillManifest,
+			Config: cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
-			Name:  "target-dir",
-			Usage: "Directory where immutable skills are staged",
-			Value: defaultImmutableSkillTargetDir,
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Name:   "target-dir",
+			Usage:  "Directory where immutable skills are staged",
+			Value:  defaultImmutableSkillTargetDir,
+			Config: cli.StringConfig{TrimSpace: true},
 		},
 	},
 	Action: func(ctx context.Context, c *cli.Command) error {
@@ -103,11 +93,7 @@ var skillSyncImmutableCmd = &cli.Command{
 		if err != nil {
 			return err
 		}
-		return store.DownloadManifest(
-			ctx,
-			c.String("manifest"),
-			c.String("target-dir"),
-		)
+		return store.DownloadManifest(ctx, c.String("manifest"), c.String("target-dir"))
 	},
 }
 

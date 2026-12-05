@@ -9,11 +9,13 @@ export type ParsedGitPatch = Omit<CodingGitPatch, "patch"> & {
 export type GitParseResult = { files: ParsedGitPatch[] } | { error: string }
 
 // Parsing a 100K-line patch is synchronous. Keep it off the UI thread as well
-// as highlighting; canceling the query terminates this worker and its buffers.
+// as highlighting. Canceling the query terminates this worker and its buffers.
 self.onmessage = (event: MessageEvent<CodingGitPatch[]>) => {
   try {
     const files = event.data.map(({ patch, ...file }): ParsedGitPatch => {
-      const parsed = parsePatchFiles(patch, file.revision).flatMap((patch) => patch.files)
+      const parsed = parsePatchFiles(patch, { cacheKeyPrefix: file.revision }).flatMap(
+        (patch) => patch.files
+      )
       const diff = parsed[0]
       if (!diff || parsed.length !== 1) throw new Error(`Could not parse the diff for ${file.path}`)
       return { ...file, diff, version: 1 }

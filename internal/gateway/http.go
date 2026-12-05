@@ -62,7 +62,7 @@ func mapKubeHTTPError(action string, err error) *apiutil.APIError {
 		return apiutil.NewError(http.StatusNotFound, "not_found", action+" not found", err)
 	}
 	if apierrors.IsConflict(err) {
-		return apiutil.NewError(http.StatusConflict, "conflict", err.Error(), err)
+		return apiutil.NewError(http.StatusConflict, "conflict", action+" changed concurrently. Retry", err)
 	}
 	if apierrors.IsAlreadyExists(err) {
 		if action == "create agent" {
@@ -90,25 +90,13 @@ func mapKubeHTTPError(action string, err error) *apiutil.APIError {
 			if cause.Field == "" {
 				continue
 			}
-			fields = append(
-				fields,
-				gatewayapi.FieldError{
-					Field:   cause.Field,
-					Message: cause.Message,
-				},
-			)
+			fields = append(fields, gatewayapi.FieldError{Field: cause.Field, Message: cause.Message})
 		}
 		if len(fields) == 0 {
 			return apiutil.NewError(http.StatusBadRequest, "invalid_request", action+" is invalid", err)
 		}
 
-		return apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			err,
-			fields...,
-		)
+		return apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", err, fields...)
 	}
 
 	return apiutil.NewError(http.StatusInternalServerError, "internal_error", "request failed", err)

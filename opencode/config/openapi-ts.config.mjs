@@ -27,7 +27,7 @@ const config = {
         string(ctx) {
           if (ctx.schema.format !== "markdown" || ctx.schema.maxLength === undefined) return
           const { $, schema } = ctx
-          // OpenAPI lengths count Unicode code points; Zod's .max counts UTF-16 units.
+          // OpenAPI lengths count Unicode code points, but Zod's .max counts UTF-16 units.
           return ctx.nodes
             .base(ctx)
             .attr("refine")

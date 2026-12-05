@@ -2,7 +2,7 @@
 
 import { useSearchParams } from "next/navigation"
 import { queryOptions, useQuery } from "@tanstack/react-query"
-import { createColumnHelper, getCoreRowModel, useReactTable } from "@tanstack/react-table"
+import { createColumnHelper, useTable } from "@tanstack/react-table"
 import {
   BrickWallShield,
   MessagesSquare,
@@ -19,7 +19,11 @@ import type {
 import { getGuardrailEvent } from "@/lib/gateway/client"
 import { getGuardrailEventOptions } from "@/lib/gateway/client/@tanstack/react-query.gen"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
-import { AdminDataGrid } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { LensSourceIcon } from "@/components/lens-source-options"
 import { AgentIcon } from "@/components/agent-readiness"
 import { AdministrationState } from "@/components/administration"
@@ -32,17 +36,18 @@ import { GuardrailEventDetail, GuardrailEventSkeleton } from "./guardrail-event-
 import { contentScopes, detectorProviders, detectors, verdicts } from "./event-shared"
 import { GuardrailProviderIcon } from "./provider-shared"
 
-const column = createColumnHelper<GuardrailEvent>()
+const column = createColumnHelper<AdminTableFeatures, GuardrailEvent>()
 
 type GuardrailEventsProps = {
-  data: ListGuardrailEventsResponse
-  apps: GuardrailEventSources["apps"]
   basePath: `/orgs/${string}/guardrails`
+  page?: { apps: GuardrailEventSources["apps"]; data: ListGuardrailEventsResponse }
   workspaceId?: string
 }
 
-export function GuardrailEvents({ data, apps, basePath, workspaceId }: GuardrailEventsProps) {
+/** Without a page, the grid holds its loading layout. */
+export function GuardrailEvents({ basePath, page, workspaceId }: GuardrailEventsProps) {
   "use no memo"
+  const events = page?.data.events ?? []
   const searchParams = useSearchParams()
   const eventId = searchParams.get("event") ?? ""
   const options = {
@@ -52,8 +57,8 @@ export function GuardrailEvents({ data, apps, basePath, workspaceId }: Guardrail
   const detail = useQuery(
     queryOptions({
       ...getGuardrailEventOptions(options),
-      enabled: eventId !== "",
-      placeholderData: data.events.find((event) => event.id === eventId),
+      enabled: page !== undefined && eventId !== "",
+      placeholderData: events.find((event) => event.id === eventId),
       staleTime: Infinity,
       retry: false,
       queryFn: async ({ signal }) => {
@@ -76,11 +81,10 @@ export function GuardrailEvents({ data, apps, basePath, workspaceId }: Guardrail
     else window.history.replaceState(null, "", url)
   }
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table manages its own row model.
-  const table = useReactTable({
-    data: data.events,
-    getCoreRowModel: getCoreRowModel(),
-    columns: [
+  const table = useTable({
+    data: events,
+    features: adminTableFeatures,
+    columns: column.columns([
       column.accessor("occurred_at", {
         header: "Time",
         cell: ({ row, getValue }) => (
@@ -166,7 +170,7 @@ export function GuardrailEvents({ data, apps, basePath, workspaceId }: Guardrail
           const event = row.original
           const kind = event.agent_name
             ? "agent"
-            : (apps.find((app) => app.client_id === event.client_id)?.agent_kind ?? "app")
+            : (page?.apps.find((app) => app.client_id === event.client_id)?.agent_kind ?? "app")
           return (
             <div className="flex min-w-0 items-center gap-2">
               {event.agent_name ? (
@@ -181,7 +185,7 @@ export function GuardrailEvents({ data, apps, basePath, workspaceId }: Guardrail
           )
         },
       }),
-    ],
+    ]),
   })
 
   return (
@@ -189,7 +193,8 @@ export function GuardrailEvents({ data, apps, basePath, workspaceId }: Guardrail
       <AdminDataGrid
         ariaLabel="Guardrail interventions"
         table={table}
-        rows={data.events}
+        rows={events}
+        loading={!page}
         emptyState={
           <AdministrationState
             kind="empty"
@@ -200,20 +205,22 @@ export function GuardrailEvents({ data, apps, basePath, workspaceId }: Guardrail
         layout={{
           occurred_at: { minWidth: 180 },
           outcome: { minWidth: 150 },
-          check: { minWidth: 200 },
-          content: { minWidth: 160 },
-          subject: { minWidth: 160 },
+          check: { minWidth: 200, hiddenBelow: "@xl" },
+          content: { minWidth: 160, hiddenBelow: "@4xl" },
+          subject: { minWidth: 160, hiddenBelow: "@3xl" },
         }}
         onRowActivate={(event) => selectEvent(event.id)}
         rowAriaLabel={(event) =>
           `Inspect ${event.evaluation.context?.checkName || "guardrail evaluation"} from ${formatTimestamp(event.occurred_at)}`
         }
         pagination={
-          <TokenTablePagination
-            hasNextPage={Boolean(data.next_cursor)}
-            nextPageToken={data.next_cursor ?? ""}
-            pageTokenKey="cursor"
-          />
+          page ? (
+            <TokenTablePagination
+              hasNextPage={Boolean(page.data.next_cursor)}
+              nextPageToken={page.data.next_cursor ?? ""}
+              pageTokenKey="cursor"
+            />
+          ) : undefined
         }
       />
       <Sheet

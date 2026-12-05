@@ -193,7 +193,7 @@ function NavigationFlyout({
         onPointerEnter={() => clearTimeout(timer.current)}
         onPointerLeave={leave}
         onOpenAutoFocus={(event) => {
-          // Radix skips links; keyboard activation should enter the navigation.
+          // Radix skips links, but keyboard activation should enter the navigation.
           event.preventDefault()
           if (!hover.current) content.current?.querySelector<HTMLAnchorElement>("a[href]")?.focus()
         }}

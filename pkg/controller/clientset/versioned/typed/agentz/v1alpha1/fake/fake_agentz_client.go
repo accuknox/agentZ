@@ -31,6 +31,14 @@ func (c *FakeAgentzV1alpha1) Agents(namespace string) v1alpha1.AgentInterface {
 	return newFakeAgents(c, namespace)
 }
 
+func (c *FakeAgentzV1alpha1) GuardrailConnections(namespace string) v1alpha1.GuardrailConnectionInterface {
+	return newFakeGuardrailConnections(c, namespace)
+}
+
+func (c *FakeAgentzV1alpha1) GuardrailPolicies(namespace string) v1alpha1.GuardrailPolicyInterface {
+	return newFakeGuardrailPolicies(c, namespace)
+}
+
 func (c *FakeAgentzV1alpha1) InferencePools(namespace string) v1alpha1.InferencePoolInterface {
 	return newFakeInferencePools(c, namespace)
 }

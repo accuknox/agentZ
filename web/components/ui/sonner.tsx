@@ -11,7 +11,7 @@ import {
   Loader2Icon,
 } from "lucide-react"
 
-const toasterStyle = {
+const toasterStyle: CSSProperties & Record<`--${string}`, string> = {
   "--normal-bg": "var(--popover)",
   "--normal-text": "var(--popover-foreground)",
   "--normal-border": "var(--border)",
@@ -31,7 +31,7 @@ const toasterStyle = {
   "--toast-close-button-start": "auto",
   "--toast-close-button-end": "0",
   "--toast-close-button-transform": "translate(35%, -35%)",
-} satisfies CSSProperties & Record<`--${string}`, string>
+}
 
 const Toaster = (props: ToasterProps) => {
   const { resolvedTheme } = useTheme()

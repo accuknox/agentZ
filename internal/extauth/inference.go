@@ -32,9 +32,7 @@ func (s *Service) evaluateInference(ctx context.Context, checkAttrs *authv3.Attr
 			slog.LevelWarn,
 		), attrs
 	}
-	attrs.sandbox = strings.TrimSpace(
-		request.GetHttp().GetHeaders()[inference.SandboxHeader],
-	)
+	attrs.sandbox = strings.TrimSpace(request.GetHttp().GetHeaders()[inference.SandboxHeader])
 	if attrs.sandbox == "" {
 		return denyDecision(
 			codes.Unavailable,
@@ -44,9 +42,7 @@ func (s *Service) evaluateInference(ctx context.Context, checkAttrs *authv3.Attr
 			slog.LevelError,
 		), attrs
 	}
-	attrs.sandboxNamespace = strings.TrimSpace(
-		request.GetHttp().GetHeaders()[inference.SandboxNamespaceHeader],
-	)
+	attrs.sandboxNamespace = strings.TrimSpace(request.GetHttp().GetHeaders()[inference.SandboxNamespaceHeader])
 	if attrs.sandboxNamespace == "" {
 		return denyDecision(
 			codes.Unavailable,
@@ -56,9 +52,7 @@ func (s *Service) evaluateInference(ctx context.Context, checkAttrs *authv3.Attr
 			slog.LevelError,
 		), attrs
 	}
-	attrs.sessionID = strings.TrimSpace(
-		request.GetHttp().GetHeaders()[sessionHeaderName],
-	)
+	attrs.sessionID = strings.TrimSpace(request.GetHttp().GetHeaders()[sessionHeaderName])
 	sourceIP, err := peerAddress(checkAttrs.GetSource())
 	if err != nil {
 		return denyDecision(
@@ -89,13 +83,7 @@ func (s *Service) evaluateInference(ctx context.Context, checkAttrs *authv3.Attr
 			level = slog.LevelError
 			reason = "authorization_lookup_failed"
 		}
-		return denyDecision(
-			code,
-			httpCode,
-			"inference provider is unavailable",
-			reason,
-			level,
-		), attrs
+		return denyDecision(code, httpCode, "inference provider is unavailable", reason, level), attrs
 	}
 	provider := &agentzv1alpha1.InferenceProvider{}
 	key := ctrlclient.ObjectKey{Namespace: attrs.namespace, Name: attrs.provider}
@@ -110,8 +98,11 @@ func (s *Service) evaluateInference(ctx context.Context, checkAttrs *authv3.Attr
 	}
 	if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
 		return denyDecision(
-			codes.PermissionDenied, typev3.StatusCode_Forbidden,
-			"Claude subscriptions require an external Claude agent", "external_claude_required", slog.LevelWarn,
+			codes.PermissionDenied,
+			typev3.StatusCode_Forbidden,
+			"Claude subscriptions require an external Claude agent",
+			"external_claude_required",
+			slog.LevelWarn,
 		), attrs
 	}
 	if provider.Spec.Kind != agentzv1alpha1.InferenceProviderKindOpenAICodex {
@@ -170,19 +161,17 @@ func (s *Service) authorizeInferenceTarget(ctx context.Context, providerNamespac
 			if model.Provider != providerName {
 				continue
 			}
-			ns, err := scope.SelectedNamespace(
-				ctx,
-				s.kube,
-				sandboxNamespace,
-				scope.Selection{
-					Scope: model.Scope,
-					Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-					Name:  model.Provider,
-				},
-			)
+			ns, err := scope.SelectedNamespace(ctx, s.kube, sandboxNamespace, scope.Selection{
+				Scope: model.Scope,
+				Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
+				Name:  model.Provider,
+			})
 			if err == nil && ns == providerNamespace {
 				return nil
 			}
+		}
+		if err := ctx.Err(); err != nil {
+			return fmt.Errorf("resolve inference provider scope: %w: %w", err, errCredentialUnavailable)
 		}
 		return fmt.Errorf("sandbox %q does not include provider %q", sandboxName, providerName)
 	}
@@ -206,19 +195,17 @@ func (s *Service) authorizeInferenceTarget(ctx context.Context, providerNamespac
 		if member.Provider != providerName {
 			continue
 		}
-		ns, err := scope.SelectedNamespace(
-			ctx,
-			s.kube,
-			sandboxNamespace,
-			scope.Selection{
-				Scope: member.Scope,
-				Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-				Name:  member.Provider,
-			},
-		)
+		ns, err := scope.SelectedNamespace(ctx, s.kube, sandboxNamespace, scope.Selection{
+			Scope: member.Scope,
+			Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
+			Name:  member.Provider,
+		})
 		if err == nil && ns == providerNamespace {
 			return nil
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return fmt.Errorf("resolve inference pool member scope: %w: %w", err, errCredentialUnavailable)
 	}
 	return fmt.Errorf("pool %q does not include provider %q", poolName, providerName)
 }

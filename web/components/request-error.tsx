@@ -1,6 +1,6 @@
 "use client"
 
-import { useTransition } from "react"
+import { useEffect, useState, useTransition } from "react"
 import { useRouter } from "next/navigation"
 import Link from "next/link"
 import { Calendar, CircleAlert, CloudOff, RefreshCw, ShieldQuestion } from "lucide-react"
@@ -11,6 +11,7 @@ import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
 import { AgentPresence } from "@/components/interior/agent-presence"
 import { StateIllustration } from "@/components/state-illustration"
+import { agentIsGettingReady, useAgentReadiness } from "@/components/agent-readiness"
 
 /** RequestError keeps recoverable failures beside the content they affect. */
 export function RequestError({
@@ -86,30 +87,53 @@ export function RequestError({
             aria-hidden="true"
             className={pending ? "motion-safe:animate-spin" : undefined}
           />
-          {pending ? "Retrying…" : "Try again"}
+          {pending ? "Retrying..." : "Try again"}
         </Button>
       )}
     </Alert>
   )
 }
 
-/** AgentUnavailable distinguishes a failed runtime from a missing conversation. */
+/**
+ * AgentUnavailable distinguishes a failed runtime from a missing conversation.
+ * The page renders again by itself once an agent that was not ready is.
+ */
 export function AgentUnavailable({
   agent,
   error,
+  workspaceId,
 }: {
   agent: Pick<Agent, "name" | "appearance" | "status">
   error?: GatewayError
+  workspaceId: string
 }) {
-  const starting = agent.status === "PROGRESSING"
+  const router = useRouter()
+  // Refreshes keep this instance, so it remembers the agent was starting.
+  const [waited] = useState(() => agentIsGettingReady(agent.status))
+  const { isGettingReady } = useAgentReadiness(agent.name, workspaceId, agent.status)
+  const [refreshes, setRefreshes] = useState(0)
+  // An agent reports ready shortly before its server accepts requests.
+  const recovering = waited && !isGettingReady && refreshes < 10
+  useEffect(() => {
+    if (!recovering) return
+    const timer = setTimeout(
+      () => {
+        router.refresh()
+        setRefreshes((count) => count + 1)
+      },
+      refreshes === 0 ? 0 : 3000
+    )
+    return () => clearTimeout(timer)
+  }, [recovering, refreshes, router])
+  const starting = agent.status === "PROGRESSING" || recovering
   return (
     <RequestError
-      agent={agent}
+      agent={recovering ? { ...agent, status: "PROGRESSING" } : agent}
       title={starting ? `${agent.name} is getting ready` : `${agent.name} needs a little help`}
       error={error}
       description={
         starting
-          ? "The agent is starting or applying changes. Try again shortly."
+          ? "The agent is starting or applying changes. This page continues once it is ready."
           : "This agent cannot respond right now. Contact the platform administrator."
       }
     />

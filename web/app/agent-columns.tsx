@@ -5,23 +5,17 @@ import { AgentAvatar } from "@/components/interior/agent-presence"
 
 import * as React from "react"
 import type { CellContext, ColumnDef } from "@tanstack/react-table"
-import Link from "next/link"
 import {
-  CheckCircle2,
-  CircleDashed,
-  LoaderCircle,
-  type LucideIcon,
-  MoreHorizontal,
-  Pencil,
-  Settings,
-  Trash2,
-  XCircle,
-  CircleAlert,
-} from "lucide-react"
-import type { Agent, AgentStatus, Sandbox, Skill } from "@/lib/gateway/client"
+  type AdminColumnLayout,
+  type AdminTableFeatures,
+  whileHidden,
+} from "@/components/admin-data-grid"
+import Link from "next/link"
+import { MoreHorizontal, Pencil, Settings, Trash2, CircleAlert } from "lucide-react"
+import type { Agent, Sandbox, Skill } from "@/lib/gateway/client"
 import { AgentDialog } from "@/app/agent/agent-dialog"
 import { AlertDescription, Alert } from "@/components/ui/alert"
-import { Badge } from "@/components/ui/badge"
+import { Status, statuses } from "@/components/status"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -41,6 +35,7 @@ import {
 import { UserAvatar } from "@/components/ui/avatar"
 import { toast } from "sonner"
 import { RelativeDateTime } from "@/components/ui/table"
+import { cn } from "@/lib/utils"
 import type { AgentActionScope } from "@/data/agent.actions"
 import type { DeleteAgentFormState } from "@/data/types"
 
@@ -49,21 +44,6 @@ type DeleteAgentAction = (
   state: DeleteAgentFormState,
   formData: FormData
 ) => Promise<DeleteAgentFormState>
-
-const agentStatusMeta = {
-  IDLE: { icon: CheckCircle2, label: "Idle", variant: "success" },
-  PROGRESSING: { icon: LoaderCircle, label: "Progressing", variant: "pending" },
-  DEGRADED: { icon: XCircle, label: "Degraded", variant: "destructive" },
-  UNSPECIFIED: { icon: CircleDashed, label: "Unknown", variant: "pending" },
-  DELETED: { icon: Trash2, label: "Deleted", variant: "destructive" },
-} satisfies Record<
-  AgentStatus,
-  {
-    icon: LucideIcon
-    label: string
-    variant: React.ComponentProps<typeof Badge>["variant"]
-  }
->
 
 export const AgentTableContext = React.createContext<{
   deleteAgentAction: DeleteAgentAction
@@ -74,8 +54,18 @@ export const AgentTableContext = React.createContext<{
   actionScope: AgentActionScope
 } | null>(null)
 
+// Narrow tables fold the creation time into the name cell.
+export const agentLayout = {
+  name: { minWidth: 192, contentMaxWidth: 320 },
+  status: { minWidth: 112, width: 112 },
+  created_by: { minWidth: 112, width: 112, hiddenBelow: "@3xl" },
+  last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "@3xl" },
+  created_at: { minWidth: 128, width: 128, hiddenBelow: "@lg", fold: true },
+  actions: { minWidth: 64, width: 64 },
+} satisfies Record<string, AdminColumnLayout>
+
 // Stable cell components preserve open dialogs when server data refreshes.
-export const agentColumns: ColumnDef<Agent>[] = [
+export const agentColumns: ColumnDef<AdminTableFeatures, Agent>[] = [
   {
     accessorKey: "name",
     enableSorting: true,
@@ -84,9 +74,15 @@ export const agentColumns: ColumnDef<Agent>[] = [
       const agent = row.original
 
       return (
-        <span className="flex min-w-0 items-center gap-2 font-medium">
+        <span className="flex min-w-0 items-center gap-2">
           <AgentAvatar appearance={agent.appearance} size={20} />
-          <span className="truncate">{agent.name}</span>
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate font-medium">{agent.name}</span>
+            <RelativeDateTime
+              value={agent.created_at}
+              className={cn("text-xs text-muted-foreground", whileHidden(agentLayout.created_at))}
+            />
+          </span>
         </span>
       )
     },
@@ -94,21 +90,7 @@ export const agentColumns: ColumnDef<Agent>[] = [
   {
     accessorKey: "status",
     header: "Status",
-    cell: ({ row }) => {
-      const status = row.original.status
-      const meta = agentStatusMeta[status]
-
-      return (
-        <Badge variant={meta.variant}>
-          <meta.icon
-            aria-hidden="true"
-            className={status === "PROGRESSING" ? "motion-safe:animate-spin" : undefined}
-            data-icon="inline-start"
-          />
-          {meta.label}
-        </Badge>
-      )
-    },
+    cell: ({ row }) => <Status {...statuses.agent[row.original.status]} />,
   },
   {
     accessorKey: "created_by",
@@ -129,7 +111,7 @@ export const agentColumns: ColumnDef<Agent>[] = [
   { id: "actions", cell: AgentActions },
 ]
 
-function AgentActions({ row }: CellContext<Agent, unknown>) {
+function AgentActions({ row }: CellContext<AdminTableFeatures, Agent, unknown>) {
   const context = React.useContext(AgentTableContext)
   if (!context) throw new Error("AgentTableContext is missing")
   const {

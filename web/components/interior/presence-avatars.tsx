@@ -55,9 +55,9 @@ export function PresenceAvatars({
               title={person.name}
               className="absolute top-0 left-0"
               style={{ width: size, height: size, zIndex: visible.length - index }}
-              initial={{ opacity: 0, scale: reduced ? 1 : 0.86, x: index * step }}
+              initial={{ opacity: 0, scale: 0.86, x: index * step }}
               animate={{ opacity: 1, scale: 1, x: index * step }}
-              exit={{ opacity: 0, scale: reduced ? 1 : 0.86 }}
+              exit={{ opacity: 0, scale: 0.86 }}
               transition={transition}
             >
               <Avatar className="size-full">
@@ -79,9 +79,9 @@ export function PresenceAvatars({
               title={hidden.map((person) => person.name).join(", ")}
               className="absolute top-0 left-0 grid place-items-center rounded-full bg-sidebar-control-surface text-[10px] text-sidebar-muted-foreground ring-2 ring-sidebar"
               style={{ width: chip, height: size }}
-              initial={{ opacity: 0, scale: reduced ? 1 : 0.86, x: visible.length * step }}
+              initial={{ opacity: 0, scale: 0.86, x: visible.length * step }}
               animate={{ opacity: 1, scale: 1, x: visible.length * step }}
-              exit={{ opacity: 0, scale: reduced ? 1 : 0.86 }}
+              exit={{ opacity: 0, scale: 0.86 }}
               transition={transition}
             >
               +{hidden.length > 99 ? "99+" : hidden.length}

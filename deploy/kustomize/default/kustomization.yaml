@@ -222,7 +222,7 @@ replacements:
 #     version: v1
 #     name: serving-cert
 #     fieldPath: .metadata.namespace # Namespace of the certificate CR
-#   targets: # Do not remove or uncomment the following scaffold marker; required to generate code for target CRD.
+#   targets: # Do not remove or uncomment the following scaffold marker. Kubebuilder needs it to generate code for the target CRD.
 # +kubebuilder:scaffold:crdkustomizecainjectionns
 # - source:
 #     kind: Certificate
@@ -230,5 +230,5 @@ replacements:
 #     version: v1
 #     name: serving-cert
 #     fieldPath: .metadata.name
-#   targets: # Do not remove or uncomment the following scaffold marker; required to generate code for target CRD.
+#   targets: # Do not remove or uncomment the following scaffold marker. Kubebuilder needs it to generate code for the target CRD.
 # +kubebuilder:scaffold:crdkustomizecainjectionname

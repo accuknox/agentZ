@@ -4,12 +4,7 @@ import { useMemo, useState, useTransition } from "react"
 import { Controller, useForm, useWatch } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import type { z } from "zod"
-import {
-  type ColumnDef,
-  type ExpandedState,
-  getCoreRowModel,
-  useReactTable,
-} from "@tanstack/react-table"
+import { type ColumnDef, type ExpandedState, useTable } from "@tanstack/react-table"
 import {
   experimental_streamedQuery as streamedQuery,
   queryOptions,
@@ -24,10 +19,8 @@ import {
   Bot,
   Cable,
   CalendarDays,
-  CircleCheck,
   ChevronRight,
   Cloud,
-  Clock3,
   Fingerprint,
   MoreHorizontal,
   RefreshCw,
@@ -43,11 +36,17 @@ import {
 } from "lucide-react"
 import { toast } from "sonner"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { LensSourceIcon } from "@/components/lens-source-options"
 import { UserAvatar, UserIdentity } from "@/components/ui/avatar"
 import { TruncatedText } from "@/components/ui/tooltip"
 import { Badge } from "@/components/ui/badge"
+import { Status, statuses } from "@/components/status"
 import { Button } from "@/components/ui/button"
 import { CopyButton } from "@/components/interior/copy-button"
 import { RequestError } from "@/components/request-error"
@@ -128,11 +127,11 @@ const agentKinds = {
 const agentKindOptions = Object.keys(agentKinds) as (keyof typeof agentKinds)[]
 
 const layout = {
-  name: { minWidth: 200, contentMaxWidth: 300 },
-  user: { minWidth: 200, contentMaxWidth: 260, hiddenBelow: "sm" },
+  name: { minWidth: 184, contentMaxWidth: 300 },
+  user: { minWidth: 200, contentMaxWidth: 260, hiddenBelow: "@2xl" },
   status: { minWidth: 140, width: 160 },
-  access: { minWidth: 180, contentMaxWidth: 260, hiddenBelow: "md" },
-  created: { minWidth: 120, width: 140, hiddenBelow: "lg" },
+  access: { minWidth: 180, contentMaxWidth: 260, hiddenBelow: "@4xl" },
+  created: { minWidth: 120, width: 140, hiddenBelow: "@5xl" },
   actions: { minWidth: 64, width: 64, align: "end" },
 } satisfies Record<string, AdminColumnLayout>
 
@@ -253,7 +252,7 @@ export function ExternalAgents({
     }),
     [pending]
   )
-  const columns = useMemo<ColumnDef<ExternalAgentRow>[]>(
+  const columns = useMemo<ColumnDef<AdminTableFeatures, ExternalAgentRow>[]>(
     () => [
       {
         id: "name",
@@ -329,22 +328,15 @@ export function ExternalAgents({
           if (row.original.kind === "agent")
             return <ExternalAgentStatus agent={row.original.agent} />
           const { environment } = row.original
-          const states = {
-            pending: { label: "Awaiting validation", icon: Clock3 },
-            success: { label: "Connected", icon: CircleCheck },
-            destructive: { label: "Needs attention", icon: TriangleAlert },
-            warning: { label: "Paused", icon: Pause },
-          }
-          let state: keyof typeof states = "pending"
-          if (environment.validatedAt) state = "success"
-          if (environment.runtimeError) state = "destructive"
-          if (!environment.enabled) state = "warning"
-          const { label, icon: StatusIcon } = states[state]
+          let state: keyof typeof statuses.environment = "awaitingValidation"
+          if (environment.validatedAt) state = "connected"
+          if (environment.runtimeError) state = "failing"
+          if (!environment.enabled) state = "paused"
           return (
-            <Badge variant={state}>
-              <StatusIcon aria-hidden data-icon="inline-start" />
-              {label}
-            </Badge>
+            <Status
+              {...statuses.environment[state]}
+              message={environment.runtimeError ?? undefined}
+            />
           )
         },
       },
@@ -473,11 +465,10 @@ export function ExternalAgents({
     ],
     [agentActions, orgSlug, workspaceSlug, queryClient]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     columns,
     data: rows,
-    getCoreRowModel: getCoreRowModel(),
+    features: adminTableFeatures,
     getRowId: (row) =>
       row.kind === "agent" ? row.agent.clientId : `copilot-studio:${row.environment.id}`,
     getRowCanExpand: (row) => row.original.kind === "copilot-studio",
@@ -507,14 +498,9 @@ export function ExternalAgents({
   }
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col gap-6">
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader
         title="External agents"
-        scope={{
-          kind: "workspace",
-          organizationName: organization.name,
-          workspaceName: workspace.name,
-        }}
         actions={
           workspace.capabilities.external_agents.create ? (
             <Button onClick={() => setEditor({ kind: "new" })}>
@@ -701,27 +687,43 @@ export function ExternalAgents({
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </main>
+    </div>
+  )
+}
+
+const skeletonColumns: ColumnDef<AdminTableFeatures, ExternalAgentRow>[] = [
+  { id: "name", header: "Agent" },
+  { id: "user", header: "User" },
+  { id: "status", header: "Status" },
+  { id: "access", header: "Approved access" },
+  { id: "created", header: "Added" },
+  { id: "actions", header: () => <span className="sr-only">Actions</span> },
+]
+
+export function ExternalAgentsTableSkeleton() {
+  "use no memo"
+
+  const table = useTable({ columns: skeletonColumns, data: [], features: adminTableFeatures })
+  return (
+    <AdminDataGrid
+      ariaLabel="External agents"
+      emptyState={null}
+      layout={layout}
+      loading
+      loadingRows={6}
+      rows={[]}
+      table={table}
+    />
   )
 }
 
 function ExternalAgentStatus({ agent }: { agent: ExternalAgent }) {
+  let state: keyof typeof statuses.externalAgent = "awaitingLogin"
+  if (agent.previouslyConnected || agent.kind === "microsoft-copilot-studio") state = "disconnected"
+  if (agent.connected) state = "connected"
   if (agent.kind === "microsoft-copilot-studio" && !agent.disabled && !agent.environmentEnabled)
-    return (
-      <Badge variant="warning">
-        <Pause aria-hidden data-icon="inline-start" />
-        Paused
-      </Badge>
-    )
-  let label = "Awaiting login"
-  if (agent.previouslyConnected || agent.kind === "microsoft-copilot-studio") label = "Disconnected"
-  if (agent.connected) label = "Connected"
-  return (
-    <Badge variant={agent.connected ? "success" : "pending"}>
-      {agent.connected ? <CircleCheck aria-hidden data-icon="inline-start" /> : null}
-      {label}
-    </Badge>
-  )
+    state = "paused"
+  return <Status {...statuses.externalAgent[state]} />
 }
 
 function ExternalAgentActions({ agent, pending, onRename, onChange }: ExternalAgentActionsProps) {
@@ -779,10 +781,10 @@ function ExternalAgentActions({ agent, pending, onRename, onChange }: ExternalAg
 
 const studioAgentLayout = {
   name: { minWidth: 180, width: 260, contentMaxWidth: 260 },
-  agentId: { minWidth: 200, width: 240, contentMaxWidth: 240, hiddenBelow: "md" },
+  agentId: { minWidth: 200, width: 240, contentMaxWidth: 240, hiddenBelow: "@4xl" },
   status: { minWidth: 120, width: 140 },
   lastActive: { minWidth: 130, width: 150 },
-  created: { minWidth: 130, width: 150, hiddenBelow: "lg" },
+  created: { minWidth: 130, width: 150, hiddenBelow: "@5xl" },
   actions: { minWidth: 64, width: 64, align: "end" },
 } satisfies Record<string, AdminColumnLayout>
 
@@ -825,7 +827,7 @@ function CopilotStudioAgents({
   )
   const agents = query.data?.agents ?? []
   const loading = query.isLoading || query.isPlaceholderData
-  const columns = useMemo<ColumnDef<ExternalAgent>[]>(
+  const columns = useMemo<ColumnDef<AdminTableFeatures, ExternalAgent>[]>(
     () => [
       {
         id: "name",
@@ -885,13 +887,11 @@ function CopilotStudioAgents({
     ],
     [actions]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     columns,
     data: agents,
     getRowId: (agent) => agent.clientId,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
   })
   if (query.error)
     return (
@@ -1283,7 +1283,7 @@ function ExternalAgentEditor({
                   </Alert>
                 ) : null}
               </FieldGroup>
-              <SheetFooter className="mt-auto border-t">
+              <SheetFooter>
                 <LoadingButton pending={pending} type="submit">
                   {agent ? "Save" : "Add agent"}
                 </LoadingButton>

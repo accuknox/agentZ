@@ -42,8 +42,8 @@ export function Context({
   const rows = [
     ["Input", usage?.inputTokens],
     ["Output", usage?.outputTokens],
-    ["Reasoning", usage?.reasoningTokens],
-    ["Cache", usage?.cachedInputTokens],
+    ["Reasoning", usage?.outputTokenDetails.reasoningTokens],
+    ["Cache", usage?.inputTokenDetails.cacheReadTokens],
   ] as const
 
   return (

@@ -59,10 +59,7 @@ func newResolver() (*resolver, error) {
 		return nil, fmt.Errorf("create kube client: %w", err)
 	}
 
-	return &resolver{
-		client: c,
-		cache:  map[string]string{},
-	}, nil
+	return &resolver{client: c, cache: map[string]string{}}, nil
 }
 
 func (r *resolver) resolve(ctx context.Context, namespace string, labels map[string]string, ownerName, podName string) (string, bool) {
@@ -120,10 +117,7 @@ func (r *resolver) resolveAgent(ctx context.Context, namespace, agentName string
 	}
 
 	agt := &agentzv1alpha1.Agent{}
-	agtKey := ctrlclient.ObjectKey{
-		Namespace: namespace,
-		Name:      agentName,
-	}
+	agtKey := ctrlclient.ObjectKey{Namespace: namespace, Name: agentName}
 	err := r.client.Get(ctx, agtKey, agt)
 	if err != nil {
 		return "", false
@@ -156,10 +150,7 @@ func (r *resolver) resolveServiceDomain(ctx context.Context, ip string) string {
 	}
 
 	r.mu.Lock()
-	r.svcs = serviceCache{
-		deadline:  now.Add(30 * time.Second),
-		namesByIP: names,
-	}
+	r.svcs = serviceCache{deadline: now.Add(30 * time.Second), namesByIP: names}
 	name := r.svcs.namesByIP[ip]
 	r.mu.Unlock()
 	return name

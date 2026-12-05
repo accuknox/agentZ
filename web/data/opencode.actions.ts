@@ -5,6 +5,7 @@ import { isRedirectError } from "next/dist/client/components/redirect-error"
 import * as z from "zod"
 import { createAgentOpencodeClient } from "@/lib/opencode/server-client"
 import type { DeleteSessionFormState } from "@/data/types"
+import { opencodeErrorMessage } from "@/lib/opencode/errors"
 
 const deleteOpencodeSessionFormSchema = z.object({
   sessionID: z
@@ -31,21 +32,8 @@ export async function deleteAgentSessionAction(
   }
 
   try {
-    const client = await createAgentOpencodeClient(agentName, { workspaceId })
-    const result = await client.session.delete({
-      path: { id: parsed.data.sessionID },
-    })
-
-    if (!result.data) {
-      return {
-        error: {
-          code: "OPENCODE_SESSION_DELETE_ERROR",
-          message: "Failed to delete session",
-        },
-        success: false,
-      }
-    }
-
+    const client = await createAgentOpencodeClient(agentName, workspaceId)
+    await client.session.remove({ sessionID: parsed.data.sessionID })
     await invalidateResource(workspaceId, {
       agent_name: agentName,
       session_id: parsed.data.sessionID,
@@ -62,7 +50,7 @@ export async function deleteAgentSessionAction(
     return {
       error: {
         code: "OPENCODE_SESSION_DELETE_ERROR",
-        message: err instanceof Error ? err.message : "Failed to delete session",
+        message: opencodeErrorMessage(err, "Failed to delete session"),
       },
       success: false,
     }

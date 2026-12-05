@@ -1,9 +1,8 @@
 import type { Route } from "next"
-import Image from "next/image"
 import Link from "next/link"
 import { GitHubDark, GitHubLight, Google } from "@ridemountainpig/svgl-react"
 import { eq } from "drizzle-orm"
-import { ArrowLeft, CircleAlert, LoaderCircle, MailOpen, ShieldCheck } from "lucide-react"
+import { ArrowLeft, CircleAlert, ShieldCheck } from "lucide-react"
 import { StateIllustration } from "@/components/state-illustration"
 import { headers } from "next/headers"
 import { notFound, redirect } from "next/navigation"
@@ -11,50 +10,28 @@ import { Suspense } from "react"
 import * as z from "zod"
 import { OrganizationAvatar } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
+import { FlowPage, InvitationSkeleton } from "@/components/auth/auth-page"
 import { getDB, schema } from "@/db"
 import { getAuth } from "@/lib/auth"
 import { getEnv } from "@/lib/env"
-import { searchParamStringSchema, type SearchParamStringInput } from "@/lib/search-params"
+import { searchParamStringSchema } from "@/lib/search-params"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 
 export const metadata = { title: "Join organisation" }
 
 const providerSchema = z.enum(["github", "google"])
 
-export default function JoinOrganizationPage({
-  params,
-  searchParams,
-}: {
-  params: Promise<{ orgSlug: string }>
-  searchParams: Promise<{
-    error?: SearchParamStringInput
-  }>
-}) {
+type Props = PageProps<"/join/[orgSlug]">
+
+export default function JoinOrganizationPage(props: Props) {
   return (
-    <Suspense
-      fallback={
-        <main className="flex min-h-svh w-full flex-1 items-center justify-center" role="status">
-          <LoaderCircle
-            aria-label="Preparing organisation invitation"
-            className="size-5 animate-spin text-muted-foreground"
-          />
-        </main>
-      }
-    >
-      <JoinOrganizationContent params={params} searchParams={searchParams} />
+    <Suspense fallback={<InvitationSkeleton />}>
+      <JoinOrganizationContent {...props} />
     </Suspense>
   )
 }
 
-async function JoinOrganizationContent({
-  params,
-  searchParams,
-}: {
-  params: Promise<{ orgSlug: string }>
-  searchParams: Promise<{
-    error?: SearchParamStringInput
-  }>
-}) {
+async function JoinOrganizationContent({ params, searchParams }: Props) {
   const { orgSlug } = await params
   const db = getDB()
   const [organization] = await db
@@ -201,81 +178,68 @@ async function JoinOrganizationContent({
   const available = googleAvailable || githubAvailable
 
   return (
-    <main className="relative flex min-h-svh w-full flex-1 items-center justify-center overflow-hidden px-6 py-6">
-      <div
-        aria-hidden="true"
-        className="absolute inset-x-0 top-0 h-72 bg-primary/5 [mask-image:linear-gradient(to_bottom,black,transparent)]"
-      />
-      <section className="relative flex w-full max-w-md flex-col items-center text-center">
-        <div className="flex items-center gap-2.5">
-          <Image src="/agentz-logo.svg" alt="" width={32} height={28} className="h-7 w-8" />
-          <span className="text-lg font-semibold tracking-tight">AgentZ</span>
-        </div>
-
-        <StateIllustration icon={MailOpen} badge="+" className="mt-6" />
-
+    <FlowPage>
+      <StateIllustration badge="+" className="mt-10">
         <OrganizationAvatar
-          className="-mt-2 size-14 bg-background shadow-md ring-4 ring-background"
+          className="relative size-20 rotate-6 bg-background text-2xl shadow-sm ring-1 ring-border"
           logo={org.logo}
           name={org.name}
         />
+      </StateIllustration>
+      <p className="mt-8 text-sm font-semibold text-primary">Organisation invitation</p>
+      <h1 className="mt-2 text-3xl font-semibold tracking-tight text-balance">Join {org.name}</h1>
+      <p className="mt-4 max-w-sm leading-6 text-balance text-muted-foreground">
+        Choose an account to verify your eligibility. We grant access only after the check succeeds.
+      </p>
 
-        <p className="mt-4 text-sm font-semibold text-primary">Organisation invitation</p>
-        <h1 className="mt-1 text-3xl font-semibold tracking-tight text-balance">Join {org.name}</h1>
-        <p className="mt-2 max-w-sm leading-6 text-balance text-muted-foreground">
-          Choose an account to verify your eligibility. We grant access only after the check
-          succeeds.
-        </p>
+      {errorMessage ? (
+        <Alert variant="destructive" className="mt-6">
+          <CircleAlert aria-hidden="true" />
+          <AlertDescription>
+            <p>{errorMessage}</p>
+          </AlertDescription>
+        </Alert>
+      ) : null}
 
-        {errorMessage ? (
-          <Alert variant="destructive" className="mt-6">
-            <CircleAlert aria-hidden="true" />
-            <AlertDescription>
-              <p>{errorMessage}</p>
-            </AlertDescription>
-          </Alert>
-        ) : null}
+      {available ? (
+        <div className="mt-8 flex w-full flex-col gap-3">
+          {googleAvailable ? (
+            <form action={joinOrganization.bind(null, "google")}>
+              <Button className="h-10 w-full gap-3" type="submit" variant="outline">
+                <Google aria-hidden="true" className="size-4.5" />
+                Continue with Google
+              </Button>
+            </form>
+          ) : null}
+          {githubAvailable ? (
+            <form action={joinOrganization.bind(null, "github")}>
+              <Button className="h-10 w-full gap-3" type="submit" variant="outline">
+                <GitHubLight aria-hidden="true" className="size-4.5 dark:hidden" />
+                <GitHubDark aria-hidden="true" className="hidden size-4.5 dark:block" />
+                Continue with GitHub
+              </Button>
+            </form>
+          ) : null}
+          <p className="mt-1 flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
+            <ShieldCheck aria-hidden="true" className="size-3.5" />
+            You will choose an account again before joining.
+          </p>
+        </div>
+      ) : (
+        <div className="mt-8 w-full rounded-xl border px-4 py-4 text-sm">
+          <p className="font-medium">Social sign up is not available</p>
+          <p className="mt-1 text-muted-foreground">
+            Ask an Organisation administrator for another way to join.
+          </p>
+        </div>
+      )}
 
-        {available ? (
-          <div className="mt-5 flex w-full flex-col gap-3">
-            {googleAvailable ? (
-              <form action={joinOrganization.bind(null, "google")}>
-                <Button className="h-11 w-full gap-3" type="submit" variant="outline">
-                  <Google aria-hidden="true" className="size-4.5" />
-                  Continue with Google
-                </Button>
-              </form>
-            ) : null}
-            {githubAvailable ? (
-              <form action={joinOrganization.bind(null, "github")}>
-                <Button className="h-11 w-full gap-3" type="submit" variant="outline">
-                  <GitHubLight aria-hidden="true" className="size-4.5 dark:hidden" />
-                  <GitHubDark aria-hidden="true" className="hidden size-4.5 dark:block" />
-                  Continue with GitHub
-                </Button>
-              </form>
-            ) : null}
-            <p className="mt-1 flex items-center justify-center gap-1.5 text-xs text-muted-foreground">
-              <ShieldCheck aria-hidden="true" className="size-3.5" />
-              You will choose an account again before joining.
-            </p>
-          </div>
-        ) : (
-          <div className="mt-5 w-full rounded-xl border px-4 py-4 text-sm">
-            <p className="font-medium">Social sign up is not available</p>
-            <p className="mt-1 text-muted-foreground">
-              Ask an Organisation administrator for another way to join.
-            </p>
-          </div>
-        )}
-
-        <Button asChild className="mt-3" variant="ghost">
-          <Link href="/signin">
-            <ArrowLeft aria-hidden="true" data-icon="inline-start" />
-            Return to sign in
-          </Link>
-        </Button>
-      </section>
-    </main>
+      <Button asChild className="mt-3" variant="ghost">
+        <Link href="/signin">
+          <ArrowLeft aria-hidden="true" data-icon="inline-start" />
+          Return to sign in
+        </Link>
+      </Button>
+    </FlowPage>
   )
 }

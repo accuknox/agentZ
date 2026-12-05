@@ -8,7 +8,7 @@ export const metadata = { title: "New team" }
 
 export default function NewTeamPage(props: PageProps<"/orgs/[orgSlug]/teams/new">) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense fallback={<AdministrationLoadingState title="Create Team" />}>
       <NewTeamContent {...props} />
     </Suspense>
   )

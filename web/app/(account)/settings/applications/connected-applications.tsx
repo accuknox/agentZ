@@ -2,10 +2,15 @@
 
 import { LoadingButton } from "@/components/interior/loading-button"
 import { useMemo, useState, useTransition } from "react"
-import { type ColumnDef, getCoreRowModel, useReactTable } from "@tanstack/react-table"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
 import { AppWindow, Eye, MoreHorizontal, Unplug } from "lucide-react"
 import { toast } from "sonner"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { Button } from "@/components/ui/button"
 import { Badge } from "@/components/ui/badge"
@@ -45,18 +50,20 @@ export type ConnectedApplication = {
 
 const layout = {
   name: { minWidth: 224, contentMaxWidth: 320 },
-  owner: { minWidth: 160, contentMaxWidth: 224, hiddenBelow: "md" },
-  scopes: { minWidth: 160, width: 160, contentMaxWidth: 144, hiddenBelow: "md" },
-  access: { minWidth: 192, contentMaxWidth: 240, hiddenBelow: "sm" },
-  connected: { minWidth: 128, width: 128, hiddenBelow: "lg" },
+  owner: { minWidth: 160, contentMaxWidth: 224, hiddenBelow: "@4xl" },
+  scopes: { minWidth: 160, width: 160, contentMaxWidth: 144, hiddenBelow: "@4xl" },
+  access: { minWidth: 192, contentMaxWidth: 240, hiddenBelow: "@lg" },
+  connected: { minWidth: 128, width: 128, hiddenBelow: "@5xl" },
   actions: { minWidth: 64, width: 64, align: "end" },
 } satisfies Record<string, AdminColumnLayout>
 
 export function ConnectedApplications({
   applications,
+  loading,
   workspaces,
 }: {
   applications: ConnectedApplication[]
+  loading?: boolean
   workspaces: Record<string, string>
 }) {
   "use no memo"
@@ -64,7 +71,7 @@ export function ConnectedApplications({
   const [details, setDetails] = useState<ConnectedApplication>()
   const [selected, setSelected] = useState<ConnectedApplication>()
   const [pending, startTransition] = useTransition()
-  const columns = useMemo<ColumnDef<ConnectedApplication>[]>(
+  const columns = useMemo<ColumnDef<AdminTableFeatures, ConnectedApplication>[]>(
     () => [
       {
         id: "name",
@@ -153,12 +160,11 @@ export function ConnectedApplications({
     [pending]
   )
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: applications,
     columns,
     getRowId: (application) => application.clientId,
-    getCoreRowModel: getCoreRowModel(),
+    features: adminTableFeatures,
   })
 
   return (
@@ -168,6 +174,8 @@ export function ConnectedApplications({
         rows={applications}
         table={table}
         layout={layout}
+        loading={loading}
+        loadingRows={3}
         onRowActivate={setDetails}
         rowAriaLabel={(application) => `View access for ${application.name}`}
         emptyState={<AdministrationState kind="empty" title="No connected applications" />}
@@ -199,7 +207,7 @@ export function ConnectedApplications({
             </Button>
             <LoadingButton
               pending={pending}
-              pendingLabel={"Disconnecting…"}
+              pendingLabel="Disconnecting..."
               variant="destructive"
               onClick={() =>
                 startTransition(async () => {
@@ -220,7 +228,7 @@ export function ConnectedApplications({
               }
             >
               <Unplug aria-hidden="true" data-icon="inline-start" />
-              {"Disconnect"}
+              Disconnect
             </LoadingButton>
           </DialogFooter>
         </DialogContent>

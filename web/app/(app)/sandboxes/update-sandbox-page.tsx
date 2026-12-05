@@ -9,7 +9,7 @@ import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import { listInferenceProvidersCachedQuery } from "@/data/inference-provider.queries"
 import { listInferencePoolsCachedQuery } from "@/data/inference-pool.queries"
 import { listGuardrailPoliciesQuery, getGuardrailSettingsQuery } from "@/data/guardrail.queries"
-import { SandboxWizard } from "./wizard"
+import { SandboxWizard, SandboxWizardSkeleton } from "./wizard"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { CircleAlert } from "lucide-react"
@@ -43,14 +43,17 @@ export default async function UpdateSandboxPage(props: UpdateSandboxPageProps) {
   const { name } = await params
 
   return (
-    <Suspense fallback={<UpdateSandboxSkeleton />}>
-      <UpdateSandboxContent
-        basePath={basePath}
-        name={name}
-        providersHref={providersHref}
-        workspaceId={workspaceId}
-      />
-    </Suspense>
+    <div className="flex min-h-0 flex-1 flex-col gap-6 pb-4 sm:pb-6">
+      <AdministrationPageHeader title="Update sandbox" />
+      <Suspense fallback={<SandboxWizardSkeleton mode="update" />}>
+        <UpdateSandboxContent
+          basePath={basePath}
+          name={name}
+          providersHref={providersHref}
+          workspaceId={workspaceId}
+        />
+      </Suspense>
+    </div>
   )
 }
 
@@ -139,12 +142,12 @@ async function UpdateSandboxContent(props: UpdateSandboxContentProps) {
   })
 
   return (
-    <main className="flex min-h-0 flex-1 flex-col gap-6 pb-4 sm:pb-6">
+    <>
       <RememberRoute />
-      <AdministrationPageHeader title="Update sandbox" />
       <SandboxWizard
         key={wizardKey}
         mode="update"
+        environment={sandbox.environment}
         initialGuardrails={sandbox.guardrails}
         guardrailPolicies={policies.data.items}
         guardrailSettings={guardrailSettings.data}
@@ -163,17 +166,6 @@ async function UpdateSandboxContent(props: UpdateSandboxContentProps) {
         mcpConnections={mcpConnections.mcpConnections ?? []}
         mcpConnectionsNextPageToken={mcpConnections.nextPageToken ?? ""}
       />
-    </main>
-  )
-}
-
-function UpdateSandboxSkeleton() {
-  return (
-    <main className="flex min-h-0 flex-1 flex-col gap-6 pb-4 sm:pb-6">
-      <div className="min-w-0 px-4 pt-4 sm:px-6">
-        <div className="h-8 w-56 rounded-md bg-muted/20" />
-      </div>
-      <div className="h-96 bg-muted/20" />
-    </main>
+    </>
   )
 }

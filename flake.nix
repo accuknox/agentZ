@@ -2,16 +2,19 @@
   description = "Zero-trust agentic AI platform. Secure by design.";
   inputs = {
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
-    nixpkgs-opencode-v1.url = "github:NixOS/nixpkgs/7fd4004d0511991fff3a0524856a9be09e28c5f0"; # pin OpenCode to v1.19.0 until we upgrade to v2
     nixpkgs-oapi-codegen.url = "github:NixOS/nixpkgs/e7a3ca8092b61ff85b6a45bf863ea2b2d6a661b3";
     flake-utils.url = "github:numtide/flake-utils";
+    nix2container = {
+      url = "github:nlewo/nix2container";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
-  outputs = { nixpkgs, nixpkgs-opencode-v1, nixpkgs-oapi-codegen, flake-utils, ... }:
+  outputs = { nixpkgs, nixpkgs-oapi-codegen, flake-utils, nix2container, ... }:
     flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" ]
       (system:
         let
           pkgs = import nixpkgs { inherit system; };
-          # Shared by Make and the development shell; versions come from flake.lock.
+          # Shared by Make and the development shell. Versions come from flake.lock.
           generators = {
             controller-gen = pkgs.kubernetes-controller-tools;
             oapi-codegen = nixpkgs-oapi-codegen.legacyPackages.${system}.oapi-codegen;
@@ -20,9 +23,43 @@
           };
           otel = pkgs.callPackage ./opencode/plugin-otel/default.nix { };
           agentgateway = pkgs.callPackage ./hack/agentgateway/default.nix { };
-          opencode = nixpkgs-opencode-v1.legacyPackages.${system}.opencode.overrideAttrs (old: {
-            patches = (old.patches or [ ]) ++ [ ./opencode/patches/guardrails.patch ];
-          });
+          # OpenCode ships breaking changes in minor releases, so pin the exact version.
+          opencode = pkgs.stdenvNoCC.mkDerivation (finalAttrs:
+            let
+              release = {
+                x86_64-linux = {
+                  arch = "x64-baseline";
+                  hash = "sha256-G/UJ6AVbAGk78U0WI/10cSp8bBB1ZeKs84BElE51Ndc=";
+                };
+                aarch64-linux = {
+                  arch = "arm64";
+                  hash = "sha256-bHOQo5GRewwkGhUwsu+0CsclXZosSd02P1x9yBeK2us=";
+                };
+              }.${system};
+            in
+            {
+              pname = "opencode";
+              version = "2.4.3";
+              src = pkgs.fetchurl {
+                url = "https://github.com/anomalyco/opencode/releases/download/v${finalAttrs.version}/opencode-linux-${release.arch}.tar.gz";
+                inherit (release) hash;
+              };
+              nativeBuildInputs = [ pkgs.autoPatchelfHook pkgs.makeBinaryWrapper ];
+              dontBuild = true;
+              dontStrip = true;
+              sourceRoot = ".";
+              installPhase = ''
+                runHook preInstall
+                install -Dm755 opencode "$out/bin/opencode"
+                runHook postInstall
+              '';
+              postFixup = ''
+                wrapProgram "$out/bin/opencode" \
+                  --set OPENCODE_DISABLE_AUTOUPDATE true \
+                  --suffix PATH : ${pkgs.lib.makeBinPath [ pkgs.ripgrep ]} \
+                  --prefix LD_LIBRARY_PATH : ${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib pkgs.wayland ]}
+              '';
+            });
           cli = pkgs.buildGo127Module {
             pname = "agentz";
             version = "0.1.0";
@@ -38,7 +75,7 @@
             };
             subPackages = [ "cmd/agentz" ];
             ldflags = [ "-s" "-w" ];
-            vendorHash = "sha256-2E3xOuVbMkfokv1EeWpj51DHoCLQU06YjAhsRNkrgfA=";
+            vendorHash = "sha256-bBxUChMc50TCW04GOZeOkN5/lrtWB+Zb1efXsILjkkI=";
           };
           nodeModules = pkgs.stdenvNoCC.mkDerivation {
             pname = "opencode-config-node_modules";
@@ -53,7 +90,8 @@
 
               export HOME="$TMPDIR"
               export BUN_INSTALL_CACHE_DIR="$(mktemp -d)"
-              bun install --frozen-lockfile --ignore-scripts
+              # Plugins import the OpenCode SDK for types only. The host supplies it at runtime.
+              bun install --frozen-lockfile --ignore-scripts --production
 
               runHook postBuild
             '';
@@ -68,11 +106,11 @@
             dontFixup = true;
             outputHashMode = "recursive";
             outputHashAlgo = "sha256";
-            # Optional native packages differ by platform; sharing a hash
+            # Optional native packages differ by platform. Sharing a hash
             # would let an Arm build reuse x64 node_modules from the cache.
             outputHash = {
-              x86_64-linux = "sha256-tF4ol4BZm8X+hVKZcgMMCYa4dvkozWlmaEo0BKedAIs=";
-              aarch64-linux = "sha256-0lYrEDS9S8aFto1Wodu+fTP7tUeTo4eUc3t8ShkCK+4=";
+              x86_64-linux = "sha256-Zuls5PNn+6qKz3Ie72J9SrzlVkCvovvPFjjEkSXF+Aw=";
+              aarch64-linux = "sha256-lzUmDhBoFVrSuntORS1DxP6yft6ASR5vZZEk1Muvjpk=";
             }.${system};
           };
           cfg = pkgs.runCommand "opencode-config" { } ''
@@ -94,35 +132,127 @@
             cp ${./opencode/config/openapi-ts.config.mjs} "$out/openapi-ts.config.mjs"
             cp ${./opencode/config/tsconfig.json} "$out/tsconfig.json"
 
+            # OpenCode v2 loads /etc/opencode as managed configuration above
+            # every other source and discovers its plugins/ entries itself.
+            # Keep Agent-specific settings in the rendered per-Agent file.
             cat > "$out/opencode.json" <<'EOF'
             {
               "$schema": "https://opencode.ai/config.json",
-              "plugin": [
-                "./plugins/opencode-plugin-otel",
-                "./plugins/file-analysis.ts",
-                "./plugins/sender-context.ts",
-                "./plugins/script-tools.ts",
-                "./plugins/browser.ts"
-              ],
-              "share": "disabled",
-              "tools": {
-                "create_workflow": true,
-                "create_workflow_schedule": true,
-                "list_workflows": true,
-                "skill": true,
-                "list_skills": true,
-                "memory": false,
-                "journal": false,
-                "list_workflow_schedules": true,
-                "get_workflow": true,
-                "delete_workflows": true,
-                "delete_workflow_schedule": true,
-                "update_workflow_schedule": true,
-                "set_workflowrun_status": false
-              }
+              "share": "disabled"
             }
             EOF
           '';
+          n2c = import nix2container { inherit pkgs; };
+          runtimePackages = [
+            pkgs.cacert
+            pkgs.stdenv.cc.cc.lib
+            pkgs.bashInteractive
+            pkgs.coreutils-full
+            pkgs.git
+          ];
+          opencodeEtc = pkgs.runCommand "opencode-etc" { } ''
+            mkdir -p "$out/etc/opencode"
+            cp -R ${cfg}/. "$out/etc/opencode/"
+          '';
+          opencodeAgentRuntime = pkgs.buildEnv {
+            name = "opencode-runtime";
+            paths = [
+              (pkgs.writeShellScriptBin "opencode" ''
+                if [ -z "''${XDG_CONFIG_HOME:-}" ]; then
+                  export XDG_CONFIG_HOME="/etc"
+                fi
+                export OPENCODE_DISABLE_PROJECT_CONFIG=1
+                export OPENCODE_DISABLE_MODELS_FETCH=1
+                export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ]}"
+                exec ${opencode}/bin/opencode "$@"
+              '')
+              opencodeEtc
+              (pkgs.writeTextDir "etc/profile" ''
+                case $- in *i*) ;; *) return ;; esac
+                [ -n "''${BASH_VERSION:-}" ] || return
+                [ "''${OPENCODE_TERMINAL:-}" = 1 ] || return
+                [ -z "''${NO_COLOR:-}" ] || return
+                case ''${TERM:-} in
+                  xterm*|screen*|tmux*|rxvt*|linux) ;;
+                  *) return ;;
+                esac
+
+                # Preserve custom prompts. User login files can override this.
+                # Readline must exclude escape sequences from prompt width.
+                case ''${PS1:-} in
+                  ""|'\s-\v\$ ')
+                    . ${pkgs.git}/share/git/contrib/completion/git-prompt.sh
+                    PS1='\[\e[32m\]\u@\h\[\e[0m\]\[\e[34m\]$(__git_ps1 ":%s")\[\e[0m\]$ '
+                    ;;
+                esac
+                if [ -z "''${LS_COLORS+x}" ]; then
+                  eval "$(dircolors -b)"
+                fi
+                alias ls >/dev/null 2>&1 || alias ls='ls --color=auto'
+              '')
+            ] ++ runtimePackages ++ [ cli ];
+            pathsToLink = [
+              "/bin"
+              "/etc"
+            ];
+          };
+          # Releases change OpenCode, its config and the AgentZ glue. Splitting
+          # them from the stable dependencies keeps release layers small.
+          runtimeLayers = pkgs.runCommand "runtime-layers.json"
+            {
+              __structuredAttrs = true;
+              exportReferencesGraph = {
+                runtime = [ opencodeAgentRuntime ];
+                stable = runtimePackages ++ [ opencode ];
+              };
+              inherit opencode;
+              opencodeConfig = opencodeEtc;
+              nativeBuildInputs = [ pkgs.jq ];
+            } ''
+            jq '
+              . as $g
+              | ($g.stable | map(.path) - [$g.opencode]) as $stable
+              | {
+                  stable: ($stable | sort),
+                  opencode: [$g.opencode],
+                  config: [$g.opencodeConfig],
+                  cli: ($g.runtime | map(.path) - $stable - [$g.opencode, $g.opencodeConfig] | sort)
+                }
+            ' .attrs.json > "$out"
+          '';
+          environmentNix = pkgs.writeText "environment.nix" ''
+            { packages, defaultPackages }:
+            let
+              pkgs = import ${nixpkgs} {
+                system = "${system}";
+                config.allowUnfree = true;
+                overlays = [ ];
+              };
+              words = s: pkgs.lib.filter (w: w != "") (pkgs.lib.splitString " " s);
+            in
+            import ${./hack/environment/default.nix} {
+              inherit pkgs;
+              inherit (import ${nix2container} { inherit pkgs; }) nix2container;
+              runtime = builtins.storePath "${opencodeAgentRuntime}";
+              runtimeLayers = builtins.storePath "${runtimeLayers}";
+              packages = words packages;
+              defaultPackages = words defaultPackages;
+            }
+          '';
+          builderRuntime = pkgs.writeShellApplication {
+            name = "build-environment";
+            runtimeInputs = [
+              pkgs.amazon-ecr-credential-helper
+              pkgs.coreutils
+              pkgs.gnugrep
+              pkgs.gnused
+              pkgs.nix
+              n2c.nix2container-bin
+              n2c.skopeo-nix2container
+            ];
+            runtimeEnv.environment = environmentNix;
+            text = builtins.readFile ./hack/environment/build.sh;
+          };
         in
         {
           formatter = pkgs.nixpkgs-fmt;
@@ -151,104 +281,67 @@
             };
             opencodePluginOtel = otel;
             opencodeConfigDir = cfg;
-            opencodeAgentRuntime = pkgs.buildEnv {
-              name = "opencode-runtime";
-              paths = [
-                (pkgs.writeShellScriptBin "opencode" ''
-                  if [ -z "''${XDG_CONFIG_HOME:-}" ]; then
-                    export XDG_CONFIG_HOME="/etc"
-                  fi
-                  export OPENCODE_DISABLE_PROJECT_CONFIG=1
-                  export OPENCODE_DISABLE_MODELS_FETCH=1
-                  export OPENCODE_DISABLE_SHARE=1
-                  export LD_LIBRARY_PATH="${pkgs.lib.makeLibraryPath [ pkgs.stdenv.cc.cc.lib ]}"
-                  exec ${opencode}/bin/opencode "$@"
-                '')
-                (pkgs.runCommand "opencode-etc" { } ''
-                  mkdir -p "$out/etc/opencode"
-                  cp -R ${cfg}/. "$out/etc/opencode/"
-                '')
-                (pkgs.runCommand "opencode-shell-paths" { } ''
-                  mkdir -p "$out/usr/bin"
-                  ln -s /bin/env "$out/usr/bin/env"
-                  ln -s /bin/bash "$out/usr/bin/bash"
-                '')
-                (pkgs.writeTextDir "etc/profile" ''
-                  case $- in *i*) ;; *) return ;; esac
-                  [ -n "''${BASH_VERSION:-}" ] || return
-                  [ "''${OPENCODE_TERMINAL:-}" = 1 ] || return
-                  [ -z "''${NO_COLOR:-}" ] || return
-                  case ''${TERM:-} in
-                    xterm*|screen*|tmux*|rxvt*|linux) ;;
-                    *) return ;;
-                  esac
-
-                  # Preserve custom prompts. User login files can override this.
-                  # Readline must exclude escape sequences from prompt width.
-                  case ''${PS1:-} in
-                    ""|'\s-\v\$ ')
-                      . ${pkgs.git}/share/git/contrib/completion/git-prompt.sh
-                      PS1='\[\e[32m\]\u@\h\[\e[0m\]\[\e[34m\]$(__git_ps1 ":%s")\[\e[0m\]$ '
-                      ;;
-                  esac
-                  if [ -z "''${LS_COLORS+x}" ]; then
-                    eval "$(dircolors -b)"
-                  fi
-                  alias ls >/dev/null 2>&1 || alias ls='ls --color=auto'
-                '')
-                pkgs.cacert
-                pkgs.stdenv.cc.cc.lib
-                pkgs.bashInteractive
-                pkgs.coreutils-full
-                pkgs.git
-                cli
-              ];
-              pathsToLink = [
-                "/bin"
-                "/etc"
-                "/usr/bin"
-              ];
-            };
+            inherit opencodeAgentRuntime builderRuntime;
+            # Agents mount an environment image at /nix, so the base image holds
+            # no store paths. It holds only the agentz identity and links into the runtime.
             agentImage = pkgs.dockerTools.buildLayeredImage {
               name = "public.ecr.aws/k9v9d5v2/agentz/agent";
               tag = "latest";
-              contents = [
-                (pkgs.buildEnv {
-                  name = "agent-root";
-                  paths = [ opencodeAgentRuntime ];
-                  pathsToLink = [
-                    "/bin"
-                    "/etc"
-                    "/usr/bin"
-                  ];
-                })
-              ];
               fakeRootCommands = ''
-                ${pkgs.dockerTools.shadowSetup}
-
-                groupadd -g 1000 agentz
-                useradd \
-                  -u 1000 \
-                  -g 1000 \
-                  -d /home/agentz \
-                  -s ${pkgs.bashInteractive}/bin/bash \
-                  agentz
-
-                mkdir -p /home/agentz /tmp
-                chown -R 1000:1000 /home/agentz
-                chmod 1777 /tmp
+                mkdir -p bin usr/bin etc home/agentz tmp
+                ln -s /nix/var/agentz/runtime/bin/sh bin/sh
+                ln -s /nix/var/agentz/runtime/bin/bash bin/bash
+                ln -s /nix/var/agentz/runtime/bin/env usr/bin/env
+                ln -s /nix/var/agentz/runtime/etc/opencode etc/opencode
+                ln -s /nix/var/agentz/runtime/etc/profile etc/profile
+                printf '%s\n' 'root:x:0:0::/root:/bin/sh' 'agentz:x:1000:1000::/home/agentz:/bin/bash' >etc/passwd
+                printf '%s\n' 'root:x:0:' 'agentz:x:1000:' >etc/group
+                chown 1000:1000 home/agentz
+                chmod 1777 tmp
               '';
-              enableFakechroot = true;
               config = {
                 User = "1000:1000";
                 WorkingDir = "/home/agentz";
                 Env = [
                   "HOME=/home/agentz"
                   "USER=agentz"
-                  "PATH=/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin"
-                  "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+                  "PATH=/nix/var/agentz/sandbox/bin:/nix/var/agentz/runtime/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin"
+                  "SSL_CERT_FILE=/nix/var/agentz/runtime/etc/ssl/certs/ca-bundle.crt"
                 ];
                 Entrypoint = [ "opencode" ];
+              };
+            };
+            builderImage = pkgs.dockerTools.buildLayeredImage {
+              name = "public.ecr.aws/k9v9d5v2/agentz/builder";
+              tag = "latest";
+              contents = [
+                builderRuntime
+                pkgs.bashInteractive
+                pkgs.coreutils
+                pkgs.dockerTools.fakeNss
+                (pkgs.writeTextDir "etc/nix/nix.conf" ''
+                  build-users-group =
+                  experimental-features = nix-command
+                  sandbox = false
+                  # Unsandboxed builds share /homeless-shelter, and parallel
+                  # builds can trip Nix's purity check on it.
+                  max-jobs = 1
+                '')
+                (pkgs.writeTextDir "etc/containers/registries.conf" ''
+                  credential-helpers = [ "containers-auth.json", "ecr-login" ]
+                '')
+              ];
+              includeNixDB = true;
+              extraCommands = "mkdir -p root var && mkdir -m 1777 tmp var/tmp";
+              config = {
+                Entrypoint = [ "${builderRuntime}/bin/build-environment" ];
+                Env = [
+                  "HOME=/root"
+                  "USER=root"
+                  "PATH=/bin"
+                  "NIX_SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+                  "SSL_CERT_FILE=${pkgs.cacert}/etc/ssl/certs/ca-bundle.crt"
+                ];
               };
             };
           };

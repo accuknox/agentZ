@@ -215,7 +215,7 @@ export function EffectiveAccessGraph<
               className="bg-transparent"
               edges={edges}
               edgeTypes={edgeTypes}
-              fitViewOptions={{ padding: 0.16 }}
+              fitViewOptions={{ padding: "6.9%" }}
               maxZoom={1.35}
               minZoom={0.25}
               nodes={nodes}

@@ -4,11 +4,36 @@
 
 - Box with minimum 4 GiB memory, 2 vCPU, 50 GiB disk.
 - Supported architecture: x86_64 and ARM64.
-- Root access to the box
+- Root access to the box.
+- Kubernetes 1.36 or later. The chart refuses older clusters.
+- Public TCP ports 80 and 443 open.
+- DNS records for your domain:
+
+| Type  | Name                    | Value                |
+| ----- | ----------------------- | -------------------- |
+| A     | `agentz.example.com`    | Host's public IPv4   |
+| CNAME | `s3.agentz.example.com` | `agentz.example.com` |
 
 ![](deployment-arch.png)
 
-## Install K3S
+## Set variables
+
+Replace the example values:
+
+```bash
+AGENTZ_VERSION=v0.39.0
+AGENTZ_HOST=agentz.example.com
+S3_HOST=s3.agentz.example.com
+ACME_EMAIL=ops@example.com
+ADMIN_EMAIL=you@example.com
+
+RUSTFS_ACCESS_KEY=$(openssl rand -hex 12)
+RUSTFS_SECRET_KEY=$(openssl rand -hex 32)
+ZOT_PUSH_PASSWORD=$(openssl rand -hex 32)
+ZOT_PULL_PASSWORD=$(openssl rand -hex 32)
+```
+
+## Install K3s
 
 ```
 curl -sfL https://get.k3s.io | INSTALL_K3S_EXEC='--flannel-backend=none --disable-network-policy' sh -
@@ -18,7 +43,7 @@ Read more: <https://docs.k3s.io/installation>
 
 ## Install Cilium CNI
 
-1. Download the cilium CLI
+1. Download the Cilium CLI
 
 ```
 CILIUM_CLI_VERSION=$(curl -s https://raw.githubusercontent.com/cilium/cilium-cli/main/stable.txt)
@@ -49,10 +74,40 @@ cilium hubble enable
 
 Read more: <https://docs.cilium.io/en/stable/observability/hubble/setup/#hubble-setup>
 
-## Install Cert-Manager
+## Install cert-manager
 
 ```
 kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/v1.21.2/cert-manager.yaml
+```
+
+Create the certificate issuers:
+
+```bash
+kubectl rollout status deployment/cert-manager-webhook -n cert-manager --timeout=180s
+
+kubectl apply -f - <<YAML
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: selfsigned
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: letsencrypt
+spec:
+  acme:
+    email: ${ACME_EMAIL}
+    server: https://acme-v02.api.letsencrypt.org/directory
+    privateKeySecretRef:
+      name: letsencrypt-account
+    solvers:
+    - http01:
+        ingress:
+          ingressClassName: traefik
+YAML
 ```
 
 Read more: <https://cert-manager.io/docs/installation/>
@@ -60,10 +115,9 @@ Read more: <https://cert-manager.io/docs/installation/>
 ## Install KubeArmor
 
 ```
-# sudo access is needed to install it in /usr/local/bin directory. But, if you prefer not to use sudo, you can install it in a different directory which is in your PATH.
+# Without sudo, set -b to a directory on your PATH.
 curl -sfL http://get.kubearmor.io/ | sudo sh -s -- -b /usr/local/bin
 
-# make sure kubeconfig and kubectl context is pointing to the correct cluster
 karmor install --host-viz=none --viz=none
 ```
 
@@ -83,16 +137,11 @@ Read more: <https://external-secrets.io/latest/introduction/getting-started/>
 
 ## Install AgentGateway
 
-Install the Gateway API CRDs first. On this fresh K3s cluster, `--force-conflicts` updates the CRDs
-bundled by Traefik.
+`--force-conflicts` takes over the Gateway API CRDs bundled with K3s's Traefik.
 
 ```bash
 kubectl apply --server-side --force-conflicts -f \
   https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.0/standard-install.yaml
-```
-
-```bash
-export AGENTZ_VERSION=v0.39.0
 
 helm upgrade -i --create-namespace \
   --namespace agentgateway-system \
@@ -107,9 +156,9 @@ helm upgrade -i -n agentgateway-system agentgateway oci://cr.agentgateway.dev/ch
 
 Read more: <https://agentgateway.dev/docs/kubernetes/latest/documentation/install/helm/>
 
-## Install Postgesql using CNPG
+## Install PostgreSQL with CNPG
 
-1. Install CNPG operator
+1. Install the CNPG operator
 
 ```
 kubectl apply --server-side -f \
@@ -117,7 +166,7 @@ kubectl apply --server-side -f \
 kubectl rollout status deployment/cnpg-controller-manager -n cnpg-system --timeout=180s
 ```
 
-2. Create single node Postgresql cluster
+2. Create a single-node cluster
 
 ```
 kubectl create -f - <<EOF
@@ -170,21 +219,20 @@ kubectl wait pod/openbao-0 -n openbao --for=condition=Ready --timeout=180s
 kubectl exec -n openbao openbao-0 -- bao status
 ```
 
-Configure KV v2, Kubernetes authentication and the AgentZ roles:
+Configure KV v2, Kubernetes auth and the required roles:
 
 ```bash
-kubectl get secret root-token -n openbao -o jsonpath='{.data.root_token}' | base64 -d > bao-token
+BAO_TOKEN=$(kubectl get secret root-token -n openbao -o jsonpath='{.data.root_token}' | base64 -d)
 
 bao() {
-  { cat bao-token; printf '\n'; } | kubectl exec -i -n openbao openbao-0 -- \
-    sh -c 'read -r BAO_TOKEN; export BAO_TOKEN; exec bao "$@"' sh "$@"
+  kubectl exec -i -n openbao openbao-0 -- env BAO_TOKEN="$BAO_TOKEN" bao "$@"
 }
 
 bao secrets enable -path=kv kv-v2
 bao auth enable kubernetes
 bao write auth/kubernetes/config kubernetes_host=https://kubernetes.default.svc:443
 
-cat > manager-policy.hcl <<'HCL'
+bao policy write manager - <<'HCL'
 path "sys/policies/acl/sinjector-*" {
   capabilities = ["create", "read", "update", "delete"]
 }
@@ -210,7 +258,7 @@ path "kv/metadata/+/guardrail-connections/*" {
 }
 HCL
 
-cat > gateway-policy.hcl <<'HCL'
+bao policy write gateway - <<'HCL'
 path "kv/data/+/*" {
   capabilities = ["create", "update", "delete"]
 }
@@ -236,7 +284,7 @@ path "kv/metadata/+/inference-provider-oauth-tickets/*" {
 }
 HCL
 
-cat > inference-policy.hcl <<'HCL'
+bao policy write agentz-inference-external-secrets - <<'HCL'
 path "kv/data/+/guardrail-connections/*" {
   capabilities = ["read"]
 }
@@ -253,10 +301,6 @@ path "kv/metadata/+/inference-providers/*" {
   capabilities = ["read"]
 }
 HCL
-
-bao write sys/policies/acl/manager policy="$(cat manager-policy.hcl)"
-bao write sys/policies/acl/gateway policy="$(cat gateway-policy.hcl)"
-bao write sys/policies/acl/agentz-inference-external-secrets policy="$(cat inference-policy.hcl)"
 
 bao write auth/kubernetes/role/manager \
   bound_service_account_names=agentz-manager \
@@ -275,69 +319,17 @@ bao write auth/kubernetes/role/agentz-inference-external-secrets \
   audience=https://kubernetes.default.svc \
   token_policies=agentz-inference-external-secrets token_type=service \
   token_ttl=1h token_max_ttl=1h token_period=0
-
-rm bao-token
-unset -f bao
 ```
 
 Read more: <https://openbao.org/docs/auth/kubernetes/>
 
 ## Install RustFS
 
-Assuming your domain is `example.com`, create these DNS records:
-
-| Type  | Name                    | Value                |
-| ----- | ----------------------- | -------------------- |
-| A     | `agentz.example.com`    | Host's public IPv4   |
-| CNAME | `s3.agentz.example.com` | `agentz.example.com` |
-
-**NOTE**: Allow public TCP 80/443 for Traefik and ACME
-
-Replace the example domain names and email addresses below with your own. These environment
-variables are crucial and are used throughout this guide.
-
-```bash
-export AGENTZ_HOST=agentz.example.com
-export S3_HOST=s3.agentz.example.com
-export ACME_EMAIL=ops@example.com
-export ADMIN_EMAIL=you@example.com
-
-kubectl rollout status deployment/cert-manager-webhook -n cert-manager --timeout=180s
-
-kubectl apply -f - <<YAML
-apiVersion: cert-manager.io/v1
-kind: ClusterIssuer
-metadata:
-  name: selfsigned
-spec:
-  selfSigned: {}
----
-apiVersion: cert-manager.io/v1
-kind: ClusterIssuer
-metadata:
-  name: letsencrypt
-spec:
-  acme:
-    email: ${ACME_EMAIL}
-    server: https://acme-v02.api.letsencrypt.org/directory
-    privateKeySecretRef:
-      name: letsencrypt-account
-    solvers:
-    - http01:
-        ingress:
-          ingressClassName: traefik
-YAML
-```
-
-`selfsigned` ClusterIssuer issues tenant secret-injection CA certificates. `letsencrypt` issues the
-public web and S3 certificates.
-
-Finally, install RustFS:
-
 ```bash
 kubectl create namespace rustfs
-printf 'RUSTFS_ACCESS_KEY=%s\nRUSTFS_SECRET_KEY=%s\n' "$(openssl rand -hex 12)" "$(openssl rand -hex 32)" > rustfs.env
-kubectl create secret generic rustfs -n rustfs --from-env-file=rustfs.env
+kubectl create secret generic rustfs -n rustfs \
+  --from-literal=RUSTFS_ACCESS_KEY="$RUSTFS_ACCESS_KEY" \
+  --from-literal=RUSTFS_SECRET_KEY="$RUSTFS_SECRET_KEY"
 
 cat > rustfs-values.yaml <<'YAML'
 replicaCount: 1
@@ -360,19 +352,18 @@ helm repo add rustfs https://charts.rustfs.com
 helm upgrade --install rustfs rustfs/rustfs --namespace rustfs --version 0.12.0 -f rustfs-values.yaml --wait --timeout 5m
 ```
 
-Allow package jobs to reach the RustFS Service. AgentZ's generated FQDN rules do not admit traffic
-to Cilium-managed RustFS pods. This additional rule allows TCP 9000 for package jobs only.
+Let skill sync Jobs reach RustFS:
 
 ```bash
 kubectl apply -f - <<'YAML'
 apiVersion: cilium.io/v2
 kind: CiliumClusterwideNetworkPolicy
 metadata:
-  name: agentz-package-jobs-rustfs
+  name: agentz-skills-jobs-rustfs
 spec:
   endpointSelector:
     matchExpressions:
-    - key: k8s:agentz.accuknox.com/agent-package-job
+    - key: k8s:agentz.accuknox.com/agent-skills-job
       operator: Exists
   egress:
   - toServices:
@@ -386,8 +377,7 @@ spec:
 YAML
 ```
 
-The web app returns presigned URLs to browsers, so an internal S3 endpoint would break organization
-image uploads. Therefore, we must expose the S3 API over HTTPS.
+Expose the S3 API. Browsers fetch files from it through presigned URLs.
 
 ```bash
 kubectl apply -f - <<YAML
@@ -417,32 +407,20 @@ spec:
 YAML
 
 kubectl wait certificate/rustfs-s3-tls -n rustfs --for=condition=Ready --timeout=300s
-curl --retry 10 --retry-delay 2 --retry-all-errors -fsS "https://${S3_HOST}/health/ready"
 ```
 
-Use [AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html) to
-create `agentz` for private skills and `agentz-assets` for organization images.
+Create the buckets with
+[AWS CLI v2](https://docs.aws.amazon.com/cli/latest/userguide/getting-started-install.html):
 
 ```bash
-set -a
-. ./rustfs.env
-set +a
-
-(
-set -e
 export AWS_ACCESS_KEY_ID="$RUSTFS_ACCESS_KEY"
 export AWS_SECRET_ACCESS_KEY="$RUSTFS_SECRET_KEY"
 export AWS_DEFAULT_REGION=us-east-1
 export AWS_ENDPOINT_URL_S3="https://${S3_HOST}"
-export AWS_PAGER=""
-unset AWS_SESSION_TOKEN AWS_PROFILE AWS_DEFAULT_PROFILE
-export AWS_CONFIG_FILE="$(mktemp)"
-trap 'rm -f "$AWS_CONFIG_FILE"' EXIT
 aws configure set default.s3.addressing_style path
 
-for bucket in agentz agentz-assets; do
-  aws s3api create-bucket --bucket "$bucket"
-done
+aws s3api create-bucket --bucket agentz
+aws s3api create-bucket --bucket agentz-assets
 
 cat > assets-policy.json <<'JSON'
 {
@@ -470,20 +448,184 @@ cat > assets-cors.json <<JSON
 JSON
 aws s3api put-bucket-cors --bucket agentz-assets --cors-configuration file://assets-cors.json
 
-printf 'private' > selfhost-check
-aws s3api put-object --bucket agentz --key selfhost-check --body selfhost-check
-aws s3api get-object --bucket agentz --key selfhost-check selfhost-check.download
-cmp selfhost-check selfhost-check.download
-aws s3api delete-object --bucket agentz --key selfhost-check
-rm selfhost-check selfhost-check.download
-)
+cat > files-cors.json <<JSON
+{
+  "CORSRules": [{
+    "AllowedOrigins": ["https://${AGENTZ_HOST}"],
+    "AllowedMethods": ["GET"],
+    "MaxAgeSeconds": 3600
+  }]
+}
+JSON
+aws s3api put-bucket-cors --bucket agentz --cors-configuration file://files-cors.json
+
+aws s3api put-bucket-lifecycle-configuration --bucket agentz --lifecycle-configuration \
+  '{"Rules":[{"ID":"workflow-run-files","Filter":{"Prefix":"runs/"},"Status":"Enabled","Expiration":{"Days":30}}]}'
 ```
 
 Read more: <https://github.com/rustfs/helm>
 
+## Install a registry
+
+AgentZ stores Sandbox environment images in a registry. This guide runs
+[zot](https://zotregistry.dev) in the cluster.
+
+Create the push and pull users. **Tip**: On Debian and Ubuntu, `htpasswd` is in `apache2-utils` ;)
+
+```bash
+htpasswd -nbB agentz-push "$ZOT_PUSH_PASSWORD" > htpasswd
+htpasswd -nbB agentz-pull "$ZOT_PULL_PASSWORD" >> htpasswd
+
+kubectl create namespace zot
+kubectl create secret generic zot-htpasswd -n zot --from-file=htpasswd
+```
+
+Install zot:
+
+```bash
+cat > zot-values.yaml <<'YAML'
+service:
+  type: ClusterIP
+  clusterIP: 10.43.0.50
+persistence: true
+pvc:
+  storage: 20Gi
+externalSecrets:
+- secretName: zot-htpasswd
+  mountPath: /etc/zot-auth
+mountConfig: true
+configFiles:
+  config.json: |-
+    {
+      "storage": {
+        "rootDirectory": "/var/lib/registry",
+        "gc": true,
+        "gcDelay": "1h",
+        "gcInterval": "24h"
+      },
+      "http": {
+        "address": "0.0.0.0",
+        "port": "5000",
+        "auth": {"htpasswd": {"path": "/etc/zot-auth/htpasswd"}},
+        "accessControl": {
+          "repositories": {
+            "**": {
+              "policies": [
+                {"users": ["agentz-push"], "actions": ["read", "create", "update", "delete"]},
+                {"users": ["agentz-pull"], "actions": ["read"]}
+              ],
+              "defaultPolicy": []
+            }
+          }
+        }
+      },
+      "log": {"level": "info"}
+    }
+test:
+  enabled: false
+YAML
+
+helm repo add project-zot https://zotregistry.dev/helm-charts
+helm upgrade --install zot project-zot/zot --namespace zot --version 0.1.136 -f zot-values.yaml --wait --timeout 5m
+```
+
+containerd on the node can't resolve `zot.zot.svc.cluster.local`. On every node, map it to the
+Service IP and restart K3s (`k3s-agent` on agent nodes):
+
+```bash
+sudo tee /etc/rancher/k3s/registries.yaml <<'YAML'
+mirrors:
+  zot.zot.svc.cluster.local:5000:
+    endpoint:
+    - http://10.43.0.50:5000
+YAML
+sudo systemctl restart k3s
+```
+
+Read more: <https://zotregistry.dev/latest/install-guides/install-guide-k8s/>
+
+## Install Kueue
+
+```bash
+cat > kueue-values.yaml <<'YAML'
+managerConfig:
+  controllerManagerConfigYaml: |-
+    apiVersion: config.kueue.x-k8s.io/v1beta2
+    kind: Configuration
+    health:
+      healthProbeBindAddress: :8081
+    metrics:
+      bindAddress: :8443
+    webhook:
+      port: 9443
+    leaderElection:
+      leaderElect: true
+      resourceName: c1f6bfd2.kueue.x-k8s.io
+    managedJobsNamespaceSelector:
+      matchExpressions:
+      - key: agentz.accuknox.com/workspace
+        operator: Exists
+    integrations:
+      frameworks:
+      - pod
+    admissionFairSharing:
+      usageHalfLifeTime: 1h
+      usageSamplingInterval: 1m
+YAML
+
+helm upgrade --install kueue oci://registry.k8s.io/kueue/charts/kueue \
+  --namespace kueue-system --create-namespace --version 0.20.9 \
+  -f kueue-values.yaml --wait
+```
+
+Read more: <https://kueue.sigs.k8s.io/docs/installation/>
+
+## Install Argo Workflows
+
+```bash
+kubectl create namespace argo
+kubectl apply -f - <<YAML
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: argo-workflows-workflow-controller-configmap
+  namespace: argo
+data:
+  config: |
+    instanceID: agentz
+    images:
+      public.ecr.aws/k9v9d5v2/agentz:${AGENTZ_VERSION}:
+        entrypoint:
+        - /agentz
+        - artifact-plugin
+        - --gateway-url=http://agentz-gateway.agentz-system.svc.cluster.local:8090
+    artifactDrivers:
+    - name: agentz
+      image: public.ecr.aws/k9v9d5v2/agentz:${AGENTZ_VERSION}
+    artifactRepository:
+      archiveLogs: true
+      plugin:
+        name: agentz
+        configuration: "{}"
+YAML
+
+helm repo add argo https://argoproj.github.io/argo-helm
+helm upgrade --install argo-workflows argo/argo-workflows \
+  --namespace argo --version 2.0.19 \
+  --set server.enabled=false \
+  --set controller.configMap.create=false \
+  --set controller.instanceID.enabled=true \
+  --set controller.instanceID.explicitID=agentz \
+  --set 'controller.workflowNamespaces={}' \
+  --set workflow.rbac.create=false \
+  --wait
+```
+
+Read more: <https://argo-workflows.readthedocs.io/en/latest/installation/>
+
 ## Create necessary AgentZ secrets
 
-Create the Secret for database access, authentication, and S3 credentials:
+Create the Secret for the database, auth and S3:
 
 ```bash
 kubectl create namespace agentz-system
@@ -506,16 +648,23 @@ stringData:
   ORGANIZATION_ASSETS_S3_ACCESS_KEY_ID: "${RUSTFS_ACCESS_KEY}"
   ORGANIZATION_ASSETS_S3_SECRET_ACCESS_KEY: "${RUSTFS_SECRET_KEY}"
 EOF
-
-unset DB_URL RUSTFS_ACCESS_KEY RUSTFS_SECRET_KEY
 ```
 
-The values in the next section enable only email/password sign-in for `ADMIN_EMAIL`. For
-GitHub/Google sign in, please refer [this](./social-login.md) guide.
+Create the registry's push and pull Secrets:
+
+```bash
+kubectl create secret docker-registry environment-registry-push -n agentz-system \
+  --docker-server=zot.zot.svc.cluster.local:5000 \
+  --docker-username=agentz-push --docker-password="$ZOT_PUSH_PASSWORD"
+kubectl create secret docker-registry environment-registry-pull -n agentz-system \
+  --docker-server=zot.zot.svc.cluster.local:5000 \
+  --docker-username=agentz-pull --docker-password="$ZOT_PULL_PASSWORD"
+```
+
+The values below enable email and password sign-in for `ADMIN_EMAIL` only. For GitHub or Google, see
+[social login](./social-login.md).
 
 ## Install AgentZ
-
-Create the values file:
 
 ```bash
 cat > agentz-values.yaml <<YAML
@@ -527,17 +676,25 @@ manager:
       memory: 512Mi
   config:
     agentImage: public.ecr.aws/k9v9d5v2/agentz/agent:${AGENTZ_VERSION}
-    agentInitImage: public.ecr.aws/k9v9d5v2/agentz/init:${AGENTZ_VERSION}
     skillsS3Endpoint: http://rustfs-svc.rustfs.svc.cluster.local:9000
+  environments:
+    registry:
+      repository: zot.zot.svc.cluster.local:5000/agentz/environments
+      insecure: true
+      authSecretName: environment-registry-push
+      pullSecretName: environment-registry-pull
+    builder:
+      image:
+        tag: ${AGENTZ_VERSION}
 gateway:
   image:
     tag: ${AGENTZ_VERSION}
   config:
-    agentImage: public.ecr.aws/k9v9d5v2/agentz/agent:${AGENTZ_VERSION}
     externalJWTIssuer: https://${AGENTZ_HOST}
     allowedWebOrigins:
     - https://${AGENTZ_HOST}
     skillsS3Endpoint: http://rustfs-svc.rustfs.svc.cluster.local:9000
+    skillsS3PublicEndpoint: https://${S3_HOST}
 observer:
   image:
     tag: ${AGENTZ_VERSION}
@@ -567,16 +724,7 @@ ingress:
   - hosts: ["${AGENTZ_HOST}"]
     secretName: agentz-tls
 YAML
-```
 
-For an existing Helm installation, apply the CRDs from the new chart before upgrading. Helm installs
-files in `crds/` on first install and leaves existing CRDs in place during upgrades.
-
-```bash
-helm show crds deploy/helm | kubectl apply -f -
-```
-
-```bash
 helm upgrade --install agentz deploy/helm \
   --namespace agentz-system -f agentz-values.yaml \
   --wait --timeout 10m
@@ -586,4 +734,4 @@ kubectl wait certificate/agentz-tls -n agentz-system --for=condition=Ready --tim
 kubectl get deployments,pods,ingress -n agentz-system
 ```
 
-Open `https://agentz.example.com/signup` and register with `ADMIN_EMAIL`.
+Open `https://${AGENTZ_HOST}/signup` and register with `ADMIN_EMAIL`.

@@ -48,30 +48,21 @@ func scheduleRunnerName(schedule *agentzv1alpha1.WorkflowSchedule) string {
 }
 
 func scheduleLabels(schedule *agentzv1alpha1.WorkflowSchedule) map[string]string {
-	labels := map[string]string{
-		workflowScheduleLabel: schedule.Name,
-	}
+	labels := map[string]string{workflowScheduleLabel: schedule.Name}
 	maps.Copy(labels, schedule.Labels)
 	return labels
 }
 
 func (r *Reconciler) reconcileServiceAccount(ctx context.Context, schedule *agentzv1alpha1.WorkflowSchedule) error {
+	name := scheduleRunnerName(schedule)
 	sa := &corev1.ServiceAccount{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      scheduleRunnerName(schedule),
-			Namespace: schedule.Namespace,
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: schedule.Namespace},
 	}
-	_, err := ctrlutil.CreateOrPatch(
-		ctx,
-		r.Client,
-		sa,
-		func() error {
-			sa.Labels = scheduleLabels(schedule)
-			sa.Annotations = schedule.Annotations
-			return ctrl.SetControllerReference(schedule, sa, r.Scheme)
-		},
-	)
+	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, sa, func() error {
+		sa.Labels = scheduleLabels(schedule)
+		sa.Annotations = schedule.Annotations
+		return ctrl.SetControllerReference(schedule, sa, r.Scheme)
+	})
 	if err != nil {
 		return fmt.Errorf("create or patch serviceaccount: %w", err)
 	}
@@ -79,34 +70,27 @@ func (r *Reconciler) reconcileServiceAccount(ctx context.Context, schedule *agen
 }
 
 func (r *Reconciler) reconcileRole(ctx context.Context, schedule *agentzv1alpha1.WorkflowSchedule) error {
+	name := scheduleRunnerName(schedule)
 	role := &rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      scheduleRunnerName(schedule),
-			Namespace: schedule.Namespace,
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: schedule.Namespace},
 	}
-	_, err := ctrlutil.CreateOrPatch(
-		ctx,
-		r.Client,
-		role,
-		func() error {
-			role.Labels = scheduleLabels(schedule)
-			role.Annotations = schedule.Annotations
-			role.Rules = []rbacv1.PolicyRule{
-				{
-					APIGroups: []string{"agentz.accuknox.com"},
-					Resources: []string{"workflowschedules"},
-					Verbs:     []string{"get"},
-				},
-				{
-					APIGroups: []string{"agentz.accuknox.com"},
-					Resources: []string{"workflowruns"},
-					Verbs:     []string{"create", "get", "list", "watch"},
-				},
-			}
-			return ctrl.SetControllerReference(schedule, role, r.Scheme)
-		},
-	)
+	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, role, func() error {
+		role.Labels = scheduleLabels(schedule)
+		role.Annotations = schedule.Annotations
+		role.Rules = []rbacv1.PolicyRule{
+			{
+				APIGroups: []string{"agentz.accuknox.com"},
+				Resources: []string{"workflowschedules"},
+				Verbs:     []string{"get"},
+			},
+			{
+				APIGroups: []string{"agentz.accuknox.com"},
+				Resources: []string{"workflowruns"},
+				Verbs:     []string{"create", "get", "list", "watch"},
+			},
+		}
+		return ctrl.SetControllerReference(schedule, role, r.Scheme)
+	})
 	if err != nil {
 		return fmt.Errorf("create or patch role: %w", err)
 	}
@@ -114,32 +98,21 @@ func (r *Reconciler) reconcileRole(ctx context.Context, schedule *agentzv1alpha1
 }
 
 func (r *Reconciler) reconcileRoleBinding(ctx context.Context, schedule *agentzv1alpha1.WorkflowSchedule) error {
+	name := scheduleRunnerName(schedule)
 	roleBinding := &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      scheduleRunnerName(schedule),
-			Namespace: schedule.Namespace,
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: schedule.Namespace},
 	}
-	_, err := ctrlutil.CreateOrPatch(
-		ctx,
-		r.Client,
-		roleBinding,
-		func() error {
-			roleBinding.Labels = scheduleLabels(schedule)
-			roleBinding.Annotations = schedule.Annotations
-			roleBinding.RoleRef = rbacv1.RoleRef{
-				APIGroup: rbacv1.GroupName,
-				Kind:     "Role",
-				Name:     scheduleRunnerName(schedule),
-			}
-			roleBinding.Subjects = []rbacv1.Subject{{
-				Kind:      rbacv1.ServiceAccountKind,
-				Name:      scheduleRunnerName(schedule),
-				Namespace: schedule.Namespace,
-			}}
-			return ctrl.SetControllerReference(schedule, roleBinding, r.Scheme)
-		},
-	)
+	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, roleBinding, func() error {
+		roleBinding.Labels = scheduleLabels(schedule)
+		roleBinding.Annotations = schedule.Annotations
+		roleBinding.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name}
+		roleBinding.Subjects = []rbacv1.Subject{{
+			Kind:      rbacv1.ServiceAccountKind,
+			Name:      name,
+			Namespace: schedule.Namespace,
+		}}
+		return ctrl.SetControllerReference(schedule, roleBinding, r.Scheme)
+	})
 	if err != nil {
 		return fmt.Errorf("create or patch rolebinding: %w", err)
 	}
@@ -147,64 +120,47 @@ func (r *Reconciler) reconcileRoleBinding(ctx context.Context, schedule *agentzv
 }
 
 func (r *Reconciler) reconcileRunnerPolicy(ctx context.Context, schedule *agentzv1alpha1.WorkflowSchedule) error {
+	name := scheduleRunnerName(schedule)
 	policy := &ciliumv2.CiliumNetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      scheduleRunnerName(schedule),
-			Namespace: schedule.Namespace,
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: schedule.Namespace},
 	}
-	_, err := ctrlutil.CreateOrPatch(
-		ctx,
-		r.Client,
-		policy,
-		func() error {
-			policy.Labels = scheduleLabels(schedule)
-			policy.Annotations = schedule.Annotations
-			policy.Spec = &ciliumapi.Rule{
-				EndpointSelector: ciliumapi.NewESFromLabels(
-					ciliumlabels.NewLabel(
-						scheduleRunnerLabel,
-						schedule.Name,
-						ciliumlabels.LabelSourceK8s,
-					),
-				),
-				Egress: []ciliumapi.EgressRule{
-					{
-						EgressCommonRule: ciliumapi.EgressCommonRule{
-							ToEntities: ciliumapi.EntitySlice{
-								ciliumapi.EntityKubeAPIServer,
-							},
-						},
-					},
-					{
-						EgressCommonRule: ciliumapi.EgressCommonRule{
-							ToEndpoints: []ciliumapi.EndpointSelector{
-								ciliumapi.NewESFromLabels(
-									ciliumlabels.NewLabel(
-										"io.kubernetes.pod.namespace",
-										"kube-system",
-										ciliumlabels.LabelSourceK8s,
-									),
-									ciliumlabels.NewLabel(
-										"k8s-app",
-										"kube-dns",
-										ciliumlabels.LabelSourceK8s,
-									),
-								),
-							},
-						},
-						ToPorts: []ciliumapi.PortRule{{
-							Ports: []ciliumapi.PortProtocol{
-								{Port: "53", Protocol: ciliumapi.ProtoUDP},
-								{Port: "53", Protocol: ciliumapi.ProtoTCP},
-							},
-						}},
+	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, policy, func() error {
+		policy.Labels = scheduleLabels(schedule)
+		policy.Annotations = schedule.Annotations
+		policy.Spec = &ciliumapi.Rule{
+			EndpointSelector: ciliumapi.NewESFromLabels(
+				ciliumlabels.NewLabel(scheduleRunnerLabel, schedule.Name, ciliumlabels.LabelSourceK8s),
+			),
+			Egress: []ciliumapi.EgressRule{
+				{
+					EgressCommonRule: ciliumapi.EgressCommonRule{
+						ToEntities: ciliumapi.EntitySlice{ciliumapi.EntityKubeAPIServer},
 					},
 				},
-			}
-			return ctrl.SetControllerReference(schedule, policy, r.Scheme)
-		},
-	)
+				{
+					EgressCommonRule: ciliumapi.EgressCommonRule{
+						ToEndpoints: []ciliumapi.EndpointSelector{
+							ciliumapi.NewESFromLabels(
+								ciliumlabels.NewLabel(
+									"io.kubernetes.pod.namespace",
+									"kube-system",
+									ciliumlabels.LabelSourceK8s,
+								),
+								ciliumlabels.NewLabel("k8s-app", "kube-dns", ciliumlabels.LabelSourceK8s),
+							),
+						},
+					},
+					ToPorts: []ciliumapi.PortRule{{
+						Ports: []ciliumapi.PortProtocol{
+							{Port: "53", Protocol: ciliumapi.ProtoUDP},
+							{Port: "53", Protocol: ciliumapi.ProtoTCP},
+						},
+					}},
+				},
+			},
+		}
+		return ctrl.SetControllerReference(schedule, policy, r.Scheme)
+	})
 	if err != nil {
 		return fmt.Errorf("create or patch runner policy: %w", err)
 	}
@@ -230,59 +186,63 @@ func (r *Reconciler) reconcileCronJob(ctx context.Context, schedule *agentzv1alp
 	}
 
 	cronJob := &batchv1.CronJob{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      schedule.Name,
-			Namespace: schedule.Namespace,
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: schedule.Name, Namespace: schedule.Namespace},
 	}
-	_, err = ctrlutil.CreateOrPatch(
-		ctx,
-		r.Client,
-		cronJob,
-		func() error {
-			cronJob.Labels = scheduleLabels(schedule)
-			cronJob.Annotations = schedule.Annotations
-			cronJob.Spec.Schedule = schedule.Spec.Schedule
-			cronJob.Spec.TimeZone = nil
-			if schedule.Spec.TimeZone != "" {
-				cronJob.Spec.TimeZone = &schedule.Spec.TimeZone
-			}
-			cronJob.Spec.Suspend = &schedule.Spec.Suspend
-			cronJob.Spec.ConcurrencyPolicy = batchv1.ForbidConcurrent
-			cronJob.Spec.SuccessfulJobsHistoryLimit = new(int32(1))
-			cronJob.Spec.FailedJobsHistoryLimit = new(int32(1))
-			cronJob.Spec.JobTemplate.Labels = scheduleLabels(schedule)
-			cronJob.Spec.JobTemplate.Spec.BackoffLimit = new(int32(2))
-			cronJob.Spec.JobTemplate.Spec.ActiveDeadlineSeconds = new(int64(schedule.Spec.TimeoutSeconds) + 300)
-			podLabels := scheduleLabels(schedule)
-			podLabels[scheduleRunnerLabel] = schedule.Name
-			cronJob.Spec.JobTemplate.Spec.Template.Labels = podLabels
-			cronJob.Spec.JobTemplate.Spec.Template.Spec.RestartPolicy = corev1.RestartPolicyNever
-			cronJob.Spec.JobTemplate.Spec.Template.Spec.ServiceAccountName = scheduleRunnerName(schedule)
-			cronJob.Spec.JobTemplate.Spec.Template.Spec.Containers = []corev1.Container{{
-				Name: "workflow-trigger",
-				Env: []corev1.EnvVar{{
-					Name: "AGENTZ_WORKFLOW_JOB_NAME",
-					ValueFrom: &corev1.EnvVarSource{FieldRef: &corev1.ObjectFieldSelector{
-						FieldPath: "metadata.labels['batch.kubernetes.io/job-name']",
-					}},
-				}},
-				Image:           r.ControllerImage,
-				ImagePullPolicy: corev1.PullIfNotPresent,
-				Args: []string{
-					"workflow",
-					"run-schedule",
-					"--namespace=" + schedule.Namespace,
-					"--schedule-name=" + schedule.Name,
-					"--agent-name=" + schedule.Spec.AgentName,
-					"--workflow-name=" + schedule.Spec.WorkflowName,
-					"--timeout-seconds=" + fmt.Sprintf("%d", schedule.Spec.TimeoutSeconds),
-					"--inputs-json=" + inputsJSON,
+	_, err = ctrlutil.CreateOrPatch(ctx, r.Client, cronJob, func() error {
+		cronJob.Labels = scheduleLabels(schedule)
+		cronJob.Annotations = schedule.Annotations
+		cronJob.Spec.Schedule = schedule.Spec.Schedule
+		cronJob.Spec.TimeZone = nil
+		if schedule.Spec.TimeZone != "" {
+			cronJob.Spec.TimeZone = &schedule.Spec.TimeZone
+		}
+		cronJob.Spec.Suspend = &schedule.Spec.Suspend
+		cronJob.Spec.ConcurrencyPolicy = batchv1.ForbidConcurrent
+		cronJob.Spec.SuccessfulJobsHistoryLimit = new(int32(1))
+		cronJob.Spec.FailedJobsHistoryLimit = new(int32(1))
+		cronJob.Spec.JobTemplate.Labels = scheduleLabels(schedule)
+		cronJob.Spec.JobTemplate.Spec.BackoffLimit = new(int32(2))
+		cronJob.Spec.JobTemplate.Spec.PodFailurePolicy = &batchv1.PodFailurePolicy{
+			Rules: []batchv1.PodFailurePolicyRule{{
+				Action: batchv1.PodFailurePolicyActionFailJob,
+				OnExitCodes: &batchv1.PodFailurePolicyOnExitCodesRequirement{
+					ContainerName: new("workflow-trigger"),
+					Operator:      batchv1.PodFailurePolicyOnExitCodesOpIn,
+					Values:        []int32{workflow.RunUnsuccessfulExitCode},
 				},
-			}}
-			return ctrl.SetControllerReference(schedule, cronJob, r.Scheme)
-		},
-	)
+			}},
+		}
+		cronJob.Spec.JobTemplate.Spec.ActiveDeadlineSeconds = new(int64(schedule.Spec.TimeoutSeconds) + 300)
+		podLabels := scheduleLabels(schedule)
+		podLabels[scheduleRunnerLabel] = schedule.Name
+		cronJob.Spec.JobTemplate.Spec.Template.Labels = podLabels
+		cronJob.Spec.JobTemplate.Spec.Template.Spec.RestartPolicy = corev1.RestartPolicyNever
+		cronJob.Spec.JobTemplate.Spec.Template.Spec.ServiceAccountName = scheduleRunnerName(schedule)
+		cronJob.Spec.JobTemplate.Spec.Template.Spec.Containers = []corev1.Container{{
+			Name: "workflow-trigger",
+			Env: []corev1.EnvVar{{
+				Name: "AGENTZ_WORKFLOW_JOB_NAME",
+				ValueFrom: &corev1.EnvVarSource{
+					FieldRef: &corev1.ObjectFieldSelector{
+						FieldPath: "metadata.labels['batch.kubernetes.io/job-name']",
+					},
+				},
+			}},
+			Image:           r.ControllerImage,
+			ImagePullPolicy: corev1.PullIfNotPresent,
+			Args: []string{
+				"workflow",
+				"run-schedule",
+				"--namespace=" + schedule.Namespace,
+				"--schedule-name=" + schedule.Name,
+				"--agent-name=" + schedule.Spec.AgentName,
+				"--workflow-name=" + schedule.Spec.WorkflowName,
+				fmt.Sprintf("--timeout-seconds=%d", schedule.Spec.TimeoutSeconds),
+				"--inputs-json=" + inputsJSON,
+			},
+		}}
+		return ctrl.SetControllerReference(schedule, cronJob, r.Scheme)
+	})
 	if err != nil {
 		return nil, fmt.Errorf("create or patch cronjob: %w", err)
 	}

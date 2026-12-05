@@ -5,8 +5,10 @@ import { getWorkspaceScope } from "@/data/workspaces"
 import { listAllAgentsCachedQuery } from "@/data/agent.queries"
 import { listCodingProjects } from "@/lib/gateway/client"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
-import { AdministrationLoadingState } from "@/components/administration"
+import { AdministrationPageHeader } from "@/components/administration"
+import { ProjectTableSkeleton } from "@/components/blocks/coding/project-table"
 import { Projects } from "@/components/blocks/coding/projects"
+import { Skeleton } from "@/components/ui/skeleton"
 import { RequestError } from "@/components/request-error"
 
 export const metadata = { title: "Projects" }
@@ -18,7 +20,21 @@ type Props = {
 
 export default function ProjectsPage(props: Props) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense
+      fallback={
+        <div
+          role="status"
+          aria-label="Loading projects"
+          className="flex min-w-0 flex-1 flex-col gap-6"
+        >
+          <AdministrationPageHeader
+            actions={<Skeleton className="h-8 w-32 rounded-md" />}
+            title="Projects"
+          />
+          <ProjectTableSkeleton />
+        </div>
+      }
+    >
       <ProjectsContent {...props} />
     </Suspense>
   )
@@ -40,7 +56,12 @@ async function ProjectsContent({ params, searchParams }: Props) {
     listAllAgentsCachedQuery(scope.workspace.id),
   ])
   if (projects.error || agents.error)
-    return <RequestError title="Could not load projects" error={projects.error ?? agents.error} />
+    return (
+      <div className="flex min-w-0 flex-1 flex-col gap-6">
+        <AdministrationPageHeader title="Projects" />
+        <RequestError title="Could not load projects" error={projects.error ?? agents.error} />
+      </div>
+    )
   const usableAgents = agents.agents.filter((agent) => agent.capabilities.use)
   return (
     <>
@@ -50,11 +71,6 @@ async function ProjectsContent({ params, searchParams }: Props) {
         agentNames={usableAgents.map((agent) => agent.name)}
         workspaceId={scope.workspace.id}
         workspacePath={`/orgs/${orgSlug}/workspaces/${workspaceSlug}`}
-        pageScope={{
-          kind: "workspace",
-          organizationName: scope.scope.organization.name,
-          workspaceName: scope.workspace.name,
-        }}
       />
     </>
   )

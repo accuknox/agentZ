@@ -33,11 +33,39 @@ import (
 )
 
 // WorkflowScheduleInformer provides access to a shared informer and lister for
-// WorkflowSchedules.
+// WorkflowSchedules. Prefer using the type-safe variant (see [TypedWorkflowScheduleInformer]).
 type WorkflowScheduleInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() agentzv1alpha1.WorkflowScheduleLister
 }
+
+// TypedWorkflowScheduleInformer provides access to a shared informer and lister for
+// WorkflowSchedules, including the type-safe TypedInformer variant.
+// It is a superset of WorkflowScheduleInformer.
+type TypedWorkflowScheduleInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() WorkflowScheduleIndexInformer
+	Lister() agentzv1alpha1.WorkflowScheduleLister
+}
+
+// WorkflowScheduleIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type WorkflowScheduleIndexInformer cache.TypedSharedIndexInformer[*apisagentzv1alpha1.WorkflowSchedule]
+
+// WorkflowScheduleHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for WorkflowSchedule.
+type WorkflowScheduleHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*apisagentzv1alpha1.WorkflowSchedule]
+
+// WorkflowScheduleDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for WorkflowSchedule.
+type WorkflowScheduleDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*apisagentzv1alpha1.WorkflowSchedule]
+
+// WorkflowScheduleFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for WorkflowSchedule.
+type WorkflowScheduleFilteringHandler = cache.TypedFilteringResourceEventHandler[*apisagentzv1alpha1.WorkflowSchedule]
+
+// WorkflowScheduleIndexers is a specialization of [cache.TypedIndexers] for WorkflowSchedule.
+type WorkflowScheduleIndexers = cache.TypedIndexers[*apisagentzv1alpha1.WorkflowSchedule]
+
+// DeletedWorkflowSchedule is a specialization of [cache.DeletedObject] for WorkflowSchedule.
+type DeletedWorkflowSchedule = cache.DeletedObject[*apisagentzv1alpha1.WorkflowSchedule]
 
 type workflowScheduleInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -48,25 +76,49 @@ type workflowScheduleInformer struct {
 // NewWorkflowScheduleInformer constructs a new informer for WorkflowSchedule type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedWorkflowScheduleInformer]).
 func NewWorkflowScheduleInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
 	return NewWorkflowScheduleInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedWorkflowScheduleInformer constructs a new informer for WorkflowSchedule type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedWorkflowScheduleInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers WorkflowScheduleIndexers) WorkflowScheduleIndexInformer {
+	return NewTypedWorkflowScheduleInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredWorkflowScheduleInformer constructs a new informer for WorkflowSchedule type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredWorkflowScheduleInformer]).
 func NewFilteredWorkflowScheduleInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return NewWorkflowScheduleInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+	return NewTypedWorkflowScheduleInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredWorkflowScheduleInformer constructs a new informer for WorkflowSchedule type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredWorkflowScheduleInformer(client versioned.Interface, namespace string, resyncPeriod time.Duration, indexers WorkflowScheduleIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) WorkflowScheduleIndexInformer {
+	return NewTypedWorkflowScheduleInformerWithOptions(client, namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
 }
 
 // NewWorkflowScheduleInformerWithOptions constructs a new informer for WorkflowSchedule type with additional options.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedWorkflowScheduleInformerWithOptions]).
 func NewWorkflowScheduleInformerWithOptions(client versioned.Interface, namespace string, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedWorkflowScheduleInformerWithOptions(client, namespace, options)
+}
+
+// NewTypedWorkflowScheduleInformerWithOptions constructs a new informer for WorkflowSchedule type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedWorkflowScheduleInformerWithOptions(client versioned.Interface, namespace string, options internalinterfaces.InformerOptions) WorkflowScheduleIndexInformer {
 	gvr := schema.GroupVersionResource{Group: "agentz", Version: "v1alpha1", Resource: "workflowschedules"}
 	identifier := options.InformerName.WithResource(gvr)
 	tweakListOptions := options.TweakListOptions
-	return cache.NewSharedIndexInformerWithOptions(
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.WorkflowSchedule](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
 			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
@@ -99,17 +151,57 @@ func NewWorkflowScheduleInformerWithOptions(client versioned.Interface, namespac
 			Indexers:     options.Indexers,
 			Identifier:   identifier,
 		},
-	)
+	))
 }
 
 func (f *workflowScheduleInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewWorkflowScheduleInformerWithOptions(client, f.namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
+	return NewTypedWorkflowScheduleInformerWithOptions(client, f.namespace, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *workflowScheduleInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apisagentzv1alpha1.WorkflowSchedule{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *workflowScheduleInformer) TypedInformer() WorkflowScheduleIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.WorkflowSchedule](f.factory.InformerFor(&apisagentzv1alpha1.WorkflowSchedule{}, f.defaultInformer))
 }
 
 func (f *workflowScheduleInformer) Lister() agentzv1alpha1.WorkflowScheduleLister {
 	return agentzv1alpha1.NewWorkflowScheduleLister(f.Informer().GetIndexer())
+}
+
+// ToTypedWorkflowScheduleInformer converts an untyped informer into a TypedWorkflowScheduleInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *WorkflowSchedule. If that is not the case, calling type-safe methods of the returned
+// TypedWorkflowScheduleInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedWorkflowScheduleInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedWorkflowScheduleInformer(informer WorkflowScheduleInformer) TypedWorkflowScheduleInformer {
+	if informer, ok := informer.(TypedWorkflowScheduleInformer); ok {
+		return informer
+	}
+	return &workflowScheduleTypedInformerAdapter{informer}
+}
+
+type workflowScheduleTypedInformerAdapter struct {
+	WorkflowScheduleInformer
+}
+
+func (a *workflowScheduleTypedInformerAdapter) TypedInformer() WorkflowScheduleIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.WorkflowSchedule](a.Informer())
+}
+
+// ToWorkflowScheduleIndexInformer converts an untyped informer into a WorkflowScheduleIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *WorkflowSchedule. If that is not the case, calling type-safe methods of the returned
+// WorkflowScheduleIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a WorkflowScheduleIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToWorkflowScheduleIndexInformer(informer cache.SharedIndexInformer) WorkflowScheduleIndexInformer {
+	if informer, ok := informer.(WorkflowScheduleIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.WorkflowSchedule](informer)
 }

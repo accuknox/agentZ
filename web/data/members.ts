@@ -131,7 +131,8 @@ export type MemberAdministration = {
   activity: {
     id: string
     action: string
-    actor: string
+    actorName: string
+    actorImage: string | null
     createdAt: string
     result: typeof schema.eventTrailEvents.$inferSelect.result
   }[]
@@ -599,7 +600,8 @@ export const getMemberAdministration = cache(
     return {
       activity: activity.map(({ createdAt, ...event }) => ({
         ...event,
-        actor: member.name,
+        actorName: member.name,
+        actorImage: member.image,
         createdAt: dayjs(createdAt).toISOString(),
       })),
       agents: agents.map(({ updatedAt, ...agent }) => ({

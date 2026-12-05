@@ -11,7 +11,6 @@ import (
 	"strings"
 	"time"
 
-	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
@@ -21,6 +20,8 @@ import (
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	inputworkflow "github.com/accuknox/agentz/internal/workflow"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 type workflowSessionBinding struct {
@@ -60,7 +61,8 @@ func (s *Service) authorizeChat(ctx context.Context, access resourceAccess, agen
 	return row, row.Kind == gatewaydb.ChatSessionKindChat && !row.ParentSessionID.Valid, nil
 }
 
-// ListChatBackground classifies internal turns by persisted native message identity.
+// ListChatBackground lists the background inputs of a chat session, such as
+// workflow notifications, with their outcomes.
 func (s *Service) ListChatBackground(w http.ResponseWriter, r *http.Request, agent, session string) {
 	access, _, _, err := s.chatInputAccess(r.Context(), agent, session)
 	if err != nil {
@@ -76,19 +78,22 @@ func (s *Service) ListChatBackground(w http.ResponseWriter, r *http.Request, age
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-	result := make([]gatewayapi.ChatBackground, 0, len(rows))
-	for _, row := range rows {
-		item := gatewayapi.ChatBackground{
+	result := make([]gatewayapi.ChatBackground, len(rows))
+	for i, row := range rows {
+		result[i] = gatewayapi.ChatBackground{
 			MessageId: row.MessageID,
-			PartId:    row.PartID.String,
 			Completed: row.CompletedAt.Valid,
 			Error:     row.Error,
 		}
 		if row.Outcome.Valid {
-			outcome := gatewayapi.ChatBackgroundOutcome(row.Outcome.ChatBackgroundOutcome)
-			item.Outcome = &outcome
+			result[i].Outcome = new(gatewayapi.ChatBackgroundOutcome(row.Outcome.ChatBackgroundOutcome))
 		}
-		result = append(result, item)
+		if row.WorkflowName.Valid && row.WorkflowRunName.Valid {
+			result[i].WorkflowRun = &gatewayapi.ChatBackgroundWorkflowRun{
+				WorkflowName: row.WorkflowName.String,
+				Name:         row.WorkflowRunName.String,
+			}
+		}
 	}
 	apiutil.WriteJSON(w, http.StatusOK, result)
 }
@@ -149,9 +154,12 @@ func (s *Service) guardChat(r *http.Request, access resourceAccess, route *openc
 //go:embed prompts/workflow-notification.md
 var workflowNotificationInstruction string
 
-func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAccess, directory string, row gatewaydb.ChatInput) error {
+func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAccess, row gatewaydb.ChatInput) error {
 	if row.State == "failed" {
-		_, err := s.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{ID: row.ID, Error: row.Error})
+		_, err := s.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
+			ID:    row.ID,
+			Error: row.Error,
+		})
 		if err == nil {
 			s.notifyChatInput(ctx, row)
 		}
@@ -161,146 +169,38 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 	if err != nil {
 		return err
 	}
-	outcome := gatewaydb.ChatBackgroundOutcomeUpdate
-	history, err := client.SessionMessagesWithResponse(
-		ctx, row.AgentName, row.SessionID, &gatewayapi.SessionMessagesParams{Directory: &directory},
-	)
+	session, err := client.SessionGetWithResponse(ctx, row.AgentName, row.SessionID)
 	if err != nil {
 		return err
 	}
-	if history.JSON200 == nil {
-		return errors.New("cannot read workflow notification completion")
-	}
-	superseded := false
-	terminal := false
-	failed := false
-	parentID := row.MessageID
-	compactionID := ""
-	compacted := false
-	started := false
-	var text strings.Builder
-	for _, message := range *history.JSON200 {
-		kind, err := message.Info.Discriminator()
-		if err != nil {
-			return err
-		}
-		if kind == "user" {
-			user, err := message.Info.AsOpencodeUserMessage()
-			if err != nil {
-				return err
-			}
-			if user.Id == row.MessageID {
-				started = true
-				continue
-			}
-			if !started || superseded {
-				continue
-			}
-			auto := false
-			continuation := false
-			for _, part := range message.Parts {
-				kind, err := part.Discriminator()
-				if err != nil {
-					return err
-				}
-				switch kind {
-				case "compaction":
-					value, err := part.AsOpencodeCompactionPart()
-					if err != nil {
-						return err
-					}
-					auto = value.Auto
-				case "text":
-					value, err := part.AsOpencodeTextPart()
-					if err != nil {
-						return err
-					}
-					if value.Synthetic != nil && *value.Synthetic && value.Metadata != nil {
-						metadata := *value.Metadata
-						continuation = metadata["agentz.dev/input-id"] == row.ID.String() || metadata["compaction_continue"] == true
-					}
-				}
-			}
-			if auto {
-				compactionID = user.Id
-				compacted = false
-				terminal = false
-				continue
-			}
-			if compacted && continuation {
-				parentID = user.Id
-				compactionID = ""
-				compacted = false
-				terminal = false
-				failed = false
-				text.Reset()
-				continue
-			}
-			superseded = true
-			continue
-		}
-		if kind != "assistant" || !started {
-			continue
-		}
-		assistant, err := message.Info.AsOpencodeAssistantMessage()
-		if err != nil {
-			return err
-		}
-		if assistant.Summary != nil && *assistant.Summary {
-			compacted = assistant.ParentID == compactionID && assistant.Time.Completed != nil && assistant.Error == nil
-			continue
-		}
-		if assistant.ParentID != parentID || assistant.Time.Completed == nil {
-			continue
-		}
-		failed = failed || assistant.Error != nil
-		if assistant.Finish == nil || *assistant.Finish == "tool-calls" || *assistant.Finish == "unknown" {
-			continue
-		}
-		terminal = true
-		for _, part := range message.Parts {
-			kind, err := part.Discriminator()
-			if err != nil {
-				return err
-			}
-			if kind != "text" {
-				continue
-			}
-			value, err := part.AsOpencodeTextPart()
-			if err != nil {
-				return err
-			}
-			text.WriteString(value.Text)
-		}
-	}
-	status, err := client.SessionStatusWithResponse(ctx, row.AgentName, &gatewayapi.SessionStatusParams{Directory: &directory})
-	if err != nil {
-		return err
-	}
-	if status.JSON200 == nil {
+	if session.JSON200 == nil {
 		return errors.New("cannot confirm background status")
 	}
-	if state, ok := (*status.JSON200)[row.SessionID]; ok {
-		kind, err := state.Discriminator()
-		if err != nil {
-			return err
-		}
-		if kind != "idle" {
-			return nil
-		}
+	// A turn an agent restart cut short is still busy until OpenCode
+	// resumes it on start.
+	if inputworkflow.SessionBusy(session.JSON200.Data) {
+		return nil
 	}
-	if failed {
+	history, err := inputworkflow.SessionMessages(ctx, client, row.AgentName, row.SessionID)
+	if err != nil {
+		return err
+	}
+	result, err := readNotification(history, row.MessageID)
+	if err != nil {
+		return err
+	}
+	if result.failed {
 		_, err = s.queries.GatewayFailBackgroundInput(ctx, gatewaydb.GatewayFailBackgroundInputParams{
 			ID:    row.ID,
 			Error: "The agent could not process the workflow notification.",
 		})
 		return err
 	}
-	if !terminal {
+	if !result.terminal {
 		if time.Since(row.UpdatedAt) < time.Minute {
 			return nil
 		}
-		if superseded {
+		if result.superseded {
 			_, err = s.queries.GatewayCompleteBackgroundInput(ctx, gatewaydb.GatewayCompleteBackgroundInputParams{
 				ID: row.ID,
 				Outcome: gatewaydb.NullChatBackgroundOutcome{
@@ -316,8 +216,9 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 		})
 		return err
 	}
-	result := strings.TrimSpace(text.String())
-	if result == "NO_UPDATE" || strings.HasSuffix(result, "\nNO_UPDATE") {
+	outcome := gatewaydb.ChatBackgroundOutcomeUpdate
+	text := strings.TrimSpace(result.text)
+	if text == "NO_UPDATE" || strings.HasSuffix(text, "\nNO_UPDATE") {
 		outcome = gatewaydb.ChatBackgroundOutcomeQuiet
 	}
 	_, err = s.queries.GatewayCompleteBackgroundInput(ctx, gatewaydb.GatewayCompleteBackgroundInputParams{
@@ -330,7 +231,88 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 	return err
 }
 
-// authorizeWorkflowDelivery returns pgx.ErrNoRows for confirmed denial; other failures remain retryable.
+// notification is what a session's history tells of a workflow notification
+// once the session's execution has ended.
+type notification struct {
+	superseded bool
+	terminal   bool
+	// failed is set by the turn's outcome, not by an interrupted step. The
+	// turn of an agent restart continues after it.
+	failed bool
+	text   string
+}
+
+func readNotification(history []gatewayapi.OpencodeSessionMessageInfo, id string) (notification, error) {
+	var result notification
+	started := false
+	var text strings.Builder
+	for _, message := range history {
+		kind, err := message.Discriminator()
+		if err != nil {
+			return result, err
+		}
+		switch {
+		case !started:
+			if kind == "synthetic" {
+				synthetic, err := message.AsOpencodeSessionMessageSynthetic()
+				if err != nil {
+					return result, err
+				}
+				started = synthetic.Id == id
+			}
+		case result.superseded:
+		case kind == "user":
+			result.superseded = true
+		case kind == "synthetic":
+			// Other AgentZ inputs supersede the notification. OpenCode's own
+			// synthetic messages, such as sub-agent results, continue its run.
+			synthetic, err := message.AsOpencodeSessionMessageSynthetic()
+			if err != nil {
+				return result, err
+			}
+			result.superseded = synthetic.Metadata != nil && (*synthetic.Metadata)[opencodeInputMetadataKey] != nil
+		case kind == "idle":
+			idle, err := message.AsOpencodeSessionMessageIdle()
+			if err != nil {
+				return result, err
+			}
+			result.failed = result.failed || idle.Outcome != gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded
+		case kind == "assistant":
+			assistant, err := message.AsOpencodeSessionMessageAssistant()
+			if err != nil {
+				return result, err
+			}
+			finish := assistant.Finish
+			if assistant.Time.Completed == nil || finish == nil {
+				continue
+			}
+			switch *finish {
+			case gatewayapi.OpencodeSessionMessageAssistantFinishToolCalls,
+				gatewayapi.OpencodeSessionMessageAssistantFinishUnknown:
+				continue
+			}
+			result.terminal = true
+			for _, item := range assistant.Content {
+				kind, err := item.Discriminator()
+				if err != nil {
+					return result, err
+				}
+				if kind != "text" {
+					continue
+				}
+				value, err := item.AsOpencodeSessionMessageAssistantText()
+				if err != nil {
+					return result, err
+				}
+				text.WriteString(value.Text)
+			}
+		}
+	}
+	result.text = text.String()
+	return result, nil
+}
+
+// authorizeWorkflowDelivery returns pgx.ErrNoRows for confirmed denial. Other failures remain retryable.
 func (s *Service) authorizeWorkflowDelivery(ctx context.Context, access resourceAccess, agent string, delivery *agentzv1alpha1.WorkflowDelivery) error {
 	root, err := s.queries.GatewayGetChatSession(ctx, gatewaydb.GatewayGetChatSessionParams{
 		WorkspaceID: access.workspaceID,
@@ -340,7 +322,9 @@ func (s *Service) authorizeWorkflowDelivery(ctx context.Context, access resource
 	if err != nil {
 		return err
 	}
-	if root.Kind != gatewaydb.ChatSessionKindChat || root.ParentSessionID.Valid || root.Deleting || root.Generation != delivery.Generation {
+	current := root.Kind == gatewaydb.ChatSessionKindChat && !root.ParentSessionID.Valid && !root.Deleting &&
+		root.Generation == delivery.Generation
+	if !current {
 		return pgx.ErrNoRows
 	}
 	return nil
@@ -410,7 +394,7 @@ func (s *Service) repairChats(ctx context.Context, cursor string) (string, error
 		if err != nil {
 			return cursor, err
 		}
-		native, err := client.SessionGetWithResponse(executionCtx, root.AgentName, root.SessionID, nil)
+		native, err := client.SessionGetWithResponse(executionCtx, root.AgentName, root.SessionID)
 		if err != nil {
 			return cursor, err
 		}
@@ -427,7 +411,13 @@ func (s *Service) repairChats(ctx context.Context, cursor string) (string, error
 			SessionID:   root.SessionID,
 		})
 		if err == nil && stopping {
-			err = s.settleChatStop(executionCtx, access, root.AgentName, root.SessionID, native.JSON200.Directory, false)
+			_, err = s.settleChatStop(
+				executionCtx,
+				access,
+				root.AgentName,
+				root.SessionID,
+				native.JSON200.Data.Location.Directory,
+			)
 		}
 		release()
 		if err != nil {
@@ -449,7 +439,8 @@ func (s *Service) cleanChat(ctx context.Context, access resourceAccess, root gat
 		SessionID:   root.SessionID,
 	})
 	schedules := &agentzv1alpha1.WorkflowScheduleList{}
-	if err := s.k8sClient.List(ctx, schedules, ctrlclient.InNamespace(access.namespace)); err != nil {
+	err = s.k8sClient.List(ctx, schedules, ctrlclient.InNamespace(access.namespace))
+	if err != nil {
 		return err
 	}
 	for i := range schedules.Items {
@@ -510,58 +501,50 @@ func (s *Service) cleanChat(ctx context.Context, access resourceAccess, root gat
 // deleteChatSession removes descendants only after their execution has stopped.
 // Callers hold the root admission lock, which also excludes descendant admissions.
 func deleteChatSession(ctx context.Context, client *gatewayapi.ClientWithResponses, agent, session string) error {
-	aborted, err := client.SessionAbortWithResponse(ctx, agent, session, nil)
+	interrupted, err := client.SessionInterruptWithResponse(ctx, agent, session, nil)
 	if err != nil {
 		return err
 	}
-	if aborted.StatusCode() == http.StatusNotFound {
+	if interrupted.StatusCode() == http.StatusNotFound {
 		return nil
 	}
-	if aborted.StatusCode() != http.StatusOK {
-		return fmt.Errorf("abort conversation: %s", aborted.Status())
+	if interrupted.JSON200 == nil {
+		return fmt.Errorf("interrupt conversation: %s", interrupted.Status())
 	}
-	status, err := client.SessionStatusWithResponse(ctx, agent, nil)
+	status, err := client.SessionActiveWithResponse(ctx, agent)
 	if err != nil {
 		return err
 	}
 	if status.JSON200 == nil {
 		return errors.New("cannot confirm conversation cancellation")
 	}
-	if state, ok := (*status.JSON200)[session]; ok {
-		kind, err := state.Discriminator()
-		if err != nil {
-			return err
-		}
-		if kind != "idle" {
-			return errors.New("session cancellation is still pending")
-		}
+	if _, running := status.JSON200.Data[session]; running {
+		return errors.New("session cancellation is still pending")
 	}
-	children, err := client.SessionChildrenWithResponse(ctx, agent, session, nil)
+	children, err := client.SessionListWithResponse(ctx, agent, &gatewayapi.SessionListParams{ParentID: &session})
 	if err != nil {
 		return err
-	}
-	if children.StatusCode() == http.StatusNotFound {
-		return nil
 	}
 	if children.JSON200 == nil {
 		return errors.New("cannot read conversation descendants")
 	}
-	for _, child := range *children.JSON200 {
+	for _, child := range children.JSON200.Data {
 		if err := deleteChatSession(ctx, client, agent, child.Id); err != nil {
 			return fmt.Errorf("delete conversation descendant %s: %w", child.Id, err)
 		}
 	}
-	deleted, err := client.SessionDeleteWithResponse(ctx, agent, session, nil)
+	deleted, err := client.SessionRemoveWithResponse(ctx, agent, session)
 	if err != nil {
 		return err
 	}
-	if deleted.StatusCode() != http.StatusOK && deleted.StatusCode() != http.StatusNotFound {
+	if deleted.StatusCode() != http.StatusNoContent && deleted.StatusCode() != http.StatusNotFound {
 		return fmt.Errorf("delete conversation: %s", deleted.Status())
 	}
 	return nil
 }
 
-// workflowDestinations limits lists before pagination and revalidates open watches.
+// workflowDestinations maps the chat sessions of agent that the caller can
+// see to their generations, so lists and watches hide runs delivered elsewhere.
 func (s *Service) workflowDestinations(ctx context.Context, agent string) (map[string]int64, error) {
 	access, apiErr := s.resolveAgentAccess(ctx, agent, authorization.OperationUseSharedAgent)
 	if apiErr != nil {
@@ -569,7 +552,7 @@ func (s *Service) workflowDestinations(ctx context.Context, agent string) (map[s
 	}
 	rows, err := s.queries.GatewayWorkflowDestinations(ctx, gatewaydb.GatewayWorkflowDestinationsParams{
 		WorkspaceID: access.workspaceID,
-		AgentName:   agent,
+		AgentNames:  []string{agent},
 	})
 	if err != nil {
 		return nil, err

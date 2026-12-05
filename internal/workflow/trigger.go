@@ -19,6 +19,7 @@ package workflow
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"time"
@@ -37,6 +38,14 @@ import (
 
 const pollInterval = 2 * time.Second
 
+// RunUnsuccessfulExitCode is the schedule trigger's exit code for a run that
+// finished without succeeding. Retrying cannot change a finished run, so the
+// trigger's Job fails at once on it.
+const RunUnsuccessfulExitCode = 3
+
+// ErrRunUnsuccessful reports a scheduled run that finished without succeeding.
+var ErrRunUnsuccessful = errors.New("workflow run did not succeed")
+
 // Config defines one CronJob-triggered WorkflowRun request.
 type Config struct {
 	Namespace      string
@@ -50,27 +59,16 @@ type Config struct {
 
 // RunSchedule creates a WorkflowRun for one schedule tick.
 func RunSchedule(ctx context.Context, cfg Config) error {
-	slog.InfoContext(
-		ctx,
-		"starting workflow schedule trigger",
-		"namespace",
-		cfg.Namespace,
-		"schedule",
-		cfg.ScheduleName,
-		"agent",
-		cfg.AgentName,
-		"workflow",
-		cfg.WorkflowName,
-		"timeoutSeconds",
-		cfg.TimeoutSeconds,
-	)
+	slog.InfoContext(ctx, "starting workflow schedule trigger",
+		"namespace", cfg.Namespace, "schedule", cfg.ScheduleName,
+		"agent", cfg.AgentName, "workflow", cfg.WorkflowName, "timeoutSeconds", cfg.TimeoutSeconds)
 
 	rawInputs := json.RawMessage("null")
 	if cfg.InputsJSON != "" {
 		rawInputs = json.RawMessage(cfg.InputsJSON)
 	}
 	if !json.Valid(rawInputs) {
-		return fmt.Errorf("inputs json is invalid")
+		return errors.New("inputs json is invalid")
 	}
 
 	scheme := runtime.NewScheme()
@@ -107,28 +105,17 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 		if err == nil {
 			owner := metav1.GetControllerOf(run)
 			if owner == nil || owner.UID != schedule.UID {
-				return fmt.Errorf("workflow trigger identity belongs to another schedule")
+				return errors.New("workflow trigger identity belongs to another schedule")
 			}
 		}
 	}
 	if err != nil {
 		return fmt.Errorf("create workflow run: %w", err)
 	}
-	slog.InfoContext(
-		ctx,
-		"created workflow run",
-		"namespace",
-		run.Namespace,
-		"schedule",
-		cfg.ScheduleName,
-		"workflowRun",
-		run.Name,
-	)
+	slog.InfoContext(ctx, "created workflow run",
+		"namespace", run.Namespace, "schedule", cfg.ScheduleName, "workflowRun", run.Name)
 
-	waitCtx, cancel := context.WithTimeout(
-		ctx,
-		time.Duration(cfg.TimeoutSeconds+300)*time.Second,
-	)
+	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(cfg.TimeoutSeconds+300)*time.Second)
 	defer cancel()
 
 	run, err = waitForRun(waitCtx, k8sClient, client.ObjectKeyFromObject(run))
@@ -136,59 +123,15 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("wait for workflow run: %w", err)
 	}
 	if run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseSucceeded {
-		slog.InfoContext(
-			ctx,
-			"workflow run finished successfully",
-			"namespace",
-			run.Namespace,
-			"schedule",
-			cfg.ScheduleName,
-			"workflowRun",
-			run.Name,
-		)
+		slog.InfoContext(ctx, "workflow run finished successfully",
+			"namespace", run.Namespace, "schedule", cfg.ScheduleName, "workflowRun", run.Name)
 		return nil
 	}
-	if run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseUnacked {
-		msg := run.Status.Message
-		if msg == "" {
-			msg = "workflow run completed without terminal status update"
-		}
-		slog.InfoContext(
-			ctx,
-			"workflow run completed without terminal status update",
-			"namespace",
-			run.Namespace,
-			"schedule",
-			cfg.ScheduleName,
-			"workflowRun",
-			run.Name,
-			"phase",
-			run.Status.Phase,
-			"message",
-			msg,
-		)
-		return nil
-	}
-
 	msg := run.Status.Message
 	if msg == "" {
 		msg = "workflow run failed"
 	}
-	slog.ErrorContext(
-		ctx,
-		"workflow run finished unsuccessfully",
-		"namespace",
-		run.Namespace,
-		"schedule",
-		cfg.ScheduleName,
-		"workflowRun",
-		run.Name,
-		"phase",
-		run.Status.Phase,
-		"message",
-		msg,
-	)
-	return nil
+	return fmt.Errorf("%w: %s %s: %s: %s", ErrRunUnsuccessful, run.Namespace, run.Name, run.Status.Phase, msg)
 }
 
 func waitForRun(ctx context.Context, k8sClient client.Client, key types.NamespacedName) (*agentzv1alpha1.WorkflowRun, error) {
@@ -198,18 +141,10 @@ func waitForRun(ctx context.Context, k8sClient client.Client, key types.Namespac
 	for {
 		run := &agentzv1alpha1.WorkflowRun{}
 		err := k8sClient.Get(ctx, key, run)
-		if err != nil {
-			if apierrors.IsNotFound(err) {
-				select {
-				case <-ctx.Done():
-					return nil, ctx.Err()
-				case <-ticker.C:
-					continue
-				}
-			}
+		if err != nil && !apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("get workflow run: %w", err)
 		}
-		if run.Status.Phase.Terminal() {
+		if err == nil && run.Status.Phase.Terminal() {
 			return run, nil
 		}
 
@@ -227,14 +162,9 @@ func ScheduledRun(schedule *agentzv1alpha1.WorkflowSchedule, name string) *agent
 		ObjectMeta: metav1.ObjectMeta{
 			Namespace: schedule.Namespace,
 			Name:      name,
-			Labels: map[string]string{
-				"agentz.accuknox.com/workflow-schedule": schedule.Name,
-			},
+			Labels:    map[string]string{"agentz.accuknox.com/workflow-schedule": schedule.Name},
 			OwnerReferences: []metav1.OwnerReference{
-				*metav1.NewControllerRef(
-					schedule,
-					agentzv1alpha1.SchemeGroupVersion.WithKind("WorkflowSchedule"),
-				),
+				*metav1.NewControllerRef(schedule, agentzv1alpha1.SchemeGroupVersion.WithKind("WorkflowSchedule")),
 			},
 		},
 		Spec: agentzv1alpha1.WorkflowRunSpec{
@@ -243,9 +173,7 @@ func ScheduledRun(schedule *agentzv1alpha1.WorkflowSchedule, name string) *agent
 			WorkflowName:   schedule.Spec.WorkflowName,
 			Inputs:         schedule.Spec.Inputs,
 			TimeoutSeconds: schedule.Spec.TimeoutSeconds,
-			ScheduleRef: &corev1.LocalObjectReference{
-				Name: schedule.Name,
-			},
+			ScheduleRef:    &corev1.LocalObjectReference{Name: schedule.Name},
 		},
 	}
 

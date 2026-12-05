@@ -37,15 +37,14 @@ import (
 //
 // +kubebuilder:object:generate=false
 type Defaulter struct {
-	reader            client.Reader
-	agentDefaultImage string
+	reader client.Reader
 }
 
 var _ admission.Defaulter[*agentzv1alpha1.Agent] = &Defaulter{}
 
 // NewDefaulter builds an Agent defaulter.
-func NewDefaulter(reader client.Reader, cfg WebhookConfig) *Defaulter {
-	return &Defaulter{reader: reader, agentDefaultImage: cfg.AgentDefaultImage}
+func NewDefaulter(reader client.Reader) *Defaulter {
+	return &Defaulter{reader: reader}
 }
 
 // Default applies defaults to an Agent resource.
@@ -63,9 +62,6 @@ func (d *Defaulter) Default(ctx context.Context, agt *agentzv1alpha1.Agent) erro
 		if apiequality.Semantic.DeepEqual(old.Spec, agt.Spec) {
 			return nil
 		}
-	}
-	if agt.Spec.Image == "" {
-		agt.Spec.Image = d.agentDefaultImage
 	}
 	if agt.Spec.ImagePullPolicy == "" {
 		agt.Spec.ImagePullPolicy = corev1.PullIfNotPresent

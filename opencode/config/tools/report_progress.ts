@@ -1,19 +1,23 @@
-import { tool } from "@opencode-ai/plugin"
+import type { Info } from "@opencode/plugin/promise/tool"
+import { z } from "zod"
 
-export default tool({
-  description:
-    "Update the live status at the start and before each work step or group of tools. Refresh it when findings change your next action. Use 3–8 concrete words, e.g. 'Checking deployment logs'. Call alongside the next tool when possible. Avoid stale or generic labels, secrets, private reasoning, raw commands, percentages, and unverified success. Continue working afterward.",
-  args: {
-    text: tool.schema
-      .string()
-      .trim()
-      .min(1)
-      .max(120)
-      .regex(/^[^\r\n]+$/),
-  },
-  async execute({ text }, context) {
-    context.abort.throwIfAborted()
-    context.metadata({ title: text })
-    return { title: text, output: "Progress recorded" }
-  },
+const input = z.object({
+  text: z
+    .string()
+    .trim()
+    .min(1)
+    .max(120)
+    .regex(/^[^\r\n]+$/),
 })
+
+export default {
+  name: "report_progress",
+  description:
+    "Update the live status line. Call it at the start, before each work step or group of tool calls, and when findings change your next action. Write 3 to 8 concrete words, such as 'Checking deployment logs'. Call it alongside the next tool when you can. Never write stale or generic labels, secrets, private reasoning, raw commands, percentages or unverified success. Keep working after the call.",
+  input,
+  options: { codemode: false },
+  async execute({ text }, context) {
+    await context.progress({ title: text })
+    return { content: "Progress recorded" }
+  },
+} satisfies Info<typeof input>

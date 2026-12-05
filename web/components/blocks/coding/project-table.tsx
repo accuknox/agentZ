@@ -2,17 +2,16 @@
 
 import { useMemo, useState, type ReactNode } from "react"
 import type { Route } from "next"
-import {
-  getCoreRowModel,
-  // eslint-disable-next-line no-restricted-imports -- Projects uses a complete-list endpoint with client-side sorting.
-  getSortedRowModel,
-  useReactTable,
-  type ColumnDef,
-  type SortingState,
-} from "@tanstack/react-table"
+import { useTable, type ColumnDef, type SortingState } from "@tanstack/react-table"
 import { Ellipsis, Pencil, Trash2 } from "lucide-react"
 import { GitHubDark, GitHubLight } from "@ridemountainpig/svgl-react"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+  whileHidden,
+} from "@/components/admin-data-grid"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -22,18 +21,20 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { RelativeDateTime } from "@/components/ui/table"
+import { cn } from "@/lib/utils"
 import type { ProjectActions } from "./projects"
 import type { CodingProject } from "@/lib/gateway/client"
 
+// Narrow tables fold the repository into the name cell.
 const columnLayout = {
   name: { minWidth: 224, contentMaxWidth: 320 },
-  repository: { minWidth: 200, contentMaxWidth: 320 },
-  default_branch: { minWidth: 160, contentMaxWidth: 240 },
-  age: { minWidth: 104, width: 104 },
+  repository: { minWidth: 200, contentMaxWidth: 320, hiddenBelow: "@lg", fold: true },
+  default_branch: { minWidth: 160, contentMaxWidth: 240, hiddenBelow: "@2xl" },
+  age: { minWidth: 104, width: 104, hiddenBelow: "@3xl" },
   actions: { align: "end", minWidth: 64, width: 64 },
 } satisfies Record<string, AdminColumnLayout>
 
-const columns: ColumnDef<CodingProject>[] = [
+const columns: ColumnDef<AdminTableFeatures, CodingProject>[] = [
   {
     accessorKey: "name",
     header: "Name",
@@ -42,8 +43,18 @@ const columns: ColumnDef<CodingProject>[] = [
       <div className="flex min-w-0 items-center gap-2">
         <GitHubLight className="size-4 shrink-0 dark:hidden" aria-hidden="true" />
         <GitHubDark className="hidden size-4 shrink-0 dark:block" aria-hidden="true" />
-        <span className="min-w-0 truncate font-medium" title={row.original.name}>
-          {row.original.name}
+        <span className="flex min-w-0 flex-col">
+          <span className="truncate font-medium" title={row.original.name}>
+            {row.original.name}
+          </span>
+          <span
+            className={cn(
+              "truncate text-xs text-muted-foreground",
+              whileHidden(columnLayout.repository)
+            )}
+          >
+            {row.original.repository}
+          </span>
         </span>
       </div>
     ),
@@ -97,7 +108,7 @@ export function ProjectTable({
   "use no memo"
 
   const [sorting, setSorting] = useState<SortingState>([{ id: "age", desc: true }])
-  const tableColumns = useMemo<ColumnDef<CodingProject>[]>(
+  const tableColumns = useMemo<ColumnDef<AdminTableFeatures, CodingProject>[]>(
     () => [
       ...columns,
       {
@@ -139,13 +150,11 @@ export function ProjectTable({
     ],
     [onProjectAction, pending]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: projects,
     columns: tableColumns,
     getRowId: (project) => project.id,
-    getCoreRowModel: getCoreRowModel(),
-    getSortedRowModel: getSortedRowModel(),
+    features: adminTableFeatures,
     onSortingChange: setSorting,
     state: { sorting },
   })
@@ -159,6 +168,28 @@ export function ProjectTable({
       rowHref={rowHref}
       rowAriaLabel={(project) => `Open project ${project.name}`}
       emptyState={emptyState}
+    />
+  )
+}
+
+const skeletonColumns: ColumnDef<AdminTableFeatures, CodingProject>[] = [
+  ...columns,
+  { id: "actions" },
+]
+
+export function ProjectTableSkeleton() {
+  "use no memo"
+
+  const table = useTable({ data: [], columns: skeletonColumns, features: adminTableFeatures })
+  return (
+    <AdminDataGrid
+      ariaLabel="Projects"
+      emptyState={null}
+      layout={columnLayout}
+      loading
+      loadingRows={6}
+      rows={[]}
+      table={table}
     />
   )
 }

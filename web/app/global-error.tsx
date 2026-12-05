@@ -1,6 +1,6 @@
 "use client"
 
-import { ErrorState } from "@/components/error-state"
+import { PageError } from "@/components/error-state"
 import "./globals.css"
 
 export default function GlobalError({
@@ -15,10 +15,8 @@ export default function GlobalError({
       <head>
         <title>Application error | AgentZ</title>
       </head>
-      <body>
-        <main className="flex min-h-svh items-center justify-center p-6">
-          <ErrorState error={error} onRetry={retry} />
-        </main>
+      <body className="bg-background font-sans font-medium text-foreground antialiased">
+        <PageError error={error} retry={retry} />
       </body>
     </html>
   )

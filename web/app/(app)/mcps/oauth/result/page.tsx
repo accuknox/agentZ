@@ -1,4 +1,6 @@
 import { Suspense } from "react"
+import { FlowPage } from "@/components/auth/auth-page"
+import { Skeleton } from "@/components/ui/skeleton"
 import { OAuthResult } from "./result"
 
 type OAuthResultPageProps = {
@@ -9,11 +11,23 @@ export const metadata = { title: "Connection result" }
 
 export default function OAuthResultPage(props: OAuthResultPageProps) {
   return (
-    <main className="flex min-h-svh w-full items-center justify-center p-6">
-      <Suspense>
+    <FlowPage>
+      <Suspense
+        fallback={
+          <div
+            aria-label="Loading connection result"
+            className="flex w-full flex-col items-center"
+            role="status"
+          >
+            <Skeleton className="mt-10 mb-2 h-32 w-40 rounded-3xl" />
+            <Skeleton className="mt-8 h-9 w-64 max-w-full" />
+            <Skeleton className="mt-4 h-6 w-56 max-w-full" />
+          </div>
+        }
+      >
         <OAuthResultContent {...props} />
       </Suspense>
-    </main>
+    </FlowPage>
   )
 }
 

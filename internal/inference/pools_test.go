@@ -49,10 +49,7 @@ func TestResolvePoolContract(t *testing.T) {
 		agentzv1alpha1.InferenceModelModalityText,
 		agentzv1alpha1.InferenceModelModalityAudio,
 	}
-	primary.Spec.Models[0].Limits = agentzv1alpha1.InferenceModelLimits{
-		Context: 128000,
-		Output:  8192,
-	}
+	primary.Spec.Models[0].Limits = agentzv1alpha1.InferenceModelLimits{Context: 128000, Output: 8192}
 	secondary := poolProvider("anthropic", agentzv1alpha1.InferenceProviderKindAnthropic)
 	secondary.Spec.Models[0].Capabilities = agentzv1alpha1.InferenceModelCapabilities{
 		Attachment:  true,
@@ -169,8 +166,7 @@ func TestResolvePoolRejectsUnsupportedAPIConversion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolvePool() error = %v", err)
 	}
-	message := "These models cannot be used together. " +
-		"Choose a different model combination."
+	message := "These models cannot be used together. " + "Choose a different model combination."
 	validIssue := len(issues) == 1 && issues[0].Field == "members.1.model"
 	if !validIssue || issues[0].Message != message {
 		t.Fatalf("ResolvePool() issues = %#v, want unsupported members issue", issues)
@@ -283,23 +279,20 @@ func TestResolvePoolRejectsInvalidMembership(t *testing.T) {
 		},
 	}
 	for _, test := range tests {
-		t.Run(
-			test.name,
-			func(t *testing.T) {
-				reader := poolTestReader(t, scheme, provider.DeepCopy())
-				pool := &agentzv1alpha1.InferencePool{
-					ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "default"},
-					Spec:       agentzv1alpha1.InferencePoolSpec{Members: test.members},
-				}
-				_, issues, err := ResolvePool(context.Background(), reader, pool)
-				if err != nil {
-					t.Fatalf("ResolvePool() error = %v", err)
-				}
-				if len(issues) == 0 || issues[0].Field != test.field {
-					t.Fatalf("ResolvePool() issues = %#v, want first field %q", issues, test.field)
-				}
-			},
-		)
+		t.Run(test.name, func(t *testing.T) {
+			reader := poolTestReader(t, scheme, provider.DeepCopy())
+			pool := &agentzv1alpha1.InferencePool{
+				ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "default"},
+				Spec:       agentzv1alpha1.InferencePoolSpec{Members: test.members},
+			}
+			_, issues, err := ResolvePool(context.Background(), reader, pool)
+			if err != nil {
+				t.Fatalf("ResolvePool() error = %v", err)
+			}
+			if len(issues) == 0 || issues[0].Field != test.field {
+				t.Fatalf("ResolvePool() issues = %#v, want first field %q", issues, test.field)
+			}
+		})
 	}
 }
 
@@ -448,17 +441,12 @@ func poolTestReader(t testing.TB, scheme *runtime.Scheme, providers ...*agentzv1
 		t.Fatal(err)
 	}
 	objects := make([]client.Object, 0, len(providers)+1)
-	objects = append(
-		objects,
-		&corev1.Namespace{
-			ObjectMeta: metav1.ObjectMeta{
-				Name: "default",
-				Labels: map[string]string{
-					agentzv1alpha1.TenantNameLabel: "default",
-				},
-			},
+	objects = append(objects, &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:   "default",
+			Labels: map[string]string{agentzv1alpha1.TenantNameLabel: "default"},
 		},
-	)
+	})
 	for _, provider := range providers {
 		objects = append(objects, provider)
 	}

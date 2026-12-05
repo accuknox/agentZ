@@ -133,24 +133,31 @@ function TeamAccessTable({
         <TableHeader>
           <TableRow>
             <TableHead>Source</TableHead>
-            <TableHead>Scope</TableHead>
-            <TableHead>Path</TableHead>
+            <TableHead className="hidden @2xl:table-cell">Scope</TableHead>
+            <TableHead className="hidden @2xl:table-cell">Path</TableHead>
             <TableHead>Effective grant</TableHead>
           </TableRow>
         </TableHeader>
         <TableBody>
-          {sources.map((source) => (
-            <TableRow key={source.id}>
-              <TableCell>
-                <AccessSourceChip source="Team Role" />
-              </TableCell>
-              <TableCell>{source.scope}</TableCell>
-              <TableCell>{`User → ${detail.team.name} → ${source.role}`}</TableCell>
-              <TableCell className="font-medium">
-                {source.resource}.{source.action}
-              </TableCell>
-            </TableRow>
-          ))}
+          {sources.map((source) => {
+            const path = `User → ${detail.team.name} → ${source.role}`
+            return (
+              <TableRow key={source.id}>
+                <TableCell>
+                  <AccessSourceChip source="Team Role" />
+                  <div className="text-xs whitespace-normal text-muted-foreground @2xl:hidden">
+                    <div>{source.scope}</div>
+                    <div>{path}</div>
+                  </div>
+                </TableCell>
+                <TableCell className="hidden @2xl:table-cell">{source.scope}</TableCell>
+                <TableCell className="hidden @2xl:table-cell">{path}</TableCell>
+                <TableCell className="font-medium">
+                  {source.resource}.{source.action}
+                </TableCell>
+              </TableRow>
+            )
+          })}
         </TableBody>
       </Table>
     </div>

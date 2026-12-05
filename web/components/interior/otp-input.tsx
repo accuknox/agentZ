@@ -16,8 +16,8 @@ export function OtpInput({
 }: Omit<ComponentProps<"input">, "value" | "type" | "maxLength"> & {
   value: string
   length?: number
-  // Device user codes mix letters and digits; they compare case-insensitively,
-  // so they are normalized to the uppercase form terminals print.
+  // Device user codes mix letters and digits and compare case-insensitively.
+  // They are normalized to the uppercase form terminals print.
   alphanumeric?: boolean
 }) {
   const [active, setActive] = useState(0)
@@ -62,7 +62,7 @@ export function OtpInput({
           >
             <motion.span
               key={value[index] ?? "empty"}
-              initial={reduced ? false : { opacity: 0, y: 3 }}
+              initial={{ opacity: 0, y: 3 }}
               animate={{ opacity: 1, y: 0 }}
               transition={{ duration: reduced ? 0 : 0.12 }}
             >

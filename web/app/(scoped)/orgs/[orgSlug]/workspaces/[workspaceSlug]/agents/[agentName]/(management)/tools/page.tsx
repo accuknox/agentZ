@@ -1,13 +1,12 @@
 import { RequestError } from "@/components/request-error"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
-import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
+import { AdministrationState } from "@/components/administration"
 import { getWorkspaceScope } from "@/data/workspaces"
 import { listAgentTools } from "@/lib/gateway/client"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
-import { AgentTools } from "@/app/agent/agent-tools"
+import { AgentTools, AgentToolsSkeleton } from "@/app/agent/agent-tools"
 
-/** metadata names the tool management view in the browser. */
 export const metadata = { title: "Tools" }
 
 /** AgentToolsPage renders the agent layout while the live definitions load. */
@@ -15,7 +14,7 @@ export default function AgentToolsPage(
   props: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents/[agentName]/tools">
 ) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense fallback={<AgentToolsSkeleton />}>
       <AgentToolsContent {...props} />
     </Suspense>
   )

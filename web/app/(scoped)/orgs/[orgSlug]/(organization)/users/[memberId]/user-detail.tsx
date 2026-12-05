@@ -1,14 +1,15 @@
 import dynamic from "next/dynamic"
 import Link from "next/link"
 import type { Route } from "next"
+import { Suspense, type ReactNode } from "react"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { removeMembershipAction } from "@/app/(scoped)/orgs/actions"
 import { AdministrationState } from "@/components/administration"
 import { AssignmentForm } from "@/components/assignment-form"
 import { DestructiveConfirmationDialog } from "@/components/destructive-confirmation-dialog"
 import { Badge } from "@/components/ui/badge"
-import { Avatar, AvatarFallback, AvatarImage } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
+import { Skeleton } from "@/components/ui/skeleton"
 import {
   Table,
   TableBody,
@@ -22,42 +23,75 @@ import {
 import { getEffectiveAccessDetail } from "@/data/access"
 import { getMemberAdministration, type MemberAdministration } from "@/data/members"
 import { getDestructiveImpact } from "@/data/operations"
-import { ResultBadge } from "../../event-trail/event-trail-event"
+import { ActivityTable } from "../../event-trail/event-trail-event"
 
 const AccessDetailView = dynamic(() =>
   import("../../access/[memberId]/access-graph").then((module) => module.AccessDetailView)
 )
 
-export async function UserDetail({
-  params,
-  tab = "summary",
-}: {
+type Tab = "summary" | "access" | "agents" | "keys" | "activity"
+
+type UserDetailProps = {
   params: PageProps<"/orgs/[orgSlug]/users/[memberId]">["params"]
-  tab?: "summary" | "access" | "agents" | "keys" | "activity"
-}) {
+  tab?: Tab
+}
+
+type TabProps = { data: MemberAdministration; orgSlug: string }
+
+export function UserDetail({ params, tab = "summary" }: UserDetailProps) {
+  return (
+    <Suspense fallback={skeletons[tab]}>
+      <UserDetailContent params={params} tab={tab} />
+    </Suspense>
+  )
+}
+
+async function UserDetailContent({ params, tab }: Required<UserDetailProps>) {
   const { memberId, orgSlug } = await params
   const data = await getMemberAdministration(orgSlug, memberId)
   if (data === undefined) return <AdministrationState kind="forbidden" />
   if (data === null) return missingRoute()
+  const Content = tabs[tab]
   return (
     <>
       <RememberRoute />
-      {tab === "access" ? (
-        <UserAccess data={data} orgSlug={orgSlug} />
-      ) : tab === "agents" ? (
-        <OwnedAgents data={data} orgSlug={orgSlug} />
-      ) : tab === "keys" ? (
-        <APIKeys data={data} />
-      ) : tab === "activity" ? (
-        <Activity data={data} />
-      ) : (
-        <Summary data={data} orgSlug={orgSlug} />
-      )}
+      <Content data={data} orgSlug={orgSlug} />
     </>
   )
 }
 
-async function Summary({ data, orgSlug }: { data: MemberAdministration; orgSlug: string }) {
+const membershipFields = ["Roles", "Teams", "Joined", "Last activity"] as const
+
+function Membership({
+  children,
+  label,
+  values,
+}: {
+  children?: ReactNode
+  label: string
+  values: Record<(typeof membershipFields)[number], ReactNode>
+}) {
+  return (
+    <section className="min-w-0 space-y-3">
+      <h2 className="px-4 text-lg font-medium md:px-6">Membership</h2>
+      <div className="w-full min-w-0 border-b">
+        <Table aria-label={label}>
+          <TableBody>
+            {membershipFields.map((field) => (
+              <TableRow key={field}>
+                <TableHead scope="row">{field}</TableHead>
+                <TableCell>{values[field]}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+      {children}
+    </section>
+  )
+}
+
+async function Summary({ data, orgSlug }: TabProps) {
   const [disableImpact, removeImpact] = data.self
     ? [null, null]
     : await Promise.all([
@@ -76,42 +110,19 @@ async function Summary({ data, orgSlug }: { data: MemberAdministration; orgSlug:
       ])
 
   return (
-    <section className="min-w-0 space-y-3">
-      <h2 className="px-4 text-lg font-medium md:px-6">Membership</h2>
-      <div className="w-full min-w-0 border-b">
-        <Table aria-label={`${data.member.name} membership summary`}>
-          <TableBody>
-            <TableRow>
-              <TableHead scope="row">Roles</TableHead>
-              <TableCell>
-                <AssignmentList values={data.member.roles} />
-              </TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHead scope="row">Teams</TableHead>
-              <TableCell>
-                <AssignmentList values={data.member.teams} />
-              </TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHead scope="row">Joined</TableHead>
-              <TableCell>
-                <RelativeDateTime value={data.member.createdAt} />
-              </TableCell>
-            </TableRow>
-            <TableRow>
-              <TableHead scope="row">Last activity</TableHead>
-              <TableCell>
-                {data.member.lastActivity ? (
-                  <RelativeDateTime value={data.member.lastActivity} />
-                ) : (
-                  <EmptyValue />
-                )}
-              </TableCell>
-            </TableRow>
-          </TableBody>
-        </Table>
-      </div>
+    <Membership
+      label={`${data.member.name} membership summary`}
+      values={{
+        Roles: <AssignmentList values={data.member.roles} />,
+        Teams: <AssignmentList values={data.member.teams} />,
+        Joined: <RelativeDateTime value={data.member.createdAt} />,
+        "Last activity": data.member.lastActivity ? (
+          <RelativeDateTime value={data.member.lastActivity} />
+        ) : (
+          <EmptyValue />
+        ),
+      }}
+    >
       {disableImpact || removeImpact ? (
         <section className="flex max-w-3xl flex-col gap-4 px-4 pt-3 pb-6 sm:flex-row sm:items-center sm:justify-between md:px-6">
           <div>
@@ -155,7 +166,7 @@ async function Summary({ data, orgSlug }: { data: MemberAdministration; orgSlug:
           </div>
         </section>
       ) : null}
-    </section>
+    </Membership>
   )
 }
 
@@ -172,7 +183,7 @@ function AssignmentList({ values }: { values: string[] }) {
   )
 }
 
-async function UserAccess({ data, orgSlug }: { data: MemberAdministration; orgSlug: string }) {
+async function UserAccess({ data, orgSlug }: TabProps) {
   const detail = await getEffectiveAccessDetail(orgSlug, data.member.id)
   if (!detail)
     return <AdministrationState kind={detail === undefined ? "forbidden" : "not-found"} />
@@ -195,137 +206,193 @@ async function UserAccess({ data, orgSlug }: { data: MemberAdministration; orgSl
   )
 }
 
-function OwnedAgents({ data, orgSlug }: { data: MemberAdministration; orgSlug: string }) {
+// Narrow tables fold the hidden columns under the first cell. The status or action stays visible.
+const agentColumns = {
+  agent: "",
+  workspace: "hidden @md:table-cell",
+  updated: "hidden @lg:table-cell",
+  ownership: "text-right",
+}
+
+function AgentsTable({ children, label }: { children: ReactNode; label: string }) {
   return (
     <div className="w-full min-w-0 border-b">
-      <Table aria-label={`${data.member.name} owned Agents`}>
+      <Table aria-label={label}>
         <TableHeader>
           <TableRow>
             <TableHead>Agent</TableHead>
-            <TableHead>Workspace</TableHead>
-            <TableHead>Updated</TableHead>
-            <TableHead className="text-right">Ownership</TableHead>
+            <TableHead className={agentColumns.workspace}>Workspace</TableHead>
+            <TableHead className={agentColumns.updated}>Updated</TableHead>
+            <TableHead className={agentColumns.ownership}>Ownership</TableHead>
           </TableRow>
         </TableHeader>
-        <TableBody>
-          {data.agents.length ? (
-            data.agents.map((agent) => (
-              <TableRow key={`${agent.workspaceSlug}:${agent.name}`}>
-                <TableCell className="font-medium">{agent.name}</TableCell>
-                <TableCell>{agent.workspace}</TableCell>
-                <TableCell>
-                  <RelativeDateTime value={agent.updatedAt} />
-                </TableCell>
-                <TableCell className="text-right">
-                  <Button asChild size="sm" variant="outline">
-                    <Link
-                      href={
-                        `/orgs/${orgSlug}/workspaces/${agent.workspaceSlug}/agents/${encodeURIComponent(agent.name)}/ownership` as Route
-                      }
-                    >
-                      Transfer
-                    </Link>
-                  </Button>
-                </TableCell>
-              </TableRow>
-            ))
-          ) : (
-            <TableRow>
-              <TableCell className="h-24 text-center" colSpan={4}>
-                <span className="text-muted-foreground">_</span>
-              </TableCell>
-            </TableRow>
-          )}
-        </TableBody>
+        <TableBody>{children}</TableBody>
       </Table>
     </div>
   )
 }
 
-function APIKeys({ data }: { data: MemberAdministration }) {
+function OwnedAgents({ data, orgSlug }: TabProps) {
+  if (!data.agents.length) return <AdministrationState kind="empty" title="No owned Agents" />
+  return (
+    <AgentsTable label={`${data.member.name} owned Agents`}>
+      {data.agents.map((agent) => (
+        <TableRow key={`${agent.workspaceSlug}:${agent.name}`}>
+          <TableCell>
+            <span className="block truncate font-medium">{agent.name}</span>
+            <span className="mt-1 block truncate text-xs text-muted-foreground @lg:hidden">
+              <span className="@md:hidden">{agent.workspace} · </span>
+              <RelativeDateTime value={agent.updatedAt} />
+            </span>
+          </TableCell>
+          <TableCell className={agentColumns.workspace}>{agent.workspace}</TableCell>
+          <TableCell className={agentColumns.updated}>
+            <RelativeDateTime value={agent.updatedAt} />
+          </TableCell>
+          <TableCell className={agentColumns.ownership}>
+            <Button asChild size="sm" variant="outline">
+              <Link
+                href={
+                  `/orgs/${orgSlug}/workspaces/${agent.workspaceSlug}/agents/${encodeURIComponent(agent.name)}/ownership` as Route
+                }
+              >
+                Transfer
+              </Link>
+            </Button>
+          </TableCell>
+        </TableRow>
+      ))}
+    </AgentsTable>
+  )
+}
+
+const keyColumns = {
+  key: "",
+  workspace: "hidden @md:table-cell",
+  status: "",
+  created: "hidden @lg:table-cell",
+}
+
+function KeysTable({ children, label }: { children: ReactNode; label: string }) {
   return (
     <div className="w-full min-w-0 border-b">
-      <Table aria-label={`${data.member.name} API keys`}>
+      <Table aria-label={label}>
         <TableHeader>
           <TableRow>
             <TableHead>Key</TableHead>
-            <TableHead>Workspace</TableHead>
+            <TableHead className={keyColumns.workspace}>Workspace</TableHead>
             <TableHead>Status</TableHead>
-            <TableHead>Created</TableHead>
+            <TableHead className={keyColumns.created}>Created</TableHead>
           </TableRow>
         </TableHeader>
-        <TableBody>
-          {data.apiKeys.length ? (
-            data.apiKeys.map((key) => (
-              <TableRow key={key.id}>
-                <TableCell className="font-medium">{key.name}</TableCell>
-                <TableCell>{key.workspace}</TableCell>
-                <TableCell>
-                  <Badge variant={key.revokedAt ? "destructive" : "success"}>
-                    {key.revokedAt ? "Revoked" : "Active"}
-                  </Badge>
-                </TableCell>
-                <TableCell>
-                  <RelativeDateTime value={key.createdAt} />
-                </TableCell>
-              </TableRow>
-            ))
-          ) : (
-            <TableRow>
-              <TableCell className="h-24 text-center" colSpan={4}>
-                <span className="text-muted-foreground">_</span>
-              </TableCell>
-            </TableRow>
-          )}
-        </TableBody>
+        <TableBody>{children}</TableBody>
       </Table>
     </div>
   )
 }
 
-function Activity({ data }: { data: MemberAdministration }) {
+function APIKeys({ data }: TabProps) {
+  if (!data.apiKeys.length) return <AdministrationState kind="empty" title="No API keys" />
   return (
-    <div className="w-full min-w-0 border-b">
-      <Table aria-label={`${data.member.name} activity`}>
-        <TableHeader>
-          <TableRow>
-            <TableHead>Time</TableHead>
-            <TableHead>Actor</TableHead>
-            <TableHead>Event</TableHead>
-            <TableHead>Result</TableHead>
-          </TableRow>
-        </TableHeader>
-        <TableBody>
-          {data.activity.length ? (
-            data.activity.map((event) => (
-              <TableRow key={event.id}>
-                <TableCell>
-                  <RelativeDateTime value={event.createdAt} />
-                </TableCell>
-                <TableCell>
-                  <div className="flex min-w-0 items-center gap-2">
-                    <Avatar size="sm">
-                      <AvatarImage alt="" src={data.member.image ?? undefined} />
-                      <AvatarFallback>{event.actor.slice(0, 1).toUpperCase()}</AvatarFallback>
-                    </Avatar>
-                    <span className="truncate">{event.actor}</span>
-                  </div>
-                </TableCell>
-                <TableCell className="font-mono text-sm">{event.action}</TableCell>
-                <TableCell>
-                  <ResultBadge result={event.result} />
-                </TableCell>
-              </TableRow>
-            ))
-          ) : (
-            <TableRow>
-              <TableCell className="h-24 text-center" colSpan={4}>
-                <span className="text-muted-foreground">_</span>
-              </TableCell>
-            </TableRow>
-          )}
-        </TableBody>
-      </Table>
-    </div>
+    <KeysTable label={`${data.member.name} API keys`}>
+      {data.apiKeys.map((key) => (
+        <TableRow key={key.id}>
+          <TableCell>
+            <span className="block truncate font-medium">{key.name}</span>
+            <span className="mt-1 block truncate text-xs text-muted-foreground @lg:hidden">
+              <span className="@md:hidden">{key.workspace} · </span>
+              <RelativeDateTime value={key.createdAt} />
+            </span>
+          </TableCell>
+          <TableCell className={keyColumns.workspace}>{key.workspace}</TableCell>
+          <TableCell>
+            <Badge variant={key.revokedAt ? "destructive" : "success"}>
+              {key.revokedAt ? "Revoked" : "Active"}
+            </Badge>
+          </TableCell>
+          <TableCell className={keyColumns.created}>
+            <RelativeDateTime value={key.createdAt} />
+          </TableCell>
+        </TableRow>
+      ))}
+    </KeysTable>
   )
 }
+
+const tabs = {
+  summary: Summary,
+  access: UserAccess,
+  agents: OwnedAgents,
+  keys: APIKeys,
+  activity: ({ data }) => (
+    <ActivityTable events={data.activity} label={`${data.member.name} activity`} />
+  ),
+} satisfies Record<Tab, (props: TabProps) => ReactNode | Promise<ReactNode>>
+
+/** Loading rows for a table whose `folded` column shows a second line while others are hidden. */
+function skeletonRows<T extends Record<string, string>>(columns: T, folded: keyof T, fold: string) {
+  return Array.from({ length: 3 }, (_, index) => (
+    <TableRow aria-hidden key={index}>
+      {Object.entries(columns).map(([column, className]) => (
+        <TableCell className={className} key={column}>
+          <Skeleton className="inline-block h-4 w-3/4 max-w-40 align-middle" />
+          {column === folded ? <Skeleton className={`mt-2 h-3 w-1/2 max-w-32 ${fold}`} /> : null}
+        </TableCell>
+      ))}
+    </TableRow>
+  ))
+}
+
+const valueSkeleton = <Skeleton className="h-4 w-32" />
+
+const skeletons = {
+  summary: (
+    <Membership
+      label="Loading membership"
+      values={{
+        Roles: valueSkeleton,
+        Teams: valueSkeleton,
+        Joined: valueSkeleton,
+        "Last activity": valueSkeleton,
+      }}
+    />
+  ),
+  access: (
+    <div
+      aria-label="Loading roles and access"
+      className="flex max-w-3xl flex-col gap-5 px-4 pb-6 md:px-6"
+      role="status"
+    >
+      <div>
+        <div className="flex h-7 items-center">
+          <Skeleton className="h-5 w-32" />
+        </div>
+        <div className="mt-1 flex h-5 items-center">
+          <Skeleton className="h-3.5 w-80 max-w-full" />
+        </div>
+      </div>
+      <div className="grid gap-5 sm:grid-cols-2">
+        {["w-20", "w-12"].map((label) => (
+          <div className="flex flex-col gap-2" key={label}>
+            <div className="flex h-5 items-center">
+              <Skeleton className={`h-3.5 ${label}`} />
+            </div>
+            <Skeleton className="h-8 w-full" />
+          </div>
+        ))}
+      </div>
+      <div className="flex justify-end">
+        <Skeleton className="h-8 w-40" />
+      </div>
+    </div>
+  ),
+  agents: (
+    <AgentsTable label="Loading owned Agents">
+      {skeletonRows(agentColumns, "agent", "@lg:hidden")}
+    </AgentsTable>
+  ),
+  keys: (
+    <KeysTable label="Loading API keys">{skeletonRows(keyColumns, "key", "@lg:hidden")}</KeysTable>
+  ),
+  activity: <ActivityTable label="Loading activity" />,
+} satisfies Record<Tab, ReactNode>

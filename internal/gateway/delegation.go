@@ -44,10 +44,7 @@ var errDelegationLookup = errors.New("delegation lookup failed")
 // Empty grants have no upstream routes or MCP session state. The SDK still
 // handles initialization, empty discovery, and rejected execution requests.
 var emptyDelegationMCP = func() http.Handler {
-	server := mcpsdk.NewServer(&mcpsdk.Implementation{
-		Name:    "agentz",
-		Version: "v0.0.1",
-	}, &mcpsdk.ServerOptions{
+	server := mcpsdk.NewServer(&mcpsdk.Implementation{Name: "agentz", Version: "v0.0.1"}, &mcpsdk.ServerOptions{
 		Capabilities: &mcpsdk.ServerCapabilities{
 			Tools:     &mcpsdk.ToolCapabilities{},
 			Prompts:   &mcpsdk.PromptCapabilities{},
@@ -147,12 +144,7 @@ func delegatedModelCompatibility(kind agentzv1alpha1.InferenceProviderKind, mode
 func (s *Service) GetDelegationCatalog(w http.ResponseWriter, r *http.Request, params gatewayapi.GetDelegationCatalogParams) {
 	auth, ok := requestAuthState(r.Context())
 	if !ok || auth.claims == nil || auth.claims.WorkspaceID == "" {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusForbidden,
-			"forbidden",
-			"Select a workspace.",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusForbidden, "forbidden", "Select a workspace.", nil))
 		return
 	}
 	catalog, err := s.delegationCatalog(
@@ -199,7 +191,8 @@ func (s *Service) delegationCatalog(ctx context.Context, userID, organizationID,
 		}
 		if effective.CanDelegate(selectedScope, gatewaydb.PermissionResourceInferenceProvider) {
 			providers := &agentzv1alpha1.InferenceProviderList{}
-			if err := s.k8sClient.List(ctx, providers, ctrlclient.InNamespace(namespace)); err != nil {
+			err := s.k8sClient.List(ctx, providers, ctrlclient.InNamespace(namespace))
+			if err != nil {
 				return catalog, err
 			}
 			for _, provider := range providers.Items {
@@ -251,7 +244,8 @@ func (s *Service) delegationCatalog(ctx context.Context, userID, organizationID,
 			continue
 		}
 		connections := &agentzv1alpha1.MCPConnectionList{}
-		if err := s.k8sClient.List(ctx, connections, ctrlclient.InNamespace(namespace)); err != nil {
+		err := s.k8sClient.List(ctx, connections, ctrlclient.InNamespace(namespace))
+		if err != nil {
 			return catalog, err
 		}
 		for _, connection := range connections.Items {
@@ -259,8 +253,7 @@ func (s *Service) delegationCatalog(ctx context.Context, userID, organizationID,
 			currentCatalog := probe != nil && probe.ObservedGeneration == connection.Generation
 			unavailable := !includeUnavailable && (!connection.Status.ToolCatalogReady || !currentCatalog)
 			unusableConnection := !connection.DeletionTimestamp.IsZero() ||
-				connection.Spec.Endpoint.InsecureSkipVerify ||
-				unavailable
+				connection.Spec.Endpoint.InsecureSkipVerify || unavailable
 			if unusableConnection {
 				continue
 			}
@@ -409,8 +402,10 @@ func (s *Service) resolveDelegation(ctx context.Context, grant gatewaydb.Delegat
 		mcp:       make(map[ctrlclient.ObjectKey]*agentzv1alpha1.MCPConnection, len(selection.Mcp)),
 	}
 	for _, model := range selection.Models {
-		err := selectedNamespace(model.WorkspaceId, model.Namespace, model.Provider,
-			agentzv1alpha1.OrganizationResourceKindInferenceProvider, gatewaydb.PermissionResourceInferenceProvider)
+		err := selectedNamespace(
+			model.WorkspaceId, model.Namespace, model.Provider,
+			agentzv1alpha1.OrganizationResourceKindInferenceProvider, gatewaydb.PermissionResourceInferenceProvider,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -422,11 +417,13 @@ func (s *Service) resolveDelegation(ctx context.Context, grant gatewaydb.Delegat
 				return nil, err
 			}
 			if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
-				isClaude := agent.Kind == gatewaydb.ExternalAgentKindClaude || agent.Kind == gatewaydb.ExternalAgentKindClaudeDesktop
+				isClaude := agent.Kind == gatewaydb.ExternalAgentKindClaude ||
+					agent.Kind == gatewaydb.ExternalAgentKindClaudeDesktop
 				if agentErr != nil || !isClaude {
 					return nil, errors.New("claude subscriptions require an external Claude Code or Desktop agent")
 				}
-				if err := inference.AuthorizeClaudeSubscription(ctx, s.k8sClient, provider.Namespace); err != nil {
+				err := inference.AuthorizeClaudeSubscription(ctx, s.k8sClient, provider.Namespace)
+				if err != nil {
 					return nil, err
 				}
 			}
@@ -449,8 +446,10 @@ func (s *Service) resolveDelegation(ctx context.Context, grant gatewaydb.Delegat
 		}
 	}
 	for _, selected := range selection.Mcp {
-		err := selectedNamespace(selected.WorkspaceId, selected.Namespace, selected.Connection,
-			agentzv1alpha1.OrganizationResourceKindMCPConnection, gatewaydb.PermissionResourceMcpConnection)
+		err := selectedNamespace(
+			selected.WorkspaceId, selected.Namespace, selected.Connection,
+			agentzv1alpha1.OrganizationResourceKindMCPConnection, gatewaydb.PermissionResourceMcpConnection,
+		)
 		if err != nil {
 			return nil, err
 		}
@@ -577,13 +576,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 
 	err := controller.SetReadDeadline(time.Now().Add(30 * time.Second))
 	if err != nil && !errors.Is(err, http.ErrNotSupported) {
-		s.delegationError(
-			w,
-			r,
-			http.StatusServiceUnavailable,
-			"service_unavailable",
-			"The gateway is unavailable.",
-		)
+		s.delegationError(w, r, http.StatusServiceUnavailable, "service_unavailable", "The gateway is unavailable.")
 		return
 	}
 
@@ -613,10 +606,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 	claims := authorization.DelegationClaims{}
 	if err == nil {
 		claims, err = authorization.VerifyDelegationToken(
-			bearer,
-			s.cfg.ExternalJWTIssuer,
-			audience,
-			s.externalJWTKeyfunc,
+			bearer, s.cfg.ExternalJWTIssuer, audience, s.externalJWTKeyfunc,
 		)
 	}
 	if err != nil {
@@ -627,59 +617,45 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 				strings.TrimRight(s.cfg.ExternalJWTIssuer, "/")+"/.well-known/oauth-protected-resource"+resourcePath,
 			),
 		)
-		s.delegationError(
-			w,
-			r,
-			http.StatusUnauthorized,
-			"invalid_token",
-			"A valid AgentZ access token is required.",
-		)
+		s.delegationError(w, r, http.StatusUnauthorized, "invalid_token", "A valid AgentZ access token is required.")
 		return
 	}
 
 	claimedScopes := strings.Fields(claims.Scope)
 	if !slices.Contains(claimedScopes, requiredScope) {
-		w.Header().Set(
-			"WWW-Authenticate",
-			fmt.Sprintf(`Bearer error="insufficient_scope", scope=%q`, requiredScope),
-		)
-		s.delegationError(
-			w,
-			r,
-			http.StatusForbidden,
-			"insufficient_scope",
-			"The required scope was not granted.",
-		)
+		w.Header().Set("WWW-Authenticate", fmt.Sprintf(`Bearer error="insufficient_scope", scope=%q`, requiredScope))
+		s.delegationError(w, r, http.StatusForbidden, "insufficient_scope", "The required scope was not granted.")
 		return
 	}
 	deny := func(err error, unavailable bool) {
 		var networkError net.Error
 		unavailable = unavailable || errors.Is(err, errDelegationLookup) || errors.As(err, &networkError)
 		unavailable = unavailable || errors.Is(err, context.DeadlineExceeded)
-		unavailable = unavailable || apierrors.IsServiceUnavailable(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err)
+		unavailable = unavailable || apierrors.IsServiceUnavailable(err) || apierrors.IsTimeout(err)
+		unavailable = unavailable || apierrors.IsServerTimeout(err)
 		status, code, message := http.StatusForbidden, "access_denied", "This authorization is no longer available."
 		if unavailable {
 			status, code, message = http.StatusServiceUnavailable, "service_unavailable", "Authorization is temporarily unavailable."
 		}
 		slog.WarnContext(
-			r.Context(),
-			"delegated request denied",
-			slog.String("grant", claims.GrantID),
-			slog.Any("error", err),
+			r.Context(), "delegated request denied", slog.String("grant", claims.GrantID), slog.Any("error", err),
 		)
 		s.delegationError(w, r, status, code, message)
 	}
 	if claims.SessionID != "" && !slices.Contains(claimedScopes, "offline_access") {
-		active, err := s.queries.GatewayCheckDelegationSession(r.Context(), gatewaydb.GatewayCheckDelegationSessionParams{
+		params := gatewaydb.GatewayCheckDelegationSessionParams{
 			ID:     claims.SessionID,
 			UserID: claims.Subject,
-		})
+		}
+		active, err := s.queries.GatewayCheckDelegationSession(r.Context(), params)
 		if err != nil {
 			deny(err, true)
 			return
 		}
 		if !active {
-			s.delegationError(w, r, http.StatusForbidden, "access_denied", "This sign-in session is no longer available.")
+			s.delegationError(
+				w, r, http.StatusForbidden, "access_denied", "This sign-in session is no longer available.",
+			)
 			return
 		}
 	}
@@ -718,7 +694,9 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if r.URL.Path == "/api/inference/v1/models" || r.URL.Path == "/api/inference/v1/catalog" {
-		resources, err := s.resolveDelegation(r.Context(), grant, gatewayapi.DelegationCatalog{Models: selection.Models})
+		resources, err := s.resolveDelegation(
+			r.Context(), grant, gatewayapi.DelegationCatalog{Models: selection.Models},
+		)
 		if err != nil {
 			deny(err, false)
 			return
@@ -726,7 +704,10 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		if r.URL.Path == "/api/inference/v1/catalog" {
 			for i := range selection.Models {
 				selected := &selection.Models[i]
-				provider := resources.providers[ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: selected.Provider}]
+				provider := resources.providers[ctrlclient.ObjectKey{
+					Namespace: selected.Namespace,
+					Name:      selected.Provider,
+				}]
 				for _, model := range provider.Spec.Models {
 					if model.ID == selected.Model {
 						compatibility := delegatedModelCompatibility(provider.Spec.Kind, model)
@@ -777,10 +758,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		}
 		if weight > limit {
 			s.delegationError(
-				w,
-				r,
-				http.StatusRequestEntityTooLarge,
-				"invalid_request",
+				w, r, http.StatusRequestEntityTooLarge, "invalid_request",
 				"The request body exceeds the gateway limit.",
 			)
 			return
@@ -790,11 +768,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		if !s.delegationBodies.TryAcquire(weight) {
 			w.Header().Set("Retry-After", "1")
 			s.delegationError(
-				w,
-				r,
-				http.StatusTooManyRequests,
-				"rate_limit_exceeded",
-				"The gateway is busy. Retry shortly.",
+				w, r, http.StatusTooManyRequests, "rate_limit_exceeded", "The gateway is busy. Retry shortly.",
 			)
 			return
 		}
@@ -840,22 +814,12 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			return selected.Id == input.Model
 		})
 		if index < 0 {
-			s.delegationError(
-				w,
-				r,
-				http.StatusNotFound,
-				"model_not_found",
-				"The requested model is not available.",
-			)
+			s.delegationError(w, r, http.StatusNotFound, "model_not_found", "The requested model is not available.")
 			return
 		}
 		selected := selection.Models[index]
 		resources, err := s.resolveDelegation(
-			r.Context(),
-			grant,
-			gatewayapi.DelegationCatalog{
-				Models: []gatewayapi.DelegationModel{selected},
-			},
+			r.Context(), grant, gatewayapi.DelegationCatalog{Models: []gatewayapi.DelegationModel{selected}},
 		)
 		if err != nil {
 			deny(err, false)
@@ -883,10 +847,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		err = s.delegationReady(r.Context(), grant, selected.Namespace, inference.GatewayName, name, name+"-telemetry")
 		if err != nil {
 			s.delegationError(
-				w,
-				r,
-				http.StatusServiceUnavailable,
-				"service_unavailable",
+				w, r, http.StatusServiceUnavailable, "service_unavailable",
 				"The delegated inference route is not ready.",
 			)
 			return
@@ -894,15 +855,14 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		err = s.delegationReady(r.Context(), grant, s.cfg.DelegationNamespace, "delegations", name)
 		if err != nil {
 			s.delegationError(
-				w,
-				r,
-				http.StatusServiceUnavailable,
-				"service_unavailable",
+				w, r, http.StatusServiceUnavailable, "service_unavailable",
 				"The delegated inference route is not ready.",
 			)
 			return
 		}
-		path = fmt.Sprintf("/delegations/%s/models/%d%s", claims.GrantID, index, strings.TrimPrefix(r.URL.Path, resourcePath))
+		path = fmt.Sprintf(
+			"/delegations/%s/models/%d%s", claims.GrantID, index, strings.TrimPrefix(r.URL.Path, resourcePath),
+		)
 	}
 	if mcpRequest {
 		if r.Method != http.MethodPost {
@@ -911,11 +871,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		if r.Method != http.MethodPost && r.Method != http.MethodGet && r.Method != http.MethodDelete {
 			w.Header().Set("Allow", "GET, POST, DELETE, OPTIONS")
 			s.delegationError(
-				w,
-				r,
-				http.StatusMethodNotAllowed,
-				"method_not_allowed",
-				"Use a supported MCP transport method.",
+				w, r, http.StatusMethodNotAllowed, "method_not_allowed", "Use a supported MCP transport method.",
 			)
 			return
 		}
@@ -925,11 +881,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			invalid := decodeErr != nil || len(strictErrors) != 0
 			if invalid || message.JSONRPC != "2.0" || message.Method == "" {
 				s.delegationError(
-					w,
-					r,
-					http.StatusBadRequest,
-					"invalid_request",
-					"Provide a valid MCP JSON-RPC message.",
+					w, r, http.StatusBadRequest, "invalid_request", "Provide a valid MCP JSON-RPC message.",
 				)
 				return
 			}
@@ -959,20 +911,18 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		if session := r.Header.Get("Mcp-Session-Id"); session != "" {
-			valid, err := s.queries.GatewayCheckDelegationMCPSession(r.Context(), gatewaydb.GatewayCheckDelegationMCPSessionParams{
+			params := gatewaydb.GatewayCheckDelegationMCPSessionParams{
 				ID:      session,
 				GrantID: grant.ID,
-			})
+			}
+			valid, err := s.queries.GatewayCheckDelegationMCPSession(r.Context(), params)
 			if err != nil {
 				deny(err, true)
 				return
 			}
 			if !valid {
 				s.delegationError(
-					w,
-					r,
-					http.StatusNotFound,
-					"invalid_session",
+					w, r, http.StatusNotFound, "invalid_session",
 					"The MCP session does not belong to this authorization.",
 				)
 				return
@@ -980,14 +930,12 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		}
 		for index, selected := range selection.Mcp {
 			name := fmt.Sprintf("d-%s-mcp-%d", grant.ID, index)
-			err := s.delegationReady(r.Context(), grant, selected.Namespace, mcp.GatewayName, name, name+"-auth", name+"-telemetry")
+			err := s.delegationReady(
+				r.Context(), grant, selected.Namespace, mcp.GatewayName, name, name+"-auth", name+"-telemetry",
+			)
 			if err != nil {
 				s.delegationError(
-					w,
-					r,
-					http.StatusServiceUnavailable,
-					"service_unavailable",
-					"The delegated MCP route is not ready.",
+					w, r, http.StatusServiceUnavailable, "service_unavailable", "The delegated MCP route is not ready.",
 				)
 				return
 			}
@@ -995,36 +943,20 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		err := s.delegationReady(r.Context(), grant, s.cfg.DelegationNamespace, "delegations", "d-"+grant.ID+"-mcp")
 		if err != nil {
 			s.delegationError(
-				w,
-				r,
-				http.StatusServiceUnavailable,
-				"service_unavailable",
-				"The delegated MCP route is not ready.",
+				w, r, http.StatusServiceUnavailable, "service_unavailable", "The delegated MCP route is not ready.",
 			)
 			return
 		}
 	}
 	readErr := controller.SetReadDeadline(time.Time{})
 	if readErr != nil && !errors.Is(readErr, http.ErrNotSupported) {
-		s.delegationError(
-			w,
-			r,
-			http.StatusServiceUnavailable,
-			"service_unavailable",
-			"The gateway is unavailable.",
-		)
+		s.delegationError(w, r, http.StatusServiceUnavailable, "service_unavailable", "The gateway is unavailable.")
 		return
 	}
 	deadline := time.Now().Add(10 * time.Minute)
 	err = controller.SetWriteDeadline(deadline)
 	if err != nil && !errors.Is(err, http.ErrNotSupported) {
-		s.delegationError(
-			w,
-			r,
-			http.StatusServiceUnavailable,
-			"service_unavailable",
-			"The gateway is unavailable.",
-		)
+		s.delegationError(w, r, http.StatusServiceUnavailable, "service_unavailable", "The gateway is unavailable.")
 		return
 	}
 	ctx, cancel := context.WithDeadline(requestContext, deadline)
@@ -1074,8 +1006,10 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 				if gatewayGuardrail {
 					var rejection gatewayapi.GuardrailRejection
 					decodeErr := json.NewDecoder(io.LimitReader(response.Body, 32<<10)).Decode(&rejection)
-					violation := response.StatusCode == http.StatusUnprocessableEntity && rejection.Error.Code == gatewayapi.ContentPolicyViolation
-					unavailable := response.StatusCode == http.StatusServiceUnavailable && rejection.Error.Code == gatewayapi.GuardrailUnavailable
+					violation := response.StatusCode == http.StatusUnprocessableEntity &&
+						rejection.Error.Code == gatewayapi.ContentPolicyViolation
+					unavailable := response.StatusCode == http.StatusServiceUnavailable &&
+						rejection.Error.Code == gatewayapi.GuardrailUnavailable
 					if decodeErr == nil && (violation || unavailable) {
 						policyError = &rejection.Error
 					}
@@ -1148,10 +1082,11 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			}
 			if r.Method == http.MethodDelete {
 				response.Header.Del("Mcp-Session-Id")
-				return s.queries.GatewayDeleteDelegationMCPSession(ctx, gatewaydb.GatewayDeleteDelegationMCPSessionParams{
+				params := gatewaydb.GatewayDeleteDelegationMCPSessionParams{
 					ID:      r.Header.Get("Mcp-Session-Id"),
 					GrantID: grant.ID,
-				})
+				}
+				return s.queries.GatewayDeleteDelegationMCPSession(ctx, params)
 			}
 			if !initializingMCP {
 				return nil
@@ -1160,14 +1095,12 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			if session == "" {
 				return nil
 			}
-			updated, err := s.queries.GatewaySaveDelegationMCPSession(ctx, gatewaydb.GatewaySaveDelegationMCPSessionParams{
-				ID:      session,
-				GrantID: grant.ID,
-				ExpiresAt: pgtype.Timestamptz{
-					Time:  time.Now().Add(24 * time.Hour),
-					Valid: true,
-				},
-			})
+			params := gatewaydb.GatewaySaveDelegationMCPSessionParams{
+				ID:        session,
+				GrantID:   grant.ID,
+				ExpiresAt: pgtype.Timestamptz{Time: time.Now().Add(24 * time.Hour), Valid: true},
+			}
+			updated, err := s.queries.GatewaySaveDelegationMCPSession(ctx, params)
 			if err != nil {
 				return err
 			}
@@ -1178,18 +1111,11 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		},
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			slog.ErrorContext(
-				r.Context(),
-				"proxy delegated request",
-				slog.String("grant", grant.ID),
-				slog.String("target", s.delegationTarget.Host),
-				slog.Any("error", err),
+				r.Context(), "proxy delegated request",
+				slog.String("grant", grant.ID), slog.String("target", s.delegationTarget.Host), slog.Any("error", err),
 			)
 			s.delegationError(
-				w,
-				r,
-				http.StatusServiceUnavailable,
-				"service_unavailable",
-				"The delegated gateway is unavailable.",
+				w, r, http.StatusServiceUnavailable, "service_unavailable", "The delegated gateway is unavailable.",
 			)
 		},
 	}
@@ -1220,12 +1146,7 @@ func anthropicErrorType(status int) string {
 
 func (s *Service) delegationError(w http.ResponseWriter, r *http.Request, status int, code, message string) {
 	if r.URL.Path == "/api/mcp" || r.URL.Path == "/api/inference/v1/catalog" {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			status,
-			code,
-			message,
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(status, code, message, nil))
 		return
 	}
 	if strings.HasPrefix(r.URL.Path, "/api/inference/v1/messages") {
@@ -1239,11 +1160,7 @@ func (s *Service) delegationError(w http.ResponseWriter, r *http.Request, status
 		return
 	}
 	apiutil.WriteJSON(w, status, inferenceError{
-		Error: inferenceErrorDetail{
-			Message: message,
-			Type:    code,
-			Code:    code,
-		},
+		Error: inferenceErrorDetail{Message: message, Type: code, Code: code},
 	})
 }
 
@@ -1258,7 +1175,9 @@ func (s *Service) delegationCORS(next http.Handler) http.Handler {
 			defer func() { <-s.delegationRequests }()
 		default:
 			w.Header().Set("Retry-After", "1")
-			s.delegationError(w, r, http.StatusTooManyRequests, "rate_limit_exceeded", "The gateway is busy. Retry shortly.")
+			s.delegationError(
+				w, r, http.StatusTooManyRequests, "rate_limit_exceeded", "The gateway is busy. Retry shortly.",
+			)
 			return
 		}
 		origins, present := r.Header["Origin"]
@@ -1276,22 +1195,12 @@ func (s *Service) delegationCORS(next http.Handler) http.Handler {
 		cancel()
 		if err != nil {
 			s.delegationError(
-				w,
-				r,
-				http.StatusServiceUnavailable,
-				"service_unavailable",
-				"Application registration is unavailable.",
+				w, r, http.StatusServiceUnavailable, "service_unavailable", "Application registration is unavailable.",
 			)
 			return
 		}
 		if !allowed {
-			s.delegationError(
-				w,
-				r,
-				http.StatusForbidden,
-				"access_denied",
-				"This application origin is not registered.",
-			)
+			s.delegationError(w, r, http.StatusForbidden, "access_denied", "This application origin is not registered.")
 			return
 		}
 		w.Header().Set("Access-Control-Allow-Origin", origin)
@@ -1306,18 +1215,15 @@ func (s *Service) delegationCORS(next http.Handler) http.Handler {
 				methods = []string{http.MethodGet, http.MethodPost, http.MethodDelete}
 			case "/api/inference/v1/models", "/api/inference/v1/catalog":
 				methods = []string{http.MethodGet}
-			case "/api/inference/v1/chat/completions", "/api/inference/v1/responses", "/api/inference/v1/messages", "/api/inference/v1/messages/count_tokens":
+			case "/api/inference/v1/chat/completions",
+				"/api/inference/v1/responses",
+				"/api/inference/v1/messages",
+				"/api/inference/v1/messages/count_tokens":
 			default:
 				methods = nil
 			}
 			if !slices.Contains(methods, r.Header.Get("Access-Control-Request-Method")) {
-				s.delegationError(
-					w,
-					r,
-					http.StatusForbidden,
-					"access_denied",
-					"Unsupported CORS method.",
-				)
+				s.delegationError(w, r, http.StatusForbidden, "access_denied", "Unsupported CORS method.")
 				return
 			}
 			headers := []string{"Authorization"}

@@ -44,10 +44,7 @@ type Issue struct {
 // ValidateDefinition validates one workflow input contract definition.
 func ValidateDefinition(inputs *gatewayapi.WorkflowInputs, arbitraryJSON *gatewayapi.WorkflowArbitraryJSON) ([]Issue, error) {
 	if inputs != nil && arbitraryJSON != nil {
-		return []Issue{{
-			Field:   "arbitrary_json",
-			Message: "cannot be used with inputs",
-		}}, nil
+		return []Issue{{Field: "arbitrary_json", Message: "cannot be used with inputs"}}, nil
 	}
 
 	if arbitraryJSON != nil {
@@ -71,13 +68,7 @@ func ValidateDefinition(inputs *gatewayapi.WorkflowInputs, arbitraryJSON *gatewa
 		inputField := "inputs." + name
 
 		if strings.TrimSpace(name) == "" {
-			issues = append(
-				issues,
-				Issue{
-					Field:   inputField,
-					Message: "input name must not be empty",
-				},
-			)
+			issues = append(issues, Issue{Field: inputField, Message: "input name must not be empty"})
 			continue
 		}
 
@@ -86,35 +77,21 @@ func ValidateDefinition(inputs *gatewayapi.WorkflowInputs, arbitraryJSON *gatewa
 			return nil, fmt.Errorf("marshal workflow input schema %q: %w", name, err)
 		}
 
-		inputIssues := append(
-			validateValue(definitionSchema, doc, inputField),
-			validateSchemaRelationships(schema, inputField)...,
-		)
+		inputIssues := validateValue(definitionSchema, doc, inputField)
+		inputIssues = append(inputIssues, validateSchemaRelationships(schema, inputField)...)
 		issues = append(issues, inputIssues...)
 		if len(inputIssues) > 0 {
 			continue
 		}
 
-		valueSchema, err := compileSchema(
-			fmt.Sprintf("workflow-input-%s.json", name),
-			valueSchemaDocument(doc),
-		)
+		valueSchema, err := compileSchema(fmt.Sprintf("workflow-input-%s.json", name), valueSchemaDocument(doc))
 		if err != nil {
-			issues = append(
-				issues,
-				Issue{
-					Field:   inputField,
-					Message: err.Error(),
-				},
-			)
+			issues = append(issues, Issue{Field: inputField, Message: err.Error()})
 			continue
 		}
 
 		if value, ok := doc["default"]; ok {
-			issues = append(
-				issues,
-				validateValue(valueSchema, value, inputField+".default")...,
-			)
+			issues = append(issues, validateValue(valueSchema, value, inputField+".default")...)
 		}
 
 		enumValues, ok := doc["enum"].([]any)
@@ -123,14 +100,7 @@ func ValidateDefinition(inputs *gatewayapi.WorkflowInputs, arbitraryJSON *gatewa
 		}
 
 		for i, value := range enumValues {
-			issues = append(
-				issues,
-				validateValue(
-					valueSchema,
-					value,
-					inputField+".enum."+strconv.Itoa(i),
-				)...,
-			)
+			issues = append(issues, validateValue(valueSchema, value, inputField+".enum."+strconv.Itoa(i))...)
 		}
 	}
 
@@ -174,10 +144,7 @@ func ValidateValues(raw []byte, inputs *gatewayapi.WorkflowInputs, arbitraryJSON
 
 func validateArbitraryJSON(arbitraryJSON *gatewayapi.WorkflowArbitraryJSON) ([]Issue, error) {
 	if arbitraryJSON.Description != nil && strings.TrimSpace(*arbitraryJSON.Description) == "" {
-		return []Issue{{
-			Field:   "arbitrary_json.description",
-			Message: "must not be empty",
-		}}, nil
+		return []Issue{{Field: "arbitrary_json.description", Message: "must not be empty"}}, nil
 	}
 
 	if arbitraryJSON.DefaultPayload == nil {
@@ -201,10 +168,7 @@ func jsonValueIssues(raw []byte, fieldPrefix string) []Issue {
 		return nil
 	}
 
-	return []Issue{{
-		Field:   fieldPrefix,
-		Message: "must be valid json",
-	}}
+	return []Issue{{Field: fieldPrefix, Message: "must be valid json"}}
 }
 
 func workflowInputObject(raw []byte, fieldPrefix string) (map[string]any, []Issue) {
@@ -214,10 +178,7 @@ func workflowInputObject(raw []byte, fieldPrefix string) (map[string]any, []Issu
 
 	value, err := jsonschema.UnmarshalJSON(bytes.NewReader(raw))
 	if err != nil {
-		return nil, []Issue{{
-			Field:   fieldPrefix,
-			Message: "must be valid json",
-		}}
+		return nil, []Issue{{Field: fieldPrefix, Message: "must be valid json"}}
 	}
 
 	if value == nil {
@@ -226,10 +187,7 @@ func workflowInputObject(raw []byte, fieldPrefix string) (map[string]any, []Issu
 
 	object, ok := value.(map[string]any)
 	if !ok {
-		return nil, []Issue{{
-			Field:   fieldPrefix,
-			Message: "must be a json object",
-		}}
+		return nil, []Issue{{Field: fieldPrefix, Message: "must be a json object"}}
 	}
 
 	return object, nil
@@ -274,11 +232,7 @@ func objectSchemaDocument(inputs gatewayapi.WorkflowInputs) (map[string]any, err
 
 		valueSchemaDoc, err := schemaDocument(schema)
 		if err != nil {
-			return nil, fmt.Errorf(
-				"build workflow input value schema %q: %w",
-				name,
-				err,
-			)
+			return nil, fmt.Errorf("build workflow input value schema %q: %w", name, err)
 		}
 		properties[name] = valueSchemaDocument(valueSchemaDoc)
 	}
@@ -321,34 +275,25 @@ func validateSchemaRelationships(schema gatewayapi.WorkflowInputSchema, fieldPre
 	issues := []Issue{}
 
 	if schema.MinLength != nil && schema.MaxLength != nil && *schema.MinLength > *schema.MaxLength {
-		issues = append(
-			issues,
-			Issue{
-				Field:   fieldPrefix,
-				Message: "minLength must be less than or equal to maxLength",
-			},
-		)
+		issues = append(issues, Issue{
+			Field:   fieldPrefix,
+			Message: "minLength must be less than or equal to maxLength",
+		})
 	}
 
 	if schema.Minimum != nil && schema.Maximum != nil && *schema.Minimum > *schema.Maximum {
-		issues = append(
-			issues,
-			Issue{
-				Field:   fieldPrefix,
-				Message: "minimum must be less than or equal to maximum",
-			},
-		)
+		issues = append(issues, Issue{
+			Field:   fieldPrefix,
+			Message: "minimum must be less than or equal to maximum",
+		})
 	}
 
 	min, max := schema.ExclusiveMinimum, schema.ExclusiveMaximum
 	if min != nil && max != nil && *min >= *max {
-		issues = append(
-			issues,
-			Issue{
-				Field:   fieldPrefix,
-				Message: "exclusiveMinimum must be less than exclusiveMaximum",
-			},
-		)
+		issues = append(issues, Issue{
+			Field:   fieldPrefix,
+			Message: "exclusiveMinimum must be less than exclusiveMaximum",
+		})
 	}
 
 	return issues
@@ -362,10 +307,7 @@ func validateValue(schema *jsonschema.Schema, value any, fieldPrefix string) []I
 
 	verr, ok := err.(*jsonschema.ValidationError)
 	if !ok {
-		return []Issue{{
-			Field:   fieldPrefix,
-			Message: err.Error(),
-		}}
+		return []Issue{{Field: fieldPrefix, Message: err.Error()}}
 	}
 
 	output := verr.BasicOutput()
@@ -387,13 +329,7 @@ func validateValue(schema *jsonschema.Schema, value any, fieldPrefix string) []I
 			continue
 		}
 
-		issues = append(
-			issues,
-			Issue{
-				Field:   joinField(fieldPrefix, item.InstanceLocation),
-				Message: message,
-			},
-		)
+		issues = append(issues, Issue{Field: joinField(fieldPrefix, item.InstanceLocation), Message: message})
 	}
 	if len(issues) > 0 {
 		return issues
@@ -404,19 +340,16 @@ func validateValue(schema *jsonschema.Schema, value any, fieldPrefix string) []I
 			continue
 		}
 
-		issues = append(
-			issues,
-			Issue{
-				Field:   joinField(fieldPrefix, item.InstanceLocation),
-				Message: item.Error.String(),
-			},
-		)
+		issues = append(issues, Issue{
+			Field:   joinField(fieldPrefix, item.InstanceLocation),
+			Message: item.Error.String(),
+		})
 	}
 
 	return issues
 }
 
-func joinField(fieldPrefix string, instanceLocation string) string {
+func joinField(fieldPrefix, instanceLocation string) string {
 	if instanceLocation == "" || instanceLocation == "/" {
 		return fieldPrefix
 	}

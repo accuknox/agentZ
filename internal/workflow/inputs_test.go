@@ -34,17 +34,11 @@ func TestValidateDefinition(t *testing.T) {
 		t.Fatalf("FromJSONValue4() error = %v", err)
 	}
 	inputs := gatewayapi.WorkflowInputs{
-		"target": gatewayapi.WorkflowInputSchema{
-			Type:     gatewayapi.String,
-			Required: true,
-		},
+		"target": gatewayapi.WorkflowInputSchema{Type: gatewayapi.String, Required: true},
 	}
 
 	tests := []validateDefinitionCase{
-		{
-			name:   "typed inputs",
-			inputs: &inputs,
-		},
+		{name: "typed inputs", inputs: &inputs},
 		{
 			name: "arbitrary json",
 			arbitraryJSON: &gatewayapi.WorkflowArbitraryJSON{
@@ -53,68 +47,53 @@ func TestValidateDefinition(t *testing.T) {
 			},
 		},
 		{
-			name:   "both modes",
-			inputs: &inputs,
-			arbitraryJSON: &gatewayapi.WorkflowArbitraryJSON{
-				Description: &description,
-			},
-			field: "arbitrary_json",
+			name:          "both modes",
+			inputs:        &inputs,
+			arbitraryJSON: &gatewayapi.WorkflowArbitraryJSON{Description: &description},
+			field:         "arbitrary_json",
 		},
 		{
-			name: "empty arbitrary json description",
-			arbitraryJSON: &gatewayapi.WorkflowArbitraryJSON{
-				Description: &emptyDescription,
-			},
-			field: "arbitrary_json.description",
+			name:          "empty arbitrary json description",
+			arbitraryJSON: &gatewayapi.WorkflowArbitraryJSON{Description: &emptyDescription},
+			field:         "arbitrary_json.description",
 		},
 		{
 			name: "empty typed input name",
 			inputs: &gatewayapi.WorkflowInputs{
-				"": gatewayapi.WorkflowInputSchema{
-					Type:     gatewayapi.String,
-					Required: true,
-				},
+				"": gatewayapi.WorkflowInputSchema{Type: gatewayapi.String, Required: true},
 			},
 			field: "inputs.",
 		},
 	}
 
 	for _, tt := range tests {
-		t.Run(
-			tt.name,
-			func(t *testing.T) {
-				issues, err := ValidateDefinition(tt.inputs, tt.arbitraryJSON)
-				if err != nil {
-					t.Fatalf("ValidateDefinition() error = %v", err)
+		t.Run(tt.name, func(t *testing.T) {
+			issues, err := ValidateDefinition(tt.inputs, tt.arbitraryJSON)
+			if err != nil {
+				t.Fatalf("ValidateDefinition() error = %v", err)
+			}
+			if tt.field == "" {
+				if len(issues) != 0 {
+					t.Fatalf("ValidateDefinition() issues = %#v, want none", issues)
 				}
-				if tt.field == "" {
-					if len(issues) != 0 {
-						t.Fatalf("ValidateDefinition() issues = %#v, want none", issues)
-					}
-					return
-				}
-				if len(issues) == 0 {
-					t.Fatalf("ValidateDefinition() issues = nil, want field %q", tt.field)
-				}
-				if issues[0].Field != tt.field {
-					t.Fatalf("ValidateDefinition() field = %q, want %q", issues[0].Field, tt.field)
-				}
-			},
-		)
+				return
+			}
+			if len(issues) == 0 {
+				t.Fatalf("ValidateDefinition() issues = nil, want field %q", tt.field)
+			}
+			if issues[0].Field != tt.field {
+				t.Fatalf("ValidateDefinition() field = %q, want %q", issues[0].Field, tt.field)
+			}
+		})
 	}
 }
 
 func TestValidateValues(t *testing.T) {
 	description := "payload"
 	inputs := gatewayapi.WorkflowInputs{
-		"target": gatewayapi.WorkflowInputSchema{
-			Type:     gatewayapi.String,
-			Required: true,
-		},
+		"target": gatewayapi.WorkflowInputSchema{Type: gatewayapi.String, Required: true},
 	}
-	arbitraryJSON := gatewayapi.WorkflowArbitraryJSON{
-		Description: &description,
-	}
+	arbitraryJSON := gatewayapi.WorkflowArbitraryJSON{Description: &description}
 
 	tests := []validateValuesCase{
 		{
@@ -154,11 +133,7 @@ func TestValidateValues(t *testing.T) {
 			raw:           []byte(`null`),
 			arbitraryJSON: &arbitraryJSON,
 		},
-		{
-			name:          "arbitrary empty",
-			raw:           nil,
-			arbitraryJSON: &arbitraryJSON,
-		},
+		{name: "arbitrary empty", raw: nil, arbitraryJSON: &arbitraryJSON},
 		{
 			name:          "arbitrary invalid json",
 			raw:           []byte(`{"target"`),
@@ -168,26 +143,23 @@ func TestValidateValues(t *testing.T) {
 	}
 
 	for _, tt := range tests {
-		t.Run(
-			tt.name,
-			func(t *testing.T) {
-				issues, err := ValidateValues(tt.raw, tt.inputs, tt.arbitraryJSON, "inputs")
-				if err != nil {
-					t.Fatalf("ValidateValues() error = %v", err)
+		t.Run(tt.name, func(t *testing.T) {
+			issues, err := ValidateValues(tt.raw, tt.inputs, tt.arbitraryJSON, "inputs")
+			if err != nil {
+				t.Fatalf("ValidateValues() error = %v", err)
+			}
+			if tt.field == "" {
+				if len(issues) != 0 {
+					t.Fatalf("ValidateValues() issues = %#v, want none", issues)
 				}
-				if tt.field == "" {
-					if len(issues) != 0 {
-						t.Fatalf("ValidateValues() issues = %#v, want none", issues)
-					}
-					return
-				}
-				if len(issues) == 0 {
-					t.Fatalf("ValidateValues() issues = nil, want field %q", tt.field)
-				}
-				if issues[0].Field != tt.field {
-					t.Fatalf("ValidateValues() field = %q, want %q", issues[0].Field, tt.field)
-				}
-			},
-		)
+				return
+			}
+			if len(issues) == 0 {
+				t.Fatalf("ValidateValues() issues = nil, want field %q", tt.field)
+			}
+			if issues[0].Field != tt.field {
+				t.Fatalf("ValidateValues() field = %q, want %q", issues[0].Field, tt.field)
+			}
+		})
 	}
 }

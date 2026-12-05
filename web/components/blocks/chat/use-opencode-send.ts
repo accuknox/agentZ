@@ -6,7 +6,7 @@ import { useRef, useState } from "react"
 import { toast } from "sonner"
 import type { PromptInputMessage } from "@/components/ai-elements/prompt-input"
 import type { ProviderModelItem } from "@/data/types"
-import type { Session } from "@opencode-ai/sdk/v2"
+import type { SessionInfo } from "@opencode/client"
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import {
@@ -19,7 +19,7 @@ import {
   type ChatInputUpdate,
 } from "@/lib/gateway/client"
 import { uploadChatAttachments } from "./attachments"
-import { opencodeErrorMessage } from "./errors"
+import { opencodeErrorMessage } from "@/lib/opencode/errors"
 import { sessionDrafts, type SessionDraft } from "./drafts"
 import { updateSessionInfo } from "./use-opencode-chat"
 
@@ -27,11 +27,11 @@ export type CreateSession = (input: {
   text: string
   model: ProviderModelItem
   onProgress: (status: string) => void
-}) => Promise<Session>
+}) => Promise<SessionInfo>
 
 type SendMessageInput = PromptInputMessage & {
   draft?: Pick<SessionDraft, "scope" | "id">
-  agent?: Session["agent"]
+  agent?: SessionInfo["agent"]
   model?: ProviderModelItem
   sessionID?: string
   variant?: string
@@ -91,9 +91,9 @@ export function useOpencodeSend(
     mutationFn: async () => {
       if (!resolvedSessionID) throw new Error("Chat has not been created")
       const client = await createAgentOpencodeClient(agentName, workspaceId)
-      const result = await client.session.abort({ sessionID: resolvedSessionID })
-      if (result.error)
-        throw new Error(opencodeErrorMessage(result.error, "Could not stop the run"))
+      await client.session.interrupt({ sessionID: resolvedSessionID }).catch((error) => {
+        throw new Error(opencodeErrorMessage(error, "Could not stop the run"))
+      })
       if (queryClient.getQueryCache().find({ queryKey: queueKey, exact: true }) !== owner)
         return { items: [], stopping: false }
       void queryClient.invalidateQueries({ queryKey: queueKey, refetchType: "none" })
@@ -156,7 +156,7 @@ export function useOpencodeSend(
         let request = queryClient.getQueriesData<PreparedInput>({ queryKey: preparedKey })[0]?.[1]
         let id = request?.sessionID ?? input.sessionID ?? createdSession.current
         if (!id) {
-          let session: Session
+          let session: SessionInfo
           setCreationStarted(true)
           if (createSession) {
             session = await createSession({
@@ -169,16 +169,17 @@ export function useOpencodeSend(
             })
           } else {
             const client = await createAgentOpencodeClient(agentName, workspaceId)
-            const result = await client.session.create({
-              model: {
-                id: input.model.modelID,
-                providerID: input.model.providerID,
-                variant: input.variant,
-              },
-            })
-            if (result.error)
-              throw new Error(opencodeErrorMessage(result.error, "Could not create chat"))
-            session = result.data
+            session = await client.session
+              .create({
+                model: {
+                  id: input.model.modelID,
+                  providerID: input.model.providerID,
+                  variant: input.variant,
+                },
+              })
+              .catch((error) => {
+                throw new Error(opencodeErrorMessage(error, "Could not create chat"))
+              })
           }
           id = session.id
           if (queryClient.getQueryCache().find({ queryKey: queueKey, exact: true }) !== owner)
@@ -221,7 +222,7 @@ export function useOpencodeSend(
         })
         if (result.error) throw new Error(result.error.message)
         queryClient.removeQueries({ queryKey: preparedKey })
-        // Navigation keeps the same cached query; logout or deletion removes
+        // Navigation keeps the same cached query. Logout or deletion removes
         // it. A late acknowledgement must not recreate that private state.
         if (queryClient.getQueryCache().find({ queryKey: queueKey, exact: true }) !== owner) return
         const current = queryClient.getQueryState<ChatInputs>(target.queryKey)

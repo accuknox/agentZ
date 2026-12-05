@@ -15,7 +15,9 @@ import { Input } from "@/components/ui/input"
 import { Textarea } from "@/components/ui/textarea"
 import {
   Sheet,
+  SheetBody,
   SheetContent,
+  SheetFooter,
   SheetDescription,
   SheetHeader,
   SheetTitle,
@@ -126,80 +128,79 @@ export function SecretSheet({
         onOpenChangeAction(nextOpen)
       }}
     >
-      <SheetContent size="half" className="h-full overflow-y-auto">
+      <SheetContent size="half">
         <SheetHeader>
           <SheetTitle>New secret</SheetTitle>
           <SheetDescription>
             Create a static secret. Its value becomes write-only after you save it.
           </SheetDescription>
         </SheetHeader>
-        <form onSubmit={onSubmit} className="flex flex-1 flex-col gap-4 p-4" noValidate>
-          <FieldGroup>
-            <Field data-invalid={Boolean(errors.key)}>
-              <FieldLabel htmlFor="secret-key" required>
-                Name
-              </FieldLabel>
-              <Input
-                id="secret-key"
-                placeholder="SECRET_NAME"
-                aria-invalid={Boolean(errors.key)}
-                aria-required="true"
-                {...register("key")}
-                aria-describedby="secret-key-error"
-              />
-              {errors.key ? <FieldError errors={[errors.key]} id="secret-key-error" /> : null}
-            </Field>
-            <Controller
-              name="hosts"
-              control={control}
-              render={({ field, fieldState }) => (
-                <SecretHostsField
-                  name={field.name}
-                  value={field.value}
-                  inputRef={field.ref}
-                  onBlur={field.onBlur}
-                  onChange={field.onChange}
-                  invalid={fieldState.invalid}
-                  error={fieldState.error}
-                  inputID="secret-hosts"
+        <form onSubmit={onSubmit} className="flex min-h-0 flex-1 flex-col" noValidate>
+          <SheetBody className="flex flex-col gap-4">
+            <FieldGroup>
+              <Field data-invalid={Boolean(errors.key)}>
+                <FieldLabel htmlFor="secret-key" required>
+                  Name
+                </FieldLabel>
+                <Input
+                  id="secret-key"
+                  placeholder="SECRET_NAME"
+                  aria-invalid={Boolean(errors.key)}
+                  aria-required="true"
+                  {...register("key")}
+                  aria-describedby="secret-key-error"
                 />
-              )}
-            />
-            <Field data-invalid={Boolean(errors.value)}>
-              <FieldLabel htmlFor="secret-value" required>
-                Value
-              </FieldLabel>
-              <Textarea
-                id="secret-value"
-                placeholder="Enter secret value..."
-                className="min-h-32 resize-y font-mono"
-                aria-invalid={Boolean(errors.value)}
-                aria-required="true"
-                {...register("value")}
-                aria-describedby="secret-value-error"
+                {errors.key ? <FieldError errors={[errors.key]} id="secret-key-error" /> : null}
+              </Field>
+              <Controller
+                name="hosts"
+                control={control}
+                render={({ field, fieldState }) => (
+                  <SecretHostsField
+                    name={field.name}
+                    value={field.value}
+                    inputRef={field.ref}
+                    onBlur={field.onBlur}
+                    onChange={field.onChange}
+                    invalid={fieldState.invalid}
+                    error={fieldState.error}
+                    inputID="secret-hosts"
+                  />
+                )}
               />
-              {errors.value ? <FieldError errors={[errors.value]} id="secret-value-error" /> : null}
-            </Field>
-          </FieldGroup>
-          {generalErrorMessage ? (
-            <Alert className="shrink-0" variant="destructive">
-              <CircleAlert aria-hidden="true" />
-              <AlertDescription className="whitespace-pre-line">
-                {generalErrorMessage}
-              </AlertDescription>
-            </Alert>
-          ) : null}
-          <div className="shrink-0">
-            <LoadingButton
-              pending={isPending}
-              pendingLabel={"Creating..."}
-              type="submit"
-              className="w-full"
-            >
+              <Field data-invalid={Boolean(errors.value)}>
+                <FieldLabel htmlFor="secret-value" required>
+                  Value
+                </FieldLabel>
+                <Textarea
+                  id="secret-value"
+                  placeholder="Enter secret value..."
+                  className="min-h-32 resize-y font-mono"
+                  aria-invalid={Boolean(errors.value)}
+                  aria-required="true"
+                  {...register("value")}
+                  aria-describedby="secret-value-error"
+                />
+                {errors.value ? (
+                  <FieldError errors={[errors.value]} id="secret-value-error" />
+                ) : null}
+              </Field>
+            </FieldGroup>
+            {generalErrorMessage ? (
+              <Alert variant="destructive">
+                <CircleAlert aria-hidden="true" />
+                <AlertDescription className="whitespace-pre-line">
+                  {generalErrorMessage}
+                </AlertDescription>
+              </Alert>
+            ) : null}
+          </SheetBody>
+          <SheetFooter>
+            <LoadingButton pending={isPending} pendingLabel="Creating..." type="submit">
               <KeyRound data-icon="inline-start" />
-              {"Create secret"}
+              Create secret
             </LoadingButton>
-          </div>
+          </SheetFooter>
         </form>
       </SheetContent>
     </Sheet>

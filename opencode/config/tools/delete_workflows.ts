@@ -1,127 +1,49 @@
-import { tool } from "@opencode-ai/plugin"
+import type { Plugin } from "@opencode/plugin"
+import type { Info } from "@opencode/plugin/promise/tool"
+import { z } from "zod"
 
-import { deleteWorkflows, type DeleteWorkflowsRequest } from "../lib/gateway"
-import { zError } from "../lib/gateway"
-import { workflowAgentName, workflowErrorOutput } from "../lib/workflow"
+import { agentName, deleteWorkflows, gatewayError, zDeleteWorkflowsRequest } from "../lib/gateway"
+import { ask } from "../lib/permission"
 
-const deleteWorkflowsArgs = {
-  workflow_names: tool.schema
-    .array(
-      tool.schema
-        .string()
-        .min(1)
-        .max(32)
-        .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
-    )
-    .min(1)
-    .describe("Exact saved workflow names to delete. Multiple names are allowed."),
-  confirmed: tool.schema
+const input = z.object({
+  workflow_names: zDeleteWorkflowsRequest.shape.workflow_names.describe(
+    "Exact names of the saved workflows to delete."
+  ),
+  confirmed: z
     .boolean()
     .default(false)
     .describe(
-      "Set to true only when the user explicitly asked to delete these workflows in the current conversation. " +
-        "Leave false to surface a confirmation prompt before deletion."
+      "true only when the user asked in this conversation to delete these workflows. false asks the user to confirm first."
     ),
-}
-
-const description = `
-Delete one or more workflows.
-
-Guidelines:
-
-- If the user explicitly asked to delete the workflows, set confirmed to true.
-- If deletion is only inferred from cleanup, replacement, or reorganization intent, leave confirmed as false so the tool surfaces a confirmation prompt first.
-- Deletion is strict. If any named workflow does not exist, the entire call fails and nothing is deleted.
-
-Example:
-
-The user says "delete the repo-triage and incident-intake workflows". Call delete_workflows tool with:
-
-- workflow_names: ["repo-triage", "incident-intake"]
-- confirmed: true
-`.trim()
-
-type DeleteWorkflowsToolInput = {
-  workflow_names: DeleteWorkflowsRequest["workflow_names"]
-  confirmed: boolean
-}
-
-export default tool({
-  description,
-  args: deleteWorkflowsArgs,
-  async execute(args: DeleteWorkflowsToolInput, context) {
-    const agentName = workflowAgentName()
-    if (!agentName) {
-      context.metadata({
-        title: "Workflow deletion unavailable",
-        metadata: { reason: "missing_agent_name" },
-      })
-      return "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before using delete_workflows."
-    }
-
-    const workflowNames = Array.from(new Set(args.workflow_names))
-
-    context.metadata({
-      title: `Delete workflows for ${agentName}`,
-      metadata: {
-        agent_name: agentName,
-        workflow_names: workflowNames,
-      },
-    })
-
-    if (!args.confirmed) {
-      await context.ask({
-        permission: "delete_workflows",
-        patterns: workflowNames,
-        always: [],
-        metadata: {
-          agent_name: agentName,
-          workflow_names: workflowNames,
-        },
-      })
-    }
-
-    const body = {
-      workflow_names: workflowNames,
-    } satisfies DeleteWorkflowsRequest
-
-    const result = await deleteWorkflows({
-      path: {
-        agentName,
-      },
-      body,
-      throwOnError: false,
-    })
-    if (!result.error) {
-      context.metadata({
-        title: "Workflows deleted",
-        metadata: {
-          agent_name: agentName,
-          workflow_names: workflowNames,
-          deleted_count: workflowNames.length,
-        },
-      })
-      return `Deleted workflows ${workflowNames.map((name) => `"${name}"`).join(", ")} for agent ${agentName}.`
-    }
-
-    const error = zError.safeParse(result.error)
-    if (!error.success) {
-      context.metadata({
-        title: "Workflow deletion failed",
-        metadata: { agent_name: agentName, reason: "unexpected_error" },
-      })
-      return `Workflow deletion failed for agent ${agentName}, and the service returned an unexpected error shape.`
-    }
-
-    context.metadata({
-      title: "Workflow deletion failed",
-      metadata: {
-        agent_name: agentName,
-        workflow_names: workflowNames,
-        code: error.data.code,
-        errors: error.data.errors ?? [],
-      },
-    })
-    return workflowErrorOutput(error.data)
-  },
 })
+
+export default (ctx: Plugin.Context) =>
+  ({
+    name: "delete_workflows",
+    description:
+      "Delete saved workflows. If any named workflow does not exist, nothing is deleted. Set confirmed to true only when the user asked for the deletion. When you only infer it from cleanup, replacement or reorganization, leave confirmed false so the user confirms first.",
+    input,
+    options: { codemode: false },
+    async execute({ workflow_names, confirmed }, context) {
+      const names = [...new Set(workflow_names)]
+      await context.progress({ title: `Delete workflows ${names.join(", ")}` })
+      if (!confirmed) {
+        await ask(ctx, context, {
+          action: "delete_workflows",
+          resources: names,
+          save: [],
+          metadata: { workflow_names: names },
+        })
+      }
+      const result = await deleteWorkflows({
+        path: { agentName: agentName() },
+        body: { workflow_names: names },
+        signal: context.signal,
+        throwOnError: false,
+      })
+      if (result.error) {
+        throw gatewayError("Deleting workflows", result.error)
+      }
+      return { content: `Deleted workflows ${names.join(", ")}.` }
+    },
+  }) satisfies Info<typeof input>

@@ -8,7 +8,7 @@ export const metadata = { title: "New role" }
 
 export default function NewRolePage(props: PageProps<"/orgs/[orgSlug]/roles/new">) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense fallback={<AdministrationLoadingState title="Create organization role" />}>
       <NewRoleContent {...props} />
     </Suspense>
   )

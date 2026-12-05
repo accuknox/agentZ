@@ -2,8 +2,11 @@
 
 import {
   type Client,
+  type ClientMeta,
   formDataBodySerializer,
   type Options as Options2,
+  type RequestResult,
+  type ServerSentEventsResult,
   type TDataShape,
 } from "./client"
 import { client } from "./client.gen"
@@ -11,6 +14,12 @@ import type {
   AdoptCodingWorktreeData,
   AdoptCodingWorktreeErrors,
   AdoptCodingWorktreeResponses,
+  CancelStepBatchData,
+  CancelStepBatchErrors,
+  CancelStepBatchResponses,
+  CancelWorkflowRunData,
+  CancelWorkflowRunErrors,
+  CancelWorkflowRunResponses,
   CreateAgentData,
   CreateAgentDirectoryData,
   CreateAgentDirectoryErrors,
@@ -23,6 +32,12 @@ import type {
   CreateAgentToolData,
   CreateAgentToolErrors,
   CreateAgentToolResponses,
+  CreateArtifactDownloadData,
+  CreateArtifactDownloadErrors,
+  CreateArtifactDownloadResponses,
+  CreateArtifactUploadData,
+  CreateArtifactUploadErrors,
+  CreateArtifactUploadResponses,
   CreateCodingProjectData,
   CreateCodingProjectErrors,
   CreateCodingProjectResponses,
@@ -50,6 +65,9 @@ import type {
   CreateMcpConnectionData,
   CreateMcpConnectionErrors,
   CreateMcpConnectionResponses,
+  CreateRunFileDownloadData,
+  CreateRunFileDownloadErrors,
+  CreateRunFileDownloadResponses,
   CreateSandboxData,
   CreateSandboxErrors,
   CreateSandboxResponses,
@@ -236,6 +254,9 @@ import type {
   GetSpanDetailData,
   GetSpanDetailErrors,
   GetSpanDetailResponses,
+  GetStepsData,
+  GetStepsErrors,
+  GetStepsResponses,
   GetTenantData,
   GetTenantErrors,
   GetTenantResponses,
@@ -246,6 +267,9 @@ import type {
   GetWorkflowEvaluationResponses,
   GetWorkflowResponses,
   GetWorkflowRunData,
+  GetWorkflowRunDefinitionData,
+  GetWorkflowRunDefinitionErrors,
+  GetWorkflowRunDefinitionResponses,
   GetWorkflowRunErrors,
   GetWorkflowRunResponses,
   GetWorkspaceData,
@@ -422,6 +446,9 @@ import type {
   ListWorkspacesData,
   ListWorkspacesErrors,
   ListWorkspacesResponses,
+  ListWorkspaceWorkflowsData,
+  ListWorkspaceWorkflowsErrors,
+  ListWorkspaceWorkflowsResponses,
   PatchWorkflowRunNodeStatusData,
   PatchWorkflowRunNodeStatusErrors,
   PatchWorkflowRunNodeStatusResponses,
@@ -458,6 +485,9 @@ import type {
   ReauthenticateMcpConnectionData,
   ReauthenticateMcpConnectionErrors,
   ReauthenticateMcpConnectionResponses,
+  ReceiveStepsData,
+  ReceiveStepsErrors,
+  ReceiveStepsResponses,
   RefreshCodingRepositoryData,
   RefreshCodingRepositoryErrors,
   RefreshCodingRepositoryResponses,
@@ -491,6 +521,9 @@ import type {
   StartCodingOperationData,
   StartCodingOperationErrors,
   StartCodingOperationResponses,
+  StartWorkflowRunData,
+  StartWorkflowRunErrors,
+  StartWorkflowRunResponses,
   StatAgentFileData,
   StatAgentFileErrors,
   StatAgentFileResponses,
@@ -500,6 +533,9 @@ import type {
   SubmitChatInputData,
   SubmitChatInputErrors,
   SubmitChatInputResponses,
+  SubmitStepsData,
+  SubmitStepsErrors,
+  SubmitStepsResponses,
   SuggestCodingTextData,
   SuggestCodingTextErrors,
   SuggestCodingTextResponses,
@@ -595,6 +631,10 @@ import type {
   WatchSecretsErrors,
   WatchSecretsResponse,
   WatchSecretsResponses,
+  WatchWorkflowRunData,
+  WatchWorkflowRunErrors,
+  WatchWorkflowRunResponse,
+  WatchWorkflowRunResponses,
   WatchWorkflowRunsData,
   WatchWorkflowRunsErrors,
   WatchWorkflowRunsResponse,
@@ -622,12 +662,16 @@ export type Options<
    * You can pass arbitrary values through the `meta` object. This can be
    * used to access values that aren't defined as part of the SDK function.
    */
-  meta?: Record<string, unknown>
+  meta?: keyof ClientMeta extends never ? Record<string, unknown> : ClientMeta
 }
 
 export const listCopilotStudioIntegrations = <ThrowOnError extends boolean = false>(
   options?: Options<ListCopilotStudioIntegrationsData, ThrowOnError>
-) =>
+): RequestResult<
+  ListCopilotStudioIntegrationsResponses,
+  ListCopilotStudioIntegrationsErrors,
+  ThrowOnError
+> =>
   (options?.client ?? client).get<
     ListCopilotStudioIntegrationsResponses,
     ListCopilotStudioIntegrationsErrors,
@@ -640,7 +684,11 @@ export const listCopilotStudioIntegrations = <ThrowOnError extends boolean = fal
 
 export const createCopilotStudioIntegration = <ThrowOnError extends boolean = false>(
   options: Options<CreateCopilotStudioIntegrationData, ThrowOnError>
-) =>
+): RequestResult<
+  CreateCopilotStudioIntegrationResponses,
+  CreateCopilotStudioIntegrationErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).post<
     CreateCopilotStudioIntegrationResponses,
     CreateCopilotStudioIntegrationErrors,
@@ -657,7 +705,11 @@ export const createCopilotStudioIntegration = <ThrowOnError extends boolean = fa
 
 export const getCopilotStudioIntegration = <ThrowOnError extends boolean = false>(
   options: Options<GetCopilotStudioIntegrationData, ThrowOnError>
-) =>
+): RequestResult<
+  GetCopilotStudioIntegrationResponses,
+  GetCopilotStudioIntegrationErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).get<
     GetCopilotStudioIntegrationResponses,
     GetCopilotStudioIntegrationErrors,
@@ -670,7 +722,11 @@ export const getCopilotStudioIntegration = <ThrowOnError extends boolean = false
 
 export const updateCopilotStudioIntegration = <ThrowOnError extends boolean = false>(
   options: Options<UpdateCopilotStudioIntegrationData, ThrowOnError>
-) =>
+): RequestResult<
+  UpdateCopilotStudioIntegrationResponses,
+  UpdateCopilotStudioIntegrationErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).put<
     UpdateCopilotStudioIntegrationResponses,
     UpdateCopilotStudioIntegrationErrors,
@@ -687,7 +743,7 @@ export const updateCopilotStudioIntegration = <ThrowOnError extends boolean = fa
 
 export const listCopilotStudioAgents = <ThrowOnError extends boolean = false>(
   options: Options<ListCopilotStudioAgentsData, ThrowOnError>
-) =>
+): RequestResult<ListCopilotStudioAgentsResponses, ListCopilotStudioAgentsErrors, ThrowOnError> =>
   (options.client ?? client).get<
     ListCopilotStudioAgentsResponses,
     ListCopilotStudioAgentsErrors,
@@ -705,7 +761,7 @@ export const listCopilotStudioAgents = <ThrowOnError extends boolean = false>(
  */
 export const listLensApps = <ThrowOnError extends boolean = false>(
   options?: Options<ListLensAppsData, ThrowOnError>
-) =>
+): RequestResult<ListLensAppsResponses, ListLensAppsErrors, ThrowOnError> =>
   (options?.client ?? client).get<ListLensAppsResponses, ListLensAppsErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/lens/apps",
@@ -717,7 +773,7 @@ export const listLensApps = <ThrowOnError extends boolean = false>(
  */
 export const listAppSessions = <ThrowOnError extends boolean = false>(
   options: Options<ListAppSessionsData, ThrowOnError>
-) =>
+): RequestResult<ListAppSessionsResponses, ListAppSessionsErrors, ThrowOnError> =>
   (options.client ?? client).get<ListAppSessionsResponses, ListAppSessionsErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/lens/apps/{clientID}/sessions",
@@ -731,7 +787,7 @@ export const listAppSessions = <ThrowOnError extends boolean = false>(
  */
 export const listAppTraces = <ThrowOnError extends boolean = false>(
   options: Options<ListAppTracesData, ThrowOnError>
-) =>
+): RequestResult<ListAppTracesResponses, ListAppTracesErrors, ThrowOnError> =>
   (options.client ?? client).get<ListAppTracesResponses, ListAppTracesErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/lens/apps/{clientID}/traces",
@@ -745,7 +801,7 @@ export const listAppTraces = <ThrowOnError extends boolean = false>(
  */
 export const getAppTraceChart = <ThrowOnError extends boolean = false>(
   options: Options<GetAppTraceChartData, ThrowOnError>
-) =>
+): RequestResult<GetAppTraceChartResponses, GetAppTraceChartErrors, ThrowOnError> =>
   (options.client ?? client).get<GetAppTraceChartResponses, GetAppTraceChartErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/lens/apps/{clientID}/traces/chart",
@@ -757,7 +813,7 @@ export const getAppTraceChart = <ThrowOnError extends boolean = false>(
  */
 export const listAppSpans = <ThrowOnError extends boolean = false>(
   options: Options<ListAppSpansData, ThrowOnError>
-) =>
+): RequestResult<ListAppSpansResponses, ListAppSpansErrors, ThrowOnError> =>
   (options.client ?? client).get<ListAppSpansResponses, ListAppSpansErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/lens/apps/{clientID}/traces/{traceID}/spans",
@@ -769,7 +825,7 @@ export const listAppSpans = <ThrowOnError extends boolean = false>(
  */
 export const getAppOperation = <ThrowOnError extends boolean = false>(
   options: Options<GetAppOperationData, ThrowOnError>
-) =>
+): RequestResult<GetAppOperationResponses, GetAppOperationErrors, ThrowOnError> =>
   (options.client ?? client).get<GetAppOperationResponses, GetAppOperationErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/lens/apps/{clientID}/operations/{operationID}",
@@ -781,7 +837,7 @@ export const getAppOperation = <ThrowOnError extends boolean = false>(
  */
 export const getAppMcpGraph = <ThrowOnError extends boolean = false>(
   options: Options<GetAppMcpGraphData, ThrowOnError>
-) =>
+): RequestResult<GetAppMcpGraphResponses, GetAppMcpGraphErrors, ThrowOnError> =>
   (options.client ?? client).get<GetAppMcpGraphResponses, GetAppMcpGraphErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/lens/apps/{clientID}/mcp/graph",
@@ -793,7 +849,7 @@ export const getAppMcpGraph = <ThrowOnError extends boolean = false>(
  */
 export const watchExternalAgents = <ThrowOnError extends boolean = false>(
   options?: Options<WatchExternalAgentsData, ThrowOnError, WatchExternalAgentsResponse>
-) =>
+): Promise<ServerSentEventsResult<WatchExternalAgentsResponses>> =>
   (options?.client ?? client).sse.post<
     WatchExternalAgentsResponses,
     WatchExternalAgentsErrors,
@@ -809,7 +865,7 @@ export const watchExternalAgents = <ThrowOnError extends boolean = false>(
  */
 export const getDelegationCatalog = <ThrowOnError extends boolean = false>(
   options?: Options<GetDelegationCatalogData, ThrowOnError>
-) =>
+): RequestResult<GetDelegationCatalogResponses, GetDelegationCatalogErrors, ThrowOnError> =>
   (options?.client ?? client).get<
     GetDelegationCatalogResponses,
     GetDelegationCatalogErrors,
@@ -822,7 +878,7 @@ export const getDelegationCatalog = <ThrowOnError extends boolean = false>(
 
 export const listCodingProjects = <ThrowOnError extends boolean = false>(
   options?: Options<ListCodingProjectsData, ThrowOnError>
-) =>
+): RequestResult<ListCodingProjectsResponses, ListCodingProjectsErrors, ThrowOnError> =>
   (options?.client ?? client).get<
     ListCodingProjectsResponses,
     ListCodingProjectsErrors,
@@ -835,7 +891,7 @@ export const listCodingProjects = <ThrowOnError extends boolean = false>(
 
 export const createCodingProject = <ThrowOnError extends boolean = false>(
   options: Options<CreateCodingProjectData, ThrowOnError>
-) =>
+): RequestResult<CreateCodingProjectResponses, CreateCodingProjectErrors, ThrowOnError> =>
   (options.client ?? client).post<
     CreateCodingProjectResponses,
     CreateCodingProjectErrors,
@@ -852,7 +908,7 @@ export const createCodingProject = <ThrowOnError extends boolean = false>(
 
 export const deleteCodingProject = <ThrowOnError extends boolean = false>(
   options: Options<DeleteCodingProjectData, ThrowOnError>
-) =>
+): RequestResult<DeleteCodingProjectResponses, DeleteCodingProjectErrors, ThrowOnError> =>
   (options.client ?? client).delete<
     DeleteCodingProjectResponses,
     DeleteCodingProjectErrors,
@@ -865,7 +921,7 @@ export const deleteCodingProject = <ThrowOnError extends boolean = false>(
 
 export const getCodingProject = <ThrowOnError extends boolean = false>(
   options: Options<GetCodingProjectData, ThrowOnError>
-) =>
+): RequestResult<GetCodingProjectResponses, GetCodingProjectErrors, ThrowOnError> =>
   (options.client ?? client).get<GetCodingProjectResponses, GetCodingProjectErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/coding/project/{projectId}",
@@ -874,7 +930,7 @@ export const getCodingProject = <ThrowOnError extends boolean = false>(
 
 export const renameCodingProject = <ThrowOnError extends boolean = false>(
   options: Options<RenameCodingProjectData, ThrowOnError>
-) =>
+): RequestResult<RenameCodingProjectResponses, RenameCodingProjectErrors, ThrowOnError> =>
   (options.client ?? client).patch<
     RenameCodingProjectResponses,
     RenameCodingProjectErrors,
@@ -891,7 +947,11 @@ export const renameCodingProject = <ThrowOnError extends boolean = false>(
 
 export const updateCodingProjectPreference = <ThrowOnError extends boolean = false>(
   options: Options<UpdateCodingProjectPreferenceData, ThrowOnError>
-) =>
+): RequestResult<
+  UpdateCodingProjectPreferenceResponses,
+  UpdateCodingProjectPreferenceErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).put<
     UpdateCodingProjectPreferenceResponses,
     UpdateCodingProjectPreferenceErrors,
@@ -908,7 +968,7 @@ export const updateCodingProjectPreference = <ThrowOnError extends boolean = fal
 
 export const prepareCodingCheckout = <ThrowOnError extends boolean = false>(
   options: Options<PrepareCodingCheckoutData, ThrowOnError>
-) =>
+): RequestResult<PrepareCodingCheckoutResponses, PrepareCodingCheckoutErrors, ThrowOnError> =>
   (options.client ?? client).post<
     PrepareCodingCheckoutResponses,
     PrepareCodingCheckoutErrors,
@@ -925,7 +985,7 @@ export const prepareCodingCheckout = <ThrowOnError extends boolean = false>(
 
 export const getCodingThread = <ThrowOnError extends boolean = false>(
   options: Options<GetCodingThreadData, ThrowOnError>
-) =>
+): RequestResult<GetCodingThreadResponses, GetCodingThreadErrors, ThrowOnError> =>
   (options.client ?? client).get<GetCodingThreadResponses, GetCodingThreadErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/coding/agent/{agentName}/session/{sessionId}",
@@ -934,7 +994,7 @@ export const getCodingThread = <ThrowOnError extends boolean = false>(
 
 export const suggestCodingText = <ThrowOnError extends boolean = false>(
   options: Options<SuggestCodingTextData, ThrowOnError>
-) =>
+): RequestResult<SuggestCodingTextResponses, SuggestCodingTextErrors, ThrowOnError> =>
   (options.client ?? client).post<
     SuggestCodingTextResponses,
     SuggestCodingTextErrors,
@@ -951,7 +1011,7 @@ export const suggestCodingText = <ThrowOnError extends boolean = false>(
 
 export const runCodingGit = <ThrowOnError extends boolean = false>(
   options: Options<RunCodingGitData, ThrowOnError>
-) =>
+): RequestResult<RunCodingGitResponses, RunCodingGitErrors, ThrowOnError> =>
   (options.client ?? client).post<RunCodingGitResponses, RunCodingGitErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/coding/worktree/{worktreeId}/git",
@@ -964,7 +1024,7 @@ export const runCodingGit = <ThrowOnError extends boolean = false>(
 
 export const listCodingRepositories = <ThrowOnError extends boolean = false>(
   options?: Options<ListCodingRepositoriesData, ThrowOnError>
-) =>
+): RequestResult<ListCodingRepositoriesResponses, ListCodingRepositoriesErrors, ThrowOnError> =>
   (options?.client ?? client).get<
     ListCodingRepositoriesResponses,
     ListCodingRepositoriesErrors,
@@ -977,7 +1037,7 @@ export const listCodingRepositories = <ThrowOnError extends boolean = false>(
 
 export const listCodingRefs = <ThrowOnError extends boolean = false>(
   options: Options<ListCodingRefsData, ThrowOnError>
-) =>
+): RequestResult<ListCodingRefsResponses, ListCodingRefsErrors, ThrowOnError> =>
   (options.client ?? client).get<ListCodingRefsResponses, ListCodingRefsErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/coding/project/{projectId}/refs",
@@ -986,7 +1046,7 @@ export const listCodingRefs = <ThrowOnError extends boolean = false>(
 
 export const refreshCodingRepository = <ThrowOnError extends boolean = false>(
   options: Options<RefreshCodingRepositoryData, ThrowOnError>
-) =>
+): RequestResult<RefreshCodingRepositoryResponses, RefreshCodingRepositoryErrors, ThrowOnError> =>
   (options.client ?? client).post<
     RefreshCodingRepositoryResponses,
     RefreshCodingRepositoryErrors,
@@ -999,7 +1059,7 @@ export const refreshCodingRepository = <ThrowOnError extends boolean = false>(
 
 export const adoptCodingWorktree = <ThrowOnError extends boolean = false>(
   options: Options<AdoptCodingWorktreeData, ThrowOnError>
-) =>
+): RequestResult<AdoptCodingWorktreeResponses, AdoptCodingWorktreeErrors, ThrowOnError> =>
   (options.client ?? client).post<
     AdoptCodingWorktreeResponses,
     AdoptCodingWorktreeErrors,
@@ -1016,7 +1076,7 @@ export const adoptCodingWorktree = <ThrowOnError extends boolean = false>(
 
 export const listCodingOperations = <ThrowOnError extends boolean = false>(
   options?: Options<ListCodingOperationsData, ThrowOnError>
-) =>
+): RequestResult<ListCodingOperationsResponses, ListCodingOperationsErrors, ThrowOnError> =>
   (options?.client ?? client).get<
     ListCodingOperationsResponses,
     ListCodingOperationsErrors,
@@ -1029,7 +1089,7 @@ export const listCodingOperations = <ThrowOnError extends boolean = false>(
 
 export const startCodingOperation = <ThrowOnError extends boolean = false>(
   options: Options<StartCodingOperationData, ThrowOnError>
-) =>
+): RequestResult<StartCodingOperationResponses, StartCodingOperationErrors, ThrowOnError> =>
   (options.client ?? client).post<
     StartCodingOperationResponses,
     StartCodingOperationErrors,
@@ -1046,7 +1106,7 @@ export const startCodingOperation = <ThrowOnError extends boolean = false>(
 
 export const getCodingOperation = <ThrowOnError extends boolean = false>(
   options: Options<GetCodingOperationData, ThrowOnError>
-) =>
+): RequestResult<GetCodingOperationResponses, GetCodingOperationErrors, ThrowOnError> =>
   (options.client ?? client).get<
     GetCodingOperationResponses,
     GetCodingOperationErrors,
@@ -1059,7 +1119,7 @@ export const getCodingOperation = <ThrowOnError extends boolean = false>(
 
 export const watchCoding = <ThrowOnError extends boolean = false>(
   options?: Options<WatchCodingData, ThrowOnError, WatchCodingResponse>
-) =>
+): Promise<ServerSentEventsResult<WatchCodingResponses>> =>
   (options?.client ?? client).sse.get<WatchCodingResponses, WatchCodingErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/coding/watch",
@@ -1074,7 +1134,7 @@ export const watchCoding = <ThrowOnError extends boolean = false>(
  */
 export const listChatSessions = <ThrowOnError extends boolean = false>(
   options?: Options<ListChatSessionsData, ThrowOnError>
-) =>
+): RequestResult<ListChatSessionsResponses, ListChatSessionsErrors, ThrowOnError> =>
   (options?.client ?? client).get<ListChatSessionsResponses, ListChatSessionsErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/chat-session",
@@ -1086,7 +1146,7 @@ export const listChatSessions = <ThrowOnError extends boolean = false>(
  */
 export const listChatBackground = <ThrowOnError extends boolean = false>(
   options: Options<ListChatBackgroundData, ThrowOnError>
-) =>
+): RequestResult<ListChatBackgroundResponses, ListChatBackgroundErrors, ThrowOnError> =>
   (options.client ?? client).get<
     ListChatBackgroundResponses,
     ListChatBackgroundErrors,
@@ -1102,7 +1162,7 @@ export const listChatBackground = <ThrowOnError extends boolean = false>(
  */
 export const getChatSessionState = <ThrowOnError extends boolean = false>(
   options: Options<GetChatSessionStateData, ThrowOnError>
-) =>
+): RequestResult<GetChatSessionStateResponses, GetChatSessionStateErrors, ThrowOnError> =>
   (options.client ?? client).get<
     GetChatSessionStateResponses,
     GetChatSessionStateErrors,
@@ -1121,7 +1181,7 @@ export const getChatSessionState = <ThrowOnError extends boolean = false>(
  */
 export const updateChatSession = <ThrowOnError extends boolean = false>(
   options: Options<UpdateChatSessionData, ThrowOnError>
-) =>
+): RequestResult<UpdateChatSessionResponses, UpdateChatSessionErrors, ThrowOnError> =>
   (options.client ?? client).patch<
     UpdateChatSessionResponses,
     UpdateChatSessionErrors,
@@ -1143,7 +1203,7 @@ export const updateChatSession = <ThrowOnError extends boolean = false>(
  */
 export const watchChatSessions = <ThrowOnError extends boolean = false>(
   options?: Options<WatchChatSessionsData, ThrowOnError, WatchChatSessionsResponse>
-) =>
+): Promise<ServerSentEventsResult<WatchChatSessionsResponses>> =>
   (options?.client ?? client).sse.get<
     WatchChatSessionsResponses,
     WatchChatSessionsErrors,
@@ -1159,7 +1219,7 @@ export const watchChatSessions = <ThrowOnError extends boolean = false>(
  */
 export const listChatInputs = <ThrowOnError extends boolean = false>(
   options: Options<ListChatInputsData, ThrowOnError>
-) =>
+): RequestResult<ListChatInputsResponses, ListChatInputsErrors, ThrowOnError> =>
   (options.client ?? client).get<ListChatInputsResponses, ListChatInputsErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/chat-session/{agentName}/{sessionId}/input",
@@ -1171,7 +1231,7 @@ export const listChatInputs = <ThrowOnError extends boolean = false>(
  */
 export const submitChatInput = <ThrowOnError extends boolean = false>(
   options: Options<SubmitChatInputData, ThrowOnError>
-) =>
+): RequestResult<SubmitChatInputResponses, SubmitChatInputErrors, ThrowOnError> =>
   (options.client ?? client).post<SubmitChatInputResponses, SubmitChatInputErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/chat-session/{agentName}/{sessionId}/input",
@@ -1187,7 +1247,7 @@ export const submitChatInput = <ThrowOnError extends boolean = false>(
  */
 export const updateChatInput = <ThrowOnError extends boolean = false>(
   options: Options<UpdateChatInputData, ThrowOnError>
-) =>
+): RequestResult<UpdateChatInputResponses, UpdateChatInputErrors, ThrowOnError> =>
   (options.client ?? client).patch<UpdateChatInputResponses, UpdateChatInputErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/chat-session/{agentName}/{sessionId}/input/{inputId}",
@@ -1203,7 +1263,7 @@ export const updateChatInput = <ThrowOnError extends boolean = false>(
  */
 export const getChatSessionPreference = <ThrowOnError extends boolean = false>(
   options?: Options<GetChatSessionPreferenceData, ThrowOnError>
-) =>
+): RequestResult<GetChatSessionPreferenceResponses, GetChatSessionPreferenceErrors, ThrowOnError> =>
   (options?.client ?? client).get<
     GetChatSessionPreferenceResponses,
     GetChatSessionPreferenceErrors,
@@ -1219,7 +1279,11 @@ export const getChatSessionPreference = <ThrowOnError extends boolean = false>(
  */
 export const updateChatSessionPreference = <ThrowOnError extends boolean = false>(
   options: Options<UpdateChatSessionPreferenceData, ThrowOnError>
-) =>
+): RequestResult<
+  UpdateChatSessionPreferenceResponses,
+  UpdateChatSessionPreferenceErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).put<
     UpdateChatSessionPreferenceResponses,
     UpdateChatSessionPreferenceErrors,
@@ -1237,12 +1301,12 @@ export const updateChatSessionPreference = <ThrowOnError extends boolean = false
 /**
  * List Organisation event trail events.
  *
- * Lists rolling event trail history in the selected scope. An active Superadmin may read Organisation-wide or Workspace events; an active Workspace Admin may read only the Workspace bound into the bearer.
+ * Lists rolling event trail history in the selected scope. An active Superadmin may read Organisation-wide or Workspace events. An active Workspace Admin may read only the Workspace bound into the bearer.
  *
  */
 export const listEventTrailEvents = <ThrowOnError extends boolean = false>(
   options: Options<ListEventTrailEventsData, ThrowOnError>
-) =>
+): RequestResult<ListEventTrailEventsResponses, ListEventTrailEventsErrors, ThrowOnError> =>
   (options.client ?? client).post<
     ListEventTrailEventsResponses,
     ListEventTrailEventsErrors,
@@ -1260,12 +1324,12 @@ export const listEventTrailEvents = <ThrowOnError extends boolean = false>(
 /**
  * Get an Organisation event trail event.
  *
- * Returns one event from the selected scope's rolling event trail history. Workspace Admins are restricted to the Workspace bound into the bearer; Superadmins may read Organisation-wide events.
+ * Returns one event from the selected scope's rolling event trail history. Workspace Admins are restricted to the Workspace bound into the bearer. Superadmins may read Organisation-wide events.
  *
  */
 export const getEventTrailEvent = <ThrowOnError extends boolean = false>(
   options: Options<GetEventTrailEventData, ThrowOnError>
-) =>
+): RequestResult<GetEventTrailEventResponses, GetEventTrailEventErrors, ThrowOnError> =>
   (options.client ?? client).get<
     GetEventTrailEventResponses,
     GetEventTrailEventErrors,
@@ -1281,7 +1345,7 @@ export const getEventTrailEvent = <ThrowOnError extends boolean = false>(
  */
 export const getTenant = <ThrowOnError extends boolean = false>(
   options?: Options<GetTenantData, ThrowOnError>
-) =>
+): RequestResult<GetTenantResponses, GetTenantErrors, ThrowOnError> =>
   (options?.client ?? client).get<GetTenantResponses, GetTenantErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/tenant",
@@ -1296,7 +1360,7 @@ export const getTenant = <ThrowOnError extends boolean = false>(
  */
 export const ensureTenant = <ThrowOnError extends boolean = false>(
   options?: Options<EnsureTenantData, ThrowOnError>
-) =>
+): RequestResult<EnsureTenantResponses, EnsureTenantErrors, ThrowOnError> =>
   (options?.client ?? client).put<EnsureTenantResponses, EnsureTenantErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/tenant",
@@ -1311,7 +1375,7 @@ export const ensureTenant = <ThrowOnError extends boolean = false>(
  */
 export const listWorkspaces = <ThrowOnError extends boolean = false>(
   options?: Options<ListWorkspacesData, ThrowOnError>
-) =>
+): RequestResult<ListWorkspacesResponses, ListWorkspacesErrors, ThrowOnError> =>
   (options?.client ?? client).get<ListWorkspacesResponses, ListWorkspacesErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/workspace",
@@ -1326,7 +1390,7 @@ export const listWorkspaces = <ThrowOnError extends boolean = false>(
  */
 export const createWorkspace = <ThrowOnError extends boolean = false>(
   options: Options<CreateWorkspaceData, ThrowOnError>
-) =>
+): RequestResult<CreateWorkspaceResponses, CreateWorkspaceErrors, ThrowOnError> =>
   (options.client ?? client).post<CreateWorkspaceResponses, CreateWorkspaceErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/workspace",
@@ -1345,7 +1409,11 @@ export const createWorkspace = <ThrowOnError extends boolean = false>(
  */
 export const listWorkspaceMemberCandidates = <ThrowOnError extends boolean = false>(
   options?: Options<ListWorkspaceMemberCandidatesData, ThrowOnError>
-) =>
+): RequestResult<
+  ListWorkspaceMemberCandidatesResponses,
+  ListWorkspaceMemberCandidatesErrors,
+  ThrowOnError
+> =>
   (options?.client ?? client).get<
     ListWorkspaceMemberCandidatesResponses,
     ListWorkspaceMemberCandidatesErrors,
@@ -1364,7 +1432,7 @@ export const listWorkspaceMemberCandidates = <ThrowOnError extends boolean = fal
  */
 export const resolveWorkspaceSlug = <ThrowOnError extends boolean = false>(
   options: Options<ResolveWorkspaceSlugData, ThrowOnError>
-) =>
+): RequestResult<ResolveWorkspaceSlugResponses, ResolveWorkspaceSlugErrors, ThrowOnError> =>
   (options.client ?? client).get<
     ResolveWorkspaceSlugResponses,
     ResolveWorkspaceSlugErrors,
@@ -1380,7 +1448,7 @@ export const resolveWorkspaceSlug = <ThrowOnError extends boolean = false>(
  */
 export const getWorkspace = <ThrowOnError extends boolean = false>(
   options: Options<GetWorkspaceData, ThrowOnError>
-) =>
+): RequestResult<GetWorkspaceResponses, GetWorkspaceErrors, ThrowOnError> =>
   (options.client ?? client).get<GetWorkspaceResponses, GetWorkspaceErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/workspace/{workspaceId}",
@@ -1394,7 +1462,11 @@ export const getWorkspace = <ThrowOnError extends boolean = false>(
  */
 export const listWorkspaceInheritedResources = <ThrowOnError extends boolean = false>(
   options: Options<ListWorkspaceInheritedResourcesData, ThrowOnError>
-) =>
+): RequestResult<
+  ListWorkspaceInheritedResourcesResponses,
+  ListWorkspaceInheritedResourcesErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).get<
     ListWorkspaceInheritedResourcesResponses,
     ListWorkspaceInheritedResourcesErrors,
@@ -1412,7 +1484,11 @@ export const listWorkspaceInheritedResources = <ThrowOnError extends boolean = f
  */
 export const replaceWorkspaceInheritedResources = <ThrowOnError extends boolean = false>(
   options: Options<ReplaceWorkspaceInheritedResourcesData, ThrowOnError>
-) =>
+): RequestResult<
+  ReplaceWorkspaceInheritedResourcesResponses,
+  ReplaceWorkspaceInheritedResourcesErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).put<
     ReplaceWorkspaceInheritedResourcesResponses,
     ReplaceWorkspaceInheritedResourcesErrors,
@@ -1434,7 +1510,7 @@ export const replaceWorkspaceInheritedResources = <ThrowOnError extends boolean 
  */
 export const retryWorkspace = <ThrowOnError extends boolean = false>(
   options: Options<RetryWorkspaceData, ThrowOnError>
-) =>
+): RequestResult<RetryWorkspaceResponses, RetryWorkspaceErrors, ThrowOnError> =>
   (options.client ?? client).post<RetryWorkspaceResponses, RetryWorkspaceErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/workspace/{workspaceId}/retry",
@@ -1449,7 +1525,7 @@ export const retryWorkspace = <ThrowOnError extends boolean = false>(
  */
 export const updateWorkspaceLifecycle = <ThrowOnError extends boolean = false>(
   options: Options<UpdateWorkspaceLifecycleData, ThrowOnError>
-) =>
+): RequestResult<UpdateWorkspaceLifecycleResponses, UpdateWorkspaceLifecycleErrors, ThrowOnError> =>
   (options.client ?? client).patch<
     UpdateWorkspaceLifecycleResponses,
     UpdateWorkspaceLifecycleErrors,
@@ -1469,7 +1545,7 @@ export const updateWorkspaceLifecycle = <ThrowOnError extends boolean = false>(
  */
 export const listAgents = <ThrowOnError extends boolean = false>(
   options?: Options<ListAgentsData, ThrowOnError>
-) =>
+): RequestResult<ListAgentsResponses, ListAgentsErrors, ThrowOnError> =>
   (options?.client ?? client).get<ListAgentsResponses, ListAgentsErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent",
@@ -1484,7 +1560,7 @@ export const listAgents = <ThrowOnError extends boolean = false>(
  */
 export const createAgent = <ThrowOnError extends boolean = false>(
   options: Options<CreateAgentData, ThrowOnError>
-) =>
+): RequestResult<CreateAgentResponses, CreateAgentErrors, ThrowOnError> =>
   (options.client ?? client).post<CreateAgentResponses, CreateAgentErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent",
@@ -1500,7 +1576,7 @@ export const createAgent = <ThrowOnError extends boolean = false>(
  */
 export const streamBrowser = <ThrowOnError extends boolean = false>(
   options: Options<StreamBrowserData, ThrowOnError>
-) =>
+): RequestResult<StreamBrowserResponses, StreamBrowserErrors, ThrowOnError> =>
   (options.client ?? client).get<StreamBrowserResponses, StreamBrowserErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/browser/{sessionId}",
@@ -1512,7 +1588,7 @@ export const streamBrowser = <ThrowOnError extends boolean = false>(
  */
 export const runBrowser = <ThrowOnError extends boolean = false>(
   options: Options<RunBrowserData, ThrowOnError>
-) =>
+): RequestResult<RunBrowserResponses, RunBrowserErrors, ThrowOnError> =>
   (options.client ?? client).post<RunBrowserResponses, RunBrowserErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/browser/{sessionId}",
@@ -1528,7 +1604,7 @@ export const runBrowser = <ThrowOnError extends boolean = false>(
  */
 export const uploadBrowserFile = <ThrowOnError extends boolean = false>(
   options: Options<UploadBrowserFileData, ThrowOnError>
-) =>
+): RequestResult<UploadBrowserFileResponses, UploadBrowserFileErrors, ThrowOnError> =>
   (options.client ?? client).put<UploadBrowserFileResponses, UploadBrowserFileErrors, ThrowOnError>(
     {
       bodySerializer: null,
@@ -1547,7 +1623,7 @@ export const uploadBrowserFile = <ThrowOnError extends boolean = false>(
  */
 export const deleteAgent = <ThrowOnError extends boolean = false>(
   options: Options<DeleteAgentData, ThrowOnError>
-) =>
+): RequestResult<DeleteAgentResponses, DeleteAgentErrors, ThrowOnError> =>
   (options.client ?? client).delete<DeleteAgentResponses, DeleteAgentErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}",
@@ -1562,7 +1638,7 @@ export const deleteAgent = <ThrowOnError extends boolean = false>(
  */
 export const updateAgent = <ThrowOnError extends boolean = false>(
   options: Options<UpdateAgentData, ThrowOnError>
-) =>
+): RequestResult<UpdateAgentResponses, UpdateAgentErrors, ThrowOnError> =>
   (options.client ?? client).put<UpdateAgentResponses, UpdateAgentErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}",
@@ -1578,7 +1654,7 @@ export const updateAgent = <ThrowOnError extends boolean = false>(
  */
 export const listAgentTools = <ThrowOnError extends boolean = false>(
   options: Options<ListAgentToolsData, ThrowOnError>
-) =>
+): RequestResult<ListAgentToolsResponses, ListAgentToolsErrors, ThrowOnError> =>
   (options.client ?? client).get<ListAgentToolsResponses, ListAgentToolsErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/tools",
@@ -1590,7 +1666,7 @@ export const listAgentTools = <ThrowOnError extends boolean = false>(
  */
 export const createAgentTool = <ThrowOnError extends boolean = false>(
   options: Options<CreateAgentToolData, ThrowOnError>
-) =>
+): RequestResult<CreateAgentToolResponses, CreateAgentToolErrors, ThrowOnError> =>
   (options.client ?? client).post<CreateAgentToolResponses, CreateAgentToolErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/tools",
@@ -1606,7 +1682,7 @@ export const createAgentTool = <ThrowOnError extends boolean = false>(
  */
 export const deleteAgentTool = <ThrowOnError extends boolean = false>(
   options: Options<DeleteAgentToolData, ThrowOnError>
-) =>
+): RequestResult<DeleteAgentToolResponses, DeleteAgentToolErrors, ThrowOnError> =>
   (options.client ?? client).delete<DeleteAgentToolResponses, DeleteAgentToolErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/tools/{toolName}",
@@ -1618,7 +1694,7 @@ export const deleteAgentTool = <ThrowOnError extends boolean = false>(
  */
 export const getAgentTool = <ThrowOnError extends boolean = false>(
   options: Options<GetAgentToolData, ThrowOnError>
-) =>
+): RequestResult<GetAgentToolResponses, GetAgentToolErrors, ThrowOnError> =>
   (options.client ?? client).get<GetAgentToolResponses, GetAgentToolErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/tools/{toolName}",
@@ -1630,7 +1706,7 @@ export const getAgentTool = <ThrowOnError extends boolean = false>(
  */
 export const updateAgentTool = <ThrowOnError extends boolean = false>(
   options: Options<UpdateAgentToolData, ThrowOnError>
-) =>
+): RequestResult<UpdateAgentToolResponses, UpdateAgentToolErrors, ThrowOnError> =>
   (options.client ?? client).put<UpdateAgentToolResponses, UpdateAgentToolErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/tools/{toolName}",
@@ -1649,7 +1725,7 @@ export const updateAgentTool = <ThrowOnError extends boolean = false>(
  */
 export const watchAgents = <ThrowOnError extends boolean = false>(
   options?: Options<WatchAgentsData, ThrowOnError, WatchAgentsResponse>
-) =>
+): Promise<ServerSentEventsResult<WatchAgentsResponses>> =>
   (options?.client ?? client).sse.post<WatchAgentsResponses, WatchAgentsErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/watch",
@@ -1665,7 +1741,7 @@ export const watchAgents = <ThrowOnError extends boolean = false>(
  */
 export const readAgentFile = <ThrowOnError extends boolean = false>(
   options: Options<ReadAgentFileData, ThrowOnError>
-) =>
+): RequestResult<ReadAgentFileResponses, ReadAgentFileErrors, ThrowOnError> =>
   (options.client ?? client).get<ReadAgentFileResponses, ReadAgentFileErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/fs/file",
@@ -1677,7 +1753,7 @@ export const readAgentFile = <ThrowOnError extends boolean = false>(
  */
 export const createAgentFile = <ThrowOnError extends boolean = false>(
   options: Options<CreateAgentFileData, ThrowOnError>
-) =>
+): RequestResult<CreateAgentFileResponses, CreateAgentFileErrors, ThrowOnError> =>
   (options.client ?? client).post<CreateAgentFileResponses, CreateAgentFileErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/fs/file",
@@ -1693,7 +1769,7 @@ export const createAgentFile = <ThrowOnError extends boolean = false>(
  */
 export const writeAgentFile = <ThrowOnError extends boolean = false>(
   options: Options<WriteAgentFileData, ThrowOnError>
-) =>
+): RequestResult<WriteAgentFileResponses, WriteAgentFileErrors, ThrowOnError> =>
   (options.client ?? client).put<WriteAgentFileResponses, WriteAgentFileErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/fs/file",
@@ -1709,7 +1785,7 @@ export const writeAgentFile = <ThrowOnError extends boolean = false>(
  */
 export const statAgentFile = <ThrowOnError extends boolean = false>(
   options: Options<StatAgentFileData, ThrowOnError>
-) =>
+): RequestResult<StatAgentFileResponses, StatAgentFileErrors, ThrowOnError> =>
   (options.client ?? client).get<StatAgentFileResponses, StatAgentFileErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/fs/stat",
@@ -1721,7 +1797,7 @@ export const statAgentFile = <ThrowOnError extends boolean = false>(
  */
 export const readAgentFileRaw = <ThrowOnError extends boolean = false>(
   options: Options<ReadAgentFileRawData, ThrowOnError>
-) =>
+): RequestResult<ReadAgentFileRawResponses, ReadAgentFileRawErrors, ThrowOnError> =>
   (options.client ?? client).get<ReadAgentFileRawResponses, ReadAgentFileRawErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/fs/raw",
@@ -1733,7 +1809,7 @@ export const readAgentFileRaw = <ThrowOnError extends boolean = false>(
  */
 export const writeAgentFileRaw = <ThrowOnError extends boolean = false>(
   options: Options<WriteAgentFileRawData, ThrowOnError>
-) =>
+): RequestResult<WriteAgentFileRawResponses, WriteAgentFileRawErrors, ThrowOnError> =>
   (options.client ?? client).put<WriteAgentFileRawResponses, WriteAgentFileRawErrors, ThrowOnError>(
     {
       bodySerializer: null,
@@ -1752,7 +1828,7 @@ export const writeAgentFileRaw = <ThrowOnError extends boolean = false>(
  */
 export const getAgentOwner = <ThrowOnError extends boolean = false>(
   options: Options<GetAgentOwnerData, ThrowOnError>
-) =>
+): RequestResult<GetAgentOwnerResponses, GetAgentOwnerErrors, ThrowOnError> =>
   (options.client ?? client).get<GetAgentOwnerResponses, GetAgentOwnerErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/owner",
@@ -1764,7 +1840,7 @@ export const getAgentOwner = <ThrowOnError extends boolean = false>(
  */
 export const transferAgentOwner = <ThrowOnError extends boolean = false>(
   options: Options<TransferAgentOwnerData, ThrowOnError>
-) =>
+): RequestResult<TransferAgentOwnerResponses, TransferAgentOwnerErrors, ThrowOnError> =>
   (options.client ?? client).put<
     TransferAgentOwnerResponses,
     TransferAgentOwnerErrors,
@@ -1784,7 +1860,7 @@ export const transferAgentOwner = <ThrowOnError extends boolean = false>(
  */
 export const listAgentShares = <ThrowOnError extends boolean = false>(
   options: Options<ListAgentSharesData, ThrowOnError>
-) =>
+): RequestResult<ListAgentSharesResponses, ListAgentSharesErrors, ThrowOnError> =>
   (options.client ?? client).get<ListAgentSharesResponses, ListAgentSharesErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/share",
@@ -1794,12 +1870,12 @@ export const listAgentShares = <ThrowOnError extends boolean = false>(
 /**
  * Create or replace an Agent Share.
  *
- * Creates or replaces one User or Team Agent Share. UseShared permits Agent sessions, files, and workflows; it does not permit Agent modification, deletion, sharing, ownership, or secret access.
+ * Creates or replaces one User or Team Agent Share. UseShared permits Agent sessions, files, and workflows. It does not permit Agent modification, deletion, sharing, ownership, or secret access.
  *
  */
 export const upsertAgentShare = <ThrowOnError extends boolean = false>(
   options: Options<UpsertAgentShareData, ThrowOnError>
-) =>
+): RequestResult<UpsertAgentShareResponses, UpsertAgentShareErrors, ThrowOnError> =>
   (options.client ?? client).post<UpsertAgentShareResponses, UpsertAgentShareErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/share",
@@ -1815,7 +1891,7 @@ export const upsertAgentShare = <ThrowOnError extends boolean = false>(
  */
 export const deleteAgentShare = <ThrowOnError extends boolean = false>(
   options: Options<DeleteAgentShareData, ThrowOnError>
-) =>
+): RequestResult<DeleteAgentShareResponses, DeleteAgentShareErrors, ThrowOnError> =>
   (options.client ?? client).delete<
     DeleteAgentShareResponses,
     DeleteAgentShareErrors,
@@ -1831,7 +1907,7 @@ export const deleteAgentShare = <ThrowOnError extends boolean = false>(
  */
 export const listAgentAccessTargets = <ThrowOnError extends boolean = false>(
   options: Options<ListAgentAccessTargetsData, ThrowOnError>
-) =>
+): RequestResult<ListAgentAccessTargetsResponses, ListAgentAccessTargetsErrors, ThrowOnError> =>
   (options.client ?? client).get<
     ListAgentAccessTargetsResponses,
     ListAgentAccessTargetsErrors,
@@ -1847,7 +1923,7 @@ export const listAgentAccessTargets = <ThrowOnError extends boolean = false>(
  */
 export const createAgentDirectory = <ThrowOnError extends boolean = false>(
   options: Options<CreateAgentDirectoryData, ThrowOnError>
-) =>
+): RequestResult<CreateAgentDirectoryResponses, CreateAgentDirectoryErrors, ThrowOnError> =>
   (options.client ?? client).post<
     CreateAgentDirectoryResponses,
     CreateAgentDirectoryErrors,
@@ -1867,7 +1943,7 @@ export const createAgentDirectory = <ThrowOnError extends boolean = false>(
  */
 export const renameAgentEntry = <ThrowOnError extends boolean = false>(
   options: Options<RenameAgentEntryData, ThrowOnError>
-) =>
+): RequestResult<RenameAgentEntryResponses, RenameAgentEntryErrors, ThrowOnError> =>
   (options.client ?? client).post<RenameAgentEntryResponses, RenameAgentEntryErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/fs/rename",
@@ -1883,7 +1959,7 @@ export const renameAgentEntry = <ThrowOnError extends boolean = false>(
  */
 export const deleteAgentEntry = <ThrowOnError extends boolean = false>(
   options: Options<DeleteAgentEntryData, ThrowOnError>
-) =>
+): RequestResult<DeleteAgentEntryResponses, DeleteAgentEntryErrors, ThrowOnError> =>
   (options.client ?? client).delete<
     DeleteAgentEntryResponses,
     DeleteAgentEntryErrors,
@@ -1899,7 +1975,7 @@ export const deleteAgentEntry = <ThrowOnError extends boolean = false>(
  */
 export const deleteAgentMutableSkills = <ThrowOnError extends boolean = false>(
   options: Options<DeleteAgentMutableSkillsData, ThrowOnError>
-) =>
+): RequestResult<DeleteAgentMutableSkillsResponses, DeleteAgentMutableSkillsErrors, ThrowOnError> =>
   (options.client ?? client).delete<
     DeleteAgentMutableSkillsResponses,
     DeleteAgentMutableSkillsErrors,
@@ -1919,7 +1995,7 @@ export const deleteAgentMutableSkills = <ThrowOnError extends boolean = false>(
  */
 export const listAgentMutableSkills = <ThrowOnError extends boolean = false>(
   options: Options<ListAgentMutableSkillsData, ThrowOnError>
-) =>
+): RequestResult<ListAgentMutableSkillsResponses, ListAgentMutableSkillsErrors, ThrowOnError> =>
   (options.client ?? client).get<
     ListAgentMutableSkillsResponses,
     ListAgentMutableSkillsErrors,
@@ -1935,7 +2011,7 @@ export const listAgentMutableSkills = <ThrowOnError extends boolean = false>(
  */
 export const exportAgentMutableSkills = <ThrowOnError extends boolean = false>(
   options: Options<ExportAgentMutableSkillsData, ThrowOnError>
-) =>
+): RequestResult<ExportAgentMutableSkillsResponses, ExportAgentMutableSkillsErrors, ThrowOnError> =>
   (options.client ?? client).post<
     ExportAgentMutableSkillsResponses,
     ExportAgentMutableSkillsErrors,
@@ -1955,7 +2031,11 @@ export const exportAgentMutableSkills = <ThrowOnError extends boolean = false>(
  */
 export const previewMutableSkillImport = <ThrowOnError extends boolean = false>(
   options: Options<PreviewMutableSkillImportData, ThrowOnError>
-) =>
+): RequestResult<
+  PreviewMutableSkillImportResponses,
+  PreviewMutableSkillImportErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).post<
     PreviewMutableSkillImportResponses,
     PreviewMutableSkillImportErrors,
@@ -1976,7 +2056,7 @@ export const previewMutableSkillImport = <ThrowOnError extends boolean = false>(
  */
 export const importMutableSkills = <ThrowOnError extends boolean = false>(
   options: Options<ImportMutableSkillsData, ThrowOnError>
-) =>
+): RequestResult<ImportMutableSkillsResponses, ImportMutableSkillsErrors, ThrowOnError> =>
   (options.client ?? client).post<
     ImportMutableSkillsResponses,
     ImportMutableSkillsErrors,
@@ -1997,7 +2077,11 @@ export const importMutableSkills = <ThrowOnError extends boolean = false>(
  */
 export const previewImmutableSkillImport = <ThrowOnError extends boolean = false>(
   options: Options<PreviewImmutableSkillImportData, ThrowOnError>
-) =>
+): RequestResult<
+  PreviewImmutableSkillImportResponses,
+  PreviewImmutableSkillImportErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).post<
     PreviewImmutableSkillImportResponses,
     PreviewImmutableSkillImportErrors,
@@ -2018,7 +2102,7 @@ export const previewImmutableSkillImport = <ThrowOnError extends boolean = false
  */
 export const importImmutableSkills = <ThrowOnError extends boolean = false>(
   options: Options<ImportImmutableSkillsData, ThrowOnError>
-) =>
+): RequestResult<ImportImmutableSkillsResponses, ImportImmutableSkillsErrors, ThrowOnError> =>
   (options.client ?? client).post<
     ImportImmutableSkillsResponses,
     ImportImmutableSkillsErrors,
@@ -2039,7 +2123,7 @@ export const importImmutableSkills = <ThrowOnError extends boolean = false>(
  */
 export const deleteImmutableSkills = <ThrowOnError extends boolean = false>(
   options: Options<DeleteImmutableSkillsData, ThrowOnError>
-) =>
+): RequestResult<DeleteImmutableSkillsResponses, DeleteImmutableSkillsErrors, ThrowOnError> =>
   (options.client ?? client).delete<
     DeleteImmutableSkillsResponses,
     DeleteImmutableSkillsErrors,
@@ -2059,7 +2143,7 @@ export const deleteImmutableSkills = <ThrowOnError extends boolean = false>(
  */
 export const listSkills = <ThrowOnError extends boolean = false>(
   options?: Options<ListSkillsData, ThrowOnError>
-) =>
+): RequestResult<ListSkillsResponses, ListSkillsErrors, ThrowOnError> =>
   (options?.client ?? client).get<ListSkillsResponses, ListSkillsErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/skill",
@@ -2071,7 +2155,7 @@ export const listSkills = <ThrowOnError extends boolean = false>(
  */
 export const createSkill = <ThrowOnError extends boolean = false>(
   options: Options<CreateSkillData, ThrowOnError>
-) =>
+): RequestResult<CreateSkillResponses, CreateSkillErrors, ThrowOnError> =>
   (options.client ?? client).post<CreateSkillResponses, CreateSkillErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/skill",
@@ -2087,7 +2171,11 @@ export const createSkill = <ThrowOnError extends boolean = false>(
  */
 export const listImmutableSkillSummaries = <ThrowOnError extends boolean = false>(
   options?: Options<ListImmutableSkillSummariesData, ThrowOnError>
-) =>
+): RequestResult<
+  ListImmutableSkillSummariesResponses,
+  ListImmutableSkillSummariesErrors,
+  ThrowOnError
+> =>
   (options?.client ?? client).get<
     ListImmutableSkillSummariesResponses,
     ListImmutableSkillSummariesErrors,
@@ -2103,7 +2191,7 @@ export const listImmutableSkillSummaries = <ThrowOnError extends boolean = false
  */
 export const exportImmutableSkills = <ThrowOnError extends boolean = false>(
   options: Options<ExportImmutableSkillsData, ThrowOnError>
-) =>
+): RequestResult<ExportImmutableSkillsResponses, ExportImmutableSkillsErrors, ThrowOnError> =>
   (options.client ?? client).post<
     ExportImmutableSkillsResponses,
     ExportImmutableSkillsErrors,
@@ -2123,7 +2211,7 @@ export const exportImmutableSkills = <ThrowOnError extends boolean = false>(
  */
 export const deleteSkill = <ThrowOnError extends boolean = false>(
   options: Options<DeleteSkillData, ThrowOnError>
-) =>
+): RequestResult<DeleteSkillResponses, DeleteSkillErrors, ThrowOnError> =>
   (options.client ?? client).delete<DeleteSkillResponses, DeleteSkillErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/skill/{skillName}",
@@ -2135,7 +2223,7 @@ export const deleteSkill = <ThrowOnError extends boolean = false>(
  */
 export const updateSkill = <ThrowOnError extends boolean = false>(
   options: Options<UpdateSkillData, ThrowOnError>
-) =>
+): RequestResult<UpdateSkillResponses, UpdateSkillErrors, ThrowOnError> =>
   (options.client ?? client).put<UpdateSkillResponses, UpdateSkillErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/skill/{skillName}",
@@ -2151,7 +2239,7 @@ export const updateSkill = <ThrowOnError extends boolean = false>(
  */
 export const getSkillReferences = <ThrowOnError extends boolean = false>(
   options: Options<GetSkillReferencesData, ThrowOnError>
-) =>
+): RequestResult<GetSkillReferencesResponses, GetSkillReferencesErrors, ThrowOnError> =>
   (options.client ?? client).get<
     GetSkillReferencesResponses,
     GetSkillReferencesErrors,
@@ -2167,7 +2255,11 @@ export const getSkillReferences = <ThrowOnError extends boolean = false>(
  */
 export const listImmutableSkillVersions = <ThrowOnError extends boolean = false>(
   options: Options<ListImmutableSkillVersionsData, ThrowOnError>
-) =>
+): RequestResult<
+  ListImmutableSkillVersionsResponses,
+  ListImmutableSkillVersionsErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).get<
     ListImmutableSkillVersionsResponses,
     ListImmutableSkillVersionsErrors,
@@ -2183,7 +2275,7 @@ export const listImmutableSkillVersions = <ThrowOnError extends boolean = false>
  */
 export const listTraceSessions = <ThrowOnError extends boolean = false>(
   options: Options<ListTraceSessionsData, ThrowOnError>
-) =>
+): RequestResult<ListTraceSessionsResponses, ListTraceSessionsErrors, ThrowOnError> =>
   (options.client ?? client).get<ListTraceSessionsResponses, ListTraceSessionsErrors, ThrowOnError>(
     {
       security: [{ scheme: "bearer", type: "http" }],
@@ -2197,7 +2289,7 @@ export const listTraceSessions = <ThrowOnError extends boolean = false>(
  */
 export const listSpans = <ThrowOnError extends boolean = false>(
   options: Options<ListSpansData, ThrowOnError>
-) =>
+): RequestResult<ListSpansResponses, ListSpansErrors, ThrowOnError> =>
   (options.client ?? client).get<ListSpansResponses, ListSpansErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/lens/{agentName}/{sessionID}/trace/{traceID}/span",
@@ -2209,7 +2301,7 @@ export const listSpans = <ThrowOnError extends boolean = false>(
  */
 export const getSpanDetail = <ThrowOnError extends boolean = false>(
   options: Options<GetSpanDetailData, ThrowOnError>
-) =>
+): RequestResult<GetSpanDetailResponses, GetSpanDetailErrors, ThrowOnError> =>
   (options.client ?? client).get<GetSpanDetailResponses, GetSpanDetailErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/lens/{agentName}/{sessionID}/trace/{traceID}/span/{spanID}",
@@ -2221,7 +2313,7 @@ export const getSpanDetail = <ThrowOnError extends boolean = false>(
  */
 export const listProcessObservability = <ThrowOnError extends boolean = false>(
   options: Options<ListProcessObservabilityData, ThrowOnError>
-) =>
+): RequestResult<ListProcessObservabilityResponses, ListProcessObservabilityErrors, ThrowOnError> =>
   (options.client ?? client).get<
     ListProcessObservabilityResponses,
     ListProcessObservabilityErrors,
@@ -2237,7 +2329,11 @@ export const listProcessObservability = <ThrowOnError extends boolean = false>(
  */
 export const listProcessObservabilitySummary = <ThrowOnError extends boolean = false>(
   options: Options<ListProcessObservabilitySummaryData, ThrowOnError>
-) =>
+): RequestResult<
+  ListProcessObservabilitySummaryResponses,
+  ListProcessObservabilitySummaryErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).get<
     ListProcessObservabilitySummaryResponses,
     ListProcessObservabilitySummaryErrors,
@@ -2253,7 +2349,7 @@ export const listProcessObservabilitySummary = <ThrowOnError extends boolean = f
  */
 export const listFileObservability = <ThrowOnError extends boolean = false>(
   options: Options<ListFileObservabilityData, ThrowOnError>
-) =>
+): RequestResult<ListFileObservabilityResponses, ListFileObservabilityErrors, ThrowOnError> =>
   (options.client ?? client).get<
     ListFileObservabilityResponses,
     ListFileObservabilityErrors,
@@ -2269,7 +2365,11 @@ export const listFileObservability = <ThrowOnError extends boolean = false>(
  */
 export const listFileObservabilitySummary = <ThrowOnError extends boolean = false>(
   options: Options<ListFileObservabilitySummaryData, ThrowOnError>
-) =>
+): RequestResult<
+  ListFileObservabilitySummaryResponses,
+  ListFileObservabilitySummaryErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).get<
     ListFileObservabilitySummaryResponses,
     ListFileObservabilitySummaryErrors,
@@ -2285,7 +2385,7 @@ export const listFileObservabilitySummary = <ThrowOnError extends boolean = fals
  */
 export const listNetworkObservability = <ThrowOnError extends boolean = false>(
   options: Options<ListNetworkObservabilityData, ThrowOnError>
-) =>
+): RequestResult<ListNetworkObservabilityResponses, ListNetworkObservabilityErrors, ThrowOnError> =>
   (options.client ?? client).get<
     ListNetworkObservabilityResponses,
     ListNetworkObservabilityErrors,
@@ -2301,7 +2401,11 @@ export const listNetworkObservability = <ThrowOnError extends boolean = false>(
  */
 export const listNetworkObservabilitySummary = <ThrowOnError extends boolean = false>(
   options: Options<ListNetworkObservabilitySummaryData, ThrowOnError>
-) =>
+): RequestResult<
+  ListNetworkObservabilitySummaryResponses,
+  ListNetworkObservabilitySummaryErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).get<
     ListNetworkObservabilitySummaryResponses,
     ListNetworkObservabilitySummaryErrors,
@@ -2317,7 +2421,7 @@ export const listNetworkObservabilitySummary = <ThrowOnError extends boolean = f
  */
 export const getMcpGraph = <ThrowOnError extends boolean = false>(
   options: Options<GetMcpGraphData, ThrowOnError>
-) =>
+): RequestResult<GetMcpGraphResponses, GetMcpGraphErrors, ThrowOnError> =>
   (options.client ?? client).get<GetMcpGraphResponses, GetMcpGraphErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/lens/{agentName}/mcp/graph",
@@ -2332,7 +2436,7 @@ export const getMcpGraph = <ThrowOnError extends boolean = false>(
  */
 export const listSecrets = <ThrowOnError extends boolean = false>(
   options: Options<ListSecretsData, ThrowOnError>
-) =>
+): RequestResult<ListSecretsResponses, ListSecretsErrors, ThrowOnError> =>
   (options.client ?? client).get<ListSecretsResponses, ListSecretsErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/secret/{agentName}",
@@ -2347,7 +2451,7 @@ export const listSecrets = <ThrowOnError extends boolean = false>(
  */
 export const putSecret = <ThrowOnError extends boolean = false>(
   options: Options<PutSecretData, ThrowOnError>
-) =>
+): RequestResult<PutSecretResponses, PutSecretErrors, ThrowOnError> =>
   (options.client ?? client).post<PutSecretResponses, PutSecretErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/secret/{agentName}",
@@ -2366,7 +2470,7 @@ export const putSecret = <ThrowOnError extends boolean = false>(
  */
 export const watchSecrets = <ThrowOnError extends boolean = false>(
   options: Options<WatchSecretsData, ThrowOnError, WatchSecretsResponse>
-) =>
+): Promise<ServerSentEventsResult<WatchSecretsResponses>> =>
   (options.client ?? client).sse.post<WatchSecretsResponses, WatchSecretsErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/secret/{agentName}/watch",
@@ -2385,7 +2489,7 @@ export const watchSecrets = <ThrowOnError extends boolean = false>(
  */
 export const deleteSecret = <ThrowOnError extends boolean = false>(
   options: Options<DeleteSecretData, ThrowOnError>
-) =>
+): RequestResult<DeleteSecretResponses, DeleteSecretErrors, ThrowOnError> =>
   (options.client ?? client).post<DeleteSecretResponses, DeleteSecretErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/secret/{agentName}/delete",
@@ -2401,7 +2505,7 @@ export const deleteSecret = <ThrowOnError extends boolean = false>(
  */
 export const listSandboxes = <ThrowOnError extends boolean = false>(
   options?: Options<ListSandboxesData, ThrowOnError>
-) =>
+): RequestResult<ListSandboxesResponses, ListSandboxesErrors, ThrowOnError> =>
   (options?.client ?? client).get<ListSandboxesResponses, ListSandboxesErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/sandbox",
@@ -2413,7 +2517,7 @@ export const listSandboxes = <ThrowOnError extends boolean = false>(
  */
 export const createSandbox = <ThrowOnError extends boolean = false>(
   options: Options<CreateSandboxData, ThrowOnError>
-) =>
+): RequestResult<CreateSandboxResponses, CreateSandboxErrors, ThrowOnError> =>
   (options.client ?? client).post<CreateSandboxResponses, CreateSandboxErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/sandbox",
@@ -2429,7 +2533,7 @@ export const createSandbox = <ThrowOnError extends boolean = false>(
  */
 export const listInferenceProviders = <ThrowOnError extends boolean = false>(
   options?: Options<ListInferenceProvidersData, ThrowOnError>
-) =>
+): RequestResult<ListInferenceProvidersResponses, ListInferenceProvidersErrors, ThrowOnError> =>
   (options?.client ?? client).get<
     ListInferenceProvidersResponses,
     ListInferenceProvidersErrors,
@@ -2445,7 +2549,7 @@ export const listInferenceProviders = <ThrowOnError extends boolean = false>(
  */
 export const createInferenceProvider = <ThrowOnError extends boolean = false>(
   options: Options<CreateInferenceProviderData, ThrowOnError>
-) =>
+): RequestResult<CreateInferenceProviderResponses, CreateInferenceProviderErrors, ThrowOnError> =>
   (options.client ?? client).post<
     CreateInferenceProviderResponses,
     CreateInferenceProviderErrors,
@@ -2468,7 +2572,11 @@ export const createInferenceProvider = <ThrowOnError extends boolean = false>(
  */
 export const createInferenceProviderOAuthTicket = <ThrowOnError extends boolean = false>(
   options: Options<CreateInferenceProviderOAuthTicketData, ThrowOnError>
-) =>
+): RequestResult<
+  CreateInferenceProviderOAuthTicketResponses,
+  CreateInferenceProviderOAuthTicketErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).post<
     CreateInferenceProviderOAuthTicketResponses,
     CreateInferenceProviderOAuthTicketErrors,
@@ -2491,7 +2599,11 @@ export const createInferenceProviderOAuthTicket = <ThrowOnError extends boolean 
  */
 export const reauthenticateInferenceProviderOAuthTicket = <ThrowOnError extends boolean = false>(
   options: Options<ReauthenticateInferenceProviderOAuthTicketData, ThrowOnError>
-) =>
+): RequestResult<
+  ReauthenticateInferenceProviderOAuthTicketResponses,
+  ReauthenticateInferenceProviderOAuthTicketErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).post<
     ReauthenticateInferenceProviderOAuthTicketResponses,
     ReauthenticateInferenceProviderOAuthTicketErrors,
@@ -2511,7 +2623,7 @@ export const reauthenticateInferenceProviderOAuthTicket = <ThrowOnError extends 
  */
 export const deleteInferenceProvider = <ThrowOnError extends boolean = false>(
   options: Options<DeleteInferenceProviderData, ThrowOnError>
-) =>
+): RequestResult<DeleteInferenceProviderResponses, DeleteInferenceProviderErrors, ThrowOnError> =>
   (options.client ?? client).delete<
     DeleteInferenceProviderResponses,
     DeleteInferenceProviderErrors,
@@ -2527,7 +2639,7 @@ export const deleteInferenceProvider = <ThrowOnError extends boolean = false>(
  */
 export const getInferenceProvider = <ThrowOnError extends boolean = false>(
   options: Options<GetInferenceProviderData, ThrowOnError>
-) =>
+): RequestResult<GetInferenceProviderResponses, GetInferenceProviderErrors, ThrowOnError> =>
   (options.client ?? client).get<
     GetInferenceProviderResponses,
     GetInferenceProviderErrors,
@@ -2543,7 +2655,7 @@ export const getInferenceProvider = <ThrowOnError extends boolean = false>(
  */
 export const updateInferenceProvider = <ThrowOnError extends boolean = false>(
   options: Options<UpdateInferenceProviderData, ThrowOnError>
-) =>
+): RequestResult<UpdateInferenceProviderResponses, UpdateInferenceProviderErrors, ThrowOnError> =>
   (options.client ?? client).put<
     UpdateInferenceProviderResponses,
     UpdateInferenceProviderErrors,
@@ -2566,7 +2678,7 @@ export const updateInferenceProvider = <ThrowOnError extends boolean = false>(
  */
 export const watchInferenceProviders = <ThrowOnError extends boolean = false>(
   options?: Options<WatchInferenceProvidersData, ThrowOnError, WatchInferenceProvidersResponse>
-) =>
+): Promise<ServerSentEventsResult<WatchInferenceProvidersResponses>> =>
   (options?.client ?? client).sse.post<
     WatchInferenceProvidersResponses,
     WatchInferenceProvidersErrors,
@@ -2586,7 +2698,11 @@ export const watchInferenceProviders = <ThrowOnError extends boolean = false>(
  */
 export const getInferenceProviderUsage = <ThrowOnError extends boolean = false>(
   options: Options<GetInferenceProviderUsageData, ThrowOnError>
-) =>
+): RequestResult<
+  GetInferenceProviderUsageResponses,
+  GetInferenceProviderUsageErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).get<
     GetInferenceProviderUsageResponses,
     GetInferenceProviderUsageErrors,
@@ -2602,7 +2718,11 @@ export const getInferenceProviderUsage = <ThrowOnError extends boolean = false>(
  */
 export const refreshInferenceProviderModels = <ThrowOnError extends boolean = false>(
   options: Options<RefreshInferenceProviderModelsData, ThrowOnError>
-) =>
+): RequestResult<
+  RefreshInferenceProviderModelsResponses,
+  RefreshInferenceProviderModelsErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).get<
     RefreshInferenceProviderModelsResponses,
     RefreshInferenceProviderModelsErrors,
@@ -2618,7 +2738,11 @@ export const refreshInferenceProviderModels = <ThrowOnError extends boolean = fa
  */
 export const listInferenceProviderCatalog = <ThrowOnError extends boolean = false>(
   options?: Options<ListInferenceProviderCatalogData, ThrowOnError>
-) =>
+): RequestResult<
+  ListInferenceProviderCatalogResponses,
+  ListInferenceProviderCatalogErrors,
+  ThrowOnError
+> =>
   (options?.client ?? client).get<
     ListInferenceProviderCatalogResponses,
     ListInferenceProviderCatalogErrors,
@@ -2634,7 +2758,11 @@ export const listInferenceProviderCatalog = <ThrowOnError extends boolean = fals
  */
 export const listInferenceModelSuggestions = <ThrowOnError extends boolean = false>(
   options: Options<ListInferenceModelSuggestionsData, ThrowOnError>
-) =>
+): RequestResult<
+  ListInferenceModelSuggestionsResponses,
+  ListInferenceModelSuggestionsErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).get<
     ListInferenceModelSuggestionsResponses,
     ListInferenceModelSuggestionsErrors,
@@ -2650,7 +2778,7 @@ export const listInferenceModelSuggestions = <ThrowOnError extends boolean = fal
  */
 export const getDelegatedCatalog = <ThrowOnError extends boolean = false>(
   options?: Options<GetDelegatedCatalogData, ThrowOnError>
-) =>
+): RequestResult<GetDelegatedCatalogResponses, GetDelegatedCatalogErrors, ThrowOnError> =>
   (options?.client ?? client).get<
     GetDelegatedCatalogResponses,
     GetDelegatedCatalogErrors,
@@ -2666,7 +2794,11 @@ export const getDelegatedCatalog = <ThrowOnError extends boolean = false>(
  */
 export const exportExternalAgentTraces = <ThrowOnError extends boolean = false>(
   options: Options<ExportExternalAgentTracesData, ThrowOnError>
-) =>
+): RequestResult<
+  ExportExternalAgentTracesResponses,
+  ExportExternalAgentTracesErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).post<
     ExportExternalAgentTracesResponses,
     ExportExternalAgentTracesErrors,
@@ -2687,7 +2819,7 @@ export const exportExternalAgentTraces = <ThrowOnError extends boolean = false>(
  */
 export const listInferencePools = <ThrowOnError extends boolean = false>(
   options: Options<ListInferencePoolsData, ThrowOnError>
-) =>
+): RequestResult<ListInferencePoolsResponses, ListInferencePoolsErrors, ThrowOnError> =>
   (options.client ?? client).get<
     ListInferencePoolsResponses,
     ListInferencePoolsErrors,
@@ -2703,7 +2835,7 @@ export const listInferencePools = <ThrowOnError extends boolean = false>(
  */
 export const createInferencePool = <ThrowOnError extends boolean = false>(
   options: Options<CreateInferencePoolData, ThrowOnError>
-) =>
+): RequestResult<CreateInferencePoolResponses, CreateInferencePoolErrors, ThrowOnError> =>
   (options.client ?? client).post<
     CreateInferencePoolResponses,
     CreateInferencePoolErrors,
@@ -2723,7 +2855,7 @@ export const createInferencePool = <ThrowOnError extends boolean = false>(
  */
 export const deleteInferencePool = <ThrowOnError extends boolean = false>(
   options: Options<DeleteInferencePoolData, ThrowOnError>
-) =>
+): RequestResult<DeleteInferencePoolResponses, DeleteInferencePoolErrors, ThrowOnError> =>
   (options.client ?? client).delete<
     DeleteInferencePoolResponses,
     DeleteInferencePoolErrors,
@@ -2739,7 +2871,7 @@ export const deleteInferencePool = <ThrowOnError extends boolean = false>(
  */
 export const getInferencePool = <ThrowOnError extends boolean = false>(
   options: Options<GetInferencePoolData, ThrowOnError>
-) =>
+): RequestResult<GetInferencePoolResponses, GetInferencePoolErrors, ThrowOnError> =>
   (options.client ?? client).get<GetInferencePoolResponses, GetInferencePoolErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/inference/pool/{poolName}",
@@ -2751,7 +2883,7 @@ export const getInferencePool = <ThrowOnError extends boolean = false>(
  */
 export const updateInferencePool = <ThrowOnError extends boolean = false>(
   options: Options<UpdateInferencePoolData, ThrowOnError>
-) =>
+): RequestResult<UpdateInferencePoolResponses, UpdateInferencePoolErrors, ThrowOnError> =>
   (options.client ?? client).put<
     UpdateInferencePoolResponses,
     UpdateInferencePoolErrors,
@@ -2771,7 +2903,7 @@ export const updateInferencePool = <ThrowOnError extends boolean = false>(
  */
 export const getInferencePoolUsage = <ThrowOnError extends boolean = false>(
   options: Options<GetInferencePoolUsageData, ThrowOnError>
-) =>
+): RequestResult<GetInferencePoolUsageResponses, GetInferencePoolUsageErrors, ThrowOnError> =>
   (options.client ?? client).get<
     GetInferencePoolUsageResponses,
     GetInferencePoolUsageErrors,
@@ -2790,7 +2922,7 @@ export const getInferencePoolUsage = <ThrowOnError extends boolean = false>(
  */
 export const watchInferencePools = <ThrowOnError extends boolean = false>(
   options: Options<WatchInferencePoolsData, ThrowOnError, WatchInferencePoolsResponse>
-) =>
+): Promise<ServerSentEventsResult<WatchInferencePoolsResponses>> =>
   (options.client ?? client).sse.post<
     WatchInferencePoolsResponses,
     WatchInferencePoolsErrors,
@@ -2810,7 +2942,7 @@ export const watchInferencePools = <ThrowOnError extends boolean = false>(
  */
 export const deleteSandbox = <ThrowOnError extends boolean = false>(
   options: Options<DeleteSandboxData, ThrowOnError>
-) =>
+): RequestResult<DeleteSandboxResponses, DeleteSandboxErrors, ThrowOnError> =>
   (options.client ?? client).delete<DeleteSandboxResponses, DeleteSandboxErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/sandbox/{sandboxName}",
@@ -2825,7 +2957,7 @@ export const deleteSandbox = <ThrowOnError extends boolean = false>(
  */
 export const updateSandbox = <ThrowOnError extends boolean = false>(
   options: Options<UpdateSandboxData, ThrowOnError>
-) =>
+): RequestResult<UpdateSandboxResponses, UpdateSandboxErrors, ThrowOnError> =>
   (options.client ?? client).put<UpdateSandboxResponses, UpdateSandboxErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/sandbox/{sandboxName}",
@@ -2841,7 +2973,7 @@ export const updateSandbox = <ThrowOnError extends boolean = false>(
  */
 export const listMcpConnections = <ThrowOnError extends boolean = false>(
   options?: Options<ListMcpConnectionsData, ThrowOnError>
-) =>
+): RequestResult<ListMcpConnectionsResponses, ListMcpConnectionsErrors, ThrowOnError> =>
   (options?.client ?? client).get<
     ListMcpConnectionsResponses,
     ListMcpConnectionsErrors,
@@ -2857,7 +2989,7 @@ export const listMcpConnections = <ThrowOnError extends boolean = false>(
  */
 export const createMcpConnection = <ThrowOnError extends boolean = false>(
   options: Options<CreateMcpConnectionData, ThrowOnError>
-) =>
+): RequestResult<CreateMcpConnectionResponses, CreateMcpConnectionErrors, ThrowOnError> =>
   (options.client ?? client).post<
     CreateMcpConnectionResponses,
     CreateMcpConnectionErrors,
@@ -2877,7 +3009,7 @@ export const createMcpConnection = <ThrowOnError extends boolean = false>(
  */
 export const deleteMcpConnection = <ThrowOnError extends boolean = false>(
   options: Options<DeleteMcpConnectionData, ThrowOnError>
-) =>
+): RequestResult<DeleteMcpConnectionResponses, DeleteMcpConnectionErrors, ThrowOnError> =>
   (options.client ?? client).delete<
     DeleteMcpConnectionResponses,
     DeleteMcpConnectionErrors,
@@ -2893,7 +3025,7 @@ export const deleteMcpConnection = <ThrowOnError extends boolean = false>(
  */
 export const getMcpConnection = <ThrowOnError extends boolean = false>(
   options: Options<GetMcpConnectionData, ThrowOnError>
-) =>
+): RequestResult<GetMcpConnectionResponses, GetMcpConnectionErrors, ThrowOnError> =>
   (options.client ?? client).get<GetMcpConnectionResponses, GetMcpConnectionErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/mcp-connection/{name}",
@@ -2905,7 +3037,11 @@ export const getMcpConnection = <ThrowOnError extends boolean = false>(
  */
 export const reauthenticateMcpConnection = <ThrowOnError extends boolean = false>(
   options: Options<ReauthenticateMcpConnectionData, ThrowOnError>
-) =>
+): RequestResult<
+  ReauthenticateMcpConnectionResponses,
+  ReauthenticateMcpConnectionErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).post<
     ReauthenticateMcpConnectionResponses,
     ReauthenticateMcpConnectionErrors,
@@ -2928,7 +3064,7 @@ export const reauthenticateMcpConnection = <ThrowOnError extends boolean = false
  */
 export const watchMcpConnections = <ThrowOnError extends boolean = false>(
   options?: Options<WatchMcpConnectionsData, ThrowOnError, WatchMcpConnectionsResponse>
-) =>
+): Promise<ServerSentEventsResult<WatchMcpConnectionsResponses>> =>
   (options?.client ?? client).sse.post<
     WatchMcpConnectionsResponses,
     WatchMcpConnectionsErrors,
@@ -2944,6 +3080,25 @@ export const watchMcpConnections = <ThrowOnError extends boolean = false>(
   })
 
 /**
+ * List workflows across the workspace.
+ *
+ * Lists saved workflow metadata for every agent the caller can use in the workspace, or only for the named agent. Each workflow includes its newest run and next scheduled run.
+ *
+ */
+export const listWorkspaceWorkflows = <ThrowOnError extends boolean = false>(
+  options?: Options<ListWorkspaceWorkflowsData, ThrowOnError>
+): RequestResult<ListWorkspaceWorkflowsResponses, ListWorkspaceWorkflowsErrors, ThrowOnError> =>
+  (options?.client ?? client).get<
+    ListWorkspaceWorkflowsResponses,
+    ListWorkspaceWorkflowsErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow",
+    ...options,
+  })
+
+/**
  * Delete workflow definitions.
  *
  * Deletes multiple persisted workflow DAGs for an agent in a single request. Deletion is strict: if any requested workflow name does not exist, the request fails and no workflows are deleted.
@@ -2951,7 +3106,7 @@ export const watchMcpConnections = <ThrowOnError extends boolean = false>(
  */
 export const deleteWorkflows = <ThrowOnError extends boolean = false>(
   options: Options<DeleteWorkflowsData, ThrowOnError>
-) =>
+): RequestResult<DeleteWorkflowsResponses, DeleteWorkflowsErrors, ThrowOnError> =>
   (options.client ?? client).delete<DeleteWorkflowsResponses, DeleteWorkflowsErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/workflow/{agentName}",
@@ -2970,7 +3125,7 @@ export const deleteWorkflows = <ThrowOnError extends boolean = false>(
  */
 export const listWorkflowSummaries = <ThrowOnError extends boolean = false>(
   options: Options<ListWorkflowSummariesData, ThrowOnError>
-) =>
+): RequestResult<ListWorkflowSummariesResponses, ListWorkflowSummariesErrors, ThrowOnError> =>
   (options.client ?? client).get<
     ListWorkflowSummariesResponses,
     ListWorkflowSummariesErrors,
@@ -2984,12 +3139,12 @@ export const listWorkflowSummaries = <ThrowOnError extends boolean = false>(
 /**
  * Create or replace a complete workflow definition.
  *
- * Creates a normalized workflow DAG for a single agent. The workflow definition is stored as metadata, nodes, and edges, and later retrieval can derive a markdown execution playbook from the structured graph.
+ * Creates a normalized workflow DAG for a single agent. The workflow definition is stored as metadata, nodes, and edges. Later retrieval can derive a markdown execution playbook from the structured graph.
  *
  */
 export const createWorkflow = <ThrowOnError extends boolean = false>(
   options: Options<CreateWorkflowData, ThrowOnError>
-) =>
+): RequestResult<CreateWorkflowResponses, CreateWorkflowErrors, ThrowOnError> =>
   (options.client ?? client).post<CreateWorkflowResponses, CreateWorkflowErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/workflow/{agentName}",
@@ -3005,7 +3160,7 @@ export const createWorkflow = <ThrowOnError extends boolean = false>(
  */
 export const setWorkflowLock = <ThrowOnError extends boolean = false>(
   options: Options<SetWorkflowLockData, ThrowOnError>
-) =>
+): RequestResult<SetWorkflowLockResponses, SetWorkflowLockErrors, ThrowOnError> =>
   (options.client ?? client).put<SetWorkflowLockResponses, SetWorkflowLockErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/workflow/{agentName}/{workflowName}/lock",
@@ -3024,7 +3179,7 @@ export const setWorkflowLock = <ThrowOnError extends boolean = false>(
  */
 export const getWorkflow = <ThrowOnError extends boolean = false>(
   options: Options<GetWorkflowData, ThrowOnError>
-) =>
+): RequestResult<GetWorkflowResponses, GetWorkflowErrors, ThrowOnError> =>
   (options.client ?? client).get<GetWorkflowResponses, GetWorkflowErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/workflow/{agentName}/{workflowName}",
@@ -3039,7 +3194,11 @@ export const getWorkflow = <ThrowOnError extends boolean = false>(
  */
 export const listAgentWorkflowSchedules = <ThrowOnError extends boolean = false>(
   options: Options<ListAgentWorkflowSchedulesData, ThrowOnError>
-) =>
+): RequestResult<
+  ListAgentWorkflowSchedulesResponses,
+  ListAgentWorkflowSchedulesErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).get<
     ListAgentWorkflowSchedulesResponses,
     ListAgentWorkflowSchedulesErrors,
@@ -3058,7 +3217,7 @@ export const listAgentWorkflowSchedules = <ThrowOnError extends boolean = false>
  */
 export const listWorkflowSchedules = <ThrowOnError extends boolean = false>(
   options: Options<ListWorkflowSchedulesData, ThrowOnError>
-) =>
+): RequestResult<ListWorkflowSchedulesResponses, ListWorkflowSchedulesErrors, ThrowOnError> =>
   (options.client ?? client).get<
     ListWorkflowSchedulesResponses,
     ListWorkflowSchedulesErrors,
@@ -3077,7 +3236,7 @@ export const listWorkflowSchedules = <ThrowOnError extends boolean = false>(
  */
 export const createWorkflowSchedule = <ThrowOnError extends boolean = false>(
   options: Options<CreateWorkflowScheduleData, ThrowOnError>
-) =>
+): RequestResult<CreateWorkflowScheduleResponses, CreateWorkflowScheduleErrors, ThrowOnError> =>
   (options.client ?? client).post<
     CreateWorkflowScheduleResponses,
     CreateWorkflowScheduleErrors,
@@ -3100,7 +3259,7 @@ export const createWorkflowSchedule = <ThrowOnError extends boolean = false>(
  */
 export const deleteWorkflowSchedule = <ThrowOnError extends boolean = false>(
   options: Options<DeleteWorkflowScheduleData, ThrowOnError>
-) =>
+): RequestResult<DeleteWorkflowScheduleResponses, DeleteWorkflowScheduleErrors, ThrowOnError> =>
   (options.client ?? client).delete<
     DeleteWorkflowScheduleResponses,
     DeleteWorkflowScheduleErrors,
@@ -3119,7 +3278,7 @@ export const deleteWorkflowSchedule = <ThrowOnError extends boolean = false>(
  */
 export const updateWorkflowSchedule = <ThrowOnError extends boolean = false>(
   options: Options<UpdateWorkflowScheduleData, ThrowOnError>
-) =>
+): RequestResult<UpdateWorkflowScheduleResponses, UpdateWorkflowScheduleErrors, ThrowOnError> =>
   (options.client ?? client).put<
     UpdateWorkflowScheduleResponses,
     UpdateWorkflowScheduleErrors,
@@ -3142,7 +3301,7 @@ export const updateWorkflowSchedule = <ThrowOnError extends boolean = false>(
  */
 export const createWorkflowRun = <ThrowOnError extends boolean = false>(
   options: Options<CreateWorkflowRunData, ThrowOnError>
-) =>
+): RequestResult<CreateWorkflowRunResponses, CreateWorkflowRunErrors, ThrowOnError> =>
   (options.client ?? client).post<
     CreateWorkflowRunResponses,
     CreateWorkflowRunErrors,
@@ -3156,12 +3315,12 @@ export const createWorkflowRun = <ThrowOnError extends boolean = false>(
 /**
  * Trigger a workflow run through a webhook API key.
  *
- * Validates the request body against the saved workflow input contract, then creates a direct WorkflowRun for the addressed tenant, agent, and workflow. Every request body is interpreted as JSON regardless of its Content-Type header. Authentication uses the X-API-Key header.
+ * Validates the request body against the saved workflow input contract, then creates a direct WorkflowRun for the addressed tenant, agent, and workflow. Every request body is interpreted as JSON regardless of its Content-Type header. Authentication uses the X-API-Key header. A retry with the same Idempotency-Key, body and timeout from the same API key returns the run the first request started.
  *
  */
 export const invokeWorkflowWebhook = <ThrowOnError extends boolean = false>(
   options: Options<InvokeWorkflowWebhookData, ThrowOnError>
-) =>
+): RequestResult<InvokeWorkflowWebhookResponses, InvokeWorkflowWebhookErrors, ThrowOnError> =>
   (options.client ?? client).post<
     InvokeWorkflowWebhookResponses,
     InvokeWorkflowWebhookErrors,
@@ -3179,12 +3338,16 @@ export const invokeWorkflowWebhook = <ThrowOnError extends boolean = false>(
 /**
  * List webhook trigger rows for an agent.
  *
- * Lists the distinct API key and workflow pairs that have produced at least a webhook-triggered WorkflowRun for the addressed agent.
+ * Lists the distinct API key and workflow pairs that have produced at least one webhook-triggered WorkflowRun for the addressed agent.
  *
  */
 export const listWorkflowWebhookTriggers = <ThrowOnError extends boolean = false>(
   options: Options<ListWorkflowWebhookTriggersData, ThrowOnError>
-) =>
+): RequestResult<
+  ListWorkflowWebhookTriggersResponses,
+  ListWorkflowWebhookTriggersErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).get<
     ListWorkflowWebhookTriggersResponses,
     ListWorkflowWebhookTriggersErrors,
@@ -3197,7 +3360,7 @@ export const listWorkflowWebhookTriggers = <ThrowOnError extends boolean = false
 
 export const listAgentModelCatalog = <ThrowOnError extends boolean = false>(
   options: Options<ListAgentModelCatalogData, ThrowOnError>
-) =>
+): RequestResult<ListAgentModelCatalogResponses, ListAgentModelCatalogErrors, ThrowOnError> =>
   (options.client ?? client).get<
     ListAgentModelCatalogResponses,
     ListAgentModelCatalogErrors,
@@ -3210,7 +3373,7 @@ export const listAgentModelCatalog = <ThrowOnError extends boolean = false>(
 
 export const listWorkflowEvaluations = <ThrowOnError extends boolean = false>(
   options: Options<ListWorkflowEvaluationsData, ThrowOnError>
-) =>
+): RequestResult<ListWorkflowEvaluationsResponses, ListWorkflowEvaluationsErrors, ThrowOnError> =>
   (options.client ?? client).get<
     ListWorkflowEvaluationsResponses,
     ListWorkflowEvaluationsErrors,
@@ -3223,7 +3386,7 @@ export const listWorkflowEvaluations = <ThrowOnError extends boolean = false>(
 
 export const createWorkflowEvaluation = <ThrowOnError extends boolean = false>(
   options: Options<CreateWorkflowEvaluationData, ThrowOnError>
-) =>
+): RequestResult<CreateWorkflowEvaluationResponses, CreateWorkflowEvaluationErrors, ThrowOnError> =>
   (options.client ?? client).post<
     CreateWorkflowEvaluationResponses,
     CreateWorkflowEvaluationErrors,
@@ -3243,7 +3406,7 @@ export const createWorkflowEvaluation = <ThrowOnError extends boolean = false>(
  */
 export const deleteWorkflowEvaluation = <ThrowOnError extends boolean = false>(
   options: Options<DeleteWorkflowEvaluationData, ThrowOnError>
-) =>
+): RequestResult<DeleteWorkflowEvaluationResponses, DeleteWorkflowEvaluationErrors, ThrowOnError> =>
   (options.client ?? client).delete<
     DeleteWorkflowEvaluationResponses,
     DeleteWorkflowEvaluationErrors,
@@ -3256,7 +3419,7 @@ export const deleteWorkflowEvaluation = <ThrowOnError extends boolean = false>(
 
 export const getWorkflowEvaluation = <ThrowOnError extends boolean = false>(
   options: Options<GetWorkflowEvaluationData, ThrowOnError>
-) =>
+): RequestResult<GetWorkflowEvaluationResponses, GetWorkflowEvaluationErrors, ThrowOnError> =>
   (options.client ?? client).get<
     GetWorkflowEvaluationResponses,
     GetWorkflowEvaluationErrors,
@@ -3269,7 +3432,7 @@ export const getWorkflowEvaluation = <ThrowOnError extends boolean = false>(
 
 export const updateWorkflowEvaluation = <ThrowOnError extends boolean = false>(
   options: Options<UpdateWorkflowEvaluationData, ThrowOnError>
-) =>
+): RequestResult<UpdateWorkflowEvaluationResponses, UpdateWorkflowEvaluationErrors, ThrowOnError> =>
   (options.client ?? client).patch<
     UpdateWorkflowEvaluationResponses,
     UpdateWorkflowEvaluationErrors,
@@ -3287,16 +3450,35 @@ export const updateWorkflowEvaluation = <ThrowOnError extends boolean = false>(
 /**
  * List workflow runs for a workflow.
  *
- * Lists paginated WorkflowRuns for an agent-workflow pair. Optional trigger filters narrow the results to schedule-triggered or webhook-triggered runs.
+ * Lists paginated WorkflowRuns for an agent-workflow pair, newest first, including evaluation runs. Optional trigger filters narrow the results to schedule-, webhook-, evaluation- or manually triggered runs.
  *
  */
 export const listWorkflowRuns = <ThrowOnError extends boolean = false>(
   options: Options<ListWorkflowRunsData, ThrowOnError>
-) =>
+): RequestResult<ListWorkflowRunsResponses, ListWorkflowRunsErrors, ThrowOnError> =>
   (options.client ?? client).get<ListWorkflowRunsResponses, ListWorkflowRunsErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/workflow/{agentName}/{workflowName}/run",
     ...options,
+  })
+
+/**
+ * Start a workflow run now.
+ *
+ * Validates the inputs against the saved workflow input contract, then creates a manually triggered WorkflowRun for the addressed agent and workflow. A retry with the same Idempotency-Key, inputs and timeout returns the run the first request started.
+ *
+ */
+export const startWorkflowRun = <ThrowOnError extends boolean = false>(
+  options: Options<StartWorkflowRunData, ThrowOnError>
+): RequestResult<StartWorkflowRunResponses, StartWorkflowRunErrors, ThrowOnError> =>
+  (options.client ?? client).post<StartWorkflowRunResponses, StartWorkflowRunErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow/{agentName}/{workflowName}/run",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
   })
 
 /**
@@ -3307,7 +3489,7 @@ export const listWorkflowRuns = <ThrowOnError extends boolean = false>(
  */
 export const watchWorkflowRuns = <ThrowOnError extends boolean = false>(
   options: Options<WatchWorkflowRunsData, ThrowOnError, WatchWorkflowRunsResponse>
-) =>
+): Promise<ServerSentEventsResult<WatchWorkflowRunsResponses>> =>
   (options.client ?? client).sse.post<
     WatchWorkflowRunsResponses,
     WatchWorkflowRunsErrors,
@@ -3330,7 +3512,7 @@ export const watchWorkflowRuns = <ThrowOnError extends boolean = false>(
  */
 export const deleteWorkflowRun = <ThrowOnError extends boolean = false>(
   options: Options<DeleteWorkflowRunData, ThrowOnError>
-) =>
+): RequestResult<DeleteWorkflowRunResponses, DeleteWorkflowRunErrors, ThrowOnError> =>
   (options.client ?? client).delete<
     DeleteWorkflowRunResponses,
     DeleteWorkflowRunErrors,
@@ -3349,10 +3531,48 @@ export const deleteWorkflowRun = <ThrowOnError extends boolean = false>(
  */
 export const getWorkflowRun = <ThrowOnError extends boolean = false>(
   options: Options<GetWorkflowRunData, ThrowOnError>
-) =>
+): RequestResult<GetWorkflowRunResponses, GetWorkflowRunErrors, ThrowOnError> =>
   (options.client ?? client).get<GetWorkflowRunResponses, GetWorkflowRunErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/workflow/{agentName}/{workflowName}/run/{runName}",
+    ...options,
+  })
+
+/**
+ * Get the workflow a run executes.
+ *
+ * Returns the workflow frozen into the run, such as an evaluation's candidate. Otherwise returns the saved workflow the run reads.
+ *
+ */
+export const getWorkflowRunDefinition = <ThrowOnError extends boolean = false>(
+  options: Options<GetWorkflowRunDefinitionData, ThrowOnError>
+): RequestResult<GetWorkflowRunDefinitionResponses, GetWorkflowRunDefinitionErrors, ThrowOnError> =>
+  (options.client ?? client).get<
+    GetWorkflowRunDefinitionResponses,
+    GetWorkflowRunDefinitionErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/definition",
+    ...options,
+  })
+
+/**
+ * Cancel a workflow run.
+ *
+ * Fails an active WorkflowRun with reason Canceled. The controller then aborts its session. Canceling an already canceled run succeeds.
+ *
+ */
+export const cancelWorkflowRun = <ThrowOnError extends boolean = false>(
+  options: Options<CancelWorkflowRunData, ThrowOnError>
+): RequestResult<CancelWorkflowRunResponses, CancelWorkflowRunErrors, ThrowOnError> =>
+  (options.client ?? client).post<
+    CancelWorkflowRunResponses,
+    CancelWorkflowRunErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/cancel",
     ...options,
   })
 
@@ -3361,7 +3581,7 @@ export const getWorkflowRun = <ThrowOnError extends boolean = false>(
  */
 export const deliverWorkflowSession = <ThrowOnError extends boolean = false>(
   options: Options<DeliverWorkflowSessionData, ThrowOnError>
-) =>
+): RequestResult<DeliverWorkflowSessionResponses, DeliverWorkflowSessionErrors, ThrowOnError> =>
   (options.client ?? client).post<
     DeliverWorkflowSessionResponses,
     DeliverWorkflowSessionErrors,
@@ -3375,12 +3595,12 @@ export const deliverWorkflowSession = <ThrowOnError extends boolean = false>(
 /**
  * Set a WorkflowRun terminal status.
  *
- * Marks a running WorkflowRun as succeeded or failed. The gateway owns request validation and state-transition checks, then patches the WorkflowRun status in the configured namespace.
+ * Marks a running WorkflowRun as succeeded or failed. Repeating the status a finished run already has succeeds. Any other change to a finished run conflicts.
  *
  */
 export const patchWorkflowRunStatus = <ThrowOnError extends boolean = false>(
   options: Options<PatchWorkflowRunStatusData, ThrowOnError>
-) =>
+): RequestResult<PatchWorkflowRunStatusResponses, PatchWorkflowRunStatusErrors, ThrowOnError> =>
   (options.client ?? client).patch<
     PatchWorkflowRunStatusResponses,
     PatchWorkflowRunStatusErrors,
@@ -3398,12 +3618,16 @@ export const patchWorkflowRunStatus = <ThrowOnError extends boolean = false>(
 /**
  * Set a WorkflowRun node status.
  *
- * Records execution progress for one WorkflowRun node. The gateway validates node membership and basic state transitions before patching the WorkflowRun status in the configured namespace.
+ * Records the progress of one node of a running WorkflowRun. The node must belong to the workflow the run executes, and it can be marked Succeeded only once all of its steps have finished.
  *
  */
 export const patchWorkflowRunNodeStatus = <ThrowOnError extends boolean = false>(
   options: Options<PatchWorkflowRunNodeStatusData, ThrowOnError>
-) =>
+): RequestResult<
+  PatchWorkflowRunNodeStatusResponses,
+  PatchWorkflowRunNodeStatusErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).patch<
     PatchWorkflowRunNodeStatusResponses,
     PatchWorkflowRunNodeStatusErrors,
@@ -3419,11 +3643,167 @@ export const patchWorkflowRunNodeStatus = <ThrowOnError extends boolean = false>
   })
 
 /**
+ * Submit a batch of WorkflowRun steps.
+ *
+ * Validates one batch of steps, compiles it into an Argo Workflow owned by the WorkflowRun, and returns the step ids without waiting for them. Resubmitting the same batch_key with the same steps returns the same ids. Different steps under a used batch_key conflict. A step with retry_of redoes an earlier step of the run as a new step. A sub-agent step's model must be one of the sandbox's models. Steps that could never fit the Organisation's whole quota conflict with exceeds_quota, and an Organisation without quota conflicts with no_quota. Only the run's own Agent may call it.
+ *
+ */
+export const submitSteps = <ThrowOnError extends boolean = false>(
+  options: Options<SubmitStepsData, ThrowOnError>
+): RequestResult<SubmitStepsResponses, SubmitStepsErrors, ThrowOnError> =>
+  (options.client ?? client).post<SubmitStepsResponses, SubmitStepsErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/batches",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Cancel a batch of WorkflowRun steps.
+ *
+ * Stops every queued and running step of the batch. The response lists the steps the cancellation stopped. It is 200 once no step pod or quota reservation of the batch remains, and 202 while that cleanup is still under way. Repeating the call is safe. The run's own Agent and people who may use the Agent can call it.
+ *
+ */
+export const cancelStepBatch = <ThrowOnError extends boolean = false>(
+  options: Options<CancelStepBatchData, ThrowOnError>
+): RequestResult<CancelStepBatchResponses, CancelStepBatchErrors, ThrowOnError> =>
+  (options.client ?? client).post<CancelStepBatchResponses, CancelStepBatchErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/batches/{batchId}/cancel",
+    ...options,
+  })
+
+/**
+ * Inspect WorkflowRun steps.
+ *
+ * Returns every batch of the WorkflowRun and the status of its steps, derived from Argo and Kueue. The run's own Agent and people who may use the Agent can call it.
+ *
+ */
+export const getSteps = <ThrowOnError extends boolean = false>(
+  options: Options<GetStepsData, ThrowOnError>
+): RequestResult<GetStepsResponses, GetStepsErrors, ThrowOnError> =>
+  (options.client ?? client).get<GetStepsResponses, GetStepsErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/steps",
+    ...options,
+  })
+
+/**
+ * Watch one WorkflowRun with its batches and steps.
+ *
+ * Returns an SSE stream. Each event data payload is a JSON object matching WatchWorkflowRunEvent. The first event carries the run with every batch and step. Later events carry only what changed. People who may use the Agent can call it.
+ *
+ */
+export const watchWorkflowRun = <ThrowOnError extends boolean = false>(
+  options: Options<WatchWorkflowRunData, ThrowOnError, WatchWorkflowRunResponse>
+): Promise<ServerSentEventsResult<WatchWorkflowRunResponses>> =>
+  (options.client ?? client).sse.get<
+    WatchWorkflowRunResponses,
+    WatchWorkflowRunErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/watch",
+    ...options,
+  })
+
+/**
+ * Receive finished WorkflowRun steps.
+ *
+ * Returns the current status of the listed steps. Each finished step is recorded as delivered to the caller, so the run never also notifies it. Finished steps whose result is already claimed by a notification are listed in notified. Only the run's own Agent may call it.
+ *
+ */
+export const receiveSteps = <ThrowOnError extends boolean = false>(
+  options: Options<ReceiveStepsData, ThrowOnError>
+): RequestResult<ReceiveStepsResponses, ReceiveStepsErrors, ThrowOnError> =>
+  (options.client ?? client).post<ReceiveStepsResponses, ReceiveStepsErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/steps/receive",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Mint a download URL for a WorkflowRun file.
+ *
+ * Returns a presigned URL for an uploaded file, a declared step output or a step's archived log in this run. The URL is valid for minutes. The bytes move directly between the caller and object storage. Only the run's own Agent may call it.
+ *
+ */
+export const createArtifactDownload = <ThrowOnError extends boolean = false>(
+  options: Options<CreateArtifactDownloadData, ThrowOnError>
+): RequestResult<CreateArtifactDownloadResponses, CreateArtifactDownloadErrors, ThrowOnError> =>
+  (options.client ?? client).post<
+    CreateArtifactDownloadResponses,
+    CreateArtifactDownloadErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/download",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Mint an upload URL for a WorkflowRun file.
+ *
+ * Returns a presigned URL that stores one file of at most 5 GiB under the run's uploads. The URL is valid for minutes. The file replaces any upload with the same name. Steps read uploads through inputs. Only the run's own Agent may call it.
+ *
+ */
+export const createArtifactUpload = <ThrowOnError extends boolean = false>(
+  options: Options<CreateArtifactUploadData, ThrowOnError>
+): RequestResult<CreateArtifactUploadResponses, CreateArtifactUploadErrors, ThrowOnError> =>
+  (options.client ?? client).post<
+    CreateArtifactUploadResponses,
+    CreateArtifactUploadErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/upload",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
+ * Mint a browser download URL for a WorkflowRun file.
+ *
+ * Returns a presigned URL that downloads a stored file of this run as an attachment, straight from the object storage endpoint browsers use. The URL is valid for minutes. Returns 404 when the file was never stored, for example a log of a step that never ran. People who may use the Agent can call it.
+ *
+ */
+export const createRunFileDownload = <ThrowOnError extends boolean = false>(
+  options: Options<CreateRunFileDownloadData, ThrowOnError>
+): RequestResult<CreateRunFileDownloadResponses, CreateRunFileDownloadErrors, ThrowOnError> =>
+  (options.client ?? client).post<
+    CreateRunFileDownloadResponses,
+    CreateRunFileDownloadErrors,
+    ThrowOnError
+  >({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/files/download",
+    ...options,
+    headers: {
+      "Content-Type": "application/json",
+      ...options.headers,
+    },
+  })
+
+/**
  * List accessible dashboards in the current Workspace.
  */
 export const listDashboards = <ThrowOnError extends boolean = false>(
   options?: Options<ListDashboardsData, ThrowOnError>
-) =>
+): RequestResult<ListDashboardsResponses, ListDashboardsErrors, ThrowOnError> =>
   (options?.client ?? client).get<ListDashboardsResponses, ListDashboardsErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/dashboard",
@@ -3435,7 +3815,7 @@ export const listDashboards = <ThrowOnError extends boolean = false>(
  */
 export const listAgentDashboards = <ThrowOnError extends boolean = false>(
   options: Options<ListAgentDashboardsData, ThrowOnError>
-) =>
+): RequestResult<ListAgentDashboardsResponses, ListAgentDashboardsErrors, ThrowOnError> =>
   (options.client ?? client).get<
     ListAgentDashboardsResponses,
     ListAgentDashboardsErrors,
@@ -3451,7 +3831,7 @@ export const listAgentDashboards = <ThrowOnError extends boolean = false>(
  */
 export const createDashboard = <ThrowOnError extends boolean = false>(
   options: Options<CreateDashboardData, ThrowOnError>
-) =>
+): RequestResult<CreateDashboardResponses, CreateDashboardErrors, ThrowOnError> =>
   (options.client ?? client).post<CreateDashboardResponses, CreateDashboardErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/dashboard",
@@ -3467,7 +3847,7 @@ export const createDashboard = <ThrowOnError extends boolean = false>(
  */
 export const deleteDashboard = <ThrowOnError extends boolean = false>(
   options: Options<DeleteDashboardData, ThrowOnError>
-) =>
+): RequestResult<DeleteDashboardResponses, DeleteDashboardErrors, ThrowOnError> =>
   (options.client ?? client).delete<DeleteDashboardResponses, DeleteDashboardErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/dashboard/{dashboardName}",
@@ -3479,7 +3859,7 @@ export const deleteDashboard = <ThrowOnError extends boolean = false>(
  */
 export const getDashboard = <ThrowOnError extends boolean = false>(
   options: Options<GetDashboardData, ThrowOnError>
-) =>
+): RequestResult<GetDashboardResponses, GetDashboardErrors, ThrowOnError> =>
   (options.client ?? client).get<GetDashboardResponses, GetDashboardErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/dashboard/{dashboardName}",
@@ -3491,7 +3871,7 @@ export const getDashboard = <ThrowOnError extends boolean = false>(
  */
 export const publishDashboardData = <ThrowOnError extends boolean = false>(
   options: Options<PublishDashboardDataData, ThrowOnError>
-) =>
+): RequestResult<PublishDashboardDataResponses, PublishDashboardDataErrors, ThrowOnError> =>
   (options.client ?? client).post<
     PublishDashboardDataResponses,
     PublishDashboardDataErrors,
@@ -3511,7 +3891,7 @@ export const publishDashboardData = <ThrowOnError extends boolean = false>(
  */
 export const queryDashboard = <ThrowOnError extends boolean = false>(
   options: Options<QueryDashboardData, ThrowOnError>
-) =>
+): RequestResult<QueryDashboardResponses, QueryDashboardErrors, ThrowOnError> =>
   (options.client ?? client).post<QueryDashboardResponses, QueryDashboardErrors, ThrowOnError>({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/dashboard/{dashboardName}/query",
@@ -3527,7 +3907,7 @@ export const queryDashboard = <ThrowOnError extends boolean = false>(
  */
 export const listDashboardTableRows = <ThrowOnError extends boolean = false>(
   options: Options<ListDashboardTableRowsData, ThrowOnError>
-) =>
+): RequestResult<ListDashboardTableRowsResponses, ListDashboardTableRowsErrors, ThrowOnError> =>
   (options.client ?? client).get<
     ListDashboardTableRowsResponses,
     ListDashboardTableRowsErrors,
@@ -3540,7 +3920,7 @@ export const listDashboardTableRows = <ThrowOnError extends boolean = false>(
 
 export const listGuardrailConnections = <ThrowOnError extends boolean = false>(
   options?: Options<ListGuardrailConnectionsData, ThrowOnError>
-) =>
+): RequestResult<ListGuardrailConnectionsResponses, ListGuardrailConnectionsErrors, ThrowOnError> =>
   (options?.client ?? client).get<
     ListGuardrailConnectionsResponses,
     ListGuardrailConnectionsErrors,
@@ -3553,7 +3933,11 @@ export const listGuardrailConnections = <ThrowOnError extends boolean = false>(
 
 export const createGuardrailConnection = <ThrowOnError extends boolean = false>(
   options: Options<CreateGuardrailConnectionData, ThrowOnError>
-) =>
+): RequestResult<
+  CreateGuardrailConnectionResponses,
+  CreateGuardrailConnectionErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).post<
     CreateGuardrailConnectionResponses,
     CreateGuardrailConnectionErrors,
@@ -3570,7 +3954,11 @@ export const createGuardrailConnection = <ThrowOnError extends boolean = false>(
 
 export const deleteGuardrailConnection = <ThrowOnError extends boolean = false>(
   options: Options<DeleteGuardrailConnectionData, ThrowOnError>
-) =>
+): RequestResult<
+  DeleteGuardrailConnectionResponses,
+  DeleteGuardrailConnectionErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).delete<
     DeleteGuardrailConnectionResponses,
     DeleteGuardrailConnectionErrors,
@@ -3583,7 +3971,7 @@ export const deleteGuardrailConnection = <ThrowOnError extends boolean = false>(
 
 export const getGuardrailConnection = <ThrowOnError extends boolean = false>(
   options: Options<GetGuardrailConnectionData, ThrowOnError>
-) =>
+): RequestResult<GetGuardrailConnectionResponses, GetGuardrailConnectionErrors, ThrowOnError> =>
   (options.client ?? client).get<
     GetGuardrailConnectionResponses,
     GetGuardrailConnectionErrors,
@@ -3596,7 +3984,11 @@ export const getGuardrailConnection = <ThrowOnError extends boolean = false>(
 
 export const updateGuardrailConnection = <ThrowOnError extends boolean = false>(
   options: Options<UpdateGuardrailConnectionData, ThrowOnError>
-) =>
+): RequestResult<
+  UpdateGuardrailConnectionResponses,
+  UpdateGuardrailConnectionErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).put<
     UpdateGuardrailConnectionResponses,
     UpdateGuardrailConnectionErrors,
@@ -3616,7 +4008,11 @@ export const updateGuardrailConnection = <ThrowOnError extends boolean = false>(
  */
 export const discoverGuardrailConnectionResources = <ThrowOnError extends boolean = false>(
   options: Options<DiscoverGuardrailConnectionResourcesData, ThrowOnError>
-) =>
+): RequestResult<
+  DiscoverGuardrailConnectionResourcesResponses,
+  DiscoverGuardrailConnectionResourcesErrors,
+  ThrowOnError
+> =>
   (options.client ?? client).post<
     DiscoverGuardrailConnectionResourcesResponses,
     DiscoverGuardrailConnectionResourcesErrors,
@@ -3633,7 +4029,7 @@ export const discoverGuardrailConnectionResources = <ThrowOnError extends boolea
 
 export const listGuardrailPolicies = <ThrowOnError extends boolean = false>(
   options?: Options<ListGuardrailPoliciesData, ThrowOnError>
-) =>
+): RequestResult<ListGuardrailPoliciesResponses, ListGuardrailPoliciesErrors, ThrowOnError> =>
   (options?.client ?? client).get<
     ListGuardrailPoliciesResponses,
     ListGuardrailPoliciesErrors,
@@ -3646,7 +4042,7 @@ export const listGuardrailPolicies = <ThrowOnError extends boolean = false>(
 
 export const createGuardrailPolicy = <ThrowOnError extends boolean = false>(
   options: Options<CreateGuardrailPolicyData, ThrowOnError>
-) =>
+): RequestResult<CreateGuardrailPolicyResponses, CreateGuardrailPolicyErrors, ThrowOnError> =>
   (options.client ?? client).post<
     CreateGuardrailPolicyResponses,
     CreateGuardrailPolicyErrors,
@@ -3663,7 +4059,7 @@ export const createGuardrailPolicy = <ThrowOnError extends boolean = false>(
 
 export const deleteGuardrailPolicy = <ThrowOnError extends boolean = false>(
   options: Options<DeleteGuardrailPolicyData, ThrowOnError>
-) =>
+): RequestResult<DeleteGuardrailPolicyResponses, DeleteGuardrailPolicyErrors, ThrowOnError> =>
   (options.client ?? client).delete<
     DeleteGuardrailPolicyResponses,
     DeleteGuardrailPolicyErrors,
@@ -3676,7 +4072,7 @@ export const deleteGuardrailPolicy = <ThrowOnError extends boolean = false>(
 
 export const getGuardrailPolicy = <ThrowOnError extends boolean = false>(
   options: Options<GetGuardrailPolicyData, ThrowOnError>
-) =>
+): RequestResult<GetGuardrailPolicyResponses, GetGuardrailPolicyErrors, ThrowOnError> =>
   (options.client ?? client).get<
     GetGuardrailPolicyResponses,
     GetGuardrailPolicyErrors,
@@ -3689,7 +4085,7 @@ export const getGuardrailPolicy = <ThrowOnError extends boolean = false>(
 
 export const updateGuardrailPolicy = <ThrowOnError extends boolean = false>(
   options: Options<UpdateGuardrailPolicyData, ThrowOnError>
-) =>
+): RequestResult<UpdateGuardrailPolicyResponses, UpdateGuardrailPolicyErrors, ThrowOnError> =>
   (options.client ?? client).put<
     UpdateGuardrailPolicyResponses,
     UpdateGuardrailPolicyErrors,
@@ -3706,7 +4102,7 @@ export const updateGuardrailPolicy = <ThrowOnError extends boolean = false>(
 
 export const getGuardrailSettings = <ThrowOnError extends boolean = false>(
   options?: Options<GetGuardrailSettingsData, ThrowOnError>
-) =>
+): RequestResult<GetGuardrailSettingsResponses, GetGuardrailSettingsErrors, ThrowOnError> =>
   (options?.client ?? client).get<
     GetGuardrailSettingsResponses,
     GetGuardrailSettingsErrors,
@@ -3719,7 +4115,7 @@ export const getGuardrailSettings = <ThrowOnError extends boolean = false>(
 
 export const updateGuardrailSettings = <ThrowOnError extends boolean = false>(
   options: Options<UpdateGuardrailSettingsData, ThrowOnError>
-) =>
+): RequestResult<UpdateGuardrailSettingsResponses, UpdateGuardrailSettingsErrors, ThrowOnError> =>
   (options.client ?? client).put<
     UpdateGuardrailSettingsResponses,
     UpdateGuardrailSettingsErrors,
@@ -3736,7 +4132,7 @@ export const updateGuardrailSettings = <ThrowOnError extends boolean = false>(
 
 export const getEffectiveGuardrails = <ThrowOnError extends boolean = false>(
   options: Options<GetEffectiveGuardrailsData, ThrowOnError>
-) =>
+): RequestResult<GetEffectiveGuardrailsResponses, GetEffectiveGuardrailsErrors, ThrowOnError> =>
   (options.client ?? client).post<
     GetEffectiveGuardrailsResponses,
     GetEffectiveGuardrailsErrors,
@@ -3756,7 +4152,7 @@ export const getEffectiveGuardrails = <ThrowOnError extends boolean = false>(
  */
 export const listGuardrailEvents = <ThrowOnError extends boolean = false>(
   options?: Options<ListGuardrailEventsData, ThrowOnError>
-) =>
+): RequestResult<ListGuardrailEventsResponses, ListGuardrailEventsErrors, ThrowOnError> =>
   (options?.client ?? client).get<
     ListGuardrailEventsResponses,
     ListGuardrailEventsErrors,
@@ -3772,7 +4168,7 @@ export const listGuardrailEvents = <ThrowOnError extends boolean = false>(
  */
 export const getGuardrailEventChart = <ThrowOnError extends boolean = false>(
   options?: Options<GetGuardrailEventChartData, ThrowOnError>
-) =>
+): RequestResult<GetGuardrailEventChartResponses, GetGuardrailEventChartErrors, ThrowOnError> =>
   (options?.client ?? client).get<
     GetGuardrailEventChartResponses,
     GetGuardrailEventChartErrors,
@@ -3788,7 +4184,11 @@ export const getGuardrailEventChart = <ThrowOnError extends boolean = false>(
  */
 export const listGuardrailEventSources = <ThrowOnError extends boolean = false>(
   options?: Options<ListGuardrailEventSourcesData, ThrowOnError>
-) =>
+): RequestResult<
+  ListGuardrailEventSourcesResponses,
+  ListGuardrailEventSourcesErrors,
+  ThrowOnError
+> =>
   (options?.client ?? client).get<
     ListGuardrailEventSourcesResponses,
     ListGuardrailEventSourcesErrors,
@@ -3804,7 +4204,7 @@ export const listGuardrailEventSources = <ThrowOnError extends boolean = false>(
  */
 export const getGuardrailEvent = <ThrowOnError extends boolean = false>(
   options: Options<GetGuardrailEventData, ThrowOnError>
-) =>
+): RequestResult<GetGuardrailEventResponses, GetGuardrailEventErrors, ThrowOnError> =>
   (options.client ?? client).get<GetGuardrailEventResponses, GetGuardrailEventErrors, ThrowOnError>(
     {
       security: [{ scheme: "bearer", type: "http" }],

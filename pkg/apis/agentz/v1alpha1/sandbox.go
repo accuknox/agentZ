@@ -18,6 +18,18 @@ package v1alpha1
 
 import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+const (
+	// SandboxConditionEnvironmentReady reports whether the environment for the
+	// admitted packages is built. Its message carries the build error.
+	SandboxConditionEnvironmentReady = "EnvironmentReady"
+	// SandboxReasonEnvironmentBuilding means the environment is queued or building.
+	SandboxReasonEnvironmentBuilding = "Building"
+	// SandboxReasonEnvironmentBuilt means the environment image is in the registry.
+	SandboxReasonEnvironmentBuilt = "Built"
+	// SandboxReasonEnvironmentBuildFailed means the environment build failed.
+	SandboxReasonEnvironmentBuildFailed = "BuildFailed"
+)
+
 // MCPConnectionRef references one MCPConnection and its exposed tools.
 type MCPConnectionRef struct {
 	ResourceReference `json:",inline"`
@@ -95,9 +107,9 @@ type SandboxSpec struct {
 	// Inference defines the model policy inherited by referencing Agents.
 	Inference SandboxInference `json:"inference"`
 
-	// Packages lists nix packages (e.g. "python3", "nodejs_22", "ripgrep") to
-	// install into referencing Agent runtimes. Each entry is prefixed with
-	// nixpkgs# automatically.
+	// Packages lists nixpkgs attribute paths to install into referencing Agent
+	// runtimes, such as "python3", "nodejs_22" or "python3Packages.requests".
+	// +kubebuilder:validation:items:Pattern=`^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*$`
 	// +optional
 	Packages []string `json:"packages,omitempty"`
 
@@ -120,6 +132,17 @@ type SandboxSpec struct {
 	Skills []ResourceReference `json:"skills,omitempty"`
 }
 
+// SandboxEnvironment identifies the environment for the admitted packages.
+type SandboxEnvironment struct {
+	// Hash identifies the environment by builder image and admitted packages.
+	Hash string `json:"hash"`
+
+	// Image is the multi-arch environment image by index digest, set once
+	// the environment for Hash is built.
+	// +optional
+	Image string `json:"image,omitempty"`
+}
+
 // SandboxStatus defines the observed state of Sandbox.
 type SandboxStatus struct {
 	// ModelCount is the number of allowed inference models.
@@ -138,6 +161,11 @@ type SandboxStatus struct {
 
 	// MCPRefCount is the number of MCP connection references configured.
 	MCPRefCount int `json:"mcpRefCount"`
+
+	// Environment identifies the environment for the admitted packages. The
+	// EnvironmentReady condition reports its build.
+	// +optional
+	Environment SandboxEnvironment `json:"environment,omitzero"`
 
 	// conditions represent the current state of the Sandbox resource.
 	// Each condition has a unique type and reflects the status of a specific aspect of the resource.
@@ -162,6 +190,7 @@ type SandboxStatus struct {
 // +kubebuilder:printcolumn:name="Allowed Hosts",type=integer,JSONPath=`.status.allowedHostCount`,description="Number of allowed hosts"
 // +kubebuilder:printcolumn:name="MCPs",type=integer,JSONPath=`.status.mcpRefCount`,description="Number of MCP connection references"
 // +kubebuilder:printcolumn:name="Models",type=integer,JSONPath=`.status.modelCount`,description="Number of allowed inference models"
+// +kubebuilder:printcolumn:name="Environment",type=string,JSONPath=`.status.conditions[?(@.type=="EnvironmentReady")].reason`,description="Environment build state"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`,description="Age of the Sandbox"
 
 // Sandbox is the Schema for the sandboxes API.

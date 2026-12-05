@@ -5,7 +5,10 @@ import { headers } from "next/headers"
 import { redirect } from "next/navigation"
 import { Projects, ProjectPicker } from "@/components/blocks/coding/projects"
 import { CodingChat } from "@/components/blocks/coding/chat"
-import { ChatShell } from "@/components/blocks/chat/chat-shell"
+import { ChatFrame, ChatShell } from "@/components/blocks/chat/chat-shell"
+import { AdministrationState } from "@/components/administration"
+import { Button } from "@/components/ui/button"
+import Link from "next/link"
 import { listAllAgentsCachedQuery } from "@/data/agent.queries"
 import { getWorkspaceScope } from "@/data/workspaces"
 import { getAuth } from "@/lib/auth"
@@ -35,7 +38,11 @@ export default async function NewChatPage({
   ])
   const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
   if (scope.kind === "error")
-    return <RequestError title="Could not load this workspace" error={scope.error} />
+    return (
+      <ChatFrame>
+        <RequestError title="Could not load this workspace" error={scope.error} />
+      </ChatFrame>
+    )
   if (scope.kind !== "ready") return missingRoute()
 
   const [agentsResult, preference, authSession] = await Promise.all([
@@ -45,10 +52,12 @@ export default async function NewChatPage({
   ])
   if (agentsResult.error || preference.error) {
     return (
-      <RequestError
-        title="Could not prepare a new conversation"
-        error={agentsResult.error ?? preference.error}
-      />
+      <ChatFrame>
+        <RequestError
+          title="Could not prepare a new conversation"
+          error={agentsResult.error ?? preference.error}
+        />
+      </ChatFrame>
     )
   }
   const agents = agentsResult.agents.filter((agent) => agent.capabilities.use)
@@ -56,26 +65,44 @@ export default async function NewChatPage({
     agents.find((agent) => agent.name === query.agent) ??
     agents.find((agent) => agent.name === preference.data.last_agent_name) ??
     agents[0]
+  const workspacePath =
+    `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}` as const
   if (!selected) {
+    const author = scope.workspace.capabilities.agents.author
     return (
-      <main className="grid h-full flex-1 place-items-center px-6">
+      <ChatFrame>
         <RememberRoute />
-        <div className="max-w-sm text-center">
-          <h1 className="text-xl font-semibold">No agent is ready for chat</h1>
-          <p className="mt-2 text-sm text-muted-foreground">
-            Create an agent or ask a workspace administrator for access.
-          </p>
+        <div className="my-auto">
+          <AdministrationState
+            kind="empty"
+            title="No agent is ready for chat"
+            description={
+              author
+                ? "Create an agent to start chatting."
+                : "Ask a workspace administrator for access to an agent."
+            }
+            actions={
+              author ? (
+                <Button asChild>
+                  <Link href={`${workspacePath}/agents`}>Go to Agents</Link>
+                </Button>
+              ) : undefined
+            }
+          />
         </div>
-      </main>
+      </ChatFrame>
     )
   }
-  if (selected.status === "DEGRADED") return <AgentUnavailable agent={selected} />
+  if (selected.status === "DEGRADED")
+    return (
+      <ChatFrame>
+        <AgentUnavailable agent={selected} workspaceId={scope.workspace.id} />
+      </ChatFrame>
+    )
   const firstName =
     authSession?.user.name?.trim().split(/\s+/, 1)[0] ||
     authSession?.user.email.split("@")[0]?.trim() ||
     undefined
-  const workspacePath =
-    `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}` as const
 
   if (scope.workspace.type === "coding") {
     if (!query.project) {
@@ -131,7 +158,7 @@ export default async function NewChatPage({
     )
   }
   return (
-    <main className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden p-0">
+    <div className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <RememberRoute />
       <ChatShell
         agentName={selected.name}
@@ -143,6 +170,6 @@ export default async function NewChatPage({
         workspaceId={scope.workspace.id}
         workspacePath={workspacePath}
       />
-    </main>
+    </div>
   )
 }

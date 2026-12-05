@@ -1,18 +1,114 @@
 package gateway
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"strings"
 	"testing"
 
+	"github.com/go-chi/chi/v5"
+	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5"
+	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	"k8s.io/client-go/tools/cache"
+	"sigs.k8s.io/controller-runtime/pkg/client/fake"
+
+	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
+	listersv1alpha1 "github.com/accuknox/agentz/pkg/controller/listers/agentz/v1alpha1"
 )
 
 type ptyWebSocketCase struct {
 	name, origin, protocol string
 	status                 int
+}
+
+type proxyCredentialCase struct {
+	name       string
+	controller string
+	status     int
+	upstream   bool
+}
+
+// chatQueries records chat inputs persisted by the queue.
+type chatQueries struct {
+	gatewaydb.Querier
+	saved []gatewaydb.ChatInput
+}
+
+// v2Agent behaves like an OpenCode v2 server: a repeated message id returns
+// the first admission instead of adding a message. lose drops the next response
+// after the server has already admitted the message.
+type v2Agent struct {
+	gatewayapi.ClientWithResponsesInterface
+	messages  map[string]string
+	prompts   []gatewayapi.SessionPromptJSONRequestBody
+	synthetic []gatewayapi.SessionSyntheticJSONRequestBody
+	status    int
+	lose      bool
+}
+
+func (q *chatQueries) GatewayGetChatSession(context.Context, gatewaydb.GatewayGetChatSessionParams) (gatewaydb.ChatSession, error) {
+	return gatewaydb.ChatSession{}, pgx.ErrNoRows
+}
+
+func (q *chatQueries) GatewayUpdateChatInput(_ context.Context, arg gatewaydb.GatewayUpdateChatInputParams) (gatewaydb.ChatInput, error) {
+	row := gatewaydb.ChatInput{
+		ID:        arg.ID,
+		Content:   arg.Content,
+		Delivery:  arg.Delivery,
+		Revision:  arg.Revision + 1,
+		State:     arg.State,
+		Error:     arg.Error,
+		MessageID: arg.MessageID,
+		Resume:    arg.Resume,
+	}
+	q.saved = append(q.saved, row)
+	return row, nil
+}
+
+func (*chatQueries) GatewayNotifyChatInputs(context.Context, gatewaydb.GatewayNotifyChatInputsParams) error {
+	return nil
+}
+
+func (a *v2Agent) admit(id *string, text string) (*http.Response, error) {
+	if a.status != 0 {
+		return &http.Response{StatusCode: a.status}, nil
+	}
+	if _, ok := a.messages[*id]; !ok {
+		a.messages[*id] = text
+	}
+	if a.lose {
+		a.lose = false
+		return nil, errors.New("connection reset")
+	}
+	return &http.Response{StatusCode: http.StatusOK}, nil
+}
+
+func (a *v2Agent) SessionPromptWithResponse(_ context.Context, _ string, _ gatewayapi.OpencodeSessionID, body gatewayapi.SessionPromptJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionPromptResp, error) {
+	a.prompts = append(a.prompts, body)
+	response, err := a.admit(body.Id, body.Text)
+	if err != nil {
+		return nil, err
+	}
+	return &gatewayapi.SessionPromptResp{HTTPResponse: response}, nil
+}
+
+func (a *v2Agent) SessionSyntheticWithResponse(_ context.Context, _ string, _ gatewayapi.OpencodeSessionID, body gatewayapi.SessionSyntheticJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionSyntheticResp, error) {
+	a.synthetic = append(a.synthetic, body)
+	response, err := a.admit(body.Id, body.Text)
+	if err != nil {
+		return nil, err
+	}
+	return &gatewayapi.SessionSyntheticResp{HTTPResponse: response}, nil
 }
 
 // TestPTYWebSocketAuthentication keeps browser bearers out of upstream protocols.
@@ -40,7 +136,7 @@ func TestPTYWebSocketAuthentication(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			request := httptest.NewRequest(http.MethodGet, "/api/opencode/test/pty/pty_test/connect", nil)
+			request := httptest.NewRequest(http.MethodGet, "/api/opencode/test/api/pty/pty_test/connect", nil)
 			request.Header.Set("Upgrade", "websocket")
 			request.Header.Set("Origin", test.origin)
 			request.Header.Set("Sec-WebSocket-Protocol", test.protocol)
@@ -61,12 +157,115 @@ func TestPTYWebSocketAuthentication(t *testing.T) {
 	}
 }
 
-// TestAPIKeyPromptIdentity prevents key IDs from replacing their owner's identity.
-func TestAPIKeyPromptIdentity(t *testing.T) {
-	req := httptest.NewRequest(
-		http.MethodPost, "/session/ses_test/message",
-		strings.NewReader(`{"parts":[{"type":"text","text":"hello"}]}`),
+// TestProxyAuthenticatesAsAgent replaces the caller's credential with the
+// password of the Agent that owns the OpenCode Secret.
+func TestProxyAuthenticatesAsAgent(t *testing.T) {
+	cases := []proxyCredentialCase{
+		{
+			name:       "agent secret",
+			controller: "agent-uid",
+			status:     http.StatusOK,
+			upstream:   true,
+		},
+		{
+			name:       "foreign secret",
+			controller: "other-uid",
+			status:     http.StatusServiceUnavailable,
+		},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			var authorization, path string
+			upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				authorization, path = r.Header.Get("Authorization"), r.URL.Path
+				w.Header().Set("Content-Type", "application/json")
+				w.Write([]byte(`{"data":[],"cursor":{}}`))
+			}))
+			defer upstream.Close()
+			target, err := url.Parse(upstream.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			service := proxyTestService(t, target.Host, test.controller)
+			request := httptest.NewRequest(http.MethodGet, "/api/opencode/coder/api/session/ses_test/message", nil)
+			request.Header.Set("Authorization", "Bearer caller-token")
+			request = request.WithContext(context.WithValue(request.Context(), authContextKey{}, requestAuth{
+				actorType:       requestActorSystem,
+				workspaceID:     testWorkspaceID,
+				tenantNamespace: testWorkspaceNS,
+			}))
+			router := chi.NewRouter()
+			router.HandleFunc(opencodePrefix+"/{agentName}/*", service.handleOpenCodeProxy)
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+
+			if response.Code != test.status {
+				t.Fatalf("status = %d, want %d: %s", response.Code, test.status, response.Body)
+			}
+			if !test.upstream {
+				if path != "" {
+					t.Fatal("request reached the agent without its credential")
+				}
+				return
+			}
+			want := &http.Request{Header: http.Header{}}
+			want.SetBasicAuth("opencode", "agent-password")
+			if authorization != want.Header.Get("Authorization") {
+				t.Fatalf("upstream Authorization = %q", authorization)
+			}
+			if path != "/api/session/ses_test/message" {
+				t.Fatalf("upstream path = %q", path)
+			}
+		})
+	}
+}
+
+func proxyTestService(t *testing.T, target, controller string) *Service {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	agent := &agentzv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "coder",
+			Namespace: testWorkspaceNS,
+			UID:       "agent-uid",
+		},
+	}
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "coder" + agentzv1alpha1.OpenCodeSecretSuffix,
+			Namespace: testWorkspaceNS,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: "agentz.accuknox.com/v1alpha1",
+				Kind:       "Agent",
+				Name:       "coder",
+				UID:        types.UID(controller),
+				Controller: new(true),
+			}},
+		},
+		Data: map[string][]byte{agentzv1alpha1.OpenCodePasswordKey: []byte("agent-password")},
+	}
+	agents := cache.NewIndexer(
+		cache.MetaNamespaceKeyFunc,
+		cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc},
 	)
+	if err := agents.Add(agent); err != nil {
+		t.Fatal(err)
+	}
+	return &Service{
+		k8sClient: fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build(),
+		resolver:  &resolver{targetOverride: target, agents: listersv1alpha1.NewAgentLister(agents)},
+		queries:   &chatQueries{},
+	}
+}
+
+// TestPromptAttribution makes the authenticated owner the message actor and
+// keeps queue identity server-owned.
+func TestPromptAttribution(t *testing.T) {
+	forged := `{"text":"hello","metadata":{"agentz.dev/actor":"forged","agentz.dev/input-id":"forged","client":"tui"}}`
+	req := httptest.NewRequest(http.MethodPost, "/api/session/ses_test/prompt", strings.NewReader(forged))
 	auth := requestAuth{
 		actorType: requestActorAPIKey,
 		actorID:   "key_test",
@@ -82,19 +281,142 @@ func TestAPIKeyPromptIdentity(t *testing.T) {
 	if err := json.NewDecoder(req.Body).Decode(&body); err != nil {
 		t.Fatal(err)
 	}
-	part, err := body.Parts[0].AsOpencodeTextPartInput()
+	metadata := *body.Metadata
+	if _, forged := metadata[opencodeInputMetadataKey]; forged || metadata["client"] != "tui" {
+		t.Fatalf("metadata = %v", metadata)
+	}
+	want := gatewayapi.MessageActor{
+		Version: gatewayapi.MessageActorVersion1,
+		Type:    requestActorUser,
+		Id:      "user_test",
+		Name:    "Terminal user",
+	}
+	if actor := messageActor(t, metadata); actor != want {
+		t.Fatalf("prompt actor = %+v", actor)
+	}
+}
+
+// TestChatInputRecoveryKeepsMessageID resends a lost admission under the same
+// message id, so the agent holds one message attributed to its author.
+func TestChatInputRecoveryKeepsMessageID(t *testing.T) {
+	queries := &chatQueries{}
+	service := &Service{queries: queries}
+	agent := &v2Agent{messages: map[string]string{}, lose: true}
+	row := chatInputRow(t, gatewaydb.ChatInputOriginUser)
+
+	row, err := service.admitChatInput(t.Context(), agent, row, true)
+	if err == nil {
+		t.Fatal("a lost response was treated as confirmed admission")
+	}
+	if row.MessageID != "msg_test" || row.State != string(gatewayapi.ChatInputStateSending) {
+		t.Fatalf("lost admission changed the input: %+v", row)
+	}
+	row, err = service.admitChatInput(t.Context(), agent, row, true)
 	if err != nil {
 		t.Fatal(err)
 	}
-	raw, err := json.Marshal((*part.Metadata)[opencodeActorMetadataKey])
+
+	if row.State != string(gatewayapi.ChatInputStateDelivered) || len(agent.messages) != 1 {
+		t.Fatalf("state = %s, messages = %v", row.State, agent.messages)
+	}
+	for _, prompt := range agent.prompts {
+		metadata := *prompt.Metadata
+		if *prompt.Id != "msg_test" || metadata[opencodeInputMetadataKey] != row.ID.String() {
+			t.Fatalf("resend used id %s, metadata %v", *prompt.Id, metadata)
+		}
+		actor := messageActor(t, metadata)
+		if actor.Id != "author" || actor.Type != requestActorUser {
+			t.Fatalf("message actor = %+v", actor)
+		}
+	}
+}
+
+// TestStopParksLostInput admits a lost input without waking the agent.
+func TestStopParksLostInput(t *testing.T) {
+	service := &Service{queries: &chatQueries{}}
+	agent := &v2Agent{messages: map[string]string{}}
+	row, err := service.admitChatInput(t.Context(), agent, chatInputRow(t, gatewaydb.ChatInputOriginUser), false)
 	if err != nil {
 		t.Fatal(err)
 	}
-	var actor opencodeMessageActor
+	resume := agent.prompts[0].Resume
+	if resume == nil || *resume || row.State != string(gatewayapi.ChatInputStateDelivered) {
+		t.Fatalf("resume = %v, state = %s", resume, row.State)
+	}
+}
+
+// TestRejectedInputReleasesMessageID lets a retry use a new id only when the
+// agent refused the original one.
+func TestRejectedInputReleasesMessageID(t *testing.T) {
+	service := &Service{queries: &chatQueries{}}
+	agent := &v2Agent{messages: map[string]string{}, status: http.StatusBadRequest}
+	row, err := service.admitChatInput(t.Context(), agent, chatInputRow(t, gatewaydb.ChatInputOriginUser), true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if row.State != string(gatewayapi.ChatInputStateFailed) || row.MessageID != "" || row.Error == "" {
+		t.Fatalf("rejected input = %+v", row)
+	}
+}
+
+// TestWorkflowResultIsSynthetic delivers background results as AgentZ input.
+func TestWorkflowResultIsSynthetic(t *testing.T) {
+	service := &Service{queries: &chatQueries{}}
+	agent := &v2Agent{messages: map[string]string{}}
+	row, err := service.admitChatInput(
+		t.Context(),
+		agent,
+		chatInputRow(t, gatewaydb.ChatInputOriginWorkflowResult),
+		true,
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(agent.prompts) != 0 || len(agent.synthetic) != 1 || row.State != string(gatewayapi.ChatInputStateDelivered) {
+		t.Fatalf("prompts = %d, synthetic = %d, state = %s", len(agent.prompts), len(agent.synthetic), row.State)
+	}
+	result := agent.synthetic[0]
+	if !strings.HasSuffix(result.Text, "Report ready") || *result.Delivery != "queue" {
+		t.Fatalf("synthetic = %q via %v", result.Text, *result.Delivery)
+	}
+	actor := messageActor(t, *result.Metadata)
+	if actor.Type != requestActorSystem || actor.Id != "workflow_result" {
+		t.Fatalf("result actor = %+v", actor)
+	}
+}
+
+func chatInputRow(t *testing.T, origin gatewaydb.ChatInputOrigin) gatewaydb.ChatInput {
+	t.Helper()
+	content, err := json.Marshal(gatewayapi.ChatInputContent{
+		Text:        "Report ready",
+		Attachments: []gatewayapi.ChatAttachment{},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return gatewaydb.ChatInput{
+		ID:         uuid.New(),
+		AgentName:  "coder",
+		SessionID:  "ses_test",
+		AuthorID:   "author",
+		AuthorName: "Author",
+		Content:    content,
+		Delivery:   "queue",
+		State:      string(gatewayapi.ChatInputStateSending),
+		MessageID:  "msg_test",
+		Origin:     origin,
+	}
+}
+
+func messageActor(t *testing.T, metadata map[string]any) gatewayapi.MessageActor {
+	t.Helper()
+	raw, err := json.Marshal(metadata[opencodeActorMetadataKey])
+	if err != nil {
+		t.Fatal(err)
+	}
+	var actor gatewayapi.MessageActor
 	if err := json.Unmarshal(raw, &actor); err != nil {
 		t.Fatal(err)
 	}
-	if actor.ID != auth.userID || actor.Name != auth.userName || actor.Type != requestActorUser {
-		t.Fatalf("prompt actor = %+v", actor)
-	}
+	return actor
 }

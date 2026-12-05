@@ -53,9 +53,8 @@ async function OrganizationContent({ children, params }: LayoutProps<"/orgs/[org
   }
 
   const preferences = await getCurrentUserPreferences()
-  if (result.kind === "forbidden" || result.kind === "disabled") {
+  if (result.kind === "disabled") {
     const { organizationSession } = result
-    const disabled = result.kind === "disabled"
     return (
       <>
         <ThemeSync theme={preferences.theme} />
@@ -77,13 +76,9 @@ async function OrganizationContent({ children, params }: LayoutProps<"/orgs/[org
             <AdministrationPageHeader title="Organization" />
             <div className="px-4 md:px-6">
               <AdministrationState
-                description={
-                  disabled
-                    ? "Your organization membership is disabled."
-                    : "Your organization access was revoked."
-                }
+                description="Your organization membership is disabled."
                 kind="forbidden"
-                title={disabled ? "Organization membership disabled" : "Access revoked"}
+                title="Organization membership disabled"
               />
             </div>
           </div>

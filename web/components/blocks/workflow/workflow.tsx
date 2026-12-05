@@ -2,661 +2,415 @@
 
 import * as React from "react"
 import dagre from "@dagrejs/dagre"
-import type { GraphLabel as DagreGraphLabel, NodeLabel as DagreNodeLabel } from "@dagrejs/dagre"
+import { HammerIcon, ScrollTextIcon, XIcon, type LucideIcon } from "lucide-react"
 import {
-  CheckCircle2Icon,
-  CircleAlertIcon,
-  CircleDashedIcon,
-  CornerDownLeftIcon,
-  HammerIcon,
-  ScrollTextIcon,
-  XCircleIcon,
-  XIcon,
-} from "lucide-react"
-import {
+  BaseEdge,
+  EdgeLabelRenderer,
   Handle,
   Panel,
   Position,
-  type EdgeTypes,
-  type NodeTypes,
-  useNodesInitialized,
-  useNodesState,
   useReactFlow,
+  useViewportStore,
   type Edge as FlowEdge,
+  type EdgeProps,
+  type XYPosition,
+  type EdgeTypes,
   type Node as FlowNode,
   type NodeProps as FlowNodeProps,
+  type NodeTypes,
 } from "@xyflow/react"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
-import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Canvas } from "@/components/ai-elements/canvas"
 import { Controls } from "@/components/ai-elements/controls"
-import { GraphEdge } from "@/components/ai-elements/edge"
-import { Card, CardContent } from "@/components/ui/card"
 import { cn } from "@/lib/utils"
-import { Spinner } from "@/components/ui/spinner"
-import { RunElapsed } from "@/components/blocks/workflow/run-elapsed"
-import { dayjs, formatDurationSeconds } from "@/lib/format"
 import type {
   Workflow as WorkflowDefinition,
+  WorkflowEdge,
   WorkflowNode,
-  WorkflowRunDetail,
-  WorkflowRunNodePhase,
-  WorkflowRunNodeStatus,
-  WorkflowRunStatus,
 } from "@/lib/gateway/client"
+import { card, edgeCounts, edgeStyle, RoleIcon, roles, stepRole, type Role } from "./graph"
 
-type WorkflowProps = {
-  run?: WorkflowRunDetail
-  workflow: WorkflowDefinition
-}
-
-type WorkflowNodeData = {
-  handles: {
-    source: boolean
-    target: boolean
-  }
+type Direction = "LR" | "TB"
+type StepData = {
   node: WorkflowNode
-  status?: WorkflowRunNodeStatus
+  role: Role
+  incoming: boolean
+  outgoing: boolean
+  direction: Direction
 }
+type StepNode = FlowNode<StepData, "step">
+type RouteData = { route: XYPosition[]; vertical: boolean; labelAt?: XYPosition }
+type RouteEdge = FlowEdge<RouteData, "route">
+type Layout = { nodes: StepNode[]; edges: RouteEdge[]; width: number; height: number }
 
-type WorkflowCanvasNode = FlowNode<WorkflowNodeData, "workflow">
+// Every node has the same box, so dagre lays the graph out before the first paint.
+const nodeWidth = 232
+const nodeHeight = 64
+const padding = 32
+// Step names are unreadable below this zoom, so a large graph opens at its entry instead.
+const readableZoom = 0.7
+const labelWidth = 160
 
-type WorkflowCanvasEdge = FlowEdge<
-  {
-    branchLabel: string
-    conditionSummary: string
-  },
-  "animated" | "static"
->
+const nodeTypes = { step: StepCard } satisfies NodeTypes
+const edgeTypes = { route: Route } satisfies EdgeTypes
 
-type DagrePositionedNode = DagreNodeLabel & { x: number; y: number }
-
-const fallbackNodeWidth = 304
-const fallbackNodeHeight = 112
-const nodeMarginX = 28
-const nodeMarginY = 28
-const rankSep = 136
-const nodeSep = 88
-const fitViewPadding = 0.05
-
-const workflowEdgeTypes = {
-  animated: GraphEdge,
-  static: GraphEdge,
-} satisfies EdgeTypes
-
-const workflowNodeTypes = {
-  workflow: WorkflowCanvasNodeCard,
-} satisfies NodeTypes
-
-export default function Workflow({ run, workflow }: WorkflowProps) {
-  const nodeStatuses = React.useMemo(() => {
-    return new Map(run?.node_statuses.map((status) => [status.name, status]) ?? [])
-  }, [run?.node_statuses])
-  const edges = React.useMemo(() => toCanvasEdges(workflow, nodeStatuses), [nodeStatuses, workflow])
-  const initialNodes = React.useMemo(
-    () => toCanvasNodes(workflow, nodeStatuses),
-    [nodeStatuses, workflow]
+export default function Workflow({ workflow }: { workflow: WorkflowDefinition }) {
+  const layouts = React.useMemo(
+    () => ({ LR: layoutWorkflow(workflow, "LR"), TB: layoutWorkflow(workflow, "TB") }),
+    [workflow]
   )
-  const [nodes, setNodes, onNodesChange] = useNodesState(initialNodes)
-  const [selectedNodeId, setSelectedNodeId] = React.useState<string | null>(null)
-
-  React.useEffect(() => {
-    setNodes((currentNodes) =>
-      currentNodes.map((node) => ({
-        ...node,
-        data: {
-          ...node.data,
-          status: nodeStatuses.get(node.id),
-        },
-      }))
-    )
-  }, [nodeStatuses, setNodes])
-
-  const selectedNode = React.useMemo(() => {
-    return nodes.find((node) => node.id === selectedNodeId) ?? null
-  }, [nodes, selectedNodeId])
-  const selectedWorkflowNode = selectedNode?.data.node ?? null
-  const selectedStatus = selectedNode?.data.status
+  const [direction, setDirection] = React.useState<Direction>()
+  const layout = layouts[direction ?? "LR"]
+  const moved = React.useRef(false)
+  const [selected, setSelected] = React.useState<string>()
+  const nodes = React.useMemo(
+    () => layout.nodes.map((node) => (node.id === selected ? { ...node, selected: true } : node)),
+    [layout, selected]
+  )
+  const step = layout.nodes.find((node) => node.id === selected)?.data
 
   return (
     <div className="relative flex min-h-0 flex-1 overflow-hidden border-t bg-sidebar">
-      <div className="pointer-events-none absolute inset-0">
-        <div className="absolute inset-0 bg-[radial-gradient(circle,var(--color-sidebar-border)_1px,transparent_1px)] bg-size-[14px_14px] opacity-35" />
-        <div className="absolute inset-x-0 top-0 h-32 bg-linear-to-b from-background/22 to-transparent" />
-      </div>
+      <div className="pointer-events-none absolute inset-0 bg-[radial-gradient(circle,var(--color-sidebar-border)_1px,transparent_1px)] bg-size-[14px_14px] opacity-35" />
       <Canvas
-        className="bg-transparent"
-        edges={edges}
-        edgeTypes={workflowEdgeTypes}
-        fitViewOptions={{ padding: fitViewPadding }}
-        maxZoom={2}
+        aria-label="Workflow graph"
+        className={cn(
+          "bg-transparent transition-opacity duration-200",
+          direction ? "opacity-100" : "opacity-0"
+        )}
+        edges={layout.edges}
+        edgeTypes={edgeTypes}
+        fitView={false}
+        maxZoom={1.5}
         minZoom={0.2}
         nodes={nodes}
-        nodesDraggable
-        nodeTypes={workflowNodeTypes}
-        onPaneClick={() => {
-          setSelectedNodeId(null)
+        nodesConnectable={false}
+        nodesDraggable={false}
+        nodeTypes={nodeTypes}
+        onMoveStart={(event) => {
+          if (event) moved.current = true
         }}
-        onNodeClick={(_, node) => {
-          setSelectedNodeId(node.id)
-        }}
-        onNodesChange={onNodesChange}
-        zoomOnPinch
-        zoomOnScroll
+        onNodeClick={(_, node) => setSelected(node.id)}
+        onPaneClick={() => setSelected(undefined)}
       >
-        <WorkflowAutoLayout setNodes={setNodes} workflow={workflow} />
+        <InitialViewport
+          layouts={layouts}
+          direction={direction}
+          moved={moved}
+          onDirection={setDirection}
+        />
         <Controls position="bottom-left" showInteractive={false} />
-        <Panel
-          position="top-left"
-          className="m-4 w-[calc(100vw-2rem)] max-w-sm overflow-hidden rounded-md border border-border/70 bg-card/88 p-0 shadow-lg shadow-black/5 backdrop-blur-md supports-backdrop-filter:bg-card/72 sm:w-sm"
-        >
-          <Collapsible defaultOpen={false} className="group/workflow-summary">
-            <CollapsibleTrigger asChild>
-              <button
-                type="button"
-                className="flex w-full items-center gap-2 px-3 py-2.5 text-left outline-hidden transition-colors hover:bg-muted/35 focus-visible:ring-2 focus-visible:ring-ring/60"
-                aria-label="Toggle workflow summary"
-              >
-                {run ? <WorkflowRunStatusIcon status={run.status} /> : null}
-                <div className="min-w-0 flex-1">
-                  <h2 className="truncate text-sm font-medium">{workflow.title}</h2>
-                </div>
-                <CornerDownLeftIcon className="size-4 shrink-0 text-muted-foreground" />
-              </button>
-            </CollapsibleTrigger>
-            {run ? (
-              <dl className="flex flex-wrap gap-x-6 gap-y-2 px-3 py-2 text-xs">
-                <div className="flex gap-1.5">
-                  <dt className="text-muted-foreground">Elapsed</dt>
-                  <dd>
-                    <RunElapsed key={run.name} {...run} />
-                  </dd>
-                </div>
-                <div className="flex gap-1.5">
-                  <dt className="text-muted-foreground">Max time</dt>
-                  <dd className="tabular-nums">{formatDurationSeconds(run.timeout_seconds)}</dd>
-                </div>
-              </dl>
-            ) : null}
-            <CollapsibleContent className="border-t px-3 py-2">
-              <div className="flex flex-col gap-2">
-                <p className="text-sm text-muted-foreground">{workflow.summary}</p>
-                <p className="text-xs tracking-wide text-muted-foreground">
-                  Inputs: {workflowInputSummary(workflow)}
-                </p>
-              </div>
-            </CollapsibleContent>
-          </Collapsible>
-        </Panel>
-        {selectedWorkflowNode ? (
-          <Panel
-            position="top-right"
-            className="m-4 max-h-[calc(100%-2rem)] w-[min(24rem,calc(100vw-2rem))] animate-in overflow-x-hidden overflow-y-auto rounded-lg border border-border/70 bg-card/90 p-4 shadow-xl shadow-black/10 backdrop-blur-md duration-200 fade-in slide-in-from-right-2 supports-backdrop-filter:bg-card/76"
-          >
-            <div className="flex flex-col gap-4">
-              <div className="flex items-start justify-between gap-3">
-                <div className="flex min-w-0 flex-col gap-1">
-                  <h3 className="text-sm font-medium">{selectedWorkflowNode.name}</h3>
-                  <p className="text-sm text-muted-foreground">{selectedWorkflowNode.goal}</p>
-                </div>
-                <Button
-                  aria-label="Close workflow node details"
-                  type="button"
-                  variant="ghost"
-                  size="sm"
-                  onClick={() => {
-                    setSelectedNodeId(null)
-                  }}
-                >
-                  <XIcon />
-                </Button>
-              </div>
-              <NodeExecutionSummary status={selectedStatus} />
-              <Section title="Instructions" value={selectedWorkflowNode.instructions} />
-              <Section title="Done criteria" value={selectedWorkflowNode.done_criteria} />
-              <PreferenceList
-                emptyLabel="No preferred skills"
-                icon={<ScrollTextIcon className="size-3.5" />}
-                items={selectedWorkflowNode.preferred_skills}
-                title="Preferred skills"
-              />
-              <PreferenceList
-                emptyLabel="No preferred tools"
-                icon={<HammerIcon className="size-3.5" />}
-                items={selectedWorkflowNode.preferred_tools}
-                title="Preferred tools"
-              />
-            </div>
-          </Panel>
+        {step ? (
+          <StepPanel
+            step={step}
+            branches={workflow.edges.filter((edge) => edge.source === step.node.name)}
+            onClose={() => setSelected(undefined)}
+          />
         ) : null}
       </Canvas>
     </div>
   )
 }
 
-function workflowInputSummary(workflow: WorkflowDefinition) {
-  if (workflow.arbitrary_json) {
-    return "arbitrary JSON"
-  }
-
-  return workflow.inputs ? Object.keys(workflow.inputs).length : 0
-}
-
-function WorkflowAutoLayout({
-  setNodes,
-  workflow,
+/**
+ * Lays the graph top to bottom or left to right, whichever fits the canvas at
+ * the larger zoom, then fits it. A graph too large to read whole opens on its
+ * entry at readable zoom. Until someone moves the view, it refits whenever the
+ * canvas resizes, as it does while the page header streams in.
+ */
+function InitialViewport({
+  layouts,
+  direction,
+  moved,
+  onDirection,
 }: {
-  setNodes: ReturnType<typeof useNodesState<WorkflowCanvasNode>>[1]
-  workflow: WorkflowDefinition
+  layouts: Record<Direction, Layout>
+  direction?: Direction
+  moved: React.RefObject<boolean>
+  onDirection: (direction: Direction) => void
 }) {
-  const nodesInitialized = useNodesInitialized()
-  const reactFlow = useReactFlow<WorkflowCanvasNode, WorkflowCanvasEdge>()
-  const lastMeasuredLayoutSignatureRef = React.useRef<string | null>(null)
-  const fitViewport = React.useEffectEvent(async () => {
-    await reactFlow.fitView({
-      duration: 200,
-      maxZoom: 0.9,
-      padding: fitViewPadding,
-    })
-  })
+  const width = useViewportStore((state) => state.width)
+  const height = useViewportStore((state) => state.height)
+  const { setViewport } = useReactFlow()
 
   React.useEffect(() => {
-    lastMeasuredLayoutSignatureRef.current = null
-  }, [workflow])
-
-  React.useEffect(() => {
-    if (!nodesInitialized) {
-      return
+    if (moved.current || !width || !height) return
+    const fit = (layout: Layout) =>
+      Math.min((width - 2 * padding) / layout.width, (height - 2 * padding) / layout.height, 1)
+    const chosen = direction ?? (fit(layouts.TB) > fit(layouts.LR) ? "TB" : "LR")
+    const layout = layouts[chosen]
+    const zoom = Math.max(fit(layout), readableZoom)
+    const entry = layout.nodes.find((node) => node.data.role === "start")?.position ?? {
+      x: 0,
+      y: 0,
     }
-
-    const measuredNodes = reactFlow.getNodes()
-    const measuredLayoutSignature = getMeasuredLayoutSignature(measuredNodes)
-    if (measuredLayoutSignature === null) {
-      return
-    }
-    if (lastMeasuredLayoutSignatureRef.current === measuredLayoutSignature) {
-      return
-    }
-
-    const layoutedNodes = applyWorkflowLayout(workflow, measuredNodes)
-    lastMeasuredLayoutSignatureRef.current = measuredLayoutSignature
-    setNodes(layoutedNodes)
-    requestAnimationFrame(() => {
-      void fitViewport()
+    // Centers the graph along an axis it fits. Otherwise it centers the entry, kept within the graph.
+    const place = (canvas: number, size: number, center: number) =>
+      size * zoom <= canvas - 2 * padding
+        ? (canvas - size * zoom) / 2
+        : Math.min(padding, Math.max(canvas - padding - size * zoom, canvas / 2 - center * zoom))
+    void setViewport({
+      x: place(width, layout.width, entry.x + nodeWidth / 2),
+      y: place(height, layout.height, entry.y + nodeHeight / 2),
+      zoom,
     })
-  }, [nodesInitialized, reactFlow, setNodes, workflow])
+    onDirection(chosen)
+  }, [direction, height, layouts, moved, onDirection, setViewport, width])
 
   return null
 }
 
-function WorkflowCanvasNodeCard({ data, selected }: FlowNodeProps<WorkflowCanvasNode>) {
-  const skillCount = data.node.preferred_skills?.length ?? 0
-  const toolCount = data.node.preferred_tools?.length ?? 0
-  const phase = data.status?.phase
-  const phaseClassName = phase ? nodePhaseClassNames[phase] : nodeBaseClassName
-  const selectedClassName = `${phaseClassName} border-primary/65 border-2 shadow-none`
-
+/** Route draws an edge along the path dagre laid out, so long edges pass between nodes. */
+function Route({
+  id,
+  data,
+  label,
+  style,
+  sourceX,
+  sourceY,
+  targetX,
+  targetY,
+}: EdgeProps<RouteEdge>) {
+  if (!data) return null
+  let from = { x: sourceX, y: sourceY }
+  let path = `M${from.x},${from.y}`
+  for (const to of [...data.route.slice(1, -1), { x: targetX, y: targetY }]) {
+    const [c1, c2] = data.vertical
+      ? [`${from.x},${(from.y + to.y) / 2}`, `${to.x},${(from.y + to.y) / 2}`]
+      : [`${(from.x + to.x) / 2},${from.y}`, `${(from.x + to.x) / 2},${to.y}`]
+    path += ` C${c1} ${c2} ${to.x},${to.y}`
+    from = to
+  }
   return (
-    <Card
-      className={cn(
-        "node-container relative size-full h-auto w-sm gap-0 rounded-md p-0",
-        selected ? selectedClassName : phaseClassName
-      )}
-    >
-      {data.handles.target ? <Handle position={Position.Left} type="target" /> : null}
-      {data.handles.source ? <Handle position={Position.Right} type="source" /> : null}
-      <CardContent className="flex flex-col gap-2.5 px-4 py-3.5">
-        <div className="flex min-w-0 items-center justify-between gap-3">
-          <p className="truncate text-sm font-semibold tracking-normal">{data.node.name}</p>
-          {data.status ? <NodeStatusBadge status={data.status} /> : null}
-        </div>
-        <div className="flex items-center gap-4 text-sm font-medium text-muted-foreground">
-          <span
-            className="inline-flex items-center gap-1.5"
-            aria-label={`Preferred skills: ${skillCount}`}
+    <>
+      <BaseEdge id={id} path={path} style={style} />
+      {label && data.labelAt ? (
+        <EdgeLabelRenderer>
+          <div
+            className="pointer-events-none absolute rounded-md bg-background px-2 py-0.5 text-xs shadow-xs ring-1 ring-border dark:bg-card"
+            style={{
+              transform: `translate(-50%, -50%) translate(${data.labelAt.x}px, ${data.labelAt.y}px)`,
+            }}
           >
-            <ScrollTextIcon className="size-4 text-chart-1" />
-            <span className="font-mono text-foreground/90">x{skillCount}</span>
-          </span>
-          <span
-            className="inline-flex items-center gap-1.5"
-            aria-label={`Preferred tools: ${toolCount}`}
-          >
-            <HammerIcon className="size-4 text-chart-2" />
-            <span className="font-mono text-foreground/90">x{toolCount}</span>
-          </span>
-        </div>
-      </CardContent>
-    </Card>
+            {label}
+          </div>
+        </EdgeLabelRenderer>
+      ) : null}
+    </>
   )
 }
 
-const nodeBaseClassName =
-  "bg-secondary hover:border-primary/35 border-border/80 w-[19rem] rounded-xl shadow-none transition-[background-color,border-color,box-shadow,transform,opacity] duration-200 ease-out hover:-translate-y-0.5"
-
-const nodePhaseClassNames = {
-  Disabled:
-    "bg-secondary/45 border-border/55 text-muted-foreground w-[19rem] rounded-xl opacity-90 shadow-none transition-[background-color,border-color,box-shadow,transform,opacity] duration-200 ease-out",
-  Running: nodeBaseClassName,
-  Unacked: nodeBaseClassName,
-  Succeeded: nodeBaseClassName,
-  Failed: nodeBaseClassName,
-} satisfies Record<WorkflowRunNodePhase, string>
-
-const nodeStatusMeta = {
-  Disabled: {
-    icon: CircleDashedIcon,
-    label: "Unused",
-    variant: "pending",
-  },
-  Running: {
-    icon: Spinner,
-    label: "Running",
-    variant: "running",
-  },
-  Unacked: {
-    icon: CircleAlertIcon,
-    label: "Unacked",
-    variant: "warning",
-  },
-  Succeeded: {
-    icon: CheckCircle2Icon,
-    label: "Succeeded",
-    variant: "success",
-  },
-  Failed: {
-    icon: XCircleIcon,
-    label: "Failed",
-    variant: "destructive",
-  },
-} satisfies Record<
-  WorkflowRunNodePhase,
-  {
-    icon: React.ComponentType<React.ComponentProps<"svg">>
-    label: string
-    variant: React.ComponentProps<typeof Badge>["variant"]
-  }
->
-
-const runStatusMeta = {
-  Pending: {
-    className: "text-muted-foreground",
-    icon: CircleDashedIcon,
-    label: "Pending",
-    variant: "pending",
-  },
-  Running: {
-    className: "text-primary",
-    icon: Spinner,
-    label: "Running",
-    variant: "running",
-  },
-  Succeeded: {
-    className: "text-primary",
-    icon: CheckCircle2Icon,
-    label: "Succeeded",
-    variant: "success",
-  },
-  Failed: {
-    className: "text-destructive",
-    icon: XCircleIcon,
-    label: "Failed",
-    variant: "destructive",
-  },
-  Unacked: {
-    className: "text-warning",
-    icon: CircleAlertIcon,
-    label: "Unacked",
-    variant: "warning",
-  },
-} satisfies Record<
-  WorkflowRunStatus,
-  {
-    className: string
-    icon: React.ComponentType<React.ComponentProps<"svg">>
-    label: string
-    variant: React.ComponentProps<typeof Badge>["variant"]
-  }
->
-
-function WorkflowRunStatusIcon({ status }: { status: WorkflowRunStatus }) {
-  const meta = runStatusMeta[status]
-  const Icon = meta.icon
+function StepCard({ data, selected }: FlowNodeProps<StepNode>) {
+  const skills = data.node.preferred_skills?.length ?? 0
+  const tools = data.node.preferred_tools?.length ?? 0
 
   return (
-    <span
-      aria-label={`Workflow status: ${meta.label}`}
-      className="inline-flex size-4 shrink-0 items-center justify-center"
-      role="img"
-      title={`Workflow status: ${meta.label}`}
+    <div
+      className={cn("flex items-center gap-3 px-3", card(selected))}
+      style={{ width: nodeWidth, height: nodeHeight }}
     >
-      <Icon className={meta.className} />
-    </span>
-  )
-}
-
-function NodeStatusBadge({ status }: { status: WorkflowRunNodeStatus }) {
-  const meta = nodeStatusMeta[status.phase]
-  const icon = <meta.icon data-icon="inline-start" />
-
-  return (
-    <Badge variant={meta.variant} className="h-7 gap-1.5 px-3 text-sm [&>svg]:size-4!">
-      {icon}
-      {meta.label}
-    </Badge>
-  )
-}
-
-function NodeExecutionSummary({ status }: { status?: WorkflowRunNodeStatus }) {
-  if (!status) {
-    return null
-  }
-
-  return (
-    <div className="-mx-4 flex flex-col gap-2 border-b border-border/70 px-4 pb-4">
-      <div className="mb-2 flex items-center justify-end">
-        <NodeStatusBadge status={status} />
-      </div>
-      {status.message ? <p className="text-sm">{status.message}</p> : null}
-      <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-muted-foreground">
-        {status.started_at ? <span>Started {dayjs(status.started_at).format("lll")}</span> : null}
-        {status.completed_at ? (
-          <span>Completed {dayjs(status.completed_at).format("lll")}</span>
-        ) : null}
-      </div>
+      {data.incoming ? (
+        <Handle
+          position={data.direction === "TB" ? Position.Top : Position.Left}
+          type="target"
+          className="opacity-0"
+        />
+      ) : null}
+      {data.outgoing ? (
+        <Handle
+          position={data.direction === "TB" ? Position.Bottom : Position.Right}
+          type="source"
+          className="opacity-0"
+        />
+      ) : null}
+      <RoleIcon role={data.role} />
+      <span className="flex min-w-0 flex-1 flex-col">
+        <span className="flex items-center gap-2">
+          <span className="truncate text-[15px] font-medium">{data.node.name}</span>
+          <span className="ml-auto flex shrink-0 items-center gap-1.5 text-[11px] text-muted-foreground tabular-nums">
+            {skills ? (
+              <span className="flex items-center gap-0.5" aria-label={`${skills} preferred skills`}>
+                <ScrollTextIcon aria-hidden className="size-3" />
+                {skills}
+              </span>
+            ) : null}
+            {tools ? (
+              <span className="flex items-center gap-0.5" aria-label={`${tools} preferred tools`}>
+                <HammerIcon aria-hidden className="size-3" />
+                {tools}
+              </span>
+            ) : null}
+          </span>
+        </span>
+        <span className="truncate text-[13px] text-muted-foreground">{data.node.goal}</span>
+      </span>
     </div>
   )
 }
 
-function Section({
-  title,
-  value,
-  clamp = false,
+function StepPanel({
+  step,
+  branches,
+  onClose,
 }: {
-  title: string
-  value: string
-  clamp?: boolean
+  step: StepData
+  branches: WorkflowEdge[]
+  onClose: () => void
 }) {
+  const role = roles[step.role]
+  const { node } = step
+
+  return (
+    <Panel
+      position="top-right"
+      className="m-4 max-h-[calc(100%-2rem)] w-[min(24rem,calc(100vw-2rem))] animate-in overflow-x-hidden overflow-y-auto rounded-lg border border-border/70 bg-card/90 p-4 shadow-xl shadow-black/10 backdrop-blur-md duration-200 fade-in slide-in-from-right-2 supports-backdrop-filter:bg-card/76"
+    >
+      <div className="flex flex-col gap-4">
+        <div className="flex items-start gap-3">
+          <span
+            className={cn("flex size-8 shrink-0 items-center justify-center rounded-md", role.tone)}
+          >
+            <role.icon aria-hidden className="size-4" />
+          </span>
+          <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+            <h3 className="truncate text-sm font-medium">{node.name}</h3>
+            <p className="text-xs text-muted-foreground">{role.label}</p>
+          </div>
+          <Button
+            aria-label="Close step details"
+            type="button"
+            variant="ghost"
+            size="icon-sm"
+            onClick={onClose}
+          >
+            <XIcon />
+          </Button>
+        </div>
+        <Section title="Goal">{node.goal}</Section>
+        <Section title="Instructions">{node.instructions}</Section>
+        <Section title="Done criteria">{node.done_criteria}</Section>
+        {branches.length > 1 ? (
+          <Section title="Branches">
+            <ul className="flex flex-col gap-2">
+              {branches.map((edge) => (
+                <li key={edge.target} className="flex flex-col gap-0.5">
+                  <span className="font-medium">
+                    {edge.branch_label || edge.target}
+                    <span className="font-normal text-muted-foreground"> → {edge.target}</span>
+                  </span>
+                  {edge.condition_summary ? (
+                    <span className="text-muted-foreground">{edge.condition_summary}</span>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+          </Section>
+        ) : null}
+        <Preferences icon={ScrollTextIcon} items={node.preferred_skills} title="Preferred skills" />
+        <Preferences icon={HammerIcon} items={node.preferred_tools} title="Preferred tools" />
+      </div>
+    </Panel>
+  )
+}
+
+function Section({ title, children }: { title: string; children: React.ReactNode }) {
   return (
     <div className="flex flex-col gap-1">
-      <p className="text-xs font-medium tracking-wide text-muted-foreground">{title}</p>
-      <p className={clamp ? "line-clamp-3 text-sm" : "text-sm"}>{value}</p>
+      <p className="text-xs font-medium text-muted-foreground">{title}</p>
+      <div className="text-sm">{children}</div>
     </div>
   )
 }
 
-function PreferenceList({
+function Preferences({
+  icon: Icon,
   items,
-  emptyLabel,
-  icon,
   title,
 }: {
-  items?: Array<string>
-  emptyLabel: string
-  icon: React.ReactNode
+  icon: LucideIcon
+  items?: string[]
   title: string
 }) {
-  const totalItems = items?.length ?? 0
-
+  if (!items?.length) return null
   return (
-    <div className="flex flex-col gap-2">
-      <p className="text-xs font-medium tracking-wide text-muted-foreground">{title}</p>
-      <div className="flex flex-wrap gap-2">
-        {totalItems > 0 ? (
-          <>
-            <span className="inline-flex h-5 items-center text-muted-foreground" aria-hidden="true">
-              {icon}
-            </span>
-            {(items ?? []).map((item) => (
-              <Badge key={item} variant="secondary">
-                {item}
-              </Badge>
-            ))}
-          </>
-        ) : (
-          <span className="text-sm text-muted-foreground">{emptyLabel}</span>
-        )}
+    <Section title={title}>
+      <div className="flex flex-wrap gap-1.5">
+        {items.map((item) => (
+          <Badge key={item} variant="secondary">
+            <Icon aria-hidden />
+            {item}
+          </Badge>
+        ))}
       </div>
-    </div>
+    </Section>
   )
 }
 
-function toCanvasNodes(
-  workflow: WorkflowDefinition,
-  nodeStatuses: Map<string, WorkflowRunNodeStatus>
-): WorkflowCanvasNode[] {
-  return applyWorkflowLayout(
-    workflow,
-    workflow.nodes.map((node) => ({
-      data: {
-        handles: {
-          source: false,
-          target: false,
-        },
-        node,
-        status: nodeStatuses.get(node.name),
-      },
-      id: node.name,
-      position: {
-        x: 0,
-        y: 0,
-      },
-      type: "workflow",
-    }))
+function layoutWorkflow(workflow: WorkflowDefinition, direction: Direction): Layout {
+  const counts = edgeCounts(workflow.edges)
+  const graph = new dagre.graphlib.Graph()
+  graph.setGraph(
+    direction === "LR"
+      ? { rankdir: direction, nodesep: 24, ranksep: 64 }
+      : { rankdir: direction, nodesep: 28, ranksep: 40 }
   )
-}
-
-function toCanvasEdges(
-  workflow: WorkflowDefinition,
-  nodeStatuses: Map<string, WorkflowRunNodeStatus>
-): WorkflowCanvasEdge[] {
-  return workflow.edges.map((edge, index) => {
-    const sourcePhase = nodeStatuses.get(edge.source)?.phase
-    const targetPhase = nodeStatuses.get(edge.target)?.phase
-    const type = sourcePhase === "Disabled" || targetPhase === "Disabled" ? "static" : "animated"
-
-    return {
-      data: {
-        branchLabel: edge.branch_label,
-        conditionSummary: edge.condition_summary,
-      },
-      id: `${edge.source}->${edge.target}:${index}`,
-      label: edge.branch_label,
-      source: edge.source,
-      target: edge.target,
-      type,
-    } satisfies WorkflowCanvasEdge
-  })
-}
-
-function applyWorkflowLayout(
-  workflow: WorkflowDefinition,
-  nodes: WorkflowCanvasNode[]
-): WorkflowCanvasNode[] {
-  const graph = new dagre.graphlib.Graph<DagreGraphLabel, DagrePositionedNode>()
-  const outgoingCounts = new Map<string, number>()
-  const incomingTargets = new Set<string>()
-  const nodeById = new Map(nodes.map((node) => [node.id, node]))
-
-  graph.setDefaultEdgeLabel(() => ({}))
-  graph.setGraph({
-    align: "UL",
-    nodesep: nodeSep,
-    rankdir: "LR",
-    ranksep: rankSep,
-  })
-
   for (const node of workflow.nodes) {
-    const existingNode = nodeById.get(node.name)
-    const dimensions = getNodeDimensions(existingNode)
-    outgoingCounts.set(node.name, 0)
-    graph.setNode(node.name, {
-      width: dimensions.width + nodeMarginX,
-      height: dimensions.height + nodeMarginY,
-      x: 0,
-      y: 0,
-    })
+    graph.setNode(node.name, { width: nodeWidth, height: nodeHeight })
   }
-
+  // Sized labels make dagre widen only the gaps that carry a branch label.
   for (const edge of workflow.edges) {
-    outgoingCounts.set(edge.source, (outgoingCounts.get(edge.source) ?? 0) + 1)
-    incomingTargets.add(edge.target)
-    graph.setEdge(edge.source, edge.target)
+    const label = branchLabel(edge)
+    graph.setEdge(
+      edge.source,
+      edge.target,
+      label ? { width: Math.min(labelWidth, label.length * 7 + 24), height: 24 } : {}
+    )
   }
-
   dagre.layout(graph)
 
-  return workflow.nodes.map((node) => {
-    const layout = graph.node(node.name)
-    const existingNode = nodeById.get(node.name)
-    const { height, width } = getNodeDimensions(existingNode)
-
+  const nodes = workflow.nodes.map((node): StepNode => {
+    const { x, y } = graph.node(node.name)
+    const count = counts(node.name)
     return {
-      ...existingNode,
-      data: {
-        handles: {
-          source: (outgoingCounts.get(node.name) ?? 0) > 0,
-          target: incomingTargets.has(node.name),
-        },
-        node,
-        status: existingNode?.data.status,
-      },
       id: node.name,
-      position: {
-        x: layout.x - width / 2,
-        y: layout.y - height / 2,
+      type: "step",
+      position: { x: x - nodeWidth / 2, y: y - nodeHeight / 2 },
+      data: {
+        node,
+        direction,
+        incoming: count.into > 0,
+        outgoing: count.out > 0,
+        role: stepRole(count),
       },
-      type: "workflow",
-    } satisfies WorkflowCanvasNode
-  })
-}
-
-function getMeasuredLayoutSignature(nodes: WorkflowCanvasNode[]): string | null {
-  if (nodes.length === 0) {
-    return ""
-  }
-
-  const measuredDimensions: string[] = []
-  for (const node of nodes) {
-    const width = node.measured?.width
-    const height = node.measured?.height
-    if (typeof width !== "number" || typeof height !== "number") {
-      return null
     }
-
-    measuredDimensions.push(`${node.id}:${width}x${height}`)
-  }
-
-  return measuredDimensions.join("|")
+  })
+  const edges = workflow.edges.map((edge, index): RouteEdge => {
+    const { points = [], x, y } = graph.edge(edge.source, edge.target)
+    const label = branchLabel(edge)
+    return {
+      id: `${edge.source}->${edge.target}:${index}`,
+      source: edge.source,
+      target: edge.target,
+      type: "route",
+      data: {
+        route: points,
+        vertical: direction === "TB",
+        labelAt: x === undefined || y === undefined ? undefined : { x, y },
+      },
+      style: edgeStyle,
+      label: label ? (
+        <span
+          className="block truncate font-medium text-foreground"
+          style={{ maxWidth: labelWidth - 16 }}
+        >
+          {label}
+        </span>
+      ) : undefined,
+    }
+  })
+  const { width = 0, height = 0 } = graph.graph()
+  return { nodes, edges, width, height }
 }
 
-function getNodeDimensions(node: WorkflowCanvasNode | undefined): {
-  height: number
-  width: number
-} {
-  return {
-    height: node?.measured?.height ?? fallbackNodeHeight,
-    width: node?.measured?.width ?? fallbackNodeWidth,
-  }
-}
+const branchLabel = (edge: WorkflowEdge) => edge.branch_label || edge.condition_summary

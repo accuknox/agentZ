@@ -12,18 +12,18 @@ type RelativeDateTimeProps = {
 }
 
 export function RelativeDateTime({ value, exact = false, className }: RelativeDateTimeProps) {
-  const [, refresh] = React.useReducer((count: number) => count + 1, 0)
+  const [now, setNow] = React.useState(Date.now)
 
   React.useEffect(() => {
     if (exact) return
-    const interval = window.setInterval(refresh, 60_000)
+    const interval = window.setInterval(() => setNow(Date.now()), 60_000)
     return () => window.clearInterval(interval)
   }, [exact])
 
   const date = dayjs(value)
   const exactLabel = date.tz(dayjs.tz.guess()).format("LLLL z")
-  const age = dayjs().diff(date)
-  const relativeLabel = age >= 0 && age < 60_000 ? "just now" : date.fromNow()
+  const age = now - date.valueOf()
+  const relativeLabel = Math.abs(age) < 60_000 ? "just now" : date.from(now)
   const timestamp = (
     <time
       className={cn("text-muted-foreground tabular-nums", className)}

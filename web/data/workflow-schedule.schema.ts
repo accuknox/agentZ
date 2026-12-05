@@ -92,7 +92,7 @@ export type WorkflowInputContract = {
   arbitrary_json?: WorkflowArbitraryJson
 }
 
-const createWorkflowScheduleFormSchema = z.object({
+export const workflowScheduleFormSchema = z.object({
   name: workflowScheduleNameSchema,
   workflow_name: workflowNameSchema,
   schedule: z
@@ -133,25 +133,27 @@ const createWorkflowScheduleFormSchema = z.object({
     .int("Failed runs history limit must be a whole number")
     .min(1, "Failed runs history limit must be at least 1")
     .max(10, "Failed runs history limit must be at most 10"),
-  inputs: workflowScheduleInputsSchema,
-  arbitrary_json: z.string({ error: "Input JSON must be text" }),
 })
 
-export type CreateWorkflowScheduleFormValues = z.infer<typeof createWorkflowScheduleFormSchema>
+export type WorkflowScheduleFormValues = z.infer<typeof workflowScheduleFormSchema>
 
-export function buildWorkflowScheduleFormSchema(
-  contract: WorkflowInputContract
-): z.ZodType<CreateWorkflowScheduleFormValues, CreateWorkflowScheduleFormValues> {
-  if (contract.arbitrary_json) {
-    return createWorkflowScheduleFormSchema.extend({
-      inputs: workflowScheduleInputsSchema,
-      arbitrary_json: arbitraryJSONTextSchema,
-    })
-  }
-
-  return createWorkflowScheduleFormSchema.extend({
-    inputs: buildWorkflowInputObjectSchema(contract.inputs),
+export function buildWorkflowInputFormSchema(contract: WorkflowInputContract) {
+  return z.object({
+    inputs: contract.arbitrary_json
+      ? workflowScheduleInputsSchema
+      : buildWorkflowInputObjectSchema(contract.inputs),
+    arbitrary_json: contract.arbitrary_json
+      ? arbitraryJSONTextSchema
+      : z.string({ error: "Input JSON must be text" }),
   })
+}
+
+export type WorkflowInputFormValues = z.infer<ReturnType<typeof buildWorkflowInputFormSchema>>
+
+export type CreateWorkflowScheduleFormValues = WorkflowScheduleFormValues & WorkflowInputFormValues
+
+export function buildWorkflowScheduleFormSchema(contract: WorkflowInputContract) {
+  return workflowScheduleFormSchema.extend(buildWorkflowInputFormSchema(contract).shape)
 }
 
 const arbitraryJSONTextSchema = z

@@ -1,8 +1,9 @@
 import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import dynamic from "next/dynamic"
-import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
+import { AdministrationState } from "@/components/administration"
 import { AssignmentForm } from "@/components/assignment-form"
+import { Skeleton } from "@/components/ui/skeleton"
 import { getTeamEffectiveAccessDetail } from "@/data/access"
 import { getTeamEditorData } from "@/data/teams"
 
@@ -12,15 +13,43 @@ const TeamAccessView = dynamic(() =>
 
 export const metadata = { title: "Roles & access" }
 
-export default function TeamRolesPage(props: PageProps<"/orgs/[orgSlug]/teams/[teamId]/roles">) {
+type Props = PageProps<"/orgs/[orgSlug]/teams/[teamId]/roles">
+
+export default function TeamRolesPage(props: Props) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
-      <TeamRolesContent {...props} />
+    <Suspense
+      fallback={
+        <div
+          aria-label="Loading roles and access"
+          className="flex max-w-3xl flex-col gap-5 px-4 pb-6 md:px-6"
+          role="status"
+        >
+          <div>
+            <div className="flex h-7 items-center">
+              <Skeleton className="h-5 w-32" />
+            </div>
+            <div className="mt-1 flex h-5 items-center">
+              <Skeleton className="h-3.5 w-72 max-w-full" />
+            </div>
+          </div>
+          <div className="flex flex-col gap-2">
+            <div className="flex h-5 items-center">
+              <Skeleton className="h-3.5 w-10" />
+            </div>
+            <Skeleton className="h-8 w-full" />
+          </div>
+          <div className="flex justify-end">
+            <Skeleton className="h-8 w-40" />
+          </div>
+        </div>
+      }
+    >
+      <TeamRoles {...props} />
     </Suspense>
   )
 }
 
-async function TeamRolesContent({ params }: PageProps<"/orgs/[orgSlug]/teams/[teamId]/roles">) {
+async function TeamRoles({ params }: Props) {
   const { orgSlug, teamId } = await params
   const [detail, editor] = await Promise.all([
     getTeamEffectiveAccessDetail(orgSlug, teamId),

@@ -4,7 +4,7 @@ import { useId } from "react"
 import { ArrowDown, ArrowUp, BrickWallShield, LockKeyhole, X, CircleAlert } from "lucide-react"
 import type { GuardrailAssignment, GuardrailPolicy, GuardrailSettings } from "@/lib/gateway/client"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { Badge } from "@/components/ui/badge"
+import { Status, statuses } from "@/components/status"
 import { Button } from "@/components/ui/button"
 import { MultiSelectDropdown } from "@/components/ui/multi-select-dropdown"
 import { Field, FieldDescription, FieldGroup, FieldLabel } from "@/components/ui/field"
@@ -82,7 +82,7 @@ export function SubjectGuardrails(props: SubjectGuardrailsProps) {
           searchPlaceholder="Search policies..."
           value={[...mandatoryKeys, ...selected.map((ref) => `${ref.scope}/${ref.name}`)]}
           onValueChangeAction={(values) => {
-            // The picker sorts values; keep existing execution order and append new policies.
+            // The picker sorts values. Keep existing execution order and append new policies.
             onChange({
               ...assignment,
               policies: [
@@ -129,12 +129,7 @@ export function SubjectGuardrails(props: SubjectGuardrailsProps) {
                       {policy.scope === "Organisation" ? "Organization" : "Workspace"}
                     </span>
                     {policy.status.state !== "Ready" ? (
-                      <Badge
-                        className="self-start"
-                        variant={policy.status.state === "Error" ? "destructive" : "pending"}
-                      >
-                        {policy.status.state === "Error" ? "Error" : "Applying"}
-                      </Badge>
+                      <Status {...statuses.guardrail[policy.status.state]} />
                     ) : null}
                   </div>
                   <div className="flex shrink-0 items-center">

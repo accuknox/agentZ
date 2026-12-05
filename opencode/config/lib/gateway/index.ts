@@ -1,7 +1,7 @@
 import { readFileSync } from "node:fs"
 
 import { client } from "./client/client.gen"
-import type { Error as GatewayError } from "./client/types.gen"
+import { zError } from "./client/zod.gen"
 
 const gatewayUrl = process.env.AGENTZ_GATEWAY_URL?.trim()
 const gatewayBaseUrl = gatewayUrl ? gatewayUrl.replace(/\/+$/, "") : "http://localhost:8090"
@@ -19,51 +19,36 @@ client.setConfig({
   baseUrl: gatewayBaseUrl,
 })
 
-export function gatewayErrorOutput(error: GatewayError): string {
-  const lines = [`${error.code}: ${error.message}`]
-  for (const field of error.errors ?? []) {
-    lines.push(`${field.field}: ${field.message}`)
+/** The Agent the gateway tools act as. */
+export function agentName() {
+  const name = process.env.AGENTZ_AGENT_NAME?.trim()
+  if (!name) {
+    throw new Error("AGENTZ_AGENT_NAME is not set. Configure the agent runtime first.")
   }
-  if (error.details !== undefined) {
-    lines.push(`details: ${JSON.stringify(error.details)}`)
-  }
-  return lines.join("\n")
+  return name
 }
 
-export {
-  createDashboard,
-  createWorkflow,
-  createWorkflowSchedule,
-  deleteDashboard,
-  deleteWorkflows,
-  deleteWorkflowSchedule,
-  getDashboard,
-  getWorkflow,
-  listAgentDashboards,
-  listAgentWorkflowSchedules,
-  listWorkflowSummaries,
-  patchWorkflowRunNodeStatus,
-  patchWorkflowRunStatus,
-  publishDashboardData,
-  updateWorkflowSchedule,
-  type CreateWorkflowScheduleRequest,
-  type CreateWorkflowRequest,
-  type DashboardSummary,
-  type DeleteWorkflowsRequest,
-  type Error as GatewayError,
-  type PatchWorkflowRunNodeStatusRequest,
-  type PatchWorkflowRunStatusRequest,
-  type UpdateWorkflowScheduleRequest,
-  type Workflow,
-  type WorkflowEdge,
-  type WorkflowNode,
-  type WorkflowSchedule,
-  type WorkflowSummary,
-} from "./client"
-export {
-  zCreateDashboardRequest,
-  zDashboardName,
-  zDashboardWidgetName,
-  zError,
-  zPublishDashboardDataRequest,
-} from "./client/zod.gen"
+/** The Error a tool throws when the gateway rejects its call. */
+export function gatewayError(action: string, response: unknown) {
+  const error = zError.safeParse(response)
+  if (!error.success) {
+    return new Error(`${action} failed because the gateway returned an invalid error response.`)
+  }
+  const { code, message, errors = [], details, locked_workflows = [] } = error.data
+  const lines = [`${action} failed.`, `${code}: ${message}`]
+  for (const { workflow_name, agent_name, lock } of locked_workflows) {
+    const by = lock.actor ? ` by ${lock.actor.name ?? lock.actor.email ?? lock.actor.id}` : ""
+    const since = lock.changed_at ? ` since ${lock.changed_at}` : ""
+    lines.push(`Workflow ${workflow_name} on agent ${agent_name} is locked${by}${since}.`)
+  }
+  for (const field of errors) {
+    lines.push(`${field.field}: ${field.message}`)
+  }
+  if (details !== undefined) {
+    lines.push(`details: ${JSON.stringify(details)}`)
+  }
+  return new Error(lines.join("\n"))
+}
+
+export * from "./client"
+export * from "./client/zod.gen"

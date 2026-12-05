@@ -13,7 +13,7 @@ export default function OrganizationGuardrailsLayout(
   props: LayoutProps<"/orgs/[orgSlug]/guardrails">
 ) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense fallback={<AdministrationLoadingState scope title="Guardrails" />}>
       <OrganizationGuardrails {...props} />
     </Suspense>
   )

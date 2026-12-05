@@ -8,27 +8,32 @@ import {
   queryOptions,
   useQuery,
 } from "@tanstack/react-query"
-import { getCoreRowModel, type ColumnDef, useReactTable } from "@tanstack/react-table"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
 import type { Route } from "next"
 import Link from "next/link"
 import {
   ArrowUpRight,
-  CheckCircle2,
   CircleAlert,
-  CircleDashed,
   Eye,
   Layers3,
   MoreHorizontal,
   Pencil,
   Trash2,
   TriangleAlert,
-  XCircle,
 } from "lucide-react"
 import { toast } from "sonner"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+  whileHidden,
+} from "@/components/admin-data-grid"
+import { cn } from "@/lib/utils"
 import { AdministrationState } from "@/components/administration"
 import { Badge } from "@/components/ui/badge"
+import { Status, statuses } from "@/components/status"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -48,6 +53,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import {
   Sheet,
+  SheetBody,
   SheetContent,
   SheetDescription,
   SheetHeader,
@@ -72,28 +78,15 @@ import {
 import { ProviderIcon } from "../providers/provider-shared"
 import { PoolSheet } from "./pool-sheet"
 
-const layout: Record<string, AdminColumnLayout> = {
+const layout = {
   display_name: { minWidth: 224, contentMaxWidth: 320 },
-  state: { minWidth: 176, width: 176 },
-  members: { minWidth: 256, contentMaxWidth: 320 },
-  automatic_failover: { minWidth: 160, width: 160 },
-  usage_count: { minWidth: 96, width: 96 },
-  updated_at: { minWidth: 112, width: 112 },
+  state: { minWidth: 176, width: 176, hiddenBelow: "@lg", fold: true },
+  members: { minWidth: 256, contentMaxWidth: 320, hiddenBelow: "@3xl" },
+  automatic_failover: { minWidth: 160, width: 160, hiddenBelow: "@6xl" },
+  usage_count: { minWidth: 96, width: 96, hiddenBelow: "@4xl" },
+  updated_at: { minWidth: 112, width: 112, hiddenBelow: "@5xl" },
   actions: { minWidth: 64, width: 64 },
-}
-
-const stateMeta = {
-  Accepted: { icon: CircleDashed, variant: "pending" },
-  Ready: { icon: CheckCircle2, variant: "success" },
-  PartiallyDegraded: { icon: TriangleAlert, variant: "warning" },
-  Degraded: { icon: XCircle, variant: "destructive" },
-} satisfies Record<
-  InferencePool["state"],
-  {
-    icon: React.ComponentType<React.ComponentProps<"svg">>
-    variant: React.ComponentProps<typeof Badge>["variant"]
-  }
->
+} satisfies Record<string, AdminColumnLayout>
 
 const watchPoolsQueryOptions = (
   poolIDs: string[],
@@ -133,44 +126,51 @@ const watchPoolsQueryOptions = (
     staleTime: Infinity,
   })
 
+/** Without a page, the grid holds its loading layout. */
 export function InferencePoolTable({
   canCreate,
-  hasNextPage,
-  nextPageToken,
-  pools,
-  providers,
+  page,
   scope,
 }: {
   canCreate: boolean
-  hasNextPage: boolean
-  nextPageToken: string
-  pools: InferencePool[]
-  providers: InferenceProvider[]
+  page?: {
+    pools: InferencePool[]
+    hasNextPage: boolean
+    nextPageToken: string
+    providers: InferenceProvider[]
+  }
   scope: InferencePoolActionScope
 }) {
   "use no memo"
 
   const [viewing, setViewing] = React.useState<InferencePool>()
   const [editing, setEditing] = React.useState<InferencePool>()
-  const poolIDs = React.useMemo(() => pools.map((pool) => pool.id), [pools])
+  const pools = page?.pools ?? []
+  const providers = page?.providers ?? []
+  const poolIDs = pools.map((pool) => pool.id)
   const watched = useQuery(watchPoolsQueryOptions(poolIDs, pools, scope)).data ?? pools
   const providerByID = React.useMemo(
-    () => new Map(providers.map((provider) => [provider.id, provider])),
-    [providers]
+    () => new Map(page?.providers.map((provider) => [provider.id, provider])),
+    [page?.providers]
   )
-  const columns = React.useMemo<ColumnDef<InferencePool>[]>(
+  const columns = React.useMemo<ColumnDef<AdminTableFeatures, InferencePool>[]>(
     () => [
       {
         accessorKey: "display_name",
         header: "Name",
         cell: ({ row }) => (
-          <span className="block truncate font-medium">{row.original.display_name}</span>
+          <div className="flex min-w-0 flex-col">
+            <span className="truncate font-medium">{row.original.display_name}</span>
+            <div className={cn("flex", whileHidden(layout.state))}>
+              <PoolStatus pool={row.original} />
+            </div>
+          </div>
         ),
       },
       {
         accessorKey: "state",
         header: "Status",
-        cell: ({ row }) => <PoolStatusBadge pool={row.original} />,
+        cell: ({ row }) => <PoolStatus pool={row.original} />,
       },
       {
         id: "members",
@@ -267,12 +267,10 @@ export function InferencePoolTable({
     [providerByID, scope]
   )
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: watched,
     columns,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
   })
 
   return (
@@ -287,9 +285,15 @@ export function InferencePoolTable({
             />
           }
           layout={layout}
+          loading={!page}
           onRowActivate={setViewing}
           pagination={
-            <TokenTablePagination hasNextPage={hasNextPage} nextPageToken={nextPageToken} />
+            page ? (
+              <TokenTablePagination
+                hasNextPage={page.hasNextPage}
+                nextPageToken={page.nextPageToken}
+              />
+            ) : undefined
           }
           rowAriaLabel={(pool) => `View ${pool.display_name}`}
           rows={watched}
@@ -315,27 +319,16 @@ export function InferencePoolTable({
   )
 }
 
-function PoolStatusBadge({ pool }: { pool: InferencePool }) {
-  const meta = stateMeta[pool.state]
-  const failures = pool.member_statuses.filter((member) => !member.ready)
-  const message =
-    pool.state === "PartiallyDegraded"
-      ? failures.map((member) => `${member.provider}/${member.model}: ${member.message}`).join("\n")
-      : pool.state === "Degraded"
-        ? (pool.conditions.find((condition) => condition.status === "False")?.message ?? "")
-        : ""
-  const badge = (
-    <Badge variant={meta.variant}>
-      <meta.icon /> {pool.state === "PartiallyDegraded" ? "Partial" : pool.state}
-    </Badge>
-  )
-  if (!message) return badge
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>{badge}</TooltipTrigger>
-      <TooltipContent className="max-w-96 whitespace-pre-line">{message}</TooltipContent>
-    </Tooltip>
-  )
+function PoolStatus({ pool }: { pool: InferencePool }) {
+  let message: string | undefined
+  if (pool.state === "Degraded")
+    message = pool.conditions.find((condition) => condition.status === "False")?.message
+  if (pool.state === "PartiallyDegraded")
+    message = pool.member_statuses
+      .filter((member) => !member.ready)
+      .map((member) => `${member.provider}/${member.model}: ${member.message}`)
+      .join("\n")
+  return <Status {...statuses.pool[pool.state]} message={message} />
 }
 
 function PoolActions({
@@ -512,9 +505,180 @@ function PoolViewSheet({
   )
   const providerByID = new Map(providers.map((provider) => [provider.id, provider]))
 
+  let body: React.ReactNode = (
+    <div className="flex h-full items-center justify-center">
+      <Spinner />
+    </div>
+  )
+  if (query.data) {
+    const { pool, usage } = query.data
+    body = (
+      <>
+        <DetailSection title="Identity">
+          <DetailRow label="Name" value={pool.display_name} />
+          <DetailRow label="ID" value={pool.id} />
+          <DetailRow label="Status" value={<PoolStatus pool={pool} />} />
+        </DetailSection>
+        <DetailSection title="Routing">
+          <DetailRow
+            label="Primary protocol"
+            value={
+              pool.protocol ? (
+                <span className="flex items-center gap-2">
+                  <ProviderIcon
+                    provider={pool.protocol === "Anthropic" ? "anthropic" : "openai"}
+                    className="size-4 shrink-0"
+                  />
+                  {pool.protocol}
+                </span>
+              ) : (
+                "Pending"
+              )
+            }
+          />
+          <DetailRow
+            label="Automatic failover"
+            value={pool.automatic_failover ? "Enabled" : "Pinned to primary"}
+          />
+        </DetailSection>
+        <DetailSection title="Pool Contract">
+          {pool.contract ? (
+            <>
+              <DetailRow label="Input" value={pool.contract.modalities.input.join(", ")} />
+              <DetailRow label="Output" value={pool.contract.modalities.output.join(", ")} />
+              <DetailRow
+                label="Context"
+                value={formatCompactNumber(pool.contract.limits.context)}
+              />
+              <DetailRow
+                label="Maximum input"
+                value={formatCompactNumber(
+                  pool.contract.limits.input ?? pool.contract.limits.context
+                )}
+              />
+              <DetailRow
+                label="Maximum output"
+                value={formatCompactNumber(pool.contract.limits.output)}
+              />
+              <DetailRow
+                label="Capabilities"
+                value={
+                  Object.entries(pool.contract.capabilities)
+                    .filter(([, enabled]) => enabled)
+                    .map(([name]) => name.replace("_", " "))
+                    .join(", ") || "Text generation only"
+                }
+              />
+            </>
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              We are still calculating the Pool Contract.
+            </p>
+          )}
+        </DetailSection>
+        <DetailSection title="Members">
+          <div className="divide-y rounded-lg border">
+            {pool.members.map((member, index) => {
+              const provider = providerByID.get(member.provider)
+              const status = pool.member_statuses[index]
+              return (
+                <div
+                  key={`${member.provider}\u0000${member.model}`}
+                  className="flex min-w-0 items-center gap-2.5 px-3 py-2.5"
+                >
+                  <span className="w-4 shrink-0 text-right text-sm text-muted-foreground tabular-nums">
+                    {index + 1}
+                  </span>
+                  {provider ? (
+                    <ProviderIcon
+                      provider={provider.catalog_provider}
+                      kind={provider.kind}
+                      className="size-4 shrink-0"
+                    />
+                  ) : (
+                    <Layers3 className="size-4 shrink-0 text-muted-foreground" />
+                  )}
+                  <span className="min-w-0 flex-1 truncate text-sm">
+                    <span className="font-medium">{provider?.display_name ?? member.provider}</span>
+                    <span className="text-muted-foreground"> / {member.model}</span>
+                  </span>
+                  {status ? (
+                    <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
+                      <ProviderIcon
+                        provider={status.protocol === "Anthropic" ? "anthropic" : "openai"}
+                        className="size-3.5"
+                      />
+                      {status.protocol}
+                    </span>
+                  ) : null}
+                  {status ? (
+                    <Status
+                      status={status.ready ? "succeeded" : "failed"}
+                      label={status.ready ? "Ready" : status.reason || "Not ready"}
+                      message={status.message}
+                    />
+                  ) : (
+                    <Status status="pending" label="Pending" />
+                  )}
+                </div>
+              )
+            })}
+          </div>
+        </DetailSection>
+        <DetailSection title="Compatibility">
+          {pool.warnings.length ? (
+            pool.warnings.map((warning) => (
+              <Alert key={warning.code} variant="warning">
+                <TriangleAlert aria-hidden="true" />
+                <AlertTitle>These models use different API formats</AlertTitle>
+                <AlertDescription>
+                  A request that uses provider-specific fields may fail after this Pool switches
+                  models.
+                </AlertDescription>
+              </Alert>
+            ))
+          ) : (
+            <p className="text-sm text-muted-foreground">
+              All members use compatible request formats.
+            </p>
+          )}
+        </DetailSection>
+        <DetailSection title="Usage">
+          {usage.sandboxes.length ? (
+            <div className="grid grid-cols-2 gap-2">
+              {usage.sandboxes.map((sandbox) => (
+                <Link
+                  key={sandbox}
+                  href={
+                    `${scope.basePath}/sandboxes/update/${encodeURIComponent(sandbox)}` as Route
+                  }
+                  className="flex min-w-0 items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm transition-colors outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
+                >
+                  <span className="break-anywhere min-w-0">{sandbox}</span>
+                  <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" />
+                </Link>
+              ))}
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">No Sandboxes use this Pool.</p>
+          )}
+        </DetailSection>
+      </>
+    )
+  }
+  if (query.error) {
+    body = (
+      <Alert variant="destructive">
+        <CircleAlert aria-hidden="true" />
+        <AlertTitle>Pool could not be loaded</AlertTitle>
+        <AlertDescription>{query.error.message}</AlertDescription>
+      </Alert>
+    )
+  }
+
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent size="lg" className="h-full overflow-y-auto">
+      <SheetContent size="lg">
         <SheetHeader>
           <SheetTitle className="flex items-center gap-2">
             <Layers3 className="size-4" />
@@ -522,179 +686,7 @@ function PoolViewSheet({
           </SheetTitle>
           <SheetDescription className="sr-only">View inference Pool</SheetDescription>
         </SheetHeader>
-        {query.isPending ? (
-          <div className="flex flex-1 items-center justify-center">
-            <Spinner />
-          </div>
-        ) : query.error instanceof Error ? (
-          <Alert className="px-4" variant="destructive">
-            <CircleAlert aria-hidden="true" />
-            <AlertTitle>Pool could not be loaded</AlertTitle>
-            <AlertDescription>{query.error.message}</AlertDescription>
-          </Alert>
-        ) : query.data ? (
-          <div className="space-y-6 px-4 pb-4">
-            <DetailSection title="Identity">
-              <DetailRow label="Name" value={query.data.pool.display_name} />
-              <DetailRow label="ID" value={query.data.pool.id} />
-              <DetailRow label="Status" value={<PoolStatusBadge pool={query.data.pool} />} />
-            </DetailSection>
-            <DetailSection title="Routing">
-              <DetailRow
-                label="Primary protocol"
-                value={
-                  query.data.pool.protocol ? (
-                    <span className="flex items-center gap-2">
-                      <ProviderIcon
-                        provider={query.data.pool.protocol === "Anthropic" ? "anthropic" : "openai"}
-                        className="size-4 shrink-0"
-                      />
-                      {query.data.pool.protocol}
-                    </span>
-                  ) : (
-                    "Pending"
-                  )
-                }
-              />
-              <DetailRow
-                label="Automatic failover"
-                value={query.data.pool.automatic_failover ? "Enabled" : "Pinned to primary"}
-              />
-            </DetailSection>
-            <DetailSection title="Pool Contract">
-              {query.data.pool.contract ? (
-                <>
-                  <DetailRow
-                    label="Input"
-                    value={query.data.pool.contract.modalities.input.join(", ")}
-                  />
-                  <DetailRow
-                    label="Output"
-                    value={query.data.pool.contract.modalities.output.join(", ")}
-                  />
-                  <DetailRow
-                    label="Context"
-                    value={formatCompactNumber(query.data.pool.contract.limits.context)}
-                  />
-                  <DetailRow
-                    label="Maximum input"
-                    value={formatCompactNumber(
-                      query.data.pool.contract.limits.input ??
-                        query.data.pool.contract.limits.context
-                    )}
-                  />
-                  <DetailRow
-                    label="Maximum output"
-                    value={formatCompactNumber(query.data.pool.contract.limits.output)}
-                  />
-                  <DetailRow
-                    label="Capabilities"
-                    value={
-                      Object.entries(query.data.pool.contract.capabilities)
-                        .filter(([, enabled]) => enabled)
-                        .map(([name]) => name.replace("_", " "))
-                        .join(", ") || "Text generation only"
-                    }
-                  />
-                </>
-              ) : (
-                <p className="text-sm text-muted-foreground">
-                  We are still calculating the Pool Contract.
-                </p>
-              )}
-            </DetailSection>
-            <DetailSection title="Members">
-              <div className="divide-y rounded-lg border">
-                {query.data.pool.members.map((member, index) => {
-                  const provider = providerByID.get(member.provider)
-                  const status = query.data.pool.member_statuses[index]
-                  return (
-                    <div
-                      key={`${member.provider}\u0000${member.model}`}
-                      className="flex min-w-0 items-center gap-2.5 px-3 py-2.5"
-                    >
-                      <span className="w-4 shrink-0 text-right text-sm text-muted-foreground tabular-nums">
-                        {index + 1}
-                      </span>
-                      {provider ? (
-                        <ProviderIcon
-                          provider={provider.catalog_provider}
-                          kind={provider.kind}
-                          className="size-4 shrink-0"
-                        />
-                      ) : (
-                        <Layers3 className="size-4 shrink-0 text-muted-foreground" />
-                      )}
-                      <span className="min-w-0 flex-1 truncate text-sm">
-                        <span className="font-medium">
-                          {provider?.display_name ?? member.provider}
-                        </span>
-                        <span className="text-muted-foreground"> / {member.model}</span>
-                      </span>
-                      {status ? (
-                        <span className="flex shrink-0 items-center gap-1.5 text-xs text-muted-foreground">
-                          <ProviderIcon
-                            provider={status.protocol === "Anthropic" ? "anthropic" : "openai"}
-                            className="size-3.5"
-                          />
-                          {status.protocol}
-                        </span>
-                      ) : null}
-                      <Tooltip>
-                        <TooltipTrigger asChild>
-                          <Badge variant={status?.ready ? "success" : "destructive"}>
-                            {status?.ready ? "Ready" : status?.reason || "Pending"}
-                          </Badge>
-                        </TooltipTrigger>
-                        {status?.message ? (
-                          <TooltipContent sideOffset={6}>{status.message}</TooltipContent>
-                        ) : null}
-                      </Tooltip>
-                    </div>
-                  )
-                })}
-              </div>
-            </DetailSection>
-            <DetailSection title="Compatibility">
-              {query.data.pool.warnings.length ? (
-                query.data.pool.warnings.map((warning) => (
-                  <Alert key={warning.code} variant="warning">
-                    <TriangleAlert aria-hidden="true" />
-                    <AlertTitle>These models use different API formats</AlertTitle>
-                    <AlertDescription>
-                      A request that uses provider-specific fields may fail after this Pool switches
-                      models.
-                    </AlertDescription>
-                  </Alert>
-                ))
-              ) : (
-                <p className="text-sm text-muted-foreground">
-                  All members use compatible request formats.
-                </p>
-              )}
-            </DetailSection>
-            <DetailSection title="Usage">
-              {query.data.usage.sandboxes.length ? (
-                <div className="grid grid-cols-2 gap-2">
-                  {query.data.usage.sandboxes.map((sandbox) => (
-                    <Link
-                      key={sandbox}
-                      href={
-                        `${scope.basePath}/sandboxes/update/${encodeURIComponent(sandbox)}` as Route
-                      }
-                      className="flex min-w-0 items-center justify-between gap-3 rounded-md border px-3 py-2 text-sm transition-colors outline-none hover:bg-accent focus-visible:ring-2 focus-visible:ring-ring"
-                    >
-                      <span className="break-anywhere min-w-0">{sandbox}</span>
-                      <ArrowUpRight className="size-4 shrink-0 text-muted-foreground" />
-                    </Link>
-                  ))}
-                </div>
-              ) : (
-                <p className="text-sm text-muted-foreground">No Sandboxes use this Pool.</p>
-              )}
-            </DetailSection>
-          </div>
-        ) : null}
+        <SheetBody className="space-y-6">{body}</SheetBody>
       </SheetContent>
     </Sheet>
   )

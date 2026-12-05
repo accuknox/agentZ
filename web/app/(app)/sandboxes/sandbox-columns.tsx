@@ -6,6 +6,7 @@ import Link from "next/link"
 import type { Route } from "next"
 import * as React from "react"
 import type { ColumnDef } from "@tanstack/react-table"
+import type { AdminTableFeatures } from "@/components/admin-data-grid"
 import { MoreHorizontal, Pencil, Trash2, CircleAlert } from "lucide-react"
 import type { Sandbox } from "@/lib/gateway/client"
 import { AlertDescription, Alert } from "@/components/ui/alert"
@@ -30,6 +31,7 @@ import { toast } from "sonner"
 import type { DeleteSandboxFormState } from "@/data/types"
 import { RelativeDateTime } from "@/components/ui/table"
 import { UserAvatar } from "@/components/ui/avatar"
+import { Status, statuses } from "@/components/status"
 
 type DeleteSandboxAction = (
   name: string,
@@ -41,7 +43,7 @@ export function createSandboxColumns(
   basePath: string,
   deleteSandboxAction: DeleteSandboxAction,
   showOrganization: boolean
-): ColumnDef<Sandbox>[] {
+): ColumnDef<AdminTableFeatures, Sandbox>[] {
   return [
     {
       accessorKey: "name",
@@ -59,6 +61,17 @@ export function createSandboxColumns(
           </div>
         )
       },
+    },
+    {
+      id: "environment",
+      header: "Environment",
+      accessorFn: (sandbox) => sandbox.environment.state,
+      cell: ({ row }) => (
+        <Status
+          {...statuses.sandboxEnvironment[row.original.environment.state]}
+          message={row.original.environment.message}
+        />
+      ),
     },
     {
       accessorFn: (sandbox) => sandbox.metadata.package_count,

@@ -30,6 +30,7 @@ import (
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	slimv1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
+	ciliumlabels "github.com/cilium/cilium/pkg/labels"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -80,29 +81,20 @@ func URLTarget(raw string) (Target, error) {
 
 // ServiceEgress permits DNS resolution and exact Kubernetes Service TCP ports.
 func ServiceEgress(namespace, name string, port int32, morePorts ...int32) []ciliumapi.EgressRule {
-	ports := make([]ciliumapi.PortProtocol, len(morePorts)+1)
-	ports[0] = ciliumapi.PortProtocol{
-		Port:     strconv.FormatInt(int64(port), 10),
-		Protocol: ciliumapi.ProtoTCP,
-	}
-	for i, port := range morePorts {
-		ports[i+1] = ciliumapi.PortProtocol{
+	ports := make([]ciliumapi.PortProtocol, 0, len(morePorts)+1)
+	for _, port := range append([]int32{port}, morePorts...) {
+		ports = append(ports, ciliumapi.PortProtocol{
 			Port:     strconv.FormatInt(int64(port), 10),
 			Protocol: ciliumapi.ProtoTCP,
-		}
+		})
 	}
 	service := ciliumapi.EgressRule{
 		EgressCommonRule: ciliumapi.EgressCommonRule{
 			ToServices: []ciliumapi.Service{{
-				K8sService: &ciliumapi.K8sServiceNamespace{
-					ServiceName: name,
-					Namespace:   namespace,
-				},
+				K8sService: &ciliumapi.K8sServiceNamespace{ServiceName: name, Namespace: namespace},
 			}},
 		},
-		ToPorts: ciliumapi.PortRules{{
-			Ports: ports,
-		}},
+		ToPorts: ciliumapi.PortRules{{Ports: ports}},
 	}
 	dns := ciliumapi.EgressRule{
 		EgressCommonRule: ciliumapi.EgressCommonRule{
@@ -111,9 +103,9 @@ func ServiceEgress(namespace, name string, port int32, morePorts ...int32) []cil
 		ToPorts: ciliumapi.PortRules{{
 			Ports: dnsPorts(),
 			Rules: &ciliumapi.L7Rules{
-				DNS: ciliumapi.PortRulesDNS{{
-					MatchName: name + "." + namespace + ".svc.cluster.local",
-				}},
+				DNS: ciliumapi.PortRulesDNS{
+					{MatchName: name + "." + namespace + ".svc.cluster.local"},
+				},
 			},
 		}},
 	}
@@ -122,15 +114,9 @@ func ServiceEgress(namespace, name string, port int32, morePorts ...int32) []cil
 
 // ExternalEgress permits only the supplied FQDN or IP destinations and their ports.
 func ExternalEgress(targets []Target) []ciliumapi.EgressRule {
-	slices.SortFunc(
-		targets,
-		func(a, b Target) int {
-			if a.Host == b.Host {
-				return cmp.Compare(a.Port, b.Port)
-			}
-			return strings.Compare(a.Host, b.Host)
-		},
-	)
+	slices.SortFunc(targets, func(a, b Target) int {
+		return cmp.Or(strings.Compare(a.Host, b.Host), cmp.Compare(a.Port, b.Port))
+	})
 	targets = slices.Compact(targets)
 	rules := make([]ciliumapi.EgressRule, 0, len(targets)+1)
 	dns := ciliumapi.PortRulesDNS{}
@@ -151,43 +137,46 @@ func ExternalEgress(targets []Target) []ciliumapi.EgressRule {
 		}}
 		addr, err := netip.ParseAddr(target.Host)
 		if err == nil {
-			rules = append(
-				rules,
-				ciliumapi.EgressRule{
-					EgressCommonRule: ciliumapi.EgressCommonRule{
-						ToCIDRSet: ciliumapi.CIDRRuleSlice{{
-							Cidr: ciliumapi.CIDR(netip.PrefixFrom(addr, addr.BitLen()).String()),
-						}},
-					},
-					ToPorts: port,
+			rules = append(rules, ciliumapi.EgressRule{
+				EgressCommonRule: ciliumapi.EgressCommonRule{
+					ToCIDRSet: ciliumapi.CIDRRuleSlice{{
+						Cidr: ciliumapi.CIDR(netip.PrefixFrom(addr, addr.BitLen()).String()),
+					}},
 				},
-			)
+				ToPorts: port,
+			})
 			continue
 		}
-		rules = append(
-			rules,
-			ciliumapi.EgressRule{
-				ToFQDNs: ciliumapi.FQDNSelectorSlice{{MatchName: target.Host}},
-				ToPorts: port,
-			},
-		)
+		rules = append(rules, ciliumapi.EgressRule{
+			ToFQDNs: ciliumapi.FQDNSelectorSlice{{MatchName: target.Host}},
+			ToPorts: port,
+		})
 		dns = append(dns, ciliumapi.PortRuleDNS{MatchName: target.Host})
 	}
 	if len(dns) == 0 {
 		return rules
 	}
-	return append(
-		rules,
-		ciliumapi.EgressRule{
-			EgressCommonRule: ciliumapi.EgressCommonRule{
-				ToEndpoints: []ciliumapi.EndpointSelector{dnsEndpointSelector()},
-			},
-			ToPorts: ciliumapi.PortRules{{
-				Ports: dnsPorts(),
-				Rules: &ciliumapi.L7Rules{DNS: dns},
-			}},
+	return append(rules, ciliumapi.EgressRule{
+		EgressCommonRule: ciliumapi.EgressCommonRule{
+			ToEndpoints: []ciliumapi.EndpointSelector{dnsEndpointSelector()},
 		},
-	)
+		ToPorts: ciliumapi.PortRules{{Ports: dnsPorts(), Rules: &ciliumapi.L7Rules{DNS: dns}}},
+	})
+}
+
+// KubeAPIServerEgress permits the Kubernetes API server.
+func KubeAPIServerEgress() ciliumapi.EgressRule {
+	return ciliumapi.EgressRule{
+		EgressCommonRule: ciliumapi.EgressCommonRule{
+			ToEntities: ciliumapi.EntitySlice{ciliumapi.EntityKubeAPIServer},
+		},
+		ToPorts: ciliumapi.PortRules{{
+			Ports: []ciliumapi.PortProtocol{
+				{Port: "443", Protocol: ciliumapi.ProtoTCP},
+				{Port: "6443", Protocol: ciliumapi.ProtoTCP},
+			},
+		}},
+	}
 }
 
 func dnsEndpointSelector() ciliumapi.EndpointSelector {
@@ -212,13 +201,12 @@ func dnsPorts() []ciliumapi.PortProtocol {
 // grants and Sandboxes. Namespace ownership keeps it in place during pod teardown.
 func ReconcileRuntimeIsolation(ctx context.Context, c client.Client, namespace *corev1.Namespace) error {
 	policy := &ciliumv2.CiliumNetworkPolicy{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "runtime-isolation",
-			Namespace: namespace.Name,
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: "runtime-isolation", Namespace: namespace.Name},
 	}
 	_, err := ctrlutil.CreateOrPatch(ctx, c, policy, func() error {
-		policy.OwnerReferences = []metav1.OwnerReference{*metav1.NewControllerRef(namespace, corev1.SchemeGroupVersion.WithKind("Namespace"))}
+		policy.OwnerReferences = []metav1.OwnerReference{
+			*metav1.NewControllerRef(namespace, corev1.SchemeGroupVersion.WithKind("Namespace")),
+		}
 		policy.Spec = (&ciliumapi.Rule{
 			EndpointSelector: ciliumapi.EndpointSelector{
 				LabelSelector: &slimv1.LabelSelector{
@@ -234,10 +222,7 @@ func ReconcileRuntimeIsolation(ctx context.Context, c client.Client, namespace *
 					FromEntities: ciliumapi.EntitySlice{ciliumapi.EntityHost},
 				},
 				ToPorts: ciliumapi.PortRules{{
-					Ports: []ciliumapi.PortProtocol{{
-						Port:     "15021",
-						Protocol: ciliumapi.ProtoTCP,
-					}},
+					Ports: []ciliumapi.PortProtocol{{Port: "15021", Protocol: ciliumapi.ProtoTCP}},
 				}},
 			}},
 		}).WithEnableDefaultDeny(true, false)
@@ -248,6 +233,16 @@ func ReconcileRuntimeIsolation(ctx context.Context, c client.Client, namespace *
 		return fmt.Errorf("reconcile runtime isolation: %w", err)
 	}
 	return nil
+}
+
+// AgentPods selects the pods of an Agent that run under serviceAccount: the
+// Agent's own, or its step pods' worker account.
+func AgentPods(namespace, agent, serviceAccount string) ciliumapi.EndpointSelector {
+	return ciliumapi.NewESFromLabels(
+		ciliumlabels.NewLabel("io.kubernetes.pod.namespace", namespace, ciliumlabels.LabelSourceK8s),
+		ciliumlabels.NewLabel("io.cilium.k8s.policy.serviceaccount", serviceAccount, ciliumlabels.LabelSourceK8s),
+		ciliumlabels.NewLabel(agentzv1alpha1.AgentLabel, agent, ciliumlabels.LabelSourceK8s),
+	)
 }
 
 // AgentIngress separates Agent runtime ingress from broad infrastructure grants.
@@ -262,10 +257,12 @@ func AgentIngress(infrastructure *ciliumapi.Rule, gatewayNamespace, gatewayAccou
 		if len(agent.Ingress[i].ToPorts) != 0 {
 			continue
 		}
-		agent.Ingress[i].ToPorts = ciliumapi.PortRules{{Ports: []ciliumapi.PortProtocol{
-			{Port: "4096", Protocol: ciliumapi.ProtoTCP},
-			{Port: "4097", Protocol: ciliumapi.ProtoTCP},
-		}}}
+		agent.Ingress[i].ToPorts = ciliumapi.PortRules{{
+			Ports: []ciliumapi.PortProtocol{
+				{Port: "4096", Protocol: ciliumapi.ProtoTCP},
+				{Port: "4097", Protocol: ciliumapi.ProtoTCP},
+			},
+		}}
 	}
 	if gatewayNamespace == "" || gatewayAccount == "" {
 		return agent
@@ -280,9 +277,12 @@ func AgentIngress(infrastructure *ciliumapi.Rule, gatewayNamespace, gatewayAccou
 		IngressCommonRule: ciliumapi.IngressCommonRule{
 			FromEndpoints: []ciliumapi.EndpointSelector{gateway},
 		},
-		ToPorts: ciliumapi.PortRules{{Ports: []ciliumapi.PortProtocol{
-			{Port: strconv.Itoa(int(agentzv1alpha1.BrowserPort)), Protocol: ciliumapi.ProtoTCP},
-		}}},
+		ToPorts: ciliumapi.PortRules{{
+			Ports: []ciliumapi.PortProtocol{{
+				Port:     strconv.Itoa(int(agentzv1alpha1.BrowserPort)),
+				Protocol: ciliumapi.ProtoTCP,
+			}},
+		}},
 	})
 	return agent
 }

@@ -1,6 +1,5 @@
 "use server"
 
-import { invalidateResource } from "@/data/page-selection"
 import type { Route } from "next"
 import { redirect } from "next/navigation"
 import { updateTag } from "next/cache"
@@ -11,6 +10,7 @@ import {
   getWorkflow,
   type JsonValue,
   updateWorkflowSchedule,
+  type WorkflowSchedule,
 } from "@/lib/gateway/client"
 import { agentWorkflowsTag, workflowsTag } from "@/data/cache"
 import {
@@ -135,7 +135,8 @@ export async function updateWorkflowScheduleFormAction(
       workflowName: parsed.data.workflow_name,
       scheduleName: nameResult.data.name,
     },
-    body: workflowScheduleBody(parsed),
+    // A schedule update replaces the whole spec, so an edit keeps the schedule paused or running.
+    body: { ...workflowScheduleBody(parsed), suspend: formData.get("suspend") === "true" },
   })
   if (result.error) {
     return { error: result.error }
@@ -143,6 +144,40 @@ export async function updateWorkflowScheduleFormAction(
 
   finishWorkflowScheduleMutation(scope, agentName)
   return { success: true }
+}
+
+/** Pauses or resumes a schedule, saving the rest of its spec as listed. */
+export async function suspendWorkflowScheduleAction(
+  scope: WorkflowActionScope,
+  agentName: string,
+  {
+    name,
+    workflow_name,
+    schedule,
+    time_zone,
+    inputs,
+    timeout_seconds,
+    successful_runs_history_limit,
+    failed_runs_history_limit,
+  }: WorkflowSchedule,
+  suspend: boolean
+) {
+  const result = await updateWorkflowSchedule({
+    client: getGatewayServerClient(scope.workspaceId),
+    headers: { "X-AgentZ-Workspace-ID": scope.workspaceId },
+    path: { agentName, workflowName: workflow_name, scheduleName: name },
+    body: {
+      schedule,
+      time_zone,
+      inputs,
+      timeout_seconds,
+      suspend,
+      successful_runs_history_limit,
+      failed_runs_history_limit,
+    },
+  })
+  if (!result.error) updateTag(`${agentWorkflowsTag(agentName)}:${scope.workspaceId}`)
+  return { error: result.error }
 }
 
 function workflowScheduleBody(parsed: ParsedScheduleForm) {
@@ -182,11 +217,6 @@ export async function deleteWorkflowScheduleFormAction(
     return { error: result.error }
   }
 
-  await invalidateResource(scope.workspaceId, {
-    agent_name: agentName,
-    workflow_name: parsed.data.workflow_name,
-    schedule_name: parsed.data.name,
-  })
   finishWorkflowScheduleMutation(scope, agentName)
   return { success: true }
 }

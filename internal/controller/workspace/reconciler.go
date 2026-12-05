@@ -21,8 +21,8 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
-	"slices"
 	"time"
 
 	cmapi "github.com/cert-manager/cert-manager/pkg/apis/certmanager/v1"
@@ -35,7 +35,6 @@ import (
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/client-go/util/retry"
@@ -43,8 +42,10 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/handler"
 	logf "sigs.k8s.io/controller-runtime/pkg/log"
 	"sigs.k8s.io/controller-runtime/pkg/predicate"
+	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
 	"github.com/accuknox/agentz/internal/controller/gatewayrbac"
 	"github.com/accuknox/agentz/internal/controller/sinjectorca"
@@ -56,7 +57,6 @@ import (
 
 var (
 	errNamespaceConflict    = errors.New("workspace namespace identity conflicts")
-	errStorageConflict      = errors.New("workspace package storage conflicts")
 	errNetworkPolicyInvalid = errors.New("workspace network policy is invalid")
 )
 
@@ -72,22 +72,19 @@ type Reconciler struct {
 	ClusterIssuerName              string
 	GatewayServiceAccountName      string
 	GatewayServiceAccountNamespace string
-	NixStorePVCName                string
-	NixStorePVCSize                resource.Quantity
-	NixStorePVCAccessModes         []corev1.PersistentVolumeAccessMode
-	NixStorePVCStorageClass        string
-	NixCacheTarget                 networkpolicy.Target
 	SkillsS3Target                 networkpolicy.Target
+	// RegistryPullSecret is copied into every Workspace namespace when set.
+	RegistryPullSecret client.ObjectKey
 }
 
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workspaces,verbs=get;list;watch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workspaces/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=tenants,verbs=get;list;watch
 // +kubebuilder:rbac:groups="",resources=namespaces,verbs=get;list;watch;create;update;patch
-// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=cert-manager.io,resources=certificates,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile creates the deterministic namespace for a Workspace.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -110,10 +107,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		workspace.Status.State == agentzv1alpha1.WorkspaceStateFailed
 	terminalReported := reportedReady || reportedFailed
 
-	expectedName := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeWorkspace,
-		workspace.Spec.WorkspaceID,
-	)
+	expectedName := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspace.Spec.WorkspaceID)
 	if workspace.Name != expectedName {
 		cause := fmt.Errorf("workspace name must equal deterministic namespace %q", expectedName)
 		return r.failWorkspace(
@@ -151,6 +145,11 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			"Organisation infrastructure is not ready",
 		)
 	}
+	labels := map[string]string{
+		agentzv1alpha1.TenantManagedByLabel:      agentzv1alpha1.TenantManagedByValue,
+		agentzv1alpha1.WorkspaceNameLabel:        workspace.Name,
+		agentzv1alpha1.TenantOrganizationIDLabel: tenant.Name,
+	}
 	if err := r.reconcileNamespace(ctx, &workspace, tenant); err != nil {
 		if errors.Is(err, errNamespaceConflict) {
 			return r.failWorkspace(
@@ -171,24 +170,14 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			"workspace namespace is not ready",
 		)
 	}
-	err = gatewayrbac.Reconcile(
-		ctx,
-		r.Direct,
-		gatewayrbac.Config{
-			Namespace:               workspace.Name,
-			ServiceAccountName:      r.GatewayServiceAccountName,
-			ServiceAccountNamespace: r.GatewayServiceAccountNamespace,
-			Labels: map[string]string{
-				agentzv1alpha1.TenantManagedByLabel:      agentzv1alpha1.TenantManagedByValue,
-				agentzv1alpha1.WorkspaceNameLabel:        workspace.Name,
-				agentzv1alpha1.TenantOrganizationIDLabel: tenant.Name,
-			},
-			Owner: *metav1.NewControllerRef(
-				&workspace,
-				agentzv1alpha1.SchemeGroupVersion.WithKind("Workspace"),
-			),
-		},
-	)
+	owner := *metav1.NewControllerRef(&workspace, agentzv1alpha1.SchemeGroupVersion.WithKind("Workspace"))
+	err = gatewayrbac.Reconcile(ctx, r.Direct, gatewayrbac.Config{
+		Namespace:               workspace.Name,
+		ServiceAccountName:      r.GatewayServiceAccountName,
+		ServiceAccountNamespace: r.GatewayServiceAccountNamespace,
+		Labels:                  labels,
+		Owner:                   owner,
+	})
 	if err != nil {
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, r.markPending(
 			ctx,
@@ -199,27 +188,30 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			"workspace scoped access is not ready",
 		)
 	}
-	if err := r.reconcileNixStorePVC(ctx, &workspace, tenant); err != nil {
-		if errors.Is(err, errStorageConflict) {
-			return r.failWorkspace(
-				ctx,
-				&workspace,
-				attempt,
-				agentzv1alpha1.WorkspaceReasonStorageInvalid,
-				"workspace package storage conflicts with an existing resource",
-				err,
-			)
-		}
+	err = r.reconcileRegistryPullSecret(ctx, &workspace, labels)
+	if err != nil {
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, r.markPending(
 			ctx,
 			&workspace,
 			attempt,
 			terminalReported,
-			agentzv1alpha1.WorkspaceReasonStoragePending,
-			"workspace package storage is not ready",
+			agentzv1alpha1.WorkspaceReasonProvisioning,
+			"workspace registry pull Secret is not ready",
 		)
 	}
-
+	if workspace.Spec.Type != agentzv1alpha1.WorkspaceTypeCoding {
+		err := r.reconcileStepExecutor(ctx, &workspace, labels)
+		if err != nil {
+			return ctrl.Result{RequeueAfter: 2 * time.Second}, r.markPending(
+				ctx,
+				&workspace,
+				attempt,
+				terminalReported,
+				agentzv1alpha1.WorkspaceReasonProvisioning,
+				"workspace step executor is not ready",
+			)
+		}
+	}
 	err = r.reconcileIsolationPolicy(ctx, &workspace, tenant)
 	if err != nil {
 		if errors.Is(err, errNetworkPolicyInvalid) {
@@ -241,24 +233,13 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			"workspace network isolation is not ready",
 		)
 	}
-	certReady, err := sinjectorca.Reconcile(
-		ctx,
-		r.CertClient,
-		sinjectorca.Config{
-			Name:      r.SinjectorCASecretName,
-			Namespace: workspace.Name,
-			Issuer:    r.ClusterIssuerName,
-			Labels: map[string]string{
-				agentzv1alpha1.TenantManagedByLabel:      agentzv1alpha1.TenantManagedByValue,
-				agentzv1alpha1.WorkspaceNameLabel:        workspace.Name,
-				agentzv1alpha1.TenantOrganizationIDLabel: tenant.Name,
-			},
-			Owner: *metav1.NewControllerRef(
-				&workspace,
-				agentzv1alpha1.SchemeGroupVersion.WithKind("Workspace"),
-			),
-		},
-	)
+	certReady, err := sinjectorca.Reconcile(ctx, r.CertClient, sinjectorca.Config{
+		Name:      r.SinjectorCASecretName,
+		Namespace: workspace.Name,
+		Issuer:    r.ClusterIssuerName,
+		Labels:    labels,
+		Owner:     owner,
+	})
 	if err != nil {
 		if errors.Is(err, sinjectorca.ErrOwnershipConflict) {
 			return r.failWorkspace(
@@ -291,24 +272,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	if reportedFailed {
 		failureReason := "workspace infrastructure provisioning failed"
-		degraded := apimeta.FindStatusCondition(
-			workspace.Status.Conditions,
-			agentzv1alpha1.WorkspaceConditionDegraded,
-		)
+		degraded := apimeta.FindStatusCondition(workspace.Status.Conditions, agentzv1alpha1.WorkspaceConditionDegraded)
 		if degraded != nil && degraded.Message != "" {
 			failureReason = degraded.Message
 		}
-		err := r.reportLifecycleState(
-			ctx,
-			&workspace,
-			attempt,
-			gatewayapi.UpdateWorkspaceLifecycleRequestStateFailed,
-			&failureReason,
-		)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		return ctrl.Result{}, nil
+		state := gatewayapi.UpdateWorkspaceLifecycleRequestStateFailed
+		return ctrl.Result{}, r.reportLifecycleState(ctx, &workspace, attempt, state, &failureReason)
 	}
 
 	if !reportedReady {
@@ -324,42 +293,76 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, fmt.Errorf("mark workspace ready: %w", err)
 		}
 	}
-	err = r.reportLifecycleState(
-		ctx,
-		&workspace,
-		attempt,
-		gatewayapi.UpdateWorkspaceLifecycleRequestStateReady,
-		nil,
-	)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-
-	return ctrl.Result{}, nil
+	state := gatewayapi.UpdateWorkspaceLifecycleRequestStateReady
+	return ctrl.Result{}, r.reportLifecycleState(ctx, &workspace, attempt, state, nil)
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
-		For(
-			&agentzv1alpha1.Workspace{},
-			builder.WithPredicates(predicate.GenerationChangedPredicate{}),
-		).
+		For(&agentzv1alpha1.Workspace{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&corev1.Namespace{}).
 		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&ciliumv2.CiliumNetworkPolicy{}).
 		Owns(&cmapi.Certificate{}).
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
+		Owns(&corev1.ServiceAccount{}).
+		Owns(&corev1.Secret{}).
+		Watches(&corev1.Secret{}, handler.EnqueueRequestsFromMapFunc(r.workspacesForRegistryPullSecret)).
 		Named("workspace").
 		Complete(r)
 }
 
+func (r *Reconciler) workspacesForRegistryPullSecret(ctx context.Context, secret client.Object) []reconcile.Request {
+	if client.ObjectKeyFromObject(secret) != r.RegistryPullSecret {
+		return nil
+	}
+	var workspaces agentzv1alpha1.WorkspaceList
+	if err := r.List(ctx, &workspaces); err != nil {
+		logf.FromContext(ctx).Error(err, "list workspaces for registry pull Secret")
+		return nil
+	}
+	requests := make([]reconcile.Request, len(workspaces.Items))
+	for i, workspace := range workspaces.Items {
+		requests[i].Name = workspace.Name
+	}
+	return requests
+}
+
+// reconcileRegistryPullSecret keeps the Workspace's copy of the registry pull
+// Secret, which only kubelet reads through imagePullSecrets.
+func (r *Reconciler) reconcileRegistryPullSecret(ctx context.Context, workspace *agentzv1alpha1.Workspace, labels map[string]string) error {
+	pull := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      agentzv1alpha1.WorkspaceRegistryPullSecretName,
+			Namespace: workspace.Name,
+		},
+	}
+	if r.RegistryPullSecret.Name == "" {
+		if err := r.Direct.Delete(ctx, pull); client.IgnoreNotFound(err) != nil {
+			return fmt.Errorf("delete registry pull Secret: %w", err)
+		}
+		return nil
+	}
+	source := &corev1.Secret{}
+	if err := r.Get(ctx, r.RegistryPullSecret, source); err != nil {
+		return fmt.Errorf("get registry pull Secret: %w", err)
+	}
+	_, err := controllerutil.CreateOrPatch(ctx, r.Direct, pull, func() error {
+		pull.Labels = maps.Clone(labels)
+		pull.Type = source.Type
+		pull.Data = source.Data
+		return controllerutil.SetControllerReference(workspace, pull, r.Scheme)
+	})
+	if err != nil {
+		return fmt.Errorf("reconcile registry pull Secret: %w", err)
+	}
+	return nil
+}
+
 func (r *Reconciler) readyTenant(ctx context.Context, organizationID string) (*agentzv1alpha1.Tenant, error) {
-	name := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		organizationID,
-	)
+	name := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, organizationID)
 	var tenant agentzv1alpha1.Tenant
 	if err := r.Direct.Get(ctx, client.ObjectKey{Name: name}, &tenant); err != nil {
 		return nil, fmt.Errorf("get organization tenant %q: %w", name, err)
@@ -368,10 +371,7 @@ func (r *Reconciler) readyTenant(ctx context.Context, organizationID string) (*a
 		return nil, fmt.Errorf("organization tenant %q has a different organization ID", name)
 	}
 
-	ready := apimeta.FindStatusCondition(
-		tenant.Status.Conditions,
-		agentzv1alpha1.TenantConditionReady,
-	)
+	ready := apimeta.FindStatusCondition(tenant.Status.Conditions, agentzv1alpha1.TenantConditionReady)
 	if ready == nil || ready.Status != metav1.ConditionTrue {
 		return nil, fmt.Errorf("organization tenant %q is not ready", name)
 	}
@@ -388,122 +388,47 @@ func (r *Reconciler) readyTenant(ctx context.Context, organizationID string) (*a
 
 func (r *Reconciler) reconcileNamespace(ctx context.Context, workspace *agentzv1alpha1.Workspace, tenant *agentzv1alpha1.Tenant) error {
 	ns := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: workspace.Name}}
-	_, err := controllerutil.CreateOrPatch(
-		ctx,
-		r.Direct,
-		ns,
-		func() error {
-			if ns.UID != "" {
-				managed := ns.Labels[agentzv1alpha1.TenantManagedByLabel] == agentzv1alpha1.TenantManagedByValue
-				workspaceOwned := ns.Labels[agentzv1alpha1.WorkspaceNameLabel] == workspace.Name
-				organizationOwned := ns.Labels[agentzv1alpha1.TenantOrganizationIDLabel] == tenant.Name
-				workspaceMatches := ns.Annotations[agentzv1alpha1.WorkspaceIDAnnotation] == workspace.Spec.WorkspaceID
-				organizationID := ns.Annotations[agentzv1alpha1.TenantOrganizationIDAnnotation]
-				organizationMatches := organizationID == workspace.Spec.OrganizationID
-				identityMatches := managed && workspaceOwned && organizationOwned &&
-					workspaceMatches && organizationMatches
-				if !identityMatches {
+	_, err := controllerutil.CreateOrPatch(ctx, r.Direct, ns, func() error {
+		if ns.UID != "" {
+			managed := ns.Labels[agentzv1alpha1.TenantManagedByLabel] == agentzv1alpha1.TenantManagedByValue
+			workspaceOwned := ns.Labels[agentzv1alpha1.WorkspaceNameLabel] == workspace.Name
+			organizationOwned := ns.Labels[agentzv1alpha1.TenantOrganizationIDLabel] == tenant.Name
+			workspaceMatches := ns.Annotations[agentzv1alpha1.WorkspaceIDAnnotation] == workspace.Spec.WorkspaceID
+			organizationID := ns.Annotations[agentzv1alpha1.TenantOrganizationIDAnnotation]
+			organizationMatches := organizationID == workspace.Spec.OrganizationID
+			identityMatches := managed && workspaceOwned && organizationOwned &&
+				workspaceMatches && organizationMatches
+			if !identityMatches {
+				return errNamespaceConflict
+			}
+			for _, owner := range ns.OwnerReferences {
+				if owner.Controller != nil && *owner.Controller && owner.UID != workspace.UID {
 					return errNamespaceConflict
 				}
-				for _, owner := range ns.OwnerReferences {
-					if owner.Controller != nil && *owner.Controller && owner.UID != workspace.UID {
-						return errNamespaceConflict
-					}
-				}
 			}
-			if ns.Labels == nil {
-				ns.Labels = map[string]string{}
-			}
-			ns.Labels[agentzv1alpha1.TenantManagedByLabel] = agentzv1alpha1.TenantManagedByValue
-			ns.Labels[agentzv1alpha1.WorkspaceNameLabel] = workspace.Name
-			ns.Labels[agentzv1alpha1.TenantOrganizationIDLabel] = tenant.Name
+		}
+		if ns.Labels == nil {
+			ns.Labels = map[string]string{}
+		}
+		ns.Labels[agentzv1alpha1.TenantManagedByLabel] = agentzv1alpha1.TenantManagedByValue
+		ns.Labels[agentzv1alpha1.WorkspaceNameLabel] = workspace.Name
+		ns.Labels[agentzv1alpha1.TenantOrganizationIDLabel] = tenant.Name
 
-			if ns.Annotations == nil {
-				ns.Annotations = map[string]string{}
-			}
-			ns.Annotations[agentzv1alpha1.WorkspaceIDAnnotation] = workspace.Spec.WorkspaceID
-			ns.Annotations[agentzv1alpha1.TenantOrganizationIDAnnotation] = workspace.Spec.OrganizationID
-			ns.Annotations[agentzv1alpha1.KubeArmorVisibilityAnnotation] = "process"
+		if ns.Annotations == nil {
+			ns.Annotations = map[string]string{}
+		}
+		ns.Annotations[agentzv1alpha1.WorkspaceIDAnnotation] = workspace.Spec.WorkspaceID
+		ns.Annotations[agentzv1alpha1.TenantOrganizationIDAnnotation] = workspace.Spec.OrganizationID
+		ns.Annotations[agentzv1alpha1.KubeArmorVisibilityAnnotation] = "process"
 
-			err := controllerutil.SetControllerReference(workspace, ns, r.Scheme)
-			if err != nil {
-				return fmt.Errorf("%w: controller owner", errNamespaceConflict)
-			}
-			return nil
-		},
-	)
+		err := controllerutil.SetControllerReference(workspace, ns, r.Scheme)
+		if err != nil {
+			return fmt.Errorf("%w: controller owner", errNamespaceConflict)
+		}
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("reconcile workspace namespace: %w", err)
-	}
-	return nil
-}
-
-func (r *Reconciler) reconcileNixStorePVC(ctx context.Context, workspace *agentzv1alpha1.Workspace, tenant *agentzv1alpha1.Tenant) error {
-	pvc := &corev1.PersistentVolumeClaim{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      r.NixStorePVCName,
-			Namespace: workspace.Name,
-		},
-	}
-	_, err := controllerutil.CreateOrPatch(
-		ctx,
-		r.Direct,
-		pvc,
-		func() error {
-			if pvc.UID != "" {
-				managed := pvc.Labels[agentzv1alpha1.TenantManagedByLabel] ==
-					agentzv1alpha1.TenantManagedByValue
-				workspaceOwned := pvc.Labels[agentzv1alpha1.WorkspaceNameLabel] ==
-					workspace.Name
-				organizationOwned := pvc.Labels[agentzv1alpha1.TenantOrganizationIDLabel] ==
-					tenant.Name
-				if !managed || !workspaceOwned || !organizationOwned {
-					return errStorageConflict
-				}
-				for _, owner := range pvc.OwnerReferences {
-					if owner.Controller != nil && *owner.Controller && owner.UID != workspace.UID {
-						return errStorageConflict
-					}
-				}
-				if !slices.Equal(pvc.Spec.AccessModes, r.NixStorePVCAccessModes) {
-					return errStorageConflict
-				}
-				storageClassSet := r.NixStorePVCStorageClass != ""
-				storageClassMissing := pvc.Spec.StorageClassName == nil
-				storageClassMismatch := !storageClassMissing && *pvc.Spec.StorageClassName != r.NixStorePVCStorageClass
-				if storageClassSet && (storageClassMissing || storageClassMismatch) {
-					return errStorageConflict
-				}
-			}
-
-			if pvc.Labels == nil {
-				pvc.Labels = map[string]string{}
-			}
-			pvc.Labels[agentzv1alpha1.TenantManagedByLabel] = agentzv1alpha1.TenantManagedByValue
-			pvc.Labels[agentzv1alpha1.WorkspaceNameLabel] = workspace.Name
-			pvc.Labels[agentzv1alpha1.TenantOrganizationIDLabel] = tenant.Name
-			pvc.Spec.AccessModes = append(
-				[]corev1.PersistentVolumeAccessMode{},
-				r.NixStorePVCAccessModes...,
-			)
-			if pvc.Spec.Resources.Requests == nil {
-				pvc.Spec.Resources.Requests = corev1.ResourceList{}
-			}
-			current := pvc.Spec.Resources.Requests[corev1.ResourceStorage]
-			if current.Cmp(r.NixStorePVCSize) < 0 {
-				pvc.Spec.Resources.Requests[corev1.ResourceStorage] = r.NixStorePVCSize
-			}
-			if r.NixStorePVCStorageClass != "" {
-				pvc.Spec.StorageClassName = &r.NixStorePVCStorageClass
-			}
-			if err := controllerutil.SetControllerReference(workspace, pvc, r.Scheme); err != nil {
-				return fmt.Errorf("%w: controller owner", errStorageConflict)
-			}
-			return nil
-		},
-	)
-	if err != nil {
-		return fmt.Errorf("reconcile workspace nix store pvc: %w", err)
 	}
 	return nil
 }
@@ -517,7 +442,7 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 	if err := networkpolicy.ReconcileRuntimeIsolation(ctx, r.Direct, namespace); err != nil {
 		return err
 	}
-	nonPackageJobs := ciliumpolicyapi.NewESFromK8sLabelSelector(
+	nonSkillsJobs := ciliumpolicyapi.NewESFromK8sLabelSelector(
 		ciliumlabels.LabelSourceK8sKeyPrefix,
 		&slimv1.LabelSelector{
 			MatchExpressions: []slimv1.LabelSelectorRequirement{{
@@ -525,7 +450,7 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 				Operator: slimv1.LabelSelectorOpNotIn,
 				Values:   []string{"inference", "mcp", "extauth"},
 			}, {
-				Key:      agentzv1alpha1.AgentPackageJobLabel,
+				Key:      agentzv1alpha1.AgentSkillsJobLabel,
 				Operator: slimv1.LabelSelectorOpDoesNotExist,
 			}},
 		},
@@ -535,25 +460,19 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 		&slimv1.LabelSelector{
 			MatchExpressions: []slimv1.LabelSelectorRequirement{
 				{
-					Key:      agentzv1alpha1.AgentPackageJobLabel,
+					Key:      agentzv1alpha1.AgentSkillsJobLabel,
 					Operator: slimv1.LabelSelectorOpDoesNotExist,
 				},
-				{
-					Key:      "agentz.accuknox.com/agent",
-					Operator: slimv1.LabelSelectorOpDoesNotExist,
-				},
+				{Key: "agentz.accuknox.com/agent", Operator: slimv1.LabelSelectorOpDoesNotExist},
 			},
 		},
 	)
-	packageJobs := ciliumpolicyapi.NewESFromK8sLabelSelector(
-		ciliumlabels.LabelSourceK8sKeyPrefix,
-		&slimv1.LabelSelector{
-			MatchExpressions: []slimv1.LabelSelectorRequirement{{
-				Key:      agentzv1alpha1.AgentPackageJobLabel,
-				Operator: slimv1.LabelSelectorOpExists,
-			}},
-		},
-	)
+	skillsJobs := ciliumpolicyapi.NewESFromK8sLabelSelector(ciliumlabels.LabelSourceK8sKeyPrefix, &slimv1.LabelSelector{
+		MatchExpressions: []slimv1.LabelSelectorRequirement{{
+			Key:      agentzv1alpha1.AgentSkillsJobLabel,
+			Operator: slimv1.LabelSelectorOpExists,
+		}},
+	})
 	gateway := ciliumpolicyapi.NewESFromLabels(
 		ciliumlabels.NewLabel(
 			"io.kubernetes.pod.namespace",
@@ -566,13 +485,10 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 			ciliumlabels.LabelSourceK8s,
 		),
 	)
-	packageRule := (&ciliumpolicyapi.Rule{
-		Description:      "Restrict package jobs to the configured Nix and Skill stores.",
-		EndpointSelector: packageJobs,
-		Egress: networkpolicy.ExternalEgress([]networkpolicy.Target{
-			r.NixCacheTarget,
-			r.SkillsS3Target,
-		}),
+	skillsRule := (&ciliumpolicyapi.Rule{
+		Description:      "Restrict skill sync Jobs to the configured Skill store.",
+		EndpointSelector: skillsJobs,
+		Egress:           networkpolicy.ExternalEgress([]networkpolicy.Target{r.SkillsS3Target}),
 	}).WithEnableDefaultDeny(true, true)
 	isolation := &ciliumv2.CiliumNetworkPolicy{
 		ObjectMeta: metav1.ObjectMeta{
@@ -581,7 +497,7 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 		},
 		Spec: &ciliumpolicyapi.Rule{
 			Description:      "Isolate Agents while allowing Workspace infrastructure and DNS.",
-			EndpointSelector: nonPackageJobs,
+			EndpointSelector: nonSkillsJobs,
 			Ingress: []ciliumpolicyapi.IngressRule{
 				{
 					IngressCommonRule: ciliumpolicyapi.IngressCommonRule{
@@ -627,7 +543,27 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 			},
 		},
 	}
-	agentRule := networkpolicy.AgentIngress(isolation.Spec, r.GatewayServiceAccountNamespace, r.GatewayServiceAccountName)
+	agentRule := networkpolicy.AgentIngress(
+		isolation.Spec,
+		r.GatewayServiceAccountNamespace,
+		r.GatewayServiceAccountName,
+	)
+	stepRule := &ciliumpolicyapi.Rule{
+		Description: "Let Argo's executor in WorkflowRun step pods reach the Kubernetes API.",
+		EndpointSelector: ciliumpolicyapi.NewESFromK8sLabelSelector(
+			ciliumlabels.LabelSourceK8sKeyPrefix,
+			&slimv1.LabelSelector{
+				MatchLabels: map[string]string{
+					agentzv1alpha1.ArgoInstanceIDLabel: agentzv1alpha1.ArgoInstanceID,
+				},
+				MatchExpressions: []slimv1.LabelSelectorRequirement{{
+					Key:      agentzv1alpha1.WorkflowRunUIDLabel,
+					Operator: slimv1.LabelSelectorOpExists,
+				}},
+			},
+		),
+		Egress: []ciliumpolicyapi.EgressRule{networkpolicy.KubeAPIServerEgress()},
+	}
 	policies := []*ciliumv2.CiliumNetworkPolicy{
 		// Install Agent ingress before the existing policy stops selecting Agents.
 		{
@@ -640,11 +576,20 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 		isolation,
 		{
 			ObjectMeta: metav1.ObjectMeta{
-				Name:      agentzv1alpha1.WorkspacePackagePolicyName,
+				Name:      agentzv1alpha1.WorkspaceSkillsPolicyName,
 				Namespace: workspace.Name,
 			},
-			Spec: packageRule,
+			Spec: skillsRule,
 		},
+	}
+	if workspace.Spec.Type != agentzv1alpha1.WorkspaceTypeCoding {
+		policies = append(policies, &ciliumv2.CiliumNetworkPolicy{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:      agentzv1alpha1.StepPolicyName,
+				Namespace: workspace.Name,
+			},
+			Spec: stepRule,
+		})
 	}
 
 	for _, policy := range policies {
@@ -658,22 +603,17 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 
 	for _, policy := range policies {
 		spec := policy.Spec
-		_, err := controllerutil.CreateOrPatch(
-			ctx,
-			r.Direct,
-			policy,
-			func() error {
-				if policy.Labels == nil {
-					policy.Labels = map[string]string{}
-				}
-				policy.Labels[agentzv1alpha1.TenantManagedByLabel] = agentzv1alpha1.TenantManagedByValue
-				policy.Labels[agentzv1alpha1.WorkspaceNameLabel] = workspace.Name
-				policy.Labels[agentzv1alpha1.TenantOrganizationIDLabel] = tenant.Name
-				policy.Spec = spec
-				policy.Specs = nil
-				return controllerutil.SetControllerReference(workspace, policy, r.Scheme)
-			},
-		)
+		_, err := controllerutil.CreateOrPatch(ctx, r.Direct, policy, func() error {
+			if policy.Labels == nil {
+				policy.Labels = map[string]string{}
+			}
+			policy.Labels[agentzv1alpha1.TenantManagedByLabel] = agentzv1alpha1.TenantManagedByValue
+			policy.Labels[agentzv1alpha1.WorkspaceNameLabel] = workspace.Name
+			policy.Labels[agentzv1alpha1.TenantOrganizationIDLabel] = tenant.Name
+			policy.Spec = spec
+			policy.Specs = nil
+			return controllerutil.SetControllerReference(workspace, policy, r.Scheme)
+		})
 		if err != nil {
 			return fmt.Errorf("reconcile workspace network policy: %w", err)
 		}
@@ -696,37 +636,14 @@ func (r *Reconciler) markPending(ctx context.Context, workspace *agentzv1alpha1.
 }
 
 func (r *Reconciler) failWorkspace(ctx context.Context, workspace *agentzv1alpha1.Workspace, attempt int64, reason, message string, cause error) (ctrl.Result, error) {
-	logf.FromContext(ctx).Error(
-		cause,
-		"workspace namespace provisioning failed",
-		"workspace",
-		workspace.Name,
-		"attempt",
-		attempt,
-	)
-	failureReason := message
-	err := r.updateLifecycleStatus(
-		ctx,
-		workspace.Name,
-		attempt,
-		agentzv1alpha1.WorkspaceStateFailed,
-		reason,
-		message,
-	)
+	logf.FromContext(ctx).Error(cause, "workspace namespace provisioning failed",
+		"workspace", workspace.Name, "attempt", attempt)
+	err := r.updateLifecycleStatus(ctx, workspace.Name, attempt, agentzv1alpha1.WorkspaceStateFailed, reason, message)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("mark workspace failed: %w", err)
 	}
-	err = r.reportLifecycleState(
-		ctx,
-		workspace,
-		attempt,
-		gatewayapi.UpdateWorkspaceLifecycleRequestStateFailed,
-		&failureReason,
-	)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
-	return ctrl.Result{}, nil
+	state := gatewayapi.UpdateWorkspaceLifecycleRequestStateFailed
+	return ctrl.Result{}, r.reportLifecycleState(ctx, workspace, attempt, state, &message)
 }
 
 func (r *Reconciler) reportLifecycleState(ctx context.Context, workspace *agentzv1alpha1.Workspace, attempt int64, state gatewayapi.UpdateWorkspaceLifecycleRequestState, failureReason *string) error {
@@ -758,45 +675,42 @@ func (r *Reconciler) reportLifecycleState(ctx context.Context, workspace *agentz
 }
 
 func (r *Reconciler) updateLifecycleStatus(ctx context.Context, name string, attempt int64, state agentzv1alpha1.WorkspaceState, reason, message string) error {
-	return retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			var workspace agentzv1alpha1.Workspace
-			if err := r.Direct.Get(ctx, client.ObjectKey{Name: name}, &workspace); err != nil {
-				return err
-			}
-			if workspace.Spec.ProvisioningAttempt != attempt {
-				return nil
-			}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		var workspace agentzv1alpha1.Workspace
+		if err := r.Direct.Get(ctx, client.ObjectKey{Name: name}, &workspace); err != nil {
+			return err
+		}
+		if workspace.Spec.ProvisioningAttempt != attempt {
+			return nil
+		}
 
-			workspace.Status.Namespace = workspace.Name
-			workspace.Status.ObservedGeneration = workspace.Generation
-			workspace.Status.ObservedAttempt = attempt
-			workspace.Status.State = state
-			workspace.Status.SetCondition(workspaceCondition(
-				agentzv1alpha1.WorkspaceConditionProgressing,
-				state == agentzv1alpha1.WorkspaceStateProvisioning,
-				reason,
-				message,
-				workspace.Generation,
-			))
-			workspace.Status.SetCondition(workspaceCondition(
-				agentzv1alpha1.WorkspaceConditionReady,
-				state == agentzv1alpha1.WorkspaceStateReady,
-				reason,
-				message,
-				workspace.Generation,
-			))
-			workspace.Status.SetCondition(workspaceCondition(
-				agentzv1alpha1.WorkspaceConditionDegraded,
-				state == agentzv1alpha1.WorkspaceStateFailed,
-				reason,
-				message,
-				workspace.Generation,
-			))
-			return r.Direct.Status().Update(ctx, &workspace)
-		},
-	)
+		workspace.Status.Namespace = workspace.Name
+		workspace.Status.ObservedGeneration = workspace.Generation
+		workspace.Status.ObservedAttempt = attempt
+		workspace.Status.State = state
+		workspace.Status.SetCondition(workspaceCondition(
+			agentzv1alpha1.WorkspaceConditionProgressing,
+			state == agentzv1alpha1.WorkspaceStateProvisioning,
+			reason,
+			message,
+			workspace.Generation,
+		))
+		workspace.Status.SetCondition(workspaceCondition(
+			agentzv1alpha1.WorkspaceConditionReady,
+			state == agentzv1alpha1.WorkspaceStateReady,
+			reason,
+			message,
+			workspace.Generation,
+		))
+		workspace.Status.SetCondition(workspaceCondition(
+			agentzv1alpha1.WorkspaceConditionDegraded,
+			state == agentzv1alpha1.WorkspaceStateFailed,
+			reason,
+			message,
+			workspace.Generation,
+		))
+		return r.Direct.Status().Update(ctx, &workspace)
+	})
 }
 
 func workspaceCondition(conditionType string, isTrue bool, reason, message string, generation int64) metav1.Condition {

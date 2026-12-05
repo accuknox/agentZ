@@ -1,14 +1,16 @@
 import { RequestError } from "@/components/request-error"
 import { missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
-import type { Route } from "next"
 import type { Metadata } from "next"
 import Link from "next/link"
 import { Activity, MessageCircle, MoreHorizontal } from "lucide-react"
-import { AdministrationLoadingState } from "@/components/administration"
+import {
+  AdministrationPageHeader,
+  AdministrationPageHeaderSkeleton,
+} from "@/components/administration"
 import { RouteTabs, type RouteTab } from "@/components/route-tabs"
 import { Button } from "@/components/ui/button"
-import { SidebarTrigger } from "@/components/ui/sidebar"
+import { Skeleton } from "@/components/ui/skeleton"
 import {
   DropdownMenu,
   DropdownMenuContent,
@@ -16,6 +18,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { getWorkspaceAgentDetail } from "@/data/agent.queries"
+import type { WorkspacePath } from "@/data/types"
 import { getWorkspaceScope } from "@/data/workspaces"
 
 export async function generateMetadata({
@@ -30,102 +33,101 @@ export async function generateMetadata({
   }
 }
 
-export default function WorkspaceAgentLayout(
-  props: LayoutProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents/[agentName]">
-) {
-  return (
-    <Suspense fallback={<AdministrationLoadingState />}>
-      <WorkspaceAgentContent {...props} />
-    </Suspense>
-  )
-}
-
-async function WorkspaceAgentContent({
+export default function WorkspaceAgentLayout({
   children,
   params,
 }: LayoutProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents/[agentName]">) {
+  return (
+    <div className="flex min-w-0 flex-col gap-6">
+      <Suspense
+        fallback={
+          <AdministrationPageHeaderSkeleton
+            actions={<Skeleton className="size-8 rounded-md" />}
+            breadcrumb
+            tabs={<Skeleton className="h-8 w-72 max-w-full rounded-lg" />}
+          />
+        }
+      >
+        <Header params={params} />
+      </Suspense>
+      {children}
+    </div>
+  )
+}
+
+async function Header({
+  params,
+}: Pick<LayoutProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents/[agentName]">, "params">) {
   const { orgSlug, workspaceSlug, agentName } = await params
   const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
-  if (scope.kind !== "ready") {
-    return missingRoute()
-  }
+  if (scope.kind !== "ready") return missingRoute()
 
+  const workspacePath: WorkspacePath = `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`
+  const parents = [
+    { href: workspacePath, label: scope.workspace.name },
+    { href: `${workspacePath}/agents` as const, label: "Agents" },
+  ]
   const result = await getWorkspaceAgentDetail(scope.workspace.id, agentName)
-  if (result?.error)
-    return <RequestError title="Could not load agent details" error={result.error} />
+  // The page body reports a failed lookup, so the header shows only what it knows.
+  if (result?.error) return <AdministrationPageHeader parents={parents} title={agentName} />
   const detail = result?.data
-  if (!detail) {
-    return missingRoute()
-  }
+  if (!detail) return missingRoute()
 
-  const workspacePath = `/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`
-  const root = `${workspacePath}/agents/${encodeURIComponent(agentName)}` as Route
-  const tabs: RouteTab[] = [{ href: root, label: "Summary" }]
+  const root = `${workspacePath}/agents/${encodeURIComponent(agentName)}` as const
+  const tabs: RouteTab<`${typeof root}${"" | "/ownership" | "/sharing" | "/tools"}`>[] = [
+    { href: root, label: "Summary" },
+  ]
   if (detail.agent.capabilities.manage_ownership) {
-    tabs.push({ href: `${root}/ownership` as Route, label: "Ownership" })
+    tabs.push({ href: `${root}/ownership`, label: "Ownership" })
   }
   if (detail.agent.capabilities.share) {
-    tabs.push({ href: `${root}/sharing` as Route, label: "Sharing" })
+    tabs.push({ href: `${root}/sharing`, label: "Sharing" })
   }
   if (detail.agent.capabilities.use) {
-    tabs.push({ href: `${root}/tools` as Route, label: "Tools" })
+    tabs.push({ href: `${root}/tools`, label: "Tools" })
   }
   const canViewTraces = scope.workspace.capabilities.observability.read
 
   return (
-    <div className="flex min-w-0 flex-col gap-6">
-      <header className="flex min-w-0 flex-col gap-4 px-4 pt-4 md:px-6 md:pt-6">
-        <div className="flex min-w-0 items-center justify-between gap-4">
-          <div className="flex min-w-0 items-center gap-2">
-            <SidebarTrigger className="shrink-0" />
-            <h1
-              className="truncate text-2xl font-semibold tracking-normal"
-              title={detail.agent.name}
-            >
-              {detail.agent.name}
-            </h1>
-          </div>
-          {detail.agent.capabilities.use || canViewTraces ? (
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button aria-label="Agent actions" size="icon" variant="ghost">
-                  <MoreHorizontal aria-hidden="true" />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                {detail.agent.capabilities.use ? (
-                  <DropdownMenuItem asChild>
-                    <Link
-                      href={
-                        `${workspacePath}/sessions/new?agent=${encodeURIComponent(agentName)}` as Route
-                      }
-                    >
-                      <MessageCircle aria-hidden="true" />
-                      New chat
-                    </Link>
-                  </DropdownMenuItem>
-                ) : null}
-                {canViewTraces ? (
-                  <DropdownMenuItem asChild>
-                    <Link
-                      href={
-                        `${workspacePath}/lens/traces?agent_name=${encodeURIComponent(agentName)}` as Route
-                      }
-                    >
-                      <Activity aria-hidden="true" />
-                      View traces
-                    </Link>
-                  </DropdownMenuItem>
-                ) : null}
-              </DropdownMenuContent>
-            </DropdownMenu>
-          ) : null}
-        </div>
-        <RouteTabs label="Agent settings" tabs={tabs} />
-      </header>
-      <Suspense fallback={<AdministrationLoadingState />}>{children}</Suspense>
-    </div>
+    <AdministrationPageHeader
+      actions={
+        detail.agent.capabilities.use || canViewTraces ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button aria-label="Agent actions" size="icon" variant="ghost">
+                <MoreHorizontal aria-hidden="true" />
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="end">
+              {detail.agent.capabilities.use ? (
+                <DropdownMenuItem asChild>
+                  <Link
+                    href={`${workspacePath}/sessions/new?agent=${encodeURIComponent(agentName)}`}
+                  >
+                    <MessageCircle aria-hidden="true" />
+                    New chat
+                  </Link>
+                </DropdownMenuItem>
+              ) : null}
+              {canViewTraces ? (
+                <DropdownMenuItem asChild>
+                  <Link
+                    href={`${workspacePath}/lens/traces?agent_name=${encodeURIComponent(agentName)}`}
+                  >
+                    <Activity aria-hidden="true" />
+                    View traces
+                  </Link>
+                </DropdownMenuItem>
+              ) : null}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : undefined
+      }
+      parents={parents}
+      tabs={<RouteTabs label="Agent settings" tabs={tabs} />}
+      title={detail.agent.name}
+    />
   )
 }

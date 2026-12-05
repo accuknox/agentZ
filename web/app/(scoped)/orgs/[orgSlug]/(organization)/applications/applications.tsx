@@ -26,7 +26,7 @@ import { zodResolver } from "@hookform/resolvers/zod"
 import { z } from "zod"
 import { oauthApplicationInput } from "@/data/schema"
 import { toast } from "sonner"
-import { AdministrationPageHeader } from "@/components/administration"
+import { AdministrationState } from "@/components/administration"
 import type { oauthClients } from "@/db/auth-schema"
 import { Button } from "@/components/ui/button"
 import { MultiSelectDropdown } from "@/components/ui/multi-select-dropdown"
@@ -45,9 +45,9 @@ import {
   FieldLegend,
   FieldSet,
 } from "@/components/ui/field"
-import { Empty, EmptyHeader, EmptyMedia, EmptyTitle, EmptyDescription } from "@/components/ui/empty"
 import {
   Sheet,
+  SheetBody,
   SheetContent,
   SheetHeader,
   SheetTitle,
@@ -55,8 +55,15 @@ import {
   SheetFooter,
 } from "@/components/ui/sheet"
 import { Checkbox } from "@/components/ui/checkbox"
-import { type ColumnDef, getCoreRowModel, useReactTable } from "@tanstack/react-table"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+  whileHidden,
+} from "@/components/admin-data-grid"
+import { cn } from "@/lib/utils"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import {
   DropdownMenu,
@@ -135,10 +142,10 @@ const clientTypes = {
 
 const columnLayout = {
   name: { minWidth: 160, width: 200, contentMaxWidth: 168 },
-  type: { minWidth: 248, width: 248, contentMaxWidth: 216 },
+  type: { minWidth: 248, width: 248, contentMaxWidth: 216, hiddenBelow: "@2xl", fold: true },
   disabled: { minWidth: 104, width: 104 },
-  scopes: { minWidth: 112, width: 112, contentMaxWidth: 80 },
-  redirectUris: { minWidth: 200, contentMaxWidth: 320 },
+  scopes: { minWidth: 112, width: 112, contentMaxWidth: 80, hiddenBelow: "@3xl" },
+  redirectUris: { minWidth: 200, contentMaxWidth: 320, hiddenBelow: "@4xl" },
   actions: { minWidth: 64, width: 64, align: "end" },
 } satisfies Record<string, AdminColumnLayout>
 
@@ -174,39 +181,30 @@ export function Applications({
     { client: Application; operation: "delete" | "rotate" | "disable" } | "delegation"
   >()
 
-  const columns = useMemo<ColumnDef<Application>[]>(
+  const columns = useMemo<ColumnDef<AdminTableFeatures, Application>[]>(
     () => [
       {
         accessorKey: "name",
         header: "Name",
         cell: ({ row: { original: client } }) => (
-          <div className="flex min-w-0 items-center gap-2">
-            <AppWindow aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-            <span className="truncate font-medium" title={client.name ?? undefined}>
-              {client.name}
-            </span>
+          <div className="flex min-w-0 flex-col">
+            <div className="flex min-w-0 items-center gap-2">
+              <AppWindow aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+              <span className="truncate font-medium" title={client.name ?? undefined}>
+                {client.name}
+              </span>
+            </div>
+            <ClientType
+              className={cn("text-xs text-muted-foreground", whileHidden(columnLayout.type))}
+              client={client}
+            />
           </div>
         ),
       },
       {
         id: "type",
         header: "Client type",
-        cell: ({ row: { original: client } }) => {
-          let type: keyof typeof clientTypes = "confidential"
-          if (client.tokenEndpointAuthMethod === "none") {
-            type = client.applicationType === "native" ? "native" : "browser"
-          }
-          const Icon = clientTypes[type].icon
-          return (
-            <span
-              className="flex min-w-0 items-center gap-2"
-              title={`${clientTypes[type].label}. S256 PKCE required.`}
-            >
-              <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
-              <span className="truncate">{clientTypes[type].label}</span>
-            </span>
-          )
-        },
+        cell: ({ row: { original: client } }) => <ClientType client={client} />,
       },
       {
         accessorKey: "disabled",
@@ -321,8 +319,7 @@ export function Applications({
     ],
     [organizationId, pending]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({ columns, data: clients, getCoreRowModel: getCoreRowModel() })
+  const table = useTable({ columns, data: clients, features: adminTableFeatures })
 
   let confirmationTitle = "Disable application?"
   let confirmationDescription =
@@ -370,8 +367,7 @@ export function Applications({
   }
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col gap-6">
-      <AdministrationPageHeader title="Applications" />
+    <>
       <div className="flex min-w-0 flex-col gap-8 px-4 pb-6 md:px-6">
         <Field orientation="horizontal" className="max-w-4xl">
           <FieldContent>
@@ -418,7 +414,7 @@ export function Applications({
           </div>
           <AdminDataGrid
             ariaLabel="Registered applications"
-            className={clients.length ? "-mx-4 md:-mx-6" : undefined}
+            className="-mx-4 md:-mx-6"
             rows={clients}
             onRowActivate={setEditor}
             rowAriaLabel={(client) => `Edit ${client.name}`}
@@ -426,17 +422,13 @@ export function Applications({
             table={table}
             layout={columnLayout}
             emptyState={
-              <Empty className="border-2 border-dashed border-muted-foreground/50 bg-card/40 py-12">
-                <EmptyHeader>
-                  <EmptyMedia variant="icon">
-                    <AppWindow aria-hidden="true" />
-                  </EmptyMedia>
-                  <EmptyTitle>Your first application</EmptyTitle>
-                  <EmptyDescription>
-                    Register an application to let users sign in with their account.
-                  </EmptyDescription>
-                </EmptyHeader>
-              </Empty>
+              <div className="-mx-4 flex flex-col md:-mx-6">
+                <AdministrationState
+                  description="Register an application to let users sign in with their account."
+                  kind="welcome"
+                  title="Your first application"
+                />
+              </div>
             }
           />
         </section>
@@ -529,13 +521,13 @@ export function Applications({
               </HoldToConfirm>
             ) : (
               <Button variant="destructive" disabled={pending} onClick={confirmChange}>
-                {pending ? "Updating…" : "Confirm"}
+                {pending ? "Updating..." : "Confirm"}
               </Button>
             )}
           </DialogFooter>
         </DialogContent>
       </Dialog>
-    </main>
+    </>
   )
 }
 
@@ -647,7 +639,7 @@ function ApplicationEditor({
         if (!pending && !open) onClose()
       }}
     >
-      <SheetContent size="md" className="gap-0">
+      <SheetContent size="md">
         <SheetHeader>
           <SheetTitle>{client ? "Edit application" : "Create application"}</SheetTitle>
           <SheetDescription>
@@ -655,7 +647,7 @@ function ApplicationEditor({
           </SheetDescription>
         </SheetHeader>
         <form className="flex min-h-0 flex-1 flex-col" onSubmit={save} noValidate>
-          <div className="min-h-0 flex-1 overflow-y-auto p-4">
+          <SheetBody>
             <FieldGroup>
               <Controller
                 name="name"
@@ -879,14 +871,31 @@ function ApplicationEditor({
                 </Alert>
               ) : null}
             </FieldGroup>
-          </div>
-          <SheetFooter className="shrink-0 flex-row justify-end border-t">
+          </SheetBody>
+          <SheetFooter>
             <Button type="submit" disabled={pending}>
-              {pending ? "Saving…" : "Save application"}
+              {pending ? "Saving..." : "Save application"}
             </Button>
           </SheetFooter>
         </form>
       </SheetContent>
     </Sheet>
+  )
+}
+
+function ClientType({ className, client }: { className?: string; client: Application }) {
+  let type: keyof typeof clientTypes = "confidential"
+  if (client.tokenEndpointAuthMethod === "none") {
+    type = client.applicationType === "native" ? "native" : "browser"
+  }
+  const Icon = clientTypes[type].icon
+  return (
+    <span
+      className={cn("flex min-w-0 items-center gap-2", className)}
+      title={`${clientTypes[type].label}. S256 PKCE required.`}
+    >
+      <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
+      <span className="truncate">{clientTypes[type].label}</span>
+    </span>
   )
 }

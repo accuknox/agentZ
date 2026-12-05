@@ -16,7 +16,6 @@ import {
   updateOrganizationLogoAction,
   updateOrganizationNameAction,
 } from "@/app/(scoped)/orgs/actions"
-import { AdministrationPageHeader } from "@/components/administration"
 import type { OrganizationSummary } from "@/data/organizations"
 import { OrganizationAvatar } from "@/components/ui/avatar"
 import { Button } from "@/components/ui/button"
@@ -239,14 +238,15 @@ export function OrganizationForm({ organization }: { organization: OrganizationS
 
   const photoBusy = photoPending || photoPhase !== "idle"
   const busy = pending || photoBusy
-  const photoStatus =
-    photoPhase === "preparing"
-      ? "Preparing..."
-      : photoPhase === "uploading"
-        ? "Uploading..."
-        : photoPhase === "saving"
-          ? "Saving..."
-          : "Use this image"
+  let announcement = state.saved ? "Organization profile saved." : ""
+  if (pending) announcement = "Saving..."
+  const photoStatus = {
+    idle: "Use this image",
+    preparing: "Preparing...",
+    removing: "Use this image",
+    saving: "Saving...",
+    uploading: "Uploading...",
+  }[photoPhase]
 
   return (
     <>
@@ -254,161 +254,155 @@ export function OrganizationForm({ organization }: { organization: OrganizationS
         onSubmit={form.handleSubmit((values) => startNameTransition(() => action(values)))}
         noValidate
         aria-label="Organization details"
-        className="flex min-w-0 flex-col"
+        className="flex max-w-3xl min-w-0 flex-col gap-8 px-4 pb-6 md:px-6"
       >
-        <AdministrationPageHeader title="General" />
-
-        <div className="flex max-w-3xl flex-col gap-8 px-4 py-6 md:px-6 md:py-8">
-          <FieldSet>
-            <div
-              className="flex flex-col gap-5 rounded-xl border-2 border-dashed border-muted-foreground/50 bg-card/40 p-5 transition-colors data-[dragging=true]:border-primary data-[dragging=true]:bg-primary/10 sm:flex-row sm:items-center"
-              data-dragging={dragging}
-              onDragEnter={(event) => {
-                if (busy || !event.dataTransfer.types.includes("Files")) {
-                  return
-                }
-                event.preventDefault()
-                setDragging(true)
-              }}
-              onDragLeave={(event) => {
-                if (event.currentTarget === event.target) {
-                  setDragging(false)
-                }
-              }}
-              onDragOver={(event) => {
-                if (busy || !event.dataTransfer.types.includes("Files")) {
-                  return
-                }
-                event.preventDefault()
-                event.dataTransfer.dropEffect = "copy"
-                setDragging(true)
-              }}
-              onDrop={(event) => {
-                event.preventDefault()
+        <FieldSet>
+          <div
+            className="flex flex-col gap-5 rounded-xl border-2 border-dashed border-muted-foreground/50 bg-card/40 p-5 transition-colors data-[dragging=true]:border-primary data-[dragging=true]:bg-primary/10 sm:flex-row sm:items-center"
+            data-dragging={dragging}
+            onDragEnter={(event) => {
+              if (busy || !event.dataTransfer.types.includes("Files")) {
+                return
+              }
+              event.preventDefault()
+              setDragging(true)
+            }}
+            onDragLeave={(event) => {
+              if (event.currentTarget === event.target) {
                 setDragging(false)
-                if (!busy) {
-                  chooseImage(event.dataTransfer.files[0])
-                }
-              }}
-            >
-              <div className="relative shrink-0">
-                <OrganizationAvatar
-                  className="size-24 shadow-sm ring-4 ring-background"
-                  logo={logo}
-                  name={name || organization.name}
-                />
-                <DropdownMenu>
-                  <DropdownMenuTrigger asChild>
-                    <LoadingButton
-                      pending={photoBusy}
-                      aria-label="Edit Organization photo"
-                      className="absolute right-0 bottom-0 rounded-full shadow-sm"
-                      disabled={busy}
-                      size="icon-sm"
-                      type="button"
-                      variant="outline"
-                    >
-                      <Pencil />
-                    </LoadingButton>
-                  </DropdownMenuTrigger>
-                  <DropdownMenuContent align="start" sideOffset={6}>
-                    <DropdownMenuGroup>
-                      <DropdownMenuItem onSelect={() => fileInput.current?.click()}>
-                        <ImagePlus />
-                        {logo ? "Replace photo..." : "Upload photo..."}
-                      </DropdownMenuItem>
-                      {logo ? (
-                        <DropdownMenuItem onSelect={removeLogo} variant="destructive">
-                          <Trash2 />
-                          Remove photo
-                        </DropdownMenuItem>
-                      ) : null}
-                    </DropdownMenuGroup>
-                  </DropdownMenuContent>
-                </DropdownMenu>
-              </div>
-              <div className="flex min-w-0 flex-1 flex-col gap-3">
-                <div>
-                  <p className="font-medium">{organization.name}</p>
-                  <p className="mt-0.5 text-sm text-muted-foreground">
-                    JPEG, PNG, or WebP · 5 MB maximum · Drop anywhere here
-                  </p>
-                </div>
-                {!sourceURL && photoError ? (
-                  <FieldError errors={[{ message: photoError }]} />
-                ) : null}
-                <input
-                  accept="image/jpeg,image/png,image/webp"
-                  className="sr-only"
-                  disabled={busy}
-                  onChange={(event) => {
-                    chooseImage(event.currentTarget.files?.[0])
-                    event.currentTarget.value = ""
-                  }}
-                  ref={fileInput}
-                  type="file"
-                />
-              </div>
-            </div>
-          </FieldSet>
-
-          <FieldGroup>
-            <Controller
-              name="name"
-              control={form.control}
-              render={({ field, fieldState }) => (
-                <Field data-invalid={fieldState.invalid}>
-                  <FieldLabel htmlFor="organization-name" required>
-                    Name
-                  </FieldLabel>
-                  <Input
-                    {...field}
-                    disabled={busy}
-                    id="organization-name"
-                    maxLength={100}
-                    required
-                    aria-invalid={fieldState.invalid}
-                    aria-describedby={fieldState.invalid ? "organization-name-error" : undefined}
-                  />
-                  <FieldError id="organization-name-error" errors={[fieldState.error]} />
-                </Field>
-              )}
-            />
-            <Field data-disabled>
-              <FieldLabel htmlFor="organization-slug">Slug</FieldLabel>
-              <Input
-                autoCapitalize="none"
-                autoCorrect="off"
-                defaultValue={organization.slug}
-                disabled
-                id="organization-slug"
-                spellCheck={false}
+              }
+            }}
+            onDragOver={(event) => {
+              if (busy || !event.dataTransfer.types.includes("Files")) {
+                return
+              }
+              event.preventDefault()
+              event.dataTransfer.dropEffect = "copy"
+              setDragging(true)
+            }}
+            onDrop={(event) => {
+              event.preventDefault()
+              setDragging(false)
+              if (!busy) {
+                chooseImage(event.dataTransfer.files[0])
+              }
+            }}
+          >
+            <div className="relative shrink-0">
+              <OrganizationAvatar
+                className="size-24 shadow-sm ring-4 ring-background"
+                logo={logo}
+                name={name || organization.name}
               />
-            </Field>
-            {state.errors?.form ? (
-              <Alert variant="destructive">
-                <CircleAlert aria-hidden="true" />
-                <AlertDescription>{state.errors.form}</AlertDescription>
-              </Alert>
-            ) : null}
-          </FieldGroup>
-
-          <div className="flex justify-end pt-5">
-            <LoadingButton
-              pending={pending}
-              pendingLabel={"Saving..."}
-              aria-busy={busy}
-              disabled={busy}
-              type="submit"
-            >
-              <Save data-icon="inline-start" />
-              {"Save changes"}
-            </LoadingButton>
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <LoadingButton
+                    pending={photoBusy}
+                    aria-label="Edit Organization photo"
+                    className="absolute right-0 bottom-0 rounded-full shadow-sm"
+                    disabled={busy}
+                    size="icon-sm"
+                    type="button"
+                    variant="outline"
+                  >
+                    <Pencil />
+                  </LoadingButton>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" sideOffset={6}>
+                  <DropdownMenuGroup>
+                    <DropdownMenuItem onSelect={() => fileInput.current?.click()}>
+                      <ImagePlus />
+                      {logo ? "Replace photo..." : "Upload photo..."}
+                    </DropdownMenuItem>
+                    {logo ? (
+                      <DropdownMenuItem onSelect={removeLogo} variant="destructive">
+                        <Trash2 />
+                        Remove photo
+                      </DropdownMenuItem>
+                    ) : null}
+                  </DropdownMenuGroup>
+                </DropdownMenuContent>
+              </DropdownMenu>
+            </div>
+            <div className="flex min-w-0 flex-1 flex-col gap-3">
+              <div>
+                <p className="font-medium">{organization.name}</p>
+                <p className="mt-0.5 text-sm text-muted-foreground">
+                  JPEG, PNG, or WebP · 5 MB maximum · Drop anywhere here
+                </p>
+              </div>
+              {!sourceURL && photoError ? <FieldError errors={[{ message: photoError }]} /> : null}
+              <input
+                accept="image/jpeg,image/png,image/webp"
+                className="sr-only"
+                disabled={busy}
+                onChange={(event) => {
+                  chooseImage(event.currentTarget.files?.[0])
+                  event.currentTarget.value = ""
+                }}
+                ref={fileInput}
+                type="file"
+              />
+            </div>
           </div>
-          <p aria-live="polite" className="sr-only">
-            {pending ? "Saving..." : state.saved ? "Organization profile saved." : ""}
-          </p>
+        </FieldSet>
+
+        <FieldGroup>
+          <Controller
+            name="name"
+            control={form.control}
+            render={({ field, fieldState }) => (
+              <Field data-invalid={fieldState.invalid}>
+                <FieldLabel htmlFor="organization-name" required>
+                  Name
+                </FieldLabel>
+                <Input
+                  {...field}
+                  disabled={busy}
+                  id="organization-name"
+                  maxLength={100}
+                  required
+                  aria-invalid={fieldState.invalid}
+                  aria-describedby={fieldState.invalid ? "organization-name-error" : undefined}
+                />
+                <FieldError id="organization-name-error" errors={[fieldState.error]} />
+              </Field>
+            )}
+          />
+          <Field data-disabled>
+            <FieldLabel htmlFor="organization-slug">Slug</FieldLabel>
+            <Input
+              autoCapitalize="none"
+              autoCorrect="off"
+              defaultValue={organization.slug}
+              disabled
+              id="organization-slug"
+              spellCheck={false}
+            />
+          </Field>
+          {state.errors?.form ? (
+            <Alert variant="destructive">
+              <CircleAlert aria-hidden="true" />
+              <AlertDescription>{state.errors.form}</AlertDescription>
+            </Alert>
+          ) : null}
+        </FieldGroup>
+
+        <div className="flex justify-end pt-5">
+          <LoadingButton
+            pending={pending}
+            pendingLabel="Saving..."
+            aria-busy={busy}
+            disabled={busy}
+            type="submit"
+          >
+            <Save data-icon="inline-start" />
+            Save changes
+          </LoadingButton>
         </div>
+        <p aria-live="polite" className="sr-only">
+          {announcement}
+        </p>
       </form>
 
       <Dialog

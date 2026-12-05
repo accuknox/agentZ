@@ -102,7 +102,7 @@ export function GuardrailOrganizationSettings(props: GuardrailOrganizationSettin
           }))}
           value={settings.mandatoryPolicies}
           onValueChangeAction={(selected) => {
-            // The shared picker sorts selections; baseline execution order must stay intact.
+            // The shared picker sorts selections, but baseline execution order must stay intact.
             setSettings((current) => ({
               ...current,
               mandatoryPolicies: [

@@ -127,11 +127,17 @@ spec:
             - --sinjector-ca-cert-path={{ .Values.config.sinjectorCACertPath }}
             - --sinjector-ca-key-path={{ .Values.config.sinjectorCAKeyPath }}
             - --agent-ca-bundle-path={{ .Values.config.agentCABundlePath }}
-            - --nix-store-size={{ .Values.config.nixStoreSize }}
-            {{- range .Values.config.nixStoreAccessModes }}
-            - --nix-store-access-mode={{ . }}
-            {{- end }}
             - --nix-cache-endpoint={{ required "manager.config.nixCacheEndpoint is required" .Values.config.nixCacheEndpoint }}
+            - --environment-repository={{ required "manager.environments.registry.repository is required" .Values.environments.registry.repository }}
+            - --environment-registry-insecure={{ .Values.environments.registry.insecure }}
+            {{- with .Values.environments.registry.authSecretName }}
+            - --environment-registry-auth-secret={{ . }}
+            {{- end }}
+            {{- with .Values.environments.registry.pullSecretName }}
+            - --environment-registry-pull-secret={{ . }}
+            {{- end }}
+            - --environment-builder-image={{ include "manager.builderImage" . }}
+            - --environment-builder-service-account={{ include "manager.builderServiceAccountName" . }}
             - --skills-s3-endpoint={{ required "manager.config.skillsS3Endpoint is required" .Values.config.skillsS3Endpoint }}
             - --skills-s3-region={{ required "manager.config.skillsS3Region is required" .Values.config.skillsS3Region }}
             - --skills-s3-bucket={{ required "manager.config.skillsS3Bucket is required" .Values.config.skillsS3Bucket }}
@@ -158,6 +164,10 @@ spec:
             - --tenant-dashboard-quota-response-bytes={{ .Values.config.tenantDashboardQuota.query.responseBytes }}
             - --tenant-dashboard-quota-points-per-series={{ int64 .Values.config.tenantDashboardQuota.query.pointsPerSeries }}
             - --tenant-dashboard-quota-timeout={{ .Values.config.tenantDashboardQuota.query.timeout }}
+            - --tenant-step-quota-cpu={{ .Values.config.tenantStepQuota.resources.cpu }}
+            - --tenant-step-quota-memory={{ .Values.config.tenantStepQuota.resources.memory }}
+            - --tenant-step-quota-subagent-sessions={{ int64 .Values.config.tenantStepQuota.subAgentSessions }}
+            - --tenant-step-quota-script-pods={{ int64 .Values.config.tenantStepQuota.scriptPods }}
             {{- if .Values.config.leaderElect }}
             - --leader-elect
             {{- end }}
@@ -167,13 +177,8 @@ spec:
             - --browser-seccomp-profile={{ include "manager.browserSeccompProfile" . }}
             - --browser-image={{ include "manager.browserImage" . }}
             - --agent-image={{ default (printf "public.ecr.aws/k9v9d5v2/agentz/agent:%s" $releaseTag) .Values.config.agentImage }}
-            - --agent-init-image={{ default (printf "public.ecr.aws/k9v9d5v2/agentz/init:%s" $releaseTag) .Values.config.agentInitImage }}
             {{- if .Values.config.managerOpenBaoAddr }}
             - --manager-openbao-addr={{ .Values.config.managerOpenBaoAddr }}
-            {{- end }}
-            - --nix-store-pvc={{ required "manager.config.nixStorePVC is required" .Values.config.nixStorePVC }}
-            {{- if .Values.config.nixStoreStorageClass }}
-            - --nix-store-storage-class={{ .Values.config.nixStoreStorageClass }}
             {{- end }}
             {{- if .Values.config.watchNamespace }}
             - --watch-namespace={{ .Values.config.watchNamespace }}
@@ -201,6 +206,13 @@ spec:
             - containerPort: {{ .Values.service.webhook.targetPort }}
               name: webhook-server
               protocol: TCP
+          # The manager stops serving webhooks on SIGTERM, but nodes keep
+          # routing new admission calls to a replaced Pod until its endpoint
+          # removal propagates. Keep serving through that window.
+          lifecycle:
+            preStop:
+              sleep:
+                seconds: 5
           {{- end }}
           livenessProbe:
             httpGet:

@@ -3,7 +3,8 @@ import { headers } from "next/headers"
 import { redirect } from "next/navigation"
 import { signInWithGithub, signInWithGoogle } from "@/app/(auth)/actions"
 import { SignInForm } from "@/components/auth/sign-in-form"
-import { AuthPage } from "@/components/auth/auth-page"
+import { AuthFieldSkeleton, AuthFormSkeleton, AuthPage } from "@/components/auth/auth-page"
+import { Skeleton } from "@/components/ui/skeleton"
 import { AuthorizationState } from "@/app/oauth/authorize/authorization-state"
 import { authPageParameters, getAuth } from "@/lib/auth"
 import { getEnv } from "@/lib/env"
@@ -21,7 +22,18 @@ const providerActions = {
 
 export default function SignInPage({ searchParams }: PageProps<"/signin">) {
   return (
-    <AuthPage>
+    <AuthPage
+      fallback={
+        <AuthFormSkeleton label="Loading sign-in">
+          <div className="flex flex-col gap-5">
+            <AuthFieldSkeleton />
+            <AuthFieldSkeleton />
+            <Skeleton className="h-9" />
+          </div>
+          <Skeleton className="mx-auto h-5 w-52" />
+        </AuthFormSkeleton>
+      }
+    >
       <SignInGate searchParams={searchParams} />
     </AuthPage>
   )

@@ -82,9 +82,9 @@ const twoFactorRedirectResponseSchema = z.object({
 })
 
 /**
- * TwoFactorSettings keeps 2FA management behind a recent-sign-in gate and
- * resumes the intended action after re-auth instead of surfacing raw auth
- * plugin errors in the enrollment dialog.
+ * TwoFactorSettings keeps 2FA management behind a recent-sign-in gate. After
+ * re-auth, it resumes the intended action instead of showing raw auth plugin
+ * errors in the enrollment dialog.
  */
 export function TwoFactorSettings({
   email,

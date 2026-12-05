@@ -4,19 +4,34 @@ Requirements:
 
 1. {{if .Definition}}Use the frozen workflow definition below. Do not load a different definition.{{else}}Load the workflow definition with the get_workflow tool.{{end}}
 2. If a workflow node declares preferred skills, load each one with the skill tool before executing that node. Skip any skill that fails to load.
-3. Use list_skills only when you need to inspect available skills before loading one.
+3. Find available skills in your system context before loading one.
 4. Treat preferred skills as the verified reusable logic extracted during workflow authoring, and follow them when available.
 5. Before executing each workflow node, call set_workflowrun_status with mode "node", that node name, and phase "Running".
 6. After executing each workflow node, call set_workflowrun_status with mode "node", that node name, and phase "Succeeded" or "Failed".
-7. Execute the workflow end-to-end using the provided inputs.
-8. Do not ask for clarification.
-9. NEVER modify persistent memory or the journal. Do not use memory actions "add", "replace", "remove", or "batch", or the journal action "append". Read-only actions remain allowed.
-10. When the workflow finishes, call set_workflowrun_status with mode "run" exactly once.
-11. If execution succeeds, call set_workflowrun_status with mode "run" and phase "Succeeded".
-12. If execution fails, call set_workflowrun_status with mode "run", phase "Failed", and include a concise message.
-13. Don't stop until you have completed all the above steps.
+7. For each workflow node the workflow does not take, call set_workflowrun_status with mode "node", that node name, and phase "Skipped" instead of executing it.
+8. Execute the workflow end-to-end using the provided inputs, one node at a time.
+9. Do not ask for clarification.
+10. NEVER modify persistent memory or the journal. Do not use memory actions "add", "replace", "remove", or "batch", or the journal action "append". Read-only actions remain allowed.
+11. When the workflow finishes, call set_workflowrun_status with mode "run" exactly once.
+12. If execution succeeds, call set_workflowrun_status with mode "run" and phase "Succeeded".
+13. If execution fails, call set_workflowrun_status with mode "run", phase "Failed", and include a concise message.
+14. Don't stop until you have completed all the above steps.
+
+Steps:
+
+Execute a node yourself, in this session. Use submit_steps only when a node splits into independent pieces that are numerous or slow, such as one per source, repository or file. Then run those pieces as parallel steps.
+
+- Steps belong to the node you are executing. Submit them with its node_name while it is Running, and mark it Succeeded once you have their results.
+- Give each batch a one-line rationale saying why this work exists.
+- Steps never see your files, this conversation, or skills you wrote. Put what a step needs in its script or prompt, upload files with artifact_put, or pass an earlier step's output as an input.
+- Set timeout_seconds to about twice the expected running time plus a minute for pod start-up. Sub-agents usually need minutes.
+- Submit a step as its own batch when you may need to cancel it alone. Cancel batches whose work you no longer need.
+- Call wait_for_steps when the steps are short and nothing else needs doing. Otherwise keep working, then end your turn. A <step-results> message wakes you when steps finish, with each finished step's outputs and the start of its result. Read full results with get_steps, and files with artifact_get.
+- When a step fails, read its reason and log (artifact_get with log: true), then redo it with retry_of in a new batch, together with any dependents it stopped (depends_on naming the redo).
+- Ending your turn does not end the run. End your turn only while steps are unfinished. Otherwise finish with set_workflowrun_status mode "run", which cancels any unfinished steps.
 
 WorkflowRun name: {{.RunName}}
+Keep this run's files in {{.Directory}}. Other runs of this agent may work in its home at the same time.
 Inputs JSON:
 
 {{.InputsJSON}}

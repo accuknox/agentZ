@@ -239,12 +239,7 @@ func (s *service) writeFile(w http.ResponseWriter, r *http.Request) {
 		}
 		err := s.root.Remove(tmp)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			slog.ErrorContext(
-				r.Context(),
-				"remove temporary file",
-				slog.String("path", req.Path),
-				slog.Any("err", err),
-			)
+			slog.ErrorContext(r.Context(), "remove temporary file", slog.String("path", req.Path), slog.Any("err", err))
 		}
 	}()
 
@@ -284,14 +279,7 @@ func (s *service) writeFile(w http.ResponseWriter, r *http.Request) {
 			if restoreErr != nil {
 				removeTmp = false
 			}
-			writeFailure(
-				w,
-				r,
-				internalFailure(
-					"validate replaced file",
-					errors.Join(err, restoreErr),
-				),
-			)
+			writeFailure(w, r, internalFailure("validate replaced file", errors.Join(err, restoreErr)))
 			return
 		}
 		current.Path = req.Path
@@ -303,11 +291,7 @@ func (s *service) writeFile(w http.ResponseWriter, r *http.Request) {
 				}
 				if restoreErr != nil {
 					removeTmp = false
-					writeFailure(
-						w,
-						r,
-						internalFailure("restore version-conflicted file", restoreErr),
-					)
+					writeFailure(w, r, internalFailure("restore version-conflicted file", restoreErr))
 					return
 				}
 			}
@@ -408,12 +392,7 @@ func (s *service) writeRaw(w http.ResponseWriter, r *http.Request) {
 		}
 		err := s.root.Remove(tmp)
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			slog.ErrorContext(
-				r.Context(),
-				"remove temporary raw file",
-				slog.String("path", name),
-				slog.Any("err", err),
-			)
+			slog.ErrorContext(r.Context(), "remove temporary raw file", slog.String("path", name), slog.Any("err", err))
 		}
 	}()
 
@@ -555,10 +534,7 @@ func (s *service) text(name string) (gatewayapi.AgentFile, *failure) {
 			break
 		}
 		r, size := utf8.DecodeRune(prefix[end:])
-		if r == utf8.RuneError && size == 1 {
-			return gatewayapi.AgentFile{}, unsupportedMedia()
-		}
-		if r == 0 {
+		if r == 0 || r == utf8.RuneError && size == 1 {
 			return gatewayapi.AgentFile{}, unsupportedMedia()
 		}
 		end += size
@@ -592,7 +568,6 @@ func (s *service) metadata(name string) (gatewayapi.AgentFileMetadata, error) {
 
 	if info.IsDir() {
 		return gatewayapi.AgentFileMetadata{
-			MediaType:  "",
 			ModifiedAt: info.ModTime(),
 			Path:       name,
 			Size:       info.Size(),
@@ -769,25 +744,14 @@ func writeFailure(w http.ResponseWriter, r *http.Request, ferr *failure) {
 		)
 	}
 	if ferr.current != nil {
-		writeJSON(
-			w,
-			ferr.status,
-			gatewayapi.AgentFileConflict{
-				Code:    gatewayapi.FileVersionConflict,
-				Current: *ferr.current,
-				Message: ferr.message,
-			},
-		)
+		writeJSON(w, ferr.status, gatewayapi.AgentFileConflict{
+			Code:    gatewayapi.FileVersionConflict,
+			Current: *ferr.current,
+			Message: ferr.message,
+		})
 		return
 	}
-	writeJSON(
-		w,
-		ferr.status,
-		gatewayapi.Error{
-			Code:    ferr.code,
-			Message: ferr.message,
-		},
-	)
+	writeJSON(w, ferr.status, gatewayapi.Error{Code: ferr.code, Message: ferr.message})
 }
 
 func writeJSON(w http.ResponseWriter, status int, value any) {

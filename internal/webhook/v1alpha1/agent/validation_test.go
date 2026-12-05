@@ -6,6 +6,7 @@ import (
 	"testing"
 
 	admissionv1 "k8s.io/api/admission/v1"
+	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -85,7 +86,7 @@ func TestMetadataUpdatePreservesStoredDefaults(t *testing.T) {
 			OldObject: runtime.RawExtension{Raw: raw},
 		},
 	})
-	defaulter := NewDefaulter(nil, WebhookConfig{AgentDefaultImage: "agent:latest"})
+	defaulter := NewDefaulter(nil)
 	if err := defaulter.Default(ctx, updated); err != nil {
 		t.Fatal(err)
 	}
@@ -94,5 +95,45 @@ func TestMetadataUpdatePreservesStoredDefaults(t *testing.T) {
 	}
 	if _, err := NewValidator(nil).ValidateUpdate(ctx, old, updated); err != nil {
 		t.Fatalf("finalizer removal: %v", err)
+	}
+}
+
+// TestValidatorRejectsEnvReferences keeps Agent env literal. A reference
+// could hand the Agent any Secret in its namespace.
+func TestValidatorRejectsEnvReferences(t *testing.T) {
+	t.Parallel()
+	agt := &agentzv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "agent"},
+		Spec: agentzv1alpha1.AgentSpec{
+			SandboxRef: agentzv1alpha1.ResourceReference{
+				Scope: agentzv1alpha1.ResourceScopeOrganisation,
+				Name:  "python",
+			},
+			Env: []corev1.EnvVar{
+				{Name: "PLAIN", Value: "ok"},
+				{
+					Name: "BUCKET",
+					ValueFrom: &corev1.EnvVarSource{
+						SecretKeyRef: &corev1.SecretKeySelector{
+							LocalObjectReference: corev1.LocalObjectReference{Name: "agentz-immutable-skills-bucket"},
+							Key:                  "secret-access-key",
+						},
+					},
+				},
+			},
+		},
+	}
+	_, err := NewValidator(nil).ValidateCreate(t.Context(), agt)
+	var status *apierrors.StatusError
+	if !errors.As(err, &status) {
+		t.Fatalf("ValidateCreate() = %v, want an Invalid error", err)
+	}
+	causes := status.ErrStatus.Details.Causes
+	if len(causes) != 1 || causes[0].Field != "spec.env[1].valueFrom" {
+		t.Fatalf("causes = %v, want spec.env[1].valueFrom rejected", causes)
+	}
+	agt.Spec.Env = agt.Spec.Env[:1]
+	if _, err := NewValidator(nil).ValidateCreate(t.Context(), agt); err != nil {
+		t.Fatalf("ValidateCreate() with literal env = %v", err)
 	}
 }

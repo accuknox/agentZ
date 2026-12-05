@@ -107,19 +107,11 @@ func parseSecretHost(target string) (secretHost, error) {
 
 	if prefix, err := netip.ParsePrefix(target); err == nil {
 		prefix = prefix.Masked()
-		return secretHost{
-			raw:    prefix.String(),
-			kind:   hostCIDR,
-			prefix: prefix,
-		}, nil
+		return secretHost{raw: prefix.String(), kind: hostCIDR, prefix: prefix}, nil
 	}
 
 	if addr, err := netip.ParseAddr(strings.Trim(target, "[]")); err == nil {
-		return secretHost{
-			raw:  addr.String(),
-			kind: hostIP,
-			addr: addr,
-		}, nil
+		return secretHost{raw: addr.String(), kind: hostIP, addr: addr}, nil
 	}
 
 	if suffix, ok := strings.CutPrefix(target, "**."); ok {
@@ -128,11 +120,7 @@ func parseSecretHost(target string) (secretHost, error) {
 			return secretHost{}, fmt.Errorf("invalid wildcard host %q: %w", target, err)
 		}
 		domain := strings.TrimSuffix(suffix, ".")
-		return secretHost{
-			raw:    "**." + domain,
-			kind:   hostDeepWildcardDomain,
-			domain: domain,
-		}, nil
+		return secretHost{raw: "**." + domain, kind: hostDeepWildcardDomain, domain: domain}, nil
 	}
 
 	if suffix, ok := strings.CutPrefix(target, "*."); ok {
@@ -141,11 +129,7 @@ func parseSecretHost(target string) (secretHost, error) {
 			return secretHost{}, fmt.Errorf("invalid wildcard host %q: %w", target, err)
 		}
 		domain := strings.TrimSuffix(suffix, ".")
-		return secretHost{
-			raw:    "*." + domain,
-			kind:   hostWildcardDomain,
-			domain: domain,
-		}, nil
+		return secretHost{raw: "*." + domain, kind: hostWildcardDomain, domain: domain}, nil
 	}
 
 	target = strings.ToLower(target)
@@ -153,11 +137,7 @@ func parseSecretHost(target string) (secretHost, error) {
 		return secretHost{}, fmt.Errorf("invalid host %q: %w", target, err)
 	}
 	domain := strings.TrimSuffix(target, ".")
-	return secretHost{
-		raw:    domain,
-		kind:   hostDomain,
-		domain: domain,
-	}, nil
+	return secretHost{raw: domain, kind: hostDomain, domain: domain}, nil
 }
 
 func (t secretHost) matches(req requestTarget) bool {

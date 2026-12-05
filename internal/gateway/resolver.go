@@ -195,22 +195,13 @@ func newResolver(ctx context.Context, targetOverride string) (*resolver, error) 
 	}
 	_, err = mcpInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
-			r.broadcastMCPConnectionEvent(
-				mcpConnectionWatchEventChanged,
-				mcpConnectionFromInformerObject(obj),
-			)
+			r.broadcastMCPConnectionEvent(mcpConnectionWatchEventChanged, mcpConnectionFromInformerObject(obj))
 		},
 		UpdateFunc: func(_, newObj any) {
-			r.broadcastMCPConnectionEvent(
-				mcpConnectionWatchEventChanged,
-				mcpConnectionFromInformerObject(newObj),
-			)
+			r.broadcastMCPConnectionEvent(mcpConnectionWatchEventChanged, mcpConnectionFromInformerObject(newObj))
 		},
 		DeleteFunc: func(obj any) {
-			r.broadcastMCPConnectionEvent(
-				mcpConnectionWatchEventDeleted,
-				mcpConnectionFromInformerObject(obj),
-			)
+			r.broadcastMCPConnectionEvent(mcpConnectionWatchEventDeleted, mcpConnectionFromInformerObject(obj))
 		},
 	})
 	if err != nil {
@@ -249,169 +240,73 @@ func (r *resolver) Close() {
 	}
 	r.stopOnce.Do(func() {
 		r.watchMu.Lock()
-		for ch := range r.agentWatchers {
-			close(ch)
-		}
-		clear(r.agentWatchers)
-		for ch := range r.runWatchers {
-			close(ch)
-		}
-		clear(r.runWatchers)
-		for ch := range r.secretWatchers {
-			close(ch)
-		}
-		clear(r.secretWatchers)
-		for ch := range r.mcpWatchers {
-			close(ch)
-		}
-		clear(r.mcpWatchers)
+		unwatchAll(r.agentWatchers)
+		unwatchAll(r.runWatchers)
+		unwatchAll(r.secretWatchers)
+		unwatchAll(r.mcpWatchers)
 		r.watchMu.Unlock()
 		close(r.stopCh)
 	})
 }
 
 func (r *resolver) watchAgents() (<-chan agentWatchEvent, func()) {
-	ch := make(chan agentWatchEvent, 16)
-	r.watchMu.Lock()
-	r.agentWatchers[ch] = struct{}{}
-	r.watchMu.Unlock()
-
-	cancel := func() {
-		r.watchMu.Lock()
-		if _, ok := r.agentWatchers[ch]; ok {
-			delete(r.agentWatchers, ch)
-			close(ch)
-		}
-		r.watchMu.Unlock()
-	}
-	return ch, cancel
+	return watch(&r.watchMu, r.agentWatchers)
 }
 
 func (r *resolver) watchWorkflowRuns() (<-chan workflowRunWatchEvent, func()) {
-	ch := make(chan workflowRunWatchEvent, 16)
-	r.watchMu.Lock()
-	r.runWatchers[ch] = struct{}{}
-	r.watchMu.Unlock()
-
-	cancel := func() {
-		r.watchMu.Lock()
-		if _, ok := r.runWatchers[ch]; ok {
-			delete(r.runWatchers, ch)
-			close(ch)
-		}
-		r.watchMu.Unlock()
-	}
-	return ch, cancel
+	return watch(&r.watchMu, r.runWatchers)
 }
 
 func (r *resolver) watchSecrets() (<-chan secretWatchEvent, func()) {
-	ch := make(chan secretWatchEvent, 16)
-	r.watchMu.Lock()
-	r.secretWatchers[ch] = struct{}{}
-	r.watchMu.Unlock()
-
-	cancel := func() {
-		r.watchMu.Lock()
-		if _, ok := r.secretWatchers[ch]; ok {
-			delete(r.secretWatchers, ch)
-			close(ch)
-		}
-		r.watchMu.Unlock()
-	}
-	return ch, cancel
+	return watch(&r.watchMu, r.secretWatchers)
 }
 
 func (r *resolver) watchMCPConnections() (<-chan mcpConnectionWatchEvent, func()) {
-	ch := make(chan mcpConnectionWatchEvent, 16)
-	r.watchMu.Lock()
-	r.mcpWatchers[ch] = struct{}{}
-	r.watchMu.Unlock()
-
-	cancel := func() {
-		r.watchMu.Lock()
-		if _, ok := r.mcpWatchers[ch]; ok {
-			delete(r.mcpWatchers, ch)
-			close(ch)
-		}
-		r.watchMu.Unlock()
-	}
-	return ch, cancel
+	return watch(&r.watchMu, r.mcpWatchers)
 }
 
 func (r *resolver) broadcastAgentEvent(typ agentWatchEventType, agt *agentzv1alpha1.Agent) {
 	if agt == nil {
 		return
 	}
-	evt := agentWatchEvent{
-		Type:  typ,
-		Agent: agt.DeepCopy(),
-	}
+	evt := agentWatchEvent{Type: typ, Agent: agt.DeepCopy()}
 
 	r.watchMu.Lock()
 	defer r.watchMu.Unlock()
-	for ch := range r.agentWatchers {
-		select {
-		case ch <- evt:
-		default:
-		}
-	}
+	broadcast(r.agentWatchers, evt)
 }
 
 func (r *resolver) broadcastWorkflowRunEvent(typ workflowRunWatchEventType, run *agentzv1alpha1.WorkflowRun) {
 	if run == nil {
 		return
 	}
-	evt := workflowRunWatchEvent{
-		Type: typ,
-		Run:  run.DeepCopy(),
-	}
+	evt := workflowRunWatchEvent{Type: typ, Run: run.DeepCopy()}
 
 	r.watchMu.Lock()
 	defer r.watchMu.Unlock()
-	for ch := range r.runWatchers {
-		select {
-		case ch <- evt:
-		default:
-		}
-	}
+	broadcast(r.runWatchers, evt)
 }
 
 func (r *resolver) broadcastSecretEvent(typ secretWatchEventType, secret *agentzv1alpha1.Secret) {
 	if secret == nil {
 		return
 	}
-	evt := secretWatchEvent{
-		Type:   typ,
-		Secret: secret.DeepCopy(),
-	}
+	evt := secretWatchEvent{Type: typ, Secret: secret.DeepCopy()}
 
 	r.watchMu.Lock()
 	defer r.watchMu.Unlock()
-	for ch := range r.secretWatchers {
-		select {
-		case ch <- evt:
-		default:
-		}
-	}
+	broadcast(r.secretWatchers, evt)
 }
 
 func (r *resolver) broadcastMCPConnectionEvent(typ mcpConnectionWatchEventType, conn *agentzv1alpha1.MCPConnection) {
 	if conn == nil {
 		return
 	}
-	evt := mcpConnectionWatchEvent{
-		Type:       typ,
-		Connection: conn.DeepCopy(),
-	}
+	evt := mcpConnectionWatchEvent{Type: typ, Connection: conn.DeepCopy()}
 
 	r.watchMu.Lock()
 	defer r.watchMu.Unlock()
-	for ch := range r.mcpWatchers {
-		select {
-		case ch <- evt:
-		default:
-		}
-	}
+	broadcast(r.mcpWatchers, evt)
 }
 
 func (r *resolver) resolveAgent(_ context.Context, namespace, agentName string) (*resolvedAgent, error) {
@@ -428,10 +323,7 @@ func (r *resolver) resolveAgent(_ context.Context, namespace, agentName string) 
 	if err != nil {
 		return nil, errAgentNotFound
 	}
-	return &resolvedAgent{
-		Target: r.agentTarget(agt),
-		Agent:  agt.DeepCopy(),
-	}, nil
+	return &resolvedAgent{Target: r.agentTarget(agt), Agent: agt.DeepCopy()}, nil
 }
 
 func (r *resolver) agentTarget(agt *agentzv1alpha1.Agent) string {
@@ -527,10 +419,7 @@ func statusFromAgent(agt *agentzv1alpha1.Agent) *agentStatusView {
 		Message:   "Agent status is unknown",
 	}
 
-	cond := apimeta.FindStatusCondition(
-		agt.Status.Conditions,
-		agentzv1alpha1.ConditionTypeReady.String(),
-	)
+	cond := apimeta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeReady.String())
 	if cond != nil && cond.Status == "True" {
 		view.Phase = agentPhaseReady
 		view.Reason = cond.Reason
@@ -538,10 +427,7 @@ func statusFromAgent(agt *agentzv1alpha1.Agent) *agentStatusView {
 		return view
 	}
 
-	cond = apimeta.FindStatusCondition(
-		agt.Status.Conditions,
-		agentzv1alpha1.ConditionTypeDegraded.String(),
-	)
+	cond = apimeta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeDegraded.String())
 	if cond != nil && cond.Status == "True" {
 		view.Phase = agentPhaseDegraded
 		view.Reason = cond.Reason
@@ -549,14 +435,50 @@ func statusFromAgent(agt *agentzv1alpha1.Agent) *agentStatusView {
 		return view
 	}
 
-	cond = apimeta.FindStatusCondition(
-		agt.Status.Conditions,
-		agentzv1alpha1.ConditionTypeProgressing.String(),
-	)
+	cond = apimeta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeProgressing.String())
 	if cond != nil {
 		view.Phase = agentPhaseProgressing
 		view.Reason = cond.Reason
 		view.Message = cond.Message
 	}
 	return view
+}
+
+// watch registers a watcher. Its cancel function is a no-op once broadcast or
+// Close has dropped the watcher.
+func watch[E any](mu *sync.Mutex, watchers map[chan E]struct{}) (<-chan E, func()) {
+	ch := make(chan E, 16)
+	mu.Lock()
+	watchers[ch] = struct{}{}
+	mu.Unlock()
+	return ch, func() {
+		mu.Lock()
+		defer mu.Unlock()
+		if _, ok := watchers[ch]; ok {
+			delete(watchers, ch)
+			close(ch)
+		}
+	}
+}
+
+// unwatchAll ends every watcher's stream. Callers hold watchMu.
+func unwatchAll[E any](watchers map[chan E]struct{}) {
+	for ch := range watchers {
+		close(ch)
+	}
+	clear(watchers)
+}
+
+// broadcast hands evt to every watcher. A watcher that cannot keep up loses
+// its channel rather than an event. Its stream ends, and the client resyncs
+// from a fresh snapshot when it reconnects. Callers hold watchMu.
+func broadcast[E any](watchers map[chan E]struct{}, evt E) {
+	for ch := range watchers {
+		select {
+		case ch <- evt:
+		default:
+			delete(watchers, ch)
+			close(ch)
+		}
+	}
 }

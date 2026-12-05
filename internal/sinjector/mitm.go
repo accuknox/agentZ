@@ -15,12 +15,9 @@ import (
 // leaf certificate for host, signed by the CA. The ALPN is forced to http/1.1
 // so the client cannot negotiate HTTP/2, which we do not inspect.
 func mitmServerConfig(host string, ca *tls.Certificate, cache *certStore) (*tls.Config, error) {
-	cert, err := cache.Get(
-		host,
-		func() (*tls.Certificate, error) {
-			return signHost(*ca, []string{host})
-		},
-	)
+	cert, err := cache.Get(host, func() (*tls.Certificate, error) {
+		return signHost(*ca, []string{host})
+	})
 	if err != nil {
 		return nil, err
 	}
@@ -44,23 +41,18 @@ func signHost(ca tls.Certificate, hosts []string) (*tls.Certificate, error) {
 		return nil, err
 	}
 
-	serial, err := rand.Int(
-		rand.Reader,
-		new(big.Int).Lsh(big.NewInt(1), 128),
-	)
+	serial, err := rand.Int(rand.Reader, new(big.Int).Lsh(big.NewInt(1), 128))
 	if err != nil {
 		return nil, err
 	}
 
 	template := x509.Certificate{
 		SerialNumber: serial,
-		Subject: pkix.Name{
-			Organization: []string{"agentz"},
-		},
-		NotBefore:   time.Now().Add(-24 * time.Hour),
-		NotAfter:    time.Now().Add(365 * 24 * time.Hour),
-		KeyUsage:    x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
-		ExtKeyUsage: []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
+		Subject:      pkix.Name{Organization: []string{"agentz"}},
+		NotBefore:    time.Now().Add(-24 * time.Hour),
+		NotAfter:     time.Now().Add(365 * 24 * time.Hour),
+		KeyUsage:     x509.KeyUsageKeyEncipherment | x509.KeyUsageDigitalSignature,
+		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
 
 	for _, h := range hosts {
@@ -71,13 +63,7 @@ func signHost(ca tls.Certificate, hosts []string) (*tls.Certificate, error) {
 		template.DNSNames = append(template.DNSNames, h)
 	}
 
-	certDER, err := x509.CreateCertificate(
-		rand.Reader,
-		&template,
-		caCert,
-		&priv.PublicKey,
-		ca.PrivateKey,
-	)
+	certDER, err := x509.CreateCertificate(rand.Reader, &template, caCert, &priv.PublicKey, ca.PrivateKey)
 	if err != nil {
 		return nil, err
 	}

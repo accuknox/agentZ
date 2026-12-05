@@ -3,9 +3,11 @@ import { getCodingThread, listAgents, type Workspace } from "@/lib/gateway/clien
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import type { Metadata } from "next"
 import { cache, Suspense } from "react"
-import { ChatShell } from "@/components/blocks/chat/chat-shell"
+import { ChatFrame, ChatShell, ChatSkeleton } from "@/components/blocks/chat/chat-shell"
 import { getWorkspaceScope } from "@/data/workspaces"
 import { createAgentOpencodeClient } from "@/lib/opencode/server-client"
+import { isSessionNotFoundError } from "@opencode/client"
+import { opencodeStatus } from "@/lib/opencode/errors"
 import { AgentUnavailable, RequestError } from "@/components/request-error"
 
 type ChatPageParams = Promise<{
@@ -41,24 +43,22 @@ const loadChat = cache(
         : undefined
     if (coding?.response?.status === 404) return missingRoute()
     if (coding?.error) return { error: coding.error }
-    const client = await createAgentOpencodeClient(agentName, { workspaceId })
-    // The OpenCode SDK rejects on transport errors, unlike the gateway SDK.
-    const session = await client.session.get({ path: { id: sessionId } }).catch(() => undefined)
-    if (session?.response.status === 404 && session.error?.name === "NotFoundError") {
-      return missingRoute()
-    }
-    if (session?.response.status === 403) {
-      return {
-        error: { code: "forbidden", message: "You no longer have access to this conversation." },
+    const client = await createAgentOpencodeClient(agentName, workspaceId)
+    try {
+      const session = await client.session.get({ sessionID: sessionId })
+      return { coding: coding?.data, title: session.title?.trim() || sessionId }
+    } catch (error) {
+      if (isSessionNotFoundError(error)) return missingRoute()
+      if (opencodeStatus(error) === 403) {
+        return {
+          error: { code: "forbidden", message: "You no longer have access to this conversation." },
+        }
       }
-    }
-    if (!session?.data) {
       return {
         agent,
         error: { code: "agent_unavailable", message: "The agent could not be reached." },
       }
     }
-    return { coding: coding?.data, title: session.data.title?.trim() || sessionId }
   }
 )
 
@@ -74,7 +74,7 @@ export async function generateMetadata({ params }: ChatPageProps): Promise<Metad
 
 export default function ChatPage({ params }: ChatPageProps) {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<ChatSkeleton draft={false} />}>
       <ChatPageContent params={params} />
     </Suspense>
   )
@@ -84,20 +84,32 @@ async function ChatPageContent({ params }: ChatPageProps) {
   const { agentName, orgSlug, sessionId, workspaceSlug } = await params
   const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
   if (scope.kind === "error")
-    return <RequestError title="Could not load this workspace" error={scope.error} />
+    return (
+      <ChatFrame>
+        <RequestError title="Could not load this workspace" error={scope.error} />
+      </ChatFrame>
+    )
   if (scope.kind !== "ready") {
     return missingRoute()
   }
   const chat = await loadChat(scope.workspace.id, scope.workspace.type, agentName, sessionId)
   if (chat.error) {
-    return chat.agent ? (
-      <AgentUnavailable agent={chat.agent} error={chat.error} />
-    ) : (
-      <RequestError title="Could not load this conversation" error={chat.error} />
+    return (
+      <ChatFrame>
+        {chat.agent ? (
+          <AgentUnavailable
+            agent={chat.agent}
+            error={chat.error}
+            workspaceId={scope.workspace.id}
+          />
+        ) : (
+          <RequestError title="Could not load this conversation" error={chat.error} />
+        )}
+      </ChatFrame>
     )
   }
   return (
-    <main className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden p-0">
+    <div className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <RememberRoute />
       <ChatShell
         codingThread={chat.coding}
@@ -107,6 +119,6 @@ async function ChatPageContent({ params }: ChatPageProps) {
         workspaceId={scope.workspace.id}
         workspacePath={`/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`}
       />
-    </main>
+    </div>
   )
 }

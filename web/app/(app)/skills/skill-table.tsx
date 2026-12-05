@@ -1,16 +1,16 @@
 "use client"
 
 import * as React from "react"
-import {
-  getCoreRowModel,
-  type ColumnDef,
-  type SortingState,
-  useReactTable,
-} from "@tanstack/react-table"
+import { type ColumnDef, type SortingState, useTable } from "@tanstack/react-table"
 import { Download, MoreHorizontal, Pencil, Trash2, CircleAlert } from "lucide-react"
 import { useServerSorting, useTokenPagination } from "@/lib/use-token-pagination"
 import { AgentGettingReady } from "@/components/agent-readiness"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+} from "@/components/admin-data-grid"
 import { TablePagination } from "@/components/table-pagination"
 import { Button } from "@/components/ui/button"
 import { UserAvatar } from "@/components/ui/avatar"
@@ -35,18 +35,18 @@ import type {
 } from "@/lib/gateway/client"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 
-const layout: Record<string, AdminColumnLayout> = {
+const layout = {
   select: { minWidth: 48, width: 48 },
-  name: { minWidth: 288, contentMaxWidth: 384 },
-  version: { minWidth: 96, width: 96 },
-  file_count: { minWidth: 96, width: 96 },
-  size_bytes: { minWidth: 112, width: 112 },
-  agents: { minWidth: 208, contentMaxWidth: 288 },
-  created_by: { minWidth: 112, width: 112, hiddenBelow: "lg" },
-  last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "lg" },
-  modified_at: { minWidth: 176, width: 176 },
+  name: { minWidth: 224, contentMaxWidth: 384 },
+  version: { minWidth: 96, width: 96, hiddenBelow: "@xl" },
+  file_count: { minWidth: 96, width: 96, hiddenBelow: "@2xl" },
+  size_bytes: { minWidth: 112, width: 112, hiddenBelow: "@4xl" },
+  agents: { minWidth: 208, contentMaxWidth: 288, hiddenBelow: "@5xl" },
+  created_by: { minWidth: 112, width: 112, hiddenBelow: "@7xl" },
+  last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "@7xl" },
+  modified_at: { minWidth: 144, width: 176, hiddenBelow: "@lg" },
   actions: { minWidth: 64, width: 64 },
-}
+} satisfies Record<string, AdminColumnLayout>
 
 export function SkillTable({
   data,
@@ -134,15 +134,13 @@ export function SkillTable({
 
   const rows = disabled || loading || error ? [] : data
   const rowSelection = React.useMemo(
-    () => Object.fromEntries(Array.from(selected, (key) => [key, true])),
+    () => Object.fromEntries<true>(Array.from(selected, (key) => [key, true])),
     [selected]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: rows,
     columns,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
     getRowId: (row) => row.key,
     manualSorting: true,
     onSortingChange,
@@ -161,10 +159,6 @@ export function SkillTable({
 
   const emptyState = disabled ? (
     <AgentGettingReady className="flex justify-center py-8 text-sm text-muted-foreground" />
-  ) : loading ? (
-    <p aria-busy="true" className="py-8 text-center text-muted-foreground">
-      Loading skills...
-    </p>
   ) : error ? (
     <Alert variant="destructive" className="py-8">
       <CircleAlert aria-hidden="true" />
@@ -179,6 +173,7 @@ export function SkillTable({
       ariaLabel="Skills"
       emptyState={emptyState}
       layout={layout}
+      loading={loading}
       pagination={
         <TablePagination
           canGoNext={!disabled && hasNextPage}
@@ -216,8 +211,8 @@ function createSkillColumns({
   onDelete: (key: string) => void
   onEdit: (skill: ImmutableSkill) => void
   onExport: (key: string) => void
-}): ColumnDef<Skill>[] {
-  const columns: ColumnDef<Skill>[] = [
+}): ColumnDef<AdminTableFeatures, Skill>[] {
+  const columns: ColumnDef<AdminTableFeatures, Skill>[] = [
     {
       id: "select",
       header: ({ table }) => {

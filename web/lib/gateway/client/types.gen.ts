@@ -216,7 +216,7 @@ export type GuardrailResourceDiscoveryInput = {
   scope: ResourceScope
   kind: "guardrails" | "versions" | "projects" | "locations" | "templates"
   /**
-   * Guardrail ID or ARN for versions; projects/PROJECT for locations; projects/PROJECT/locations/LOCATION for templates. Omit for guardrails or projects.
+   * The guardrail ID or ARN for versions, projects/PROJECT for locations, or projects/PROJECT/locations/LOCATION for templates. Omit for guardrails or projects.
    */
   parent?: string
   pageToken?: string
@@ -368,7 +368,7 @@ export type ListAppSpansResponse = {
   spans: Array<AppSpan>
   next_page_token: string
   /**
-   * Conversation content in page order when include_recording is true; otherwise empty. Model input histories are omitted except for the first model request on the initial page.
+   * Conversation content in page order when include_recording is true, otherwise empty. Model input histories are omitted except for the first model request on the initial page.
    */
   recording: Array<AppOperationResponse>
 }
@@ -482,10 +482,18 @@ export type ChatBackgroundList = Array<ChatBackground>
 
 export type ChatBackground = {
   message_id: string
-  part_id: string
   completed: boolean
   outcome?: "quiet" | "update" | "failed" | "canceled"
   error: string
+  workflow_run?: ChatBackgroundWorkflowRun
+}
+
+/**
+ * The workflow run whose result the delivery carries.
+ */
+export type ChatBackgroundWorkflowRun = {
+  workflow_name: WorkflowName
+  name: WorkflowRunName
 }
 
 export type ChatSession = {
@@ -730,6 +738,17 @@ export type ResourceCapabilities = {
   create: boolean
   modify: boolean
   delete: boolean
+}
+
+/**
+ * Who sent a session message. The gateway records it as the message's `agentz.dev/actor` metadata. Senders cannot set it.
+ *
+ */
+export type MessageActor = {
+  version: 1
+  type: EventTrailActorType
+  id: string
+  name: string
 }
 
 export type ResourceActor = {
@@ -1219,11 +1238,26 @@ export type FieldError = {
 
 export type WorkflowRunTerminalPhase = "Succeeded" | "Failed"
 
-export type WorkflowRunNodePhase = "Disabled" | "Running" | "Unacked" | "Succeeded" | "Failed"
+export type WorkflowRunNodePhase =
+  "Skipped" | "Running" | "Unacked" | "Succeeded" | "Failed" | "Canceled"
 
-export type WorkflowRunNodePatchPhase = "Running" | "Succeeded" | "Failed"
+export type WorkflowRunNodePatchPhase = "Skipped" | "Running" | "Succeeded" | "Failed"
 
-export type WorkflowRunStatus = "Pending" | "Running" | "Succeeded" | "Failed" | "Unacked"
+export type WorkflowRunStatus =
+  "Pending" | "Running" | "Succeeded" | "Failed" | "Canceled" | "Unacked"
+
+/**
+ * Why the run is in its current status. `message` explains it in words.
+ */
+export type WorkflowRunReason =
+  | "Pending"
+  | "SessionRunning"
+  | "Succeeded"
+  | "Failed"
+  | "Unacked"
+  | "Canceled"
+  | "TimedOut"
+  | "GatewayError"
 
 export type PatchWorkflowRunStatusRequest = {
   phase: WorkflowRunTerminalPhase
@@ -1233,6 +1267,241 @@ export type PatchWorkflowRunStatusRequest = {
 export type PatchWorkflowRunNodeStatusRequest = {
   phase: WorkflowRunNodePatchPhase
   message?: string
+}
+
+/**
+ * Step name, unique within its batch.
+ */
+export type StepName = string
+
+/**
+ * Stable step identifier returned by submit_steps.
+ */
+export type StepId = string
+
+export type StepKind = "script" | "subagent"
+
+/**
+ * Name of a step input, step output or uploaded file.
+ */
+export type StepFileName = string
+
+/**
+ * A directory is stored and downloaded as one gzip-compressed tar archive.
+ */
+export type StepOutputType = "file" | "directory"
+
+export type StepOutput = {
+  name: StepFileName
+  type: StepOutputType
+}
+
+/**
+ * A file of this run: an uploaded file (upload), a declared output of a step (step_id and output), or a step's archived log (step_id and log).
+ *
+ */
+export type ArtifactRef = {
+  upload?: StepFileName
+  step_id?: StepId
+  output?: StepFileName
+  log?: boolean
+}
+
+export type StepInput = {
+  name: StepFileName
+  from: ArtifactRef
+}
+
+export type ArtifactUploadRequest = {
+  name: StepFileName
+  /**
+   * Exact size in bytes, at most 5 GiB. The upload must send this Content-Length.
+   */
+  size: number
+}
+
+export type ArtifactUrl = {
+  /**
+   * Presigned URL for one object. Download with GET, upload with PUT.
+   */
+  url: string
+  expires_at: string
+  type: StepOutputType
+}
+
+/**
+ * Stable batch identifier returned by submit_steps.
+ */
+export type StepBatchId = string
+
+/**
+ * Queued until the step holds quota and its dependencies succeeded, Running once admitted, then Succeeded or Failed. Steps never retry. Canceled when its batch was canceled before it finished.
+ *
+ */
+export type StepStatus = "Queued" | "Running" | "Succeeded" | "Failed" | "Canceled"
+
+export type StepScript = {
+  /**
+   * Executable on the Agent's PATH that runs the source file, for example bash or python3.
+   */
+  interpreter: string
+  /**
+   * Inline script body.
+   */
+  source: string
+}
+
+export type StepSubagent = {
+  /**
+   * The task for the sub-agent. Its final answer becomes the step result.
+   */
+  prompt: string
+  /**
+   * One of the sandbox's models as provider/model. Omit to use the sandbox's default model.
+   */
+  model?: string
+}
+
+/**
+ * A step. name, node_name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set. A retry starts from the original step's definition, including its inputs and outputs but not its depends_on. Every field given replaces the original's.
+ *
+ */
+export type StepDefinition = {
+  retry_of?: StepId
+  name?: StepName
+  node_name?: WorkflowNodeName
+  kind?: StepKind
+  script?: StepScript
+  subagent?: StepSubagent
+  /**
+   * Names of steps in the same batch that must succeed first.
+   */
+  depends_on?: Array<StepName>
+  /**
+   * Files placed at $AGENTZ_INPUTS/<name> before the step starts. A directory output arrives extracted.
+   */
+  inputs?: Array<StepInput>
+  /**
+   * Files or directories the step writes to $AGENTZ_OUTPUTS/<name>. Each is stored even if the step fails. A missing output fails the step. A sub-agent step also stores its transcript as the output named transcript.
+   */
+  outputs?: Array<StepOutput>
+  /**
+   * Running time limit. It counts only the time the step's command runs, never time spent queued for quota or starting.
+   */
+  timeout_seconds?: number
+}
+
+export type SubmitStepsRequest = {
+  /**
+   * Caller-chosen idempotency key, unique per batch within the run.
+   */
+  batch_key: string
+  /**
+   * One line on why this batch exists.
+   */
+  rationale: string
+  steps: Array<StepDefinition>
+}
+
+export type SubmitStepsResponse = {
+  batch_id: StepBatchId
+  steps: Array<SubmittedStep>
+}
+
+export type CancelStepBatchResponse = {
+  batch_id: StepBatchId
+  /**
+   * Steps the cancellation stopped before they finished.
+   */
+  steps: Array<StepId>
+}
+
+export type SubmittedStep = {
+  id: StepId
+  name: StepName
+}
+
+export type RunBatch = {
+  id: string
+  batch_key: string
+  rationale: string
+  created_at: string
+}
+
+export type RunStep = {
+  id: StepId
+  batch_id: string
+  name: StepName
+  node_name: WorkflowNodeName
+  kind: StepKind
+  status: StepStatus
+  /**
+   * Why the step is queued, failed or canceled, or why a succeeded step shows no result.
+   */
+  reason?: string
+  /**
+   * Position in the Organisation's quota queue while waiting for quota. Position 1 is admitted next.
+   */
+  queue_position?: number
+  depends_on: Array<StepName>
+  outputs: Array<StepOutput>
+  /**
+   * Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB. A larger result is not shown, and the reason says so. A sub-agent's result is its final answer.
+   */
+  result?: string
+  /**
+   * The model a sub-agent step runs.
+   */
+  model?: string
+  /**
+   * Tokens a finished sub-agent step used, including cached input.
+   */
+  tokens?: number
+  timeout_seconds: number
+  exit_code?: number
+  retry_of?: StepId
+  /**
+   * Later steps that redo this one.
+   */
+  retried_by?: Array<StepId>
+  created_at: string
+  /**
+   * When the step's command started running. Its timeout counts from here.
+   */
+  started_at?: string
+  completed_at?: string
+}
+
+export type GetStepsResponse = {
+  batches: Array<RunBatch>
+  steps: Array<RunStep>
+}
+
+export type WatchWorkflowRunEvent = {
+  run?: WorkflowRunDetail
+  /**
+   * Batches that are new or changed.
+   */
+  batches: Array<RunBatch>
+  /**
+   * Steps that are new or changed.
+   */
+  steps: Array<RunStep>
+}
+
+export type ReceiveStepsRequest = {
+  step_ids: Array<StepId>
+}
+
+export type ReceiveStepsResponse = {
+  /**
+   * The listed steps that exist.
+   */
+  steps: Array<RunStep>
+  /**
+   * Finished steps whose result reaches the run's session as a notification instead.
+   */
+  notified: Array<StepId>
 }
 
 export type ListAgentsResponse = {
@@ -1277,7 +1546,7 @@ export type ListWorkflowWebhookTriggersResponse = {
 
 export type Agent = {
   /**
-   * Idle hours before archival; zero disables automatic archival.
+   * Idle hours before archival. Zero disables automatic archival.
    */
   auto_archive_hours: number
   appearance?: AgentAppearance
@@ -1514,7 +1783,7 @@ export type AgentStatus = "UNSPECIFIED" | "PROGRESSING" | "DEGRADED" | "DELETED"
 
 export type CreateAgentRequest = {
   /**
-   * Idle hours before archival; zero disables automatic archival.
+   * Idle hours before archival. Zero disables automatic archival.
    */
   auto_archive_hours?: number
   appearance?: AgentAppearance
@@ -1592,6 +1861,10 @@ export type WorkflowSchedule = {
   successful_runs_history_limit: number
   failed_runs_history_limit: number
   created_at: string
+  /**
+   * Next time the schedule fires. Absent while suspended.
+   */
+  next_run_at?: string
 }
 
 /**
@@ -1669,12 +1942,19 @@ export type EvaluationExecution = {
    */
   transcript?: Array<EvaluationTranscriptSession>
   measured_efficiency?: number
+  /**
+   * Tokens the run used, including step_tokens. Absent when the run's sessions reported no usage.
+   */
   tokens?: number
+  /**
+   * Tokens the run's sub-agent steps reported. Absent when they reported none.
+   */
+  step_tokens?: number
   tool_calls?: number
   duration_seconds?: number
   judgment?: EvaluationJudgment
   /**
-   * The judge continued after native context compaction. Informational only; does not affect scoring.
+   * The judge continued after native context compaction. Informational only. It does not affect scoring.
    */
   judge_context_compacted?: boolean
   score?: number
@@ -1682,11 +1962,8 @@ export type EvaluationExecution = {
 
 export type EvaluationTranscriptSession = {
   session_id: string
-  session: Session
-  messages: Array<{
-    info: Message
-    parts: Array<Part>
-  }>
+  session: SessionInfo
+  messages: Array<SessionMessageInfo>
 }
 
 export type EvaluationReferences = {
@@ -1718,16 +1995,31 @@ export type EvaluationEvidenceReference = {
 
 export type WorkflowRunInputs = JsonValue
 
-export type WorkflowRunTriggerType = "Schedule" | "Webhook"
+export type WorkflowRunTriggerType = "Schedule" | "Webhook" | "Evaluation" | "Manual"
+
+/**
+ * Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by the phase the agent reported.
+ *
+ */
+export type WorkflowRunStageCounts = {
+  total: number
+  running: number
+  succeeded: number
+  failed: number
+  skipped: number
+}
 
 export type WorkflowRunSummary = {
   name: WorkflowRunName
   workflow_name: WorkflowName
   trigger_type: WorkflowRunTriggerType
   schedule_name?: WorkflowScheduleName
+  webhook_api_key_id?: ApiKeyId
+  stage_counts: WorkflowRunStageCounts
   timeout_seconds: number
   status: WorkflowRunStatus
-  reason: string
+  reason: WorkflowRunReason
+  message: string
   created_at: string
   started_at?: string
   completed_at?: string
@@ -1740,12 +2032,25 @@ export type WorkflowRunDetail = {
   workflow_name: WorkflowName
   trigger_type: WorkflowRunTriggerType
   schedule_name?: WorkflowScheduleName
+  webhook_api_key_id?: ApiKeyId
+  stage_counts: WorkflowRunStageCounts
   inputs: JsonValue
   timeout_seconds: number
   status: WorkflowRunStatus
-  reason: string
+  reason: WorkflowRunReason
   message: string
+  canceled_by?: ResourceActor
   session_id?: string
+  /**
+   * Tokens the run's session and the native sub-agent sessions it started used, recorded once they settle after the run ends. Absent before then, when the provider reported no usage, and when they did not settle in time. Steps report their own tokens.
+   *
+   */
+  orchestrator_tokens?: number
+  /**
+   * True while orchestrator_tokens can still be recorded: until the run ends, then for a few minutes while its session settles. Absent once the run's token accounting is final.
+   *
+   */
+  orchestrator_tokens_pending?: boolean
   created_at: string
   started_at?: string
   completed_at?: string
@@ -1765,6 +2070,11 @@ export type WorkflowWebhookTrigger = {
   workflow_name: WorkflowName
   api_key_id: ApiKeyId
   last_triggered_at: string
+}
+
+export type StartWorkflowRunRequest = {
+  inputs?: JsonValue
+  timeout_seconds?: number
 }
 
 export type CreateWorkflowScheduleRequest = {
@@ -1800,6 +2110,16 @@ export type WorkflowSummary = {
   title: string
   summary: string
   updated_at: string
+}
+
+export type WorkspaceWorkflow = {
+  agent_name: AgentName
+  workflow: WorkflowSummary
+  last_run?: WorkflowRunSummary
+  /**
+   * When the workflow's soonest active schedule fires next. Absent when nothing is scheduled.
+   */
+  next_run_at?: string
 }
 
 export type WorkflowNode = {
@@ -1867,7 +2187,7 @@ export type DeleteWorkflowsRequest = {
 
 export type UpdateAgentRequest = {
   /**
-   * Idle hours before archival; zero disables automatic archival.
+   * Idle hours before archival. Zero disables automatic archival.
    */
   auto_archive_hours?: number
   appearance?: AgentAppearance
@@ -1955,7 +2275,7 @@ export type ListSpansResponse = {
   spans: Array<Span>
   next_page_token: string
   /**
-   * Conversation content in page order when include_recording is true; otherwise empty. Only the first model request includes input history.
+   * Conversation content in page order when include_recording is true, otherwise empty. Only the first model request includes input history.
    */
   recording: Array<SpanRecording>
 }
@@ -2289,6 +2609,7 @@ export type Sandbox = {
   mcp_connection_refs: Array<McpConnectionRef>
   skills: Array<ResourceReference>
   inference: SandboxInference
+  environment: SandboxEnvironment
   can_modify: boolean
   can_delete: boolean
   created_at: string
@@ -2298,6 +2619,20 @@ export type Sandbox = {
     skill_count: number
     referenced_by_agent: boolean
   }
+}
+
+/**
+ * The environment built from the Sandbox's packages.
+ */
+export type SandboxEnvironment = {
+  /**
+   * building while the environment for the current packages is queued or building, ready once it is built, failed when its build failed. A failed build retries at most hourly.
+   */
+  state: "building" | "ready" | "failed"
+  /**
+   * Why the environment is in its state, such as the build error when it failed.
+   */
+  message: string
 }
 
 export type ListSandboxesResponse = {
@@ -3547,493 +3882,498 @@ export type ListGuardrailEventsResponse = {
   next_cursor?: string
 }
 
-export type ApiError = {
-  name: "APIError"
-  data: {
-    message: string
-    statusCode?: number
-    isRetryable: boolean
-    responseHeaders?: {
-      [key: string]: string
-    }
-    responseBody?: string
-    metadata?: {
-      [key: string]: string
-    }
-  }
+export type AbsolutePath = string
+
+export type AgentId = string
+
+export type FileDiffInfo = {
+  file: string
+  patch: string
+  additions: number
+  deletions: number
+  status: "added" | "deleted" | "modified"
+  more?: true
 }
 
-export type AgentPart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "agent"
-  name: string
-  source?: {
-    value: string
-    start: number
-    end: number
-  }
+export type LocationPublicRef = {
+  directory: AbsolutePath
 }
 
-export type AssistantMessage = {
+export type ModelRef = {
   id: string
-  sessionID: string
-  role: "assistant"
-  time: {
-    created: number
-    completed?: number
-  }
-  error?:
-    | ProviderAuthError
-    | UnknownError
-    | MessageOutputLengthError
-    | MessageAbortedError
-    | StructuredOutputError
-    | ContextOverflowError
-    | ContentFilterError
-    | ApiError
-  parentID: string
-  modelID: string
-  providerID: string
-  mode: string
-  agent: string
-  path: {
-    cwd: string
-    root: string
-  }
-  summary?: boolean
-  cost: number
-  tokens: {
-    total?: number
-    input: number
-    output: number
-    reasoning: number
-    cache: {
-      read: number
-      write: number
-    }
-  }
-  structured?: unknown
+  providerID: ProviderId
   variant?: string
-  finish?: string
 }
 
-export type CompactionPart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "compaction"
-  auto: boolean
-  overflow?: boolean
-  tail_start_id?: string
-}
+export type MoneyUsd = number
 
-export type ContentFilterError = {
-  name: "ContentFilterError"
-  data: {
-    message: string
-  }
-}
-
-export type ContextOverflowError = {
-  name: "ContextOverflowError"
-  data: {
-    message: string
-    responseBody?: string
-  }
-}
-
-export type FilePart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "file"
-  mime: string
-  filename?: string
-  url: string
-  source?: FilePartSource
-}
-
-export type FilePartSource = FileSource | SymbolSource | ResourceSource
-
-export type FilePartSourceText = {
-  value: string
-  start: number
-  end: number
-}
-
-export type FileSource = {
-  text: FilePartSourceText
-  type: "file"
-  path: string
-}
-
-export type JsonSchema = {
-  [key: string]: unknown
-}
-
-export type Message = UserMessage | AssistantMessage
-
-export type MessageAbortedError = {
-  name: "MessageAbortedError"
-  data: {
-    message: string
-  }
-}
-
-export type MessageOutputLengthError = {
-  name: "MessageOutputLengthError"
-  data: {
-    [key: string]: unknown
-  }
-}
-
-export type OutputFormat = OutputFormatText | OutputFormatJsonSchema
-
-export type OutputFormatJsonSchema = {
-  type: "json_schema"
-  schema: JsonSchema
-  retryCount?: number
-}
-
-export type OutputFormatText = {
-  type: "text"
-}
-
-export type Part =
-  | TextPart
-  | SubtaskPart
-  | ReasoningPart
-  | FilePart
-  | ToolPart
-  | StepStartPart
-  | StepFinishPart
-  | SnapshotPart
-  | PatchPart
-  | AgentPart
-  | RetryPart
-  | CompactionPart
-
-export type PatchPart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "patch"
-  hash: string
-  files: Array<string>
-}
-
-export type PermissionAction = "allow" | "deny" | "ask"
+export type PermissionEffect = "allow" | "deny" | "ask"
 
 export type PermissionRule = {
-  permission: string
-  pattern: string
-  action: PermissionAction
+  action: string
+  resource: string
+  effect: PermissionEffect
 }
 
 export type PermissionRuleset = Array<PermissionRule>
 
-export type ProviderAuthError = {
-  name: "ProviderAuthError"
-  data: {
-    providerID: string
-    message: string
-  }
+export type ProjectId = string
+
+/**
+ * An agent @-mentioned in the prompt, such as @explore, to suggest the model use it. Only the @name in text reaches the model; this records which agent it names and doesn't change the session's own agent.
+ */
+export type PromptAgentAttachment = {
+  name: string
+  mention?: PromptMention
 }
 
-export type Range = {
-  start: {
-    line: number
-    character: number
-  }
-  end: {
-    line: number
-    character: number
-  }
+export type PromptBase64 = string
+
+export type PromptFileAttachment = {
+  data: PromptBase64
+  mime: string
+  source: PromptFileSource
+  name?: string
+  description?: string
+  mention?: PromptMention
 }
 
-export type ReasoningPart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "reasoning"
-  text: string
-  metadata?: {
-    [key: string]: unknown
-  }
-  time: {
-    start: number
-    end?: number
-  }
-}
-
-export type ResourceSource = {
-  text: FilePartSourceText
-  type: "resource"
-  clientName: string
-  uri: string
-}
-
-export type RetryPart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "retry"
-  attempt: number
-  error: ApiError
-  time: {
-    created: number
-  }
-}
-
-export type Session = {
-  id: string
-  slug: string
-  projectID: string
-  workspaceID?: string
-  directory: string
-  path?: string
-  parentID?: string
-  summary?: {
-    additions: number
-    deletions: number
-    files: number
-    diffs?: Array<SnapshotFileDiff>
-  }
-  cost?: number
-  tokens?: {
-    input: number
-    output: number
-    reasoning: number
-    cache: {
-      read: number
-      write: number
+export type PromptFileSource =
+  | {
+      type: "inline"
     }
+  | {
+      type: "uri"
+      uri: string
+    }
+
+export type PromptMention = {
+  start: number
+  end: number
+  text: string
+}
+
+export type PromptSkillAttachment = {
+  id: SkillId
+  name: SkillName2
+  text?: string
+  mention?: PromptMention
+}
+
+export type ProviderId = string
+
+export type RelativePath = string
+
+export type SessionForkBoundary =
+  | {
+      type: "before"
+      messageID: SessionMessageId
+    }
+  | {
+      type: "through"
+      messageID: SessionMessageId
+    }
+
+export type SessionId = string
+
+export type SessionInfo = {
+  id: SessionId
+  parentID?: SessionId
+  fork?: {
+    sessionID: SessionId
+    boundary: SessionForkBoundary
   }
-  share?: {
-    url: string
-  }
-  title: string
-  agent?: string
-  model?: {
-    id: string
-    providerID: string
-    variant?: string
-  }
-  version: string
-  metadata?: {
-    [key: string]: unknown
-  }
+  projectID: ProjectId
+  agent?: AgentId
+  model?: ModelRef
+  cost: MoneyUsd
+  tokens: TokenUsageInfo
+  outcome?: "succeeded" | "failed" | "interrupted"
   time: {
     created: number
     updated: number
-    compacting?: number
+    busy?: number
+    idle?: number
+    viewed?: number
     archived?: number
   }
-  permission?: PermissionRuleset
-  revert?: {
-    messageID: string
-    partID?: string
-    snapshot?: string
-    diff?: string
+  title?: string
+  subpath?: RelativePath
+  metadata?: SessionMetadata
+  permissions?: PermissionRuleset
+  revert?: SessionRevert
+  location: LocationPublicRef
+}
+
+export type SessionMessageAgentSelected = {
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  type: "agent-switched"
+  agent: AgentId
+  previous?: AgentId
+}
+
+export type SessionMessageAssistant = {
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+    firstToken?: number
+    streamed?: number
+    completed?: number
+  }
+  type: "assistant"
+  agent: AgentId
+  model: ModelRef
+  content: Array<
+    SessionMessageAssistantText | SessionMessageAssistantReasoning | SessionMessageAssistantTool
+  >
+  snapshot?: {
+    start?: SnapshotId
+    end?: SnapshotId
+    files?: Array<RelativePath>
+  }
+  finish?: "stop" | "length" | "tool-calls" | "content-filter" | "error" | "unknown"
+  rawFinish?: string
+  native?: SessionMessageNative
+  cost?: MoneyUsd
+  tokens?: TokenUsageInfo
+  error?: SessionStructuredError
+  retry?: SessionMessageAssistantRetry
+}
+
+export type SessionMessageAssistantReasoning = {
+  type: "reasoning"
+  text: string
+  native?: SessionMessageNative
+  time?: {
+    created: number
+    completed?: number
   }
 }
 
-export type SnapshotFileDiff = {
-  file?: string
-  patch?: string
-  additions: number
-  deletions: number
-  status?: "added" | "deleted" | "modified"
+export type SessionMessageAssistantRetry = {
+  attempt: number
+  at: number
+  error: SessionStructuredError
 }
 
-export type SnapshotPart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "snapshot"
-  snapshot: string
-}
-
-export type StepFinishPart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "step-finish"
-  reason: string
-  snapshot?: string
-  cost: number
-  tokens: {
-    total?: number
-    input: number
-    output: number
-    reasoning: number
-    cache: {
-      read: number
-      write: number
-    }
-  }
-}
-
-export type StepStartPart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "step-start"
-  snapshot?: string
-}
-
-export type StructuredOutputError = {
-  name: "StructuredOutputError"
-  data: {
-    message: string
-    retries: number
-  }
-}
-
-export type SubtaskPart = {
-  id: string
-  sessionID: string
-  messageID: string
-  type: "subtask"
-  prompt: string
-  description: string
-  agent: string
-  model?: {
-    providerID: string
-    modelID: string
-  }
-  command?: string
-}
-
-export type SymbolSource = {
-  text: FilePartSourceText
-  type: "symbol"
-  path: string
-  range: Range
-  name: string
-  kind: number
-}
-
-export type TextPart = {
-  id: string
-  sessionID: string
-  messageID: string
+export type SessionMessageAssistantText = {
   type: "text"
   text: string
-  synthetic?: boolean
-  ignored?: boolean
-  time?: {
-    start: number
-    end?: number
-  }
-  metadata?: {
-    [key: string]: unknown
-  }
+  native?: SessionMessageNative
 }
 
-export type ToolPart = {
-  id: string
-  sessionID: string
-  messageID: string
+export type SessionMessageAssistantTool = {
   type: "tool"
-  callID: string
-  tool: string
-  state: ToolState
-  metadata?: {
-    [key: string]: unknown
+  id: string
+  name: string
+  executed?: boolean
+  native?: SessionMessageNative
+  state:
+    | SessionMessageToolStateStreaming
+    | SessionMessageToolStateRunning
+    | SessionMessageToolStateCompleted
+    | SessionMessageToolStateError
+  time: {
+    created: number
+    ran?: number
+    completed?: number
   }
 }
 
-export type ToolState = ToolStatePending | ToolStateRunning | ToolStateCompleted | ToolStateError
+export type SessionMessageCompaction =
+  | SessionMessageCompactionRunning
+  | SessionMessageCompactionCompleted
+  | SessionMessageCompactionFailed
 
-export type ToolStateCompleted = {
+export type SessionMessageCompactionCompleted = {
+  type: "compaction"
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  status: "completed"
+  reason: "auto" | "manual"
+  model?: ModelRef
+  native?: SessionMessageNative
+  summary: string
+  cost?: MoneyUsd
+  tokens?: TokenUsageInfo
+}
+
+export type SessionMessageCompactionFailed = {
+  type: "compaction"
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  status: "failed"
+  reason: "auto" | "manual"
+  error: SessionStructuredError
+  cost?: MoneyUsd
+  tokens?: TokenUsageInfo
+}
+
+export type SessionMessageCompactionRunning = {
+  type: "compaction"
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  status: "running"
+  reason: "auto" | "manual"
+  summary: string
+}
+
+export type SessionMessageId = string
+
+export type SessionMessageIdle = {
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  type: "idle"
+  outcome: "succeeded" | "failed" | "interrupted"
+  error?: SessionStructuredError
+}
+
+export type SessionMessageInfo =
+  | SessionMessageAgentSelected
+  | SessionMessageModelSelected
+  | SessionMessageLocationSwitched
+  | SessionMessageUser
+  | SessionMessageSynthetic
+  | SessionMessageSystem
+  | SessionMessageSkill
+  | SessionMessageShell
+  | SessionMessageAssistant
+  | SessionMessageCompaction
+  | SessionMessageIdle
+
+export type SessionMessageLocationSwitched = {
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  type: "location-switched"
+  projectID?: ProjectId
+  subpath?: RelativePath
+  location: LocationPublicRef
+  previous?:
+    | {
+        location: LocationPublicRef
+        projectID?: ProjectId
+        subpath?: RelativePath
+      }
+    | unknown
+}
+
+export type SessionMessageModelSelected = {
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  type: "model-switched"
+  model: ModelRef
+  previous?: ModelRef
+}
+
+export type SessionMessageNative = {
+  [key: string]: unknown
+}
+
+export type SessionMessageShell = {
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+    completed?: number
+  }
+  type: "shell"
+  shellID: ShellId
+  command: string
+  status: "running" | "exited" | "timeout" | "killed"
+  exit?: number | "Infinity" | "-Infinity" | "NaN"
+  output?: {
+    output: string
+    cursor: number
+    size: number
+    truncated: boolean
+  }
+}
+
+export type SessionMessageSkill = {
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  type: "skill"
+  skill: SkillId
+  name: SkillName2
+  text: string
+}
+
+export type SessionMessageSynthetic = {
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  text: string
+  description?: string
+  type: "synthetic"
+}
+
+export type SessionMessageSystem = {
+  id: SessionMessageId
+  metadata?: {
+    [key: string]: unknown
+  }
+  time: {
+    created: number
+  }
+  type: "system"
+  text: string
+  description?: string
+}
+
+export type SessionMessageToolStateCompleted = {
   status: "completed"
   input: {
     [key: string]: unknown
   }
-  output: string
-  title: string
-  metadata: {
+  content: Array<ToolContent>
+  metadata?: {
     [key: string]: unknown
   }
-  time: {
-    start: number
-    end: number
-    compacted?: number
-  }
-  attachments?: Array<FilePart>
 }
 
-export type ToolStateError = {
+export type SessionMessageToolStateError = {
   status: "error"
   input: {
     [key: string]: unknown
   }
-  error: string
+  error: SessionStructuredError
+  content?: Array<ToolContent>
   metadata?: {
     [key: string]: unknown
   }
-  time: {
-    start: number
-    end: number
-  }
 }
 
-export type ToolStatePending = {
-  status: "pending"
-  input: {
-    [key: string]: unknown
-  }
-  raw: string
-}
-
-export type ToolStateRunning = {
+export type SessionMessageToolStateRunning = {
   status: "running"
   input: {
     [key: string]: unknown
   }
-  title?: string
+  metadata: {
+    [key: string]: unknown
+  }
+}
+
+export type SessionMessageToolStateStreaming = {
+  status: "streaming"
+  input: string
+}
+
+export type SessionMessageUser = {
+  id: SessionMessageId
   metadata?: {
     [key: string]: unknown
   }
   time: {
-    start: number
-  }
-}
-
-export type UnknownError = {
-  name: "UnknownError"
-  data: {
-    message: string
-    ref?: string
-  }
-}
-
-export type UserMessage = {
-  id: string
-  sessionID: string
-  role: "user"
-  time: {
     created: number
   }
-  format?: OutputFormat
-  summary?: {
-    title?: string
-    body?: string
-    diffs: Array<SnapshotFileDiff>
+  text: string
+  files?: Array<PromptFileAttachment>
+  agents?: Array<PromptAgentAttachment>
+  skills?: Array<PromptSkillAttachment>
+  type: "user"
+}
+
+export type SessionMetadata = {
+  [key: string]: unknown
+}
+
+export type SessionRevert = {
+  messageID: SessionMessageId
+  partID?: string
+  snapshot?: SnapshotId
+  files?: Array<FileDiffInfo>
+}
+
+export type SessionStructuredError = {
+  type: string
+  message: string
+  status?: number
+  response?: {
+    body: string
   }
-  agent: string
-  model: {
-    providerID: string
-    modelID: string
-    variant?: string
+  retryAfterMs?: number
+}
+
+export type ShellId = string
+
+export type SkillId = string
+
+export type SkillName2 = string
+
+export type SnapshotId = string
+
+export type TokenUsageInfo = {
+  input: number
+  output: number
+  reasoning: number
+  cache: {
+    read: number
+    write: number
   }
-  system?: string
-  tools?: {
-    [key: string]: boolean
-  }
+}
+
+export type ToolContent = ToolTextContent | ToolFileContent
+
+export type ToolFileContent = {
+  type: "file"
+  uri: string
+  mime: string
+  name?: string | unknown
+}
+
+export type ToolTextContent = {
+  type: "text"
+  text: string
 }
 
 export type GuardrailConnectionInputWritable = {
@@ -4370,7 +4710,7 @@ export type InheritedResourceSortOrderQuery = "asc" | "desc"
 export type WorkflowScheduleSortByQuery = "name" | "workflow_name" | "schedule" | "created_at"
 
 /**
- * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed; the response includes a warning.
+ * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed, and the response includes a warning.
  *
  */
 export type UpdateSandboxQuery = boolean
@@ -4446,7 +4786,13 @@ export type DashboardNamePath = DashboardName
 export type DashboardWidgetNamePath = DashboardWidgetName
 
 /**
- * Stable publish call identifier.
+ * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+ *
+ */
+export type SessionIdHeader = string
+
+/**
+ * Stable identifier of one call, reused when the call is retried.
  */
 export type IdempotencyKeyHeader = string
 
@@ -5572,7 +5918,7 @@ export type WatchCodingError = WatchCodingErrors[keyof WatchCodingErrors]
 
 export type WatchCodingResponses = {
   /**
-   * Invalidation notifications; read current state on every connection.
+   * Invalidation notifications. Read current state on every connection.
    */
   200: WatchChatSessionsEvent
 }
@@ -9550,7 +9896,7 @@ export type PutSecretData = {
   }
   query?: {
     /**
-     * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed; the response includes a warning.
+     * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed, and the response includes a warning.
      *
      */
     update_sandbox?: boolean
@@ -11229,6 +11575,42 @@ export type WatchMcpConnectionsResponses = {
 export type WatchMcpConnectionsResponse =
   WatchMcpConnectionsResponses[keyof WatchMcpConnectionsResponses]
 
+export type ListWorkspaceWorkflowsData = {
+  body?: never
+  path?: never
+  query?: {
+    /**
+     * Optional Agent name.
+     */
+    agent_name?: AgentName
+  }
+  url: "/api/workflow"
+}
+
+export type ListWorkspaceWorkflowsErrors = {
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type ListWorkspaceWorkflowsError =
+  ListWorkspaceWorkflowsErrors[keyof ListWorkspaceWorkflowsErrors]
+
+export type ListWorkspaceWorkflowsResponses = {
+  /**
+   * Workflows across the workspace.
+   */
+  200: Array<WorkspaceWorkflow>
+}
+
+export type ListWorkspaceWorkflowsResponse =
+  ListWorkspaceWorkflowsResponses[keyof ListWorkspaceWorkflowsResponses]
+
 export type DeleteWorkflowsData = {
   body: DeleteWorkflowsRequest
   path: {
@@ -11841,6 +12223,12 @@ export type CreateWorkflowRunResponse = CreateWorkflowRunResponses[keyof CreateW
 
 export type InvokeWorkflowWebhookData = {
   body?: WorkflowRunInputsWritable
+  headers?: {
+    /**
+     * Stable identifier of one delivery, reused when the sender retries it.
+     */
+    "Idempotency-Key"?: string
+  }
   path: {
     /**
      * Agent name.
@@ -11919,6 +12307,10 @@ export type ListWorkflowWebhookTriggersData = {
     agentName: AgentName
   }
   query?: {
+    /**
+     * Optional workflow filter.
+     */
+    workflow_name?: WorkflowName
     /**
      * Maximum number of items to return.
      */
@@ -12083,7 +12475,7 @@ export type DeleteWorkflowEvaluationError =
 
 export type DeleteWorkflowEvaluationResponses = {
   /**
-   * Evaluation removed from history; resource cleanup is queued.
+   * Evaluation removed from history. Resource cleanup is queued.
    */
   202: unknown
 }
@@ -12242,6 +12634,64 @@ export type ListWorkflowRunsResponses = {
 
 export type ListWorkflowRunsResponse2 = ListWorkflowRunsResponses[keyof ListWorkflowRunsResponses]
 
+export type StartWorkflowRunData = {
+  body: StartWorkflowRunRequest
+  headers: {
+    /**
+     * Stable identifier of one call, reused when the call is retried.
+     */
+    "Idempotency-Key": string
+  }
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    /**
+     * Workflow name scoped to an agent.
+     */
+    workflowName: WorkflowName
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run"
+}
+
+export type StartWorkflowRunErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type StartWorkflowRunError = StartWorkflowRunErrors[keyof StartWorkflowRunErrors]
+
+export type StartWorkflowRunResponses = {
+  /**
+   * Workflow run accepted.
+   */
+  202: WorkflowRunSummary
+}
+
+export type StartWorkflowRunResponse = StartWorkflowRunResponses[keyof StartWorkflowRunResponses]
+
 export type WatchWorkflowRunsData = {
   body?: WatchWorkflowRunsRequest
   path: {
@@ -12398,6 +12848,115 @@ export type GetWorkflowRunResponses = {
 }
 
 export type GetWorkflowRunResponse = GetWorkflowRunResponses[keyof GetWorkflowRunResponses]
+
+export type GetWorkflowRunDefinitionData = {
+  body?: never
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    /**
+     * Workflow name scoped to an agent.
+     */
+    workflowName: WorkflowName
+    /**
+     * WorkflowRun resource name.
+     */
+    runName: WorkflowRunName
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/definition"
+}
+
+export type GetWorkflowRunDefinitionErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type GetWorkflowRunDefinitionError =
+  GetWorkflowRunDefinitionErrors[keyof GetWorkflowRunDefinitionErrors]
+
+export type GetWorkflowRunDefinitionResponses = {
+  /**
+   * Workflow definition.
+   */
+  200: Workflow
+}
+
+export type GetWorkflowRunDefinitionResponse =
+  GetWorkflowRunDefinitionResponses[keyof GetWorkflowRunDefinitionResponses]
+
+export type CancelWorkflowRunData = {
+  body?: never
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    /**
+     * Workflow name scoped to an agent.
+     */
+    workflowName: WorkflowName
+    /**
+     * WorkflowRun resource name.
+     */
+    runName: WorkflowRunName
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/cancel"
+}
+
+export type CancelWorkflowRunErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type CancelWorkflowRunError = CancelWorkflowRunErrors[keyof CancelWorkflowRunErrors]
+
+export type CancelWorkflowRunResponses = {
+  /**
+   * WorkflowRun canceled.
+   */
+  204: void
+}
+
+export type CancelWorkflowRunResponse = CancelWorkflowRunResponses[keyof CancelWorkflowRunResponses]
 
 export type DeliverWorkflowSessionData = {
   body?: never
@@ -12579,6 +13138,464 @@ export type PatchWorkflowRunNodeStatusResponses = {
 
 export type PatchWorkflowRunNodeStatusResponse =
   PatchWorkflowRunNodeStatusResponses[keyof PatchWorkflowRunNodeStatusResponses]
+
+export type SubmitStepsData = {
+  body: SubmitStepsRequest
+  headers?: {
+    /**
+     * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+     *
+     */
+    "X-AgentZ-Session-ID"?: string
+  }
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    workflowName: WorkflowName
+    runName: WorkflowRunName
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/batches"
+}
+
+export type SubmitStepsErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type SubmitStepsError = SubmitStepsErrors[keyof SubmitStepsErrors]
+
+export type SubmitStepsResponses = {
+  /**
+   * The batch was submitted, or had already been submitted with the same steps.
+   */
+  200: SubmitStepsResponse
+}
+
+export type SubmitStepsResponse2 = SubmitStepsResponses[keyof SubmitStepsResponses]
+
+export type CancelStepBatchData = {
+  body?: never
+  headers?: {
+    /**
+     * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+     *
+     */
+    "X-AgentZ-Session-ID"?: string
+  }
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    workflowName: WorkflowName
+    runName: WorkflowRunName
+    batchId: StepBatchId
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/batches/{batchId}/cancel"
+}
+
+export type CancelStepBatchErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type CancelStepBatchError = CancelStepBatchErrors[keyof CancelStepBatchErrors]
+
+export type CancelStepBatchResponses = {
+  /**
+   * The batch is canceled and cleaned up.
+   */
+  200: CancelStepBatchResponse
+  /**
+   * The batch is canceled, but its cleanup is still under way.
+   */
+  202: CancelStepBatchResponse
+}
+
+export type CancelStepBatchResponse2 = CancelStepBatchResponses[keyof CancelStepBatchResponses]
+
+export type GetStepsData = {
+  body?: never
+  headers?: {
+    /**
+     * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+     *
+     */
+    "X-AgentZ-Session-ID"?: string
+  }
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    workflowName: WorkflowName
+    runName: WorkflowRunName
+  }
+  query?: {
+    /**
+     * Only return these steps. Omit to return every step.
+     */
+    step_id?: Array<StepId>
+  }
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/steps"
+}
+
+export type GetStepsErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type GetStepsError = GetStepsErrors[keyof GetStepsErrors]
+
+export type GetStepsResponses = {
+  /**
+   * Batches and step statuses.
+   */
+  200: GetStepsResponse
+}
+
+export type GetStepsResponse2 = GetStepsResponses[keyof GetStepsResponses]
+
+export type WatchWorkflowRunData = {
+  body?: never
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    workflowName: WorkflowName
+    runName: WorkflowRunName
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/watch"
+}
+
+export type WatchWorkflowRunErrors = {
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type WatchWorkflowRunError = WatchWorkflowRunErrors[keyof WatchWorkflowRunErrors]
+
+export type WatchWorkflowRunResponses = {
+  /**
+   * Stream of run, batch and step changes.
+   */
+  200: WatchWorkflowRunEvent
+}
+
+export type WatchWorkflowRunResponse = WatchWorkflowRunResponses[keyof WatchWorkflowRunResponses]
+
+export type ReceiveStepsData = {
+  body: ReceiveStepsRequest
+  headers?: {
+    /**
+     * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+     *
+     */
+    "X-AgentZ-Session-ID"?: string
+  }
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    workflowName: WorkflowName
+    runName: WorkflowRunName
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/steps/receive"
+}
+
+export type ReceiveStepsErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type ReceiveStepsError = ReceiveStepsErrors[keyof ReceiveStepsErrors]
+
+export type ReceiveStepsResponses = {
+  /**
+   * Step statuses.
+   */
+  200: ReceiveStepsResponse
+}
+
+export type ReceiveStepsResponse2 = ReceiveStepsResponses[keyof ReceiveStepsResponses]
+
+export type CreateArtifactDownloadData = {
+  body: ArtifactRef
+  headers?: {
+    /**
+     * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+     *
+     */
+    "X-AgentZ-Session-ID"?: string
+  }
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    workflowName: WorkflowName
+    runName: WorkflowRunName
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/download"
+}
+
+export type CreateArtifactDownloadErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type CreateArtifactDownloadError =
+  CreateArtifactDownloadErrors[keyof CreateArtifactDownloadErrors]
+
+export type CreateArtifactDownloadResponses = {
+  /**
+   * Presigned download URL.
+   */
+  200: ArtifactUrl
+}
+
+export type CreateArtifactDownloadResponse =
+  CreateArtifactDownloadResponses[keyof CreateArtifactDownloadResponses]
+
+export type CreateArtifactUploadData = {
+  body: ArtifactUploadRequest
+  headers?: {
+    /**
+     * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+     *
+     */
+    "X-AgentZ-Session-ID"?: string
+  }
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    workflowName: WorkflowName
+    runName: WorkflowRunName
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/upload"
+}
+
+export type CreateArtifactUploadErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type CreateArtifactUploadError = CreateArtifactUploadErrors[keyof CreateArtifactUploadErrors]
+
+export type CreateArtifactUploadResponses = {
+  /**
+   * Presigned upload URL.
+   */
+  200: ArtifactUrl
+}
+
+export type CreateArtifactUploadResponse =
+  CreateArtifactUploadResponses[keyof CreateArtifactUploadResponses]
+
+export type CreateRunFileDownloadData = {
+  body: ArtifactRef
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+    workflowName: WorkflowName
+    runName: WorkflowRunName
+  }
+  query?: never
+  url: "/api/workflow/{agentName}/{workflowName}/run/{runName}/files/download"
+}
+
+export type CreateRunFileDownloadErrors = {
+  /**
+   * Request validation failed.
+   */
+  400: Error
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * The request Content-Type is not supported by this operation.
+   */
+  415: Error
+  /**
+   * The request body does not match the operation schema.
+   */
+  422: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type CreateRunFileDownloadError =
+  CreateRunFileDownloadErrors[keyof CreateRunFileDownloadErrors]
+
+export type CreateRunFileDownloadResponses = {
+  /**
+   * Presigned download URL.
+   */
+  200: ArtifactUrl
+}
+
+export type CreateRunFileDownloadResponse =
+  CreateRunFileDownloadResponses[keyof CreateRunFileDownloadResponses]
 
 export type ListDashboardsData = {
   body?: never
@@ -12848,7 +13865,7 @@ export type PublishDashboardDataData = {
      */
     "X-AgentZ-Workspace-ID"?: string
     /**
-     * Stable publish call identifier.
+     * Stable identifier of one call, reused when the call is retried.
      */
     "Idempotency-Key": string
   }

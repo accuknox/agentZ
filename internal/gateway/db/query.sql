@@ -3584,10 +3584,12 @@ UPDATE chat_inputs SET completed_at = now(), outcome = 'failed', error = @error,
 
 -- name: GatewayEnqueueWorkflowSession :exec
 INSERT INTO chat_inputs(id,workspace_id,agent_name,session_id,organization_id,author_id,
- author_name,directory,content,delivery,origin,source_id,part_id,generation)
+ author_name,directory,content,delivery,origin,source_id,part_id,generation,
+ workflow_name,workflow_run_name)
 SELECT gen_random_uuid(),s.workspace_id,s.agent_name,s.session_id,w.organization_id,u.id,
  u.name,'/home/agentz',@content,'queue','workflow_result',@run_uid,
- 'prt_' || replace(gen_random_uuid()::text,'-',''),s.generation
+ 'prt_' || replace(gen_random_uuid()::text,'-',''),s.generation,
+ @workflow_name::text,@workflow_run_name::text
 FROM chat_sessions s JOIN workspaces w ON w.id=s.workspace_id
 JOIN agent_owners o ON o.workspace_id=s.workspace_id AND o.agent_name=s.agent_name
 JOIN users u ON u.id=o.owner_user_id
@@ -3600,8 +3602,8 @@ UPDATE chat_sessions SET cleanup_completed_at = now()
 WHERE workspace_id = @workspace_id AND agent_name = @agent_name AND session_id = @session_id AND deleting;
 
 -- name: GatewayWorkflowDestinations :many
-SELECT session_id, generation FROM chat_sessions
-WHERE workspace_id = @workspace_id AND agent_name = @agent_name
+SELECT agent_name, session_id, generation FROM chat_sessions
+WHERE workspace_id = @workspace_id AND agent_name = ANY(@agent_names::text[])
  AND kind = 'chat' AND parent_session_id IS NULL AND NOT deleting;
 
 -- name: GatewayGetChatSessionState :one

@@ -3,7 +3,7 @@
 import { AgentAvatar } from "@/components/interior/agent-presence"
 import { LoadingButton } from "@/components/interior/loading-button"
 import * as React from "react"
-import { useRouter } from "next/navigation"
+import { useRouter, useSearchParams } from "next/navigation"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { Controller, useForm, useWatch } from "react-hook-form"
 import { BotIcon, CheckIcon, Clock3, KeyRound, Webhook, CircleAlert } from "lucide-react"
@@ -21,7 +21,6 @@ import {
   DialogFooter,
   DialogHeader,
   DialogTitle,
-  DialogTrigger,
 } from "@/components/ui/dialog"
 import { Field, FieldError, FieldGroup, FieldLabel } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
@@ -70,72 +69,40 @@ const apiKeyExpiryOptions = [
   value: CreateAPIKeyFormValues["expiresInDays"]
 }>
 
-export function CreateAPIKeyButton({
-  agents,
-  createAPIKeyAction,
-  openInitially = false,
-  showTrigger = true,
-  workflowsByAgent,
-  workspaceName,
-}: {
+type CreateAPIKeyDialogProps = {
   agents: Agent[]
   createAPIKeyAction: (
     state: CreateAPIKeyFormState,
     formData: FormData
   ) => Promise<CreateAPIKeyFormState>
-  openInitially?: boolean
-  showTrigger?: boolean
   workflowsByAgent: WorkflowGroup[]
   workspaceName?: string
-}) {
-  const router = useRouter()
-  const [open, setOpen] = React.useState(openInitially)
+}
+
+export function CreateAPIKeyDialog(props: CreateAPIKeyDialogProps) {
+  const open = useSearchParams().has("create")
   const [dialogKey, setDialogKey] = React.useState(0)
 
   return (
     <Dialog
       open={open}
       onOpenChange={(nextOpen) => {
-        setOpen(nextOpen)
-        if (!nextOpen) {
-          setDialogKey((value) => value + 1)
-          if (openInitially) router.replace("/settings/api-keys")
-        }
+        if (nextOpen) return
+        setDialogKey((value) => value + 1)
+        window.history.replaceState(null, "", "/settings/api-keys")
       }}
     >
-      {showTrigger ? (
-        <DialogTrigger asChild>
-          <Button>
-            <KeyRound data-icon="inline-start" />
-            New API key
-          </Button>
-        </DialogTrigger>
-      ) : null}
-      <CreateAPIKeyDialog
-        key={dialogKey}
-        agents={agents}
-        workflowsByAgent={workflowsByAgent}
-        createAPIKeyAction={createAPIKeyAction}
-        workspaceName={workspaceName}
-      />
+      <CreateAPIKeyDialogContent key={dialogKey} {...props} />
     </Dialog>
   )
 }
 
-function CreateAPIKeyDialog({
+function CreateAPIKeyDialogContent({
   agents,
   workflowsByAgent,
   createAPIKeyAction,
   workspaceName,
-}: {
-  agents: Agent[]
-  workflowsByAgent: WorkflowGroup[]
-  createAPIKeyAction: (
-    state: CreateAPIKeyFormState,
-    formData: FormData
-  ) => Promise<CreateAPIKeyFormState>
-  workspaceName?: string
-}) {
+}: CreateAPIKeyDialogProps) {
   const router = useRouter()
   const [state, action, pending] = React.useActionState(
     async (state: CreateAPIKeyFormState, formData: FormData) => {
@@ -160,9 +127,7 @@ function CreateAPIKeyDialog({
   const apiKeyType = useWatch({ control: form.control, name: "type" })
 
   React.useEffect(() => {
-    if (!state.key) {
-      return
-    }
+    if (!state.key) return
     React.startTransition(() => router.refresh())
   }, [router, state.key])
 
@@ -173,17 +138,17 @@ function CreateAPIKeyDialog({
     })(event)
   }
 
+  const inWorkspace = workspaceName ? ` in ${workspaceName}` : ""
+  let description = `Authorize OpenCode access to selected Agents${inWorkspace}.`
+  if (apiKeyType === "webhook")
+    description = `Authorize selected workflow webhook calls${inWorkspace}.`
+  if (state.key) description = "This secret is shown once. Store it now."
+
   return (
     <DialogContent className="sm:max-w-md">
       <DialogHeader>
         <DialogTitle>{state.key ? "Copy your API key" : "Create API key"}</DialogTitle>
-        <DialogDescription>
-          {state.key
-            ? "This secret is shown once. Store it now."
-            : apiKeyType === "webhook"
-              ? `Authorize selected workflow webhook calls${workspaceName ? ` in ${workspaceName}` : ""}.`
-              : `Authorize OpenCode access to selected Agents${workspaceName ? ` in ${workspaceName}` : ""}.`}
-        </DialogDescription>
+        <DialogDescription>{description}</DialogDescription>
       </DialogHeader>
       {state.key ? (
         <>
@@ -427,12 +392,13 @@ function WorkflowTargetInput({
   targets: WorkflowTarget[]
   workflowsByAgent: WorkflowGroup[]
 }) {
-  const triggerLabel =
-    targets.length === 0
-      ? "Select workflows"
-      : targets.length <= 2
-        ? targets.map(({ agentName, workflowName }) => `${agentName}/${workflowName}`).join(", ")
-        : `${targets.length} workflows selected`
+  let triggerLabel = `${targets.length} workflows selected`
+  if (targets.length <= 2) {
+    triggerLabel = targets
+      .map(({ agentName, workflowName }) => `${agentName}/${workflowName}`)
+      .join(", ")
+  }
+  if (targets.length === 0) triggerLabel = "Select workflows"
 
   return (
     <Popover>

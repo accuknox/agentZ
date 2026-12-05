@@ -56,11 +56,7 @@ import {
   DialogTitle,
 } from "@/components/ui/dialog"
 
-import {
-  AdministrationPageHeader,
-  AdministrationState,
-  type AdministrationPageScope,
-} from "@/components/administration"
+import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { ProjectTable } from "./project-table"
 import { sessionDrafts } from "../chat/drafts"
 import type { CodingProject, CodingRepositoryItem } from "@/lib/gateway/client"
@@ -156,14 +152,12 @@ export function Projects({
   agentNames,
   workspaceId,
   workspacePath,
-  pageScope,
   children,
 }: {
   projects: CodingProject[]
   agentNames: string[]
   workspaceId: string
   workspacePath: `/orgs/${string}/workspaces/${string}`
-  pageScope?: AdministrationPageScope
   children?: (actions: ProjectActions) => ReactNode
 }) {
   const { data: actor } = authClient.useSession()
@@ -343,18 +337,15 @@ export function Projects({
       {children ? (
         children({ add: () => setAdding(true), manage: onProjectAction })
       ) : (
-        <main className="flex min-w-0 flex-1 flex-col gap-6 p-0">
-          {pageScope ? (
-            <AdministrationPageHeader
-              title="Projects"
-              scope={pageScope}
-              actions={
-                <Button disabled={!agentNames.length} onClick={() => setAdding(true)}>
-                  <Plus data-icon="inline-start" /> New project
-                </Button>
-              }
-            />
-          ) : null}
+        <div className="flex min-w-0 flex-1 flex-col gap-6 p-0">
+          <AdministrationPageHeader
+            title="Projects"
+            actions={
+              <Button disabled={!agentNames.length} onClick={() => setAdding(true)}>
+                <Plus data-icon="inline-start" /> New project
+              </Button>
+            }
+          />
           <ProjectTable
             projects={projects}
             rowHref={(item) => `?project=${item.id}`}
@@ -369,18 +360,10 @@ export function Projects({
                     ? undefined
                     : "Create an agent or ask someone to share one with you before adding a project."
                 }
-                actions={
-                  !pageScope && agentNames.length ? (
-                    <Button onClick={() => setAdding(true)}>
-                      <Plus data-icon="inline-start" />
-                      Add your first project
-                    </Button>
-                  ) : undefined
-                }
               />
             }
           />
-        </main>
+        </div>
       )}
       <Dialog
         open={adding}

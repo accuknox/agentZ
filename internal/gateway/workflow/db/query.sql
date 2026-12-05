@@ -125,9 +125,9 @@ SELECT * FROM workflows
 WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name AND workflow_name = @workflow_name;
 
 -- name: WorkflowListSummaries :many
-SELECT workflow_name, title, summary, lock_state, updated_at FROM workflows
-WHERE tenant_namespace = @tenant_namespace AND agent_name = @agent_name
-ORDER BY updated_at DESC, workflow_name ASC;
+SELECT agent_name, workflow_name, title, summary, lock_state, updated_at FROM workflows
+WHERE tenant_namespace = @tenant_namespace AND agent_name = ANY(@agent_names::text[])
+ORDER BY updated_at DESC, agent_name ASC, workflow_name ASC;
 
 -- name: WorkflowLockAgent :one
 SELECT agent_name FROM agents
@@ -166,6 +166,12 @@ WHERE tenant_namespace = sqlc.arg(tenant_namespace)
   AND agent_name = sqlc.arg(agent_name)
   AND workflow_name = sqlc.arg(workflow_name)
 ORDER BY ordinal ASC, node_name ASC;
+
+-- name: WorkflowStageNames :many
+SELECT agent_name, workflow_name, array_agg(node_name ORDER BY ordinal)::text[] AS node_names
+FROM workflow_nodes
+WHERE tenant_namespace = @tenant_namespace AND agent_name = ANY(@agent_names::text[])
+GROUP BY agent_name, workflow_name;
 
 -- name: WorkflowListPreferredTools :many
 SELECT

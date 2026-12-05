@@ -33,11 +33,39 @@ import (
 )
 
 // WorkspaceInformer provides access to a shared informer and lister for
-// Workspaces.
+// Workspaces. Prefer using the type-safe variant (see [TypedWorkspaceInformer]).
 type WorkspaceInformer interface {
 	Informer() cache.SharedIndexInformer
 	Lister() agentzv1alpha1.WorkspaceLister
 }
+
+// TypedWorkspaceInformer provides access to a shared informer and lister for
+// Workspaces, including the type-safe TypedInformer variant.
+// It is a superset of WorkspaceInformer.
+type TypedWorkspaceInformer interface {
+	Informer() cache.SharedIndexInformer
+	TypedInformer() WorkspaceIndexInformer
+	Lister() agentzv1alpha1.WorkspaceLister
+}
+
+// WorkspaceIndexInformer is a wrapper around the underlying [cache.SharedIndexInformer]
+// with type-safe variants of several methods.
+type WorkspaceIndexInformer cache.TypedSharedIndexInformer[*apisagentzv1alpha1.Workspace]
+
+// WorkspaceHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerFuncs] for Workspace.
+type WorkspaceHandlerFuncs = cache.TypedResourceEventHandlerFuncs[*apisagentzv1alpha1.Workspace]
+
+// WorkspaceDetailedHandlerFuncs is a specialization of [cache.TypedResourceEventHandlerDetailedFuncs] for Workspace.
+type WorkspaceDetailedHandlerFuncs = cache.TypedResourceEventHandlerDetailedFuncs[*apisagentzv1alpha1.Workspace]
+
+// WorkspaceFilteringHandler is a specialization of [cache.TypedFilteringResourceEventHandler] for Workspace.
+type WorkspaceFilteringHandler = cache.TypedFilteringResourceEventHandler[*apisagentzv1alpha1.Workspace]
+
+// WorkspaceIndexers is a specialization of [cache.TypedIndexers] for Workspace.
+type WorkspaceIndexers = cache.TypedIndexers[*apisagentzv1alpha1.Workspace]
+
+// DeletedWorkspace is a specialization of [cache.DeletedObject] for Workspace.
+type DeletedWorkspace = cache.DeletedObject[*apisagentzv1alpha1.Workspace]
 
 type workspaceInformer struct {
 	factory          internalinterfaces.SharedInformerFactory
@@ -47,25 +75,49 @@ type workspaceInformer struct {
 // NewWorkspaceInformer constructs a new informer for Workspace type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedWorkspaceInformer]).
 func NewWorkspaceInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers) cache.SharedIndexInformer {
 	return NewWorkspaceInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers})
+}
+
+// NewTypedWorkspaceInformer constructs a new informer for Workspace type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedWorkspaceInformer(client versioned.Interface, resyncPeriod time.Duration, indexers WorkspaceIndexers) WorkspaceIndexInformer {
+	return NewTypedWorkspaceInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers)})
 }
 
 // NewFilteredWorkspaceInformer constructs a new informer for Workspace type.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedFilteredWorkspaceInformer]).
 func NewFilteredWorkspaceInformer(client versioned.Interface, resyncPeriod time.Duration, indexers cache.Indexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) cache.SharedIndexInformer {
-	return NewWorkspaceInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+	return NewTypedWorkspaceInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: indexers, TweakListOptions: tweakListOptions})
+}
+
+// NewTypedFilteredWorkspaceInformer constructs a new informer for Workspace type.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedFilteredWorkspaceInformer(client versioned.Interface, resyncPeriod time.Duration, indexers WorkspaceIndexers, tweakListOptions internalinterfaces.TweakListOptionsFunc) WorkspaceIndexInformer {
+	return NewTypedWorkspaceInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.TypedIndexersToIndexers(indexers), TweakListOptions: tweakListOptions})
 }
 
 // NewWorkspaceInformerWithOptions constructs a new informer for Workspace type with additional options.
 // Always prefer using an informer factory to get a shared informer instead of getting an independent
 // one. This reduces memory footprint and number of connections to the server.
+// If you really need an independent one, prefer using the type-safe variant (see [NewTypedWorkspaceInformerWithOptions]).
 func NewWorkspaceInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) cache.SharedIndexInformer {
+	return NewTypedWorkspaceInformerWithOptions(client, options)
+}
+
+// NewTypedWorkspaceInformerWithOptions constructs a new informer for Workspace type with additional options.
+// Always prefer using an informer factory to get a shared informer instead of getting an independent
+// one. This reduces memory footprint and number of connections to the server.
+func NewTypedWorkspaceInformerWithOptions(client versioned.Interface, options internalinterfaces.InformerOptions) WorkspaceIndexInformer {
 	gvr := schema.GroupVersionResource{Group: "agentz", Version: "v1alpha1", Resource: "workspaces"}
 	identifier := options.InformerName.WithResource(gvr)
 	tweakListOptions := options.TweakListOptions
-	return cache.NewSharedIndexInformerWithOptions(
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.Workspace](cache.NewSharedIndexInformerWithOptions(
 		cache.ToListWatcherWithWatchListSemantics(&cache.ListWatch{
 			ListFunc: func(opts v1.ListOptions) (runtime.Object, error) {
 				if tweakListOptions != nil {
@@ -98,17 +150,57 @@ func NewWorkspaceInformerWithOptions(client versioned.Interface, options interna
 			Indexers:     options.Indexers,
 			Identifier:   identifier,
 		},
-	)
+	))
 }
 
 func (f *workspaceInformer) defaultInformer(client versioned.Interface, resyncPeriod time.Duration) cache.SharedIndexInformer {
-	return NewWorkspaceInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
+	return NewTypedWorkspaceInformerWithOptions(client, internalinterfaces.InformerOptions{ResyncPeriod: resyncPeriod, Indexers: cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc}, InformerName: f.factory.InformerName(), TweakListOptions: f.tweakListOptions})
 }
 
 func (f *workspaceInformer) Informer() cache.SharedIndexInformer {
-	return f.factory.InformerFor(&apisagentzv1alpha1.Workspace{}, f.defaultInformer)
+	return f.TypedInformer()
+}
+
+func (f *workspaceInformer) TypedInformer() WorkspaceIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.Workspace](f.factory.InformerFor(&apisagentzv1alpha1.Workspace{}, f.defaultInformer))
 }
 
 func (f *workspaceInformer) Lister() agentzv1alpha1.WorkspaceLister {
 	return agentzv1alpha1.NewWorkspaceLister(f.Informer().GetIndexer())
+}
+
+// ToTypedWorkspaceInformer converts an untyped informer into a TypedWorkspaceInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *Workspace. If that is not the case, calling type-safe methods of the returned
+// TypedWorkspaceInformer leads to runtime panics. A safer alternative is to pass
+// around a TypedWorkspaceInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToTypedWorkspaceInformer(informer WorkspaceInformer) TypedWorkspaceInformer {
+	if informer, ok := informer.(TypedWorkspaceInformer); ok {
+		return informer
+	}
+	return &workspaceTypedInformerAdapter{informer}
+}
+
+type workspaceTypedInformerAdapter struct {
+	WorkspaceInformer
+}
+
+func (a *workspaceTypedInformerAdapter) TypedInformer() WorkspaceIndexInformer {
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.Workspace](a.Informer())
+}
+
+// ToWorkspaceIndexInformer converts an untyped informer into a WorkspaceIndexInformer.
+//
+// WARNING: this conversion is only safe if the informer handles objects of type
+// *Workspace. If that is not the case, calling type-safe methods of the returned
+// WorkspaceIndexInformer leads to runtime panics. A safer alternative is to pass
+// around a WorkspaceIndexInformer instances that was obtained from a
+// SharedInformerFactory.
+func ToWorkspaceIndexInformer(informer cache.SharedIndexInformer) WorkspaceIndexInformer {
+	if informer, ok := informer.(WorkspaceIndexInformer); ok {
+		return informer
+	}
+	return cache.NewTypedSharedIndexInformer[*apisagentzv1alpha1.Workspace](informer)
 }

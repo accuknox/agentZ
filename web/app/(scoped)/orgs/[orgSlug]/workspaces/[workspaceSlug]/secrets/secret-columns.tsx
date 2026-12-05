@@ -5,17 +5,16 @@ import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 import * as React from "react"
 import type { ColumnDef } from "@tanstack/react-table"
 import {
-  CheckCircle2,
-  CircleDashed,
-  MoreHorizontal,
-  Trash2,
-  XCircle,
-  CircleAlert,
-} from "lucide-react"
-import type { SecretListItem, SecretState } from "@/lib/gateway/client"
+  type AdminColumnLayout,
+  type AdminTableFeatures,
+  whileHidden,
+} from "@/components/admin-data-grid"
+import { cn } from "@/lib/utils"
+import { MoreHorizontal, Trash2, CircleAlert } from "lucide-react"
+import type { SecretListItem } from "@/lib/gateway/client"
 import { AlertDescription, Alert } from "@/components/ui/alert"
 import { RelativeDateTime } from "@/components/ui/table"
-import { Badge } from "@/components/ui/badge"
+import { Status, statuses } from "@/components/status"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -34,48 +33,41 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { UserAvatar } from "@/components/ui/avatar"
 import { toast } from "sonner"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { DeleteSecretFormAction } from "@/data/types"
 
-const secretStatusMeta = {
-  accepted: {
-    icon: CircleDashed,
-    label: "Accepted",
-    variant: "pending",
-  },
-  ready: {
-    icon: CheckCircle2,
-    label: "Ready",
-    variant: "success",
-  },
-  degraded: {
-    icon: XCircle,
-    label: "Degraded",
-    variant: "destructive",
-  },
-} satisfies Record<
-  SecretState,
-  {
-    icon: React.ComponentType<React.ComponentProps<"svg">>
-    label: string
-    variant: React.ComponentProps<typeof Badge>["variant"]
-  }
->
+export const secretColumnLayout = {
+  key: { minWidth: 224, contentMaxWidth: 288 },
+  type: { minWidth: 96, width: 96, hiddenBelow: "@3xl", fold: true },
+  status: { minWidth: 112, width: 112, hiddenBelow: "@md", fold: true },
+  hosts: { minWidth: 192, contentMaxWidth: 320, hiddenBelow: "@4xl" },
+  created_by: { minWidth: 112, width: 112, hiddenBelow: "@5xl" },
+  last_modified_by: { minWidth: 112, width: 112, hiddenBelow: "@5xl" },
+  age: { minWidth: 112, width: 112, hiddenBelow: "@2xl" },
+  actions: { align: "end", minWidth: 64, width: 64 },
+} satisfies Record<string, AdminColumnLayout>
 
 export function createSecretColumns(
   agentName: string,
   deleteSecretAction: DeleteSecretFormAction,
   canDelete: boolean
-): ColumnDef<SecretListItem>[] {
-  const columns: ColumnDef<SecretListItem>[] = [
+): ColumnDef<AdminTableFeatures, SecretListItem>[] {
+  const columns: ColumnDef<AdminTableFeatures, SecretListItem>[] = [
     {
       accessorKey: "key",
       enableSorting: true,
       header: "Key",
       cell: ({ row }) => (
-        <span className="block min-w-0 truncate font-mono text-sm" title={row.original.key}>
-          {row.original.key}
-        </span>
+        <div className="flex min-w-0 flex-col">
+          <span className="block min-w-0 truncate font-mono text-sm" title={row.original.key}>
+            {row.original.key}
+          </span>
+          <div className={cn("flex items-center gap-2", whileHidden(secretColumnLayout.type))}>
+            <span className={whileHidden(secretColumnLayout.status)}>
+              <Status {...statuses.secret[row.original.status]} message={row.original.message} />
+            </span>
+            <span className="text-xs text-muted-foreground capitalize">{row.original.type}</span>
+          </div>
+        </div>
       ),
     },
     {
@@ -88,7 +80,9 @@ export function createSecretColumns(
     {
       accessorKey: "status",
       header: "Status",
-      cell: ({ row }) => <SecretStatusBadge secret={row.original} />,
+      cell: ({ row }) => (
+        <Status {...statuses.secret[row.original.status]} message={row.original.message} />
+      ),
     },
     {
       accessorKey: "hosts",
@@ -136,28 +130,6 @@ export function createSecretColumns(
   ]
   if (!canDelete) columns.pop()
   return columns
-}
-
-function SecretStatusBadge({ secret }: { secret: SecretListItem }) {
-  const meta = secretStatusMeta[secret.status]
-  const message = secret.message.trim()
-  const badge = (
-    <Badge variant={meta.variant}>
-      <meta.icon data-icon="inline-start" />
-      {meta.label}
-    </Badge>
-  )
-
-  if (!message) {
-    return badge
-  }
-
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>{badge}</TooltipTrigger>
-      <TooltipContent>{message}</TooltipContent>
-    </Tooltip>
-  )
 }
 
 function SecretActions({

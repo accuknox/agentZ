@@ -28,9 +28,11 @@ import (
 )
 
 type guardrailCredentialKeys struct {
-	Data struct {
-		Keys []string `json:"keys"`
-	} `json:"data"`
+	Data guardrailCredentialKeyList `json:"data"`
+}
+
+type guardrailCredentialKeyList struct {
+	Keys []string `json:"keys"`
 }
 
 // ConnectionReconciler materializes reusable detector credentials and transports.
@@ -72,7 +74,7 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	status := api.GuardrailResourceStatus{
 		ObservedGeneration: connection.Generation,
 		State:              "Ready",
-		Message:            "Configuration accepted; workloads report enforcement rollout separately.",
+		Message:            "Configuration accepted. Workloads report enforcement rollout separately.",
 	}
 	if err != nil {
 		status.State = "Error"
@@ -137,7 +139,6 @@ func (r *ConnectionReconciler) reconcileDelete(ctx context.Context, connection *
 		path := connection.Namespace + "/guardrail-connections/" + connection.Name
 		request := r.Bao.NewRequest("LIST", "/v1/"+mount+"/metadata/"+path)
 		response, err := r.Bao.RawRequestWithContext(ctx, request)
-		var keys guardrailCredentialKeys
 		if response != nil {
 			defer response.Body.Close()
 		}
@@ -146,6 +147,7 @@ func (r *ConnectionReconciler) reconcileDelete(ctx context.Context, connection *
 		if err != nil && !missing {
 			return ctrl.Result{}, fmt.Errorf("list guardrail credential revisions: %w", err)
 		}
+		var keys guardrailCredentialKeys
 		if err == nil {
 			if err := response.DecodeJSON(&keys); err != nil {
 				return ctrl.Result{}, fmt.Errorf("decode guardrail credential revisions: %w", err)
@@ -174,7 +176,10 @@ func (r *ConnectionReconciler) reconcileDelete(ctx context.Context, connection *
 
 // SetupWithManager registers detector connection reconciliation.
 func (r *ConnectionReconciler) SetupWithManager(manager ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(manager).For(&api.GuardrailConnection{}).Named("guardrail-connection").Complete(r)
+	return ctrl.NewControllerManagedBy(manager).
+		For(&api.GuardrailConnection{}).
+		Named("guardrail-connection").
+		Complete(r)
 }
 
 // PolicyReconciler validates resolved policy capabilities as dependencies change.
@@ -190,7 +195,7 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	status := api.GuardrailResourceStatus{
 		ObservedGeneration: policy.Generation,
 		State:              "Ready",
-		Message:            "Configuration accepted; workloads report enforcement rollout separately.",
+		Message:            "Configuration accepted. Workloads report enforcement rollout separately.",
 	}
 	switch err {
 	case nil:
@@ -226,5 +231,6 @@ func (r *PolicyReconciler) SetupWithManager(manager ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(manager).
 		For(&api.GuardrailPolicy{}).
 		Watches(&api.GuardrailConnection{}, dependencies).
-		Named("guardrail-policy").Complete(r)
+		Named("guardrail-policy").
+		Complete(r)
 }

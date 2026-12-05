@@ -1,83 +1,36 @@
-import { tool } from "@opencode-ai/plugin"
+import type { Info } from "@opencode/plugin/promise/tool"
+import { z } from "zod"
 
-import { listWorkflowSummaries } from "../lib/gateway"
-import { zError } from "../lib/gateway"
-import { workflowAgentName, workflowErrorOutput } from "../lib/workflow"
+import { agentName, gatewayError, listWorkflowSummaries } from "../lib/gateway"
 
-const description = `
-List all saved workflows.
+const input = z.object({})
 
-Use this tool when you need to discover which saved workflows already exist before choosing one to inspect, replace, or delete. This returns the workflow name, title, and summary metadata for every saved workflow.
-
-Do NOT use this tool when you need the full workflow graph, nodes, edges, or execution playbook. Use get_workflow for that.
-
-This tool takes no arguments.
-`.trim()
-
-export default tool({
-  description,
-  args: {},
+export default {
+  name: "list_workflows",
+  description:
+    "List every saved workflow with its name, title, lock state and summary. Use get_workflow to read a workflow's nodes and edges.",
+  input,
+  options: { codemode: false },
   async execute(_, context) {
-    const agentName = workflowAgentName()
-    if (!agentName) {
-      context.metadata({
-        title: "Workflow listing unavailable",
-        metadata: { reason: "missing_agent_name" },
-      })
-      return "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before using list_workflows."
-    }
-
-    context.metadata({
-      title: `List workflows for ${agentName}`,
-      metadata: {
-        agent_name: agentName,
-      },
-    })
-
+    await context.progress({ title: "List workflows" })
     const result = await listWorkflowSummaries({
-      path: {
-        agentName,
-      },
+      path: { agentName: agentName() },
+      signal: context.signal,
       throwOnError: false,
     })
-    if (result.data) {
-      context.metadata({
-        title: `Listed workflows for ${agentName}`,
-        metadata: {
-          agent_name: agentName,
-          workflow_count: result.data.length,
-        },
-      })
-
-      if (result.data.length === 0) {
-        return `No saved workflows exist for agent ${agentName}.`
-      }
-
-      return result.data
+    if (!result.data) {
+      throw gatewayError("Listing workflows", result.error)
+    }
+    if (result.data.length === 0) {
+      return { content: "No saved workflows exist." }
+    }
+    return {
+      content: result.data
         .map(
-          (workflow) =>
-            `- name: ${workflow.workflow_name}, title: ${workflow.title}, locked: ${workflow.lock.locked}, summary: ${workflow.summary}`
+          ({ workflow_name, title, lock, summary }) =>
+            `- name: ${workflow_name}, title: ${title}, locked: ${lock.locked}, summary: ${summary}`
         )
-        .join("\n")
+        .join("\n"),
     }
-
-    const error = zError.safeParse(result.error)
-    if (!error.success) {
-      context.metadata({
-        title: "Workflow listing failed",
-        metadata: { agent_name: agentName, reason: "unexpected_error" },
-      })
-      return `Workflow listing failed for agent ${agentName}, and the service returned an unexpected error shape.`
-    }
-
-    context.metadata({
-      title: "Workflow listing failed",
-      metadata: {
-        agent_name: agentName,
-        code: error.data.code,
-        errors: error.data.errors ?? [],
-      },
-    })
-    return workflowErrorOutput(error.data)
   },
-})
+} satisfies Info<typeof input>

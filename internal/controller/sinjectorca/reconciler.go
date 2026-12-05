@@ -53,10 +53,7 @@ func Reconcile(ctx context.Context, client cmclientset.Interface, cfg Config) (b
 	}
 	if apierrors.IsNotFound(err) {
 		current = &cmapi.Certificate{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      cfg.Name,
-				Namespace: cfg.Namespace,
-			},
+			ObjectMeta: metav1.ObjectMeta{Name: cfg.Name, Namespace: cfg.Namespace},
 		}
 	}
 	for _, owner := range current.OwnerReferences {

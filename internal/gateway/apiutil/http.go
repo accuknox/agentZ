@@ -30,7 +30,7 @@ func (e *APIError) Error() string {
 }
 
 // NewError returns a new APIError.
-func NewError(status int, code string, message string, cause error, fields ...gatewayapi.FieldError) *APIError {
+func NewError(status int, code, message string, cause error, fields ...gatewayapi.FieldError) *APIError {
 	return &APIError{
 		Status:  status,
 		Code:    code,
@@ -52,27 +52,13 @@ func RecordRequestError(w http.ResponseWriter, code string, cause error) {
 
 // WriteInternalError writes a generic internal error response.
 func WriteInternalError(w http.ResponseWriter, r *http.Request, err error) {
-	WriteError(
-		w,
-		r,
-		NewError(
-			http.StatusInternalServerError,
-			"internal_error",
-			"request failed",
-			err,
-		),
-	)
+	WriteError(w, r, NewError(http.StatusInternalServerError, "internal_error", "request failed", err))
 }
 
 // WriteError writes a structured API error response.
 func WriteError(w http.ResponseWriter, _ *http.Request, e *APIError) {
 	if e == nil {
-		e = NewError(
-			http.StatusInternalServerError,
-			"internal_error",
-			"request failed",
-			nil,
-		)
+		e = NewError(http.StatusInternalServerError, "internal_error", "request failed", nil)
 	}
 	RecordRequestError(w, e.Code, e.Cause)
 
@@ -128,10 +114,7 @@ func DecodeJSONBody(r *http.Request, dst any, allowEmpty bool) error {
 			"invalid_request",
 			"request body is invalid",
 			err,
-			gatewayapi.FieldError{
-				Field:   "body",
-				Message: "invalid JSON",
-			},
+			gatewayapi.FieldError{Field: "body", Message: "invalid JSON"},
 		)
 	}
 	var extra json.RawMessage
@@ -141,10 +124,7 @@ func DecodeJSONBody(r *http.Request, dst any, allowEmpty bool) error {
 			"invalid_request",
 			"request body must contain one JSON object",
 			err,
-			gatewayapi.FieldError{
-				Field:   "body",
-				Message: "must contain one JSON object",
-			},
+			gatewayapi.FieldError{Field: "body", Message: "must contain one JSON object"},
 		)
 	}
 	return nil

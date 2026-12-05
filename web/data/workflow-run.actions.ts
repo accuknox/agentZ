@@ -1,11 +1,19 @@
 "use server"
 
-import { invalidateResource } from "@/data/page-selection"
 import type { Route } from "next"
 import { updateTag } from "next/cache"
 import * as z from "zod"
-import { createWorkflowRun, deleteWorkflowRun, type Error } from "@/lib/gateway/client"
+import {
+  cancelStepBatch,
+  cancelWorkflowRun,
+  createWorkflowRun,
+  deleteWorkflowRun,
+  startWorkflowRun,
+  type Error,
+} from "@/lib/gateway/client"
 import { workflowRunsTag } from "@/data/cache"
+import { workflowScheduleArbitraryJSONSchema } from "@/data/workflow-schedule.schema"
+import { workflowRunPath } from "@/lib/workflow-routes"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import type { WorkflowActionScope } from "@/data/types"
 
@@ -19,6 +27,11 @@ export type TriggerWorkflowRunActionState = {
   error?: Error
   href?: Route
 }
+
+const startWorkflowRunFormSchema = z.object({
+  inputs: workflowScheduleArbitraryJSONSchema,
+  idempotency_key: z.uuid(),
+})
 
 const deleteWorkflowRunFormSchema = z.object({
   run_name: z
@@ -69,11 +82,6 @@ export async function deleteWorkflowRunAction(
     }
   }
 
-  await invalidateResource(scope.workspaceId, {
-    agent_name: agentName,
-    workflow_name: workflowName,
-    run_name: parsed.data.run_name,
-  })
   updateTag(workflowRunsTag)
 
   return {
@@ -123,6 +131,89 @@ export async function triggerWorkflowRunAction(
   updateTag(workflowRunsTag)
   return {
     success: true,
-    href: `${scope.basePath}/workflows/triggers/runs?agent_name=${encodeURIComponent(agentName)}&type=schedule&workflow_name=${encodeURIComponent(workflowName)}&schedule_name=${encodeURIComponent(scheduleName)}` as Route,
+    href: workflowRunPath(scope.basePath, agentName, workflowName, result.data.name),
   }
+}
+
+/**
+ * startWorkflowRunAction starts one manual run of a workflow with the submitted JSON inputs.
+ */
+export async function startWorkflowRunAction(
+  scope: WorkflowActionScope,
+  agentName: string,
+  workflowName: string,
+  _: TriggerWorkflowRunActionState,
+  formData: FormData
+): Promise<TriggerWorkflowRunActionState> {
+  const parsed = startWorkflowRunFormSchema.safeParse(Object.fromEntries(formData))
+  if (!parsed.success) {
+    return {
+      success: false,
+      error: {
+        code: "INVALID_FORM",
+        message: "Workflow inputs must be valid JSON",
+      },
+    }
+  }
+
+  const result = await startWorkflowRun({
+    client: getGatewayServerClient(scope.workspaceId),
+    headers: {
+      "X-AgentZ-Workspace-ID": scope.workspaceId,
+      "Idempotency-Key": parsed.data.idempotency_key,
+    },
+    path: { agentName, workflowName },
+    body: { inputs: parsed.data.inputs },
+  })
+  if (result.error) {
+    return {
+      success: false,
+      error: result.error,
+    }
+  }
+
+  updateTag(workflowRunsTag)
+  return {
+    success: true,
+    href: workflowRunPath(scope.basePath, agentName, workflowName, result.data.name),
+  }
+}
+
+/**
+ * cancelWorkflowRunAction cancels one active workflow run. The run page's live
+ * stream shows the final state, so only failures are returned.
+ */
+export async function cancelWorkflowRunAction(
+  scope: WorkflowActionScope,
+  agentName: string,
+  workflowName: string,
+  runName: string
+): Promise<Error | undefined> {
+  const { error } = await cancelWorkflowRun({
+    client: getGatewayServerClient(scope.workspaceId),
+    headers: { "X-AgentZ-Workspace-ID": scope.workspaceId },
+    path: { agentName, workflowName, runName },
+  })
+  if (!error) updateTag(workflowRunsTag)
+  return error
+}
+
+/**
+ * cancelStepBatchAction stops a batch's queued and running steps. The run
+ * page's live stream shows them Canceled, so only failures are returned.
+ */
+export async function cancelStepBatchAction(
+  scope: WorkflowActionScope,
+  agentName: string,
+  workflowName: string,
+  runName: string,
+  batchId: string
+): Promise<Error | undefined> {
+  const { error } = await cancelStepBatch({
+    client: getGatewayServerClient(scope.workspaceId),
+    headers: { "X-AgentZ-Workspace-ID": scope.workspaceId },
+    path: { agentName, workflowName, runName, batchId },
+  })
+  if (!error) updateTag(workflowRunsTag)
+  return error
 }

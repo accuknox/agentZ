@@ -75,11 +75,8 @@ func Measure(agents []agentzv1alpha1.Agent) Usage {
 	}
 
 	return Usage{
-		Count: int32(len(agents)),
-		Resources: agentzv1alpha1.ComputeResources{
-			CPU:    cpu,
-			Memory: memory,
-		},
+		Count:     int32(len(agents)),
+		Resources: agentzv1alpha1.ComputeResources{CPU: cpu, Memory: memory},
 	}
 }
 
@@ -94,21 +91,14 @@ func EffectiveRequests(resources corev1.ResourceRequirements) agentzv1alpha1.Com
 		memory = resources.Limits[corev1.ResourceMemory]
 	}
 
-	return agentzv1alpha1.ComputeResources{
-		CPU:    cpu.DeepCopy(),
-		Memory: memory.DeepCopy(),
-	}
+	return agentzv1alpha1.ComputeResources{CPU: cpu.DeepCopy(), Memory: memory.DeepCopy()}
 }
 
 // Agents returns every Agent allocated to a Tenant, including terminating
 // Agents. Organisation and Workspace namespaces carry the Tenant identity.
 func Agents(ctx context.Context, reader client.Reader, tenantName string) ([]agentzv1alpha1.Agent, error) {
 	var namespaces corev1.NamespaceList
-	err := reader.List(
-		ctx,
-		&namespaces,
-		client.MatchingLabels{agentzv1alpha1.TenantOrganizationIDLabel: tenantName},
-	)
+	err := reader.List(ctx, &namespaces, client.MatchingLabels{agentzv1alpha1.TenantOrganizationIDLabel: tenantName})
 	if err != nil {
 		return nil, fmt.Errorf("list Tenant namespaces: %w", err)
 	}
@@ -196,10 +186,7 @@ func (u Usage) Status(quota agentzv1alpha1.AgentQuota) agentzv1alpha1.AgentQuota
 				CPU:    u.Resources.CPU.DeepCopy(),
 				Memory: u.Resources.Memory.DeepCopy(),
 			},
-			Available: agentzv1alpha1.ComputeResources{
-				CPU:    availableCPU,
-				Memory: availableMemory,
-			},
+			Available: agentzv1alpha1.ComputeResources{CPU: availableCPU, Memory: availableMemory},
 		},
 	}
 }

@@ -75,7 +75,9 @@ import {
 } from "@/components/ui/select"
 import {
   Sheet,
+  SheetBody,
   SheetContent,
+  SheetFooter,
   SheetDescription,
   SheetHeader,
   SheetTitle,
@@ -692,7 +694,7 @@ const providerFormSchema = z
 /**
  * ProviderSheet hosts the create/edit form for an inference provider. The
  * sheet keeps a fixed header and footer so the primary action stays visible
- * while the long form scrolls, and it guards against accidental dismissal
+ * while the long form scrolls. It also guards against accidental dismissal
  * when the form has unsaved changes.
  */
 export function ProviderSheet({
@@ -1142,7 +1144,7 @@ export function ProviderSheet({
 
   return (
     <Sheet open={open} onOpenChange={onOpenChange}>
-      <SheetContent size="half" className="h-full overflow-y-auto">
+      <SheetContent size="half">
         <SheetHeader>
           <SheetTitle className="flex items-center gap-2">
             {provider ? (
@@ -1166,1229 +1168,1255 @@ export function ProviderSheet({
         </SheetHeader>
 
         <form
-          id="inference-provider-form"
-          className="flex flex-1 flex-col gap-5 px-4 pb-2"
+          className="flex min-h-0 flex-1 flex-col"
           onSubmit={form.handleSubmit(handleSubmit, () => {
             setSubmitError("")
             setSubmitErrors([])
           })}
           noValidate
         >
-          <FieldGroup>
-            <FormSection icon={Tag} title="Identity">
-              <Field data-invalid={Boolean(formState.errors.display_name)}>
-                <FieldLabel htmlFor="provider-display-name" required>
-                  Display name
-                </FieldLabel>
-                <Input
-                  id="provider-display-name"
-                  placeholder="Production OpenAI"
-                  autoComplete="off"
-                  aria-invalid={Boolean(formState.errors.display_name)}
-                  {...form.register("display_name")}
-                  aria-describedby="provider-display-name-error"
-                  aria-required="true"
-                />
-                <FieldError
-                  errors={[formState.errors.display_name]}
-                  id="provider-display-name-error"
-                />
-              </Field>
-              <Field data-invalid={Boolean(formState.errors.catalog_provider)}>
-                <FieldLabel required>Provider</FieldLabel>
-                <Controller
-                  control={form.control}
-                  name="catalog_provider"
-                  render={({ field }) => (
-                    <Popover open={providerPickerOpen} onOpenChange={setProviderPickerOpen}>
-                      <PopoverTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="outline"
-                          role="combobox"
-                          aria-expanded={providerPickerOpen}
-                          aria-invalid={Boolean(
-                            formState.errors.catalog_provider || formState.errors.kind
-                          )}
-                          disabled={Boolean(provider) || providerCatalog.isFetching || pending}
-                          className="w-full justify-between font-normal"
-                        >
-                          <span className="flex min-w-0 items-center gap-2">
-                            <ProviderIcon
-                              provider={catalogProvider}
-                              kind={kind}
-                              className="size-4 shrink-0"
-                            />
-                            <span className="truncate">
-                              {selectedCatalogEntry?.name ?? provider?.display_name ?? field.value}
-                            </span>
-                            <span className="shrink-0 text-xs text-muted-foreground">
-                              {providerKindLabels[kind]}
-                            </span>
-                          </span>
-                          <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
-                        </Button>
-                      </PopoverTrigger>
-                      <PopoverContent
-                        align="start"
-                        className="w-(--radix-popover-trigger-width) p-0"
-                      >
-                        <Command
-                          filter={(value, search, keywords) =>
-                            defaultFilter(value, search, keywords) > 0 ? 1 : 0
-                          }
-                        >
-                          <CommandInput placeholder="Search providers..." />
-                          <CommandList>
-                            <CommandEmpty>No provider found.</CommandEmpty>
-                            <CommandGroup>
-                              {catalog.map((entry) => (
-                                <CommandItem
-                                  key={`${entry.provider_id}:${entry.provider_kind}`}
-                                  value={`${entry.name} ${entry.provider_id} ${providerKindLabels[entry.provider_kind]}`}
-                                  onSelect={() => {
-                                    setSubscriptionOAuth({ status: "idle" })
-                                    const displayName = getFieldState("display_name").isDirty
-                                      ? form.getValues("display_name")
-                                      : entry.name
-                                    const modelDefaults = { display_name: displayName, models: [] }
-                                    const common = {
-                                      ...modelDefaults,
-                                      catalog_provider: entry.provider_id,
-                                      credentials: {},
-                                    }
-                                    switch (entry.provider_kind) {
-                                      case "OpenAI":
-                                        form.reset({
-                                          ...common,
-                                          kind: "OpenAI",
-                                          openai: { base_url: entry.base_url },
-                                        })
-                                        break
-                                      case "OpenAICodex":
-                                        form.reset({
-                                          ...modelDefaults,
-                                          kind: "OpenAICodex",
-                                          catalog_provider: "openai",
-                                        })
-                                        break
-                                      case "ClaudeSubscription":
-                                        form.reset({
-                                          ...modelDefaults,
-                                          kind: "ClaudeSubscription",
-                                          catalog_provider: "anthropic",
-                                        })
-                                        break
-                                      case "Anthropic":
-                                        form.reset({
-                                          ...common,
-                                          kind: "Anthropic",
-                                          anthropic: { base_url: entry.base_url },
-                                        })
-                                        break
-                                      case "Gemini":
-                                        form.reset({
-                                          ...common,
-                                          kind: "Gemini",
-                                          gemini: { base_url: entry.base_url },
-                                        })
-                                        break
-                                      case "VertexAI":
-                                        form.reset({
-                                          ...common,
-                                          kind: "VertexAI",
-                                          vertex_ai: { project: "", region: "" },
-                                        })
-                                        break
-                                      case "Bedrock":
-                                        form.reset({
-                                          ...common,
-                                          kind: "Bedrock",
-                                          bedrock: { region: "us-east-1", auth_mode: "AccessKey" },
-                                        })
-                                        break
-                                      case "Azure":
-                                        form.reset({
-                                          ...common,
-                                          kind: "Azure",
-                                          azure: {
-                                            resource_type: "OpenAI",
-                                            resource_name: "",
-                                            api_version: "2025-04-01-preview",
-                                            auth_mode: "APIKey",
-                                          },
-                                        })
-                                        break
-                                      case "OpenAICompatible":
-                                        form.reset({
-                                          ...common,
-                                          kind: "OpenAICompatible",
-                                          openai_compatible: {
-                                            base_url: entry.base_url ?? "",
-                                            auth_mode: "APIKey",
-                                            auth_header: entry.auth_header ?? "authorization",
-                                            auth_prefix: entry.auth_prefix,
-                                          },
-                                        })
-                                        break
-                                      case "AnthropicCompatible":
-                                        form.reset({
-                                          ...common,
-                                          kind: "AnthropicCompatible",
-                                          anthropic_compatible: {
-                                            base_url: entry.base_url ?? "",
-                                            auth_mode: "APIKey",
-                                            auth_header: entry.auth_header ?? "x-api-key",
-                                            auth_prefix: entry.auth_prefix,
-                                          },
-                                        })
-                                        break
-                                    }
-                                    setProviderPickerOpen(false)
-                                  }}
-                                >
-                                  <ProviderIcon
-                                    provider={entry.provider_id}
-                                    kind={entry.provider_kind}
-                                    className="size-4"
-                                  />
-                                  <span className="min-w-0 flex-1 truncate">{entry.name}</span>
-                                  <span className="text-xs text-muted-foreground">
-                                    {providerKindLabels[entry.provider_kind]}
-                                  </span>
-                                  <Check
-                                    className={cn(
-                                      "size-4",
-                                      entry.provider_id === catalogProvider &&
-                                        entry.provider_kind === kind
-                                        ? "opacity-100"
-                                        : "opacity-0"
-                                    )}
-                                  />
-                                </CommandItem>
-                              ))}
-                            </CommandGroup>
-                          </CommandList>
-                        </Command>
-                      </PopoverContent>
-                    </Popover>
-                  )}
-                />
-                <FieldError errors={[formState.errors.catalog_provider, formState.errors.kind]} />
-                {providerCatalog.isError ? (
-                  <FieldDescription>
-                    We could not load the provider catalog. Reopen the form to try again.
-                  </FieldDescription>
-                ) : null}
-                {provider ? (
-                  <FieldDescription>
-                    After creation, you cannot change the provider or kind.
-                  </FieldDescription>
-                ) : null}
-              </Field>
-            </FormSection>
-
-            <FormSection icon={Cable} title="Connection">
-              {kind === "VertexAI" && (
-                <>
-                  <Field>
-                    <FieldLabel required>Project</FieldLabel>
-                    <Input
-                      autoComplete="off"
-                      aria-invalid={getFieldState("vertex_ai.project", formState).invalid}
-                      {...form.register("vertex_ai.project")}
-                      aria-required="true"
-                    />
-                    <FieldError errors={[getFieldState("vertex_ai.project", formState).error]} />
-                  </Field>
-                  <Field>
-                    <FieldLabel required>Region</FieldLabel>
-                    <Input
-                      placeholder="us-central1"
-                      autoComplete="off"
-                      aria-invalid={getFieldState("vertex_ai.region", formState).invalid}
-                      {...form.register("vertex_ai.region")}
-                      aria-required="true"
-                    />
-                    <FieldError errors={[getFieldState("vertex_ai.region", formState).error]} />
-                  </Field>
-                </>
-              )}
-              {kind === "Bedrock" && (
-                <>
-                  <Field>
-                    <FieldLabel required>Region</FieldLabel>
-                    <Input
-                      placeholder="us-east-1"
-                      autoComplete="off"
-                      aria-invalid={getFieldState("bedrock.region", formState).invalid}
-                      {...form.register("bedrock.region")}
-                      aria-required="true"
-                    />
-                    <FieldError errors={[getFieldState("bedrock.region", formState).error]} />
-                  </Field>
-                  <Field>
-                    <FieldLabel required>Authentication</FieldLabel>
-                    <Controller
-                      control={form.control}
-                      name="bedrock.auth_mode"
-                      defaultValue="AccessKey"
-                      render={({ field, fieldState }) => (
-                        <Select
-                          value={field.value}
-                          onValueChange={(value) => {
-                            field.onChange(value)
-                            form.setValue(
-                              "credentials",
-                              {},
-                              {
-                                shouldDirty: true,
-                                shouldValidate: true,
-                              }
-                            )
-                          }}
-                        >
-                          <SelectTrigger
-                            className="w-full"
-                            aria-invalid={fieldState.invalid}
-                            aria-required="true"
+          <SheetBody>
+            <FieldGroup>
+              <FormSection icon={Tag} title="Identity">
+                <Field data-invalid={Boolean(formState.errors.display_name)}>
+                  <FieldLabel htmlFor="provider-display-name" required>
+                    Display name
+                  </FieldLabel>
+                  <Input
+                    id="provider-display-name"
+                    placeholder="Production OpenAI"
+                    autoComplete="off"
+                    aria-invalid={Boolean(formState.errors.display_name)}
+                    {...form.register("display_name")}
+                    aria-describedby="provider-display-name-error"
+                    aria-required="true"
+                  />
+                  <FieldError
+                    errors={[formState.errors.display_name]}
+                    id="provider-display-name-error"
+                  />
+                </Field>
+                <Field data-invalid={Boolean(formState.errors.catalog_provider)}>
+                  <FieldLabel required>Provider</FieldLabel>
+                  <Controller
+                    control={form.control}
+                    name="catalog_provider"
+                    render={({ field }) => (
+                      <Popover open={providerPickerOpen} onOpenChange={setProviderPickerOpen}>
+                        <PopoverTrigger asChild>
+                          <Button
+                            type="button"
+                            variant="outline"
+                            role="combobox"
+                            aria-expanded={providerPickerOpen}
+                            aria-invalid={Boolean(
+                              formState.errors.catalog_provider || formState.errors.kind
+                            )}
+                            disabled={Boolean(provider) || providerCatalog.isFetching || pending}
+                            className="w-full justify-between font-normal"
                           >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="AccessKey">
-                              <KeyRound /> AWS access keys
-                            </SelectItem>
-                            <SelectItem value="BearerToken">
-                              <KeyRound /> Bedrock API key
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                      )}
-                    />
-                    <FieldError errors={[getFieldState("bedrock.auth_mode", formState).error]} />
-                  </Field>
-                </>
-              )}
-              {kind === "Azure" && (
-                <>
-                  <Field>
-                    <FieldLabel required>Resource type</FieldLabel>
-                    <Controller
-                      control={form.control}
-                      name="azure.resource_type"
-                      defaultValue="OpenAI"
-                      render={({ field, fieldState }) => (
-                        <Select
-                          value={field.value}
-                          onValueChange={(value) => {
-                            field.onChange(value)
-                            if (value === "OpenAI") {
-                              form.setValue("azure.project", undefined, {
+                            <span className="flex min-w-0 items-center gap-2">
+                              <ProviderIcon
+                                provider={catalogProvider}
+                                kind={kind}
+                                className="size-4 shrink-0"
+                              />
+                              <span className="truncate">
+                                {selectedCatalogEntry?.name ??
+                                  provider?.display_name ??
+                                  field.value}
+                              </span>
+                              <span className="shrink-0 text-xs text-muted-foreground">
+                                {providerKindLabels[kind]}
+                              </span>
+                            </span>
+                            <ChevronsUpDown className="size-4 shrink-0 text-muted-foreground" />
+                          </Button>
+                        </PopoverTrigger>
+                        <PopoverContent
+                          align="start"
+                          className="w-(--radix-popover-trigger-width) p-0"
+                        >
+                          <Command
+                            filter={(value, search, keywords) =>
+                              defaultFilter(value, search, keywords) > 0 ? 1 : 0
+                            }
+                          >
+                            <CommandInput placeholder="Search providers..." />
+                            <CommandList>
+                              <CommandEmpty>No provider found.</CommandEmpty>
+                              <CommandGroup>
+                                {catalog.map((entry) => (
+                                  <CommandItem
+                                    key={`${entry.provider_id}:${entry.provider_kind}`}
+                                    value={`${entry.name} ${entry.provider_id} ${providerKindLabels[entry.provider_kind]}`}
+                                    onSelect={() => {
+                                      setSubscriptionOAuth({ status: "idle" })
+                                      const displayName = getFieldState("display_name").isDirty
+                                        ? form.getValues("display_name")
+                                        : entry.name
+                                      const modelDefaults = {
+                                        display_name: displayName,
+                                        models: [],
+                                      }
+                                      const common = {
+                                        ...modelDefaults,
+                                        catalog_provider: entry.provider_id,
+                                        credentials: {},
+                                      }
+                                      switch (entry.provider_kind) {
+                                        case "OpenAI":
+                                          form.reset({
+                                            ...common,
+                                            kind: "OpenAI",
+                                            openai: { base_url: entry.base_url },
+                                          })
+                                          break
+                                        case "OpenAICodex":
+                                          form.reset({
+                                            ...modelDefaults,
+                                            kind: "OpenAICodex",
+                                            catalog_provider: "openai",
+                                          })
+                                          break
+                                        case "ClaudeSubscription":
+                                          form.reset({
+                                            ...modelDefaults,
+                                            kind: "ClaudeSubscription",
+                                            catalog_provider: "anthropic",
+                                          })
+                                          break
+                                        case "Anthropic":
+                                          form.reset({
+                                            ...common,
+                                            kind: "Anthropic",
+                                            anthropic: { base_url: entry.base_url },
+                                          })
+                                          break
+                                        case "Gemini":
+                                          form.reset({
+                                            ...common,
+                                            kind: "Gemini",
+                                            gemini: { base_url: entry.base_url },
+                                          })
+                                          break
+                                        case "VertexAI":
+                                          form.reset({
+                                            ...common,
+                                            kind: "VertexAI",
+                                            vertex_ai: { project: "", region: "" },
+                                          })
+                                          break
+                                        case "Bedrock":
+                                          form.reset({
+                                            ...common,
+                                            kind: "Bedrock",
+                                            bedrock: {
+                                              region: "us-east-1",
+                                              auth_mode: "AccessKey",
+                                            },
+                                          })
+                                          break
+                                        case "Azure":
+                                          form.reset({
+                                            ...common,
+                                            kind: "Azure",
+                                            azure: {
+                                              resource_type: "OpenAI",
+                                              resource_name: "",
+                                              api_version: "2025-04-01-preview",
+                                              auth_mode: "APIKey",
+                                            },
+                                          })
+                                          break
+                                        case "OpenAICompatible":
+                                          form.reset({
+                                            ...common,
+                                            kind: "OpenAICompatible",
+                                            openai_compatible: {
+                                              base_url: entry.base_url ?? "",
+                                              auth_mode: "APIKey",
+                                              auth_header: entry.auth_header ?? "authorization",
+                                              auth_prefix: entry.auth_prefix,
+                                            },
+                                          })
+                                          break
+                                        case "AnthropicCompatible":
+                                          form.reset({
+                                            ...common,
+                                            kind: "AnthropicCompatible",
+                                            anthropic_compatible: {
+                                              base_url: entry.base_url ?? "",
+                                              auth_mode: "APIKey",
+                                              auth_header: entry.auth_header ?? "x-api-key",
+                                              auth_prefix: entry.auth_prefix,
+                                            },
+                                          })
+                                          break
+                                      }
+                                      setProviderPickerOpen(false)
+                                    }}
+                                  >
+                                    <ProviderIcon
+                                      provider={entry.provider_id}
+                                      kind={entry.provider_kind}
+                                      className="size-4"
+                                    />
+                                    <span className="min-w-0 flex-1 truncate">{entry.name}</span>
+                                    <span className="text-xs text-muted-foreground">
+                                      {providerKindLabels[entry.provider_kind]}
+                                    </span>
+                                    <Check
+                                      className={cn(
+                                        "size-4",
+                                        entry.provider_id === catalogProvider &&
+                                          entry.provider_kind === kind
+                                          ? "opacity-100"
+                                          : "opacity-0"
+                                      )}
+                                    />
+                                  </CommandItem>
+                                ))}
+                              </CommandGroup>
+                            </CommandList>
+                          </Command>
+                        </PopoverContent>
+                      </Popover>
+                    )}
+                  />
+                  <FieldError errors={[formState.errors.catalog_provider, formState.errors.kind]} />
+                  {providerCatalog.isError ? (
+                    <FieldDescription>
+                      We could not load the provider catalog. Reopen the form to try again.
+                    </FieldDescription>
+                  ) : null}
+                  {provider ? (
+                    <FieldDescription>
+                      After creation, you cannot change the provider or kind.
+                    </FieldDescription>
+                  ) : null}
+                </Field>
+              </FormSection>
+
+              <FormSection icon={Cable} title="Connection">
+                {kind === "VertexAI" && (
+                  <>
+                    <Field>
+                      <FieldLabel required>Project</FieldLabel>
+                      <Input
+                        autoComplete="off"
+                        aria-invalid={getFieldState("vertex_ai.project", formState).invalid}
+                        {...form.register("vertex_ai.project")}
+                        aria-required="true"
+                      />
+                      <FieldError errors={[getFieldState("vertex_ai.project", formState).error]} />
+                    </Field>
+                    <Field>
+                      <FieldLabel required>Region</FieldLabel>
+                      <Input
+                        placeholder="us-central1"
+                        autoComplete="off"
+                        aria-invalid={getFieldState("vertex_ai.region", formState).invalid}
+                        {...form.register("vertex_ai.region")}
+                        aria-required="true"
+                      />
+                      <FieldError errors={[getFieldState("vertex_ai.region", formState).error]} />
+                    </Field>
+                  </>
+                )}
+                {kind === "Bedrock" && (
+                  <>
+                    <Field>
+                      <FieldLabel required>Region</FieldLabel>
+                      <Input
+                        placeholder="us-east-1"
+                        autoComplete="off"
+                        aria-invalid={getFieldState("bedrock.region", formState).invalid}
+                        {...form.register("bedrock.region")}
+                        aria-required="true"
+                      />
+                      <FieldError errors={[getFieldState("bedrock.region", formState).error]} />
+                    </Field>
+                    <Field>
+                      <FieldLabel required>Authentication</FieldLabel>
+                      <Controller
+                        control={form.control}
+                        name="bedrock.auth_mode"
+                        defaultValue="AccessKey"
+                        render={({ field, fieldState }) => (
+                          <Select
+                            value={field.value}
+                            onValueChange={(value) => {
+                              field.onChange(value)
+                              form.setValue(
+                                "credentials",
+                                {},
+                                {
+                                  shouldDirty: true,
+                                  shouldValidate: true,
+                                }
+                              )
+                            }}
+                          >
+                            <SelectTrigger
+                              className="w-full"
+                              aria-invalid={fieldState.invalid}
+                              aria-required="true"
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="AccessKey">
+                                <KeyRound /> AWS access keys
+                              </SelectItem>
+                              <SelectItem value="BearerToken">
+                                <KeyRound /> Bedrock API key
+                              </SelectItem>
+                            </SelectContent>
+                          </Select>
+                        )}
+                      />
+                      <FieldError errors={[getFieldState("bedrock.auth_mode", formState).error]} />
+                    </Field>
+                  </>
+                )}
+                {kind === "Azure" && (
+                  <>
+                    <Field>
+                      <FieldLabel required>Resource type</FieldLabel>
+                      <Controller
+                        control={form.control}
+                        name="azure.resource_type"
+                        defaultValue="OpenAI"
+                        render={({ field, fieldState }) => (
+                          <Select
+                            value={field.value}
+                            onValueChange={(value) => {
+                              field.onChange(value)
+                              if (value === "OpenAI") {
+                                form.setValue("azure.project", undefined, {
+                                  shouldDirty: true,
+                                  shouldValidate: true,
+                                })
+                              }
+                            }}
+                          >
+                            <SelectTrigger
+                              className="w-full"
+                              aria-invalid={fieldState.invalid}
+                              aria-required="true"
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="OpenAI">
+                                <Cloud /> Azure OpenAI
+                              </SelectItem>
+                              <SelectItem value="Foundry">
+                                <Cloud /> Azure AI Foundry
+                              </SelectItem>
+                            </SelectContent>
+                          </Select>
+                        )}
+                      />
+                      <FieldError
+                        errors={[getFieldState("azure.resource_type", formState).error]}
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel required>Resource name</FieldLabel>
+                      <Input
+                        autoComplete="off"
+                        aria-invalid={getFieldState("azure.resource_name", formState).invalid}
+                        {...form.register("azure.resource_name")}
+                        aria-required="true"
+                      />
+                      <FieldError
+                        errors={[getFieldState("azure.resource_name", formState).error]}
+                      />
+                    </Field>
+                    {azureResourceType === "Foundry" && (
+                      <Field>
+                        <FieldLabel required>Foundry project</FieldLabel>
+                        <Input
+                          autoComplete="off"
+                          aria-invalid={getFieldState("azure.project", formState).invalid}
+                          {...form.register("azure.project")}
+                          aria-required="true"
+                        />
+                        <FieldError errors={[getFieldState("azure.project", formState).error]} />
+                      </Field>
+                    )}
+                    <Field>
+                      <FieldLabel required>API version</FieldLabel>
+                      <Input
+                        placeholder="2025-04-01-preview"
+                        autoComplete="off"
+                        aria-invalid={getFieldState("azure.api_version", formState).invalid}
+                        {...form.register("azure.api_version")}
+                        aria-required="true"
+                      />
+                      <FieldError errors={[getFieldState("azure.api_version", formState).error]} />
+                    </Field>
+                    <Field>
+                      <FieldLabel required>Authentication</FieldLabel>
+                      <Controller
+                        control={form.control}
+                        name="azure.auth_mode"
+                        defaultValue="APIKey"
+                        render={({ field, fieldState }) => (
+                          <Select
+                            value={field.value}
+                            onValueChange={(value) => {
+                              field.onChange(value)
+                              form.setValue(
+                                "credentials",
+                                {},
+                                {
+                                  shouldDirty: true,
+                                  shouldValidate: true,
+                                }
+                              )
+                            }}
+                          >
+                            <SelectTrigger
+                              className="w-full"
+                              aria-invalid={fieldState.invalid}
+                              aria-required="true"
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="APIKey">
+                                <KeyRound /> API key
+                              </SelectItem>
+                              <SelectItem value="ServicePrincipal">
+                                <ShieldCheck /> Service principal
+                              </SelectItem>
+                            </SelectContent>
+                          </Select>
+                        )}
+                      />
+                      <FieldError errors={[getFieldState("azure.auth_mode", formState).error]} />
+                    </Field>
+                  </>
+                )}
+                {isCompatibleKind && (
+                  <>
+                    <Field>
+                      <FieldLabel required>Base URL</FieldLabel>
+                      <Input
+                        type="url"
+                        placeholder={
+                          selectedCatalogEntry?.base_url_template ?? "https://api.example.com"
+                        }
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-invalid={
+                          getFieldState(`${compatibleField}.base_url`, formState).invalid
+                        }
+                        {...form.register(`${compatibleField}.base_url`)}
+                        aria-required="true"
+                      />
+                      <FieldError
+                        errors={[getFieldState(`${compatibleField}.base_url`, formState).error]}
+                      />
+                      {selectedCatalogEntry?.base_url_template ? (
+                        <FieldDescription>
+                          Replace the placeholders in {selectedCatalogEntry.base_url_template}.
+                        </FieldDescription>
+                      ) : null}
+                    </Field>
+                    <Field>
+                      <FieldLabel required>Authentication</FieldLabel>
+                      <Controller
+                        control={form.control}
+                        name={`${compatibleField}.auth_mode`}
+                        defaultValue="APIKey"
+                        render={({ field, fieldState }) => (
+                          <Select
+                            value={field.value}
+                            onValueChange={(value) => {
+                              field.onChange(value)
+                              form.setValue(
+                                "credentials",
+                                {},
+                                {
+                                  shouldDirty: true,
+                                  shouldValidate: true,
+                                }
+                              )
+                              form.setValue(
+                                `${compatibleField}.auth_header`,
+                                value === "APIKey" ? "authorization" : undefined,
+                                { shouldDirty: true, shouldValidate: true }
+                              )
+                              form.setValue(`${compatibleField}.auth_prefix`, undefined, {
                                 shouldDirty: true,
                                 shouldValidate: true,
                               })
-                            }
-                          }}
-                        >
-                          <SelectTrigger
-                            className="w-full"
-                            aria-invalid={fieldState.invalid}
-                            aria-required="true"
+                            }}
                           >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="OpenAI">
-                              <Cloud /> Azure OpenAI
-                            </SelectItem>
-                            <SelectItem value="Foundry">
-                              <Cloud /> Azure AI Foundry
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                      )}
-                    />
-                    <FieldError errors={[getFieldState("azure.resource_type", formState).error]} />
-                  </Field>
-                  <Field>
-                    <FieldLabel required>Resource name</FieldLabel>
-                    <Input
-                      autoComplete="off"
-                      aria-invalid={getFieldState("azure.resource_name", formState).invalid}
-                      {...form.register("azure.resource_name")}
-                      aria-required="true"
-                    />
-                    <FieldError errors={[getFieldState("azure.resource_name", formState).error]} />
-                  </Field>
-                  {azureResourceType === "Foundry" && (
-                    <Field>
-                      <FieldLabel required>Foundry project</FieldLabel>
-                      <Input
-                        autoComplete="off"
-                        aria-invalid={getFieldState("azure.project", formState).invalid}
-                        {...form.register("azure.project")}
-                        aria-required="true"
+                            <SelectTrigger
+                              className="w-full"
+                              aria-invalid={fieldState.invalid}
+                              aria-required="true"
+                            >
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value="APIKey">
+                                <KeyRound /> API key
+                              </SelectItem>
+                              <SelectItem value="None">
+                                <ShieldOff /> No authentication
+                              </SelectItem>
+                            </SelectContent>
+                          </Select>
+                        )}
                       />
-                      <FieldError errors={[getFieldState("azure.project", formState).error]} />
+                      <FieldError
+                        errors={[getFieldState(`${compatibleField}.auth_mode`, formState).error]}
+                      />
                     </Field>
-                  )}
-                  <Field>
-                    <FieldLabel required>API version</FieldLabel>
-                    <Input
-                      placeholder="2025-04-01-preview"
-                      autoComplete="off"
-                      aria-invalid={getFieldState("azure.api_version", formState).invalid}
-                      {...form.register("azure.api_version")}
-                      aria-required="true"
-                    />
-                    <FieldError errors={[getFieldState("azure.api_version", formState).error]} />
-                  </Field>
-                  <Field>
-                    <FieldLabel required>Authentication</FieldLabel>
-                    <Controller
-                      control={form.control}
-                      name="azure.auth_mode"
-                      defaultValue="APIKey"
-                      render={({ field, fieldState }) => (
-                        <Select
-                          value={field.value}
-                          onValueChange={(value) => {
-                            field.onChange(value)
-                            form.setValue(
-                              "credentials",
-                              {},
-                              {
-                                shouldDirty: true,
-                                shouldValidate: true,
-                              }
-                            )
-                          }}
-                        >
-                          <SelectTrigger
-                            className="w-full"
-                            aria-invalid={fieldState.invalid}
-                            aria-required="true"
-                          >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="APIKey">
-                              <KeyRound /> API key
-                            </SelectItem>
-                            <SelectItem value="ServicePrincipal">
-                              <ShieldCheck /> Service principal
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                      )}
-                    />
-                    <FieldError errors={[getFieldState("azure.auth_mode", formState).error]} />
-                  </Field>
-                </>
-              )}
-              {isCompatibleKind && (
-                <>
-                  <Field>
-                    <FieldLabel required>Base URL</FieldLabel>
-                    <Input
-                      type="url"
-                      placeholder={
-                        selectedCatalogEntry?.base_url_template ?? "https://api.example.com"
-                      }
-                      autoComplete="off"
-                      spellCheck={false}
-                      aria-invalid={getFieldState(`${compatibleField}.base_url`, formState).invalid}
-                      {...form.register(`${compatibleField}.base_url`)}
-                      aria-required="true"
-                    />
-                    <FieldError
-                      errors={[getFieldState(`${compatibleField}.base_url`, formState).error]}
-                    />
-                    {selectedCatalogEntry?.base_url_template ? (
-                      <FieldDescription>
-                        Replace the placeholders in {selectedCatalogEntry.base_url_template}.
-                      </FieldDescription>
-                    ) : null}
-                  </Field>
-                  <Field>
-                    <FieldLabel required>Authentication</FieldLabel>
-                    <Controller
-                      control={form.control}
-                      name={`${compatibleField}.auth_mode`}
-                      defaultValue="APIKey"
-                      render={({ field, fieldState }) => (
-                        <Select
-                          value={field.value}
-                          onValueChange={(value) => {
-                            field.onChange(value)
-                            form.setValue(
-                              "credentials",
-                              {},
-                              {
-                                shouldDirty: true,
-                                shouldValidate: true,
-                              }
-                            )
-                            form.setValue(
-                              `${compatibleField}.auth_header`,
-                              value === "APIKey" ? "authorization" : undefined,
-                              { shouldDirty: true, shouldValidate: true }
-                            )
-                            form.setValue(`${compatibleField}.auth_prefix`, undefined, {
-                              shouldDirty: true,
-                              shouldValidate: true,
-                            })
-                          }}
-                        >
-                          <SelectTrigger
-                            className="w-full"
-                            aria-invalid={fieldState.invalid}
-                            aria-required="true"
-                          >
-                            <SelectValue />
-                          </SelectTrigger>
-                          <SelectContent>
-                            <SelectItem value="APIKey">
-                              <KeyRound /> API key
-                            </SelectItem>
-                            <SelectItem value="None">
-                              <ShieldOff /> No authentication
-                            </SelectItem>
-                          </SelectContent>
-                        </Select>
-                      )}
-                    />
-                    <FieldError
-                      errors={[getFieldState(`${compatibleField}.auth_mode`, formState).error]}
-                    />
-                  </Field>
-                </>
-              )}
-              {(kind === "OpenAI" ||
-                kind === "Anthropic" ||
-                kind === "Gemini" ||
-                isCompatibleKind) && (
-                <Accordion type="single" collapsible className="rounded-lg border">
-                  <AccordionItem value="advanced" className="border-none">
-                    <AccordionTrigger className="px-4 py-3 hover:no-underline focus-visible:border-transparent focus-visible:bg-muted/60 focus-visible:ring-0 data-[state=open]:rounded-b-none">
-                      Advanced
-                    </AccordionTrigger>
-                    <AccordionContent className="px-4 pt-1 pb-4 [&>div]:h-auto">
-                      <FieldGroup>
-                        {kind === "OpenAI" && (
-                          <Field>
-                            <FieldLabel>Base URL override</FieldLabel>
-                            <Input
-                              type="url"
-                              spellCheck={false}
-                              aria-invalid={getFieldState("openai.base_url", formState).invalid}
-                              {...form.register("openai.base_url", {
-                                setValueAs: (value) => value || undefined,
-                              })}
-                            />
-                            <FieldError
-                              errors={[getFieldState("openai.base_url", formState).error]}
-                            />
-                          </Field>
-                        )}
-                        {kind === "Anthropic" && (
-                          <Field>
-                            <FieldLabel>Base URL override</FieldLabel>
-                            <Input
-                              type="url"
-                              spellCheck={false}
-                              aria-invalid={getFieldState("anthropic.base_url", formState).invalid}
-                              {...form.register("anthropic.base_url", {
-                                setValueAs: (value) => value || undefined,
-                              })}
-                            />
-                            <FieldError
-                              errors={[getFieldState("anthropic.base_url", formState).error]}
-                            />
-                          </Field>
-                        )}
-                        {kind === "Gemini" && (
-                          <Field>
-                            <FieldLabel>Base URL override</FieldLabel>
-                            <Input
-                              type="url"
-                              spellCheck={false}
-                              aria-invalid={getFieldState("gemini.base_url", formState).invalid}
-                              {...form.register("gemini.base_url", {
-                                setValueAs: (value) => value || undefined,
-                              })}
-                            />
-                            <FieldError
-                              errors={[getFieldState("gemini.base_url", formState).error]}
-                            />
-                          </Field>
-                        )}
-                        {isCompatibleKind && (
-                          <>
+                  </>
+                )}
+                {(kind === "OpenAI" ||
+                  kind === "Anthropic" ||
+                  kind === "Gemini" ||
+                  isCompatibleKind) && (
+                  <Accordion type="single" collapsible className="rounded-lg border">
+                    <AccordionItem value="advanced" className="border-none">
+                      <AccordionTrigger className="px-4 py-3 hover:no-underline focus-visible:border-transparent focus-visible:bg-muted/60 focus-visible:ring-0 data-[state=open]:rounded-b-none">
+                        Advanced
+                      </AccordionTrigger>
+                      <AccordionContent className="px-4 pt-1 pb-4 [&>div]:h-auto">
+                        <FieldGroup>
+                          {kind === "OpenAI" && (
                             <Field>
-                              <FieldLabel>Path</FieldLabel>
+                              <FieldLabel>Base URL override</FieldLabel>
                               <Input
-                                placeholder="/v1/chat/completions"
+                                type="url"
                                 spellCheck={false}
-                                aria-invalid={
-                                  getFieldState(`${compatibleField}.path`, formState).invalid
-                                }
-                                {...form.register(`${compatibleField}.path`, {
+                                aria-invalid={getFieldState("openai.base_url", formState).invalid}
+                                {...form.register("openai.base_url", {
                                   setValueAs: (value) => value || undefined,
                                 })}
                               />
                               <FieldError
-                                errors={[getFieldState(`${compatibleField}.path`, formState).error]}
+                                errors={[getFieldState("openai.base_url", formState).error]}
                               />
                             </Field>
+                          )}
+                          {kind === "Anthropic" && (
                             <Field>
-                              <FieldLabel>Path prefix</FieldLabel>
+                              <FieldLabel>Base URL override</FieldLabel>
                               <Input
-                                placeholder="/v1"
+                                type="url"
                                 spellCheck={false}
                                 aria-invalid={
-                                  getFieldState(`${compatibleField}.path_prefix`, formState).invalid
+                                  getFieldState("anthropic.base_url", formState).invalid
                                 }
-                                {...form.register(`${compatibleField}.path_prefix`, {
+                                {...form.register("anthropic.base_url", {
                                   setValueAs: (value) => value || undefined,
                                 })}
+                              />
+                              <FieldError
+                                errors={[getFieldState("anthropic.base_url", formState).error]}
+                              />
+                            </Field>
+                          )}
+                          {kind === "Gemini" && (
+                            <Field>
+                              <FieldLabel>Base URL override</FieldLabel>
+                              <Input
+                                type="url"
+                                spellCheck={false}
+                                aria-invalid={getFieldState("gemini.base_url", formState).invalid}
+                                {...form.register("gemini.base_url", {
+                                  setValueAs: (value) => value || undefined,
+                                })}
+                              />
+                              <FieldError
+                                errors={[getFieldState("gemini.base_url", formState).error]}
+                              />
+                            </Field>
+                          )}
+                          {isCompatibleKind && (
+                            <>
+                              <Field>
+                                <FieldLabel>Path</FieldLabel>
+                                <Input
+                                  placeholder="/v1/chat/completions"
+                                  spellCheck={false}
+                                  aria-invalid={
+                                    getFieldState(`${compatibleField}.path`, formState).invalid
+                                  }
+                                  {...form.register(`${compatibleField}.path`, {
+                                    setValueAs: (value) => value || undefined,
+                                  })}
+                                />
+                                <FieldError
+                                  errors={[
+                                    getFieldState(`${compatibleField}.path`, formState).error,
+                                  ]}
+                                />
+                              </Field>
+                              <Field>
+                                <FieldLabel>Path prefix</FieldLabel>
+                                <Input
+                                  placeholder="/v1"
+                                  spellCheck={false}
+                                  aria-invalid={
+                                    getFieldState(`${compatibleField}.path_prefix`, formState)
+                                      .invalid
+                                  }
+                                  {...form.register(`${compatibleField}.path_prefix`, {
+                                    setValueAs: (value) => value || undefined,
+                                  })}
+                                />
+                                <FieldError
+                                  errors={[
+                                    getFieldState(`${compatibleField}.path_prefix`, formState)
+                                      .error,
+                                  ]}
+                                />
+                              </Field>
+                              {customAuthMode === "APIKey" && (
+                                <>
+                                  <Field>
+                                    <FieldLabel required>Authentication header</FieldLabel>
+                                    <Input
+                                      defaultValue="authorization"
+                                      placeholder="authorization"
+                                      spellCheck={false}
+                                      aria-invalid={
+                                        getFieldState(`${compatibleField}.auth_header`, formState)
+                                          .invalid
+                                      }
+                                      {...form.register(`${compatibleField}.auth_header`)}
+                                      aria-required="true"
+                                    />
+                                    <FieldError
+                                      errors={[
+                                        getFieldState(`${compatibleField}.auth_header`, formState)
+                                          .error,
+                                      ]}
+                                    />
+                                  </Field>
+                                  <Field>
+                                    <FieldLabel>Authentication prefix</FieldLabel>
+                                    <Input
+                                      placeholder="Bearer "
+                                      spellCheck={false}
+                                      aria-invalid={
+                                        getFieldState(`${compatibleField}.auth_prefix`, formState)
+                                          .invalid
+                                      }
+                                      {...form.register(`${compatibleField}.auth_prefix`)}
+                                    />
+                                    <FieldError
+                                      errors={[
+                                        getFieldState(`${compatibleField}.auth_prefix`, formState)
+                                          .error,
+                                      ]}
+                                    />
+                                  </Field>
+                                </>
+                              )}
+                              <Field>
+                                <FieldLabel>Static headers</FieldLabel>
+                                <FieldDescription>
+                                  Do not enter secrets in these headers.
+                                </FieldDescription>
+                                <div className="space-y-2">
+                                  {headers.fields.map((header, index) => (
+                                    <div
+                                      key={header.key}
+                                      className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2"
+                                    >
+                                      <Input
+                                        aria-label={`Header ${index + 1} name`}
+                                        placeholder="x-tenant"
+                                        spellCheck={false}
+                                        aria-invalid={
+                                          getFieldState(
+                                            `${compatibleField}.headers.${index}.name`,
+                                            formState
+                                          ).invalid
+                                        }
+                                        {...form.register(
+                                          `${compatibleField}.headers.${index}.name`
+                                        )}
+                                      />
+                                      <Input
+                                        aria-label={`Header ${index + 1} value`}
+                                        placeholder="public-value"
+                                        aria-invalid={
+                                          getFieldState(
+                                            `${compatibleField}.headers.${index}.value`,
+                                            formState
+                                          ).invalid
+                                        }
+                                        {...form.register(
+                                          `${compatibleField}.headers.${index}.value`
+                                        )}
+                                      />
+                                      <Button
+                                        type="button"
+                                        variant="destructive"
+                                        size="icon-sm"
+                                        aria-label={`Remove header ${index + 1}`}
+                                        onClick={() => headers.remove(index)}
+                                      >
+                                        <Trash2 />
+                                      </Button>
+                                      <FieldError
+                                        className="col-span-full"
+                                        errors={[
+                                          getFieldState(
+                                            `${compatibleField}.headers.${index}.name`,
+                                            formState
+                                          ).error,
+                                          getFieldState(
+                                            `${compatibleField}.headers.${index}.value`,
+                                            formState
+                                          ).error,
+                                        ]}
+                                      />
+                                    </div>
+                                  ))}
+                                  <Button
+                                    type="button"
+                                    variant="outline"
+                                    size="sm"
+                                    onClick={() => headers.append({ name: "", value: "" })}
+                                  >
+                                    <Plus /> Add header
+                                  </Button>
+                                  <FieldError
+                                    errors={[
+                                      getFieldState(`${compatibleField}.headers`, formState).error,
+                                    ]}
+                                  />
+                                </div>
+                              </Field>
+                              <Controller
+                                control={form.control}
+                                name={`${compatibleField}.allow_private_endpoint`}
+                                defaultValue={false}
+                                render={({ field }) => (
+                                  <Field orientation="horizontal">
+                                    <div>
+                                      <FieldLabel>Allow private endpoints</FieldLabel>
+                                      <FieldDescription>
+                                        Allow the provider URL to resolve to a private IP address.
+                                      </FieldDescription>
+                                    </div>
+                                    <Switch
+                                      checked={field.value ?? false}
+                                      aria-invalid={getFieldState(field.name, formState).invalid}
+                                      onCheckedChange={field.onChange}
+                                    />
+                                  </Field>
+                                )}
                               />
                               <FieldError
                                 errors={[
-                                  getFieldState(`${compatibleField}.path_prefix`, formState).error,
+                                  getFieldState(
+                                    `${compatibleField}.allow_private_endpoint`,
+                                    formState
+                                  ).error,
                                 ]}
                               />
-                            </Field>
-                            {customAuthMode === "APIKey" && (
-                              <>
-                                <Field>
-                                  <FieldLabel required>Authentication header</FieldLabel>
-                                  <Input
-                                    defaultValue="authorization"
-                                    placeholder="authorization"
-                                    spellCheck={false}
-                                    aria-invalid={
-                                      getFieldState(`${compatibleField}.auth_header`, formState)
-                                        .invalid
-                                    }
-                                    {...form.register(`${compatibleField}.auth_header`)}
-                                    aria-required="true"
-                                  />
-                                  <FieldError
-                                    errors={[
-                                      getFieldState(`${compatibleField}.auth_header`, formState)
-                                        .error,
-                                    ]}
-                                  />
-                                </Field>
-                                <Field>
-                                  <FieldLabel>Authentication prefix</FieldLabel>
-                                  <Input
-                                    placeholder="Bearer "
-                                    spellCheck={false}
-                                    aria-invalid={
-                                      getFieldState(`${compatibleField}.auth_prefix`, formState)
-                                        .invalid
-                                    }
-                                    {...form.register(`${compatibleField}.auth_prefix`)}
-                                  />
-                                  <FieldError
-                                    errors={[
-                                      getFieldState(`${compatibleField}.auth_prefix`, formState)
-                                        .error,
-                                    ]}
-                                  />
-                                </Field>
-                              </>
-                            )}
-                            <Field>
-                              <FieldLabel>Static headers</FieldLabel>
-                              <FieldDescription>
-                                Do not enter secrets in these headers.
-                              </FieldDescription>
-                              <div className="space-y-2">
-                                {headers.fields.map((header, index) => (
-                                  <div
-                                    key={header.key}
-                                    className="grid grid-cols-[minmax(0,1fr)_minmax(0,1fr)_auto] gap-2"
-                                  >
-                                    <Input
-                                      aria-label={`Header ${index + 1} name`}
-                                      placeholder="x-tenant"
-                                      spellCheck={false}
-                                      aria-invalid={
-                                        getFieldState(
-                                          `${compatibleField}.headers.${index}.name`,
-                                          formState
-                                        ).invalid
-                                      }
-                                      {...form.register(`${compatibleField}.headers.${index}.name`)}
+                              <Controller
+                                control={form.control}
+                                name={`${compatibleField}.skip_tls_verify`}
+                                defaultValue={false}
+                                render={({ field }) => (
+                                  <Field orientation="horizontal">
+                                    <div>
+                                      <FieldLabel>Skip TLS verification</FieldLabel>
+                                      <FieldDescription>
+                                        Disable certificate verification for this provider.
+                                      </FieldDescription>
+                                    </div>
+                                    <Switch
+                                      checked={field.value ?? false}
+                                      aria-invalid={getFieldState(field.name, formState).invalid}
+                                      onCheckedChange={field.onChange}
                                     />
-                                    <Input
-                                      aria-label={`Header ${index + 1} value`}
-                                      placeholder="public-value"
-                                      aria-invalid={
-                                        getFieldState(
-                                          `${compatibleField}.headers.${index}.value`,
-                                          formState
-                                        ).invalid
-                                      }
-                                      {...form.register(
-                                        `${compatibleField}.headers.${index}.value`
-                                      )}
-                                    />
-                                    <Button
-                                      type="button"
-                                      variant="destructive"
-                                      size="icon-sm"
-                                      aria-label={`Remove header ${index + 1}`}
-                                      onClick={() => headers.remove(index)}
-                                    >
-                                      <Trash2 />
-                                    </Button>
-                                    <FieldError
-                                      className="col-span-full"
-                                      errors={[
-                                        getFieldState(
-                                          `${compatibleField}.headers.${index}.name`,
-                                          formState
-                                        ).error,
-                                        getFieldState(
-                                          `${compatibleField}.headers.${index}.value`,
-                                          formState
-                                        ).error,
-                                      ]}
-                                    />
-                                  </div>
-                                ))}
-                                <Button
-                                  type="button"
-                                  variant="outline"
-                                  size="sm"
-                                  onClick={() => headers.append({ name: "", value: "" })}
-                                >
-                                  <Plus /> Add header
-                                </Button>
-                                <FieldError
-                                  errors={[
-                                    getFieldState(`${compatibleField}.headers`, formState).error,
-                                  ]}
-                                />
-                              </div>
-                            </Field>
-                            <Controller
-                              control={form.control}
-                              name={`${compatibleField}.allow_private_endpoint`}
-                              defaultValue={false}
-                              render={({ field }) => (
-                                <Field orientation="horizontal">
-                                  <div>
-                                    <FieldLabel>Allow private endpoints</FieldLabel>
-                                    <FieldDescription>
-                                      Allow the provider URL to resolve to a private IP address.
-                                    </FieldDescription>
-                                  </div>
-                                  <Switch
-                                    checked={field.value ?? false}
-                                    aria-invalid={getFieldState(field.name, formState).invalid}
-                                    onCheckedChange={field.onChange}
-                                  />
-                                </Field>
-                              )}
-                            />
-                            <FieldError
-                              errors={[
-                                getFieldState(
-                                  `${compatibleField}.allow_private_endpoint`,
-                                  formState
-                                ).error,
-                              ]}
-                            />
-                            <Controller
-                              control={form.control}
-                              name={`${compatibleField}.skip_tls_verify`}
-                              defaultValue={false}
-                              render={({ field }) => (
-                                <Field orientation="horizontal">
-                                  <div>
-                                    <FieldLabel>Skip TLS verification</FieldLabel>
-                                    <FieldDescription>
-                                      Disable certificate verification for this provider.
-                                    </FieldDescription>
-                                  </div>
-                                  <Switch
-                                    checked={field.value ?? false}
-                                    aria-invalid={getFieldState(field.name, formState).invalid}
-                                    onCheckedChange={field.onChange}
-                                  />
-                                </Field>
-                              )}
-                            />
-                            <FieldError
-                              errors={[
-                                getFieldState(`${compatibleField}.skip_tls_verify`, formState)
-                                  .error,
-                              ]}
-                            />
-                          </>
-                        )}
-                      </FieldGroup>
-                    </AccordionContent>
-                  </AccordionItem>
-                </Accordion>
-              )}
-            </FormSection>
+                                  </Field>
+                                )}
+                              />
+                              <FieldError
+                                errors={[
+                                  getFieldState(`${compatibleField}.skip_tls_verify`, formState)
+                                    .error,
+                                ]}
+                              />
+                            </>
+                          )}
+                        </FieldGroup>
+                      </AccordionContent>
+                    </AccordionItem>
+                  </Accordion>
+                )}
+              </FormSection>
 
-            <FormSection
-              icon={KeyRound}
-              title={isSubscription ? "Subscription" : "Credentials"}
-              description={
-                !isSubscription && provider
-                  ? "Leave blank to keep the current credentials."
-                  : undefined
-              }
-            >
-              {isSubscription ? (
-                <div className="overflow-hidden rounded-xl border bg-card">
-                  {connected ? (
-                    <div role="status" className="flex items-center gap-3 bg-success/5 p-4">
-                      <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-success/10 text-success">
-                        <Check aria-hidden className="size-4" />
-                      </div>
-                      <p className="text-sm font-medium text-success">
-                        Connected to {providerKindLabels[kind]}
-                      </p>
-                    </div>
-                  ) : (
-                    <>
-                      <div className="flex flex-wrap items-center gap-3 bg-muted/30 p-4">
-                        <div className="flex min-w-0 flex-1 items-center gap-3">
-                          <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border bg-background">
-                            <ProviderIcon provider={catalogProvider} kind={kind} />
-                          </div>
-                          <div>
-                            <p className="text-sm font-semibold">{providerKindLabels[kind]}</p>
-                            <p className="text-xs leading-relaxed text-muted-foreground">
-                              {kind === "ClaudeSubscription"
-                                ? "Only for external Claude Code and Claude Desktop agents."
-                                : "Sign in with your ChatGPT account."}
-                            </p>
-                          </div>
+              <FormSection
+                icon={KeyRound}
+                title={isSubscription ? "Subscription" : "Credentials"}
+                description={
+                  !isSubscription && provider
+                    ? "Leave blank to keep the current credentials."
+                    : undefined
+                }
+              >
+                {isSubscription ? (
+                  <div className="overflow-hidden rounded-xl border bg-card">
+                    {connected ? (
+                      <div role="status" className="flex items-center gap-3 bg-success/5 p-4">
+                        <div className="flex size-9 shrink-0 items-center justify-center rounded-full bg-success/10 text-success">
+                          <Check aria-hidden className="size-4" />
                         </div>
-                        {!signingIn && (
-                          <LoadingButton
-                            className="ml-auto"
-                            pending={subscriptionOAuth.status === "starting"}
-                            pendingLabel="Connecting..."
-                            type="button"
-                            onClick={connectSubscription}
-                            disabled={pending || subscriptionOAuth.status === "starting"}
-                          >
-                            {provider ? "Sign in again" : "Connect"}
-                          </LoadingButton>
-                        )}
+                        <p className="text-sm font-medium text-success">
+                          Connected to {providerKindLabels[kind]}
+                        </p>
                       </div>
-                      {signingIn && (
-                        <ol className="divide-y border-t">
-                          {subscriptionOAuth.status === "challenge" && (
-                            <SubscriptionStep number={1} title="Copy your one-time code">
-                              <div className="inline-flex items-center gap-3 rounded-lg border bg-muted/40 px-3 py-1.5">
-                                <code className="text-base font-semibold tracking-widest">
-                                  {subscriptionOAuth.userCode}
-                                </code>
-                                <CopyButton
-                                  content={subscriptionOAuth.userCode}
-                                  label="Copy sign-in code"
-                                />
-                              </div>
-                            </SubscriptionStep>
-                          )}
-                          <SubscriptionStep
-                            number={subscriptionOAuth.status === "challenge" ? 2 : 1}
-                            title={
-                              subscriptionOAuth.status === "challenge"
-                                ? "Enter the code in Codex"
-                                : "Approve access in Claude"
-                            }
-                          >
-                            <Button type="button" size="sm" variant="outline" asChild>
-                              <a
-                                href={subscriptionOAuth.verificationUri}
-                                target="_blank"
-                                rel="noreferrer"
-                              >
-                                {subscriptionOAuth.status === "challenge"
-                                  ? "Open Codex"
-                                  : "Open Claude"}
-                                <ExternalLink data-icon="inline-end" />
-                              </a>
-                            </Button>
-                          </SubscriptionStep>
-                          {subscriptionOAuth.status === "authorization" && (
-                            <SubscriptionStep number={2} title="Return to AgentZ">
-                              <Field data-invalid={Boolean(claudeCallbackError)}>
-                                <FieldLabel htmlFor="claude-callback">
-                                  Sign-in callback URL
-                                </FieldLabel>
-                                <Input
-                                  id="claude-callback"
-                                  type="password"
-                                  autoComplete="off"
-                                  spellCheck={false}
-                                  aria-invalid={Boolean(claudeCallbackError)}
-                                  aria-describedby="claude-callback-help claude-callback-error"
-                                  value={claudeCallback}
-                                  onChange={(event) => setClaudeCallback(event.target.value)}
-                                  placeholder="http://localhost:54545/callback?…"
-                                />
-                                <FieldDescription id="claude-callback-help">
-                                  After approving, copy the full localhost URL from your
-                                  browser&apos;s address bar.
-                                </FieldDescription>
-                                <FieldError
-                                  id="claude-callback-error"
-                                  errors={
-                                    claudeCallbackError ? [{ message: claudeCallbackError }] : []
-                                  }
-                                />
-                              </Field>
-                            </SubscriptionStep>
-                          )}
-                        </ol>
-                      )}
-                      {signingIn && (
-                        <div className="flex flex-wrap items-center justify-end gap-2 border-t bg-muted/30 px-4 py-3">
-                          {subscriptionOAuth.status === "challenge" && (
-                            <p
-                              role="status"
-                              className="mr-auto flex items-center gap-2 text-xs text-muted-foreground"
-                            >
-                              <Spinner aria-hidden className="size-3" /> Waiting for Codex sign-in
-                            </p>
-                          )}
-                          <Button
-                            type="button"
-                            size="sm"
-                            variant="ghost"
-                            disabled={pending}
-                            onClick={connectSubscription}
-                          >
-                            Start again
-                          </Button>
-                          {subscriptionOAuth.status === "authorization" && (
+                    ) : (
+                      <>
+                        <div className="flex flex-wrap items-center gap-3 bg-muted/30 p-4">
+                          <div className="flex min-w-0 flex-1 items-center gap-3">
+                            <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border bg-background">
+                              <ProviderIcon provider={catalogProvider} kind={kind} />
+                            </div>
+                            <div>
+                              <p className="text-sm font-semibold">{providerKindLabels[kind]}</p>
+                              <p className="text-xs leading-relaxed text-muted-foreground">
+                                {kind === "ClaudeSubscription"
+                                  ? "Only for external Claude Code and Claude Desktop agents."
+                                  : "Sign in with your ChatGPT account."}
+                              </p>
+                            </div>
+                          </div>
+                          {!signingIn && (
                             <LoadingButton
+                              className="ml-auto"
+                              pending={subscriptionOAuth.status === "starting"}
+                              pendingLabel="Connecting..."
                               type="button"
-                              size="sm"
-                              pending={pending}
-                              pendingLabel="Completing sign-in..."
-                              disabled={pending || !claudeCallback.trim()}
-                              onClick={completeClaudeSignIn}
+                              onClick={connectSubscription}
+                              disabled={pending || subscriptionOAuth.status === "starting"}
                             >
-                              Complete sign-in
+                              {provider ? "Sign in again" : "Connect"}
                             </LoadingButton>
                           )}
                         </div>
-                      )}
-                      {subscriptionOAuth.status === "error" ? (
-                        <div className="border-t p-4">
-                          <Alert variant="destructive">
-                            <CircleAlert aria-hidden="true" />
-                            <AlertTitle>Connection failed</AlertTitle>
-                            <AlertDescription>{subscriptionOAuth.message}</AlertDescription>
-                          </Alert>
-                        </div>
-                      ) : null}
-                    </>
-                  )}
-                </div>
-              ) : null}
-              {(kind === "OpenAI" ||
-                kind === "Anthropic" ||
-                kind === "Gemini" ||
-                (isCompatibleKind && customAuthMode === "APIKey") ||
-                (kind === "Azure" && azureAuthMode === "APIKey")) && (
-                <Field>
-                  <FieldLabel required={!provider}>API key</FieldLabel>
-                  <Input
-                    type="password"
-                    spellCheck={false}
-                    autoComplete="new-password"
-                    aria-invalid={getFieldState("credentials.api_key", formState).invalid}
-                    {...form.register("credentials.api_key")}
-                    aria-required={!provider}
-                  />
-                  <FieldError errors={[getFieldState("credentials.api_key", formState).error]} />
-                </Field>
-              )}
-              {kind === "VertexAI" && (
-                <ServiceAccountJsonField control={form.control} required={!provider} />
-              )}
-              {kind === "Bedrock" && bedrockAuthMode === "AccessKey" && (
-                <>
-                  <Field>
-                    <FieldLabel required={!provider}>Access key</FieldLabel>
-                    <Input
-                      type="password"
-                      spellCheck={false}
-                      autoComplete="new-password"
-                      aria-invalid={getFieldState("credentials.access_key", formState).invalid}
-                      {...form.register("credentials.access_key")}
-                      aria-required={!provider}
-                    />
-                    <FieldError
-                      errors={[getFieldState("credentials.access_key", formState).error]}
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel required={!provider}>Secret key</FieldLabel>
-                    <Input
-                      type="password"
-                      spellCheck={false}
-                      autoComplete="new-password"
-                      aria-invalid={getFieldState("credentials.secret_key", formState).invalid}
-                      {...form.register("credentials.secret_key")}
-                      aria-required={!provider}
-                    />
-                    <FieldError
-                      errors={[getFieldState("credentials.secret_key", formState).error]}
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel>Session token</FieldLabel>
-                    <Input
-                      type="password"
-                      spellCheck={false}
-                      autoComplete="new-password"
-                      aria-invalid={getFieldState("credentials.session_token", formState).invalid}
-                      {...form.register("credentials.session_token")}
-                    />
-                    <FieldError
-                      errors={[getFieldState("credentials.session_token", formState).error]}
-                    />
-                  </Field>
-                </>
-              )}
-              {kind === "Bedrock" && bedrockAuthMode === "BearerToken" && (
-                <Field>
-                  <FieldLabel required={!provider}>Bedrock API key</FieldLabel>
-                  <Input
-                    type="password"
-                    spellCheck={false}
-                    autoComplete="new-password"
-                    aria-invalid={getFieldState("credentials.bearer_token", formState).invalid}
-                    {...form.register("credentials.bearer_token")}
-                    aria-required={!provider}
-                  />
-                  <FieldError
-                    errors={[getFieldState("credentials.bearer_token", formState).error]}
-                  />
-                </Field>
-              )}
-              {kind === "Azure" && azureAuthMode === "ServicePrincipal" && (
-                <>
-                  <Field>
-                    <FieldLabel required={!provider}>Client ID</FieldLabel>
-                    <Input
-                      autoComplete="off"
-                      spellCheck={false}
-                      aria-invalid={getFieldState("credentials.client_id", formState).invalid}
-                      {...form.register("credentials.client_id")}
-                      aria-required={!provider}
-                    />
-                    <FieldError
-                      errors={[getFieldState("credentials.client_id", formState).error]}
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel required={!provider}>Tenant ID</FieldLabel>
-                    <Input
-                      autoComplete="off"
-                      spellCheck={false}
-                      aria-invalid={getFieldState("credentials.tenant_id", formState).invalid}
-                      {...form.register("credentials.tenant_id")}
-                      aria-required={!provider}
-                    />
-                    <FieldError
-                      errors={[getFieldState("credentials.tenant_id", formState).error]}
-                    />
-                  </Field>
-                  <Field>
-                    <FieldLabel required={!provider}>Client secret</FieldLabel>
-                    <Input
-                      type="password"
-                      spellCheck={false}
-                      autoComplete="new-password"
-                      aria-invalid={getFieldState("credentials.client_secret", formState).invalid}
-                      {...form.register("credentials.client_secret")}
-                      aria-required={!provider}
-                    />
-                    <FieldError
-                      errors={[getFieldState("credentials.client_secret", formState).error]}
-                    />
-                  </Field>
-                </>
-              )}
-              {isCompatibleKind && customAuthMode === "None" && (
-                <p className="text-sm text-muted-foreground">No credentials required.</p>
-              )}
-            </FormSection>
-
-            <FormSection icon={Brain} title="Models">
-              <Field
-                data-invalid={Boolean(formState.errors.models) || unavailableModels.length > 0}
-              >
-                <FieldLabel htmlFor="provider-models" required>
-                  Models
-                </FieldLabel>
-                <MultiSelectDropdown
-                  allowCustomValues={!isSubscription}
-                  disabled={isSubscription && !provider && !connected}
-                  id="provider-models"
-                  invalid={Boolean(formState.errors.models) || unavailableModels.length > 0}
-                  options={[
-                    ...new Map(
-                      [...modelFields, ...suggestions].map((model) => [
-                        model.id,
-                        {
-                          icon: Brain,
-                          label:
-                            model.display_name === model.id
-                              ? model.id
-                              : `${model.display_name} (${model.id})`,
-                          value: model.id,
-                        },
-                      ])
-                    ).values(),
-                  ]}
-                  placeholder="Select models"
-                  searchPlaceholder={
-                    isSubscription ? "Search available models..." : "Search or enter a model ID..."
-                  }
-                  emptyMessage={
-                    isSubscription
-                      ? "Connect your subscription to see available models."
-                      : "No catalog models found. Enter a model ID."
-                  }
-                  value={modelFields.map((model) => model.id)}
-                  onValueChangeAction={(modelIDs) => {
-                    const current = form.getValues("models")
-                    replaceModels(
-                      modelIDs.map(
-                        (modelID) =>
-                          current.find((model) => model.id === modelID) ??
-                          suggestions.find((model) => model.id === modelID) ?? {
-                            ...blankModel,
-                            id: modelID,
-                            display_name: modelID,
-                          }
-                      )
-                    )
-                  }}
-                  aria-describedby="provider-models-error"
-                  aria-required="true"
-                />
-                <FieldError errors={[formState.errors.models]} id="provider-models-error">
-                  {unavailableModels.length > 0
-                    ? `Remove unavailable models before saving: ${unavailableModels.map((model) => model.id).join(", ")}`
-                    : undefined}
-                </FieldError>
-              </Field>
-              {modelCatalog.isFetching && !connected && (
-                <p
-                  aria-live="polite"
-                  className="flex items-center gap-2 text-sm text-muted-foreground"
-                >
-                  <Spinner />
-                  Loading model catalog...
-                </p>
-              )}
-              {modelCatalog.isError && !connected && (
-                <Alert variant="warning">
-                  <TriangleAlert aria-hidden="true" />
-                  <AlertTitle>Model catalog unavailable</AlertTitle>
-                  <AlertDescription>
-                    <p>{modelCatalog.error.message}</p>
-                    {!isSubscription && <p>You can still enter model IDs manually.</p>}
-                  </AlertDescription>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    aria-label="Retry model catalog"
-                    disabled={modelCatalog.isFetching}
-                    onClick={() => void modelCatalog.refetch()}
-                  >
-                    Retry
-                  </Button>
-                </Alert>
-              )}
-              <div className="space-y-1">
-                {modelFields.map((model, index) => (
-                  <div
-                    key={model.key}
-                    className="flex items-center gap-1 rounded-md px-2 py-1.5 hover:bg-muted/50"
-                  >
-                    <div className="min-w-0 flex-1">
-                      <div className="truncate text-sm font-medium">{model.display_name}</div>
-                      <div className="truncate text-xs text-muted-foreground">
-                        <span className="font-mono">{model.id}</span>
-                        <span aria-hidden> · </span>
-                        <span className="tabular-nums">
-                          {formatCompactNumber(model.limits.context)} context
-                        </span>
-                      </div>
-                      <FieldError
-                        errors={[
-                          getFieldState(`models.${index}.id`, formState).error,
-                          getFieldState(`models.${index}.display_name`, formState).error,
-                          getFieldState(`models.${index}.api`, formState).error,
-                          getFieldState(`models.${index}.catalog_provider`, formState).error,
-                          ...limitFields.map(
-                            (key) => getFieldState(`models.${index}.limits.${key}`, formState).error
-                          ),
-                          ...capabilities.map(
-                            (key) =>
-                              getFieldState(`models.${index}.capabilities.${key}`, formState).error
-                          ),
-                          ...modalityFields.map(
-                            (key) =>
-                              getFieldState(`models.${index}.modalities.${key}`, formState).error
-                          ),
-                        ]}
-                      />
-                    </div>
-                    {!isSubscription ? (
-                      <Button
-                        type="button"
-                        variant="ghost"
-                        size="icon-sm"
-                        aria-label={`Edit ${model.display_name} metadata`}
-                        onClick={() => setEditingModel(index)}
-                      >
-                        <Pencil />
-                      </Button>
-                    ) : null}
-                    <Button
-                      type="button"
-                      variant="destructive"
-                      size="icon-sm"
-                      aria-label={`Remove ${model.display_name}`}
-                      onClick={() => removeModel(index)}
-                    >
-                      <Trash2 />
-                    </Button>
+                        {signingIn && (
+                          <ol className="divide-y border-t">
+                            {subscriptionOAuth.status === "challenge" && (
+                              <SubscriptionStep number={1} title="Copy your one-time code">
+                                <div className="inline-flex items-center gap-3 rounded-lg border bg-muted/40 px-3 py-1.5">
+                                  <code className="text-base font-semibold tracking-widest">
+                                    {subscriptionOAuth.userCode}
+                                  </code>
+                                  <CopyButton
+                                    content={subscriptionOAuth.userCode}
+                                    label="Copy sign-in code"
+                                  />
+                                </div>
+                              </SubscriptionStep>
+                            )}
+                            <SubscriptionStep
+                              number={subscriptionOAuth.status === "challenge" ? 2 : 1}
+                              title={
+                                subscriptionOAuth.status === "challenge"
+                                  ? "Enter the code in Codex"
+                                  : "Approve access in Claude"
+                              }
+                            >
+                              <Button type="button" size="sm" variant="outline" asChild>
+                                <a
+                                  href={subscriptionOAuth.verificationUri}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                >
+                                  {subscriptionOAuth.status === "challenge"
+                                    ? "Open Codex"
+                                    : "Open Claude"}
+                                  <ExternalLink data-icon="inline-end" />
+                                </a>
+                              </Button>
+                            </SubscriptionStep>
+                            {subscriptionOAuth.status === "authorization" && (
+                              <SubscriptionStep number={2} title="Return to AgentZ">
+                                <Field data-invalid={Boolean(claudeCallbackError)}>
+                                  <FieldLabel htmlFor="claude-callback">
+                                    Sign-in callback URL
+                                  </FieldLabel>
+                                  <Input
+                                    id="claude-callback"
+                                    type="password"
+                                    autoComplete="off"
+                                    spellCheck={false}
+                                    aria-invalid={Boolean(claudeCallbackError)}
+                                    aria-describedby="claude-callback-help claude-callback-error"
+                                    value={claudeCallback}
+                                    onChange={(event) => setClaudeCallback(event.target.value)}
+                                    placeholder="http://localhost:54545/callback?..."
+                                  />
+                                  <FieldDescription id="claude-callback-help">
+                                    After approving, copy the full localhost URL from your
+                                    browser&apos;s address bar.
+                                  </FieldDescription>
+                                  <FieldError
+                                    id="claude-callback-error"
+                                    errors={
+                                      claudeCallbackError ? [{ message: claudeCallbackError }] : []
+                                    }
+                                  />
+                                </Field>
+                              </SubscriptionStep>
+                            )}
+                          </ol>
+                        )}
+                        {signingIn && (
+                          <div className="flex flex-wrap items-center justify-end gap-2 border-t bg-muted/30 px-4 py-3">
+                            {subscriptionOAuth.status === "challenge" && (
+                              <p
+                                role="status"
+                                className="mr-auto flex items-center gap-2 text-xs text-muted-foreground"
+                              >
+                                <Spinner aria-hidden className="size-3" /> Waiting for Codex sign-in
+                              </p>
+                            )}
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant="ghost"
+                              disabled={pending}
+                              onClick={connectSubscription}
+                            >
+                              Start again
+                            </Button>
+                            {subscriptionOAuth.status === "authorization" && (
+                              <LoadingButton
+                                type="button"
+                                size="sm"
+                                pending={pending}
+                                pendingLabel="Completing sign-in..."
+                                disabled={pending || !claudeCallback.trim()}
+                                onClick={completeClaudeSignIn}
+                              >
+                                Complete sign-in
+                              </LoadingButton>
+                            )}
+                          </div>
+                        )}
+                        {subscriptionOAuth.status === "error" ? (
+                          <div className="border-t p-4">
+                            <Alert variant="destructive">
+                              <CircleAlert aria-hidden="true" />
+                              <AlertTitle>Connection failed</AlertTitle>
+                              <AlertDescription>{subscriptionOAuth.message}</AlertDescription>
+                            </Alert>
+                          </div>
+                        ) : null}
+                      </>
+                    )}
                   </div>
-                ))}
-                {modelFields.length === 0 && (
-                  <p className="px-2 py-1.5 text-sm text-muted-foreground">
-                    At least one model is required.
+                ) : null}
+                {(kind === "OpenAI" ||
+                  kind === "Anthropic" ||
+                  kind === "Gemini" ||
+                  (isCompatibleKind && customAuthMode === "APIKey") ||
+                  (kind === "Azure" && azureAuthMode === "APIKey")) && (
+                  <Field>
+                    <FieldLabel required={!provider}>API key</FieldLabel>
+                    <Input
+                      type="password"
+                      spellCheck={false}
+                      autoComplete="new-password"
+                      aria-invalid={getFieldState("credentials.api_key", formState).invalid}
+                      {...form.register("credentials.api_key")}
+                      aria-required={!provider}
+                    />
+                    <FieldError errors={[getFieldState("credentials.api_key", formState).error]} />
+                  </Field>
+                )}
+                {kind === "VertexAI" && (
+                  <ServiceAccountJsonField control={form.control} required={!provider} />
+                )}
+                {kind === "Bedrock" && bedrockAuthMode === "AccessKey" && (
+                  <>
+                    <Field>
+                      <FieldLabel required={!provider}>Access key</FieldLabel>
+                      <Input
+                        type="password"
+                        spellCheck={false}
+                        autoComplete="new-password"
+                        aria-invalid={getFieldState("credentials.access_key", formState).invalid}
+                        {...form.register("credentials.access_key")}
+                        aria-required={!provider}
+                      />
+                      <FieldError
+                        errors={[getFieldState("credentials.access_key", formState).error]}
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel required={!provider}>Secret key</FieldLabel>
+                      <Input
+                        type="password"
+                        spellCheck={false}
+                        autoComplete="new-password"
+                        aria-invalid={getFieldState("credentials.secret_key", formState).invalid}
+                        {...form.register("credentials.secret_key")}
+                        aria-required={!provider}
+                      />
+                      <FieldError
+                        errors={[getFieldState("credentials.secret_key", formState).error]}
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel>Session token</FieldLabel>
+                      <Input
+                        type="password"
+                        spellCheck={false}
+                        autoComplete="new-password"
+                        aria-invalid={getFieldState("credentials.session_token", formState).invalid}
+                        {...form.register("credentials.session_token")}
+                      />
+                      <FieldError
+                        errors={[getFieldState("credentials.session_token", formState).error]}
+                      />
+                    </Field>
+                  </>
+                )}
+                {kind === "Bedrock" && bedrockAuthMode === "BearerToken" && (
+                  <Field>
+                    <FieldLabel required={!provider}>Bedrock API key</FieldLabel>
+                    <Input
+                      type="password"
+                      spellCheck={false}
+                      autoComplete="new-password"
+                      aria-invalid={getFieldState("credentials.bearer_token", formState).invalid}
+                      {...form.register("credentials.bearer_token")}
+                      aria-required={!provider}
+                    />
+                    <FieldError
+                      errors={[getFieldState("credentials.bearer_token", formState).error]}
+                    />
+                  </Field>
+                )}
+                {kind === "Azure" && azureAuthMode === "ServicePrincipal" && (
+                  <>
+                    <Field>
+                      <FieldLabel required={!provider}>Client ID</FieldLabel>
+                      <Input
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-invalid={getFieldState("credentials.client_id", formState).invalid}
+                        {...form.register("credentials.client_id")}
+                        aria-required={!provider}
+                      />
+                      <FieldError
+                        errors={[getFieldState("credentials.client_id", formState).error]}
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel required={!provider}>Tenant ID</FieldLabel>
+                      <Input
+                        autoComplete="off"
+                        spellCheck={false}
+                        aria-invalid={getFieldState("credentials.tenant_id", formState).invalid}
+                        {...form.register("credentials.tenant_id")}
+                        aria-required={!provider}
+                      />
+                      <FieldError
+                        errors={[getFieldState("credentials.tenant_id", formState).error]}
+                      />
+                    </Field>
+                    <Field>
+                      <FieldLabel required={!provider}>Client secret</FieldLabel>
+                      <Input
+                        type="password"
+                        spellCheck={false}
+                        autoComplete="new-password"
+                        aria-invalid={getFieldState("credentials.client_secret", formState).invalid}
+                        {...form.register("credentials.client_secret")}
+                        aria-required={!provider}
+                      />
+                      <FieldError
+                        errors={[getFieldState("credentials.client_secret", formState).error]}
+                      />
+                    </Field>
+                  </>
+                )}
+                {isCompatibleKind && customAuthMode === "None" && (
+                  <p className="text-sm text-muted-foreground">No credentials required.</p>
+                )}
+              </FormSection>
+
+              <FormSection icon={Brain} title="Models">
+                <Field
+                  data-invalid={Boolean(formState.errors.models) || unavailableModels.length > 0}
+                >
+                  <FieldLabel htmlFor="provider-models" required>
+                    Models
+                  </FieldLabel>
+                  <MultiSelectDropdown
+                    allowCustomValues={!isSubscription}
+                    disabled={isSubscription && !provider && !connected}
+                    id="provider-models"
+                    invalid={Boolean(formState.errors.models) || unavailableModels.length > 0}
+                    options={[
+                      ...new Map(
+                        [...modelFields, ...suggestions].map((model) => [
+                          model.id,
+                          {
+                            icon: Brain,
+                            label:
+                              model.display_name === model.id
+                                ? model.id
+                                : `${model.display_name} (${model.id})`,
+                            value: model.id,
+                          },
+                        ])
+                      ).values(),
+                    ]}
+                    placeholder="Select models"
+                    searchPlaceholder={
+                      isSubscription
+                        ? "Search available models..."
+                        : "Search or enter a model ID..."
+                    }
+                    emptyMessage={
+                      isSubscription
+                        ? "Connect your subscription to see available models."
+                        : "No catalog models found. Enter a model ID."
+                    }
+                    value={modelFields.map((model) => model.id)}
+                    onValueChangeAction={(modelIDs) => {
+                      const current = form.getValues("models")
+                      replaceModels(
+                        modelIDs.map(
+                          (modelID) =>
+                            current.find((model) => model.id === modelID) ??
+                            suggestions.find((model) => model.id === modelID) ?? {
+                              ...blankModel,
+                              id: modelID,
+                              display_name: modelID,
+                            }
+                        )
+                      )
+                    }}
+                    aria-describedby="provider-models-error"
+                    aria-required="true"
+                  />
+                  <FieldError errors={[formState.errors.models]} id="provider-models-error">
+                    {unavailableModels.length > 0
+                      ? `Remove unavailable models before saving: ${unavailableModels.map((model) => model.id).join(", ")}`
+                      : undefined}
+                  </FieldError>
+                </Field>
+                {modelCatalog.isFetching && !connected && (
+                  <p
+                    aria-live="polite"
+                    className="flex items-center gap-2 text-sm text-muted-foreground"
+                  >
+                    <Spinner />
+                    Loading model catalog...
                   </p>
                 )}
-              </div>
-            </FormSection>
-          </FieldGroup>
-
-          <div className="space-y-3">
+                {modelCatalog.isError && !connected && (
+                  <Alert variant="warning">
+                    <TriangleAlert aria-hidden="true" />
+                    <AlertTitle>Model catalog unavailable</AlertTitle>
+                    <AlertDescription>
+                      <p>{modelCatalog.error.message}</p>
+                      {!isSubscription && <p>You can still enter model IDs manually.</p>}
+                    </AlertDescription>
+                    <Button
+                      type="button"
+                      variant="outline"
+                      aria-label="Retry model catalog"
+                      disabled={modelCatalog.isFetching}
+                      onClick={() => void modelCatalog.refetch()}
+                    >
+                      Retry
+                    </Button>
+                  </Alert>
+                )}
+                <div className="space-y-1">
+                  {modelFields.map((model, index) => (
+                    <div
+                      key={model.key}
+                      className="flex items-center gap-1 rounded-md px-2 py-1.5 hover:bg-muted/50"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <div className="truncate text-sm font-medium">{model.display_name}</div>
+                        <div className="truncate text-xs text-muted-foreground">
+                          <span className="font-mono">{model.id}</span>
+                          <span aria-hidden> · </span>
+                          <span className="tabular-nums">
+                            {formatCompactNumber(model.limits.context)} context
+                          </span>
+                        </div>
+                        <FieldError
+                          errors={[
+                            getFieldState(`models.${index}.id`, formState).error,
+                            getFieldState(`models.${index}.display_name`, formState).error,
+                            getFieldState(`models.${index}.api`, formState).error,
+                            getFieldState(`models.${index}.catalog_provider`, formState).error,
+                            ...limitFields.map(
+                              (key) =>
+                                getFieldState(`models.${index}.limits.${key}`, formState).error
+                            ),
+                            ...capabilities.map(
+                              (key) =>
+                                getFieldState(`models.${index}.capabilities.${key}`, formState)
+                                  .error
+                            ),
+                            ...modalityFields.map(
+                              (key) =>
+                                getFieldState(`models.${index}.modalities.${key}`, formState).error
+                            ),
+                          ]}
+                        />
+                      </div>
+                      {!isSubscription ? (
+                        <Button
+                          type="button"
+                          variant="ghost"
+                          size="icon-sm"
+                          aria-label={`Edit ${model.display_name} metadata`}
+                          onClick={() => setEditingModel(index)}
+                        >
+                          <Pencil />
+                        </Button>
+                      ) : null}
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="icon-sm"
+                        aria-label={`Remove ${model.display_name}`}
+                        onClick={() => removeModel(index)}
+                      >
+                        <Trash2 />
+                      </Button>
+                    </div>
+                  ))}
+                  {modelFields.length === 0 && (
+                    <p className="px-2 py-1.5 text-sm text-muted-foreground">
+                      At least one model is required.
+                    </p>
+                  )}
+                </div>
+              </FormSection>
+            </FieldGroup>
+          </SheetBody>
+          <SheetFooter>
             {submitError && (
               <Alert className="max-h-32 overflow-y-auto" variant="destructive">
                 <CircleAlert aria-hidden="true" />
@@ -2404,21 +2432,19 @@ export function ProviderSheet({
                 )}
               </Alert>
             )}
-            <div className="flex items-center justify-end gap-2">
-              <LoadingButton
-                pending={pending}
-                type="submit"
-                disabled={
-                  pending ||
-                  unavailableModels.length > 0 ||
-                  (!provider && isSubscription && !connected)
-                }
-              >
-                <Save data-icon="inline-start" />
-                {provider ? "Save changes" : "Add provider"}
-              </LoadingButton>
-            </div>
-          </div>
+            <LoadingButton
+              pending={pending}
+              type="submit"
+              disabled={
+                pending ||
+                unavailableModels.length > 0 ||
+                (!provider && isSubscription && !connected)
+              }
+            >
+              <Save data-icon="inline-start" />
+              {provider ? "Save changes" : "Add provider"}
+            </LoadingButton>
+          </SheetFooter>
         </form>
 
         <ModelMetadataDialog

@@ -64,7 +64,9 @@ import { Popover, PopoverAnchor, PopoverContent } from "@/components/ui/popover"
 import { Separator } from "@/components/ui/separator"
 import {
   Sheet,
+  SheetBody,
   SheetContent,
+  SheetFooter,
   SheetDescription,
   SheetHeader,
   SheetTitle,
@@ -1127,7 +1129,6 @@ export function McpSheet({
       {children}
       <SheetContent
         size="half"
-        className="h-full overflow-y-auto"
         onPointerDownOutside={(event) => {
           if (!oauthPopupFlowId) {
             return
@@ -1145,26 +1146,6 @@ export function McpSheet({
           <SheetTitle>{title}</SheetTitle>
           <SheetDescription className="sr-only">{title}</SheetDescription>
         </SheetHeader>
-        {discoveryWarningVisible ? (
-          <Alert className="mt-4 px-4" variant="warning">
-            <TriangleAlert aria-hidden="true" />
-            <AlertTitle>Auto-discovery failed</AlertTitle>
-            <AlertDescription>{discoveryWarningVisible.message}</AlertDescription>
-            <AlertAction>
-              <Button
-                type="button"
-                variant="ghost"
-                size="icon-sm"
-                onClick={() => {
-                  setDismissedDiscoveryWarningKey(discoveryWarningVisible.key)
-                }}
-                aria-label="Dismiss auto-discovery warning"
-              >
-                <X />
-              </Button>
-            </AlertAction>
-          </Alert>
-        ) : null}
         <form
           onSubmit={(event) => {
             event.preventDefault()
@@ -1172,194 +1153,87 @@ export function McpSheet({
             form.clearErrors()
             void form.handleSubmit(submitFormAction, invalidSubmitAction)()
           }}
-          className="flex flex-1 flex-col gap-5 px-4 pb-2"
+          className="flex min-h-0 flex-1 flex-col"
           noValidate
         >
-          <FieldGroup>
-            <Field data-invalid={Boolean(errors.name)}>
-              <FieldLabel htmlFor="mcp-name" required>
-                Name
-              </FieldLabel>
-              <Input
-                id="mcp-name"
-                placeholder="my-mcp"
-                aria-invalid={Boolean(errors.name)}
-                aria-required="true"
-                {...form.register("name")}
-                aria-describedby="mcp-name-error"
-              />
-              {errors.name ? <FieldError errors={[errors.name]} id="mcp-name-error" /> : null}
-            </Field>
-            <Field>
-              <FieldLabel>Type</FieldLabel>
-              <Controller
-                name="auth_mode"
+          <SheetBody className="flex flex-col gap-5">
+            {discoveryWarningVisible ? (
+              <Alert variant="warning">
+                <TriangleAlert aria-hidden="true" />
+                <AlertTitle>Auto-discovery failed</AlertTitle>
+                <AlertDescription>{discoveryWarningVisible.message}</AlertDescription>
+                <AlertAction>
+                  <Button
+                    type="button"
+                    variant="ghost"
+                    size="icon-sm"
+                    onClick={() => {
+                      setDismissedDiscoveryWarningKey(discoveryWarningVisible.key)
+                    }}
+                    aria-label="Dismiss auto-discovery warning"
+                  >
+                    <X />
+                  </Button>
+                </AlertAction>
+              </Alert>
+            ) : null}
+            <FieldGroup>
+              <Field data-invalid={Boolean(errors.name)}>
+                <FieldLabel htmlFor="mcp-name" required>
+                  Name
+                </FieldLabel>
+                <Input
+                  id="mcp-name"
+                  placeholder="my-mcp"
+                  aria-invalid={Boolean(errors.name)}
+                  aria-required="true"
+                  {...form.register("name")}
+                  aria-describedby="mcp-name-error"
+                />
+                {errors.name ? <FieldError errors={[errors.name]} id="mcp-name-error" /> : null}
+              </Field>
+              <Field>
+                <FieldLabel>Type</FieldLabel>
+                <Controller
+                  name="auth_mode"
+                  control={form.control}
+                  render={({ field }) => (
+                    <ButtonGroup>
+                      <Button
+                        type="button"
+                        variant={field.value === "oauth" ? "secondary" : "ghost"}
+                        onClick={() => {
+                          field.onChange("oauth")
+                        }}
+                      >
+                        OAuth
+                      </Button>
+                      <Button
+                        type="button"
+                        variant={field.value === "bearer" ? "secondary" : "ghost"}
+                        onClick={() => {
+                          field.onChange("bearer")
+                        }}
+                      >
+                        Bearer token
+                      </Button>
+                    </ButtonGroup>
+                  )}
+                />
+              </Field>
+              <ServerURLField
                 control={form.control}
-                render={({ field }) => (
-                  <ButtonGroup>
-                    <Button
-                      type="button"
-                      variant={field.value === "oauth" ? "secondary" : "ghost"}
-                      onClick={() => {
-                        field.onChange("oauth")
-                      }}
-                    >
-                      OAuth
-                    </Button>
-                    <Button
-                      type="button"
-                      variant={field.value === "bearer" ? "secondary" : "ghost"}
-                      onClick={() => {
-                        field.onChange("bearer")
-                      }}
-                    >
-                      Bearer token
-                    </Button>
-                  </ButtonGroup>
-                )}
-              />
-            </Field>
-            <ServerURLField
-              control={form.control}
-              authMode={authMode}
-              endpointError={errors.endpoint_url}
-              discoveryIconState={discoveryIconState}
-              isRefreshingDiscovery={oauthQuery.fetchStatus === "fetching"}
-              discoveryURLOverride={discoveryURLOverride}
-              onDiscoveryURLOverrideChangeAction={setDiscoveryURLOverride}
-              onRefreshDiscoveryAction={() => {
-                void refreshDiscovery()
-              }}
-            />
-            {authMode === "oauth" ? (
-              <Accordion
-                type="multiple"
-                className="rounded-lg border px-4"
-                value={userExpandedAccordions}
-                onValueChange={(value) => {
-                  dispatchAccordion({
-                    type: "set",
-                    value,
-                  })
+                authMode={authMode}
+                endpointError={errors.endpoint_url}
+                discoveryIconState={discoveryIconState}
+                isRefreshingDiscovery={oauthQuery.fetchStatus === "fetching"}
+                discoveryURLOverride={discoveryURLOverride}
+                onDiscoveryURLOverrideChangeAction={setDiscoveryURLOverride}
+                onRefreshDiscoveryAction={() => {
+                  void refreshDiscovery()
                 }}
-              >
-                <AccordionItem value={clientCredentialsAccordionItem} className="border-none">
-                  <AccordionTrigger className="py-4 hover:no-underline">
-                    <span>OAuth client credentials</span>
-                  </AccordionTrigger>
-                  <AccordionContent className="[&>div]:h-auto">
-                    <FieldGroup>
-                      <Field data-invalid={Boolean(errors.oauth_client_id)}>
-                        <FieldLabel required={oauthClientCredentialsRequired}>Client ID</FieldLabel>
-                        <Input
-                          placeholder="Client ID"
-                          aria-invalid={Boolean(errors.oauth_client_id)}
-                          aria-required={oauthClientCredentialsRequired}
-                          {...form.register("oauth_client_id")}
-                        />
-                        {errors.oauth_client_id ? (
-                          <FieldError errors={[errors.oauth_client_id]} />
-                        ) : null}
-                      </Field>
-                      <Field data-invalid={Boolean(errors.oauth_client_secret)}>
-                        <FieldLabel required={oauthClientCredentialsRequired}>
-                          Client secret
-                        </FieldLabel>
-                        <Input
-                          type="password"
-                          placeholder="Client secret"
-                          aria-invalid={Boolean(errors.oauth_client_secret)}
-                          aria-required={oauthClientCredentialsRequired}
-                          {...form.register("oauth_client_secret")}
-                        />
-                        {errors.oauth_client_secret ? (
-                          <FieldError errors={[errors.oauth_client_secret]} />
-                        ) : null}
-                      </Field>
-                      <Field>
-                        <FieldLabel>OAuth callback URL</FieldLabel>
-                        <InputGroup>
-                          <InputGroupInput readOnly value={oauthCallbackURL} />
-                          <InputGroupAddon align="inline-end">
-                            <CopyButton
-                              content={oauthCallbackURL}
-                              label="Copy OAuth callback URL"
-                            />
-                          </InputGroupAddon>
-                        </InputGroup>
-                        <FieldDescription>
-                          Register this redirect URI with your OAuth provider when creating the
-                          client ID and secret.
-                        </FieldDescription>
-                      </Field>
-                    </FieldGroup>
-                  </AccordionContent>
-                </AccordionItem>
-                <div className="-mx-4.25">
-                  <Separator />
-                </div>
-                <AccordionItem value={advancedAccordionItem} className="border-none">
-                  <AccordionTrigger className="py-4 hover:no-underline">
-                    <span>Advanced</span>
-                  </AccordionTrigger>
-                  <AccordionContent className="[&>div]:h-auto">
-                    <FieldGroup>
-                      {oauthAdvancedFields.map((config) => {
-                        const error = errors[config.name]
-                        const required = oauthAdvancedRequiredFields.has(config.name)
-                        return (
-                          <Field key={config.name} data-invalid={Boolean(error)}>
-                            <FieldLabel required={required}>{config.label}</FieldLabel>
-                            {"kind" in config && config.kind === "textarea" ? (
-                              <Textarea
-                                rows={3}
-                                placeholder={config.placeholder}
-                                aria-invalid={Boolean(error)}
-                                aria-required={required}
-                                {...form.register(config.name)}
-                              />
-                            ) : (
-                              <Input
-                                placeholder={config.placeholder}
-                                aria-invalid={Boolean(error)}
-                                aria-required={required}
-                                {...form.register(config.name)}
-                              />
-                            )}
-                            {config.name === "oauth_scopes" ? (
-                              <FieldDescription>
-                                {discoveredAdditionalScopes?.length
-                                  ? `Additional allowed scopes: ${discoveredAdditionalScopes.join(", ")}`
-                                  : ""}
-                              </FieldDescription>
-                            ) : null}
-                            {error ? <FieldError errors={[error]} /> : null}
-                          </Field>
-                        )
-                      })}
-                    </FieldGroup>
-                  </AccordionContent>
-                </AccordionItem>
-              </Accordion>
-            ) : (
-              <>
-                <Field data-invalid={Boolean(errors.bearer_token)}>
-                  <FieldLabel htmlFor="mcp-bearer-token" required>
-                    Token
-                  </FieldLabel>
-                  <Input
-                    id="mcp-bearer-token"
-                    type="password"
-                    placeholder="API key or personal access token"
-                    aria-invalid={Boolean(errors.bearer_token)}
-                    aria-required="true"
-                    {...form.register("bearer_token")}
-                    aria-describedby="mcp-bearer-token-error"
-                  />
-                  {errors.bearer_token ? (
-                    <FieldError errors={[errors.bearer_token]} id="mcp-bearer-token-error" />
-                  ) : null}
-                </Field>
+              />
+              {authMode === "oauth" ? (
                 <Accordion
                   type="multiple"
                   className="rounded-lg border px-4"
@@ -1371,112 +1245,243 @@ export function McpSheet({
                     })
                   }}
                 >
-                  <AccordionItem value={advancedAccordionItem} className="border-none">
+                  <AccordionItem value={clientCredentialsAccordionItem} className="border-none">
                     <AccordionTrigger className="py-4 hover:no-underline">
-                      <span>Advanced</span>
+                      <span>OAuth client credentials</span>
                     </AccordionTrigger>
-                    <AccordionContent className="[&>div]:h-auto" style={{ animation: "none" }}>
+                    <AccordionContent className="[&>div]:h-auto">
                       <FieldGroup>
-                        <Field data-invalid={Boolean(errors.bearer_location_header_name)}>
-                          <FieldLabel>Bearer token header name</FieldLabel>
+                        <Field data-invalid={Boolean(errors.oauth_client_id)}>
+                          <FieldLabel required={oauthClientCredentialsRequired}>
+                            Client ID
+                          </FieldLabel>
                           <Input
-                            placeholder="Authorization"
-                            aria-invalid={Boolean(errors.bearer_location_header_name)}
-                            {...form.register("bearer_location_header_name")}
+                            placeholder="Client ID"
+                            aria-invalid={Boolean(errors.oauth_client_id)}
+                            aria-required={oauthClientCredentialsRequired}
+                            {...form.register("oauth_client_id")}
                           />
-                          {errors.bearer_location_header_name ? (
-                            <FieldError errors={[errors.bearer_location_header_name]} />
+                          {errors.oauth_client_id ? (
+                            <FieldError errors={[errors.oauth_client_id]} />
                           ) : null}
                         </Field>
-                        <Field data-invalid={Boolean(errors.bearer_location_header_prefix)}>
-                          <FieldLabel>Bearer token prefix</FieldLabel>
+                        <Field data-invalid={Boolean(errors.oauth_client_secret)}>
+                          <FieldLabel required={oauthClientCredentialsRequired}>
+                            Client secret
+                          </FieldLabel>
                           <Input
-                            placeholder="Bearer"
-                            aria-invalid={Boolean(errors.bearer_location_header_prefix)}
-                            {...form.register("bearer_location_header_prefix")}
+                            type="password"
+                            placeholder="Client secret"
+                            aria-invalid={Boolean(errors.oauth_client_secret)}
+                            aria-required={oauthClientCredentialsRequired}
+                            {...form.register("oauth_client_secret")}
                           />
-                          {errors.bearer_location_header_prefix ? (
-                            <FieldError errors={[errors.bearer_location_header_prefix]} />
+                          {errors.oauth_client_secret ? (
+                            <FieldError errors={[errors.oauth_client_secret]} />
                           ) : null}
+                        </Field>
+                        <Field>
+                          <FieldLabel>OAuth callback URL</FieldLabel>
+                          <InputGroup>
+                            <InputGroupInput readOnly value={oauthCallbackURL} />
+                            <InputGroupAddon align="inline-end">
+                              <CopyButton
+                                content={oauthCallbackURL}
+                                label="Copy OAuth callback URL"
+                              />
+                            </InputGroupAddon>
+                          </InputGroup>
+                          <FieldDescription>
+                            Register this redirect URI with your OAuth provider when creating the
+                            client ID and secret.
+                          </FieldDescription>
                         </Field>
                       </FieldGroup>
                     </AccordionContent>
                   </AccordionItem>
-                </Accordion>
-              </>
-            )}
-            <Field>
-              <FieldLabel>Extra headers</FieldLabel>
-              <div className="flex flex-col gap-4">
-                {headerFields.fields.map((item, index) => (
-                  <div key={item.id} className="flex items-start gap-4">
-                    <Field
-                      className="flex-1"
-                      data-invalid={Boolean(errors.extra_headers?.[index]?.key)}
-                    >
-                      <Input
-                        placeholder={`Key ${index + 1}`}
-                        aria-invalid={Boolean(errors.extra_headers?.[index]?.key)}
-                        {...form.register(`extra_headers.${index}.key`)}
-                      />
-                      {errors.extra_headers?.[index]?.key ? (
-                        <FieldError errors={[errors.extra_headers[index].key]} />
-                      ) : null}
-                    </Field>
-                    <Field
-                      className="flex-1"
-                      data-invalid={Boolean(errors.extra_headers?.[index]?.value)}
-                    >
-                      <Textarea
-                        rows={2}
-                        placeholder={`Value ${index + 1}`}
-                        aria-invalid={Boolean(errors.extra_headers?.[index]?.value)}
-                        {...form.register(`extra_headers.${index}.value`)}
-                      />
-                      {errors.extra_headers?.[index]?.value ? (
-                        <FieldError errors={[errors.extra_headers[index].value]} />
-                      ) : null}
-                    </Field>
-                    <Button
-                      type="button"
-                      variant="destructive"
-                      size="icon"
-                      className="mt-1"
-                      onClick={() => {
-                        headerFields.remove(index)
-                      }}
-                    >
-                      <Trash2 />
-                    </Button>
+                  <div className="-mx-4.25">
+                    <Separator />
                   </div>
-                ))}
-                <Button
-                  type="button"
-                  variant="outline"
-                  className="w-fit"
-                  onClick={() => {
-                    headerFields.append({ key: "", value: "" })
-                  }}
-                >
-                  + Add
-                </Button>
-              </div>
-            </Field>
-          </FieldGroup>
-          {submitError ? (
-            <Alert variant="destructive">
-              <CircleAlert aria-hidden="true" />
-              <AlertTitle>Connection failed</AlertTitle>
-              <AlertDescription>{submitError}</AlertDescription>
-            </Alert>
-          ) : null}
-          <div className="flex justify-end">
+                  <AccordionItem value={advancedAccordionItem} className="border-none">
+                    <AccordionTrigger className="py-4 hover:no-underline">
+                      <span>Advanced</span>
+                    </AccordionTrigger>
+                    <AccordionContent className="[&>div]:h-auto">
+                      <FieldGroup>
+                        {oauthAdvancedFields.map((config) => {
+                          const error = errors[config.name]
+                          const required = oauthAdvancedRequiredFields.has(config.name)
+                          return (
+                            <Field key={config.name} data-invalid={Boolean(error)}>
+                              <FieldLabel required={required}>{config.label}</FieldLabel>
+                              {"kind" in config && config.kind === "textarea" ? (
+                                <Textarea
+                                  rows={3}
+                                  placeholder={config.placeholder}
+                                  aria-invalid={Boolean(error)}
+                                  aria-required={required}
+                                  {...form.register(config.name)}
+                                />
+                              ) : (
+                                <Input
+                                  placeholder={config.placeholder}
+                                  aria-invalid={Boolean(error)}
+                                  aria-required={required}
+                                  {...form.register(config.name)}
+                                />
+                              )}
+                              {config.name === "oauth_scopes" ? (
+                                <FieldDescription>
+                                  {discoveredAdditionalScopes?.length
+                                    ? `Additional allowed scopes: ${discoveredAdditionalScopes.join(", ")}`
+                                    : ""}
+                                </FieldDescription>
+                              ) : null}
+                              {error ? <FieldError errors={[error]} /> : null}
+                            </Field>
+                          )
+                        })}
+                      </FieldGroup>
+                    </AccordionContent>
+                  </AccordionItem>
+                </Accordion>
+              ) : (
+                <>
+                  <Field data-invalid={Boolean(errors.bearer_token)}>
+                    <FieldLabel htmlFor="mcp-bearer-token" required>
+                      Token
+                    </FieldLabel>
+                    <Input
+                      id="mcp-bearer-token"
+                      type="password"
+                      placeholder="API key or personal access token"
+                      aria-invalid={Boolean(errors.bearer_token)}
+                      aria-required="true"
+                      {...form.register("bearer_token")}
+                      aria-describedby="mcp-bearer-token-error"
+                    />
+                    {errors.bearer_token ? (
+                      <FieldError errors={[errors.bearer_token]} id="mcp-bearer-token-error" />
+                    ) : null}
+                  </Field>
+                  <Accordion
+                    type="multiple"
+                    className="rounded-lg border px-4"
+                    value={userExpandedAccordions}
+                    onValueChange={(value) => {
+                      dispatchAccordion({
+                        type: "set",
+                        value,
+                      })
+                    }}
+                  >
+                    <AccordionItem value={advancedAccordionItem} className="border-none">
+                      <AccordionTrigger className="py-4 hover:no-underline">
+                        <span>Advanced</span>
+                      </AccordionTrigger>
+                      <AccordionContent className="[&>div]:h-auto" style={{ animation: "none" }}>
+                        <FieldGroup>
+                          <Field data-invalid={Boolean(errors.bearer_location_header_name)}>
+                            <FieldLabel>Bearer token header name</FieldLabel>
+                            <Input
+                              placeholder="Authorization"
+                              aria-invalid={Boolean(errors.bearer_location_header_name)}
+                              {...form.register("bearer_location_header_name")}
+                            />
+                            {errors.bearer_location_header_name ? (
+                              <FieldError errors={[errors.bearer_location_header_name]} />
+                            ) : null}
+                          </Field>
+                          <Field data-invalid={Boolean(errors.bearer_location_header_prefix)}>
+                            <FieldLabel>Bearer token prefix</FieldLabel>
+                            <Input
+                              placeholder="Bearer"
+                              aria-invalid={Boolean(errors.bearer_location_header_prefix)}
+                              {...form.register("bearer_location_header_prefix")}
+                            />
+                            {errors.bearer_location_header_prefix ? (
+                              <FieldError errors={[errors.bearer_location_header_prefix]} />
+                            ) : null}
+                          </Field>
+                        </FieldGroup>
+                      </AccordionContent>
+                    </AccordionItem>
+                  </Accordion>
+                </>
+              )}
+              <Field>
+                <FieldLabel>Extra headers</FieldLabel>
+                <div className="flex flex-col gap-4">
+                  {headerFields.fields.map((item, index) => (
+                    <div key={item.id} className="flex items-start gap-4">
+                      <Field
+                        className="flex-1"
+                        data-invalid={Boolean(errors.extra_headers?.[index]?.key)}
+                      >
+                        <Input
+                          placeholder={`Key ${index + 1}`}
+                          aria-invalid={Boolean(errors.extra_headers?.[index]?.key)}
+                          {...form.register(`extra_headers.${index}.key`)}
+                        />
+                        {errors.extra_headers?.[index]?.key ? (
+                          <FieldError errors={[errors.extra_headers[index].key]} />
+                        ) : null}
+                      </Field>
+                      <Field
+                        className="flex-1"
+                        data-invalid={Boolean(errors.extra_headers?.[index]?.value)}
+                      >
+                        <Textarea
+                          rows={2}
+                          placeholder={`Value ${index + 1}`}
+                          aria-invalid={Boolean(errors.extra_headers?.[index]?.value)}
+                          {...form.register(`extra_headers.${index}.value`)}
+                        />
+                        {errors.extra_headers?.[index]?.value ? (
+                          <FieldError errors={[errors.extra_headers[index].value]} />
+                        ) : null}
+                      </Field>
+                      <Button
+                        type="button"
+                        variant="destructive"
+                        size="icon"
+                        className="mt-1"
+                        onClick={() => {
+                          headerFields.remove(index)
+                        }}
+                      >
+                        <Trash2 />
+                      </Button>
+                    </div>
+                  ))}
+                  <Button
+                    type="button"
+                    variant="outline"
+                    className="w-fit"
+                    onClick={() => {
+                      headerFields.append({ key: "", value: "" })
+                    }}
+                  >
+                    + Add
+                  </Button>
+                </div>
+              </Field>
+            </FieldGroup>
+            {submitError ? (
+              <Alert variant="destructive">
+                <CircleAlert aria-hidden="true" />
+                <AlertTitle>Connection failed</AlertTitle>
+                <AlertDescription>{submitError}</AlertDescription>
+              </Alert>
+            ) : null}
+          </SheetBody>
+          <SheetFooter>
             {submitDisabledReason ? (
               <DisabledReason reason={submitDisabledReason}>{submitButton}</DisabledReason>
             ) : (
               submitButton
             )}
-          </div>
+          </SheetFooter>
         </form>
       </SheetContent>
     </Sheet>

@@ -2,6 +2,7 @@
 
 import { useEffect, useState, useTransition } from "react"
 import Image from "next/image"
+import { useRouter } from "@bprogress/next/app"
 import { createAuthClient } from "better-auth/react"
 import { oauthProviderClient } from "@better-auth/oauth-provider/client"
 import {
@@ -80,6 +81,7 @@ export function Consent({
   workspaces,
   initialWorkspace,
 }: ConsentProps) {
+  const router = useRouter()
   const inference = scopes.includes("inference:use")
   const mcp = scopes.includes("mcp:use")
   const resourceAccess = inference || mcp
@@ -309,7 +311,7 @@ export function Consent({
               )}
               {loading ? (
                 <div role="status" className="flex flex-col gap-4">
-                  <span className="sr-only">Loading workspace resources…</span>
+                  <span className="sr-only">Loading workspace resources...</span>
                   {[inference ? "Models" : null, mcp ? "MCP connections" : null]
                     .filter((label) => label !== null)
                     .map((label) => (
@@ -360,7 +362,7 @@ export function Consent({
                           placeholder={
                             catalog.models.length ? "Select models" : "No models available"
                           }
-                          searchPlaceholder="Search models or providers…"
+                          searchPlaceholder="Search models or providers..."
                           emptyMessage="No matching models."
                           options={catalog.models.map((model) => {
                             const compatibility = delegationModelCompatibility(client.agent, model)
@@ -418,7 +420,7 @@ export function Consent({
                               id={`mcp-${connection.id}`}
                               disabled={pending || loading}
                               placeholder="Select tools, prompts, and resources"
-                              searchPlaceholder="Search tools, prompts, and resources…"
+                              searchPlaceholder="Search tools, prompts, and resources..."
                               emptyMessage="No matching tools, prompts, or resources."
                               options={mcpKinds.flatMap((capability) =>
                                 connection[capability].map((name) => ({
@@ -515,7 +517,7 @@ export function Consent({
                     setError(result.error)
                     return
                   }
-                  window.location.assign("/oauth/authorize?result=denied")
+                  router.replace("/oauth/authorize?result=denied")
                   return
                 }
                 const result = await authClient.oauth2.consent({
@@ -554,7 +556,7 @@ export function Consent({
                   return
                 }
                 if (request.type === "device_code") {
-                  window.location.assign("/oauth/authorize?result=approved")
+                  router.replace("/oauth/authorize?result=approved")
                   return
                 }
                 const continued = await authClient.oauth2.continue({
@@ -575,7 +577,7 @@ export function Consent({
             })
           }
         >
-          {pending ? "Connecting…" : "Authorize"}
+          {pending ? "Connecting..." : "Authorize"}
         </Button>
       </div>
       <p className="text-center text-sm leading-relaxed text-muted-foreground">

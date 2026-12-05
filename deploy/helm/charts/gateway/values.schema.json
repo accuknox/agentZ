@@ -92,7 +92,6 @@
         },
         "targetOverride": { "type": "string" },
         "filesystemTargetOverride": { "type": "string" },
-        "agentImage": { "type": "string" },
         "agentTraceEndpoint": { "type": "string" },
         "openBaoAddr": { "type": "string", "minLength": 1 },
         "openBaoSecretMountPath": { "type": "string", "minLength": 1 },
@@ -103,6 +102,7 @@
         "copilotStudioAudience": { "type": "string" },
         "copilotStudioBaseURL": { "type": "string" },
         "skillsS3Endpoint": { "type": "string" },
+        "skillsS3PublicEndpoint": { "type": "string" },
         "skillsS3Region": { "type": "string", "minLength": 1 },
         "skillsS3Bucket": { "type": "string" }
       }

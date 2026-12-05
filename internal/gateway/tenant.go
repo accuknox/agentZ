@@ -33,12 +33,12 @@ type authContextKey struct{}
 
 type tenantContextKey struct{}
 
-type requestActorType string
+type requestActorType = gatewayapi.EventTrailActorType
 
 const (
-	requestActorUser   requestActorType = "user"
-	requestActorAPIKey requestActorType = "api_key"
-	requestActorSystem requestActorType = "system"
+	requestActorUser   = gatewayapi.EventTrailActorTypeUser
+	requestActorAPIKey = gatewayapi.EventTrailActorTypeApiKey
+	requestActorSystem = gatewayapi.EventTrailActorTypeSystem
 )
 
 type requestAuth struct {
@@ -115,20 +115,13 @@ func (s *Service) EnsureTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tenantName := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		auth.claims.OrganizationID,
-	)
+	tenantName := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, auth.claims.OrganizationID)
 	created := agentzv1alpha1.Tenant{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: tenantName,
-			Labels: map[string]string{
-				agentzv1alpha1.TenantOrganizationIDLabel: tenantName,
-			},
+			Name:   tenantName,
+			Labels: map[string]string{agentzv1alpha1.TenantOrganizationIDLabel: tenantName},
 		},
-		Spec: agentzv1alpha1.TenantSpec{
-			OrganizationID: auth.claims.OrganizationID,
-		},
+		Spec: agentzv1alpha1.TenantSpec{OrganizationID: auth.claims.OrganizationID},
 	}
 	err = s.k8sClient.Create(r.Context(), &created)
 	if err != nil && !apierrors.IsAlreadyExists(err) {
@@ -137,11 +130,7 @@ func (s *Service) EnsureTenant(w http.ResponseWriter, r *http.Request) {
 	}
 	if apierrors.IsAlreadyExists(err) {
 		createdKey := ctrlclient.ObjectKey{Name: tenantName}
-		err = s.k8sClient.Get(
-			r.Context(),
-			createdKey,
-			&created,
-		)
+		err = s.k8sClient.Get(r.Context(), createdKey, &created)
 		if err != nil {
 			apiutil.WriteError(w, r, mapKubeHTTPError("get tenant", err))
 			return
@@ -291,11 +280,7 @@ func loadTenant(s *Service) func(http.Handler) http.Handler {
 			tenant, err := s.findTenant(r.Context(), auth)
 			switch {
 			case err == nil:
-				ctx := context.WithValue(
-					r.Context(),
-					tenantContextKey{},
-					tenantRequest{tenant: tenant},
-				)
+				ctx := context.WithValue(r.Context(), tenantContextKey{}, tenantRequest{tenant: tenant})
 				next.ServeHTTP(w, r.WithContext(ctx))
 			case apierrors.IsNotFound(err):
 				cleanupNamespace := auth.tenantNamespace
@@ -306,10 +291,7 @@ func loadTenant(s *Service) func(http.Handler) http.Handler {
 					)
 				}
 				if cleanupNamespace != "" {
-					cleanupErr := s.syncTenantAgentRows(
-						r.Context(),
-						cleanupNamespace,
-					)
+					cleanupErr := s.syncTenantAgentRows(r.Context(), cleanupNamespace)
 					if cleanupErr != nil {
 						apiutil.WriteInternalError(w, r, cleanupErr)
 						return
@@ -423,11 +405,7 @@ func (s *Service) syncTenantAgentRows(ctx context.Context, namespace string) err
 			},
 		)
 		if err != nil {
-			return fmt.Errorf(
-				"delete stale agent row %q: %w",
-				rows[i].AgentName,
-				err,
-			)
+			return fmt.Errorf("delete stale agent row %q: %w", rows[i].AgentName, err)
 		}
 	}
 
@@ -638,15 +616,8 @@ func (s *Service) resolveAgentRequestAuth(r *http.Request, token string) (reques
 	}
 
 	agt := &agentzv1alpha1.Agent{}
-	agtKey := ctrlclient.ObjectKey{
-		Name:      agentName,
-		Namespace: user.namespace,
-	}
-	err = s.k8sClient.Get(
-		r.Context(),
-		agtKey,
-		agt,
-	)
+	agtKey := ctrlclient.ObjectKey{Name: agentName, Namespace: user.namespace}
+	err = s.k8sClient.Get(r.Context(), agtKey, agt)
 	if err != nil {
 		return requestAuth{}, apiutil.NewError(
 			http.StatusForbidden,
@@ -725,12 +696,7 @@ func (s *Service) reviewServiceAccountToken(ctx context.Context, token string) (
 	}
 	_, err = serviceAccountUser(review.Status.User.Username)
 	if err != nil {
-		return nil, apiutil.NewError(
-			http.StatusUnauthorized,
-			"unauthorized",
-			"missing or invalid bearer token",
-			err,
-		)
+		return nil, apiutil.NewError(http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token", err)
 	}
 	return review, nil
 }
@@ -786,10 +752,7 @@ func serviceAccountUser(username string) (serviceAccountName, error) {
 		return serviceAccountName{}, fmt.Errorf("internal bearer token is not a service account token")
 	}
 
-	return serviceAccountName{
-		namespace: namespace,
-		name:      name,
-	}, nil
+	return serviceAccountName{namespace: namespace, name: name}, nil
 }
 
 func agentRequestAccess(r *http.Request) (string, string, bool) {
@@ -839,6 +802,30 @@ func agentRequestAccess(r *http.Request) (string, string, bool) {
 		if r.Method == http.MethodPatch {
 			return agentName, "set-workflowrun-status", true
 		}
+	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/batches":
+		if r.Method == http.MethodPost {
+			return agentName, "submit-steps", true
+		}
+	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/batches/{batchId}/cancel":
+		if r.Method == http.MethodPost {
+			return agentName, "cancel-steps", true
+		}
+	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/steps":
+		if r.Method == http.MethodGet {
+			return agentName, "get-steps", true
+		}
+	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/steps/receive":
+		if r.Method == http.MethodPost {
+			return agentName, "receive-steps", true
+		}
+	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/download":
+		if r.Method == http.MethodPost {
+			return agentName, "get-artifact", true
+		}
+	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/upload":
+		if r.Method == http.MethodPost {
+			return agentName, "put-artifact", true
+		}
 	}
 
 	return "", "", false
@@ -885,7 +872,7 @@ func requestAuthState(ctx context.Context) (requestAuth, bool) {
 }
 
 // authorizeStream binds browser streams to their live login session. Legacy
-// bearers retain their expiry; authority changes reconnect all external streams.
+// bearers retain their expiry. Authority changes reconnect all external streams.
 func (s *Service) authorizeStream(ctx context.Context) (context.Context, context.CancelFunc, *apiutil.APIError) {
 	auth, _ := requestAuthState(ctx)
 	if auth.actorType == requestActorSystem {
@@ -898,8 +885,12 @@ func (s *Service) authorizeStream(ctx context.Context) (context.Context, context
 	<-events
 	if !s.streamsReady.Load() {
 		unsubscribe()
-		return nil, nil, apiutil.NewError(http.StatusServiceUnavailable,
-			"authorization_unavailable", "Stream authorization is unavailable", nil)
+		return nil, nil, apiutil.NewError(
+			http.StatusServiceUnavailable,
+			"authorization_unavailable",
+			"Stream authorization is unavailable",
+			nil,
+		)
 	}
 	checkSession := func(ctx context.Context) (time.Time, error) {
 		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
@@ -919,11 +910,19 @@ func (s *Service) authorizeStream(ctx context.Context) (context.Context, context
 		if err != nil {
 			unsubscribe()
 			if errors.Is(err, pgx.ErrNoRows) {
-				return nil, nil, apiutil.NewError(http.StatusUnauthorized,
-					"unauthorized", "Browser session has expired", err)
+				return nil, nil, apiutil.NewError(
+					http.StatusUnauthorized,
+					"unauthorized",
+					"Browser session has expired",
+					err,
+				)
 			}
-			return nil, nil, apiutil.NewError(http.StatusServiceUnavailable,
-				"authorization_unavailable", "Stream authorization is unavailable", err)
+			return nil, nil, apiutil.NewError(
+				http.StatusServiceUnavailable,
+				"authorization_unavailable",
+				"Stream authorization is unavailable",
+				err,
+			)
 		}
 		deadline = expiry
 	}
@@ -1047,10 +1046,7 @@ func (s *Service) findTenant(ctx context.Context, auth requestAuth) (*agentzv1al
 		if match != nil {
 			return match, nil
 		}
-		return nil, apierrors.NewNotFound(
-			agentzv1alpha1.Resource("tenant"),
-			organizationID,
-		)
+		return nil, apierrors.NewNotFound(agentzv1alpha1.Resource("tenant"), organizationID)
 	}
 
 	if auth.tenantName != "" {
@@ -1071,10 +1067,7 @@ func (s *Service) tenantScopeForNamespace(ctx context.Context, namespace string)
 	err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: namespace}, tenant)
 	if err == nil {
 		if tenant.Status.Namespace != namespace {
-			return nil, "", apierrors.NewNotFound(
-				agentzv1alpha1.Resource("tenant"),
-				namespace,
-			)
+			return nil, "", apierrors.NewNotFound(agentzv1alpha1.Resource("tenant"), namespace)
 		}
 		return tenant, "", nil
 	}
@@ -1092,16 +1085,10 @@ func (s *Service) tenantScopeForNamespace(ctx context.Context, namespace string)
 		workspace.Spec.WorkspaceID,
 	)
 	if workspace.Name != expectedWorkspace || workspace.Status.Namespace != workspace.Name {
-		return nil, "", apierrors.NewNotFound(
-			agentzv1alpha1.Resource("workspace"),
-			namespace,
-		)
+		return nil, "", apierrors.NewNotFound(agentzv1alpha1.Resource("workspace"), namespace)
 	}
 
-	tenantName := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		workspace.Spec.OrganizationID,
-	)
+	tenantName := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, workspace.Spec.OrganizationID)
 	err = s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: tenantName}, tenant)
 	if err != nil {
 		return nil, "", err
@@ -1109,10 +1096,7 @@ func (s *Service) tenantScopeForNamespace(ctx context.Context, namespace string)
 	inconsistentTenant := tenant.Spec.OrganizationID != workspace.Spec.OrganizationID ||
 		tenant.Status.Namespace != tenant.Name
 	if inconsistentTenant {
-		return nil, "", apierrors.NewNotFound(
-			agentzv1alpha1.Resource("tenant"),
-			tenantName,
-		)
+		return nil, "", apierrors.NewNotFound(agentzv1alpha1.Resource("tenant"), tenantName)
 	}
 	return tenant, workspace.Spec.WorkspaceID, nil
 }

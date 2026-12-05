@@ -70,9 +70,9 @@ export function CopyButton({
           <motion.span
             key={status}
             className="col-start-1 row-start-1 inline-flex"
-            initial={{ opacity: 0, scale: reduced ? 1 : 0.7 }}
+            initial={{ opacity: 0, scale: 0.7 }}
             animate={{ opacity: 1, scale: 1 }}
-            exit={{ opacity: 0, scale: reduced ? 1 : 0.7 }}
+            exit={{ opacity: 0, scale: 0.7 }}
             transition={
               reduced
                 ? { duration: 0 }

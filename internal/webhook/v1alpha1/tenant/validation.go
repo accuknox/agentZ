@@ -56,10 +56,7 @@ type dashboardQuotaDecrease struct {
 
 var _ admission.Validator[*agentzv1alpha1.Tenant] = &Validator{}
 
-var tenantGroupKind = schema.GroupKind{
-	Group: agentzv1alpha1.SchemeGroupVersion.Group,
-	Kind:  "Tenant",
-}
+var tenantGroupKind = schema.GroupKind{Group: agentzv1alpha1.SchemeGroupVersion.Group, Kind: "Tenant"}
 
 // ValidateCreate validates Tenant creation.
 func (v *Validator) ValidateCreate(ctx context.Context, obj *agentzv1alpha1.Tenant) (admission.Warnings, error) {
@@ -96,16 +93,21 @@ func (v *Validator) validateTenant(ctx context.Context, oldObj, newObj *agentzv1
 	}
 
 	if oldObj != nil && oldObj.Spec.OrganizationID != newObj.Spec.OrganizationID {
-		issues = append(
-			issues,
-			field.Forbidden(
-				field.NewPath("spec").Child("organizationID"),
-				"is immutable",
-			),
-		)
+		issues = append(issues, field.Forbidden(field.NewPath("spec").Child("organizationID"), "is immutable"))
 	}
 	issues = append(issues, v.validateAgentQuota(ctx, oldObj, newObj)...)
 	issues = append(issues, validateDashboardQuota(oldObj, newObj)...)
+	if quota := newObj.Spec.StepQuota; quota != nil {
+		path := field.NewPath("spec", "stepQuota", "resources")
+		if quota.Resources.CPU.Sign() < 0 {
+			value := quota.Resources.CPU.String()
+			issues = append(issues, field.Invalid(path.Child("cpu"), value, "must not be negative"))
+		}
+		if quota.Resources.Memory.Sign() < 0 {
+			value := quota.Resources.Memory.String()
+			issues = append(issues, field.Invalid(path.Child("memory"), value, "must not be negative"))
+		}
+	}
 
 	if len(issues) == 0 {
 		return nil
@@ -123,52 +125,48 @@ func validateDashboardQuota(oldObj, newObj *agentzv1alpha1.Tenant) field.ErrorLi
 	}
 
 	quota := newObj.Spec.DashboardQuota
+	publishPath, queryPath := path.Child("publish"), path.Child("query")
 	issues := field.ErrorList{}
 	positiveCounts := []dashboardQuotaCount{
-		{
-			path:  path.Child("dashboardsPerAgent"),
-			value: int64(quota.DashboardsPerAgent),
-		},
+		{path: path.Child("dashboardsPerAgent"), value: int64(quota.DashboardsPerAgent)},
 		{
 			path:  path.Child("widgetsPerDashboard"),
 			value: int64(quota.WidgetsPerDashboard),
 		},
 		{
-			path:  path.Child("publish").Child("recordsPerRequest"),
+			path:  publishPath.Child("recordsPerRequest"),
 			value: int64(quota.Publish.RecordsPerRequest),
 		},
 		{
-			path: path.Child("publish").Child(
-				"requestsPerMinutePerAgent",
-			),
+			path:  publishPath.Child("requestsPerMinutePerAgent"),
 			value: int64(quota.Publish.RequestsPerMinutePerAgent),
 		},
 		{
-			path:  path.Child("publish").Child("temporalRecordsPerDay"),
+			path:  publishPath.Child("temporalRecordsPerDay"),
 			value: quota.Publish.TemporalRecordsPerDay,
 		},
 		{
-			path:  path.Child("publish").Child("retainedTemporalRecords"),
+			path:  publishPath.Child("retainedTemporalRecords"),
 			value: quota.Publish.RetainedTemporalRecords,
 		},
 		{
-			path:  path.Child("query").Child("requestsPerMinutePerUser"),
+			path:  queryPath.Child("requestsPerMinutePerUser"),
 			value: int64(quota.Query.RequestsPerMinutePerUser),
 		},
 		{
-			path:  path.Child("query").Child("returnedCellsPerHour"),
+			path:  queryPath.Child("returnedCellsPerHour"),
 			value: quota.Query.ReturnedCellsPerHour,
 		},
 		{
-			path:  path.Child("query").Child("concurrentRequests"),
+			path:  queryPath.Child("concurrentRequests"),
 			value: int64(quota.Query.ConcurrentRequests),
 		},
 		{
-			path:  path.Child("query").Child("cellsPerRequest"),
+			path:  queryPath.Child("cellsPerRequest"),
 			value: int64(quota.Query.CellsPerRequest),
 		},
 		{
-			path:  path.Child("query").Child("pointsPerSeries"),
+			path:  queryPath.Child("pointsPerSeries"),
 			value: int64(quota.Query.PointsPerSeries),
 		},
 	}
@@ -178,34 +176,24 @@ func validateDashboardQuota(oldObj, newObj *agentzv1alpha1.Tenant) field.ErrorLi
 		}
 	}
 	positiveQuantities := []dashboardQuotaQuantity{
+		{path: publishPath.Child("requestBytes"), quantity: quota.Publish.RequestBytes},
 		{
-			path:     path.Child("publish").Child("requestBytes"),
-			quantity: quota.Publish.RequestBytes,
-		},
-		{
-			path:     path.Child("publish").Child("acceptedBytesPerDay"),
+			path:     publishPath.Child("acceptedBytesPerDay"),
 			quantity: quota.Publish.AcceptedBytesPerDay,
 		},
 		{
-			path:     path.Child("publish").Child("latestBytesPerAgent"),
+			path:     publishPath.Child("latestBytesPerAgent"),
 			quantity: quota.Publish.LatestBytesPerAgent,
 		},
-		{
-			path:     path.Child("query").Child("responseBytes"),
-			quantity: quota.Query.ResponseBytes,
-		},
+		{path: queryPath.Child("responseBytes"), quantity: quota.Query.ResponseBytes},
 	}
 	for _, value := range positiveQuantities {
 		if value.quantity.Sign() <= 0 {
 			issues = append(issues, field.Invalid(value.path, value.quantity.String(), "must be positive"))
 		}
 	}
-	if quota.Query.Timeout.Duration <= 0 {
-		issues = append(issues, field.Invalid(
-			path.Child("query").Child("timeout"),
-			quota.Query.Timeout.Duration.String(),
-			"must be positive",
-		))
+	if timeout := quota.Query.Timeout.Duration; timeout <= 0 {
+		issues = append(issues, field.Invalid(queryPath.Child("timeout"), timeout.String(), "must be positive"))
 	}
 	if oldObj == nil || oldObj.Spec.DashboardQuota == nil {
 		return issues
@@ -222,78 +210,59 @@ func validateDashboardQuota(oldObj, newObj *agentzv1alpha1.Tenant) field.ErrorLi
 			decreased: quota.WidgetsPerDashboard < old.WidgetsPerDashboard,
 		},
 		{
-			path: path.Child("publish").Child("requestBytes"),
-			decreased: quota.Publish.RequestBytes.Cmp(
-				old.Publish.RequestBytes,
-			) < 0,
+			path:      publishPath.Child("requestBytes"),
+			decreased: quota.Publish.RequestBytes.Cmp(old.Publish.RequestBytes) < 0,
 		},
 		{
-			path: path.Child("publish").Child("recordsPerRequest"),
-			decreased: quota.Publish.RecordsPerRequest <
-				old.Publish.RecordsPerRequest,
+			path:      publishPath.Child("recordsPerRequest"),
+			decreased: quota.Publish.RecordsPerRequest < old.Publish.RecordsPerRequest,
 		},
 		{
-			path: path.Child("publish").Child(
-				"requestsPerMinutePerAgent",
-			),
-			decreased: quota.Publish.RequestsPerMinutePerAgent <
-				old.Publish.RequestsPerMinutePerAgent,
+			path:      publishPath.Child("requestsPerMinutePerAgent"),
+			decreased: quota.Publish.RequestsPerMinutePerAgent < old.Publish.RequestsPerMinutePerAgent,
 		},
 		{
-			path: path.Child("publish").Child("acceptedBytesPerDay"),
-			decreased: quota.Publish.AcceptedBytesPerDay.Cmp(
-				old.Publish.AcceptedBytesPerDay,
-			) < 0,
+			path:      publishPath.Child("acceptedBytesPerDay"),
+			decreased: quota.Publish.AcceptedBytesPerDay.Cmp(old.Publish.AcceptedBytesPerDay) < 0,
 		},
 		{
-			path: path.Child("publish").Child("temporalRecordsPerDay"),
-			decreased: quota.Publish.TemporalRecordsPerDay <
-				old.Publish.TemporalRecordsPerDay,
+			path:      publishPath.Child("temporalRecordsPerDay"),
+			decreased: quota.Publish.TemporalRecordsPerDay < old.Publish.TemporalRecordsPerDay,
 		},
 		{
-			path: path.Child("publish").Child("retainedTemporalRecords"),
-			decreased: quota.Publish.RetainedTemporalRecords <
-				old.Publish.RetainedTemporalRecords,
+			path:      publishPath.Child("retainedTemporalRecords"),
+			decreased: quota.Publish.RetainedTemporalRecords < old.Publish.RetainedTemporalRecords,
 		},
 		{
-			path: path.Child("publish").Child("latestBytesPerAgent"),
-			decreased: quota.Publish.LatestBytesPerAgent.Cmp(
-				old.Publish.LatestBytesPerAgent,
-			) < 0,
+			path:      publishPath.Child("latestBytesPerAgent"),
+			decreased: quota.Publish.LatestBytesPerAgent.Cmp(old.Publish.LatestBytesPerAgent) < 0,
 		},
 		{
-			path: path.Child("query").Child("requestsPerMinutePerUser"),
-			decreased: quota.Query.RequestsPerMinutePerUser <
-				old.Query.RequestsPerMinutePerUser,
+			path:      queryPath.Child("requestsPerMinutePerUser"),
+			decreased: quota.Query.RequestsPerMinutePerUser < old.Query.RequestsPerMinutePerUser,
 		},
 		{
-			path: path.Child("query").Child("returnedCellsPerHour"),
-			decreased: quota.Query.ReturnedCellsPerHour <
-				old.Query.ReturnedCellsPerHour,
+			path:      queryPath.Child("returnedCellsPerHour"),
+			decreased: quota.Query.ReturnedCellsPerHour < old.Query.ReturnedCellsPerHour,
 		},
 		{
-			path: path.Child("query").Child("concurrentRequests"),
-			decreased: quota.Query.ConcurrentRequests <
-				old.Query.ConcurrentRequests,
+			path:      queryPath.Child("concurrentRequests"),
+			decreased: quota.Query.ConcurrentRequests < old.Query.ConcurrentRequests,
 		},
 		{
-			path: path.Child("query").Child("cellsPerRequest"),
-			decreased: quota.Query.CellsPerRequest <
-				old.Query.CellsPerRequest,
+			path:      queryPath.Child("cellsPerRequest"),
+			decreased: quota.Query.CellsPerRequest < old.Query.CellsPerRequest,
 		},
 		{
-			path: path.Child("query").Child("responseBytes"),
-			decreased: quota.Query.ResponseBytes.Cmp(
-				old.Query.ResponseBytes,
-			) < 0,
+			path:      queryPath.Child("responseBytes"),
+			decreased: quota.Query.ResponseBytes.Cmp(old.Query.ResponseBytes) < 0,
 		},
 		{
-			path: path.Child("query").Child("pointsPerSeries"),
-			decreased: quota.Query.PointsPerSeries <
-				old.Query.PointsPerSeries,
+			path:      queryPath.Child("pointsPerSeries"),
+			decreased: quota.Query.PointsPerSeries < old.Query.PointsPerSeries,
 		},
 		{
-			path:      path.Child("query").Child("timeout"),
+			path:      queryPath.Child("timeout"),
 			decreased: quota.Query.Timeout.Duration < old.Query.Timeout.Duration,
 		},
 	}
@@ -315,52 +284,49 @@ func (v *Validator) validateAgentQuota(ctx context.Context, oldObj, newObj *agen
 	}
 
 	quota := newObj.Spec.AgentQuota
+	resourcesPath, defaultsPath := path.Child("resources"), path.Child("defaults", "resources")
 	issues := field.ErrorList{}
 	if quota.Count < 1 {
-		issues = append(issues, field.Invalid(
-			path.Child("count"),
-			quota.Count,
-			"must be at least 1",
-		))
+		issues = append(issues, field.Invalid(path.Child("count"), quota.Count, "must be at least 1"))
 	}
 	if quota.Resources.CPU.Sign() <= 0 {
 		issues = append(issues, field.Invalid(
-			path.Child("resources").Child("cpu"),
+			resourcesPath.Child("cpu"),
 			quota.Resources.CPU.String(),
 			"must be positive",
 		))
 	}
 	if quota.Resources.Memory.Sign() <= 0 {
 		issues = append(issues, field.Invalid(
-			path.Child("resources").Child("memory"),
+			resourcesPath.Child("memory"),
 			quota.Resources.Memory.String(),
 			"must be positive",
 		))
 	}
 	if quota.Defaults.Resources.CPU.Sign() <= 0 {
 		issues = append(issues, field.Invalid(
-			path.Child("defaults").Child("resources").Child("cpu"),
+			defaultsPath.Child("cpu"),
 			quota.Defaults.Resources.CPU.String(),
 			"must be positive",
 		))
 	}
 	if quota.Defaults.Resources.Memory.Sign() <= 0 {
 		issues = append(issues, field.Invalid(
-			path.Child("defaults").Child("resources").Child("memory"),
+			defaultsPath.Child("memory"),
 			quota.Defaults.Resources.Memory.String(),
 			"must be positive",
 		))
 	}
 	if quota.Defaults.Resources.CPU.Cmp(quota.Resources.CPU) > 0 {
 		issues = append(issues, field.Invalid(
-			path.Child("defaults").Child("resources").Child("cpu"),
+			defaultsPath.Child("cpu"),
 			quota.Defaults.Resources.CPU.String(),
 			"must not exceed the Tenant CPU quota",
 		))
 	}
 	if quota.Defaults.Resources.Memory.Cmp(quota.Resources.Memory) > 0 {
 		issues = append(issues, field.Invalid(
-			path.Child("defaults").Child("resources").Child("memory"),
+			defaultsPath.Child("memory"),
 			quota.Defaults.Resources.Memory.String(),
 			"must not exceed the Tenant memory quota",
 		))
@@ -383,10 +349,7 @@ func (v *Validator) validateAgentQuota(ctx context.Context, oldObj, newObj *agen
 	}
 	oldQuota := oldObj.Spec.AgentQuota
 	if quota.Count < oldQuota.Count {
-		issues = append(issues, field.Forbidden(
-			path.Child("count"),
-			"cannot decrease",
-		))
+		issues = append(issues, field.Forbidden(path.Child("count"), "cannot decrease"))
 	}
 	if v.reader == nil {
 		return issues
@@ -399,18 +362,18 @@ func (v *Validator) validateAgentQuota(ctx context.Context, oldObj, newObj *agen
 
 	agents, err := agentquota.Agents(ctx, v.reader, newObj.Name)
 	if err != nil {
-		return append(issues, field.InternalError(path.Child("resources"), err))
+		return append(issues, field.InternalError(resourcesPath, err))
 	}
 	exceeded := agentquota.Measure(agents).Exceeded(*quota)
 	if cpuReduced && exceeded.CPU {
 		issues = append(issues, field.Forbidden(
-			path.Child("resources").Child("cpu"),
+			resourcesPath.Child("cpu"),
 			"cannot be less than allocated Agent CPU requests",
 		))
 	}
 	if memoryReduced && exceeded.Memory {
 		issues = append(issues, field.Forbidden(
-			path.Child("resources").Child("memory"),
+			resourcesPath.Child("memory"),
 			"cannot be less than allocated Agent memory requests",
 		))
 	}

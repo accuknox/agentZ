@@ -1,11 +1,11 @@
 import { openDB, type DBSchema } from "idb"
-import type { SessionMessagesResponse2 } from "@opencode-ai/sdk/v2"
+import type { SessionMessageInfo } from "@opencode/client"
 
 type Preview = {
   key: string
   savedAt: number
   session: [string, string, string]
-  records: SessionMessagesResponse2
+  records: SessionMessageInfo[]
 }
 
 interface ChatCache extends DBSchema {
@@ -23,7 +23,7 @@ let generation = 0
 // Recent transcripts are disposable previews, never authority for permissions,
 // running state, or sends. Keep them separate from Query's live history.
 export const chatCache = {
-  async read(key: string): Promise<SessionMessagesResponse2 | undefined> {
+  async read(key: string): Promise<SessionMessageInfo[] | undefined> {
     try {
       const db = await open()
       const preview = await db.get("previews", key)
@@ -34,11 +34,7 @@ export const chatCache = {
       return undefined
     }
   },
-  schedule(
-    key: string,
-    session: Preview["session"],
-    records: SessionMessagesResponse2
-  ): () => void {
+  schedule(key: string, session: Preview["session"], records: SessionMessageInfo[]): () => void {
     const version = generation
     // Capture intent before storage opens. A suspended tab can finish opening
     // its database after another tab has already cleared private previews.
@@ -49,21 +45,14 @@ export const chatCache = {
         const db = await open()
         // Only settled text is useful for an instant preview. Raw tool output,
         // images and approval state stay on the server and out of the disk cache.
-        const settled = records
-          .toSorted((a, b) => a.info.time.created - b.info.time.created)
-          .slice(-40)
-          .filter(
-            ({ info }) =>
-              info.role === "user" || (info.time.completed !== undefined && !info.summary)
-          )
-          .map(({ info, parts }) => ({
-            info,
-            parts: parts.filter(
-              (part) =>
-                part.type === "compaction" ||
-                (part.type === "text" && !part.synthetic && !part.ignored)
-            ),
-          }))
+        const settled = records.slice(-40).flatMap((message): SessionMessageInfo[] => {
+          if (message.type === "user" || message.type === "synthetic" || message.type === "idle")
+            return [message]
+          if (message.type === "compaction" && message.status === "completed")
+            return [{ ...message, summary: "" }]
+          if (message.type !== "assistant" || !message.time.completed) return []
+          return [{ ...message, content: message.content.filter((item) => item.type === "text") }]
+        })
         const bytes = new TextEncoder().encode(JSON.stringify(settled)).byteLength
         if (bytes > 250_000 || version !== generation) return
         const tx = db.transaction(["previews", "lifecycle"], "readwrite")
@@ -110,9 +99,9 @@ export const chatCache = {
 
 async function open() {
   if (!database) {
-    database = openDB<ChatCache>("agentz-chat-previews", 2, {
+    database = openDB<ChatCache>("agentz-chat-previews", 3, {
       upgrade(db, oldVersion) {
-        // Previews are disposable; older entries have no session index.
+        // Previews are disposable. Older entries have older shapes.
         if (oldVersion > 0) db.deleteObjectStore("previews")
         const store = db.createObjectStore("previews", { keyPath: "key" })
         store.createIndex("savedAt", "savedAt")

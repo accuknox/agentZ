@@ -175,10 +175,7 @@ func (s *Service) listDashboards(w http.ResponseWriter, r *http.Request, agentNa
 			WidgetCount: row.WidgetCount,
 		}
 	}
-	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListDashboardsResponse{
-		Dashboards:    items,
-		NextPageToken: next,
-	})
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListDashboardsResponse{Dashboards: items, NextPageToken: next})
 }
 
 // CreateDashboard validates and stores an immutable dashboard definition.
@@ -232,14 +229,11 @@ func (s *Service) CreateDashboard(w http.ResponseWriter, r *http.Request, agentN
 		apiutil.WriteError(w, r, apiutil.NewError(
 			http.StatusTooManyRequests,
 			"dashboard_quota_exceeded",
-			"agent dashboard limit reached; delete a dashboard before retrying",
+			"agent dashboard limit reached. Delete a dashboard before retrying",
 			errBadRequest,
 			gatewayapi.FieldError{
-				Field: "name",
-				Message: fmt.Sprintf(
-					"agent may own at most %d dashboards",
-					quota.DashboardsPerAgent,
-				),
+				Field:   "name",
+				Message: fmt.Sprintf("agent may own at most %d dashboards", quota.DashboardsPerAgent),
 			},
 		))
 		return
@@ -396,11 +390,8 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 			"dashboard data is invalid",
 			errBadRequest,
 			gatewayapi.FieldError{
-				Field: "records",
-				Message: fmt.Sprintf(
-					"must contain between 1 and %d records",
-					quota.Publish.RecordsPerRequest,
-				),
+				Field:   "records",
+				Message: fmt.Sprintf("must contain between 1 and %d records", quota.Publish.RecordsPerRequest),
 			},
 		))
 		return
@@ -437,7 +428,7 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 		apiutil.WriteError(w, r, apiutil.NewError(
 			http.StatusConflict,
 			"stale_dashboard_revision",
-			"widget definition changed; get the dashboard and retry with its current data_revision",
+			"widget definition changed. Get the dashboard and retry with its current data_revision",
 			errBadRequest,
 			gatewayapi.FieldError{
 				Field:   "data_revision",
@@ -544,7 +535,7 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 	if err != nil {
 		writeDashboardQuotaError(w, r, &dashboardQuotaLimitError{
 			field:      "spec.dashboardQuota.publish.requestsPerMinutePerAgent",
-			message:    "publish rate limit reached; retry after the current minute",
+			message:    "publish rate limit reached. Retry after the current minute",
 			attempted:  1,
 			limit:      int64(quota.Publish.RequestsPerMinutePerAgent),
 			retryAfter: time.Until(minute.Add(time.Minute)),
@@ -575,7 +566,7 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 	if err != nil {
 		writeDashboardQuotaError(w, r, &dashboardQuotaLimitError{
 			field:      "spec.dashboardQuota.publish.acceptedBytesPerDay",
-			message:    "daily accepted-byte quota reached; retry on the next UTC day",
+			message:    "daily accepted-byte quota reached. Retry on the next UTC day",
 			attempted:  acceptedBytes,
 			limit:      quota.Publish.AcceptedBytesPerDay.Value(),
 			retryAfter: time.Until(day.Add(24 * time.Hour)),
@@ -601,7 +592,7 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 	if err != nil {
 		writeDashboardQuotaError(w, r, &dashboardQuotaLimitError{
 			field:      "spec.dashboardQuota.publish.temporalRecordsPerDay",
-			message:    "daily temporal-record quota reached; retry on the next UTC day",
+			message:    "daily temporal-record quota reached. Retry on the next UTC day",
 			attempted:  temporalRecords,
 			limit:      quota.Publish.TemporalRecordsPerDay,
 			retryAfter: time.Until(day.Add(24 * time.Hour)),
@@ -624,7 +615,7 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 		if err != nil {
 			writeDashboardQuotaError(w, r, &dashboardQuotaLimitError{
 				field:     "spec.dashboardQuota.publish.retainedTemporalRecords",
-				message:   "retained temporal-record quota reached; wait for retention cleanup or delete a dashboard",
+				message:   "retained temporal-record quota reached. Wait for retention cleanup or delete a dashboard",
 				attempted: int64(len(req.Records)),
 				limit:     quota.Publish.RetainedTemporalRecords,
 				cause:     err,
@@ -667,7 +658,7 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 		if err != nil {
 			writeDashboardQuotaError(w, r, &dashboardQuotaLimitError{
 				field:     "spec.dashboardQuota.publish.latestBytesPerAgent",
-				message:   "latest dashboard data exceeds the Agent byte quota; publish fewer or smaller records",
+				message:   "latest dashboard data exceeds the Agent byte quota. Publish fewer or smaller records",
 				attempted: acceptedBytes,
 				limit:     quota.Publish.LatestBytesPerAgent.Value(),
 				cause:     err,
@@ -728,12 +719,8 @@ func writeDashboardQuotaError(w http.ResponseWriter, r *http.Request, limit *das
 		limit.message,
 		limit,
 		gatewayapi.FieldError{
-			Field: limit.field,
-			Message: fmt.Sprintf(
-				"this request adds %d; the configured maximum is %d",
-				limit.attempted,
-				limit.limit,
-			),
+			Field:   limit.field,
+			Message: fmt.Sprintf("this request adds %d. The configured maximum is %d", limit.attempted, limit.limit),
 		},
 	))
 }
@@ -752,21 +739,11 @@ func mapDashboardStoreError(action string, err error) *apiutil.APIError {
 		return apiutil.NewError(http.StatusNotFound, "not_found", "dashboard resource not found", err)
 	}
 	if errors.Is(err, context.DeadlineExceeded) {
-		return apiutil.NewError(
-			http.StatusGatewayTimeout,
-			"dashboard_query_timeout",
-			"dashboard query timed out",
-			err,
-		)
+		return apiutil.NewError(http.StatusGatewayTimeout, "dashboard_query_timeout", "dashboard query timed out", err)
 	}
 	var pgErr *pgconn.PgError
 	if errors.As(err, &pgErr) && pgErr.Code == "57014" {
-		return apiutil.NewError(
-			http.StatusGatewayTimeout,
-			"dashboard_query_timeout",
-			"dashboard query timed out",
-			err,
-		)
+		return apiutil.NewError(http.StatusGatewayTimeout, "dashboard_query_timeout", "dashboard query timed out", err)
 	}
 	return mapGatewayStoreError(action, err)
 }
@@ -809,17 +786,11 @@ func (s *Service) runDashboardRetention(ctx context.Context) {
 				slog.Int64("bytes", deletedBytes),
 			)
 		}
-		err := s.dashboards.DashboardDeleteExpiredAccounting(
-			ctx,
-			now.Add(-dashboardRetention),
-		)
+		err := s.dashboards.DashboardDeleteExpiredAccounting(ctx, now.Add(-dashboardRetention))
 		if err != nil && ctx.Err() == nil {
 			slog.ErrorContext(ctx, "delete expired dashboard idempotency records", slog.Any("err", err))
 		}
-		err = s.dashboards.DashboardDeleteExpiredWindows(
-			ctx,
-			now.Add(-48*time.Hour),
-		)
+		err = s.dashboards.DashboardDeleteExpiredWindows(ctx, now.Add(-48*time.Hour))
 		if err != nil && ctx.Err() == nil {
 			slog.ErrorContext(ctx, "delete expired dashboard quota windows", slog.Any("err", err))
 		}
@@ -866,11 +837,8 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 			"max_points is outside the configured limit",
 			errBadRequest,
 			gatewayapi.FieldError{
-				Field: "max_points",
-				Message: fmt.Sprintf(
-					"must be between 1 and %d",
-					quota.Query.PointsPerSeries,
-				),
+				Field:   "max_points",
+				Message: fmt.Sprintf("must be between 1 and %d", quota.Query.PointsPerSeries),
 			},
 		))
 		return
@@ -942,10 +910,7 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 	}
 	defer tx.Rollback(context.WithoutCancel(ctx))
 	queries := dashboarddb.New(tx)
-	_, err = queries.DashboardSetStatementTimeout(
-		ctx,
-		fmt.Sprintf("%dms", quota.Query.Timeout.Milliseconds()),
-	)
+	_, err = queries.DashboardSetStatementTimeout(ctx, fmt.Sprintf("%dms", quota.Query.Timeout.Milliseconds()))
 	if err != nil {
 		apiutil.WriteError(w, r, mapDashboardStoreError("set dashboard query timeout", err))
 		return
@@ -1086,10 +1051,7 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 					result.Categories = []gatewayapi.DashboardCategory{}
 					break
 				}
-				result.Categories[i] = gatewayapi.DashboardCategory{
-					Label:  *record.Category,
-					Values: *record.Values,
-				}
+				result.Categories[i] = gatewayapi.DashboardCategory{Label: *record.Category, Values: *record.Values}
 			}
 			if len(result.Categories) == 0 && result.Error == nil {
 				result.Status = gatewayapi.Empty
@@ -1124,15 +1086,15 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 				if !ok {
 					source = int32(len(result.SankeyNodes))
 					indices[*record.Source] = source
-					result.SankeyNodes = append(result.SankeyNodes,
-						gatewayapi.DashboardSankeyNode{Name: *record.Source})
+					node := gatewayapi.DashboardSankeyNode{Name: *record.Source}
+					result.SankeyNodes = append(result.SankeyNodes, node)
 				}
 				target, ok := indices[*record.Target]
 				if !ok {
 					target = int32(len(result.SankeyNodes))
 					indices[*record.Target] = target
-					result.SankeyNodes = append(result.SankeyNodes,
-						gatewayapi.DashboardSankeyNode{Name: *record.Target})
+					node := gatewayapi.DashboardSankeyNode{Name: *record.Target}
+					result.SankeyNodes = append(result.SankeyNodes, node)
 				}
 				result.SankeyLinks = append(result.SankeyLinks, gatewayapi.DashboardSankeyLink{
 					Source: source,
@@ -1228,12 +1190,12 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 		apiutil.WriteError(w, r, apiutil.NewError(
 			http.StatusTooManyRequests,
 			"dashboard_response_limit_exceeded",
-			"query response exceeds the byte limit; request fewer widgets or points",
+			"query response exceeds the byte limit. Request fewer widgets or points",
 			errBadRequest,
 			gatewayapi.FieldError{
 				Field: "spec.dashboardQuota.query.responseBytes",
 				Message: fmt.Sprintf(
-					"response is %d bytes; the configured maximum is %d",
+					"response is %d bytes. The configured maximum is %d",
 					len(raw),
 					quota.Query.ResponseBytes.Value(),
 				),
@@ -1245,12 +1207,12 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 		apiutil.WriteError(w, r, apiutil.NewError(
 			http.StatusTooManyRequests,
 			"dashboard_query_limit_exceeded",
-			"query returned too many cells; request fewer widgets or points",
+			"query returned too many cells. Request fewer widgets or points",
 			errBadRequest,
 			gatewayapi.FieldError{
 				Field: "max_points",
 				Message: fmt.Sprintf(
-					"returned %d cells; the configured maximum is %d",
+					"returned %d cells. The configured maximum is %d",
 					returnedCells,
 					quota.Query.CellsPerRequest,
 				),
@@ -1379,11 +1341,8 @@ func (s *Service) ListDashboardTableRows(w http.ResponseWriter, r *http.Request,
 					"sort column is not available",
 					errBadRequest,
 					gatewayapi.FieldError{
-						Field: fmt.Sprintf("sort[%d]", i),
-						Message: fmt.Sprintf(
-							"column %q does not exist or is not sortable",
-							name,
-						),
+						Field:   fmt.Sprintf("sort[%d]", i),
+						Message: fmt.Sprintf("column %q does not exist or is not sortable", name),
 					},
 				))
 				return
@@ -1484,12 +1443,12 @@ func (s *Service) ListDashboardTableRows(w http.ResponseWriter, r *http.Request,
 		apiutil.WriteError(w, r, apiutil.NewError(
 			http.StatusTooManyRequests,
 			"dashboard_response_limit_exceeded",
-			"table response exceeds the byte limit; narrow the selected time range",
+			"table response exceeds the byte limit. Narrow the selected time range",
 			errBadRequest,
 			gatewayapi.FieldError{
 				Field: "spec.dashboardQuota.query.responseBytes",
 				Message: fmt.Sprintf(
-					"response is %d bytes; the configured maximum is %d",
+					"response is %d bytes. The configured maximum is %d",
 					len(raw),
 					quota.Query.ResponseBytes.Value(),
 				),
@@ -1502,12 +1461,12 @@ func (s *Service) ListDashboardTableRows(w http.ResponseWriter, r *http.Request,
 		apiutil.WriteError(w, r, apiutil.NewError(
 			http.StatusTooManyRequests,
 			"dashboard_query_limit_exceeded",
-			"table page returned too many cells; narrow the selected time range",
+			"table page returned too many cells. Narrow the selected time range",
 			errBadRequest,
 			gatewayapi.FieldError{
 				Field: "page_token",
 				Message: fmt.Sprintf(
-					"returned %d cells; the configured maximum is %d",
+					"returned %d cells. The configured maximum is %d",
 					returnedCells,
 					quota.Query.CellsPerRequest,
 				),
@@ -1550,7 +1509,7 @@ func (s *Service) reserveDashboardQuery(ctx context.Context, auth requestAuth, q
 	if err != nil {
 		return uuid.Nil, &dashboardQuotaLimitError{
 			field:      "spec.dashboardQuota.query.requestsPerMinutePerUser",
-			message:    "dashboard query rate limit reached; retry after the current minute",
+			message:    "dashboard query rate limit reached. Retry after the current minute",
 			attempted:  1,
 			limit:      int64(quota.Query.RequestsPerMinutePerUser),
 			retryAfter: time.Until(now.Truncate(time.Minute).Add(time.Minute)),
@@ -1567,7 +1526,7 @@ func (s *Service) reserveDashboardQuery(ctx context.Context, auth requestAuth, q
 	if err != nil {
 		return uuid.Nil, &dashboardQuotaLimitError{
 			field:     "spec.dashboardQuota.query.concurrentRequests",
-			message:   "dashboard query concurrency limit reached; retry when another query finishes",
+			message:   "dashboard query concurrency limit reached. Retry when another query finishes",
 			attempted: 1,
 			limit:     int64(quota.Query.ConcurrentRequests),
 			cause:     err,
@@ -1603,7 +1562,7 @@ func (s *Service) reserveDashboardCells(ctx context.Context, auth requestAuth, q
 	}
 	return &dashboardQuotaLimitError{
 		field:      "spec.dashboardQuota.query.returnedCellsPerHour",
-		message:    "hourly returned-cell quota reached; retry after the current hour",
+		message:    "hourly returned-cell quota reached. Retry after the current hour",
 		attempted:  cells,
 		limit:      quota.Query.ReturnedCellsPerHour,
 		retryAfter: time.Until(now.Truncate(time.Hour).Add(time.Hour)),
@@ -1951,11 +1910,7 @@ func validateDashboardRecord(widget gatewayapi.DashboardWidgetDefinition, record
 		if widget.Mode == gatewayapi.Temporal {
 			expected = "recorded_at and values only"
 		}
-		return fmt.Errorf(
-			"expected %s, with one value for each of %d series",
-			expected,
-			len(widget.Series),
-		)
+		return fmt.Errorf("expected %s, with one value for each of %d series", expected, len(widget.Series))
 	case gatewayapi.Pie, gatewayapi.Bar, gatewayapi.HorizontalGroupedBar,
 		gatewayapi.Funnel, gatewayapi.HorizontalFunnel:
 		valuesMatch := record.Values != nil &&
@@ -1971,11 +1926,7 @@ func validateDashboardRecord(widget gatewayapi.DashboardWidgetDefinition, record
 			if widget.Mode == gatewayapi.Temporal {
 				expected = "recorded_at, category, and values only"
 			}
-			return fmt.Errorf(
-				"expected %s, with one value for each of %d series",
-				expected,
-				len(widget.Series),
-			)
+			return fmt.Errorf("expected %s, with one value for each of %d series", expected, len(widget.Series))
 		}
 		categoryLength := utf8.RuneCountInString(*record.Category)
 		if categoryLength < 1 || categoryLength > 120 {
@@ -2053,25 +2004,14 @@ func validateDashboardRecord(widget gatewayapi.DashboardWidgetDefinition, record
 			if widget.Mode == gatewayapi.Temporal {
 				expected = "recorded_at and cells only"
 			}
-			return fmt.Errorf(
-				"expected %s, with one cell for each of %d columns",
-				expected,
-				len(widget.Columns),
-			)
+			return fmt.Errorf("expected %s, with one cell for each of %d columns", expected, len(widget.Columns))
 		}
 		for i, cell := range *record.Cells {
 			if !dashboardCellMatches(widget.Columns[i].Type, cell) {
-				return fmt.Errorf(
-					"cell %d does not match column type %q",
-					i,
-					widget.Columns[i].Type,
-				)
+				return fmt.Errorf("cell %d does not match column type %q", i, widget.Columns[i].Type)
 			}
 			if cell.Text != nil && utf8.RuneCountInString(*cell.Text) > 1024 {
-				return fmt.Errorf(
-					"cell %d text contains more than 1024 characters",
-					i,
-				)
+				return fmt.Errorf("cell %d text contains more than 1024 characters", i)
 			}
 		}
 		return nil

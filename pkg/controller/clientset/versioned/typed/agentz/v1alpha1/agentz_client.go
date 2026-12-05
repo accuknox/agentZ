@@ -28,6 +28,8 @@ import (
 type AgentzV1alpha1Interface interface {
 	RESTClient() rest.Interface
 	AgentsGetter
+	GuardrailConnectionsGetter
+	GuardrailPoliciesGetter
 	InferencePoolsGetter
 	InferenceProvidersGetter
 	MCPConnectionsGetter
@@ -46,6 +48,14 @@ type AgentzV1alpha1Client struct {
 
 func (c *AgentzV1alpha1Client) Agents(namespace string) AgentInterface {
 	return newAgents(c, namespace)
+}
+
+func (c *AgentzV1alpha1Client) GuardrailConnections(namespace string) GuardrailConnectionInterface {
+	return newGuardrailConnections(c, namespace)
+}
+
+func (c *AgentzV1alpha1Client) GuardrailPolicies(namespace string) GuardrailPolicyInterface {
+	return newGuardrailPolicies(c, namespace)
 }
 
 func (c *AgentzV1alpha1Client) InferencePools(namespace string) InferencePoolInterface {

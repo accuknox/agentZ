@@ -159,7 +159,7 @@ export function Browser({
     const previous = new Set(downloadShelf.source?.map((file) => file.id))
     const available = new Set(query.data?.downloads?.map((file) => file.id))
     // Status includes old artifacts. Only new arrivals belong in this
-    // temporary shelf; reopening the panel starts with no download history.
+    // temporary shelf. Reopening the panel starts with no download history.
     const added = downloadShelf.source
       ? (query.data?.downloads?.filter((file) => !previous.has(file.id)) ?? [])
       : []
@@ -423,7 +423,7 @@ export function Browser({
           pageCanvas?.removeAttribute("data-page-pointer")
           setConnected(false)
           setControl(false)
-          setStreamError("Connection lost. Reconnecting…")
+          setStreamError("Connection lost. Reconnecting...")
           scheduleRetry()
         }
         ws.onerror = () => connection.close()
@@ -1081,7 +1081,7 @@ export function Browser({
                 <div className="flex items-center gap-2 rounded-md border bg-background px-2 py-1 text-xs text-muted-foreground">
                   <Spinner className="size-3 shrink-0" />
                   <span>
-                    {streamError ?? (connected ? "Waiting for the page…" : "Connecting…")}
+                    {streamError ?? (connected ? "Waiting for the page..." : "Connecting...")}
                   </span>
                   {streamError ? (
                     <Button

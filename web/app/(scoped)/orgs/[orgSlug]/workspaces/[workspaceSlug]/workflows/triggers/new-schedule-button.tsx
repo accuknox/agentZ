@@ -5,8 +5,11 @@ import { Plus } from "lucide-react"
 import type { WorkflowSummary } from "@/lib/gateway/client"
 import { Button } from "@/components/ui/button"
 import { DisabledReason } from "@/components/ui/tooltip"
-import type { CreateWorkflowScheduleFormState, WorkflowInputContractResult } from "@/data/types"
-import { ScheduleSheet } from "./schedule-sheet"
+import type {
+  createWorkflowScheduleFormAction,
+  getWorkflowInputContractAction as getWorkflowInputContractServerAction,
+} from "@/data/workflow-schedule.actions"
+import { ScheduleSheet, type ScopedAction } from "./schedule-sheet"
 
 export function NewScheduleButton({
   agentName,
@@ -16,15 +19,8 @@ export function NewScheduleButton({
 }: {
   agentName: string
   workflows: WorkflowSummary[]
-  createWorkflowScheduleAction: (
-    agentName: string,
-    state: CreateWorkflowScheduleFormState,
-    formData: FormData
-  ) => Promise<CreateWorkflowScheduleFormState>
-  getWorkflowInputContractAction: (
-    agentName: string,
-    workflowName: string
-  ) => Promise<WorkflowInputContractResult>
+  createWorkflowScheduleAction: ScopedAction<typeof createWorkflowScheduleFormAction>
+  getWorkflowInputContractAction: ScopedAction<typeof getWorkflowInputContractServerAction>
 }) {
   const [open, setOpen] = React.useState(false)
   const disabled = workflows.length === 0
@@ -46,9 +42,8 @@ export function NewScheduleButton({
       )}
       <ScheduleSheet
         agentName={agentName}
-        mode="create"
         workflows={workflows}
-        createWorkflowScheduleAction={createWorkflowScheduleAction}
+        saveWorkflowScheduleAction={createWorkflowScheduleAction}
         getWorkflowInputContractAction={getWorkflowInputContractAction}
         open={open}
         onOpenChangeAction={setOpen}

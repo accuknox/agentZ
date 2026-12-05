@@ -32,9 +32,9 @@ export function NewItemsPill({
     <AnimatePresence>
       {visible ? (
         <motion.div
-          initial={reduced ? false : { opacity: 0, y: 6, scale: 0.96 }}
+          initial={{ opacity: 0, y: 6, scale: 0.96 }}
           animate={{ opacity: 1, y: 0, scale: 1 }}
-          exit={{ opacity: 0, y: reduced ? 0 : 6 }}
+          exit={{ opacity: 0, y: 6 }}
           transition={
             reduced ? { duration: 0 } : { type: "spring", stiffness: 540, damping: 34, mass: 0.5 }
           }

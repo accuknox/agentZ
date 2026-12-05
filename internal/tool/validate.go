@@ -45,15 +45,16 @@ func Validate(tools []agentzv1alpha1.AgentTool, p *field.Path) field.ErrorList {
 	// platform behavior or impersonate gateway MCP tools, including future ones.
 	reserved := slices.Concat([]string{
 		"report_progress",
-		"bash", "shell", "read", "write", "edit", "glob", "grep", "task",
-		"webfetch", "websearch", "todowrite", "question", "lsp", "apply_patch",
-		"plan_enter", "plan_exit", "invalid", "execute", "skill", "list_skills",
-		"analyze_file", "memory", "journal", "create_workflow", "get_workflow",
+		"shell", "read", "write", "edit", "patch", "glob", "grep", "subagent",
+		"webfetch", "websearch", "todowrite", "question", "cd", "execute", "skill",
+		"generate_image", "generate_video", "list_mcp_events", "analyze_file",
+		"memory", "journal", "create_workflow", "get_workflow",
 		"list_workflows", "delete_workflows", "create_workflow_schedule",
 		"update_workflow_schedule", "delete_workflow_schedule",
-		"list_workflow_schedules", "set_workflowrun_status", "create_dashboard",
+		"list_workflow_schedules", "set_workflowrun_status", "submit_steps", "get_steps", "wait_for_steps",
+		"cancel_steps", "artifact_get", "artifact_put", "create_dashboard",
 		"get_dashboard", "list_dashboards", "delete_dashboard", "publish_dashboard_data",
-		"list_mcp_resources", "list_mcp_resource_templates", "read_mcp_resource",
+		"list_mcp_resources", "read_mcp_resource",
 	}, BrowserNames())
 	types := []agentzv1alpha1.ToolInputType{
 		agentzv1alpha1.ToolInputString,
@@ -76,7 +77,8 @@ func Validate(tools []agentzv1alpha1.AgentTool, p *field.Path) field.ErrorList {
 			errs = append(errs, field.Forbidden(at.Child("name"), "reserved runtime tool name"))
 		}
 		if strings.TrimSpace(t.Description) == "" || utf8.RuneCountInString(t.Description) > 4096 {
-			errs = append(errs, field.Invalid(at.Child("description"), "", "provide a description of at most 4096 characters"))
+			errs = append(errs, field.Invalid(at.Child("description"), "",
+				"provide a description of at most 4096 characters"))
 		}
 		ext := ""
 		switch t.Language {
@@ -87,14 +89,11 @@ func Validate(tools []agentzv1alpha1.AgentTool, p *field.Path) field.ErrorList {
 		case agentzv1alpha1.ToolLanguageNode:
 			ext = ".js"
 		default:
-			errs = append(errs, field.NotSupported(
-				at.Child("language"), t.Language,
-				[]agentzv1alpha1.ToolLanguage{
-					agentzv1alpha1.ToolLanguageBash,
-					agentzv1alpha1.ToolLanguagePython,
-					agentzv1alpha1.ToolLanguageNode,
-				},
-			))
+			errs = append(errs, field.NotSupported(at.Child("language"), t.Language, []agentzv1alpha1.ToolLanguage{
+				agentzv1alpha1.ToolLanguageBash,
+				agentzv1alpha1.ToolLanguagePython,
+				agentzv1alpha1.ToolLanguageNode,
+			}))
 		}
 		badFile := t.Filename == "" || len(t.Filename) > 255 ||
 			path.Base(t.Filename) != t.Filename || strings.ContainsAny(t.Filename, "\\\x00\r\n") ||
@@ -118,7 +117,8 @@ func Validate(tools []agentzv1alpha1.AgentTool, p *field.Path) field.ErrorList {
 			errs = append(errs, field.Forbidden(at.Child("script"), "script must not exceed 64 KiB"))
 		}
 		if t.Inputs == nil {
-			errs = append(errs, field.Required(at.Child("inputs"), "provide an array; use an empty array for tools without inputs"))
+			errs = append(errs, field.Required(at.Child("inputs"),
+				"provide an array, or an empty array for tools without inputs"))
 		}
 		if len(t.Inputs) > 32 {
 			errs = append(errs, field.TooMany(at.Child("inputs"), len(t.Inputs), 32))

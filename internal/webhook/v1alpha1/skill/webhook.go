@@ -47,7 +47,7 @@ func (v *Validator) ValidateDelete(ctx context.Context, skill *agentzv1alpha1.Sk
 	return nil, apierrors.NewConflict(
 		agentzv1alpha1.Resource("skills"),
 		skill.Name,
-		fmt.Errorf("skill is in use by %s; remove these references before deleting", strings.Join(refs, ", ")),
+		fmt.Errorf("skill is in use by %s, so remove these references before deleting", strings.Join(refs, ", ")),
 	)
 }
 

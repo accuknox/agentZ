@@ -457,7 +457,8 @@ func TestDelegatedAccessRequiresLiveGrantAndAccessToken(t *testing.T) {
 			}
 			if test.want != http.StatusOK {
 				var body inferenceError
-				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.Error.Message == "" {
+				err := json.Unmarshal(response.Body.Bytes(), &body)
+				if err != nil || body.Error.Message == "" {
 					t.Fatalf("missing OpenAI error: %s", response.Body.String())
 				}
 			}
@@ -537,12 +538,22 @@ func TestDelegationRechecksResourceIdentityAndPermissions(t *testing.T) {
 	}
 	readinessChecks := []bool{false, true}
 	for _, includeUnavailable := range readinessChecks {
-		stale, err := service.delegationCatalog(ctx, testUserID, testOrganizationID, testWorkspaceID, includeUnavailable)
+		stale, err := service.delegationCatalog(
+			ctx,
+			testUserID,
+			testOrganizationID,
+			testWorkspaceID,
+			includeUnavailable,
+		)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if (len(stale.Mcp) == 1) != includeUnavailable {
-			t.Fatalf("stale catalog included for new consent: includeUnavailable=%v, targets=%d", includeUnavailable, len(stale.Mcp))
+			t.Fatalf(
+				"stale catalog included for new consent: includeUnavailable=%v, targets=%d",
+				includeUnavailable,
+				len(stale.Mcp),
+			)
 		}
 	}
 	connection.Status.Conditions[0].ObservedGeneration = connection.Generation
@@ -645,18 +656,21 @@ func TestDelegationReadinessRequiresCurrentAcceptedProjection(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if err := service.delegationReady(ctx, grant, "private", "delegations", route.Name); err == nil {
+	err := service.delegationReady(ctx, grant, "private", "delegations", route.Name)
+	if err == nil {
 		t.Fatal("stale backend status was accepted")
 	}
 	backend.Status.Conditions[0].ObservedGeneration = 2
 	if err := service.k8sClient.Update(ctx, backend); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.delegationReady(ctx, grant, "private", "delegations", route.Name); err != nil {
+	err = service.delegationReady(ctx, grant, "private", "delegations", route.Name)
+	if err != nil {
 		t.Fatal(err)
 	}
 	grant.Selection = []byte(`{"models":[{}],"mcp":[]}`)
-	if err := service.delegationReady(ctx, grant, "private", "delegations", route.Name); err == nil {
+	err = service.delegationReady(ctx, grant, "private", "delegations", route.Name)
+	if err == nil {
 		t.Fatal("different selection was accepted")
 	}
 }
@@ -889,10 +903,14 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil {
 		t.Fatal(err)
 	}
-	if failure.Error.Code != "request_rejected" || !strings.Contains(failure.Error.Message, "Review your input") {
+	actionable := failure.Error.Code == "request_rejected" &&
+		strings.Contains(failure.Error.Message, "Review your input")
+	if !actionable {
 		t.Fatalf("missing actionable rejection feedback: %+v", failure.Error)
 	}
-	if strings.Contains(response.Body.String(), "private-credential") || response.Header().Get("X-Agentz-Guardrail-Outcome") != "" {
+	leaked := strings.Contains(response.Body.String(), "private-credential") ||
+		response.Header().Get("X-Agentz-Guardrail-Outcome") != ""
+	if leaked {
 		t.Fatal("provider metadata became trusted rejection feedback")
 	}
 
@@ -929,7 +947,10 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &preserved); err != nil {
 		t.Fatal(err)
 	}
-	if response.Code != http.StatusUnprocessableEntity || preserved.Error.Code != gatewayapi.ContentPolicyViolation || preserved.Error.Guardrail.CheckId != "check" {
+	kept := response.Code == http.StatusUnprocessableEntity &&
+		preserved.Error.Code == gatewayapi.ContentPolicyViolation &&
+		preserved.Error.Guardrail.CheckId == "check"
+	if !kept {
 		t.Fatalf("gateway-owned policy context was lost: HTTP %d: %s", response.Code, response.Body.String())
 	}
 	if response.Header().Get("X-Agentgateway-Guardrail-Error") != "" {
@@ -961,17 +982,27 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			selection.Models[0].Id,
 		)
 		queries.externalAgent = &gatewaydb.ExternalAgent{
-			ClientID: "client-1", UserID: testUserID, OrganizationID: testOrganizationID, WorkspaceID: testWorkspaceID,
+			ClientID:       "client-1",
+			UserID:         testUserID,
+			OrganizationID: testOrganizationID,
+			WorkspaceID:    testWorkspaceID,
 		}
 		queries.externalAgent.Kind = gatewaydb.ExternalAgentKindCodex
 		if _, err := service.resolveDelegation(t.Context(), queries.grant, selection); err == nil {
 			t.Fatal("a Codex agent used a Claude subscription")
 		}
-		kinds := []gatewaydb.ExternalAgentKind{gatewaydb.ExternalAgentKindClaude, gatewaydb.ExternalAgentKindClaudeDesktop}
+		kinds := []gatewaydb.ExternalAgentKind{
+			gatewaydb.ExternalAgentKindClaude,
+			gatewaydb.ExternalAgentKindClaudeDesktop,
+		}
 		for _, kind := range kinds {
 			queries.externalAgent.Kind = kind
 			upstream.request = nil
-			upstream.response = &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"type":"message"}`))}
+			upstream.response = &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader(`{"type":"message"}`)),
+			}
 			request := httptest.NewRequest(http.MethodPost, "/api/inference/v1/messages", strings.NewReader(body))
 			request.Header.Set("Authorization", "Bearer "+signed)
 			request.Header.Set("Anthropic-Beta", "claude-code-20250219,thinking-display-updates-2026-08-18")
@@ -980,9 +1011,16 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			service.handleDelegatedRequest(response, request)
 
 			if response.Code != http.StatusOK || upstream.request == nil {
-				t.Fatalf("%s could not use a Claude subscription: HTTP %d: %s", kind, response.Code, response.Body.String())
+				t.Fatalf(
+					"%s could not use a Claude subscription: HTTP %d: %s",
+					kind,
+					response.Code,
+					response.Body.String(),
+				)
 			}
-			if upstream.request.URL.RawQuery != "beta=true" || !strings.Contains(upstream.request.Header.Get("Anthropic-Beta"), "oauth-2025-04-20") {
+			oauth := upstream.request.URL.RawQuery == "beta=true" &&
+				strings.Contains(upstream.request.Header.Get("Anthropic-Beta"), "oauth-2025-04-20")
+			if !oauth {
 				t.Fatal("Claude subscription request omitted its OAuth beta or query")
 			}
 			if upstream.request.Header.Get("X-Claude-Code-Agent-Id") != "native-agent" {
@@ -1018,7 +1056,11 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			response := httptest.NewRecorder()
 			service.handleDelegatedRequest(response, request)
 			if response.Code != http.StatusOK || response.Body.String() != `{"input_tokens":12}` {
-				t.Fatalf("native token count did not reach the private gateway: HTTP %d: %s", response.Code, response.Body)
+				t.Fatalf(
+					"native token count did not reach the private gateway: HTTP %d: %s",
+					response.Code,
+					response.Body,
+				)
 			}
 			forwarded, err := io.ReadAll(upstream.request.Body)
 			if err != nil {
@@ -1031,7 +1073,9 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			if len(payload) != 3 || !bytes.Contains(payload["tools"], []byte(`"defer_loading":true`)) {
 				t.Fatalf("token count lost inline tools or kept unsupported fields: %s", forwarded)
 			}
-			if upstream.request.ContentLength != int64(len(forwarded)) || upstream.request.Header.Get("Content-Encoding") != "" {
+			decoded := upstream.request.ContentLength == int64(len(forwarded)) &&
+				upstream.request.Header.Get("Content-Encoding") == ""
+			if !decoded {
 				t.Fatal("the decoded body did not match the forwarded encoding and length")
 			}
 			const betas = "claude-code-20250219,oauth-2025-04-20,token-counting-2024-11-01"
@@ -1075,10 +1119,13 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil {
 				t.Fatal(err)
 			}
-			if response.Code != http.StatusTooManyRequests || failure.Type != "error" || failure.Error.Type != "rate_limit_error" {
+			rateLimited := response.Code == http.StatusTooManyRequests && failure.Type == "error" &&
+				failure.Error.Type == "rate_limit_error"
+			if !rateLimited {
 				t.Fatalf("unexpected Claude rate limit response: HTTP %d: %s", response.Code, response.Body)
 			}
-			leakedDiagnostics := response.Header().Get("X-Diagnostic") != "" || strings.Contains(response.Body.String(), "private-credential")
+			leakedDiagnostics := response.Header().Get("X-Diagnostic") != "" ||
+				strings.Contains(response.Body.String(), "private-credential")
 			if response.Header().Get("Retry-After") != "8" || leakedDiagnostics {
 				t.Fatal("rate limit response lost its retry delay or exposed provider diagnostics")
 			}
@@ -1110,10 +1157,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 	})
 
 	route := &gwv1.HTTPRoute{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "d-grant-1-model-0",
-			Namespace: "private",
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: "d-grant-1-model-0", Namespace: "private"},
 	}
 	if err := service.k8sClient.Delete(t.Context(), route); err != nil {
 		t.Fatal(err)
@@ -1441,7 +1485,11 @@ func TestDelegatedMCPTransportBoundary(t *testing.T) {
 		}
 	}
 	t.Run("session lookup failure is retryable", func(t *testing.T) {
-		request := httptest.NewRequest(http.MethodPost, "/api/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
+		request := httptest.NewRequest(
+			http.MethodPost,
+			"/api/mcp",
+			strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`),
+		)
 		request.Header.Set("Authorization", "Bearer "+signed)
 		request.Header.Set("Mcp-Session-Id", "session")
 		response := httptest.NewRecorder()
@@ -1613,7 +1661,13 @@ func TestDelegatedMCPTransportBoundary(t *testing.T) {
 			if upstream.request.URL.RawQuery != "" {
 				t.Fatal("app query parameters reached the native gateway")
 			}
-			headers := []string{"Authorization", "X-AgentZ-Authorization", "Cookie", "X-Api-Key", "X-AgentZ-User-ID"}
+			headers := []string{
+				"Authorization",
+				"X-AgentZ-Authorization",
+				"Cookie",
+				"X-Api-Key",
+				"X-AgentZ-User-ID",
+			}
 			for _, header := range headers {
 				if upstream.request.Header.Get(header) != "" {
 					t.Fatalf("app %s reached the native gateway", header)

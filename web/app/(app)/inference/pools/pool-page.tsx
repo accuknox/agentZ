@@ -1,7 +1,8 @@
+import { Plus } from "lucide-react"
 import { Suspense, type ReactNode } from "react"
 import { AdministrationPageHeader } from "@/components/administration"
 import { RequestError } from "@/components/request-error"
-import { Skeleton } from "@/components/ui/skeleton"
+import { Button } from "@/components/ui/button"
 import { listInferencePoolsPageCachedQuery } from "@/data/inference-pool.queries"
 import { listInferenceProvidersCachedQuery } from "@/data/inference-provider.queries"
 import { NewInferencePoolButton } from "./pool-sheet"
@@ -19,11 +20,27 @@ export default function InferencePoolsPage({
   scope: InferencePoolActionScope
 }) {
   return (
-    <main className="flex min-w-0 flex-1 flex-col gap-6 p-0">
-      <Suspense fallback={<PoolPageSkeleton />}>
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
+      <Suspense
+        fallback={
+          <>
+            <PageHeader
+              action={
+                capabilities.create ? (
+                  <Button disabled>
+                    <Plus />
+                    New pool
+                  </Button>
+                ) : undefined
+              }
+            />
+            <InferencePoolTable canCreate={capabilities.create} scope={scope} />
+          </>
+        }
+      >
         <Pools capabilities={capabilities} pageToken={pageToken} scope={scope} />
       </Suspense>
-    </main>
+    </div>
   )
 }
 
@@ -67,10 +84,7 @@ async function Pools({
       />
       <InferencePoolTable
         canCreate={capabilities.create}
-        hasNextPage={pools.hasNextPage}
-        nextPageToken={pools.nextPageToken}
-        pools={pools.pools}
-        providers={providers.providers}
+        page={{ ...pools, providers: providers.providers }}
         scope={scope}
       />
     </>
@@ -79,32 +93,4 @@ async function Pools({
 
 function PageHeader({ action }: { action?: ReactNode }) {
   return <AdministrationPageHeader actions={action} title="Pools" />
-}
-
-function PoolPageSkeleton() {
-  return (
-    <>
-      <PageHeader />
-      <div className="flex flex-1 flex-col">
-        <span role="status" className="sr-only">
-          Loading Pools...
-        </span>
-        <div aria-hidden className="flex flex-1 flex-col">
-          <div className="flex h-9 items-center gap-6 border-b bg-muted/25 px-4">
-            {["w-28", "w-24", "w-36", "w-20", "w-32", "w-16", "w-20"].map((width, index) => (
-              <Skeleton key={index} className={`h-3 ${width}`} />
-            ))}
-          </div>
-          {Array.from({ length: 5 }, (_, index) => (
-            <div key={index} className="flex h-11 items-center gap-6 border-b px-4">
-              <Skeleton className="h-4 w-36" />
-              <Skeleton className="h-5 w-20 rounded-full" />
-              <Skeleton className="h-4 w-52" />
-              <Skeleton className="h-4 w-16" />
-            </div>
-          ))}
-        </div>
-      </div>
-    </>
-  )
 }

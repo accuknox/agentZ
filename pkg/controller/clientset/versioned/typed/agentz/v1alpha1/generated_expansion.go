@@ -19,6 +19,10 @@ package v1alpha1
 
 type AgentExpansion interface{}
 
+type GuardrailConnectionExpansion interface{}
+
+type GuardrailPolicyExpansion interface{}
+
 type InferencePoolExpansion interface{}
 
 type InferenceProviderExpansion interface{}

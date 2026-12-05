@@ -61,7 +61,7 @@ const envSchema = z
     ENABLE_ENTERPRISE_UPGRADE: z.stringbool().default(false),
     // When set, only these exact email addresses may use credential auth.
     EMAIL_PASSWORD_AUTH_ALLOWED_USER: csvEmailListSchema.optional(),
-    // GitHub is optional: enabled iff GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET
+    // GitHub is optional. It is enabled iff GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET
     // are both configured. The cross-validation below enforces the pair.
     CODING_GITHUB_CLIENT_ID: z.string().startsWith("Iv").optional(),
     CODING_GITHUB_CLIENT_SECRET: optionalNonEmptyStringSchema.optional(),
@@ -91,7 +91,7 @@ const envSchema = z
     NODE_ENV: z.enum(["development", "production", "test"]).default("development"),
   })
   .superRefine((value, ctx) => {
-    // A provider is enabled only when both its ID and secret are set; a lone
+    // A provider is enabled only when both its ID and secret are set. A lone
     // client id or secret is a misconfiguration, not a partial enablement.
     if (value.CODING_GITHUB_CLIENT_ID || value.CODING_GITHUB_CLIENT_SECRET) {
       if (
@@ -123,7 +123,7 @@ const envSchema = z
       })
     }
 
-    // GOOGLE_ALLOWED_EMAIL_DOMAINS is optional: when unset, Google sign-up is
+    // GOOGLE_ALLOWED_EMAIL_DOMAINS is optional. When unset, Google sign-up is
     // unrestricted (any Google account). When set, sign-ups are gated to the
     // listed domains.
 

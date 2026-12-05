@@ -4,7 +4,7 @@ import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 
 import { LoadingButton } from "@/components/interior/loading-button"
 import * as React from "react"
-import type { FileNode } from "@opencode-ai/sdk/v2"
+import type { FileSystemEntry } from "@opencode/client"
 import {
   queryOptions,
   useIsFetching,
@@ -124,11 +124,13 @@ type Draft = {
 
 type BinaryPreview = "document" | "image" | "pdf" | "spreadsheet"
 
+type Entry = FileSystemEntry & { name: string }
+
 type EntryAction =
   | { kind: "file"; parent: string }
   | { kind: "directory"; parent: string }
-  | { kind: "rename"; entry: FileNode }
-  | { kind: "delete"; entry: FileNode }
+  | { kind: "rename"; entry: Entry }
+  | { kind: "delete"; entry: Entry }
 
 type Confirmation = {
   description: string
@@ -197,26 +199,24 @@ function agentFilesQueryOptions(
   return queryOptions({
     queryFn: async ({ signal }) => {
       const client = await createAgentOpencodeClient(agentName, workspaceId)
-      // OpenCode scopes paths to the checkout; file operations use agent-home paths.
+      // OpenCode scopes paths to the checkout, but file operations use agent-home paths.
       const rootPath = root === "/home/agentz" ? "." : root.slice("/home/agentz/".length)
       const { data } = await client.file.list(
         {
-          directory: root,
+          location: { directory: root },
           path: path === rootPath ? "." : path.slice(rootPath === "." ? 0 : rootPath.length + 1),
         },
-        { signal, throwOnError: true }
+        { signal }
       )
-      return data
-        .map((entry) => ({
-          ...entry,
-          path: rootPath === "." ? entry.path : `${rootPath}/${entry.path}`,
-        }))
-        .sort((a, b) => {
-          if (a.type !== b.type) {
-            return a.type === "directory" ? -1 : 1
-          }
-          return a.name.localeCompare(b.name)
-        })
+      return data.map((entry): Entry => {
+        // Directory paths end with a separator.
+        const relative = entry.type === "directory" ? entry.path.slice(0, -1) : entry.path
+        return {
+          name: relative.slice(relative.lastIndexOf("/") + 1),
+          path: rootPath === "." ? relative : `${rootPath}/${relative}`,
+          type: entry.type,
+        }
+      })
     },
     queryKey: ["opencode-files", workspaceId, agentName, root, path],
     staleTime: 60_000,
@@ -233,11 +233,11 @@ function agentFileSearchQueryOptions(
     queryKey: ["opencode-file-search", workspaceId, agentName, root, query],
     queryFn: async ({ signal }) => {
       const client = await createAgentOpencodeClient(agentName, workspaceId)
-      const { data } = await client.find.files(
-        { directory: root, query, type: "file", limit: 100 },
-        { signal, throwOnError: true }
+      const { data } = await client.file.find(
+        { location: { directory: root }, query, type: "file", limit: 100 },
+        { signal }
       )
-      return data
+      return data.map((entry) => entry.path)
     },
     enabled: query.length > 0,
     staleTime: 10_000,
@@ -276,15 +276,12 @@ export function FilesWorkspace({
       queryFn: async ({ signal }) => {
         const client = await createAgentOpencodeClient(agentName, workspaceId)
         if (sessionId) {
-          const { data } = await client.session.get(
-            { sessionID: sessionId },
-            { signal, throwOnError: true }
-          )
-          return data.directory
+          const session = await client.session.get({ sessionID: sessionId }, { signal })
+          return session.location.directory
         }
 
-        const { data } = await client.path.get({}, { signal, throwOnError: true })
-        return data.directory
+        const location = await client.location.get({}, { signal })
+        return location.directory
       },
       queryKey: ["agent-workspace-root", workspaceId, agentName, sessionId ?? "new"],
       retry: 2,
@@ -1073,140 +1070,137 @@ function DirectoryTree({
     )
   }
 
-  return directoryQuery.data
-    .filter((entry) => !entry.ignored)
-    .map((entry) => {
-      const directory = entry.type === "directory"
-      const entryPath = directory ? entry.path.slice(0, -1) : entry.path
-      const menu = (
-        <ContextMenuContent className="min-w-44">
-          <ContextMenuGroup>
+  return directoryQuery.data.map((entry) => {
+    const directory = entry.type === "directory"
+    const menu = (
+      <ContextMenuContent className="min-w-44">
+        <ContextMenuGroup>
+          <ContextMenuItem
+            onSelect={() => {
+              void navigator.clipboard
+                .writeText(entry.path)
+                .then(() => toast.success("Path copied"))
+                .catch(() => toast.error("Could not copy path"))
+            }}
+          >
+            <Copy /> Copy path
+          </ContextMenuItem>
+          {!directory ? (
             <ContextMenuItem
-              onSelect={() => {
-                void navigator.clipboard
-                  .writeText(entryPath)
-                  .then(() => toast.success("Path copied"))
-                  .catch(() => toast.error("Could not copy path"))
-              }}
+              onSelect={() =>
+                void downloadAgentFile(agentName, workspaceId, entry.path, entry.name)
+              }
             >
-              <Copy /> Copy path
+              <Download /> Save
             </ContextMenuItem>
-            {!directory ? (
+          ) : null}
+          {directory ? (
+            <>
+              <ContextMenuSeparator />
               <ContextMenuItem
-                onSelect={() =>
-                  void downloadAgentFile(agentName, workspaceId, entryPath, entry.name)
-                }
+                disabled={moveOperation !== null}
+                onSelect={() => onAction({ kind: "file", parent: entry.path })}
               >
-                <Download /> Save
+                <FilePlus2 /> New file
               </ContextMenuItem>
-            ) : null}
-            {directory ? (
-              <>
-                <ContextMenuSeparator />
-                <ContextMenuItem
-                  disabled={moveOperation !== null}
-                  onSelect={() => onAction({ kind: "file", parent: entryPath })}
-                >
-                  <FilePlus2 /> New file
-                </ContextMenuItem>
-                <ContextMenuItem
-                  disabled={moveOperation !== null}
-                  onSelect={() => onAction({ kind: "directory", parent: entryPath })}
-                >
-                  <FolderPlus /> New folder
-                </ContextMenuItem>
-              </>
-            ) : null}
-            <ContextMenuSeparator />
-            <ContextMenuItem
-              disabled={moveOperation !== null}
-              onSelect={() => onAction({ kind: "rename", entry: { ...entry, path: entryPath } })}
-            >
-              <Pencil /> Rename
-            </ContextMenuItem>
-            <ContextMenuItem
-              disabled={moveOperation !== null}
-              onSelect={() => onAction({ kind: "delete", entry: { ...entry, path: entryPath } })}
-              variant="destructive"
-            >
-              <Trash2 /> Delete
-            </ContextMenuItem>
-          </ContextMenuGroup>
-        </ContextMenuContent>
-      )
-
-      if (directory) {
-        return (
-          <ContextMenu key={entry.path}>
-            <ContextMenuTrigger asChild>
-              <FileTreeFolder
-                aria-busy={moveOperation?.path === entryPath}
-                className={cn("select-none", moveOperation?.path === entryPath && "opacity-50")}
-                data-drop-target={dropPath === entryPath}
-                data-move-target={moveOperation?.directory === entryPath}
-                draggable={moveOperation === null}
-                name={entry.name}
-                onDragEnd={() => setDropPath(null)}
-                onDragLeave={() => setDropPath(null)}
-                onDragOver={(event) => {
-                  if (moveOperation || !event.dataTransfer.types.includes(fileDragType)) return
-                  event.preventDefault()
-                  event.stopPropagation()
-                  event.dataTransfer.dropEffect = "move"
-                  setDropPath(entryPath)
-                }}
-                onDragStart={(event) => {
-                  event.stopPropagation()
-                  event.dataTransfer.setData(fileDragType, entryPath)
-                  event.dataTransfer.effectAllowed = "move"
-                }}
-                onDrop={(event) => {
-                  event.preventDefault()
-                  event.stopPropagation()
-                  setDropPath(null)
-                  if (moveOperation) return
-                  onMove(event.dataTransfer.getData(fileDragType), entryPath)
-                }}
-                onContextMenu={(event) => event.stopPropagation()}
-                path={entryPath}
+              <ContextMenuItem
+                disabled={moveOperation !== null}
+                onSelect={() => onAction({ kind: "directory", parent: entry.path })}
               >
-                <DirectoryTree
-                  agentName={agentName}
-                  moveOperation={moveOperation}
-                  onAction={onAction}
-                  onMove={onMove}
-                  path={entryPath}
-                  root={root}
-                  workspaceId={workspaceId}
-                />
-              </FileTreeFolder>
-            </ContextMenuTrigger>
-            {menu}
-          </ContextMenu>
-        )
-      }
+                <FolderPlus /> New folder
+              </ContextMenuItem>
+            </>
+          ) : null}
+          <ContextMenuSeparator />
+          <ContextMenuItem
+            disabled={moveOperation !== null}
+            onSelect={() => onAction({ kind: "rename", entry })}
+          >
+            <Pencil /> Rename
+          </ContextMenuItem>
+          <ContextMenuItem
+            disabled={moveOperation !== null}
+            onSelect={() => onAction({ kind: "delete", entry })}
+            variant="destructive"
+          >
+            <Trash2 /> Delete
+          </ContextMenuItem>
+        </ContextMenuGroup>
+      </ContextMenuContent>
+    )
 
+    if (directory) {
       return (
         <ContextMenu key={entry.path}>
           <ContextMenuTrigger asChild>
-            <FileTreeFile
-              aria-busy={moveOperation?.path === entryPath}
-              className={cn("select-none", moveOperation?.path === entryPath && "opacity-50")}
+            <FileTreeFolder
+              aria-busy={moveOperation?.path === entry.path}
+              className={cn("select-none", moveOperation?.path === entry.path && "opacity-50")}
+              data-drop-target={dropPath === entry.path}
+              data-move-target={moveOperation?.directory === entry.path}
               draggable={moveOperation === null}
               name={entry.name}
+              onDragEnd={() => setDropPath(null)}
+              onDragLeave={() => setDropPath(null)}
+              onDragOver={(event) => {
+                if (moveOperation || !event.dataTransfer.types.includes(fileDragType)) return
+                event.preventDefault()
+                event.stopPropagation()
+                event.dataTransfer.dropEffect = "move"
+                setDropPath(entry.path)
+              }}
               onDragStart={(event) => {
                 event.stopPropagation()
-                event.dataTransfer.setData(fileDragType, entryPath)
+                event.dataTransfer.setData(fileDragType, entry.path)
                 event.dataTransfer.effectAllowed = "move"
               }}
+              onDrop={(event) => {
+                event.preventDefault()
+                event.stopPropagation()
+                setDropPath(null)
+                if (moveOperation) return
+                onMove(event.dataTransfer.getData(fileDragType), entry.path)
+              }}
               onContextMenu={(event) => event.stopPropagation()}
-              path={entryPath}
-            />
+              path={entry.path}
+            >
+              <DirectoryTree
+                agentName={agentName}
+                moveOperation={moveOperation}
+                onAction={onAction}
+                onMove={onMove}
+                path={entry.path}
+                root={root}
+                workspaceId={workspaceId}
+              />
+            </FileTreeFolder>
           </ContextMenuTrigger>
           {menu}
         </ContextMenu>
       )
-    })
+    }
+
+    return (
+      <ContextMenu key={entry.path}>
+        <ContextMenuTrigger asChild>
+          <FileTreeFile
+            aria-busy={moveOperation?.path === entry.path}
+            className={cn("select-none", moveOperation?.path === entry.path && "opacity-50")}
+            draggable={moveOperation === null}
+            name={entry.name}
+            onDragStart={(event) => {
+              event.stopPropagation()
+              event.dataTransfer.setData(fileDragType, entry.path)
+              event.dataTransfer.effectAllowed = "move"
+            }}
+            onContextMenu={(event) => event.stopPropagation()}
+            path={entry.path}
+          />
+        </ContextMenuTrigger>
+        {menu}
+      </ContextMenu>
+    )
+  })
 }
 
 function FileTypeIcon({ className = "text-primary", name }: { className?: string; name: string }) {

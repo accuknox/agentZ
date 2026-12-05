@@ -5,34 +5,32 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
-
-	"github.com/accuknox/agentz/internal/authorization"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/gateway/steps"
 	"github.com/accuknox/agentz/internal/gateway/workflow"
+	inputworkflow "github.com/accuknox/agentz/internal/workflow"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-const defaultWebhookTimeoutSeconds int32 = 3600
-
-type workflowResultPromptData struct {
-	Run      *agentzv1alpha1.WorkflowRun
-	Canceled bool
-}
+const defaultRunTimeoutSeconds int32 = 3600
 
 // PatchWorkflowRunStatus handles PATCH /api/workflow/{agentName}/{workflowName}/run/{runName}/status.
-func (s *Service) PatchWorkflowRunStatus(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
+func (s *Service) PatchWorkflowRunStatus(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
@@ -44,9 +42,6 @@ func (s *Service) PatchWorkflowRunStatus(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	agentName := strings.TrimSpace(agtName)
-	workflowName = strings.TrimSpace(workflowName)
-	runName = strings.TrimSpace(runName)
 	boundRun, bindingErr := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, runName)
 	if bindingErr != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get workflow run", bindingErr))
@@ -64,11 +59,7 @@ func (s *Service) PatchWorkflowRunStatus(w http.ResponseWriter, r *http.Request,
 	fields = append(fields, workflow.ValidateRunStatusMessage(message)...)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
 		))
 		return
 	}
@@ -78,33 +69,16 @@ func (s *Service) PatchWorkflowRunStatus(w http.ResponseWriter, r *http.Request,
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	err = workflow.PatchRunStatus(
-		r.Context(),
-		s.k8sClient,
-		ns,
-		agentName,
-		workflowName,
-		runName,
-		req,
-		message,
-	)
+	err = workflow.PatchRunStatus(r.Context(), s.k8sClient, ns, agentName, workflowName, runName, req, message)
 	if err != nil {
 		var phaseErr *workflow.RunPhaseConflictError
 		switch {
 		case errors.Is(err, workflow.ErrWorkflowRunTerminal):
 			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"conflict",
-				"workflow run already has a terminal status",
-				err,
+				http.StatusConflict, "conflict", "workflow run already has a terminal status", err,
 			))
 		case errors.As(err, &phaseErr):
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"conflict",
-				err.Error(),
-				err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", err.Error(), err))
 		default:
 			apiutil.WriteError(w, r, mapKubeHTTPError("patch workflow run status", err))
 		}
@@ -126,7 +100,7 @@ func (s *Service) PatchWorkflowRunStatus(w http.ResponseWriter, r *http.Request,
 }
 
 // PatchWorkflowRunNodeStatus handles PATCH /api/workflow/{agentName}/{workflowName}/run/{runName}/nodes/{nodeName}/status.
-func (s *Service) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, nodeName gatewayapi.WorkflowNodeName) {
+func (s *Service) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, nodeName gatewayapi.WorkflowNodeName) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
@@ -138,16 +112,11 @@ func (s *Service) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	agentName := strings.TrimSpace(agtName)
-	workflowName = strings.TrimSpace(workflowName)
-	runName = strings.TrimSpace(runName)
-	_, bindingErr := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, runName)
+	run, bindingErr := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, runName)
 	if bindingErr != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get workflow run", bindingErr))
 		return
 	}
-
-	nodeName = strings.TrimSpace(nodeName)
 
 	var message string
 	if req.Message != nil {
@@ -161,66 +130,52 @@ func (s *Service) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Requ
 	fields = append(fields, workflow.ValidateRunStatusMessage(message)...)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
 		))
 		return
 	}
 
+	if req.Phase == gatewayapi.WorkflowRunNodePatchPhaseSucceeded {
+		status, err := s.stepStatus(r.Context(), run)
+		if err != nil {
+			apiutil.WriteInternalError(w, r, err)
+			return
+		}
+		var unfinished []string
+		for _, step := range status.Steps {
+			if step.NodeName == nodeName && !steps.Finished(step.Status) {
+				unfinished = append(unfinished, step.Id)
+			}
+		}
+		if len(unfinished) > 0 {
+			reason := fmt.Sprintf(
+				"node %q has unfinished steps %s. Wait for them before marking it Succeeded",
+				nodeName, strings.Join(unfinished, ", "),
+			)
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", reason, nil))
+			return
+		}
+	}
+
 	err = workflow.PatchRunNodeStatus(
-		r.Context(),
-		s.db,
-		s.k8sClient,
-		ns,
-		agentName,
-		workflowName,
-		runName,
-		nodeName,
-		req,
-		message,
+		r.Context(), s.db, s.k8sClient, ns, agentName, workflowName, runName, nodeName, req, message,
 	)
 	if err != nil {
 		var phaseErr *workflow.RunPhaseConflictError
 		var nodePhaseErr *workflow.NodePhaseConflictError
 		switch {
 		case errors.Is(err, workflow.ErrWorkflowNotFound):
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusNotFound,
-				"not_found",
-				"workflow not found",
-				err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "workflow not found", err))
 		case errors.Is(err, workflow.ErrWorkflowRunNodeNotFound):
 			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusNotFound,
-				"not_found",
-				"workflow run node not found",
-				err,
+				http.StatusNotFound, "not_found", "workflow run node not found", err,
 			))
 		case errors.Is(err, workflow.ErrWorkflowRunTerminal):
 			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"conflict",
-				"workflow run already has a terminal status",
-				err,
+				http.StatusConflict, "conflict", "workflow run already has a terminal status", err,
 			))
-		case errors.As(err, &phaseErr):
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"conflict",
-				err.Error(),
-				err,
-			))
-		case errors.As(err, &nodePhaseErr):
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"conflict",
-				err.Error(),
-				err,
-			))
+		case errors.As(err, &phaseErr), errors.As(err, &nodePhaseErr):
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", err.Error(), err))
 		default:
 			apiutil.WriteError(w, r, mapKubeHTTPError("patch workflow run node status", err))
 		}
@@ -232,77 +187,74 @@ func (s *Service) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Requ
 
 // InvokeWorkflowWebhook handles POST /api/workflow/{agentName}/{workflowName}/webhook.
 func (s *Service) InvokeWorkflowWebhook(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, params gatewayapi.InvokeWorkflowWebhookParams) {
-	ns, err := tenantNamespace(r.Context())
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-
 	var req gatewayapi.InvokeWorkflowWebhookJSONRequestBody
 	if !decodeJSONBody(w, r, &req, true) {
 		return
 	}
 
 	auth, ok := requestAuthState(r.Context())
-	if !ok || strings.TrimSpace(auth.apiKeyID) == "" {
+	if !ok || auth.apiKeyID == "" {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusUnauthorized,
-			"unauthorized",
-			"missing or invalid credentials",
-			errBadRequest,
+			http.StatusUnauthorized, "unauthorized", "missing or invalid credentials", errBadRequest,
 		))
 		return
 	}
 
-	agentName := strings.TrimSpace(agtName)
-	workflowName = strings.TrimSpace(workflowName)
-	fields := workflow.ValidateLookupRequest(agentName, workflowName)
-	timeoutSeconds := defaultWebhookTimeoutSeconds
-	if params.TimeoutSeconds != nil {
-		timeoutSeconds = *params.TimeoutSeconds
+	var key string
+	if params.IdempotencyKey != nil {
+		key = auth.apiKeyID + "\n" + *params.IdempotencyKey
 	}
+	s.startDirectRun(w, r, agtName, workflowName, &req, params.TimeoutSeconds, auth.apiKeyID, key)
+}
+
+// StartWorkflowRun handles POST /api/workflow/{agentName}/{workflowName}/run.
+func (s *Service) StartWorkflowRun(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, params gatewayapi.StartWorkflowRunParams) {
+	var req gatewayapi.StartWorkflowRunRequest
+	if !decodeJSONBody(w, r, &req, false) {
+		return
+	}
+	auth, _ := requestAuthState(r.Context())
+	s.startDirectRun(
+		w, r, agtName, workflowName, req.Inputs, req.TimeoutSeconds, "", auth.actorID+"\n"+params.IdempotencyKey,
+	)
+}
+
+func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentName string, workflowName string, inputs *gatewayapi.JSONValue, timeout *int32, apiKeyID string, key string) {
+	ns, err := tenantNamespace(r.Context())
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+
+	timeoutSeconds := defaultRunTimeoutSeconds
+	if timeout != nil {
+		timeoutSeconds = *timeout
+	}
+
+	fields := workflow.ValidateLookupRequest(agentName, workflowName)
 	if timeoutSeconds < 1 || timeoutSeconds > 604800 {
-		fields = append(
-			fields,
-			gatewayapi.FieldError{
-				Field:   "timeout_seconds",
-				Message: "must be between 1 and 604800",
-			},
-		)
+		fields = append(fields, gatewayapi.FieldError{
+			Field:   "timeout_seconds",
+			Message: "must be between 1 and 604800",
+		})
 	}
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
 		))
 		return
 	}
 
-	rawInputs, err := json.Marshal(req)
+	rawInputs, err := json.Marshal(inputs)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("marshal webhook inputs: %w", err))
+		apiutil.WriteInternalError(w, r, fmt.Errorf("marshal workflow run inputs: %w", err))
 		return
 	}
 
-	fields, err = workflow.ValidateRunInputs(
-		r.Context(),
-		s.db,
-		ns,
-		agentName,
-		workflowName,
-		rawInputs,
-	)
+	fields, err = workflow.ValidateRunInputs(r.Context(), s.db, ns, agentName, workflowName, rawInputs)
 	if err != nil {
 		if errors.Is(err, workflow.ErrWorkflowNotFound) {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusNotFound,
-				"not_found",
-				"workflow not found",
-				err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "workflow not found", err))
 			return
 		}
 		apiutil.WriteInternalError(w, r, err)
@@ -310,27 +262,16 @@ func (s *Service) InvokeWorkflowWebhook(w http.ResponseWriter, r *http.Request, 
 	}
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
 		))
 		return
 	}
 
-	resp, err := workflow.CreateWebhookRun(
-		r.Context(),
-		s.k8sClient,
-		ns,
-		agentName,
-		workflowName,
-		rawInputs,
-		timeoutSeconds,
-		auth.apiKeyID,
+	resp, err := workflow.CreateDirectRun(
+		r.Context(), s.k8sClient, ns, agentName, workflowName, rawInputs, timeoutSeconds, apiKeyID, key,
 	)
 	if err != nil {
-		apiutil.WriteError(w, r, mapKubeHTTPError("invoke workflow webhook", err))
+		apiutil.WriteError(w, r, mapKubeHTTPError("start workflow run", err))
 		return
 	}
 
@@ -338,22 +279,17 @@ func (s *Service) InvokeWorkflowWebhook(w http.ResponseWriter, r *http.Request, 
 }
 
 // ListWorkflowWebhookTriggers handles GET /api/workflow/{agentName}/webhook.
-func (s *Service) ListWorkflowWebhookTriggers(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, params gatewayapi.ListWorkflowWebhookTriggersParams) {
+func (s *Service) ListWorkflowWebhookTriggers(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, params gatewayapi.ListWorkflowWebhookTriggersParams) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
 
-	agentName := strings.TrimSpace(agtName)
 	fields := workflow.ValidateListRequest(agentName)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
 		))
 		return
 	}
@@ -364,10 +300,7 @@ func (s *Service) ListWorkflowWebhookTriggers(w http.ResponseWriter, r *http.Req
 	}
 	if limit < 1 || limit > 200 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"limit must be between 1 and 200",
-			errBadRequest,
+			http.StatusBadRequest, "invalid_request", "limit must be between 1 and 200", errBadRequest,
 		))
 		return
 	}
@@ -377,22 +310,19 @@ func (s *Service) ListWorkflowWebhookTriggers(w http.ResponseWriter, r *http.Req
 		return
 	}
 
+	var workflowName string
+	if params.WorkflowName != nil {
+		workflowName = *params.WorkflowName
+	}
 	items, nextOffset, err := workflow.ListWebhookTriggers(
-		r.Context(),
-		s.k8sClient,
-		ns,
-		agentName,
-		limit,
-		offset,
+		r.Context(), s.k8sClient, ns, agentName, workflowName, limit, offset,
 	)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("list workflow webhook triggers", err))
 		return
 	}
 
-	resp := gatewayapi.ListWorkflowWebhookTriggersResponse{
-		WebhookTriggers: items,
-	}
+	resp := gatewayapi.ListWorkflowWebhookTriggersResponse{WebhookTriggers: items}
 	if nextOffset > 0 {
 		resp.NextPageToken = encodeOffsetToken(nextOffset)
 	}
@@ -400,24 +330,18 @@ func (s *Service) ListWorkflowWebhookTriggers(w http.ResponseWriter, r *http.Req
 }
 
 // ListWorkflowRuns handles GET /api/workflow/{agentName}/{workflowName}/run.
-func (s *Service) ListWorkflowRuns(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, params gatewayapi.ListWorkflowRunsParams) {
+func (s *Service) ListWorkflowRuns(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, params gatewayapi.ListWorkflowRunsParams) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
 
-	agentName := strings.TrimSpace(agtName)
-	workflowName = strings.TrimSpace(workflowName)
 	fields := workflow.ValidateLookupRequest(agentName, workflowName)
 	fields = append(fields, workflow.ValidateRunListFilters(params)...)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
 		))
 		return
 	}
@@ -428,10 +352,7 @@ func (s *Service) ListWorkflowRuns(w http.ResponseWriter, r *http.Request, agtNa
 	}
 	if limit < 1 || limit > 200 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"limit must be between 1 and 200",
-			errBadRequest,
+			http.StatusBadRequest, "invalid_request", "limit must be between 1 and 200", errBadRequest,
 		))
 		return
 	}
@@ -446,16 +367,13 @@ func (s *Service) ListWorkflowRuns(w http.ResponseWriter, r *http.Request, agtNa
 		apiutil.WriteError(w, r, mapGatewayStoreError("list workflow destinations", err))
 		return
 	}
+	stages, err := workflow.SavedStages(r.Context(), s.db, ns, agentName)
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
 	items, nextOffset, err := workflow.ListRuns(
-		r.Context(),
-		s.k8sClient,
-		ns,
-		agentName,
-		workflowName,
-		params,
-		limit,
-		offset,
-		destinations,
+		r.Context(), s.k8sClient, ns, agentName, workflowName, params, limit, offset, destinations, stages,
 	)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("list workflow runs", err))
@@ -472,7 +390,7 @@ func (s *Service) ListWorkflowRuns(w http.ResponseWriter, r *http.Request, agtNa
 // WatchWorkflowRuns handles POST /api/workflow/{agentName}/{workflowName}/run/watch.
 //
 //nolint:gocyclo
-func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName) {
+func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
@@ -484,17 +402,11 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 		return
 	}
 
-	agentName := strings.TrimSpace(agtName)
-	workflowName = strings.TrimSpace(workflowName)
 	fields := workflow.ValidateLookupRequest(agentName, workflowName)
 	fields = append(fields, workflow.ValidateRunWatchNames(req.RunNames)...)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
 		))
 		return
 	}
@@ -502,17 +414,14 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 	runFilter := map[string]struct{}{}
 	if req.RunNames != nil {
 		for _, runName := range *req.RunNames {
-			runFilter[strings.TrimSpace(runName)] = struct{}{}
+			runFilter[runName] = struct{}{}
 		}
 	}
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusInternalServerError,
-			"internal_error",
-			"streaming is unavailable",
-			nil,
+			http.StatusInternalServerError, "internal_error", "streaming is unavailable", nil,
 		))
 		return
 	}
@@ -521,6 +430,8 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
+	// The first event can be far off when there are no runs yet.
+	flusher.Flush()
 
 	prev := make(map[string]gatewayapi.WorkflowRunDetail)
 	prevRaw := make(map[string]string)
@@ -529,9 +440,7 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 			return true
 		}
 
-		raw, err := json.Marshal(gatewayapi.WatchWorkflowRunsEvent{
-			WorkflowRuns: items,
-		})
+		raw, err := json.Marshal(gatewayapi.WatchWorkflowRunsEvent{WorkflowRuns: items})
 		if err != nil {
 			apiutil.RecordRequestError(w, "internal_error", err)
 			return false
@@ -551,47 +460,25 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 	events, cancel := s.resolver.watchWorkflowRuns()
 	defer cancel()
 
-	writeChanges := func() bool {
-		destinations, err := s.workflowDestinations(r.Context(), agentName)
-		if err != nil {
-			return false
-		}
-		items := make([]gatewayapi.WorkflowRunDetail, 0, max(1, len(runFilter)))
-		if len(runFilter) == 0 {
-			listedItems, _, err := workflow.ListRuns(
-				r.Context(),
-				s.k8sClient,
-				ns,
-				agentName,
-				workflowName,
-				gatewayapi.ListWorkflowRunsParams{},
-				200,
-				0,
-				destinations,
-			)
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return false
-			}
-			if err != nil {
-				apiutil.RecordRequestError(w, "internal_error", err)
-				return false
-			}
-			for _, item := range listedItems {
-				run, err := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, item.Name)
+	// Saved stages are read once per stream, and only for a run that reads
+	// its saved workflow.
+	var saved workflow.Stages
+	sendChanged := func(runs ...*agentzv1alpha1.WorkflowRun) bool {
+		items := make([]gatewayapi.WorkflowRunDetail, 0, len(runs))
+		for _, run := range runs {
+			if saved == nil && run.Spec.Definition == nil {
+				stages, err := workflow.SavedStages(r.Context(), s.db, ns, agentName)
 				if err != nil {
+					apiutil.RecordRequestError(w, "internal_error", err)
 					return false
 				}
-				items = append(items, workflow.RunDetail(run))
+				saved = stages
 			}
+			items = append(items, workflow.RunDetail(run, saved))
 		}
-
-		for runName := range runFilter {
-			run, err := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, runName)
-			if err != nil {
-				continue
-			}
-
-			items = append(items, workflow.RunDetail(run))
+		if err := s.resolveCanceledBy(r.Context(), items); err != nil {
+			apiutil.RecordRequestError(w, "internal_error", err)
+			return false
 		}
 
 		changed := make([]gatewayapi.WorkflowRunDetail, 0, len(items))
@@ -613,10 +500,41 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 		return send("", changed)
 	}
 
-	if !writeChanges() {
+	names := slices.Collect(maps.Keys(runFilter))
+	if len(runFilter) == 0 {
+		destinations, err := s.workflowDestinations(r.Context(), agentName)
+		if err != nil {
+			return
+		}
+		listed, _, err := workflow.ListRuns(
+			r.Context(), s.k8sClient, ns, agentName, workflowName,
+			gatewayapi.ListWorkflowRunsParams{}, 200, 0, destinations, nil,
+		)
+		if err != nil {
+			apiutil.RecordRequestError(w, "internal_error", err)
+			return
+		}
+		for _, item := range listed {
+			names = append(names, item.Name)
+		}
+	}
+	runs := make([]*agentzv1alpha1.WorkflowRun, 0, len(names))
+	for _, name := range names {
+		run, err := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, name)
+		if apierrors.IsNotFound(err) || errors.Is(err, pgx.ErrNoRows) {
+			continue
+		}
+		if err != nil {
+			return
+		}
+		runs = append(runs, run)
+	}
+	if !sendChanged(runs...) {
 		return
 	}
 
+	// Each event carries its run, so only the caller's right to see it is
+	// checked before it is sent.
 	for {
 		select {
 		case <-r.Context().Done():
@@ -627,41 +545,34 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 			if !ok {
 				return
 			}
-			if evt.Type == workflowRunWatchEventDeleted {
-				if evt.Run == nil || evt.Run.Namespace != ns {
-					continue
-				}
-				if evt.Run.Spec.AgentName != agentName {
-					continue
-				}
-				if evt.Run.Spec.WorkflowName != workflowName {
-					continue
-				}
-				if len(runFilter) > 0 {
-					if _, ok := runFilter[evt.Run.Name]; !ok {
-						continue
-					}
-				}
-
-				access, apiErr := s.resolveAgentAccess(r.Context(), agentName, authorization.OperationUseSharedAgent)
-				if apiErr != nil {
-					return
-				}
-				if evt.Run.Spec.Delivery != nil {
-					err = s.authorizeWorkflowDelivery(r.Context(), access, agentName, evt.Run.Spec.Delivery)
-					if err != nil {
-						return
-					}
-				}
-				item, found := prev[evt.Run.Name]
-				delete(prev, evt.Run.Name)
-				delete(prevRaw, evt.Run.Name)
-				if found && !send("DELETE", []gatewayapi.WorkflowRunDetail{item}) {
+			run := evt.Run
+			if run.Namespace != ns || run.Spec.AgentName != agentName || run.Spec.WorkflowName != workflowName {
+				continue
+			}
+			if _, ok := runFilter[run.Name]; len(runFilter) > 0 && !ok {
+				continue
+			}
+			item, sent := prev[run.Name]
+			deleted := evt.Type == workflowRunWatchEventDeleted
+			if deleted && !sent {
+				continue
+			}
+			err := s.authorizeRunDelivery(r.Context(), agentName, run)
+			if errors.Is(err, pgx.ErrNoRows) {
+				continue
+			}
+			if err != nil {
+				return
+			}
+			if !deleted {
+				if !sendChanged(run) {
 					return
 				}
 				continue
 			}
-			if !writeChanges() {
+			delete(prev, run.Name)
+			delete(prevRaw, run.Name)
+			if !send("DELETE", []gatewayapi.WorkflowRunDetail{item}) {
 				return
 			}
 		}
@@ -669,16 +580,13 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agtN
 }
 
 // GetWorkflowRun handles GET /api/workflow/{agentName}/{workflowName}/run/{runName}.
-func (s *Service) GetWorkflowRun(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
+func (s *Service) GetWorkflowRun(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
 
-	agentName := strings.TrimSpace(agtName)
-	workflowName = strings.TrimSpace(workflowName)
-	runName = strings.TrimSpace(runName)
 	run, bindingErr := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, runName)
 	if bindingErr != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get workflow run", bindingErr))
@@ -689,29 +597,81 @@ func (s *Service) GetWorkflowRun(w http.ResponseWriter, r *http.Request, agtName
 	fields = append(fields, workflow.ValidateRunName(runName)...)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
 		))
 		return
 	}
 
-	apiutil.WriteJSON(w, http.StatusOK, workflow.RunDetail(run))
+	stages, err := workflow.RunStages(r.Context(), s.db, run)
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	details := []gatewayapi.WorkflowRunDetail{workflow.RunDetail(run, stages)}
+	if err := s.resolveCanceledBy(r.Context(), details); err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	apiutil.WriteJSON(w, http.StatusOK, details[0])
+}
+
+// GetWorkflowRunDefinition handles GET /api/workflow/{agentName}/{workflowName}/run/{runName}/definition.
+func (s *Service) GetWorkflowRunDefinition(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
+	ns, err := tenantNamespace(r.Context())
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	fields := workflow.ValidateLookupRequest(agentName, workflowName)
+	fields = append(fields, workflow.ValidateRunName(runName)...)
+	if len(fields) > 0 {
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
+		))
+		return
+	}
+	run, err := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, runName)
+	if err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("get workflow run", err))
+		return
+	}
+	definition, err := workflow.RunDefinition(r.Context(), s.db, run)
+	if err != nil {
+		apiutil.WriteError(w, r, workflow.MapGetError(err))
+		return
+	}
+	apiutil.WriteJSON(w, http.StatusOK, definition)
+}
+
+// resolveCanceledBy fills in the people who canceled runs.
+func (s *Service) resolveCanceledBy(ctx context.Context, details []gatewayapi.WorkflowRunDetail) error {
+	var ids []string
+	for _, detail := range details {
+		if detail.CanceledBy != nil {
+			ids = append(ids, detail.CanceledBy.Id)
+		}
+	}
+	actors, err := s.resourceActors(ctx, ids...)
+	if err != nil {
+		return err
+	}
+	for i, detail := range details {
+		if detail.CanceledBy != nil {
+			actor := actors[detail.CanceledBy.Id]
+			details[i].CanceledBy = &actor
+		}
+	}
+	return nil
 }
 
 // DeleteWorkflowRun handles DELETE /api/workflow/{agentName}/{workflowName}/run/{runName}.
-func (s *Service) DeleteWorkflowRun(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
+func (s *Service) DeleteWorkflowRun(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
 
-	agentName := strings.TrimSpace(agtName)
-	workflowName = strings.TrimSpace(workflowName)
-	runName = strings.TrimSpace(runName)
 	_, bindingErr := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, runName)
 	if bindingErr != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get workflow run", bindingErr))
@@ -722,33 +682,17 @@ func (s *Service) DeleteWorkflowRun(w http.ResponseWriter, r *http.Request, agtN
 	fields = append(fields, workflow.ValidateRunName(runName)...)
 	if len(fields) > 0 {
 		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			fields...,
+			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
 		))
 		return
 	}
 
-	err = workflow.DeleteRun(
-		r.Context(),
-		s.k8sClient,
-		ns,
-		agentName,
-		workflowName,
-		runName,
-	)
+	err = workflow.DeleteRun(r.Context(), s.k8sClient, ns, agentName, workflowName, runName)
 	if err != nil {
 		if errors.Is(err, workflow.ErrWorkflowRunScopeMismatch) {
 			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusNotFound,
-				"not_found",
-				"workflow run not found",
-				apierrors.NewNotFound(
-					agentzv1alpha1.Resource("workflowrun"),
-					runName,
-				),
+				http.StatusNotFound, "not_found",
+				"workflow run not found", apierrors.NewNotFound(agentzv1alpha1.Resource("workflowrun"), runName),
 			))
 			return
 		}
@@ -756,6 +700,46 @@ func (s *Service) DeleteWorkflowRun(w http.ResponseWriter, r *http.Request, agtN
 		return
 	}
 
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// CancelWorkflowRun handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/cancel.
+func (s *Service) CancelWorkflowRun(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
+	ns, err := tenantNamespace(r.Context())
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	if _, err := s.getWorkflowRun(r.Context(), ns, agentName, workflowName, runName); err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("get workflow run", err))
+		return
+	}
+	_, apiErr := s.resolveAgentAccess(r.Context(), agentName, authorization.OperationUseSharedAgent)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	message := "Canceled"
+	var userID string
+	if auth, ok := requestAuthState(r.Context()); ok {
+		if auth.actorName != "" {
+			message += " by " + auth.actorName
+		}
+		if auth.actorType == requestActorUser {
+			userID = auth.actorID
+		}
+	}
+	err = workflow.CancelRun(r.Context(), s.k8sClient, ns, runName, userID, message)
+	if errors.Is(err, workflow.ErrWorkflowRunTerminal) {
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusConflict, "conflict", "workflow run already finished", err,
+		))
+		return
+	}
+	if err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("cancel workflow run", err))
+		return
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
@@ -768,20 +752,26 @@ func (s *Service) getWorkflowRun(ctx context.Context, namespace, agent, workflow
 	if run.Spec.AgentName != agent || run.Spec.WorkflowName != workflowName {
 		return nil, pgx.ErrNoRows
 	}
-	if run.Spec.Delivery == nil {
-		return run, nil
-	}
-	access, apiErr := s.resolveAgentAccess(ctx, agent, authorization.OperationUseSharedAgent)
-	if apiErr != nil {
-		return nil, apiErr
-	}
-	if err := s.authorizeWorkflowDelivery(ctx, access, agent, run.Spec.Delivery); err != nil {
+	if err := s.authorizeRunDelivery(ctx, agent, run); err != nil {
 		return nil, err
 	}
 	return run, nil
 }
 
-// DeliverWorkflowSession hands the root a reference to canonical OpenCode execution history.
+// authorizeRunDelivery lets the caller see a run delivered into a chat only
+// when they can see that chat.
+func (s *Service) authorizeRunDelivery(ctx context.Context, agent string, run *agentzv1alpha1.WorkflowRun) error {
+	if run.Spec.Delivery == nil {
+		return nil
+	}
+	access, apiErr := s.resolveAgentAccess(ctx, agent, authorization.OperationUseSharedAgent)
+	if apiErr != nil {
+		return apiErr
+	}
+	return s.authorizeWorkflowDelivery(ctx, access, agent, run.Spec.Delivery)
+}
+
+// DeliverWorkflowSession queues a finished run's result into the chat session it delivers to.
 func (s *Service) DeliverWorkflowSession(w http.ResponseWriter, r *http.Request, agent, workflowName, name string) {
 	namespace, err := tenantNamespace(r.Context())
 	if err != nil {
@@ -849,30 +839,15 @@ func (s *Service) enqueueWorkflowSession(ctx context.Context, access resourceAcc
 		if err != nil {
 			return err
 		}
-		status, err := client.SessionStatusWithResponse(ctx, run.Spec.AgentName, nil)
-		if err != nil {
+		// Results are delivered once the background work the run started
+		// has reported back too.
+		settled, err := inputworkflow.SessionSettled(ctx, client, run.Spec.AgentName, run.Status.SessionID)
+		if err != nil || !settled {
 			return err
 		}
-		if status.JSON200 == nil {
-			return errors.New("cannot confirm workflow session completion")
-		}
-		if state, ok := (*status.JSON200)[run.Status.SessionID]; ok {
-			kind, err := state.Discriminator()
-			if err != nil {
-				return err
-			}
-			if kind != "idle" {
-				return nil
-			}
-		}
-	}
-	condition := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
-	data := workflowResultPromptData{
-		Run:      run,
-		Canceled: condition != nil && condition.Reason == agentzv1alpha1.WorkflowRunReasonCanceled,
 	}
 	var text strings.Builder
-	err = gatewayPrompts.ExecuteTemplate(&text, "workflow-result.tmpl", data)
+	err = gatewayPrompts.ExecuteTemplate(&text, "workflow-result.tmpl", run)
 	if err != nil {
 		return fmt.Errorf("render workflow result: %w", err)
 	}
@@ -884,11 +859,13 @@ func (s *Service) enqueueWorkflowSession(ctx context.Context, access resourceAcc
 		return err
 	}
 	return s.queries.GatewayEnqueueWorkflowSession(ctx, gatewaydb.GatewayEnqueueWorkflowSessionParams{
-		WorkspaceID: access.workspaceID,
-		AgentName:   run.Spec.AgentName,
-		SessionID:   run.Spec.Delivery.SessionID,
-		Generation:  run.Spec.Delivery.Generation,
-		RunUid:      pgtype.Text{String: string(run.UID), Valid: true},
-		Content:     content,
+		WorkspaceID:     access.workspaceID,
+		AgentName:       run.Spec.AgentName,
+		SessionID:       run.Spec.Delivery.SessionID,
+		Generation:      run.Spec.Delivery.Generation,
+		RunUid:          pgtype.Text{String: string(run.UID), Valid: true},
+		Content:         content,
+		WorkflowName:    run.Spec.WorkflowName,
+		WorkflowRunName: run.Name,
 	})
 }

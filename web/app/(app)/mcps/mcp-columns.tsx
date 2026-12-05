@@ -6,15 +6,13 @@ import * as React from "react"
 import { RelativeDateTime } from "@/components/ui/table"
 import type { ColumnDef } from "@tanstack/react-table"
 import {
-  CheckCircle2,
-  CircleDashed,
-  Eye,
-  MoreHorizontal,
-  Trash2,
-  XCircle,
-  CircleAlert,
-} from "lucide-react"
-import type { McpConnectionLifecycle, McpConnectionSummary } from "@/lib/gateway/client"
+  type AdminColumnLayout,
+  type AdminTableFeatures,
+  whileHidden,
+} from "@/components/admin-data-grid"
+import { cn } from "@/lib/utils"
+import { Eye, MoreHorizontal, Trash2, CircleAlert } from "lucide-react"
+import type { McpConnectionSummary } from "@/lib/gateway/client"
 import { AlertDescription, Alert } from "@/components/ui/alert"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -36,34 +34,20 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { UserAvatar } from "@/components/ui/avatar"
 import { toast } from "sonner"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { Status, statuses } from "@/components/status"
 import type { DeleteMcpFormState } from "@/data/mcp.actions"
 import { renderMcpServerIcon } from "./catalog"
 
-const mcpStatusMeta = {
-  Accepted: {
-    icon: CircleDashed,
-    label: "Accepted",
-    variant: "pending",
-  },
-  Ready: {
-    icon: CheckCircle2,
-    label: "Ready",
-    variant: "success",
-  },
-  Error: {
-    icon: XCircle,
-    label: "Error",
-    variant: "destructive",
-  },
-} satisfies Record<
-  McpConnectionLifecycle,
-  {
-    icon: React.ComponentType<React.ComponentProps<"svg">>
-    label: string
-    variant: React.ComponentProps<typeof Badge>["variant"]
-  }
->
+export const mcpColumnLayout = {
+  name: { minWidth: 224 },
+  auth_mode: { minWidth: 96, width: 96, hiddenBelow: "@3xl", fold: true },
+  status: { minWidth: 112, width: 112, hiddenBelow: "@md", fold: true },
+  endpoint: { contentMaxWidth: 320, minWidth: 200, hiddenBelow: "@4xl" },
+  created_by: { minWidth: 96, width: 96, hiddenBelow: "@6xl" },
+  last_modified_by: { minWidth: 104, width: 104, hiddenBelow: "@6xl" },
+  age: { minWidth: 104, width: 104, hiddenBelow: "@2xl" },
+  actions: { align: "end", minWidth: 64, width: 64 },
+} satisfies Record<string, AdminColumnLayout>
 
 export function createMcpColumns(actions: {
   showOrganization: boolean
@@ -73,7 +57,7 @@ export function createMcpColumns(actions: {
     state: DeleteMcpFormState,
     formData: FormData
   ) => Promise<DeleteMcpFormState>
-}): ColumnDef<McpConnectionSummary>[] {
+}): ColumnDef<AdminTableFeatures, McpConnectionSummary>[] {
   return [
     {
       accessorKey: "name",
@@ -93,7 +77,9 @@ export function createMcpColumns(actions: {
       id: "status",
       header: "Status",
       accessorFn: (row) => row.status,
-      cell: ({ row }) => <McpStatusBadge connection={row.original} />,
+      cell: ({ row }) => (
+        <Status {...statuses.mcp[row.original.status]} message={row.original.message} />
+      ),
     },
     {
       id: "endpoint",
@@ -146,39 +132,26 @@ function McpNameCell({
   showOrganization: boolean
 }) {
   return (
-    <div className="flex min-w-0 items-center gap-2">
-      {renderMcpServerIcon(connection.endpoint_url, {
-        "aria-hidden": "true",
-        className: "size-4 shrink-0",
-      })}
-      <span className="min-w-0 truncate font-medium">{connection.name}</span>
-      {showOrganization && connection.scope === "Organisation" ? (
-        <Badge variant="secondary">Organization</Badge>
-      ) : null}
+    <div className="flex min-w-0 flex-col">
+      <div className="flex min-w-0 items-center gap-2">
+        {renderMcpServerIcon(connection.endpoint_url, {
+          "aria-hidden": "true",
+          className: "size-4 shrink-0",
+        })}
+        <span className="min-w-0 truncate font-medium">{connection.name}</span>
+        {showOrganization && connection.scope === "Organisation" ? (
+          <Badge variant="secondary">Organization</Badge>
+        ) : null}
+      </div>
+      <div className={cn("flex items-center gap-2", whileHidden(mcpColumnLayout.auth_mode))}>
+        <span className={whileHidden(mcpColumnLayout.status)}>
+          <Status {...statuses.mcp[connection.status]} message={connection.message} />
+        </span>
+        <span className="text-xs text-muted-foreground capitalize">
+          {connection.auth_mode.toLowerCase()}
+        </span>
+      </div>
     </div>
-  )
-}
-
-function McpStatusBadge({ connection }: { connection: McpConnectionSummary }) {
-  const state = connection.status
-  const meta = mcpStatusMeta[state]
-  const message = connection.message.trim()
-  const badge = (
-    <Badge variant={meta.variant}>
-      <meta.icon data-icon="inline-start" />
-      {meta.label}
-    </Badge>
-  )
-
-  if (!message) {
-    return badge
-  }
-
-  return (
-    <Tooltip>
-      <TooltipTrigger asChild>{badge}</TooltipTrigger>
-      <TooltipContent>{message}</TooltipContent>
-    </Tooltip>
   )
 }
 

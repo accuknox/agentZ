@@ -497,8 +497,8 @@ function buildAuthOptions() {
       minPasswordLength,
     },
     socialProviders: {
-      // Each provider is enabled only when its env pair is configured; the env
-      // schema enforces "both or neither" so an unconfigured provider spreads
+      // Each provider is enabled only when its env pair is configured. The env
+      // schema enforces "both or neither", so an unconfigured provider spreads
       // nothing here and better-auth returns 404 on its callback route.
       ...(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET
         ? {

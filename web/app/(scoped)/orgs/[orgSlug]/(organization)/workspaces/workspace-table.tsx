@@ -1,50 +1,72 @@
 "use client"
 
 import type { Route } from "next"
-import { type ColumnDef, getCoreRowModel, useReactTable } from "@tanstack/react-table"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
 import { useMemo } from "react"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
-import { AdministrationState, StatusBadge } from "@/components/administration"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+  whileHidden,
+} from "@/components/admin-data-grid"
+import { AdministrationState } from "@/components/administration"
+import { Status, statuses } from "@/components/status"
 import { TokenTablePagination } from "@/components/table-pagination"
 import type { Workspace } from "@/lib/gateway/client"
 import { RelativeDateTime } from "@/components/ui/table"
+import { cn } from "@/lib/utils"
 import { WorkspaceTableActions } from "./workspace-table-actions"
 
-const layout: Record<string, AdminColumnLayout> = {
-  name: { minWidth: 224, contentMaxWidth: 320 },
+// Narrow tables fold the administrator count under the name. Status and actions stay visible.
+const layout = {
+  name: { minWidth: 160, contentMaxWidth: 320 },
   state: { minWidth: 144, width: 144 },
-  workspace_admin_count: { minWidth: 144, width: 144, align: "end" },
-  updated_at: { minWidth: 128, width: 128 },
+  workspace_admin_count: {
+    minWidth: 144,
+    width: 144,
+    align: "end",
+    hiddenBelow: "@xl",
+    fold: true,
+  },
+  updated_at: { minWidth: 128, width: 128, hiddenBelow: "@2xl" },
   actions: { minWidth: 64, width: 64 },
-}
+} satisfies Record<string, AdminColumnLayout>
 
+/** Lists workspaces, or their loading rows until `page` arrives. */
 export function WorkspaceTable({
-  canCreate,
-  hasNextPage,
-  nextPageToken,
-  orgSlug,
-  workspaces,
+  page,
 }: {
-  canCreate: boolean
-  hasNextPage: boolean
-  nextPageToken: string
-  orgSlug: string
-  workspaces: Workspace[]
+  page?: { canCreate: boolean; nextPageToken: string; orgSlug: string; workspaces: Workspace[] }
 }) {
   "use no memo"
 
-  const root = `/orgs/${orgSlug}`
-  const columns = useMemo<ColumnDef<Workspace>[]>(
+  const orgSlug = page?.orgSlug
+  const columns = useMemo<ColumnDef<AdminTableFeatures, Workspace>[]>(
     () => [
       {
         accessorKey: "name",
         header: "Name",
-        cell: ({ row }) => <span className="font-medium">{row.original.name}</span>,
+        cell: ({ row }) => (
+          <>
+            <span className="block truncate font-medium">{row.original.name}</span>
+            <span
+              className={cn(
+                "block text-xs text-muted-foreground",
+                whileHidden(layout.workspace_admin_count)
+              )}
+            >
+              {row.original.workspace_admin_count === 1
+                ? "1 administrator"
+                : `${row.original.workspace_admin_count} administrators`}
+            </span>
+          </>
+        ),
       },
       {
         accessorKey: "state",
         header: "Status",
-        cell: ({ row }) => <StatusBadge status={row.original.state} />,
+        cell: ({ row }) => <Status {...statuses.workspace[row.original.state]} />,
       },
       {
         accessorKey: "workspace_admin_count",
@@ -59,35 +81,40 @@ export function WorkspaceTable({
       {
         id: "actions",
         header: () => <span className="sr-only">Actions</span>,
-        cell: ({ row }) => (
-          <WorkspaceTableActions
-            name={row.original.name}
-            orgSlug={orgSlug}
-            workspaceId={row.original.id}
-            workspaceSlug={row.original.slug}
-          />
-        ),
+        cell: ({ row }) =>
+          orgSlug && (
+            <WorkspaceTableActions
+              name={row.original.name}
+              orgSlug={orgSlug}
+              workspaceId={row.original.id}
+              workspaceSlug={row.original.slug}
+            />
+          ),
       },
     ],
     [orgSlug]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
-    columns,
-    data: workspaces,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
-  })
+  const workspaces = page?.workspaces ?? []
+  const table = useTable({ columns, data: workspaces, features: adminTableFeatures })
 
   return (
     <AdminDataGrid
       ariaLabel="Workspaces"
       emptyState={
-        <AdministrationState kind={canCreate ? "welcome" : "empty"} title="No workspaces" />
+        <AdministrationState kind={page?.canCreate ? "welcome" : "empty"} title="No workspaces" />
       }
       layout={layout}
-      pagination={<TokenTablePagination hasNextPage={hasNextPage} nextPageToken={nextPageToken} />}
-      rowHref={(workspace) => `${root}/workspaces/manage/${workspace.slug}` as Route}
+      loading={!page}
+      loadingRows={5}
+      pagination={
+        page ? (
+          <TokenTablePagination
+            hasNextPage={page.nextPageToken !== ""}
+            nextPageToken={page.nextPageToken}
+          />
+        ) : undefined
+      }
+      rowHref={(workspace) => `/orgs/${orgSlug}/workspaces/manage/${workspace.slug}` as Route}
       rows={workspaces}
       table={table}
     />

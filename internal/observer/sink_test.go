@@ -90,7 +90,12 @@ func TestSinkRetainsFailedBatch(t *testing.T) {
 		sink.run(ctx)
 		cancel()
 		if store.attempts != 3 || store.rows != 2 {
-			t.Fatalf("shutdown=%v: accepted events lost after recovery: attempts=%d rows=%d", shutdown, store.attempts, store.rows)
+			t.Fatalf(
+				"shutdown=%v: accepted events lost after recovery: attempts=%d rows=%d",
+				shutdown,
+				store.attempts,
+				store.rows,
+			)
 		}
 	}
 }

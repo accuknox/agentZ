@@ -26,7 +26,7 @@ const markdownPastePlugin = realmPlugin<{ onErrorAction: () => void }>({
   init(realm, params) {
     realm.sub(markdownProcessingError$, (error) => {
       if (!error) return
-      // Paste errors are rolled back synchronously; initial parse errors need a source editor.
+      // Paste errors are rolled back synchronously. Initial parse errors need a source editor.
       queueMicrotask(() => {
         if (realm.getValue(markdownProcessingError$)) params?.onErrorAction()
       })
@@ -34,7 +34,7 @@ const markdownPastePlugin = realmPlugin<{ onErrorAction: () => void }>({
     realm.pub(createRootEditorSubscription$, (editor) => {
       const onPaste = (event: ClipboardEvent) => {
         const root = editor.getRootElement()
-        // Clipboard events can target a paragraph; nested code editors own their paste.
+        // Clipboard events can target a paragraph, but nested code editors own their paste.
         if (!root || root.ownerDocument.activeElement !== root) return
         const clipboard = event.clipboardData
         if (!editor.isEditable() || !clipboard) return

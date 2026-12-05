@@ -1,64 +1,68 @@
 "use client"
 
 import type { Route } from "next"
-import { type ColumnDef, getCoreRowModel, useReactTable } from "@tanstack/react-table"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
 import { useMemo } from "react"
 import { Badge } from "@/components/ui/badge"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
-import { AdministrationState, ScopeBadge } from "@/components/administration"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+  whileHidden,
+} from "@/components/admin-data-grid"
+import { AdministrationState } from "@/components/administration"
 import { TokenTablePagination } from "@/components/table-pagination"
 import type { OrganizationRoleSummary } from "@/data/roles"
 import { RelativeDateTime } from "@/components/ui/table"
+import { cn } from "@/lib/utils"
 import { RoleTableActions } from "./role-table-actions"
 
-const layout: Record<string, AdminColumnLayout> = {
-  name: { minWidth: 224, contentMaxWidth: 320 },
-  scope: { minWidth: 96, width: 96 },
-  immutable: { minWidth: 80, width: 80 },
-  users: { minWidth: 64, width: 64, align: "end" },
-  teams: { minWidth: 64, width: 64, align: "end" },
-  permissions: { minWidth: 112, width: 112, align: "end" },
+const layout = {
+  name: { minWidth: 160, contentMaxWidth: 320 },
+  immutable: { minWidth: 80, width: 80, hiddenBelow: "@2xl" },
+  users: { minWidth: 64, width: 64, align: "end", hiddenBelow: "@2xl", fold: true },
+  teams: { minWidth: 64, width: 64, align: "end", hiddenBelow: "@2xl" },
+  permissions: { minWidth: 112, width: 112, align: "end", hiddenBelow: "@3xl" },
   dependencyState: { minWidth: 128, width: 128 },
-  updatedAt: { minWidth: 144, width: 144 },
+  updatedAt: { minWidth: 144, width: 144, hiddenBelow: "@4xl" },
   actions: { minWidth: 64, width: 64 },
-}
+} satisfies Record<string, AdminColumnLayout>
 
+/** Lists roles, or their loading rows until `page` arrives. Organization roles add a row menu. */
 export function RoleTable({
-  nextPageToken,
-  orgSlug,
-  roles,
-  workspaceSlug,
+  page,
+  workspace = false,
 }: {
-  nextPageToken: string
-  orgSlug: string
-  roles: OrganizationRoleSummary[]
-  workspaceSlug?: string
+  page?: { nextPageToken: string; orgSlug: string; roles: OrganizationRoleSummary[]; root: string }
+  workspace?: boolean
 }) {
   "use no memo"
 
-  const root = workspaceSlug
-    ? `/orgs/${orgSlug}/workspaces/${workspaceSlug}/roles`
-    : `/orgs/${orgSlug}/roles`
-  const columns = useMemo<ColumnDef<OrganizationRoleSummary>[]>(
+  const orgSlug = page?.orgSlug
+  const columns = useMemo<ColumnDef<AdminTableFeatures, OrganizationRoleSummary>[]>(
     () => [
       {
         accessorKey: "name",
         header: "Name",
         cell: ({ row }) => (
-          <span className="block truncate font-medium" title={row.original.name}>
-            {row.original.name}
-          </span>
+          <>
+            <span className="block truncate font-medium" title={row.original.name}>
+              {row.original.name}
+            </span>
+            <span
+              className={cn(
+                "block truncate text-xs text-muted-foreground",
+                whileHidden(layout.users)
+              )}
+            >
+              {row.original.immutable ? "System" : "Custom"} ·{" "}
+              {row.original.users === 1 ? "1 user" : `${row.original.users} users`} ·{" "}
+              {row.original.teams === 1 ? "1 team" : `${row.original.teams} teams`}
+            </span>
+          </>
         ),
       },
-      ...(workspaceSlug
-        ? [
-            {
-              id: "scope",
-              header: "Scope",
-              cell: () => <ScopeBadge scope="Workspace" />,
-            } satisfies ColumnDef<OrganizationRoleSummary>,
-          ]
-        : []),
       {
         accessorKey: "immutable",
         header: "Type",
@@ -92,42 +96,45 @@ export function RoleTable({
         header: "Updated",
         cell: ({ row }) => <RelativeDateTime value={row.original.updatedAt} />,
       },
-      ...(!workspaceSlug
-        ? [
+      ...(workspace
+        ? []
+        : [
             {
               id: "actions",
               header: () => <span className="sr-only">Actions</span>,
-              cell: ({ row }) => (
-                <RoleTableActions
-                  immutable={row.original.immutable}
-                  name={row.original.name}
-                  orgSlug={orgSlug}
-                  roleId={row.original.id}
-                />
-              ),
-            } satisfies ColumnDef<OrganizationRoleSummary>,
-          ]
-        : []),
+              cell: ({ row }) =>
+                orgSlug && (
+                  <RoleTableActions
+                    immutable={row.original.immutable}
+                    name={row.original.name}
+                    orgSlug={orgSlug}
+                    roleId={row.original.id}
+                  />
+                ),
+            } satisfies ColumnDef<AdminTableFeatures, OrganizationRoleSummary>,
+          ]),
     ],
-    [orgSlug, workspaceSlug]
+    [orgSlug, workspace]
   )
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
-    columns,
-    data: roles,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
-  })
+  const roles = page?.roles ?? []
+  const table = useTable({ columns, data: roles, features: adminTableFeatures })
 
   return (
     <AdminDataGrid
-      ariaLabel={workspaceSlug ? "Workspace roles" : "Organization roles"}
+      ariaLabel={workspace ? "Workspace roles" : "Organization roles"}
       emptyState={<AdministrationState kind="welcome" title="No roles" />}
       layout={layout}
+      loading={!page}
+      loadingRows={5}
       pagination={
-        <TokenTablePagination hasNextPage={nextPageToken !== ""} nextPageToken={nextPageToken} />
+        page ? (
+          <TokenTablePagination
+            hasNextPage={page.nextPageToken !== ""}
+            nextPageToken={page.nextPageToken}
+          />
+        ) : undefined
       }
-      rowHref={(role) => `${root}/${role.id}/permissions` as Route}
+      rowHref={page ? (role) => `${page.root}/${role.id}/permissions` as Route : undefined}
       rows={roles}
       table={table}
     />

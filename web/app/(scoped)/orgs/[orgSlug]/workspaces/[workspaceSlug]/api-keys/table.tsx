@@ -6,11 +6,17 @@ import { useRouter } from "next/navigation"
 import { MoreHorizontal, Trash2, CircleAlert } from "lucide-react"
 import { toast } from "sonner"
 import type { ColumnDef } from "@tanstack/react-table"
-import { getCoreRowModel, useReactTable } from "@tanstack/react-table"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import { useTable } from "@tanstack/react-table"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+  whileHidden,
+} from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { AlertDescription, Alert } from "@/components/ui/alert"
-import { Badge } from "@/components/ui/badge"
+import { Status, statuses } from "@/components/status"
 import { Button } from "@/components/ui/button"
 import {
   Dialog,
@@ -32,40 +38,58 @@ import { EmptyValue, RelativeDateTime } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from "@/components/ui/tooltip"
 import type { UserAPIKey } from "@/data/api-key.queries"
 import type { DeleteAPIKeyFormState } from "@/data/types"
+import { cn } from "@/lib/utils"
 
+// Narrow tables fold the key under the name.
 const columnLayout = {
   name: { minWidth: 144 },
-  workspace: { minWidth: 160, width: 160 },
-  key: { minWidth: 128, width: 128 },
-  targets: { contentMaxWidth: 288, minWidth: 208 },
+  workspace: { minWidth: 128, contentMaxWidth: 160, hiddenBelow: "@4xl" },
+  key: { minWidth: 128, width: 128, hiddenBelow: "@md", fold: true },
+  targets: { contentMaxWidth: 288, minWidth: 208, hiddenBelow: "@2xl" },
   status: { minWidth: 96, width: 96 },
-  expiresAt: { minWidth: 104, width: 104 },
-  age: { minWidth: 96, width: 96 },
+  expiresAt: { minWidth: 104, width: 104, hiddenBelow: "@3xl" },
+  age: { minWidth: 128, width: 128, hiddenBelow: "@5xl" },
   actions: { align: "end", minWidth: 64, width: 64 },
 } satisfies Record<string, AdminColumnLayout>
+
+type DeleteAPIKeyAction = (
+  state: DeleteAPIKeyFormState,
+  formData: FormData
+) => Promise<DeleteAPIKeyFormState>
+
+const keyHint = (key: UserAPIKey) => `${key.prefix || "key_"}...${key.id.slice(-6)}`
 
 export function APIKeysTable({
   canDelete,
   deleteAPIKeyAction,
   keys,
+  loading,
 }: {
   canDelete: boolean
-  deleteAPIKeyAction: (
-    state: DeleteAPIKeyFormState,
-    formData: FormData
-  ) => Promise<DeleteAPIKeyFormState>
+  deleteAPIKeyAction: DeleteAPIKeyAction
   keys: UserAPIKey[]
+  loading?: boolean
 }) {
   "use no memo"
 
-  const columns = React.useMemo<ColumnDef<UserAPIKey>[]>(
+  const columns = React.useMemo<ColumnDef<AdminTableFeatures, UserAPIKey>[]>(
     () => [
       {
         id: "name",
         header: "Name",
         cell: ({ row }) => (
-          <span className="block truncate" title={row.original.name || undefined}>
-            {row.original.name || <EmptyValue />}
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate" title={row.original.name || undefined}>
+              {row.original.name || <EmptyValue />}
+            </span>
+            <code
+              className={cn(
+                "truncate text-xs text-muted-foreground",
+                whileHidden(columnLayout.key)
+              )}
+            >
+              {keyHint(row.original)}
+            </code>
           </span>
         ),
       },
@@ -81,11 +105,7 @@ export function APIKeysTable({
       {
         id: "key",
         header: "Key",
-        cell: ({ row }) => (
-          <code>
-            {row.original.prefix || "key_"}...{row.original.id.slice(-6)}
-          </code>
-        ),
+        cell: ({ row }) => <code>{keyHint(row.original)}</code>,
       },
       {
         id: "targets",
@@ -123,14 +143,15 @@ export function APIKeysTable({
     [canDelete, deleteAPIKeyAction]
   )
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({ data: keys, columns, getCoreRowModel: getCoreRowModel() })
+  const table = useTable({ data: keys, columns, features: adminTableFeatures })
 
   return (
     <AdminDataGrid
       ariaLabel="API keys"
       emptyState={<AdministrationState kind="empty" title="No API keys" />}
       layout={columnLayout}
+      loading={loading}
+      loadingRows={3}
       rows={keys}
       table={table}
     />
@@ -156,12 +177,11 @@ function APIKeyTargets({ targets }: { targets: UserAPIKey["targets"] }) {
       .toSorted(([left], [right]) => left.localeCompare(right))
       .map(([agentName, workflowNames]) => `${agentName}: ${workflowNames.toSorted().join(", ")}`),
   ]
+  if (!details.length) return <EmptyValue />
   const summary =
     details.length <= 2
       ? details.join(", ")
       : `${details.slice(0, 2).join(", ")}, +${details.length - 2}`
-
-  if (!details.length) return <EmptyValue />
 
   return (
     <TooltipProvider>
@@ -180,37 +200,22 @@ function APIKeyTargets({ targets }: { targets: UserAPIKey["targets"] }) {
 function APIKeyStatus({ apiKey }: { apiKey: UserAPIKey }) {
   if (apiKey.revokedAt) {
     return (
-      <TooltipProvider>
-        <Tooltip>
-          <TooltipTrigger asChild>
-            <Badge className="cursor-default" variant="destructive">
-              Revoked
-            </Badge>
-          </TooltipTrigger>
-          <TooltipContent sideOffset={6}>
-            {apiKey.revokedReason ?? "Workspace access was revoked."}
-          </TooltipContent>
-        </Tooltip>
-      </TooltipProvider>
+      <Status
+        {...statuses.apiKey.revoked}
+        message={apiKey.revokedReason ?? "Workspace access was revoked."}
+      />
     )
   }
-  if (!apiKey.enabled) {
-    return <Badge variant="pending">Disabled</Badge>
-  }
-  if (apiKey.expired) {
-    return <Badge variant="pending">Expired</Badge>
-  }
-  return <Badge variant="success">Active</Badge>
+  if (!apiKey.enabled) return <Status {...statuses.apiKey.disabled} />
+  if (apiKey.expired) return <Status {...statuses.apiKey.expired} />
+  return <Status {...statuses.apiKey.active} />
 }
 
 function DeleteAPIKeyButton({
   deleteAPIKeyAction,
   keyID,
 }: {
-  deleteAPIKeyAction: (
-    state: DeleteAPIKeyFormState,
-    formData: FormData
-  ) => Promise<DeleteAPIKeyFormState>
+  deleteAPIKeyAction: DeleteAPIKeyAction
   keyID: string
 }) {
   const router = useRouter()

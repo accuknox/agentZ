@@ -26,12 +26,14 @@ import (
 	"strings"
 	"time"
 
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -60,7 +62,7 @@ type Reconciler struct {
 }
 
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=get;list;watch;patch;update
-// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=create-dashboard;create-workflow;create-workflow-schedule;delete-dashboard;delete-workflow-schedule;delete-workflows;get-dashboard;get-workflow;list-dashboards;list-workflow-schedules;list-workflows;publish-dashboard-data;set-workflowrun-status;update-workflow-schedule
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=cancel-steps;create-dashboard;create-workflow;create-workflow-schedule;delete-dashboard;delete-workflow-schedule;delete-workflows;get-artifact;get-dashboard;get-steps;get-workflow;list-dashboards;list-workflow-schedules;list-workflows;publish-dashboard-data;put-artifact;receive-steps;set-workflowrun-status;submit-steps;update-workflow-schedule
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents/finalizers,verbs=update
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=sandboxes,verbs=get;list;watch
@@ -73,10 +75,11 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups="",resources=services,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=secrets,verbs=get;list;watch;create;update;patch
 // +kubebuilder:rbac:groups="",resources=configmaps,verbs=get;list;watch;create;update;patch;delete
-// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;delete
+// +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups="",resources=serviceaccounts,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=argoproj.io,resources=workflowtemplates,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile moves the cluster state toward the desired Agent state.
 //
@@ -101,15 +104,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			}
 		}
 		return ctrl.Result{}, nil
-	}
-
-	if agt.Spec.Image == "" && r.Config.AgentDefaultImage == "" {
-		err = errImageEmpty
-		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-		if updateErr != nil {
-			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-		}
-		return ctrl.Result{}, fmt.Errorf("invalid agent config: %w", err)
 	}
 
 	envCfg, err := r.resolveSandbox(ctx, agt)
@@ -166,6 +160,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
 		}
 		return ctrl.Result{}, fmt.Errorf("reconcile agent gateway access: %w", err)
+	}
+
+	err = r.reconcileOpenCodeSecret(ctx, agt)
+	if err != nil {
+		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
+		if updateErr != nil {
+			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
+		}
+		return ctrl.Result{}, fmt.Errorf("reconcile opencode secret: %w", err)
 	}
 
 	err = r.reconcileBrowser(ctx, agt)
@@ -228,38 +231,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, fmt.Errorf("reconcile egress policy: %w", err)
 	}
 
-	jobReady, err := r.reconcilePackageJob(ctx, agt, envCfg)
+	skills, err := r.reconcileSkillsJob(ctx, agt, envCfg.Skills)
 	if err != nil {
-		if deleteErr := r.deleteDeployment(ctx, agt); deleteErr != nil {
-			return ctrl.Result{}, fmt.Errorf("delete deployment: %w", deleteErr)
-		}
 		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
 		if updateErr != nil {
 			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
 		}
-		return ctrl.Result{}, fmt.Errorf("reconcile package job: %w", err)
-	}
-	if !jobReady {
-		err = r.deleteDeployment(ctx, agt)
-		if err != nil {
-			updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-			if updateErr != nil {
-				return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-			}
-			return ctrl.Result{}, fmt.Errorf("delete deployment: %w", err)
-		}
-		err = r.updateAgentStatus(ctx, req.NamespacedName)
-		if err != nil {
-			return ctrl.Result{}, fmt.Errorf("update agent status: %w", err)
-		}
-		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		return ctrl.Result{}, fmt.Errorf("reconcile skills job: %w", err)
 	}
 
 	hash, err := configHash(opencodeCfg, instructionFiles, agt.Spec.Env, envCfg, agt.Spec.Tools)
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	err = r.reconcileDeployment(ctx, agt, hash, envCfg, true)
+	// The sync Job writes into the Agent's ReadWriteOnce claim. Scaling to
+	// zero frees the claim and keeps the template's environment.
+	replicas := int32(1)
+	if skills != nil {
+		replicas = 0
+	}
+	environment, err := r.reconcileDeployment(ctx, agt, hash, envCfg, replicas)
 	if err != nil {
 		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
 		if updateErr != nil {
@@ -268,7 +259,29 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, fmt.Errorf("reconcile deployment: %w", err)
 	}
 
-	err = r.updateAgentStatus(ctx, req.NamespacedName)
+	if environment != "" && envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding {
+		err = r.reconcileSteps(ctx, agt, envCfg, environment)
+		if err != nil {
+			updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
+			if updateErr != nil {
+				return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
+			}
+			return ctrl.Result{}, fmt.Errorf("reconcile steps: %w", err)
+		}
+	}
+
+	blocked := skills
+	if environment == "" {
+		blocked = &blocker{
+			reason:  agentzv1alpha1.ReasonEnvironmentNotReady,
+			message: "Waiting for the Sandbox environment",
+		}
+		if ready := envCfg.EnvironmentReady; ready != nil {
+			blocked.message = ready.Message
+			blocked.failed = ready.Reason == agentzv1alpha1.SandboxReasonEnvironmentBuildFailed
+		}
+	}
+	err = r.updateAgentStatus(ctx, req.NamespacedName, blocked)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("update agent status: %w", err)
 	}
@@ -293,13 +306,17 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&rbacv1.Role{}).
 		Owns(&rbacv1.RoleBinding{}).
 		Owns(&ciliumv2.CiliumNetworkPolicy{}).
+		Owns(&wfv1.WorkflowTemplate{}).
 		Named("agent").
 		Complete(r)
 }
 
 type sandboxConfig struct {
-	WorkspaceType           agentzv1alpha1.WorkspaceType
-	Packages                []string
+	WorkspaceType agentzv1alpha1.WorkspaceType
+	// Environment is the Sandbox's environment image, set only while its
+	// EnvironmentReady condition is true.
+	Environment             string
+	EnvironmentReady        *metav1.Condition
 	AllowedHosts            []string
 	Model                   string
 	SmallModel              string
@@ -327,7 +344,6 @@ type mcpToolConfig struct {
 
 func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Agent) (sandboxConfig, error) {
 	cfg := sandboxConfig{
-		Packages:                []string{},
 		AllowedHosts:            []string{},
 		Providers:               map[string]*opencodeProviderFile{},
 		OpenAICodexProviderIDs:  []string{},
@@ -351,16 +367,11 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 		if ref.Name == "" {
 			continue
 		}
-		ns, err := scope.SelectedNamespace(
-			ctx,
-			r.Client,
-			agt.Namespace,
-			scope.Selection{
-				Scope: ref.Scope,
-				Kind:  agentzv1alpha1.OrganizationResourceKindSkill,
-				Name:  ref.Name,
-			},
-		)
+		ns, err := scope.SelectedNamespace(ctx, r.Client, agt.Namespace, scope.Selection{
+			Scope: ref.Scope,
+			Kind:  agentzv1alpha1.OrganizationResourceKindSkill,
+			Name:  ref.Name,
+		})
 		if err != nil {
 			return sandboxConfig{}, fmt.Errorf("resolve skill %q scope: %w", ref.Name, err)
 		}
@@ -373,16 +384,11 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 	}
 
 	ref := agt.Spec.SandboxRef
-	sandboxNamespace, err := scope.SelectedNamespace(
-		ctx,
-		r.Client,
-		agt.Namespace,
-		scope.Selection{
-			Scope: ref.Scope,
-			Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
-			Name:  ref.Name,
-		},
-	)
+	sandboxNamespace, err := scope.SelectedNamespace(ctx, r.Client, agt.Namespace, scope.Selection{
+		Scope: ref.Scope,
+		Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
+		Name:  ref.Name,
+	})
 	if err != nil {
 		return sandboxConfig{}, fmt.Errorf("resolve sandbox scope: %w", err)
 	}
@@ -393,12 +399,7 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 	}
 	providers := make(map[string]*agentzv1alpha1.InferenceProvider)
 	for _, modelRef := range sandbox.Spec.Inference.Models {
-		modelNamespace, err := scope.Namespace(
-			ctx,
-			r.Client,
-			sandboxNamespace,
-			modelRef.Scope,
-		)
+		modelNamespace, err := scope.Namespace(ctx, r.Client, sandboxNamespace, modelRef.Scope)
 		if err != nil {
 			return sandboxConfig{}, fmt.Errorf("resolve inference model scope: %w", err)
 		}
@@ -463,22 +464,13 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 				},
 			}
 			for _, member := range pool.Spec.Members {
-				memberNamespace, err := scope.SelectedNamespace(
-					ctx,
-					r.Client,
-					pool.Namespace,
-					scope.Selection{
-						Scope: member.Scope,
-						Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-						Name:  member.Provider,
-					},
-				)
+				memberNamespace, err := scope.SelectedNamespace(ctx, r.Client, pool.Namespace, scope.Selection{
+					Scope: member.Scope,
+					Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
+					Name:  member.Provider,
+				})
 				if err != nil {
-					return sandboxConfig{}, fmt.Errorf(
-						"resolve inference pool %q provider scope: %w",
-						pool.Name,
-						err,
-					)
+					return sandboxConfig{}, fmt.Errorf("resolve inference pool %q provider scope: %w", pool.Name, err)
 				}
 				memberProvider := &agentzv1alpha1.InferenceProvider{}
 				key := types.NamespacedName{Name: member.Provider, Namespace: memberNamespace}
@@ -491,24 +483,16 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 					)
 				}
 				if memberProvider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex {
-					cfg.OpenAICodexPoolIDs = append(
-						cfg.OpenAICodexPoolIDs,
-						modelRef.Provider+"/"+pool.Name,
-					)
+					cfg.OpenAICodexPoolIDs = append(cfg.OpenAICodexPoolIDs, modelRef.Provider+"/"+pool.Name)
 				}
 			}
 			continue
 		}
-		modelNamespace, err = scope.SelectedNamespace(
-			ctx,
-			r.Client,
-			sandboxNamespace,
-			scope.Selection{
-				Scope: modelRef.Scope,
-				Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-				Name:  modelRef.Provider,
-			},
-		)
+		modelNamespace, err = scope.SelectedNamespace(ctx, r.Client, sandboxNamespace, scope.Selection{
+			Scope: modelRef.Scope,
+			Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
+			Name:  modelRef.Provider,
+		})
 		if err != nil {
 			return sandboxConfig{}, fmt.Errorf("resolve inference provider scope: %w", err)
 		}
@@ -522,10 +506,7 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 			}
 			providers[providerKey] = provider
 			if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex {
-				cfg.OpenAICodexProviderIDs = append(
-					cfg.OpenAICodexProviderIDs,
-					modelRef.Provider,
-				)
+				cfg.OpenAICodexProviderIDs = append(cfg.OpenAICodexProviderIDs, modelRef.Provider)
 			}
 			if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
 				return sandboxConfig{}, errors.New("claude subscriptions are only available to external Claude agents")
@@ -607,10 +588,7 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 	provider := cfg.Providers[attachmentModel.Provider]
 	if provider != nil {
 		model, ok := provider.Models[attachmentModel.Model]
-		imageInput := slices.Contains(
-			model.Modalities.Input,
-			agentzv1alpha1.InferenceModelModalityImage,
-		)
+		imageInput := slices.Contains(model.Modalities.Input, agentzv1alpha1.InferenceModelModalityImage)
 		capable = ok && model.Attachment && imageInput
 	}
 	if capable {
@@ -627,16 +605,11 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 		if ref.Name == "" {
 			continue
 		}
-		ns, err := scope.SelectedNamespace(
-			ctx,
-			r.Client,
-			sandbox.Namespace,
-			scope.Selection{
-				Scope: ref.Scope,
-				Kind:  agentzv1alpha1.OrganizationResourceKindSkill,
-				Name:  ref.Name,
-			},
-		)
+		ns, err := scope.SelectedNamespace(ctx, r.Client, sandbox.Namespace, scope.Selection{
+			Scope: ref.Scope,
+			Kind:  agentzv1alpha1.OrganizationResourceKindSkill,
+			Name:  ref.Name,
+		})
 		if err != nil {
 			return sandboxConfig{}, fmt.Errorf("resolve skill %q scope: %w", ref.Name, err)
 		}
@@ -647,16 +620,6 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 		seenSkills[key] = struct{}{}
 		skillKeys = append(skillKeys, key)
 	}
-	packages := make([]string, 0, len(sandbox.Spec.Packages))
-	for _, pkg := range sandbox.Spec.Packages {
-		pkg = strings.TrimSpace(pkg)
-		if pkg == "" {
-			continue
-		}
-		packages = append(packages, pkg)
-	}
-	slices.Sort(packages)
-	packages = slices.Compact(packages)
 	allowedHosts := make([]string, len(sandbox.Spec.AllowedHosts))
 	copy(allowedHosts, sandbox.Spec.AllowedHosts)
 	mcpConsentPermissionIDs := make([]string, 0, len(sandbox.Spec.MCPConnectionRefs))
@@ -664,35 +627,32 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 	for _, ref := range sandbox.Spec.MCPConnectionRefs {
 		tools := make([]mcpToolConfig, 0, len(ref.Tools))
 		for _, tool := range ref.Tools {
-			tools = append(
-				tools,
-				mcpToolConfig{
-					Name:           tool.Name,
-					RequireConsent: tool.RequireConsent,
-				},
-			)
+			tools = append(tools, mcpToolConfig{
+				Name:           tool.Name,
+				RequireConsent: tool.RequireConsent,
+			})
 			if !tool.RequireConsent {
 				continue
 			}
-			mcpConsentPermissionIDs = append(
-				mcpConsentPermissionIDs,
-				ref.Name+"_"+tool.Name,
-			)
+			mcpConsentPermissionIDs = append(mcpConsentPermissionIDs, ref.Name+"_"+tool.Name)
 		}
-		mcpRefs = append(
-			mcpRefs,
-			mcpRefConfig{
-				Name:  ref.Name,
-				Tools: tools,
-			},
-		)
+		mcpRefs = append(mcpRefs, mcpRefConfig{
+			Name:  ref.Name,
+			Tools: tools,
+		})
 	}
 	slices.Sort(mcpConsentPermissionIDs)
 	skills, err := r.resolveImmutableSkills(ctx, skillKeys)
 	if err != nil {
 		return sandboxConfig{}, err
 	}
-	cfg.Packages = packages
+	cfg.EnvironmentReady = apimeta.FindStatusCondition(
+		sandbox.Status.Conditions,
+		agentzv1alpha1.SandboxConditionEnvironmentReady,
+	)
+	if cfg.EnvironmentReady != nil && cfg.EnvironmentReady.Status == metav1.ConditionTrue {
+		cfg.Environment = sandbox.Status.Environment.Image
+	}
 	cfg.AllowedHosts = allowedHosts
 	cfg.MCPURL = r.sandboxMCPURL(ctx, agt, sandbox)
 	cfg.SandboxNamespace = sandboxNamespace
@@ -709,22 +669,16 @@ func (r *Reconciler) resolveImmutableSkills(ctx context.Context, keys []types.Na
 		if err := r.Get(ctx, key, skill); err != nil {
 			return nil, fmt.Errorf("get immutable skill %q: %w", key.Name, err)
 		}
-		skills = append(
-			skills,
-			skillpkg.ManifestSkill{
-				Namespace:   skill.Namespace,
-				Name:        skill.Name,
-				Version:     skill.Spec.Version,
-				StoragePath: skill.Spec.StoragePath,
-			},
-		)
+		skills = append(skills, skillpkg.ManifestSkill{
+			Namespace:   skill.Namespace,
+			Name:        skill.Name,
+			Version:     skill.Spec.Version,
+			StoragePath: skill.Spec.StoragePath,
+		})
 	}
-	slices.SortFunc(
-		skills,
-		func(a, b skillpkg.ManifestSkill) int {
-			return strings.Compare(a.Name, b.Name)
-		},
-	)
+	slices.SortFunc(skills, func(a, b skillpkg.ManifestSkill) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	return skills, nil
 }
 
@@ -748,11 +702,7 @@ func (r *Reconciler) agentsForSandbox(ctx context.Context, obj client.Object) []
 	}
 
 	agents := &agentzv1alpha1.AgentList{}
-	err := r.List(
-		ctx,
-		agents,
-		client.MatchingFields{sandboxutil.AgentBySandboxIndex: sandbox.Name},
-	)
+	err := r.List(ctx, agents, client.MatchingFields{sandboxutil.AgentBySandboxIndex: sandbox.Name})
 	if err != nil {
 		return []reconcile.Request{}
 	}
@@ -760,28 +710,20 @@ func (r *Reconciler) agentsForSandbox(ctx context.Context, obj client.Object) []
 	requests := []reconcile.Request{}
 	for i := range agents.Items {
 		agt := &agents.Items[i]
-		namespace, err := scope.SelectedNamespace(
-			ctx,
-			r.Client,
-			agt.Namespace,
-			scope.Selection{
-				Scope: agt.Spec.SandboxRef.Scope,
-				Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
-				Name:  agt.Spec.SandboxRef.Name,
-			},
-		)
+		namespace, err := scope.SelectedNamespace(ctx, r.Client, agt.Namespace, scope.Selection{
+			Scope: agt.Spec.SandboxRef.Scope,
+			Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
+			Name:  agt.Spec.SandboxRef.Name,
+		})
 		if err != nil || namespace != sandbox.Namespace {
 			continue
 		}
-		requests = append(
-			requests,
-			reconcile.Request{
-				NamespacedName: types.NamespacedName{
-					Name:      agt.Name,
-					Namespace: agt.Namespace,
-				},
+		requests = append(requests, reconcile.Request{
+			NamespacedName: types.NamespacedName{
+				Name:      agt.Name,
+				Namespace: agt.Namespace,
 			},
-		)
+		})
 	}
 	return requests
 }
@@ -789,11 +731,7 @@ func (r *Reconciler) agentsForSandbox(ctx context.Context, obj client.Object) []
 func (r *Reconciler) agentsForInferenceProvider(ctx context.Context, obj client.Object) []reconcile.Request {
 	provider := obj.(*agentzv1alpha1.InferenceProvider)
 	sandboxes := &agentzv1alpha1.SandboxList{}
-	err := r.List(
-		ctx,
-		sandboxes,
-		client.MatchingFields{inference.SandboxByProviderIndex: provider.Name},
-	)
+	err := r.List(ctx, sandboxes, client.MatchingFields{inference.SandboxByProviderIndex: provider.Name})
 	if err != nil {
 		slog.ErrorContext(
 			ctx,
@@ -811,16 +749,11 @@ func (r *Reconciler) agentsForInferenceProvider(ctx context.Context, obj client.
 			if model.Provider != provider.Name {
 				continue
 			}
-			ns, err := scope.SelectedNamespace(
-				ctx,
-				r.Client,
-				sandboxes.Items[i].Namespace,
-				scope.Selection{
-					Scope: model.Scope,
-					Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-					Name:  model.Provider,
-				},
-			)
+			ns, err := scope.SelectedNamespace(ctx, r.Client, sandboxes.Items[i].Namespace, scope.Selection{
+				Scope: model.Scope,
+				Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
+				Name:  model.Provider,
+			})
 			if err == nil && ns == provider.Namespace {
 				matched = true
 				break
@@ -837,11 +770,7 @@ func (r *Reconciler) agentsForInferenceProvider(ctx context.Context, obj client.
 func (r *Reconciler) agentsForInferencePool(ctx context.Context, obj client.Object) []reconcile.Request {
 	pool := obj.(*agentzv1alpha1.InferencePool)
 	sandboxes := &agentzv1alpha1.SandboxList{}
-	err := r.List(
-		ctx,
-		sandboxes,
-		client.MatchingFields{inference.SandboxByPoolIndex: pool.Name},
-	)
+	err := r.List(ctx, sandboxes, client.MatchingFields{inference.SandboxByPoolIndex: pool.Name})
 	if err != nil {
 		slog.ErrorContext(
 			ctx,
@@ -859,12 +788,7 @@ func (r *Reconciler) agentsForInferencePool(ctx context.Context, obj client.Obje
 			if model.Provider != agentzv1alpha1.InferencePoolProvider || model.Model != pool.Name {
 				continue
 			}
-			ns, err := scope.Namespace(
-				ctx,
-				r.Client,
-				sandboxes.Items[i].Namespace,
-				model.Scope,
-			)
+			ns, err := scope.Namespace(ctx, r.Client, sandboxes.Items[i].Namespace, model.Scope)
 			if err == nil && ns == pool.Namespace {
 				matched = true
 				break
@@ -895,32 +819,22 @@ func (r *Reconciler) agentsForSkill(ctx context.Context, obj client.Object) []re
 		agt := &agents.Items[i]
 		var referenced bool
 		for _, ref := range agt.Spec.Skills {
-			ns, err := scope.SelectedNamespace(
-				ctx,
-				r.Client,
-				agt.Namespace,
-				scope.Selection{
-					Scope: ref.Scope,
-					Kind:  agentzv1alpha1.OrganizationResourceKindSkill,
-					Name:  ref.Name,
-				},
-			)
+			ns, err := scope.SelectedNamespace(ctx, r.Client, agt.Namespace, scope.Selection{
+				Scope: ref.Scope,
+				Kind:  agentzv1alpha1.OrganizationResourceKindSkill,
+				Name:  ref.Name,
+			})
 			if err == nil && ns == skill.Namespace && ref.Name == skill.Name {
 				referenced = true
 				break
 			}
 		}
 		if !referenced {
-			ns, err := scope.SelectedNamespace(
-				ctx,
-				r.Client,
-				agt.Namespace,
-				scope.Selection{
-					Scope: agt.Spec.SandboxRef.Scope,
-					Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
-					Name:  agt.Spec.SandboxRef.Name,
-				},
-			)
+			ns, err := scope.SelectedNamespace(ctx, r.Client, agt.Namespace, scope.Selection{
+				Scope: agt.Spec.SandboxRef.Scope,
+				Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
+				Name:  agt.Spec.SandboxRef.Name,
+			})
 			if err == nil {
 				sandbox := &agentzv1alpha1.Sandbox{}
 				sandboxKey := client.ObjectKey{
@@ -951,15 +865,12 @@ func (r *Reconciler) agentsForSkill(ctx context.Context, obj client.Object) []re
 		if !referenced {
 			continue
 		}
-		requests = append(
-			requests,
-			reconcile.Request{
-				NamespacedName: types.NamespacedName{
-					Name:      agt.Name,
-					Namespace: agt.Namespace,
-				},
+		requests = append(requests, reconcile.Request{
+			NamespacedName: types.NamespacedName{
+				Name:      agt.Name,
+				Namespace: agt.Namespace,
 			},
-		)
+		})
 	}
 	return requests
 }
@@ -976,21 +887,16 @@ func (r *Reconciler) reconcilePVCs(ctx context.Context, agt *agentzv1alpha1.Agen
 			Namespace: agt.Namespace,
 		},
 	}
-	_, err := ctrlutil.CreateOrPatch(
-		ctx,
-		r.Client,
-		nixPVC,
-		func() error {
-			nixPVC.Labels = resourceLabels(agt)
-			nixPVC.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{
-				corev1.ReadWriteOnce,
-			}
-			nixPVC.Spec.Resources.Requests = corev1.ResourceList{
-				corev1.ResourceStorage: nixSize,
-			}
-			return ctrl.SetControllerReference(agt, nixPVC, r.Scheme)
-		},
-	)
+	_, err := ctrlutil.CreateOrPatch(ctx, r.Client, nixPVC, func() error {
+		nixPVC.Labels = resourceLabels(agt)
+		nixPVC.Spec.AccessModes = []corev1.PersistentVolumeAccessMode{
+			corev1.ReadWriteOnce,
+		}
+		nixPVC.Spec.Resources.Requests = corev1.ResourceList{
+			corev1.ResourceStorage: nixSize,
+		}
+		return ctrl.SetControllerReference(agt, nixPVC, r.Scheme)
+	})
 	if err != nil {
 		return fmt.Errorf("ensure agent nix pvc: %w", err)
 	}
@@ -999,274 +905,193 @@ func (r *Reconciler) reconcilePVCs(ctx context.Context, agt *agentzv1alpha1.Agen
 }
 
 func (r *Reconciler) proxyAddress(agt *agentzv1alpha1.Agent) string {
-	return fmt.Sprintf(
-		"http://%s.%s.svc.cluster.local:%d",
-		sinjectorName(agt),
-		agt.Namespace,
-		4096,
-	)
+	return fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", sinjectorName(agt), agt.Namespace, 4096)
 }
 
-func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.NamespacedName) error {
-	return retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			agt := &agentzv1alpha1.Agent{}
-			err := r.Get(ctx, key, agt)
-			if err != nil {
-				return client.IgnoreNotFound(err)
-			}
-
-			svc := &corev1.Service{}
-			svcErr := r.Get(ctx, key, svc)
-			if svcErr != nil && !apierr.IsNotFound(svcErr) {
-				return fmt.Errorf("get service: %w", svcErr)
-			}
-
-			job := &batchv1.Job{}
-			jobKey := types.NamespacedName{
-				Name:      packageJobName(agt),
-				Namespace: agt.Namespace,
-			}
-			jobErr := r.Get(ctx, jobKey, job)
-			if jobErr != nil && !apierr.IsNotFound(jobErr) {
-				return fmt.Errorf("get package job: %w", jobErr)
-			}
-
-			dep := &appsv1.Deployment{}
-			depErr := r.Get(ctx, key, dep)
-			if depErr != nil && !apierr.IsNotFound(depErr) {
-				return fmt.Errorf("get deployment: %w", depErr)
-			}
-
-			status := agt.Status.DeepCopy()
-			status.ServiceName = ""
-			status.URL = ""
-			if svcErr == nil {
-				status.ServiceName = svc.Name
-				status.URL = fmt.Sprintf(
-					"http://%s.%s.svc.cluster.local:%d",
-					svc.Name,
-					svc.Namespace,
-					4096,
-				)
-			}
-			status.ObservedGeneration = agt.Generation
-			writeStatus := func() error {
-				if reflect.DeepEqual(agt.Status, *status) {
-					return nil
-				}
-				patch := client.MergeFrom(agt.DeepCopy())
-				agt.Status = *status
-				return r.Status().Patch(ctx, agt, patch)
-			}
-
-			if job.Name == "" {
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeReady.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonPackageJobCreating,
-					Message:            "Waiting for package job to be created",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-					Status:             metav1.ConditionTrue,
-					Reason:             agentzv1alpha1.ReasonPackageJobCreating,
-					Message:            "Waiting for package job to be created",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonPackageJobCreating,
-					Message:            "Package preparation has not started yet",
-					ObservedGeneration: agt.Generation,
-				})
-				return writeStatus()
-			}
-
-			failed := findJobCondition(job, batchv1.JobFailed)
-			if failed != nil && failed.Status == corev1.ConditionTrue {
-				message := strings.TrimSpace(failed.Message)
-				if message == "" {
-					message = strings.TrimSpace(failed.Reason)
-				}
-				if message == "" {
-					message = "package preparation job failed"
-				}
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeReady.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonPackageJobFailed,
-					Message:            "Package preparation job failed",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonPackageJobFailed,
-					Message:            "Package preparation job failed",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-					Status:             metav1.ConditionTrue,
-					Reason:             agentzv1alpha1.ReasonPackageJobFailed,
-					Message:            message,
-					ObservedGeneration: agt.Generation,
-				})
-				return writeStatus()
-			}
-
-			complete := findJobCondition(job, batchv1.JobComplete)
-			if complete == nil || complete.Status != corev1.ConditionTrue {
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeReady.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonPackageJobRunning,
-					Message:            "Waiting for package job to complete",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-					Status:             metav1.ConditionTrue,
-					Reason:             agentzv1alpha1.ReasonPackageJobRunning,
-					Message:            "Waiting for package job to complete",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonPackageJobRunning,
-					Message:            "Package preparation is still running",
-					ObservedGeneration: agt.Generation,
-				})
-				return writeStatus()
-			}
-
-			if dep.Name == "" {
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-					Status:             metav1.ConditionTrue,
-					Reason:             agentzv1alpha1.ReasonDeploymentCreating,
-					Message:            "Waiting for deployment to be created",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeReady.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonDeploymentNotReady,
-					Message:            "Deployment has not been created yet",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonDeploymentCreating,
-					Message:            "Agent is being created",
-					ObservedGeneration: agt.Generation,
-				})
-				return writeStatus()
-			}
-
-			if dep.Status.ReadyReplicas > 0 {
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeReady.String(),
-					Status:             metav1.ConditionTrue,
-					Reason:             agentzv1alpha1.ReasonDeploymentReady,
-					Message:            "Agent deployment is ready",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonDeploymentReady,
-					Message:            "Agent deployment is ready",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonDeploymentReady,
-					Message:            "Agent deployment is healthy",
-					ObservedGeneration: agt.Generation,
-				})
-				return writeStatus()
-			}
-
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.ConditionTypeReady.String(),
-				Status:             metav1.ConditionFalse,
-				Reason:             agentzv1alpha1.ReasonDeploymentNotReady,
-				Message:            "Waiting for agent pods to become ready",
-				ObservedGeneration: agt.Generation,
-			})
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-				Status:             metav1.ConditionTrue,
-				Reason:             agentzv1alpha1.ReasonDeploymentUpdating,
-				Message:            "Waiting for deployment rollout",
-				ObservedGeneration: agt.Generation,
-			})
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-				Status:             metav1.ConditionFalse,
-				Reason:             agentzv1alpha1.ReasonDeploymentUpdating,
-				Message:            "Agent deployment is progressing",
-				ObservedGeneration: agt.Generation,
-			})
-			return writeStatus()
-		},
-	)
+// blocker is what keeps an Agent from running.
+type blocker struct {
+	reason  string
+	message string
+	failed  bool
 }
 
-func (r *Reconciler) setDegradedStatus(ctx context.Context, key types.NamespacedName, gen int64, recErr error) error {
-	return retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			agt := &agentzv1alpha1.Agent{}
-			err := r.Get(ctx, key, agt)
-			if err != nil {
-				return client.IgnoreNotFound(err)
-			}
+func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.NamespacedName, blocked *blocker) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		agt := &agentzv1alpha1.Agent{}
+		err := r.Get(ctx, key, agt)
+		if err != nil {
+			return client.IgnoreNotFound(err)
+		}
 
-			status := agt.Status.DeepCopy()
-			status.ObservedGeneration = gen
-			reason := agentzv1alpha1.ReasonReconcileFailed
-			if errors.Is(recErr, errImageEmpty) {
-				reason = agentzv1alpha1.ReasonConfigInvalid
-			}
-			if errors.Is(recErr, errPackageJobFailed) {
-				reason = agentzv1alpha1.ReasonPackageJobFailed
-			}
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.ConditionTypeReady.String(),
-				Status:             metav1.ConditionFalse,
-				Reason:             agentzv1alpha1.ReasonReconcileFailed,
-				Message:            "Agent reconcile failed",
-				ObservedGeneration: gen,
-			})
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-				Status:             metav1.ConditionFalse,
-				Reason:             agentzv1alpha1.ReasonReconcileFailed,
-				Message:            "Agent reconcile failed",
-				ObservedGeneration: gen,
-			})
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-				Status:             metav1.ConditionTrue,
-				Reason:             reason,
-				Message:            recErr.Error(),
-				ObservedGeneration: gen,
-			})
+		svc := &corev1.Service{}
+		svcErr := r.Get(ctx, key, svc)
+		if svcErr != nil && !apierr.IsNotFound(svcErr) {
+			return fmt.Errorf("get service: %w", svcErr)
+		}
+
+		dep := &appsv1.Deployment{}
+		depErr := r.Get(ctx, key, dep)
+		if depErr != nil && !apierr.IsNotFound(depErr) {
+			return fmt.Errorf("get deployment: %w", depErr)
+		}
+
+		status := agt.Status.DeepCopy()
+		status.ServiceName = ""
+		status.URL = ""
+		if svcErr == nil {
+			status.ServiceName = svc.Name
+			status.URL = fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", svc.Name, svc.Namespace, 4096)
+		}
+		status.ObservedGeneration = agt.Generation
+		writeStatus := func() error {
 			if reflect.DeepEqual(agt.Status, *status) {
 				return nil
 			}
 			patch := client.MergeFrom(agt.DeepCopy())
 			agt.Status = *status
 			return r.Status().Patch(ctx, agt, patch)
-		},
-	)
+		}
+
+		if blocked != nil {
+			status.SetCondition(metav1.Condition{
+				Type:               agentzv1alpha1.ConditionTypeReady.String(),
+				Status:             metav1.ConditionFalse,
+				Reason:             blocked.reason,
+				Message:            blocked.message,
+				ObservedGeneration: agt.Generation,
+			})
+			progressing, degraded := metav1.ConditionTrue, metav1.ConditionFalse
+			if blocked.failed {
+				progressing, degraded = metav1.ConditionFalse, metav1.ConditionTrue
+			}
+			status.SetCondition(metav1.Condition{
+				Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
+				Status:             progressing,
+				Reason:             blocked.reason,
+				Message:            blocked.message,
+				ObservedGeneration: agt.Generation,
+			})
+			status.SetCondition(metav1.Condition{
+				Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
+				Status:             degraded,
+				Reason:             blocked.reason,
+				Message:            blocked.message,
+				ObservedGeneration: agt.Generation,
+			})
+			return writeStatus()
+		}
+
+		if dep.Name == "" {
+			status.SetCondition(metav1.Condition{
+				Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
+				Status:             metav1.ConditionTrue,
+				Reason:             agentzv1alpha1.ReasonDeploymentCreating,
+				Message:            "Waiting for deployment to be created",
+				ObservedGeneration: agt.Generation,
+			})
+			status.SetCondition(metav1.Condition{
+				Type:               agentzv1alpha1.ConditionTypeReady.String(),
+				Status:             metav1.ConditionFalse,
+				Reason:             agentzv1alpha1.ReasonDeploymentNotReady,
+				Message:            "Deployment has not been created yet",
+				ObservedGeneration: agt.Generation,
+			})
+			status.SetCondition(metav1.Condition{
+				Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
+				Status:             metav1.ConditionFalse,
+				Reason:             agentzv1alpha1.ReasonDeploymentCreating,
+				Message:            "Agent is being created",
+				ObservedGeneration: agt.Generation,
+			})
+			return writeStatus()
+		}
+
+		if dep.Status.ReadyReplicas > 0 {
+			status.SetCondition(metav1.Condition{
+				Type:               agentzv1alpha1.ConditionTypeReady.String(),
+				Status:             metav1.ConditionTrue,
+				Reason:             agentzv1alpha1.ReasonDeploymentReady,
+				Message:            "Agent deployment is ready",
+				ObservedGeneration: agt.Generation,
+			})
+			status.SetCondition(metav1.Condition{
+				Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
+				Status:             metav1.ConditionFalse,
+				Reason:             agentzv1alpha1.ReasonDeploymentReady,
+				Message:            "Agent deployment is ready",
+				ObservedGeneration: agt.Generation,
+			})
+			status.SetCondition(metav1.Condition{
+				Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
+				Status:             metav1.ConditionFalse,
+				Reason:             agentzv1alpha1.ReasonDeploymentReady,
+				Message:            "Agent deployment is healthy",
+				ObservedGeneration: agt.Generation,
+			})
+			return writeStatus()
+		}
+
+		status.SetCondition(metav1.Condition{
+			Type:               agentzv1alpha1.ConditionTypeReady.String(),
+			Status:             metav1.ConditionFalse,
+			Reason:             agentzv1alpha1.ReasonDeploymentNotReady,
+			Message:            "Waiting for agent pods to become ready",
+			ObservedGeneration: agt.Generation,
+		})
+		status.SetCondition(metav1.Condition{
+			Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
+			Status:             metav1.ConditionTrue,
+			Reason:             agentzv1alpha1.ReasonDeploymentUpdating,
+			Message:            "Waiting for deployment rollout",
+			ObservedGeneration: agt.Generation,
+		})
+		status.SetCondition(metav1.Condition{
+			Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
+			Status:             metav1.ConditionFalse,
+			Reason:             agentzv1alpha1.ReasonDeploymentUpdating,
+			Message:            "Agent deployment is progressing",
+			ObservedGeneration: agt.Generation,
+		})
+		return writeStatus()
+	})
+}
+
+func (r *Reconciler) setDegradedStatus(ctx context.Context, key types.NamespacedName, gen int64, recErr error) error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		agt := &agentzv1alpha1.Agent{}
+		err := r.Get(ctx, key, agt)
+		if err != nil {
+			return client.IgnoreNotFound(err)
+		}
+
+		status := agt.Status.DeepCopy()
+		status.ObservedGeneration = gen
+		status.SetCondition(metav1.Condition{
+			Type:               agentzv1alpha1.ConditionTypeReady.String(),
+			Status:             metav1.ConditionFalse,
+			Reason:             agentzv1alpha1.ReasonReconcileFailed,
+			Message:            "Agent reconcile failed",
+			ObservedGeneration: gen,
+		})
+		status.SetCondition(metav1.Condition{
+			Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
+			Status:             metav1.ConditionFalse,
+			Reason:             agentzv1alpha1.ReasonReconcileFailed,
+			Message:            "Agent reconcile failed",
+			ObservedGeneration: gen,
+		})
+		status.SetCondition(metav1.Condition{
+			Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
+			Status:             metav1.ConditionTrue,
+			Reason:             agentzv1alpha1.ReasonReconcileFailed,
+			Message:            recErr.Error(),
+			ObservedGeneration: gen,
+		})
+		if reflect.DeepEqual(agt.Status, *status) {
+			return nil
+		}
+		patch := client.MergeFrom(agt.DeepCopy())
+		agt.Status = *status
+		return r.Status().Patch(ctx, agt, patch)
+	})
 }

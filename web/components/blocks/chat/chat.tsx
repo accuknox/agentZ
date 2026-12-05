@@ -3,7 +3,6 @@
 import { chatSessionWatchOptions, threadStateOptions } from "./thread"
 
 import styles from "./composer.module.css"
-import { WorkGroup } from "./activity"
 import { ChatActivityContext, ChatFollowUpContext } from "./display"
 import { LegendList, type LegendListRef } from "@legendapp/list/react"
 import { getImageProps } from "next/image"
@@ -17,7 +16,6 @@ import {
 } from "@/components/ai-elements/attachments"
 import { ChatMessage, MessageResponse } from "@/components/ai-elements/message"
 import { AgentGettingReady, AgentIcon, useAgentReadiness } from "@/components/agent-readiness"
-import { Separator } from "@/components/ui/separator"
 import { AgentPresence } from "@/components/interior/agent-presence"
 import { ProviderIcons } from "@/app/(app)/inference/providers/provider-shared"
 import { Shimmer } from "@/components/ai-elements/shimmer"
@@ -56,6 +54,7 @@ import { useFileWorkspace } from "@/components/blocks/chat/file-workspace-store"
 import { NewSessionGreeting } from "@/components/blocks/chat/new-session-greeting"
 import {
   sessionInfoQueryOptions,
+  updateSessionInfo,
   useOpencodeChat,
 } from "@/components/blocks/chat/use-opencode-chat"
 import { ChatQueue } from "./queue"
@@ -63,20 +62,21 @@ import { useOpencodeSend, type CreateSession } from "@/components/blocks/chat/us
 import {
   type PermissionDecision,
   PermissionDock,
-  PlanDock,
   QuestionDock,
   RevertDock,
   TodoDock,
 } from "@/components/blocks/chat/docks"
 import { NewItemsPill } from "@/components/interior/new-items-pill"
-import { CopyButton } from "@/components/interior/copy-button"
-import { projectTimeline, type TimelineRow } from "@/components/blocks/chat/timeline"
-import { describeMessageError, opencodeErrorMessage } from "@/components/blocks/chat/errors"
 import {
-  type ChatAttachment,
+  projectTimeline,
+  userMessageContent,
+  type TimelineRow,
+} from "@/components/blocks/transcript/timeline"
+import { TranscriptRow } from "@/components/blocks/transcript/transcript"
+import { describeMessageError, opencodeErrorMessage } from "@/lib/opencode/errors"
+import {
   chatAttachmentConfig,
   chatAttachmentErrorMessage,
-  promptFileFromPart,
   uploadChatAttachments,
 } from "@/components/blocks/chat/attachments"
 import type { ProviderModelItem } from "@/data/types"
@@ -84,13 +84,8 @@ import type { ChatInput, ChatSessionPreference, CodingTextRequest } from "@/lib/
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { listChatBackground, updateChatSessionPreference } from "@/lib/gateway/client"
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
-import {
-  listAgentModelCatalogOptions,
-  readAgentFileRawOptions,
-} from "@/lib/gateway/client/@tanstack/react-query.gen"
+import { listAgentModelCatalogOptions } from "@/lib/gateway/client/@tanstack/react-query.gen"
 import { formatByteSize } from "@/lib/format"
-import { RelativeDateTime } from "@/components/relative-date-time"
-import { useObjectURL } from "@/hooks/use-object-url"
 import { authClient } from "@/lib/auth-client"
 import { cn } from "@/lib/utils"
 import {
@@ -101,7 +96,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog"
-import type { Message as OpencodeMessage, Part, QuestionAnswer, Session } from "@opencode-ai/sdk/v2"
+import type { SessionFormReplyInput, SessionInfo, SessionMessageInfo } from "@opencode/client"
 import {
   queryOptions,
   skipToken,
@@ -122,7 +117,6 @@ import {
   Settings2Icon,
   Undo2Icon,
   CircleAlert,
-  BookmarkIcon,
 } from "lucide-react"
 import {
   type ReactNode,
@@ -281,7 +275,7 @@ function ChatPromptInput({
       onSubmitError={(message) => {
         if (savedDraft && !sessionDrafts.get(savedDraft.scope, savedDraft.id)) return
         queryClient.setQueryData<ChatDraft>(draftKey, (current) => {
-          // Logout and deletion remove the draft; a late failure must not
+          // Logout and deletion remove the draft. A late failure must not
           // recreate private state after either boundary.
           if (!current) return
           const untouched = !current.text && !current.files.length
@@ -315,7 +309,7 @@ type PendingTimelineRow = {
 export type ChatProps = {
   coding?: boolean
   draftId?: string
-  draftMode?: Session["agent"]
+  draftMode?: SessionInfo["agent"]
   onDraftModeChange?: (mode: string) => void
   draftModel?: CodingTextRequest["model"]
   onDraftModelChange?: (model: NonNullable<CodingTextRequest["model"]>) => void
@@ -357,12 +351,12 @@ type AssistantUsage = {
 }
 
 function getAssistantUsage(
-  messages: OpencodeMessage[],
+  messages: SessionMessageInfo[],
   models: ProviderModelItem[]
 ): AssistantUsage | undefined {
   for (let i = messages.length - 1; i >= 0; i--) {
     const message = messages[i]
-    if (message?.role !== "assistant") continue
+    if (message?.type !== "assistant" || !message.tokens) continue
 
     const total =
       message.tokens.input +
@@ -374,7 +368,7 @@ function getAssistantUsage(
     if (total <= 0) continue
 
     const model = models.find((item) => {
-      return item.providerID === message.providerID && item.modelID === message.modelID
+      return item.providerID === message.model.providerID && item.modelID === message.model.id
     })
 
     return {
@@ -392,8 +386,6 @@ function getAssistantUsage(
           reasoningTokens: message.tokens.reasoning,
           textTokens: message.tokens.output,
         },
-        cachedInputTokens: message.tokens.cache.read,
-        reasoningTokens: message.tokens.reasoning,
         totalTokens: total,
       },
     }
@@ -553,42 +545,6 @@ function PromptInputAttachmentButton({ disabled }: { disabled?: boolean }) {
     >
       <PaperclipIcon aria-hidden="true" />
     </PromptInputButton>
-  )
-}
-
-function StoredAttachment({
-  agentName,
-  attachment,
-  onOpen,
-  workspaceId,
-}: {
-  agentName: string
-  attachment: ChatAttachment
-  onOpen: (path: string, name: string) => void
-  workspaceId: string
-}) {
-  const data = { ...attachment, type: "file" as const }
-  const isImage = getAttachmentMediaCategory(data) === "image"
-  const previewQuery = useQuery({
-    ...readAgentFileRawOptions({
-      headers: { "X-AgentZ-Workspace-ID": workspaceId },
-      parseAs: "blob",
-      path: { agentName },
-      query: { path: attachment.path },
-    }),
-    enabled: isImage,
-    gcTime: 0,
-  })
-  const previewURL = useObjectURL(isImage ? previewQuery.data : undefined)
-
-  return (
-    <Attachment
-      data={previewURL ? { ...data, url: previewURL } : data}
-      onOpen={() => onOpen(attachment.path, attachment.filename)}
-      title={`Preview ${attachment.filename}`}
-    >
-      <AttachmentPreview />
-    </Attachment>
   )
 }
 
@@ -825,7 +781,6 @@ export default function Chat({
     scope: { id: `chat-preferences:${workspaceId}` },
   })
   const {
-    updateSession,
     blocked,
     hasEarlierMessages,
     isLoadingEarlier,
@@ -835,57 +790,26 @@ export default function Chat({
     isPending,
     loadEarlier,
     messages,
-    partsByMessage,
+    pending: undelivered,
     permissionRequest,
-    questionRequest,
+    formRequest,
     reconnectStream,
     reload,
+    retry,
     session,
     sessionUnavailable,
-    sessionStatus,
     streamError,
     textByPart,
-    todos,
   } = useOpencodeChat(agentName, workspaceId, resolvedSessionID, authSession?.user.id)
 
-  const questionTool = questionRequest?.tool
-  const planApproval =
-    coding &&
-    questionRequest?.sessionID === session?.id &&
-    questionTool &&
-    partsByMessage[questionTool.messageID]?.some(
-      (part) =>
-        part.type === "tool" && part.callID === questionTool.callID && part.tool === "plan_exit"
-    )
-
-  // Approval creates a synthetic Build user message without updating
-  // session.agent. Raw user history owns the mode, including after reconnect.
-  const lastUser = messages.findLast(
-    (message) =>
-      message.role === "user" &&
-      !background.data?.some((input) => input.message_id === message.id) &&
-      (!session?.revert || message.id < session.revert.messageID)
-  )
-  // A revert can precede the loaded page. Fetch its preceding user turn
-  // before choosing a mode rather than falling back to stale session metadata.
-  const modeHistoryPending =
-    coding && session?.revert !== undefined && !lastUser && hasEarlierMessages
-  useEffect(() => {
-    if (modeHistoryPending && !isLoadingEarlier && !loadError) void loadEarlier()
-  }, [modeHistoryPending, isLoadingEarlier, loadError, loadEarlier])
-  const [modeSelection, setModeSelection] = useState<{
-    mode: string
-    messageID?: string
-    revertID?: string
-  }>()
-  const modeSelectionCurrent =
-    modeSelection?.messageID === lastUser?.id &&
-    modeSelection?.revertID === session?.revert?.messageID
+  // The agent belongs to the session. A local choice holds until the next
+  // send switches the session to it.
+  const [modeSelection, setModeSelection] = useState<{ mode: string; agent?: string }>()
+  const modeSelectionCurrent = modeSelection?.agent === session?.agent
   if (modeSelection && !modeSelectionCurrent) setModeSelection(undefined)
   const mode =
     (modeSelectionCurrent ? modeSelection?.mode : undefined) ??
-    lastUser?.agent ??
-    (session?.revert ? undefined : session?.agent) ??
+    session?.agent ??
     (!sessionId ? draftMode : undefined) ??
     "build"
 
@@ -927,23 +851,21 @@ export default function Chat({
 
   useEffect(() => {
     const id = `chat:${agentName}:${sessionId ?? "new"}:retry`
-    if (sessionStatus?.type !== "retry") {
+    if (!retry) {
       toast.dismiss(id)
       return
     }
 
-    const attempt = sessionStatus.attempt > 0 ? ` (attempt ${sessionStatus.attempt})` : ""
-    toast.warning(`Retrying turn${attempt}`, {
-      description: sessionStatus.message,
+    toast.warning(`Retrying turn (attempt ${retry.attempt})`, {
+      description: describeMessageError(retry.error).label,
       duration: Infinity,
       id,
     })
     return () => {
       toast.dismiss(id)
     }
-  }, [agentName, sessionId, sessionStatus])
+  }, [agentName, sessionId, retry])
 
-  const directory = session?.directory
   const [model, setModel] = useState(
     draftModel ? `${draftModel.providerID}:${draftModel.modelID}` : ""
   )
@@ -977,53 +899,45 @@ export default function Chat({
       queryKey: ["opencode", "modelCatalog", workspaceId, agentName],
       queryFn: async () => {
         const client = await createAgentOpencodeClient(agentName, workspaceId)
-        const [providersResult, configResult, agentsResult] = await Promise.all([
-          client.config.providers(),
-          client.config.get(),
-          client.app.agents(),
-        ])
-
-        if (providersResult.error || !providersResult.data) {
-          throw new Error("Failed to load providers")
-        }
-        if (configResult.error || !configResult.data) {
-          throw new Error("Failed to load config")
-        }
-        if (agentsResult.error || !agentsResult.data) {
-          throw new Error("Failed to load agents")
-        }
-
-        const models: ProviderModelItem[] = []
-        for (const provider of providersResult.data.providers) {
-          for (const model of Object.values(provider.models)) {
-            models.push({
-              chef: provider.name,
-              chefSlug: provider.id,
-              contextLimit: model.limit?.context,
-              id: `${provider.id}:${model.id}`,
-              modelID: model.id,
-              name: model.name,
-              providerID: provider.id,
-              variants: model.variants ? Object.keys(model.variants) : undefined,
-            })
-          }
-        }
+        const [providers, catalog, defaultModel, agents] = await Promise.all([
+          client.provider.list(),
+          client.model.list({ types: ["chat"] }),
+          client.model.default(),
+          client.agent.list(),
+        ]).catch((error) => {
+          throw new Error(opencodeErrorMessage(error, "Failed to load models"))
+        })
+        const names = new Map(providers.data.map((provider) => [provider.id, provider.name]))
+        const models = catalog.data
+          .filter((model) => model.enabled)
+          .map((model): ProviderModelItem => ({
+            chef: names.get(model.providerID) ?? model.providerID,
+            chefSlug: model.providerID,
+            contextLimit: model.limit.context,
+            id: `${model.providerID}:${model.id}`,
+            modelID: model.id,
+            name: model.name,
+            providerID: model.providerID,
+            variants: model.variants.length
+              ? model.variants.map((variant) => variant.id)
+              : undefined,
+          }))
 
         return {
-          agents: agentsResult.data,
+          agents: agents.data,
           chefs: [...new Set(models.map((item) => item.chef))],
-          config: configResult.data,
+          defaultModel: defaultModel.data,
           models,
-          providerDefaults: providersResult.data.default,
         }
       },
+      enabled: !agentReadiness.isGettingReady,
       staleTime: 60_000,
     })
   )
   const catalog = modelCatalog.data
-  const catalogAgent = catalog?.agents.find((item) => item.name === agentName)
+  const catalogAgent = catalog?.agents.find((item) => item.id === agentName)
   const modes = catalog?.agents.filter((agent) => agent.mode !== "subagent" && !agent.hidden)
-  const modeAvailable = modes?.some((agent) => agent.name === mode)
+  const modeAvailable = modes?.some((agent) => agent.id === mode)
   const nextMode = mode === "plan" ? "build" : "plan"
 
   const models = useMemo(() => catalog?.models ?? [], [catalog?.models])
@@ -1043,15 +957,15 @@ export default function Chat({
 
     if (agentModel) {
       const match = models.find((item) => {
-        return item.providerID === agentModel.providerID && item.modelID === agentModel.modelID
+        return item.providerID === agentModel.providerID && item.modelID === agentModel.id
       })
       if (match) return match
     }
 
-    if (catalog?.config.model) {
-      const [providerID, ...modelID] = catalog.config.model.split("/")
+    const defaultModel = catalog?.defaultModel
+    if (defaultModel) {
       const match = models.find((item) => {
-        return item.providerID === providerID && item.modelID === modelID.join("/")
+        return item.providerID === defaultModel.providerID && item.modelID === defaultModel.id
       })
       if (match) return match
     }
@@ -1059,16 +973,6 @@ export default function Chat({
     for (const storedModel of recent) {
       const match = models.find((item) => {
         return item.providerID === storedModel.providerID && item.modelID === storedModel.modelID
-      })
-      if (match) return match
-    }
-
-    const providerDefaults = catalog?.providerDefaults ?? {}
-    for (const provider of Object.keys(providerDefaults)) {
-      const modelID = providerDefaults[provider]
-      if (!modelID) continue
-      const match = models.find((item) => {
-        return item.providerID === provider && item.modelID === modelID
       })
       if (match) return match
     }
@@ -1089,11 +993,11 @@ export default function Chat({
       fallbackReasoningLevel = sessionModel.variant
     } else if (
       agentModel?.providerID === selectedModel.providerID &&
-      agentModel.modelID === selectedModel.modelID &&
-      catalogAgent?.variant &&
-      variants.has(catalogAgent.variant)
+      agentModel.id === selectedModel.modelID &&
+      agentModel.variant &&
+      variants.has(agentModel.variant)
     ) {
-      fallbackReasoningLevel = catalogAgent.variant
+      fallbackReasoningLevel = agentModel.variant
     } else {
       const storedVariant = getVariant({
         modelID: selectedModel.modelID,
@@ -1130,25 +1034,15 @@ export default function Chat({
     })
   }, [clearInvalid, modelStorageReady, models])
 
-  const {
-    isPending: isQuestionPending,
-    mutate: submitQuestionAnswer,
-    mutateAsync: answerQuestion,
-  } = useMutation({
-    mutationFn: async (answers: QuestionAnswer[]) => {
-      if (!questionRequest) {
-        throw new Error("No question request is active")
-      }
-      if (!directory) throw new Error("Wait for the session to finish loading")
+  const { isPending: isQuestionPending, mutateAsync: answerQuestion } = useMutation({
+    mutationFn: async (answer: SessionFormReplyInput["answer"]) => {
+      if (!formRequest) throw new Error("No question request is active")
       const client = await createAgentOpencodeClient(agentName, workspaceId)
-      const result = await client.question.reply({
-        directory,
-        answers,
-        requestID: questionRequest.id,
-      })
-      if (result.error || result.data !== true) {
-        throw new Error(opencodeErrorMessage(result.error, "Failed to answer question"))
-      }
+      await client.session.form
+        .reply({ sessionID: formRequest.sessionID, formID: formRequest.id, answer })
+        .catch((error) => {
+          throw new Error(opencodeErrorMessage(error, "Failed to answer question"))
+        })
     },
     onError: (error) => {
       toast.error("Couldn't submit answers", {
@@ -1159,18 +1053,13 @@ export default function Chat({
 
   const { isPending: isQuestionRejectPending, mutateAsync: rejectQuestion } = useMutation({
     mutationFn: async () => {
-      if (!questionRequest) {
-        throw new Error("No question request is active")
-      }
-      if (!directory) throw new Error("Wait for the session to finish loading")
+      if (!formRequest) throw new Error("No question request is active")
       const client = await createAgentOpencodeClient(agentName, workspaceId)
-      const result = await client.question.reject({
-        directory,
-        requestID: questionRequest.id,
-      })
-      if (result.error || result.data !== true) {
-        throw new Error(opencodeErrorMessage(result.error, "Failed to reject question"))
-      }
+      await client.session.form
+        .cancel({ sessionID: formRequest.sessionID, formID: formRequest.id })
+        .catch((error) => {
+          throw new Error(opencodeErrorMessage(error, "Failed to reject question"))
+        })
     },
     onError: (error) => {
       toast.error("Couldn't dismiss question", {
@@ -1180,20 +1069,18 @@ export default function Chat({
   })
 
   const { isPending: isPermissionPending, mutateAsync: replyPermission } = useMutation({
-    mutationFn: async (reply: PermissionDecision) => {
-      if (!permissionRequest) {
-        throw new Error("No permission request is active")
-      }
-      if (!directory) throw new Error("Wait for the session to finish loading")
+    mutationFn: async (decision: PermissionDecision) => {
+      if (!permissionRequest) throw new Error("No permission request is active")
       const client = await createAgentOpencodeClient(agentName, workspaceId)
-      const result = await client.permission.reply({
-        directory,
-        requestID: permissionRequest.id,
-        reply,
-      })
-      if (result.error || result.data !== true) {
-        throw new Error(opencodeErrorMessage(result.error, "Failed to respond to permission"))
-      }
+      await client.permission
+        .reply({
+          sessionID: permissionRequest.sessionID,
+          requestID: permissionRequest.id,
+          decision,
+        })
+        .catch((error) => {
+          throw new Error(opencodeErrorMessage(error, "Failed to respond to permission"))
+        })
     },
     onError: (error) => {
       toast.error("Couldn't reply to permission", {
@@ -1202,41 +1089,40 @@ export default function Chat({
     },
   })
 
-  // Publish the response immediately; the matching stream event may arrive later.
+  // Publish the response immediately. The matching stream event may arrive later.
   const applyRevert = useCallback(
     async (messageID?: string) => {
-      if (!sessionId || isStopping) return
+      if (!sessionId || isStopping || !session) return
       const client = await createAgentOpencodeClient(agentName, workspaceId)
-      const result = messageID
-        ? await client.session.revert({ directory, messageID, sessionID: sessionId })
-        : await client.session.unrevert({ directory, sessionID: sessionId })
-      if (result.error || !result.data) {
-        throw new Error(opencodeErrorMessage(result.error, "Failed to update session"))
-      }
-      await updateSession(result.data)
+      const revert = await (
+        messageID
+          ? client.session.revert.stage({ sessionID: sessionId, messageID })
+          : client.session.revert.clear({ sessionID: sessionId }).then(() => undefined)
+      ).catch((error) => {
+        throw new Error(opencodeErrorMessage(error, "Failed to update session"))
+      })
+      await updateSessionInfo(queryClient, agentName, workspaceId, {
+        ...session,
+        revert,
+        time: { ...session.time, updated: Date.now() },
+      })
     },
-    [agentName, updateSession, directory, isStopping, sessionId, workspaceId]
+    [agentName, isStopping, queryClient, session, sessionId, workspaceId]
   )
 
   // A resendable composer draft (non-synthetic text + file attachments) for a
   // stored user turn.
   const composerMessageFor = useCallback(
     (messageID: string): PromptInputMessage => {
-      const parts = partsByMessage[messageID] ?? []
-      const text = parts
-        .filter((part): part is Extract<Part, { type: "text" }> => part.type === "text")
-        .filter((part) => part.synthetic !== true)
-        .map((part) => textByPart[part.id] ?? part.text)
-        .join("")
-      const files = parts
-        .filter((part): part is Extract<Part, { type: "text" }> => part.type === "text")
-        .flatMap((part) => {
-          const file = promptFileFromPart(part)
-          return file ? [file] : []
-        })
-      return { files, text }
+      const message = messages.find((item) => item.id === messageID)
+      if (message?.type !== "user") return { files: [], text: "" }
+      const { attachments, text } = userMessageContent(message)
+      return {
+        files: attachments.map((file) => ({ ...file, type: "file", source: "workspace" })),
+        text,
+      }
     },
-    [partsByMessage, textByPart]
+    [messages]
   )
 
   const { isPending: isReverting, mutate: revertMessage } = useMutation({
@@ -1262,7 +1148,9 @@ export default function Chat({
   // newest), keeping the composer staged to the oldest still-reverted turn.
   const restoreMutation = useMutation({
     mutationFn: (messageID: string) => {
-      const next = messages.find((message) => message.role === "user" && message.id > messageID)
+      const next = messages
+        .slice(messages.findIndex((message) => message.id === messageID) + 1)
+        .find((message) => message.type === "user")
       composerRef.current?.setMessage(next ? composerMessageFor(next.id) : { files: [], text: "" })
       return applyRevert(next?.id)
     },
@@ -1273,9 +1161,9 @@ export default function Chat({
     },
   })
   const restoringId = restoreMutation.isPending ? restoreMutation.variables : undefined
-  // Sending must wait for a revert/restore to apply, else the prompt can race
-  // ahead and run against the not-yet-reverted session, appending in place of
-  // replacing the selected turn.
+  // Sending must wait for a revert or restore to apply. Otherwise the prompt can
+  // race ahead and run against the not-yet-reverted session. It would then be
+  // appended instead of replacing the selected turn.
   const revertPending = isReverting || restoreMutation.isPending
 
   const [restoredInput, setRestoredInput] = useState<ChatInput>()
@@ -1296,11 +1184,7 @@ export default function Chat({
       setReasoningLevel(item.content.variant ?? DEFAULT_REASONING_LEVEL)
     }
     if (coding && item.content.agent)
-      setModeSelection({
-        mode: item.content.agent,
-        messageID: lastUser?.id,
-        revertID: session?.revert?.messageID,
-      })
+      setModeSelection({ mode: item.content.agent, agent: session?.agent })
     composerRef.current?.setMessage({
       text: item.content.text,
       files: item.content.attachments.map((file) => ({
@@ -1439,11 +1323,9 @@ export default function Chat({
       (blocked && delivery === "steer")
     )
       throw new Error("Chat is not ready to send")
-    if (isPending || (coding && (modeHistoryPending || !modeAvailable))) {
+    if (isPending || (coding && !modeAvailable)) {
       const error = new Error(
-        isPending || modeHistoryPending
-          ? "Chat is still loading"
-          : "The selected chat mode is unavailable"
+        isPending ? "Chat is still loading" : "The selected chat mode is unavailable"
       )
       toast.error(error.message)
       throw error
@@ -1512,49 +1394,26 @@ export default function Chat({
     [selectedModel, setVariant]
   )
 
-  const firstUser = messages.find((message) => message.role === "user")
-  const firstParts = firstUser ? (partsByMessage[firstUser.id] ?? []) : []
-  // A page can begin at a compaction continuation. Load its original turn
-  // before classifying background output.
-  const backgroundHistoryPending =
-    !coding &&
-    hasEarlierMessages &&
-    !background.data?.some((item) => item.message_id === firstUser?.id) &&
-    firstParts.every((part) => part.type !== "text" || part.synthetic) &&
-    firstParts.some(
-      (part) =>
-        (part.type === "compaction" && part.auto) ||
-        (part.type === "text" &&
-          (part.metadata?.compaction_continue || part.metadata?.["agentz.dev/input-id"]))
-    )
-  useEffect(() => {
-    if (backgroundHistoryPending && background.isSuccess && !isLoadingEarlier && !loadError)
-      void loadEarlier()
-  }, [backgroundHistoryPending, background.isSuccess, isLoadingEarlier, loadError, loadEarlier])
-
-  const { activity, guardrailMessageID, reverted, rows } = useMemo(
+  const { activity, guardrailMessageID, reverted, rows, todos } = useMemo(
     () =>
       projectTimeline({
         background: background.data,
         classifyBackground: !coding,
         showWork,
         isBusy,
-        isRetrying: sessionStatus?.type === "retry",
-        messages: backgroundHistoryPending ? [] : messages,
-        partsByMessage,
+        messages,
+        pending: undelivered,
         revertMessageID: session?.revert?.messageID,
         textByPart,
       }),
     [
       showWork,
       background.data,
-      backgroundHistoryPending,
       coding,
       isBusy,
       messages,
-      partsByMessage,
+      undelivered,
       session?.revert?.messageID,
-      sessionStatus?.type,
       textByPart,
     ]
   )
@@ -1563,18 +1422,21 @@ export default function Chat({
   const guardrailHistoryPending =
     guardrailMessageID !== undefined &&
     hasEarlierMessages &&
-    guardrailMessageID === messages.find((message) => message.role === "user")?.id
+    guardrailMessageID === messages.find((message) => message.type === "user")?.id
   useEffect(() => {
     if (guardrailHistoryPending && !isLoadingEarlier && !loadError) void loadEarlier()
   }, [guardrailHistoryPending, isLoadingEarlier, loadError, loadEarlier])
-  const revertedAssistant = messages.findLast(
-    (message) =>
-      message.role === "assistant" &&
-      message.parentID === session?.revert?.messageID &&
-      message.error
+  const revertedTurn = messages.slice(
+    messages.findIndex((message) => message.id === session?.revert?.messageID) + 1
   )
+  const revertedEnd = revertedTurn.findIndex((message) => message.type === "user")
+  const revertedAssistant = session?.revert
+    ? revertedTurn
+        .slice(0, revertedEnd < 0 ? undefined : revertedEnd)
+        .find((message) => message.type === "assistant" && message.error)
+    : undefined
   const revertedError =
-    revertedAssistant?.role === "assistant"
+    revertedAssistant?.type === "assistant"
       ? describeMessageError(revertedAssistant.error)
       : undefined
   const recoveredError = revertedError?.guardrail ? revertedError : undefined
@@ -1705,7 +1567,7 @@ export default function Chat({
       actorProfilesQuery.data?.profiles.map((profile) => [profile.id, profile]) ?? []
     )
     const user = authSession?.user
-    // Queue acknowledgements omit photos; keep our known profile during delivery.
+    // Queue acknowledgements omit photos, so keep our known profile during delivery.
     if (user && !profiles.has(user.id))
       profiles.set(user.id, { id: user.id, name: user.name, image: user.image ?? null })
     return profiles
@@ -1728,7 +1590,16 @@ export default function Chat({
     isBusy ||
     activeSteers.length > 0 ||
     pendingMessages.some(({ input }) => input.delivery === "steer")
-  const canSteer = !blocked && !session?.time.compacting
+  const waiting = Boolean(streamError || blocked || retry)
+  let waitingReason = "Waiting to retry"
+  if (formRequest) waitingReason = "Waiting for your answer"
+  if (permissionRequest) waitingReason = "Waiting for approval"
+  if (streamError) waitingReason = "Reconnecting"
+  let presence: "thinking" | "working" | "waiting" = activity?.thinking ? "thinking" : "working"
+  if (waiting) presence = "waiting"
+  const canSteer =
+    !blocked &&
+    !messages.some((message) => message.type === "compaction" && message.status === "running")
   let defaultDelivery: ChatInput["delivery"] = "steer"
   let alternateDelivery: ChatInput["delivery"] = "steer"
   if (running) {
@@ -1747,21 +1618,16 @@ export default function Chat({
     revertPending ||
     !selectedModel ||
     !canSubmit ||
-    (coding && (isPending || !modeAvailable || modeHistoryPending))
+    (coding && (isPending || !modeAvailable))
   const modeDisabled =
     inputDisabled ||
     isPending ||
-    modeHistoryPending ||
     revertPending ||
     sendState === "submitted" ||
-    !modes?.some((agent) => agent.name === nextMode)
+    !modes?.some((agent) => agent.id === nextMode)
   const toggleMode = () => {
     if (!coding || modeDisabled) return
-    setModeSelection({
-      mode: nextMode,
-      messageID: lastUser?.id,
-      revertID: session?.revert?.messageID,
-    })
+    setModeSelection({ mode: nextMode, agent: session?.agent })
     onDraftModeChange?.(nextMode)
   }
   const showStarter =
@@ -1778,7 +1644,7 @@ export default function Chat({
     let publishedHeight = height
     root.style.setProperty("--chat-composer-height", `${height}px`)
     const publishHeight = () => {
-      // CSS owns intermediate geometry; publish the inset once it settles.
+      // CSS owns intermediate geometry. Publish the inset once it settles.
       const transitioning = dock
         .getAnimations({ subtree: true })
         .some(
@@ -1818,7 +1684,7 @@ export default function Chat({
       if (scrollFrame.current !== undefined) cancelAnimationFrame(scrollFrame.current)
       if (!sessionId || !scroll.current) return
       const info = sessionInfoQueryOptions(agentName, workspaceId, sessionId)
-      // Logout clears metadata first; cleanup must not recreate a cleared cache.
+      // Logout clears metadata first. Cleanup must not recreate a cleared cache.
       if (!queryClient.getQueryData(info.queryKey)) return
       const state = timelineRef.current?.getState()
       const [size] = Object.values(state?.getAverageItemSizes() ?? {})
@@ -1940,7 +1806,19 @@ export default function Chat({
                       onRestore={restoreMutation.mutate}
                       pending={revertPending}
                       restoringId={restoringId}
-                      summary={session?.summary}
+                      summary={
+                        session?.revert?.files && {
+                          additions: session.revert.files.reduce(
+                            (total, file) => total + file.additions,
+                            0
+                          ),
+                          deletions: session.revert.files.reduce(
+                            (total, file) => total + file.deletions,
+                            0
+                          ),
+                          files: session.revert.files.length,
+                        }
+                      }
                     />
                     {todos.length > 0 ? <TodoDock todos={todos} /> : null}
                   </div>
@@ -2030,9 +1908,7 @@ export default function Chat({
                     className={cn(transcriptColumn, item.type === "checkpoint" ? "pb-1.5" : "pb-4")}
                   >
                     <TimelineRowView
-                      workActive={
-                        isBusy && !blocked && !streamError && sessionStatus?.type !== "retry"
-                      }
+                      workActive={isBusy && !waiting}
                       agentName={agentName}
                       actorProfiles={actorProfiles}
                       onRevert={handleRevert}
@@ -2091,7 +1967,7 @@ export default function Chat({
               greetingIndex={greetingIndex}
             />
           ) : null}
-          {permissionRequest || questionRequest ? (
+          {permissionRequest || formRequest ? (
             <div className="flex min-h-0 flex-col">
               {permissionRequest ? (
                 <PermissionDock
@@ -2102,28 +1978,16 @@ export default function Chat({
                   request={permissionRequest}
                 />
               ) : null}
-              {questionRequest && planApproval && session ? (
-                <PlanDock
-                  agentName={agentName}
-                  key={questionRequest.id}
-                  onSubmit={submitQuestionAnswer}
-                  pending={isQuestionPending}
-                  request={questionRequest}
-                  session={session}
-                  workspaceId={workspaceId}
-                />
-              ) : null}
-
-              {questionRequest && !planApproval && authSession ? (
+              {formRequest && authSession ? (
                 <QuestionDock
-                  key={`${authSession.user.id}:${questionRequest.id}`}
+                  key={`${authSession.user.id}:${formRequest.id}`}
                   agentName={agentName}
                   workspaceId={workspaceId}
                   userID={authSession.user.id}
                   onReject={rejectQuestion}
                   onSubmit={answerQuestion}
                   pending={isQuestionPending || isQuestionRejectPending}
-                  request={questionRequest}
+                  request={formRequest}
                 />
               ) : null}
             </div>
@@ -2141,9 +2005,7 @@ export default function Chat({
           {isBusy &&
           !activity?.responding &&
           (!showWork ||
-            blocked ||
-            streamError ||
-            sessionStatus?.type === "retry" ||
+            waiting ||
             !rows.some(
               (row) =>
                 row.type === "assistant" &&
@@ -2155,26 +2017,9 @@ export default function Chat({
               role="status"
               aria-live="polite"
             >
-              <AgentPresence
-                state={
-                  streamError || blocked || sessionStatus?.type === "retry"
-                    ? "waiting"
-                    : activity?.thinking
-                      ? "thinking"
-                      : "working"
-                }
-                size={44}
-              />
-              {streamError || blocked || sessionStatus?.type === "retry" ? (
-                <span className="text-sm text-muted-foreground">
-                  {streamError
-                    ? "Reconnecting"
-                    : permissionRequest
-                      ? "Waiting for approval"
-                      : questionRequest
-                        ? "Waiting for your answer"
-                        : "Waiting to retry"}
-                </span>
+              <AgentPresence state={presence} size={44} />
+              {waiting ? (
+                <span className="text-sm text-muted-foreground">{waitingReason}</span>
               ) : (
                 <WorkingShimmer
                   text={showWork && activity?.thinking ? "Thinking" : activity?.text}
@@ -2476,7 +2321,9 @@ export default function Chat({
                         <Command className="**:data-[slot=command-input-wrapper]:h-auto">
                           <CommandInput className="h-auto py-3.5" placeholder="Search models..." />
                           <CommandList>
-                            <CommandEmpty>No models found.</CommandEmpty>
+                            <CommandEmpty>
+                              {modelCatalog.isPending ? "Loading models..." : "No models found."}
+                            </CommandEmpty>
                             {chefs.map((chef) => (
                               <CommandGroup heading={chef} key={chef}>
                                 {models
@@ -2806,216 +2653,74 @@ function TimelineRowView({
   workspaceId: string
 }) {
   const { previewFile } = useFileWorkspace()
-  const openAgentFile = useCallback(
-    (path: string, name: string) => {
-      previewFile(agentName, { name, path })
-    },
-    [agentName, previewFile]
-  )
-
-  switch (row.type) {
-    case "pending":
-    case "user": {
-      const actor = row.type === "pending" ? row.author : row.actor
-      const user = row.type === "pending" || row.actor?.type === "user"
-      const profile = user && actor ? actorProfiles.get(actor.id) : undefined
-      const name = profile?.name ?? actor?.name
-      const kind = user ? "User" : row.actor?.type === "api_key" ? "API key" : "System"
-      const label = actor ? `${name} · ${kind}` : undefined
-      let image = row.type === "pending" ? row.author?.image : undefined
-      if (profile) image = profile.image
-
-      return (
-        <ChatMessage
-          from="user"
-          aria-label={row.type === "pending" ? "Pending message" : undefined}
-          avatar={
-            name && label ? <UserMessageAvatar image={image} label={label} name={name} /> : null
-          }
-          footer={
-            <>
-              {row.type === "pending" ? (
-                <div className="flex h-6 w-full max-w-[80%] items-center justify-end pe-11 text-xs text-muted-foreground">
-                  {row.progress ? <span role="status">{row.progress}</span> : null}
-                </div>
-              ) : row.isWaiting ? (
-                <div role="status" className="pe-11 text-xs text-muted-foreground">
-                  Waiting for the current step...
-                </div>
-              ) : null}
-              {row.type === "user" ? (
-                <div className="flex w-full max-w-[80%] items-center justify-end gap-2 pe-11 text-xs tabular-nums opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100">
-                  <RelativeDateTime value={row.createdAt} />
-                  <div className="flex items-center gap-0.5">
-                    <CopyButton content={row.text} />
-                    <Button
-                      aria-label="Revert to here"
-                      className="size-6"
-                      disabled={revertDisabled}
-                      onClick={() => onRevert(row.messageID)}
-                      size="icon"
-                      variant="ghost"
-                    >
-                      <Undo2Icon />
-                    </Button>
-                  </div>
-                </div>
-              ) : null}
-            </>
-          }
-        >
-          {row.type === "pending" ? (
-            row.files.map((file, index) => (
-              <div key={index} className="flex items-center gap-1.5 text-xs text-muted-foreground">
-                <PaperclipIcon className="size-3.5" />
-                {file.filename}
-              </div>
-            ))
-          ) : row.attachments.length > 0 ? (
-            <Attachments className="gap-[6px]" variant="composer">
-              {row.attachments.map((attachment) => (
-                <StoredAttachment
-                  agentName={agentName}
-                  attachment={attachment}
-                  key={attachment.id}
-                  onOpen={openAgentFile}
-                  workspaceId={workspaceId}
-                />
-              ))}
-            </Attachments>
-          ) : null}
-          {row.text.length > 0 ? <MessageResponse>{row.text}</MessageResponse> : null}
-        </ChatMessage>
-      )
-    }
-
-    case "assistant": {
-      const showMeta = !row.isStreaming
-      const copyText = row.entries
-        .filter((entry) => entry.type === "text")
-        .map((entry) => entry.content)
-        .join("\n\n")
-      return (
-        <ChatMessage
-          from="assistant"
-          footer={
-            <div className="mt-1.5 flex min-h-6 items-center gap-1 px-1 opacity-0 transition-opacity duration-200 group-hover:opacity-100 focus-within:opacity-100">
-              {showMeta ? (
-                <>
-                  <RelativeDateTime className="text-xs" value={row.createdAt} />
-                  {copyText.length > 0 ? <CopyButton content={copyText} /> : null}
-                </>
-              ) : null}
-            </div>
-          }
-        >
-          {row.entries.map((entry) => {
-            if (entry.type === "work")
-              return (
-                <WorkGroup
-                  key={entry.key}
-                  parts={entry.parts}
-                  active={workActive && row.isStreaming && row.entries.at(-1) === entry}
-                  scope={`${workspaceId}:${agentName}:${row.key}`}
-                  onAgentFileOpen={openAgentFile}
-                />
-              )
-            if (entry.type === "text")
-              return (
-                <MessageResponse
-                  key={entry.key}
-                  agentName={agentName}
-                  onAgentFileOpen={openAgentFile}
-                  workspaceId={workspaceId}
-                >
-                  {entry.content}
-                </MessageResponse>
-              )
-            if (entry.type === "question")
-              return (
-                <div className="my-4 space-y-3 text-sm" key={entry.key}>
-                  {entry.questions.map(({ question }, index) => (
-                    <div className="space-y-1" key={index}>
-                      <p className="text-muted-foreground">{question}</p>
-                      <p className="flex items-start gap-2">
-                        {!entry.dismissed && entry.answers[index]?.length ? (
-                          <CheckIcon
-                            aria-hidden="true"
-                            className="mt-0.5 size-4 shrink-0 text-muted-foreground"
-                          />
-                        ) : null}
-                        <span>
-                          {entry.dismissed
-                            ? "Question dismissed"
-                            : entry.answers[index]?.length
-                              ? `User answered: ${entry.answers[index].join(", ")}`
-                              : "Question skipped"}
-                        </span>
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              )
-            return (
-              <Attachments key={entry.key} variant="grid">
-                {entry.files.map((file) => (
-                  <Attachment
-                    key={file.id}
-                    data={{
-                      id: file.id,
-                      type: "file",
-                      filename: file.filename ?? "File",
-                      mediaType: file.mime,
-                      url: file.url,
-                    }}
-                    onOpen={() => {
-                      if (file.url.startsWith("file://"))
-                        openAgentFile(
-                          decodeURIComponent(new URL(file.url).pathname),
-                          file.filename ?? "File"
-                        )
-                      else window.open(file.url, "_blank", "noopener,noreferrer")
-                    }}
-                  >
-                    <AttachmentPreview />
-                  </Attachment>
-                ))}
-              </Attachments>
-            )
-          })}
-        </ChatMessage>
-      )
-    }
-
-    case "checkpoint": {
-      return (
-        <div className="flex flex-col gap-2 text-muted-foreground">
-          <div className="flex items-center gap-0.5">
-            <BookmarkIcon className="size-4 shrink-0" />
-            <span className="text-xs">
-              {row.variant === "compaction" ? "Context compacted" : "Interrupted"}
-            </span>
-          </div>
-          <Separator />
-        </div>
-      )
-    }
-
-    case "assistant-error": {
-      return (
-        <Alert className="mx-auto w-fit max-w-full" variant="destructive">
-          <CircleAlert aria-hidden="true" />
-          <AlertTitle>{row.label}</AlertTitle>
-          {row.body || row.partialOutput ? (
-            <AlertDescription>
-              <p>
-                {row.body}
-                {row.partialOutput ? " The response above is incomplete." : null}
-              </p>
-            </AlertDescription>
-          ) : null}
-        </Alert>
-      )
-    }
+  const agent = {
+    name: agentName,
+    workspaceId,
+    openFile: (path: string, name: string) => previewFile(agentName, { name, path }),
   }
+  if (row.type !== "pending" && row.type !== "user")
+    return (
+      <TranscriptRow
+        row={row}
+        scope={`${workspaceId}:${agentName}`}
+        active={workActive}
+        agent={agent}
+      />
+    )
+
+  const actor = row.type === "pending" ? row.author : row.actor
+  const user = row.type === "pending" || row.actor?.type === "user"
+  const profile = user && actor ? actorProfiles.get(actor.id) : undefined
+  const name = profile?.name ?? actor?.name
+  let kind = "System"
+  if (row.type === "user" && row.actor?.type === "api_key") kind = "API key"
+  if (user) kind = "User"
+  const label = actor ? `${name} · ${kind}` : undefined
+  let image = row.type === "pending" ? row.author?.image : undefined
+  if (profile) image = profile.image
+  const avatar =
+    name && label ? <UserMessageAvatar image={image} label={label} name={name} /> : null
+
+  if (row.type === "user")
+    return (
+      <TranscriptRow
+        row={row}
+        scope={`${workspaceId}:${agentName}`}
+        agent={agent}
+        avatar={avatar}
+        actions={
+          <Button
+            aria-label="Revert to here"
+            className="size-6"
+            disabled={revertDisabled}
+            onClick={() => onRevert(row.messageID)}
+            size="icon"
+            variant="ghost"
+          >
+            <Undo2Icon />
+          </Button>
+        }
+      />
+    )
+
+  return (
+    <ChatMessage
+      from="user"
+      aria-label="Pending message"
+      avatar={avatar}
+      footer={
+        <div className="flex h-6 w-full max-w-[80%] items-center justify-end pe-11 text-xs text-muted-foreground">
+          {row.progress ? <span role="status">{row.progress}</span> : null}
+        </div>
+      }
+    >
+      {row.files.map((file, index) => (
+        <div key={index} className="flex items-center gap-1.5 text-xs text-muted-foreground">
+          <PaperclipIcon className="size-3.5" />
+          {file.filename}
+        </div>
+      ))}
+      {row.text.length > 0 ? <MessageResponse>{row.text}</MessageResponse> : null}
+    </ChatMessage>
+  )
 }

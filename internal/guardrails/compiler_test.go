@@ -50,9 +50,7 @@ func guardrailFixture(t *testing.T) (client.Client, string, string) {
 			ObjectMeta: metav1.ObjectMeta{Name: org},
 			Spec: api.TenantSpec{
 				OrganizationID: "organization",
-				Guardrails: api.GuardrailSettings{
-					MandatoryPolicies: []string{"baseline"},
-				},
+				Guardrails:     api.GuardrailSettings{MandatoryPolicies: []string{"baseline"}},
 			},
 		},
 		&api.GuardrailPolicy{
@@ -372,12 +370,12 @@ func TestProviderRequestScopes(t *testing.T) {
 				GuardrailVersion: "1",
 				Template:         "projects/project/locations/region/templates/template",
 			}
-			bundle := &Bundle{Checks: []ResolvedCheck{{
-				Check: check,
-				Connection: &api.GuardrailConnection{
-					Spec: api.GuardrailConnectionSpec{Provider: provider},
-				},
-			}}}
+			bundle := &Bundle{
+				Checks: []ResolvedCheck{{
+					Check:      check,
+					Connection: &api.GuardrailConnection{Spec: api.GuardrailConnectionSpec{Provider: provider}},
+				}},
+			}
 			err := bundle.compile("namespace")
 			if provider != "Bedrock" {
 				if err == nil {

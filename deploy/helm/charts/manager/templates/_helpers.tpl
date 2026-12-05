@@ -14,6 +14,19 @@
 {{- end -}}
 {{- end -}}
 
+{{- define "manager.builderImage" -}}
+{{- $image := .Values.environments.builder.image -}}
+{{- if $image.digest -}}
+{{- printf "%s@%s" $image.repository $image.digest -}}
+{{- else -}}
+{{- printf "%s:%s" $image.repository (default (printf "v%s" .Chart.AppVersion) $image.tag) -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "manager.builderServiceAccountName" -}}
+{{- default (printf "%s-builder" (include "manager.fullname" .) | trunc 63 | trimSuffix "-") .Values.environments.builder.serviceAccount.name -}}
+{{- end -}}
+
 {{- define "manager.browserSeccompProfile" -}}
 {{- if .Values.browser.seccomp.localhostProfile -}}
 {{- .Values.browser.seccomp.localhostProfile -}}

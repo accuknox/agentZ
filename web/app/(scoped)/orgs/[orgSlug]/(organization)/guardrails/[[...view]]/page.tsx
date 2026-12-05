@@ -2,25 +2,24 @@ import { RequestError } from "@/components/request-error"
 import { Suspense } from "react"
 import { connection } from "next/server"
 import { RememberRoute } from "@/data/route-memory"
-import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
+import { AdministrationState } from "@/components/administration"
 import { GuardrailsPage } from "@/app/(app)/guardrails/guardrails-page"
 import { activateOrganization, resolveOrganizationSlug } from "@/data/organizations"
 import { ensureTenant } from "@/lib/gateway/client"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 
-export default function OrganizationGuardrailsPage(
-  props: PageProps<"/orgs/[orgSlug]/guardrails/[[...view]]">
-) {
+type Props = PageProps<"/orgs/[orgSlug]/guardrails/[[...view]]">
+
+// Tab switches show the section's own body fallback once the scope resolves.
+export default function OrganizationGuardrailsPage(props: Props) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense>
       <OrganizationGuardrails {...props} />
     </Suspense>
   )
 }
 
-async function OrganizationGuardrails(props: PageProps<"/orgs/[orgSlug]/guardrails/[[...view]]">) {
-  const { params, searchParams } = props
-
+async function OrganizationGuardrails({ params, searchParams }: Props) {
   await connection()
   const { orgSlug, view } = await params
   const result = await resolveOrganizationSlug(orgSlug)

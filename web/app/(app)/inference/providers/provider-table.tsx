@@ -8,19 +8,18 @@ import {
   queryOptions,
   useQuery,
 } from "@tanstack/react-query"
-import { getCoreRowModel, type ColumnDef, useReactTable } from "@tanstack/react-table"
-import {
-  CheckCircle2,
-  CircleAlert,
-  CircleDashed,
-  MoreHorizontal,
-  Pencil,
-  Trash2,
-  XCircle,
-} from "lucide-react"
+import { type ColumnDef, useTable } from "@tanstack/react-table"
+import { CircleAlert, MoreHorizontal, Pencil, Trash2 } from "lucide-react"
 import { toast } from "sonner"
 import { AlertDescription, AlertTitle, Alert } from "@/components/ui/alert"
-import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
+import {
+  AdminDataGrid,
+  type AdminColumnLayout,
+  adminTableFeatures,
+  type AdminTableFeatures,
+  whileHidden,
+} from "@/components/admin-data-grid"
+import { cn } from "@/lib/utils"
 import { AdministrationState } from "@/components/administration"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
@@ -42,7 +41,7 @@ import {
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
 import { RelativeDateTime } from "@/components/ui/table"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { Status, statuses } from "@/components/status"
 import { TokenTablePagination } from "@/components/table-pagination"
 import { deleteInferenceProviderAction } from "@/data/inference-provider.actions"
 import type { InferenceProviderActionScope } from "@/data/inference-provider.actions"
@@ -55,38 +54,17 @@ import {
 import { ProviderSheet } from "./provider-sheet"
 import { ProviderIcon, providerKindLabels } from "./provider-shared"
 
-const layout: Record<string, AdminColumnLayout> = {
+const layout = {
   display_name: { minWidth: 208, contentMaxWidth: 304 },
-  kind: { minWidth: 128, width: 128 },
-  state: { minWidth: 128, width: 128 },
-  model_count: { minWidth: 96, width: 96 },
-  usage_count: { minWidth: 96, width: 96 },
-  created_by: { minWidth: 96, width: 96, hiddenBelow: "lg" },
-  last_modified_by: { minWidth: 104, width: 104, hiddenBelow: "lg" },
-  updated_at: { minWidth: 128, width: 128 },
+  kind: { minWidth: 128, width: 128, hiddenBelow: "@2xl" },
+  state: { minWidth: 128, width: 128, hiddenBelow: "@md", fold: true },
+  model_count: { minWidth: 96, width: 96, hiddenBelow: "@4xl" },
+  usage_count: { minWidth: 96, width: 96, hiddenBelow: "@4xl" },
+  created_by: { minWidth: 96, width: 96, hiddenBelow: "@6xl" },
+  last_modified_by: { minWidth: 104, width: 104, hiddenBelow: "@6xl" },
+  updated_at: { minWidth: 128, width: 128, hiddenBelow: "@3xl" },
   actions: { minWidth: 64, width: 64 },
-}
-
-const providerStateMeta = {
-  Accepted: {
-    icon: CircleDashed,
-    variant: "pending",
-  },
-  Ready: {
-    icon: CheckCircle2,
-    variant: "success",
-  },
-  Degraded: {
-    icon: XCircle,
-    variant: "destructive",
-  },
-} satisfies Record<
-  InferenceProvider["state"],
-  {
-    icon: React.ComponentType<React.ComponentProps<"svg">>
-    variant: React.ComponentProps<typeof Badge>["variant"]
-  }
->
+} satisfies Record<string, AdminColumnLayout>
 
 const watchProvidersQueryOptions = (
   providers: InferenceProvider[],
@@ -98,6 +76,7 @@ const watchProvidersQueryOptions = (
       scope.workspaceId ?? "organization",
       providers.map(({ id, scope }) => ({ id, scope })),
     ] as const,
+    enabled: providers.length > 0,
     placeholderData: providers,
     queryFn: streamedQuery<
       WatchInferenceProvidersEvent,
@@ -134,39 +113,42 @@ const watchProvidersQueryOptions = (
     staleTime: Infinity,
   })
 
+/** Without a page, the grid holds its loading layout. */
 export function InferenceProviderTable({
   canCreate,
-  hasNextPage,
-  nextPageToken,
-  providers,
+  page,
   scope,
 }: {
   canCreate: boolean
-  hasNextPage: boolean
-  nextPageToken: string
-  providers: InferenceProvider[]
+  page?: { providers: InferenceProvider[]; hasNextPage: boolean; nextPageToken: string }
   scope: InferenceProviderActionScope
 }) {
   "use no memo"
 
+  const providers = page?.providers ?? []
   const watched = useQuery(watchProvidersQueryOptions(providers, scope)).data ?? providers
   const [editing, setEditing] = React.useState<InferenceProvider>()
-  const columns = React.useMemo<ColumnDef<InferenceProvider>[]>(
+  const columns = React.useMemo<ColumnDef<AdminTableFeatures, InferenceProvider>[]>(
     () => [
       {
         accessorKey: "display_name",
         header: "Name",
         cell: ({ row }) => (
-          <div className="flex min-w-0 items-center gap-2">
-            <ProviderIcon
-              provider={row.original.catalog_provider}
-              kind={row.original.kind}
-              className="size-4 shrink-0"
-            />
-            <span className="min-w-0 truncate font-medium">{row.original.display_name}</span>
-            {scope.workspaceId !== undefined && row.original.scope === "Organisation" ? (
-              <Badge variant="secondary">Organization</Badge>
-            ) : null}
+          <div className="flex min-w-0 flex-col">
+            <div className="flex min-w-0 items-center gap-2">
+              <ProviderIcon
+                provider={row.original.catalog_provider}
+                kind={row.original.kind}
+                className="size-4 shrink-0"
+              />
+              <span className="min-w-0 truncate font-medium">{row.original.display_name}</span>
+              {scope.workspaceId !== undefined && row.original.scope === "Organisation" ? (
+                <Badge variant="secondary">Organization</Badge>
+              ) : null}
+            </div>
+            <div className={cn("flex", whileHidden(layout.state))}>
+              <ProviderStatus provider={row.original} />
+            </div>
           </div>
         ),
       },
@@ -178,7 +160,7 @@ export function InferenceProviderTable({
       {
         accessorKey: "state",
         header: "Status",
-        cell: ({ row }) => <ProviderStatusBadge provider={row.original} />,
+        cell: ({ row }) => <ProviderStatus provider={row.original} />,
       },
       {
         accessorKey: "model_count",
@@ -215,12 +197,10 @@ export function InferenceProviderTable({
     [scope]
   )
 
-  // eslint-disable-next-line react-hooks/incompatible-library -- TanStack Table is not React Compiler compatible yet.
-  const table = useReactTable({
+  const table = useTable({
     data: watched,
     columns,
-    getCoreRowModel: getCoreRowModel(),
-    manualPagination: true,
+    features: adminTableFeatures,
   })
 
   return (
@@ -234,9 +214,15 @@ export function InferenceProviderTable({
           />
         }
         layout={layout}
+        loading={!page}
         onRowActivate={setEditing}
         pagination={
-          <TokenTablePagination hasNextPage={hasNextPage} nextPageToken={nextPageToken} />
+          page ? (
+            <TokenTablePagination
+              hasNextPage={page.hasNextPage}
+              nextPageToken={page.nextPageToken}
+            />
+          ) : undefined
         }
         rowAriaLabel={(provider) => `Edit ${provider.display_name}`}
         rowCanActivate={(provider) => provider.can_modify}
@@ -258,33 +244,13 @@ export function InferenceProviderTable({
   )
 }
 
-/**
- * ProviderStatusBadge maps the provider condition state onto a badge and
- * surfaces the failing condition message on hover, matching the MCP table.
- */
-function ProviderStatusBadge({ provider }: { provider: InferenceProvider }) {
-  const meta = providerStateMeta[provider.state]
-  const message =
-    provider.state === "Degraded"
-      ? (provider.conditions.find((condition) => condition.status === "False")?.message.trim() ??
-        "")
-      : ""
-  const badge = (
-    <Badge variant={meta.variant}>
-      <meta.icon data-icon="inline-start" />
-      {provider.state}
-    </Badge>
-  )
-
-  if (!message) {
-    return badge
-  }
-
+function ProviderStatus({ provider }: { provider: InferenceProvider }) {
+  const failing = provider.conditions.find((condition) => condition.status === "False")
   return (
-    <Tooltip>
-      <TooltipTrigger asChild>{badge}</TooltipTrigger>
-      <TooltipContent>{message}</TooltipContent>
-    </Tooltip>
+    <Status
+      {...statuses.provider[provider.state]}
+      message={provider.state === "Degraded" ? failing?.message : undefined}
+    />
   )
 }
 
@@ -358,7 +324,7 @@ function ProviderActions({
 }
 
 /**
- * DeleteProviderDialog confirms removal and surfaces backend validation
+ * DeleteProviderDialog confirms removal and shows backend validation
  * errors, such as the provider still being referenced by a sandbox.
  */
 function DeleteProviderDialog({

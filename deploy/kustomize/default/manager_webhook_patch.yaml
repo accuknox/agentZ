@@ -29,3 +29,11 @@
     name: webhook-certs
     secret:
       secretName: webhook-server-cert
+
+# Keep serving webhooks while a replaced Pod's endpoint removal propagates
+- op: add
+  path: /spec/template/spec/containers/0/lifecycle
+  value:
+    preStop:
+      sleep:
+        seconds: 5

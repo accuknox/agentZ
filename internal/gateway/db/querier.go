@@ -68,6 +68,7 @@ type Querier interface {
 	GatewayDeleteSessionTraces(ctx context.Context, arg GatewayDeleteSessionTracesParams) (int64, error)
 	GatewayDeleteWorkspaceAgents(ctx context.Context, tenantNamespace string) (int64, error)
 	GatewayDeleteWorkspaceInheritedResources(ctx context.Context, arg GatewayDeleteWorkspaceInheritedResourcesParams) (int64, error)
+	GatewayDeletingCodingProjects(ctx context.Context) ([]GatewayDeletingCodingProjectsRow, error)
 	GatewayDeletingCodingWorktree(ctx context.Context, arg GatewayDeletingCodingWorktreeParams) error
 	GatewayEnqueueWorkflowSession(ctx context.Context, arg GatewayEnqueueWorkflowSessionParams) error
 	// The aggregate forces execution of the notification CTE.
@@ -199,6 +200,7 @@ type Querier interface {
 	GatewayRecoverChatInputs(ctx context.Context, arg GatewayRecoverChatInputsParams) error
 	GatewayRefreshCodingConnection(ctx context.Context, arg GatewayRefreshCodingConnectionParams) error
 	GatewayRegisterCopilotStudioAgent(ctx context.Context, arg GatewayRegisterCopilotStudioAgentParams) (GatewayRegisterCopilotStudioAgentRow, error)
+	GatewayRenameChatSession(ctx context.Context, arg GatewayRenameChatSessionParams) (int64, error)
 	GatewayRenameCodingProject(ctx context.Context, arg GatewayRenameCodingProjectParams) (int64, error)
 	GatewayResolveCodingSession(ctx context.Context, arg GatewayResolveCodingSessionParams) (GatewayResolveCodingSessionRow, error)
 	GatewayResolvePermissions(ctx context.Context, arg GatewayResolvePermissionsParams) ([]GatewayResolvePermissionsRow, error)
@@ -214,6 +216,7 @@ type Querier interface {
 	GatewaySearchGroupedChatSessions(ctx context.Context, arg GatewaySearchGroupedChatSessionsParams) ([]GatewaySearchGroupedChatSessionsRow, error)
 	GatewaySeedCodingSnapshots(ctx context.Context) error
 	GatewaySetChatSessionState(ctx context.Context, arg GatewaySetChatSessionStateParams) (interface{}, error)
+	GatewaySettleChatTitle(ctx context.Context, arg GatewaySettleChatTitleParams) error
 	GatewayStopChatInputs(ctx context.Context, arg GatewayStopChatInputsParams) error
 	GatewaySyncAgentChatSessionStatuses(ctx context.Context, arg GatewaySyncAgentChatSessionStatusesParams) error
 	GatewayTeamExists(ctx context.Context, arg GatewayTeamExistsParams) (bool, error)

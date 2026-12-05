@@ -413,6 +413,12 @@ func (s *Service) repairChats(ctx context.Context, cursor string) (string, error
 		if err != nil {
 			return cursor, err
 		}
+		if root.PendingTitle.Valid {
+			err = s.syncChatTitle(executionCtx, access, root.AgentName, root.SessionID)
+			if err != nil {
+				slog.ErrorContext(ctx, "rename conversation on Agent", "session", root.SessionID, "error", err)
+			}
+		}
 		native, err := client.SessionGetWithResponse(executionCtx, root.AgentName, root.SessionID, nil)
 		if err != nil {
 			return cursor, err

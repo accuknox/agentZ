@@ -4,7 +4,11 @@ import { useCallback, useEffect, useRef, useState, type ReactNode } from "react"
 import dynamic from "next/dynamic"
 import { Globe, Files, Maximize2, Minimize2, PanelRightClose, type LucideIcon } from "lucide-react"
 import { useQuery } from "@tanstack/react-query"
-import { watchAgentsQueryOptions } from "@/components/agent-readiness"
+import {
+  AgentStatusGlyph,
+  useAgentReadinessState,
+  watchAgentsQueryOptions,
+} from "@/components/agent-readiness"
 import { useFileWorkspace } from "./file-workspace-store"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -65,6 +69,10 @@ export function Workspace({
   const { pendingPreview } = useFileWorkspace()
   const { data: agents = [] } = useQuery(watchAgentsQueryOptions(workspaceId))
   const agent = agents.find((agent) => agent.name === agentName)
+  // Tools talk to the Agent: none opens while it is away, and open ones stay
+  // mounted behind the status so unsaved edits survive a sleep.
+  const readiness = useAgentReadinessState(agentName, workspaceId, { observe: true })
+  const away = readiness.kind !== "ready" && readiness.kind !== "unknown"
   // Only a ready Agent has a browser to report; polling a sleeping one is waste.
   const browserAvailable = !!sessionId && agent?.status === "READY" && agent.browser.enabled
   const [panel, setPanel] = useState<WorkspacePanel>({ tab: initialTool, mode: "closed" })
@@ -161,7 +169,7 @@ export function Workspace({
     setHandledPreview(pendingPreview)
     setPanel({ tab: "files", mode: "docked" })
   }
-  if (visibleTool && !visited.has(visibleTool)) {
+  if (visibleTool && !visited.has(visibleTool) && !away) {
     setVisited(new Set(visited).add(visibleTool))
   }
 
@@ -239,6 +247,17 @@ export function Workspace({
             <PanelRightClose />
           </Button>
         </header>
+        {docked && away ? (
+          <p
+            role="status"
+            className="flex flex-1 items-center justify-center gap-2 px-6 text-center text-sm text-muted-foreground"
+          >
+            <AgentStatusGlyph readiness={readiness} />
+            {readiness.kind === "failed"
+              ? `${agentName} couldn't wake up.`
+              : `Opens when ${agentName} is awake.`}
+          </p>
+        ) : null}
         {views.map((view) =>
           visited.has(view.id) ? (
             <div
@@ -246,7 +265,10 @@ export function Workspace({
               className={
                 view.id === "browser" && browserFloating
                   ? "contents"
-                  : cn("flex min-h-0 flex-1 flex-col", visibleTool !== view.id && "hidden")
+                  : cn(
+                      "flex min-h-0 flex-1 flex-col",
+                      (away || visibleTool !== view.id) && "hidden"
+                    )
               }
             >
               {view.render({

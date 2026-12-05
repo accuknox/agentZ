@@ -454,6 +454,7 @@ export type UpdateChatSessionRequest = {
   expected_version?: number
   shelf?: ChatSessionShelf
   snoozed_until?: string
+  title?: string
 }
 
 export type ChatSessionState = {
@@ -5168,7 +5169,8 @@ export type DeleteCodingProjectError = DeleteCodingProjectErrors[keyof DeleteCod
 
 export type DeleteCodingProjectResponses = {
   /**
-   * Project, conversations, and all managed checkout files deleted.
+   * Project deleted. Its conversations and checkout files leave each Agent once that Agent is ready, so a sleeping Agent never holds up deletion.
+   *
    */
   204: void
 }

@@ -167,6 +167,7 @@ export const zUpdateChatSessionRequest = z.object({
     .optional(),
   shelf: zChatSessionShelf.optional(),
   snoozed_until: z.iso.datetime({ offset: true }).optional(),
+  title: z.string().min(1).max(200).optional(),
 })
 
 export const zChatSessionStatus = z.enum(["idle", "busy", "retry"])
@@ -4980,7 +4981,8 @@ export const zListCodingProjectsResponse = z.array(zCodingProject)
 export const zCreateCodingProjectResponse = zCodingProject
 
 /**
- * Project, conversations, and all managed checkout files deleted.
+ * Project deleted. Its conversations and checkout files leave each Agent once that Agent is ready, so a sleeping Agent never holds up deletion.
+ *
  */
 export const zDeleteCodingProjectResponse = z.void()
 

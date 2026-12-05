@@ -22,7 +22,11 @@ import {
 } from "lucide-react"
 import { usePathname, useSearchParams } from "next/navigation"
 import * as z from "zod"
-import { useAgentReadinessState, watchAgentsQueryOptions } from "@/components/agent-readiness"
+import {
+  useAgentReadinessState,
+  useWakeWhenOpened,
+  watchAgentsQueryOptions,
+} from "@/components/agent-readiness"
 import {
   AdministrationPageHeader,
   AdministrationState,
@@ -173,7 +177,7 @@ function Skills({
       : ""
   const selectedAgent = liveAgents.find((agent) => agent.name === agentName)
   const ready = type === "immutable" || selectedAgent?.status === "READY"
-  // An Agent's own skills live with it. Viewing stays passive; waking is a choice.
+  // An Agent's own skills live with it. Picking an Agent wakes it; landing on the default does not.
   const readiness = useAgentReadinessState(agentName, workspaceId ?? "", {
     initial: selectedAgent?.status,
     observe: true,
@@ -182,9 +186,14 @@ function Skills({
     ...wakeAgentMutation(),
     retry: 3,
   })
-  const wake = () => {
+  const wake = (name = agentName) => {
     if (workspaceId)
-      wakeAgent({ headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName } })
+      wakeAgent({ headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName: name } })
+  }
+  useWakeWhenOpened(readiness, wake, startType === "mutable" && requestedAgent !== undefined)
+  const wakePicked = (nextType: SkillKind, name: string) => {
+    const asleep = liveAgents.find((agent) => agent.name === name)?.status === "SLEEPING"
+    if (nextType === "mutable" && asleep) wake(name)
   }
   let waiting: React.ReactNode = `Waking ${agentName}…`
   if (readiness.kind === "asleep" || readiness.kind === "failed")
@@ -198,7 +207,7 @@ function Skills({
           variant="outline"
           pending={wakePending}
           pendingLabel="Waking…"
-          onClick={wake}
+          onClick={() => wake()}
         >
           {readiness.kind === "asleep" ? `Wake ${agentName}` : "Try again"}
         </LoadingButton>
@@ -297,12 +306,14 @@ function Skills({
     setSelected(new Set())
     setType(nextType)
     setAgentName(nextAgentName)
+    wakePicked(nextType, nextAgentName)
     router.replace(routeFor(nextType, nextAgentName))
   }
 
   function chooseAgent(nextAgentName: string) {
     setSelected(new Set())
     setAgentName(nextAgentName)
+    wakePicked(type, nextAgentName)
     router.replace(routeFor(type, nextAgentName))
   }
 

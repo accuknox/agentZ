@@ -366,23 +366,57 @@ func (s *Service) DeleteCodingProject(w http.ResponseWriter, r *http.Request, pr
 		apiutil.WriteError(w, r, mapGatewayStoreError("get project", err))
 		return
 	}
-	if err := s.deleteCodingProject(r.Context(), access, project); err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"cleanup_failed",
-			err.Error(),
-			err,
-		))
+	agents, _, err := s.codingProjectAgents(r.Context(), access, project.ID)
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
 		return
 	}
+	for _, agent := range agents {
+		if agent.DeleteDisabledReason != nil {
+			apiutil.WriteError(w, r, apiutil.NewError(
+				http.StatusConflict, "cleanup_failed", *agent.DeleteDisabledReason, nil,
+			))
+			return
+		}
+	}
+	// The project disappears now. Its checkouts go once each Agent is ready,
+	// so a sleeping Agent never holds up the deletion.
+	if err := s.queries.GatewayBeginCodingProjectDeletion(r.Context(), project.ID); err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return
+	}
+	project.Deleting = true
+	go s.finishCodingProjectDeletion(context.WithoutCancel(r.Context()), access.namespace, project)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// finishCodingProjectDeletions removes deleted projects from their Agents.
+// A sleeping Agent keeps the files until it wakes for something else.
+func (s *Service) finishCodingProjectDeletions(ctx context.Context) {
+	rows, err := s.queries.GatewayDeletingCodingProjects(ctx)
+	if err != nil {
+		slog.ErrorContext(ctx, "list deleted coding projects", "error", err)
+		return
+	}
+	for _, row := range rows {
+		s.finishCodingProjectDeletion(ctx, row.Namespace, row.CodingProject)
+	}
+}
+
+func (s *Service) finishCodingProjectDeletion(ctx context.Context, namespace string, project gatewaydb.CodingProject) {
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
+	defer cancel()
+	access := resourceAccess{workspaceID: project.WorkspaceID, namespace: namespace, userID: project.OwnerID}
+	if err := s.deleteCodingProject(ctx, access, project); err != nil && ctx.Err() == nil {
+		slog.ErrorContext(ctx, "delete coding project", "project", project.ID, "error", err)
+	}
 }
 
 // codingProjectAgents includes inaccessible checkouts and identifies deleted
 // agents separately. Only the API server and database together prove deletion;
 // a missing informer entry may just reflect a watch delay.
 func (s *Service) codingProjectAgents(ctx context.Context, access resourceAccess, projectID string) ([]gatewayapi.CodingProjectAgent, []string, error) {
-	names, err := s.queries.GatewayCodingProjectAgents(ctx, projectID)
+	names, deleted, err := s.codingProjectAgentNames(ctx, access.namespace, projectID)
 	if err != nil {
 		return nil, nil, err
 	}
@@ -391,38 +425,44 @@ func (s *Service) codingProjectAgents(ctx context.Context, access resourceAccess
 		return nil, nil, err
 	}
 	agents := make([]gatewayapi.CodingProjectAgent, 0, len(names))
-	var deleted []string
 	for _, name := range names {
 		agent := gatewayapi.CodingProjectAgent{Name: name}
+		if !slices.Contains(deleted, name) && !capabilities[name].Use {
+			agent.DeleteDisabledReason = new("Access to agent " + name + " is required to delete its checkouts.")
+		}
+		agents = append(agents, agent)
+	}
+	return agents, deleted, nil
+}
+
+// codingProjectAgentNames lists the Agents with checkouts of a project and
+// which of them no longer exist.
+func (s *Service) codingProjectAgentNames(ctx context.Context, namespace, projectID string) (names, deleted []string, err error) {
+	names, err = s.queries.GatewayCodingProjectAgents(ctx, projectID)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, name := range names {
 		exists, err := s.queries.GatewayAgentExists(ctx, gatewaydb.GatewayAgentExistsParams{
-			TenantNamespace: access.namespace,
+			TenantNamespace: namespace,
 			AgentName:       name,
 		})
 		if err != nil {
 			return nil, nil, err
 		}
-		if !exists {
-			client := s.resolver.client.AgentzV1alpha1().Agents(access.namespace)
-			_, err := client.Get(ctx, name, metav1.GetOptions{})
-			if apierrors.IsNotFound(err) {
-				deleted = append(deleted, name)
-				agents = append(agents, agent)
-				continue
-			}
-			if err != nil {
-				return nil, nil, err
-			}
+		if exists {
+			continue
 		}
-		_, err = s.resolver.resolveAgent(ctx, access.namespace, name)
-		switch {
-		case !capabilities[name].Use:
-			agent.DeleteDisabledReason = new("Access to agent " + name + " is required to delete its checkouts.")
-		case err != nil:
-			agent.DeleteDisabledReason = new("Agent " + name + " is offline. Start it to delete its checkouts.")
+		_, err = s.resolver.client.AgentzV1alpha1().Agents(namespace).Get(ctx, name, metav1.GetOptions{})
+		if apierrors.IsNotFound(err) {
+			deleted = append(deleted, name)
+			continue
 		}
-		agents = append(agents, agent)
+		if err != nil {
+			return nil, nil, err
+		}
 	}
-	return agents, deleted, nil
+	return names, deleted, nil
 }
 
 func (s *Service) deleteCodingProject(ctx context.Context, access resourceAccess, project gatewaydb.CodingProject) error {
@@ -433,26 +473,28 @@ func (s *Service) deleteCodingProject(ctx context.Context, access resourceAccess
 		return err
 	}
 	defer unlock()
-	agents, deleted, err := s.codingProjectAgents(ctx, access, project.ID)
+	agents, deleted, err := s.codingProjectAgentNames(ctx, access.namespace, project.ID)
 	if err != nil {
 		return err
 	}
+	// A sleeping Agent keeps its checkouts until it wakes; awake Agents are
+	// cleaned now, so one never waits for another.
+	var asleep []string
 	for _, agent := range agents {
-		if agent.DeleteDisabledReason != nil {
-			return errors.New(*agent.DeleteDisabledReason)
-		}
-	}
-	for _, agent := range agents {
-		if slices.Contains(deleted, agent.Name) {
+		if slices.Contains(deleted, agent) {
 			continue
 		}
-		client, err := s.agentClient(ctx, access.namespace, agent.Name, s.agentHTTP)
+		client, err := s.agentClient(ctx, access.namespace, agent, s.agentHTTP)
+		if agentNotReady(err) {
+			asleep = append(asleep, agent)
+			continue
+		}
 		if err != nil {
 			return err
 		}
-		health, err := client.GlobalHealthWithResponse(ctx, agent.Name)
+		health, err := client.GlobalHealthWithResponse(ctx, agent)
 		if err != nil || health.StatusCode() != http.StatusOK {
-			return fmt.Errorf("agent %s is unavailable; retry when it is online", agent.Name)
+			return fmt.Errorf("agent %s is unhealthy", agent)
 		}
 	}
 	trees, err := s.queries.GatewayListCodingWorktrees(ctx, gatewaydb.GatewayListCodingWorktreesParams{
@@ -462,15 +504,9 @@ func (s *Service) deleteCodingProject(ctx context.Context, access resourceAccess
 	if err != nil {
 		return err
 	}
-	// Persist intent before stopping runs. Retries after a lost response or a
-	// gateway restart must keep new work from entering partially deleted files.
-	if err := s.queries.GatewayBeginCodingProjectDeletion(ctx, project.ID); err != nil {
-		return err
-	}
-	project.Deleting = true
 	for {
 		for _, tree := range trees {
-			if slices.Contains(deleted, tree.AgentName) {
+			if slices.Contains(deleted, tree.AgentName) || slices.Contains(asleep, tree.AgentName) {
 				continue
 			}
 			if err := s.stopCodingWorktree(ctx, access, tree); err != nil {
@@ -512,40 +548,38 @@ func (s *Service) deleteCodingProject(ctx context.Context, access resourceAccess
 	if err := q.GatewayBeginCodingProjectDeletion(ctx, project.ID); err != nil {
 		return err
 	}
-	agents, deleted, err = s.codingProjectAgents(ctx, access, project.ID)
+	agents, deleted, err = s.codingProjectAgentNames(ctx, access.namespace, project.ID)
 	if err != nil {
 		return err
 	}
 	for _, agent := range agents {
-		if agent.DeleteDisabledReason != nil {
-			return errors.New(*agent.DeleteDisabledReason)
+		if slices.Contains(asleep, agent) {
+			continue
 		}
-	}
-	for _, agent := range agents {
-		if !slices.Contains(deleted, agent.Name) {
+		if !slices.Contains(deleted, agent) {
 			for _, tree := range trees {
-				if tree.AgentName != agent.Name {
+				if tree.AgentName != agent {
 					continue
 				}
 				if err := s.deleteCodingConversations(ctx, access, tree); err != nil {
-					return fmt.Errorf("delete conversations on %s: %w", agent.Name, err)
+					return fmt.Errorf("delete conversations on %s: %w", agent, err)
 				}
 				if err := s.stopCodingWorktree(ctx, access, tree); err != nil {
-					return fmt.Errorf("stop checkout %s on %s: %w", tree.Branch, agent.Name, err)
+					return fmt.Errorf("stop checkout %s on %s: %w", tree.Branch, agent, err)
 				}
 			}
 			_, err = s.codingFilesystem(
 				ctx, access.namespace,
-				gatewaydb.CodingWorktree{AgentName: agent.Name}, project, false,
+				gatewaydb.CodingWorktree{AgentName: agent}, project, false,
 				gatewayapi.CodingGitRequest{Operation: gatewayapi.CodingGitRemove},
 			)
 			if err != nil {
-				return fmt.Errorf("delete project files on %s: %w", agent.Name, err)
+				return fmt.Errorf("delete project files on %s: %w", agent, err)
 			}
 		}
 		err = q.GatewayDeleteCodingAgentCheckouts(ctx, gatewaydb.GatewayDeleteCodingAgentCheckoutsParams{
 			ProjectID: project.ID,
-			AgentName: agent.Name,
+			AgentName: agent,
 		})
 		if err != nil {
 			return err

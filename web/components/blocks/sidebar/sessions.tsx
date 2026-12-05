@@ -75,7 +75,6 @@ import { toast } from "sonner"
 import { Projects, ProjectPicker, type ProjectActions } from "@/components/blocks/coding/projects"
 import { authClient } from "@/lib/auth-client"
 import { codingGitOptions, codingThreadOptions } from "@/lib/coding/review"
-import { createAgentOpencodeClient } from "@/lib/opencode/client"
 import { sessionDrafts, useSessionDrafts, type SessionDraft } from "@/components/blocks/chat/drafts"
 
 import { chatSessionWatchOptions, threadStateOptions } from "@/components/blocks/chat/thread"
@@ -87,7 +86,6 @@ import {
   AgentStatusGlyph,
   agentStatusLabel,
   useAgentReadinessState,
-  useWhenAwake,
   watchAgentsQueryOptions,
 } from "@/components/agent-readiness"
 import { AgentAvatar } from "@/components/interior/agent-presence"
@@ -2299,19 +2297,10 @@ function SessionCardView({
     `${workspacePath}/agents/${encodeURIComponent(session.agent_name)}/sessions/${encodeURIComponent(session.session_id)}` as Route
   const [confirmingDelete, setConfirmingDelete] = useState(false)
   const queryClient = useQueryClient()
-  const whenAwake = useWhenAwake(session.agent_name, workspaceId)
   const [pendingState, action, isPending] = useActionState<DeleteSessionFormState, FormData>(
     async (state, formData) => {
       if (session.state.locked)
         return { error: { code: "thread_locked", message: "Unlock this chat before deleting it" } }
-      try {
-        await whenAwake()
-      } catch (error) {
-        return {
-          error: { code: "agent_not_ready", message: (error as Error).message },
-          success: false,
-        }
-      }
       const result = await deleteAgentSessionAction(
         session.agent_name,
         workspaceId,
@@ -2344,17 +2333,7 @@ function SessionCardView({
   const renameRequested = useRef(false)
   const [snoozeTimes, setSnoozeTimes] = useState<{ label: string; at: Date }[]>([])
   const edit = useMutation({
-    mutationFn: async (change: UpdateChatSessionRequest | { title: string }) => {
-      if ("title" in change) {
-        await whenAwake()
-        const client = await createAgentOpencodeClient(session.agent_name, workspaceId)
-        const result = await client.session.update({
-          sessionID: session.session_id,
-          title: change.title,
-        })
-        if (result.error) throw new Error("Could not rename chat. Try again.")
-        return
-      }
+    mutationFn: async (change: UpdateChatSessionRequest) => {
       const result = await updateChatSession({
         baseUrl: await getGatewayBaseURL(),
         headers: { "X-AgentZ-Workspace-ID": workspaceId },
@@ -2371,11 +2350,12 @@ function SessionCardView({
       // SSE may already have populated the destination before this acknowledgement.
       if ("shelf" in change && !pinned)
         await removeChatSessionFromCache(queryClient, workspaceId, session, change.shelf)
-      if ("title" in change)
-        void queryClient.invalidateQueries({
-          queryKey: sessionInfoQueryOptions(session.agent_name, workspaceId, session.session_id)
-            .queryKey,
-        })
+      const { title } = change
+      if (title)
+        queryClient.setQueryData(
+          sessionInfoQueryOptions(session.agent_name, workspaceId, session.session_id).queryKey,
+          (info) => info && { ...info, title }
+        )
     },
     onError: (error) => toast.error(error.message),
     onSettled: (_, _error, change) => {
@@ -2399,9 +2379,11 @@ function SessionCardView({
             )
           : undefined,
       ])
-      return stateChange ? refresh : undefined
+      // The new title stays on screen until the list shows it.
+      return stateChange || change.title ? refresh : undefined
     },
   })
+  const shownTitle = (edit.isPending && edit.variables.title) || session.title
   const { setOpenMobile } = useSidebar()
   const openSession = (event: MouseEvent<HTMLAnchorElement>) => {
     setOpenMobile(false)
@@ -2467,8 +2449,8 @@ function SessionCardView({
     />
   ) : (
     <span className="min-w-0 overflow-hidden">
-      <span data-session-title className="session-title block truncate" title={session.title}>
-        {session.title}
+      <span data-session-title className="session-title block truncate" title={shownTitle}>
+        {shownTitle}
       </span>
     </span>
   )

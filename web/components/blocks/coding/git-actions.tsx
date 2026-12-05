@@ -54,6 +54,7 @@ import { Field, FieldLabel } from "@/components/ui/field"
 import { Textarea } from "@/components/ui/textarea"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
+import { useAgentReadinessState } from "@/components/agent-readiness"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 
 type Action = NonNullable<ReturnType<typeof gitQuickAction>["action"]> | "commit"
@@ -72,7 +73,12 @@ export function GitActions({ thread, workspaceId }: { thread: CodingThread; work
         operation.project_id === tree.project_id &&
         (operation.state === "queued" || operation.state === "running")
     ) === true
-  const status = useQuery(codingGitOptions(workspaceId, tree.id, actor?.user.id))
+  const readiness = useAgentReadinessState(tree.agent_name, workspaceId, { observe: true })
+  const awake = readiness.kind === "ready"
+  const status = useQuery({
+    ...codingGitOptions(workspaceId, tree.id, actor?.user.id),
+    enabled: awake && !!actor?.user.id,
+  })
   const [dialog, setDialog] = useState(false)
   const [message, setMessage] = useState("")
   const [excluded, setExcluded] = useState<Set<string>>(new Set())
@@ -115,7 +121,7 @@ export function GitActions({ thread, workspaceId }: { thread: CodingThread; work
   const confirmingPR = confirmation === "create_pr" || confirmation === "commit_push_pr"
   const confirmingCommit =
     files.length > 0 && confirmation !== "push" && confirmation !== "create_pr"
-  const reason = busy
+  let reason = busy
     ? "Git action in progress."
     : (status.error?.message ??
       data?.remote_error ??
@@ -124,6 +130,7 @@ export function GitActions({ thread, workspaceId }: { thread: CodingThread; work
         : data && !data.head
           ? "This repository has no initial commit."
           : undefined))
+  if (!awake) reason = `Git works when ${tree.agent_name} is awake.`
   const disabledReason = reason ?? quick.hint
   const Icon =
     quick.action === "pull"

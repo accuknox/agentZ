@@ -220,7 +220,8 @@ ON CONFLICT (workspace_id, agent_name, session_id) DO UPDATE SET
   -- Gateway participant activity can be newer than OpenCode's session time,
   -- and generated titles do not advance that time.
   parent_session_id = EXCLUDED.parent_session_id,
-  title = EXCLUDED.title,
+  -- A rename the Agent has not received yet outlives the Agent's old title.
+  title = COALESCE(chat_sessions.pending_title, EXCLUDED.title),
   kind = chat_sessions.kind,
   status = chat_sessions.status,
   source_created_at = EXCLUDED.source_created_at,
@@ -236,7 +237,7 @@ WHERE ROW(
   chat_sessions.source_updated_at
 ) IS DISTINCT FROM ROW(
   EXCLUDED.parent_session_id,
-  EXCLUDED.title,
+  COALESCE(chat_sessions.pending_title, EXCLUDED.title),
   EXCLUDED.source_created_at,
   GREATEST(chat_sessions.source_updated_at, EXCLUDED.source_updated_at)
 )
@@ -491,7 +492,7 @@ WHERE (sqlc.narg(project_id)::text IS NULL OR project.id = sqlc.narg(project_id)
     END
   END
   AND (sqlc.narg(owner_id)::text IS NULL OR project.owner_id = sqlc.narg(owner_id))
-  AND NOT sessions.deleting
+  AND NOT sessions.deleting AND project.deleting IS NOT TRUE
 
   AND (
     sqlc.arg(include_workflow_runs)::boolean
@@ -581,7 +582,7 @@ WHERE sessions.workspace_id = sqlc.arg(workspace_id)
     END
   END
   AND (sqlc.narg(owner_id)::text IS NULL OR project.owner_id = sqlc.narg(owner_id))
-  AND NOT sessions.deleting
+  AND NOT sessions.deleting AND project.deleting IS NOT TRUE
 
   AND (
     sqlc.arg(include_workflow_runs)::boolean
@@ -649,7 +650,7 @@ LEFT JOIN coding_projects AS project ON project.id = tree.project_id
     END
   END
   AND (sqlc.narg(owner_id)::text IS NULL OR project.owner_id = sqlc.narg(owner_id))
-  AND NOT sessions.deleting
+  AND NOT sessions.deleting AND project.deleting IS NOT TRUE
 
     AND (
       sqlc.arg(include_workflow_runs)::boolean
@@ -751,7 +752,7 @@ WHERE sessions.workspace_id = sqlc.arg(workspace_id)
   AND sessions.session_id = sqlc.arg(session_id)
   AND sessions.parent_session_id IS NULL
   AND (sqlc.narg(owner_id)::text IS NULL OR project.owner_id = sqlc.narg(owner_id))
-  AND NOT sessions.deleting
+  AND NOT sessions.deleting AND project.deleting IS NOT TRUE
 ;
 
 -- name: GatewayCountChatSessionShelves :one
@@ -770,7 +771,7 @@ WHERE sessions.workspace_id = sqlc.arg(workspace_id)
   AND sessions.agent_name = ANY(sqlc.arg(agent_names)::text[])
   AND sessions.parent_session_id IS NULL
   AND NOT (sessions.pinned OR (sessions.locked AND viewer.user_id IS NOT NULL))
-  AND NOT sessions.deleting
+  AND NOT sessions.deleting AND project.deleting IS NOT TRUE
   AND (sessions.archived_at IS NOT NULL OR sessions.snoozed_until > now())
   AND (sqlc.narg(owner_id)::text IS NULL OR project.owner_id = sqlc.narg(owner_id))
   AND (
@@ -811,7 +812,7 @@ WHERE participants.workspace_id = sqlc.arg(workspace_id)
   AND sessions.agent_name = ANY(sqlc.arg(agent_names)::text[])
   AND sessions.parent_session_id IS NULL
   AND (sqlc.narg(owner_id)::text IS NULL OR project.owner_id = sqlc.narg(owner_id))
-  AND NOT sessions.deleting
+  AND NOT sessions.deleting AND project.deleting IS NOT TRUE
 
   AND (
     sqlc.arg(include_workflow_runs)::boolean
@@ -2597,7 +2598,7 @@ LIMIT sqlc.arg(page_size);
 
 -- name: GatewayListCodingProjects :many
 SELECT * FROM coding_projects
-WHERE workspace_id = sqlc.arg(workspace_id) AND owner_id = sqlc.arg(owner_id)
+WHERE workspace_id = sqlc.arg(workspace_id) AND owner_id = sqlc.arg(owner_id) AND NOT deleting
 ORDER BY lower(name), id;
 
 -- name: GatewayCreateCodingProject :one
@@ -2616,6 +2617,11 @@ WHERE id = sqlc.arg(id) AND workspace_id = sqlc.arg(workspace_id) AND owner_id =
 -- name: GatewayBeginCodingProjectDeletion :exec
 WITH project AS (UPDATE coding_projects SET deleting = true WHERE id = @id)
 UPDATE coding_worktrees SET deleting = true WHERE project_id = @id;
+
+-- name: GatewayDeletingCodingProjects :many
+SELECT sqlc.embed(p), w.namespace FROM coding_projects p
+JOIN workspaces w ON w.id = p.workspace_id
+WHERE p.deleting ORDER BY p.id;
 
 -- name: GatewayCodingProjectAgents :many
 SELECT DISTINCT agent_name FROM coding_worktrees WHERE project_id = @project_id
@@ -3575,6 +3581,25 @@ SELECT (SELECT COUNT(*) FROM notified) AS notifications,
   COALESCE(MIN(snoozed_until), now() + interval '30 seconds')::timestamptz AS next_wake FROM chat_sessions
 WHERE snoozed_until > now();
 
+-- name: GatewayRenameChatSession :execrows
+WITH changed AS (
+UPDATE chat_sessions s SET title = @title, pending_title = @title, updated_at = NOW()
+WHERE s.workspace_id = @workspace_id AND s.agent_name = @agent_name AND s.session_id = @session_id
+  AND s.parent_session_id IS NULL AND NOT s.deleting
+RETURNING s.workspace_id, s.agent_name, s.session_id
+)
+SELECT pg_notify('agentz_chat_sessions', changed.workspace_id || COALESCE('/' || project.owner_id, ''))
+FROM changed
+LEFT JOIN coding_threads thread ON thread.workspace_id = changed.workspace_id
+  AND thread.agent_name = changed.agent_name AND thread.session_id = changed.session_id
+LEFT JOIN coding_worktrees tree ON tree.id = thread.worktree_id
+LEFT JOIN coding_projects project ON project.id = tree.project_id;
+
+-- name: GatewaySettleChatTitle :exec
+UPDATE chat_sessions SET pending_title = NULL
+WHERE workspace_id = @workspace_id AND agent_name = @agent_name AND session_id = @session_id
+  AND pending_title = @title;
+
 -- name: GatewayGetChatSession :one
 SELECT * FROM chat_sessions
 WHERE workspace_id = @workspace_id AND agent_name = @agent_name AND session_id = @session_id;
@@ -3607,7 +3632,7 @@ WITH changed AS (
   UPDATE chat_sessions s SET deleting = true,
     generation = generation + 1, updated_at = now()
   WHERE s.workspace_id = @workspace_id AND s.agent_name = @agent_name AND s.session_id = @session_id
-    AND kind = 'chat' AND parent_session_id IS NULL AND NOT deleting
+    AND parent_session_id IS NULL AND NOT deleting
   RETURNING s.*
 ), removed AS (
  DELETE FROM chat_inputs i USING changed c
@@ -3621,7 +3646,8 @@ FROM chat_sessions s JOIN workspaces w ON w.id = s.workspace_id
 LEFT JOIN agent_owners o ON o.workspace_id = s.workspace_id AND o.agent_name = s.agent_name
 LEFT JOIN chat_input_sessions i ON i.workspace_id = s.workspace_id
  AND i.agent_name = s.agent_name AND i.session_id = s.session_id
-WHERE s.kind = 'chat' AND s.parent_session_id IS NULL AND s.cleanup_completed_at IS NULL AND (s.deleting OR i.stopping)
+WHERE s.parent_session_id IS NULL AND s.cleanup_completed_at IS NULL
+ AND (s.deleting OR s.pending_title IS NOT NULL OR (s.kind = 'chat' AND i.stopping))
  AND (s.workspace_id || '/' || s.agent_name || '/' || s.session_id) > @after_key::text
 ORDER BY (s.workspace_id || '/' || s.agent_name || '/' || s.session_id) LIMIT 128;
 

@@ -429,6 +429,10 @@ export function SkillImportDialog({
                           invalid={fieldState.invalid}
                           disabled={pending}
                           options={agents.map((agent) => ({
+                            description:
+                              agent.status === "READY"
+                                ? undefined
+                                : `Import when ${agent.name} is awake`,
                             disabled: agent.status !== "READY",
                             iconElement: <AgentAvatar appearance={agent.appearance} />,
                             label: agent.name,

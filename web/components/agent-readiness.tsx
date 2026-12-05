@@ -3,7 +3,6 @@
 import { Spinner } from "@/components/ui/spinner"
 import { Bot, CircleAlert, Moon } from "lucide-react"
 import { cn } from "@/lib/utils"
-import { toast } from "sonner"
 import { AgentAvatar } from "@/components/interior/agent-presence"
 import { defaultAgentAppearance } from "@/data/mascots"
 import {
@@ -23,7 +22,6 @@ import {
   queryOptions,
   useMutation,
   useQuery,
-  useQueryClient,
 } from "@tanstack/react-query"
 import { useCallback, useEffect, useRef, useState, type ReactElement } from "react"
 
@@ -157,53 +155,6 @@ export function useAgentReadiness(agentName: string, workspaceId: string, initia
       ? { kind: "waking", stage: undefined, since: requested.at }
       : observed
   return { readiness, current, wake, waking: isPending }
-}
-
-/**
- * useWhenAwake returns a function that resolves once the Agent is ready,
- * waking it first. Actions that need the Agent, like rename, await it.
- */
-export function useWhenAwake(agentName: string, workspaceId: string) {
-  const queryClient = useQueryClient()
-  const { mutateAsync } = useMutation({ ...wakeAgentMutation(), retry: 3 })
-  return useCallback(async () => {
-    const { queryKey } = watchAgentsQueryOptions(workspaceId)
-    const status = () =>
-      queryClient.getQueryData<Agent[]>(queryKey)?.find((agent) => agent.name === agentName)?.status
-    if (status() === "READY") return
-    const toastId = toast.loading(`Waking ${agentName}…`)
-    const failed = new Error(`${agentName} couldn't wake up. Try again.`)
-    // A failure seen before this attempt moves on is the previous one.
-    let moved = status() !== "DEGRADED"
-    try {
-      await mutateAsync({
-        headers: { "X-AgentZ-Workspace-ID": workspaceId },
-        path: { agentName },
-      }).catch(() => {
-        throw failed
-      })
-      await new Promise<void>((resolve, reject) => {
-        const settle = (error?: Error) => {
-          unsubscribe()
-          clearTimeout(timer)
-          if (error) reject(error)
-          else resolve()
-        }
-        const check = () => {
-          const current = status()
-          if (current !== "DEGRADED") moved = true
-          if (current === "READY") settle()
-          else if (current === "DEGRADED" && moved) settle(failed)
-        }
-        const unsubscribe = queryClient.getQueryCache().subscribe(check)
-        // Longer than the wait a wake allows for room on the cluster.
-        const timer = setTimeout(() => settle(failed), 360_000)
-        check()
-      })
-    } finally {
-      toast.dismiss(toastId)
-    }
-  }, [agentName, mutateAsync, queryClient, workspaceId])
 }
 
 /**

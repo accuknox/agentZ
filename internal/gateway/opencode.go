@@ -239,7 +239,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 			apiutil.WriteError(w, r, mapGatewayStoreError("submit input", err))
 			return
 		}
-		root, eligible, guardErr := s.authorizeChat(r.Context(), access, agentName, sessionID)
+		root, _, guardErr := s.authorizeChat(r.Context(), access, agentName, sessionID)
 		if guardErr != nil {
 			release()
 			apiutil.WriteError(w, r, mapGatewayStoreError("get conversation", guardErr))
@@ -253,7 +253,8 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if route.ID == "session.delete" && eligible && root.SessionID == sessionID {
+		// Any root session, a workflow run's too, is deleted without its Agent.
+		if route.ID == "session.delete" && root.SessionID == sessionID && !root.ParentSessionID.Valid {
 			_, err := s.queries.GatewayMarkChatDeleting(r.Context(), gatewaydb.GatewayMarkChatDeletingParams{
 				WorkspaceID: access.workspaceID,
 				AgentName:   agentName,
@@ -270,7 +271,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 				SessionID:   sessionID,
 			})
 			release()
-			if err := s.cleanChat(r.Context(), access, root); err != nil {
+			if err := s.cleanChat(r.Context(), access, root); err != nil && !agentNotReady(err) {
 				// The tombstone already accepted deletion; the cleanup worker retries it.
 				slog.ErrorContext(r.Context(), "defer conversation cleanup", "session", sessionID, "error", err)
 			}
@@ -332,6 +333,13 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
 		return
+	}
+	if route.ID == "session.get" || route.ID == "v2.session.get" {
+		// A rename made while the Agent slept reaches it before the session is read.
+		err := s.syncChatTitle(r.Context(), access, agentName, route.Params["sessionID"])
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			slog.WarnContext(r.Context(), "rename chat on Agent", "session", route.Params["sessionID"], "error", err)
+		}
 	}
 	if input {
 		err := s.queries.GatewayMarkChatSessionBusy(r.Context(), gatewaydb.GatewayMarkChatSessionBusyParams{

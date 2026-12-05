@@ -56,7 +56,7 @@ import {
 } from "@/components/ui/dropdown-menu"
 import { InputGroupAddon } from "@/components/ui/input-group"
 import { Skeleton } from "@/components/ui/skeleton"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
+import { DisabledReason, Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { Alert, AlertDescription, AlertTitle } from "@/components/ui/alert"
 import { useChatModelStorage } from "@/components/blocks/chat/use-chat-model-storage"
 import { useFileWorkspace } from "@/components/blocks/chat/file-workspace-store"
@@ -2015,6 +2015,7 @@ export default function Chat({
                       pending={revertPending}
                       restoringId={restoringId}
                       summary={session?.summary}
+                      waitingFor={live ? undefined : agentName}
                     />
                     {todos.length > 0 ? <TodoDock todos={todos} /> : null}
                   </div>
@@ -2982,16 +2983,20 @@ function TimelineRowView({
                   <RelativeDateTime value={row.createdAt} />
                   <div className="flex items-center gap-0.5">
                     <CopyButton content={row.text} />
-                    <Button
-                      aria-label="Revert to here"
-                      className="size-6"
-                      disabled={revertDisabled}
-                      onClick={() => onRevert(row.messageID)}
-                      size="icon"
-                      variant="ghost"
+                    <DisabledReason
+                      reason={asleep ? `Revert when ${agentName} is awake` : undefined}
                     >
-                      <Undo2Icon />
-                    </Button>
+                      <Button
+                        aria-label="Revert to here"
+                        className="size-6"
+                        disabled={revertDisabled || asleep}
+                        onClick={() => onRevert(row.messageID)}
+                        size="icon"
+                        variant="ghost"
+                      >
+                        <Undo2Icon />
+                      </Button>
+                    </DisabledReason>
                   </div>
                 </div>
               ) : null}

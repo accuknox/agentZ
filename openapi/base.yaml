@@ -526,7 +526,9 @@ paths:
       tags: [coding]
       responses:
         '204':
-          description: Project, conversations, and all managed checkout files deleted.
+          description: >
+            Project deleted. Its conversations and checkout files leave each Agent
+            once that Agent is ready, so a sleeping Agent never holds up deletion.
         default:
           description: Request failed.
           content:
@@ -864,8 +866,9 @@ paths:
         '500': {$ref: '#/components/responses/InternalError'}
     patch:
       operationId: updateChatSession
-      summary: Update a thread shelf, shared pin, or lock.
+      summary: Rename a thread, or update its shelf, shared pin, or lock.
       description: >
+        A rename stands alone. It applies at once, even while the Agent sleeps, and reaches the Agent once it is ready.
         Active sessions can be snoozed or archived. Snoozed sessions can be woken
         or archived. Archived sessions must be unarchived before snoozing.
         Pinned or locked threads cannot be archived or snoozed and are excluded from automatic archival.
@@ -7234,6 +7237,7 @@ components:
         expected_version: {type: integer, format: int64, minimum: 0}
         shelf: {$ref: '#/components/schemas/ChatSessionShelf'}
         snoozed_until: {type: string, format: date-time}
+        title: {type: string, minLength: 1, maxLength: 200}
 
     ChatSessionState:
       type: object

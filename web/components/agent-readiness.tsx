@@ -134,27 +134,27 @@ export function useAgentReadiness(agentName: string, workspaceId: string, initia
   // The live watch describes the Agent now; a status rendered with the page may be stale.
   const current = agent !== undefined
   // A requested wake reads as waking at once, until the Agent's status moves.
-  const [requestedFrom, setRequestedFrom] = useState<AgentReadiness["kind"]>()
-  if (requestedFrom && observed.kind !== requestedFrom) setRequestedFrom(undefined)
+  const [requested, setRequested] = useState<{ from: AgentReadiness["kind"]; at: number }>()
+  if (requested && observed.kind !== requested.from) setRequested(undefined)
   useEffect(() => {
-    if (!requestedFrom) return
+    if (!requested) return
     // A wake that never moves the status must not hide Try again for good.
-    const timer = setTimeout(() => setRequestedFrom(undefined), 20_000)
+    const timer = setTimeout(() => setRequested(undefined), 20_000)
     return () => clearTimeout(timer)
-  }, [requestedFrom])
+  }, [requested])
   const { mutate, isPending } = useMutation({
     ...wakeAgentMutation(),
     mutationKey: ["wakeAgent", workspaceId, agentName],
     retry: 3,
-    onError: () => setRequestedFrom(undefined),
+    onError: () => setRequested(undefined),
   })
   const wake = useCallback(() => {
-    setRequestedFrom(observed.kind)
+    setRequested({ from: observed.kind, at: Date.now() })
     mutate({ headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName } })
   }, [agentName, mutate, observed.kind, workspaceId])
   const readiness: AgentReadiness =
-    requestedFrom && (observed.kind === "asleep" || observed.kind === "failed")
-      ? { kind: "waking", stage: undefined, since: undefined }
+    requested && (observed.kind === "asleep" || observed.kind === "failed")
+      ? { kind: "waking", stage: undefined, since: requested.at }
       : observed
   return { readiness, current, wake, waking: isPending }
 }
@@ -171,7 +171,10 @@ export function useWhenAwake(agentName: string, workspaceId: string) {
     const status = () =>
       queryClient.getQueryData<Agent[]>(queryKey)?.find((agent) => agent.name === agentName)?.status
     if (status() === "READY") return
-    const toastId = toast.loading(`Waking ${agentName}…`)
+    const toastId = toast(`Waking ${agentName}…`, {
+      icon: <Spinner aria-hidden="true" role="presentation" className="size-4" />,
+      duration: Infinity,
+    })
     const failed = new Error(`${agentName} couldn't wake up. Try again.`)
     // A failure seen before this attempt moves on is the previous one.
     let moved = status() !== "DEGRADED"

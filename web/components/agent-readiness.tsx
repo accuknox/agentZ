@@ -232,9 +232,10 @@ export function useWakeWhenOpened(readiness: AgentReadiness, wake: () => void, e
 
 /** wakePhase is the public line for a wake; it never names infrastructure. */
 export function wakePhase(readiness: AgentReadiness): string | undefined {
-  if (readiness.kind === "waking")
-    return readiness.stage === "STARTING" ? "Starting up…" : "Getting ready…"
-  if (readiness.kind === "starting") return "Getting ready…"
+  if (readiness.kind === "asleep") return "Waking it up…"
+  if (readiness.kind === "waking" && readiness.stage !== "STARTING")
+    return "This usually takes less than a minute."
+  if (readiness.kind === "waking" || readiness.kind === "starting") return "Almost there…"
   return undefined
 }
 
@@ -339,7 +340,6 @@ export function AgentStatusGlyph({
 }): ReactElement | null {
   const label = agentStatusLabel(readiness)
   if (!label) return null
-  const tooltip = readiness.kind === "waking" ? wakePhase(readiness) : label
   let glyph = <Moon aria-hidden="true" className="size-3" />
   if (readiness.kind === "waking" || readiness.kind === "starting")
     glyph = <Spinner aria-hidden="true" role="presentation" className="size-3" />
@@ -347,7 +347,7 @@ export function AgentStatusGlyph({
   return (
     <span
       aria-label={label}
-      title={tooltip}
+      title={label}
       role="img"
       className={cn(
         "inline-flex shrink-0 items-center text-muted-foreground",

@@ -55,3 +55,6 @@
 .bot[data-state="starting"] [data-part="eyelid"] {
   transform: scaleY(0.85);
 }
+.bot[data-state="unwell"] [data-part="body"] {
+  transform: translateY(1px) rotate(-8deg) scale(1.015, 0.975);
+}

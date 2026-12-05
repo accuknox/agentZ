@@ -9,14 +9,14 @@ import styles from "./agent-presence.module.css"
 export const AgentAppearanceContext = createContext<AgentAppearance | null>(defaultAgentAppearance)
 
 type PresenceProps = {
-  state?: "idle" | "thinking" | "working" | "waiting" | "asleep" | "waking" | "starting"
+  state?: "idle" | "thinking" | "working" | "waiting" | "asleep" | "waking" | "starting" | "unwell"
   size: number
   mascot?: AgentAppearance["breed"]
   color?: AgentAppearance["color"]
 }
 
-// Drowsy states rest in CSS poses, so a static frame and reduced motion read alike.
-const drowsy = new Set<PresenceProps["state"]>(["asleep", "waking", "starting"])
+// Resting states hold CSS poses, so a static frame and reduced motion read alike.
+const resting = new Set<PresenceProps["state"]>(["asleep", "waking", "starting", "unwell"])
 
 const targets = new Map<Element, boolean>()
 let observer: IntersectionObserver | undefined
@@ -193,7 +193,7 @@ function Mascot({
     const seed = mascotNames.indexOf(mascot)
     const k = size < 48 ? 0.7 : 1
     const lag = -seed * 110
-    const woke = drowsy.has(previousState.current) && state === "idle"
+    const woke = resting.has(previousState.current) && state === "idle"
     previousState.current = state
 
     const start = (greet = false) => {
@@ -237,7 +237,7 @@ function Mascot({
         }))
         animate(element, frames, duration)
       }
-      if (!drowsy.has(state))
+      if (!resting.has(state))
         animate(
           eyelid,
           [
@@ -438,7 +438,7 @@ function Mascot({
       aria-hidden="true"
       onPointerEnter={() => {
         const target = ref.current
-        if (!target || !motionAllowed.current || drowsy.has(state)) return
+        if (!target || !motionAllowed.current || resting.has(state)) return
         if (document.hidden || !targets.get(target)) return
         gesture(target)
       }}
@@ -456,7 +456,7 @@ function Mascot({
               strokeLinejoin="round"
             />
             <g data-part="face" fill="#26242b">
-              {mascot === "pi" && (
+              {mascot === "pi" && state !== "unwell" && (
                 <path
                   d="M45 37Q56 47 67 37"
                   fill="none"
@@ -465,36 +465,40 @@ function Mascot({
                   strokeLinecap="round"
                 />
               )}
-              {/* Fixed SVG pivots keep nested eye scaling independent of animated bounds. */}
-              <g
-                data-part="eyelid"
-                style={{
-                  transformBox: "view-box",
-                  transformOrigin: `${(x + x2) / 2}px ${(y + y2) / 2}px`,
-                }}
-              >
-                {mascot === "pi" && (
-                  <g fill="#fff">
-                    <ellipse cx={x} cy={y} rx="11.5" ry="12" />
-                    <ellipse cx={x2} cy={y2} rx="11.5" ry="12" />
-                  </g>
-                )}
-                <ellipse
-                  data-part="near"
-                  cx={x}
-                  cy={y}
-                  rx="6.6"
-                  ry="9.4"
-                  style={{ transformBox: "view-box", transformOrigin: `${x}px ${y}px` }}
-                />
-                <ellipse cx={x2} cy={y2} rx="5.7" ry="8.8" />
-                {mascot === "pi" && (
-                  <g fill="#fff">
-                    <circle cx={x - 2} cy={y - 4} r="1.8" />
-                    <circle cx={x2 - 2} cy={y2 - 4} r="1.8" />
-                  </g>
-                )}
-              </g>
+              {state === "unwell" ? (
+                <Dazed mascot={mascot} eyes={character.eyes} />
+              ) : (
+                /* Fixed SVG pivots keep nested eye scaling independent of animated bounds. */
+                <g
+                  data-part="eyelid"
+                  style={{
+                    transformBox: "view-box",
+                    transformOrigin: `${(x + x2) / 2}px ${(y + y2) / 2}px`,
+                  }}
+                >
+                  {mascot === "pi" && (
+                    <g fill="#fff">
+                      <ellipse cx={x} cy={y} rx="11.5" ry="12" />
+                      <ellipse cx={x2} cy={y2} rx="11.5" ry="12" />
+                    </g>
+                  )}
+                  <ellipse
+                    data-part="near"
+                    cx={x}
+                    cy={y}
+                    rx="6.6"
+                    ry="9.4"
+                    style={{ transformBox: "view-box", transformOrigin: `${x}px ${y}px` }}
+                  />
+                  <ellipse cx={x2} cy={y2} rx="5.7" ry="8.8" />
+                  {mascot === "pi" && (
+                    <g fill="#fff">
+                      <circle cx={x - 2} cy={y - 4} r="1.8" />
+                      <circle cx={x2 - 2} cy={y2 - 4} r="1.8" />
+                    </g>
+                  )}
+                </g>
+              )}
               <g
                 data-part="happy"
                 opacity="0"
@@ -511,5 +515,55 @@ function Mascot({
         </g>
       </svg>
     </span>
+  )
+}
+
+// Dazed is the face an Agent wears after it fails to wake: groggy, worried, patched up.
+function Dazed({
+  mascot,
+  eyes: [x, y, x2, y2],
+}: {
+  mascot: AgentAppearance["breed"]
+  eyes: readonly [number, number, number, number]
+}) {
+  const [px, py, turn] = mascot === "pi" ? [41, 80, 14] : [x - 28, y + 8, -28]
+  const mouth: [number, number] = mascot === "pi" ? [56, 39] : [(x + x2) / 2, Math.max(y, y2) + 15]
+  return (
+    <>
+      {mascot === "pi" && (
+        <g fill="#fff">
+          <ellipse cx={x} cy={y} rx="11.5" ry="12" />
+          <ellipse cx={x2} cy={y2} rx="11.5" ry="12" />
+        </g>
+      )}
+      <path d={`M${x - 6} ${y - 1}a6 7.5 0 0 0 12 0zM${x2 - 5.2} ${y2 - 1}a5.2 7 0 0 0 10.4 0z`} />
+      <path
+        d={`M${x - 6} ${y - 11}q5 -4.5 10 -4.5M${x2 + 5} ${y2 - 11}q-5 -4.5 -10 -4.5`}
+        fill="none"
+        stroke="#26242b"
+        strokeWidth="3"
+        strokeLinecap="round"
+      />
+      <ellipse cx={mouth[0]} cy={mouth[1]} rx="2.6" ry="3.2" />
+      <path
+        d={`M${x2 + 15} ${y2 - 12}q5 7 0 9.5q-5 -2.5 0 -9.5z`}
+        fill="#a9d8f5"
+        stroke="#26242b"
+        strokeOpacity=".2"
+        strokeWidth="1"
+      />
+      <g transform={`rotate(${turn} ${px} ${py})`} stroke="#26242b" strokeWidth="1.5">
+        <rect
+          x={px - 16}
+          y={py - 6.5}
+          width="32"
+          height="13"
+          rx="6.5"
+          fill="#fbe3c8"
+          strokeOpacity=".3"
+        />
+        <rect x={px - 5.5} y={py - 4} width="11" height="8" rx="2" fill="#efc39b" stroke="none" />
+      </g>
+    </>
   )
 }

@@ -2676,7 +2676,7 @@ export default function Chat({
               </Select>
               {!sessionId && readiness.kind === "asleep" ? (
                 <span data-context-status className="truncate pb-1.5 text-xs text-muted-foreground">
-                  Asleep · wakes when you start typing
+                  Asleep for now. Start typing to wake it up.
                 </span>
               ) : null}
               {!sessionId && readiness.kind === "failed" ? (

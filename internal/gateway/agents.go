@@ -22,6 +22,7 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -730,6 +731,7 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 	s.resolver.broadcastAgentEvent(agentWatchEventChanged, updated)
 
 	status, _ := agentStatus(updated)
+	since, stage := agentStatusDetail(updated, status)
 	actors, err := s.resourceActors(
 		r.Context(),
 		updated.Spec.CreatedByUserID,
@@ -758,6 +760,8 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 			ModifiedAt:     row.UpdatedAt,
 			LastActivity:   row.UpdatedAt,
 			Status:         status,
+			StatusSince:    since,
+			WakeStage:      stage,
 			Skills:         resourceReferencesFromCRD(updated.Spec.Skills),
 			CreatedBy:      actors[updated.Spec.CreatedByUserID],
 			LastModifiedBy: actors[updated.Spec.LastModifiedByUserID],
@@ -1660,6 +1664,8 @@ func (s *Service) WatchAgents(w http.ResponseWriter, r *http.Request) {
 				prevItem.CreatedAt.Equal(item.CreatedAt) &&
 				prevItem.ModifiedAt.Equal(item.ModifiedAt) &&
 				prevItem.Status == item.Status &&
+				ptr.Deref(prevItem.StatusSince, time.Time{}).Equal(ptr.Deref(item.StatusSince, time.Time{})) &&
+				ptr.Deref(prevItem.WakeStage, "") == ptr.Deref(item.WakeStage, "") &&
 				prevItem.Capabilities == item.Capabilities &&
 				prevItem.CreatedBy.Id == item.CreatedBy.Id &&
 				prevItem.LastModifiedBy.Id == item.LastModifiedBy.Id &&
@@ -2440,6 +2446,7 @@ func (s *Service) listAgentItems(ctx context.Context, q gatewaydb.GatewayListAge
 	for _, row := range rows {
 		agt := agents[row.AgentName]
 		status, _ := agentStatus(agt)
+		since, stage := agentStatusDetail(agt, status)
 		items = append(
 			items,
 			gatewayapi.Agent{
@@ -2459,6 +2466,8 @@ func (s *Service) listAgentItems(ctx context.Context, q gatewaydb.GatewayListAge
 				CreatedAt:      row.CreatedAt,
 				ModifiedAt:     row.UpdatedAt,
 				Status:         status,
+				StatusSince:    since,
+				WakeStage:      stage,
 				Skills:         resourceReferencesFromCRD(agt.Spec.Skills),
 				CreatedBy:      actors[agt.Spec.CreatedByUserID],
 				LastModifiedBy: actors[agt.Spec.LastModifiedByUserID],

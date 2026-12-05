@@ -2711,7 +2711,7 @@ func (q *Queries) GatewayGetChatSessionGroup(ctx context.Context, arg GatewayGet
 }
 
 const gatewayGetChatSessionState = `-- name: GatewayGetChatSessionState :one
-SELECT sessions.pinned, sessions.locked, sessions.state_version,
+SELECT sessions.title, sessions.pinned, sessions.locked, sessions.state_version,
   sessions.state_changed_by, sessions.state_changed_at,
   EXISTS (SELECT 1 FROM chat_session_participants member
       WHERE member.workspace_id = sessions.workspace_id AND member.agent_name = sessions.agent_name
@@ -2729,6 +2729,7 @@ type GatewayGetChatSessionStateParams struct {
 }
 
 type GatewayGetChatSessionStateRow struct {
+	Title          string             `json:"title"`
 	Pinned         bool               `json:"pinned"`
 	Locked         bool               `json:"locked"`
 	StateVersion   int64              `json:"state_version"`
@@ -2746,6 +2747,7 @@ func (q *Queries) GatewayGetChatSessionState(ctx context.Context, arg GatewayGet
 	)
 	var i GatewayGetChatSessionStateRow
 	err := row.Scan(
+		&i.Title,
 		&i.Pinned,
 		&i.Locked,
 		&i.StateVersion,

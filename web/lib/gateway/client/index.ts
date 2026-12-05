@@ -236,6 +236,7 @@ export type {
   AgentStatus,
   AgentTool,
   AgentTools,
+  AgentWakeStage,
   AgentWorkspaceCapabilities,
   AnthropicCompatibleInferenceProviderRead,
   AnthropicCompatibleInferenceProviderWrite,

@@ -156,6 +156,24 @@ func TestWakeAgentEndpoint(t *testing.T) {
 	}
 }
 
+// TestTryAgainAfterFailedWake renews a degraded Agent's Lease on every wake
+// request, so trying again never waits out the minute.
+func TestTryAgainAfterFailedWake(t *testing.T) {
+	svc, _, _ := readinessService(t, newReadinessUpstream(t), readinessAgent(agentzv1alpha1.ConditionTypeDegraded))
+	for range 2 {
+		renew(t, svc, time.Now().Add(-time.Hour))
+		req := httptest.NewRequestWithContext(readinessUserContext(t.Context()), http.MethodPost, "/", nil)
+		res := httptest.NewRecorder()
+		svc.WakeAgent(res, req, readinessAgentName)
+		if res.Code != http.StatusNoContent {
+			t.Fatalf("status = %d, want %d: %s", res.Code, http.StatusNoContent, res.Body)
+		}
+		if !woken(t, svc) {
+			t.Fatal("a wake request after a failed wake did not renew the Lease")
+		}
+	}
+}
+
 // TestWakeRenewsOnceAMinuteAndOnlyForward bounds Lease writes for busy users.
 func TestWakeRenewsOnceAMinuteAndOnlyForward(t *testing.T) {
 	svc, _, _ := readinessService(t, newReadinessUpstream(t), hibernatingAgent(agentzv1alpha1.ReasonAsleep))
@@ -433,9 +451,9 @@ func codingWorkspace(svc *Service, queries *readinessQueries) {
 	svc.queries = codingQueries{queries}
 }
 
-// TestPromptWakesSleepingAgent queues a prompt without a model to a sleeping
-// Agent, wakes it, and delivers the prompt with the conversation's model once
-// the Agent is ready. The queue worker retries a wake that admission lost.
+// TestPromptWakesSleepingAgent queues a prompt to a sleeping Agent, wakes it,
+// and delivers the prompt once the Agent is ready. The queue worker retries a
+// wake that admission lost.
 func TestPromptWakesSleepingAgent(t *testing.T) {
 	workspaces := map[string]func(*Service, *readinessQueries){
 		"general": func(*Service, *readinessQueries) {},
@@ -468,17 +486,8 @@ func TestPromptWakesSleepingAgent(t *testing.T) {
 			if err := svc.deliverChatInput(ctx, queries.input); err != nil {
 				t.Fatalf("deliverChatInput() error = %v", err)
 			}
-			prompt := upstream.prompt.Load()
-			if prompt == nil || !strings.Contains(*prompt, "hello while asleep") {
+			if prompt := upstream.prompt.Load(); prompt == nil || !strings.Contains(*prompt, "hello while asleep") {
 				t.Fatal("the Agent did not receive the queued text")
-			}
-			var body gatewayapi.SessionPromptAsyncJSONRequestBody
-			if err := json.Unmarshal([]byte(*prompt), &body); err != nil {
-				t.Fatal(err)
-			}
-			want := gatewayapi.OpencodePromptModel{ProviderID: "conversation", ModelID: "model"}
-			if body.Model == nil || *body.Model != want || body.Variant == nil || *body.Variant != "high" {
-				t.Fatalf("prompt model = %+v variant = %v, want the conversation's", body.Model, body.Variant)
 			}
 		})
 	}

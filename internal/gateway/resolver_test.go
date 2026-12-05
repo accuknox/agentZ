@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/tools/cache"
+	"k8s.io/utils/ptr"
 
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
@@ -39,6 +41,15 @@ type readinessProxyCase struct {
 	agent  *agentzv1alpha1.Agent
 	status int
 	want   gatewayapi.AgentStatus
+}
+
+// agentStatusCase is an Agent's conditions, as type, status and reason, and
+// what the API reports for them.
+type agentStatusCase struct {
+	conditions [3][2]string
+	status     gatewayapi.AgentStatus
+	since      bool
+	stage      gatewayapi.AgentWakeStage
 }
 
 // readinessQueries stores one conversation, its mirrored busy status and its
@@ -283,6 +294,94 @@ func readinessUserContext(ctx context.Context) context.Context {
 	})
 }
 
+// TestAgentStatus reports a failed wake as DEGRADED, a wake's stage, and
+// when each WAKING, PROGRESSING or DEGRADED status began.
+func TestAgentStatus(t *testing.T) {
+	cases := map[string]agentStatusCase{
+		"ready": {
+			conditions: [3][2]string{{"True", "DeploymentReady"}, {"False", "DeploymentReady"}, {"False", "DeploymentReady"}},
+			status:     gatewayapi.AgentStatusREADY,
+		},
+		"asleep": {
+			conditions: [3][2]string{{"False", "Asleep"}, {"False", "Asleep"}, {"False", "Asleep"}},
+			status:     gatewayapi.AgentStatusSLEEPING,
+		},
+		"pulling the image": {
+			conditions: [3][2]string{{"False", "Waking"}, {"True", "Loading"}, {"False", "Loading"}},
+			status:     gatewayapi.AgentStatusWAKING,
+			since:      true,
+			stage:      gatewayapi.AgentWakeStageLOADING,
+		},
+		"wake failed": {
+			conditions: [3][2]string{{"False", "Waking"}, {"False", "WakeFailed"}, {"True", "WakeFailed"}},
+			status:     gatewayapi.AgentStatusDEGRADED,
+			since:      true,
+		},
+		"rolling out": {
+			conditions: [3][2]string{{"False", "DeploymentNotReady"}, {"True", "DeploymentUpdating"}, {"False", "DeploymentUpdating"}},
+			status:     gatewayapi.AgentStatusPROGRESSING,
+			since:      true,
+		},
+	}
+	began := metav1.NewTime(time.Date(2026, 12, 5, 6, 0, 0, 0, time.UTC))
+	conditionTypes := []agentzv1alpha1.ConditionType{
+		agentzv1alpha1.ConditionTypeReady,
+		agentzv1alpha1.ConditionTypeProgressing,
+		agentzv1alpha1.ConditionTypeDegraded,
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			agt := &agentzv1alpha1.Agent{}
+			for i, condition := range tc.conditions {
+				agt.Status.Conditions = append(agt.Status.Conditions, metav1.Condition{
+					Type:               conditionTypes[i].String(),
+					Status:             metav1.ConditionStatus(condition[0]),
+					Reason:             condition[1],
+					LastTransitionTime: began,
+				})
+			}
+			status, _ := agentStatus(agt)
+			since, stage := agentStatusDetail(agt, status)
+			if status != tc.status {
+				t.Fatalf("status = %s, want %s", status, tc.status)
+			}
+			if (since != nil) != tc.since || since != nil && !since.Equal(began.Time) {
+				t.Errorf("since = %v, want it %t at %s", since, tc.since, began)
+			}
+			if got := ptr.Deref(stage, ""); got != tc.stage {
+				t.Errorf("wake stage = %q, want %q", got, tc.stage)
+			}
+		})
+	}
+}
+
+// TestAgentTransportWaitsForRouting reaches an Agent whose Service refuses
+// connections for a moment after the Agent turns ready.
+func TestAgentTransportWaitsForRouting(t *testing.T) {
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	addr := listener.Addr().String()
+	listener.Close()
+	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})}
+	t.Cleanup(func() { server.Close() })
+	go func() {
+		time.Sleep(200 * time.Millisecond)
+		listener, err := net.Listen("tcp", addr)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		server.Serve(listener)
+	}()
+	res, err := (&http.Client{Transport: agentTransport()}).Get("http://" + addr)
+	if err != nil {
+		t.Fatalf("request while routing converges: %v", err)
+	}
+	res.Body.Close()
+}
+
 // TestOpenCodeProxyAgentNotReady keeps reads and event streams from dialing a
 // pod that is not ready, and tells the client why.
 func TestOpenCodeProxyAgentNotReady(t *testing.T) {
@@ -378,7 +477,7 @@ func TestChatInputQueuesUntilAgentReady(t *testing.T) {
 	upstream := newReadinessUpstream(t)
 	svc, queries, agents := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeProgressing))
 	content := gatewayapi.ChatInputContent{Text: "hello while restarting"}
-	content.Model = &struct {
+	content.Model = struct {
 		ModelID    string `json:"modelID"`
 		ProviderID string `json:"providerID"`
 	}{ModelID: "chosen", ProviderID: "provider"}

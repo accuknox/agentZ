@@ -4,9 +4,11 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
@@ -447,6 +449,29 @@ func (r *resolver) resolveAgent(_ context.Context, namespace, agentName string) 
 	return &resolvedAgent{Target: r.agentTarget(agt), Agent: agt}, nil
 }
 
+// agentTransport carries traffic to Agent pods. An Agent's Service starts
+// routing to a new pod a moment after the pod turns ready and refuses
+// connections until then. A refused dial sent nothing, so it is retried
+// briefly for any request.
+func agentTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	dial := transport.DialContext
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		for wait := 50 * time.Millisecond; ; wait *= 2 {
+			conn, err := dial(ctx, network, addr)
+			if !errors.Is(err, syscall.ECONNREFUSED) || wait > time.Second {
+				return conn, err
+			}
+			select {
+			case <-ctx.Done():
+				return nil, err
+			case <-time.After(wait):
+			}
+		}
+	}
+	return transport
+}
+
 // agentNotReady reports whether resolveAgent refused traffic to an Agent that
 // is not ready. Background work skips such Agents and retries on its own cadence.
 func agentNotReady(err error) bool {
@@ -525,23 +550,49 @@ func mcpConnectionFromInformerObject(obj any) *agentzv1alpha1.MCPConnection {
 func agentStatus(agt *agentzv1alpha1.Agent) (gatewayapi.AgentStatus, string) {
 	conditions := agt.Status.Conditions
 	ready := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeReady.String())
-	if ready != nil {
-		switch {
-		case ready.Status == metav1.ConditionTrue:
-			return gatewayapi.AgentStatusREADY, ready.Message
-		case ready.Reason == agentzv1alpha1.ReasonAsleep:
-			return gatewayapi.AgentStatusSLEEPING, ready.Message
-		case ready.Reason == agentzv1alpha1.ReasonWaking:
-			return gatewayapi.AgentStatusWAKING, ready.Message
-		}
-	}
 	degraded := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeDegraded.String())
-	if degraded != nil && degraded.Status == metav1.ConditionTrue {
+	switch {
+	case ready != nil && ready.Status == metav1.ConditionTrue:
+		return gatewayapi.AgentStatusREADY, ready.Message
+	case ready != nil && ready.Reason == agentzv1alpha1.ReasonAsleep:
+		return gatewayapi.AgentStatusSLEEPING, ready.Message
+	case degraded != nil && degraded.Status == metav1.ConditionTrue:
 		return gatewayapi.AgentStatusDEGRADED, degraded.Message
+	case ready != nil && ready.Reason == agentzv1alpha1.ReasonWaking:
+		return gatewayapi.AgentStatusWAKING, ready.Message
 	}
 	progressing := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeProgressing.String())
 	if progressing != nil {
 		return gatewayapi.AgentStatusPROGRESSING, progressing.Message
 	}
 	return gatewayapi.AgentStatusPROGRESSING, "Agent status is unknown"
+}
+
+var wakeStages = map[string]gatewayapi.AgentWakeStage{
+	agentzv1alpha1.ReasonScheduling: gatewayapi.AgentWakeStageSCHEDULING,
+	agentzv1alpha1.ReasonLoading:    gatewayapi.AgentWakeStageLOADING,
+	agentzv1alpha1.ReasonStarting:   gatewayapi.AgentWakeStageSTARTING,
+}
+
+// agentStatusDetail reports when an Agent's WAKING, PROGRESSING or DEGRADED
+// status began, and how far a waking Agent has come.
+func agentStatusDetail(agt *agentzv1alpha1.Agent, status gatewayapi.AgentStatus) (*time.Time, *gatewayapi.AgentWakeStage) {
+	conditionType := agentzv1alpha1.ConditionTypeProgressing
+	switch status {
+	case gatewayapi.AgentStatusDEGRADED:
+		conditionType = agentzv1alpha1.ConditionTypeDegraded
+	case gatewayapi.AgentStatusWAKING, gatewayapi.AgentStatusPROGRESSING:
+	default:
+		return nil, nil
+	}
+	condition := apimeta.FindStatusCondition(agt.Status.Conditions, conditionType.String())
+	if condition == nil || condition.Status != metav1.ConditionTrue {
+		return nil, nil
+	}
+	since := condition.LastTransitionTime.Time
+	stage, ok := wakeStages[condition.Reason]
+	if status != gatewayapi.AgentStatusWAKING || !ok {
+		return &since, nil
+	}
+	return &since, &stage
 }

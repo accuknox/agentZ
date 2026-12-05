@@ -74,8 +74,19 @@ const (
 	// ReasonAsleep indicates hibernation scaled the idle Agent to zero.
 	ReasonAsleep = "Asleep"
 	// ReasonWaking indicates a sleeping Agent was woken and its pods are not
-	// ready yet.
+	// ready yet. The Progressing reason tells how far the wake has come.
 	ReasonWaking = "Waking"
+	// ReasonScheduling indicates a waking Agent's pod waits for a node.
+	ReasonScheduling = "Scheduling"
+	// ReasonLoading indicates a waking Agent's pod has a node and prepares
+	// its containers.
+	ReasonLoading = "Loading"
+	// ReasonStarting indicates a waking Agent's containers run but are not
+	// ready yet.
+	ReasonStarting = "Starting"
+	// ReasonWakeFailed indicates a waking Agent's pod cannot become ready
+	// without help. Activity after the failure restarts the wake.
+	ReasonWakeFailed = "WakeFailed"
 	// ReasonPodCreateFailed indicates the API server refuses an Agent or
 	// sinjector pod, for example because its PriorityClass is missing.
 	ReasonPodCreateFailed = "PodCreateFailed"

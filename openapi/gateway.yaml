@@ -642,6 +642,12 @@ components:
           type: array
         status:
           $ref: '#/components/schemas/AgentStatus'
+        status_since:
+          description: When the current WAKING, PROGRESSING or DEGRADED status began. Omitted for other statuses and when unknown.
+          format: date-time
+          type: string
+        wake_stage:
+          $ref: '#/components/schemas/AgentWakeStage'
       required:
       - auto_archive_hours
       - name
@@ -990,6 +996,17 @@ components:
       - status
       - message
       type: object
+    AgentWakeStage:
+      description: 'How far a WAKING Agent has come: waiting for a machine, loading the Agent onto it, or starting it. Present only while the status is WAKING.'
+      enum:
+      - SCHEDULING
+      - LOADING
+      - STARTING
+      type: string
+      x-enum-varnames:
+      - AgentWakeStageSCHEDULING
+      - AgentWakeStageLOADING
+      - AgentWakeStageSTARTING
     AgentWorkspaceCapabilities:
       additionalProperties: false
       properties:
@@ -2177,7 +2194,6 @@ components:
           type: array
         model:
           additionalProperties: false
-          description: Omit to continue with the conversation's model and variant.
           properties:
             modelID:
               minLength: 1
@@ -2197,6 +2213,7 @@ components:
       required:
       - text
       - attachments
+      - model
       type: object
     ChatInputRequest:
       additionalProperties: false
@@ -2453,10 +2470,13 @@ components:
           type: boolean
         pinned:
           type: boolean
+        title:
+          type: string
         version:
           format: int64
           type: integer
       required:
+      - title
       - pinned
       - locked
       - version

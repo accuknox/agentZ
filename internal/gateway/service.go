@@ -449,7 +449,7 @@ func Serve(ctx context.Context, cfg Config) error {
 		chatExpiryWake:     make(chan struct{}, 1),
 		catalog:            inference.NewCatalog(nil),
 		openAPI:            openAPISpec,
-		outboundHTTP:       &http.Client{Timeout: 10 * time.Second},
+		outboundHTTP:       &http.Client{Timeout: 10 * time.Second, Transport: agentTransport()},
 	}
 	if err := svc.recoverWorkspaceProvisioning(ctx); err != nil {
 		return err

@@ -201,7 +201,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			return degrade(err, "check sinjector readiness")
 		}
 		if !ready {
-			if err := r.updateAgentStatus(ctx, req.NamespacedName, awake); err != nil {
+			if _, err := r.updateAgentStatus(ctx, req.NamespacedName, awake); err != nil {
 				return ctrl.Result{}, fmt.Errorf("update agent status: %w", err)
 			}
 			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
@@ -225,7 +225,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err != nil {
 			return degrade(err, "delete deployment")
 		}
-		err = r.updateAgentStatus(ctx, req.NamespacedName, awake)
+		_, err = r.updateAgentStatus(ctx, req.NamespacedName, awake)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("update agent status: %w", err)
 		}
@@ -241,8 +241,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		if stopping {
-			replicas, requeueAfter = 0, 2*time.Second
+		retried, err := r.wakeRetried(ctx, agt)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if stopping || retried {
+			replicas, requeueAfter = 0, wakePoll
 		}
 	}
 	err = r.reconcileDeployment(ctx, agt, tier, replicas, hash, envCfg)
@@ -250,9 +254,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return degrade(err, "reconcile deployment")
 	}
 
-	err = r.updateAgentStatus(ctx, req.NamespacedName, awake)
+	waking, err := r.updateAgentStatus(ctx, req.NamespacedName, awake)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("update agent status: %w", err)
+	}
+	if waking && (requeueAfter == 0 || requeueAfter > wakePoll) {
+		requeueAfter = wakePoll
 	}
 
 	return ctrl.Result{RequeueAfter: requeueAfter}, nil
@@ -1008,10 +1015,14 @@ func (r *Reconciler) proxyAddress(agt *agentzv1alpha1.Agent) string {
 	)
 }
 
-func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.NamespacedName, awake bool) error {
-	return retry.RetryOnConflict(
+// updateAgentStatus records the Agent's conditions and reports whether it is
+// waking, which needs polling because only its pods show the progress.
+func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.NamespacedName, awake bool) (bool, error) {
+	var waking bool
+	err := retry.RetryOnConflict(
 		retry.DefaultRetry,
 		func() error {
+			waking = false
 			agt := &agentzv1alpha1.Agent{}
 			err := r.Get(ctx, key, agt)
 			if err != nil {
@@ -1224,25 +1235,40 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 			// Only a wake from sleep reads as Waking; rollouts keep their own reasons.
 			ready := apimeta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeReady.String())
 			if ready != nil && (ready.Reason == agentzv1alpha1.ReasonAsleep || ready.Reason == agentzv1alpha1.ReasonWaking) {
+				pods := &corev1.PodList{}
+				err := r.APIReader.List(ctx, pods, client.InNamespace(agt.Namespace), client.MatchingLabels(selectorLabels(agt)))
+				if err != nil {
+					return fmt.Errorf("list agent pods: %w", err)
+				}
+				progress, cause := wakeProgress(pods.Items, time.Now())
+				waking = progress != agentzv1alpha1.ReasonWakeFailed
+				message, progressing, degraded := "Agent is waking up", metav1.ConditionTrue, metav1.ConditionFalse
+				if !waking {
+					message, progressing, degraded = "Agent could not wake up", metav1.ConditionFalse, metav1.ConditionTrue
+					if wakeFailure(agt) == nil {
+						slog.WarnContext(ctx, "Agent wake failed",
+							slog.String("namespace", agt.Namespace), slog.String("agent", agt.Name), slog.String("cause", cause))
+					}
+				}
 				status.SetCondition(metav1.Condition{
 					Type:               agentzv1alpha1.ConditionTypeReady.String(),
 					Status:             metav1.ConditionFalse,
 					Reason:             agentzv1alpha1.ReasonWaking,
-					Message:            "Agent is waking up",
+					Message:            message,
 					ObservedGeneration: agt.Generation,
 				})
 				status.SetCondition(metav1.Condition{
 					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-					Status:             metav1.ConditionTrue,
-					Reason:             agentzv1alpha1.ReasonWaking,
-					Message:            "Agent is waking up",
+					Status:             progressing,
+					Reason:             progress,
+					Message:            message,
 					ObservedGeneration: agt.Generation,
 				})
 				status.SetCondition(metav1.Condition{
 					Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonWaking,
-					Message:            "Agent is waking up",
+					Status:             degraded,
+					Reason:             progress,
+					Message:            message,
 					ObservedGeneration: agt.Generation,
 				})
 				return writeStatus()
@@ -1272,6 +1298,7 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 			return writeStatus()
 		},
 	)
+	return waking, err
 }
 
 func (r *Reconciler) setDegradedStatus(ctx context.Context, key types.NamespacedName, gen int64, recErr error) error {

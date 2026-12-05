@@ -457,6 +457,7 @@ export type UpdateChatSessionRequest = {
 }
 
 export type ChatSessionState = {
+  title: string
   pinned: boolean
   locked: boolean
   version: number
@@ -546,10 +547,7 @@ export type ChatAttachment = {
 export type ChatInputContent = {
   text: string
   attachments: Array<ChatAttachment>
-  /**
-   * Omit to continue with the conversation's model and variant.
-   */
-  model?: {
+  model: {
     modelID: string
     providerID: string
   }
@@ -1297,6 +1295,11 @@ export type Agent = {
   modified_at: string
   skills: Array<ResourceReference>
   status: AgentStatus
+  /**
+   * When the current WAKING, PROGRESSING or DEGRADED status began. Omitted for other statuses and when unknown.
+   */
+  status_since?: string
+  wake_stage?: AgentWakeStage
   capabilities: AgentCapabilities
 }
 
@@ -1523,6 +1526,11 @@ export type UpdateSkillRequest = {
 
 export type AgentStatus =
   "UNSPECIFIED" | "PROGRESSING" | "DEGRADED" | "DELETED" | "READY" | "SLEEPING" | "WAKING"
+
+/**
+ * How far a WAKING Agent has come: waiting for a machine, loading the Agent onto it, or starting it. Present only while the status is WAKING.
+ */
+export type AgentWakeStage = "SCHEDULING" | "LOADING" | "STARTING"
 
 export type CreateAgentRequest = {
   /**

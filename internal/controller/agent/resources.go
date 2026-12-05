@@ -574,6 +574,16 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 									Protocol:      corev1.ProtocolTCP,
 								},
 							},
+							// OpenCode accepts connections shortly before it serves them and
+							// never answers those, so the Agent is ready only once it answers.
+							StartupProbe: &corev1.Probe{
+								ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
+									Path: "/global/health",
+									Port: intstr.FromString("http"),
+								}},
+								PeriodSeconds:    1,
+								FailureThreshold: 300,
+							},
 							SecurityContext: &corev1.SecurityContext{
 								AllowPrivilegeEscalation: new(false),
 								ReadOnlyRootFilesystem:   new(false),

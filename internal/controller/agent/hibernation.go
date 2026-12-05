@@ -27,6 +27,7 @@ import (
 	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
+	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -41,6 +42,10 @@ import (
 // also how long an Agent stays up after the gateway could not confirm it is
 // idle.
 const inFlightRecheck = time.Minute
+
+// wakePoll is how often an Agent is checked while it stops or wakes, because
+// only its pods show the progress and they are not watched.
+const wakePoll = 2 * time.Second
 
 // reconcileActivity creates the Agent's activity Lease and decides how many
 // replicas the Agent and its sinjector run: one while the Lease is within the
@@ -139,9 +144,9 @@ func (r *Reconciler) inFlight(ctx context.Context, agt *agentzv1alpha1.Agent) (b
 	return resp.JSON200.InFlight, nil
 }
 
-// agentForWake enqueues an Agent whose activity Lease moved while it sleeps.
-// An awake Agent rechecks its Lease every inFlightRecheck anyway, so the
-// renewals of a busy user cost no reconcile.
+// agentForWake enqueues an Agent whose activity Lease moved while it sleeps
+// or after its wake failed. An awake Agent rechecks its Lease every
+// inFlightRecheck anyway, so the renewals of a busy user cost no reconcile.
 func (r *Reconciler) agentForWake(ctx context.Context, lease client.Object) []reconcile.Request {
 	owner := metav1.GetControllerOf(lease)
 	if owner == nil {
@@ -150,9 +155,99 @@ func (r *Reconciler) agentForWake(ctx context.Context, lease client.Object) []re
 	key := client.ObjectKey{Namespace: lease.GetNamespace(), Name: owner.Name}
 	dep := &appsv1.Deployment{}
 	if err := r.Get(ctx, key, dep); err == nil && *dep.Spec.Replicas != 0 {
-		return nil
+		agt := &agentzv1alpha1.Agent{}
+		if err := r.Get(ctx, key, agt); err == nil && wakeFailure(agt) == nil {
+			return nil
+		}
 	}
 	return []reconcile.Request{{NamespacedName: key}}
+}
+
+// wakeFailure returns the condition recording that the Agent's wake failed.
+func wakeFailure(agt *agentzv1alpha1.Agent) *metav1.Condition {
+	degraded := apimeta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeDegraded.String())
+	if degraded == nil || degraded.Status != metav1.ConditionTrue || degraded.Reason != agentzv1alpha1.ReasonWakeFailed {
+		return nil
+	}
+	return degraded
+}
+
+// wakeRetried reports activity since the Agent's wake failed, which asks to
+// try again. The Agent then stops like a sleep, so its next pod starts with
+// fresh backoff and never beside the failed one on the same volume.
+func (r *Reconciler) wakeRetried(ctx context.Context, agt *agentzv1alpha1.Agent) (bool, error) {
+	failure := wakeFailure(agt)
+	if failure == nil {
+		return false, nil
+	}
+	lease := &coordinationv1.Lease{}
+	key := client.ObjectKey{Namespace: agt.Namespace, Name: agt.Name + agentzv1alpha1.AgentActivityLeaseSuffix}
+	if err := r.Get(ctx, key, lease); err != nil || lease.Spec.RenewTime == nil {
+		return false, client.IgnoreNotFound(err)
+	}
+	// Condition times have second precision.
+	return lease.Spec.RenewTime.Truncate(time.Second).After(failure.LastTransitionTime.Time), nil
+}
+
+// unschedulableLimit is how long a waking Agent's pod may wait for a node
+// before the wake fails. It leaves a cluster autoscaler time to add one.
+const unschedulableLimit = 5 * time.Minute
+
+// stuckReasons are container waiting reasons that only end with a change to
+// the cluster or the Agent, while the kubelet retries with growing backoff.
+var stuckReasons = []string{
+	"CrashLoopBackOff",
+	"CreateContainerConfigError",
+	"ErrImagePull",
+	"ImagePullBackOff",
+	"InvalidImageName",
+}
+
+// wakeProgress reports how far a waking Agent's pods have come as its
+// Progressing reason, or ReasonWakeFailed and the cause once a pod cannot
+// become ready without help. Pods on their way out are ignored.
+func wakeProgress(pods []corev1.Pod, now time.Time) (string, string) {
+	stages := []string{agentzv1alpha1.ReasonScheduling, agentzv1alpha1.ReasonLoading, agentzv1alpha1.ReasonStarting}
+	stage := 0
+	for _, pod := range pods {
+		if pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+			continue
+		}
+		if cause := podFailure(&pod, now); cause != "" {
+			return agentzv1alpha1.ReasonWakeFailed, pod.Name + ": " + cause
+		}
+		switch {
+		case pod.Spec.NodeName == "":
+		case len(pod.Status.ContainerStatuses) == 0 || slices.ContainsFunc(pod.Status.ContainerStatuses, func(c corev1.ContainerStatus) bool {
+			return c.State.Running == nil
+		}):
+			stage = max(stage, 1)
+		default:
+			stage = 2
+		}
+	}
+	return stages[stage], ""
+}
+
+func podFailure(pod *corev1.Pod, now time.Time) string {
+	for _, c := range pod.Status.Conditions {
+		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable &&
+			now.Sub(c.LastTransitionTime.Time) >= unschedulableLimit {
+			return "unschedulable: " + c.Message
+		}
+	}
+	for _, c := range slices.Concat(pod.Status.InitContainerStatuses, pod.Status.ContainerStatuses) {
+		if waiting := c.State.Waiting; waiting != nil && slices.Contains(stuckReasons, waiting.Reason) {
+			return c.Name + ": " + waiting.Reason + ": " + waiting.Message
+		}
+		// Between crashes a container runs or waits for a moment, which must
+		// not read as progress.
+		done := c.State.Terminated != nil && c.State.Terminated.ExitCode == 0
+		if c.RestartCount > 0 && !c.Ready && !done {
+			return fmt.Sprintf("%s: restarted %d times", c.Name, c.RestartCount)
+		}
+	}
+	return ""
 }
 
 // agentStopping reports whether the Agent's last sleep is still under way.

@@ -7238,8 +7238,9 @@ components:
     ChatSessionState:
       type: object
       additionalProperties: false
-      required: [pinned, locked, version, is_participant]
+      required: [title, pinned, locked, version, is_participant]
       properties:
+        title: {type: string}
         pinned: {type: boolean}
         locked: {type: boolean}
         version: {type: integer, format: int64}
@@ -7429,7 +7430,7 @@ components:
     ChatInputContent:
       type: object
       additionalProperties: false
-      required: [text, attachments]
+      required: [text, attachments, model]
       properties:
         text: {type: string, maxLength: 1000000}
         attachments:
@@ -7437,7 +7438,6 @@ components:
           maxItems: 3
           items: {$ref: '#/components/schemas/ChatAttachment'}
         model:
-          description: Omit to continue with the conversation's model and variant.
           type: object
           additionalProperties: false
           required: [modelID, providerID]
@@ -9158,6 +9158,12 @@ components:
             $ref: '#/components/schemas/ResourceReference'
         status:
           $ref: '#/components/schemas/AgentStatus'
+        status_since:
+          type: string
+          format: date-time
+          description: When the current WAKING, PROGRESSING or DEGRADED status began. Omitted for other statuses and when unknown.
+        wake_stage:
+          $ref: '#/components/schemas/AgentWakeStage'
         capabilities:
           $ref: '#/components/schemas/AgentCapabilities'
       required:
@@ -9748,6 +9754,20 @@ components:
       - READY
       - SLEEPING
       - WAKING
+
+    AgentWakeStage:
+      type: string
+      description: >-
+        How far a WAKING Agent has come: waiting for a machine, loading the Agent onto it, or starting
+        it. Present only while the status is WAKING.
+      enum:
+      - SCHEDULING
+      - LOADING
+      - STARTING
+      x-enum-varnames:
+      - AgentWakeStageSCHEDULING
+      - AgentWakeStageLOADING
+      - AgentWakeStageSTARTING
 
     CreateAgentRequest:
       type: object

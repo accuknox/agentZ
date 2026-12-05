@@ -203,12 +203,10 @@ export const zChatAttachment = z.object({
 export const zChatInputContent = z.object({
   text: z.string().max(1000000),
   attachments: z.array(zChatAttachment).max(3),
-  model: z
-    .object({
-      modelID: z.string().min(1),
-      providerID: z.string().min(1),
-    })
-    .optional(),
+  model: z.object({
+    modelID: z.string().min(1),
+    providerID: z.string().min(1),
+  }),
   agent: z.string().optional(),
   variant: z.string().optional(),
 })
@@ -574,6 +572,7 @@ export const zListLensAppsResponse = z.object({
 })
 
 export const zChatSessionState = z.object({
+  title: z.string(),
   pinned: z.boolean(),
   locked: z.boolean(),
   version: z.coerce
@@ -1578,6 +1577,11 @@ export const zAgentTools = z.object({
   message: z.string(),
 })
 
+/**
+ * How far a WAKING Agent has come: waiting for a machine, loading the Agent onto it, or starting it. Present only while the status is WAKING.
+ */
+export const zAgentWakeStage = z.enum(["SCHEDULING", "LOADING", "STARTING"])
+
 export const zWorkflowLock = z.object({
   locked: z.boolean(),
   version: z.int().gte(0),
@@ -1795,6 +1799,8 @@ export const zAgent = z.object({
   modified_at: z.iso.datetime({ offset: true }),
   skills: z.array(zResourceReference),
   status: zAgentStatus,
+  status_since: z.iso.datetime({ offset: true }).optional(),
+  wake_stage: zAgentWakeStage.optional(),
   capabilities: zAgentCapabilities,
 })
 

@@ -639,3 +639,194 @@ func TestOnlySleepingAgentsReconcileOnRenewal(t *testing.T) {
 		t.Fatalf("sleeping Agent enqueued %v, want %v", got, want)
 	}
 }
+
+// wakeCase is a waking Agent's pods and the Progressing reason they show.
+type wakeCase struct {
+	pods []corev1.Pod
+	want string
+}
+
+// TestWakeProgress maps a waking Agent's pods to how far the wake has come,
+// and fails the wake once a pod cannot become ready without help.
+func TestWakeProgress(t *testing.T) {
+	now := time.Now()
+	waiting := func(reason string) corev1.ContainerState {
+		return corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: reason}}
+	}
+	running := corev1.ContainerState{Running: &corev1.ContainerStateRunning{}}
+	pod := func(node string, init, containers []corev1.ContainerStatus, conditions ...corev1.PodCondition) corev1.Pod {
+		return corev1.Pod{
+			Spec:   corev1.PodSpec{NodeName: node},
+			Status: corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: init, ContainerStatuses: containers, Conditions: conditions},
+		}
+	}
+	unschedulable := func(since time.Duration) corev1.PodCondition {
+		return corev1.PodCondition{
+			Type:               corev1.PodScheduled,
+			Status:             corev1.ConditionFalse,
+			Reason:             corev1.PodReasonUnschedulable,
+			LastTransitionTime: metav1.NewTime(now.Add(-since)),
+		}
+	}
+	agent := func(state corev1.ContainerState) []corev1.ContainerStatus {
+		return []corev1.ContainerStatus{{Name: "agent", State: state}, {Name: "filesystem", State: running}}
+	}
+	terminating := pod("node", nil, agent(waiting("ImagePullBackOff")))
+	terminating.DeletionTimestamp = &metav1.Time{Time: now}
+	crashed := pod("node", nil, agent(running))
+	crashed.Status.ContainerStatuses[0].RestartCount = 1
+	initialized := pod("node", []corev1.ContainerStatus{{
+		Name:  "nix-store-init",
+		Ready: true,
+		State: corev1.ContainerState{Terminated: &corev1.ContainerStateTerminated{ExitCode: 0}},
+	}}, agent(running))
+	initialized.Status.InitContainerStatuses[0].RestartCount = 1
+
+	cases := map[string]wakeCase{
+		"no pod yet":                       {want: agentzv1alpha1.ReasonScheduling},
+		"waiting for a node":               {pods: []corev1.Pod{pod("", nil, nil, unschedulable(time.Minute))}, want: agentzv1alpha1.ReasonScheduling},
+		"no node for too long":             {pods: []corev1.Pod{pod("", nil, nil, unschedulable(unschedulableLimit))}, want: agentzv1alpha1.ReasonWakeFailed},
+		"just bound":                       {pods: []corev1.Pod{pod("node", nil, nil)}, want: agentzv1alpha1.ReasonLoading},
+		"init containers running":          {pods: []corev1.Pod{pod("node", nil, agent(waiting("PodInitializing")))}, want: agentzv1alpha1.ReasonLoading},
+		"pulling the image":                {pods: []corev1.Pod{pod("node", nil, agent(waiting("ContainerCreating")))}, want: agentzv1alpha1.ReasonLoading},
+		"running, not ready":               {pods: []corev1.Pod{pod("node", nil, agent(running))}, want: agentzv1alpha1.ReasonStarting},
+		"init container retried once":      {pods: []corev1.Pod{initialized}, want: agentzv1alpha1.ReasonStarting},
+		"image cannot be pulled":           {pods: []corev1.Pod{pod("node", nil, agent(waiting("ImagePullBackOff")))}, want: agentzv1alpha1.ReasonWakeFailed},
+		"secret missing":                   {pods: []corev1.Pod{pod("node", nil, agent(waiting("CreateContainerConfigError")))}, want: agentzv1alpha1.ReasonWakeFailed},
+		"init container crash loops":       {pods: []corev1.Pod{pod("node", []corev1.ContainerStatus{{Name: "home-init", State: waiting("CrashLoopBackOff")}}, agent(waiting("PodInitializing")))}, want: agentzv1alpha1.ReasonWakeFailed},
+		"running again after a crash":      {pods: []corev1.Pod{crashed}, want: agentzv1alpha1.ReasonWakeFailed},
+		"failed pod on its way out":        {pods: []corev1.Pod{terminating}, want: agentzv1alpha1.ReasonScheduling},
+		"replacement beside a leaving pod": {pods: []corev1.Pod{terminating, pod("node", nil, agent(running))}, want: agentzv1alpha1.ReasonStarting},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			got, cause := wakeProgress(tc.pods, now)
+			if got != tc.want {
+				t.Fatalf("wakeProgress() = %s, want %s", got, tc.want)
+			}
+			if (cause != "") != (got == agentzv1alpha1.ReasonWakeFailed) {
+				t.Errorf("cause = %q for %s", cause, got)
+			}
+		})
+	}
+}
+
+// TestTryAgainRestartsFailedWake fails a wake whose image cannot be pulled,
+// restarts it like a sleep and a wake once the Agent is used again, and lets
+// an unused failed Agent fall asleep.
+func TestTryAgainRestartsFailedWake(t *testing.T) {
+	t.Parallel()
+	h := newHibernation(t, idleTimeout, time.Now())
+	h.settle()
+	h.renewAgo(idleTimeout + time.Minute)
+	h.settle()
+	sinjector := &appsv1.Deployment{}
+	if err := h.c.Get(t.Context(), client.ObjectKey{Namespace: tenantName, Name: sinjectorName(h.agent)}, sinjector); err != nil {
+		t.Fatal(err)
+	}
+	sinjector.Status.ReadyReplicas = 1
+	if err := h.c.Status().Update(t.Context(), sinjector); err != nil {
+		t.Fatal(err)
+	}
+	reconcile := func() ctrl.Result {
+		t.Helper()
+		result, err := h.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(h.agent)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return result
+	}
+	agentReplicas := func() int32 {
+		t.Helper()
+		dep := &appsv1.Deployment{}
+		if err := h.c.Get(t.Context(), client.ObjectKeyFromObject(h.agent), dep); err != nil {
+			t.Fatal(err)
+		}
+		return *dep.Spec.Replicas
+	}
+	conditions := func() (ready, progressing, degraded *metav1.Condition) {
+		t.Helper()
+		agt := &agentzv1alpha1.Agent{}
+		if err := h.c.Get(t.Context(), client.ObjectKeyFromObject(h.agent), agt); err != nil {
+			t.Fatal(err)
+		}
+		return meta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeReady.String()),
+			meta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeProgressing.String()),
+			meta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeDegraded.String())
+	}
+
+	h.renewAgo(0)
+	if result := reconcile(); result.RequeueAfter != wakePoll || agentReplicas() != 1 {
+		t.Fatalf("waking Agent has %d replicas and rechecks in %s", agentReplicas(), result.RequeueAfter)
+	}
+	failedPod := func() *corev1.Pod {
+		return &corev1.Pod{
+			ObjectMeta: metav1.ObjectMeta{Name: "agent-new", Namespace: tenantName, Labels: selectorLabels(h.agent)},
+			Spec:       corev1.PodSpec{NodeName: "node"},
+			Status: corev1.PodStatus{Phase: corev1.PodPending, ContainerStatuses: []corev1.ContainerStatus{{
+				Name:  "agent",
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}},
+			}}},
+		}
+	}
+	if err := h.c.Create(t.Context(), failedPod()); err != nil {
+		t.Fatal(err)
+	}
+	if result := reconcile(); result.RequeueAfter == wakePoll {
+		t.Error("kept polling an Agent whose wake failed")
+	}
+	ready, progressing, degraded := conditions()
+	if ready.Reason != agentzv1alpha1.ReasonWaking || progressing.Status != metav1.ConditionFalse ||
+		degraded.Status != metav1.ConditionTrue || degraded.Reason != agentzv1alpha1.ReasonWakeFailed {
+		t.Fatalf("conditions = %+v %+v %+v, want a failed wake", ready, progressing, degraded)
+	}
+	reconcile()
+	if agentReplicas() != 1 {
+		t.Fatal("restarted a failed wake nobody retried")
+	}
+	lease := &coordinationv1.Lease{}
+	key := client.ObjectKey{Namespace: tenantName, Name: h.agent.Name + agentzv1alpha1.AgentActivityLeaseSuffix}
+	if err := h.c.Get(t.Context(), key, lease); err != nil {
+		t.Fatal(err)
+	}
+	if err := ctrl.SetControllerReference(h.agent, lease, h.r.Scheme); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.r.agentForWake(t.Context(), lease); len(got) != 1 {
+		t.Fatal("a renewal after a failed wake does not reconcile the Agent")
+	}
+
+	agt := &agentzv1alpha1.Agent{}
+	if err := h.c.Get(t.Context(), client.ObjectKeyFromObject(h.agent), agt); err != nil {
+		t.Fatal(err)
+	}
+	failed := meta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeDegraded.String())
+	failed.LastTransitionTime = metav1.NewTime(time.Now().Add(-time.Minute))
+	if err := h.c.Status().Update(t.Context(), agt); err != nil {
+		t.Fatal(err)
+	}
+	h.renewAgo(0)
+	reconcile()
+	if agentReplicas() != 0 {
+		t.Fatal("did not stop the failed pod when the Agent was used again")
+	}
+	if err := h.c.Delete(t.Context(), failedPod()); err != nil {
+		t.Fatal(err)
+	}
+	reconcile()
+	if _, progressing, _ := conditions(); progressing.Status != metav1.ConditionTrue || progressing.Reason != agentzv1alpha1.ReasonScheduling {
+		t.Fatalf("Progressing = %+v once the failed pod is gone, want a new wake", progressing)
+	}
+	reconcile()
+	if agentReplicas() != 1 {
+		t.Fatal("did not start the Agent again after its failed pod stopped")
+	}
+
+	if err := h.c.Create(t.Context(), failedPod()); err != nil {
+		t.Fatal(err)
+	}
+	reconcile()
+	h.renewAgo(idleTimeout + time.Minute)
+	reconcile()
+	h.assertReady(metav1.ConditionFalse, agentzv1alpha1.ReasonAsleep)
+}

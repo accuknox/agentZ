@@ -71,14 +71,26 @@ func (s *Service) wakeAgent(ctx context.Context, namespace, agent string) error 
 }
 
 // WakeAgent lets a client warm up an Agent before its user sends anything,
-// such as when a chat opens.
+// such as when a chat opens. On a degraded Agent it renews the Lease at once:
+// activity after a failed wake makes the controller try again.
 func (s *Service) WakeAgent(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
 	access, apiErr := s.resolveAgentAccess(r.Context(), agentName, authorization.OperationUseSharedAgent)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	if err := s.wakeAgent(r.Context(), access.namespace, agentName); err != nil {
+	degraded := false
+	if agt, err := s.resolver.getAgent(access.namespace, agentName); err == nil {
+		status, _ := agentStatus(agt)
+		degraded = status == gatewayapi.AgentStatusDEGRADED
+	}
+	var err error
+	if degraded {
+		err = s.renewActivity(r.Context(), types.NamespacedName{Namespace: access.namespace, Name: agentName}, time.Now())
+	} else {
+		err = s.wakeAgent(r.Context(), access.namespace, agentName)
+	}
+	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}

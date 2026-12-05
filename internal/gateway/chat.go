@@ -1257,6 +1257,7 @@ func (s *Service) GetChatSessionState(w http.ResponseWriter, r *http.Request, ag
 		return
 	}
 	state := gatewayapi.ChatSessionState{
+		Title:         row.Title,
 		Pinned:        row.Pinned,
 		Locked:        row.Locked,
 		Version:       row.StateVersion,

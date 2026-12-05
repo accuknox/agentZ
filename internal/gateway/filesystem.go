@@ -222,6 +222,7 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 	r.Body = http.MaxBytesReader(w, r.Body, filesystemProxyBodyLimit)
 
 	proxy := &httputil.ReverseProxy{
+		Transport: s.outboundHTTP.Transport,
 		Rewrite: func(preq *httputil.ProxyRequest) {
 			preq.Out.URL.Scheme = target.Scheme
 			preq.Out.URL.Host = target.Host

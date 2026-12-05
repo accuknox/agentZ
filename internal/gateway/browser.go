@@ -1,10 +1,13 @@
 package gateway
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -22,22 +25,35 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// RunBrowser executes a browser action after checking the Agent and chat access.
+// RunBrowser executes a browser action after checking the Agent and chat
+// access. Reads, such as a viewer polling the status, do not wake the Agent.
 func (s *Service) RunBrowser(w http.ResponseWriter, r *http.Request, agent gatewayapi.AgentNamePath, session string, _ gatewayapi.RunBrowserParams) {
-	s.proxyBrowser(w, r, agent, session)
+	body, err := io.ReadAll(r.Body)
+	if err != nil {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Invalid browser request", err))
+		return
+	}
+	r.Body = io.NopCloser(bytes.NewReader(body))
+	var req gatewayapi.BrowserRequest
+	if err := json.Unmarshal(body, &req); err != nil {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Invalid browser request", err))
+		return
+	}
+	reads := []gatewayapi.BrowserRequestOperation{gatewayapi.BrowserRequestOperationStatus, gatewayapi.BrowserRequestOperationProfiles}
+	s.proxyBrowser(w, r, agent, session, !slices.Contains(reads, req.Operation))
 }
 
 // StreamBrowser serves authenticated browser state, artifacts and live views.
 func (s *Service) StreamBrowser(w http.ResponseWriter, r *http.Request, agent gatewayapi.AgentNamePath, session string, _ gatewayapi.StreamBrowserParams) {
-	s.proxyBrowser(w, r, agent, session)
+	s.proxyBrowser(w, r, agent, session, false)
 }
 
 // UploadBrowserFile transfers a file to the session's current browser chooser.
 func (s *Service) UploadBrowserFile(w http.ResponseWriter, r *http.Request, agent gatewayapi.AgentNamePath, session string, _ gatewayapi.UploadBrowserFileParams) {
-	s.proxyBrowser(w, r, agent, session)
+	s.proxyBrowser(w, r, agent, session, true)
 }
 
-func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, session string) {
+func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, session string, wake bool) {
 	ctx := r.Context()
 	auth, _ := requestAuthState(ctx)
 	signedIn := auth.actorType == requestActorUser && auth.claims != nil
@@ -63,7 +79,7 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 		apiutil.WriteError(w, r, mapGatewayStoreError("get browser session", err))
 		return
 	}
-	if r.Method != http.MethodGet {
+	if wake {
 		s.wakeAgent(ctx, access.namespace, agent)
 	}
 	resolved, err := s.resolver.resolveAgent(ctx, access.namespace, agent)
@@ -160,6 +176,7 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 		}()
 	}
 	proxy := httputil.ReverseProxy{
+		Transport: s.outboundHTTP.Transport,
 		Rewrite: func(req *httputil.ProxyRequest) {
 			req.SetURL(target)
 			req.Out.URL.Path = "/"

@@ -206,11 +206,19 @@ export function AgentStatusRow({
  * WakeSendLabel replaces nothing: it sits beside Send while a first message
  * waits for the Agent, and pulses once when Enter is pressed too early.
  */
-export function WakeSendLabel({ readiness, nudge }: { readiness: AgentReadiness; nudge: number }) {
+export function WakeSendLabel({
+  readiness,
+  nudge,
+  clock,
+}: {
+  readiness: AgentReadiness
+  nudge: number
+  clock: boolean
+}) {
   const reduced = useReducedMotion()
   const since =
     readiness.kind === "waking" || readiness.kind === "starting" ? readiness.since : undefined
-  const seconds = useElapsed(since)
+  const seconds = useElapsed(since, clock)
   const ref = useRef<HTMLSpanElement>(null)
   useEffect(() => {
     if (!nudge || reduced) return
@@ -225,7 +233,7 @@ export function WakeSendLabel({ readiness, nudge }: { readiness: AgentReadiness;
       className="text-xs whitespace-nowrap text-muted-foreground tabular-nums"
       aria-hidden="true"
     >
-      Waking…{seconds >= 8 ? ` ${formatElapsed(seconds)}` : ""}
+      Waking…{clock && seconds >= 8 ? ` ${formatElapsed(seconds)}` : ""}
     </span>
   )
 }

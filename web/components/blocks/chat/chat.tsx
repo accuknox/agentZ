@@ -2606,7 +2606,12 @@ export default function Chat({
                     !showWake &&
                     readiness.kind !== "failed" &&
                     readiness.kind !== "asleep" ? (
-                      <WakeSendLabel readiness={readiness} nudge={nudge} />
+                      <WakeSendLabel
+                        readiness={readiness}
+                        nudge={nudge}
+                        // The status row above already keeps time for an open conversation.
+                        clock={!sessionId}
+                      />
                     ) : null}
                     <PromptInputAction
                       busy={showStop || running}

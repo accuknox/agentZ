@@ -739,35 +739,8 @@ func TestCancelStepBatchRejects(t *testing.T) {
 func TestWatchWorkflowRun(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
-	g.svc.resolver = &resolver{runWatchers: map[chan workflowRunWatchEvent]struct{}{}}
 	batch := g.post(t, threeSteps)
-	*g.caller = helperUser
-	server := httptest.NewServer(g.router)
-	defer server.Close()
-	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, server.URL+stepsURL+"watch", nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	res, err := server.Client().Do(req)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = res.Body.Close() }()
-	lines := bufio.NewScanner(res.Body)
-	next := func() gatewayapi.WatchWorkflowRunEvent {
-		t.Helper()
-		for lines.Scan() {
-			if data, ok := strings.CutPrefix(lines.Text(), "data: "); ok {
-				var event gatewayapi.WatchWorkflowRunEvent
-				if err := json.Unmarshal([]byte(data), &event); err != nil {
-					t.Fatal(err)
-				}
-				return event
-			}
-		}
-		t.Fatalf("stream ended: %v", lines.Err())
-		return gatewayapi.WatchWorkflowRunEvent{}
-	}
+	next := g.watch(t)
 
 	first := next()
 	if first.Run == nil || first.Run.Name != "triage-1" || len(first.Batches) != 1 || len(first.Steps) != 3 {
@@ -775,7 +748,7 @@ func TestWatchWorkflowRun(t *testing.T) {
 	}
 
 	wf := &wfv1.Workflow{}
-	err = g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: batch.BatchId}, wf)
+	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: batch.BatchId}, wf)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -803,5 +776,92 @@ func TestWatchWorkflowRun(t *testing.T) {
 	step := second.Steps[0]
 	if step.Id != batch.BatchId+".a" || step.Status != gatewayapi.StepStatusRunning {
 		t.Fatalf("second event = %+v, want only step a Running", second)
+	}
+}
+
+// watch follows the run's stream as a person and returns its next event.
+func (g stepsGateway) watch(t *testing.T) func() gatewayapi.WatchWorkflowRunEvent {
+	t.Helper()
+	g.svc.resolver = &resolver{runWatchers: map[chan workflowRunWatchEvent]struct{}{}}
+	*g.caller = helperUser
+	server := httptest.NewServer(g.router)
+	t.Cleanup(server.Close)
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, server.URL+stepsURL+"watch", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := server.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = res.Body.Close() })
+	lines := bufio.NewScanner(res.Body)
+	return func() gatewayapi.WatchWorkflowRunEvent {
+		t.Helper()
+		for lines.Scan() {
+			if data, ok := strings.CutPrefix(lines.Text(), "data: "); ok {
+				var event gatewayapi.WatchWorkflowRunEvent
+				if err := json.Unmarshal([]byte(data), &event); err != nil {
+					t.Fatal(err)
+				}
+				return event
+			}
+		}
+		t.Fatalf("stream ended: %v", lines.Err())
+		return gatewayapi.WatchWorkflowRunEvent{}
+	}
+}
+
+// finish ends the run ago, before its orchestrator tokens are recorded.
+func (g stepsGateway) finish(t *testing.T, ago time.Duration) *agentzv1alpha1.WorkflowRun {
+	t.Helper()
+	run := &agentzv1alpha1.WorkflowRun{}
+	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run); err != nil {
+		t.Fatal(err)
+	}
+	run.Status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded
+	run.Status.CompletedAt = new(metav1.NewTime(time.Now().Add(-ago)))
+	if err := g.k8s.Status().Update(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	return run
+}
+
+func TestWatchWorkflowRunFollowsOrchestratorTokens(t *testing.T) {
+	t.Parallel()
+	g := newStepsGateway(t, helperAgent)
+	run := g.finish(t, 0)
+	next := g.watch(t)
+
+	first := next()
+	if first.Run == nil || first.Run.OrchestratorTokensPending == nil {
+		t.Fatalf("first event = %+v, want orchestrator tokens pending", first.Run)
+	}
+	run.Status.OrchestratorTokens = new(int64(1200))
+	if err := g.k8s.Status().Update(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	g.svc.resolver.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, run)
+
+	second := next()
+	recorded := second.Run != nil && second.Run.OrchestratorTokens != nil && *second.Run.OrchestratorTokens == 1200
+	if !recorded || second.Run.OrchestratorTokensPending != nil {
+		t.Fatalf("second event = %+v, want the recorded tokens", second.Run)
+	}
+}
+
+func TestWatchWorkflowRunEndsTokenWait(t *testing.T) {
+	t.Parallel()
+	g := newStepsGateway(t, helperAgent)
+	g.finish(t, agentzv1alpha1.WorkflowRunTokenWindow-time.Second)
+	next := g.watch(t)
+
+	if first := next(); first.Run == nil || first.Run.OrchestratorTokensPending == nil {
+		t.Fatalf("first event = %+v, want orchestrator tokens pending", first.Run)
+	}
+	if second := next(); second.Run == nil || second.Run.OrchestratorTokensPending != nil {
+		t.Fatalf("second event = %+v, want the wait over", second.Run)
 	}
 }

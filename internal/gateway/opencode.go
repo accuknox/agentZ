@@ -1086,27 +1086,6 @@ func (s *Service) openCodeTarget(ctx context.Context, namespace, agentName strin
 	}, nil
 }
 
-// openCodeMessages reads a session's whole transcript, oldest first.
-func openCodeMessages(ctx context.Context, client gatewayapi.ClientWithResponsesInterface, agentName, sessionID string) ([]gatewayapi.OpencodeSessionMessageInfo, error) {
-	var messages []gatewayapi.OpencodeSessionMessageInfo
-	params := gatewayapi.SessionMessageListParams{Order: new("asc")}
-	for {
-		page, err := client.SessionMessageListWithResponse(ctx, agentName, sessionID, &params)
-		if err != nil {
-			return nil, err
-		}
-		if page.JSON200 == nil {
-			return nil, fmt.Errorf("read transcript: %s", page.Status())
-		}
-		messages = append(messages, page.JSON200.Data...)
-		// The last page still links to a next one.
-		if len(page.JSON200.Data) == 0 || page.JSON200.Cursor.Next == nil {
-			return messages, nil
-		}
-		params = gatewayapi.SessionMessageListParams{Cursor: page.JSON200.Cursor.Next}
-	}
-}
-
 // forgetOpenCodePassword drops the cached password an OpenCode server
 // refused, so the next call rereads the Agent's Secret.
 func (s *Service) forgetOpenCodePassword(resp *http.Response) {

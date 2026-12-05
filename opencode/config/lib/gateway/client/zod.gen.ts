@@ -2535,6 +2535,14 @@ export const zWorkflowRunDetail = z.object({
   message: z.string(),
   canceled_by: zResourceActor.optional(),
   session_id: z.string().optional(),
+  orchestrator_tokens: z.coerce
+    .bigint()
+    .gte(BigInt(1))
+    .max(BigInt("9223372036854775807"), {
+      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
+    })
+    .optional(),
+  orchestrator_tokens_pending: z.boolean().optional(),
   created_at: z.iso.datetime({ offset: true }),
   started_at: z.iso.datetime({ offset: true }).optional(),
   completed_at: z.iso.datetime({ offset: true }).optional(),
@@ -4711,6 +4719,7 @@ export const zEvaluationExecution = z.object({
   transcript: z.array(zEvaluationTranscriptSession).optional(),
   measured_efficiency: z.number().gte(0).lte(1).optional(),
   tokens: z.number().gte(0).optional(),
+  step_tokens: z.number().gte(0).optional(),
   tool_calls: z.int().gte(0).optional(),
   duration_seconds: z.number().gte(0).optional(),
   judgment: zEvaluationJudgment.optional(),

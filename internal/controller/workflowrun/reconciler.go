@@ -29,6 +29,7 @@ import (
 	"time"
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -213,7 +214,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("prune orphan workflow runs: %w", err)
 		}
-		return ctrl.Result{}, nil
+		return r.recordTokens(ctx, run)
 	}
 	if run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseUnknown {
 		err = r.markPending(ctx, run)
@@ -759,8 +760,13 @@ func (r *Reconciler) patchStatus(ctx context.Context, run *agentzv1alpha1.Workfl
 		if err != nil {
 			return err
 		}
-		patch := client.MergeFromWithOptions(current.DeepCopy(), client.MergeFromWithOptimisticLock{})
+		previous := current.DeepCopy()
 		mutate(&current.Status)
+		if equality.Semantic.DeepEqual(previous.Status, current.Status) {
+			run.Status = current.Status
+			return nil
+		}
+		patch := client.MergeFromWithOptions(previous, client.MergeFromWithOptimisticLock{})
 		if err := r.Status().Patch(ctx, current, patch); err != nil {
 			return err
 		}
@@ -871,6 +877,34 @@ func (r *Reconciler) abortRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		return errors.New("workflow session cancellation is still pending")
 	}
 	return nil
+}
+
+// recordTokens records what the run's sessions used once. The agent's final
+// turn can end after the run does.
+func (r *Reconciler) recordTokens(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (ctrl.Result, error) {
+	if !run.Status.OrchestratorTokensPending(time.Now()) {
+		return ctrl.Result{}, nil
+	}
+	settled, err := r.sessionSettled(ctx, run)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("inspect workflow session status: %w", err)
+	}
+	if !settled {
+		return ctrl.Result{RequeueAfter: runRequeueInterval}, nil
+	}
+	execution, err := workflow.ReadExecution(
+		ctx, r.GatewayClient, run.Spec.AgentName, run.Status.SessionID,
+		gwreq.RequestEditor(r.TokenPath, run.Namespace),
+	)
+	if err != nil && !errors.Is(err, workflow.ErrSessionNotFound) {
+		return ctrl.Result{}, fmt.Errorf("read workflow session usage: %w", err)
+	}
+	tokens := int64(execution.Tokens)
+	return ctrl.Result{}, r.patchStatus(ctx, run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		if status.OrchestratorTokens == nil {
+			status.OrchestratorTokens = &tokens
+		}
+	})
 }
 
 func (r *Reconciler) markPending(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {

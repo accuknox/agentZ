@@ -1942,7 +1942,14 @@ export type EvaluationExecution = {
    */
   transcript?: Array<EvaluationTranscriptSession>
   measured_efficiency?: number
+  /**
+   * Tokens the run used, including step_tokens. Absent when the run's sessions reported no usage.
+   */
   tokens?: number
+  /**
+   * Tokens the run's sub-agent steps reported. Absent when they reported none.
+   */
+  step_tokens?: number
   tool_calls?: number
   duration_seconds?: number
   judgment?: EvaluationJudgment
@@ -2034,6 +2041,16 @@ export type WorkflowRunDetail = {
   message: string
   canceled_by?: ResourceActor
   session_id?: string
+  /**
+   * Tokens the run's session and the native sub-agent sessions it started used, recorded once they settle after the run ends. Absent before then, when the provider reported no usage, and when they did not settle in time. Steps report their own tokens.
+   *
+   */
+  orchestrator_tokens?: number
+  /**
+   * True while orchestrator_tokens can still be recorded: until the run ends, then for a few minutes while its session settles. Absent once the run's token accounting is final.
+   *
+   */
+  orchestrator_tokens_pending?: boolean
   created_at: string
   started_at?: string
   completed_at?: string

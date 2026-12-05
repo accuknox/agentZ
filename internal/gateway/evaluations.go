@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	"github.com/getkin/kin-openapi/openapi3"
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5"
@@ -27,6 +28,7 @@ import (
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	"github.com/accuknox/agentz/internal/gateway/steps"
 	"github.com/accuknox/agentz/internal/gateway/workflow"
 	workflowdb "github.com/accuknox/agentz/internal/gateway/workflow/db"
 	"github.com/accuknox/agentz/internal/scope"
@@ -788,7 +790,10 @@ func (s *Service) advanceEvaluationRuns(ctx context.Context, job workflowdb.Work
 			continue
 		}
 		execution.SessionId = &run.Status.SessionID
-		err = s.collectEvaluationTranscript(ctx, job.TenantNamespace, job.AgentName, execution)
+		runSteps, err := s.finishedSteps(ctx, &run)
+		if err == nil {
+			err = s.collectEvaluationTranscript(ctx, job.TenantNamespace, job.AgentName, execution)
+		}
 		if err != nil {
 			if ctx.Err() != nil {
 				return err
@@ -796,12 +801,13 @@ func (s *Service) advanceEvaluationRuns(ctx context.Context, job workflowdb.Work
 			if run.Status.CompletedAt != nil && time.Since(run.Status.CompletedAt.Time) < 2*time.Minute {
 				continue
 			}
-			slog.WarnContext(ctx, "collect evaluation transcript", "run", run.Name, "error", err)
+			slog.WarnContext(ctx, "collect evaluation execution", "run", run.Name, "error", err)
 			execution.State = gatewayapi.EvaluationExecutionStateError
 			active--
-			execution.Message = new("The complete execution transcript is unavailable.")
+			execution.Message = new("The complete execution record is unavailable.")
 			continue
 		}
+		countStepTokens(execution, runSteps)
 		execution.State = gatewayapi.EvaluationExecutionStateJudging
 	}
 	return nil
@@ -930,10 +936,23 @@ func (s *Service) cancelEvaluation(ctx context.Context, job workflowdb.WorkflowR
 	return nil
 }
 
-// evaluationSubagentMetadata follows the native subagent tool's metadata contract.
-// The raw metadata is retained separately, including fields not used here.
-type evaluationSubagentMetadata struct {
-	SessionID string `json:"sessionID"`
+// finishedSteps returns a run's steps once every one has finished. A canceled
+// step can report its tokens after the run ends.
+func (s *Service) finishedSteps(ctx context.Context, run *agentzv1alpha1.WorkflowRun) ([]gatewayapi.RunStep, error) {
+	var batches wfv1.WorkflowList
+	if err := s.steps.List(ctx, &batches, steps.OfRun(run)...); err != nil {
+		return nil, err
+	}
+	status, err := steps.Status(batches.Items, nil, nil)
+	if err != nil {
+		return nil, err
+	}
+	for _, step := range status.Steps {
+		if !steps.Finished(step.Status) {
+			return nil, fmt.Errorf("step %s has not finished", step.Id)
+		}
+	}
+	return status.Steps, nil
 }
 
 func (s *Service) collectEvaluationTranscript(ctx context.Context, namespace, agent string, execution *gatewayapi.EvaluationExecution) error {
@@ -950,50 +969,42 @@ func (s *Service) collectEvaluationTranscript(ctx context.Context, namespace, ag
 	if active.JSON200 == nil {
 		return fmt.Errorf("read session status: HTTP %d", active.StatusCode())
 	}
-	sessions := []string{*execution.SessionId}
-	seen := map[string]bool{*execution.SessionId: true}
+	if _, running := active.JSON200.Data[*execution.SessionId]; running {
+		return fmt.Errorf("session %s is still active", *execution.SessionId)
+	}
+	run, err := inputworkflow.ReadExecution(ctx, upstream, agent, *execution.SessionId)
+	if err != nil {
+		return err
+	}
+	if len(run.Missing) > 0 {
+		return fmt.Errorf("subagent sessions %v are gone", run.Missing)
+	}
 	transcript := []gatewayapi.EvaluationTranscriptSession{}
-	var tokens float64
 	var calls int
-	var started, completed float64
-	for index := 0; index < len(sessions); index++ {
-		id := sessions[index]
-		if _, running := active.JSON200.Data[id]; running {
-			return fmt.Errorf("session %s is still active", id)
+	for _, item := range run.Sessions {
+		if _, running := active.JSON200.Data[item.ID]; running {
+			return fmt.Errorf("session %s is still active", item.ID)
 		}
-		session, err := upstream.SessionGetWithResponse(ctx, agent, id)
+		session, err := upstream.SessionGetWithResponse(ctx, agent, item.ID)
 		if err != nil {
 			return err
 		}
 		if session.JSON200 == nil {
 			return fmt.Errorf("read session: HTTP %d", session.StatusCode())
 		}
-		messages, err := openCodeMessages(ctx, upstream, agent, id)
-		if err != nil {
-			return err
-		}
-		if len(messages) == 0 {
-			return fmt.Errorf("session %s has no transcript", id)
+		if len(item.Messages) == 0 {
+			return fmt.Errorf("session %s has no transcript", item.ID)
 		}
 		transcript = append(transcript, gatewayapi.EvaluationTranscriptSession{
-			SessionId: id,
+			SessionId: item.ID,
 			Session:   session.JSON200.Data,
-			Messages:  messages,
+			Messages:  item.Messages,
 		})
 		answered := false
-		for _, message := range messages {
+		for _, message := range item.Messages {
 			kind, err := message.Discriminator()
 			if err != nil {
 				return err
-			}
-			if kind == "user" && index == 0 {
-				user, err := message.AsOpencodeSessionMessageUser()
-				if err != nil {
-					return err
-				}
-				if started == 0 || user.Time.Created < started {
-					started = user.Time.Created
-				}
 			}
 			if kind != "assistant" {
 				continue
@@ -1006,14 +1017,8 @@ func (s *Service) collectEvaluationTranscript(ctx context.Context, namespace, ag
 				return errors.New("assistant response is incomplete")
 			}
 			answered = true
-			// A resumed subagent can have earlier history. Keep it as evidence without
-			// charging this execution for work completed before its first prompt.
-			if info.Time.Created < started {
+			if info.Time.Created < run.Started {
 				continue
-			}
-			completed = max(completed, *info.Time.Completed)
-			if usage := info.Tokens; usage != nil {
-				tokens += usage.Input + usage.Output + usage.Reasoning + usage.Cache.Read + usage.Cache.Write
 			}
 			for _, content := range info.Content {
 				kind, err := content.Discriminator()
@@ -1039,43 +1044,41 @@ func (s *Service) collectEvaluationTranscript(ctx context.Context, namespace, ag
 				if !slices.Contains(bookkeeping, tool.Name) {
 					calls++
 				}
-				if tool.Name != "subagent" || state != "completed" {
-					continue
-				}
-				subagent, err := tool.State.AsOpencodeSessionMessageToolStateCompleted()
-				if err != nil {
-					return err
-				}
-				raw, err := json.Marshal(subagent.Metadata)
-				if err != nil {
-					return err
-				}
-				var metadata evaluationSubagentMetadata
-				if err = json.Unmarshal(raw, &metadata); err != nil {
-					return err
-				}
-				if metadata.SessionID != "" && !seen[metadata.SessionID] {
-					seen[metadata.SessionID] = true
-					sessions = append(sessions, metadata.SessionID)
-				}
 			}
 		}
 		if !answered {
-			return fmt.Errorf("session %s has no completed response", id)
+			return fmt.Errorf("session %s has no completed response", item.ID)
 		}
 	}
-	if started == 0 || completed < started {
+	if run.Started == 0 || run.Completed < run.Started {
 		return errors.New("execution timestamps are unavailable")
 	}
-	// The native runtime substitutes zero for missing provider usage. Zero
-	// tokens cannot establish completeness, so leave that metric unavailable.
+	// Zero tokens cannot establish completeness, so leave that metric unavailable.
 	execution.Transcript = &transcript
 	execution.ToolCalls = &calls
-	execution.DurationSeconds = new((completed - started) / 1000)
-	if tokens > 0 {
-		execution.Tokens = &tokens
+	execution.DurationSeconds = new((run.Completed - run.Started) / 1000)
+	if run.Tokens > 0 {
+		execution.Tokens = &run.Tokens
 	}
 	return nil
+}
+
+// countStepTokens charges an execution for its steps, which report the tokens
+// they used outside the run's sessions.
+func countStepTokens(execution *gatewayapi.EvaluationExecution, runSteps []gatewayapi.RunStep) {
+	var used float64
+	for _, step := range runSteps {
+		if step.Tokens != nil {
+			used += float64(*step.Tokens)
+		}
+	}
+	if used == 0 {
+		return
+	}
+	execution.StepTokens = &used
+	if execution.Tokens != nil {
+		execution.Tokens = new(*execution.Tokens + used)
+	}
 }
 
 type evaluationJudgeInput struct {

@@ -2468,6 +2468,11 @@ func (in *WorkflowRunStatus) DeepCopyInto(out *WorkflowRunStatus) {
 		}
 	}
 	out.Environment = in.Environment
+	if in.OrchestratorTokens != nil {
+		in, out := &in.OrchestratorTokens, &out.OrchestratorTokens
+		*out = new(int64)
+		**out = **in
+	}
 	if in.StartedAt != nil {
 		in, out := &in.StartedAt, &out.StartedAt
 		*out = (*in).DeepCopy()

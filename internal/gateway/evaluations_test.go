@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"fmt"
 	"math"
 	"net/http"
@@ -8,9 +9,13 @@ import (
 	"net/url"
 	"slices"
 	"strings"
+	"sync/atomic"
 	"testing"
+	"time"
 
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	"github.com/google/uuid"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -414,10 +419,47 @@ const (
 {"type":"idle","id":"msg_8","outcome":"succeeded","time":{"created":4000}}]`
 )
 
-type transcriptCase struct {
-	name     string
+// evaluationAgent serves the transcript fixtures and counts reads of them.
+type evaluationAgent struct {
 	lastTool string
-	ok       bool
+	// active keeps the run's session running; deleted removes the child's.
+	active, deleted bool
+	reads           atomic.Int32
+}
+
+func (a *evaluationAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Type", "application/json")
+	switch r.URL.Path {
+	case "/api/session/active":
+		if a.active {
+			fmt.Fprint(w, `{"data":{"ses_run":{"type":"running"}}}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":{}}`)
+	case "/api/session/ses_run", "/api/session/ses_child":
+		id := strings.TrimPrefix(r.URL.Path, "/api/session/")
+		fmt.Fprintf(w, `{"data":{"id":%q,"projectID":"p","cost":0,"time":{"created":1,"updated":1},"location":{"directory":"/home/agentz"}}}`, id)
+	case "/api/session/ses_run/message":
+		a.reads.Add(1)
+		fmt.Fprintf(w, `{"data":`+evaluationRun+`,"cursor":{"next":null,"previous":null}}`, cmp.Or(a.lastTool, "completed"))
+	case "/api/session/ses_child/message":
+		a.reads.Add(1)
+		if a.deleted {
+			w.WriteHeader(http.StatusNotFound)
+			fmt.Fprint(w, `{"_tag":"SessionNotFoundError","message":"gone","sessionID":"ses_child"}`)
+			return
+		}
+		fmt.Fprint(w, `{"data":`+evaluationChild+`,"cursor":{"next":null,"previous":null}}`)
+	default:
+		http.NotFound(w, r)
+	}
+}
+
+type transcriptCase struct {
+	name            string
+	lastTool        string
+	active, deleted bool
+	ok              bool
 }
 
 // TestEvaluationTranscriptFollowsSubagents reads the run's v2 transcript and
@@ -426,25 +468,13 @@ func TestEvaluationTranscriptFollowsSubagents(t *testing.T) {
 	tests := []transcriptCase{
 		{name: "settled", lastTool: "completed", ok: true},
 		{name: "tool still running", lastTool: "running"},
+		{name: "session still active", lastTool: "completed", active: true},
+		{name: "subagent session deleted", lastTool: "completed", deleted: true},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			agent := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				w.Header().Set("Content-Type", "application/json")
-				switch r.URL.Path {
-				case "/api/session/active":
-					fmt.Fprint(w, `{"data":{}}`)
-				case "/api/session/ses_run", "/api/session/ses_child":
-					id := strings.TrimPrefix(r.URL.Path, "/api/session/")
-					fmt.Fprintf(w, `{"data":{"id":%q,"projectID":"p","cost":0,"time":{"created":1,"updated":1},"location":{"directory":"/home/agentz"}}}`, id)
-				case "/api/session/ses_run/message":
-					fmt.Fprintf(w, `{"data":`+evaluationRun+`,"cursor":{"next":null,"previous":null}}`, tt.lastTool)
-				case "/api/session/ses_child/message":
-					fmt.Fprint(w, `{"data":`+evaluationChild+`,"cursor":{"next":null,"previous":null}}`)
-				default:
-					http.NotFound(w, r)
-				}
-			}))
+			handler := &evaluationAgent{lastTool: tt.lastTool, active: tt.active, deleted: tt.deleted}
+			agent := httptest.NewServer(handler)
 			defer agent.Close()
 			target, err := url.Parse(agent.URL)
 			if err != nil {
@@ -455,9 +485,12 @@ func TestEvaluationTranscriptFollowsSubagents(t *testing.T) {
 			execution := gatewayapi.EvaluationExecution{SessionId: new("ses_run")}
 
 			err = service.collectEvaluationTranscript(t.Context(), testWorkspaceNS, "coder", &execution)
+			if tt.active && handler.reads.Load() != 0 {
+				t.Fatal("read the transcript of an active session")
+			}
 			if !tt.ok {
 				if err == nil {
-					t.Fatal("collected a transcript with an unfinished tool call")
+					t.Fatal("collected an incomplete transcript")
 				}
 				return
 			}
@@ -481,4 +514,158 @@ func TestEvaluationTranscriptFollowsSubagents(t *testing.T) {
 			}
 		})
 	}
+}
+
+type stepReadinessCase struct {
+	name   string
+	phases map[string]wfv1.NodePhase
+	ended  time.Duration
+	state  gatewayapi.EvaluationExecutionState
+	reads  bool
+}
+
+// TestEvaluationWaitsForSteps reads a finished run's transcript only once
+// every step has finished: a canceled step reports its tokens late.
+func TestEvaluationWaitsForSteps(t *testing.T) {
+	unfinished := map[string]wfv1.NodePhase{
+		"a": wfv1.NodeSucceeded,
+		"b": wfv1.NodeRunning,
+	}
+	finished := map[string]wfv1.NodePhase{
+		"a": wfv1.NodeSucceeded,
+		"b": wfv1.NodeSucceeded,
+		"c": wfv1.NodeFailed,
+	}
+	tests := []stepReadinessCase{
+		{
+			name:   "unfinished steps wait",
+			phases: unfinished,
+			state:  gatewayapi.EvaluationExecutionStateRunning,
+		},
+		{
+			name:   "steps that never finish give up",
+			phases: unfinished,
+			ended:  3 * time.Minute,
+			state:  gatewayapi.EvaluationExecutionStateError,
+		},
+		{
+			name:   "finished steps",
+			phases: finished,
+			state:  gatewayapi.EvaluationExecutionStateJudging,
+			reads:  true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			handler := &evaluationAgent{}
+			g := evaluationGateway(t, handler)
+			g.submit(t, tt.phases)
+			id := uuid.New()
+			run := &agentzv1alpha1.WorkflowRun{}
+			key := client.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}
+			if err := g.k8s.Get(t.Context(), key, run); err != nil {
+				t.Fatal(err)
+			}
+			run.Labels = map[string]string{agentzv1alpha1.WorkflowRunLabelEvaluation: id.String()}
+			run.Spec.AgentName = "coder"
+			if err := g.k8s.Update(t.Context(), run); err != nil {
+				t.Fatal(err)
+			}
+			run.Status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded
+			run.Status.CompletedAt = new(metav1.NewTime(time.Now().Add(-tt.ended)))
+			if err := g.k8s.Status().Update(t.Context(), run); err != nil {
+				t.Fatal(err)
+			}
+			job := workflowdb.WorkflowRunEvaluation{
+				TenantNamespace: testWorkspaceNS,
+				AgentName:       "coder",
+				WorkflowName:    "triage",
+			}
+			evaluation := gatewayapi.WorkflowEvaluation{
+				Id:      id,
+				Request: gatewayapi.WorkflowEvaluationRequest{Concurrency: 1},
+				Executions: []gatewayapi.EvaluationExecution{{
+					RunName: "triage-1",
+					State:   gatewayapi.EvaluationExecutionStateRunning,
+				}},
+			}
+
+			if err := g.svc.advanceEvaluationRuns(t.Context(), job, &evaluation); err != nil {
+				t.Fatal(err)
+			}
+			execution := evaluation.Executions[0]
+			if execution.State != tt.state || (handler.reads.Load() > 0) != tt.reads {
+				t.Fatalf("state = %s after %d transcript reads", execution.State, handler.reads.Load())
+			}
+		})
+	}
+}
+
+// evaluationGateway serves agent "coder" from handler to a steps gateway.
+func evaluationGateway(t *testing.T, handler http.Handler) stepsGateway {
+	t.Helper()
+	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
+	agent := httptest.NewServer(handler)
+	t.Cleanup(agent.Close)
+	target, err := url.Parse(agent.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	proxy := proxyTestService(t, target.Host, "agent-uid")
+	secret := &corev1.Secret{}
+	key := client.ObjectKey{Namespace: testWorkspaceNS, Name: "coder" + agentzv1alpha1.OpenCodeSecretSuffix}
+	if err := proxy.k8sClient.Get(t.Context(), key, secret); err != nil {
+		t.Fatal(err)
+	}
+	secret.ResourceVersion = ""
+	if err := g.k8s.Create(t.Context(), secret); err != nil {
+		t.Fatal(err)
+	}
+	g.svc.resolver = proxy.resolver
+	g.svc.outboundHTTP = agent.Client()
+	return g
+}
+
+type stepTokensCase struct {
+	name         string
+	orchestrator *float64
+	steps        []gatewayapi.RunStep
+	tokens       *float64
+	stepTokens   *float64
+}
+
+func TestEvaluationCountsStepTokens(t *testing.T) {
+	tokens := func(n int64) gatewayapi.RunStep { return gatewayapi.RunStep{Tokens: &n} }
+	tests := []stepTokensCase{
+		{
+			name:         "every attempt counts",
+			orchestrator: new(1000.0),
+			steps:        []gatewayapi.RunStep{tokens(300), tokens(200), {}},
+			tokens:       new(1500.0),
+			stepTokens:   new(500.0),
+		},
+		{
+			name:         "no steps",
+			orchestrator: new(1000.0),
+			tokens:       new(1000.0),
+		},
+		{
+			name:       "unreported session usage stays unavailable",
+			steps:      []gatewayapi.RunStep{tokens(300)},
+			stepTokens: new(300.0),
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			execution := gatewayapi.EvaluationExecution{Tokens: tt.orchestrator}
+			countStepTokens(&execution, tt.steps)
+			if !equalTokens(execution.Tokens, tt.tokens) || !equalTokens(execution.StepTokens, tt.stepTokens) {
+				t.Fatalf("tokens = %v, step tokens = %v", execution.Tokens, execution.StepTokens)
+			}
+		})
+	}
+}
+
+func equalTokens(got, want *float64) bool {
+	return (got == nil) == (want == nil) && (got == nil || *got == *want)
 }

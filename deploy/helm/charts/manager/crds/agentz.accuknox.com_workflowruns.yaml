@@ -307,6 +307,14 @@ spec:
                 description: ObservedGeneration is the latest reconciled generation.
                 format: int64
                 type: integer
+              orchestratorTokens:
+                description: |-
+                  OrchestratorTokens is what the session and the native sub-agent
+                  sessions it started used, recorded if they settle within five minutes
+                  of the run's end. Zero means no usage was reported or the session is
+                  gone.
+                format: int64
+                type: integer
               phase:
                 description: Phase is the lifecycle state tracked by controllers and
                   the agent.

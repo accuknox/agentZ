@@ -16,8 +16,8 @@ func MessageID(at time.Time, suffix string) string {
 	return fmt.Sprintf("msg_%012x%s", (at.UnixMilli()<<12)&0xffffffffffff, suffix)
 }
 
-// errSessionNotFound reports an OpenCode session that no longer exists.
-var errSessionNotFound = errors.New("session not found")
+// ErrSessionNotFound reports an OpenCode session that no longer exists.
+var ErrSessionNotFound = errors.New("session not found")
 
 // SessionJobs lists the unconsumed background jobs of a session and its
 // descendants, only those with status if it is given.
@@ -32,7 +32,7 @@ func SessionJobs(ctx context.Context, opencode gatewayapi.ClientWithResponsesInt
 		return nil, fmt.Errorf("list background jobs: %w", err)
 	}
 	if jobs.JSON404 != nil {
-		return nil, fmt.Errorf("list background jobs of %s: %w", session, errSessionNotFound)
+		return nil, fmt.Errorf("list background jobs of %s: %w", session, ErrSessionNotFound)
 	}
 	if jobs.JSON200 == nil {
 		return nil, fmt.Errorf("list background jobs returned status %d", jobs.StatusCode())
@@ -49,7 +49,7 @@ func SessionJobs(ctx context.Context, opencode gatewayapi.ClientWithResponsesInt
 // the notices of background work a restart stopped without one.
 func SessionSettled(ctx context.Context, opencode gatewayapi.ClientWithResponsesInterface, agent, session string, editors ...gatewayapi.RequestEditorFn) (bool, error) {
 	jobs, err := SessionJobs(ctx, opencode, agent, session, nil, editors...)
-	if errors.Is(err, errSessionNotFound) {
+	if errors.Is(err, ErrSessionNotFound) {
 		return true, nil
 	}
 	if err != nil || len(jobs) > 0 {

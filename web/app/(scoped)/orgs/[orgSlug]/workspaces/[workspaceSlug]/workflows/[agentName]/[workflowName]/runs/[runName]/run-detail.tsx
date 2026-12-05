@@ -353,11 +353,30 @@ function RunHeader({
             </dd>
           </div>
         ) : null}
-        {tokens ? (
+        {tokens.total ? (
           <div>
             <dt>Tokens</dt>
-            <dd className="tabular-nums" title={tokens.toLocaleString()}>
-              <ValueFlash value={tokens}>{formatCompactNumber(tokens)}</ValueFlash>
+            <dd className="tabular-nums" title={tokens.total.toLocaleString()}>
+              <ValueFlash value={tokens.total}>{formatCompactNumber(tokens.total)}</ValueFlash>
+              {tokens.orchestrator === undefined ? (
+                <span
+                  className="text-muted-foreground"
+                  title={
+                    run.orchestrator_tokens_pending
+                      ? "The orchestrator's tokens are added shortly after the run ends"
+                      : undefined
+                  }
+                >
+                  {" "}
+                  · steps only
+                </span>
+              ) : tokens.steps ? (
+                <span className="text-muted-foreground">
+                  {" "}
+                  · {formatCompactNumber(tokens.orchestrator)} orchestrator ·{" "}
+                  {formatCompactNumber(tokens.steps)} steps
+                </span>
+              ) : null}
             </dd>
           </div>
         ) : null}

@@ -13,6 +13,7 @@ import {
   applyRunEvents,
   createRunState,
   projectRun,
+  settled,
   type BatchView,
   type RunView,
 } from "./run-view"
@@ -517,7 +518,21 @@ test("the run's tokens add up every sub-agent attempt", () => {
       })
     )
   )
-  assert.equal(view.tokens, 2000)
+  assert.deepEqual(view.tokens, { total: 2000, orchestrator: undefined, steps: 2000 })
+})
+
+test("a finished run's tokens add the orchestrator's to the steps'", () => {
+  const view = projectRun(
+    workflow,
+    createRunState(
+      { ...run, status: "Succeeded", orchestrator_tokens: 5000 },
+      steps({
+        batches: [batch("b1", "2026-11-30T00:01:00Z")],
+        steps: [step("a", { kind: "subagent", tokens: 1200 })],
+      })
+    )
+  )
+  assert.deepEqual(view.tokens, { total: 6200, orchestrator: 5000, steps: 1200 })
 })
 
 test("a stage the run executed keeps its steps after the workflow drops or renames it", () => {
@@ -548,4 +563,22 @@ test("a stage the run executed keeps its steps after the workflow drops or renam
   ])
   assert.equal(view.stages[3]?.status?.phase, "Succeeded")
   assert.equal(view.counts.Succeeded, 2)
+})
+
+test("a run settles once its steps finish and its orchestrator tokens are final", () => {
+  const done = steps({
+    batches: [batch("b1", "2026-11-30T00:01:00Z")],
+    steps: [step("a", { status: "Succeeded" })],
+  })
+  const ended = { ...run, status: "Succeeded" } as const
+  assert.equal(settled(createRunState({ ...run, orchestrator_tokens_pending: true }, done)), false)
+  assert.equal(
+    settled(createRunState({ ...ended, orchestrator_tokens_pending: true }, done)),
+    false
+  )
+  assert.equal(
+    settled(createRunState(ended, steps({ steps: [step("a", { status: "Running" })] }))),
+    false
+  )
+  assert.equal(settled(createRunState(ended, done)), true)
 })

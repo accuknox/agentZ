@@ -17,11 +17,19 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"time"
+
 	corev1 "k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 )
+
+// WorkflowRunTokenWindow bounds how long after a run ends its
+// OrchestratorTokens can still be recorded. The run's session usually settles
+// within seconds of the run's outcome; the window outlasts a slow final model
+// turn and controller retries, and bounds the work for one that never settles.
+const WorkflowRunTokenWindow = 5 * time.Minute
 
 // WorkflowRunSessionFinalizer retains execution until its session handoff and cleanup are complete.
 const WorkflowRunSessionFinalizer = "agentz.accuknox.com/workflowrun-session"
@@ -202,6 +210,13 @@ type WorkflowRunStatus struct {
 	// +optional
 	SessionID string `json:"sessionID,omitempty"`
 
+	// OrchestratorTokens is what the session and the native sub-agent
+	// sessions it started used, recorded if they settle within five minutes
+	// of the run's end. Zero means no usage was reported or the session is
+	// gone.
+	// +optional
+	OrchestratorTokens *int64 `json:"orchestratorTokens,omitempty"`
+
 	// StartedAt is when the controller started execution.
 	// +optional
 	StartedAt *metav1.Time `json:"startedAt,omitempty"`
@@ -303,6 +318,18 @@ type WorkflowRunNodeStatus struct {
 	// CompletedAt is when the node reached a terminal state.
 	// +optional
 	CompletedAt *metav1.Time `json:"completedAt,omitempty"`
+}
+
+// OrchestratorTokensPending reports whether OrchestratorTokens can still be
+// recorded.
+func (s *WorkflowRunStatus) OrchestratorTokensPending(now time.Time) bool {
+	if s.OrchestratorTokens != nil {
+		return false
+	}
+	if s.CompletedAt == nil {
+		return true
+	}
+	return s.SessionID != "" && now.Before(s.CompletedAt.Add(WorkflowRunTokenWindow))
 }
 
 // SetCondition adds or updates a WorkflowRun condition.

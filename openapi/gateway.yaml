@@ -4683,7 +4683,13 @@ components:
           - error
           - cancelled
           type: string
+        step_tokens:
+          description: Tokens the run's sub-agent steps reported. Absent when they reported none.
+          format: double
+          minimum: 0
+          type: number
         tokens:
+          description: Tokens the run used, including step_tokens. Absent when the run's sessions reported no usage.
           format: double
           minimum: 0
           type: number
@@ -23976,6 +23982,16 @@ components:
           items:
             $ref: '#/components/schemas/WorkflowRunNodeStatus'
           type: array
+        orchestrator_tokens:
+          description: |
+            Tokens the run's session and the native sub-agent sessions it started used, recorded once they settle after the run ends. Absent before then, when the provider reported no usage, and when they did not settle in time. Steps report their own tokens.
+          format: int64
+          minimum: 1
+          type: integer
+        orchestrator_tokens_pending:
+          description: |
+            True while orchestrator_tokens can still be recorded: until the run ends, then for a few minutes while its session settles. Absent once the run's token accounting is final.
+          type: boolean
         reason:
           $ref: '#/components/schemas/WorkflowRunReason'
         schedule_name:

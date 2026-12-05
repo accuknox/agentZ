@@ -61,7 +61,8 @@ export type RunView = {
   counts: Record<StepStatus, number>
   /** Attempts a redo replaced. */
   redone: number
-  tokens: number
+  /** The orchestrator's tokens are known once the run has finished. */
+  tokens: { total: number; orchestrator?: number; steps: number }
   firstFailure?: RunSelection
 }
 
@@ -85,6 +86,10 @@ export const active = (run: Pick<WorkflowRunDetail, "status">) =>
 
 export const finished = (step: Pick<RunStep, "status">) =>
   step.status !== "Queued" && step.status !== "Running"
+
+/** settled reports whether nothing in the run, its steps or its token accounting can change. */
+export const settled = ({ run, steps }: RunState) =>
+  !active(run) && !run.orchestrator_tokens_pending && steps.values().every(finished)
 
 // Runs only move forward: waiting, then running, then finished.
 const progress: Record<WorkflowRunStatus, number> = {
@@ -198,6 +203,8 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
     }
   })
 
+  const stepTokens = state.steps.values().reduce((sum, step) => sum + (step.tokens ?? 0), 0)
+
   return {
     run,
     activity,
@@ -207,7 +214,11 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
     supersededBy,
     counts,
     redone: supersededBy.size,
-    tokens: state.steps.values().reduce((sum, step) => sum + (step.tokens ?? 0), 0),
+    tokens: {
+      total: (run.orchestrator_tokens ?? 0) + stepTokens,
+      orchestrator: run.orchestrator_tokens,
+      steps: stepTokens,
+    },
     firstFailure: firstFailure(stages, supersededBy),
   }
 }

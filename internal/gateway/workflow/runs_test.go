@@ -389,3 +389,65 @@ func TestNextRunsPicksSoonestActiveVisibleSchedulePerWorkflow(t *testing.T) {
 		t.Fatalf("next runs = %v, want only triage within a minute", next)
 	}
 }
+
+// TestRunDetailOrchestratorTokens shows recorded usage, never a zero the
+// provider substituted for usage it did not report.
+func TestRunDetailOrchestratorTokens(t *testing.T) {
+	for _, recorded := range []*int64{nil, new(int64(0))} {
+		run := &agentzv1alpha1.WorkflowRun{Status: agentzv1alpha1.WorkflowRunStatus{OrchestratorTokens: recorded}}
+		if got := RunDetail(run, nil).OrchestratorTokens; got != nil {
+			t.Fatalf("orchestrator tokens = %d, want none", *got)
+		}
+	}
+	run := &agentzv1alpha1.WorkflowRun{Status: agentzv1alpha1.WorkflowRunStatus{OrchestratorTokens: new(int64(1200))}}
+	if got := RunDetail(run, nil).OrchestratorTokens; got == nil || *got != 1200 {
+		t.Fatalf("orchestrator tokens = %v, want 1200", got)
+	}
+}
+
+type tokensPendingCase struct {
+	name    string
+	status  agentzv1alpha1.WorkflowRunStatus
+	pending bool
+}
+
+func TestRunDetailOrchestratorTokensPending(t *testing.T) {
+	ended := metav1.Now()
+	expired := metav1.NewTime(ended.Add(-agentzv1alpha1.WorkflowRunTokenWindow))
+	tests := []tokensPendingCase{
+		{
+			name:    "active",
+			status:  agentzv1alpha1.WorkflowRunStatus{SessionID: "ses"},
+			pending: true,
+		},
+		{
+			name:    "settling",
+			status:  agentzv1alpha1.WorkflowRunStatus{SessionID: "ses", CompletedAt: &ended},
+			pending: true,
+		},
+		{
+			name: "recorded",
+			status: agentzv1alpha1.WorkflowRunStatus{
+				SessionID:          "ses",
+				CompletedAt:        &ended,
+				OrchestratorTokens: new(int64(0)),
+			},
+		},
+		{
+			name:   "never settled",
+			status: agentzv1alpha1.WorkflowRunStatus{SessionID: "ses", CompletedAt: &expired},
+		},
+		{
+			name:   "ended without a session",
+			status: agentzv1alpha1.WorkflowRunStatus{CompletedAt: &ended},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			pending := RunDetail(&agentzv1alpha1.WorkflowRun{Status: tt.status}, nil).OrchestratorTokensPending
+			if (pending != nil) != tt.pending || (pending != nil && !*pending) {
+				t.Fatalf("orchestrator tokens pending = %v, want %v", pending, tt.pending)
+			}
+		})
+	}
+}

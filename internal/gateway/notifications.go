@@ -181,7 +181,7 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 	if inputworkflow.SessionBusy(session.JSON200.Data) {
 		return nil
 	}
-	history, err := openCodeMessages(ctx, client, row.AgentName, row.SessionID)
+	history, err := inputworkflow.SessionMessages(ctx, client, row.AgentName, row.SessionID)
 	if err != nil {
 		return err
 	}

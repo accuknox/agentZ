@@ -2,6 +2,7 @@ package workflowrun
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"net/http"
 	"path"
@@ -55,6 +56,25 @@ type v2Agent struct {
 
 	// files holds the directories under the agent home, relative to it.
 	files map[string]bool
+
+	transcripts map[string]string
+	reads       int
+}
+
+func (a *v2Agent) transcript(sessionID string) (*gatewayapi.SessionMessageListResp, error) {
+	a.reads++
+	transcript, ok := a.transcripts[sessionID]
+	if !ok {
+		return &gatewayapi.SessionMessageListResp{
+			HTTPResponse: reply(http.StatusNotFound),
+			JSON404:      &gatewayapi.OpencodeSessionNotFoundErrorEncoded{},
+		}, nil
+	}
+	page := &gatewayapi.OpencodeSessionMessagesResponse{}
+	if err := json.Unmarshal([]byte(transcript), &page.Data); err != nil {
+		return nil, err
+	}
+	return &gatewayapi.SessionMessageListResp{HTTPResponse: reply(http.StatusOK), JSON200: page}, nil
 }
 
 func (a *v2Agent) CreateAgentDirectoryWithResponse(_ context.Context, _ gatewayapi.AgentNamePath, body gatewayapi.CreateAgentDirectoryJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.CreateAgentDirectoryResp, error) {
@@ -127,8 +147,11 @@ func (a *v2Agent) SessionMessageListWithResponse(_ context.Context, _ string, se
 	if a.listStatus != 0 {
 		return &gatewayapi.SessionMessageListResp{HTTPResponse: reply(a.listStatus)}, nil
 	}
-	if params.Type == nil || *params.Type != "idle" {
-		return nil, errors.New("only idle messages are faked")
+	if params.Type == nil {
+		return a.transcript(sessionID)
+	}
+	if *params.Type != "idle" {
+		return nil, errors.New("only idle messages and transcripts are faked")
 	}
 	page := &gatewayapi.OpencodeSessionMessagesResponse{
 		Data: []gatewayapi.OpencodeSessionMessageInfo{},
@@ -270,6 +293,8 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 		jobs:      map[string]gatewayapi.OpencodeJobInfo{},
 		suspended: map[string]bool{},
 		files:     map[string]bool{},
+
+		transcripts: map[string]string{},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
 		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}, &corev1.Pod{}).Build()
@@ -433,6 +458,140 @@ func TestReportedRunIsLeftAlone(t *testing.T) {
 	}
 	if len(h.agent.interrupted) != 0 {
 		t.Fatal("a reported run interrupted its session")
+	}
+}
+
+func TestFinishedRunRecordsOrchestratorTokens(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	h.agent.transcripts[run.Status.SessionID] = `[
+{"type":"user","id":"msg_1","text":"go","time":{"created":1000}},
+{"type":"assistant","id":"msg_2","agent":"build","model":{"id":"m","providerID":"p"},"time":{"created":1100,"completed":2000},
+ "tokens":{"input":900,"output":100,"reasoning":0,"cache":{"read":200,"write":0}},
+ "content":[{"type":"tool","id":"call","name":"subagent","state":{"status":"completed","input":{},"content":[],"metadata":{"sessionID":"ses_child"}}}]}]`
+	h.agent.transcripts["ses_child"] = `[
+{"type":"assistant","id":"msg_3","agent":"general","model":{"id":"m","providerID":"p"},"time":{"created":1200,"completed":1900},
+ "tokens":{"input":40,"output":10,"reasoning":0,"cache":{"read":0,"write":0}},"content":[]}]`
+	h.agent.active[run.Status.SessionID] = true
+	h.patch(run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded
+	})
+	run, err := h.reconcile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status.OrchestratorTokens != nil {
+		t.Fatal("recorded tokens before the final turn ended")
+	}
+	h.agent.active[run.Status.SessionID] = false
+	for range 2 {
+		run, err = h.reconcile()
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	if run.Status.OrchestratorTokens == nil || *run.Status.OrchestratorTokens != 1250 {
+		t.Fatalf("orchestrator tokens = %v, want 1250", run.Status.OrchestratorTokens)
+	}
+	if h.agent.reads != 2 {
+		t.Fatalf("read %d transcripts, want 2", h.agent.reads)
+	}
+}
+
+// TestFinishedRunWithoutSessionRecordsNoTokens stops looking for a session
+// that is gone.
+func TestFinishedRunWithoutSessionRecordsNoTokens(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	h.patch(run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded
+	})
+	for range 2 {
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run, err := h.reconcile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status.OrchestratorTokens == nil || *run.Status.OrchestratorTokens != 0 || h.agent.reads != 1 {
+		t.Fatalf("orchestrator tokens = %v after %d reads, want 0 after 1", run.Status.OrchestratorTokens, h.agent.reads)
+	}
+}
+
+func TestTokensAreRecordedOnlyWithinTheWindow(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	h.agent.transcripts[run.Status.SessionID] = `[]`
+	h.agent.active[run.Status.SessionID] = true
+	ended := metav1.NewTime(time.Now().Add(-agentzv1alpha1.WorkflowRunTokenWindow + time.Minute))
+	h.patch(run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded
+		status.CompletedAt = &ended
+	})
+	result, err := h.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: h.key})
+	if err != nil || result.RequeueAfter == 0 {
+		t.Fatalf("result = %+v, %v; want a requeue while the session settles", result, err)
+	}
+	stored := &agentzv1alpha1.WorkflowRun{}
+	if err := h.r.Get(t.Context(), h.key, stored); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: h.key}); err != nil {
+		t.Fatal(err)
+	}
+	waited := &agentzv1alpha1.WorkflowRun{}
+	if err := h.r.Get(t.Context(), h.key, waited); err != nil {
+		t.Fatal(err)
+	}
+	if waited.ResourceVersion != stored.ResourceVersion {
+		t.Fatal("waiting for the session wrote the run")
+	}
+
+	ended = metav1.NewTime(time.Now().Add(-agentzv1alpha1.WorkflowRunTokenWindow - time.Second))
+	h.patch(run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		status.CompletedAt = &ended
+	})
+	h.agent.active[run.Status.SessionID] = false
+	result, err = h.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: h.key})
+	if err != nil || result != (ctrl.Result{}) {
+		t.Fatalf("result = %+v, %v; want done after the window", result, err)
+	}
+	run, err = h.reconcile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if run.Status.OrchestratorTokens != nil || h.agent.reads != 0 {
+		t.Fatalf("orchestrator tokens = %v after %d reads, want unset after none", run.Status.OrchestratorTokens, h.agent.reads)
+	}
+}
+
+func TestRecordedTokensAreKept(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	h.agent.transcripts[run.Status.SessionID] = `[]`
+	h.patch(run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded
+		status.CompletedAt = new(metav1.Now())
+	})
+	stale := run.DeepCopy()
+	h.patch(run, func(status *agentzv1alpha1.WorkflowRunStatus) {
+		status.OrchestratorTokens = new(int64(1200))
+	})
+	if _, err := h.r.recordTokens(t.Context(), stale); err != nil {
+		t.Fatal(err)
+	}
+	run, err := h.reconcile()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := run.Status.OrchestratorTokens; got == nil || *got != 1200 {
+		t.Fatalf("orchestrator tokens = %v, want the recorded 1200", got)
 	}
 }
 

@@ -10978,7 +10978,16 @@ components:
           type: array
           items: {$ref: '#/components/schemas/EvaluationTranscriptSession'}
         measured_efficiency: {type: number, format: double, minimum: 0, maximum: 1}
-        tokens: {type: number, format: double, minimum: 0}
+        tokens:
+          type: number
+          format: double
+          minimum: 0
+          description: Tokens the run used, including step_tokens. Absent when the run's sessions reported no usage.
+        step_tokens:
+          type: number
+          format: double
+          minimum: 0
+          description: Tokens the run's sub-agent steps reported. Absent when they reported none.
         tool_calls: {type: integer, minimum: 0}
         duration_seconds: {type: number, format: double, minimum: 0}
         judgment: {$ref: '#/components/schemas/EvaluationJudgment'}
@@ -11141,6 +11150,21 @@ components:
           $ref: '#/components/schemas/ResourceActor'
         session_id:
           type: string
+        orchestrator_tokens:
+          type: integer
+          format: int64
+          minimum: 1
+          description: >
+            Tokens the run's session and the native sub-agent sessions it
+            started used, recorded once they settle after the run ends. Absent
+            before then, when the provider reported no usage, and when they
+            did not settle in time. Steps report their own tokens.
+        orchestrator_tokens_pending:
+          type: boolean
+          description: >
+            True while orchestrator_tokens can still be recorded: until the
+            run ends, then for a few minutes while its session settles.
+            Absent once the run's token accounting is final.
         created_at:
           type: string
           format: date-time

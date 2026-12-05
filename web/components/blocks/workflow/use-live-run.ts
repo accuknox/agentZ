@@ -9,7 +9,7 @@ import {
 } from "@/lib/gateway/client"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import { follow } from "@/lib/stream"
-import { active, applyRunEvents, createRunState, finished, type RunState } from "./run-view"
+import { applyRunEvents, createRunState, settled, type RunState } from "./run-view"
 
 type LiveRun = {
   state: RunState
@@ -20,8 +20,6 @@ type LiveRun = {
 
 // Bigger arrivals land without entrance motion so fan-outs don't strobe.
 const maxAnimatedArrivals = 8
-
-const settled = ({ run, steps }: RunState) => !active(run) && steps.values().every(finished)
 
 function commit(live: LiveRun, events: readonly WatchWorkflowRunEvent[]): LiveRun {
   const state = applyRunEvents(live.state, events)

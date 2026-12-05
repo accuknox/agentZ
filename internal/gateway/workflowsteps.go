@@ -179,7 +179,7 @@ const stepRefresh = 2 * time.Second
 
 // WatchWorkflowRun handles GET /api/workflow/{agentName}/{workflowName}/run/{runName}/watch.
 // It sends the run with every batch and step, then whatever changes, while
-// the run or any of its steps can still change.
+// the run, its orchestrator tokens, or any of its steps can still change.
 func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
 	ctx := r.Context()
 	run, apiErr := s.sharedRun(ctx, agentName, workflowName, runName, nil)
@@ -223,7 +223,7 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 		if err != nil {
 			return err
 		}
-		live = !run.Status.Phase.Terminal()
+		live = !run.Status.Phase.Terminal() || run.Status.OrchestratorTokensPending(time.Now())
 		if !live {
 			live = slices.ContainsFunc(status.Steps, func(step gatewayapi.RunStep) bool {
 				return !steps.Finished(step.Status)

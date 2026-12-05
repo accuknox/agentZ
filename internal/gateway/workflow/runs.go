@@ -765,6 +765,12 @@ func RunDetail(run *agentzv1alpha1.WorkflowRun, stages Stages) gatewayapi.Workfl
 	if run.Status.SessionID != "" {
 		detail.SessionId = &run.Status.SessionID
 	}
+	if tokens := run.Status.OrchestratorTokens; tokens != nil && *tokens > 0 {
+		detail.OrchestratorTokens = tokens
+	}
+	if run.Status.OrchestratorTokensPending(time.Now()) {
+		detail.OrchestratorTokensPending = new(true)
+	}
 	if run.Status.CanceledBy != "" {
 		detail.CanceledBy = &gatewayapi.ResourceActor{Id: run.Status.CanceledBy}
 	}

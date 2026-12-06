@@ -34,16 +34,15 @@ export function describeCron(expression: string, timeZone?: string): string | un
   )
   if (!minutes || !hours || !days) return
 
-  let sentence: string | undefined
   if (Array.isArray(minutes) && Array.isArray(hours) && minutes.length * hours.length <= 4) {
     const times = hours.flatMap((h) => minutes.map((m) => `${pad(h)}:${pad(m)}`))
-    sentence = [`${days.lead} at ${list(times)}`, timeZone].filter(Boolean).join(" ")
-  } else {
-    const frequency = describeFrequency(minutes, hours)
-    if (frequency) sentence = [frequency, days.tail].filter(Boolean).join(" ")
+    return capitalize([`${days.lead} at ${list(times)}`, timeZone].filter(Boolean).join(" "))
   }
-  return sentence && sentence.charAt(0).toUpperCase() + sentence.slice(1)
+  const frequency = describeFrequency(minutes, hours)
+  return frequency && capitalize([frequency, days.tail].filter(Boolean).join(" "))
 }
+
+const capitalize = (sentence: string) => sentence.charAt(0).toUpperCase() + sentence.slice(1)
 
 function describeFrequency(minutes: Field, hours: Field) {
   if (hours === "any") {

@@ -92,9 +92,8 @@ async function WorkspaceTriggers({
       description="Triggers start an agent's workflows. Create an agent and a workflow first."
     />
   )
-  if (error) {
-    body = <RequestError title="Could not load workflow triggers" error={error} />
-  } else if (agentName) {
+  if (error) body = <RequestError title="Could not load workflow triggers" error={error} />
+  if (agentName) {
     body = (
       <Suspense
         fallback={

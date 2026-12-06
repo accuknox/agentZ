@@ -58,7 +58,7 @@ type SessionRow = Pick<
 >
 type SessionSortBy = "created_at" | "updated_at"
 
-export type SessionSorting = { sort_by: SessionSortBy; sort_order: "asc" | "desc" }
+type SessionSorting = { sort_by: SessionSortBy; sort_order: "asc" | "desc" }
 
 // Narrow tables fold Created under the device.
 const layout = {

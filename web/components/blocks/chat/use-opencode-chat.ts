@@ -996,18 +996,16 @@ export function useOpencodeChat(
         // and final output never wait. Only adjacent deltas can safely merge.
         if (event.type === "session.text.delta") {
           const previous = queue.at(-1)
-          if (
+          const merges =
             previous?.type === "session.text.delta" &&
             previous.data.sessionID === event.data.sessionID &&
             previous.data.assistantMessageID === event.data.assistantMessageID
-          ) {
+          if (merges) {
             queue[queue.length - 1] = {
               ...event,
               data: { ...event.data, delta: previous.data.delta + event.data.delta },
             }
-          } else {
-            queue.push(event)
-          }
+          } else queue.push(event)
           if (queue.length >= 512) flushQueue()
           else flushTimer ??= setTimeout(flushQueue, 50)
           continue

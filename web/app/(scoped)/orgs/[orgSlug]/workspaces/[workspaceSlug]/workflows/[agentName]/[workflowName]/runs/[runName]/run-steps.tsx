@@ -571,19 +571,20 @@ function StatusCell({
 
 function StepTiming({ step }: { step: RunStep }) {
   const now = useNow(step.status === "Running")
-  let text: string | undefined
-  if (step.status === "Queued") {
-    text = step.queue_position ? `#${step.queue_position} in queue` : step.reason
-  } else if (step.started_at && (now || step.status !== "Running")) {
-    text = duration(
-      (finished(step) ? Date.parse(stepEnd(step)) : now) - Date.parse(step.started_at)
-    )
-  }
+  const text = stepTiming(step, now)
   return (
     <span className="truncate text-right text-xs text-muted-foreground tabular-nums" title={text}>
       {text}
     </span>
   )
+}
+
+function stepTiming(step: RunStep, now: number) {
+  if (step.status === "Queued") {
+    return step.queue_position ? `#${step.queue_position} in queue` : step.reason
+  }
+  if (!step.started_at || (!now && step.status === "Running")) return
+  return duration((finished(step) ? Date.parse(stepEnd(step)) : now) - Date.parse(step.started_at))
 }
 
 function DurationBar({

@@ -121,41 +121,11 @@ export function GuardrailPolicyList(props: GuardrailPolicyListProps) {
         id: "actions",
         header: "",
         cell: ({ row }) => (
-          <div
-            className="flex justify-end"
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
-          >
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  aria-label={`Actions for ${row.original.displayName}`}
-                  className="size-8"
-                  size="icon"
-                  variant="ghost"
-                >
-                  <MoreHorizontal />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuGroup>
-                  <DropdownMenuItem onSelect={() => setEditor({ policy: row.original })}>
-                    {row.original.canModify ? <Pencil /> : <Eye />}
-                    {row.original.canModify ? "Edit" : "View"}
-                  </DropdownMenuItem>
-                  {row.original.canDelete ? (
-                    <DropdownMenuItem
-                      variant="destructive"
-                      onSelect={() => setDeleting(row.original)}
-                    >
-                      <Trash2 />
-                      Delete
-                    </DropdownMenuItem>
-                  ) : null}
-                </DropdownMenuGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
+          <RowActions
+            resource={row.original}
+            onEdit={() => setEditor({ policy: row.original })}
+            onDelete={() => setDeleting(row.original)}
+          />
         ),
       }),
     ]),
@@ -269,41 +239,11 @@ export function GuardrailConnectionList(props: GuardrailConnectionListProps) {
         id: "actions",
         header: "",
         cell: ({ row }) => (
-          <div
-            className="flex justify-end"
-            onClick={(event) => event.stopPropagation()}
-            onKeyDown={(event) => event.stopPropagation()}
-          >
-            <DropdownMenu>
-              <DropdownMenuTrigger asChild>
-                <Button
-                  aria-label={`Actions for ${row.original.displayName}`}
-                  className="size-8"
-                  size="icon"
-                  variant="ghost"
-                >
-                  <MoreHorizontal />
-                </Button>
-              </DropdownMenuTrigger>
-              <DropdownMenuContent align="end">
-                <DropdownMenuGroup>
-                  <DropdownMenuItem onSelect={() => setEditor({ connection: row.original })}>
-                    {row.original.canModify ? <Pencil /> : <Eye />}
-                    {row.original.canModify ? "Edit" : "View"}
-                  </DropdownMenuItem>
-                  {row.original.canDelete ? (
-                    <DropdownMenuItem
-                      variant="destructive"
-                      onSelect={() => setDeleting(row.original)}
-                    >
-                      <Trash2 />
-                      Delete
-                    </DropdownMenuItem>
-                  ) : null}
-                </DropdownMenuGroup>
-              </DropdownMenuContent>
-            </DropdownMenu>
-          </div>
+          <RowActions
+            resource={row.original}
+            onEdit={() => setEditor({ connection: row.original })}
+            onDelete={() => setDeleting(row.original)}
+          />
         ),
       }),
     ]),
@@ -440,4 +380,49 @@ export function GuardrailRolloutRefresh({ pending }: { pending: boolean }) {
       Applying configuration. Status updates automatically.
     </p>
   ) : null
+}
+
+function RowActions({
+  resource,
+  onEdit,
+  onDelete,
+}: {
+  resource: { displayName: string; canModify: boolean; canDelete: boolean }
+  onEdit: () => void
+  onDelete: () => void
+}) {
+  return (
+    <div
+      className="flex justify-end"
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => event.stopPropagation()}
+    >
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          <Button
+            aria-label={`Actions for ${resource.displayName}`}
+            className="size-8"
+            size="icon"
+            variant="ghost"
+          >
+            <MoreHorizontal />
+          </Button>
+        </DropdownMenuTrigger>
+        <DropdownMenuContent align="end">
+          <DropdownMenuGroup>
+            <DropdownMenuItem onSelect={onEdit}>
+              {resource.canModify ? <Pencil /> : <Eye />}
+              {resource.canModify ? "Edit" : "View"}
+            </DropdownMenuItem>
+            {resource.canDelete ? (
+              <DropdownMenuItem variant="destructive" onSelect={onDelete}>
+                <Trash2 />
+                Delete
+              </DropdownMenuItem>
+            ) : null}
+          </DropdownMenuGroup>
+        </DropdownMenuContent>
+      </DropdownMenu>
+    </div>
+  )
 }

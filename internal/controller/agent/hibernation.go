@@ -63,10 +63,10 @@ func (r *Reconciler) reconcileActivity(ctx context.Context, agt *agentzv1alpha1.
 	key := client.ObjectKey{Namespace: agt.Namespace, Name: agt.Name + agentzv1alpha1.AgentActivityLeaseSuffix}
 	err := r.Get(ctx, key, lease)
 	if apierr.IsNotFound(err) {
-		labels := resourceLabels(agt)
-		labels[agentzv1alpha1.AgentActivityLeaseLabel] = agt.Name
+		leaseLabels := resourceLabels(agt)
+		leaseLabels[agentzv1alpha1.AgentActivityLeaseLabel] = agt.Name
 		lease = &coordinationv1.Lease{
-			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Labels: labels},
+			ObjectMeta: metav1.ObjectMeta{Name: key.Name, Namespace: key.Namespace, Labels: leaseLabels},
 			Spec:       coordinationv1.LeaseSpec{RenewTime: &metav1.MicroTime{Time: time.Now()}},
 		}
 		if err := ctrl.SetControllerReference(agt, lease, r.Scheme); err != nil {
@@ -231,13 +231,15 @@ func wakeProgress(pods []corev1.Pod, failed bool, now time.Time) (string, string
 		if cause := podFailure(&pod, now); cause != "" {
 			return agentzv1alpha1.ReasonWakeFailed, pod.Name + ": " + cause
 		}
-		switch {
-		case pod.Spec.NodeName == "":
-		case len(pod.Status.ContainerStatuses) == 0 || slices.ContainsFunc(pod.Status.ContainerStatuses, func(c corev1.ContainerStatus) bool {
+		if pod.Spec.NodeName == "" {
+			continue
+		}
+		statuses := pod.Status.ContainerStatuses
+		running := len(statuses) > 0 && !slices.ContainsFunc(statuses, func(c corev1.ContainerStatus) bool {
 			return c.State.Running == nil
-		}):
-			stage = max(stage, 1)
-		default:
+		})
+		stage = max(stage, 1)
+		if running {
 			stage = 2
 		}
 	}
@@ -246,8 +248,8 @@ func wakeProgress(pods []corev1.Pod, failed bool, now time.Time) (string, string
 
 func podFailure(pod *corev1.Pod, now time.Time) string {
 	for _, c := range pod.Status.Conditions {
-		if c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable &&
-			now.Sub(c.LastTransitionTime.Time) >= unschedulableLimit {
+		unschedulable := c.Type == corev1.PodScheduled && c.Status == corev1.ConditionFalse && c.Reason == corev1.PodReasonUnschedulable
+		if unschedulable && now.Sub(c.LastTransitionTime.Time) >= unschedulableLimit {
 			return "unschedulable: " + c.Message
 		}
 	}

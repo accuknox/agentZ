@@ -662,7 +662,12 @@ func TestWakeProgress(t *testing.T) {
 		pod := corev1.Pod{
 			ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(now.Add(-stuckLimit))},
 			Spec:       corev1.PodSpec{NodeName: node},
-			Status:     corev1.PodStatus{Phase: corev1.PodPending, InitContainerStatuses: init, ContainerStatuses: containers, Conditions: conditions},
+			Status: corev1.PodStatus{
+				Phase:                 corev1.PodPending,
+				InitContainerStatuses: init,
+				ContainerStatuses:     containers,
+				Conditions:            conditions,
+			},
 		}
 		if node != "" {
 			pod.Status.StartTime = &pod.CreationTimestamp
@@ -696,27 +701,88 @@ func TestWakeProgress(t *testing.T) {
 	}}, agent(running))
 	initialized.Status.InitContainerStatuses[0].RestartCount = 1
 
+	crashingInit := []corev1.ContainerStatus{{Name: "home-init", State: waiting("CrashLoopBackOff")}}
+
 	cases := map[string]wakeCase{
-		"no pod yet":                       {want: agentzv1alpha1.ReasonScheduling},
-		"waiting for a node":               {pods: []corev1.Pod{pod("", nil, nil, unschedulable(time.Minute))}, want: agentzv1alpha1.ReasonScheduling},
-		"no node for too long":             {pods: []corev1.Pod{pod("", nil, nil, unschedulable(unschedulableLimit))}, want: agentzv1alpha1.ReasonWakeFailed},
-		"just bound":                       {pods: []corev1.Pod{pod("node", nil, nil)}, want: agentzv1alpha1.ReasonLoading},
-		"init containers running":          {pods: []corev1.Pod{pod("node", nil, agent(waiting("PodInitializing")))}, want: agentzv1alpha1.ReasonLoading},
-		"pulling the image":                {pods: []corev1.Pod{pod("node", nil, agent(waiting("ContainerCreating")))}, want: agentzv1alpha1.ReasonLoading},
-		"running, not ready":               {pods: []corev1.Pod{pod("node", nil, agent(running))}, want: agentzv1alpha1.ReasonStarting},
-		"init container retried once":      {pods: []corev1.Pod{initialized}, want: agentzv1alpha1.ReasonStarting},
-		"running again after a crash":      {pods: []corev1.Pod{restarted}, want: agentzv1alpha1.ReasonStarting},
-		"image pull failed once":           {pods: []corev1.Pod{started(pod("node", nil, agent(waiting("ErrImagePull"))), time.Second)}, want: agentzv1alpha1.ReasonLoading},
-		"first crash backing off":          {pods: []corev1.Pod{started(pod("node", nil, agent(waiting("CrashLoopBackOff"))), time.Second)}, want: agentzv1alpha1.ReasonLoading},
-		"image cannot be pulled":           {pods: []corev1.Pod{pod("node", nil, agent(waiting("ErrImagePull")))}, want: agentzv1alpha1.ReasonWakeFailed},
-		"image pull backing off":           {pods: []corev1.Pod{pod("node", nil, agent(waiting("ImagePullBackOff")))}, want: agentzv1alpha1.ReasonWakeFailed},
-		"secret missing":                   {pods: []corev1.Pod{pod("node", nil, agent(waiting("CreateContainerConfigError")))}, want: agentzv1alpha1.ReasonWakeFailed},
-		"crash loops":                      {pods: []corev1.Pod{pod("node", nil, agent(waiting("CrashLoopBackOff")))}, want: agentzv1alpha1.ReasonWakeFailed},
-		"init container crash loops":       {pods: []corev1.Pod{pod("node", []corev1.ContainerStatus{{Name: "home-init", State: waiting("CrashLoopBackOff")}}, agent(waiting("PodInitializing")))}, want: agentzv1alpha1.ReasonWakeFailed},
-		"never ready":                      {pods: []corev1.Pod{started(pod("node", nil, agent(waiting("ContainerCreating"))), wakeLimit)}, want: agentzv1alpha1.ReasonWakeFailed},
-		"failed, running between crashes":  {pods: []corev1.Pod{restarted}, failed: true, want: agentzv1alpha1.ReasonWakeFailed},
-		"failed pod on its way out":        {pods: []corev1.Pod{terminating}, failed: true, want: agentzv1alpha1.ReasonScheduling},
-		"replacement beside a leaving pod": {pods: []corev1.Pod{terminating, pod("node", nil, agent(running))}, want: agentzv1alpha1.ReasonStarting},
+		"no pod yet": {want: agentzv1alpha1.ReasonScheduling},
+		"waiting for a node": {
+			pods: []corev1.Pod{pod("", nil, nil, unschedulable(time.Minute))},
+			want: agentzv1alpha1.ReasonScheduling,
+		},
+		"no node for too long": {
+			pods: []corev1.Pod{pod("", nil, nil, unschedulable(unschedulableLimit))},
+			want: agentzv1alpha1.ReasonWakeFailed,
+		},
+		"just bound": {
+			pods: []corev1.Pod{pod("node", nil, nil)},
+			want: agentzv1alpha1.ReasonLoading,
+		},
+		"init containers running": {
+			pods: []corev1.Pod{pod("node", nil, agent(waiting("PodInitializing")))},
+			want: agentzv1alpha1.ReasonLoading,
+		},
+		"pulling the image": {
+			pods: []corev1.Pod{pod("node", nil, agent(waiting("ContainerCreating")))},
+			want: agentzv1alpha1.ReasonLoading,
+		},
+		"running, not ready": {
+			pods: []corev1.Pod{pod("node", nil, agent(running))},
+			want: agentzv1alpha1.ReasonStarting,
+		},
+		"init container retried once": {
+			pods: []corev1.Pod{initialized},
+			want: agentzv1alpha1.ReasonStarting,
+		},
+		"running again after a crash": {
+			pods: []corev1.Pod{restarted},
+			want: agentzv1alpha1.ReasonStarting,
+		},
+		"image pull failed once": {
+			pods: []corev1.Pod{started(pod("node", nil, agent(waiting("ErrImagePull"))), time.Second)},
+			want: agentzv1alpha1.ReasonLoading,
+		},
+		"first crash backing off": {
+			pods: []corev1.Pod{started(pod("node", nil, agent(waiting("CrashLoopBackOff"))), time.Second)},
+			want: agentzv1alpha1.ReasonLoading,
+		},
+		"image cannot be pulled": {
+			pods: []corev1.Pod{pod("node", nil, agent(waiting("ErrImagePull")))},
+			want: agentzv1alpha1.ReasonWakeFailed,
+		},
+		"image pull backing off": {
+			pods: []corev1.Pod{pod("node", nil, agent(waiting("ImagePullBackOff")))},
+			want: agentzv1alpha1.ReasonWakeFailed,
+		},
+		"secret missing": {
+			pods: []corev1.Pod{pod("node", nil, agent(waiting("CreateContainerConfigError")))},
+			want: agentzv1alpha1.ReasonWakeFailed,
+		},
+		"crash loops": {
+			pods: []corev1.Pod{pod("node", nil, agent(waiting("CrashLoopBackOff")))},
+			want: agentzv1alpha1.ReasonWakeFailed,
+		},
+		"init container crash loops": {
+			pods: []corev1.Pod{pod("node", crashingInit, agent(waiting("PodInitializing")))},
+			want: agentzv1alpha1.ReasonWakeFailed,
+		},
+		"never ready": {
+			pods: []corev1.Pod{started(pod("node", nil, agent(waiting("ContainerCreating"))), wakeLimit)},
+			want: agentzv1alpha1.ReasonWakeFailed,
+		},
+		"failed, running between crashes": {
+			pods:   []corev1.Pod{restarted},
+			failed: true,
+			want:   agentzv1alpha1.ReasonWakeFailed,
+		},
+		"failed pod on its way out": {
+			pods:   []corev1.Pod{terminating},
+			failed: true,
+			want:   agentzv1alpha1.ReasonScheduling,
+		},
+		"replacement beside a leaving pod": {
+			pods: []corev1.Pod{terminating, pod("node", nil, agent(running))},
+			want: agentzv1alpha1.ReasonStarting,
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
@@ -783,8 +849,8 @@ func TestTryAgainRestartsFailedWake(t *testing.T) {
 	assertFailed := func() {
 		t.Helper()
 		ready, progressing, degraded := conditions()
-		if ready.Reason != agentzv1alpha1.ReasonWaking || progressing.Status != metav1.ConditionFalse ||
-			degraded.Status != metav1.ConditionTrue || degraded.Reason != agentzv1alpha1.ReasonWakeFailed {
+		wakeFailed := degraded.Status == metav1.ConditionTrue && degraded.Reason == agentzv1alpha1.ReasonWakeFailed
+		if ready.Reason != agentzv1alpha1.ReasonWaking || progressing.Status != metav1.ConditionFalse || !wakeFailed {
 			t.Fatalf("conditions = %+v %+v %+v, want a failed wake", ready, progressing, degraded)
 		}
 	}
@@ -807,12 +873,21 @@ func TestTryAgainRestartsFailedWake(t *testing.T) {
 	}
 	started := metav1.NewTime(time.Now().Add(-stuckLimit))
 	failingPod := &corev1.Pod{
-		ObjectMeta: metav1.ObjectMeta{Name: "agent-new", Namespace: tenantName, Labels: selectorLabels(h.agent), CreationTimestamp: started},
-		Spec:       corev1.PodSpec{NodeName: "node"},
-		Status: corev1.PodStatus{Phase: corev1.PodPending, StartTime: &started, ContainerStatuses: []corev1.ContainerStatus{{
-			Name:  "agent",
-			State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}},
-		}}},
+		ObjectMeta: metav1.ObjectMeta{
+			Name:              "agent-new",
+			Namespace:         tenantName,
+			Labels:            selectorLabels(h.agent),
+			CreationTimestamp: started,
+		},
+		Spec: corev1.PodSpec{NodeName: "node"},
+		Status: corev1.PodStatus{
+			Phase:     corev1.PodPending,
+			StartTime: &started,
+			ContainerStatuses: []corev1.ContainerStatus{{
+				Name:  "agent",
+				State: corev1.ContainerState{Waiting: &corev1.ContainerStateWaiting{Reason: "ImagePullBackOff"}},
+			}},
+		},
 	}
 
 	h.renewAgo(0)
@@ -860,7 +935,8 @@ func TestTryAgainRestartsFailedWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	reconcile()
-	if _, progressing, _ := conditions(); progressing.Status != metav1.ConditionTrue || progressing.Reason != agentzv1alpha1.ReasonScheduling {
+	_, progressing, _ := conditions()
+	if progressing.Status != metav1.ConditionTrue || progressing.Reason != agentzv1alpha1.ReasonScheduling {
 		t.Fatalf("Progressing = %+v once the failed pod is gone, want a new wake", progressing)
 	}
 	reconcile()

@@ -28,19 +28,18 @@ import (
 // RunBrowser executes a browser action after checking the Agent and chat
 // access. Reads, such as a viewer polling the status, do not wake the Agent.
 func (s *Service) RunBrowser(w http.ResponseWriter, r *http.Request, agent gatewayapi.AgentNamePath, session string, _ gatewayapi.RunBrowserParams) {
+	var req gatewayapi.BrowserRequest
 	body, err := io.ReadAll(r.Body)
+	if err == nil {
+		err = json.Unmarshal(body, &req)
+	}
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Invalid browser request", err))
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
-	var req gatewayapi.BrowserRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Invalid browser request", err))
-		return
-	}
-	reads := []gatewayapi.BrowserRequestOperation{gatewayapi.BrowserRequestOperationStatus, gatewayapi.BrowserRequestOperationProfiles}
-	s.proxyBrowser(w, r, agent, session, !slices.Contains(reads, req.Operation))
+	read := req.Operation == gatewayapi.BrowserRequestOperationStatus || req.Operation == gatewayapi.BrowserRequestOperationProfiles
+	s.proxyBrowser(w, r, agent, session, !read)
 }
 
 // StreamBrowser serves authenticated browser state, artifacts and live views.

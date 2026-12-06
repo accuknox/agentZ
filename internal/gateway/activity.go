@@ -89,10 +89,11 @@ func (s *Service) WakeAgent(w http.ResponseWriter, r *http.Request, agentName ga
 		return
 	}
 	var err error
-	if failed := agt.Status.FailedWake(); failed != "" {
-		err = s.renewActivity(r.Context(), key, time.Now(), failed)
-	} else {
+	switch failed := agt.Status.FailedWake(); failed {
+	case "":
 		err = s.wakeAgent(r.Context(), access.namespace, agentName)
+	default:
+		err = s.renewActivity(r.Context(), key, time.Now(), failed)
 	}
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
@@ -115,14 +116,14 @@ func (s *Service) renewActivity(ctx context.Context, agent types.NamespacedName,
 			return err
 		}
 		renewed := lease.Spec.RenewTime != nil && !lease.Spec.RenewTime.Time.Before(now)
-		if failedWake == "" {
+		switch {
+		case failedWake == "":
 			if renewed {
 				return nil
 			}
-		} else {
-			if lease.Annotations[agentzv1alpha1.AgentWakeRetryAnnotation] == failedWake {
-				return nil
-			}
+		case lease.Annotations[agentzv1alpha1.AgentWakeRetryAnnotation] == failedWake:
+			return nil
+		default:
 			metav1.SetMetaDataAnnotation(&lease.ObjectMeta, agentzv1alpha1.AgentWakeRetryAnnotation, failedWake)
 		}
 		if !renewed {

@@ -60,11 +60,7 @@ func NewValidator(reader client.Reader, tiers resources.Tiers) *Validator {
 // and carries AgentQuotaExceededCause.
 func (v *Validator) ValidateCreate(ctx context.Context, agt *agentzv1alpha1.Agent) (admission.Warnings, error) {
 	if allErrs := v.validateAgent(ctx, agt); len(allErrs) > 0 {
-		return nil, apierrors.NewInvalid(
-			agt.GroupVersionKind().GroupKind(),
-			agt.Name,
-			allErrs,
-		)
+		return nil, apierrors.NewInvalid(agt.GroupVersionKind().GroupKind(), agt.Name, allErrs)
 	}
 
 	tenantName, err := scope.Namespace(ctx, v.reader, agt.Namespace, agentzv1alpha1.ResourceScopeOrganisation)

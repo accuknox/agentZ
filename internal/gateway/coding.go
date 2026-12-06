@@ -259,7 +259,7 @@ func (s *Service) GetCodingProject(w http.ResponseWriter, r *http.Request, proje
 	if project.LastAgentName.Valid {
 		result.Project.LastAgentName = &project.LastAgentName.String
 	}
-	result.Agents, _, err = s.codingProjectAgents(r.Context(), access, projectId)
+	result.Agents, err = s.codingProjectAgents(r.Context(), access, projectId)
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
@@ -366,7 +366,7 @@ func (s *Service) DeleteCodingProject(w http.ResponseWriter, r *http.Request, pr
 		apiutil.WriteError(w, r, mapGatewayStoreError("get project", err))
 		return
 	}
-	agents, _, err := s.codingProjectAgents(r.Context(), access, project.ID)
+	agents, err := s.codingProjectAgents(r.Context(), access, project.ID)
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
@@ -412,17 +412,16 @@ func (s *Service) finishCodingProjectDeletion(ctx context.Context, namespace str
 	}
 }
 
-// codingProjectAgents includes inaccessible checkouts and identifies deleted
-// agents separately. Only the API server and database together prove deletion;
-// a missing informer entry may just reflect a watch delay.
-func (s *Service) codingProjectAgents(ctx context.Context, access resourceAccess, projectID string) ([]gatewayapi.CodingProjectAgent, []string, error) {
+// codingProjectAgents includes inaccessible checkouts, and lets anyone delete
+// the checkouts of deleted Agents.
+func (s *Service) codingProjectAgents(ctx context.Context, access resourceAccess, projectID string) ([]gatewayapi.CodingProjectAgent, error) {
 	names, deleted, err := s.codingProjectAgentNames(ctx, access.namespace, projectID)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	capabilities, err := s.agentCapabilityProjections(ctx, access, "")
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	agents := make([]gatewayapi.CodingProjectAgent, 0, len(names))
 	for _, name := range names {
@@ -432,11 +431,12 @@ func (s *Service) codingProjectAgents(ctx context.Context, access resourceAccess
 		}
 		agents = append(agents, agent)
 	}
-	return agents, deleted, nil
+	return agents, nil
 }
 
 // codingProjectAgentNames lists the Agents with checkouts of a project and
-// which of them no longer exist.
+// which of them no longer exist. Only the API server and database together
+// prove deletion; a missing informer entry may just reflect a watch delay.
 func (s *Service) codingProjectAgentNames(ctx context.Context, namespace, projectID string) (names, deleted []string, err error) {
 	names, err = s.queries.GatewayCodingProjectAgents(ctx, projectID)
 	if err != nil {

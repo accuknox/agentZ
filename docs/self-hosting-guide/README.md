@@ -49,39 +49,6 @@ cilium hubble enable
 
 Read more: <https://docs.cilium.io/en/stable/observability/hubble/setup/#hubble-setup>
 
-## Optional: Dedicated control-plane node pool
-
-Skip this on a single node. To keep Agents from crowding out the control plane, label and taint the
-pool's nodes, then apply the placement noted under each install step below.
-
-```bash
-kubectl label node <node> pool=control-plane
-kubectl taint node <node> pool=control-plane:NoSchedule
-
-export NODE_SELECTOR='{"pool":"control-plane"}'
-export TOLERATIONS='[{"key":"pool","value":"control-plane","effect":"NoSchedule"}]'
-export PLACEMENT="{\"spec\":{\"template\":{\"spec\":{\"nodeSelector\":$NODE_SELECTOR,\"tolerations\":$TOLERATIONS}}}}"
-```
-
-Each component also accepts an optional PriorityClass under the key named in its note. For
-`PLACEMENT`, add `"priorityClassName":"<class>"` next to `nodeSelector`.
-
-K3s bundles Traefik. Place it with a HelmChartConfig (PriorityClass key: `priorityClassName`):
-
-```bash
-kubectl apply -f - <<YAML
-apiVersion: helm.cattle.io/v1
-kind: HelmChartConfig
-metadata:
-  name: traefik
-  namespace: kube-system
-spec:
-  valuesContent: |-
-    nodeSelector: ${NODE_SELECTOR}
-    tolerations: ${TOLERATIONS}
-YAML
-```
-
 ## Install Cert-Manager
 
 ```
@@ -89,14 +56,6 @@ kubectl apply -f https://github.com/cert-manager/cert-manager/releases/download/
 ```
 
 Read more: <https://cert-manager.io/docs/installation/>
-
-On a control-plane pool:
-
-```bash
-for deployment in cert-manager cert-manager-cainjector cert-manager-webhook; do
-  kubectl -n cert-manager patch deployment "$deployment" -p "$PLACEMENT"
-done
-```
 
 ## Install KubeArmor
 
@@ -121,11 +80,6 @@ helm install external-secrets \
 ```
 
 Read more: <https://external-secrets.io/latest/introduction/getting-started/>
-
-On a control-plane pool, add
-`--set-json global.nodeSelector="$NODE_SELECTOR" --set-json global.tolerations="$TOLERATIONS"`.
-PriorityClass keys: `priorityClassName`, `webhook.priorityClassName` and
-`certController.priorityClassName`.
 
 ## Install AgentGateway
 
@@ -153,10 +107,6 @@ helm upgrade -i -n agentgateway-system agentgateway oci://cr.agentgateway.dev/ch
 
 Read more: <https://agentgateway.dev/docs/kubernetes/latest/documentation/install/helm/>
 
-On a control-plane pool, add
-`--set-json nodeSelector="$NODE_SELECTOR" --set-json tolerations="$TOLERATIONS"` to the
-`agentgateway` release. PriorityClass key: `controller.priorityClassName`.
-
 ## Install Postgesql using CNPG
 
 1. Install CNPG operator
@@ -165,19 +115,6 @@ On a control-plane pool, add
 kubectl apply --server-side -f \
   https://raw.githubusercontent.com/cloudnative-pg/cloudnative-pg/release-1.30/releases/cnpg-1.30.0.yaml
 kubectl rollout status deployment/cnpg-controller-manager -n cnpg-system --timeout=180s
-```
-
-On a control-plane pool, patch the operator and add the placement below to the Cluster `spec` in the
-next step. PriorityClass key: `spec.priorityClassName`.
-
-```bash
-kubectl -n cnpg-system patch deployment cnpg-controller-manager -p "$PLACEMENT"
-```
-
-```yaml
-affinity:
-  nodeSelector: ${NODE_SELECTOR}
-  tolerations: ${TOLERATIONS}
 ```
 
 2. Create single node Postgresql cluster
@@ -232,12 +169,6 @@ helm upgrade --install autounseal vault-autounseal/vault-autounseal \
 kubectl wait pod/openbao-0 -n openbao --for=condition=Ready --timeout=180s
 kubectl exec -n openbao openbao-0 -- bao status
 ```
-
-On a control-plane pool, add
-`--set-json server.nodeSelector="$NODE_SELECTOR" --set-json server.tolerations="$TOLERATIONS"` to
-the `openbao` release and
-`--set-json nodeSelector="$NODE_SELECTOR" --set-json tolerations="$TOLERATIONS"` to the `autounseal`
-release. PriorityClass key: `server.priorityClassName`; autounseal has none.
 
 Configure KV v2, Kubernetes authentication and the AgentZ roles:
 
@@ -635,19 +566,6 @@ ingress:
   tls:
   - hosts: ["${AGENTZ_HOST}"]
     secretName: agentz-tls
-YAML
-```
-
-On a control-plane pool, add the placement to `agentz-values.yaml`. A component's own
-`nodeSelector`, `tolerations` or `priorityClassName` takes precedence.
-
-```bash
-cat >> agentz-values.yaml <<YAML
-global:
-  controlPlane:
-    nodeSelector: ${NODE_SELECTOR}
-    tolerations: ${TOLERATIONS}
-    # priorityClassName: <class>
 YAML
 ```
 

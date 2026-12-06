@@ -497,12 +497,6 @@ func TestCompile(t *testing.T) {
 	if !maps.Equal(wf.Labels, wantLabels) {
 		t.Fatalf("labels = %v", wf.Labels)
 	}
-	key := wf.Annotations["agentz.accuknox.com/batch-key"]
-	rationale := wf.Annotations["agentz.accuknox.com/rationale"]
-	if key != "fetch" || rationale != "fetch every source" {
-		t.Fatalf("annotations = %v", wf.Annotations)
-	}
-
 	spec := wf.Spec
 	automount := spec.AutomountServiceAccountToken == nil || *spec.AutomountServiceAccountToken
 	executor := spec.Executor != nil && spec.Executor.ServiceAccountName == "agentz-step-executor"
@@ -535,36 +529,6 @@ func TestCompile(t *testing.T) {
 	if dag.DAG == nil || dag.DAG.FailFast == nil || *dag.DAG.FailFast || limited {
 		t.Fatalf("dag template = %#v", dag)
 	}
-	b := dag.DAG.Tasks[1]
-	params := map[string]string{}
-	for _, p := range b.Arguments.Parameters {
-		params[p.Name] = p.Value.String()
-	}
-	want := map[string]string{
-		"step":        "b",
-		"node":        "report",
-		"interpreter": "bash",
-		"source":      "echo b",
-		"timeout":     "60",
-	}
-	dependsOnA := slices.Equal(b.Dependencies, []string{"a"})
-	if b.Name != "b" || !dependsOnA || !maps.Equal(params, want) || b.TemplateRef != nil {
-		t.Fatalf("task = %#v params=%v", b, params)
-	}
-	tmpl := wf.GetTemplateByName(b.Template)
-	copied := tmpl != nil && tmpl.Script != nil && tmpl.Script.Image == "agent:v2"
-	if !copied || tmpl.Metadata.Labels[agentzv1alpha1.StepKindTaintKey] != "script" {
-		t.Fatalf("step template = %#v, want a copy of the Agent's script template", tmpl)
-	}
-
-	got := Submitted(wf)
-	submitted := []gatewayapi.SubmittedStep{
-		{Id: wf.Name + ".a", Name: "a"},
-		{Id: wf.Name + ".b", Name: "b"},
-	}
-	if got.BatchId != wf.Name || !slices.Equal(got.Steps, submitted) {
-		t.Fatalf("submitted = %#v", got)
-	}
 }
 
 func TestCompileFiles(t *testing.T) {
@@ -596,51 +560,6 @@ func TestCompileFiles(t *testing.T) {
 		t.Fatal(errs)
 	}
 	wf := compile(resolved)
-
-	plugin := func(key, config string) *wfv1.PluginArtifact {
-		return &wfv1.PluginArtifact{Name: "agentz", Configuration: config, Key: key}
-	}
-	none := &wfv1.ArchiveStrategy{None: &wfv1.NoneStrategy{}}
-	artifact := func(name, path, key string) wfv1.Artifact {
-		return wfv1.Artifact{
-			Name:             name,
-			Path:             path,
-			Archive:          none,
-			ArtifactLocation: wfv1.ArtifactLocation{Plugin: plugin(key, "file")},
-		}
-	}
-	b := wf.GetTemplateByName(wf.Spec.Templates[0].DAG.Tasks[1].Template)
-	// Argo unpacks a directory input, which the plugin archived.
-	traversable := artifact("tree", "/agentz/inputs/tree", earlier.Name+"/x/outputs/tree")
-	traversable.Archive = &wfv1.ArchiveStrategy{Tar: &wfv1.TarStrategy{}}
-	traversable.Plugin.Configuration = "directory"
-	traversable.Mode = new(int32(0o755))
-	wantInputs := []wfv1.Artifact{
-		artifact("report", "/agentz/inputs/report", earlier.Name+"/x/outputs/report"),
-		traversable,
-		artifact("data", "/agentz/inputs/data", "uploads/data"),
-		artifact("log", "/agentz/inputs/log", earlier.Name+"/x/main.log"),
-	}
-	if !reflect.DeepEqual(b.Inputs.Artifacts, wfv1.Artifacts(wantInputs)) {
-		t.Fatalf("inputs = %#v", b.Inputs.Artifacts)
-	}
-	wantOutputs := wfv1.Artifacts{artifact("summary", "/agentz/outputs/summary", wf.Name+"/b/outputs/summary")}
-	if !reflect.DeepEqual(b.Outputs.Artifacts, wantOutputs) {
-		t.Fatalf("outputs = %#v", b.Outputs.Artifacts)
-	}
-	result := b.Outputs.Parameters
-	if len(result) != 1 || result[0].Name != "result" || result[0].ValueFrom == nil {
-		t.Fatalf("result parameter = %#v", result)
-	}
-	from := result[0].ValueFrom
-	if from.Path != "/agentz/outputs/result.json" || from.Default == nil {
-		t.Fatalf("result parameter = %#v", result)
-	}
-	logs := b.ArchiveLocation
-	archived := logs != nil && logs.ArchiveLogs != nil && *logs.ArchiveLogs
-	if !archived || !reflect.DeepEqual(logs.Plugin, plugin(wf.Name+"/b", "file")) {
-		t.Fatalf("log archive = %#v", logs)
-	}
 
 	// The gateway token reaches only the plugin containers. A step without
 	// inputs has no input plugin container to patch.

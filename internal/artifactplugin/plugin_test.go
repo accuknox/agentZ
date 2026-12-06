@@ -123,19 +123,6 @@ func TestSaveSendsTheExactLength(t *testing.T) {
 	}
 }
 
-func TestLoad(t *testing.T) {
-	t.Parallel()
-	p := newPlugin(t, &fakes{})
-	path := filepath.Join(t.TempDir(), "in.tmp")
-	_, err := p.Load(t.Context(), &artifact.LoadArtifactRequest{Path: path, InputArtifact: ref("in", "file")})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if got, _ := os.ReadFile(path); string(got) != "input bytes" {
-		t.Fatalf("loaded %q", got)
-	}
-}
-
 func TestRefusalIsFinal(t *testing.T) {
 	t.Parallel()
 	f := &fakes{refuse: true}

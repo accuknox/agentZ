@@ -139,27 +139,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		err := r.updateStatus(ctx, tenant.Name, func(current *agentzv1alpha1.Tenant) {
 			current.Status.Namespace = nsName
 			current.Status.ObservedGeneration = current.Generation
-			current.Status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.TenantConditionProgressing,
-				Status:             metav1.ConditionTrue,
-				Reason:             agentzv1alpha1.TenantReasonBootstrapping,
-				Message:            "tenant bootstrap in progress",
-				ObservedGeneration: current.Generation,
-			})
-			current.Status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.TenantConditionReady,
-				Status:             metav1.ConditionFalse,
-				Reason:             agentzv1alpha1.TenantReasonBootstrapping,
-				Message:            "tenant bootstrap in progress",
-				ObservedGeneration: current.Generation,
-			})
-			current.Status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.TenantConditionDegraded,
-				Status:             metav1.ConditionFalse,
-				Reason:             agentzv1alpha1.TenantReasonBootstrapping,
-				Message:            "tenant bootstrap in progress",
-				ObservedGeneration: current.Generation,
-			})
+			reason, message := agentzv1alpha1.TenantReasonBootstrapping, "tenant bootstrap in progress"
+			setCondition(current, agentzv1alpha1.TenantConditionProgressing, metav1.ConditionTrue, reason, message)
+			setCondition(current, agentzv1alpha1.TenantConditionReady, metav1.ConditionFalse, reason, message)
+			setCondition(current, agentzv1alpha1.TenantConditionDegraded, metav1.ConditionFalse, reason, message)
 		})
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("mark tenant progressing: %w", err)
@@ -247,27 +230,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			quotaCondition.Message = "Agent resource requests exceed Tenant quota"
 		}
 		current.Status.SetCondition(quotaCondition)
-		current.Status.SetCondition(metav1.Condition{
-			Type:               agentzv1alpha1.TenantConditionProgressing,
-			Status:             metav1.ConditionFalse,
-			Reason:             agentzv1alpha1.TenantReasonNamespaceReady,
-			Message:            "tenant bootstrap completed",
-			ObservedGeneration: current.Generation,
-		})
-		current.Status.SetCondition(metav1.Condition{
-			Type:               agentzv1alpha1.TenantConditionReady,
-			Status:             metav1.ConditionTrue,
-			Reason:             agentzv1alpha1.TenantReasonNamespaceReady,
-			Message:            "tenant namespace is ready",
-			ObservedGeneration: current.Generation,
-		})
-		current.Status.SetCondition(metav1.Condition{
-			Type:               agentzv1alpha1.TenantConditionDegraded,
-			Status:             metav1.ConditionFalse,
-			Reason:             agentzv1alpha1.TenantReasonNamespaceReady,
-			Message:            "tenant namespace is ready",
-			ObservedGeneration: current.Generation,
-		})
+		reason, message := agentzv1alpha1.TenantReasonNamespaceReady, "tenant namespace is ready"
+		setCondition(current, agentzv1alpha1.TenantConditionProgressing, metav1.ConditionFalse, reason, "tenant bootstrap completed")
+		setCondition(current, agentzv1alpha1.TenantConditionReady, metav1.ConditionTrue, reason, message)
+		setCondition(current, agentzv1alpha1.TenantConditionDegraded, metav1.ConditionFalse, reason, message)
 	})
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("update tenant status: %w", err)
@@ -670,27 +636,10 @@ func (r *Reconciler) failTenant(ctx context.Context, tenant *agentzv1alpha1.Tena
 	err := r.updateStatus(ctx, tenant.Name, func(current *agentzv1alpha1.Tenant) {
 		current.Status.Namespace = current.Name
 		current.Status.ObservedGeneration = current.Generation
-		current.Status.SetCondition(metav1.Condition{
-			Type:               agentzv1alpha1.TenantConditionProgressing,
-			Status:             metav1.ConditionFalse,
-			Reason:             agentzv1alpha1.TenantReasonBootstrapFailed,
-			Message:            message,
-			ObservedGeneration: current.Generation,
-		})
-		current.Status.SetCondition(metav1.Condition{
-			Type:               agentzv1alpha1.TenantConditionReady,
-			Status:             metav1.ConditionFalse,
-			Reason:             agentzv1alpha1.TenantReasonBootstrapFailed,
-			Message:            message,
-			ObservedGeneration: current.Generation,
-		})
-		current.Status.SetCondition(metav1.Condition{
-			Type:               agentzv1alpha1.TenantConditionDegraded,
-			Status:             metav1.ConditionTrue,
-			Reason:             agentzv1alpha1.TenantReasonBootstrapFailed,
-			Message:            message,
-			ObservedGeneration: current.Generation,
-		})
+		reason := agentzv1alpha1.TenantReasonBootstrapFailed
+		setCondition(current, agentzv1alpha1.TenantConditionProgressing, metav1.ConditionFalse, reason, message)
+		setCondition(current, agentzv1alpha1.TenantConditionReady, metav1.ConditionFalse, reason, message)
+		setCondition(current, agentzv1alpha1.TenantConditionDegraded, metav1.ConditionTrue, reason, message)
 	})
 	if err != nil && !apierrors.IsConflict(err) {
 		return ctrl.Result{}, fmt.Errorf("update failed tenant status: %w", err)
@@ -706,5 +655,15 @@ func (r *Reconciler) updateStatus(ctx context.Context, name string, mutate func(
 		}
 		mutate(&tenant)
 		return r.Status().Update(ctx, &tenant)
+	})
+}
+
+func setCondition(tenant *agentzv1alpha1.Tenant, kind string, status metav1.ConditionStatus, reason, message string) {
+	tenant.Status.SetCondition(metav1.Condition{
+		Type:               kind,
+		Status:             status,
+		Reason:             reason,
+		Message:            message,
+		ObservedGeneration: tenant.Generation,
 	})
 }

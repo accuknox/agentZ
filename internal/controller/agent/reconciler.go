@@ -931,116 +931,46 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 			status.URL = fmt.Sprintf("http://%s.%s.svc.cluster.local:%d", svc.Name, svc.Namespace, 4096)
 		}
 		status.ObservedGeneration = agt.Generation
-		writeStatus := func() error {
-			if reflect.DeepEqual(agt.Status, *status) {
-				return nil
-			}
-			patch := client.MergeFrom(agt.DeepCopy())
-			agt.Status = *status
-			return r.Status().Patch(ctx, agt, patch)
-		}
-
-		if blocked != nil {
+		set := func(t agentzv1alpha1.ConditionType, s metav1.ConditionStatus, reason, message string) {
 			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.ConditionTypeReady.String(),
-				Status:             metav1.ConditionFalse,
-				Reason:             blocked.reason,
-				Message:            blocked.message,
+				Type:               t.String(),
+				Status:             s,
+				Reason:             reason,
+				Message:            message,
 				ObservedGeneration: agt.Generation,
 			})
-			progressing, degraded := metav1.ConditionTrue, metav1.ConditionFalse
+		}
+		ready, degraded := agentzv1alpha1.ConditionTypeReady, agentzv1alpha1.ConditionTypeDegraded
+		progressing := agentzv1alpha1.ConditionTypeProgressing
+		yes, no := metav1.ConditionTrue, metav1.ConditionFalse
+		switch {
+		case blocked != nil:
+			moving, failing := yes, no
 			if blocked.failed {
-				progressing, degraded = metav1.ConditionFalse, metav1.ConditionTrue
+				moving, failing = no, yes
 			}
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-				Status:             progressing,
-				Reason:             blocked.reason,
-				Message:            blocked.message,
-				ObservedGeneration: agt.Generation,
-			})
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-				Status:             degraded,
-				Reason:             blocked.reason,
-				Message:            blocked.message,
-				ObservedGeneration: agt.Generation,
-			})
-			return writeStatus()
+			set(ready, no, blocked.reason, blocked.message)
+			set(progressing, moving, blocked.reason, blocked.message)
+			set(degraded, failing, blocked.reason, blocked.message)
+		case dep.Name == "":
+			set(progressing, yes, agentzv1alpha1.ReasonDeploymentCreating, "Waiting for deployment to be created")
+			set(ready, no, agentzv1alpha1.ReasonDeploymentNotReady, "Deployment has not been created yet")
+			set(degraded, no, agentzv1alpha1.ReasonDeploymentCreating, "Agent is being created")
+		case dep.Status.ReadyReplicas > 0:
+			set(ready, yes, agentzv1alpha1.ReasonDeploymentReady, "Agent deployment is ready")
+			set(progressing, no, agentzv1alpha1.ReasonDeploymentReady, "Agent deployment is ready")
+			set(degraded, no, agentzv1alpha1.ReasonDeploymentReady, "Agent deployment is healthy")
+		default:
+			set(ready, no, agentzv1alpha1.ReasonDeploymentNotReady, "Waiting for agent pods to become ready")
+			set(progressing, yes, agentzv1alpha1.ReasonDeploymentUpdating, "Waiting for deployment rollout")
+			set(degraded, no, agentzv1alpha1.ReasonDeploymentUpdating, "Agent deployment is progressing")
 		}
-
-		if dep.Name == "" {
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-				Status:             metav1.ConditionTrue,
-				Reason:             agentzv1alpha1.ReasonDeploymentCreating,
-				Message:            "Waiting for deployment to be created",
-				ObservedGeneration: agt.Generation,
-			})
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.ConditionTypeReady.String(),
-				Status:             metav1.ConditionFalse,
-				Reason:             agentzv1alpha1.ReasonDeploymentNotReady,
-				Message:            "Deployment has not been created yet",
-				ObservedGeneration: agt.Generation,
-			})
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-				Status:             metav1.ConditionFalse,
-				Reason:             agentzv1alpha1.ReasonDeploymentCreating,
-				Message:            "Agent is being created",
-				ObservedGeneration: agt.Generation,
-			})
-			return writeStatus()
+		if reflect.DeepEqual(agt.Status, *status) {
+			return nil
 		}
-
-		if dep.Status.ReadyReplicas > 0 {
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.ConditionTypeReady.String(),
-				Status:             metav1.ConditionTrue,
-				Reason:             agentzv1alpha1.ReasonDeploymentReady,
-				Message:            "Agent deployment is ready",
-				ObservedGeneration: agt.Generation,
-			})
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-				Status:             metav1.ConditionFalse,
-				Reason:             agentzv1alpha1.ReasonDeploymentReady,
-				Message:            "Agent deployment is ready",
-				ObservedGeneration: agt.Generation,
-			})
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-				Status:             metav1.ConditionFalse,
-				Reason:             agentzv1alpha1.ReasonDeploymentReady,
-				Message:            "Agent deployment is healthy",
-				ObservedGeneration: agt.Generation,
-			})
-			return writeStatus()
-		}
-
-		status.SetCondition(metav1.Condition{
-			Type:               agentzv1alpha1.ConditionTypeReady.String(),
-			Status:             metav1.ConditionFalse,
-			Reason:             agentzv1alpha1.ReasonDeploymentNotReady,
-			Message:            "Waiting for agent pods to become ready",
-			ObservedGeneration: agt.Generation,
-		})
-		status.SetCondition(metav1.Condition{
-			Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-			Status:             metav1.ConditionTrue,
-			Reason:             agentzv1alpha1.ReasonDeploymentUpdating,
-			Message:            "Waiting for deployment rollout",
-			ObservedGeneration: agt.Generation,
-		})
-		status.SetCondition(metav1.Condition{
-			Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-			Status:             metav1.ConditionFalse,
-			Reason:             agentzv1alpha1.ReasonDeploymentUpdating,
-			Message:            "Agent deployment is progressing",
-			ObservedGeneration: agt.Generation,
-		})
-		return writeStatus()
+		patch := client.MergeFrom(agt.DeepCopy())
+		agt.Status = *status
+		return r.Status().Patch(ctx, agt, patch)
 	})
 }
 
@@ -1054,27 +984,18 @@ func (r *Reconciler) setDegradedStatus(ctx context.Context, key types.Namespaced
 
 		status := agt.Status.DeepCopy()
 		status.ObservedGeneration = gen
-		status.SetCondition(metav1.Condition{
-			Type:               agentzv1alpha1.ConditionTypeReady.String(),
-			Status:             metav1.ConditionFalse,
-			Reason:             agentzv1alpha1.ReasonReconcileFailed,
-			Message:            "Agent reconcile failed",
-			ObservedGeneration: gen,
-		})
-		status.SetCondition(metav1.Condition{
-			Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-			Status:             metav1.ConditionFalse,
-			Reason:             agentzv1alpha1.ReasonReconcileFailed,
-			Message:            "Agent reconcile failed",
-			ObservedGeneration: gen,
-		})
-		status.SetCondition(metav1.Condition{
-			Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-			Status:             metav1.ConditionTrue,
-			Reason:             agentzv1alpha1.ReasonReconcileFailed,
-			Message:            recErr.Error(),
-			ObservedGeneration: gen,
-		})
+		set := func(t agentzv1alpha1.ConditionType, s metav1.ConditionStatus, message string) {
+			status.SetCondition(metav1.Condition{
+				Type:               t.String(),
+				Status:             s,
+				Reason:             agentzv1alpha1.ReasonReconcileFailed,
+				Message:            message,
+				ObservedGeneration: gen,
+			})
+		}
+		set(agentzv1alpha1.ConditionTypeReady, metav1.ConditionFalse, "Agent reconcile failed")
+		set(agentzv1alpha1.ConditionTypeProgressing, metav1.ConditionFalse, "Agent reconcile failed")
+		set(agentzv1alpha1.ConditionTypeDegraded, metav1.ConditionTrue, recErr.Error())
 		if reflect.DeepEqual(agt.Status, *status) {
 			return nil
 		}

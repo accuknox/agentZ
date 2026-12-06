@@ -790,10 +790,8 @@ export function useOpencodeChat(
   // The preview bridges until the Agent confirms the conversation itself.
   const previewing = previewAllowed && session.data === undefined && !session.error
   const previewRecords =
-    (authorized && !openingSession?.isInvalidated) || previewing
-      ? history.data
-        ? undefined
-        : preview.data
+    !history.data && ((authorized && !openingSession?.isInvalidated) || previewing)
+      ? preview.data
       : undefined
   const baseStore = useMemo(() => {
     if (!sessionID || !(previewing || (authorized && sessionReady && historyReady))) {

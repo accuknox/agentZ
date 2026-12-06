@@ -163,7 +163,6 @@ import {
   type ChatSessionGroup,
   type ChatSessionGroupBy,
   type ChatSessionPreference,
-  type Agent,
   type AgentStatus,
   type Workspace,
   type ListChatSessionsResponse,
@@ -2551,7 +2550,7 @@ function SessionCardView({
 
               // Hover warms a ready Agent's chat; a sleeping one stays asleep and unasked.
               const agent = queryClient
-                .getQueryData<Agent[]>(watchAgentsQueryOptions(workspaceId).queryKey)
+                .getQueryData(watchAgentsQueryOptions(workspaceId).queryKey)
                 ?.find((agent) => agent.name === session.agent_name)
               if (agent?.status !== "READY") return
               void queryClient

@@ -1084,7 +1084,6 @@ export default function Chat({
   const selectedModel = (() => {
     const explicitModel = model ? models.find((item) => item.id === model) : undefined
     if (explicitModel) return explicitModel
-    // Until the conversation loads, its model is unknown.
     if (sessionId && !session) return undefined
 
     if (sessionModel) {
@@ -1771,7 +1770,6 @@ export default function Chat({
       profiles.set(user.id, { id: user.id, name: user.name, image: user.image ?? null })
     return profiles
   }, [actorProfilesQuery.data, authSession?.user])
-  // Rows re-render when profiles load or the Agent's readiness changes.
   const timelineExtra = useMemo(() => [actorProfiles, live] as const, [actorProfiles, live])
   useQuery({
     ...chatSessionWatchOptions(workspaceId, threadUserId),

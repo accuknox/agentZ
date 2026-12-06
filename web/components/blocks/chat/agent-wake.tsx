@@ -7,17 +7,53 @@ import { AgentAppearanceContext, AgentPresence } from "@/components/interior/age
 import { defaultAgentAppearance, mascots } from "@/data/mascots"
 import { StateIllustration } from "@/components/state-illustration"
 import { Button } from "@/components/ui/button"
-import {
-  formatElapsed,
-  useElapsed,
-  wakePhase,
-  type AgentReadiness,
-} from "@/components/agent-readiness"
+import type { AgentReadiness } from "@/components/agent-readiness"
 import { cn } from "@/lib/utils"
 import styles from "./agent-wake.module.css"
 
 const enter = [0.16, 1, 0.3, 1] as const
 const exit = [0.3, 0, 1, 1] as const
+
+/** wakePhase is the public line for a wake; it never names infrastructure. */
+function wakePhase(readiness: AgentReadiness) {
+  if (readiness.kind === "asleep") return "Waking it up…"
+  if (readiness.kind === "waking" && readiness.stage !== "STARTING")
+    return "This usually takes less than a minute."
+  if (readiness.kind === "waking" || readiness.kind === "starting") return "Almost there…"
+  return undefined
+}
+
+/**
+ * useElapsed counts seconds since a wake began. It ticks only while the page
+ * is visible, every second at first and every five seconds after 90.
+ */
+function useElapsed(since: number | undefined, active: boolean) {
+  const [now, setNow] = useState(() => Date.now())
+  const [start] = useState(() => Date.now())
+  const origin = since ?? start
+  const seconds = Math.max(0, Math.floor((now - origin) / 1000))
+  const slow = seconds >= 90
+  useEffect(() => {
+    let timer: ReturnType<typeof setInterval> | undefined
+    const sync = () => {
+      clearInterval(timer)
+      if (!active || document.hidden) return
+      setNow(Date.now())
+      timer = setInterval(() => setNow(Date.now()), slow ? 5000 : 1000)
+    }
+    sync()
+    document.addEventListener("visibilitychange", sync)
+    return () => {
+      clearInterval(timer)
+      document.removeEventListener("visibilitychange", sync)
+    }
+  }, [active, slow])
+  return seconds
+}
+
+function formatElapsed(seconds: number) {
+  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
+}
 
 type Presence = "asleep" | "waking" | "starting" | "unwell" | "idle"
 
@@ -30,7 +66,7 @@ function presenceOf(readiness: AgentReadiness): Presence {
 }
 
 // A phase holds long enough to read, so a quick wake never flickers through it.
-function useDwell(value: string | undefined, ms = 800) {
+function useDwell(value: string | undefined) {
   const [shown, setShown] = useState(value)
   const [shownAt, setShownAt] = useState(0)
   useEffect(() => {
@@ -40,10 +76,10 @@ function useDwell(value: string | undefined, ms = 800) {
         setShown(value)
         setShownAt(Date.now())
       },
-      Math.max(0, shownAt + ms - Date.now())
+      Math.max(0, shownAt + 800 - Date.now())
     )
     return () => clearTimeout(timer)
-  }, [ms, shown, shownAt, value])
+  }, [shown, shownAt, value])
   return shown
 }
 
@@ -124,6 +160,19 @@ function Sparkle() {
   )
 }
 
+function RetryButton({ retrying, onRetry }: { retrying: boolean; onRetry: () => void }) {
+  return (
+    <Button disabled={retrying} onClick={onRetry} size="sm" type="button" variant="outline">
+      <RefreshCw
+        data-icon="inline-start"
+        aria-hidden="true"
+        className={retrying ? "motion-safe:animate-spin" : undefined}
+      />
+      {retrying ? "Trying again…" : "Try again"}
+    </Button>
+  )
+}
+
 function wakeTitle(name: string, readiness: AgentReadiness) {
   switch (readiness.kind) {
     case "asleep":
@@ -166,8 +215,8 @@ export function AgentWake({
   const failed = readiness.kind === "failed"
   const seconds = useWakeClock(readiness, !opening)
   const slow = !failed && !opening && seconds >= 90
-  const presence = opening ? "idle" : presenceOf(readiness)
-  const title = opening ? `${name} is awake` : wakeTitle(name, readiness)
+  const presence = presenceOf(readiness)
+  const title = wakeTitle(name, readiness)
   let line = opening ? "Opening your chat…" : wakePhase(readiness)
   if (failed) line = "Something went wrong while waking it. Give it another try."
   if (slow) line = "Taking a little longer than usual."
@@ -202,14 +251,7 @@ export function AgentWake({
         <FadeLine text={shown} className="mt-1 max-w-full text-sm text-muted-foreground" />
         <div className="mt-3 flex min-h-9 items-center justify-center text-xs text-muted-foreground">
           {failed ? (
-            <Button disabled={retrying} onClick={onRetry} size="sm" type="button" variant="outline">
-              <RefreshCw
-                data-icon="inline-start"
-                aria-hidden="true"
-                className={retrying ? "motion-safe:animate-spin" : undefined}
-              />
-              {retrying ? "Trying again…" : "Try again"}
-            </Button>
+            <RetryButton retrying={retrying} onRetry={onRetry} />
           ) : !opening && seconds >= 8 ? (
             <span className="tabular-nums" aria-hidden="true">
               {formatElapsed(seconds)}
@@ -250,7 +292,6 @@ export function AgentStatusRow({
 }) {
   const reduced = useReducedMotion()
   const seconds = useWakeClock(readiness, true)
-  const failed = readiness.kind === "failed"
   const target = statusLine(name, readiness, seconds >= 90)
   const text = useDwell(target) ?? target
   return (
@@ -270,23 +311,14 @@ export function AgentStatusRow({
           {formatElapsed(seconds)}
         </span>
       ) : null}
-      {failed ? (
-        <Button disabled={retrying} onClick={onRetry} size="sm" type="button" variant="outline">
-          <RefreshCw
-            data-icon="inline-start"
-            aria-hidden="true"
-            className={retrying ? "motion-safe:animate-spin" : undefined}
-          />
-          {retrying ? "Trying again…" : "Try again"}
-        </Button>
-      ) : null}
+      {readiness.kind === "failed" ? <RetryButton retrying={retrying} onRetry={onRetry} /> : null}
     </motion.div>
   )
 }
 
 /**
- * WakeSendLabel replaces nothing: it sits beside Send while a first message
- * waits for the Agent, and pulses once when Enter is pressed too early.
+ * WakeSendLabel sits beside Send while a first message waits for the Agent,
+ * and pulses once when Enter is pressed too early.
  */
 export function WakeSendLabel({
   readiness,

@@ -23,7 +23,7 @@ import {
   useMutation,
   useQuery,
 } from "@tanstack/react-query"
-import { useCallback, useEffect, useRef, useState, type ReactElement } from "react"
+import { useCallback, useEffect, useRef, useState } from "react"
 
 export function watchAgentsQueryOptions(
   workspaceId: string,
@@ -161,7 +161,7 @@ export function useAgentReadiness(agentName: string, workspaceId: string, initia
  * useWakeWhenOpened wakes an Agent that was asleep when the view opened, once
  * the tab is visible. One that falls asleep under an open view stays asleep.
  */
-export function useWakeWhenOpened(readiness: AgentReadiness, wake: () => void, enabled = true) {
+export function useWakeWhenOpened(readiness: AgentReadiness, wake: () => void, enabled: boolean) {
   const [openedAsleep, setOpenedAsleep] = useState<boolean>()
   if (openedAsleep === undefined && enabled && readiness.kind !== "unknown")
     setOpenedAsleep(readiness.kind === "asleep")
@@ -179,48 +179,6 @@ export function useWakeWhenOpened(readiness: AgentReadiness, wake: () => void, e
     document.addEventListener("visibilitychange", wakeWhenVisible)
     return () => document.removeEventListener("visibilitychange", wakeWhenVisible)
   }, [due, wake])
-}
-
-/** wakePhase is the public line for a wake; it never names infrastructure. */
-export function wakePhase(readiness: AgentReadiness): string | undefined {
-  if (readiness.kind === "asleep") return "Waking it up…"
-  if (readiness.kind === "waking" && readiness.stage !== "STARTING")
-    return "This usually takes less than a minute."
-  if (readiness.kind === "waking" || readiness.kind === "starting") return "Almost there…"
-  return undefined
-}
-
-/**
- * useElapsed counts seconds since a wake began. It ticks only while the page
- * is visible, every second at first and every five seconds after 90.
- */
-export function useElapsed(since: number | undefined, active = true) {
-  const [now, setNow] = useState(() => Date.now())
-  const [start] = useState(() => Date.now())
-  const origin = since ?? start
-  const seconds = Math.max(0, Math.floor((now - origin) / 1000))
-  const slow = seconds >= 90
-  useEffect(() => {
-    let timer: ReturnType<typeof setInterval> | undefined
-    const sync = () => {
-      clearInterval(timer)
-      timer = undefined
-      if (!active || document.hidden) return
-      setNow(Date.now())
-      timer = setInterval(() => setNow(Date.now()), slow ? 5000 : 1000)
-    }
-    sync()
-    document.addEventListener("visibilitychange", sync)
-    return () => {
-      clearInterval(timer)
-      document.removeEventListener("visibilitychange", sync)
-    }
-  }, [active, slow])
-  return seconds
-}
-
-export function formatElapsed(seconds: number) {
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
 }
 
 // Observe existing watches; organization views must not open a stream per workspace.
@@ -288,7 +246,7 @@ export function AgentStatusGlyph({
 }: {
   readiness: AgentReadiness
   className?: string
-}): ReactElement | null {
+}) {
   const label = agentStatusLabel(readiness)
   if (!label) return null
   let glyph = <Moon aria-hidden="true" className="size-3" />

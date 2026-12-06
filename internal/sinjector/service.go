@@ -204,10 +204,7 @@ func Serve(ctx context.Context, cfg Config) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.InfoContext(ctx, "starting secret injection proxy",
-			slog.String("addr", cfg.Addr),
-			slog.String("agent_name", cfg.AgentName),
-		)
+		slog.InfoContext(ctx, "starting secret injection proxy", slog.String("addr", cfg.Addr), slog.String("agent_name", cfg.AgentName))
 		errCh <- srv.ListenAndServe()
 	}()
 

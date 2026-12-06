@@ -64,8 +64,7 @@ func newEnvironmentTest(t *testing.T, sandboxStatus agentzv1alpha1.SandboxStatus
 		ObjectMeta: metav1.ObjectMeta{Name: "python", Namespace: testNamespace},
 		Status:     sandboxStatus,
 	}
-	c := fake.NewClientBuilder().
-		WithScheme(scheme).
+	c := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(&agentzv1alpha1.Agent{}, &agentzv1alpha1.Sandbox{}, &batchv1.Job{}, &appsv1.Deployment{}).
 		WithObjects(
 			agt,
@@ -221,11 +220,7 @@ func mountedEnvironment(t *testing.T, deployment *appsv1.Deployment) string {
 // the Agent and its filesystem sidecar, on the platform base image.
 func TestAgentRunsOnReadyEnvironment(t *testing.T) {
 	t.Parallel()
-	built := environmentStatus(
-		agentzv1alpha1.SandboxReasonEnvironmentBuilt,
-		"The environment is built.",
-		testEnvironment,
-	)
+	built := environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.", testEnvironment)
 	r, c := newEnvironmentTest(t, built)
 
 	deployment := startAgent(t, r, c)
@@ -242,19 +237,11 @@ func TestAgentRunsOnReadyEnvironment(t *testing.T) {
 // build fails. Agent edits still apply on that environment.
 func TestAgentKeepsEnvironmentWhileBuildingOrFailed(t *testing.T) {
 	t.Parallel()
-	built := environmentStatus(
-		agentzv1alpha1.SandboxReasonEnvironmentBuilt,
-		"The environment is built.",
-		testEnvironment,
-	)
+	built := environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.", testEnvironment)
 	r, c := newEnvironmentTest(t, built)
 	running := startAgent(t, r, c)
 
-	building := environmentStatus(
-		agentzv1alpha1.SandboxReasonEnvironmentBuilding,
-		"The environment build is queued or running.",
-		"",
-	)
+	building := environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilding, "The environment build is queued or running.", "")
 	setSandboxStatus(t, c, building)
 	reconcileAgent(t, r)
 	if got := agentDeployment(t, c); !apiequality.Semantic.DeepEqual(got.Spec, running.Spec) {
@@ -323,19 +310,11 @@ func TestAgentWithoutEnvironmentReportsSandboxError(t *testing.T) {
 // new environment once it is ready, and only then.
 func TestAgentRollsOnceOntoNewEnvironment(t *testing.T) {
 	t.Parallel()
-	built := environmentStatus(
-		agentzv1alpha1.SandboxReasonEnvironmentBuilt,
-		"The environment is built.",
-		testEnvironment,
-	)
+	built := environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.", testEnvironment)
 	r, c := newEnvironmentTest(t, built)
 	running := startAgent(t, r, c)
 
-	rebuilt := environmentStatus(
-		agentzv1alpha1.SandboxReasonEnvironmentBuilt,
-		"The environment is built.",
-		otherEnvironment,
-	)
+	rebuilt := environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "The environment is built.", otherEnvironment)
 	setSandboxStatus(t, c, rebuilt)
 	reconcileAgent(t, r)
 	rolled := agentDeployment(t, c)

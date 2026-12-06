@@ -58,10 +58,7 @@ func (input *DelegatedRequest) ValidateProvider(kind agentzv1alpha1.InferencePro
 		return errors.New("this model has no supported inference endpoint")
 	}
 	if !slices.Contains(endpoints, input.endpoint) {
-		return fmt.Errorf(
-			"this model supports only %s, so choose one of those endpoints",
-			strings.Join(endpoints, ", "),
-		)
+		return fmt.Errorf("this model supports only %s, so choose one of those endpoints", strings.Join(endpoints, ", "))
 	}
 	nativeResponses := kind == agentzv1alpha1.InferenceProviderKindOpenAI ||
 		kind == agentzv1alpha1.InferenceProviderKindAzure || kind == agentzv1alpha1.InferenceProviderKindOpenAICodex

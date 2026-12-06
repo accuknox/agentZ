@@ -365,11 +365,7 @@ func (c *Client) WriteVersionsZIP(ctx context.Context, w io.Writer, selections [
 				h := &zip.FileHeader{Name: path.Join(selection.Name, rel), Method: zip.Deflate}
 				dst, err := zw.CreateHeader(h)
 				if err != nil {
-					return errors.Join(
-						fmt.Errorf("create immutable skill export entry: %w", err),
-						object.Body.Close(),
-						zw.Close(),
-					)
+					return errors.Join(fmt.Errorf("create immutable skill export entry: %w", err), object.Body.Close(), zw.Close())
 				}
 				_, copyErr := io.Copy(dst, object.Body)
 				closeErr := object.Body.Close()

@@ -505,12 +505,7 @@ func TestEvaluationTranscriptFollowsSubagents(t *testing.T) {
 				t.Fatalf("transcript sessions = %v", sessions)
 			}
 			if *execution.ToolCalls != 3 || *execution.DurationSeconds != 4 || *execution.Tokens != 25 {
-				t.Fatalf(
-					"metrics = %d calls, %vs, %v tokens",
-					*execution.ToolCalls,
-					*execution.DurationSeconds,
-					*execution.Tokens,
-				)
+				t.Fatalf("metrics = %d calls, %vs, %v tokens", *execution.ToolCalls, *execution.DurationSeconds, *execution.Tokens)
 			}
 		})
 	}

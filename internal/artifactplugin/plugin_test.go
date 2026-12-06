@@ -175,13 +175,7 @@ func TestSaveNeverFollowsALink(t *testing.T) {
 				OutputArtifact: out,
 			})
 			if err == nil || len(f.asked) != 0 {
-				t.Fatalf(
-					"%s (%s): err = %v after %d requests, want a refusal",
-					name,
-					out.GetPlugin().GetConfiguration(),
-					err,
-					len(f.asked),
-				)
+				t.Fatalf("%s (%s): err = %v after %d requests, want a refusal", name, out.GetPlugin().GetConfiguration(), err, len(f.asked))
 			}
 		}
 	}

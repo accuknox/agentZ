@@ -218,12 +218,7 @@ func requireGatewayAuth(s *Service) func(http.Handler) http.Handler {
 			if err != nil {
 				apiErr, ok := err.(*apiutil.APIError)
 				if !ok {
-					apiErr = apiutil.NewError(
-						http.StatusUnauthorized,
-						"unauthorized",
-						"missing or invalid bearer token",
-						err,
-					)
+					apiErr = apiutil.NewError(http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token", err)
 				}
 				apiutil.WriteError(w, r, apiErr)
 				return
@@ -285,10 +280,7 @@ func loadTenant(s *Service) func(http.Handler) http.Handler {
 			case apierrors.IsNotFound(err):
 				cleanupNamespace := auth.tenantNamespace
 				if cleanupNamespace == "" && auth.claims != nil {
-					cleanupNamespace = agentzv1alpha1.ScopeNamespace(
-						agentzv1alpha1.ResourceScopeOrganisation,
-						auth.claims.OrganizationID,
-					)
+					cleanupNamespace = agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, auth.claims.OrganizationID)
 				}
 				if cleanupNamespace != "" {
 					cleanupErr := s.syncTenantAgentRows(r.Context(), cleanupNamespace)
@@ -301,12 +293,7 @@ func loadTenant(s *Service) func(http.Handler) http.Handler {
 					next.ServeHTTP(w, r)
 					return
 				}
-				apiutil.WriteError(w, r, apiutil.NewError(
-					http.StatusNotFound,
-					"tenant_not_found",
-					"tenant is not initialized",
-					err,
-				))
+				apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "tenant_not_found", "tenant is not initialized", err))
 			default:
 				if apiErr, ok := errors.AsType[*apiutil.APIError](err); ok {
 					apiutil.WriteError(w, r, apiErr)
@@ -481,12 +468,7 @@ func (s *Service) resolveRequestAuth(r *http.Request) (requestAuth, error) {
 		return requestAuth{}, apiErr
 	}
 
-	return requestAuth{}, apiutil.NewError(
-		http.StatusUnauthorized,
-		"unauthorized",
-		"missing or invalid bearer token",
-		err,
-	)
+	return requestAuth{}, apiutil.NewError(http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token", err)
 }
 
 func (s *Service) parseGatewayClaims(token string) (gatewayClaims, error) {
@@ -547,12 +529,7 @@ func (s *Service) resolveTenantRequestAuth(ctx context.Context, token, namespace
 	tenant, workspaceID, err := s.tenantScopeForNamespace(ctx, namespace)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			return requestAuth{}, apiutil.NewError(
-				http.StatusNotFound,
-				"tenant_not_found",
-				"tenant is not initialized",
-				err,
-			)
+			return requestAuth{}, apiutil.NewError(http.StatusNotFound, "tenant_not_found", "tenant is not initialized", err)
 		}
 		return requestAuth{}, err
 	}
@@ -599,12 +576,7 @@ func (s *Service) resolveAgentRequestAuth(r *http.Request, token string) (reques
 
 	user, err := serviceAccountUser(review.Status.User.Username)
 	if err != nil {
-		return requestAuth{}, apiutil.NewError(
-			http.StatusUnauthorized,
-			"unauthorized",
-			"missing or invalid bearer token",
-			err,
-		)
+		return requestAuth{}, apiutil.NewError(http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token", err)
 	}
 	if user.name != agentName {
 		return requestAuth{}, apiutil.NewError(
@@ -619,12 +591,7 @@ func (s *Service) resolveAgentRequestAuth(r *http.Request, token string) (reques
 	agtKey := ctrlclient.ObjectKey{Name: agentName, Namespace: user.namespace}
 	err = s.k8sClient.Get(r.Context(), agtKey, agt)
 	if err != nil {
-		return requestAuth{}, apiutil.NewError(
-			http.StatusForbidden,
-			"forbidden",
-			"internal caller is not authorized for agent",
-			err,
-		)
+		return requestAuth{}, apiutil.NewError(http.StatusForbidden, "forbidden", "internal caller is not authorized for agent", err)
 	}
 
 	err = s.authorizeServiceAccount(
@@ -645,12 +612,7 @@ func (s *Service) resolveAgentRequestAuth(r *http.Request, token string) (reques
 
 	tenant, workspaceID, err := s.tenantScopeForNamespace(r.Context(), agt.Namespace)
 	if err != nil {
-		return requestAuth{}, apiutil.NewError(
-			http.StatusForbidden,
-			"forbidden",
-			"internal caller is not authorized for agent",
-			err,
-		)
+		return requestAuth{}, apiutil.NewError(http.StatusForbidden, "forbidden", "internal caller is not authorized for agent", err)
 	}
 
 	return requestAuth{
@@ -910,12 +872,7 @@ func (s *Service) authorizeStream(ctx context.Context) (context.Context, context
 		if err != nil {
 			unsubscribe()
 			if errors.Is(err, pgx.ErrNoRows) {
-				return nil, nil, apiutil.NewError(
-					http.StatusUnauthorized,
-					"unauthorized",
-					"Browser session has expired",
-					err,
-				)
+				return nil, nil, apiutil.NewError(http.StatusUnauthorized, "unauthorized", "Browser session has expired", err)
 			}
 			return nil, nil, apiutil.NewError(
 				http.StatusServiceUnavailable,
@@ -1080,10 +1037,7 @@ func (s *Service) tenantScopeForNamespace(ctx context.Context, namespace string)
 	if err != nil {
 		return nil, "", err
 	}
-	expectedWorkspace := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeWorkspace,
-		workspace.Spec.WorkspaceID,
-	)
+	expectedWorkspace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspace.Spec.WorkspaceID)
 	if workspace.Name != expectedWorkspace || workspace.Status.Namespace != workspace.Name {
 		return nil, "", apierrors.NewNotFound(agentzv1alpha1.Resource("workspace"), namespace)
 	}

@@ -222,11 +222,7 @@ func TestInadmissibleStepFails(t *testing.T) {
 	}
 	exceeds := "insufficient quota for cpu in flavor agentz-step, request > maximum capacity"
 	condition("big", kueue.WorkloadQuotaReservedReasonExceedsMaxQuota, exceeds)
-	condition(
-		"waiting",
-		kueue.WorkloadQuotaReservedReasonWaitingForQuota,
-		"insufficient unused quota for cpu in flavor agentz-step",
-	)
+	condition("waiting", kueue.WorkloadQuotaReservedReasonWaitingForQuota, "insufficient unused quota for cpu in flavor agentz-step")
 	h.reconcileBatch(key)
 	for _, pod := range h.pods() {
 		switch pod.Name {

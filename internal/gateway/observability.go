@@ -382,9 +382,7 @@ func (s *Service) GetMCPGraph(w http.ResponseWriter, r *http.Request, agentName 
 		return
 	}
 	if !exists {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusNotFound, "not_found", "agent not found", errAgentNotFound,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", errAgentNotFound))
 		return
 	}
 

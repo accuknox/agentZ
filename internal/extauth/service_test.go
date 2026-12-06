@@ -45,9 +45,7 @@ func TestCheckAnswersRetryablyWhileKubernetesIsUnresponsive(t *testing.T) {
 			},
 		},
 	}
-	kube := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(sandbox).
+	kube := fake.NewClientBuilder().WithScheme(scheme).WithObjects(sandbox).
 		WithInterceptorFuncs(interceptor.Funcs{
 			Get: func(ctx context.Context, c client.WithWatch, key client.ObjectKey, obj client.Object, opts ...client.GetOption) error {
 				if _, ok := obj.(*corev1.Namespace); ok {

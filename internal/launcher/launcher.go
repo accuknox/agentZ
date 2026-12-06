@@ -321,10 +321,7 @@ func loadInstallation(ctx context.Context, configPath, profileName, provider str
 	}
 	file, err := os.Open(configPath)
 	if err != nil {
-		return nil, fmt.Errorf(
-			"read %s: %w\nAdd serverURL and externalAgents from your agent setup instructions",
-			configPath, err,
-		)
+		return nil, fmt.Errorf("read %s: %w\nAdd serverURL and externalAgents from your agent setup instructions", configPath, err)
 	}
 	defer file.Close()
 	var config configuration
@@ -458,10 +455,7 @@ func (installed *installation) ensureRelay(ctx context.Context) error {
 	if err == nil {
 		response.Body.Close()
 		if response.Header.Get("X-AgentZ-Relay-Lifetime") != "app" {
-			return fmt.Errorf(
-				"stop the old persistent relay with agentz relay stop --profile %q, then launch again",
-				installed.name,
-			)
+			return fmt.Errorf("stop the old persistent relay with agentz relay stop --profile %q, then launch again", installed.name)
 		}
 		return nil
 	}

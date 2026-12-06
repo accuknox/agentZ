@@ -64,14 +64,7 @@ func (s *Service) evaluateInference(ctx context.Context, checkAttrs *authv3.Attr
 		), attrs
 	}
 	attrs.sourceIP = sourceIP
-	err = s.authorizeInferenceTarget(
-		ctx,
-		attrs.namespace,
-		attrs.sandboxNamespace,
-		attrs.sandbox,
-		attrs.provider,
-		attrs.pool,
-	)
+	err = s.authorizeInferenceTarget(ctx, attrs.namespace, attrs.sandboxNamespace, attrs.sandbox, attrs.provider, attrs.pool)
 	if err != nil {
 		code := codes.PermissionDenied
 		httpCode := typev3.StatusCode_Forbidden

@@ -102,11 +102,7 @@ var MigrateCmd = &cli.Command{
 			if err != nil {
 				return fmt.Errorf("apply %s migrations: %w", name, err)
 			}
-			slog.InfoContext(ctx, "Migrations complete",
-				"owner", name,
-				"applied", len(results),
-				"duration", time.Since(start),
-			)
+			slog.InfoContext(ctx, "Migrations complete", "owner", name, "applied", len(results), "duration", time.Since(start))
 		}
 		return nil
 	},

@@ -119,16 +119,13 @@ func guardrailEventsFromSpan(sp *tracepb.Span) ([]guardrailEvent, error) {
 			AgentName:      attrs[attrAgentZAgentName].GetStringValue(),
 			ClientID:       attrs["agentz.client_id"].GetStringValue(),
 			SessionID:      attrs[attrSessionID].GetStringValue(),
-			Model: cmp.Or(
-				attrs[attrGenAIResponseModel].GetStringValue(),
-				attrs[attrGenAIRequestModel].GetStringValue(),
-			),
-			TraceID:    slices.Clone(sp.GetTraceId()),
-			SpanID:     slices.Clone(sp.GetSpanId()),
-			Revision:   attrs["agentz.guardrail_revision"].GetStringValue(),
-			Phase:      string(evaluation.Phase),
-			Action:     string(evaluation.Action),
-			Evaluation: encoded,
+			Model:          cmp.Or(attrs[attrGenAIResponseModel].GetStringValue(), attrs[attrGenAIRequestModel].GetStringValue()),
+			TraceID:        slices.Clone(sp.GetTraceId()),
+			SpanID:         slices.Clone(sp.GetSpanId()),
+			Revision:       attrs["agentz.guardrail_revision"].GetStringValue(),
+			Phase:          string(evaluation.Phase),
+			Action:         string(evaluation.Action),
+			Evaluation:     encoded,
 		}
 		events = append(events, guardrailEvent{row: row, namespace: namespace, request: request})
 	}

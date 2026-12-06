@@ -84,15 +84,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		err := fmt.Errorf("provider configuration is invalid: %s", issues[0].Message)
 		statusErr := r.updateStatus(ctx, provider, inference.Runtime{}, err)
 		if r.Recorder != nil {
-			r.Recorder.Eventf(
-				provider,
-				nil,
-				corev1.EventTypeWarning,
-				"InvalidConfiguration",
-				"Reconcile",
-				"%s",
-				err.Error(),
-			)
+			r.Recorder.Eventf(provider, nil, corev1.EventTypeWarning, "InvalidConfiguration", "Reconcile", "%s", err.Error())
 		}
 		return ctrl.Result{}, statusErr
 	}
@@ -281,12 +273,7 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, provider *agentzv1alph
 		err := fmt.Errorf("complete manager openbao configuration is required for provider cleanup")
 		return ctrl.Result{}, errors.Join(err, r.blockDeletion(ctx, provider, "FinalizerOpenBaoFailed", err))
 	}
-	path := inference.CredentialPath(
-		provider.Namespace,
-		provider.Name,
-		provider.Spec.Kind,
-		provider.Spec.CredentialRevision,
-	)
+	path := inference.CredentialPath(provider.Namespace, provider.Name, provider.Spec.Kind, provider.Spec.CredentialRevision)
 	err = r.Bao.KVv2(mount).DeleteMetadata(ctx, path)
 	if err != nil && !errors.Is(err, baoapi.ErrSecretNotFound) {
 		err = fmt.Errorf("delete inference credential metadata: %w", err)
@@ -476,13 +463,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, provider *agentzv1alpha1.
 		if !ready {
 			message = "Provider setup is still in progress"
 		}
-		setReadyCondition(
-			&status.Conditions,
-			string(agentzv1alpha1.InferenceProviderConditionReady),
-			ready,
-			message,
-			current.Generation,
-		)
+		setReadyCondition(&status.Conditions, string(agentzv1alpha1.InferenceProviderConditionReady), ready, message, current.Generation)
 		status.State = agentzv1alpha1.InferenceProviderStateAccepted
 		if ready {
 			status.State = agentzv1alpha1.InferenceProviderStateReady

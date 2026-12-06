@@ -138,12 +138,7 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 			WorkflowName:    workflowName,
 		})
 		if getErr != nil {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"conflict",
-				"Evaluation ID is already in use",
-				nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "Evaluation ID is already in use", nil))
 			return
 		}
 		var original gatewayapi.WorkflowEvaluationRequest
@@ -157,12 +152,7 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 			return
 		}
 		if !bytes.Equal(canonical, request) {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"conflict",
-				"Evaluation ID belongs to different settings",
-				nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "Evaluation ID belongs to different settings", nil))
 			return
 		}
 		if err = json.Unmarshal(previous.Result, &result); err != nil {
@@ -372,12 +362,7 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if input.Judge == nil || row.State != "completed" {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"conflict",
-			"Choose a judge after execution finishes",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "Choose a judge after execution finishes", nil))
 		return
 	}
 	fields, err := s.validateEvaluationModels(r.Context(), access.namespace, agentName, nil, *input.Judge)
@@ -386,13 +371,7 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"Judge is unavailable",
-			nil,
-			fields...,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Judge is unavailable", nil, fields...))
 		return
 	}
 	ready := false
@@ -439,12 +418,7 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	if affected == 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"conflict",
-			"Evaluation changed. Refresh and try again.",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "Evaluation changed. Refresh and try again.", nil))
 		return
 	}
 	for i := range result.Executions {

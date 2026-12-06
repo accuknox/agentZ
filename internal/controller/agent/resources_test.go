@@ -81,10 +81,7 @@ func TestOpenCodeServerCredential(t *testing.T) {
 	}
 	opencode := deployment.Spec.Template.Spec.Containers[0]
 	if !slices.Contains(opencode.Args, "--service") {
-		t.Fatalf(
-			"args = %v, want OpenCode to run as a service, which recovers interrupted work on start",
-			opencode.Args,
-		)
+		t.Fatalf("args = %v, want OpenCode to run as a service, which recovers interrupted work on start", opencode.Args)
 	}
 	served := slices.ContainsFunc(deployment.Spec.Template.Spec.Volumes, func(v corev1.Volume) bool {
 		items := []corev1.KeyToPath{{Key: opencodeServiceKey, Path: "opencode/" + opencodeServiceKey}}
@@ -116,10 +113,7 @@ func TestOpenCodeServerCredential(t *testing.T) {
 	}
 	secretRef := ref.ValueFrom.SecretKeyRef
 	if secretRef.Name != key.Name || secretRef.Key != agentzv1alpha1.OpenCodePasswordKey {
-		t.Fatalf(
-			"OPENCODE_PASSWORD references %+v, want %s/%s",
-			secretRef, key.Name, agentzv1alpha1.OpenCodePasswordKey,
-		)
+		t.Fatalf("OPENCODE_PASSWORD references %+v, want %s/%s", secretRef, key.Name, agentzv1alpha1.OpenCodePasswordKey)
 	}
 	if _, ok := env["OPENCODE_ENABLE_TELEMETRY"]; ok {
 		t.Fatal("OPENCODE_ENABLE_TELEMETRY is set, but any value enables the otel plugin")

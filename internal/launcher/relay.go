@@ -502,11 +502,7 @@ func (installed *installation) serveCatalog(w http.ResponseWriter, r *http.Reque
 		return
 	}
 	if len(settings.AvailableModels) == 0 {
-		http.Error(
-			w,
-			"No approved model supports Messages. Reconnect and select a supported model.",
-			http.StatusForbidden,
-		)
+		http.Error(w, "No approved model supports Messages. Reconnect and select a supported model.", http.StatusForbidden)
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -565,11 +561,7 @@ func (installed *installation) forwardOAuth(w http.ResponseWriter, r *http.Reque
 			return
 		}
 		if err != nil {
-			http.Error(
-				w,
-				"AgentZ could not renew your authorization. Try again shortly.",
-				http.StatusServiceUnavailable,
-			)
+			http.Error(w, "AgentZ could not renew your authorization. Try again shortly.", http.StatusServiceUnavailable)
 			return
 		}
 		installed.writeClaudeSession(w, refresh)

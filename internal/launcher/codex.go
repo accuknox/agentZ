@@ -151,11 +151,7 @@ func (installed *installation) codex(ctx context.Context, command *cli.Command, 
 			data, err = os.ReadFile(cache)
 		}
 		if err != nil {
-			return fmt.Errorf(
-				"read approved models: %w\nRun 'agentz login %s' with the same --profile",
-				err,
-				installed.Provider,
-			)
+			return fmt.Errorf("read approved models: %w\nRun 'agentz login %s' with the same --profile", err, installed.Provider)
 		}
 		var approved gatewayapi.DelegationCatalog
 		if err := json.Unmarshal(data, &approved); err != nil {

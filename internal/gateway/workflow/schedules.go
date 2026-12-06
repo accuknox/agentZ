@@ -230,7 +230,7 @@ func ListSchedules(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName
 	}
 
 	slices.SortFunc(items, func(a, b gatewayapi.WorkflowSchedule) int {
-		order := 0
+		var order int
 		switch sortBy {
 		case gatewayapi.WorkflowScheduleSortByQueryWorkflowScheduleSortWorkflowName:
 			order = cmp.Compare(a.WorkflowName, b.WorkflowName)
@@ -261,19 +261,19 @@ func ListSchedules(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName
 
 // NextRuns returns when each workflow's soonest active schedule fires next, for the agents in destinations.
 // destinations maps each agent to its chat sessions, as in LatestRuns.
-func NextRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, destinations map[string]map[string]int64) (map[WorkflowKey]*time.Time, error) {
+func NextRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, destinations map[string]map[string]int64) (map[Key]*time.Time, error) {
 	list := &agentzv1alpha1.WorkflowScheduleList{}
 	if err := k8sClient.List(ctx, list, ctrlclient.InNamespace(ns)); err != nil {
 		return nil, err
 	}
-	next := make(map[WorkflowKey]*time.Time)
+	next := make(map[Key]*time.Time)
 	for i := range list.Items {
 		schedule := &list.Items[i]
 		sessions, ok := destinations[schedule.Spec.AgentName]
 		if !ok || !delivered(schedule.Spec.Delivery, sessions) {
 			continue
 		}
-		key := WorkflowKey{
+		key := Key{
 			AgentName:    schedule.Spec.AgentName,
 			WorkflowName: schedule.Spec.WorkflowName,
 		}

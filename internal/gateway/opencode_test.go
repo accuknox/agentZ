@@ -363,12 +363,7 @@ func TestRejectedInputReleasesMessageID(t *testing.T) {
 func TestWorkflowResultIsSynthetic(t *testing.T) {
 	service := &Service{queries: &chatQueries{}}
 	agent := &v2Agent{messages: map[string]string{}}
-	row, err := service.admitChatInput(
-		t.Context(),
-		agent,
-		chatInputRow(t, gatewaydb.ChatInputOriginWorkflowResult),
-		true,
-	)
+	row, err := service.admitChatInput(t.Context(), agent, chatInputRow(t, gatewaydb.ChatInputOriginWorkflowResult), true)
 	if err != nil {
 		t.Fatal(err)
 	}

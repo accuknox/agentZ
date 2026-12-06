@@ -85,15 +85,7 @@ func (s *Service) createMCPEventTrail(ctx context.Context, access resourceAccess
 	case authorization.OperationDeleteMCPConnection:
 		action = "delete"
 	}
-	return s.createResourceEventTrail(
-		ctx,
-		access,
-		gatewaydb.EventTrailTargetMcpConnection,
-		name,
-		"mcp_connection",
-		action,
-		result,
-	)
+	return s.createResourceEventTrail(ctx, access, gatewaydb.EventTrailTargetMcpConnection, name, "mcp_connection", action, result)
 }
 
 func writeMCPAPIError(w http.ResponseWriter, r *http.Request, err *apiutil.APIError) {
@@ -187,10 +179,7 @@ func (s *Service) listInheritedMCPConnectionSummaries(ctx context.Context, acces
 	}
 	organizationAccess := access
 	organizationAccess.workspaceID = ""
-	organizationAccess.namespace = agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		access.claims.OrganizationID,
-	)
+	organizationAccess.namespace = agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, access.claims.OrganizationID)
 	items, err := s.listMCPConnectionSummaries(ctx, organizationAccess, nil)
 	if err != nil {
 		return nil, err
@@ -531,11 +520,7 @@ func (s *Service) CreateMCPConnection(w http.ResponseWriter, r *http.Request, pa
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-	apiutil.WriteJSON(
-		w,
-		http.StatusCreated,
-		s.mcpConnectionDetail(access, resourceScope(access.workspaceID), *conn, actors),
-	)
+	apiutil.WriteJSON(w, http.StatusCreated, s.mcpConnectionDetail(access, resourceScope(access.workspaceID), *conn, actors))
 }
 
 // ReauthenticateMCPConnection replaces credentials while preserving connection references.
@@ -544,12 +529,7 @@ func (s *Service) ReauthenticateMCPConnection(w http.ResponseWriter, r *http.Req
 	if params.XAgentZWorkspaceID != nil {
 		workspaceID = *params.XAgentZWorkspaceID
 	}
-	access, apiErr := s.resolveMCPAccess(
-		r.Context(),
-		workspaceID,
-		name,
-		authorization.OperationReauthenticateMCPConnection,
-	)
+	access, apiErr := s.resolveMCPAccess(r.Context(), workspaceID, name, authorization.OperationReauthenticateMCPConnection)
 	result := gatewaydb.EventTrailResultFailed
 	if apiErr != nil {
 		result = access.failureResult()
@@ -586,21 +566,11 @@ func (s *Service) ReauthenticateMCPConnection(w http.ResponseWriter, r *http.Req
 		return
 	}
 	if req.ResourceVersion != fmt.Sprintf("%s:%d", conn.UID, conn.Generation) {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"conflict",
-			"connection changed. Reload before retrying",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "connection changed. Reload before retrying", nil))
 		return
 	}
 	if conn.Spec.Auth == nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"connection has no authentication",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "connection has no authentication", nil))
 		return
 	}
 	oauth := req.Credentials.Oauth
@@ -630,11 +600,7 @@ func (s *Service) ReauthenticateMCPConnection(w http.ResponseWriter, r *http.Req
 			return err
 		}
 		if latest.UID != previous.UID || latest.Generation != previous.Generation {
-			return apierrors.NewConflict(
-				agentzv1alpha1.Resource("mcpconnections"),
-				name,
-				errors.New("connection changed"),
-			)
+			return apierrors.NewConflict(agentzv1alpha1.Resource("mcpconnections"), name, errors.New("connection changed"))
 		}
 		latest.Spec = conn.Spec
 		return s.k8sClient.Update(r.Context(), latest)
@@ -726,12 +692,7 @@ func (s *Service) DeleteMCPConnection(w http.ResponseWriter, r *http.Request, na
 		}
 		return
 	}
-	conflict, err := s.selectedOrganizationResourceConflict(
-		r.Context(),
-		access,
-		agentzv1alpha1.OrganizationResourceKindMCPConnection,
-		name,
-	)
+	conflict, err := s.selectedOrganizationResourceConflict(r.Context(), access, agentzv1alpha1.OrganizationResourceKindMCPConnection, name)
 	if err != nil || conflict != nil {
 		eventTrailErr := s.createMCPEventTrail(r.Context(), access, name, gatewaydb.EventTrailResultFailed)
 		if err != nil || eventTrailErr != nil {
@@ -1069,12 +1030,7 @@ func (s *Service) waitForMCPConnectionDeletion(ctx context.Context, name string)
 }
 
 func writeMCPInternalError(w http.ResponseWriter, r *http.Request, err error) {
-	apiutil.WriteError(w, r, apiutil.NewError(
-		http.StatusInternalServerError,
-		"internal_error",
-		mcpInternalErrorMessage,
-		err,
-	))
+	apiutil.WriteError(w, r, apiutil.NewError(http.StatusInternalServerError, "internal_error", mcpInternalErrorMessage, err))
 }
 
 func mcpConnectionSpecFromRequest(endpoint gatewayapi.MCPConnectionEndpoint, auth *gatewayapi.MCPConnectionAuth) (agentzv1alpha1.MCPConnectionSpec, []gatewayapi.FieldError) {

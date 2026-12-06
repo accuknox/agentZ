@@ -608,32 +608,32 @@ func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfN
 	return items, nextOffset, nil
 }
 
-// WorkflowKey names a workflow across agents.
-type WorkflowKey struct {
+// Key names a workflow across agents.
+type Key struct {
 	AgentName    string
 	WorkflowName string
 }
 
 // LatestRuns returns the newest run of each workflow, for the agents in destinations.
 // destinations maps each agent to its chat sessions, as in ListRuns.
-func LatestRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, destinations map[string]map[string]int64, stages Stages) (map[WorkflowKey]gatewayapi.WorkflowRunSummary, error) {
+func LatestRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, destinations map[string]map[string]int64, stages Stages) (map[Key]gatewayapi.WorkflowRunSummary, error) {
 	list := &agentzv1alpha1.WorkflowRunList{}
 	if err := k8sClient.List(ctx, list, ctrlclient.InNamespace(ns)); err != nil {
 		return nil, err
 	}
-	latest := make(map[WorkflowKey]*agentzv1alpha1.WorkflowRun)
+	latest := make(map[Key]*agentzv1alpha1.WorkflowRun)
 	for i := range list.Items {
 		run := &list.Items[i]
 		sessions, ok := destinations[run.Spec.AgentName]
 		if !ok || !delivered(run.Spec.Delivery, sessions) {
 			continue
 		}
-		key := WorkflowKey{AgentName: run.Spec.AgentName, WorkflowName: run.Spec.WorkflowName}
+		key := Key{AgentName: run.Spec.AgentName, WorkflowName: run.Spec.WorkflowName}
 		if newest := latest[key]; newest == nil || newestFirst(run, newest) < 0 {
 			latest[key] = run
 		}
 	}
-	runs := make(map[WorkflowKey]gatewayapi.WorkflowRunSummary, len(latest))
+	runs := make(map[Key]gatewayapi.WorkflowRunSummary, len(latest))
 	for key, run := range latest {
 		runs[key] = runSummaryFromCRD(run, stages)
 	}
@@ -914,7 +914,7 @@ func workflowRunTriggerType(run *agentzv1alpha1.WorkflowRun) gatewayapi.Workflow
 // executes: its frozen copy, else the saved one plus the stages it reported
 // that an edit has since dropped.
 func stageCounts(run *agentzv1alpha1.WorkflowRun, saved Stages) gatewayapi.WorkflowRunStageCounts {
-	stages := saved[WorkflowKey{AgentName: run.Spec.AgentName, WorkflowName: run.Spec.WorkflowName}]
+	stages := saved[Key{AgentName: run.Spec.AgentName, WorkflowName: run.Spec.WorkflowName}]
 	if run.Spec.Definition != nil {
 		var frozen gatewayapi.Workflow
 		_ = json.Unmarshal(run.Spec.Definition.Raw, &frozen)
@@ -956,9 +956,9 @@ func getSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, 
 
 func workflowRunName(prefix string) (string, error) {
 	buf := make([]byte, workflowRunNameSuffixLen)
-	max := big.NewInt(int64(len(workflowRunNameAlphabet)))
+	size := big.NewInt(int64(len(workflowRunNameAlphabet)))
 	for i := range buf {
-		n, err := rand.Int(rand.Reader, max)
+		n, err := rand.Int(rand.Reader, size)
 		if err != nil {
 			return "", fmt.Errorf("generate workflow run suffix: %w", err)
 		}

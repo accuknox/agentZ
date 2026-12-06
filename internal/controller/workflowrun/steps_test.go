@@ -150,19 +150,13 @@ func TestStepNotifiedOnce(t *testing.T) {
 	run = h.mustReconcile()
 	notified := deliveries(run)[wf.Name+".b"] == agentzv1alpha1.StepDeliveryNotified
 	if h.agent.synthetics != 3 || len(h.agent.notifications) != 2 || !notified {
-		t.Fatalf(
-			"sent %d, admitted %d, ledger %v",
-			h.agent.synthetics, len(h.agent.notifications), run.Status.Deliveries,
-		)
+		t.Fatalf("sent %d, admitted %d, ledger %v", h.agent.synthetics, len(h.agent.notifications), run.Status.Deliveries)
 	}
 
 	// With everything delivered, only the run's outcome is missing.
 	run = h.mustReconcile()
 	if h.agent.synthetics != 4 || len(h.resumes()) != 1 || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
-		t.Fatalf(
-			"sent %d, resumed %d, phase %q once everything was delivered",
-			h.agent.synthetics, len(h.resumes()), run.Status.Phase,
-		)
+		t.Fatalf("sent %d, resumed %d, phase %q once everything was delivered", h.agent.synthetics, len(h.resumes()), run.Status.Phase)
 	}
 }
 
@@ -369,10 +363,7 @@ func TestNotificationSummarizesResults(t *testing.T) {
 	shown := strings.Count(text, "... (truncated, use get_steps)")
 	hidden := strings.Count(text, "result: not shown, use get_steps")
 	if strings.Count(text, "outputs: report (file)") != 20 || shown == 0 || hidden == 0 || shown+hidden != 20 {
-		t.Fatalf(
-			"outputs %d, shown %d, hidden %d in %q",
-			strings.Count(text, "outputs: report (file)"), shown, hidden, text,
-		)
+		t.Fatalf("outputs %d, shown %d, hidden %d in %q", strings.Count(text, "outputs: report (file)"), shown, hidden, text)
 	}
 	if !utf8.ValidString(text) || len(text) > 2*resultBudget {
 		t.Fatalf("notification of %d bytes is not bounded valid UTF-8", len(text))

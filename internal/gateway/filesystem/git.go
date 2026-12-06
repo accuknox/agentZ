@@ -491,14 +491,7 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 				return err
 			}
 			if info != nil {
-				fmt.Fprintf(
-					digest,
-					"%s\x00%d:%d:%d\x00",
-					file.Path,
-					info.Size(),
-					info.ModTime().UnixNano(),
-					info.Mode(),
-				)
+				fmt.Fprintf(digest, "%s\x00%d:%d:%d\x00", file.Path, info.Size(), info.ModTime().UnixNano(), info.Mode())
 			}
 			result.Files = append(result.Files, file)
 		}

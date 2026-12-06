@@ -157,23 +157,14 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 	}
 	for i, step := range batch.Steps {
 		if !slices.Contains(nodes, step.Node) {
-			fail(
-				fmt.Sprintf("steps.%d.node_name", i),
-				"workflow has no node %q. Its nodes are %s",
-				step.Node,
-				strings.Join(nodes, ", "),
-			)
+			fail(fmt.Sprintf("steps.%d.node_name", i), "workflow has no node %q. Its nodes are %s", step.Node, strings.Join(nodes, ", "))
 		}
 		tmpl := kinds.GetTemplateByName(string(step.Kind))
 		inputs := make([]string, len(step.Inputs))
 		for j, input := range step.Inputs {
 			inputs[j] = input.Name
 			if tmpl.Inputs.GetArtifactByName(input.Name) != nil {
-				fail(
-					fmt.Sprintf("steps.%d.inputs.%d.name", i, j),
-					"a sub-agent loads a skill as input %q. Choose another name",
-					input.Name,
-				)
+				fail(fmt.Sprintf("steps.%d.inputs.%d.name", i, j), "a sub-agent loads a skill as input %q. Choose another name", input.Name)
 			}
 		}
 		outputs := make([]string, len(step.Outputs))

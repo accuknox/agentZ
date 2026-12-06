@@ -270,12 +270,7 @@ func Serve(ctx context.Context, cfg Config) error {
 		serverGroup.Go(func() error { return delegatedServer.Serve(delegatedListener) })
 	}
 	serverGroup.Go(func() error {
-		slog.InfoContext(
-			serverCtx,
-			"starting ext auth service",
-			slog.String("addr", addr),
-			slog.String("namespace", namespace),
-		)
+		slog.InfoContext(serverCtx, "starting ext auth service", slog.String("addr", addr), slog.String("namespace", namespace))
 		err := srv.Serve(lis)
 		if err == nil || errors.Is(err, grpc.ErrServerStopped) {
 			return nil
@@ -283,12 +278,7 @@ func Serve(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("serve ext auth grpc: %w", err)
 	})
 	serverGroup.Go(func() error {
-		slog.InfoContext(
-			serverCtx,
-			"starting internal mcp helper",
-			slog.String("addr", mcpAddr),
-			slog.String("namespace", namespace),
-		)
+		slog.InfoContext(serverCtx, "starting internal mcp helper", slog.String("addr", mcpAddr), slog.String("namespace", namespace))
 		err := mcpServer.Serve(mcpListener)
 		if err == nil || errors.Is(err, http.ErrServerClosed) {
 			return nil
@@ -638,11 +628,7 @@ func (s *Service) resolveInjectedRequest(ctx context.Context, conn *agentzv1alph
 	mcpconnwebhook.ApplyDefaults(&conn.Spec)
 
 	if conn.Spec.Auth == nil {
-		return injectedRequest{}, fmt.Errorf(
-			"mcp connection %q has no auth mode: %w",
-			conn.Name,
-			errCredentialUnavailable,
-		)
+		return injectedRequest{}, fmt.Errorf("mcp connection %q has no auth mode: %w", conn.Name, errCredentialUnavailable)
 	}
 
 	switch {
@@ -651,11 +637,7 @@ func (s *Service) resolveInjectedRequest(ctx context.Context, conn *agentzv1alph
 	case conn.Spec.Auth.OAuth != nil:
 		return s.resolveOAuthRequest(ctx, conn, attrs)
 	default:
-		return injectedRequest{}, fmt.Errorf(
-			"mcp connection %q has no supported auth mode: %w",
-			conn.Name,
-			errCredentialUnavailable,
-		)
+		return injectedRequest{}, fmt.Errorf("mcp connection %q has no supported auth mode: %w", conn.Name, errCredentialUnavailable)
 	}
 }
 
@@ -702,10 +684,7 @@ type authHeaderLocation struct {
 
 func headerLocation(location *agentzv1alpha1.MCPConnectionAuthLocation) (authHeaderLocation, error) {
 	if location != nil && (location.QueryParameter != nil || location.Cookie != nil) {
-		return authHeaderLocation{}, fmt.Errorf(
-			"only header auth locations are supported: %w",
-			errCredentialUnavailable,
-		)
+		return authHeaderLocation{}, fmt.Errorf("only header auth locations are supported: %w", errCredentialUnavailable)
 	}
 	if location == nil || location.Header == nil {
 		return authHeaderLocation{name: "Authorization"}, nil

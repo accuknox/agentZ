@@ -96,10 +96,7 @@ func (r *resolver) probeSecrets(ctx context.Context) error {
 			continue
 		}
 		if err := r.probeSecret(ctx, secret); err != nil {
-			slog.ErrorContext(ctx, "write secret probe status failed",
-				slog.String("secret", secret.Name),
-				slog.Any("error", err),
-			)
+			slog.ErrorContext(ctx, "write secret probe status failed", slog.String("secret", secret.Name), slog.Any("error", err))
 		}
 	}
 	return nil
@@ -121,10 +118,7 @@ func (r *resolver) secretRuntimeStatus(ctx context.Context, secret *agentzv1alph
 		return acceptedSecretStatus()
 	}
 	if err != nil {
-		return degradedSecretStatus(
-			agentzv1alpha1.SecretReasonReconcileFailed,
-			fmt.Sprintf("read openbao runtime: %v", err),
-		)
+		return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, fmt.Sprintf("read openbao runtime: %v", err))
 	}
 	if rawSecret == nil || rawSecret.Data == nil {
 		return acceptedSecretStatus()
@@ -152,10 +146,7 @@ func (r *resolver) secretRuntimeStatus(ctx context.Context, secret *agentzv1alph
 	case agentzv1alpha1.SecretTypeOAuth:
 		return r.oauthRuntimeStatus(ctx, secret, rawSecret.Data)
 	default:
-		return degradedSecretStatus(
-			agentzv1alpha1.SecretReasonReconcileFailed,
-			fmt.Sprintf("unsupported secret type %q", secret.Spec.Type),
-		)
+		return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, fmt.Sprintf("unsupported secret type %q", secret.Spec.Type))
 	}
 }
 

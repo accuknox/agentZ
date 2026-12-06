@@ -99,9 +99,7 @@ func validLimit(w http.ResponseWriter, r *http.Request, raw *gatewayapi.LimitQue
 		return limit, true
 	}
 
-	apiutil.WriteError(w, r, apiutil.NewError(
-		http.StatusBadRequest, "invalid_request", "limit must be between 1 and 200", errBadRequest,
-	))
+	apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "limit must be between 1 and 200", errBadRequest))
 	return 0, false
 }
 

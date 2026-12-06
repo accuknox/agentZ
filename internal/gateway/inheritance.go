@@ -617,10 +617,7 @@ func (s *Service) workspaceInheritedResources(ctx context.Context, workspace gat
 		return nil, fmt.Errorf("unknown inherited resource type %q", resourceType)
 	}
 	selectedNames := selected.Names(kind)
-	organizationNamespace := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		workspace.OrganizationID,
-	)
+	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, workspace.OrganizationID)
 	inOrganization := ctrlclient.InNamespace(organizationNamespace)
 	resources := []gatewayapi.WorkspaceInheritedResource{}
 	appendResource := func(name string, status gatewayapi.ResourceLifecycle, message string) {

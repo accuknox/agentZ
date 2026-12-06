@@ -171,9 +171,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	case query.Get(opencodeLocationQuery) == "" && r.Header.Get("X-Opencode-Directory") != "":
 		directory, err := url.PathUnescape(r.Header.Get("X-Opencode-Directory"))
 		if err != nil {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest, "invalid_directory", "Invalid checkout directory", err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_directory", "Invalid checkout directory", err))
 			return
 		}
 		query.Set(opencodeLocationQuery, directory)
@@ -376,9 +374,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
-			apiutil.WriteError(rw, req, apiutil.NewError(
-				http.StatusBadGateway, "proxy_error", "request failed", proxyErr,
-			))
+			apiutil.WriteError(rw, req, apiutil.NewError(http.StatusBadGateway, "proxy_error", "request failed", proxyErr))
 		},
 	}
 
@@ -414,9 +410,7 @@ func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, t
 	client.Timeout = 0
 	resp, err := client.Do(req)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadGateway, "event_failed", "Could not connect to agent events", err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadGateway, "event_failed", "Could not connect to agent events", err))
 		return
 	}
 	defer resp.Body.Close()
@@ -780,9 +774,7 @@ func (s *Service) openCodeModifyResponse(ctx context.Context, route *opencodeRou
 			if result.JSON200 == nil {
 				return errors.New("invalid active sessions response")
 			}
-			err = s.syncOpenCodeStatuses(
-				ctx, result.JSON200.Data, workspaceID, agentName, codingDirectory(ctx, &target),
-			)
+			err = s.syncOpenCodeStatuses(ctx, result.JSON200.Data, workspaceID, agentName, codingDirectory(ctx, &target))
 			if err != nil {
 				return err
 			}

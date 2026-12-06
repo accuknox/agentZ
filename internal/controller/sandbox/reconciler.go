@@ -187,10 +187,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	env, err := r.Environments.Ensure(ctx, packages)
 	if err != nil {
-		return ctrl.Result{}, errors.Join(
-			fmt.Errorf("ensure environment: %w", err),
-			r.updateStatus(ctx, sandbox, inferenceReady, nil),
-		)
+		return ctrl.Result{}, errors.Join(fmt.Errorf("ensure environment: %w", err), r.updateStatus(ctx, sandbox, inferenceReady, nil))
 	}
 	if err := r.updateStatus(ctx, sandbox, inferenceReady, &env); err != nil {
 		return ctrl.Result{}, err
@@ -690,12 +687,7 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 				return fmt.Errorf("sandbox %q mcp connection %q has an empty tool name", sandbox.Name, name)
 			}
 			if _, ok := seenTools[toolName]; ok {
-				return fmt.Errorf(
-					"sandbox %q mcp connection %q enables tool %q more than once",
-					sandbox.Name,
-					name,
-					toolName,
-				)
+				return fmt.Errorf("sandbox %q mcp connection %q enables tool %q more than once", sandbox.Name, name, toolName)
 			}
 			seenTools[toolName] = struct{}{}
 			tools = append(tools, agentzv1alpha1.SandboxMCPTool{
@@ -725,11 +717,7 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 			return fmt.Errorf("sandbox %q mcp connection %q tool catalog is not ready", sandbox.Name, name)
 		}
 		if len(ref.Tools) == 0 {
-			return fmt.Errorf(
-				"sandbox %q mcp connection %q has no enabled tools, so patch or recreate the Sandbox",
-				sandbox.Name,
-				name,
-			)
+			return fmt.Errorf("sandbox %q mcp connection %q has no enabled tools, so patch or recreate the Sandbox", sandbox.Name, name)
 		}
 
 		toolNames := make(map[string]struct{}, len(conn.Status.Tools))
@@ -1244,26 +1232,10 @@ func (r *Reconciler) reconcileGatewayNetworkPolicy(ctx context.Context, namespac
 					IngressCommonRule: ciliumapi.IngressCommonRule{
 						FromEndpoints: []ciliumapi.EndpointSelector{
 							ciliumapi.NewESFromLabels(
-								ciliumlabels.NewLabel(
-									"io.kubernetes.pod.namespace",
-									agt.Namespace,
-									ciliumlabels.LabelSourceK8s,
-								),
-								ciliumlabels.NewLabel(
-									"app.kubernetes.io/name",
-									"agentz-agent",
-									ciliumlabels.LabelSourceK8s,
-								),
-								ciliumlabels.NewLabel(
-									"app.kubernetes.io/instance",
-									agt.Name,
-									ciliumlabels.LabelSourceK8s,
-								),
-								ciliumlabels.NewLabel(
-									"agentz.accuknox.com/agent",
-									agt.Name,
-									ciliumlabels.LabelSourceK8s,
-								),
+								ciliumlabels.NewLabel("io.kubernetes.pod.namespace", agt.Namespace, ciliumlabels.LabelSourceK8s),
+								ciliumlabels.NewLabel("app.kubernetes.io/name", "agentz-agent", ciliumlabels.LabelSourceK8s),
+								ciliumlabels.NewLabel("app.kubernetes.io/instance", agt.Name, ciliumlabels.LabelSourceK8s),
+								ciliumlabels.NewLabel("agentz.accuknox.com/agent", agt.Name, ciliumlabels.LabelSourceK8s),
 							),
 							// Sub-agent workers use the Agent's sandbox routes.
 							networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name+agentzv1alpha1.StepWorkerSuffix),
@@ -1322,11 +1294,7 @@ func gatewayNetworkPolicySpec(namespace, gatewayName string, traceBackend TraceB
 	}
 	rule.Egress = append(
 		rule.Egress,
-		networkpolicy.ServiceEgress(
-			agentGatewayControlPlaneNamespace,
-			agentGatewayControlPlaneName,
-			agentGatewayControlPlanePort,
-		)...,
+		networkpolicy.ServiceEgress(agentGatewayControlPlaneNamespace, agentGatewayControlPlaneName, agentGatewayControlPlanePort)...,
 	)
 	rule.Egress = append(rule.Egress, traceBackend.Egress()...)
 	return rule

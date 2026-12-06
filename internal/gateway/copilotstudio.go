@@ -268,12 +268,7 @@ func (s *Service) saveCopilotStudioIntegration(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if s.cfg.CopilotStudioAudience == "" {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			503,
-			"unavailable",
-			"Copilot Studio is not configured on this installation.",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(503, "unavailable", "Copilot Studio is not configured on this installation.", nil))
 		return
 	}
 	var input gatewayapi.CopilotStudioIntegrationInput
@@ -373,11 +368,7 @@ func copilotStudioPolicyCompatibility(bundle *guardrails.Bundle) error {
 			return fmt.Errorf("%w: check %q requires an output hook", errCopilotStudioPolicy, check.Name)
 		}
 		if check.Action == "mask" && check.Mode == "enforce" {
-			return fmt.Errorf(
-				"%w: check %q masks content, but the webhook accepts only allow or block",
-				errCopilotStudioPolicy,
-				check.Name,
-			)
+			return fmt.Errorf("%w: check %q masks content, but the webhook accepts only allow or block", errCopilotStudioPolicy, check.Name)
 		}
 		available := false
 		for _, scope := range check.Scopes {
@@ -387,11 +378,7 @@ func copilotStudioPolicyCompatibility(bundle *guardrails.Bundle) error {
 			}
 		}
 		if !available {
-			return fmt.Errorf(
-				"%w: check %q requires unavailable system instructions",
-				errCopilotStudioPolicy,
-				check.Name,
-			)
+			return fmt.Errorf("%w: check %q requires unavailable system instructions", errCopilotStudioPolicy, check.Name)
 		}
 	}
 	return nil
@@ -602,14 +589,7 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 			Action: action,
 			Error:  &message,
 		})
-		slog.WarnContext(
-			ctx,
-			"Copilot Studio guardrail evaluation unavailable",
-			"integration",
-			integration.ID,
-			"error",
-			err,
-		)
+		slog.WarnContext(ctx, "Copilot Studio guardrail evaluation unavailable", "integration", integration.ID, "error", err)
 	}
 	// Evaluation deadlines and caller disconnects must not erase the decision.
 	recordCtx, cancelRecording := context.WithTimeout(context.WithoutCancel(r.Context()), 200*time.Millisecond)

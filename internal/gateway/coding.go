@@ -669,9 +669,7 @@ func (s *Service) PrepareCodingCheckout(w http.ResponseWriter, r *http.Request) 
 		}
 	}
 	if tree.Deleting {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict, "deleting", "Checkout removal is in progress", nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "deleting", "Checkout removal is in progress", nil))
 		return
 	}
 	var bundle []byte
@@ -830,9 +828,7 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 			Comparison: new(gatewayapi.CodingGitStaged),
 		})
 		if err != nil {
-			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(
-				http.StatusConflict, "git_conflict", err.Error(), err,
-			)
+			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(http.StatusConflict, "git_conflict", err.Error(), err)
 		}
 		if input.ExpectedTree == nil || status.Tree == nil || *input.ExpectedTree != *status.Tree {
 			return gatewayapi.CodingTextSuggestion{}, apiutil.NewError(
@@ -1007,9 +1003,7 @@ func (s *Service) RunCodingGit(w http.ResponseWriter, r *http.Request, worktreeI
 	switch req.Operation {
 	case gatewayapi.CodingGitStatus, gatewayapi.CodingGitDiff, gatewayapi.CodingGitStashes:
 		if row.CodingWorktree.Deleting {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict, "deleting", "Checkout removal is in progress", nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "deleting", "Checkout removal is in progress", nil))
 			return
 		}
 		if req.Operation == gatewayapi.CodingGitStatus && req.ExpectedHead == nil {
@@ -1041,9 +1035,7 @@ func (s *Service) RunCodingGit(w http.ResponseWriter, r *http.Request, worktreeI
 				return
 			}
 		}
-		result, err := s.codingFilesystem(
-			r.Context(), access.namespace, row.CodingWorktree, row.CodingProject, false, req,
-		)
+		result, err := s.codingFilesystem(r.Context(), access.namespace, row.CodingWorktree, row.CodingProject, false, req)
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "git_conflict", err.Error(), err))
 			return
@@ -1082,9 +1074,7 @@ func (s *Service) RunCodingGit(w http.ResponseWriter, r *http.Request, worktreeI
 	}
 	unavailable := row.CodingWorktree.Deleting && req.Operation != gatewayapi.CodingGitRemove
 	if row.CodingProject.Deleting || unavailable {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict, "deleting", "Checkout removal is in progress", nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "deleting", "Checkout removal is in progress", nil))
 		return
 	}
 	if req.Operation == gatewayapi.CodingGitRemove {
@@ -1280,9 +1270,7 @@ func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, r
 	changesCheckout := strings.HasPrefix(endpoint, "/api/worktree") ||
 		route.ID == "session.move" || route.ID == "vcs.init"
 	if changesCheckout && r.Method != http.MethodGet {
-		return nil, apiutil.NewError(
-			http.StatusConflict, "managed_checkout", "Manage Coding checkouts from the project", nil,
-		)
+		return nil, apiutil.NewError(http.StatusConflict, "managed_checkout", "Manage Coding checkouts from the project", nil)
 	}
 	var create *gatewayapi.SessionCreateJSONBody
 	if route.ID == "session.create" {
@@ -1361,9 +1349,7 @@ func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, r
 			}
 			body.Cwd = new("/home/agentz/" + tree.Directory)
 			if err := replaceOpenCodeRequest(r, body); err != nil {
-				return nil, apiutil.NewError(
-					http.StatusInternalServerError, "internal_error", "Could not prepare terminal", err,
-				)
+				return nil, apiutil.NewError(http.StatusInternalServerError, "internal_error", "Could not prepare terminal", err)
 			}
 		}
 	}
@@ -1393,9 +1379,7 @@ func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, r
 		tree = current.CodingWorktree
 	}
 	if tree.Deleting || !tree.Ready {
-		return release, apiutil.NewError(
-			http.StatusConflict, "checkout_unavailable", "This checkout is being prepared or removed", nil,
-		)
+		return release, apiutil.NewError(http.StatusConflict, "checkout_unavailable", "This checkout is being prepared or removed", nil)
 	}
 	if strings.Contains(route.Path, "/revert") && tree.Shared {
 		return release, apiutil.NewError(
@@ -1433,9 +1417,7 @@ func (s *Service) enforceCodingSession(r *http.Request, access resourceAccess, r
 			var directory string
 			err = json.Unmarshal(fields["directory"], &directory)
 			if err != nil || directory != checkout {
-				return release, apiutil.NewError(
-					http.StatusBadRequest, "invalid_cursor", "Session cursor belongs to another checkout", err,
-				)
+				return release, apiutil.NewError(http.StatusBadRequest, "invalid_cursor", "Session cursor belongs to another checkout", err)
 			}
 		}
 		query.Set("directory", checkout)

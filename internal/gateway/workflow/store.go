@@ -84,7 +84,7 @@ func ListSummaries(ctx context.Context, pool *pgxpool.Pool, tenantNamespace stri
 }
 
 // Stages holds the stage names of saved workflows, in order.
-type Stages map[WorkflowKey][]string
+type Stages map[Key][]string
 
 // SavedStages reads the stage names of the agents' saved workflows.
 func SavedStages(ctx context.Context, pool *pgxpool.Pool, ns string, agentNames ...string) (Stages, error) {
@@ -97,7 +97,7 @@ func SavedStages(ctx context.Context, pool *pgxpool.Pool, ns string, agentNames 
 	}
 	stages := make(Stages, len(rows))
 	for _, row := range rows {
-		stages[WorkflowKey{AgentName: row.AgentName, WorkflowName: row.WorkflowName}] = row.NodeNames
+		stages[Key{AgentName: row.AgentName, WorkflowName: row.WorkflowName}] = row.NodeNames
 	}
 	return stages, nil
 }

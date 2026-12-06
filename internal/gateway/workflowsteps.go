@@ -100,12 +100,7 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 		err = apierrors.NewNotFound(kueue.SchemeGroupVersion.WithResource("clusterqueues").GroupResource(), queue.Name)
 	}
 	if apierrors.IsNotFound(err) {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"no_quota",
-			"no quota configured for this Organisation",
-			err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "no_quota", "no quota configured for this Organisation", err))
 		return
 	}
 	if err != nil {
@@ -136,10 +131,7 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 		submitted := &wfv1.Workflow{}
 		err = s.k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(wf), submitted)
 		if err == nil && !steps.SameSteps(submitted, wf) {
-			reason := fmt.Sprintf(
-				"batch_key %q was already submitted with different steps. Choose a new batch_key",
-				req.BatchKey,
-			)
+			reason := fmt.Sprintf("batch_key %q was already submitted with different steps. Choose a new batch_key", req.BatchKey)
 			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "batch_key_conflict", reason, nil))
 			return
 		}
@@ -194,12 +186,7 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusInternalServerError,
-			"internal_error",
-			"streaming is unavailable",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusInternalServerError, "internal_error", "streaming is unavailable", nil))
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -388,13 +375,7 @@ func (s *Service) stepStatus(ctx context.Context, run *agentzv1alpha1.WorkflowRu
 	)
 	if err != nil {
 		// Positions are advisory. A Kueue outage must not hide step status.
-		slog.WarnContext(
-			ctx,
-			"read Kueue queue positions",
-			"namespace", run.Namespace,
-			"queue", run.Spec.AgentName,
-			"error", err,
-		)
+		slog.WarnContext(ctx, "read Kueue queue positions", "namespace", run.Namespace, "queue", run.Spec.AgentName, "error", err)
 		return steps.Status(batches, pods, nil)
 	}
 	return steps.Status(batches, pods, pending.Items)

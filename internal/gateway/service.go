@@ -716,11 +716,7 @@ func (s *Service) processCleanupJob(ctx context.Context, job gatewaydb.CleanupJo
 		return fmt.Errorf("decode cleanup payload: %w", err)
 	}
 	if payload.Operation != job.Operation {
-		return fmt.Errorf(
-			"cleanup payload operation %q does not match job operation %q",
-			payload.Operation,
-			job.Operation,
-		)
+		return fmt.Errorf("cleanup payload operation %q does not match job operation %q", payload.Operation, job.Operation)
 	}
 	if job.Operation == gatewaydb.DestructiveOperationWorkspaceDelete {
 		return s.processWorkspaceCleanup(ctx, job, payload)
@@ -764,12 +760,7 @@ func (s *Service) processCleanupJob(ctx context.Context, job gatewaydb.CleanupJo
 				metav1.DeleteOptions{PropagationPolicy: new(metav1.DeletePropagationBackground)},
 			)
 			if err != nil && !apierrors.IsNotFound(err) {
-				return fmt.Errorf(
-					"delete Agent %q WorkflowSchedule %q: %w",
-					agent.AgentName,
-					schedules.Items[i].Name,
-					err,
-				)
+				return fmt.Errorf("delete Agent %q WorkflowSchedule %q: %w", agent.AgentName, schedules.Items[i].Name, err)
 			}
 		}
 
@@ -813,11 +804,7 @@ func (s *Service) processCleanupJob(ctx context.Context, job gatewaydb.CleanupJo
 		}
 		for i := range schedules.Items {
 			if schedules.Items[i].Spec.AgentName == agent.AgentName {
-				return fmt.Errorf(
-					"agent %q WorkflowSchedule %q cleanup is pending",
-					agent.AgentName,
-					schedules.Items[i].Name,
-				)
+				return fmt.Errorf("agent %q WorkflowSchedule %q cleanup is pending", agent.AgentName, schedules.Items[i].Name)
 			}
 		}
 
@@ -1042,12 +1029,7 @@ func (s *Service) routes() http.Handler {
 		gatewayapi.ChiServerOptions{
 			BaseRouter: apiRouter,
 			ErrorHandlerFunc: func(w http.ResponseWriter, r *http.Request, err error) {
-				apiutil.WriteError(w, r, apiutil.NewError(
-					http.StatusBadRequest,
-					"invalid_request",
-					"request is invalid",
-					err,
-				))
+				apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request is invalid", err))
 			},
 			Middlewares: []gatewayapi.MiddlewareFunc{
 				requireExplicitCapability,

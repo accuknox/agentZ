@@ -132,12 +132,7 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 		}
 		location, err = time.LoadLocation(*params.TimeZone)
 		if err != nil {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_request",
-				"time_zone is invalid",
-				err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "time_zone is invalid", err))
 			return
 		}
 	}
@@ -204,12 +199,7 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 			if decodeErr == nil {
 				decodeErr = errBadRequest
 			}
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_request",
-				"group_key is invalid",
-				decodeErr,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "group_key is invalid", decodeErr))
 			return
 		}
 		groupValue = key.Value
@@ -218,12 +208,7 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 			projectID = pgtype.Text{String: groupValue, Valid: true}
 		case gatewayapi.ChatSessionGroupByAgent:
 			if !slices.Contains(accessibleAgentNames, groupValue) {
-				apiutil.WriteError(w, r, apiutil.NewError(
-					http.StatusBadRequest,
-					"invalid_request",
-					"group_key is invalid",
-					errBadRequest,
-				))
+				apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "group_key is invalid", errBadRequest))
 				return
 			}
 			groupAgent = pgtype.Text{String: groupValue, Valid: true}
@@ -232,12 +217,7 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 			switch status {
 			case gatewaydb.ChatSessionStatusBusy, gatewaydb.ChatSessionStatusRetry, gatewaydb.ChatSessionStatusIdle:
 			default:
-				apiutil.WriteError(w, r, apiutil.NewError(
-					http.StatusBadRequest,
-					"invalid_request",
-					"group_key is invalid",
-					errBadRequest,
-				))
+				apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "group_key is invalid", errBadRequest))
 				return
 			}
 			groupStatus = gatewaydb.NullChatSessionStatus{
@@ -257,12 +237,7 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 			case gatewayapi.ChatSessionDateBucketOlder:
 				groupBefore = pgtype.Timestamptz{Time: previousWeek, Valid: true}
 			default:
-				apiutil.WriteError(w, r, apiutil.NewError(
-					http.StatusBadRequest,
-					"invalid_request",
-					"group_key is invalid",
-					errBadRequest,
-				))
+				apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "group_key is invalid", errBadRequest))
 				return
 			}
 		}
@@ -270,12 +245,7 @@ func (s *Service) ListChatSessions(w http.ResponseWriter, r *http.Request, param
 
 	cursor, err := decodeChatSessionCursor(params.PageToken)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"page_token is invalid",
-			err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "page_token is invalid", err))
 		return
 	}
 
@@ -1091,12 +1061,7 @@ func (s *Service) UpdateChatSession(w http.ResponseWriter, r *http.Request, agen
 	}
 	var body gatewayapi.UpdateChatSessionRequest
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"Invalid session update",
-			err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Invalid session update", err))
 		return
 	}
 	var until pgtype.Timestamptz
@@ -1105,12 +1070,7 @@ func (s *Service) UpdateChatSession(w http.ResponseWriter, r *http.Request, agen
 		return
 	}
 	if body.Shelf == nil || body.ExpectedVersion != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"Choose a shelf or a pin/lock update",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Choose a shelf or a pin/lock update", nil))
 		return
 	}
 	switch *body.Shelf {
@@ -1140,12 +1100,7 @@ func (s *Service) UpdateChatSession(w http.ResponseWriter, r *http.Request, agen
 		}
 		until = pgtype.Timestamptz{Time: *body.SnoozedUntil, Valid: true}
 	default:
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"Invalid shelf",
-			errBadRequest,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Invalid shelf", errBadRequest))
 		return
 	}
 	var owner pgtype.Text
@@ -1282,12 +1237,7 @@ func (s *Service) setChatSessionState(w http.ResponseWriter, r *http.Request, ac
 		UserID: access.userID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !expiry.After(time.Now()) {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusUnauthorized,
-			"unauthorized",
-			"browser session has expired",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusUnauthorized, "unauthorized", "browser session has expired", nil))
 		return
 	}
 	if err != nil {

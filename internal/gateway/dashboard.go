@@ -1193,12 +1193,8 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 			"query response exceeds the byte limit. Request fewer widgets or points",
 			errBadRequest,
 			gatewayapi.FieldError{
-				Field: "spec.dashboardQuota.query.responseBytes",
-				Message: fmt.Sprintf(
-					"response is %d bytes. The configured maximum is %d",
-					len(raw),
-					quota.Query.ResponseBytes.Value(),
-				),
+				Field:   "spec.dashboardQuota.query.responseBytes",
+				Message: fmt.Sprintf("response is %d bytes. The configured maximum is %d", len(raw), quota.Query.ResponseBytes.Value()),
 			},
 		))
 		return
@@ -1210,12 +1206,8 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 			"query returned too many cells. Request fewer widgets or points",
 			errBadRequest,
 			gatewayapi.FieldError{
-				Field: "max_points",
-				Message: fmt.Sprintf(
-					"returned %d cells. The configured maximum is %d",
-					returnedCells,
-					quota.Query.CellsPerRequest,
-				),
+				Field:   "max_points",
+				Message: fmt.Sprintf("returned %d cells. The configured maximum is %d", returnedCells, quota.Query.CellsPerRequest),
 			},
 		))
 		return
@@ -1446,12 +1438,8 @@ func (s *Service) ListDashboardTableRows(w http.ResponseWriter, r *http.Request,
 			"table response exceeds the byte limit. Narrow the selected time range",
 			errBadRequest,
 			gatewayapi.FieldError{
-				Field: "spec.dashboardQuota.query.responseBytes",
-				Message: fmt.Sprintf(
-					"response is %d bytes. The configured maximum is %d",
-					len(raw),
-					quota.Query.ResponseBytes.Value(),
-				),
+				Field:   "spec.dashboardQuota.query.responseBytes",
+				Message: fmt.Sprintf("response is %d bytes. The configured maximum is %d", len(raw), quota.Query.ResponseBytes.Value()),
 			},
 		))
 		return
@@ -1464,12 +1452,8 @@ func (s *Service) ListDashboardTableRows(w http.ResponseWriter, r *http.Request,
 			"table page returned too many cells. Narrow the selected time range",
 			errBadRequest,
 			gatewayapi.FieldError{
-				Field: "page_token",
-				Message: fmt.Sprintf(
-					"returned %d cells. The configured maximum is %d",
-					returnedCells,
-					quota.Query.CellsPerRequest,
-				),
+				Field:   "page_token",
+				Message: fmt.Sprintf("returned %d cells. The configured maximum is %d", returnedCells, quota.Query.CellsPerRequest),
 			},
 		))
 		return

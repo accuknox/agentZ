@@ -174,9 +174,7 @@ func (s *Service) listInheritedSandboxes(ctx context.Context, access resourceAcc
 	if len(selected) == 0 {
 		return []gatewayapi.Sandbox{}, nil
 	}
-	organizationNamespace := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation, access.claims.OrganizationID,
-	)
+	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, access.claims.OrganizationID)
 	var sandboxes agentzv1alpha1.SandboxList
 	err = s.k8sClient.List(ctx, &sandboxes, ctrlclient.InNamespace(organizationNamespace))
 	if err != nil {
@@ -494,9 +492,7 @@ func (s *Service) DeleteSandbox(w http.ResponseWriter, r *http.Request, sandboxN
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	conflict, err := s.selectedOrganizationResourceConflict(
-		r.Context(), access, agentzv1alpha1.OrganizationResourceKindSandbox, name,
-	)
+	conflict, err := s.selectedOrganizationResourceConflict(r.Context(), access, agentzv1alpha1.OrganizationResourceKindSandbox, name)
 	if err != nil || conflict != nil {
 		eventTrailErr := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{
 			access: access,

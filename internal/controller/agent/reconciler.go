@@ -475,12 +475,7 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 				memberProvider := &agentzv1alpha1.InferenceProvider{}
 				key := types.NamespacedName{Name: member.Provider, Namespace: memberNamespace}
 				if err := r.Get(ctx, key, memberProvider); err != nil {
-					return sandboxConfig{}, fmt.Errorf(
-						"get inference pool %q provider %q: %w",
-						pool.Name,
-						member.Provider,
-						err,
-					)
+					return sandboxConfig{}, fmt.Errorf("get inference pool %q provider %q: %w", pool.Name, member.Provider, err)
 				}
 				if memberProvider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex {
 					cfg.OpenAICodexPoolIDs = append(cfg.OpenAICodexPoolIDs, modelRef.Provider+"/"+pool.Name)
@@ -543,11 +538,7 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 			}
 		}
 		if selected == nil {
-			return sandboxConfig{}, fmt.Errorf(
-				"inference provider %q does not enable model %q",
-				modelRef.Provider,
-				modelRef.Model,
-			)
+			return sandboxConfig{}, fmt.Errorf("inference provider %q does not enable model %q", modelRef.Provider, modelRef.Model)
 		}
 		var options *opencodeModelOptionsFile
 		// Responses reasoning is opaque unless summaries are explicitly requested.
@@ -646,10 +637,7 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 	if err != nil {
 		return sandboxConfig{}, err
 	}
-	cfg.EnvironmentReady = apimeta.FindStatusCondition(
-		sandbox.Status.Conditions,
-		agentzv1alpha1.SandboxConditionEnvironmentReady,
-	)
+	cfg.EnvironmentReady = apimeta.FindStatusCondition(sandbox.Status.Conditions, agentzv1alpha1.SandboxConditionEnvironmentReady)
 	if cfg.EnvironmentReady != nil && cfg.EnvironmentReady.Status == metav1.ConditionTrue {
 		cfg.Environment = sandbox.Status.Environment.Image
 	}

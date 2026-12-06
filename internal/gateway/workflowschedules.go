@@ -358,16 +358,7 @@ func (s *Service) UpdateWorkflowSchedule(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	defer release()
-	resp, err := workflow.UpdateSchedule(
-		r.Context(),
-		s.k8sClient,
-		ns,
-		agentName,
-		workflowName,
-		scheduleName,
-		req,
-		delivery,
-	)
+	resp, err := workflow.UpdateSchedule(r.Context(), s.k8sClient, ns, agentName, workflowName, scheduleName, req, delivery)
 	if err != nil {
 		if errors.Is(err, workflow.ErrScheduleAgentMismatch) {
 			apiutil.WriteError(w, r, apiutil.NewError(

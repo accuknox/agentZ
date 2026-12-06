@@ -91,12 +91,7 @@ func Serve(ctx context.Context, cfg Config) error {
 
 	errCh := make(chan error, 1)
 	go func() {
-		slog.InfoContext(
-			ctx,
-			"starting workspace filesystem server",
-			slog.String("addr", cfg.Addr),
-			slog.String("root", cfg.Root),
-		)
+		slog.InfoContext(ctx, "starting workspace filesystem server", slog.String("addr", cfg.Addr), slog.String("root", cfg.Root))
 		errCh <- srv.ListenAndServe()
 	}()
 

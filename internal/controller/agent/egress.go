@@ -202,11 +202,7 @@ func gatewayEgressRule(namespace, gatewayName string) ciliumapi.EgressRule {
 					ciliumlabels.NewLabel("io.kubernetes.pod.namespace", namespace, ciliumlabels.LabelSourceK8s),
 					ciliumlabels.NewLabel("app.kubernetes.io/name", gatewayName, ciliumlabels.LabelSourceK8s),
 					ciliumlabels.NewLabel("app.kubernetes.io/instance", gatewayName, ciliumlabels.LabelSourceK8s),
-					ciliumlabels.NewLabel(
-						"gateway.networking.k8s.io/gateway-name",
-						gatewayName,
-						ciliumlabels.LabelSourceK8s,
-					),
+					ciliumlabels.NewLabel("gateway.networking.k8s.io/gateway-name", gatewayName, ciliumlabels.LabelSourceK8s),
 				),
 			},
 		},

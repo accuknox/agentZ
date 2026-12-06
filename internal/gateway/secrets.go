@@ -67,12 +67,7 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, agtName gate
 		return
 	}
 	if !exists {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"agent not found",
-			errAgentNotFound,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", errAgentNotFound))
 		return
 	}
 
@@ -246,12 +241,7 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, agentName
 		return
 	}
 	if !exists {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"agent not found",
-			errAgentNotFound,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", errAgentNotFound))
 		return
 	}
 
@@ -341,12 +331,7 @@ func (s *Service) ListSecrets(w http.ResponseWriter, r *http.Request, agentName 
 		return
 	}
 	if !exists {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"agent not found",
-			errAgentNotFound,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", errAgentNotFound))
 		return
 	}
 
@@ -427,12 +412,7 @@ func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, agentName
 		return
 	}
 	if !exists {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"agent not found",
-			errAgentNotFound,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", errAgentNotFound))
 		return
 	}
 
@@ -968,17 +948,7 @@ func (s *Service) syncAgentEnv(ctx context.Context, agentName, userID string, ad
 
 func mapOpenBaoError(err error) *apiutil.APIError {
 	if errors.Is(err, baoapi.ErrSecretNotFound) {
-		return apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"secret not found",
-			errors.New("openbao secret not found"),
-		)
+		return apiutil.NewError(http.StatusNotFound, "not_found", "secret not found", errors.New("openbao secret not found"))
 	}
-	return apiutil.NewError(
-		http.StatusInternalServerError,
-		"internal_error",
-		"request failed",
-		errors.New("openbao request failed"),
-	)
+	return apiutil.NewError(http.StatusInternalServerError, "internal_error", "request failed", errors.New("openbao request failed"))
 }

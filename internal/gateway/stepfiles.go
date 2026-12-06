@@ -46,9 +46,7 @@ func (s *Service) stepArtifact(w http.ResponseWriter, r *http.Request) {
 	ctx := r.Context()
 	token, err := jwtrequest.BearerExtractor{}.ExtractToken(r)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token", err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusUnauthorized, "unauthorized", "missing or invalid bearer token", err))
 		return
 	}
 	var req steps.ArtifactRequest
@@ -84,9 +82,7 @@ func (s *Service) stepArtifact(w http.ResponseWriter, r *http.Request) {
 // Workflow's WorkflowRun. The returned key lies in that run's prefix.
 func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.UserInfo, req steps.ArtifactRequest) (string, *apiutil.APIError) {
 	forbidden := func(reason string) *apiutil.APIError {
-		return apiutil.NewError(
-			http.StatusForbidden, "forbidden", "this pod may not transfer this file", errors.New(reason),
-		)
+		return apiutil.NewError(http.StatusForbidden, "forbidden", "this pod may not transfer this file", errors.New(reason))
 	}
 	podName := user.Extra["authentication.kubernetes.io/pod-name"]
 	podUID := user.Extra["authentication.kubernetes.io/pod-uid"]
@@ -368,9 +364,7 @@ func (s *Service) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, 
 func (s *Service) locate(ctx context.Context, run *agentzv1alpha1.WorkflowRun, ref gatewayapi.ArtifactRef) (steps.File, *apiutil.APIError) {
 	batches := &wfv1.WorkflowList{}
 	if err := s.steps.List(ctx, batches, steps.OfRun(run)...); err != nil {
-		return steps.File{}, apiutil.NewError(
-			http.StatusInternalServerError, "internal_error", "unexpected server error", err,
-		)
+		return steps.File{}, apiutil.NewError(http.StatusInternalServerError, "internal_error", "unexpected server error", err)
 	}
 	file, err := steps.Locate(ref, batches.Items)
 	if err != nil {

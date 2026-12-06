@@ -976,13 +976,7 @@ func TestStoppedRunIsResumed(t *testing.T) {
 	unacked := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseUnacked &&
 		ready.Reason == agentzv1alpha1.WorkflowRunReasonUnacked
 	if !unacked || run.Status.Message != "The agent stopped without reporting a result." || len(h.resumes()) != 3 {
-		t.Fatalf(
-			"status = %q %q %q after %d resumes",
-			run.Status.Phase,
-			ready.Reason,
-			run.Status.Message,
-			len(h.resumes()),
-		)
+		t.Fatalf("status = %q %q %q after %d resumes", run.Status.Phase, ready.Reason, run.Status.Message, len(h.resumes()))
 	}
 	if h.agent.prompts != 1 {
 		t.Fatalf("sent %d prompts, want 1", h.agent.prompts)

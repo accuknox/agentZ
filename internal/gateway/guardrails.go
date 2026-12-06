@@ -164,13 +164,7 @@ func (s *Service) serveGuardrailConnections(w http.ResponseWriter, r *http.Reque
 			}
 		}
 		err = s.k8sClient.Delete(r.Context(), item)
-		apiErr = s.recordGuardrailMutation(
-			r.Context(),
-			access,
-			gatewaydb.EventTrailTargetGuardrailConnection,
-			item.Name,
-			err,
-		)
+		apiErr = s.recordGuardrailMutation(r.Context(), access, gatewaydb.EventTrailTargetGuardrailConnection, item.Name, err)
 		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
@@ -233,12 +227,7 @@ func (s *Service) serveGuardrailConnections(w http.ResponseWriter, r *http.Reque
 		}
 	}
 	if r.Method == http.MethodPut && spec.Provider != item.Spec.Provider {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"provider service is immutable",
-			errBadRequest,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "provider service is immutable", errBadRequest))
 		return
 	}
 	credentialPath := ""
@@ -363,13 +352,7 @@ func (s *Service) serveGuardrailConnections(w http.ResponseWriter, r *http.Reque
 			err = errors.Join(err, cleanupErr)
 		}
 	}
-	apiErr = s.recordGuardrailMutation(
-		r.Context(),
-		access,
-		gatewaydb.EventTrailTargetGuardrailConnection,
-		item.Name,
-		err,
-	)
+	apiErr = s.recordGuardrailMutation(r.Context(), access, gatewaydb.EventTrailTargetGuardrailConnection, item.Name, err)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -472,12 +455,7 @@ func (s *Service) serveGuardrailPolicies(w http.ResponseWriter, r *http.Request,
 		}
 		items := make([]gatewayapi.GuardrailPolicy, 0, len(list.Items))
 		for _, item := range list.Items {
-			items = append(items, guardrailPolicyView(
-				item,
-				resourceScope(access.workspaceID),
-				access,
-				tenant.Spec.Guardrails,
-			))
+			items = append(items, guardrailPolicyView(item, resourceScope(access.workspaceID), access, tenant.Spec.Guardrails))
 		}
 		if access.workspaceID != "" {
 			workspace := &api.Workspace{}
@@ -502,12 +480,7 @@ func (s *Service) serveGuardrailPolicies(w http.ResponseWriter, r *http.Request,
 					apiutil.WriteError(w, r, mapKubeHTTPError("get inherited policy", err))
 					return
 				}
-				items = append(items, guardrailPolicyView(
-					*item,
-					gatewayapi.ResourceScopeOrganisation,
-					access,
-					tenant.Spec.Guardrails,
-				))
+				items = append(items, guardrailPolicyView(*item, gatewayapi.ResourceScopeOrganisation, access, tenant.Spec.Guardrails))
 			}
 		}
 		apiutil.WriteJSON(w, http.StatusOK, map[string][]gatewayapi.GuardrailPolicy{"items": items})
@@ -522,21 +495,11 @@ func (s *Service) serveGuardrailPolicies(w http.ResponseWriter, r *http.Request,
 		}
 	}
 	if r.Method == http.MethodGet {
-		apiutil.WriteJSON(w, http.StatusOK, guardrailPolicyView(
-			*item,
-			resourceScope(access.workspaceID),
-			access,
-			tenant.Spec.Guardrails,
-		))
+		apiutil.WriteJSON(w, http.StatusOK, guardrailPolicyView(*item, resourceScope(access.workspaceID), access, tenant.Spec.Guardrails))
 		return
 	}
 	if r.Method == http.MethodDelete {
-		conflict, err := s.selectedOrganizationResourceConflict(
-			r.Context(),
-			access,
-			api.OrganizationResourceKindGuardrailPolicy,
-			item.Name,
-		)
+		conflict, err := s.selectedOrganizationResourceConflict(r.Context(), access, api.OrganizationResourceKindGuardrailPolicy, item.Name)
 		if err != nil {
 			apiutil.WriteInternalError(w, r, err)
 			return
@@ -580,10 +543,7 @@ func (s *Service) serveGuardrailPolicies(w http.ResponseWriter, r *http.Request,
 				}
 			}
 		}
-		assignments, err := s.queries.GatewayListOrganizationExternalAgentGuardrails(
-			r.Context(),
-			access.claims.OrganizationID,
-		)
+		assignments, err := s.queries.GatewayListOrganizationExternalAgentGuardrails(r.Context(), access.claims.OrganizationID)
 		if err != nil {
 			apiutil.WriteInternalError(w, r, err)
 			return
@@ -609,13 +569,7 @@ func (s *Service) serveGuardrailPolicies(w http.ResponseWriter, r *http.Request,
 			}
 		}
 		err = s.k8sClient.Delete(r.Context(), item)
-		apiErr = s.recordGuardrailMutation(
-			r.Context(),
-			access,
-			gatewaydb.EventTrailTargetGuardrailPolicy,
-			item.Name,
-			err,
-		)
+		apiErr = s.recordGuardrailMutation(r.Context(), access, gatewaydb.EventTrailTargetGuardrailPolicy, item.Name, err)
 		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
@@ -686,12 +640,7 @@ func (s *Service) serveGuardrailPolicies(w http.ResponseWriter, r *http.Request,
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	apiutil.WriteJSON(w, status, guardrailPolicyView(
-		*item,
-		resourceScope(access.workspaceID),
-		access,
-		tenant.Spec.Guardrails,
-	))
+	apiutil.WriteJSON(w, status, guardrailPolicyView(*item, resourceScope(access.workspaceID), access, tenant.Spec.Guardrails))
 }
 
 func guardrailPolicyView(item api.GuardrailPolicy, scope gatewayapi.ResourceScope, access resourceAccess, settings api.GuardrailSettings) gatewayapi.GuardrailPolicy {
@@ -738,11 +687,7 @@ func (s *Service) serveGuardrailSettings(w http.ResponseWriter, r *http.Request)
 	if r.Method == http.MethodPut {
 		operation = authorization.OperationUpdateGuardrailSettings
 		if r.Header.Get("X-AgentZ-Workspace-ID") != "" {
-			apiutil.WriteError(
-				w,
-				r,
-				resourceForbidden(errors.New("only organization administrators can change guardrail settings")),
-			)
+			apiutil.WriteError(w, r, resourceForbidden(errors.New("only organization administrators can change guardrail settings")))
 			return
 		}
 	}
@@ -800,13 +745,7 @@ func (s *Service) serveGuardrailSettings(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		err = s.k8sClient.Update(r.Context(), tenant)
-		apiErr = s.recordGuardrailMutation(
-			r.Context(),
-			access,
-			gatewaydb.EventTrailTargetGuardrailSettings,
-			tenant.Name,
-			err,
-		)
+		apiErr = s.recordGuardrailMutation(r.Context(), access, gatewaydb.EventTrailTargetGuardrailSettings, tenant.Name, err)
 		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
@@ -924,12 +863,7 @@ func (s *Service) recordGuardrailMutation(ctx context.Context, access resourceAc
 	category := string(target)
 	auditErr := s.createResourceEventTrail(ctx, access, target, name, category, action, result)
 	if auditErr != nil {
-		return apiutil.NewError(
-			http.StatusInternalServerError,
-			"internal_error",
-			"request failed",
-			errors.Join(mutationErr, auditErr),
-		)
+		return apiutil.NewError(http.StatusInternalServerError, "internal_error", "request failed", errors.Join(mutationErr, auditErr))
 	}
 	if mutationErr != nil {
 		return mapKubeHTTPError(action+" "+category, mutationErr)
@@ -988,14 +922,7 @@ func (s *Service) validateGuardrailChange(ctx context.Context, access resourceAc
 		if owner != org {
 			continue
 		}
-		err = guardrails.ValidateConfiguration(
-			ctx,
-			s.k8sClient,
-			sandbox.Namespace,
-			tenant.Spec.Guardrails,
-			sandbox.Spec.Guardrails,
-			policy,
-		)
+		err = guardrails.ValidateConfiguration(ctx, s.k8sClient, sandbox.Namespace, tenant.Spec.Guardrails, sandbox.Spec.Guardrails, policy)
 		if err != nil {
 			return fmt.Errorf("sandbox %q: %w", sandbox.Name, err)
 		}

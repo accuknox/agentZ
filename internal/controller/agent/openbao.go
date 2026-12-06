@@ -89,20 +89,10 @@ func renderSinjectorPolicy(mount, namespace, agentName string) (string, error) {
 func (p *openBaoProvisioner) CleanupSinjector(ctx context.Context, cfg RuntimeConfig, opts SinjectorOpenBaoOptions) error {
 	rolePath := fmt.Sprintf("auth/%s/role/%s", strings.Trim(cfg.OpenBaoK8sAuthMountPath, "/"), opts.RoleName)
 	if _, err := p.client.Logical().DeleteWithContext(ctx, rolePath); err != nil {
-		slog.WarnContext(
-			ctx,
-			"failed to delete openbao kubernetes role",
-			slog.String("role", opts.RoleName),
-			slog.Any("err", err),
-		)
+		slog.WarnContext(ctx, "failed to delete openbao kubernetes role", slog.String("role", opts.RoleName), slog.Any("err", err))
 	}
 	if err := p.client.Sys().DeletePolicyWithContext(ctx, opts.PolicyName); err != nil {
-		slog.WarnContext(
-			ctx,
-			"failed to delete openbao policy",
-			slog.String("policy", opts.PolicyName),
-			slog.Any("err", err),
-		)
+		slog.WarnContext(ctx, "failed to delete openbao policy", slog.String("policy", opts.PolicyName), slog.Any("err", err))
 	}
 	return nil
 }

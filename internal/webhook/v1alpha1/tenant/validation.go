@@ -76,18 +76,11 @@ func (v *Validator) ValidateDelete(_ context.Context, _ *agentzv1alpha1.Tenant) 
 func (v *Validator) validateTenant(ctx context.Context, oldObj, newObj *agentzv1alpha1.Tenant) error {
 	issues := field.ErrorList{}
 	if oldObj == nil {
-		expectedName := agentzv1alpha1.ScopeNamespace(
-			agentzv1alpha1.ResourceScopeOrganisation,
-			newObj.Spec.OrganizationID,
-		)
+		expectedName := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, newObj.Spec.OrganizationID)
 		if newObj.Name != expectedName {
 			issues = append(
 				issues,
-				field.Invalid(
-					field.NewPath("metadata").Child("name"),
-					newObj.Name,
-					fmt.Sprintf("must equal %q", expectedName),
-				),
+				field.Invalid(field.NewPath("metadata").Child("name"), newObj.Name, fmt.Sprintf("must equal %q", expectedName)),
 			)
 		}
 	}
@@ -290,32 +283,16 @@ func (v *Validator) validateAgentQuota(ctx context.Context, oldObj, newObj *agen
 		issues = append(issues, field.Invalid(path.Child("count"), quota.Count, "must be at least 1"))
 	}
 	if quota.Resources.CPU.Sign() <= 0 {
-		issues = append(issues, field.Invalid(
-			resourcesPath.Child("cpu"),
-			quota.Resources.CPU.String(),
-			"must be positive",
-		))
+		issues = append(issues, field.Invalid(resourcesPath.Child("cpu"), quota.Resources.CPU.String(), "must be positive"))
 	}
 	if quota.Resources.Memory.Sign() <= 0 {
-		issues = append(issues, field.Invalid(
-			resourcesPath.Child("memory"),
-			quota.Resources.Memory.String(),
-			"must be positive",
-		))
+		issues = append(issues, field.Invalid(resourcesPath.Child("memory"), quota.Resources.Memory.String(), "must be positive"))
 	}
 	if quota.Defaults.Resources.CPU.Sign() <= 0 {
-		issues = append(issues, field.Invalid(
-			defaultsPath.Child("cpu"),
-			quota.Defaults.Resources.CPU.String(),
-			"must be positive",
-		))
+		issues = append(issues, field.Invalid(defaultsPath.Child("cpu"), quota.Defaults.Resources.CPU.String(), "must be positive"))
 	}
 	if quota.Defaults.Resources.Memory.Sign() <= 0 {
-		issues = append(issues, field.Invalid(
-			defaultsPath.Child("memory"),
-			quota.Defaults.Resources.Memory.String(),
-			"must be positive",
-		))
+		issues = append(issues, field.Invalid(defaultsPath.Child("memory"), quota.Defaults.Resources.Memory.String(), "must be positive"))
 	}
 	if quota.Defaults.Resources.CPU.Cmp(quota.Resources.CPU) > 0 {
 		issues = append(issues, field.Invalid(
@@ -366,16 +343,10 @@ func (v *Validator) validateAgentQuota(ctx context.Context, oldObj, newObj *agen
 	}
 	exceeded := agentquota.Measure(agents).Exceeded(*quota)
 	if cpuReduced && exceeded.CPU {
-		issues = append(issues, field.Forbidden(
-			resourcesPath.Child("cpu"),
-			"cannot be less than allocated Agent CPU requests",
-		))
+		issues = append(issues, field.Forbidden(resourcesPath.Child("cpu"), "cannot be less than allocated Agent CPU requests"))
 	}
 	if memoryReduced && exceeded.Memory {
-		issues = append(issues, field.Forbidden(
-			resourcesPath.Child("memory"),
-			"cannot be less than allocated Agent memory requests",
-		))
+		issues = append(issues, field.Forbidden(resourcesPath.Child("memory"), "cannot be less than allocated Agent memory requests"))
 	}
 	return issues
 }

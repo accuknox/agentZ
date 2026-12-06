@@ -57,9 +57,7 @@ func (s *Service) resolveOpenCodeAPIKeyAuth(r *http.Request) (requestAuth, error
 		}
 	}
 	if !allowed {
-		return requestAuth{}, invalidAPIKeyAuthError(
-			fmt.Errorf("api key %q is not authorized for agent %q", key.ID, agentName),
-		)
+		return requestAuth{}, invalidAPIKeyAuthError(fmt.Errorf("api key %q is not authorized for agent %q", key.ID, agentName))
 	}
 	actorName := key.ID
 	if key.Name.Valid {
@@ -249,12 +247,7 @@ func (s *Service) validateAPIKeyTargets(ctx context.Context, scope apiKeyScope, 
 				}
 				return errors.New(reason)
 			}
-			allowed, err := s.agentOperationAllowed(
-				ctx,
-				access,
-				target.AgentName,
-				authorization.OperationUseSharedAgent,
-			)
+			allowed, err := s.agentOperationAllowed(ctx, access, target.AgentName, authorization.OperationUseSharedAgent)
 			if err != nil {
 				return err
 			}

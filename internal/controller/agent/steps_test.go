@@ -111,13 +111,7 @@ func TestStepTemplates(t *testing.T) {
 		}
 		deadline := "{{=asInt(inputs.parameters.timeout) + 910}}"
 		if tmpl.Timeout != "" || tmpl.RetryStrategy != nil || tmpl.ActiveDeadlineSeconds.String() != deadline {
-			t.Fatalf(
-				"%s deadline = timeout %q retry %v ADS %v",
-				tc.kind,
-				tmpl.Timeout,
-				tmpl.RetryStrategy,
-				tmpl.ActiveDeadlineSeconds,
-			)
+			t.Fatalf("%s deadline = timeout %q retry %v ADS %v", tc.kind, tmpl.Timeout, tmpl.RetryStrategy, tmpl.ActiveDeadlineSeconds)
 		}
 		toleration := corev1.Toleration{
 			Key:      agentzv1alpha1.StepKindTaintKey,

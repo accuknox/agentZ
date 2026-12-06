@@ -511,31 +511,11 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 					IngressCommonRule: ciliumapi.IngressCommonRule{
 						FromEndpoints: []ciliumapi.EndpointSelector{
 							ciliumapi.NewESFromLabels(
-								ciliumlabels.NewLabel(
-									"io.kubernetes.pod.namespace",
-									agt.Namespace,
-									ciliumlabels.LabelSourceK8s,
-								),
-								ciliumlabels.NewLabel(
-									"app.kubernetes.io/name",
-									"agentz-agent",
-									ciliumlabels.LabelSourceK8s,
-								),
-								ciliumlabels.NewLabel(
-									"app.kubernetes.io/instance",
-									agt.Name,
-									ciliumlabels.LabelSourceK8s,
-								),
-								ciliumlabels.NewLabel(
-									"agentz.accuknox.com/agent",
-									agt.Name,
-									ciliumlabels.LabelSourceK8s,
-								),
-								ciliumlabels.NewLabel(
-									"agentz.accuknox.com/managed",
-									"true",
-									ciliumlabels.LabelSourceK8s,
-								),
+								ciliumlabels.NewLabel("io.kubernetes.pod.namespace", agt.Namespace, ciliumlabels.LabelSourceK8s),
+								ciliumlabels.NewLabel("app.kubernetes.io/name", "agentz-agent", ciliumlabels.LabelSourceK8s),
+								ciliumlabels.NewLabel("app.kubernetes.io/instance", agt.Name, ciliumlabels.LabelSourceK8s),
+								ciliumlabels.NewLabel("agentz.accuknox.com/agent", agt.Name, ciliumlabels.LabelSourceK8s),
+								ciliumlabels.NewLabel("agentz.accuknox.com/managed", "true", ciliumlabels.LabelSourceK8s),
 							),
 							// Sub-agent workers use the Agent's sandbox routes.
 							networkpolicy.AgentPods(agt.Namespace, agt.Name, agt.Name+agentzv1alpha1.StepWorkerSuffix),

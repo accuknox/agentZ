@@ -322,12 +322,7 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		req.Memory != nil &&
 		req.Memory.Enabled
 	if codingMemoryEnabled {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusForbidden,
-			"feature_disabled",
-			"memory is disabled in coding workspaces",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusForbidden, "feature_disabled", "memory is disabled in coding workspaces", nil))
 		return
 	}
 
@@ -561,12 +556,7 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 		req.Memory != nil &&
 		req.Memory.Enabled
 	if codingMemoryEnabled {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusForbidden,
-			"feature_disabled",
-			"memory is disabled in coding workspaces",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusForbidden, "feature_disabled", "memory is disabled in coding workspaces", nil))
 		return
 	}
 
@@ -877,12 +867,7 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 		return
 	}
 	if rows == 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"agent not found",
-			errAgentNotFound,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", errAgentNotFound))
 		return
 	}
 	err = q.GatewayDeleteAgentChatSessions(
@@ -1418,12 +1403,7 @@ func (s *Service) DeleteAgentShare(w http.ResponseWriter, r *http.Request, agent
 	}
 	shareID = strings.TrimSpace(shareID)
 	if shareID == "" {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"shareId is required",
-			errBadRequest,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "shareId is required", errBadRequest))
 		return
 	}
 
@@ -1533,12 +1513,7 @@ func (s *Service) WatchAgents(w http.ResponseWriter, r *http.Request) {
 
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusInternalServerError,
-			"internal_error",
-			"streaming is unavailable",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusInternalServerError, "internal_error", "streaming is unavailable", nil))
 		return
 	}
 
@@ -2325,12 +2300,7 @@ func agentNotFound(name string) *apiutil.APIError {
 }
 
 func agentShareNotFound(id string) *apiutil.APIError {
-	return apiutil.NewError(
-		http.StatusNotFound,
-		"not_found",
-		"Agent Share not found",
-		fmt.Errorf("agent Share %q not found", id),
-	)
+	return apiutil.NewError(http.StatusNotFound, "not_found", "Agent Share not found", fmt.Errorf("agent Share %q not found", id))
 }
 
 func (s *Service) listAgentItems(ctx context.Context, q gatewaydb.GatewayListAgentsByNameParams, caps map[string]gatewayapi.AgentCapabilities, offset int) ([]gatewayapi.Agent, string, error) {
@@ -2793,24 +2763,14 @@ func (s *Service) agentTools(w http.ResponseWriter, r *http.Request, name, toolN
 				return t.Name == toolName
 			})
 			if duplicate {
-				apiutil.WriteError(w, r, apiutil.NewError(
-					http.StatusConflict,
-					"conflict",
-					"tool name is already in use",
-					nil,
-				))
+				apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", "tool name is already in use", nil))
 				return
 			}
 			agt.Spec.Tools = append(agt.Spec.Tools, req.Tool)
 			action = "agent.tool.create"
 		default:
 			if req.Tool.Name != toolName {
-				apiutil.WriteError(w, r, apiutil.NewError(
-					http.StatusBadRequest,
-					"invalid_request",
-					"tool names cannot be changed",
-					nil,
-				))
+				apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "tool names cannot be changed", nil))
 				return
 			}
 			agt.Spec.Tools[idx] = req.Tool
@@ -2822,13 +2782,7 @@ func (s *Service) agentTools(w http.ResponseWriter, r *http.Request, name, toolN
 			for _, e := range validation {
 				fields = append(fields, gatewayapi.FieldError{Field: e.Field, Message: e.Detail})
 			}
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_request",
-				"tool validation failed",
-				nil,
-				fields...,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "tool validation failed", nil, fields...))
 			return
 		}
 	}

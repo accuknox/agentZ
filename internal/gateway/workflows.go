@@ -29,13 +29,7 @@ func (s *Service) GetWorkflow(w http.ResponseWriter, r *http.Request, agtName ga
 
 	fields := workflowstore.ValidateLookupRequest(agtName, workflowName)
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			nil,
-			fields...,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", nil, fields...))
 		return
 	}
 
@@ -120,13 +114,7 @@ func (s *Service) CreateWorkflow(w http.ResponseWriter, r *http.Request, agtName
 		return
 	}
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			nil,
-			fields...,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", nil, fields...))
 		return
 	}
 
@@ -175,13 +163,7 @@ func (s *Service) DeleteWorkflows(w http.ResponseWriter, r *http.Request, agtNam
 
 	fields := workflowstore.ValidateDeleteRequest(agtName, req.WorkflowNames)
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			nil,
-			fields...,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", nil, fields...))
 		return
 	}
 
@@ -206,13 +188,7 @@ func (s *Service) ListWorkflowSummaries(w http.ResponseWriter, r *http.Request, 
 
 	fields := workflowstore.ValidateListRequest(agtName)
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			nil,
-			fields...,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", nil, fields...))
 		return
 	}
 
@@ -281,7 +257,7 @@ func (s *Service) ListWorkspaceWorkflows(w http.ResponseWriter, r *http.Request,
 		return
 	}
 	for i := range workflows {
-		key := workflowstore.WorkflowKey{
+		key := workflowstore.Key{
 			AgentName:    workflows[i].AgentName,
 			WorkflowName: workflows[i].Workflow.WorkflowName,
 		}
@@ -306,12 +282,7 @@ func (s *Service) SetWorkflowLock(w http.ResponseWriter, r *http.Request, agentN
 		UserID: auth.claims.UserID,
 	})
 	if errors.Is(err, pgx.ErrNoRows) || err == nil && !expiry.After(time.Now()) {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusUnauthorized,
-			"unauthorized",
-			"browser session has expired",
-			err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusUnauthorized, "unauthorized", "browser session has expired", err))
 		return
 	}
 	if err != nil {
@@ -329,13 +300,7 @@ func (s *Service) SetWorkflowLock(w http.ResponseWriter, r *http.Request, agentN
 	}
 	fields := workflowstore.ValidateLookupRequest(agentName, workflowName)
 	if len(fields) > 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			nil,
-			fields...,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", nil, fields...))
 		return
 	}
 	tx, err := s.workflowDB.Begin(r.Context())

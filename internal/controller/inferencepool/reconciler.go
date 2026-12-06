@@ -207,13 +207,7 @@ func (r *Reconciler) reconcileAuthPolicies(ctx context.Context, pool *agentzv1al
 		if member.Provider.Spec.Kind != agentzv1alpha1.InferenceProviderKindOpenAICodex {
 			continue
 		}
-		policy := inference.RenderInferenceAuthPolicy(
-			pool.Namespace,
-			pool.Name,
-			&member.Section,
-			member.Provider.Name,
-			pool.Name,
-		)
+		policy := inference.RenderInferenceAuthPolicy(pool.Namespace, pool.Name, &member.Section, member.Provider.Name, pool.Name)
 		desired[policy.Name] = true
 		current := &agentgatewayv1alpha1.AgentgatewayPolicy{
 			ObjectMeta: metav1.ObjectMeta{Name: policy.Name, Namespace: pool.Namespace},

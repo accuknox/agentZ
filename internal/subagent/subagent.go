@@ -47,11 +47,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	defer prompt.Close()
-	run := exec.CommandContext(
-		ctx,
-		cfg.OpenCode,
-		"run", "--standalone", "--format", "json", "--auto", "--model", cfg.Model,
-	)
+	run := exec.CommandContext(ctx, cfg.OpenCode, "run", "--standalone", "--format", "json", "--auto", "--model", cfg.Model)
 	run.Stdin = prompt
 	run.Stderr = os.Stderr
 	events, err := run.StdoutPipe()

@@ -97,12 +97,7 @@ func (s *Service) runProbeQueue(ctx context.Context) {
 			continue
 		}
 
-		slog.ErrorContext(
-			ctx,
-			"mcp immediate probe failed",
-			slog.String("mcp_connection", name),
-			slog.Any("error", err),
-		)
+		slog.ErrorContext(ctx, "mcp immediate probe failed", slog.String("mcp_connection", name), slog.Any("error", err))
 	}
 }
 
@@ -134,12 +129,7 @@ func (s *Service) probeMCPConnections(ctx context.Context) error {
 		s.probeTimes[conn.Name] = outcome.lastProbeTime.Time
 		s.probeTimesMu.Unlock()
 		if err := s.writeMCPProbeStatus(ctx, &conn, outcome); err != nil {
-			slog.ErrorContext(
-				ctx,
-				"write mcp probe status failed",
-				slog.String("mcp_connection", conn.Name),
-				slog.Any("error", err),
-			)
+			slog.ErrorContext(ctx, "write mcp probe status failed", slog.String("mcp_connection", conn.Name), slog.Any("error", err))
 		}
 	}
 	return nil
@@ -212,22 +202,12 @@ func (s *Service) probeMCPConnectionOnce(ctx context.Context, conn *agentzv1alph
 	if err != nil {
 		outcome.reason = classifyProbeError(err, rt.lastStatus)
 		outcome.message = "MCP initialize request failed"
-		rt.logHTTPExchange(
-			ctx,
-			slog.LevelWarn,
-			"mcp initialize http exchange",
-			slog.String("probe_reason", outcome.reason),
-		)
+		rt.logHTTPExchange(ctx, slog.LevelWarn, "mcp initialize http exchange", slog.String("probe_reason", outcome.reason))
 		return outcome
 	}
 	defer func() {
 		if closeErr := session.Close(); closeErr != nil {
-			slog.DebugContext(
-				ctx,
-				"close mcp probe session failed",
-				slog.String("mcp_connection", conn.Name),
-				slog.Any("error", closeErr),
-			)
+			slog.DebugContext(ctx, "close mcp probe session failed", slog.String("mcp_connection", conn.Name), slog.Any("error", closeErr))
 		}
 	}()
 
@@ -238,12 +218,7 @@ func (s *Service) probeMCPConnectionOnce(ctx context.Context, conn *agentzv1alph
 			if err != nil {
 				outcome.reason = classifyProbeError(err, rt.lastStatus)
 				outcome.message = "MCP tool discovery failed"
-				rt.logHTTPExchange(
-					ctx,
-					slog.LevelWarn,
-					"mcp list_tools http exchange",
-					slog.String("probe_reason", outcome.reason),
-				)
+				rt.logHTTPExchange(ctx, slog.LevelWarn, "mcp list_tools http exchange", slog.String("probe_reason", outcome.reason))
 				return outcome
 			}
 			if len(outcome.tools) == maxProbeCatalogItems {
@@ -444,18 +419,8 @@ func (s *Service) writeMCPProbeStatus(ctx context.Context, probed *agentzv1alpha
 			outcome.reason == internalmcp.ReasonCredentialsInvalid,
 			outcome,
 		)
-		setProbeErrorCondition(
-			conn,
-			internalmcp.ConditionProtocolError,
-			outcome.reason == internalmcp.ReasonProtocolError,
-			outcome,
-		)
-		setProbeErrorCondition(
-			conn,
-			internalmcp.ConditionInternalError,
-			outcome.reason == internalmcp.ReasonInternalError,
-			outcome,
-		)
+		setProbeErrorCondition(conn, internalmcp.ConditionProtocolError, outcome.reason == internalmcp.ReasonProtocolError, outcome)
+		setProbeErrorCondition(conn, internalmcp.ConditionInternalError, outcome.reason == internalmcp.ReasonInternalError, outcome)
 
 		return s.kube.Status().Update(ctx, conn)
 	})

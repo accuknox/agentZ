@@ -256,10 +256,7 @@ func ValidateProvider(spec agentzv1alpha1.InferenceProviderSpec) []Issue {
 			issues = append(issues, Issue{Field: field, Message: "configuration must match kind"})
 			break
 		}
-		issues = append(
-			issues,
-			validateEndpoint(field+".base_url", cfg.BaseURL, cfg.AllowPrivateEndpoint, cfg.SkipTLSVerify)...,
-		)
+		issues = append(issues, validateEndpoint(field+".base_url", cfg.BaseURL, cfg.AllowPrivateEndpoint, cfg.SkipTLSVerify)...)
 		if cfg.Path != "" && cfg.PathPrefix != "" {
 			issues = append(issues, Issue{
 				Field:   field + ".path_prefix",

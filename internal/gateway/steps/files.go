@@ -171,10 +171,7 @@ func addFiles(tmpl *wfv1.Template, step Step, prefix, audience string) {
 	}
 	for _, output := range outputs {
 		file := File{Key: prefix + "/outputs/" + output.Name, Type: output.Type}
-		tmpl.Outputs.Artifacts = append(
-			tmpl.Outputs.Artifacts,
-			artifact(output.Name, agentzv1alpha1.StepOutputsDir, file),
-		)
+		tmpl.Outputs.Artifacts = append(tmpl.Outputs.Artifacts, artifact(output.Name, agentzv1alpha1.StepOutputsDir, file))
 	}
 	tmpl.ArchiveLocation = &wfv1.ArtifactLocation{
 		ArchiveLogs: new(true),

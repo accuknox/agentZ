@@ -112,8 +112,7 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 	if err != nil {
 		return fmt.Errorf("create workflow run: %w", err)
 	}
-	slog.InfoContext(ctx, "created workflow run",
-		"namespace", run.Namespace, "schedule", cfg.ScheduleName, "workflowRun", run.Name)
+	slog.InfoContext(ctx, "created workflow run", "namespace", run.Namespace, "schedule", cfg.ScheduleName, "workflowRun", run.Name)
 
 	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(cfg.TimeoutSeconds+300)*time.Second)
 	defer cancel()

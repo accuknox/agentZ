@@ -52,11 +52,7 @@ func (b *Bundle) ProjectConnections(ctx context.Context, c client.Client, namesp
 		finalized := slices.Contains(live.Finalizers, api.GuardrailConnectionFinalizer)
 		available := connection.UID != "" && live.UID == connection.UID && live.DeletionTimestamp.IsZero() && finalized
 		if !available {
-			return nil, fmt.Errorf(
-				"guardrail provider %s/%s is not available for projection",
-				connection.Namespace,
-				connection.Name,
-			)
+			return nil, fmt.Errorf("guardrail provider %s/%s is not available for projection", connection.Namespace, connection.Name)
 		}
 		labels := map[string]string{ConnectionUIDLabel: string(connection.UID)}
 		name := ConnectionRuntimeName(connection)

@@ -474,16 +474,8 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 		}},
 	})
 	gateway := ciliumpolicyapi.NewESFromLabels(
-		ciliumlabels.NewLabel(
-			"io.kubernetes.pod.namespace",
-			r.GatewayServiceAccountNamespace,
-			ciliumlabels.LabelSourceK8s,
-		),
-		ciliumlabels.NewLabel(
-			"io.cilium.k8s.policy.serviceaccount",
-			r.GatewayServiceAccountName,
-			ciliumlabels.LabelSourceK8s,
-		),
+		ciliumlabels.NewLabel("io.kubernetes.pod.namespace", r.GatewayServiceAccountNamespace, ciliumlabels.LabelSourceK8s),
+		ciliumlabels.NewLabel("io.cilium.k8s.policy.serviceaccount", r.GatewayServiceAccountName, ciliumlabels.LabelSourceK8s),
 	)
 	skillsRule := (&ciliumpolicyapi.Rule{
 		Description:      "Restrict skill sync Jobs to the configured Skill store.",
@@ -543,11 +535,7 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 			},
 		},
 	}
-	agentRule := networkpolicy.AgentIngress(
-		isolation.Spec,
-		r.GatewayServiceAccountNamespace,
-		r.GatewayServiceAccountName,
-	)
+	agentRule := networkpolicy.AgentIngress(isolation.Spec, r.GatewayServiceAccountNamespace, r.GatewayServiceAccountName)
 	stepRule := &ciliumpolicyapi.Rule{
 		Description: "Let Argo's executor in WorkflowRun step pods reach the Kubernetes API.",
 		EndpointSelector: ciliumpolicyapi.NewESFromK8sLabelSelector(
@@ -625,19 +613,11 @@ func (r *Reconciler) markPending(ctx context.Context, workspace *agentzv1alpha1.
 	if terminalReported {
 		return nil
 	}
-	return r.updateLifecycleStatus(
-		ctx,
-		workspace.Name,
-		attempt,
-		agentzv1alpha1.WorkspaceStateProvisioning,
-		reason,
-		message,
-	)
+	return r.updateLifecycleStatus(ctx, workspace.Name, attempt, agentzv1alpha1.WorkspaceStateProvisioning, reason, message)
 }
 
 func (r *Reconciler) failWorkspace(ctx context.Context, workspace *agentzv1alpha1.Workspace, attempt int64, reason, message string, cause error) (ctrl.Result, error) {
-	logf.FromContext(ctx).Error(cause, "workspace namespace provisioning failed",
-		"workspace", workspace.Name, "attempt", attempt)
+	logf.FromContext(ctx).Error(cause, "workspace namespace provisioning failed", "workspace", workspace.Name, "attempt", attempt)
 	err := r.updateLifecycleStatus(ctx, workspace.Name, attempt, agentzv1alpha1.WorkspaceStateFailed, reason, message)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("mark workspace failed: %w", err)
@@ -651,10 +631,7 @@ func (r *Reconciler) reportLifecycleState(ctx context.Context, workspace *agentz
 		return fmt.Errorf("gateway client is not configured")
 	}
 
-	tenantNamespace := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		workspace.Spec.OrganizationID,
-	)
+	tenantNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, workspace.Spec.OrganizationID)
 	resp, err := r.GatewayClient.UpdateWorkspaceLifecycleWithResponse(
 		ctx,
 		workspace.Spec.WorkspaceID,

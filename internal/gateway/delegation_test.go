@@ -538,22 +538,12 @@ func TestDelegationRechecksResourceIdentityAndPermissions(t *testing.T) {
 	}
 	readinessChecks := []bool{false, true}
 	for _, includeUnavailable := range readinessChecks {
-		stale, err := service.delegationCatalog(
-			ctx,
-			testUserID,
-			testOrganizationID,
-			testWorkspaceID,
-			includeUnavailable,
-		)
+		stale, err := service.delegationCatalog(ctx, testUserID, testOrganizationID, testWorkspaceID, includeUnavailable)
 		if err != nil {
 			t.Fatal(err)
 		}
 		if (len(stale.Mcp) == 1) != includeUnavailable {
-			t.Fatalf(
-				"stale catalog included for new consent: includeUnavailable=%v, targets=%d",
-				includeUnavailable,
-				len(stale.Mcp),
-			)
+			t.Fatalf("stale catalog included for new consent: includeUnavailable=%v, targets=%d", includeUnavailable, len(stale.Mcp))
 		}
 	}
 	connection.Status.Conditions[0].ObservedGeneration = connection.Generation
@@ -1011,12 +1001,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			service.handleDelegatedRequest(response, request)
 
 			if response.Code != http.StatusOK || upstream.request == nil {
-				t.Fatalf(
-					"%s could not use a Claude subscription: HTTP %d: %s",
-					kind,
-					response.Code,
-					response.Body.String(),
-				)
+				t.Fatalf("%s could not use a Claude subscription: HTTP %d: %s", kind, response.Code, response.Body.String())
 			}
 			oauth := upstream.request.URL.RawQuery == "beta=true" &&
 				strings.Contains(upstream.request.Header.Get("Anthropic-Beta"), "oauth-2025-04-20")
@@ -1056,11 +1041,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			response := httptest.NewRecorder()
 			service.handleDelegatedRequest(response, request)
 			if response.Code != http.StatusOK || response.Body.String() != `{"input_tokens":12}` {
-				t.Fatalf(
-					"native token count did not reach the private gateway: HTTP %d: %s",
-					response.Code,
-					response.Body,
-				)
+				t.Fatalf("native token count did not reach the private gateway: HTTP %d: %s", response.Code, response.Body)
 			}
 			forwarded, err := io.ReadAll(upstream.request.Body)
 			if err != nil {

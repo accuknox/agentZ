@@ -102,16 +102,12 @@ func (s *Service) ListCodingRefs(w http.ResponseWriter, r *http.Request, project
 	if params.Cursor != nil {
 		revision, value, ok := strings.Cut(*params.Cursor, ":")
 		if !ok || revision != snapshot.Revision {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict, "snapshot_changed", "Branches changed. Restart the search", nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "snapshot_changed", "Branches changed. Restart the search", nil))
 			return
 		}
 		offset, err = strconv.Atoi(value)
 		if err != nil || offset < 0 || offset > len(refs) {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest, "invalid_cursor", "Invalid branch cursor", nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_cursor", "Invalid branch cursor", nil))
 			return
 		}
 	}

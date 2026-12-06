@@ -79,9 +79,7 @@ func (s *Service) DiscoverGuardrailConnectionResources(w http.ResponseWriter, r 
 		return
 	}
 	if input.Scope != gatewayapi.ResourceScopeOrganisation && input.Scope != gatewayapi.ResourceScopeWorkspace {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "Select the provider scope.", errBadRequest,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Select the provider scope.", errBadRequest))
 		return
 	}
 	pageSize := 50
@@ -192,9 +190,7 @@ func (s *Service) DiscoverGuardrailConnectionResources(w http.ResponseWriter, r 
 		tokenClient := client
 		credentials, err := guardrailGoogleCredentials(ctx, payload, &tokenClient)
 		if err != nil {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusServiceUnavailable, "unsupported_credentials", err.Error(), nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, "unsupported_credentials", err.Error(), nil))
 			return
 		}
 		client.Transport = &oauth2.Transport{Source: credentials.TokenSource, Base: client.Transport}
@@ -334,9 +330,7 @@ func discoverGoogleProjects(ctx context.Context, client *http.Client, input gate
 
 func guardrailDiscoveryError(err error) *apiutil.APIError {
 	if errors.Is(err, context.DeadlineExceeded) {
-		return apiutil.NewError(
-			http.StatusGatewayTimeout, "provider_timeout", "The provider did not respond in time. Try again.", nil,
-		)
+		return apiutil.NewError(http.StatusGatewayTimeout, "provider_timeout", "The provider did not respond in time. Try again.", nil)
 	}
 	code := 0
 	var awsHTTP *smithyhttp.ResponseError
@@ -368,25 +362,15 @@ func guardrailDiscoveryError(err error) *apiutil.APIError {
 	}
 	switch code {
 	case http.StatusUnauthorized:
-		return apiutil.NewError(
-			code, "provider_authentication_failed", "The provider rejected the saved credentials.", nil,
-		)
+		return apiutil.NewError(code, "provider_authentication_failed", "The provider rejected the saved credentials.", nil)
 	case http.StatusForbidden:
-		return apiutil.NewError(
-			code, "provider_permission_denied", "The provider needs permission to list these resources.", nil,
-		)
+		return apiutil.NewError(code, "provider_permission_denied", "The provider needs permission to list these resources.", nil)
 	case http.StatusTooManyRequests:
-		return apiutil.NewError(
-			code, "provider_rate_limited", "The provider rate limited resource discovery. Try again later.", nil,
-		)
+		return apiutil.NewError(code, "provider_rate_limited", "The provider rate limited resource discovery. Try again later.", nil)
 	case http.StatusNotFound:
-		return apiutil.NewError(
-			code, "provider_resource_not_found", "The provider resource or location was not found.", nil,
-		)
+		return apiutil.NewError(code, "provider_resource_not_found", "The provider resource or location was not found.", nil)
 	default:
-		return apiutil.NewError(
-			http.StatusBadGateway, "provider_unavailable", "Provider resources could not be loaded. Try again.", nil,
-		)
+		return apiutil.NewError(http.StatusBadGateway, "provider_unavailable", "Provider resources could not be loaded. Try again.", nil)
 	}
 }
 

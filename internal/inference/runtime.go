@@ -432,14 +432,7 @@ func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model stri
 			}
 		}
 		target.LLM.Custom = &agentgatewayv1alpha1.CustomProvider{Formats: formats, Model: modelRef}
-		err := applyEndpoint(
-			&target.LLM,
-			target.Policies,
-			custom.BaseURL,
-			custom.Path,
-			custom.PathPrefix,
-			custom.SkipTLSVerify,
-		)
+		err := applyEndpoint(&target.LLM, target.Policies, custom.BaseURL, custom.Path, custom.PathPrefix, custom.SkipTLSVerify)
 		if err != nil {
 			return ProviderTarget{}, err
 		}

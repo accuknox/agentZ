@@ -60,25 +60,12 @@ func (s *Service) createInferencePoolEventTrail(ctx context.Context, access reso
 	case authorization.OperationDeleteInferencePool:
 		action = "delete"
 	}
-	return s.createResourceEventTrail(
-		ctx,
-		access,
-		gatewaydb.EventTrailTargetInferencePool,
-		name,
-		"inference_pool",
-		action,
-		result,
-	)
+	return s.createResourceEventTrail(ctx, access, gatewaydb.EventTrailTargetInferencePool, name, "inference_pool", action, result)
 }
 
 // ListInferencePools handles GET /api/inference/pool.
 func (s *Service) ListInferencePools(w http.ResponseWriter, r *http.Request, params gatewayapi.ListInferencePoolsParams) {
-	access, apiErr := s.resolveInferencePoolAccess(
-		r.Context(),
-		params.XAgentZWorkspaceID,
-		"",
-		authorization.OperationListInferencePools,
-	)
+	access, apiErr := s.resolveInferencePoolAccess(r.Context(), params.XAgentZWorkspaceID, "", authorization.OperationListInferencePools)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -114,12 +101,7 @@ func (s *Service) ListInferencePools(w http.ResponseWriter, r *http.Request, par
 
 // WatchInferencePools handles POST /api/inference/pool/watch.
 func (s *Service) WatchInferencePools(w http.ResponseWriter, r *http.Request, params gatewayapi.WatchInferencePoolsParams) {
-	access, apiErr := s.resolveInferencePoolAccess(
-		r.Context(),
-		params.XAgentZWorkspaceID,
-		"",
-		authorization.OperationWatchInferencePools,
-	)
+	access, apiErr := s.resolveInferencePoolAccess(r.Context(), params.XAgentZWorkspaceID, "", authorization.OperationWatchInferencePools)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -138,12 +120,7 @@ func (s *Service) WatchInferencePools(w http.ResponseWriter, r *http.Request, pa
 	}
 	flusher, ok := w.(http.Flusher)
 	if !ok {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusInternalServerError,
-			"internal_error",
-			"streaming is unavailable",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusInternalServerError, "internal_error", "streaming is unavailable", nil))
 		return
 	}
 	w.Header().Set("Content-Type", "text/event-stream")
@@ -258,12 +235,7 @@ func (s *Service) CreateInferencePool(w http.ResponseWriter, r *http.Request, pa
 		return
 	}
 	name := "ipl-" + strings.ReplaceAll(uuid.NewString()[:13], "-", "")
-	access, apiErr := s.resolveInferencePoolAccess(
-		r.Context(),
-		params.XAgentZWorkspaceID,
-		"",
-		authorization.OperationCreateInferencePool,
-	)
+	access, apiErr := s.resolveInferencePoolAccess(r.Context(), params.XAgentZWorkspaceID, "", authorization.OperationCreateInferencePool)
 	if apiErr != nil {
 		if access.claims.OrganizationID != "" {
 			trailErr := s.createInferencePoolEventTrail(r.Context(), access, name, access.failureResult())
@@ -280,12 +252,7 @@ func (s *Service) CreateInferencePool(w http.ResponseWriter, r *http.Request, pa
 		if eventTrailed {
 			return
 		}
-		err := s.createInferencePoolEventTrail(
-			context.WithoutCancel(r.Context()),
-			access,
-			name,
-			gatewaydb.EventTrailResultFailed,
-		)
+		err := s.createInferencePoolEventTrail(context.WithoutCancel(r.Context()), access, name, gatewaydb.EventTrailResultFailed)
 		if err != nil {
 			slog.ErrorContext(r.Context(), "event trail failed Inference Pool create", slog.Any("err", err))
 		}
@@ -322,12 +289,7 @@ func (s *Service) CreateInferencePool(w http.ResponseWriter, r *http.Request, pa
 
 // GetInferencePool handles GET /api/inference/pool/{poolName}.
 func (s *Service) GetInferencePool(w http.ResponseWriter, r *http.Request, poolName gatewayapi.InferencePoolNamePath, params gatewayapi.GetInferencePoolParams) {
-	access, apiErr := s.resolveInferencePoolAccess(
-		r.Context(),
-		params.XAgentZWorkspaceID,
-		"",
-		authorization.OperationGetInferencePool,
-	)
+	access, apiErr := s.resolveInferencePoolAccess(r.Context(), params.XAgentZWorkspaceID, "", authorization.OperationGetInferencePool)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -363,12 +325,7 @@ func (s *Service) UpdateInferencePool(w http.ResponseWriter, r *http.Request, po
 		if eventTrailed {
 			return
 		}
-		err := s.createInferencePoolEventTrail(
-			context.WithoutCancel(r.Context()),
-			access,
-			poolName,
-			gatewaydb.EventTrailResultFailed,
-		)
+		err := s.createInferencePoolEventTrail(context.WithoutCancel(r.Context()), access, poolName, gatewaydb.EventTrailResultFailed)
 		if err != nil {
 			slog.ErrorContext(r.Context(), "event trail failed Inference Pool update", slog.Any("err", err))
 		}
@@ -388,11 +345,7 @@ func (s *Service) UpdateInferencePool(w http.ResponseWriter, r *http.Request, po
 			http.StatusConflict,
 			"conflict",
 			"pool changed since it was loaded",
-			apierrors.NewConflict(
-				agentzv1alpha1.Resource("inferencepools"),
-				current.Name,
-				fmt.Errorf("resource version does not match"),
-			),
+			apierrors.NewConflict(agentzv1alpha1.Resource("inferencepools"), current.Name, fmt.Errorf("resource version does not match")),
 		))
 		return
 	}
@@ -458,12 +411,7 @@ func (s *Service) DeleteInferencePool(w http.ResponseWriter, r *http.Request, po
 		if eventTrailed {
 			return
 		}
-		trailErr := s.createInferencePoolEventTrail(
-			context.WithoutCancel(r.Context()),
-			access,
-			poolName,
-			gatewaydb.EventTrailResultFailed,
-		)
+		trailErr := s.createInferencePoolEventTrail(context.WithoutCancel(r.Context()), access, poolName, gatewaydb.EventTrailResultFailed)
 		if trailErr != nil {
 			slog.ErrorContext(r.Context(), "event trail failed Inference Pool delete", slog.Any("trailErr", trailErr))
 		}
@@ -501,12 +449,7 @@ func (s *Service) DeleteInferencePool(w http.ResponseWriter, r *http.Request, po
 
 // GetInferencePoolUsage handles GET /api/inference/pool/{poolName}/usage.
 func (s *Service) GetInferencePoolUsage(w http.ResponseWriter, r *http.Request, poolName gatewayapi.InferencePoolNamePath, params gatewayapi.GetInferencePoolUsageParams) {
-	access, apiErr := s.resolveInferencePoolAccess(
-		r.Context(),
-		params.XAgentZWorkspaceID,
-		"",
-		authorization.OperationGetInferencePoolUsage,
-	)
+	access, apiErr := s.resolveInferencePoolAccess(r.Context(), params.XAgentZWorkspaceID, "", authorization.OperationGetInferencePoolUsage)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return

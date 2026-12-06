@@ -141,11 +141,7 @@ func (r *Reconciler) reconcileRunnerPolicy(ctx context.Context, schedule *agentz
 					EgressCommonRule: ciliumapi.EgressCommonRule{
 						ToEndpoints: []ciliumapi.EndpointSelector{
 							ciliumapi.NewESFromLabels(
-								ciliumlabels.NewLabel(
-									"io.kubernetes.pod.namespace",
-									"kube-system",
-									ciliumlabels.LabelSourceK8s,
-								),
+								ciliumlabels.NewLabel("io.kubernetes.pod.namespace", "kube-system", ciliumlabels.LabelSourceK8s),
 								ciliumlabels.NewLabel("k8s-app", "kube-dns", ciliumlabels.LabelSourceK8s),
 							),
 						},

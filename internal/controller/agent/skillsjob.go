@@ -76,11 +76,7 @@ func (r *Reconciler) reconcileSkillsJob(ctx context.Context, agt *agentzv1alpha1
 		}
 		switch condition.Type {
 		case batchv1.JobFailed:
-			message := cmp.Or(
-				strings.TrimSpace(condition.Message),
-				strings.TrimSpace(condition.Reason),
-				"immutable skill sync failed",
-			)
+			message := cmp.Or(strings.TrimSpace(condition.Message), strings.TrimSpace(condition.Reason), "immutable skill sync failed")
 			return &blocker{
 				reason:  agentzv1alpha1.ReasonSkillsSyncFailed,
 				message: message,

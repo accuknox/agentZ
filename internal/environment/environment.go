@@ -389,11 +389,7 @@ func (e *Environments) ensureBuilderAccess(ctx context.Context) error {
 	}
 	_, err = ctrlutil.CreateOrPatch(ctx, e.client, registries, func() error {
 		registries.Data = map[string]string{
-			registriesFile: fmt.Sprintf(
-				"[[registry]]\nlocation = %q\ninsecure = %t\n",
-				e.repo.RegistryStr(),
-				e.config.Insecure,
-			),
+			registriesFile: fmt.Sprintf("[[registry]]\nlocation = %q\ninsecure = %t\n", e.repo.RegistryStr(), e.config.Insecure),
 		}
 		return nil
 	})

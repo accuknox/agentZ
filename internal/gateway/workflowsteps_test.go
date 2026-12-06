@@ -108,9 +108,7 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 		Name:   testWorkspaceNS,
 		Labels: map[string]string{agentzv1alpha1.TenantOrganizationIDLabel: testOrgNamespace},
 	}}
-	k8s := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(append(objects, run, template, namespace)...).
+	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objects, run, template, namespace)...).
 		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}).
 		Build()
 	spec, err := gatewayapi.GetSwagger()
@@ -645,10 +643,7 @@ func TestCancelStepBatch(t *testing.T) {
 	}
 	for _, step := range g.steps(t) {
 		if step.Status == gatewayapi.StepStatusCanceled || *step.Reason != "Its batch is being canceled" {
-			t.Fatalf(
-				"step %s = %s (%s) before the manager confirmed, want still being cancelled",
-				step.Id, step.Status, *step.Reason,
-			)
+			t.Fatalf("step %s = %s (%s) before the manager confirmed, want still being cancelled", step.Id, step.Status, *step.Reason)
 		}
 	}
 

@@ -411,13 +411,7 @@ func (s *Service) repairChats(ctx context.Context, cursor string) (string, error
 			SessionID:   root.SessionID,
 		})
 		if err == nil && stopping {
-			_, err = s.settleChatStop(
-				executionCtx,
-				access,
-				root.AgentName,
-				root.SessionID,
-				native.JSON200.Data.Location.Directory,
-			)
+			_, err = s.settleChatStop(executionCtx, access, root.AgentName, root.SessionID, native.JSON200.Data.Location.Directory)
 		}
 		release()
 		if err != nil {

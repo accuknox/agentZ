@@ -559,9 +559,7 @@ func (s *Service) GetAppMCPGraph(w http.ResponseWriter, r *http.Request, clientI
 	}
 	after, before := params.From.UTC(), params.To.Time.UTC().Add(24*time.Hour)
 	if !after.Before(before) {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "from must not exceed to", errBadRequest,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "from must not exceed to", errBadRequest))
 		return
 	}
 	sessionID := ""

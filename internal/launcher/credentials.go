@@ -73,13 +73,7 @@ func (installed *installation) loginDevice(ctx context.Context, command *cli.Com
 	if err != nil {
 		return errors.New("AgentZ sign-in is unavailable. Check the server and client ID")
 	}
-	fmt.Fprintf(
-		command.ErrWriter,
-		"Sign in for %s at %s\nCode: %s\n",
-		resource,
-		device.VerificationURI,
-		device.UserCode,
-	)
+	fmt.Fprintf(command.ErrWriter, "Sign in for %s at %s\nCode: %s\n", resource, device.VerificationURI, device.UserCode)
 	if device.VerificationURIComplete != "" {
 		_ = browser.OpenURL(device.VerificationURIComplete)
 	}
@@ -350,10 +344,7 @@ func (installed *installation) modelCatalog(ctx context.Context) (*gatewayapi.De
 				installed.Provider,
 			)
 		}
-		return nil, fmt.Errorf(
-			"AgentZ model discovery is unavailable (HTTP %d). Try launching again",
-			catalog.StatusCode(),
-		)
+		return nil, fmt.Errorf("AgentZ model discovery is unavailable (HTTP %d). Try launching again", catalog.StatusCode())
 	}
 	return catalog.JSON200, nil
 }

@@ -81,10 +81,7 @@ func (s *Service) ListWorkspaces(w http.ResponseWriter, r *http.Request, params 
 	workspaces := make([]gatewayapi.Workspace, 0, len(rows))
 	for _, row := range rows {
 		capabilities := resourceCapabilities(effective, claims.OrganizationID, row.Workspace.ID)
-		workspaces = append(
-			workspaces,
-			workspaceView(row.Workspace, row.WorkspaceAdminCount, row.CanAdminister, capabilities),
-		)
+		workspaces = append(workspaces, workspaceView(row.Workspace, row.WorkspaceAdminCount, row.CanAdminister, capabilities))
 	}
 
 	apiutil.WriteJSON(
@@ -456,11 +453,7 @@ func (s *Service) GetWorkspace(w http.ResponseWriter, r *http.Request, workspace
 				apiutil.WriteInternalError(w, r, err)
 				return
 			}
-			apiutil.WriteJSON(
-				w,
-				http.StatusOK,
-				workspaceView(row.Workspace, row.WorkspaceAdminCount, row.CanAdminister, capabilities),
-			)
+			apiutil.WriteJSON(w, http.StatusOK, workspaceView(row.Workspace, row.WorkspaceAdminCount, row.CanAdminister, capabilities))
 			return
 		}
 	}
@@ -571,11 +564,7 @@ func (s *Service) ResolveWorkspaceSlug(w http.ResponseWriter, r *http.Request, w
 				apiutil.WriteInternalError(w, r, err)
 				return
 			}
-			apiutil.WriteJSON(
-				w,
-				http.StatusOK,
-				workspaceView(row.Workspace, row.WorkspaceAdminCount, row.CanAdminister, capabilities),
-			)
+			apiutil.WriteJSON(w, http.StatusOK, workspaceView(row.Workspace, row.WorkspaceAdminCount, row.CanAdminister, capabilities))
 			return
 		}
 	}
@@ -750,11 +739,7 @@ func (s *Service) RetryWorkspace(w http.ResponseWriter, r *http.Request, workspa
 				apiutil.WriteInternalError(w, r, err)
 				return
 			}
-			apiutil.WriteJSON(
-				w,
-				http.StatusOK,
-				workspaceView(current, row.WorkspaceAdminCount, row.CanAdminister, capabilities),
-			)
+			apiutil.WriteJSON(w, http.StatusOK, workspaceView(current, row.WorkspaceAdminCount, row.CanAdminister, capabilities))
 			return
 		}
 	}

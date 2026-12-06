@@ -164,11 +164,11 @@ func TestLatestRunsPicksNewestVisibleRunPerWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	got := map[WorkflowKey]string{}
+	got := map[Key]string{}
 	for key, run := range runs {
 		got[key] = run.Name
 	}
-	want := map[WorkflowKey]string{
+	want := map[Key]string{
 		{AgentName: "a", WorkflowName: "triage"}: "triage-new",
 		{AgentName: "a", WorkflowName: "report"}: "report-chat",
 		{AgentName: "b", WorkflowName: "triage"}: "same-name-b",
@@ -201,8 +201,7 @@ func TestCancelRun(t *testing.T) {
 			},
 		}
 	}
-	k8s := fake.NewClientBuilder().
-		WithScheme(scheme).
+	k8s := fake.NewClientBuilder().WithScheme(scheme).
 		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}).
 		WithObjects(
 			run("active", agentzv1alpha1.WorkflowRunPhaseRunning),
@@ -384,7 +383,7 @@ func TestNextRunsPicksSoonestActiveVisibleSchedulePerWorkflow(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	triage := next[WorkflowKey{AgentName: "a", WorkflowName: "triage"}]
+	triage := next[Key{AgentName: "a", WorkflowName: "triage"}]
 	if len(next) != 1 || triage == nil || time.Until(*triage) > time.Minute {
 		t.Fatalf("next runs = %v, want only triage within a minute", next)
 	}

@@ -206,10 +206,7 @@ func (s *Service) listInheritedSkills(ctx context.Context, access resourceAccess
 	if len(selected) == 0 {
 		return []gatewayapi.Skill{}, nil
 	}
-	organizationNamespace := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		access.claims.OrganizationID,
-	)
+	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, access.claims.OrganizationID)
 	skills := &agentzv1alpha1.SkillList{}
 	err = s.k8sClient.List(ctx, skills, ctrlclient.InNamespace(organizationNamespace))
 	if err != nil {
@@ -383,12 +380,7 @@ func (s *Service) UpdateSkill(w http.ResponseWriter, r *http.Request, skillName 
 	}
 	_, err := s.skillStore.VersionSummary(r.Context(), ns, skillName, req.Version)
 	if errors.Is(err, fs.ErrNotExist) {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"immutable skill version not found",
-			err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "immutable skill version not found", err))
 		return
 	}
 	if err != nil {
@@ -452,9 +444,7 @@ func (s *Service) UpdateSkill(w http.ResponseWriter, r *http.Request, skillName 
 }
 
 func (s *Service) checkSkillDeletion(ctx context.Context, access resourceAccess, name string) (*apiutil.APIError, error) {
-	conflict, err := s.selectedOrganizationResourceConflict(
-		ctx, access, agentzv1alpha1.OrganizationResourceKindSkill, name,
-	)
+	conflict, err := s.selectedOrganizationResourceConflict(ctx, access, agentzv1alpha1.OrganizationResourceKindSkill, name)
 	if err != nil || conflict != nil {
 		return conflict, err
 	}
@@ -468,11 +458,7 @@ func (s *Service) checkSkillDeletion(ctx context.Context, access resourceAccess,
 	return apiutil.NewError(
 		http.StatusConflict,
 		"skill_in_use",
-		fmt.Sprintf(
-			"skill %q is in use by %s. Remove these references before deleting",
-			name,
-			strings.Join(refs, ", "),
-		),
+		fmt.Sprintf("skill %q is in use by %s. Remove these references before deleting", name, strings.Join(refs, ", ")),
 		errBadRequest,
 	), nil
 }
@@ -1026,12 +1012,7 @@ func (s *Service) ImportImmutableSkills(w http.ResponseWriter, r *http.Request, 
 		if eventRecorded {
 			return
 		}
-		err := s.createSkillEventTrail(
-			context.WithoutCancel(r.Context()),
-			access,
-			"import",
-			gatewaydb.EventTrailResultFailed,
-		)
+		err := s.createSkillEventTrail(context.WithoutCancel(r.Context()), access, "import", gatewaydb.EventTrailResultFailed)
 		if err != nil {
 			slog.ErrorContext(r.Context(), "event trail failed Skill import", slog.Any("err", err))
 		}
@@ -1173,12 +1154,7 @@ func (s *Service) importImmutableSkills(ctx context.Context, bundle skill.Bundle
 		}
 		action := actions[tree.Name]
 		if action == skill.DecisionOverwrite && !exists {
-			return apiutil.NewError(
-				http.StatusConflict,
-				"decision_conflict",
-				"overwrite destination does not exist",
-				errBadRequest,
-			)
+			return apiutil.NewError(http.StatusConflict, "decision_conflict", "overwrite destination does not exist", errBadRequest)
 		}
 		overwriteDenied := action == skill.DecisionOverwrite &&
 			!canModify &&
@@ -1188,31 +1164,16 @@ func (s *Service) importImmutableSkills(ctx context.Context, bundle skill.Bundle
 			eventTrailAccess.operation = authorization.OperationUpdateSkill
 			err := s.createSkillEventTrail(ctx, eventTrailAccess, tree.Name, gatewaydb.EventTrailResultDenied)
 			if err != nil {
-				return apiutil.NewError(
-					http.StatusInternalServerError,
-					"internal_error",
-					"unexpected server error",
-					err,
-				)
+				return apiutil.NewError(http.StatusInternalServerError, "internal_error", "unexpected server error", err)
 			}
 			return resourceForbidden(errors.New("skill creator privilege is missing"))
 		}
 		if action != skill.DecisionOverwrite && exists {
-			return apiutil.NewError(
-				http.StatusConflict,
-				"decision_conflict",
-				"create destination already exists",
-				errBadRequest,
-			)
+			return apiutil.NewError(http.StatusConflict, "decision_conflict", "create destination already exists", errBadRequest)
 		}
 		versions, err := s.skillStore.Versions(ctx, namespace, tree.Name)
 		if err != nil {
-			return apiutil.NewError(
-				http.StatusInternalServerError,
-				"storage_unavailable",
-				"immutable skill storage is unavailable",
-				err,
-			)
+			return apiutil.NewError(http.StatusInternalServerError, "storage_unavailable", "immutable skill storage is unavailable", err)
 		}
 		version := int64(1)
 		if len(versions) > 0 {
@@ -1282,12 +1243,7 @@ func (s *Service) importImmutableSkills(ctx context.Context, bundle skill.Bundle
 			}
 			err := s.createSkillEventTrail(ctx, access, plan.tree.Name, gatewaydb.EventTrailResultSucceeded)
 			if err != nil {
-				return apiutil.NewError(
-					http.StatusInternalServerError,
-					"internal_error",
-					"unexpected server error",
-					err,
-				)
+				return apiutil.NewError(http.StatusInternalServerError, "internal_error", "unexpected server error", err)
 			}
 			continue
 		}
@@ -1309,12 +1265,7 @@ func (s *Service) importImmutableSkills(ctx context.Context, bundle skill.Bundle
 		if err != nil {
 			eventTrailAccess := access
 			eventTrailAccess.operation = authorization.OperationUpdateSkill
-			eventTrailErr := s.createSkillEventTrail(
-				ctx,
-				eventTrailAccess,
-				plan.tree.Name,
-				gatewaydb.EventTrailResultFailed,
-			)
+			eventTrailErr := s.createSkillEventTrail(ctx, eventTrailAccess, plan.tree.Name, gatewaydb.EventTrailResultFailed)
 			applied := plans[:i+1]
 			if apierrors.IsConflict(err) {
 				applied = plans[:i]
@@ -1411,12 +1362,7 @@ func readSkillUpload(w http.ResponseWriter, r *http.Request) (skill.Bundle, bool
 	r.Body = http.MaxBytesReader(w, r.Body, maxSkillUploadBytes+(1<<20))
 	reader, err := r.MultipartReader()
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"skill upload must be multipart",
-			err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "skill upload must be multipart", err))
 		return skill.Bundle{}, false
 	}
 	values := make(map[string][]string)
@@ -1470,12 +1416,7 @@ func readSkillUpload(w http.ResponseWriter, r *http.Request) (skill.Bundle, bool
 		invalidForm := errors.Is(err, errMultipleSkillUploadFiles) ||
 			errors.Is(err, errSkillImportFieldTooLarge)
 		if invalidForm {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_request",
-				"skill upload is invalid",
-				err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "skill upload is invalid", err))
 			return skill.Bundle{}, false
 		}
 
@@ -1509,12 +1450,7 @@ func readSkillUpload(w http.ResponseWriter, r *http.Request) (skill.Bundle, bool
 		return skill.Bundle{}, false
 	}
 	if !hasFile {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"skill file is required",
-			errBadRequest,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "skill file is required", errBadRequest))
 		return skill.Bundle{}, false
 	}
 	r.MultipartForm = &multipart.Form{Value: values}
@@ -1568,22 +1504,12 @@ func readSkillImportDecisions(w http.ResponseWriter, r *http.Request, bundle ski
 	}
 	var decisions []skill.Decision
 	if err := json.Unmarshal([]byte(values[0]), &decisions); err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"skill import decisions are invalid",
-			err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "skill import decisions are invalid", err))
 		return skill.Bundle{}, nil, false
 	}
 	decided, err := bundle.Decide(decisions)
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"decision_conflict",
-			"skill import decisions conflict",
-			err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "decision_conflict", "skill import decisions conflict", err))
 		return skill.Bundle{}, nil, false
 	}
 	return decided, decisions, true
@@ -1699,12 +1625,7 @@ func (s *Service) DeleteImmutableSkills(w http.ResponseWriter, r *http.Request, 
 	}
 	names := req.SkillNames
 	if err := skill.ValidateNames(names); err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"skill_names is invalid",
-			err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "skill_names is invalid", err))
 		return
 	}
 	slices.Sort(names)
@@ -1749,12 +1670,7 @@ func (s *Service) DeleteImmutableSkills(w http.ResponseWriter, r *http.Request, 
 	}
 	for i, item := range items {
 		if err := s.k8sClient.Delete(r.Context(), item); err != nil {
-			eventTrailErr := s.createSkillEventTrail(
-				r.Context(),
-				accesses[i],
-				item.Name,
-				gatewaydb.EventTrailResultFailed,
-			)
+			eventTrailErr := s.createSkillEventTrail(r.Context(), accesses[i], item.Name, gatewaydb.EventTrailResultFailed)
 			if eventTrailErr != nil {
 				apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
 				return
@@ -1930,10 +1846,7 @@ func (s *Service) ListImmutableSkillSummaries(w http.ResponseWriter, r *http.Req
 			apiutil.WriteInternalError(w, r, err)
 			return
 		}
-		organizationNamespace := agentzv1alpha1.ScopeNamespace(
-			agentzv1alpha1.ResourceScopeOrganisation,
-			access.claims.OrganizationID,
-		)
+		organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, access.claims.OrganizationID)
 		inherited := &agentzv1alpha1.SkillList{}
 		err = s.k8sClient.List(r.Context(), inherited, ctrlclient.InNamespace(organizationNamespace))
 		if err != nil {
@@ -1968,12 +1881,7 @@ func (s *Service) ListImmutableSkillSummaries(w http.ResponseWriter, r *http.Req
 					continue
 				}
 			}
-			summary, err := s.skillStore.VersionSummary(
-				r.Context(),
-				organizationNamespace,
-				item.Name,
-				item.Spec.Version,
-			)
+			summary, err := s.skillStore.VersionSummary(r.Context(), organizationNamespace, item.Name, item.Spec.Version)
 			if err != nil {
 				apiutil.WriteInternalError(w, r, fmt.Errorf("summarize inherited immutable skill: %w", err))
 				return

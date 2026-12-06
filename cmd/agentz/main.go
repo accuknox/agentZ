@@ -924,18 +924,12 @@ var managerCmd = &cli.Command{
 		}
 		err = mcp.IndexSandboxMCPConnections(context.Background(), mgr.GetFieldIndexer())
 		if err != nil {
-			setupLog.ErrorContext(ctx, "failed to register shared field index",
-				"error", err,
-				"index", mcp.SandboxByMCPConnectionIndex,
-			)
+			setupLog.ErrorContext(ctx, "failed to register shared field index", "error", err, "index", mcp.SandboxByMCPConnectionIndex)
 			os.Exit(1)
 		}
 		err = sandboxutil.IndexAgentsBySandbox(context.Background(), mgr.GetFieldIndexer())
 		if err != nil {
-			setupLog.ErrorContext(ctx, "failed to register shared field index",
-				"error", err,
-				"index", sandboxutil.AgentBySandboxIndex,
-			)
+			setupLog.ErrorContext(ctx, "failed to register shared field index", "error", err, "index", sandboxutil.AgentBySandboxIndex)
 			os.Exit(1)
 		}
 		err = inference.IndexSandboxes(context.Background(), mgr.GetFieldIndexer())
@@ -1198,13 +1192,7 @@ var managerCmd = &cli.Command{
 			return fmt.Errorf("manager openbao k8s auth role is required")
 		}
 		// Controllers share one token kept fresh for the manager's lifetime.
-		baoClient, err := openbao.NewClient(
-			ctx,
-			baoAddr,
-			baoRole,
-			openBaoK8sAuthMountPath,
-			managerOpenBaoK8sAuthTokenPath,
-		)
+		baoClient, err := openbao.NewClient(ctx, baoAddr, baoRole, openBaoK8sAuthMountPath, managerOpenBaoK8sAuthTokenPath)
 		if err != nil {
 			setupLog.ErrorContext(ctx, "failed to create manager OpenBao client", "error", err)
 			os.Exit(1)

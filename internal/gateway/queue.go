@@ -99,8 +99,7 @@ func (s *Service) lockChatInputs(ctx context.Context, workspace, agent, session,
 		ctx = context.WithValue(ctx, gatewayLockKey{}, q)
 	}
 	if root.SessionID != "" && root.SessionID != session {
-		q, release, err := lockGatewayResource(ctx, s.controlDB,
-			"session-admission/"+workspace+"/"+agent+"/"+root.SessionID, false)
+		q, release, err := lockGatewayResource(ctx, s.controlDB, "session-admission/"+workspace+"/"+agent+"/"+root.SessionID, false)
 		if err != nil {
 			return nil, err
 		}
@@ -310,12 +309,7 @@ func (s *Service) UpdateChatInput(w http.ResponseWriter, r *http.Request, agent 
 	switch input.Action {
 	case gatewayapi.ChatInputUpdateActionEdit:
 		if input.Content == nil {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_input",
-				"Edited content is required.",
-				nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_input", "Edited content is required.", nil))
 			return
 		}
 		if err := validateChatInput(*input.Content); err != nil {
@@ -336,12 +330,7 @@ func (s *Service) UpdateChatInput(w http.ResponseWriter, r *http.Request, agent 
 		}
 	case gatewayapi.ChatInputUpdateActionSteer:
 		if row.State != string(gatewayapi.ChatInputStateQueued) {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"input_changed",
-				"This message is no longer queued.",
-				nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "input_changed", "This message is no longer queued.", nil))
 			return
 		}
 		row.Delivery = string(gatewayapi.ChatInputDeliverySteer)

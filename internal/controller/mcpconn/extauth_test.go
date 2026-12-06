@@ -280,8 +280,7 @@ func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 			},
 		},
 	}
-	c := fake.NewClientBuilder().WithScheme(scheme).
-		WithObjects(namespace, normal, delegated, parameters).Build()
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(namespace, normal, delegated, parameters).Build()
 	r := &ExtAuthRuntimeReconciler{
 		Client: c,
 		TraceBackend: sandboxcontroller.TraceBackend{

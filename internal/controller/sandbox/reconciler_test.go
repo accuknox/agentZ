@@ -101,8 +101,7 @@ func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 			},
 		},
 	}
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(
 			&corev1.Namespace{
 				ObjectMeta: metav1.ObjectMeta{
@@ -178,14 +177,10 @@ func TestReconcileMCPAgentRouteIdentity(t *testing.T) {
 	}
 	worker := networkpolicy.AgentPods(namespace, agentName, agentName+agentzv1alpha1.StepWorkerSuffix)
 	if !slices.ContainsFunc(policy.Spec.Ingress[0].FromEndpoints, selects(worker)) {
-		t.Fatalf(
-			"MCP CiliumNetworkPolicy sources = %v, want the Agent's sub-agent workers too",
-			policy.Spec.Ingress[0].FromEndpoints,
-		)
+		t.Fatalf("MCP CiliumNetworkPolicy sources = %v, want the Agent's sub-agent workers too", policy.Spec.Ingress[0].FromEndpoints)
 	}
 
-	tracePolicy, err := r.AgentGateway.AgentgatewayAgentgateway().
-		AgentgatewayPolicies(namespace).
+	tracePolicy, err := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayPolicies(namespace).
 		Get(ctx, tracePolicyName, metav1.GetOptions{})
 	if err != nil {
 		t.Fatalf("get MCP trace policy: %v", err)
@@ -250,10 +245,7 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 				workspaceID    = "workspace-id"
 				providerName   = "provider"
 			)
-			organizationNamespace := agentzv1alpha1.ScopeNamespace(
-				agentzv1alpha1.ResourceScopeOrganisation,
-				organizationID,
-			)
+			organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, organizationID)
 			workspaceNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspaceID)
 
 			scheme := runtime.NewScheme()
@@ -323,9 +315,7 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 					}},
 				},
 			}
-			k8sClient := fake.NewClientBuilder().
-				WithScheme(scheme).
-				WithObjects(objects...).
+			k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
 				WithIndex(&agentzv1alpha1.Agent{}, sandboxutil.AgentBySandboxIndex, func(obj client.Object) []string {
 					agt := obj.(*agentzv1alpha1.Agent)
 					return []string{agt.Spec.SandboxRef.Name}
@@ -358,10 +348,7 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 				admitted = slices.ContainsFunc(policy.Spec.Ingress[0].FromEndpoints, selects(worker))
 			}
 			if !admitted {
-				t.Fatalf(
-					"inference CiliumNetworkPolicy ingress = %v, want the Agent's sub-agent workers admitted",
-					policy.Spec.Ingress,
-				)
+				t.Fatalf("inference CiliumNetworkPolicy ingress = %v, want the Agent's sub-agent workers admitted", policy.Spec.Ingress)
 			}
 			want := networkpolicy.ServiceEgress(organizationNamespace, mcp.ExtAuthServiceName, mcp.ExtAuthPort)[0]
 			var hasExtAuth bool
@@ -454,9 +441,7 @@ func TestReconcileDeletionFindsOrganisationSandboxAgentAcrossWorkspaces(t *testi
 			},
 		},
 	}
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(objects...).
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
 		WithIndex(&agentzv1alpha1.Agent{}, sandboxutil.AgentBySandboxIndex, func(obj client.Object) []string {
 			agt := obj.(*agentzv1alpha1.Agent)
 			return []string{agt.Spec.SandboxRef.Name}
@@ -554,9 +539,7 @@ func newEnvironmentTest(t *testing.T) *environmentTest {
 	}
 	// The API server stamps creation times, which order queued builds.
 	created := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
-	k8sClient := fake.NewClientBuilder().
-		WithScheme(scheme).
-		WithObjects(objects...).
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
 		WithStatusSubresource(&agentzv1alpha1.Sandbox{}, &batchv1.Job{}).
 		WithIndex(&agentzv1alpha1.Agent{}, sandboxutil.AgentBySandboxIndex, func(obj client.Object) []string {
 			return []string{obj.(*agentzv1alpha1.Agent).Spec.SandboxRef.Name}
@@ -862,10 +845,7 @@ func TestEnvironmentSharedAcrossSandboxes(t *testing.T) {
 	second := e.sandbox("tenant-b", "ripgrep")
 
 	if first.Status.Environment.Hash != second.Status.Environment.Hash {
-		t.Fatalf(
-			"environment hashes = %q and %q, want one",
-			first.Status.Environment.Hash, second.Status.Environment.Hash,
-		)
+		t.Fatalf("environment hashes = %q and %q, want one", first.Status.Environment.Hash, second.Status.Environment.Hash)
 	}
 	if jobs := e.jobs(); len(jobs) != 2 {
 		t.Fatalf("build Jobs = %d, want one per architecture", len(jobs))

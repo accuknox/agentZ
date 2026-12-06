@@ -101,10 +101,7 @@ func (v *Validator) validateAgent(ctx context.Context, agt *agentzv1alpha1.Agent
 			return append(allErrs, field.InternalError(specPath.Child("memory"), err))
 		}
 		if workspace.Spec.Type == agentzv1alpha1.WorkspaceTypeCoding {
-			allErrs = append(allErrs, field.Forbidden(
-				specPath.Child("memory"),
-				"memory is disabled in coding workspaces",
-			))
+			allErrs = append(allErrs, field.Forbidden(specPath.Child("memory"), "memory is disabled in coding workspaces"))
 		}
 	}
 
@@ -194,16 +191,10 @@ func (v *Validator) validateQuota(ctx context.Context, oldAgt, newAgt *agentzv1a
 		issues = append(issues, field.Forbidden(path, "Tenant Agent count quota exceeded"))
 	}
 	if exceeded.CPU {
-		issues = append(issues, field.Forbidden(
-			path.Child("requests").Key(string(corev1.ResourceCPU)),
-			"Tenant CPU quota exceeded",
-		))
+		issues = append(issues, field.Forbidden(path.Child("requests").Key(string(corev1.ResourceCPU)), "Tenant CPU quota exceeded"))
 	}
 	if exceeded.Memory {
-		issues = append(issues, field.Forbidden(
-			path.Child("requests").Key(string(corev1.ResourceMemory)),
-			"Tenant memory quota exceeded",
-		))
+		issues = append(issues, field.Forbidden(path.Child("requests").Key(string(corev1.ResourceMemory)), "Tenant memory quota exceeded"))
 	}
 	return issues
 }

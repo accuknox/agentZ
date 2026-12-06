@@ -96,12 +96,7 @@ func (s *Service) delegationReady(ctx context.Context, grant gatewaydb.Delegatio
 		if workspaceID == "" {
 			return errors.New("guardrail workspace context is missing")
 		}
-		assignment, err := s.resolveExternalAgentGuardrails(
-			ctx,
-			grant.OrganizationID.String,
-			workspaceID,
-			grant.ClientID,
-		)
+		assignment, err := s.resolveExternalAgentGuardrails(ctx, grant.OrganizationID.String, workspaceID, grant.ClientID)
 		if err != nil {
 			return err
 		}
@@ -243,12 +238,7 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 		key := ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: selected.Provider}
 		provider := resources.providers[key]
 
-		assignment, err := s.resolveExternalAgentGuardrails(
-			ctx,
-			grant.OrganizationID.String,
-			selected.WorkspaceId,
-			grant.ClientID,
-		)
+		assignment, err := s.resolveExternalAgentGuardrails(ctx, grant.OrganizationID.String, selected.WorkspaceId, grant.ClientID)
 		if err != nil {
 			return err
 		}
@@ -346,10 +336,7 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 		default:
 			// AgentGateway selects one request transformation at a given route.
 			// Keep guard provenance and audit attribution in that same transformation.
-			maps.Copy(
-				telemetry.Spec.Traffic.Transformation.Request.Metadata,
-				guardrailPolicy.Spec.Traffic.Transformation.Request.Metadata,
-			)
+			maps.Copy(telemetry.Spec.Traffic.Transformation.Request.Metadata, guardrailPolicy.Spec.Traffic.Transformation.Request.Metadata)
 			guardrailPolicy.Spec.Traffic = nil
 			objects = append(objects, guardrailPolicy)
 		}
@@ -381,10 +368,7 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 		)
 		entry.Spec.Rules[0].Filters = nil
 		objects = append(objects, forward, entry)
-		aggregationEgress = append(
-			aggregationEgress,
-			networkpolicy.ServiceEgress(selected.Namespace, inference.GatewayName, 8080)...,
-		)
+		aggregationEgress = append(aggregationEgress, networkpolicy.ServiceEgress(selected.Namespace, inference.GatewayName, 8080)...)
 	}
 	if len(selection.Mcp) > 0 {
 		name := "d-" + grant.ID + "-mcp"
@@ -413,10 +397,7 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 				Host: target.Host,
 				Port: target.Port,
 			})
-			aggregationEgress = append(
-				aggregationEgress,
-				networkpolicy.ServiceEgress(selected.Namespace, mcp.GatewayName, 8080)...,
-			)
+			aggregationEgress = append(aggregationEgress, networkpolicy.ServiceEgress(selected.Namespace, mcp.GatewayName, 8080)...)
 			transport := &agw.BackendSimple{
 				TLS:  &agw.BackendTLS{Sni: &target.Host},
 				HTTP: &agw.BackendHTTP{Version: new(agw.HTTPVersion1)},
@@ -500,13 +481,7 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 		objects = append(
 			objects,
 			outer,
-			delegationRoute(
-				s.cfg.DelegationNamespace,
-				"delegations",
-				name,
-				"/delegations/"+grant.ID+"/mcp",
-				gwv1.PathMatchExact,
-			),
+			delegationRoute(s.cfg.DelegationNamespace, "delegations", name, "/delegations/"+grant.ID+"/mcp", gwv1.PathMatchExact),
 		)
 	}
 	if len(aggregationEgress) > 0 {
@@ -550,16 +525,8 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 								),
 							),
 							ciliumapi.NewESFromLabels(
-								ciliumlabels.NewLabel(
-									"gateway.networking.k8s.io/gateway-name",
-									"delegations",
-									ciliumlabels.LabelSourceK8s,
-								),
-								ciliumlabels.NewLabel(
-									"io.cilium.k8s.policy.serviceaccount",
-									"delegations",
-									ciliumlabels.LabelSourceK8s,
-								),
+								ciliumlabels.NewLabel("gateway.networking.k8s.io/gateway-name", "delegations", ciliumlabels.LabelSourceK8s),
+								ciliumlabels.NewLabel("io.cilium.k8s.policy.serviceaccount", "delegations", ciliumlabels.LabelSourceK8s),
 								ciliumlabels.NewLabel(
 									"io.kubernetes.pod.namespace",
 									s.cfg.DelegationNamespace,
@@ -575,14 +542,8 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 			},
 		}
 		policy.Spec.Egress = networkpolicy.ExternalEgress(targets)
-		policy.Spec.Egress = append(
-			policy.Spec.Egress,
-			networkpolicy.ServiceEgress(namespace, mcp.ExtAuthServiceName, 18084)...,
-		)
-		policy.Spec.Egress = append(
-			policy.Spec.Egress,
-			networkpolicy.ServiceEgress("agentgateway-system", "agentgateway", 9978)...,
-		)
+		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.ServiceEgress(namespace, mcp.ExtAuthServiceName, 18084)...)
+		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.ServiceEgress("agentgateway-system", "agentgateway", 9978)...)
 		mcpPolicy := policy.DeepCopy()
 		mcpPolicy.Name += "-mcp"
 		mcpPolicy.Spec.EndpointSelector = ciliumapi.NewESFromLabels(ciliumlabels.NewLabel(

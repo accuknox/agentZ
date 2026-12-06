@@ -33,11 +33,7 @@ func NewClient(ctx context.Context, addr, role, mountPath, tokenPath string) (*b
 }
 
 func login(ctx context.Context, client *baoapi.Client, role, mountPath, tokenPath string) (*baoapi.Secret, error) {
-	auth, err := k8sauth.NewKubernetesAuth(
-		role,
-		k8sauth.WithMountPath(mountPath),
-		k8sauth.WithServiceAccountTokenPath(tokenPath),
-	)
+	auth, err := k8sauth.NewKubernetesAuth(role, k8sauth.WithMountPath(mountPath), k8sauth.WithServiceAccountTokenPath(tokenPath))
 	if err != nil {
 		return nil, fmt.Errorf("create kubernetes auth: %w", err)
 	}

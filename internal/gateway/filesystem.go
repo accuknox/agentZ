@@ -117,9 +117,7 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 	skillRequest := strings.HasPrefix(upstreamPath, "/skill")
 	if skillRequest {
 		if statusFromAgent(resolved.Agent).Phase != agentPhaseReady {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict, "agent_not_ready", "agent is not ready", errBadRequest,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "agent_not_ready", "agent is not ready", errBadRequest))
 			return
 		}
 	}
@@ -135,9 +133,7 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 		if upstreamPath != "/raw" && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
 			raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, filesystemProxyBodyLimit))
 			if err != nil {
-				apiutil.WriteError(w, r, apiutil.NewError(
-					http.StatusBadRequest, "invalid_request", "Invalid file request", err,
-				))
+				apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Invalid file request", err))
 				return
 			}
 			switch {
@@ -159,9 +155,7 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 				paths = []string{body.Path}
 			}
 			if err != nil {
-				apiutil.WriteError(w, r, apiutil.NewError(
-					http.StatusBadRequest, "invalid_request", "Invalid file request", err,
-				))
+				apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Invalid file request", err))
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(raw))

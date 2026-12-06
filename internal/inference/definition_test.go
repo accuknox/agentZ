@@ -228,10 +228,7 @@ func TestRenderProviderTargetVertexModelNames(t *testing.T) {
 		t.Fatal("RenderProviderTarget() Claude pool model is nil")
 	}
 	if *pool.LLM.VertexAI.Model != "claude-haiku-4-5@20251001" {
-		t.Fatalf(
-			"RenderProviderTarget() Claude pool model = %v, want claude-haiku-4-5@20251001",
-			pool.LLM.VertexAI.Model,
-		)
+		t.Fatalf("RenderProviderTarget() Claude pool model = %v, want claude-haiku-4-5@20251001", pool.LLM.VertexAI.Model)
 	}
 }
 

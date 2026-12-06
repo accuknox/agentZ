@@ -136,11 +136,7 @@ func TestRunPinsBuiltEnvironment(t *testing.T) {
 func TestRunWaitsForEnvironment(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
-	h.sandboxReports(
-		"next",
-		agentzv1alpha1.SandboxReasonEnvironmentBuilding,
-		"The environment build is queued or running.",
-	)
+	h.sandboxReports("next", agentzv1alpha1.SandboxReasonEnvironmentBuilding, "The environment build is queued or running.")
 
 	run := h.reconcileTimes(4)
 
@@ -197,11 +193,7 @@ func TestFailedEnvironmentFailsRun(t *testing.T) {
 		t.Fatalf("status = %q %q, want Failed %q", run.Status.Phase, run.Status.Message, want)
 	}
 	if run.Status.Environment.Hash != "broken" || len(h.agent.created) != 0 {
-		t.Fatalf(
-			"environment = %+v after %d sessions, want the broken pin and none",
-			run.Status.Environment,
-			len(h.agent.created),
-		)
+		t.Fatalf("environment = %+v after %d sessions, want the broken pin and none", run.Status.Environment, len(h.agent.created))
 	}
 }
 

@@ -385,14 +385,8 @@ func traceEventFromOTLPSpan(sp *tracepb.Span, resourceAttrs map[string]*commonpb
 	spanJSON := marshalJSON(strippedAttrs)
 	var mcpToolCall *mcpToolCallEvent
 	if spanClass == spanClassTool && toolName != "" {
-		connectionName := cmp.Or(
-			spanAttrs[attrMCPConnectionName].GetStringValue(),
-			spanAttrs[attrMCPDefaultTarget].GetStringValue(),
-		)
-		mcpToolName := cmp.Or(
-			spanAttrs[attrMCPToolName].GetStringValue(),
-			spanAttrs[attrGenAIToolName].GetStringValue(),
-		)
+		connectionName := cmp.Or(spanAttrs[attrMCPConnectionName].GetStringValue(), spanAttrs[attrMCPDefaultTarget].GetStringValue())
+		mcpToolName := cmp.Or(spanAttrs[attrMCPToolName].GetStringValue(), spanAttrs[attrGenAIToolName].GetStringValue())
 		if connectionName != "" && mcpToolName != "" {
 			failed := status == statusError
 			if !failed {
@@ -419,40 +413,28 @@ func traceEventFromOTLPSpan(sp *tracepb.Span, resourceAttrs map[string]*commonpb
 	}
 
 	return traceSpanEvent{
-		tenantNamespace: tenantNamespace,
-		agentName:       agentName,
-		sessionID:       sessionID,
-		traceID:         append([]byte{}, sp.GetTraceId()...),
-		spanID:          append([]byte{}, sp.GetSpanId()...),
-		parentSpanID:    append([]byte{}, sp.GetParentSpanId()...),
-		startTime:       start,
-		endTime:         end,
-		durationNS:      durationNS,
-		name:            sp.GetName(),
-		spanClass:       spanClass,
-		operationName:   operationName,
-		kind:            spanKind(sp.GetKind()),
-		statusCode:      status,
-		errorType:       firstStringAttr(spanAttrs, resourceAttrs, attrErrorType),
-		errorMessage:    errorMessage,
-		model:           model,
-		toolName:        toolName,
-		inputTokens: cmp.Or(
-			spanAttrs[attrLLMTokenPrompt].GetIntValue(),
-			spanAttrs[attrGenAIInputTokens].GetIntValue(),
-		),
-		outputTokens: cmp.Or(
-			spanAttrs[attrLLMTokenCompletion].GetIntValue(),
-			spanAttrs[attrGenAIOutputTokens].GetIntValue(),
-		),
-		cachedInputTokens: cmp.Or(
-			spanAttrs[attrLLMTokenCacheRead].GetIntValue(),
-			spanAttrs[attrGenAICacheRead].GetIntValue(),
-		),
-		cachedWriteTokens: cmp.Or(
-			spanAttrs[attrLLMTokenCacheWrite].GetIntValue(),
-			spanAttrs[attrGenAICacheWrite].GetIntValue(),
-		),
+		tenantNamespace:    tenantNamespace,
+		agentName:          agentName,
+		sessionID:          sessionID,
+		traceID:            append([]byte{}, sp.GetTraceId()...),
+		spanID:             append([]byte{}, sp.GetSpanId()...),
+		parentSpanID:       append([]byte{}, sp.GetParentSpanId()...),
+		startTime:          start,
+		endTime:            end,
+		durationNS:         durationNS,
+		name:               sp.GetName(),
+		spanClass:          spanClass,
+		operationName:      operationName,
+		kind:               spanKind(sp.GetKind()),
+		statusCode:         status,
+		errorType:          firstStringAttr(spanAttrs, resourceAttrs, attrErrorType),
+		errorMessage:       errorMessage,
+		model:              model,
+		toolName:           toolName,
+		inputTokens:        cmp.Or(spanAttrs[attrLLMTokenPrompt].GetIntValue(), spanAttrs[attrGenAIInputTokens].GetIntValue()),
+		outputTokens:       cmp.Or(spanAttrs[attrLLMTokenCompletion].GetIntValue(), spanAttrs[attrGenAIOutputTokens].GetIntValue()),
+		cachedInputTokens:  cmp.Or(spanAttrs[attrLLMTokenCacheRead].GetIntValue(), spanAttrs[attrGenAICacheRead].GetIntValue()),
+		cachedWriteTokens:  cmp.Or(spanAttrs[attrLLMTokenCacheWrite].GetIntValue(), spanAttrs[attrGenAICacheWrite].GetIntValue()),
 		costUSD:            attrFloat64(spanAttrs, attrLLMCostTotal),
 		llmFinishReason:    spanAttrs[attrLLMFinishReason].GetStringValue(),
 		resourceAttributes: resourceJSON,

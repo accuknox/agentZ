@@ -368,11 +368,7 @@ func TestMCPProbeCatalogRequiresCurrentResourceRevision(t *testing.T) {
 				},
 			}
 			service := &Service{
-				kube: fake.NewClientBuilder().
-					WithScheme(scheme).
-					WithStatusSubresource(current).
-					WithObjects(current).
-					Build(),
+				kube: fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(current).WithObjects(current).Build(),
 			}
 			probed := current.DeepCopy()
 			probed.UID, probed.Generation = test.uid, test.generation

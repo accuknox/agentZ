@@ -77,8 +77,7 @@ func Validate(tools []agentzv1alpha1.AgentTool, p *field.Path) field.ErrorList {
 			errs = append(errs, field.Forbidden(at.Child("name"), "reserved runtime tool name"))
 		}
 		if strings.TrimSpace(t.Description) == "" || utf8.RuneCountInString(t.Description) > 4096 {
-			errs = append(errs, field.Invalid(at.Child("description"), "",
-				"provide a description of at most 4096 characters"))
+			errs = append(errs, field.Invalid(at.Child("description"), "", "provide a description of at most 4096 characters"))
 		}
 		ext := ""
 		switch t.Language {
@@ -99,26 +98,19 @@ func Validate(tools []agentzv1alpha1.AgentTool, p *field.Path) field.ErrorList {
 			path.Base(t.Filename) != t.Filename || strings.ContainsAny(t.Filename, "\\\x00\r\n") ||
 			strings.ToLower(path.Ext(t.Filename)) != ext
 		if badFile {
-			errs = append(errs, field.Invalid(
-				at.Child("filename"), t.Filename,
-				"upload a .sh, .py or .js filename matching the language",
-			))
+			errs = append(errs, field.Invalid(at.Child("filename"), t.Filename, "upload a .sh, .py or .js filename matching the language"))
 		}
 		invalidScript := !utf8.ValidString(t.Script) ||
 			strings.ContainsRune(t.Script, '\x00') ||
 			strings.TrimSpace(t.Script) == ""
 		if invalidScript {
-			errs = append(errs, field.Invalid(
-				at.Child("script"), "",
-				"upload a nonempty UTF-8 script without NUL bytes",
-			))
+			errs = append(errs, field.Invalid(at.Child("script"), "", "upload a nonempty UTF-8 script without NUL bytes"))
 		}
 		if len(t.Script) > 64*1024 {
 			errs = append(errs, field.Forbidden(at.Child("script"), "script must not exceed 64 KiB"))
 		}
 		if t.Inputs == nil {
-			errs = append(errs, field.Required(at.Child("inputs"),
-				"provide an array, or an empty array for tools without inputs"))
+			errs = append(errs, field.Required(at.Child("inputs"), "provide an array, or an empty array for tools without inputs"))
 		}
 		if len(t.Inputs) > 32 {
 			errs = append(errs, field.TooMany(at.Child("inputs"), len(t.Inputs), 32))

@@ -170,12 +170,7 @@ func runKubeArmorWatcher(ctx context.Context, cfg Config, r *resolver, mode watc
 			return
 		}
 
-		slog.ErrorContext(
-			ctx,
-			"kubearmor relay stream failed",
-			slog.String("mode", string(mode)),
-			slog.Any("error", err),
-		)
+		slog.ErrorContext(ctx, "kubearmor relay stream failed", slog.String("mode", string(mode)), slog.Any("error", err))
 
 		timer := time.NewTimer(backoff)
 		select {

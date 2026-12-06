@@ -37,12 +37,7 @@ func TestReplacePlaceholders(t *testing.T) {
 		values: map[string]string{"OPENAI_API_KEY": "sk-test"},
 		calls:  map[string]int{},
 	}
-	got, changed := replacePlaceholders(
-		context.Background(),
-		"Bearer agentz:resolve:env:OPENAI_API_KEY",
-		res,
-		"example.com:443",
-	)
+	got, changed := replacePlaceholders(context.Background(), "Bearer agentz:resolve:env:OPENAI_API_KEY", res, "example.com:443")
 	if !changed {
 		t.Fatal("changed = false, want true")
 	}
@@ -59,12 +54,7 @@ func TestReplacePlaceholdersLeavesInvalidNameUnchanged(t *testing.T) {
 		values: map[string]string{"TOKEN-NAME": "secret"},
 		calls:  map[string]int{},
 	}
-	got, changed := replacePlaceholders(
-		context.Background(),
-		"Bearer agentz:resolve:env:TOKEN-NAME",
-		res,
-		"example.com:443",
-	)
+	got, changed := replacePlaceholders(context.Background(), "Bearer agentz:resolve:env:TOKEN-NAME", res, "example.com:443")
 	if changed {
 		t.Fatal("changed = true, want false")
 	}
@@ -95,12 +85,7 @@ func TestReplacePath(t *testing.T) {
 		values: map[string]string{"TOKEN": "abc 123"},
 		calls:  map[string]int{},
 	}
-	got, changed := replacePath(
-		context.Background(),
-		"/bot/agentz:resolve:env:TOKEN/sendMessage",
-		res,
-		"example.com:443",
-	)
+	got, changed := replacePath(context.Background(), "/bot/agentz:resolve:env:TOKEN/sendMessage", res, "example.com:443")
 	if !changed {
 		t.Fatal("changed = false, want true")
 	}
@@ -114,12 +99,7 @@ func TestReplacePathLeavesTraversalSecretUnchanged(t *testing.T) {
 		values: map[string]string{"TOKEN": "../secret"},
 		calls:  map[string]int{},
 	}
-	got, changed := replacePath(
-		context.Background(),
-		"/bot/agentz:resolve:env:TOKEN/sendMessage",
-		res,
-		"example.com:443",
-	)
+	got, changed := replacePath(context.Background(), "/bot/agentz:resolve:env:TOKEN/sendMessage", res, "example.com:443")
 	if changed {
 		t.Fatal("changed = true, want false")
 	}
@@ -134,12 +114,7 @@ func TestReplacePlaceholdersLeavesMismatchedHostUnchanged(t *testing.T) {
 		hosts:  map[string][]string{"TOKEN": {"api.example.com"}},
 		calls:  map[string]int{},
 	}
-	got, changed := replacePlaceholders(
-		context.Background(),
-		"Bearer agentz:resolve:env:TOKEN",
-		res,
-		"other.example.com:443",
-	)
+	got, changed := replacePlaceholders(context.Background(), "Bearer agentz:resolve:env:TOKEN", res, "other.example.com:443")
 	if changed {
 		t.Fatal("changed = true, want false")
 	}

@@ -117,10 +117,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 	}
-	organizationLabel := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		tenant.Spec.OrganizationID,
-	)
+	organizationLabel := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, tenant.Spec.OrganizationID)
 	if tenant.Name != organizationLabel {
 		cause := fmt.Errorf("tenant name must equal deterministic namespace %q", organizationLabel)
 		return r.failTenant(ctx, &tenant, "Organisation identity is invalid", cause)
@@ -172,12 +169,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err := r.reconcileNamespace(ctx, &tenant, nsName); err != nil {
 		log.Error(err, "tenant namespace reconcile failed", "tenant", tenant.Name)
 		if errors.Is(err, errTenantIdentityConflict) {
-			return r.failTenant(
-				ctx,
-				&tenant,
-				"Organisation namespace identity conflicts with an existing resource",
-				err,
-			)
+			return r.failTenant(ctx, &tenant, "Organisation namespace identity conflicts with an existing resource", err)
 		}
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, err
 	}

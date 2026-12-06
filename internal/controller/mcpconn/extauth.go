@@ -778,10 +778,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileExtAuthPolicy(ctx context.Context, s
 		policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.ExternalEgress(targets)...)
 		parts := strings.Split(openBao.Host, ".")
 		if len(parts) >= 4 && parts[2] == "svc" {
-			policy.Spec.Egress = append(
-				policy.Spec.Egress,
-				networkpolicy.ServiceEgress(parts[1], parts[0], openBao.Port)...,
-			)
+			policy.Spec.Egress = append(policy.Spec.Egress, networkpolicy.ServiceEgress(parts[1], parts[0], openBao.Port)...)
 			return nil
 		}
 		policy.Spec.Egress = append(

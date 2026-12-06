@@ -501,12 +501,7 @@ func TestCompile(t *testing.T) {
 	automount := spec.AutomountServiceAccountToken == nil || *spec.AutomountServiceAccountToken
 	executor := spec.Executor != nil && spec.Executor.ServiceAccountName == "agentz-step-executor"
 	if spec.ServiceAccountName != "helper-worker" || automount || !executor {
-		t.Fatalf(
-			"pod identity = %q automount=%v executor=%v",
-			spec.ServiceAccountName,
-			spec.AutomountServiceAccountToken,
-			spec.Executor,
-		)
+		t.Fatalf("pod identity = %q automount=%v executor=%v", spec.ServiceAccountName, spec.AutomountServiceAccountToken, spec.Executor)
 	}
 	wantPodLabels := map[string]string{
 		"kueue.x-k8s.io/queue-name":            "helper",
@@ -1162,12 +1157,7 @@ func TestStatusFiles(t *testing.T) {
 	const tooLarge = "Result not shown because it is 68.4 KiB, over the 64 KiB limit. Write large output to a declared output file."
 	withheld := got[1].Outputs != nil && len(got[1].Outputs) == 0 && got[1].Result == nil
 	if !withheld || got[1].Reason == nil || *got[1].Reason != tooLarge {
-		t.Fatalf(
-			"b = outputs %#v result %v reason %v, want none, no result and why",
-			got[1].Outputs,
-			got[1].Result,
-			got[1].Reason,
-		)
+		t.Fatalf("b = outputs %#v result %v reason %v, want none, no result and why", got[1].Outputs, got[1].Result, got[1].Reason)
 	}
 }
 
@@ -1405,9 +1395,8 @@ func TestStatusFailures(t *testing.T) {
 			message: "main: Error (exit code 124)",
 			exit:    "124",
 			host:    "node-1",
-			pod: pod("",
-				completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 124, ""), 200, 291), completed("wait")),
-			want: "Timed out after 1m 30s",
+			pod:     pod("", completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 124, ""), 200, 291), completed("wait")),
+			want:    "Timed out after 1m 30s",
 		},
 		{
 			name:    "timed out ignoring SIGTERM",
@@ -1415,9 +1404,8 @@ func TestStatusFailures(t *testing.T) {
 			message: "main: Error (exit code 137)",
 			exit:    "137",
 			host:    "node-1",
-			pod: pod("",
-				completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 137, ""), 200, 300), completed("wait")),
-			want: "Timed out after 1m 30s. It ignored the stop signal and was killed 10s later",
+			pod:     pod("", completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 137, ""), 200, 300), completed("wait")),
+			want:    "Timed out after 1m 30s. It ignored the stop signal and was killed 10s later",
 		},
 		{
 			name:    "exited with the timed-out code in time",
@@ -1425,9 +1413,8 @@ func TestStatusFailures(t *testing.T) {
 			message: "main: Error (exit code 124)",
 			exit:    "124",
 			host:    "node-1",
-			pod: pod("",
-				completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 124, ""), 5, 20), completed("wait")),
-			want: "Exited with code 124. See its log",
+			pod:     pod("", completed("artifact-plugin-agentz"), ran(terminated("main", "Error", 124, ""), 5, 20), completed("wait")),
+			want:    "Exited with code 124. See its log",
 		},
 		{
 			name:    "could not start",
@@ -1475,9 +1462,8 @@ func TestStatusFailures(t *testing.T) {
 			message: "main: OOMKilled (exit code 137)",
 			exit:    "137",
 			host:    "node-1",
-			pod: pod("",
-				completed("artifact-plugin-agentz"), terminated("main", "OOMKilled", 137, ""), completed("wait")),
-			want: "Ran out of memory (limit 1Gi)",
+			pod:     pod("", completed("artifact-plugin-agentz"), terminated("main", "OOMKilled", 137, ""), completed("wait")),
+			want:    "Ran out of memory (limit 1Gi)",
 		},
 		{
 			name:    "declared output never written",

@@ -477,21 +477,13 @@ func eventTrailEventView(row gatewaydb.GatewayListEventTrailEventsRow) (gatewaya
 	before := []gatewayapi.EventTrailField{}
 	if len(row.Before) > 0 {
 		if err := json.Unmarshal(row.Before, &before); err != nil {
-			return gatewayapi.EventTrailEvent{}, fmt.Errorf(
-				"decode event trail event %q before summary: %w",
-				row.ID,
-				err,
-			)
+			return gatewayapi.EventTrailEvent{}, fmt.Errorf("decode event trail event %q before summary: %w", row.ID, err)
 		}
 	}
 	after := []gatewayapi.EventTrailField{}
 	if len(row.After) > 0 {
 		if err := json.Unmarshal(row.After, &after); err != nil {
-			return gatewayapi.EventTrailEvent{}, fmt.Errorf(
-				"decode event trail event %q after summary: %w",
-				row.ID,
-				err,
-			)
+			return gatewayapi.EventTrailEvent{}, fmt.Errorf("decode event trail event %q after summary: %w", row.ID, err)
 		}
 	}
 

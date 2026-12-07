@@ -66,7 +66,7 @@ func timedOut(run *agentzv1alpha1.WorkflowRun) bool {
 }
 
 // notify delivers each finished step's result into the run's session once,
-// unless wait_for_steps already returned it. Steps that finish while the
+// unless a wait or cancel tool already returned it. Steps that finish while the
 // session works are held and then sent together, so a fan-out costs one
 // turn rather than one per step. It reports whether any step or
 // notification is still outstanding.
@@ -81,7 +81,7 @@ func (r *Reconciler) notify(ctx context.Context, run *agentzv1alpha1.WorkflowRun
 	})
 	if settled && unclaimed {
 		// The claim is a compare-and-swap on the run, so it cannot also
-		// claim a step wait_for_steps just received.
+		// claim a step a wait just received.
 		err := r.patchStatus(ctx, run, func(status *agentzv1alpha1.WorkflowRunStatus) {
 			var message string
 			for _, step := range all {
@@ -140,14 +140,20 @@ func (r *Reconciler) sendNotification(ctx context.Context, run *agentzv1alpha1.W
 	var text strings.Builder
 	text.WriteString("<step-results>\n")
 	budget := resultBudget
-	for _, id := range ids {
+	names := make([]string, len(ids))
+	for k, id := range ids {
 		i := slices.IndexFunc(all, func(step gatewayapi.RunStep) bool { return step.Id == id })
 		if i < 0 {
+			names[k] = id
 			fmt.Fprintf(&text, "- %s finished\n", id)
 			continue
 		}
 		step := all[i]
-		fmt.Fprintf(&text, "- %s [%s] node %s", step.Id, step.Status, step.NodeName)
+		names[k] = step.Name
+		if n := attempt(all, step); n > 1 {
+			names[k] = fmt.Sprintf("%s #%d", step.Name, n)
+		}
+		fmt.Fprintf(&text, "- %s [%s]", names[k], step.Status)
 		if step.ExitCode != nil {
 			fmt.Fprintf(&text, ", exit code %d", *step.ExitCode)
 		}
@@ -158,7 +164,7 @@ func (r *Reconciler) sendNotification(ctx context.Context, run *agentzv1alpha1.W
 		if len(step.Outputs) > 0 {
 			outputs := make([]string, len(step.Outputs))
 			for i, output := range step.Outputs {
-				outputs[i] = fmt.Sprintf("%s (%s)", output.Name, output.Type)
+				outputs[i] = step.Name + "/" + output.Name
 			}
 			fmt.Fprintf(&text, "  outputs: %s\n", strings.Join(outputs, ", "))
 		}
@@ -174,11 +180,12 @@ func (r *Reconciler) sendNotification(ctx context.Context, run *agentzv1alpha1.W
 			fmt.Fprintf(&text, "  result: %s\n", result)
 		}
 	}
-	text.WriteString("</step-results>\nThese steps of the workflow run finished. Use get_steps for full results and artifact_get for output files.")
+	text.WriteString(`</step-results>
+These steps of the workflow run finished. Use get_steps for full results, and artifact_get with "<step>/<output>" or "<step>/log" for files.`)
 
 	description := fmt.Sprintf("%d steps finished", len(ids))
 	if len(ids) == 1 {
-		description = ids[0] + " finished"
+		description = names[0] + " finished"
 	}
 	resp, err := r.GatewayClient.SessionSyntheticWithResponse(
 		ctx, run.Spec.AgentName, run.Status.SessionID,
@@ -205,4 +212,18 @@ func (r *Reconciler) sendNotification(ctx context.Context, run *agentzv1alpha1.W
 			}
 		}
 	})
+}
+
+// attempt numbers step among the attempts of its name, which retry_of links.
+func attempt(all []gatewayapi.RunStep, step gatewayapi.RunStep) int {
+	n := 1
+	for step.RetryOf != nil {
+		i := slices.IndexFunc(all, func(s gatewayapi.RunStep) bool { return s.Id == *step.RetryOf })
+		if i < 0 || all[i].Name != step.Name {
+			break
+		}
+		step = all[i]
+		n++
+	}
+	return n
 }

@@ -20,10 +20,10 @@ import listWorkflows from "../tools/list_workflows"
 import memory from "../tools/memory"
 import publishDashboardData from "../tools/publish_dashboard_data"
 import reportProgress from "../tools/report_progress"
+import runSteps from "../tools/run_steps"
 import setWorkflowRunStatus from "../tools/set_workflowrun_status"
-import submitSteps from "../tools/submit_steps"
 import updateWorkflowSchedule from "../tools/update_workflow_schedule"
-import waitForSteps from "../tools/wait_for_steps"
+import waitSteps from "../tools/wait_steps"
 
 // OpenCode keeps progress metadata only on failed calls. Keep the latest
 // update on completed calls too, so their titles survive a reload.
@@ -58,9 +58,9 @@ export default {
       listWorkflows,
       deleteWorkflows(ctx),
       setWorkflowRunStatus(ctx),
-      submitSteps(ctx),
+      runSteps(ctx),
       getSteps(ctx),
-      waitForSteps(ctx),
+      waitSteps(ctx),
       artifactGet(ctx),
       artifactPut(ctx),
       cancelSteps(ctx),

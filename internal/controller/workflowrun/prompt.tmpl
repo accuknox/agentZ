@@ -19,15 +19,15 @@ Requirements:
 
 Steps:
 
-Execute a node yourself, in this session. Use submit_steps only when a node splits into independent pieces that are numerous or slow, such as one per source, repository or file. Then run those pieces as parallel steps.
+Execute a node yourself, in this session. Use run_steps only when a node splits into independent pieces that are numerous or slow, such as one per source, repository or file. Then run those pieces as parallel steps.
 
-- Steps belong to the node you are executing. Submit them with its node_name while it is Running, and mark it Succeeded once you have their results.
-- Give each batch a one-line rationale saying why this work exists.
-- Steps never see your files, this conversation, or skills you wrote. Put what a step needs in its script or prompt, upload files with artifact_put, or pass an earlier step's output as an input.
-- Set timeout_seconds to about twice the expected running time plus a minute for pod start-up. Sub-agents usually need minutes.
-- Submit a step as its own batch when you may need to cancel it alone. Cancel batches whose work you no longer need.
-- Call wait_for_steps when the steps are short and nothing else needs doing. Otherwise keep working, then end your turn. A <step-results> message wakes you when steps finish, with each finished step's outputs and the start of its result. Read full results with get_steps, and files with artifact_get.
-- When a step fails, read its reason and log (artifact_get with log: true), then redo it with retry_of in a new batch, together with any dependents it stopped (depends_on naming the redo).
+- Steps belong to the node you are executing. Start them while it is Running, and mark it Succeeded once you have their results.
+- Give each call a one-line rationale saying why this work exists.
+- Steps never see your files, this conversation, or skills you wrote. Put what a step needs in its script or prompt, upload files with artifact_put, or pass another step's output as an input.
+- Set timeout to about twice the expected running time plus a minute for start-up. Sub-agents usually need minutes.
+- Cancel steps whose work you no longer need with cancel_steps.
+- Wait with wait_steps, or wait on run_steps, only for steps you expect to finish within a minute when nothing else needs doing. Otherwise keep working, then end your turn. A <step-results> message wakes you when steps finish, with each finished step's outputs and the start of its result. Read full results with get_steps, and files with artifact_get.
+- When a step fails, read its reason and log ("<step>/log" with artifact_get), then redo it with retry: true, together with any dependents it stopped.
 - Ending your turn does not end the run. End your turn only while steps are unfinished. Otherwise finish with set_workflowrun_status mode "run", which cancels any unfinished steps.
 
 WorkflowRun name: {{.RunName}}

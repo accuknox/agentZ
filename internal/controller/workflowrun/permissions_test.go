@@ -46,9 +46,9 @@ func TestSessionPermissions(t *testing.T) {
 	allow, deny := gatewayapi.Allow, gatewayapi.Deny
 	tests := []permissionCase{
 		{"status tool enabled", plain, "set_workflowrun_status", allow},
-		{"steps submittable", plain, "submit_steps", allow},
+		{"steps runnable", plain, "run_steps", allow},
 		{"steps inspectable", plain, "get_steps", allow},
-		{"steps awaitable", plain, "wait_for_steps", allow},
+		{"steps awaitable", plain, "wait_steps", allow},
 		{"run files downloadable", plain, "artifact_get", allow},
 		{"run files uploadable", plain, "artifact_put", allow},
 		{"no questions", plain, "question", deny},

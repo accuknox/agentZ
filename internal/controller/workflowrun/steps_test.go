@@ -134,7 +134,7 @@ func TestStepNotifiedOnce(t *testing.T) {
 	first := h.agent.notifications[0]
 	queued := first.session == run.Status.SessionID &&
 		*first.body.Delivery == gatewayapi.OpencodeSessionInboxDeliveryQueue
-	if !queued || !strings.Contains(first.body.Text, wf.Name+".a [Succeeded]") {
+	if !queued || !strings.Contains(first.body.Text, "\n- a [Succeeded]\n") || *first.body.Description != "a finished" {
 		t.Fatalf("notification = %+v %q", first, first.body.Text)
 	}
 	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
@@ -160,6 +160,41 @@ func TestStepNotifiedOnce(t *testing.T) {
 	}
 }
 
+// TestNotificationNamesAttempts names a retried step with its attempt.
+func TestNotificationNamesAttempts(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	h.idle(gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded, nil)
+	first := h.batch(run, "a")
+	h.step(first, "a", wfv1.NodeFailed)
+	h.mustReconcile()
+	retry := steps.Batch{Key: "retry", Rationale: "retry a", Steps: []steps.Step{{
+		Name:    "a",
+		Node:    "collect",
+		Kind:    agentzv1alpha1.StepKindScript,
+		Script:  gatewayapi.StepScript{Interpreter: "bash", Source: "true"},
+		Timeout: 60,
+		RetryOf: first.Name + ".a",
+	}}}
+	second, err := steps.Compile(run, "acme", retry, scriptTemplate, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := h.r.Create(t.Context(), second); err != nil {
+		t.Fatal(err)
+	}
+	h.step(second, "a", wfv1.NodeSucceeded)
+	h.mustReconcile()
+	if len(h.agent.notifications) != 2 {
+		t.Fatalf("notifications %d", len(h.agent.notifications))
+	}
+	body := h.agent.notifications[1].body
+	if !strings.HasPrefix(body.Text, "<step-results>\n- a #2 [Succeeded]\n") || *body.Description != "a #2 finished" {
+		t.Fatalf("notification %q (%s), want the second attempt of a", body.Text, *body.Description)
+	}
+}
+
 // TestBusySessionHoldsNotifications never interrupts a turn. Steps that
 // finish meanwhile reach the session together once it settles.
 func TestBusySessionHoldsNotifications(t *testing.T) {
@@ -181,7 +216,7 @@ func TestBusySessionHoldsNotifications(t *testing.T) {
 		t.Fatalf("notifications %d, phase %q", len(h.agent.notifications), run.Status.Phase)
 	}
 	text := h.agent.notifications[0].body.Text
-	if !strings.Contains(text, wf.Name+".a [Succeeded]") || !strings.Contains(text, wf.Name+".b [Succeeded]") {
+	if !strings.Contains(text, "- a [Succeeded]\n- b [Succeeded]\n") {
 		t.Fatalf("notification = %q", text)
 	}
 }
@@ -209,7 +244,7 @@ func TestRestartResendsClaimedNotification(t *testing.T) {
 	}
 }
 
-// TestInlineStepIsNeverNotified loses the race to wait_for_steps, which
+// TestInlineStepIsNeverNotified loses the race to wait_steps, which
 // claims the step between the reconciler's read and its write.
 func TestInlineStepIsNeverNotified(t *testing.T) {
 	t.Parallel()
@@ -362,8 +397,9 @@ func TestNotificationSummarizesResults(t *testing.T) {
 	text := h.agent.notifications[0].body.Text
 	shown := strings.Count(text, "... (truncated, use get_steps)")
 	hidden := strings.Count(text, "result: not shown, use get_steps")
-	if strings.Count(text, "outputs: report (file)") != 20 || shown == 0 || hidden == 0 || shown+hidden != 20 {
-		t.Fatalf("outputs %d, shown %d, hidden %d in %q", strings.Count(text, "outputs: report (file)"), shown, hidden, text)
+	refs := strings.Count(text, "/report\n")
+	if !strings.Contains(text, "  outputs: s07/report\n") || refs != 20 || shown == 0 || hidden == 0 || shown+hidden != 20 {
+		t.Fatalf("outputs %d, shown %d, hidden %d in %q", refs, shown, hidden, text)
 	}
 	if !utf8.ValidString(text) || len(text) > 2*resultBudget {
 		t.Fatalf("notification of %d bytes is not bounded valid UTF-8", len(text))

@@ -269,7 +269,7 @@ type WorkflowRunStatus struct {
 type StepDeliveryState string
 
 const (
-	// StepDeliveryInline means wait_for_steps returned the result.
+	// StepDeliveryInline means a wait or cancel tool returned the result.
 	StepDeliveryInline StepDeliveryState = "Inline"
 	// StepDeliveryPending means the result is claimed for a notification
 	// OpenCode has not accepted yet.

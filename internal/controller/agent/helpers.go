@@ -262,9 +262,9 @@ func renderOpencodeConfig(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) ([]by
 	// Tools are on by default. Workflow runs enable their own tools per session.
 	disabled := map[string]bool{
 		"set_workflowrun_status":   true,
-		"submit_steps":             true,
+		"run_steps":                true,
 		"get_steps":                true,
-		"wait_for_steps":           true,
+		"wait_steps":               true,
 		"artifact_get":             true,
 		"artifact_put":             true,
 		"cancel_steps":             true,

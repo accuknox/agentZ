@@ -10,22 +10,22 @@ import { ask } from "../lib/permission"
 import { runRequest } from "../lib/workflow"
 
 const input = z.object({
+  name: zStepFileName.describe(
+    'Upload name. Steps take it as input "upload:<name>". Uploading a name again replaces the file.'
+  ),
   path: z
     .string()
     .min(1)
     .describe(
-      "Local file to upload, at most 5 GiB. Relative paths resolve from the session directory. Archive a directory first."
+      "Local file to upload, at most 5 GiB, relative to your working directory. Archive a directory first."
     ),
-  name: zStepFileName.describe(
-    "Name of the upload. Uploading the same name again replaces the earlier file."
-  ),
 })
 
 export default (ctx: Plugin.Context) =>
   ({
     name: "artifact_put",
     description:
-      'Upload a local file straight to this workflow run\'s storage so steps can read it. To pass it to a step, give the step the input {"name": ..., "from": {"upload": <name>}}.',
+      'Upload a file from your working directory so steps can read it as input "upload:<name>".',
     input,
     options: { codemode: false },
     async execute({ path, name }, context) {
@@ -57,6 +57,6 @@ export default (ctx: Plugin.Context) =>
       if (!response.ok) {
         throw new Error(`Uploading failed: storage answered ${response.status}.`)
       }
-      return { content: `Uploaded ${file.size} bytes as ${name}.` }
+      return { content: `Uploaded ${file.size} bytes as upload:${name}.` }
     },
   }) satisfies Info<typeof input>

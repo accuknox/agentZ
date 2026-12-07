@@ -67,7 +67,7 @@ var promptTemplate = template.Must(template.New("workflowrun-prompt").Parse(prom
 const resumeText = "The workflow run has not finished: no final status was reported. " +
 	"Your work may have been cut short, for example by a restart. " +
 	"Continue from where you left off without repeating completed work. " +
-	"get_steps shows the steps you already submitted. " +
+	"get_steps shows the steps you already started. " +
 	"Then report the outcome with set_workflowrun_status mode \"run\"."
 
 type promptTemplateData struct {
@@ -955,9 +955,9 @@ func sessionPermissions(run *agentzv1alpha1.WorkflowRun, refs []agentzv1alpha1.M
 	rules := gatewayapi.OpencodePermissionRuleset{
 		rule("question", gatewayapi.Deny),
 		rule("set_workflowrun_status", gatewayapi.Allow),
-		rule("submit_steps", gatewayapi.Allow),
+		rule("run_steps", gatewayapi.Allow),
 		rule("get_steps", gatewayapi.Allow),
-		rule("wait_for_steps", gatewayapi.Allow),
+		rule("wait_steps", gatewayapi.Allow),
 		rule("artifact_get", gatewayapi.Allow),
 		rule("artifact_put", gatewayapi.Allow),
 		rule("cancel_steps", gatewayapi.Allow),

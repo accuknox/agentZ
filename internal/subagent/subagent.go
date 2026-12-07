@@ -82,7 +82,7 @@ func Run(ctx context.Context, cfg Config) error {
 	}
 	err = os.WriteFile(filepath.Join(cfg.Outputs, agentzv1alpha1.StepTranscriptOutput), transcript, 0o644)
 	if err != nil {
-		return err
+		return errors.Join(runErr, err)
 	}
 	answer, tokens, err := summarize(transcript)
 	if err != nil {

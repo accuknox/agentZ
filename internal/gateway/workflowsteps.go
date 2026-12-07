@@ -73,7 +73,7 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-	batch, fields, err := steps.Resolve(req, nodes, earlier.Items, stepTemplates)
+	batch, fields, err := steps.Resolve(run, req, nodes, earlier.Items, stepTemplates)
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
@@ -161,6 +161,13 @@ func (s *Service) GetSteps(w http.ResponseWriter, r *http.Request, agentName gat
 		status.Steps = slices.DeleteFunc(status.Steps, func(step gatewayapi.RunStep) bool {
 			return !slices.Contains(*params.StepId, step.Id)
 		})
+	}
+	delivered := make(map[string]bool, len(run.Status.Deliveries))
+	for _, d := range run.Status.Deliveries {
+		delivered[d.Step] = true
+	}
+	for i := range status.Steps {
+		status.Steps[i].Delivered = new(delivered[status.Steps[i].Id])
 	}
 	apiutil.WriteJSON(w, http.StatusOK, status)
 }

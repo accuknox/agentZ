@@ -62,12 +62,17 @@ type File struct {
 	Type gatewayapi.StepOutputType
 }
 
-var errRef = errors.New("name either an upload, or a step_id with an output or log")
+var errRef = errors.New("name either an upload, or a step_id or a step of this batch with an output or log")
+
+var transcript = gatewayapi.StepOutput{Name: agentzv1alpha1.StepTranscriptOutput, Type: gatewayapi.StepOutputTypeFile}
 
 // Locate resolves a reference to a file of the run that submitted batches.
 // Keys come from the compiled batches, never from the reference itself.
 func Locate(ref gatewayapi.ArtifactRef, batches []wfv1.Workflow) (File, error) {
 	log := ref.Log != nil && *ref.Log
+	if ref.Step != nil {
+		return File{}, errRef
+	}
 	if ref.Upload != nil {
 		if ref.StepId != nil || ref.Output != nil || log {
 			return File{}, errRef
@@ -86,7 +91,7 @@ func Locate(ref gatewayapi.ArtifactRef, batches []wfv1.Workflow) (File, error) {
 		return File{Key: logKey(tmpl), Type: gatewayapi.StepOutputTypeFile}, nil
 	}
 	for _, art := range tmpl.Outputs.Artifacts {
-		if art.Name == *ref.Output {
+		if fileName(art) == *ref.Output {
 			return File{Key: art.Plugin.Key, Type: fileType(art)}, nil
 		}
 	}
@@ -132,6 +137,16 @@ func logKey(tmpl *wfv1.Template) string {
 	return tmpl.ArchiveLocation.Plugin.Key + "/" + logFile
 }
 
+func outputKey(prefix, name string) string {
+	return prefix + "/outputs/" + name
+}
+
+// fileName is the name a step gave an input or output. Argo names artifacts
+// more strictly, so the artifact's own name is only an alias.
+func fileName(art wfv1.Artifact) string {
+	return path.Base(art.Path)
+}
+
 func fileType(art wfv1.Artifact) gatewayapi.StepOutputType {
 	if art.Plugin.Configuration == string(gatewayapi.StepOutputTypeDirectory) {
 		return gatewayapi.StepOutputTypeDirectory
@@ -143,8 +158,8 @@ func fileType(art wfv1.Artifact) gatewayapi.StepOutputType {
 // inputs, outputs and log go through the AgentZ artifact plugin, and only the
 // plugin gets a gateway token.
 func addFiles(tmpl *wfv1.Template, step Step, prefix, audience string) {
-	for _, input := range step.Inputs {
-		in := artifact(input.Name, agentzv1alpha1.StepInputsDir, input.File)
+	for i, input := range step.Inputs {
+		in := artifact(fmt.Sprintf("input-%d", i), path.Join(agentzv1alpha1.StepInputsDir, input.Name), input.File)
 		if input.File.Type == gatewayapi.StepOutputTypeDirectory {
 			in.Archive = &wfv1.ArchiveStrategy{Tar: &wfv1.TarStrategy{}}
 			// Argo makes a plugin input mode 0666 unless told otherwise,
@@ -162,16 +177,12 @@ func addFiles(tmpl *wfv1.Template, step Step, prefix, audience string) {
 	outputs := step.Outputs
 	tmpl.Outputs.Parameters = []wfv1.Parameter{parameter(resultParam, agentzv1alpha1.StepResultFile)}
 	if step.Kind == agentzv1alpha1.StepKindSubagent {
-		transcript := gatewayapi.StepOutput{
-			Name: agentzv1alpha1.StepTranscriptOutput,
-			Type: gatewayapi.StepOutputTypeFile,
-		}
 		outputs = slices.Concat(outputs, []gatewayapi.StepOutput{transcript})
 		tmpl.Outputs.Parameters = append(tmpl.Outputs.Parameters, parameter(tokensParam, agentzv1alpha1.StepTokensFile))
 	}
-	for _, output := range outputs {
-		file := File{Key: prefix + "/outputs/" + output.Name, Type: output.Type}
-		tmpl.Outputs.Artifacts = append(tmpl.Outputs.Artifacts, artifact(output.Name, agentzv1alpha1.StepOutputsDir, file))
+	for i, output := range outputs {
+		file := File{Key: outputKey(prefix, output.Name), Type: output.Type}
+		tmpl.Outputs.Artifacts = append(tmpl.Outputs.Artifacts, artifact(fmt.Sprintf("output-%d", i), path.Join(agentzv1alpha1.StepOutputsDir, output.Name), file))
 	}
 	tmpl.ArchiveLocation = &wfv1.ArtifactLocation{
 		ArchiveLogs: new(true),
@@ -180,13 +191,14 @@ func addFiles(tmpl *wfv1.Template, step Step, prefix, audience string) {
 	tmpl.PodSpecPatch = tokenPatch(audience, len(tmpl.Inputs.Artifacts) > 0)
 }
 
-// artifact moves file through the AgentZ plugin. Argo itself never reads a
-// step's outputs, because its wait container holds a token. The plugin archives
-// a directory output, and Argo only unpacks a directory input.
-func artifact(name, dir string, file File) wfv1.Artifact {
+// artifact moves file between mount and storage through the AgentZ plugin.
+// Argo itself never reads a step's outputs, because its wait container holds
+// a token. The plugin archives a directory output, and Argo only unpacks a
+// directory input.
+func artifact(alias, mount string, file File) wfv1.Artifact {
 	return wfv1.Artifact{
-		Name:             name,
-		Path:             path.Join(dir, name),
+		Name:             alias,
+		Path:             mount,
 		Archive:          &wfv1.ArchiveStrategy{None: &wfv1.NoneStrategy{}},
 		ArtifactLocation: wfv1.ArtifactLocation{Plugin: plugin(file)},
 	}

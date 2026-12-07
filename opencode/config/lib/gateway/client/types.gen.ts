@@ -1275,7 +1275,7 @@ export type PatchWorkflowRunNodeStatusRequest = {
 export type StepName = string
 
 /**
- * Stable step identifier returned by submit_steps.
+ * Stable step identifier returned by submitSteps.
  */
 export type StepId = string
 
@@ -1297,12 +1297,13 @@ export type StepOutput = {
 }
 
 /**
- * A file of this run: an uploaded file (upload), a declared output of a step (step_id and output), or a step's archived log (step_id and log).
+ * A file of this run: an uploaded file (upload), a declared output of a step (step_id and output), or a step's archived log (step_id and log). A step input may instead name another step of the same submission (step with output or log), which it then depends on.
  *
  */
 export type ArtifactRef = {
   upload?: StepFileName
   step_id?: StepId
+  step?: StepName
   output?: StepFileName
   log?: boolean
 }
@@ -1330,7 +1331,7 @@ export type ArtifactUrl = {
 }
 
 /**
- * Stable batch identifier returned by submit_steps.
+ * Stable batch identifier returned by submitSteps.
  */
 export type StepBatchId = string
 
@@ -1363,7 +1364,7 @@ export type StepSubagent = {
 }
 
 /**
- * A step. name, node_name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set. A retry starts from the original step's definition, including its inputs and outputs but not its depends_on. Every field given replaces the original's.
+ * A step. name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set. A retry starts from the original step's definition, including its inputs and outputs but not its depends_on or node_name. Every field given replaces the original's. node_name defaults to the run's Running node.
  *
  */
 export type StepDefinition = {
@@ -1374,7 +1375,7 @@ export type StepDefinition = {
   script?: StepScript
   subagent?: StepSubagent
   /**
-   * Names of steps in the same batch that must succeed first.
+   * Names of steps in the same batch that must succeed first. An input naming a step of the batch adds it.
    */
   depends_on?: Array<StepName>
   /**
@@ -1459,6 +1460,14 @@ export type RunStep = {
   tokens?: number
   timeout_seconds: number
   exit_code?: number
+  /**
+   * Files the step reads, each naming the file of the run it was resolved to.
+   */
+  inputs?: Array<StepInput>
+  /**
+   * Whether the run's session already received this finished step, from a wait or a notification.
+   */
+  delivered?: boolean
   retry_of?: StepId
   /**
    * Later steps that redo this one.

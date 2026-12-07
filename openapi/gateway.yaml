@@ -1406,12 +1406,14 @@ components:
     ArtifactRef:
       additionalProperties: false
       description: |
-        A file of this run: an uploaded file (upload), a declared output of a step (step_id and output), or a step's archived log (step_id and log).
+        A file of this run: an uploaded file (upload), a declared output of a step (step_id and output), or a step's archived log (step_id and log). A step input may instead name another step of the same submission (step with output or log), which it then depends on.
       properties:
         log:
           type: boolean
         output:
           $ref: '#/components/schemas/StepFileName'
+        step:
+          $ref: '#/components/schemas/StepName'
         step_id:
           $ref: '#/components/schemas/StepID'
         upload:
@@ -21995,6 +21997,9 @@ components:
         created_at:
           format: date-time
           type: string
+        delivered:
+          description: Whether the run's session already received this finished step, from a wait or a notification.
+          type: boolean
         depends_on:
           items:
             $ref: '#/components/schemas/StepName'
@@ -22003,6 +22008,11 @@ components:
           type: integer
         id:
           $ref: '#/components/schemas/StepID'
+        inputs:
+          description: Files the step reads, each naming the file of the run it was resolved to.
+          items:
+            $ref: '#/components/schemas/StepInput'
+          type: array
         kind:
           $ref: '#/components/schemas/StepKind'
         model:
@@ -22698,17 +22708,17 @@ components:
           type: integer
       type: object
     StepBatchID:
-      description: Stable batch identifier returned by submit_steps.
+      description: Stable batch identifier returned by submitSteps.
       maxLength: 63
       minLength: 1
       type: string
     StepDefinition:
       additionalProperties: false
       description: |
-        A step. name, node_name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set. A retry starts from the original step's definition, including its inputs and outputs but not its depends_on. Every field given replaces the original's.
+        A step. name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set. A retry starts from the original step's definition, including its inputs and outputs but not its depends_on or node_name. Every field given replaces the original's. node_name defaults to the run's Running node.
       properties:
         depends_on:
-          description: Names of steps in the same batch that must succeed first.
+          description: Names of steps in the same batch that must succeed first. An input naming a step of the batch adds it.
           items:
             $ref: '#/components/schemas/StepName'
           maxItems: 50
@@ -22748,10 +22758,10 @@ components:
       description: Name of a step input, step output or uploaded file.
       maxLength: 63
       minLength: 1
-      pattern: ^[A-Za-z0-9_][-A-Za-z0-9_]*$
+      pattern: ^[A-Za-z0-9_][-A-Za-z0-9_.]*$
       type: string
     StepID:
-      description: Stable step identifier returned by submit_steps.
+      description: Stable step identifier returned by submitSteps.
       maxLength: 128
       minLength: 1
       type: string

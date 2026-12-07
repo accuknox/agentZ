@@ -59,7 +59,7 @@ func request(steps ...gatewayapi.StepDefinition) gatewayapi.SubmitStepsRequest {
 }
 
 func batch(steps ...gatewayapi.StepDefinition) Batch {
-	b, errs, err := Resolve(request(steps...), []string{"collect", "report"}, nil, testTemplates())
+	b, errs, err := Resolve(testRun(), request(steps...), []string{"collect", "report"}, nil, testTemplates())
 	if errs != nil || err != nil {
 		panic(fmt.Sprint(errs, err))
 	}
@@ -138,10 +138,6 @@ func TestResolve(t *testing.T) {
 				Kind: new(agentzv1alpha1.StepKindScript),
 			}),
 			want: []gatewayapi.FieldError{
-				{
-					Field:   "steps.0.node_name",
-					Message: "required unless retry_of names an earlier step",
-				},
 				{
 					Field:   "steps.0.script",
 					Message: "required unless retry_of names an earlier step",
@@ -281,7 +277,7 @@ func TestResolveRetry(t *testing.T) {
 // with its prompt and model.
 func TestResolveSubagent(t *testing.T) {
 	t.Parallel()
-	nodes := []string{"collect"}
+	nodes := []string{"collect", "report"}
 	b := batch(subagent("s", "summarise", nil))
 	if model := b.Steps[0].Subagent.Model; model == nil || *model != "pool/default" {
 		t.Fatalf("model = %v, want the sandbox's default", model)
@@ -313,7 +309,7 @@ func TestResolveSubagent(t *testing.T) {
 	)
 	want := Step{
 		Name:     "s",
-		Node:     "collect",
+		Node:     "report",
 		Kind:     agentzv1alpha1.StepKindSubagent,
 		Subagent: gatewayapi.StepSubagent{Prompt: "summarise", Model: new("openai/gpt")},
 		Inputs:   []Input{},
@@ -347,6 +343,10 @@ func testRun() *agentzv1alpha1.WorkflowRun {
 		Spec:       agentzv1alpha1.WorkflowRunSpec{AgentName: "helper", WorkflowName: "triage"},
 		Status: agentzv1alpha1.WorkflowRunStatus{
 			Environment: agentzv1alpha1.SandboxEnvironment{Hash: "pinned", Image: pinnedEnvironment},
+			Nodes: []agentzv1alpha1.WorkflowRunNodeStatus{
+				{Name: "collect", Phase: agentzv1alpha1.WorkflowRunNodePhaseSucceeded},
+				{Name: "report", Phase: agentzv1alpha1.WorkflowRunNodePhaseRunning},
+			},
 		},
 	}
 }
@@ -437,7 +437,7 @@ func compile(b Batch) *wfv1.Workflow {
 
 func resolve(t *testing.T, req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.Workflow, kinds *wfv1.WorkflowTemplate) (Batch, []gatewayapi.FieldError) {
 	t.Helper()
-	b, errs, err := Resolve(req, nodes, earlier, kinds)
+	b, errs, err := Resolve(testRun(), req, nodes, earlier, kinds)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -653,6 +653,12 @@ func TestResolveRejectsInputs(t *testing.T) {
 			earlier: done,
 			want:    errRef.Error(),
 		},
+		{
+			name:    "step and step_id",
+			from:    gatewayapi.ArtifactRef{StepId: &x, Step: new("a"), Output: new("report")},
+			earlier: done,
+			want:    errRef.Error(),
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -703,7 +709,7 @@ func TestCompileSubagent(t *testing.T) {
 		t.Fatalf("step template = %#v, want a copy of the Agent's subagent template", tmpl)
 	}
 	transcript := wfv1.Artifact{
-		Name:    "transcript",
+		Name:    "output-0",
 		Path:    "/agentz/outputs/transcript",
 		Archive: &wfv1.ArchiveStrategy{None: &wfv1.NoneStrategy{}},
 		ArtifactLocation: wfv1.ArtifactLocation{
@@ -742,19 +748,6 @@ func TestCompileSubagent(t *testing.T) {
 	if !Permits(wf, "s", false, skillInput.Plugin.Key) {
 		t.Fatal("the step may not load its skill")
 	}
-
-	named := withFiles(
-		subagent("u", "x", nil),
-		[]gatewayapi.StepInput{{Name: "skill-pdf", From: gatewayapi.ArtifactRef{Upload: new("data")}}},
-	)
-	_, errs := resolve(t, request(named), []string{"collect"}, nil, testTemplates())
-	want := []gatewayapi.FieldError{{
-		Field:   "steps.0.inputs.0.name",
-		Message: `a sub-agent loads a skill as input "skill-pdf". Choose another name`,
-	}}
-	if !slices.Equal(errs, want) {
-		t.Fatalf("input named like a skill: %#v, want %#v", errs, want)
-	}
 }
 
 // TestCompileRunsOnPinnedEnvironment runs every step of every batch,
@@ -765,7 +758,7 @@ func TestCompileRunsOnPinnedEnvironment(t *testing.T) {
 	first := compile(batch(script("a", "collect"), subagent("s", "summarise", nil)))
 	retryOf := first.Name + ".a"
 	retried := request(gatewayapi.StepDefinition{RetryOf: &retryOf})
-	retry, errs := resolve(t, retried, []string{"collect"}, []wfv1.Workflow{*first}, testTemplates())
+	retry, errs := resolve(t, retried, []string{"collect", "report"}, []wfv1.Workflow{*first}, testTemplates())
 	if errs != nil {
 		t.Fatal(errs)
 	}
@@ -1167,7 +1160,7 @@ func TestStatusLineage(t *testing.T) {
 	original := first.Name + ".a"
 	redo := request(gatewayapi.StepDefinition{RetryOf: &original})
 	redo.BatchKey = "redo"
-	resolved, errs := resolve(t, redo, []string{"collect"}, []wfv1.Workflow{*first}, testTemplates())
+	resolved, errs := resolve(t, redo, []string{"collect", "report"}, []wfv1.Workflow{*first}, testTemplates())
 	if errs != nil {
 		t.Fatal(errs)
 	}

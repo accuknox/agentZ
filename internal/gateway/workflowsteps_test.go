@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"slices"
 	"strings"
 	"testing"
@@ -474,6 +475,52 @@ func (g stepsGateway) steps(t *testing.T) map[string]gatewayapi.RunStep {
 	return byID
 }
 
+// TestSubmitStepsReadsSiblings runs a pipeline as one batch on the Running
+// node, and reports what each step reads and which finished steps the
+// session already received.
+func TestSubmitStepsReadsSiblings(t *testing.T) {
+	t.Parallel()
+	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
+	pipeline := `{"batch_key":"pipeline","rationale":"report","steps":[
+	{"name":"extract","kind":"script","script":{"interpreter":"bash","source":"true"},"outputs":[{"name":"errors.txt","type":"file"}],"timeout_seconds":30},
+	{"name":"report","kind":"script","script":{"interpreter":"bash","source":"true"},"timeout_seconds":30,
+	 "inputs":[{"name":"errors.txt","from":{"step":"extract","output":"errors.txt"}},{"name":"upload","from":{"upload":"data"}}]}]}`
+	code, body := g.do(t, http.MethodPost, "batches", pipeline)
+	if code != http.StatusBadRequest || !strings.Contains(body, "no node of the run is Running") {
+		t.Fatalf("submit before any node is Running = %d %s", code, body)
+	}
+	if code, body := g.do(t, http.MethodPatch, "nodes/collect/status", `{"phase":"Running"}`); code != http.StatusNoContent {
+		t.Fatalf("collect Running = %d %s", code, body)
+	}
+	submitted := g.post(t, pipeline)
+	extract, report := submitted.BatchId+".extract", submitted.BatchId+".report"
+	steps := g.steps(t)
+	got := steps[report]
+	wantInputs := []gatewayapi.StepInput{
+		{Name: "errors.txt", From: gatewayapi.ArtifactRef{StepId: &extract, Output: new("errors.txt")}},
+		{Name: "upload", From: gatewayapi.ArtifactRef{Upload: new("data")}},
+	}
+	if got.NodeName != "collect" || !slices.Equal(got.DependsOn, []string{"extract"}) || !reflect.DeepEqual(*got.Inputs, wantInputs) {
+		t.Fatalf("report = %+v, want it on collect, after extract, reading its output", got)
+	}
+
+	wf := &wfv1.Workflow{}
+	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: submitted.BatchId}, wf); err != nil {
+		t.Fatal(err)
+	}
+	wf.Status.Nodes = wfv1.Nodes{extract: wfv1.NodeStatus{ID: extract, Name: extract, Phase: wfv1.NodeSucceeded}}
+	if err := g.k8s.Update(t.Context(), wf); err != nil {
+		t.Fatal(err)
+	}
+	if code, body := g.do(t, http.MethodPost, "steps/receive", `{"step_ids":["`+extract+`"]}`); code != http.StatusOK {
+		t.Fatalf("receive = %d %s", code, body)
+	}
+	steps = g.steps(t)
+	if !*steps[extract].Delivered || *steps[report].Delivered {
+		t.Fatalf("delivered = %v %v, want only the received extract", *steps[extract].Delivered, *steps[report].Delivered)
+	}
+}
+
 func TestRedoStep(t *testing.T) {
 	t.Parallel()
 	task := wfv1.DAGTask{
@@ -499,6 +546,9 @@ func TestRedoStep(t *testing.T) {
 		t.Fatal(err)
 	}
 
+	if code, body := g.do(t, http.MethodPatch, "nodes/report/status", `{"phase":"Running"}`); code != http.StatusNoContent {
+		t.Fatalf("report Running = %d %s", code, body)
+	}
 	again := g.post(t, `{"batch_key":"again","rationale":"redo c","steps":[{"retry_of":"`+original+`"}]}`)
 	fix := `{"retry_of":"` + original + `","name":"c-fixed","script":{"interpreter":"python3","source":"print('c')"}}`
 	repaired := g.post(t, `{"batch_key":"repaired","rationale":"fix c","steps":[`+fix+`]}`)

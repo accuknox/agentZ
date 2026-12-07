@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
@@ -16,6 +17,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
@@ -36,10 +38,13 @@ type Step struct {
 	RetryOf   string
 }
 
-// Input is a step input and the run's file it reads.
+// Input is a step input and the run's file it reads. An input of a sibling
+// step in the same batch names that step, and Resolve completes its file once
+// every step of the batch is known.
 type Input struct {
-	Name string
-	File File
+	Name    string
+	File    File
+	Sibling *gatewayapi.ArtifactRef `json:",omitempty"`
 }
 
 // Batch is a validated batch of steps.
@@ -49,15 +54,25 @@ type Batch struct {
 	Steps     []Step
 }
 
-// Resolve completes and validates a batch. A step with retry_of starts from a
-// copy of that earlier step of the run, without its dependencies, and every
-// field it gives replaces the copy's. Resolve then checks what the request
+// BatchName is the name of the Argo Workflow of a run's batch. It is derived
+// from the run and batch key, so a resubmission collides with the first
+// submission instead of starting duplicate work.
+func BatchName(run types.UID, key string) string {
+	hash := sha256.Sum256([]byte(string(run) + "\n" + key))
+	return "steps-" + hex.EncodeToString(hash[:10])
+}
+
+// Resolve completes and validates a batch of run. A step with retry_of starts
+// from a copy of that earlier step of the run, without its dependencies, and
+// every field it gives replaces the copy's. A step without node_name belongs
+// to the node the run is executing. Resolve then checks what the request
 // schema cannot express: each step carries only its kind's definition and the
 // Agent has a template for that kind, a sub-agent's model is one of the
 // sandbox's, step, input and output names are unique, every node exists in
-// the run's workflow, inputs name succeeded steps' files of earlier batches,
-// and dependencies form a DAG inside the batch.
-func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.Workflow, kinds *wfv1.WorkflowTemplate) (Batch, []gatewayapi.FieldError, error) {
+// the run's workflow, inputs name succeeded steps' files of earlier batches or
+// declared files of steps in the batch, which they then depend on, and
+// dependencies form a DAG inside the batch.
+func Resolve(run *agentzv1alpha1.WorkflowRun, req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.Workflow, kinds *wfv1.WorkflowTemplate) (Batch, []gatewayapi.FieldError, error) {
 	var errs []gatewayapi.FieldError
 	fail := func(field, format string, args ...any) {
 		errs = append(errs, gatewayapi.FieldError{Field: field, Message: fmt.Sprintf(format, args...)})
@@ -67,6 +82,8 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 		Rationale: req.Rationale,
 		Steps:     make([]Step, len(req.Steps)),
 	}
+	running, runningErr := runningNode(run)
+	nodeless := false
 	for i, def := range req.Steps {
 		step := &batch.Steps[i]
 		if def.RetryOf != nil {
@@ -83,7 +100,12 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 			step.RetryOf = *def.RetryOf
 		}
 		override(&step.Name, def.Name)
+		step.Node = running
 		override(&step.Node, def.NodeName)
+		if step.Node == "" && !nodeless {
+			fail(fmt.Sprintf("steps.%d.node_name", i), "%s", runningErr)
+			nodeless = true
+		}
 		override(&step.Kind, def.Kind)
 		override(&step.Script, def.Script)
 		override(&step.Subagent, def.Subagent)
@@ -93,6 +115,15 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 		if def.Inputs != nil {
 			step.Inputs = make([]Input, 0, len(*def.Inputs))
 			for j, input := range *def.Inputs {
+				if from := input.From; from.Step != nil {
+					log := from.Log != nil && *from.Log
+					if from.Upload != nil || from.StepId != nil || (from.Output != nil) == log {
+						fail(fmt.Sprintf("steps.%d.inputs.%d.from", i, j), "%s", errRef)
+						continue
+					}
+					step.Inputs = append(step.Inputs, Input{Name: input.Name, Sibling: &input.From})
+					continue
+				}
 				file, err := Locate(input.From, earlier)
 				if err == nil && input.From.StepId != nil && !succeeded(earlier, *input.From.StepId) {
 					err = fmt.Errorf("step %s has not succeeded", *input.From.StepId)
@@ -119,7 +150,6 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 		}
 		required := map[string]bool{
 			"name":            step.Name == "",
-			"node_name":       step.Node == "",
 			"kind":            step.Kind == "",
 			"timeout_seconds": step.Timeout == 0,
 			"script":          step.Kind == agentzv1alpha1.StepKindScript && step.Script.Source == "",
@@ -147,6 +177,7 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 		return Batch{}, errs, nil
 	}
 
+	workflow := BatchName(run.UID, batch.Key)
 	index := make(map[string]int, len(batch.Steps))
 	for i, step := range batch.Steps {
 		if _, ok := index[step.Name]; ok {
@@ -159,13 +190,9 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 		if !slices.Contains(nodes, step.Node) {
 			fail(fmt.Sprintf("steps.%d.node_name", i), "workflow has no node %q. Its nodes are %s", step.Node, strings.Join(nodes, ", "))
 		}
-		tmpl := kinds.GetTemplateByName(string(step.Kind))
 		inputs := make([]string, len(step.Inputs))
 		for j, input := range step.Inputs {
 			inputs[j] = input.Name
-			if tmpl.Inputs.GetArtifactByName(input.Name) != nil {
-				fail(fmt.Sprintf("steps.%d.inputs.%d.name", i, j), "a sub-agent loads a skill as input %q. Choose another name", input.Name)
-			}
 		}
 		outputs := make([]string, len(step.Outputs))
 		for j, output := range step.Outputs {
@@ -186,11 +213,70 @@ func Resolve(req gatewayapi.SubmitStepsRequest, nodes []string, earlier []wfv1.W
 				fail(fmt.Sprintf("steps.%d.depends_on.%d", i, j), "no step %q in this batch", dep)
 			}
 		}
+		for j := range step.Inputs {
+			if step.Inputs[j].Sibling == nil {
+				continue
+			}
+			if err := batch.readSibling(workflow, i, j, index); err != nil {
+				fail(fmt.Sprintf("steps.%d.inputs.%d.from.step", i, j), "%s", err)
+			}
+		}
 	}
 	if name, ok := cycle(batch.Steps, index); ok {
 		fail(fmt.Sprintf("steps.%d.depends_on", index[name]), "dependencies form a cycle through %s", name)
 	}
 	return batch, errs, nil
+}
+
+// runningNode is the one node the run reports Running.
+func runningNode(run *agentzv1alpha1.WorkflowRun) (string, error) {
+	var running []string
+	for _, node := range run.Status.Nodes {
+		if node.Phase == agentzv1alpha1.WorkflowRunNodePhaseRunning {
+			running = append(running, node.Name)
+		}
+	}
+	switch len(running) {
+	case 1:
+		return running[0], nil
+	case 0:
+		return "", errors.New("no node of the run is Running. Mark the node you are executing Running with set_workflowrun_status first")
+	}
+	return "", fmt.Errorf("nodes %s are all Running. Mark the node you are executing Running with set_workflowrun_status first", strings.Join(running, ", "))
+}
+
+// readSibling completes input j of step i, which reads a file of another step
+// of the batch compiled as Workflow workflow, and makes step i depend on it.
+func (b *Batch) readSibling(workflow string, i, j int, index map[string]int) error {
+	step := &b.Steps[i]
+	input := &step.Inputs[j]
+	name := *input.Sibling.Step
+	k, ok := index[name]
+	switch {
+	case !ok:
+		return fmt.Errorf("no step %q in this batch", name)
+	case k == i:
+		return errors.New("a step cannot read its own files")
+	}
+	prefix := workflow + "/" + name
+	if input.Sibling.Output == nil {
+		input.File = File{Key: prefix + "/" + logFile, Type: gatewayapi.StepOutputTypeFile}
+	} else {
+		output := *input.Sibling.Output
+		outputs := b.Steps[k].Outputs
+		if b.Steps[k].Kind == agentzv1alpha1.StepKindSubagent {
+			outputs = slices.Concat(outputs, []gatewayapi.StepOutput{transcript})
+		}
+		o := slices.IndexFunc(outputs, func(out gatewayapi.StepOutput) bool { return out.Name == output })
+		if o < 0 {
+			return fmt.Errorf("step %s declares no output %q", name, output)
+		}
+		input.File = File{Key: outputKey(prefix, output), Type: outputs[o].Type}
+	}
+	if !slices.Contains(step.DependsOn, name) {
+		step.DependsOn = append(slices.Clone(step.DependsOn), name)
+	}
+	return nil
 }
 
 func duplicates(field, kind string, names []string) []gatewayapi.FieldError {
@@ -250,7 +336,7 @@ func definitions(wf *wfv1.Workflow) ([]Step, error) {
 		for _, art := range tmpl.Inputs.Artifacts {
 			// A sub-agent's skills come with its template.
 			if !strings.HasPrefix(art.Plugin.Key, SkillsDir) {
-				inputs = append(inputs, Input{Name: art.Name, File: File{Key: art.Plugin.Key, Type: fileType(art)}})
+				inputs = append(inputs, Input{Name: fileName(art), File: File{Key: art.Plugin.Key, Type: fileType(art)}})
 			}
 		}
 		step := Step{
@@ -265,8 +351,8 @@ func definitions(wf *wfv1.Workflow) ([]Step, error) {
 		}
 		for _, art := range tmpl.Outputs.Artifacts {
 			// Compile adds a sub-agent's transcript output itself.
-			if step.Kind != agentzv1alpha1.StepKindSubagent || art.Name != agentzv1alpha1.StepTranscriptOutput {
-				step.Outputs = append(step.Outputs, gatewayapi.StepOutput{Name: art.Name, Type: fileType(art)})
+			if step.Kind != agentzv1alpha1.StepKindSubagent || fileName(art) != agentzv1alpha1.StepTranscriptOutput {
+				step.Outputs = append(step.Outputs, gatewayapi.StepOutput{Name: fileName(art), Type: fileType(art)})
 			}
 		}
 		switch step.Kind {
@@ -331,15 +417,12 @@ const (
 	entrypoint          = "steps"
 )
 
-// Compile turns a resolved batch into the Argo Workflow that runs it. The
-// name is derived from the run and batch key, so a resubmission collides with
-// the first submission instead of starting duplicate work. Each step runs a
-// copy of the Agent's template for its kind on the run's environment, so a
-// package edit never reaches a running run.
+// Compile turns a resolved batch into the Argo Workflow that runs it, named
+// by BatchName. Each step runs a copy of the Agent's template for its kind on
+// the run's environment, so a package edit never reaches a running run.
 func Compile(run *agentzv1alpha1.WorkflowRun, tenant string, batch Batch, kinds *wfv1.WorkflowTemplate, audience string) (*wfv1.Workflow, error) {
 	agent := run.Spec.AgentName
-	hash := sha256.Sum256([]byte(string(run.UID) + "\n" + batch.Key))
-	name := "steps-" + hex.EncodeToString(hash[:10])
+	name := BatchName(run.UID, batch.Key)
 	steps, err := json.Marshal(batch.Steps)
 	if err != nil {
 		return nil, err

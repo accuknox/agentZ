@@ -86,6 +86,7 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 		Steps:   []gatewayapi.RunStep{},
 	}
 	retriedBy := map[string][]string{}
+	refs := fileRefs(wfs)
 	for i := range wfs {
 		wf := &wfs[i]
 		out.Batches = append(out.Batches, gatewayapi.RunBatch{
@@ -117,11 +118,14 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 				TimeoutSeconds: def.Timeout,
 				CreatedAt:      wf.CreationTimestamp.Time,
 			}
-			if def.Kind == agentzv1alpha1.StepKindSubagent {
-				transcript := gatewayapi.StepOutput{
-					Name: agentzv1alpha1.StepTranscriptOutput,
-					Type: gatewayapi.StepOutputTypeFile,
+			if len(def.Inputs) > 0 {
+				inputs := make([]gatewayapi.StepInput, len(def.Inputs))
+				for j, input := range def.Inputs {
+					inputs[j] = gatewayapi.StepInput{Name: input.Name, From: refs[input.File.Key]}
 				}
+				step.Inputs = &inputs
+			}
+			if def.Kind == agentzv1alpha1.StepKindSubagent {
 				step.Outputs = append(step.Outputs, transcript)
 			}
 			if def.RetryOf != "" {
@@ -149,6 +153,28 @@ func Status(wfs []wfv1.Workflow, pods []corev1.Pod, pending []visibility.Pending
 		}
 	}
 	return out, nil
+}
+
+// fileRefs names each file of a run's steps and uploads by the reference an
+// input gives for it, keyed by the file's storage key.
+func fileRefs(wfs []wfv1.Workflow) map[string]gatewayapi.ArtifactRef {
+	refs := map[string]gatewayapi.ArtifactRef{}
+	for i := range wfs {
+		for _, task := range wfs[i].Spec.Templates[0].DAG.Tasks {
+			id := stepID(&wfs[i], task.Name)
+			tmpl := wfs[i].GetTemplateByName(task.Template)
+			refs[logKey(tmpl)] = gatewayapi.ArtifactRef{StepId: &id, Log: new(true)}
+			for _, art := range tmpl.Outputs.Artifacts {
+				refs[art.Plugin.Key] = gatewayapi.ArtifactRef{StepId: &id, Output: new(fileName(art))}
+			}
+			for _, art := range tmpl.Inputs.Artifacts {
+				if upload, ok := strings.CutPrefix(art.Plugin.Key, uploadsDir); ok {
+					refs[art.Plugin.Key] = gatewayapi.ArtifactRef{Upload: &upload}
+				}
+			}
+		}
+	}
+	return refs
 }
 
 // canceling sets the status of a step that its batch's cancellation stops.

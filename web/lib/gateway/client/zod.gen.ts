@@ -1373,7 +1373,7 @@ export const zStepName = z
   .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
 
 /**
- * Stable step identifier returned by submit_steps.
+ * Stable step identifier returned by submitSteps.
  */
 export const zStepId = z.string().min(1).max(128)
 
@@ -1386,7 +1386,7 @@ export const zStepFileName = z
   .string()
   .min(1)
   .max(63)
-  .regex(/^[A-Za-z0-9_][-A-Za-z0-9_]*$/)
+  .regex(/^[A-Za-z0-9_][-A-Za-z0-9_.]*$/)
 
 /**
  * A directory is stored and downloaded as one gzip-compressed tar archive.
@@ -1399,12 +1399,13 @@ export const zStepOutput = z.object({
 })
 
 /**
- * A file of this run: an uploaded file (upload), a declared output of a step (step_id and output), or a step's archived log (step_id and log).
+ * A file of this run: an uploaded file (upload), a declared output of a step (step_id and output), or a step's archived log (step_id and log). A step input may instead name another step of the same submission (step with output or log), which it then depends on.
  *
  */
 export const zArtifactRef = z.object({
   upload: zStepFileName.optional(),
   step_id: zStepId.optional(),
+  step: zStepName.optional(),
   output: zStepFileName.optional(),
   log: z.boolean().optional(),
 })
@@ -1426,7 +1427,7 @@ export const zArtifactUrl = z.object({
 })
 
 /**
- * Stable batch identifier returned by submit_steps.
+ * Stable batch identifier returned by submitSteps.
  */
 export const zStepBatchId = z.string().min(1).max(63)
 
@@ -1451,7 +1452,7 @@ export const zStepSubagent = z.object({
 })
 
 /**
- * A step. name, node_name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set. A retry starts from the original step's definition, including its inputs and outputs but not its depends_on. Every field given replaces the original's.
+ * A step. name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set. A retry starts from the original step's definition, including its inputs and outputs but not its depends_on or node_name. Every field given replaces the original's. node_name defaults to the run's Running node.
  *
  */
 export const zStepDefinition = z.object({
@@ -1519,6 +1520,8 @@ export const zRunStep = z.object({
     .optional(),
   timeout_seconds: z.int(),
   exit_code: z.int().optional(),
+  inputs: z.array(zStepInput).optional(),
+  delivered: z.boolean().optional(),
   retry_of: zStepId.optional(),
   retried_by: z.array(zStepId).optional(),
   created_at: z.iso.datetime({ offset: true }),

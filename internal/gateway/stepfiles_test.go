@@ -47,6 +47,7 @@ func batchOf(t *testing.T, g stepsGateway, run *agentzv1alpha1.WorkflowRun, key 
 		},
 	}
 	b, errs, err := steps.Resolve(
+		run,
 		gatewayapi.SubmitStepsRequest{BatchKey: key, Rationale: key, Steps: defs},
 		[]string{"collect"},
 		earlier,

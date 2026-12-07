@@ -9591,7 +9591,7 @@ components:
       type: string
       minLength: 1
       maxLength: 128
-      description: Stable step identifier returned by submit_steps.
+      description: Stable step identifier returned by submitSteps.
 
     StepKind:
       type: string
@@ -9603,7 +9603,7 @@ components:
       type: string
       minLength: 1
       maxLength: 63
-      pattern: '^[A-Za-z0-9_][-A-Za-z0-9_]*$'
+      pattern: '^[A-Za-z0-9_][-A-Za-z0-9_.]*$'
       description: Name of a step input, step output or uploaded file.
 
     StepOutputType:
@@ -9627,11 +9627,15 @@ components:
       description: >
         A file of this run: an uploaded file (upload), a declared output of a
         step (step_id and output), or a step's archived log (step_id and log).
+        A step input may instead name another step of the same submission
+        (step with output or log), which it then depends on.
       properties:
         upload:
           $ref: '#/components/schemas/StepFileName'
         step_id:
           $ref: '#/components/schemas/StepID'
+        step:
+          $ref: '#/components/schemas/StepName'
         output:
           $ref: '#/components/schemas/StepFileName'
         log:
@@ -9679,7 +9683,7 @@ components:
       type: string
       minLength: 1
       maxLength: 63
-      description: Stable batch identifier returned by submit_steps.
+      description: Stable batch identifier returned by submitSteps.
 
     StepStatus:
       type: string
@@ -9726,11 +9730,11 @@ components:
       type: object
       additionalProperties: false
       description: >
-        A step. name, node_name, kind, timeout_seconds and the definition of its
-        kind (script or subagent) are required unless retry_of is set. A retry
+        A step. name, kind, timeout_seconds and the definition of its kind
+        (script or subagent) are required unless retry_of is set. A retry
         starts from the original step's definition, including its inputs and
-        outputs but not its depends_on. Every field given replaces the
-        original's.
+        outputs but not its depends_on or node_name. Every field given replaces
+        the original's. node_name defaults to the run's Running node.
       properties:
         retry_of:
           $ref: '#/components/schemas/StepID'
@@ -9748,7 +9752,7 @@ components:
           type: array
           maxItems: 50
           uniqueItems: true
-          description: Names of steps in the same batch that must succeed first.
+          description: Names of steps in the same batch that must succeed first. An input naming a step of the batch adds it.
           items:
             $ref: '#/components/schemas/StepName'
         inputs:
@@ -9887,6 +9891,14 @@ components:
           type: integer
         exit_code:
           type: integer
+        inputs:
+          type: array
+          description: Files the step reads, each naming the file of the run it was resolved to.
+          items:
+            $ref: '#/components/schemas/StepInput'
+        delivered:
+          type: boolean
+          description: Whether the run's session already received this finished step, from a wait or a notification.
         retry_of:
           $ref: '#/components/schemas/StepID'
         retried_by:

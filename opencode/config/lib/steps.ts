@@ -634,12 +634,16 @@ export function waitOver(steps: (RunStep | undefined)[], until: Until) {
   return until === "any" ? steps.some(done) : steps.every(done)
 }
 
-export function waitSummary(steps: (RunStep | undefined)[], names: string[]) {
+export function waitSummary(steps: (RunStep | undefined)[], names: string[], until: Until) {
   const running = names.filter((_, i) => !done(steps[i]))
   if (running.length === 0) {
     return `All ${names.length} finished.`
   }
-  return `${names.length - running.length} of ${names.length} finished; still running: ${running.join(", ")}. Do not wait for them again: start any other work you have, then end your turn. A <step-results> message wakes you when they finish.`
+  const summary = `${names.length - running.length} of ${names.length} finished; still running: ${running.join(", ")}.`
+  if (waitOver(steps, until)) {
+    return summary
+  }
+  return `${summary} Do not wait for them again: start any other work you have, then end your turn. A <step-results> message wakes you when they finish.`
 }
 
 /**
@@ -660,7 +664,8 @@ export async function waitFor(run: Run, targets: Target[], until: Until, timeout
   }
   const summary = waitSummary(
     steps(),
-    targets.map((target) => target.name)
+    targets.map((target) => target.name),
+    until
   )
   return { ...(await receive(run, ids)), summary, run: current }
 }

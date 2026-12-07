@@ -24,20 +24,17 @@ export default (ctx: Plugin.Context) =>
       const before = await readSteps(run)
       const named = latestOf(before, names)
       await context.progress({ title: `Cancel ${names.join(", ")}` })
-      const stopped: string[] = []
-      let confirmed = true
-      for (const batchId of new Set(named.map((step) => step.batch_id))) {
-        const result = await cancelStepBatch({
-          ...run,
-          path: { ...run.path, batchId },
-          throwOnError: false,
-        })
-        if (!result.data) {
-          throw gatewayError("Cancelling steps", result.error)
-        }
-        stopped.push(...result.data.steps)
-        confirmed &&= result.response?.status === 200
+      const results = await Promise.all(
+        [...new Set(named.map((step) => step.batch_id))].map((batchId) =>
+          cancelStepBatch({ ...run, path: { ...run.path, batchId }, throwOnError: false })
+        )
+      )
+      const failed = results.find((result) => !result.data)
+      if (failed) {
+        throw gatewayError("Cancelling steps", failed.error)
       }
+      const stopped = results.flatMap((result) => result.data!.steps)
+      const confirmed = results.every((result) => result.response?.status === 200)
       const label = (id: string) => before.byId.get(id)?.name ?? id
       const done = named
         .filter((step) => !stopped.includes(step.id))

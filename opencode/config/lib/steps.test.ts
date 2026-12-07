@@ -313,10 +313,11 @@ test("an any wait ends with one finished step, an all wait with every one", () =
   assert.equal(waitOver(steps, "all"), false)
   assert.equal(waitOver([step("s.a", "Failed"), step("s.b", "Canceled")], "all"), true)
   assert.equal(
-    waitSummary(steps, ["a", "b", "c"]),
+    waitSummary(steps, ["a", "b", "c"], "all"),
     "1 of 3 finished; still running: b, c. Do not wait for them again: start any other work you have, then end your turn. A <step-results> message wakes you when they finish."
   )
-  assert.equal(waitSummary([step("s.a", "Failed")], ["a"]), "All 1 finished.")
+  assert.equal(waitSummary(steps, ["a", "b", "c"], "any"), "1 of 3 finished; still running: b, c.")
+  assert.equal(waitSummary([step("s.a", "Failed")], ["a"], "all"), "All 1 finished.")
 })
 
 test("renders each step by name and attempt, with its output refs and result", () => {

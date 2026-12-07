@@ -270,7 +270,9 @@ function WorkflowLockControl({
             </svg>
           </Button>
         </TooltipTrigger>
-        <TooltipContent>{pending ? "Saving workflow lock…" : `${action} workflow`}</TooltipContent>
+        <TooltipContent>
+          {pending ? "Saving workflow lock..." : `${action} workflow`}
+        </TooltipContent>
       </Tooltip>
       <span className="sr-only" aria-live="polite">
         {state}

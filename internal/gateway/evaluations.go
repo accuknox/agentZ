@@ -535,7 +535,7 @@ func (s *Service) runEvaluations(ctx context.Context, cleanup bool) {
 		}
 		if err != nil && !errors.Is(err, context.Canceled) {
 			slog.ErrorContext(ctx, "advance workflow evaluation", "id", job.ID, "error", err)
-			result.Message = new("Could not reach the agent. Retrying…")
+			result.Message = new("Could not reach the agent. Retrying...")
 		}
 		result.UpdatedAt = time.Now().UTC()
 		body, err := json.Marshal(result)

@@ -518,7 +518,7 @@ function Mascot({
   )
 }
 
-// Dazed is the face an Agent wears after it fails to wake: groggy, worried, patched up.
+// Dazed is the face an Agent wears after it fails to wake: groggy and worried.
 function Dazed({
   mascot,
   eyes: [x, y, x2, y2],
@@ -526,7 +526,6 @@ function Dazed({
   mascot: AgentAppearance["breed"]
   eyes: readonly [number, number, number, number]
 }) {
-  const [px, py, turn] = mascot === "pi" ? [41, 80, 14] : [x - 28, y + 8, -28]
   const mouth: [number, number] = mascot === "pi" ? [56, 39] : [(x + x2) / 2, Math.max(y, y2) + 15]
   return (
     <>
@@ -545,25 +544,6 @@ function Dazed({
         strokeLinecap="round"
       />
       <ellipse cx={mouth[0]} cy={mouth[1]} rx="2.6" ry="3.2" />
-      <path
-        d={`M${x2 + 15} ${y2 - 12}q5 7 0 9.5q-5 -2.5 0 -9.5z`}
-        fill="#a9d8f5"
-        stroke="#26242b"
-        strokeOpacity=".2"
-        strokeWidth="1"
-      />
-      <g transform={`rotate(${turn} ${px} ${py})`} stroke="#26242b" strokeWidth="1.5">
-        <rect
-          x={px - 16}
-          y={py - 6.5}
-          width="32"
-          height="13"
-          rx="6.5"
-          fill="#fbe3c8"
-          strokeOpacity=".3"
-        />
-        <rect x={px - 5.5} y={py - 4} width="11" height="8" rx="2" fill="#efc39b" stroke="none" />
-      </g>
     </>
   )
 }

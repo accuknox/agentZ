@@ -26,6 +26,8 @@ import {
   useAgentReadinessState,
   useWakeWhenOpened,
   watchAgentsQueryOptions,
+  AgentStatusGlyph,
+  WakeButton,
 } from "@/components/agent-readiness"
 import {
   AdministrationPageHeader,
@@ -195,24 +197,27 @@ function Skills({
     const asleep = liveAgents.find((agent) => agent.name === name)?.status === "SLEEPING"
     if (nextType === "mutable" && asleep) wake(name)
   }
-  let waiting: React.ReactNode = `Waking ${agentName}…`
-  if (readiness.kind === "asleep" || readiness.kind === "failed")
-    waiting = (
-      <span className="flex flex-col items-center gap-3">
-        {readiness.kind === "asleep"
-          ? `${agentName} is asleep. Its skills show once it's awake.`
-          : `${agentName} couldn't wake up.`}
-        <LoadingButton
-          size="sm"
-          variant="outline"
-          pending={wakePending}
-          pendingLabel="Waking…"
-          onClick={() => wake()}
-        >
-          {readiness.kind === "asleep" ? `Wake ${agentName}` : "Try again"}
-        </LoadingButton>
+  let waitingText = `Waking ${agentName}...`
+  if (readiness.kind === "asleep")
+    waitingText = `${agentName} is asleep. Its skills show once it's awake.`
+  if (readiness.kind === "failed") waitingText = `${agentName} couldn't wake up.`
+  const waiting = (
+    <span className="flex flex-col items-center gap-3">
+      <span className="flex items-center gap-2">
+        <span aria-hidden="true">
+          <AgentStatusGlyph readiness={readiness} />
+        </span>
+        {waitingText}
       </span>
-    )
+      {readiness.kind === "asleep" || readiness.kind === "failed" ? (
+        <WakeButton
+          pending={wakePending}
+          onClick={() => wake()}
+          agentName={readiness.kind === "asleep" ? agentName : undefined}
+        />
+      ) : null}
+    </span>
+  )
   const mutableOptions = listAgentMutableSkillsOptions({
     headers: scopeHeaders,
     path: { agentName },

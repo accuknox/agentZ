@@ -285,7 +285,7 @@ function LensSessionPicker({
           </SelectGroup>
           {loading ? (
             <div role="status" className="px-2 py-1 text-xs text-muted-foreground">
-              Loading sessions…
+              Loading sessions...
             </div>
           ) : null}
         </SelectContent>

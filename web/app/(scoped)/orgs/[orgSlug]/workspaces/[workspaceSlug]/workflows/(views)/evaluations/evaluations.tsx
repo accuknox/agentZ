@@ -5,7 +5,7 @@ import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 import { LoadingButton } from "@/components/interior/loading-button"
 import { useId, useLayoutEffect, useRef, useState } from "react"
 import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { AgentStatusGlyph, useAgentReadinessState } from "@/components/agent-readiness"
+import { AgentStatusGlyph, WakeButton, useAgentReadinessState } from "@/components/agent-readiness"
 import {
   Scale,
   CalendarClock,
@@ -120,7 +120,10 @@ export function Evaluations({
   const sheetOpen = creating || retrying
   // Its models come from the Agent, so opening the sheet wakes it.
   const readiness = useAgentReadinessState(agentName, workspaceId, { observe: !sheetOpen })
-  const { mutate: wakeAgent } = useMutation({ ...wakeAgentMutation(), retry: 3 })
+  const { mutate: wakeAgent, isPending: wakePending } = useMutation({
+    ...wakeAgentMutation(),
+    retry: 3,
+  })
   const wake = () => wakeAgent({ headers, path: { agentName } })
   const openSheet = (setOpen: (open: boolean) => void) => {
     wake()
@@ -421,7 +424,7 @@ export function Evaluations({
             </Button>
             <HoldToConfirm
               pending={actionPending}
-              pendingLabel={"Deleting…"}
+              pendingLabel={"Deleting..."}
               variant="destructive"
               onConfirm={remove}
             >
@@ -447,13 +450,13 @@ export function Evaluations({
           </SheetHeader>
           {readiness.kind !== "ready" && readiness.kind !== "unknown" ? (
             <p role="status" className="flex items-center gap-2 px-4 text-sm text-muted-foreground">
-              <AgentStatusGlyph readiness={readiness} />
+              <span aria-hidden="true">
+                <AgentStatusGlyph readiness={readiness} />
+              </span>
               {readiness.kind === "failed" ? (
                 <>
                   {agentName} couldn&apos;t wake up.
-                  <Button size="xs" variant="outline" onClick={wake}>
-                    Try again
-                  </Button>
+                  <WakeButton pending={wakePending} onClick={wake} />
                 </>
               ) : (
                 `Models load when ${agentName} is awake.`
@@ -588,13 +591,13 @@ function EvaluationLabel({ evaluation }: { evaluation: WorkflowEvaluationSummary
       <span ref={ref} aria-hidden className="relative flex min-w-0 flex-1 overflow-hidden">
         <span className="truncate">{names.slice(0, count).join(", ") || "No models"}</span>
         {remaining > 0 ? (
-          <span className="shrink-0 text-muted-foreground">, … +{remaining}</span>
+          <span className="shrink-0 text-muted-foreground">, ... +{remaining}</span>
         ) : null}
         <span className="pointer-events-none invisible absolute top-0 left-0 flex flex-col items-start">
           {names.map((_, index) => (
             <span key={index} data-fit className="w-max">
               {names.slice(0, index + 1).join(", ")}
-              {index < names.length - 1 ? `, … +${names.length - index - 1}` : ""}
+              {index < names.length - 1 ? `, ... +${names.length - index - 1}` : ""}
             </span>
           ))}
         </span>

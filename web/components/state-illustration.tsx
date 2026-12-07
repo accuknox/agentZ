@@ -10,7 +10,7 @@ export function StateIllustration({
   className,
 }: {
   icon?: LucideIcon
-  badge?: string | null
+  badge?: string
   children?: ReactNode
   className?: string
 }) {
@@ -26,11 +26,9 @@ export function StateIllustration({
           <Icon className="size-10 stroke-[1.5] text-muted-foreground" />
         </div>
       )}
-      {badge ? (
-        <span className="absolute top-1 right-5 grid size-7 rotate-12 place-items-center rounded-full bg-warning/20 text-lg font-medium text-warning-foreground">
-          {badge}
-        </span>
-      ) : null}
+      <span className="absolute top-1 right-5 grid size-7 rotate-12 place-items-center rounded-full bg-warning/20 text-lg font-medium text-warning-foreground">
+        {badge}
+      </span>
       <span className="absolute bottom-1 left-5 size-2 rounded-full bg-primary/20" />
     </div>
   )

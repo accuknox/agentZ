@@ -1,7 +1,8 @@
 "use client"
 
 import { Spinner } from "@/components/ui/spinner"
-import { Bot, CircleAlert, Moon } from "lucide-react"
+import { AlarmClock, Bot, CircleAlert, Moon, RefreshCw } from "lucide-react"
+import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { AgentAvatar } from "@/components/interior/agent-presence"
 import { defaultAgentAppearance } from "@/data/mascots"
@@ -20,6 +21,7 @@ import {
 import {
   experimental_streamedQuery as streamedQuery,
   queryOptions,
+  useIsMutating,
   useMutation,
   useQuery,
 } from "@tanstack/react-query"
@@ -140,9 +142,10 @@ export function useAgentReadiness(agentName: string, workspaceId: string, initia
     const timer = setTimeout(() => setRequested(undefined), 20_000)
     return () => clearTimeout(timer)
   }, [requested])
-  const { mutate, isPending } = useMutation({
+  const mutationKey = ["wakeAgent", workspaceId, agentName]
+  const { mutate } = useMutation({
     ...wakeAgentMutation(),
-    mutationKey: ["wakeAgent", workspaceId, agentName],
+    mutationKey,
     retry: 3,
     onError: () => setRequested(undefined),
   })
@@ -154,7 +157,10 @@ export function useAgentReadiness(agentName: string, workspaceId: string, initia
     requested && (observed.kind === "asleep" || observed.kind === "failed")
       ? { kind: "waking", stage: undefined, since: requested.at }
       : observed
-  return { readiness, current, wake, waking: isPending }
+  // The cache, not this observer, knows a wake is running: StrictMode's remount
+  // detaches an observer from a mutation it started while mounting.
+  const waking = useIsMutating({ mutationKey }) > 0
+  return { readiness, current, wake, waking }
 }
 
 /**
@@ -266,5 +272,33 @@ export function AgentStatusGlyph({
     >
       {glyph}
     </span>
+  )
+}
+
+/**
+ * WakeButton is the one action that wakes an Agent. Given agentName it wakes
+ * a sleeping Agent; otherwise it tries a failed wake again.
+ */
+export function WakeButton({
+  pending,
+  onClick,
+  agentName,
+}: {
+  pending: boolean
+  onClick: () => void
+  agentName?: string
+}) {
+  const Icon = agentName ? AlarmClock : RefreshCw
+  let label = pending ? "Trying again..." : "Try again"
+  if (agentName) label = pending ? "Waking..." : `Wake ${agentName}`
+  return (
+    <Button disabled={pending} onClick={onClick} size="xs" type="button" variant="outline">
+      <Icon
+        data-icon="inline-start"
+        aria-hidden="true"
+        className={pending && !agentName ? "motion-safe:animate-spin" : undefined}
+      />
+      {label}
+    </Button>
   )
 }

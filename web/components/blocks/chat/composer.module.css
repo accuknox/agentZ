@@ -4,7 +4,7 @@
   padding-bottom: 0;
 }
 /* Composed pickers own their disabled state, including pending operations. */
-.shell:has(.context :enabled, .context [data-context-status]) {
+.shell:has(.context :enabled) {
   padding-bottom: 2.25rem;
 }
 .host {
@@ -57,7 +57,7 @@
   opacity: 0;
   visibility: hidden;
 }
-.context:has(:enabled, [data-context-status]) {
+.context:has(:enabled) {
   opacity: 1;
   visibility: visible;
 }
@@ -92,7 +92,7 @@
       opacity 80ms ease-out,
       visibility 0s linear 80ms;
   }
-  .context:has(:enabled, [data-context-status]) {
+  .context:has(:enabled) {
     transition-delay: 0s;
   }
 }

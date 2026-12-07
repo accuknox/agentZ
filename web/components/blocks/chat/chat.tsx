@@ -23,7 +23,7 @@ import {
   useAgentReadinessState,
   useWakeWhenOpened,
 } from "@/components/agent-readiness"
-import { AgentStatusRow, AgentWake, WakeSendLabel } from "./agent-wake"
+import { AgentStatusRow } from "./agent-wake"
 import { Separator } from "@/components/ui/separator"
 import { AgentPresence } from "@/components/interior/agent-presence"
 import { ProviderIcons } from "@/app/(app)/inference/providers/provider-shared"
@@ -899,6 +899,9 @@ export default function Chat({
   if (waitingForAgent && !wokeHere) setWokeHere(true)
   const opening = wokeHere && live && !transcriptShown && !sessionUnavailable && !loadError
   const showWake = waitingForAgent || opening
+  const statusShown = sessionId
+    ? showWake || (transcriptShown && !live)
+    : !live && readiness.kind !== "unknown"
 
   const questionTool = questionRequest?.tool
   const planApproval =
@@ -1827,6 +1830,17 @@ export default function Chat({
   }
   const showStarter =
     !hasSession && !isPending && rows.length === 0 && !sendState && pendingInputs.length === 0
+  const statusRow = statusShown ? (
+    <AgentStatusRow
+      className={showStarter ? "absolute top-full left-0 mt-5" : "mb-4"}
+      name={agentName}
+      readiness={readiness}
+      nudge={nudge}
+      retrying={wakeRequested}
+      onRetry={wake}
+      onWake={showWake ? wake : undefined}
+    />
+  ) : null
   const showHistorySkeleton =
     isPending && rows.length === 0 && !showStarter && pendingInputs.length === 0
   const composerDock = useRef<HTMLDivElement>(null)
@@ -1919,17 +1933,7 @@ export default function Chat({
       <div
         className={cn("relative min-h-0 flex-1", showStarter && "pointer-events-none opacity-0")}
       >
-        {showWake ? (
-          <div className="absolute top-0 right-[var(--browser-preview-right,0px)] bottom-(--chat-composer-height) left-0">
-            <AgentWake
-              name={agentName}
-              readiness={readiness}
-              opening={opening}
-              retrying={wakeRequested}
-              onRetry={wake}
-            />
-          </div>
-        ) : deciding ? null : !showStarter ? (
+        {showWake || deciding ? null : !showStarter ? (
           <div className="relative h-full" aria-busy={showHistorySkeleton}>
             {showHistorySkeleton ? (
               <div
@@ -2212,15 +2216,7 @@ export default function Chat({
               ) : null}
             </Alert>
           ) : null}
-          {sessionId && transcriptShown && !live ? (
-            <AgentStatusRow
-              className="mb-3"
-              name={agentName}
-              readiness={readiness}
-              retrying={wakeRequested}
-              onRetry={wake}
-            />
-          ) : null}
+          {showStarter ? null : statusRow}
           {live &&
           isBusy &&
           !activity?.responding &&
@@ -2272,6 +2268,8 @@ export default function Chat({
             transition={{ layout: { duration: 0.18, ease: "easeOut" } }}
             className={cn(styles.shell, "relative w-full shrink-0")}
           >
+            {/* Below the starter's composer the line floats, so the centred greeting never jumps. */}
+            {showStarter ? statusRow : null}
             {queueEdit ? (
               <div
                 className="flex items-center justify-between gap-3 px-4 pt-3 text-xs text-muted-foreground"
@@ -2407,7 +2405,10 @@ export default function Chat({
                   placeholder={
                     showWake ? `You can message ${agentName} once it's awake` : undefined
                   }
-                  onInput={wakeOnIntent}
+                  // Autosize replays input after programmatic edits; only typing wakes.
+                  onInput={(event) => {
+                    if (event.nativeEvent.isTrusted) wakeOnIntent()
+                  }}
                   onKeyDown={(event) => {
                     if (
                       sendWaiting &&
@@ -2601,17 +2602,6 @@ export default function Chat({
                         usedTokens={contextUsage.usedTokens}
                       />
                     ) : null}
-                    {sendWaiting &&
-                    !showWake &&
-                    readiness.kind !== "failed" &&
-                    readiness.kind !== "asleep" ? (
-                      <WakeSendLabel
-                        readiness={readiness}
-                        nudge={nudge}
-                        // The status row above already keeps time for an open conversation.
-                        clock={!sessionId}
-                      />
-                    ) : null}
                     <PromptInputAction
                       busy={showStop || running}
                       stopping={isStopping}
@@ -2673,26 +2663,6 @@ export default function Chat({
                   </SelectGroup>
                 </SelectContent>
               </Select>
-              {!sessionId && readiness.kind === "asleep" ? (
-                <span data-context-status className="truncate pb-1.5 text-xs text-muted-foreground">
-                  Asleep for now. Start typing to wake it up.
-                </span>
-              ) : null}
-              {!sessionId && readiness.kind === "failed" ? (
-                <span className="flex min-w-0 items-center gap-1.5 pb-1 text-xs text-muted-foreground">
-                  <span className="truncate">Couldn&apos;t wake up</span>
-                  <Button
-                    type="button"
-                    size="sm"
-                    variant="link"
-                    className="h-auto p-0 text-xs"
-                    disabled={wakeRequested}
-                    onClick={wake}
-                  >
-                    Try again
-                  </Button>
-                </span>
-              ) : null}
               <span className="sr-only" role="status" aria-live="polite">
                 {nudge && sendWaiting ? "Still waking. Your message is a draft." : ""}
               </span>

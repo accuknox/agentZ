@@ -529,7 +529,7 @@ export function Applications({
               </HoldToConfirm>
             ) : (
               <Button variant="destructive" disabled={pending} onClick={confirmChange}>
-                {pending ? "Updating…" : "Confirm"}
+                {pending ? "Updating..." : "Confirm"}
               </Button>
             )}
           </DialogFooter>
@@ -882,7 +882,7 @@ function ApplicationEditor({
           </div>
           <SheetFooter className="shrink-0 flex-row justify-end border-t">
             <Button type="submit" disabled={pending}>
-              {pending ? "Saving…" : "Save application"}
+              {pending ? "Saving..." : "Save application"}
             </Button>
           </SheetFooter>
         </form>

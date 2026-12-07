@@ -199,7 +199,7 @@ export function ConnectedApplications({
             </Button>
             <LoadingButton
               pending={pending}
-              pendingLabel={"Disconnecting…"}
+              pendingLabel={"Disconnecting..."}
               variant="destructive"
               onClick={() =>
                 startTransition(async () => {

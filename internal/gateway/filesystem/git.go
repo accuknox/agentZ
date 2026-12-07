@@ -314,8 +314,7 @@ func (s *service) runGit(ctx context.Context, req GitRequest) (gatewayapi.Coding
 		if req.Git.Operation == gatewayapi.CodingGitApplyCommit {
 			namespace = "refs/agentz/incoming/"
 		}
-		_, err = run(cwd, "", "fetch", "--prune", "--no-tags", "--no-recurse-submodules",
-			file.Name(), "+refs/heads/*:"+namespace+"*")
+		_, err = run(cwd, "", "fetch", "--prune", "--no-tags", "--no-recurse-submodules", file.Name(), "+refs/heads/*:"+namespace+"*")
 		return err
 	}
 	if req.Prepare {

@@ -931,14 +931,8 @@ func (s *Service) routes() http.Handler {
 		AllowCredentials: false,
 		MaxAge:           300,
 	})
-	r.With(managementCORS, s.ptyWebsocketAuth, requireTenantRequest(s)).HandleFunc(
-		opencodePrefix+"/{agentName}",
-		s.handleOpenCodeProxy,
-	)
-	r.With(managementCORS, s.ptyWebsocketAuth, requireTenantRequest(s)).HandleFunc(
-		opencodePrefix+"/{agentName}/*",
-		s.handleOpenCodeProxy,
-	)
+	r.With(managementCORS, s.ptyWebsocketAuth, requireTenantRequest(s)).HandleFunc(opencodePrefix+"/{agentName}", s.handleOpenCodeProxy)
+	r.With(managementCORS, s.ptyWebsocketAuth, requireTenantRequest(s)).HandleFunc(opencodePrefix+"/{agentName}/*", s.handleOpenCodeProxy)
 
 	if s.cfg.DelegationNamespace != "" {
 		r.Route("/api/inference/v1", func(r chi.Router) {

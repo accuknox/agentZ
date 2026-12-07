@@ -743,7 +743,14 @@ func agentRequestAccess(r *http.Request) (string, string, bool) {
 			return agentName, "publish-dashboard-data", true
 		}
 	case "/api/workflow/{agentName}":
-		return workflowAgentAccessRoot(agentName, r.Method)
+		switch r.Method {
+		case http.MethodGet:
+			return agentName, "list-workflows", true
+		case http.MethodPost:
+			return agentName, "create-workflow", true
+		case http.MethodDelete:
+			return agentName, "delete-workflows", true
+		}
 	case "/api/workflow/{agentName}/schedule":
 		if r.Method == http.MethodGet {
 			return agentName, "list-workflow-schedules", true
@@ -753,9 +760,19 @@ func agentRequestAccess(r *http.Request) (string, string, bool) {
 			return agentName, "get-workflow", true
 		}
 	case "/api/workflow/{agentName}/{workflowName}/schedule":
-		return workflowAgentAccessSchedule(agentName, r.Method)
+		switch r.Method {
+		case http.MethodGet:
+			return agentName, "list-workflow-schedules", true
+		case http.MethodPost:
+			return agentName, "create-workflow-schedule", true
+		}
 	case "/api/workflow/{agentName}/{workflowName}/schedule/{scheduleName}":
-		return workflowAgentAccessScheduleItem(agentName, r.Method)
+		switch r.Method {
+		case http.MethodDelete:
+			return agentName, "delete-workflow-schedule", true
+		case http.MethodPut:
+			return agentName, "update-workflow-schedule", true
+		}
 	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/status":
 		if r.Method == http.MethodPatch {
 			return agentName, "set-workflowrun-status", true
@@ -791,41 +808,6 @@ func agentRequestAccess(r *http.Request) (string, string, bool) {
 	}
 
 	return "", "", false
-}
-
-func workflowAgentAccessRoot(agentName string, method string) (string, string, bool) {
-	switch method {
-	case http.MethodGet:
-		return agentName, "list-workflows", true
-	case http.MethodPost:
-		return agentName, "create-workflow", true
-	case http.MethodDelete:
-		return agentName, "delete-workflows", true
-	default:
-		return "", "", false
-	}
-}
-
-func workflowAgentAccessSchedule(agentName string, method string) (string, string, bool) {
-	switch method {
-	case http.MethodGet:
-		return agentName, "list-workflow-schedules", true
-	case http.MethodPost:
-		return agentName, "create-workflow-schedule", true
-	default:
-		return "", "", false
-	}
-}
-
-func workflowAgentAccessScheduleItem(agentName string, method string) (string, string, bool) {
-	switch method {
-	case http.MethodDelete:
-		return agentName, "delete-workflow-schedule", true
-	case http.MethodPut:
-		return agentName, "update-workflow-schedule", true
-	default:
-		return "", "", false
-	}
 }
 
 func requestAuthState(ctx context.Context) (requestAuth, bool) {

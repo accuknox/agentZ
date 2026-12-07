@@ -1343,10 +1343,7 @@ var managerCmd = &cli.Command{
 
 		// Workflow control requests must finish even when an agent stops
 		// responding. The timeout also covers reading the response body.
-		runClient, err := gatewayapi.NewClientWithResponses(
-			gatewayURL,
-			gatewayapi.WithHTTPClient(&http.Client{Timeout: 15 * time.Second}),
-		)
+		runClient, err := gatewayapi.NewClientWithResponses(gatewayURL, gatewayapi.WithHTTPClient(&http.Client{Timeout: 15 * time.Second}))
 		if err != nil {
 			return fmt.Errorf("create workflow run gateway client: %w", err)
 		}

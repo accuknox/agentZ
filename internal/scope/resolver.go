@@ -67,10 +67,7 @@ func Namespace(ctx context.Context, c client.Reader, current string, scope agent
 	if err := c.Get(ctx, client.ObjectKey{Name: workspaceName}, &workspace); err != nil {
 		return "", fmt.Errorf("get current Workspace identity: %w", err)
 	}
-	organizationNamespace := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		workspace.Spec.OrganizationID,
-	)
+	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, workspace.Spec.OrganizationID)
 	if ns.Labels[agentzv1alpha1.TenantOrganizationIDLabel] != organizationNamespace {
 		return "", errors.New("current namespace has an invalid Organisation identity")
 	}

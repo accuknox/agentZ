@@ -781,12 +781,8 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 			return fmt.Errorf("mcp connection ref %q is missing from sandbox spec", conn.Name)
 		}
 		for _, tool := range ref.Tools {
-			matchExpressions = append(
-				matchExpressions,
-				agentgatewayv1alpha1.CELExpression(
-					fmt.Sprintf(`mcp.tool.target == %q && mcp.tool.name == %q`, conn.Name, tool.Name),
-				),
-			)
+			expression := fmt.Sprintf(`mcp.tool.target == %q && mcp.tool.name == %q`, conn.Name, tool.Name)
+			matchExpressions = append(matchExpressions, agentgatewayv1alpha1.CELExpression(expression))
 		}
 	}
 	if len(conns) == 1 {

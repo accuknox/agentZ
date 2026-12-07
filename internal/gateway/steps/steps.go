@@ -259,9 +259,8 @@ func (b *Batch) readSibling(workflow string, i, j int, index map[string]int) err
 		return errors.New("a step cannot read its own files")
 	}
 	prefix := workflow + "/" + name
-	if input.Sibling.Output == nil {
-		input.File = File{Key: prefix + "/" + logFile, Type: gatewayapi.StepOutputTypeFile}
-	} else {
+	input.File = File{Key: prefix + "/" + logFile, Type: gatewayapi.StepOutputTypeFile}
+	if input.Sibling.Output != nil {
 		output := *input.Sibling.Output
 		outputs := b.Steps[k].Outputs
 		if b.Steps[k].Kind == agentzv1alpha1.StepKindSubagent {

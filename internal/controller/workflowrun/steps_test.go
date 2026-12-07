@@ -169,14 +169,18 @@ func TestNotificationNamesAttempts(t *testing.T) {
 	first := h.batch(run, "a")
 	h.step(first, "a", wfv1.NodeFailed)
 	h.mustReconcile()
-	retry := steps.Batch{Key: "retry", Rationale: "retry a", Steps: []steps.Step{{
-		Name:    "a",
-		Node:    "collect",
-		Kind:    agentzv1alpha1.StepKindScript,
-		Script:  gatewayapi.StepScript{Interpreter: "bash", Source: "true"},
-		Timeout: 60,
-		RetryOf: first.Name + ".a",
-	}}}
+	retry := steps.Batch{
+		Key:       "retry",
+		Rationale: "retry a",
+		Steps: []steps.Step{{
+			Name:    "a",
+			Node:    "collect",
+			Kind:    agentzv1alpha1.StepKindScript,
+			Script:  gatewayapi.StepScript{Interpreter: "bash", Source: "true"},
+			Timeout: 60,
+			RetryOf: first.Name + ".a",
+		}},
+	}
 	second, err := steps.Compile(run, "acme", retry, scriptTemplate, "")
 	if err != nil {
 		t.Fatal(err)

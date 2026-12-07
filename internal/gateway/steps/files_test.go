@@ -120,10 +120,12 @@ func TestResolveSiblingInputs(t *testing.T) {
 	if out := status.Steps[1].Outputs[0].Name; out != "report.csv" {
 		t.Fatalf("status output = %q, want its dotted name", out)
 	}
-	if file, err := Locate(gatewayapi.ArtifactRef{StepId: &a, Output: new("report.csv")}, []wfv1.Workflow{*wf}); err != nil || file != want[0] {
+	batches := []wfv1.Workflow{*wf}
+	file, err := Locate(gatewayapi.ArtifactRef{StepId: &a, Output: new("report.csv")}, batches)
+	if err != nil || file != want[0] {
 		t.Fatalf("Locate(dotted output) = %+v, %v", file, err)
 	}
-	if _, err := Locate(gatewayapi.ArtifactRef{Step: new("a"), Output: new("report.csv")}, []wfv1.Workflow{*wf}); err == nil {
+	if _, err := Locate(gatewayapi.ArtifactRef{Step: new("a"), Output: new("report.csv")}, batches); err == nil {
 		t.Fatal("Locate resolved a step name outside a submission")
 	}
 }

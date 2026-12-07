@@ -116,7 +116,6 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, nil
 	}
 
-	// degrade records err on the Agent's status and returns it wrapped.
 	degrade := func(err error, action string) (ctrl.Result, error) {
 		if updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err); updateErr != nil {
 			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
@@ -1241,8 +1240,13 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 				if err != nil {
 					return fmt.Errorf("list agent pods: %w", err)
 				}
+				sinjectorPods := &corev1.PodList{}
+				err = r.List(ctx, sinjectorPods, client.InNamespace(agt.Namespace), client.MatchingLabels(sinjectorSelectorLabels(agt)))
+				if err != nil {
+					return fmt.Errorf("list sinjector pods: %w", err)
+				}
 				failed := agt.Status.FailedWake() != ""
-				progress, cause := wakeProgress(pods.Items, failed, time.Now())
+				progress, cause := wakeProgress(pods.Items, sinjectorPods.Items, failed, time.Now())
 				waking = progress != agentzv1alpha1.ReasonWakeFailed
 				message, progressing, degraded := "Agent is waking up", metav1.ConditionTrue, metav1.ConditionFalse
 				if !waking {

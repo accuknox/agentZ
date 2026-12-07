@@ -707,7 +707,7 @@ export default function Chat({
     waking: wakeRequested,
   } = useAgentReadiness(agentName, workspaceId, agentStatus)
   // Agent calls wait until it is ready; the gateway still takes queued input.
-  const live = readiness.kind === "ready"
+  const live = readiness.kind === "idle"
   useWakeWhenOpened(readiness, wake, Boolean(sessionId) && readinessCurrent)
   const composerRef = useRef<PromptInputController | null>(null)
 
@@ -1933,7 +1933,7 @@ export default function Chat({
       <div
         className={cn("relative min-h-0 flex-1", showStarter && "pointer-events-none opacity-0")}
       >
-        {showWake || deciding ? null : !showStarter ? (
+        {!showWake && !deciding && !showStarter ? (
           <div className="relative h-full" aria-busy={showHistorySkeleton}>
             {showHistorySkeleton ? (
               <div

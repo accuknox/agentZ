@@ -75,7 +75,7 @@ export function watchAgentsQueryOptions(
 }
 
 export type AgentReadiness =
-  | { kind: "ready" }
+  | { kind: "idle" }
   | { kind: "unknown" }
   | { kind: "asleep" }
   | { kind: "waking"; stage: AgentWakeStage | undefined; since: number | undefined }
@@ -90,8 +90,8 @@ function readinessOf(
     case undefined:
     case "DELETED":
       return { kind: "unknown" }
-    case "READY":
-      return { kind: "ready" }
+    case "IDLE":
+      return { kind: "idle" }
     case "SLEEPING":
       return { kind: "asleep" }
     case "WAKING":

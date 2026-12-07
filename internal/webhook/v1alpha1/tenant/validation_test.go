@@ -86,12 +86,15 @@ func TestValidatorTier(t *testing.T) {
 	}}
 	invalid := valid.DeepCopy()
 	invalid.Agents.Count = 0
+	shortIdle := valid.DeepCopy()
+	shortIdle.Agents.IdleTimeout = metav1.Duration{Duration: 20 * time.Second}
 	cases := map[string]tierCase{
 		"catalog tier":            {tier: agentzv1alpha1.TierPro},
 		"custom":                  {tier: agentzv1alpha1.TierCustom, tierSpec: valid},
 		"tierSpec without custom": {tier: agentzv1alpha1.TierMax, tierSpec: valid, field: "spec.tierSpec"},
 		"custom without tierSpec": {tier: agentzv1alpha1.TierCustom, field: "spec.tierSpec"},
 		"invalid custom":          {tier: agentzv1alpha1.TierCustom, tierSpec: invalid, field: "spec.tierSpec.agents.count"},
+		"idle timeout too short":  {tier: agentzv1alpha1.TierCustom, tierSpec: shortIdle, field: "spec.tierSpec.agents.idleTimeout"},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {

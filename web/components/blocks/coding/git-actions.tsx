@@ -74,7 +74,7 @@ export function GitActions({ thread, workspaceId }: { thread: CodingThread; work
         (operation.state === "queued" || operation.state === "running")
     ) === true
   const readiness = useAgentReadinessState(tree.agent_name, workspaceId, { observe: true })
-  const awake = readiness.kind === "ready"
+  const awake = readiness.kind === "idle"
   const status = useQuery({
     ...codingGitOptions(workspaceId, tree.id, actor?.user.id),
     enabled: awake && !!actor?.user.id,

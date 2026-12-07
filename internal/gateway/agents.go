@@ -544,7 +544,7 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 			CreatedAt:      row.CreatedAt,
 			ModifiedAt:     row.UpdatedAt,
 			LastActivity:   row.UpdatedAt,
-			Status:         gatewayapi.AgentStatusPROGRESSING,
+			Status:         gatewayapi.PROGRESSING,
 			CreatedBy:      actors[agt.Spec.CreatedByUserID],
 			LastModifiedBy: actors[agt.Spec.LastModifiedByUserID],
 		},
@@ -1706,7 +1706,7 @@ func (s *Service) WatchAgents(w http.ResponseWriter, r *http.Request) {
 				item, ok := prev[evt.Agent.Name]
 				delete(prev, evt.Agent.Name)
 				if ok {
-					item.Status = gatewayapi.AgentStatusDELETED
+					item.Status = gatewayapi.DELETED
 				}
 				if ok && !send("DELETE", []gatewayapi.Agent{item}) {
 					return
@@ -3023,8 +3023,8 @@ func (s *Service) agentTools(w http.ResponseWriter, r *http.Request, name, toolN
 func agentToolsResponse(agt *agentzv1alpha1.Agent) gatewayapi.AgentTools {
 	status, message := agentStatus(agt)
 	applied := agt.Status.ObservedGeneration == agt.Generation
-	if !applied && status != gatewayapi.AgentStatusDEGRADED {
-		status = gatewayapi.AgentStatusPROGRESSING
+	if !applied && status != gatewayapi.DEGRADED {
+		status = gatewayapi.PROGRESSING
 	}
 	tools := agt.Spec.Tools
 	if tools == nil {
@@ -3034,7 +3034,7 @@ func agentToolsResponse(agt *agentzv1alpha1.Agent) gatewayapi.AgentTools {
 	return gatewayapi.AgentTools{
 		Tools:           tools,
 		ResourceVersion: agt.ResourceVersion,
-		Applied:         status == gatewayapi.AgentStatusREADY || status == gatewayapi.AgentStatusSLEEPING,
+		Applied:         status == gatewayapi.IDLE || status == gatewayapi.SLEEPING,
 		Status:          status,
 		Message:         message,
 	}

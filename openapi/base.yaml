@@ -9755,7 +9755,7 @@ components:
       - PROGRESSING
       - DEGRADED
       - DELETED
-      - READY
+      - IDLE
       - SLEEPING
       - WAKING
 

@@ -223,7 +223,10 @@ export async function listTraceSessionFilterAction(
   const sessions = shelves
     .flatMap((shelf) => shelf.sessions)
     .toSorted((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
-    .map((session) => ({ sessionId: session.session_id, title: session.title }))
+    .map((session) => ({
+      sessionId: session.session_id,
+      title: session.title || session.session_id,
+    }))
   return { data: sessions, error: undefined }
 }
 

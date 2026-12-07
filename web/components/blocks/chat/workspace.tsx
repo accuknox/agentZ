@@ -72,9 +72,9 @@ export function Workspace({
   // Tools talk to the Agent: none opens while it is away, and open ones stay
   // mounted behind the status so unsaved edits survive a sleep.
   const readiness = useAgentReadinessState(agentName, workspaceId, { observe: true })
-  const away = readiness.kind !== "ready" && readiness.kind !== "unknown"
+  const away = readiness.kind !== "idle" && readiness.kind !== "unknown"
   // Only a ready Agent has a browser to report; polling a sleeping one is waste.
-  const browserAvailable = !!sessionId && agent?.status === "READY" && agent.browser.enabled
+  const browserAvailable = !!sessionId && agent?.status === "IDLE" && agent.browser.enabled
   const [panel, setPanel] = useState<WorkspacePanel>({ tab: initialTool, mode: "closed" })
   const { tab } = panel
   const docked = panel.mode === "docked"

@@ -141,8 +141,10 @@ type RuntimeConfig struct {
 }
 
 const (
-	agentPodName = "agentz-agent"
-	agentLabel   = "agentz.accuknox.com/agent"
+	agentPodName     = "agentz-agent"
+	agentLabel       = "agentz.accuknox.com/agent"
+	sinjectorPodName = "agentz-sinjector"
+	sinjectorLabel   = "agentz.accuknox.com/sinjector"
 )
 
 func selectorLabels(agt *agentzv1alpha1.Agent) map[string]string {
@@ -170,10 +172,10 @@ func packageJobName(agt *agentzv1alpha1.Agent) string {
 
 func sinjectorSelectorLabels(agt *agentzv1alpha1.Agent) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":        "agentz-sinjector",
-		"app.kubernetes.io/instance":    agt.Name,
-		"agentz.accuknox.com/sinjector": agt.Name,
-		"agentz.accuknox.com/managed":   "true",
+		"app.kubernetes.io/name":      sinjectorPodName,
+		"app.kubernetes.io/instance":  agt.Name,
+		sinjectorLabel:                agt.Name,
+		"agentz.accuknox.com/managed": "true",
 	}
 }
 

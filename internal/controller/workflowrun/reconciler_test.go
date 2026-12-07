@@ -22,6 +22,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
+	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -51,7 +52,7 @@ func newFakeGateway(t *testing.T) *fakeGateway {
 		w.Header().Set("Content-Type", "application/json")
 		if !gateway.ready.Load() {
 			w.WriteHeader(http.StatusConflict)
-			json.NewEncoder(w).Encode(gatewayapi.Error{Code: agentNotReadyCode, Message: "Agent is not ready"})
+			json.NewEncoder(w).Encode(gatewayapi.Error{Code: apiutil.AgentNotReadyCode, Message: "Agent is not ready"})
 			return
 		}
 		switch call {

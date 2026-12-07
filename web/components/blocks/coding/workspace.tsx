@@ -44,7 +44,7 @@ export function CodingWorkspace({
     queryOptions({
       queryKey: ["coding", "git", workspaceId, tree.id, actor?.user.id],
       queryFn: () => runWorkspaceGit(workspaceId, tree.id, { operation: "status" }),
-      enabled: !!actor?.user.id && readiness.kind === "ready",
+      enabled: !!actor?.user.id && readiness.kind === "idle",
       refetchInterval: 30_000,
     })
   )

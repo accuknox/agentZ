@@ -1773,7 +1773,7 @@ func (s *Service) mutableSkillNames(ctx context.Context, agent *resolvedAgent) (
 		if err != nil {
 			return nil, fmt.Errorf("create mutable skill list request: %w", err)
 		}
-		resp, err := s.outboundHTTP.Do(req)
+		resp, err := s.agentHTTP.Do(req)
 		if err != nil {
 			return nil, fmt.Errorf("list mutable skills: %w", err)
 		}
@@ -1830,7 +1830,7 @@ func (s *Service) importMutableSkillArchive(ctx context.Context, agent *resolved
 	}
 	req.Header.Set("Content-Type", "application/zip")
 	req.Header.Set("X-Agentz-Skill-Decisions", string(decisions))
-	resp, err := s.outboundHTTP.Do(req)
+	resp, err := s.agentHTTP.Do(req)
 	if err != nil {
 		return result
 	}

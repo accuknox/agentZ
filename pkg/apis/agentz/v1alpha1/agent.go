@@ -57,6 +57,10 @@ const (
 	// failed wake that AgentStatus.FailedWake identifies. Activity alone never
 	// retries a failed wake.
 	AgentWakeRetryAnnotation = "agentz.accuknox.com/wake-retry"
+	// AgentActivityRenewInterval is the most often the gateway renews an
+	// Agent's activity Lease, so the Lease may trail the Agent's last user
+	// call by up to this long.
+	AgentActivityRenewInterval = time.Minute
 	// AgentQuotaExceededCause marks an Agent create denied because its Tenant
 	// already has as many Agents as its tier allows.
 	AgentQuotaExceededCause metav1.CauseType = "AgentQuotaExceeded"

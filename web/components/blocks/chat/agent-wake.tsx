@@ -47,7 +47,7 @@ function presenceOf(readiness: AgentReadiness): Presence {
   if (readiness.kind === "asleep") return "asleep"
   if (readiness.kind === "waking" && readiness.stage !== "STARTING") return "waking"
   if (readiness.kind === "failed") return "unwell"
-  if (readiness.kind === "ready" || readiness.kind === "unknown") return "idle"
+  if (readiness.kind === "idle" || readiness.kind === "unknown") return "idle"
   return "starting"
 }
 
@@ -91,7 +91,7 @@ function FadeLine({ text, className }: { text: string; className?: string }) {
 
 function statusLine(name: string, readiness: AgentReadiness, slow: boolean, typingWakes: boolean) {
   // A ready Agent's row only lingers while its conversation loads.
-  if (readiness.kind === "ready" || readiness.kind === "unknown") return "Opening your chat..."
+  if (readiness.kind === "idle" || readiness.kind === "unknown") return "Opening your chat..."
   if (readiness.kind === "asleep")
     return typingWakes ? `${name} is asleep. Start typing to wake it up.` : `${name} is asleep.`
   if (readiness.kind === "failed") return `${name} couldn't wake up.`

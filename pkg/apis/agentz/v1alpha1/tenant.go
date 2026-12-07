@@ -222,7 +222,8 @@ type AgentTier struct {
 	// +optional
 	PriorityClassName string `json:"priorityClassName,omitempty"`
 
-	// IdleTimeout is how long an idle Agent stays awake. Empty means always on.
+	// IdleTimeout is how long an idle Agent stays awake, at least 2m. Empty
+	// means always on.
 	// +optional
 	IdleTimeout metav1.Duration `json:"idleTimeout,omitzero"`
 }

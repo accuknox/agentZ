@@ -1526,7 +1526,7 @@ export type UpdateSkillRequest = {
 }
 
 export type AgentStatus =
-  "UNSPECIFIED" | "PROGRESSING" | "DEGRADED" | "DELETED" | "READY" | "SLEEPING" | "WAKING"
+  "UNSPECIFIED" | "PROGRESSING" | "DEGRADED" | "DELETED" | "IDLE" | "SLEEPING" | "WAKING"
 
 /**
  * How far a WAKING Agent has come: waiting for a machine, loading the Agent onto it, or starting it. Present only while the status is WAKING.

@@ -2112,14 +2112,14 @@ function AgentBadge({
   workspaceId: string
 }) {
   const readiness = useAgentReadinessState(name, workspaceId, { initial: status, observe: true })
-  const label = agentStatusLabel(readiness) ?? (readiness.kind === "ready" ? "Ready" : undefined)
+  const label = agentStatusLabel(readiness) ?? (readiness.kind === "idle" ? "Idle" : undefined)
   if (readiness.kind === "waking" || readiness.kind === "starting" || readiness.kind === "failed")
     return <AgentStatusGlyph readiness={readiness} />
   return (
     <span
       aria-label={label}
       title={label}
-      className={cn("shrink-0", readiness.kind !== "ready" && "opacity-60")}
+      className={cn("shrink-0", readiness.kind !== "idle" && "opacity-60")}
       role="img"
     >
       <AgentIcon name={name} workspaceId={workspaceId} />
@@ -2552,7 +2552,7 @@ function SessionCardView({
               const agent = queryClient
                 .getQueryData(watchAgentsQueryOptions(workspaceId).queryKey)
                 ?.find((agent) => agent.name === session.agent_name)
-              if (agent?.status !== "READY") return
+              if (agent?.status !== "IDLE") return
               void queryClient
                 .fetchQuery(
                   sessionInfoQueryOptions(session.agent_name, workspaceId, session.session_id)

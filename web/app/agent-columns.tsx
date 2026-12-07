@@ -52,7 +52,7 @@ type DeleteAgentAction = (
 ) => Promise<DeleteAgentFormState>
 
 const agentStatusMeta = {
-  READY: { icon: CheckCircle2, label: "Ready", variant: "success" },
+  IDLE: { icon: CheckCircle2, label: "Idle", variant: "success" },
   SLEEPING: { icon: Moon, label: "Sleeping", variant: "pending" },
   WAKING: { icon: LoaderCircle, label: "Waking up", variant: "pending" },
   PROGRESSING: { icon: LoaderCircle, label: "Getting ready", variant: "pending" },

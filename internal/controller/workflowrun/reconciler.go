@@ -37,6 +37,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/controller"
 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/gwreq"
 	"github.com/accuknox/agentz/internal/scope"
@@ -52,9 +53,6 @@ const (
 	// DefaultOrphanRetention retains terminal webhook-triggered runs for seven
 	// days before opportunistic pruning deletes them.
 	DefaultOrphanRetention = 7 * 24 * time.Hour
-	// agentNotReadyCode is the gateway's error code for traffic to an Agent
-	// that isn't ready; the refused call has already woken it.
-	agentNotReadyCode = "agent_not_ready"
 )
 
 var errAgentNotReady = errors.New("agent is not ready")
@@ -540,7 +538,7 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	}
 	// Service routing briefly lags a just-woken Agent turning Ready, and the
 	// gateway reports that as 502. No prompt was sent, so retrying is safe.
-	notReady := createResp.JSON409 != nil && createResp.JSON409.Code == agentNotReadyCode
+	notReady := createResp.JSON409 != nil && createResp.JSON409.Code == apiutil.AgentNotReadyCode
 	if notReady || createResp.StatusCode() == http.StatusBadGateway {
 		return errAgentNotReady
 	}
@@ -731,7 +729,7 @@ func (r *Reconciler) abortRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	if err != nil {
 		return fmt.Errorf("abort workflow session: %w", err)
 	}
-	if resp.JSON409 != nil && resp.JSON409.Code == agentNotReadyCode {
+	if resp.JSON409 != nil && resp.JSON409.Code == apiutil.AgentNotReadyCode {
 		return errAgentNotReady
 	}
 	if resp.StatusCode() != http.StatusOK && resp.StatusCode() != http.StatusNotFound {

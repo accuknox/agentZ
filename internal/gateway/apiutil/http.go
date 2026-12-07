@@ -10,6 +10,10 @@ import (
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 )
 
+// AgentNotReadyCode is the error code for traffic to an Agent that isn't
+// ready. The refused call has already woken a sleeping Agent.
+const AgentNotReadyCode = "agent_not_ready"
+
 // APIError describes an HTTP API error response.
 type APIError struct {
 	Status              int

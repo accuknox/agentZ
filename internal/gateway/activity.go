@@ -26,7 +26,7 @@ import (
 )
 
 // agentWakes remembers each Agent's last renewal so a busy user costs at most
-// one Lease write a minute.
+// one Lease write per AgentActivityRenewInterval.
 type agentWakes struct {
 	mu     sync.Mutex
 	agents map[types.NamespacedName]*agentWake
@@ -40,7 +40,7 @@ type agentWake struct {
 }
 
 // wakeAgent records a user-initiated call by renewing the Agent's activity
-// Lease, at most once a minute per Agent. Waking a sleeping Agent is the same
+// Lease, at most once per AgentActivityRenewInterval per Agent. Waking a sleeping Agent is the same
 // renewal: the Agent controller scales the Agent up when the Lease moves.
 // Streams, polls, background work and Agent-originated calls never wake.
 // It logs a failed renewal, so callers that proceed anyway may ignore it.
@@ -60,7 +60,7 @@ func (s *Service) wakeAgent(ctx context.Context, namespace, agent string) error 
 	wake.mu.Lock()
 	defer wake.mu.Unlock()
 	now := time.Now()
-	if now.Sub(wake.renewed) < time.Minute {
+	if now.Sub(wake.renewed) < agentzv1alpha1.AgentActivityRenewInterval {
 		return nil
 	}
 	if err := s.renewActivity(ctx, key, now, ""); err != nil {

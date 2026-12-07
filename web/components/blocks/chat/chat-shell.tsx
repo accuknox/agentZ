@@ -155,7 +155,7 @@ export function ChatShell({
   // The Agent's own copy is current, but only the gateway answers while it sleeps.
   const sessionTitle = useQuery({
     ...sessionInfoQueryOptions(agentName, workspaceId, activeSessionId ?? ""),
-    enabled: Boolean(activeSessionId) && agent?.status === "READY",
+    enabled: Boolean(activeSessionId) && agent?.status === "IDLE",
     select: (session) => (session === null ? null : session?.title),
   })
   const savedTitle = useQuery({

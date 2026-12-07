@@ -254,8 +254,9 @@ spec:
                         minimum: 1
                         type: integer
                       idleTimeout:
-                        description: IdleTimeout is how long an idle Agent stays awake.
-                          Empty means always on.
+                        description: |-
+                          IdleTimeout is how long an idle Agent stays awake, at least 2m. Empty
+                          means always on.
                         type: string
                       limit:
                         description: Limit is each Agent pod's memory limit. Agents

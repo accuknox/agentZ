@@ -1565,7 +1565,7 @@ export const zAgentStatus = z.enum([
   "PROGRESSING",
   "DEGRADED",
   "DELETED",
-  "READY",
+  "IDLE",
   "SLEEPING",
   "WAKING",
 ])

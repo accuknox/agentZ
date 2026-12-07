@@ -131,6 +131,11 @@ func Load(path string) (Config, error) {
 	return cfg, nil
 }
 
+// MinIdleTimeout outlasts the activity Lease's lag behind the last user call,
+// so an Agent never sleeps while a renewal is held back, and a renewal held
+// back never meets a sleeping Agent.
+const MinIdleTimeout = 2 * agentzv1alpha1.AgentActivityRenewInterval
+
 // ValidateTierSpec checks a catalog entry or a custom tierSpec.
 func ValidateTierSpec(spec agentzv1alpha1.TierSpec, path *field.Path) field.ErrorList {
 	var errs field.ErrorList
@@ -150,8 +155,9 @@ func ValidateTierSpec(spec agentzv1alpha1.TierSpec, path *field.Path) field.Erro
 		message := "must be positive and at least the memory request"
 		errs = append(errs, field.Invalid(agents.Child("limit", "memory"), limit.String(), message))
 	}
-	if spec.Agents.IdleTimeout.Duration < 0 {
-		errs = append(errs, field.Invalid(agents.Child("idleTimeout"), spec.Agents.IdleTimeout.Duration.String(), "must not be negative"))
+	if idle := spec.Agents.IdleTimeout.Duration; idle != 0 && idle < MinIdleTimeout {
+		message := "must be empty or at least " + MinIdleTimeout.String()
+		errs = append(errs, field.Invalid(agents.Child("idleTimeout"), idle.String(), message))
 	}
 	if len(spec.Placement.Tolerations) > 0 && len(spec.Placement.NodeSelector) == 0 {
 		errs = append(errs, field.Required(path.Child("placement", "nodeSelector"), "tolerations alone let pods land on shared nodes"))

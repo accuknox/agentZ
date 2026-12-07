@@ -70,6 +70,8 @@ type fakeActivity struct {
 	status   atomic.Int32
 	inFlight atomic.Bool
 	calls    atomic.Int32
+	// admit runs while a check is in flight, like a user call it races.
+	admit atomic.Pointer[func()]
 }
 
 func newFakeActivity(t *testing.T) *fakeActivity {
@@ -80,6 +82,9 @@ func newFakeActivity(t *testing.T) *fakeActivity {
 		gateway.calls.Add(1)
 		if r.URL.Path != "/api/agent/agent/activity" || r.Header.Get("Authorization") != "Bearer manager-token" {
 			t.Errorf("gateway got %s with %q", r.URL.Path, r.Header.Get("Authorization"))
+		}
+		if admit := gateway.admit.Load(); admit != nil {
+			(*admit)()
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(int(gateway.status.Load()))
@@ -449,6 +454,31 @@ func TestRunningWorkflowRunKeepsAgentAwake(t *testing.T) {
 	}
 }
 
+// TestWorkAdmittedDuringCheckKeepsAgentAwake keeps an expired Agent awake when
+// the gateway admits work, renewing the Lease, after reporting nothing in flight.
+func TestWorkAdmittedDuringCheckKeepsAgentAwake(t *testing.T) {
+	t.Parallel()
+	h := newHibernation(t, idleTimeout, time.Now())
+	h.settle()
+	h.renewAgo(idleTimeout + time.Minute)
+	admit := func() {
+		lease := &coordinationv1.Lease{}
+		key := client.ObjectKey{Namespace: tenantName, Name: h.agent.Name + agentzv1alpha1.AgentActivityLeaseSuffix}
+		if err := h.c.Get(t.Context(), key, lease); err != nil {
+			t.Error(err)
+			return
+		}
+		lease.Spec.RenewTime = &metav1.MicroTime{Time: time.Now()}
+		if err := h.c.Update(t.Context(), lease); err != nil {
+			t.Error(err)
+		}
+	}
+	h.gateway.admit.Store(&admit)
+
+	h.reconcile()
+	h.assertReplicas(1)
+}
+
 func TestFailedInFlightCheckKeepsAgentAwake(t *testing.T) {
 	t.Parallel()
 	h := newHibernation(t, idleTimeout, time.Now())
@@ -644,9 +674,10 @@ func TestOnlySleepingAgentsReconcileOnRenewal(t *testing.T) {
 // wakeCase is a waking Agent's pods, whether its wake had failed, and the
 // Progressing reason they show.
 type wakeCase struct {
-	pods   []corev1.Pod
-	failed bool
-	want   string
+	pods      []corev1.Pod
+	sinjector []corev1.Pod
+	failed    bool
+	want      string
 }
 
 // TestWakeProgress maps a waking Agent's pods to how far the wake has come,
@@ -783,10 +814,23 @@ func TestWakeProgress(t *testing.T) {
 			pods: []corev1.Pod{terminating, pod("node", nil, agent(running))},
 			want: agentzv1alpha1.ReasonStarting,
 		},
+		"sinjector waiting for a node": {
+			sinjector: []corev1.Pod{pod("", nil, nil, unschedulable(time.Minute))},
+			want:      agentzv1alpha1.ReasonScheduling,
+		},
+		"no node for the sinjector for too long": {
+			sinjector: []corev1.Pod{pod("", nil, nil, unschedulable(unschedulableLimit))},
+			want:      agentzv1alpha1.ReasonWakeFailed,
+		},
+		"sinjector ready long before the Agent": {
+			pods:      []corev1.Pod{pod("node", nil, agent(running))},
+			sinjector: []corev1.Pod{started(pod("node", nil, nil, corev1.PodCondition{Type: corev1.PodReady, Status: corev1.ConditionTrue}), wakeLimit)},
+			want:      agentzv1alpha1.ReasonStarting,
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			got, cause := wakeProgress(tc.pods, tc.failed, now)
+			got, cause := wakeProgress(tc.pods, tc.sinjector, tc.failed, now)
 			if got != tc.want {
 				t.Fatalf("wakeProgress() = %s, want %s", got, tc.want)
 			}

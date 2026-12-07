@@ -177,7 +177,7 @@ export function SkillImportDialog({
     startTransition(async () => {
       setError(undefined)
       const readyAgents = agents
-        .filter((agent) => agent.status === "READY")
+        .filter((agent) => agent.status === "IDLE")
         .map((agent) => agent.name)
       const [mutableResult, immutableResult] = await Promise.all([
         workspaceId && readyAgents.length > 0
@@ -430,10 +430,10 @@ export function SkillImportDialog({
                           disabled={pending}
                           options={agents.map((agent) => ({
                             description:
-                              agent.status === "READY"
+                              agent.status === "IDLE"
                                 ? undefined
                                 : `Import when ${agent.name} is awake`,
-                            disabled: agent.status !== "READY",
+                            disabled: agent.status !== "IDLE",
                             iconElement: <AgentAvatar appearance={agent.appearance} />,
                             label: agent.name,
                             value: agent.name,

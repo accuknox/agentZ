@@ -24,6 +24,7 @@ import (
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/utils/ptr"
 
+	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -359,26 +360,26 @@ func TestAgentStatus(t *testing.T) {
 	cases := map[string]agentStatusCase{
 		"ready": {
 			conditions: [3][2]string{{"True", "DeploymentReady"}, {"False", "DeploymentReady"}, {"False", "DeploymentReady"}},
-			status:     gatewayapi.AgentStatusREADY,
+			status:     gatewayapi.IDLE,
 		},
 		"asleep": {
 			conditions: [3][2]string{{"False", "Asleep"}, {"False", "Asleep"}, {"False", "Asleep"}},
-			status:     gatewayapi.AgentStatusSLEEPING,
+			status:     gatewayapi.SLEEPING,
 		},
 		"pulling the image": {
 			conditions: [3][2]string{{"False", "Waking"}, {"True", "Loading"}, {"False", "Loading"}},
-			status:     gatewayapi.AgentStatusWAKING,
+			status:     gatewayapi.WAKING,
 			since:      true,
 			stage:      gatewayapi.AgentWakeStageLOADING,
 		},
 		"wake failed": {
 			conditions: [3][2]string{{"False", "Waking"}, {"False", "WakeFailed"}, {"True", "WakeFailed"}},
-			status:     gatewayapi.AgentStatusDEGRADED,
+			status:     gatewayapi.DEGRADED,
 			since:      true,
 		},
 		"rolling out": {
 			conditions: [3][2]string{{"False", "DeploymentNotReady"}, {"True", "DeploymentUpdating"}, {"False", "DeploymentUpdating"}},
-			status:     gatewayapi.AgentStatusPROGRESSING,
+			status:     gatewayapi.PROGRESSING,
 			since:      true,
 		},
 	}
@@ -450,28 +451,28 @@ func TestOpenCodeProxyAgentNotReady(t *testing.T) {
 			path:   "/config",
 			agent:  readinessAgent(agentzv1alpha1.ConditionTypeProgressing),
 			status: http.StatusConflict,
-			want:   gatewayapi.AgentStatusPROGRESSING,
+			want:   gatewayapi.PROGRESSING,
 		},
 		{
 			name:   "events from a degraded Agent",
 			path:   "/event",
 			agent:  readinessAgent(agentzv1alpha1.ConditionTypeDegraded),
 			status: http.StatusConflict,
-			want:   gatewayapi.AgentStatusDEGRADED,
+			want:   gatewayapi.DEGRADED,
 		},
 		{
 			name:   "read from a sleeping Agent",
 			path:   "/config",
 			agent:  hibernatingAgent(agentzv1alpha1.ReasonAsleep),
 			status: http.StatusConflict,
-			want:   gatewayapi.AgentStatusSLEEPING,
+			want:   gatewayapi.SLEEPING,
 		},
 		{
 			name:   "events from a waking Agent",
 			path:   "/event",
 			agent:  hibernatingAgent(agentzv1alpha1.ReasonWaking),
 			status: http.StatusConflict,
-			want:   gatewayapi.AgentStatusWAKING,
+			want:   gatewayapi.WAKING,
 		},
 		{
 			name:   "read from a ready Agent",
@@ -510,8 +511,8 @@ func TestOpenCodeProxyAgentNotReady(t *testing.T) {
 			if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
 				t.Fatal(err)
 			}
-			if body.Code != agentNotReadyCode || body.AgentStatus == nil || *body.AgentStatus != tt.want {
-				t.Fatalf("error = %+v, want %s with %s", body, agentNotReadyCode, tt.want)
+			if body.Code != apiutil.AgentNotReadyCode || body.AgentStatus == nil || *body.AgentStatus != tt.want {
+				t.Fatalf("error = %+v, want %s with %s", body, apiutil.AgentNotReadyCode, tt.want)
 			}
 		})
 	}

@@ -29,6 +29,7 @@ import (
 	apierr "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/selection"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
@@ -47,9 +48,15 @@ const inFlightRecheck = time.Minute
 // time limits on a wake. Events on its pods and Deployment report the rest.
 const wakePoll = 15 * time.Second
 
-// PodLabels selects the pods of every Agent, the only pods the Agent
-// controller watches.
-var PodLabels = labels.SelectorFromSet(labels.Set{"app.kubernetes.io/name": agentPodName})
+// PodLabels selects the pods of every Agent and sinjector, the only pods the
+// Agent controller watches.
+var PodLabels = func() labels.Selector {
+	name, err := labels.NewRequirement("app.kubernetes.io/name", selection.In, []string{agentPodName, sinjectorPodName})
+	if err != nil {
+		panic(err)
+	}
+	return labels.NewSelector().Add(*name)
+}()
 
 // reconcileActivity creates the Agent's activity Lease and decides how many
 // replicas the Agent and its sinjector run: one while the Lease is within the
@@ -120,6 +127,15 @@ func (r *Reconciler) reconcileActivity(ctx context.Context, agt *agentzv1alpha1.
 		}
 		return 1, recheck, nil
 	case expired:
+		// The gateway renews the Lease before admitting work, so work admitted
+		// after the check began has moved it.
+		fresh := &coordinationv1.Lease{}
+		if err := r.APIReader.Get(ctx, key, fresh); err != nil {
+			return 1, 0, fmt.Errorf("recheck activity lease: %w", err)
+		}
+		if fresh.ResourceVersion != lease.ResourceVersion {
+			return 1, recheck, nil
+		}
 		return 0, 0, nil
 	}
 	return 1, min(recheck, idle-age), nil
@@ -167,9 +183,14 @@ func (r *Reconciler) agentForWake(ctx context.Context, lease client.Object) []re
 	return []reconcile.Request{{NamespacedName: key}}
 }
 
-// agentForPod enqueues the Agent a pod belongs to, whose wake it may advance.
+// agentForPod enqueues the Agent a pod or its sinjector's pod belongs to,
+// whose wake it may advance.
 func agentForPod(_ context.Context, pod client.Object) []reconcile.Request {
-	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: pod.GetNamespace(), Name: pod.GetLabels()[agentLabel]}}}
+	name := pod.GetLabels()[agentLabel]
+	if name == "" {
+		name = pod.GetLabels()[sinjectorLabel]
+	}
+	return []reconcile.Request{{NamespacedName: client.ObjectKey{Namespace: pod.GetNamespace(), Name: name}}}
 }
 
 // wakeRetried reports a request to retry the Agent's failed wake. The Agent
@@ -217,12 +238,21 @@ var stuckReasons = []string{
 // Progressing reason, or ReasonWakeFailed and the cause once a pod cannot
 // become ready without help. A failed wake stays failed while a pod remains,
 // because a crash loop keeps leaving its failing state for a moment. Pods on
-// their way out are ignored.
-func wakeProgress(pods []corev1.Pod, failed bool, now time.Time) (string, string) {
+// their way out are ignored. The Agent's pods start only once its sinjector is
+// ready, so a sinjector pod that cannot become ready fails the wake too.
+func wakeProgress(pods, sinjectorPods []corev1.Pod, failed bool, now time.Time) (string, string) {
+	for _, pod := range sinjectorPods {
+		if podLeaving(&pod) || podReady(&pod) {
+			continue
+		}
+		if cause := podFailure(&pod, now); cause != "" {
+			return agentzv1alpha1.ReasonWakeFailed, pod.Name + ": " + cause
+		}
+	}
 	stages := []string{agentzv1alpha1.ReasonScheduling, agentzv1alpha1.ReasonLoading, agentzv1alpha1.ReasonStarting}
 	stage := 0
 	for _, pod := range pods {
-		if pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed {
+		if podLeaving(&pod) {
 			continue
 		}
 		if failed {
@@ -244,6 +274,16 @@ func wakeProgress(pods []corev1.Pod, failed bool, now time.Time) (string, string
 		}
 	}
 	return stages[stage], ""
+}
+
+func podLeaving(pod *corev1.Pod) bool {
+	return pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
+}
+
+func podReady(pod *corev1.Pod) bool {
+	return slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+	})
 }
 
 func podFailure(pod *corev1.Pod, now time.Time) string {

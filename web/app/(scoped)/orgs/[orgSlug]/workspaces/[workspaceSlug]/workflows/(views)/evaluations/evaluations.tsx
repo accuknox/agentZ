@@ -166,7 +166,7 @@ export function Evaluations({
   const catalog = useQuery(
     queryOptions({
       queryKey: ["evaluation-models", workspaceId, agentName],
-      enabled: sheetOpen && readiness.kind === "ready",
+      enabled: sheetOpen && readiness.kind === "idle",
       staleTime: 60_000,
       queryFn: async () => {
         const client = await createAgentOpencodeClient(agentName, workspaceId)
@@ -448,7 +448,7 @@ export function Evaluations({
             <SheetTitle>{retrying ? "Judge again" : "New evaluation"}</SheetTitle>
             <SheetDescription>{workflow.title}</SheetDescription>
           </SheetHeader>
-          {readiness.kind !== "ready" && readiness.kind !== "unknown" ? (
+          {readiness.kind !== "idle" && readiness.kind !== "unknown" ? (
             <p role="status" className="flex items-center gap-2 px-4 text-sm text-muted-foreground">
               <span aria-hidden="true">
                 <AgentStatusGlyph readiness={readiness} />
@@ -463,7 +463,7 @@ export function Evaluations({
               )}
             </p>
           ) : null}
-          {catalog.isPending || readiness.kind !== "ready" ? (
+          {catalog.isPending || readiness.kind !== "idle" ? (
             <div
               role="status"
               aria-label="Loading models"

@@ -178,7 +178,7 @@ function Skills({
       ? (searchParams.get("page_token") ?? "")
       : ""
   const selectedAgent = liveAgents.find((agent) => agent.name === agentName)
-  const ready = type === "immutable" || selectedAgent?.status === "READY"
+  const ready = type === "immutable" || selectedAgent?.status === "IDLE"
   // An Agent's own skills live with it. Picking an Agent wakes it; landing on the default does not.
   const readiness = useAgentReadinessState(agentName, workspaceId ?? "", {
     initial: selectedAgent?.status,

@@ -1,5 +1,6 @@
 "use client"
 
+import { useDebouncedValue } from "@/hooks/use-debounced-value"
 import { LoadingButton } from "@/components/interior/loading-button"
 import * as React from "react"
 import { toast } from "sonner"
@@ -247,21 +248,6 @@ type ServerErrorField = (typeof serverErrorFields)[number]
 
 function isServerErrorField(value: string): value is ServerErrorField {
   return serverErrorFields.some((field) => field === value)
-}
-
-function useDebouncedValue<T>(value: T, delayMs: number): T {
-  const [debounced, setDebounced] = React.useState(value)
-
-  React.useEffect(() => {
-    const timer = window.setTimeout(() => {
-      setDebounced(value)
-    }, delayMs)
-    return () => {
-      window.clearTimeout(timer)
-    }
-  }, [delayMs, value])
-
-  return debounced
 }
 
 export function OAuthSecretSheet({

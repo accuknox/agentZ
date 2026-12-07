@@ -1,5 +1,6 @@
 "use client"
 
+import { useDebouncedValue } from "@/hooks/use-debounced-value"
 import { LoadingButton } from "@/components/interior/loading-button"
 import * as React from "react"
 import { toast } from "sonner"
@@ -288,21 +289,6 @@ const oauthDiscoveryQueryOptions = (endpointURL: string) =>
     staleTime: 5 * 60 * 1000,
     retry: false,
   })
-
-function useDebouncedValue<T>(value: T, delay: number) {
-  const [debounced, setDebounced] = React.useState(value)
-
-  React.useEffect(() => {
-    const id = window.setTimeout(() => {
-      setDebounced(value)
-    }, delay)
-    return () => {
-      window.clearTimeout(id)
-    }
-  }, [delay, value])
-
-  return debounced
-}
 
 function accordionReducer(state: string[], action: AccordionAction) {
   if (action.type === "set") {

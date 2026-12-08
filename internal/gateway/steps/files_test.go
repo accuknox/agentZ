@@ -74,10 +74,19 @@ func TestResolveSiblingInputs(t *testing.T) {
 		gatewayapi.StepOutput{Name: "report.csv", Type: gatewayapi.StepOutputTypeFile},
 		gatewayapi.StepOutput{Name: "pages", Type: gatewayapi.StepOutputTypeDirectory})
 	consumer := withFiles(script("b", "collect", "a"), []gatewayapi.StepInput{
-		{Name: "data.csv", From: gatewayapi.ArtifactRef{Step: new("a"), Output: new("report.csv")}},
-		{Name: "pages", From: gatewayapi.ArtifactRef{Step: new("a"), Output: new("pages")}},
+		{
+			Name: "data.csv",
+			From: gatewayapi.ArtifactRef{Step: new("a"), Output: new("report.csv")},
+		},
+		{
+			Name: "pages",
+			From: gatewayapi.ArtifactRef{Step: new("a"), Output: new("pages")},
+		},
 		{Name: "a.log", From: gatewayapi.ArtifactRef{Step: new("a"), Log: new(true)}},
-		{Name: "notes", From: gatewayapi.ArtifactRef{Step: new("s"), Output: new("transcript")}},
+		{
+			Name: "notes",
+			From: gatewayapi.ArtifactRef{Step: new("s"), Output: new("transcript")},
+		},
 	})
 	b := batch(consumer, producer, subagent("s", "summarise", nil))
 	wf := compile(b)
@@ -110,11 +119,15 @@ func TestResolveSiblingInputs(t *testing.T) {
 	status := status(t, []wfv1.Workflow{finished(wf)}, nil, nil)
 	a := wf.Name + ".a"
 	wantRefs := []gatewayapi.StepInput{
-		{Name: "data.csv", From: gatewayapi.ArtifactRef{StepId: &a, Output: new("report.csv")}},
+		{
+			Name: "data.csv",
+			From: gatewayapi.ArtifactRef{StepId: &a, Output: new("report.csv")},
+		},
 		{Name: "pages", From: gatewayapi.ArtifactRef{StepId: &a, Output: new("pages")}},
 		{Name: "a.log", From: gatewayapi.ArtifactRef{StepId: &a, Log: new(true)}},
 	}
-	if refs := *status.Steps[0].Inputs; !reflect.DeepEqual(refs[:3], wantRefs) || *refs[3].From.Output != "transcript" {
+	refs := *status.Steps[0].Inputs
+	if !reflect.DeepEqual(refs[:3], wantRefs) || *refs[3].From.Output != "transcript" {
 		t.Fatalf("status inputs = %+v, want the refs they were resolved from", refs)
 	}
 	if out := status.Steps[1].Outputs[0].Name; out != "report.csv" {
@@ -125,7 +138,8 @@ func TestResolveSiblingInputs(t *testing.T) {
 	if err != nil || file != want[0] {
 		t.Fatalf("Locate(dotted output) = %+v, %v", file, err)
 	}
-	if _, err := Locate(gatewayapi.ArtifactRef{Step: new("a"), Output: new("report.csv")}, batches); err == nil {
+	_, err = Locate(gatewayapi.ArtifactRef{Step: new("a"), Output: new("report.csv")}, batches)
+	if err == nil {
 		t.Fatal("Locate resolved a step name outside a submission")
 	}
 }
@@ -143,7 +157,10 @@ func TestResolveRejectsSiblingInputs(t *testing.T) {
 		{
 			name:  "undeclared output",
 			steps: []gatewayapi.StepDefinition{a, sibling("b", gatewayapi.ArtifactRef{Step: new("a"), Output: new("other")})},
-			want:  []gatewayapi.FieldError{{Field: "steps.1.inputs.0.from.step", Message: `step a declares no output "other"`}},
+			want: []gatewayapi.FieldError{{
+				Field:   "steps.1.inputs.0.from.step",
+				Message: `step a declares no output "other"`,
+			}},
 		},
 		{
 			name:  "unknown step",
@@ -153,7 +170,10 @@ func TestResolveRejectsSiblingInputs(t *testing.T) {
 		{
 			name:  "own file",
 			steps: []gatewayapi.StepDefinition{sibling("b", gatewayapi.ArtifactRef{Step: new("b"), Log: new(true)})},
-			want:  []gatewayapi.FieldError{{Field: "steps.0.inputs.0.from.step", Message: "a step cannot read its own files"}},
+			want: []gatewayapi.FieldError{{
+				Field:   "steps.0.inputs.0.from.step",
+				Message: "a step cannot read its own files",
+			}},
 		},
 		{
 			name:  "step without output or log",
@@ -203,7 +223,10 @@ func TestResolveRunningNode(t *testing.T) {
 		{
 			name:    "two Running nodes",
 			running: []string{"collect", "report"},
-			errs:    []gatewayapi.FieldError{{Field: "steps.0.node_name", Message: "nodes collect, report are all Running. " + mark}},
+			errs: []gatewayapi.FieldError{{
+				Field:   "steps.0.node_name",
+				Message: "nodes collect, report are all Running. " + mark,
+			}},
 		},
 	}
 	for _, tt := range tests {

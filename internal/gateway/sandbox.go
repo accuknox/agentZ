@@ -221,9 +221,7 @@ func (s *Service) CreateSandbox(w http.ResponseWriter, r *http.Request, params g
 	access, apiErr := s.resolveSandboxAccess(r.Context(), workspaceID, "", authorization.OperationCreateSandbox)
 	if apiErr != nil {
 		if access.claims.OrganizationID != "" {
-			err := s.createSandboxEventTrail(
-				r.Context(), sandboxEventTrail{access: access, name: name, result: access.failureResult()},
-			)
+			err := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{access: access, name: name, result: access.failureResult()})
 			if err != nil {
 				apiutil.WriteInternalError(w, r, err)
 				return
@@ -364,9 +362,7 @@ func (s *Service) CreateSandbox(w http.ResponseWriter, r *http.Request, params g
 	}
 	access, apiErr = s.resolveSandboxAccess(r.Context(), workspaceID, "", authorization.OperationCreateSandbox)
 	if apiErr != nil {
-		err := s.createSandboxEventTrail(
-			r.Context(), sandboxEventTrail{access: access, name: name, result: access.failureResult()},
-		)
+		err := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{access: access, name: name, result: access.failureResult()})
 		if err != nil {
 			apiutil.WriteInternalError(w, r, err)
 			return
@@ -481,9 +477,7 @@ func (s *Service) DeleteSandbox(w http.ResponseWriter, r *http.Request, sandboxN
 	access, apiErr := s.resolveSandboxAccess(r.Context(), workspaceID, name, authorization.OperationDeleteSandbox)
 	if apiErr != nil {
 		if access.claims.OrganizationID != "" {
-			err := s.createSandboxEventTrail(
-				r.Context(), sandboxEventTrail{access: access, name: name, result: access.failureResult()},
-			)
+			err := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{access: access, name: name, result: access.failureResult()})
 			if err != nil {
 				apiutil.WriteInternalError(w, r, err)
 				return
@@ -544,9 +538,7 @@ func (s *Service) DeleteSandbox(w http.ResponseWriter, r *http.Request, sandboxN
 	}
 	access, apiErr = s.resolveSandboxAccess(r.Context(), workspaceID, name, authorization.OperationDeleteSandbox)
 	if apiErr != nil {
-		err := s.createSandboxEventTrail(
-			r.Context(), sandboxEventTrail{access: access, name: name, result: access.failureResult()},
-		)
+		err := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{access: access, name: name, result: access.failureResult()})
 		if err != nil {
 			apiutil.WriteInternalError(w, r, err)
 			return
@@ -598,9 +590,7 @@ func (s *Service) UpdateSandbox(w http.ResponseWriter, r *http.Request, sandboxN
 	access, apiErr := s.resolveSandboxAccess(r.Context(), workspaceID, name, authorization.OperationUpdateSandbox)
 	if apiErr != nil {
 		if access.claims.OrganizationID != "" {
-			err := s.createSandboxEventTrail(
-				r.Context(), sandboxEventTrail{access: access, name: name, result: access.failureResult()},
-			)
+			err := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{access: access, name: name, result: access.failureResult()})
 			if err != nil {
 				apiutil.WriteInternalError(w, r, err)
 				return
@@ -709,9 +699,7 @@ func (s *Service) UpdateSandbox(w http.ResponseWriter, r *http.Request, sandboxN
 	}
 	access, apiErr = s.resolveSandboxAccess(r.Context(), workspaceID, name, authorization.OperationUpdateSandbox)
 	if apiErr != nil {
-		err := s.createSandboxEventTrail(
-			r.Context(), sandboxEventTrail{access: access, name: name, result: access.failureResult()},
-		)
+		err := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{access: access, name: name, result: access.failureResult()})
 		if err != nil {
 			apiutil.WriteInternalError(w, r, err)
 			return

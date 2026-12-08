@@ -332,12 +332,7 @@ func (e *Environments) ensureBuild(ctx context.Context, jobName, arch string, bu
 			return fmt.Sprintf("build Job %s succeeded but %s is not in the registry", jobName, image), nil
 		case batchv1.JobFailed:
 			pods := &corev1.PodList{}
-			err := e.client.List(
-				ctx,
-				pods,
-				client.InNamespace(e.config.Namespace),
-				client.MatchingLabels{batchv1.JobNameLabel: jobName},
-			)
+			err := e.client.List(ctx, pods, client.InNamespace(e.config.Namespace), client.MatchingLabels{batchv1.JobNameLabel: jobName})
 			if err != nil {
 				return "", fmt.Errorf("list build pods of %s: %w", jobName, err)
 			}
@@ -403,7 +398,10 @@ func (e *Environments) buildJob(name, hash, arch string, packages []string) *bat
 	labels := map[string]string{HashLabel: hash}
 	env := []corev1.EnvVar{
 		{Name: "AGENTZ_PACKAGES", Value: strings.Join(packages, " ")},
-		{Name: "AGENTZ_DEFAULT_PACKAGES", Value: strings.Join(e.config.DefaultPackages, " ")},
+		{
+			Name:  "AGENTZ_DEFAULT_PACKAGES",
+			Value: strings.Join(e.config.DefaultPackages, " "),
+		},
 		{Name: "AGENTZ_IMAGE", Value: e.repo.Tag(name).String()},
 		{Name: "AGENTZ_NIX_CACHE_ENDPOINT", Value: e.config.NixCacheEndpoint},
 	}

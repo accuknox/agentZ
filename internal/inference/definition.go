@@ -422,12 +422,7 @@ func ValidateModelRemoval(ctx context.Context, reader client.Reader, current, de
 			continue
 		}
 		pools := &agentzv1alpha1.InferencePoolList{}
-		err := reader.List(
-			ctx,
-			pools,
-			client.InNamespace(desired.Namespace),
-			client.MatchingFields{PoolByProviderIndex: desired.Name},
-		)
+		err := reader.List(ctx, pools, client.InNamespace(desired.Namespace), client.MatchingFields{PoolByProviderIndex: desired.Name})
 		if err != nil {
 			return nil, fmt.Errorf("list pools referencing provider model: %w", err)
 		}

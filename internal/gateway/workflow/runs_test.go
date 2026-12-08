@@ -55,7 +55,9 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 		}),
 		run("triage-eval", time.Minute, func(run *agentzv1alpha1.WorkflowRun) {
 			run.Labels = map[string]string{agentzv1alpha1.WorkflowRunLabelEvaluation: "evaluation-1"}
-			run.Spec.Definition = &apiextensionsv1.JSON{Raw: []byte(`{"nodes":[{"name":"fetch"},{"name":"report"}]}`)}
+			run.Spec.Definition = &apiextensionsv1.JSON{
+				Raw: []byte(`{"nodes":[{"name":"fetch"},{"name":"report"}]}`),
+			}
 			run.Status.Nodes = []agentzv1alpha1.WorkflowRunNodeStatus{
 				{Name: "fetch", Phase: agentzv1alpha1.WorkflowRunNodePhaseSucceeded},
 			}
@@ -254,7 +256,9 @@ func TestPatchRunNodeStatusSkipped(t *testing.T) {
 		Spec: agentzv1alpha1.WorkflowRunSpec{
 			AgentName:    "agent",
 			WorkflowName: "triage",
-			Definition:   &apiextensionsv1.JSON{Raw: []byte(`{"nodes":[{"name":"classify"},{"name":"escalate"},{"name":"reply"}]}`)},
+			Definition: &apiextensionsv1.JSON{
+				Raw: []byte(`{"nodes":[{"name":"classify"},{"name":"escalate"},{"name":"reply"}]}`),
+			},
 		},
 		Status: agentzv1alpha1.WorkflowRunStatus{Phase: agentzv1alpha1.WorkflowRunPhaseRunning},
 	}
@@ -393,12 +397,16 @@ func TestNextRunsPicksSoonestActiveVisibleSchedulePerWorkflow(t *testing.T) {
 // provider substituted for usage it did not report.
 func TestRunDetailOrchestratorTokens(t *testing.T) {
 	for _, recorded := range []*int64{nil, new(int64(0))} {
-		run := &agentzv1alpha1.WorkflowRun{Status: agentzv1alpha1.WorkflowRunStatus{OrchestratorTokens: recorded}}
+		run := &agentzv1alpha1.WorkflowRun{
+			Status: agentzv1alpha1.WorkflowRunStatus{OrchestratorTokens: recorded},
+		}
 		if got := RunDetail(run, nil).OrchestratorTokens; got != nil {
 			t.Fatalf("orchestrator tokens = %d, want none", *got)
 		}
 	}
-	run := &agentzv1alpha1.WorkflowRun{Status: agentzv1alpha1.WorkflowRunStatus{OrchestratorTokens: new(int64(1200))}}
+	run := &agentzv1alpha1.WorkflowRun{
+		Status: agentzv1alpha1.WorkflowRunStatus{OrchestratorTokens: new(int64(1200))},
+	}
 	if got := RunDetail(run, nil).OrchestratorTokens; got == nil || *got != 1200 {
 		t.Fatalf("orchestrator tokens = %v, want 1200", got)
 	}

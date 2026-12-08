@@ -207,11 +207,7 @@ func (s *Service) serveGuardrailConnections(w http.ResponseWriter, r *http.Reque
 	}
 	if r.Method == http.MethodPost {
 		existing := &api.GuardrailConnection{}
-		err := s.k8sClient.Get(
-			r.Context(),
-			ctrlclient.ObjectKey{Namespace: access.namespace, Name: input.Name},
-			existing,
-		)
+		err := s.k8sClient.Get(r.Context(), ctrlclient.ObjectKey{Namespace: access.namespace, Name: input.Name}, existing)
 		if err == nil {
 			apiutil.WriteError(w, r, apiutil.NewError(
 				http.StatusConflict,
@@ -878,14 +874,7 @@ func (s *Service) validateGuardrailChange(ctx context.Context, access resourceAc
 		mandatory = policy.Namespace == org && slices.Contains(tenant.Spec.Guardrails.MandatoryPolicies, policy.Name)
 	}
 	if mandatory {
-		err := guardrails.ValidateConfiguration(
-			ctx,
-			s.k8sClient,
-			org,
-			tenant.Spec.Guardrails,
-			api.GuardrailAssignment{},
-			policy,
-		)
+		err := guardrails.ValidateConfiguration(ctx, s.k8sClient, org, tenant.Spec.Guardrails, api.GuardrailAssignment{}, policy)
 		if err != nil {
 			return err
 		}

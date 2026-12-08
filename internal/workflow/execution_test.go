@@ -37,7 +37,10 @@ func (f transcripts) SessionMessageListWithResponse(_ context.Context, _ string,
 	if index+1 < len(pages) {
 		page.Cursor.Next = new(string(rune('0' + index + 1)))
 	}
-	return &gatewayapi.SessionMessageListResp{HTTPResponse: &http.Response{StatusCode: http.StatusOK}, JSON200: page}, nil
+	return &gatewayapi.SessionMessageListResp{
+		HTTPResponse: &http.Response{StatusCode: http.StatusOK},
+		JSON200:      page,
+	}, nil
 }
 
 const (

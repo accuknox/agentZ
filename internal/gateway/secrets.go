@@ -58,10 +58,7 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, agtName gate
 		return
 	}
 
-	exists, err := s.queries.GatewayAgentExists(
-		r.Context(),
-		gatewaydb.GatewayAgentExistsParams{TenantNamespace: ns, AgentName: name},
-	)
+	exists, err := s.queries.GatewayAgentExists(r.Context(), gatewaydb.GatewayAgentExistsParams{TenantNamespace: ns, AgentName: name})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
@@ -170,43 +167,40 @@ func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName, use
 		}, nil
 	}
 
-	err = retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			sandbox, err := s.resolver.client.AgentzV1alpha1().Sandboxes(ns).Get(ctx, sandboxName, metav1.GetOptions{})
-			if err != nil {
-				return err
-			}
-
-			seen := make(map[string]struct{}, len(sandbox.Spec.AllowedHosts)+len(addHosts))
-			merged := make([]string, 0, len(sandbox.Spec.AllowedHosts)+len(addHosts))
-			for _, host := range sandbox.Spec.AllowedHosts {
-				if _, ok := seen[host]; ok {
-					continue
-				}
-				seen[host] = struct{}{}
-				merged = append(merged, host)
-			}
-
-			var changed bool
-			for _, host := range addHosts {
-				if _, ok := seen[host]; ok {
-					continue
-				}
-				seen[host] = struct{}{}
-				merged = append(merged, host)
-				changed = true
-			}
-			if !changed {
-				return nil
-			}
-
-			sandbox.Spec.AllowedHosts = merged
-			sandbox.Spec.LastModifiedByUserID = userID
-			_, err = s.resolver.client.AgentzV1alpha1().Sandboxes(ns).Update(ctx, sandbox, metav1.UpdateOptions{})
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		sandbox, err := s.resolver.client.AgentzV1alpha1().Sandboxes(ns).Get(ctx, sandboxName, metav1.GetOptions{})
+		if err != nil {
 			return err
-		},
-	)
+		}
+
+		seen := make(map[string]struct{}, len(sandbox.Spec.AllowedHosts)+len(addHosts))
+		merged := make([]string, 0, len(sandbox.Spec.AllowedHosts)+len(addHosts))
+		for _, host := range sandbox.Spec.AllowedHosts {
+			if _, ok := seen[host]; ok {
+				continue
+			}
+			seen[host] = struct{}{}
+			merged = append(merged, host)
+		}
+
+		var changed bool
+		for _, host := range addHosts {
+			if _, ok := seen[host]; ok {
+				continue
+			}
+			seen[host] = struct{}{}
+			merged = append(merged, host)
+			changed = true
+		}
+		if !changed {
+			return nil
+		}
+
+		sandbox.Spec.AllowedHosts = merged
+		sandbox.Spec.LastModifiedByUserID = userID
+		_, err = s.resolver.client.AgentzV1alpha1().Sandboxes(ns).Update(ctx, sandbox, metav1.UpdateOptions{})
+		return err
+	})
 	if err != nil {
 		return nil, mapKubeHTTPError("update sandbox", err)
 	}
@@ -232,10 +226,7 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, agentName
 		return
 	}
 
-	exists, err := s.queries.GatewayAgentExists(
-		r.Context(),
-		gatewaydb.GatewayAgentExistsParams{TenantNamespace: ns, AgentName: name},
-	)
+	exists, err := s.queries.GatewayAgentExists(r.Context(), gatewaydb.GatewayAgentExistsParams{TenantNamespace: ns, AgentName: name})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
@@ -322,10 +313,7 @@ func (s *Service) ListSecrets(w http.ResponseWriter, r *http.Request, agentName 
 		return
 	}
 
-	exists, err := s.queries.GatewayAgentExists(
-		r.Context(),
-		gatewaydb.GatewayAgentExistsParams{TenantNamespace: ns, AgentName: name},
-	)
+	exists, err := s.queries.GatewayAgentExists(r.Context(), gatewaydb.GatewayAgentExistsParams{TenantNamespace: ns, AgentName: name})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
@@ -342,22 +330,19 @@ func (s *Service) ListSecrets(w http.ResponseWriter, r *http.Request, agentName 
 	}
 
 	descending := params.SortOrder != nil && *params.SortOrder == gatewayapi.ListSecretsParamsSortOrderDesc
-	slices.SortFunc(
-		items,
-		func(a, b agentzv1alpha1.Secret) int {
-			order := cmp.Compare(strings.ToLower(a.Spec.Key), strings.ToLower(b.Spec.Key))
-			if params.SortBy != nil && *params.SortBy == gatewayapi.ListSecretsParamsSortBySecretSortCreatedAt {
-				order = a.CreationTimestamp.Compare(b.CreationTimestamp.Time)
-			}
-			if descending {
-				order = -order
-			}
-			if order != 0 {
-				return order
-			}
-			return cmp.Compare(strings.ToLower(a.Spec.Key), strings.ToLower(b.Spec.Key))
-		},
-	)
+	slices.SortFunc(items, func(a, b agentzv1alpha1.Secret) int {
+		order := cmp.Compare(strings.ToLower(a.Spec.Key), strings.ToLower(b.Spec.Key))
+		if params.SortBy != nil && *params.SortBy == gatewayapi.ListSecretsParamsSortBySecretSortCreatedAt {
+			order = a.CreationTimestamp.Compare(b.CreationTimestamp.Time)
+		}
+		if descending {
+			order = -order
+		}
+		if order != 0 {
+			return order
+		}
+		return cmp.Compare(strings.ToLower(a.Spec.Key), strings.ToLower(b.Spec.Key))
+	})
 
 	offset, ok := decodeOffsetPageToken(w, r, params.PageToken)
 	if !ok {
@@ -403,10 +388,7 @@ func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, agentName
 		return
 	}
 
-	exists, err := s.queries.GatewayAgentExists(
-		r.Context(),
-		gatewaydb.GatewayAgentExistsParams{TenantNamespace: ns, AgentName: name},
-	)
+	exists, err := s.queries.GatewayAgentExists(r.Context(), gatewaydb.GatewayAgentExistsParams{TenantNamespace: ns, AgentName: name})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
@@ -499,12 +481,9 @@ func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, agentName
 			return false
 		}
 
-		slices.SortFunc(
-			items,
-			func(a, b agentzv1alpha1.Secret) int {
-				return strings.Compare(strings.ToLower(a.Spec.Key), strings.ToLower(b.Spec.Key))
-			},
-		)
+		slices.SortFunc(items, func(a, b agentzv1alpha1.Secret) int {
+			return strings.Compare(strings.ToLower(a.Spec.Key), strings.ToLower(b.Spec.Key))
+		})
 
 		filtered := make([]agentzv1alpha1.Secret, 0, len(items))
 		userIDs := make([]string, 0, len(items)*2)
@@ -891,59 +870,56 @@ func (s *Service) syncAgentEnv(ctx context.Context, agentName, userID string, ad
 		removeSet[strings.TrimSpace(key)] = struct{}{}
 	}
 
-	return retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			agt, err := s.resolver.client.AgentzV1alpha1().Agents(ns).Get(ctx, agentName, metav1.GetOptions{})
-			if err != nil {
-				return err
-			}
-
-			addSet := make(map[string]string, len(add))
-			for _, key := range add {
-				name := strings.TrimSpace(key)
-				addSet[name] = sinjector.PlaceholderPrefix + name
-			}
-			env := make([]corev1.EnvVar, 0, len(agt.Spec.Env)+len(addSet))
-			var changed bool
-			for _, item := range agt.Spec.Env {
-				if _, ok := removeSet[item.Name]; ok {
-					changed = true
-					continue
-				}
-				value, ok := addSet[item.Name]
-				if !ok {
-					env = append(env, item)
-					continue
-				}
-				delete(addSet, item.Name)
-				if item.Value == value && item.ValueFrom == nil {
-					env = append(env, item)
-					continue
-				}
-				changed = true
-				env = append(env, corev1.EnvVar{Name: item.Name, Value: value})
-			}
-
-			keys := make([]string, 0, len(addSet))
-			for key := range addSet {
-				keys = append(keys, key)
-			}
-			slices.Sort(keys)
-			for _, key := range keys {
-				changed = true
-				env = append(env, corev1.EnvVar{Name: key, Value: addSet[key]})
-			}
-			if !changed {
-				return nil
-			}
-
-			agt.Spec.Env = env
-			agt.Spec.LastModifiedByUserID = userID
-			_, err = s.resolver.client.AgentzV1alpha1().Agents(ns).Update(ctx, agt, metav1.UpdateOptions{})
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		agt, err := s.resolver.client.AgentzV1alpha1().Agents(ns).Get(ctx, agentName, metav1.GetOptions{})
+		if err != nil {
 			return err
-		},
-	)
+		}
+
+		addSet := make(map[string]string, len(add))
+		for _, key := range add {
+			name := strings.TrimSpace(key)
+			addSet[name] = sinjector.PlaceholderPrefix + name
+		}
+		env := make([]corev1.EnvVar, 0, len(agt.Spec.Env)+len(addSet))
+		var changed bool
+		for _, item := range agt.Spec.Env {
+			if _, ok := removeSet[item.Name]; ok {
+				changed = true
+				continue
+			}
+			value, ok := addSet[item.Name]
+			if !ok {
+				env = append(env, item)
+				continue
+			}
+			delete(addSet, item.Name)
+			if item.Value == value && item.ValueFrom == nil {
+				env = append(env, item)
+				continue
+			}
+			changed = true
+			env = append(env, corev1.EnvVar{Name: item.Name, Value: value})
+		}
+
+		keys := make([]string, 0, len(addSet))
+		for key := range addSet {
+			keys = append(keys, key)
+		}
+		slices.Sort(keys)
+		for _, key := range keys {
+			changed = true
+			env = append(env, corev1.EnvVar{Name: key, Value: addSet[key]})
+		}
+		if !changed {
+			return nil
+		}
+
+		agt.Spec.Env = env
+		agt.Spec.LastModifiedByUserID = userID
+		_, err = s.resolver.client.AgentzV1alpha1().Agents(ns).Update(ctx, agt, metav1.UpdateOptions{})
+		return err
+	})
 }
 
 func mapOpenBaoError(err error) *apiutil.APIError {

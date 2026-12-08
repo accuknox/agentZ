@@ -851,10 +851,7 @@ func extAuthPolicySpec(ns string, workspaces []workspaceAccess) *ciliumapi.Rule 
 			{
 				EgressCommonRule: ciliumapi.EgressCommonRule{
 					ToEndpoints: []ciliumapi.EndpointSelector{
-						ciliumapi.NewESFromK8sLabelSelector(
-							ciliumlabels.LabelSourceK8sKeyPrefix,
-							&slimv1.LabelSelector{},
-						),
+						ciliumapi.NewESFromK8sLabelSelector(ciliumlabels.LabelSourceK8sKeyPrefix, &slimv1.LabelSelector{}),
 					},
 				},
 			},

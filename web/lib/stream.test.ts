@@ -1,5 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
+import { setImmediate } from "node:timers/promises"
 import { follow } from "./stream"
 
 // A document whose visibility the test controls.
@@ -39,7 +40,7 @@ test("a hidden page closes its stream and reopens it once shown, without an outa
   assert.equal((await events.next()).value, "open 1")
   const next = events.next()
   show(true)
-  await new Promise((resolve) => setTimeout(resolve, 10))
+  await setImmediate()
   assert.equal(connections[0]?.aborted, true)
   assert.equal(connections.length, 1)
   show(false)

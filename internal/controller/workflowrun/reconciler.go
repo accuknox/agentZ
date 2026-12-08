@@ -932,11 +932,10 @@ func buildPromptRequest(run *agentzv1alpha1.WorkflowRun) (gatewayapi.SessionProm
 	if err != nil {
 		return gatewayapi.SessionPromptJSONRequestBody{}, fmt.Errorf("render session prompt: %w", err)
 	}
-	body := gatewayapi.SessionPromptJSONRequestBody{
+	return gatewayapi.SessionPromptJSONRequestBody{
 		Text: prompt.String(),
 		Id:   new(promptID(run)),
-	}
-	return body, nil
+	}, nil
 }
 
 // promptID names the run's prompt. OpenCode orders messages by id, and the

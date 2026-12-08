@@ -133,22 +133,19 @@ func (s *Service) ListMCPConnections(w http.ResponseWriter, r *http.Request, par
 		*params.SortBy == gatewayapi.ListMCPConnectionsParamsSortByResourceSortCreatedAt
 	descending := params.SortOrder != nil &&
 		*params.SortOrder == gatewayapi.ListMCPConnectionsParamsSortOrderDesc
-	slices.SortFunc(
-		items,
-		func(a, b gatewayapi.MCPConnectionSummary) int {
-			order := cmp.Compare(a.Name, b.Name)
-			if byCreatedAt {
-				order = a.CreatedAt.Compare(b.CreatedAt)
-			}
-			if descending {
-				order = -order
-			}
-			if order != 0 {
-				return order
-			}
-			return cmp.Compare(string(a.Scope), string(b.Scope))
-		},
-	)
+	slices.SortFunc(items, func(a, b gatewayapi.MCPConnectionSummary) int {
+		order := cmp.Compare(a.Name, b.Name)
+		if byCreatedAt {
+			order = a.CreatedAt.Compare(b.CreatedAt)
+		}
+		if descending {
+			order = -order
+		}
+		if order != 0 {
+			return order
+		}
+		return cmp.Compare(string(a.Scope), string(b.Scope))
+	})
 
 	start := min(offset, len(items))
 	end := min(start+limit, len(items))
@@ -826,12 +823,9 @@ func (s *Service) listMCPConnectionSummaries(ctx context.Context, access resourc
 	for _, conn := range connections {
 		summaries = append(summaries, s.mcpConnectionSummary(access, conn, actors))
 	}
-	slices.SortFunc(
-		summaries,
-		func(a, b gatewayapi.MCPConnectionSummary) int {
-			return strings.Compare(a.Name, b.Name)
-		},
-	)
+	slices.SortFunc(summaries, func(a, b gatewayapi.MCPConnectionSummary) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	return summaries, nil
 }
 

@@ -11,7 +11,6 @@ import (
 	"mime"
 	"net/http"
 	"path"
-	"slices"
 	"strings"
 	"time"
 
@@ -433,20 +432,23 @@ func (s *Service) sweepStepFiles(ctx context.Context) error {
 			return err
 		}
 		for _, workspace := range workspaces {
+			// A run's files appear only after the run exists, so listing
+			// them first keeps a run created mid-sweep off the list.
+			prefixes, err := s.subdirs(ctx, workspace)
+			if err != nil {
+				return err
+			}
 			runs := &agentzv1alpha1.WorkflowRunList{}
 			namespace := strings.TrimSuffix(strings.TrimPrefix(workspace, tenant), "/")
 			if err := s.k8sClient.List(ctx, runs, ctrlclient.InNamespace(namespace)); err != nil {
 				return fmt.Errorf("list WorkflowRuns in %s: %w", namespace, err)
 			}
-			prefixes, err := s.subdirs(ctx, workspace)
-			if err != nil {
-				return err
+			live := make(map[string]struct{}, len(runs.Items))
+			for i := range runs.Items {
+				live[workspace+string(runs.Items[i].UID)+"/"] = struct{}{}
 			}
 			for _, prefix := range prefixes {
-				live := slices.ContainsFunc(runs.Items, func(run agentzv1alpha1.WorkflowRun) bool {
-					return prefix == workspace+string(run.UID)+"/"
-				})
-				if live {
+				if _, exists := live[prefix]; exists {
 					continue
 				}
 				if err := s.deletePrefix(ctx, prefix); err != nil {

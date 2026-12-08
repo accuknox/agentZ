@@ -191,12 +191,9 @@ func (s *Service) listInferencePoolItems(ctx context.Context, access resourceAcc
 	if err := s.k8sClient.List(ctx, pools, ctrlclient.InNamespace(access.namespace)); err != nil {
 		return nil, fmt.Errorf("list inference pools: %w", err)
 	}
-	slices.SortFunc(
-		pools.Items,
-		func(a, b agentzv1alpha1.InferencePool) int {
-			return strings.Compare(a.Name, b.Name)
-		},
-	)
+	slices.SortFunc(pools.Items, func(a, b agentzv1alpha1.InferencePool) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	sandboxes := &agentzv1alpha1.SandboxList{}
 	err := s.usageReader.List(ctx, sandboxes, ctrlclient.InNamespace(access.namespace))
 	if err != nil {

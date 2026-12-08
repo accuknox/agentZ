@@ -74,7 +74,10 @@ func (a *v2Agent) transcript(sessionID string) (*gatewayapi.SessionMessageListRe
 	if err := json.Unmarshal([]byte(transcript), &page.Data); err != nil {
 		return nil, err
 	}
-	return &gatewayapi.SessionMessageListResp{HTTPResponse: reply(http.StatusOK), JSON200: page}, nil
+	return &gatewayapi.SessionMessageListResp{
+		HTTPResponse: reply(http.StatusOK),
+		JSON200:      page,
+	}, nil
 }
 
 func (a *v2Agent) CreateAgentDirectoryWithResponse(_ context.Context, _ gatewayapi.AgentNamePath, body gatewayapi.CreateAgentDirectoryJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.CreateAgentDirectoryResp, error) {
@@ -297,7 +300,8 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 		transcripts: map[string]string{},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(objects...).
-		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}, &corev1.Pod{}).Build()
+		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}, &corev1.Pod{}).
+		WithIndex(&kueue.Workload{}, WorkloadByBatchIndex, WorkloadBatch).Build()
 	return &harness{
 		t:     t,
 		agent: agent,

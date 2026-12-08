@@ -26,6 +26,7 @@ import (
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
@@ -471,10 +472,30 @@ func TestSweepStepFilesDeletesDeletedRuns(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	created := "runs/" + testOrgNamespace + "/" + testWorkspaceNS + "/created-uid/uploads/data"
+	g.svc.k8sClient = interceptor.NewClient(g.k8s, interceptor.Funcs{
+		List: func(ctx context.Context, c ctrlclient.WithWatch, list ctrlclient.ObjectList, opts ...ctrlclient.ListOption) error {
+			if err := c.List(ctx, list, opts...); err != nil {
+				return err
+			}
+			if (&ctrlclient.ListOptions{}).ApplyOptions(opts).Namespace != testWorkspaceNS {
+				return nil
+			}
+			run := &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{
+				Name:      "triage-2",
+				Namespace: testWorkspaceNS,
+				UID:       "created-uid",
+			}}
+			if err := c.Create(ctx, run); err != nil {
+				return err
+			}
+			return files.WriteAll(ctx, created, []byte("x"), nil)
+		},
+	})
 	if err := g.svc.sweepStepFiles(ctx); err != nil {
 		t.Fatal(err)
 	}
-	for _, key := range []string{keep, "org-x/immutable-skills/s/v1/SKILL.md"} {
+	for _, key := range []string{keep, created, "org-x/immutable-skills/s/v1/SKILL.md"} {
 		if ok, _ := files.Exists(ctx, key); !ok {
 			t.Fatalf("%s of a live run or another feature was deleted", key)
 		}

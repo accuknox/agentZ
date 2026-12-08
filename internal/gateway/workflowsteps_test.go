@@ -111,6 +111,7 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 	}}
 	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objects, run, template, namespace)...).
 		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}).
+		WithIndex(&kueue.Workload{}, workflowrun.WorkloadByBatchIndex, workflowrun.WorkloadBatch).
 		Build()
 	spec, err := gatewayapi.GetSwagger()
 	if err != nil {
@@ -240,7 +241,8 @@ func TestSubmitStepsIsIdempotent(t *testing.T) {
 		t.Fatalf("Workflow owner = %v", wf.OwnerReferences)
 	}
 
-	code, again := g.do(t, http.MethodPost, "batches", threeSteps)
+	reworded := strings.Replace(threeSteps, "fetch sources", "gather sources", 1)
+	code, again := g.do(t, http.MethodPost, "batches", reworded)
 	if code != http.StatusOK || again != first {
 		t.Fatalf("resubmit = %d %s, want the first response %s", code, again, first)
 	}
@@ -261,6 +263,84 @@ func TestSubmitStepsIsIdempotent(t *testing.T) {
 	step := status.Steps[0]
 	if step.Status != gatewayapi.StepStatusQueued || *step.Reason != "Waiting for a, b" {
 		t.Fatalf("get_steps = %s", body)
+	}
+}
+
+// TestSubmitStepsAnswersALateRetry repeats a submission whose response was
+// lost, after the run stopped Running and the Agent lost its quota and step
+// templates. The retry still gets the batch, and other steps under its key
+// are still refused.
+func TestSubmitStepsAnswersALateRetry(t *testing.T) {
+	t.Parallel()
+	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
+	ctx := t.Context()
+	code, first := g.do(t, http.MethodPost, "batches", threeSteps)
+	if code != http.StatusOK {
+		t.Fatalf("submit = %d %s", code, first)
+	}
+	run := &agentzv1alpha1.WorkflowRun{}
+	err := g.k8s.Get(ctx, ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.Status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded
+	if err := g.k8s.Status().Update(ctx, run); err != nil {
+		t.Fatal(err)
+	}
+	templates := &wfv1.WorkflowTemplate{
+		ObjectMeta: metav1.ObjectMeta{Name: "helper-steps", Namespace: testWorkspaceNS},
+	}
+	for _, obj := range []ctrlclient.Object{helperQueue(), templates} {
+		if err := g.k8s.Delete(ctx, obj); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	code, again := g.do(t, http.MethodPost, "batches", threeSteps)
+	if code != http.StatusOK || again != first {
+		t.Fatalf("retry = %d %s, want the first response %s", code, again, first)
+	}
+	changed := strings.Replace(threeSteps, "echo c", "echo changed", 1)
+	if code, body := g.do(t, http.MethodPost, "batches", changed); code != http.StatusConflict {
+		t.Fatalf("other steps = %d %s", code, body)
+	}
+}
+
+func TestSubmitStepsAnswersAConcurrentRetryAfterDefaultsChange(t *testing.T) {
+	t.Parallel()
+	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
+	run := &agentzv1alpha1.WorkflowRun{}
+	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run.Status.Nodes = []agentzv1alpha1.WorkflowRunNodeStatus{
+		{Name: "collect", Phase: agentzv1alpha1.WorkflowRunNodePhaseRunning},
+	}
+	if err := g.k8s.Status().Update(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	body := strings.Replace(threeSteps, `"node_name":"collect",`, "", 1)
+	var accepted string
+	g.svc.k8sClient = interceptor.NewClient(g.k8s, interceptor.Funcs{
+		Create: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, opts ...ctrlclient.CreateOption) error {
+			// A second submission wins the create after the run advances to report.
+			g.svc.k8sClient = g.k8s
+			run.Status.Nodes[0].Name = "report"
+			if err := c.Status().Update(ctx, run); err != nil {
+				t.Fatal(err)
+			}
+			code, response := g.do(t, http.MethodPost, "batches", body)
+			if code != http.StatusOK {
+				t.Fatalf("concurrent submit = %d %s", code, response)
+			}
+			accepted = response
+			return c.Create(ctx, obj, opts...)
+		},
+	})
+	code, response := g.do(t, http.MethodPost, "batches", body)
+	if code != http.StatusOK || accepted == "" || response != accepted {
+		t.Fatalf("submit = %d %s, want the accepted response %s", code, response, accepted)
 	}
 }
 
@@ -489,7 +569,8 @@ func TestSubmitStepsReadsSiblings(t *testing.T) {
 	if code != http.StatusBadRequest || !strings.Contains(body, "no node of the run is Running") {
 		t.Fatalf("submit before any node is Running = %d %s", code, body)
 	}
-	if code, body := g.do(t, http.MethodPatch, "nodes/collect/status", `{"phase":"Running"}`); code != http.StatusNoContent {
+	code, body = g.do(t, http.MethodPatch, "nodes/collect/status", `{"phase":"Running"}`)
+	if code != http.StatusNoContent {
 		t.Fatalf("collect Running = %d %s", code, body)
 	}
 	submitted := g.post(t, pipeline)
@@ -497,7 +578,10 @@ func TestSubmitStepsReadsSiblings(t *testing.T) {
 	steps := g.steps(t)
 	got := steps[report]
 	wantInputs := []gatewayapi.StepInput{
-		{Name: "errors.txt", From: gatewayapi.ArtifactRef{StepId: &extract, Output: new("errors.txt")}},
+		{
+			Name: "errors.txt",
+			From: gatewayapi.ArtifactRef{StepId: &extract, Output: new("errors.txt")},
+		},
 		{Name: "upload", From: gatewayapi.ArtifactRef{Upload: new("data")}},
 	}
 	if got.NodeName != "collect" || !slices.Equal(got.DependsOn, []string{"extract"}) || !reflect.DeepEqual(*got.Inputs, wantInputs) {
@@ -505,14 +589,18 @@ func TestSubmitStepsReadsSiblings(t *testing.T) {
 	}
 
 	wf := &wfv1.Workflow{}
-	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: submitted.BatchId}, wf); err != nil {
+	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: submitted.BatchId}, wf)
+	if err != nil {
 		t.Fatal(err)
 	}
-	wf.Status.Nodes = wfv1.Nodes{extract: wfv1.NodeStatus{ID: extract, Name: extract, Phase: wfv1.NodeSucceeded}}
+	wf.Status.Nodes = wfv1.Nodes{
+		extract: wfv1.NodeStatus{ID: extract, Name: extract, Phase: wfv1.NodeSucceeded},
+	}
 	if err := g.k8s.Update(t.Context(), wf); err != nil {
 		t.Fatal(err)
 	}
-	if code, body := g.do(t, http.MethodPost, "steps/receive", `{"step_ids":["`+extract+`"]}`); code != http.StatusOK {
+	code, body = g.do(t, http.MethodPost, "steps/receive", `{"step_ids":["`+extract+`"]}`)
+	if code != http.StatusOK {
 		t.Fatalf("receive = %d %s", code, body)
 	}
 	steps = g.steps(t)
@@ -546,7 +634,8 @@ func TestRedoStep(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if code, body := g.do(t, http.MethodPatch, "nodes/report/status", `{"phase":"Running"}`); code != http.StatusNoContent {
+	code, body := g.do(t, http.MethodPatch, "nodes/report/status", `{"phase":"Running"}`)
+	if code != http.StatusNoContent {
 		t.Fatalf("report Running = %d %s", code, body)
 	}
 	again := g.post(t, `{"batch_key":"again","rationale":"redo c","steps":[{"retry_of":"`+original+`"}]}`)
@@ -603,7 +692,7 @@ func TestRedoStep(t *testing.T) {
 	}
 
 	stolen := `{"batch_key":"stolen","rationale":"r","steps":[{"retry_of":"steps-foreign.a"}]}`
-	code, body := g.do(t, http.MethodPost, "batches", stolen)
+	code, body = g.do(t, http.MethodPost, "batches", stolen)
 	if code != http.StatusBadRequest || !strings.Contains(body, `no step \"steps-foreign.a\" in this run`) {
 		t.Fatalf("redo of another run's step = %d %s", code, body)
 	}
@@ -863,7 +952,8 @@ func (g stepsGateway) watch(t *testing.T) func() gatewayapi.WatchWorkflowRunEven
 func (g stepsGateway) finish(t *testing.T, ago time.Duration) *agentzv1alpha1.WorkflowRun {
 	t.Helper()
 	run := &agentzv1alpha1.WorkflowRun{}
-	if err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run); err != nil {
+	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run)
+	if err != nil {
 		t.Fatal(err)
 	}
 	run.Status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded

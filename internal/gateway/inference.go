@@ -926,9 +926,7 @@ func (s *Service) UpdateInferenceProvider(w http.ResponseWriter, r *http.Request
 		return
 	}
 	if desired.Spec.CatalogProvider != current.Spec.CatalogProvider {
-		writeInferenceIssues(
-			w, r, []inference.Issue{{Field: "catalog_provider", Message: "catalog provider is immutable"}},
-		)
+		writeInferenceIssues(w, r, []inference.Issue{{Field: "catalog_provider", Message: "catalog provider is immutable"}})
 		return
 	}
 	if fields := inference.ValidateProvider(desired.Spec); len(fields) > 0 {
@@ -1572,9 +1570,7 @@ func providerFromInput(namespace, name string, input providerInput) *agentzv1alp
 		if value.Headers != nil {
 			cfg.Headers = make([]agentzv1alpha1.InferenceProviderHeader, 0, len(*value.Headers))
 			for _, header := range *value.Headers {
-				cfg.Headers = append(
-					cfg.Headers, agentzv1alpha1.InferenceProviderHeader{Name: header.Name, Value: header.Value},
-				)
+				cfg.Headers = append(cfg.Headers, agentzv1alpha1.InferenceProviderHeader{Name: header.Name, Value: header.Value})
 			}
 		}
 		target := &provider.Spec.AnthropicCompatible

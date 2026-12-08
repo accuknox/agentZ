@@ -163,10 +163,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Contex
 			parameters.Spec.Env = slices.DeleteFunc(parameters.Spec.Env, func(variable corev1.EnvVar) bool {
 				return variable.Name == "OTEL_BSP_MAX_EXPORT_BATCH_SIZE"
 			})
-			parameters.Spec.Env = append(
-				parameters.Spec.Env,
-				corev1.EnvVar{Name: "OTEL_BSP_MAX_EXPORT_BATCH_SIZE", Value: "1"},
-			)
+			parameters.Spec.Env = append(parameters.Spec.Env, corev1.EnvVar{Name: "OTEL_BSP_MAX_EXPORT_BATCH_SIZE", Value: "1"})
 			return nil
 		})
 		if err != nil {

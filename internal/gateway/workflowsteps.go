@@ -38,6 +38,15 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 	if !decodeJSONBody(w, r, &req, false) {
 		return
 	}
+	submitted, err := s.resubmitted(ctx, run, req)
+	if err != nil {
+		apiutil.WriteError(w, r, mapKubeHTTPError("submit steps", err))
+		return
+	}
+	if submitted != nil {
+		apiutil.WriteJSON(w, http.StatusOK, steps.Submitted(submitted))
+		return
+	}
 	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
 		reason := fmt.Sprintf("workflow run is %s. Steps can only be submitted while it is Running", run.Status.Phase)
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", reason, nil))
@@ -130,7 +139,7 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 	if apierrors.IsAlreadyExists(err) {
 		submitted := &wfv1.Workflow{}
 		err = s.k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(wf), submitted)
-		if err == nil && !steps.SameSteps(submitted, wf) {
+		if err == nil && (!metav1.IsControlledBy(submitted, run) || !steps.SameSubmission(submitted, wf)) {
 			reason := fmt.Sprintf("batch_key %q was already submitted with different steps. Choose a new batch_key", req.BatchKey)
 			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "batch_key_conflict", reason, nil))
 			return
@@ -142,6 +151,29 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, steps.Submitted(wf))
+}
+
+// resubmitted returns the batch of run that req already submitted, if any.
+// A retry whose response was lost gets that batch back even after the run,
+// its Agent or its quota changed.
+func (s *Service) resubmitted(ctx context.Context, run *agentzv1alpha1.WorkflowRun, req gatewayapi.SubmitStepsRequest) (*wfv1.Workflow, error) {
+	wf := &wfv1.Workflow{}
+	key := ctrlclient.ObjectKey{
+		Namespace: run.Namespace,
+		Name:      steps.BatchName(run.UID, req.BatchKey),
+	}
+	err := s.k8sClient.Get(ctx, key, wf)
+	if apierrors.IsNotFound(err) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	same, err := steps.Resubmits(wf, req)
+	if err != nil || !same || !metav1.IsControlledBy(wf, run) {
+		return nil, err
+	}
+	return wf, nil
 }
 
 // GetSteps handles GET /api/workflow/{agentName}/{workflowName}/run/{runName}/steps.
@@ -375,11 +407,7 @@ func (s *Service) stepStatus(ctx context.Context, run *agentzv1alpha1.WorkflowRu
 	if !gated {
 		return steps.Status(batches, pods, nil)
 	}
-	pending, err := s.queues.LocalQueues(run.Namespace).GetPendingWorkloadsSummary(
-		ctx,
-		run.Spec.AgentName,
-		metav1.GetOptions{},
-	)
+	pending, err := s.queues.LocalQueues(run.Namespace).GetPendingWorkloadsSummary(ctx, run.Spec.AgentName, metav1.GetOptions{})
 	if err != nil {
 		// Positions are advisory. A Kueue outage must not hide step status.
 		slog.WarnContext(ctx, "read Kueue queue positions", "namespace", run.Namespace, "queue", run.Spec.AgentName, "error", err)

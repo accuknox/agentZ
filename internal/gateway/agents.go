@@ -442,10 +442,7 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	row, err := q.GatewayCreateAgent(
-		r.Context(),
-		gatewaydb.GatewayCreateAgentParams{TenantNamespace: ns, AgentName: name},
-	)
+	row, err := q.GatewayCreateAgent(r.Context(), gatewaydb.GatewayCreateAgentParams{TenantNamespace: ns, AgentName: name})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("create agent", err))
 		return
@@ -612,38 +609,24 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 		return
 	}
 
-	row, err := s.queries.GatewayGetAgent(
-		r.Context(),
-		gatewaydb.GatewayGetAgentParams{TenantNamespace: ns, AgentName: name},
-	)
+	row, err := s.queries.GatewayGetAgent(r.Context(), gatewaydb.GatewayGetAgentParams{TenantNamespace: ns, AgentName: name})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
 		return
 	}
 
 	var before, updated *agentzv1alpha1.Agent
-	err = retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			agt, getErr := s.resolver.client.AgentzV1alpha1().Agents(ns).Get(
-				r.Context(),
-				row.AgentName,
-				metav1.GetOptions{},
-			)
-			if getErr != nil {
-				return getErr
-			}
-			before = agt.DeepCopy()
-			applyUpdateAgentRequest(agt, req)
-			agt.Spec.LastModifiedByUserID = access.claims.UserID
-			updated, getErr = s.resolver.client.AgentzV1alpha1().Agents(ns).Update(
-				r.Context(),
-				agt,
-				metav1.UpdateOptions{},
-			)
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		agt, getErr := s.resolver.client.AgentzV1alpha1().Agents(ns).Get(r.Context(), row.AgentName, metav1.GetOptions{})
+		if getErr != nil {
 			return getErr
-		},
-	)
+		}
+		before = agt.DeepCopy()
+		applyUpdateAgentRequest(agt, req)
+		agt.Spec.LastModifiedByUserID = access.claims.UserID
+		updated, getErr = s.resolver.client.AgentzV1alpha1().Agents(ns).Update(r.Context(), agt, metav1.UpdateOptions{})
+		return getErr
+	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("update agent", err))
 		return
@@ -799,10 +782,7 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 		))
 		return
 	}
-	row, err := q.GatewayGetAgent(
-		r.Context(),
-		gatewaydb.GatewayGetAgentParams{TenantNamespace: ns, AgentName: agentName},
-	)
+	row, err := q.GatewayGetAgent(r.Context(), gatewaydb.GatewayGetAgentParams{TenantNamespace: ns, AgentName: agentName})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
 		return
@@ -1268,21 +1248,18 @@ func (s *Service) ListAgentAccessTargets(w http.ResponseWriter, r *http.Request,
 		}
 		targets = append(targets, target)
 	}
-	slices.SortFunc(
-		targets,
-		func(a, b gatewayapi.AgentAccessTarget) int {
-			if a.Kind < b.Kind {
-				return -1
-			}
-			if a.Kind > b.Kind {
-				return 1
-			}
-			if label := strings.Compare(a.Label, b.Label); label != 0 {
-				return label
-			}
-			return strings.Compare(a.Id, b.Id)
-		},
-	)
+	slices.SortFunc(targets, func(a, b gatewayapi.AgentAccessTarget) int {
+		if a.Kind < b.Kind {
+			return -1
+		}
+		if a.Kind > b.Kind {
+			return 1
+		}
+		if label := strings.Compare(a.Label, b.Label); label != 0 {
+			return label
+		}
+		return strings.Compare(a.Id, b.Id)
+	})
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListAgentAccessTargetsResponse{Targets: targets})
 }
 
@@ -1700,12 +1677,9 @@ func (s *Service) agentCapabilityProjections(ctx context.Context, access resourc
 
 func usableAgentNames(selected []string, capabilities map[string]gatewayapi.AgentCapabilities) []string {
 	if len(selected) > 0 {
-		return slices.DeleteFunc(
-			selected,
-			func(name string) bool {
-				return !capabilities[name].Use
-			},
-		)
+		return slices.DeleteFunc(selected, func(name string) bool {
+			return !capabilities[name].Use
+		})
 	}
 
 	names := make([]string, 0, len(capabilities))

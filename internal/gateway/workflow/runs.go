@@ -1,6 +1,7 @@
 package workflow
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
@@ -203,9 +204,8 @@ func ValidateRunWatchNames(runNames *[]gatewayapi.WorkflowRunName) []gatewayapi.
 func PatchRunStatus(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName, runName string, req gatewayapi.PatchWorkflowRunStatusRequest, msg string) error {
 	key := types.NamespacedName{Namespace: ns, Name: runName}
 	phase := agentzv1alpha1.WorkflowRunPhase(req.Phase)
-	var resultErr error
 
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current := &agentzv1alpha1.WorkflowRun{}
 		if err := k8sClient.Get(ctx, key, current); err != nil {
 			return err
@@ -216,13 +216,12 @@ func PatchRunStatus(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNam
 
 		if current.Status.Phase.Terminal() {
 			if current.Status.Phase != phase || current.Status.Message != msg {
-				resultErr = ErrWorkflowRunTerminal
+				return ErrWorkflowRunTerminal
 			}
 			return nil
 		}
 		if current.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
-			resultErr = &RunPhaseConflictError{Current: current.Status.Phase, Target: phase}
-			return nil
+			return &RunPhaseConflictError{Current: current.Status.Phase, Target: phase}
 		}
 
 		patch := ctrlclient.MergeFromWithOptions(current.DeepCopy(), ctrlclient.MergeFromWithOptimisticLock{})
@@ -239,10 +238,6 @@ func PatchRunStatus(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNam
 		}
 		return k8sClient.Status().Patch(ctx, current, patch)
 	})
-	if err != nil {
-		return err
-	}
-	return resultErr
 }
 
 // CancelRun fails one active workflow run as canceled, by userID when a person
@@ -285,9 +280,8 @@ func RunDefinition(ctx context.Context, pool *pgxpool.Pool, run *agentzv1alpha1.
 func PatchRunNodeStatus(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client, ns, agtName, wfName, runName, nodeName string, req gatewayapi.PatchWorkflowRunNodeStatusRequest, msg string) error {
 	key := types.NamespacedName{Namespace: ns, Name: runName}
 	phase := agentzv1alpha1.WorkflowRunNodePhase(req.Phase)
-	var resultErr error
 
-	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current := &agentzv1alpha1.WorkflowRun{}
 		if err := k8sClient.Get(ctx, key, current); err != nil {
 			return err
@@ -296,22 +290,20 @@ func PatchRunNodeStatus(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlc
 			return ErrWorkflowRunScopeMismatch
 		}
 		if current.Status.Phase.Terminal() {
-			resultErr = ErrWorkflowRunTerminal
-			return nil
+			return ErrWorkflowRunTerminal
 		}
 		if current.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
-			resultErr = &RunPhaseConflictError{
+			return &RunPhaseConflictError{
 				Current: current.Status.Phase,
 				Target:  agentzv1alpha1.WorkflowRunPhaseRunning,
 			}
-			return nil
 		}
 
 		nodes := current.Status.Nodes
-		known := slices.ContainsFunc(nodes, func(node agentzv1alpha1.WorkflowRunNodeStatus) bool {
+		target := slices.IndexFunc(nodes, func(node agentzv1alpha1.WorkflowRunNodeStatus) bool {
 			return node.Name == nodeName
 		})
-		if !known {
+		if target < 0 {
 			definition, err := RunDefinition(ctx, pool, current)
 			if err != nil {
 				return err
@@ -320,38 +312,23 @@ func PatchRunNodeStatus(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlc
 				return node.Name == nodeName
 			})
 			if !defined {
-				resultErr = ErrWorkflowRunNodeNotFound
-				return nil
+				return ErrWorkflowRunNodeNotFound
 			}
+			target = len(nodes)
 			nodes = append(nodes, agentzv1alpha1.WorkflowRunNodeStatus{Name: nodeName})
 		}
 		now := metav1.Now()
-		nodes, changed, err := applyNodeStatusPatch(nodes, nodeName, phase, msg, now)
-		if err != nil {
-			resultErr = err
-			return nil
-		}
-		if !changed {
-			return nil
+		nodes, changed, err := applyNodeStatusPatch(nodes, target, phase, msg, now)
+		if err != nil || !changed {
+			return err
 		}
 		patch := ctrlclient.MergeFromWithOptions(current.DeepCopy(), ctrlclient.MergeFromWithOptimisticLock{})
 		current.Status.Nodes = nodes
 		return k8sClient.Status().Patch(ctx, current, patch)
 	})
-	if err != nil {
-		return err
-	}
-	return resultErr
 }
 
-func applyNodeStatusPatch(nodes []agentzv1alpha1.WorkflowRunNodeStatus, nodeName string, phase agentzv1alpha1.WorkflowRunNodePhase, msg string, now metav1.Time) ([]agentzv1alpha1.WorkflowRunNodeStatus, bool, error) {
-	target := slices.IndexFunc(nodes, func(node agentzv1alpha1.WorkflowRunNodeStatus) bool {
-		return node.Name == nodeName
-	})
-	if target < 0 {
-		return nil, false, ErrWorkflowRunNodeNotFound
-	}
-
+func applyNodeStatusPatch(nodes []agentzv1alpha1.WorkflowRunNodeStatus, target int, phase agentzv1alpha1.WorkflowRunNodePhase, msg string, now metav1.Time) ([]agentzv1alpha1.WorkflowRunNodeStatus, bool, error) {
 	next := slices.Clone(nodes)
 	var changed bool
 
@@ -374,7 +351,7 @@ func applyNodeStatusPatch(nodes []agentzv1alpha1.WorkflowRunNodeStatus, nodeName
 		agentzv1alpha1.WorkflowRunNodePhaseSucceeded,
 		agentzv1alpha1.WorkflowRunNodePhaseFailed:
 	default:
-		return nil, false, &NodePhaseConflictError{Node: nodeName, Current: current.Phase, Target: phase}
+		return nil, false, &NodePhaseConflictError{Node: current.Name, Current: current.Phase, Target: phase}
 	}
 
 	if current.Phase == phase && current.Message == msg {
@@ -389,12 +366,12 @@ func applyNodeStatusPatch(nodes []agentzv1alpha1.WorkflowRunNodeStatus, nodeName
 		case agentzv1alpha1.WorkflowRunNodePhaseSkipped,
 			agentzv1alpha1.WorkflowRunNodePhaseRunning:
 			if current.Phase != "" {
-				return nil, false, &NodePhaseConflictError{Node: nodeName, Current: current.Phase, Target: phase}
+				return nil, false, &NodePhaseConflictError{Node: current.Name, Current: current.Phase, Target: phase}
 			}
 		case agentzv1alpha1.WorkflowRunNodePhaseSucceeded,
 			agentzv1alpha1.WorkflowRunNodePhaseFailed:
 			if current.Phase != agentzv1alpha1.WorkflowRunNodePhaseRunning {
-				return nil, false, &NodePhaseConflictError{Node: nodeName, Current: current.Phase, Target: phase}
+				return nil, false, &NodePhaseConflictError{Node: current.Name, Current: current.Phase, Target: phase}
 			}
 		}
 	}
@@ -528,13 +505,11 @@ func ListWebhookTriggers(ctx context.Context, k8sClient ctrlclient.Client, ns, a
 	}
 
 	slices.SortFunc(items, func(a, b gatewayapi.WorkflowWebhookTrigger) int {
-		if cmp := b.LastTriggeredAt.Compare(a.LastTriggeredAt); cmp != 0 {
-			return cmp
-		}
-		if cmp := strings.Compare(a.WorkflowName, b.WorkflowName); cmp != 0 {
-			return cmp
-		}
-		return strings.Compare(a.ApiKeyId, b.ApiKeyId)
+		return cmp.Or(
+			b.LastTriggeredAt.Compare(a.LastTriggeredAt),
+			strings.Compare(a.WorkflowName, b.WorkflowName),
+			strings.Compare(a.ApiKeyId, b.ApiKeyId),
+		)
 	})
 
 	start := min(offset, len(items))

@@ -29,12 +29,13 @@ export default (ctx: Plugin.Context) =>
           cancelStepBatch({ ...run, path: { ...run.path, batchId }, throwOnError: false })
         )
       )
-      const failed = results.find((result) => !result.data)
-      if (failed) {
-        throw gatewayError("Cancelling steps", failed.error)
+      const stopped: string[] = []
+      let confirmed = true
+      for (const { data, error, response } of results) {
+        if (!data) throw gatewayError("Cancelling steps", error)
+        stopped.push(...data.steps)
+        confirmed &&= response?.status === 200
       }
-      const stopped = results.flatMap((result) => result.data!.steps)
-      const confirmed = results.every((result) => result.response?.status === 200)
       const label = (id: string) => before.byId.get(id)?.name ?? id
       const done = named
         .filter((step) => !stopped.includes(step.id))

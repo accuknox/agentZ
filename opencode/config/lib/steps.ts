@@ -193,6 +193,7 @@ export function missingOutput(name: string, declared: string[], output: string) 
 
 const kinds = ["bash", "python", "agent"] as const
 type Kind = (typeof kinds)[number]
+type Input = [name: string, ref: Ref]
 
 interface Entry {
   index: number
@@ -205,7 +206,7 @@ interface Entry {
   retryOf?: string
   /** Undefined reruns the latest attempt's definition unchanged. */
   kind?: Kind
-  inputs: [string, string][]
+  inputs: Input[]
   /** Output names other steps may read. */
   declared: string[]
   after: string[]
@@ -255,8 +256,9 @@ export function plan(steps: StepCall[], rationale: string | undefined, run: RunI
   }
   const same = [...entries.values()].filter((e) => e.state === "same")
   for (const e of same) {
-    for (const name of [...e.inputs.map(([, value]) => producer(value)), ...e.after]) {
-      if (name !== e.call.name && entries.get(name ?? "")?.state === "same") e.deps.add(name!)
+    const producers = e.inputs.flatMap(([, ref]) => ("step" in ref ? [ref.step] : []))
+    for (const name of [...producers, ...e.after]) {
+      if (name !== e.call.name && entries.get(name)?.state === "same") e.deps.add(name)
     }
   }
   for (const group of connected(same, entries)) {
@@ -307,8 +309,11 @@ function parse(
       fail('a sub-agent stores its transcript as output "transcript". Choose another name')
     }
   })
-  for (const [local, value] of Object.entries(call.inputs ?? {})) {
-    if (!parseRef(value)) fail(`input ${quote(local)}: ${notARef(value)}`)
+  const inputs: Input[] = []
+  for (const [name, value] of Object.entries(call.inputs ?? {})) {
+    const ref = parseRef(value)
+    if (ref) inputs.push([name, ref])
+    else fail(`input ${quote(name)}: ${notARef(value)}`)
   }
   let state: Entry["state"] = "new"
   if (prev && !call.retry) {
@@ -324,7 +329,7 @@ function parse(
     state,
     retryOf: state === "new" ? prev?.id : undefined,
     kind: given[0],
-    inputs: Object.entries(call.inputs ?? {}).sort(([a], [b]) => compare(a, b)),
+    inputs: inputs.sort(([a], [b]) => compare(a, b)),
     declared: call.agent !== undefined ? [...outputs, "transcript"] : outputs,
     after: [...new Set(call.after ?? [])].sort(),
     deps: new Set(),
@@ -333,11 +338,6 @@ function parse(
     rerun(entry, run, fail)
   }
   return entry
-}
-
-const producer = (value: string) => {
-  const ref = parseRef(value)
-  return ref && "step" in ref ? ref.step : undefined
 }
 
 /** Links a new step to the new steps it reads or waits for, and checks the others. */
@@ -371,12 +371,11 @@ function resolve(
     }
     return step
   }
-  for (const [local, value] of entry.inputs) {
-    const what = `input ${quote(local)}`
-    const ref = parseRef(value)
-    if (!ref || "upload" in ref) {
+  for (const [name, ref] of entry.inputs) {
+    if ("upload" in ref) {
       continue
     }
+    const what = `input ${quote(name)}`
     if (ref.step === entry.call.name) {
       fail(`${what}: a step cannot take its own output`)
       continue
@@ -412,20 +411,24 @@ function resolve(
 /** Fills a rerun's inputs and after from its latest attempt, unless the call gives them. */
 function rerun(entry: Entry, run: RunIndex, fail: (message: string) => void) {
   const prev = entry.prev!
-  const inherited: [string, string][] = []
+  const inherited: Input[] = []
   const read = new Set<string>()
   for (const { name, from } of prev.inputs ?? []) {
-    const producer = from.step_id === undefined ? undefined : run.byId.get(from.step_id)
     if (from.upload !== undefined) {
-      inherited.push([name, `upload:${from.upload}`])
-    } else if (producer) {
-      inherited.push([name, `${producer.name}/${from.log ? "log" : from.output}`])
-      read.add(producer.name)
-    } else {
+      inherited.push([name, { upload: from.upload }])
+      continue
+    }
+    const producer = from.step_id === undefined ? undefined : run.byId.get(from.step_id)
+    const output = from.log ? "log" : from.output
+    if (!producer || output === undefined) {
       return fail(
         "its latest attempt reads a file this run no longer has. Give its full definition"
       )
     }
+    const step = producer.name
+    const ref: Ref = output === "log" ? { step, log: true } : { step, output }
+    inherited.push([name, ref])
+    read.add(step)
   }
   if (entry.call.inputs === undefined) {
     entry.inputs = inherited
@@ -448,12 +451,12 @@ function original(group: Entry[], run: RunIndex) {
   for (const first of all.filter((s) => s.name === group[0]!.call.name)) {
     const inBatch = all.filter((s) => s.batch_id === first.batch_id)
     const attempts = group.map((e) => inBatch.find((s) => s.name === e.call.name))
-    if (attempts.some((s) => s === undefined)) {
+    if (!attempts.every((s) => s !== undefined)) {
       continue
     }
     const key = run.batches.find((b) => b.id === first.batch_id)?.batch_key
     if (batchKey(group.map((e, i) => definition(e, names, run, attempts[i]))) === key) {
-      return attempts as RunStep[]
+      return attempts
     }
   }
   return undefined
@@ -540,8 +543,7 @@ function definition(e: Entry, local: Set<string>, run: RunIndex, earlier?: RunSt
     const producer = from.step_id === undefined ? undefined : run.byId.get(from.step_id)
     if (producer) read.set(producer.name, producer.id)
   }
-  const from = (value: string): ArtifactRef => {
-    const ref = parseRef(value)!
+  const from = (ref: Ref): ArtifactRef => {
     if ("upload" in ref) return { upload: ref.upload }
     const step = local.has(ref.step)
       ? { step: ref.step }
@@ -552,7 +554,7 @@ function definition(e: Entry, local: Set<string>, run: RunIndex, earlier?: RunSt
   const def: StepDefinition = {
     name: e.call.name,
     ...(retryOf === undefined ? {} : { retry_of: retryOf }),
-    inputs: e.inputs.map(([name, value]) => ({ name, from: from(value) })),
+    inputs: e.inputs.map(([name, ref]) => ({ name, from: from(ref) })),
     depends_on: e.after.filter((name) => local.has(name)),
   }
   const source = e.kind === undefined ? undefined : e.call[e.kind]!

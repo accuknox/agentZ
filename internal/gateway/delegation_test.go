@@ -1466,11 +1466,7 @@ func TestDelegatedMCPTransportBoundary(t *testing.T) {
 		}
 	}
 	t.Run("session lookup failure is retryable", func(t *testing.T) {
-		request := httptest.NewRequest(
-			http.MethodPost,
-			"/api/mcp",
-			strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`),
-		)
+		request := httptest.NewRequest(http.MethodPost, "/api/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 		request.Header.Set("Authorization", "Bearer "+signed)
 		request.Header.Set("Mcp-Session-Id", "session")
 		response := httptest.NewRecorder()

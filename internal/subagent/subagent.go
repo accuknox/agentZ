@@ -20,10 +20,9 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// Config locates a sub-agent step's OpenCode, prompt and outputs.
+// Config locates a sub-agent step's model, prompt and outputs.
 type Config struct {
-	OpenCode string
-	Model    string
+	Model string
 	// Prompt is the file Argo wrote the step's prompt to.
 	Prompt string
 	// Outputs is the step's outputs directory.
@@ -47,7 +46,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return err
 	}
 	defer prompt.Close()
-	run := exec.CommandContext(ctx, cfg.OpenCode, "run", "--standalone", "--format", "json", "--auto", "--model", cfg.Model)
+	run := exec.CommandContext(ctx, "opencode", "run", "--standalone", "--format", "json", "--auto", "--model", cfg.Model)
 	run.Stdin = prompt
 	run.Stderr = os.Stderr
 	events, err := run.StdoutPipe()
@@ -76,7 +75,7 @@ func Run(ctx context.Context, cfg Config) error {
 		return errors.Join(errors.New("opencode run started no session"), runErr)
 	}
 
-	transcript, err := exec.CommandContext(ctx, cfg.OpenCode, "session", "export", "--standalone", session).Output()
+	transcript, err := exec.CommandContext(ctx, "opencode", "session", "export", "--standalone", session).Output()
 	if err != nil {
 		return errors.Join(runErr, fmt.Errorf("export session %s: %w", session, err))
 	}

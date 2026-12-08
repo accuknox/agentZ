@@ -627,12 +627,7 @@ func (r *Reconciler) inferenceTracing(namespace string) *agentgatewayv1alpha1.Tr
 
 func (r *Reconciler) deleteStaleInferenceRuntime(ctx context.Context, sandbox *agentzv1alpha1.Sandbox, desired map[string]struct{}) error {
 	routes := &gwv1.HTTPRouteList{}
-	err := r.List(
-		ctx,
-		routes,
-		client.InNamespace(sandbox.Namespace),
-		client.MatchingLabels{inference.SandboxLabel: sandbox.Name},
-	)
+	err := r.List(ctx, routes, client.InNamespace(sandbox.Namespace), client.MatchingLabels{inference.SandboxLabel: sandbox.Name})
 	if err != nil {
 		return fmt.Errorf("list inference routes: %w", err)
 	}
@@ -648,12 +643,7 @@ func (r *Reconciler) deleteStaleInferenceRuntime(ctx context.Context, sandbox *a
 		}
 	}
 	policies := &agentgatewayv1alpha1.AgentgatewayPolicyList{}
-	err = r.List(
-		ctx,
-		policies,
-		client.InNamespace(sandbox.Namespace),
-		client.MatchingLabels{inference.SandboxLabel: sandbox.Name},
-	)
+	err = r.List(ctx, policies, client.InNamespace(sandbox.Namespace), client.MatchingLabels{inference.SandboxLabel: sandbox.Name})
 	if err != nil {
 		return fmt.Errorf("list inference policies: %w", err)
 	}

@@ -1095,11 +1095,7 @@ func (r *Reconciler) reconcileTracePolicy(ctx context.Context, namespace string,
 }
 
 func (r *Reconciler) deleteTracePolicy(ctx context.Context, namespace string) error {
-	err := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayPolicies(namespace).Delete(
-		ctx,
-		tracePolicyName,
-		metav1.DeleteOptions{},
-	)
+	err := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayPolicies(namespace).Delete(ctx, tracePolicyName, metav1.DeleteOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete trace policy: %w", err)
 	}
@@ -1107,11 +1103,7 @@ func (r *Reconciler) deleteTracePolicy(ctx context.Context, namespace string) er
 }
 
 func (r *Reconciler) deleteNamedTraceBackend(ctx context.Context, namespace, name string) error {
-	err := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayBackends(namespace).Delete(
-		ctx,
-		name,
-		metav1.DeleteOptions{},
-	)
+	err := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayBackends(namespace).Delete(ctx, name, metav1.DeleteOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete trace backend: %w", err)
 	}
@@ -1346,11 +1338,7 @@ func (r *Reconciler) ensureAgentgatewayParameters(ctx context.Context, namespace
 }
 
 func (r *Reconciler) deleteAgentgatewayParameters(ctx context.Context, namespace, name string) error {
-	err := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayParameters(namespace).Delete(
-		ctx,
-		name,
-		metav1.DeleteOptions{},
-	)
+	err := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayParameters(namespace).Delete(ctx, name, metav1.DeleteOptions{})
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("delete agentgateway parameters: %w", err)
 	}

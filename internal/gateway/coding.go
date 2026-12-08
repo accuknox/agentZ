@@ -732,9 +732,7 @@ func (s *Service) PrepareCodingCheckout(w http.ResponseWriter, r *http.Request) 
 	if !tree.Ready {
 		// A ready checkout must have its actual branch and main checkout recorded
 		// so retries can skip preparation without losing either binding.
-		err = q.GatewayReadyCodingWorktree(
-			r.Context(), gatewaydb.GatewayReadyCodingWorktreeParams{ID: tree.ID, Branch: tree.Branch},
-		)
+		err = q.GatewayReadyCodingWorktree(r.Context(), gatewaydb.GatewayReadyCodingWorktreeParams{ID: tree.ID, Branch: tree.Branch})
 		if err != nil {
 			apiutil.WriteInternalError(w, r, err)
 			return
@@ -945,9 +943,7 @@ func (s *Service) codingSuggestion(ctx context.Context, access resourceAccess, t
 	suggestion := strings.TrimSpace(reply.JSON200.Data.Text)
 	valid := len(suggestion) > 0 && len(suggestion) <= 20000
 	if input.Purpose == gatewayapi.CodingTextBranch {
-		valid, _ = regexp.MatchString(
-			`^(feat|fix|perf|refactor|docs|test|build|ci|chore|style|revert)/[a-z0-9]+(-[a-z0-9]+)*$`, suggestion,
-		)
+		valid, _ = regexp.MatchString(`^(feat|fix|perf|refactor|docs|test|build|ci|chore|style|revert)/[a-z0-9]+(-[a-z0-9]+)*$`, suggestion)
 		valid = valid && len(suggestion) <= 60
 	}
 	if !valid {
@@ -1083,9 +1079,7 @@ func (s *Service) RunCodingGit(w http.ResponseWriter, r *http.Request, worktreeI
 			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "cleanup_blocked", err.Error(), err))
 			return
 		}
-		err = q.GatewayDeletingCodingWorktree(
-			r.Context(), gatewaydb.GatewayDeletingCodingWorktreeParams{ID: worktreeId, Deleting: true},
-		)
+		err = q.GatewayDeletingCodingWorktree(r.Context(), gatewaydb.GatewayDeletingCodingWorktreeParams{ID: worktreeId, Deleting: true})
 		if err != nil {
 			apiutil.WriteInternalError(w, r, err)
 			return
@@ -1096,9 +1090,7 @@ func (s *Service) RunCodingGit(w http.ResponseWriter, r *http.Request, worktreeI
 		if req.Operation == gatewayapi.CodingGitRemove {
 			ctx, cancel := context.WithTimeout(context.WithoutCancel(r.Context()), 5*time.Second)
 			defer cancel()
-			resetErr := q.GatewayDeletingCodingWorktree(
-				ctx, gatewaydb.GatewayDeletingCodingWorktreeParams{ID: worktreeId, Deleting: false},
-			)
+			resetErr := q.GatewayDeletingCodingWorktree(ctx, gatewaydb.GatewayDeletingCodingWorktreeParams{ID: worktreeId, Deleting: false})
 			if resetErr != nil {
 				apiutil.WriteInternalError(w, r, resetErr)
 				return
@@ -1119,9 +1111,7 @@ func (s *Service) RunCodingGit(w http.ResponseWriter, r *http.Request, worktreeI
 		}
 	}
 	if req.Operation != gatewayapi.CodingGitRemove && result.Branch != row.CodingWorktree.Branch {
-		err = q.GatewayUpdateCodingBranch(
-			r.Context(), gatewaydb.GatewayUpdateCodingBranchParams{ID: worktreeId, Branch: result.Branch},
-		)
+		err = q.GatewayUpdateCodingBranch(r.Context(), gatewaydb.GatewayUpdateCodingBranchParams{ID: worktreeId, Branch: result.Branch})
 		if err != nil {
 			apiutil.WriteInternalError(w, r, err)
 			return
@@ -1544,9 +1534,7 @@ func lockGatewayResource(ctx context.Context, pool *pgxpool.Pool, identity strin
 		}
 		ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		_, err := q.GatewayUnlockResource(
-			ctx, gatewaydb.GatewayUnlockResourceParams{Identity: identity, Shared: shared},
-		)
+		_, err := q.GatewayUnlockResource(ctx, gatewaydb.GatewayUnlockResourceParams{Identity: identity, Shared: shared})
 		if err != nil {
 			slog.ErrorContext(ctx, "release gateway lock", "error", err)
 		}

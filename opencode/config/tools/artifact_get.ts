@@ -24,17 +24,17 @@ const textLimit = 64 << 10
 async function stepFile(run: Run, ref: Exclude<Ref, { upload: string }>): Promise<ArtifactRef> {
   const [step] = latestOf(await readSteps(run), [ref.step])
   if ("log" in ref) {
-    return { step_id: step!.id, log: true }
+    return { step_id: step.id, log: true }
   }
   const missing = missingOutput(
     ref.step,
-    step!.outputs.map((o) => o.name),
+    step.outputs.map((o) => o.name),
     ref.output
   )
   if (missing) {
     throw new Error(missing.charAt(0).toUpperCase() + missing.slice(1) + ".")
   }
-  return { step_id: step!.id, output: ref.output }
+  return { step_id: step.id, output: ref.output }
 }
 
 const input = z.object({
@@ -53,7 +53,7 @@ export default (ctx: Plugin.Context) =>
     name: "artifact_get",
     description: [
       'Download a file of this run: a step\'s output ("<step>/<output>"), its log ("<step>/log") or an upload ("upload:<name>"). With path, saves it in your working directory; without, returns its text.',
-      "Only tar or python3 from your sandbox's packages can unpack a directory output, so prefer file outputs for anything you read yourself.",
+      "Use tar or Python 3 in your sandbox to unpack directory outputs. Prefer file outputs when you need to read them directly.",
     ].join(" "),
     input,
     options: { codemode: false },

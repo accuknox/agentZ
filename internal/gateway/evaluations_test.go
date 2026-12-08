@@ -38,13 +38,7 @@ type evaluationScoreCase struct {
 func TestCopilotStudioWithoutOptionalPolicies(t *testing.T) {
 	service := sandboxTestService(t, nil)
 	assignment := agentzv1alpha1.GuardrailAssignment{}
-	result, err := service.evaluateCopilotStudio(
-		t.Context(),
-		testWorkspaceNS,
-		assignment,
-		gatewayapi.CopilotStudioEvaluationRequest{},
-		nil,
-	)
+	result, err := service.evaluateCopilotStudio(t.Context(), testWorkspaceNS, assignment, gatewayapi.CopilotStudioEvaluationRequest{}, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -63,13 +57,7 @@ func TestCopilotStudioWithoutOptionalPolicies(t *testing.T) {
 	if err := service.k8sClient.Update(t.Context(), tenant); err != nil {
 		t.Fatal(err)
 	}
-	_, err = service.evaluateCopilotStudio(
-		t.Context(),
-		testWorkspaceNS,
-		assignment,
-		gatewayapi.CopilotStudioEvaluationRequest{},
-		nil,
-	)
+	_, err = service.evaluateCopilotStudio(t.Context(), testWorkspaceNS, assignment, gatewayapi.CopilotStudioEvaluationRequest{}, nil)
 	if err == nil {
 		t.Fatal("empty optional policies must not bypass a missing organization baseline")
 	}
@@ -608,7 +596,10 @@ func evaluationGateway(t *testing.T, handler http.Handler) stepsGateway {
 	}
 	proxy := proxyTestService(t, target.Host, "agent-uid")
 	secret := &corev1.Secret{}
-	key := client.ObjectKey{Namespace: testWorkspaceNS, Name: "coder" + agentzv1alpha1.OpenCodeSecretSuffix}
+	key := client.ObjectKey{
+		Namespace: testWorkspaceNS,
+		Name:      "coder" + agentzv1alpha1.OpenCodeSecretSuffix,
+	}
 	if err := proxy.k8sClient.Get(t.Context(), key, secret); err != nil {
 		t.Fatal(err)
 	}

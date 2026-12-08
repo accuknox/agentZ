@@ -188,12 +188,9 @@ func (s *Service) ListCopilotStudioAgents(w http.ResponseWriter, r *http.Request
 		}
 		return item
 	}
-	items, next := cursorPage(
-		rows, limit, summary,
-		func(row gatewaydb.GatewayListCopilotStudioAgentsRow) copilotStudioPageCursor {
-			return copilotStudioPageCursor{Scope: pageScope, ID: row.AgentID}
-		},
-	)
+	items, next := cursorPage(rows, limit, summary, func(row gatewaydb.GatewayListCopilotStudioAgentsRow) copilotStudioPageCursor {
+		return copilotStudioPageCursor{Scope: pageScope, ID: row.AgentID}
+	})
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListCopilotStudioAgentsResponse{
 		Agents:        items,
 		NextPageToken: next,

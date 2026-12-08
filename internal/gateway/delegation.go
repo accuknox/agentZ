@@ -688,9 +688,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	if r.URL.Path == "/api/inference/v1/models" || r.URL.Path == "/api/inference/v1/catalog" {
-		resources, err := s.resolveDelegation(
-			r.Context(), grant, gatewayapi.DelegationCatalog{Models: selection.Models},
-		)
+		resources, err := s.resolveDelegation(r.Context(), grant, gatewayapi.DelegationCatalog{Models: selection.Models})
 		if err != nil {
 			deny(err, false)
 			return

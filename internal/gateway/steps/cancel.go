@@ -28,11 +28,12 @@ const (
 // Cancel persists the intent to cancel a batch and stops its Workflow, so no
 // step starts afterwards. Repeating it changes nothing.
 func Cancel(ctx context.Context, c ctrlclient.Client, wf *wfv1.Workflow) error {
-	if _, ok := cancelRequested(wf); ok && wf.Spec.Shutdown == wfv1.ShutdownStrategyStop {
+	_, requested := cancelRequested(wf)
+	if requested && wf.Spec.Shutdown == wfv1.ShutdownStrategyStop {
 		return nil
 	}
 	patch := ctrlclient.MergeFrom(wf.DeepCopy())
-	if _, ok := cancelRequested(wf); !ok {
+	if !requested {
 		mark(wf, cancelRequestedAnnotation)
 	}
 	wf.Spec.Shutdown = wfv1.ShutdownStrategyStop

@@ -198,6 +198,45 @@ func TestDeletedRunWaitsForBatchCleanup(t *testing.T) {
 	}
 }
 
+// TestBatchCleanupWaitsForItsWorkloads confirms a cancellation only once the
+// workloads of the batch's deleted pods are gone too, whatever workloads of
+// other batches are left.
+func TestBatchCleanupWaitsForItsWorkloads(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	key := h.gatedBatch("fetch", "a")
+	h.gatedBatch("other", "b")
+	run.Status.Phase = agentzv1alpha1.WorkflowRunPhaseFailed
+	if err := h.r.Status().Update(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	h.reconcileBatch(key)
+	wf := &wfv1.Workflow{}
+	if err := h.r.Get(t.Context(), key, wf); err != nil {
+		t.Fatal(err)
+	}
+	wf.Status.Phase = wfv1.WorkflowFailed
+	if err := h.r.Update(t.Context(), wf); err != nil {
+		t.Fatal(err)
+	}
+	if result, wf := h.reconcileBatch(key); result.RequeueAfter == 0 || steps.Canceled(wf) {
+		t.Fatalf("confirmed while a workload of the batch was left: %+v %v", result, wf.Annotations)
+	}
+	workload := &kueue.Workload{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      "pod-" + key.Name + "-script-a",
+			Namespace: testNamespace,
+		},
+	}
+	if err := h.r.Delete(t.Context(), workload); err != nil {
+		t.Fatal(err)
+	}
+	if result, wf := h.reconcileBatch(key); result.RequeueAfter != 0 || !steps.Canceled(wf) {
+		t.Fatalf("cleaned batch not confirmed: %+v %v", result, wf.Annotations)
+	}
+}
+
 func TestInadmissibleStepFails(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})

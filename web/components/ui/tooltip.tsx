@@ -1,14 +1,12 @@
 "use client"
 
 import * as React from "react"
-import {
-  Tooltip as InteriorTooltip,
-  TooltipPresence,
-  TooltipPanel,
-} from "@/components/interior/tooltip-group"
 import { Tooltip as TooltipPrimitive } from "radix-ui"
 
+import { animatedOverlay, OverlayPanel } from "@/components/interior/animated-overlay"
 import { cn } from "@/lib/utils"
+
+const { Root: Tooltip, Presence: TooltipPresence } = animatedOverlay(TooltipPrimitive.Root)
 
 function TooltipProvider({
   delayDuration = 0,
@@ -23,7 +21,7 @@ function TooltipProvider({
   )
 }
 
-function TooltipTrigger({ ...props }: React.ComponentProps<typeof TooltipPrimitive.Trigger>) {
+function TooltipTrigger(props: React.ComponentProps<typeof TooltipPrimitive.Trigger>) {
   return <TooltipPrimitive.Trigger data-slot="tooltip-trigger" {...props} />
 }
 
@@ -47,10 +45,10 @@ function TooltipContent({
           )}
           {...props}
         >
-          <TooltipPanel>
+          <OverlayPanel>
             {children}
             <TooltipPrimitive.Arrow className="z-50 size-2.5 translate-y-[calc(-50%-2px)] rotate-45 rounded-xs bg-foreground fill-foreground" />
-          </TooltipPanel>
+          </OverlayPanel>
         </TooltipPrimitive.Content>
       </TooltipPrimitive.Portal>
     </TooltipPresence>
@@ -66,7 +64,7 @@ function DisabledReason({ reason, children }: DisabledReasonProps) {
   const descriptionId = React.useId()
 
   return (
-    <InteriorTooltip>
+    <Tooltip>
       <TooltipTrigger asChild>
         <span
           aria-describedby={descriptionId}
@@ -80,7 +78,7 @@ function DisabledReason({ reason, children }: DisabledReasonProps) {
       <span className="sr-only" id={descriptionId}>
         {reason}
       </span>
-    </InteriorTooltip>
+    </Tooltip>
   )
 }
 
@@ -99,22 +97,15 @@ function TruncatedText({ className, value }: { className?: string; value: string
   }, [value])
 
   return (
-    <InteriorTooltip>
+    <Tooltip>
       <TooltipTrigger asChild>
         <span className={cn("truncate", className)} ref={ref} tabIndex={truncated ? 0 : undefined}>
           {value}
         </span>
       </TooltipTrigger>
       {truncated ? <TooltipContent>{value}</TooltipContent> : null}
-    </InteriorTooltip>
+    </Tooltip>
   )
 }
 
-export {
-  DisabledReason,
-  InteriorTooltip as Tooltip,
-  TooltipContent,
-  TooltipProvider,
-  TooltipTrigger,
-  TruncatedText,
-}
+export { DisabledReason, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger, TruncatedText }

@@ -1,16 +1,14 @@
 "use client"
 
 import * as React from "react"
-import {
-  Popover as InteriorPopover,
-  PopoverPresence,
-  PopoverPanel,
-} from "@/components/interior/popover"
 import { Popover as PopoverPrimitive } from "radix-ui"
 
+import { animatedOverlay, OverlayPanel } from "@/components/interior/animated-overlay"
 import { cn } from "@/lib/utils"
 
-function PopoverTrigger({ ...props }: React.ComponentProps<typeof PopoverPrimitive.Trigger>) {
+const { Root: Popover, Presence: PopoverPresence } = animatedOverlay(PopoverPrimitive.Root)
+
+function PopoverTrigger(props: React.ComponentProps<typeof PopoverPrimitive.Trigger>) {
   return <PopoverPrimitive.Trigger data-slot="popover-trigger" {...props} />
 }
 
@@ -36,15 +34,15 @@ function PopoverContent({
           )}
           {...props}
         >
-          <PopoverPanel>{children}</PopoverPanel>
+          <OverlayPanel>{children}</OverlayPanel>
         </PopoverPrimitive.Content>
       </PopoverPrimitive.Portal>
     </PopoverPresence>
   )
 }
 
-function PopoverAnchor({ ...props }: React.ComponentProps<typeof PopoverPrimitive.Anchor>) {
+function PopoverAnchor(props: React.ComponentProps<typeof PopoverPrimitive.Anchor>) {
   return <PopoverPrimitive.Anchor data-slot="popover-anchor" {...props} />
 }
 
-export { InteriorPopover as Popover, PopoverAnchor, PopoverContent, PopoverTrigger }
+export { Popover, PopoverAnchor, PopoverContent, PopoverTrigger }

@@ -1320,12 +1320,9 @@ func (s *Service) ListDashboardTableRows(w http.ResponseWriter, r *http.Request,
 				))
 				return
 			}
-			column := slices.IndexFunc(
-				definition.Columns,
-				func(column gatewayapi.DashboardTableColumn) bool {
-					return column.Name == name && column.Sortable
-				},
-			)
+			column := slices.IndexFunc(definition.Columns, func(column gatewayapi.DashboardTableColumn) bool {
+				return column.Name == name && column.Sortable
+			})
 			if column < 0 {
 				apiutil.WriteError(w, r, apiutil.NewError(
 					http.StatusUnprocessableEntity,

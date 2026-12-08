@@ -162,25 +162,22 @@ func (s *Service) ListSkills(w http.ResponseWriter, r *http.Request, params gate
 		*params.SortBy == gatewayapi.ListSkillsParamsSortByImmutableSkillSortVersion
 	descending := params.SortOrder != nil &&
 		*params.SortOrder == gatewayapi.ListSkillsParamsSortOrderDesc
-	slices.SortFunc(
-		items,
-		func(a, b gatewayapi.Skill) int {
-			order := cmp.Compare(a.Name, b.Name)
-			if byVersion {
-				order = cmp.Compare(a.Version, b.Version)
-			}
-			if descending {
-				order = -order
-			}
-			if order != 0 {
-				return order
-			}
-			if a.Name != b.Name {
-				return cmp.Compare(a.Name, b.Name)
-			}
-			return cmp.Compare(string(a.Scope), string(b.Scope))
-		},
-	)
+	slices.SortFunc(items, func(a, b gatewayapi.Skill) int {
+		order := cmp.Compare(a.Name, b.Name)
+		if byVersion {
+			order = cmp.Compare(a.Version, b.Version)
+		}
+		if descending {
+			order = -order
+		}
+		if order != 0 {
+			return order
+		}
+		if a.Name != b.Name {
+			return cmp.Compare(a.Name, b.Name)
+		}
+		return cmp.Compare(string(a.Scope), string(b.Scope))
+	})
 
 	start := min(offset, len(items))
 	end := min(start+limit, len(items))
@@ -390,27 +387,24 @@ func (s *Service) UpdateSkill(w http.ResponseWriter, r *http.Request, skillName 
 	storagePath := s.cfg.SkillStore.StoragePath(ns, skillName, req.Version)
 
 	var updated *agentzv1alpha1.Skill
-	err = retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			current := &agentzv1alpha1.Skill{}
-			key := types.NamespacedName{Name: skillName, Namespace: ns}
-			if err := s.k8sClient.Get(r.Context(), key, current); err != nil {
-				return err
-			}
-			current.Spec.Version = req.Version
-			current.Spec.StoragePath = storagePath
-			current.Spec.LastModifiedByUserID = access.claims.UserID
-			if req.Description != nil {
-				current.Spec.Description = *req.Description
-			}
-			if err := s.k8sClient.Update(r.Context(), current); err != nil {
-				return err
-			}
-			updated = current
-			return nil
-		},
-	)
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &agentzv1alpha1.Skill{}
+		key := types.NamespacedName{Name: skillName, Namespace: ns}
+		if err := s.k8sClient.Get(r.Context(), key, current); err != nil {
+			return err
+		}
+		current.Spec.Version = req.Version
+		current.Spec.StoragePath = storagePath
+		current.Spec.LastModifiedByUserID = access.claims.UserID
+		if req.Description != nil {
+			current.Spec.Description = *req.Description
+		}
+		if err := s.k8sClient.Update(r.Context(), current); err != nil {
+			return err
+		}
+		updated = current
+		return nil
+	})
 	if err != nil {
 		eventTrailErr := s.createSkillEventTrail(r.Context(), access, skillName, gatewaydb.EventTrailResultFailed)
 		if eventTrailErr != nil {
@@ -1074,36 +1068,26 @@ func (s *Service) ImportImmutableSkills(w http.ResponseWriter, r *http.Request, 
 			Agent:  agent.Agent.Name,
 			Status: gatewayapi.SkillImportAgentResultStatusFailed,
 		}
-		err := retry.RetryOnConflict(
-			retry.DefaultRetry,
-			func() error {
-				current, err := s.resolver.client.AgentzV1alpha1().Agents(access.namespace).Get(
-					r.Context(),
-					agent.Agent.Name,
-					metav1.GetOptions{},
-				)
-				if err != nil {
-					return err
-				}
-				current.Spec.Skills = append(current.Spec.Skills, refs...)
-				slices.SortFunc(
-					current.Spec.Skills,
-					func(a, b agentzv1alpha1.ResourceReference) int {
-						if a.Scope != b.Scope {
-							return strings.Compare(string(a.Scope), string(b.Scope))
-						}
-						return strings.Compare(a.Name, b.Name)
-					},
-				)
-				current.Spec.Skills = slices.Compact(current.Spec.Skills)
-				_, err = s.resolver.client.AgentzV1alpha1().Agents(access.namespace).Update(
-					r.Context(),
-					current,
-					metav1.UpdateOptions{},
-				)
+		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			current, err := s.resolver.client.AgentzV1alpha1().Agents(access.namespace).Get(
+				r.Context(),
+				agent.Agent.Name,
+				metav1.GetOptions{},
+			)
+			if err != nil {
 				return err
-			},
-		)
+			}
+			current.Spec.Skills = append(current.Spec.Skills, refs...)
+			slices.SortFunc(current.Spec.Skills, func(a, b agentzv1alpha1.ResourceReference) int {
+				if a.Scope != b.Scope {
+					return strings.Compare(string(a.Scope), string(b.Scope))
+				}
+				return strings.Compare(a.Name, b.Name)
+			})
+			current.Spec.Skills = slices.Compact(current.Spec.Skills)
+			_, err = s.resolver.client.AgentzV1alpha1().Agents(access.namespace).Update(r.Context(), current, metav1.UpdateOptions{})
+			return err
+		})
 		if err != nil {
 			message := err.Error()
 			result.Error = &message
@@ -1247,21 +1231,18 @@ func (s *Service) importImmutableSkills(ctx context.Context, bundle skill.Bundle
 			}
 			continue
 		}
-		err := retry.RetryOnConflict(
-			retry.DefaultRetry,
-			func() error {
-				item := &agentzv1alpha1.Skill{}
-				key := types.NamespacedName{Namespace: namespace, Name: plan.tree.Name}
-				if err := s.k8sClient.Get(ctx, key, item); err != nil {
-					return err
-				}
-				item.Spec.Description = plan.tree.Description
-				item.Spec.Version = plan.version
-				item.Spec.StoragePath = storagePath
-				item.Spec.LastModifiedByUserID = access.claims.UserID
-				return s.k8sClient.Update(ctx, item)
-			},
-		)
+		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			item := &agentzv1alpha1.Skill{}
+			key := types.NamespacedName{Namespace: namespace, Name: plan.tree.Name}
+			if err := s.k8sClient.Get(ctx, key, item); err != nil {
+				return err
+			}
+			item.Spec.Description = plan.tree.Description
+			item.Spec.Version = plan.version
+			item.Spec.StoragePath = storagePath
+			item.Spec.LastModifiedByUserID = access.claims.UserID
+			return s.k8sClient.Update(ctx, item)
+		})
 		if err != nil {
 			eventTrailAccess := access
 			eventTrailAccess.operation = authorization.OperationUpdateSkill
@@ -1328,22 +1309,19 @@ func (s *Service) rollbackImmutableImport(ctx context.Context, namespace string,
 			rollbackErr = errors.Join(rollbackErr, err)
 			continue
 		}
-		err := retry.RetryOnConflict(
-			retry.DefaultRetry,
-			func() error {
-				item := &agentzv1alpha1.Skill{}
-				key := types.NamespacedName{Namespace: namespace, Name: plan.tree.Name}
-				if err := s.k8sClient.Get(ctx, key, item); err != nil {
-					return err
-				}
-				expectedPath := s.cfg.SkillStore.StoragePath(namespace, plan.tree.Name, plan.version)
-				if item.Spec.Version != plan.version || item.Spec.StoragePath != expectedPath {
-					return errors.New("updated immutable skill changed before rollback")
-				}
-				item.Spec = plan.current.Spec
-				return s.k8sClient.Update(ctx, item)
-			},
-		)
+		err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+			item := &agentzv1alpha1.Skill{}
+			key := types.NamespacedName{Namespace: namespace, Name: plan.tree.Name}
+			if err := s.k8sClient.Get(ctx, key, item); err != nil {
+				return err
+			}
+			expectedPath := s.cfg.SkillStore.StoragePath(namespace, plan.tree.Name, plan.version)
+			if item.Spec.Version != plan.version || item.Spec.StoragePath != expectedPath {
+				return errors.New("updated immutable skill changed before rollback")
+			}
+			item.Spec = plan.current.Spec
+			return s.k8sClient.Update(ctx, item)
+		})
 		if err != nil {
 			activeVersions[plan.tree.Name] = struct{}{}
 		}
@@ -1915,45 +1893,42 @@ func (s *Service) ListImmutableSkillSummaries(w http.ResponseWriter, r *http.Req
 	}
 	descending := params.SortOrder != nil &&
 		*params.SortOrder == gatewayapi.ListImmutableSkillSummariesParamsSortOrderDesc
-	slices.SortFunc(
-		items,
-		func(a, b gatewayapi.ImmutableSkillSummary) int {
-			order := 0
+	slices.SortFunc(items, func(a, b gatewayapi.ImmutableSkillSummary) int {
+		order := 0
+		switch {
+		case params.SortBy != nil &&
+			*params.SortBy == gatewayapi.ListImmutableSkillSummariesParamsSortBySkillSummarySortVersion:
+			order = cmp.Compare(a.Version, b.Version)
+		case params.SortBy != nil &&
+			*params.SortBy == gatewayapi.ListImmutableSkillSummariesParamsSortBySkillSummarySortFileCount:
+			order = cmp.Compare(a.FileCount, b.FileCount)
+		case params.SortBy != nil &&
+			*params.SortBy == gatewayapi.ListImmutableSkillSummariesParamsSortBySkillSummarySortSizeBytes:
+			order = cmp.Compare(a.SizeBytes, b.SizeBytes)
+		case params.SortBy != nil &&
+			*params.SortBy == gatewayapi.ListImmutableSkillSummariesParamsSortBySkillSummarySortModifiedAt:
 			switch {
-			case params.SortBy != nil &&
-				*params.SortBy == gatewayapi.ListImmutableSkillSummariesParamsSortBySkillSummarySortVersion:
-				order = cmp.Compare(a.Version, b.Version)
-			case params.SortBy != nil &&
-				*params.SortBy == gatewayapi.ListImmutableSkillSummariesParamsSortBySkillSummarySortFileCount:
-				order = cmp.Compare(a.FileCount, b.FileCount)
-			case params.SortBy != nil &&
-				*params.SortBy == gatewayapi.ListImmutableSkillSummariesParamsSortBySkillSummarySortSizeBytes:
-				order = cmp.Compare(a.SizeBytes, b.SizeBytes)
-			case params.SortBy != nil &&
-				*params.SortBy == gatewayapi.ListImmutableSkillSummariesParamsSortBySkillSummarySortModifiedAt:
-				switch {
-				case a.ModifiedAt == nil && b.ModifiedAt != nil:
-					order = -1
-				case a.ModifiedAt != nil && b.ModifiedAt == nil:
-					order = 1
-				case a.ModifiedAt != nil && b.ModifiedAt != nil:
-					order = a.ModifiedAt.Compare(*b.ModifiedAt)
-				}
-			default:
-				order = cmp.Compare(a.Name, b.Name)
+			case a.ModifiedAt == nil && b.ModifiedAt != nil:
+				order = -1
+			case a.ModifiedAt != nil && b.ModifiedAt == nil:
+				order = 1
+			case a.ModifiedAt != nil && b.ModifiedAt != nil:
+				order = a.ModifiedAt.Compare(*b.ModifiedAt)
 			}
-			if descending {
-				order = -order
-			}
-			if order != 0 {
-				return order
-			}
-			if a.Name != b.Name {
-				return cmp.Compare(a.Name, b.Name)
-			}
-			return cmp.Compare(string(a.Scope), string(b.Scope))
-		},
-	)
+		default:
+			order = cmp.Compare(a.Name, b.Name)
+		}
+		if descending {
+			order = -order
+		}
+		if order != 0 {
+			return order
+		}
+		if a.Name != b.Name {
+			return cmp.Compare(a.Name, b.Name)
+		}
+		return cmp.Compare(string(a.Scope), string(b.Scope))
+	})
 	start := min(offset, len(items))
 	end := min(start+limit, len(items))
 	var next string

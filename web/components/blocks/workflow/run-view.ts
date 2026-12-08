@@ -135,8 +135,6 @@ export function applyRunEvents(
 
 export function projectRun(workflow: Workflow, state: RunState): RunView {
   const { run } = state
-  const batches = [...state.batches.values()]
-  const stepsByBatch = Map.groupBy(state.steps.values(), (step) => step.batch_id)
   // An attempt is superseded by the latest redo of it, or of the step it redoes.
   const supersededBy = new Map<string, string>()
   for (const step of state.steps.values()) {
@@ -154,7 +152,7 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
   const counts = countStatuses(current)
   const currentByNode = Map.groupBy(current, (step) => step.node_name)
   let activity: RunActivity | undefined
-  if (run.status === "Running" && batches.length && !counts.Running)
+  if (run.status === "Running" && state.batches.size && !counts.Running)
     activity = counts.Queued ? "waiting-for-capacity" : "planning"
   let detail = run.reason === run.status ? undefined : reasonLabels[run.reason]
   if (activity) detail = activityLabels[activity]
@@ -175,6 +173,7 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
     })),
   ]
 
+  const batchesByNode = projectBatches(state, latest)
   const stages = nodes.map((node): StageView => {
     const status = run.node_statuses.find((status) => status.name === node.name)
     return {
@@ -182,24 +181,7 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
       status,
       steps: currentByNode.get(node.name)?.length ?? 0,
       planning: activity === "planning" && status?.phase === "Running",
-      batches: batches.flatMap((batch, index) => {
-        const steps = (stepsByBatch.get(batch.id) ?? []).filter(
-          (step) => step.node_name === node.name
-        )
-        if (!steps.length) return []
-        const count = countStatuses(steps)
-        const outcome = countStatuses(steps.map((step) => latest(step)))
-        return [
-          {
-            batch,
-            number: index + 1,
-            status: batchPrecedence.find((status) => outcome[status] > 0) ?? "Succeeded",
-            queued: count.Queued,
-            running: count.Running,
-            rows: groupRows(steps),
-          },
-        ]
-      }),
+      batches: batchesByNode.get(node.name) ?? [],
     }
   })
 
@@ -221,6 +203,33 @@ export function projectRun(workflow: Workflow, state: RunState): RunView {
     },
     firstFailure: firstFailure(stages, supersededBy),
   }
+}
+
+function projectBatches(state: RunState, latest: (step: RunStep) => RunStep) {
+  const stepsByBatch = Map.groupBy(state.steps.values(), (step) => step.batch_id)
+  const batchesByNode = new Map<string, BatchView[]>()
+  let number = 0
+  for (const batch of state.batches.values()) {
+    number++
+    const steps = stepsByBatch.get(batch.id)
+    if (!steps) continue
+    for (const [node, group] of Map.groupBy(steps, (step) => step.node_name)) {
+      const count = countStatuses(group)
+      const outcome = countStatuses(group.map(latest))
+      const view: BatchView = {
+        batch,
+        number,
+        status: batchPrecedence.find((status) => outcome[status] > 0) ?? "Succeeded",
+        queued: count.Queued,
+        running: count.Running,
+        rows: groupRows(group),
+      }
+      const batches = batchesByNode.get(node)
+      if (batches) batches.push(view)
+      else batchesByNode.set(node, [view])
+    }
+  }
+  return batchesByNode
 }
 
 function firstFailure(

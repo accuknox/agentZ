@@ -478,13 +478,7 @@ func TestUpdateSecretSandboxHostsAllowsInheritedSandbox(t *testing.T) {
 	client := agentzfake.NewSimpleClientset(agt, sandbox)
 	svc := &Service{resolver: &resolver{client: client}}
 
-	warning, apiErr := svc.updateSecretSandboxHosts(
-		context.Background(),
-		testWorkspaceNS,
-		agt.Name,
-		"user-2",
-		[]string{"api.example.com"},
-	)
+	warning, apiErr := svc.updateSecretSandboxHosts(context.Background(), testWorkspaceNS, agt.Name, "user-2", []string{"api.example.com"})
 	if apiErr != nil {
 		t.Fatalf("updateSecretSandboxHosts() error = %v, want inherited sandbox unchanged", apiErr)
 	}

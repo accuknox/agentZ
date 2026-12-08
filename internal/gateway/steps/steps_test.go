@@ -91,7 +91,10 @@ func TestResolve(t *testing.T) {
 			name:  "unknown node",
 			batch: request(script("a", "deploy")),
 			want: []gatewayapi.FieldError{
-				{Field: "steps.0.node_name", Message: `workflow has no node "deploy". Its nodes are collect, report`},
+				{
+					Field:   "steps.0.node_name",
+					Message: `workflow has no node "deploy". Its nodes are collect, report`,
+				},
 			},
 		},
 		{
@@ -236,13 +239,7 @@ func TestResolveRetry(t *testing.T) {
 	earlier := *compile(batch(script("a", "collect"), failed))
 	original := earlier.Name + ".b"
 
-	again, errs := resolve(
-		t,
-		request(gatewayapi.StepDefinition{RetryOf: &original}),
-		nodes,
-		[]wfv1.Workflow{earlier},
-		testTemplates(),
-	)
+	again, errs := resolve(t, request(gatewayapi.StepDefinition{RetryOf: &original}), nodes, []wfv1.Workflow{earlier}, testTemplates())
 	want := Step{
 		Name:   "b",
 		Node:   "report",
@@ -300,13 +297,7 @@ func TestResolveSubagent(t *testing.T) {
 		gatewayapi.StepOutput{Name: "notes", Type: gatewayapi.StepOutputTypeFile},
 	)))
 	original := earlier.Name + ".s"
-	again, errs := resolve(
-		t,
-		request(gatewayapi.StepDefinition{RetryOf: &original}),
-		nodes,
-		[]wfv1.Workflow{earlier},
-		testTemplates(),
-	)
+	again, errs := resolve(t, request(gatewayapi.StepDefinition{RetryOf: &original}), nodes, []wfv1.Workflow{earlier}, testTemplates())
 	want := Step{
 		Name:     "s",
 		Node:     "report",
@@ -545,11 +536,7 @@ func TestCompileFiles(t *testing.T) {
 	}
 	resolved, errs := resolve(t, request(
 		script("a", "collect"),
-		withFiles(
-			script("b", "report"),
-			inputs,
-			gatewayapi.StepOutput{Name: "summary", Type: gatewayapi.StepOutputTypeFile},
-		),
+		withFiles(script("b", "report"), inputs, gatewayapi.StepOutput{Name: "summary", Type: gatewayapi.StepOutputTypeFile}),
 	), []string{"collect", "report"}, []wfv1.Workflow{finished(earlier)}, testTemplates())
 	if errs != nil {
 		t.Fatal(errs)
@@ -606,11 +593,7 @@ type inputRejection struct {
 
 func TestResolveRejectsInputs(t *testing.T) {
 	t.Parallel()
-	gather := batch(withFiles(
-		script("x", "collect"),
-		nil,
-		gatewayapi.StepOutput{Name: "report", Type: gatewayapi.StepOutputTypeFile},
-	))
+	gather := batch(withFiles(script("x", "collect"), nil, gatewayapi.StepOutput{Name: "report", Type: gatewayapi.StepOutputTypeFile}))
 	gather.Key = "gather"
 	earlier := compile(gather)
 	x := earlier.Name + ".x"
@@ -772,20 +755,19 @@ func TestCompileRunsOnPinnedEnvironment(t *testing.T) {
 	}
 }
 
-func TestSpecHash(t *testing.T) {
+func TestPodBatch(t *testing.T) {
 	t.Parallel()
-	hash := func(b Batch) string {
-		return compile(b).Annotations["agentz.accuknox.com/spec-hash"]
+	batch := BatchName("run-uid", "fetch")
+	tests := map[string]string{
+		batch + "-step-a-1234":        batch,
+		batch:                         "",
+		batch + "0-step-a-1234":       "",
+		"jobs-0123456789abcdef0123-a": "",
 	}
-	same := batch(script("a", "collect"))
-	reworded := same
-	reworded.Rationale = "say it differently"
-	changed := batch(script("a", "report"))
-	if hash(same) == "" || hash(same) != hash(reworded) {
-		t.Fatal("a resubmission with the same steps must match")
-	}
-	if hash(same) == hash(changed) {
-		t.Fatal("different steps must not match")
+	for pod, want := range tests {
+		if got := PodBatch(pod); got != want {
+			t.Errorf("PodBatch(%q) = %q, want %q", pod, got, want)
+		}
 	}
 }
 
@@ -1325,11 +1307,7 @@ func TestStatusFailures(t *testing.T) {
 	t.Parallel()
 	step := script("a", "collect")
 	step.TimeoutSeconds = new(90)
-	wf := compile(batch(withFiles(
-		step,
-		nil,
-		gatewayapi.StepOutput{Name: "report", Type: gatewayapi.StepOutputTypeFile},
-	)))
+	wf := compile(batch(withFiles(step, nil, gatewayapi.StepOutput{Name: "report", Type: gatewayapi.StepOutputTypeFile})))
 	id := stepID(wf, "a")
 	terminated := func(name, reason string, code int32, message string) corev1.ContainerStatus {
 		return corev1.ContainerStatus{

@@ -52,6 +52,9 @@ type Batch struct {
 	Key       string
 	Rationale string
 	Steps     []Step
+	// Request hashes the step definitions as requested, before Resolve
+	// completed them from the run's state.
+	Request string
 }
 
 // BatchName is the name of the Argo Workflow of a run's batch. It is derived
@@ -59,7 +62,23 @@ type Batch struct {
 // submission instead of starting duplicate work.
 func BatchName(run types.UID, key string) string {
 	hash := sha256.Sum256([]byte(string(run) + "\n" + key))
-	return "steps-" + hex.EncodeToString(hash[:10])
+	return batchPrefix + hex.EncodeToString(hash[:batchHashBytes])
+}
+
+const (
+	batchPrefix    = "steps-"
+	batchHashBytes = 10
+)
+
+// PodBatch is the name of the batch whose Workflow created the named pod.
+// Argo starts the name of each pod with its Workflow's name and a dash. It
+// is empty for a pod of no batch.
+func PodBatch(pod string) string {
+	n := len(batchPrefix) + 2*batchHashBytes
+	if len(pod) <= n || pod[n] != '-' || !strings.HasPrefix(pod, batchPrefix) {
+		return ""
+	}
+	return pod[:n]
 }
 
 // Resolve completes and validates a batch of run. A step with retry_of starts
@@ -77,10 +96,15 @@ func Resolve(run *agentzv1alpha1.WorkflowRun, req gatewayapi.SubmitStepsRequest,
 	fail := func(field, format string, args ...any) {
 		errs = append(errs, gatewayapi.FieldError{Field: field, Message: fmt.Sprintf(format, args...)})
 	}
+	request, err := requestHash(req)
+	if err != nil {
+		return Batch{}, nil, err
+	}
 	batch := Batch{
 		Key:       req.BatchKey,
 		Rationale: req.Rationale,
 		Steps:     make([]Step, len(req.Steps)),
+		Request:   request,
 	}
 	running, runningErr := runningNode(run)
 	nodeless := false
@@ -409,6 +433,7 @@ func cycle(steps []Step, index map[string]int) (string, bool) {
 
 const (
 	specHashAnnotation  = "agentz.accuknox.com/spec-hash"
+	requestAnnotation   = "agentz.accuknox.com/request-hash"
 	batchKeyAnnotation  = "agentz.accuknox.com/batch-key"
 	rationaleAnnotation = "agentz.accuknox.com/rationale"
 	retryOfAnnotation   = "agentz.accuknox.com/retry-of"
@@ -429,6 +454,7 @@ func Compile(run *agentzv1alpha1.WorkflowRun, tenant string, batch Batch, kinds 
 	spec := sha256.Sum256(steps)
 	annotations := map[string]string{
 		specHashAnnotation:  hex.EncodeToString(spec[:]),
+		requestAnnotation:   batch.Request,
 		batchKeyAnnotation:  batch.Key,
 		rationaleAnnotation: batch.Rationale,
 	}
@@ -549,9 +575,32 @@ func sandboxModel(tmpl *wfv1.Template, requested *string) (string, error) {
 	return model, nil
 }
 
-// SameSteps reports whether two compilations of a batch key ran the same steps.
-func SameSteps(a, b *wfv1.Workflow) bool {
+// SameSubmission reports whether two batches have the same request or resolved steps.
+func SameSubmission(a, b *wfv1.Workflow) bool {
+	request := a.Annotations[requestAnnotation]
+	if request != "" && request == b.Annotations[requestAnnotation] {
+		return true
+	}
 	return a.Annotations[specHashAnnotation] == b.Annotations[specHashAnnotation]
+}
+
+// Resubmits reports whether req repeats the request that submitted wf. A
+// batch submitted before requests were recorded matches no request.
+func Resubmits(wf *wfv1.Workflow, req gatewayapi.SubmitStepsRequest) (bool, error) {
+	request, err := requestHash(req)
+	if err != nil {
+		return false, err
+	}
+	return wf.Annotations[requestAnnotation] == request, nil
+}
+
+func requestHash(req gatewayapi.SubmitStepsRequest) (string, error) {
+	raw, err := json.Marshal(req.Steps)
+	if err != nil {
+		return "", err
+	}
+	hash := sha256.Sum256(raw)
+	return hex.EncodeToString(hash[:]), nil
 }
 
 // Submitted lists the ids of a batch's steps.

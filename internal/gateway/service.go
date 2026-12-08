@@ -743,10 +743,7 @@ func (s *Service) processCleanupJob(ctx context.Context, job gatewaydb.CleanupJo
 			return fmt.Errorf("get workspace %q for cleanup: %w", agent.WorkspaceID, err)
 		}
 
-		schedules, err := s.agentz.AgentzV1alpha1().WorkflowSchedules(workspace.Namespace).List(
-			ctx,
-			metav1.ListOptions{},
-		)
+		schedules, err := s.agentz.AgentzV1alpha1().WorkflowSchedules(workspace.Namespace).List(ctx, metav1.ListOptions{})
 		if err != nil {
 			return fmt.Errorf("list Agent %q WorkflowSchedules: %w", agent.AgentName, err)
 		}
@@ -795,10 +792,7 @@ func (s *Service) processCleanupJob(ctx context.Context, job gatewaydb.CleanupJo
 			return fmt.Errorf("delete Agent %q secrets: %w", agent.AgentName, err)
 		}
 
-		schedules, err = s.agentz.AgentzV1alpha1().WorkflowSchedules(workspace.Namespace).List(
-			ctx,
-			metav1.ListOptions{},
-		)
+		schedules, err = s.agentz.AgentzV1alpha1().WorkflowSchedules(workspace.Namespace).List(ctx, metav1.ListOptions{})
 		if err != nil {
 			return fmt.Errorf("confirm Agent %q WorkflowSchedule cleanup: %w", agent.AgentName, err)
 		}
@@ -818,11 +812,7 @@ func (s *Service) processCleanupJob(ctx context.Context, job gatewaydb.CleanupJo
 			}
 		}
 
-		_, err = s.resolver.client.AgentzV1alpha1().Agents(workspace.Namespace).Get(
-			ctx,
-			agent.AgentName,
-			metav1.GetOptions{},
-		)
+		_, err = s.resolver.client.AgentzV1alpha1().Agents(workspace.Namespace).Get(ctx, agent.AgentName, metav1.GetOptions{})
 		if err == nil {
 			return fmt.Errorf("agent %q cleanup is pending", agent.AgentName)
 		}

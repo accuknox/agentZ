@@ -247,10 +247,7 @@ func proxyTestService(t *testing.T, target, controller string) *Service {
 		},
 		Data: map[string][]byte{agentzv1alpha1.OpenCodePasswordKey: []byte("agent-password")},
 	}
-	agents := cache.NewIndexer(
-		cache.MetaNamespaceKeyFunc,
-		cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc},
-	)
+	agents := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{cache.NamespaceIndex: cache.MetaNamespaceIndexFunc})
 	if err := agents.Add(agent); err != nil {
 		t.Fatal(err)
 	}

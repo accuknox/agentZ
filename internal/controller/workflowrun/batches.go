@@ -20,7 +20,6 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
-	"strings"
 	"time"
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
@@ -85,12 +84,7 @@ func (r *BatchReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl
 	}
 
 	pods := &corev1.PodList{}
-	err := r.APIReader.List(
-		ctx,
-		pods,
-		client.InNamespace(wf.Namespace),
-		client.MatchingLabels{agentzv1alpha1.ArgoWorkflowLabel: wf.Name},
-	)
+	err := r.APIReader.List(ctx, pods, client.InNamespace(wf.Namespace), client.MatchingLabels{agentzv1alpha1.ArgoWorkflowLabel: wf.Name})
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("list pods of batch %s: %w", wf.Name, err)
 	}
@@ -133,20 +127,31 @@ func (r *BatchReconciler) runEnded(ctx context.Context, wf *wfv1.Workflow) (bool
 	return run.UID != owner.UID || !run.DeletionTimestamp.IsZero() || run.Status.Phase.Terminal(), nil
 }
 
-// workloads lists the Kueue workloads that a pod of the batch controls. Argo names every pod of a Workflow after it.
+// WorkloadByBatchIndex indexes Kueue workloads by the batch of the pod that
+// controls them.
+const WorkloadByBatchIndex = "workloadByBatch"
+
+// WorkloadBatch is the WorkloadByBatchIndex key of a workload. A workload
+// outlives its pod briefly, so the key comes from the owner reference alone.
+func WorkloadBatch(obj client.Object) []string {
+	owner := metav1.GetControllerOf(obj)
+	if owner == nil || owner.APIVersion != "v1" || owner.Kind != "Pod" {
+		return nil
+	}
+	if batch := steps.PodBatch(owner.Name); batch != "" {
+		return []string{batch}
+	}
+	return nil
+}
+
+// workloads lists the Kueue workloads that a pod of the batch controls.
 func (r *BatchReconciler) workloads(ctx context.Context, wf *wfv1.Workflow) ([]kueue.Workload, error) {
 	list := &kueue.WorkloadList{}
-	if err := r.List(ctx, list, client.InNamespace(wf.Namespace)); err != nil {
+	err := r.List(ctx, list, client.InNamespace(wf.Namespace), client.MatchingFields{WorkloadByBatchIndex: wf.Name})
+	if err != nil {
 		return nil, fmt.Errorf("list workloads of batch %s: %w", wf.Name, err)
 	}
-	var owned []kueue.Workload
-	for _, workload := range list.Items {
-		owner := metav1.GetControllerOf(&workload)
-		if owner != nil && owner.Kind == "Pod" && strings.HasPrefix(owner.Name, wf.Name+"-") {
-			owned = append(owned, workload)
-		}
-	}
-	return owned, nil
+	return list.Items, nil
 }
 
 // failInadmissible fails each gated step whose workload Kueue can never
@@ -171,7 +176,8 @@ func (r *BatchReconciler) failInadmissible(ctx context.Context, wf *wfv1.Workflo
 		if err != nil {
 			return fmt.Errorf("get pod %s: %w", owner.Name, err)
 		}
-		if pod.UID != owner.UID || pod.Status.Phase != corev1.PodPending {
+		ours := pod.UID == owner.UID && pod.Labels[agentzv1alpha1.ArgoWorkflowLabel] == wf.Name
+		if !ours || pod.Status.Phase != corev1.PodPending {
 			continue
 		}
 		patch := client.MergeFrom(pod.DeepCopy())
@@ -205,6 +211,10 @@ func inadmissible(workload *kueue.Workload) (string, bool) {
 // SetupWithManager reconciles step batches as they change and when their
 // WorkflowRun does.
 func (r *BatchReconciler) SetupWithManager(mgr ctrl.Manager) error {
+	err := mgr.GetFieldIndexer().IndexField(context.Background(), &kueue.Workload{}, WorkloadByBatchIndex, WorkloadBatch)
+	if err != nil {
+		return err
+	}
 	isBatch := predicate.NewPredicateFuncs(func(obj client.Object) bool {
 		_, ok := obj.GetLabels()[agentzv1alpha1.WorkflowRunUIDLabel]
 		return ok

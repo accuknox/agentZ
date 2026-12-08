@@ -34,10 +34,9 @@ var SubagentCmd = &cli.Command{
 		ctx, stop := signal.NotifyContext(ctx, os.Interrupt, syscall.SIGTERM)
 		defer stop()
 		return subagent.Run(ctx, subagent.Config{
-			OpenCode: "opencode",
-			Model:    c.String("model"),
-			Prompt:   c.Args().First(),
-			Outputs:  agentzv1alpha1.StepOutputsDir,
+			Model:   c.String("model"),
+			Prompt:  c.Args().First(),
+			Outputs: agentzv1alpha1.StepOutputsDir,
 		})
 	},
 }

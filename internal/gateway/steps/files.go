@@ -64,7 +64,10 @@ type File struct {
 
 var errRef = errors.New("name either an upload, or a step_id or a step of this batch with an output or log")
 
-var transcript = gatewayapi.StepOutput{Name: agentzv1alpha1.StepTranscriptOutput, Type: gatewayapi.StepOutputTypeFile}
+var transcript = gatewayapi.StepOutput{
+	Name: agentzv1alpha1.StepTranscriptOutput,
+	Type: gatewayapi.StepOutputTypeFile,
+}
 
 // Locate resolves a reference to a file of the run that submitted batches.
 // Keys come from the compiled batches, never from the reference itself.

@@ -463,25 +463,19 @@ function applyHitlEvent(store: HitlStore, event: OpenCodeEvent): HitlStore {
   }
 }
 
-// Sub-agents run in child sessions. Their requests show up in the parent chat.
-function visibleSessionIDs(sessions: HitlStore["sessions"], sessionID: string) {
-  const result = [sessionID]
-  for (const id of result) {
-    for (const item of sessions) {
-      if (item.parentID === id && !result.includes(item.id)) result.push(item.id)
-    }
-  }
-  return result
-}
-
+// A chat includes requests from its sub-agents' sessions.
 function firstVisibleRequest<T extends { sessionID: string }>(
   requests: T[],
   sessions: HitlStore["sessions"],
   sessionID?: string
 ) {
-  if (!sessionID) return undefined
-  const visible = visibleSessionIDs(sessions, sessionID)
-  return requests.find((request) => visible.includes(request.sessionID))
+  if (!sessionID || requests.length === 0) return undefined
+  const children = Map.groupBy(sessions, (session) => session.parentID)
+  const visible = new Set([sessionID])
+  for (const id of visible) {
+    for (const child of children.get(id) ?? []) visible.add(child.id)
+  }
+  return requests.find((request) => visible.has(request.sessionID))
 }
 
 export function sessionInfoQueryOptions(agentName: string, workspaceId: string, sessionID: string) {

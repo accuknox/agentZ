@@ -40,10 +40,12 @@ type agentWake struct {
 }
 
 // wakeAgent records a user-initiated call by renewing the Agent's activity
-// Lease, at most once per AgentActivityRenewInterval per Agent. Waking a sleeping Agent is the same
-// renewal: the Agent controller scales the Agent up when the Lease moves.
+// Lease, at most once per AgentActivityRenewInterval per Agent. Waking a
+// sleeping Agent is the same renewal: the Agent controller scales the Agent up
+// when the Lease moves.
 // Streams, polls, background work and Agent-originated calls never wake.
-// It logs a failed renewal, so callers that proceed anyway may ignore it.
+// A caller that sends work to the Agent must have a successful renewal, since
+// its cached Agent status may still show Ready after scale-down begins.
 func (s *Service) wakeAgent(ctx context.Context, namespace, agent string) error {
 	key := types.NamespacedName{Namespace: namespace, Name: agent}
 	s.wakes.mu.Lock()
@@ -63,9 +65,20 @@ func (s *Service) wakeAgent(ctx context.Context, namespace, agent string) error 
 	if now.Sub(wake.renewed) < agentzv1alpha1.AgentActivityRenewInterval {
 		return nil
 	}
-	if err := s.renewActivity(ctx, key, now, ""); err != nil {
+	asleep, err := s.renewActivity(ctx, key, now, "")
+	if err != nil {
 		slog.WarnContext(ctx, "renew Agent activity", "namespace", namespace, "agent", agent, "error", err)
-		return err
+		return apiutil.NewError(http.StatusBadGateway, apiutil.AgentUnreachableCode, "Could not confirm Agent availability", err)
+	}
+	if asleep {
+		// Not remembering the renewal makes the next call look again.
+		status := gatewayapi.SLEEPING
+		return &apiutil.APIError{
+			Status:      http.StatusConflict,
+			Code:        apiutil.AgentNotReadyCode,
+			Message:     "Agent is not ready",
+			AgentStatus: &status,
+		}
 	}
 	wake.renewed = now
 	return nil
@@ -93,20 +106,22 @@ func (s *Service) WakeAgent(w http.ResponseWriter, r *http.Request, agentName ga
 	case "":
 		err = s.wakeAgent(r.Context(), access.namespace, agentName)
 	default:
-		err = s.renewActivity(r.Context(), key, time.Now(), failed)
+		_, err = s.renewActivity(r.Context(), key, time.Now(), failed)
 	}
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+	if err != nil && !agentNotReady(err) {
+		apiutil.WriteError(w, r, mapGatewayStoreError("wake agent", err))
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
 // renewActivity moves the Agent's activity Lease forward to now and, given a
-// failed wake, records the request to retry it.
-func (s *Service) renewActivity(ctx context.Context, agent types.NamespacedName, now time.Time, failedWake string) error {
+// failed wake, records the request to retry it. It reports whether the Agent
+// controller is stopping the Agent, as of this renewal.
+func (s *Service) renewActivity(ctx context.Context, agent types.NamespacedName, now time.Time, failedWake string) (bool, error) {
 	leases := s.k8s.CoordinationV1().Leases(agent.Namespace)
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+	asleep := false
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		lease, err := leases.Get(ctx, agent.Name+agentzv1alpha1.AgentActivityLeaseSuffix, metav1.GetOptions{})
 		if apierrors.IsNotFound(err) {
 			// The Agent controller creates the Lease renewed.
@@ -115,6 +130,7 @@ func (s *Service) renewActivity(ctx context.Context, agent types.NamespacedName,
 		if err != nil {
 			return err
 		}
+		_, asleep = lease.Annotations[agentzv1alpha1.AgentAsleepAnnotation]
 		renewed := lease.Spec.RenewTime != nil && !lease.Spec.RenewTime.Time.Before(now)
 		switch {
 		case failedWake == "":
@@ -132,6 +148,7 @@ func (s *Service) renewActivity(ctx context.Context, agent types.NamespacedName,
 		_, err = leases.Update(ctx, lease, metav1.UpdateOptions{})
 		return err
 	})
+	return asleep, err
 }
 
 // ptyInput wakes the Agent for each WebSocket data frame a terminal client
@@ -139,7 +156,7 @@ func (s *Service) renewActivity(ctx context.Context, agent types.NamespacedName,
 // activity, so an idle terminal tab lets its Agent sleep.
 type ptyInput struct {
 	http.ResponseWriter
-	wake func()
+	wake func() error
 }
 
 func (w ptyInput) Unwrap() http.ResponseWriter {
@@ -157,7 +174,7 @@ func (w ptyInput) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 // ptyFrames follows client WebSocket framing (RFC 6455 section 5.2) across reads.
 type ptyFrames struct {
 	net.Conn
-	wake    func()
+	wake    func() error
 	header  []byte
 	payload uint64
 }
@@ -179,7 +196,9 @@ func (c *ptyFrames) Read(p []byte) (int, error) {
 		}
 		// Opcodes 0x8 and above are control frames.
 		if c.header[0]&0x08 == 0 {
-			c.wake()
+			if wakeErr := c.wake(); wakeErr != nil {
+				return 0, wakeErr
+			}
 		}
 		c.header, c.payload = c.header[:0], payload
 	}

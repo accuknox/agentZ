@@ -67,7 +67,7 @@ var PodLabels = func() labels.Selector {
 // cluster state, so a restart neither strands nor wrongly sleeps an Agent.
 func (r *Reconciler) reconcileActivity(ctx context.Context, agt *agentzv1alpha1.Agent, idle time.Duration) (int32, time.Duration, error) {
 	lease := &coordinationv1.Lease{}
-	key := client.ObjectKey{Namespace: agt.Namespace, Name: agt.Name + agentzv1alpha1.AgentActivityLeaseSuffix}
+	key := activityLeaseKey(agt)
 	err := r.Get(ctx, key, lease)
 	if apierr.IsNotFound(err) {
 		leaseLabels := resourceLabels(agt)
@@ -127,31 +127,43 @@ func (r *Reconciler) reconcileActivity(ctx context.Context, agt *agentzv1alpha1.
 		}
 		return 1, recheck, nil
 	case expired:
-		// The gateway renews the Lease before admitting work, so work admitted
-		// after the check began has moved it.
-		fresh := &coordinationv1.Lease{}
-		if err := r.APIReader.Get(ctx, key, fresh); err != nil {
-			return 1, 0, fmt.Errorf("recheck activity lease: %w", err)
-		}
-		if fresh.ResourceVersion != lease.ResourceVersion {
+		// The gateway renews the Lease before it sends the Agent work, so
+		// marking the Lease as read orders the sleep with that work: a renewal
+		// since the read fails this write, and a later one finds the mark.
+		metav1.SetMetaDataAnnotation(&lease.ObjectMeta, agentzv1alpha1.AgentAsleepAnnotation, "true")
+		err = r.Update(ctx, lease)
+		if apierr.IsConflict(err) {
 			return 1, recheck, nil
+		}
+		if err != nil {
+			return 1, 0, fmt.Errorf("mark activity lease asleep: %w", err)
 		}
 		return 0, 0, nil
 	}
 	return 1, min(recheck, idle-age), nil
 }
 
+// runningRunAgentIndex indexes Running WorkflowRuns by their Agent, so an
+// idle check never reads the runs a namespace retains.
+const runningRunAgentIndex = "agentz.runningWorkflowRun.agentName"
+
+func runningRunAgent(obj client.Object) []string {
+	run := obj.(*agentzv1alpha1.WorkflowRun)
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
+		return nil
+	}
+	return []string{run.Spec.AgentName}
+}
+
 // inFlight reports a Running WorkflowRun for the Agent, or a turn or prompt
 // the gateway reports in flight.
 func (r *Reconciler) inFlight(ctx context.Context, agt *agentzv1alpha1.Agent) (bool, error) {
 	runs := &agentzv1alpha1.WorkflowRunList{}
-	if err := r.List(ctx, runs, client.InNamespace(agt.Namespace)); err != nil {
+	err := r.List(ctx, runs, client.InNamespace(agt.Namespace), client.MatchingFields{runningRunAgentIndex: agt.Name})
+	if err != nil {
 		return false, fmt.Errorf("list workflow runs: %w", err)
 	}
-	running := slices.ContainsFunc(runs.Items, func(run agentzv1alpha1.WorkflowRun) bool {
-		return run.Spec.AgentName == agt.Name && run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseRunning
-	})
-	if running {
+	if len(runs.Items) > 0 {
 		return true, nil
 	}
 	resp, err := r.GatewayClient.GetAgentActivityWithResponse(ctx, agt.Name, gwreq.RequestEditor(r.TokenPath, agt.Namespace))
@@ -194,21 +206,45 @@ func agentForPod(_ context.Context, pod client.Object) []reconcile.Request {
 }
 
 // wakeRetried reports a request to retry the Agent's failed wake. The Agent
-// then stops like a sleep, so its next pod starts with fresh backoff and never
-// beside the failed one on the same volume.
+// and its sinjector then stop like a sleep, so their next pods start with
+// fresh backoff and the Agent's never beside the failed one on the same
+// volume.
 func (r *Reconciler) wakeRetried(ctx context.Context, agt *agentzv1alpha1.Agent) (bool, error) {
 	failed := agt.Status.FailedWake()
 	if failed == "" {
 		return false, nil
 	}
 	lease := &coordinationv1.Lease{}
-	key := client.ObjectKey{Namespace: agt.Namespace, Name: agt.Name + agentzv1alpha1.AgentActivityLeaseSuffix}
-	if err := r.Get(ctx, key, lease); err != nil {
+	if err := r.Get(ctx, activityLeaseKey(agt), lease); err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
 	// No wake fails within stuckLimit of creating its pod, so a retried failure
 	// and the next one never share a time.
 	return lease.Annotations[agentzv1alpha1.AgentWakeRetryAnnotation] == failed, nil
+}
+
+// markAwake lets the gateway send the Agent work again. It runs only once the
+// Agent's last sleep has finished, so no work can reach a stopping pod.
+func (r *Reconciler) markAwake(ctx context.Context, agt *agentzv1alpha1.Agent) error {
+	lease := &coordinationv1.Lease{}
+	if err := r.Get(ctx, activityLeaseKey(agt), lease); err != nil {
+		return client.IgnoreNotFound(err)
+	}
+	if _, asleep := lease.Annotations[agentzv1alpha1.AgentAsleepAnnotation]; !asleep {
+		return nil
+	}
+	delete(lease.Annotations, agentzv1alpha1.AgentAsleepAnnotation)
+	if err := r.Update(ctx, lease); err != nil {
+		return fmt.Errorf("mark activity lease awake: %w", err)
+	}
+	return nil
+}
+
+func activityLeaseKey(agt *agentzv1alpha1.Agent) client.ObjectKey {
+	return client.ObjectKey{
+		Namespace: agt.Namespace,
+		Name:      agt.Name + agentzv1alpha1.AgentActivityLeaseSuffix,
+	}
 }
 
 const (

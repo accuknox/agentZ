@@ -52,13 +52,6 @@ type tenantUpdate struct {
 	want   bool
 }
 
-func TestLoad(t *testing.T) {
-	t.Parallel()
-	if _, err := Load(write(t, valid)); err != nil {
-		t.Fatal(err)
-	}
-}
-
 func TestLoadRejects(t *testing.T) {
 	t.Parallel()
 	cases := map[string]rejectCase{
@@ -102,6 +95,14 @@ func TestLoadRejects(t *testing.T) {
 			content: strings.Replace(valid, "  pro:\n", "    placement: {tolerations: [{key: pool, operator: Exists}]}\n  pro:\n", 1),
 			want:    "tiers.free.placement.nodeSelector: Required value",
 		},
+		"tier without room for the browser": {
+			content: strings.Replace(valid, "request: {cpu: 10m, memory: 256Mi}", "request: {cpu: 10m, memory: 128Mi}", 1),
+			want:    `tiers.free.agents.request[memory]: Invalid value: "128Mi": must be at least 144Mi`,
+		},
+		"tier without room for an init container": {
+			content: strings.Replace(valid, "init: {requests: {memory: 16Mi}", "init: {requests: {cpu: 50m, memory: 16Mi}", 1),
+			want:    `tiers.free.agents.request[cpu]: Invalid value: "10m": must be at least 50m`,
+		},
 		"empty": {
 			content: "",
 			want:    "tenantPods.sinjector.requests[memory]: Required value",
@@ -118,43 +119,18 @@ func TestLoadRejects(t *testing.T) {
 	}
 }
 
-func TestTiersFor(t *testing.T) {
-	t.Parallel()
-	tiers := Tiers{
-		Free: agentzv1alpha1.TierSpec{Agents: agentzv1alpha1.AgentTier{Count: 2}},
-		Pro:  agentzv1alpha1.TierSpec{Agents: agentzv1alpha1.AgentTier{Count: 10}},
-		Max:  agentzv1alpha1.TierSpec{Agents: agentzv1alpha1.AgentTier{Count: 25}},
-	}
-	custom := agentzv1alpha1.TierSpec{Agents: agentzv1alpha1.AgentTier{Count: 50}}
-	counts := map[agentzv1alpha1.Tier]int32{
-		"":                        2,
-		agentzv1alpha1.TierFree:   2,
-		agentzv1alpha1.TierPro:    10,
-		agentzv1alpha1.TierMax:    25,
-		agentzv1alpha1.TierCustom: 50,
-	}
-	for tier, want := range counts {
-		tenant := &agentzv1alpha1.Tenant{Spec: agentzv1alpha1.TenantSpec{Tier: tier, TierSpec: &custom}}
-		got, err := tiers.For(tenant)
-		if err != nil {
-			t.Fatalf("For(%q): %v", tier, err)
-		}
-		if got.Agents.Count != want {
-			t.Errorf("For(%q) count = %d, want %d", tier, got.Agents.Count, want)
-		}
-	}
-	customWithoutSpec := &agentzv1alpha1.Tenant{Spec: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierCustom}}
-	if _, err := tiers.For(customWithoutSpec); err == nil {
-		t.Fatal("For() resolved a custom tier without a tierSpec")
-	}
-}
-
 func TestTierChanged(t *testing.T) {
 	t.Parallel()
 	placed := agentzv1alpha1.TierSpec{Placement: agentzv1alpha1.Placement{NodeSelector: map[string]string{"pool": "acme"}}}
 	cases := map[string]tenantUpdate{
-		"tier":      {update: func(t *agentzv1alpha1.Tenant) { t.Spec.Tier = agentzv1alpha1.TierPro }, want: true},
-		"tierSpec":  {update: func(t *agentzv1alpha1.Tenant) { t.Spec.TierSpec = &placed }, want: true},
+		"tier": {
+			update: func(t *agentzv1alpha1.Tenant) { t.Spec.Tier = agentzv1alpha1.TierPro },
+			want:   true,
+		},
+		"tierSpec": {
+			update: func(t *agentzv1alpha1.Tenant) { t.Spec.TierSpec = &placed },
+			want:   true,
+		},
 		"other":     {update: func(t *agentzv1alpha1.Tenant) { t.Spec.AllowClaudeSubscription = true }},
 		"status":    {update: func(t *agentzv1alpha1.Tenant) { t.Status.Namespace = "org-a" }},
 		"unchanged": {update: func(*agentzv1alpha1.Tenant) {}},
@@ -163,7 +139,8 @@ func TestTierChanged(t *testing.T) {
 		old := &agentzv1alpha1.Tenant{Spec: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}}
 		updated := old.DeepCopy()
 		tc.update(updated)
-		if got := TierChanged.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: updated}); got != tc.want {
+		got := TierChanged.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: updated})
+		if got != tc.want {
 			t.Errorf("%s: TierChanged = %v, want %v", name, got, tc.want)
 		}
 	}

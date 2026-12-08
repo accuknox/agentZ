@@ -75,9 +75,10 @@ export function GitActions({ thread, workspaceId }: { thread: CodingThread; work
     ) === true
   const readiness = useAgentReadinessState(tree.agent_name, workspaceId, { observe: true })
   const awake = readiness.kind === "idle"
+  const git = codingGitOptions(workspaceId, tree.id, actor?.user.id)
   const status = useQuery({
-    ...codingGitOptions(workspaceId, tree.id, actor?.user.id),
-    enabled: awake && !!actor?.user.id,
+    ...git,
+    enabled: git.enabled && awake,
   })
   const [dialog, setDialog] = useState(false)
   const [message, setMessage] = useState("")
@@ -121,16 +122,15 @@ export function GitActions({ thread, workspaceId }: { thread: CodingThread; work
   const confirmingPR = confirmation === "create_pr" || confirmation === "commit_push_pr"
   const confirmingCommit =
     files.length > 0 && confirmation !== "push" && confirmation !== "create_pr"
-  let reason = busy
-    ? "Git action in progress."
-    : (status.error?.message ??
-      data?.remote_error ??
-      (files.some((file) => file.conflict)
-        ? "Resolve conflicts before committing."
-        : data && !data.head
-          ? "This repository has no initial commit."
-          : undefined))
-  if (!awake) reason = `Git works when ${tree.agent_name} is awake.`
+  const reason = (() => {
+    if (!awake) return `Git works when ${tree.agent_name} is awake.`
+    if (busy) return "Git action in progress."
+    const error = status.error?.message ?? data?.remote_error
+    if (error !== undefined) return error
+    if (files.some((file) => file.conflict)) return "Resolve conflicts before committing."
+    if (data && !data.head) return "This repository has no initial commit."
+    return undefined
+  })()
   const disabledReason = reason ?? quick.hint
   const Icon =
     quick.action === "pull"

@@ -24,6 +24,7 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
@@ -66,6 +67,9 @@ type Reconciler struct {
 	Bao           OpenBaoProvisioner
 	GatewayClient *gatewayapi.ClientWithResponses
 	TokenPath     string
+
+	// provisioned holds the last successful OpenBao write for each sinjector.
+	provisioned sync.Map
 }
 
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=get;list;watch;patch;update
@@ -117,7 +121,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	degrade := func(err error, action string) (ctrl.Result, error) {
-		if updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err); updateErr != nil {
+		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
+		if updateErr != nil {
 			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
 		}
 		return ctrl.Result{}, fmt.Errorf("%s: %w", action, err)
@@ -189,12 +194,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return degrade(err, "reconcile activity")
 	}
 	awake := replicas > 0
+	if awake {
+		retried, err := r.wakeRetried(ctx, agt)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if retried {
+			replicas, requeueAfter = 0, wakePoll
+		}
+	}
 
 	err = r.reconcileSinjector(ctx, agt, tier, replicas, envCfg.AllowedHosts)
 	if err != nil {
 		return degrade(err, "reconcile sinjector")
 	}
-	if awake {
+	if replicas > 0 {
 		ready, err := r.sinjectorReady(ctx, agt)
 		if err != nil {
 			return degrade(err, "check sinjector readiness")
@@ -235,17 +249,18 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if err != nil {
 		return ctrl.Result{}, err
 	}
-	if awake {
+	if replicas > 0 {
 		stopping, err := r.agentStopping(ctx, agt)
 		if err != nil {
 			return ctrl.Result{}, err
 		}
-		retried, err := r.wakeRetried(ctx, agt)
-		if err != nil {
-			return ctrl.Result{}, err
-		}
-		if stopping || retried {
+		if stopping {
 			replicas, requeueAfter = 0, wakePoll
+		}
+	}
+	if replicas > 0 {
+		if err := r.markAwake(ctx, agt); err != nil {
+			return ctrl.Result{}, err
 		}
 	}
 	err = r.reconcileDeployment(ctx, agt, tier, replicas, hash, envCfg)
@@ -266,6 +281,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	err := mgr.GetFieldIndexer().IndexField(context.Background(), &agentzv1alpha1.WorkflowRun{}, runningRunAgentIndex, runningRunAgent)
+	if err != nil {
+		return fmt.Errorf("index running workflow runs: %w", err)
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&agentzv1alpha1.Agent{}).
 		Watches(&agentzv1alpha1.Sandbox{}, handler.EnqueueRequestsFromMapFunc(r.agentsForSandbox)).
@@ -1064,6 +1083,20 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 				)
 			}
 			status.ObservedGeneration = agt.Generation
+			const (
+				ready       = agentzv1alpha1.ConditionTypeReady
+				progressing = agentzv1alpha1.ConditionTypeProgressing
+				degraded    = agentzv1alpha1.ConditionTypeDegraded
+			)
+			setCondition := func(kind agentzv1alpha1.ConditionType, value metav1.ConditionStatus, reason, message string) {
+				status.SetCondition(metav1.Condition{
+					Type:               kind.String(),
+					Status:             value,
+					Reason:             reason,
+					Message:            message,
+					ObservedGeneration: agt.Generation,
+				})
+			}
 			writeStatus := func() error {
 				if reflect.DeepEqual(agt.Status, *status) {
 					return nil
@@ -1074,27 +1107,11 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 			}
 
 			if job.Name == "" {
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeReady.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonPackageJobCreating,
-					Message:            "Waiting for package job to be created",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-					Status:             metav1.ConditionTrue,
-					Reason:             agentzv1alpha1.ReasonPackageJobCreating,
-					Message:            "Waiting for package job to be created",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonPackageJobCreating,
-					Message:            "Package preparation has not started yet",
-					ObservedGeneration: agt.Generation,
-				})
+				const reason = agentzv1alpha1.ReasonPackageJobCreating
+				const message = "Waiting for package job to be created"
+				setCondition(ready, metav1.ConditionFalse, reason, message)
+				setCondition(progressing, metav1.ConditionTrue, reason, message)
+				setCondition(degraded, metav1.ConditionFalse, reason, "Package preparation has not started yet")
 				return writeStatus()
 			}
 
@@ -1107,134 +1124,51 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 				if message == "" {
 					message = "package preparation job failed"
 				}
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeReady.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonPackageJobFailed,
-					Message:            "Package preparation job failed",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonPackageJobFailed,
-					Message:            "Package preparation job failed",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-					Status:             metav1.ConditionTrue,
-					Reason:             agentzv1alpha1.ReasonPackageJobFailed,
-					Message:            message,
-					ObservedGeneration: agt.Generation,
-				})
+				setCondition(ready, metav1.ConditionFalse, agentzv1alpha1.ReasonPackageJobFailed, "Package preparation job failed")
+				setCondition(progressing, metav1.ConditionFalse, agentzv1alpha1.ReasonPackageJobFailed, "Package preparation job failed")
+				setCondition(degraded, metav1.ConditionTrue, agentzv1alpha1.ReasonPackageJobFailed, message)
 				return writeStatus()
 			}
 
 			complete := findJobCondition(job, batchv1.JobComplete)
 			if complete == nil || complete.Status != corev1.ConditionTrue {
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeReady.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonPackageJobRunning,
-					Message:            "Waiting for package job to complete",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-					Status:             metav1.ConditionTrue,
-					Reason:             agentzv1alpha1.ReasonPackageJobRunning,
-					Message:            "Waiting for package job to complete",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonPackageJobRunning,
-					Message:            "Package preparation is still running",
-					ObservedGeneration: agt.Generation,
-				})
+				const reason = agentzv1alpha1.ReasonPackageJobRunning
+				const message = "Waiting for package job to complete"
+				setCondition(ready, metav1.ConditionFalse, reason, message)
+				setCondition(progressing, metav1.ConditionTrue, reason, message)
+				setCondition(degraded, metav1.ConditionFalse, reason, "Package preparation is still running")
 				return writeStatus()
 			}
 
 			if !awake {
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeReady.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonAsleep,
-					Message:            "Agent is asleep after its idle timeout",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonAsleep,
-					Message:            "Agent is asleep after its idle timeout",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonAsleep,
-					Message:            "Agent is asleep",
-					ObservedGeneration: agt.Generation,
-				})
+				const reason = agentzv1alpha1.ReasonAsleep
+				const message = "Agent is asleep after its idle timeout"
+				setCondition(ready, metav1.ConditionFalse, reason, message)
+				setCondition(progressing, metav1.ConditionFalse, reason, message)
+				setCondition(degraded, metav1.ConditionFalse, reason, "Agent is asleep")
 				return writeStatus()
 			}
 
 			if dep.Name == "" {
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-					Status:             metav1.ConditionTrue,
-					Reason:             agentzv1alpha1.ReasonDeploymentCreating,
-					Message:            "Waiting for deployment to be created",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeReady.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonDeploymentNotReady,
-					Message:            "Deployment has not been created yet",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonDeploymentCreating,
-					Message:            "Agent is being created",
-					ObservedGeneration: agt.Generation,
-				})
+				setCondition(progressing, metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentCreating, "Waiting for deployment to be created")
+				setCondition(ready, metav1.ConditionFalse, agentzv1alpha1.ReasonDeploymentNotReady, "Deployment has not been created yet")
+				setCondition(degraded, metav1.ConditionFalse, agentzv1alpha1.ReasonDeploymentCreating, "Agent is being created")
 				return writeStatus()
 			}
 
 			if dep.Status.ReadyReplicas > 0 {
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeReady.String(),
-					Status:             metav1.ConditionTrue,
-					Reason:             agentzv1alpha1.ReasonDeploymentReady,
-					Message:            "Agent deployment is ready",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonDeploymentReady,
-					Message:            "Agent deployment is ready",
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonDeploymentReady,
-					Message:            "Agent deployment is healthy",
-					ObservedGeneration: agt.Generation,
-				})
+				const reason = agentzv1alpha1.ReasonDeploymentReady
+				const message = "Agent deployment is ready"
+				setCondition(ready, metav1.ConditionTrue, reason, message)
+				setCondition(progressing, metav1.ConditionFalse, reason, message)
+				setCondition(degraded, metav1.ConditionFalse, reason, "Agent deployment is healthy")
 				return writeStatus()
 			}
 
 			// Only a wake from sleep reads as Waking; rollouts keep their own reasons.
-			ready := apimeta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeReady.String())
-			if ready != nil && (ready.Reason == agentzv1alpha1.ReasonAsleep || ready.Reason == agentzv1alpha1.ReasonWaking) {
+			lastReady := apimeta.FindStatusCondition(agt.Status.Conditions, ready.String())
+			wasAsleep := lastReady != nil && (lastReady.Reason == agentzv1alpha1.ReasonAsleep || lastReady.Reason == agentzv1alpha1.ReasonWaking)
+			if wasAsleep {
 				pods := &corev1.PodList{}
 				err := r.List(ctx, pods, client.InNamespace(agt.Namespace), client.MatchingLabels(selectorLabels(agt)))
 				if err != nil {
@@ -1248,59 +1182,23 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 				failed := agt.Status.FailedWake() != ""
 				progress, cause := wakeProgress(pods.Items, sinjectorPods.Items, failed, time.Now())
 				waking = progress != agentzv1alpha1.ReasonWakeFailed
-				message, progressing, degraded := "Agent is waking up", metav1.ConditionTrue, metav1.ConditionFalse
+				message, progressState, degradedState := "Agent is waking up", metav1.ConditionTrue, metav1.ConditionFalse
 				if !waking {
-					message, progressing, degraded = "Agent could not wake up", metav1.ConditionFalse, metav1.ConditionTrue
+					message, progressState, degradedState = "Agent could not wake up", metav1.ConditionFalse, metav1.ConditionTrue
 					if !failed {
 						slog.WarnContext(ctx, "Agent wake failed",
 							slog.String("namespace", agt.Namespace), slog.String("agent", agt.Name), slog.String("cause", cause))
 					}
 				}
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeReady.String(),
-					Status:             metav1.ConditionFalse,
-					Reason:             agentzv1alpha1.ReasonWaking,
-					Message:            message,
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-					Status:             progressing,
-					Reason:             progress,
-					Message:            message,
-					ObservedGeneration: agt.Generation,
-				})
-				status.SetCondition(metav1.Condition{
-					Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-					Status:             degraded,
-					Reason:             progress,
-					Message:            message,
-					ObservedGeneration: agt.Generation,
-				})
+				setCondition(ready, metav1.ConditionFalse, agentzv1alpha1.ReasonWaking, message)
+				setCondition(progressing, progressState, progress, message)
+				setCondition(degraded, degradedState, progress, message)
 				return writeStatus()
 			}
 
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.ConditionTypeReady.String(),
-				Status:             metav1.ConditionFalse,
-				Reason:             agentzv1alpha1.ReasonDeploymentNotReady,
-				Message:            "Waiting for agent pods to become ready",
-				ObservedGeneration: agt.Generation,
-			})
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.ConditionTypeProgressing.String(),
-				Status:             metav1.ConditionTrue,
-				Reason:             agentzv1alpha1.ReasonDeploymentUpdating,
-				Message:            "Waiting for deployment rollout",
-				ObservedGeneration: agt.Generation,
-			})
-			status.SetCondition(metav1.Condition{
-				Type:               agentzv1alpha1.ConditionTypeDegraded.String(),
-				Status:             metav1.ConditionFalse,
-				Reason:             agentzv1alpha1.ReasonDeploymentUpdating,
-				Message:            "Agent deployment is progressing",
-				ObservedGeneration: agt.Generation,
-			})
+			setCondition(ready, metav1.ConditionFalse, agentzv1alpha1.ReasonDeploymentNotReady, "Waiting for agent pods to become ready")
+			setCondition(progressing, metav1.ConditionTrue, agentzv1alpha1.ReasonDeploymentUpdating, "Waiting for deployment rollout")
+			setCondition(degraded, metav1.ConditionFalse, agentzv1alpha1.ReasonDeploymentUpdating, "Agent deployment is progressing")
 			return writeStatus()
 		},
 	)

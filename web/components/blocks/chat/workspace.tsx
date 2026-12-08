@@ -6,7 +6,7 @@ import { Globe, Files, Maximize2, Minimize2, PanelRightClose, type LucideIcon } 
 import { useQuery } from "@tanstack/react-query"
 import {
   AgentStatusGlyph,
-  useAgentReadinessState,
+  agentReadiness,
   watchAgentsQueryOptions,
 } from "@/components/agent-readiness"
 import { useFileWorkspace } from "./file-workspace-store"
@@ -71,9 +71,8 @@ export function Workspace({
   const agent = agents.find((agent) => agent.name === agentName)
   // Tools talk to the Agent: none opens while it is away, and open ones stay
   // mounted behind the status so unsaved edits survive a sleep.
-  const readiness = useAgentReadinessState(agentName, workspaceId, { observe: true })
+  const readiness = agentReadiness(agent)
   const away = readiness.kind !== "idle" && readiness.kind !== "unknown"
-  // Only a ready Agent has a browser to report; polling a sleeping one is waste.
   const browserAvailable = !!sessionId && agent?.status === "IDLE" && agent.browser.enabled
   const [panel, setPanel] = useState<WorkspacePanel>({ tab: initialTool, mode: "closed" })
   const { tab } = panel

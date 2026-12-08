@@ -14,16 +14,17 @@ const exit = [0.3, 0, 1, 1] as const
  * is visible, every second at first and every five seconds after 90.
  */
 function useElapsed(since: number | undefined, active: boolean) {
-  const [now, setNow] = useState(() => Date.now())
-  const [start] = useState(() => Date.now())
+  const [now, setNow] = useState(Date.now)
+  const [start] = useState(Date.now)
   const origin = since ?? start
   const seconds = Math.max(0, Math.floor((now - origin) / 1000))
   const slow = seconds >= 90
   useEffect(() => {
+    if (!active) return
     let timer: ReturnType<typeof setInterval> | undefined
     const sync = () => {
       clearInterval(timer)
-      if (!active || document.hidden) return
+      if (document.hidden) return
       setNow(Date.now())
       timer = setInterval(() => setNow(Date.now()), slow ? 5000 : 1000)
     }
@@ -41,52 +42,33 @@ function formatElapsed(seconds: number) {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
 }
 
-type Presence = "asleep" | "waking" | "starting" | "unwell" | "idle"
-
-function presenceOf(readiness: AgentReadiness): Presence {
-  if (readiness.kind === "asleep") return "asleep"
-  if (readiness.kind === "waking" && readiness.stage !== "STARTING") return "waking"
-  if (readiness.kind === "failed") return "unwell"
-  if (readiness.kind === "idle" || readiness.kind === "unknown") return "idle"
-  return "starting"
+function presenceOf(readiness: AgentReadiness) {
+  switch (readiness.kind) {
+    case "starting":
+    case "asleep":
+    case "idle":
+      return readiness.kind
+    case "waking":
+      return readiness.stage === "STARTING" ? "starting" : "waking"
+    case "failed":
+      return "unwell"
+    case "unknown":
+      return "idle"
+  }
 }
 
 // A phase holds long enough to read, so a quick wake never flickers through it.
 function useDwell(value: string) {
-  const [shown, setShown] = useState(value)
-  const [shownAt, setShownAt] = useState(0)
+  const [shown, setShown] = useState({ value, at: 0 })
   useEffect(() => {
-    if (value === shown) return
+    if (value === shown.value) return
     const timer = setTimeout(
-      () => {
-        setShown(value)
-        setShownAt(Date.now())
-      },
-      Math.max(0, shownAt + 800 - Date.now())
+      () => setShown({ value, at: Date.now() }),
+      Math.max(0, shown.at + 800 - Date.now())
     )
     return () => clearTimeout(timer)
-  }, [shown, shownAt, value])
-  return shown
-}
-
-/** One line of text whose changes crossfade in place without moving layout. */
-function FadeLine({ text, className }: { text: string; className?: string }) {
-  const reduced = useReducedMotion()
-  return (
-    <span className={cn("grid", className)} aria-hidden="true">
-      <AnimatePresence initial={false}>
-        <motion.span
-          key={text}
-          className="col-start-1 row-start-1 truncate"
-          initial={{ opacity: 0 }}
-          animate={{ opacity: 1, transition: { duration: reduced ? 0 : 0.12, ease: enter } }}
-          exit={{ opacity: 0, transition: { duration: reduced ? 0 : 0.08, ease: exit } }}
-        >
-          {text}
-        </motion.span>
-      </AnimatePresence>
-    </span>
-  )
+  }, [shown, value])
+  return shown.value
 }
 
 function statusLine(name: string, readiness: AgentReadiness, slow: boolean, typingWakes: boolean) {
@@ -97,37 +79,31 @@ function statusLine(name: string, readiness: AgentReadiness, slow: boolean, typi
   if (readiness.kind === "failed") return `${name} couldn't wake up.`
   if (slow) return `${name} is taking a little longer than usual...`
   if (readiness.kind === "starting") return `${name} is getting ready...`
-  if (readiness.kind === "waking" && readiness.stage === "STARTING")
-    return `${name} is almost ready...`
+  if (readiness.stage === "STARTING") return `${name} is almost ready...`
   return `${name} is waking up...`
 }
 
-/**
- * AgentStatusRow is the one line above the composer that says why an Agent
- * can't answer yet. It pulses once when Enter is pressed too early. Without
- * onWake, typing is how a sleeping Agent wakes.
- */
 export function AgentStatusRow({
   name,
   readiness,
   retrying,
-  onRetry,
-  onWake,
+  wake,
+  showWakeButton,
   nudge = 0,
   className,
 }: {
   name: string
   readiness: AgentReadiness
   retrying: boolean
-  onRetry: () => void
-  onWake?: () => void
+  wake: () => void
+  showWakeButton: boolean
   nudge?: number
   className?: string
 }) {
   const reduced = useReducedMotion()
   const waiting = readiness.kind === "waking" || readiness.kind === "starting"
   const seconds = useElapsed(waiting ? readiness.since : undefined, waiting)
-  const target = statusLine(name, readiness, seconds >= 90, !onWake)
+  const target = statusLine(name, readiness, seconds >= 90, !showWakeButton)
   const text = useDwell(target)
   const ref = useRef<HTMLDivElement>(null)
   const nudged = useRef(nudge)
@@ -151,15 +127,30 @@ export function AgentStatusRow({
       <p role="status" aria-live="polite" className="sr-only">
         {target}
       </p>
-      <FadeLine text={text} className="min-w-0 text-sm text-muted-foreground" />
+      <span className="grid min-w-0 text-sm text-muted-foreground" aria-hidden="true">
+        <AnimatePresence initial={false}>
+          <motion.span
+            key={text}
+            className="col-start-1 row-start-1 truncate"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1, transition: { duration: reduced ? 0 : 0.12, ease: enter } }}
+            exit={{ opacity: 0, transition: { duration: reduced ? 0 : 0.08, ease: exit } }}
+          >
+            {text}
+          </motion.span>
+        </AnimatePresence>
+      </span>
       {seconds >= 8 ? (
         <span className="shrink-0 text-xs text-muted-foreground/70 tabular-nums" aria-hidden="true">
           {formatElapsed(seconds)}
         </span>
       ) : null}
-      {readiness.kind === "failed" ? <WakeButton pending={retrying} onClick={onRetry} /> : null}
-      {readiness.kind === "asleep" && onWake ? (
-        <WakeButton pending={retrying} onClick={onWake} agentName={name} />
+      {readiness.kind === "failed" || (readiness.kind === "asleep" && showWakeButton) ? (
+        <WakeButton
+          pending={retrying}
+          onClick={wake}
+          agentName={readiness.kind === "asleep" ? name : undefined}
+        />
       ) : null}
     </motion.div>
   )

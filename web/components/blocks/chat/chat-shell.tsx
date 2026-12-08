@@ -109,8 +109,9 @@ export function ChatShell({
   const target = pathname.startsWith(sessionPrefix)
     ? pathname.slice(sessionPrefix.length).split("/")
     : []
+  const sessionRoute = target[1] === "sessions"
   const agentName =
-    target[1] === "sessions" && target[0]
+    sessionRoute && target[0]
       ? decodeURIComponent(target[0])
       : (search.get("agent") ?? initialAgentName)
   const { data: agents = [] } = useQuery(watchAgentsQueryOptions(workspaceId))
@@ -123,16 +124,13 @@ export function ChatShell({
   const [placeholderId] = useState(nanoid)
   const activeDraftId = draftId ?? draftKey ?? placeholderId
   const draftPath = initialDraftPath ?? `${workspacePath}/sessions/new`
-  const routeSessionId =
-    pathname === draftPath
-      ? undefined
-      : target[1] === "sessions" && target[2]
-        ? decodeURIComponent(target[2])
-        : sessionId
+  let routeSessionId: string | undefined
+  if (pathname !== draftPath)
+    routeSessionId = sessionRoute && target[2] ? decodeURIComponent(target[2]) : sessionId
   // Soft navigations preserve client trees in this app, so the chat subtree
   // must remount when the logical session target changes. Promoting a new chat
   // keeps its key because the live stream belongs to the session just created.
-  const routeChatKey = `${agentName}:${routeSessionId ?? `new:${activeDraftId ?? "default"}`}`
+  const routeChatKey = `${agentName}:${routeSessionId ?? `new:${activeDraftId}`}`
   const promotedSessionPath = promotedSession
     ? `${workspacePath}/agents/${encodeURIComponent(agentName)}/sessions/${encodeURIComponent(promotedSession.sessionId)}`
     : undefined
@@ -163,10 +161,10 @@ export function ChatShell({
     select: (state) => state && state.title,
   })
 
+  const gone =
+    (sessionTitle.data === null && !sessionTitle.isFetching) ||
+    (savedTitle.data === null && !savedTitle.isFetching)
   useEffect(() => {
-    const gone =
-      (sessionTitle.data === null && !sessionTitle.isFetching) ||
-      (savedTitle.data === null && !savedTitle.isFetching)
     if (!activeSessionId || !gone) return
     toast("This chat is no longer available", {
       id: `chat-unavailable:${workspaceId}:${agentName}:${activeSessionId}`,
@@ -175,17 +173,7 @@ export function ChatShell({
       `${workspacePath}/sessions/new?${new URLSearchParams({ agent: agentName, draft: nanoid() })}` as Route,
       { showProgress: false }
     )
-  }, [
-    activeSessionId,
-    agentName,
-    router,
-    savedTitle.data,
-    savedTitle.isFetching,
-    sessionTitle.data,
-    sessionTitle.isFetching,
-    workspaceId,
-    workspacePath,
-  ])
+  }, [activeSessionId, agentName, router, gone, workspaceId, workspacePath])
 
   const chatTitle = activeSessionId
     ? (sessionTitle.data ?? savedTitle.data ?? (activeSessionId === sessionId ? title : "Chat"))

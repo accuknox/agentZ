@@ -30,15 +30,17 @@ type Pose = readonly [
   sy?: number,
 ]
 
-function updateVisibility() {
-  for (const [target, visible] of targets) {
-    const running = visible && !document.hidden
-    target.setAttribute("data-running", String(running))
-    for (const animation of target.getAnimations({ subtree: true })) {
-      if (running) animation.play()
-      else animation.pause()
-    }
+function updateVisibility(target: Element, visible: boolean) {
+  const running = visible && !document.hidden
+  target.setAttribute("data-running", String(running))
+  for (const animation of target.getAnimations({ subtree: true })) {
+    if (running) animation.play()
+    else animation.pause()
   }
+}
+
+function updateDocumentVisibility() {
+  for (const [target, visible] of targets) updateVisibility(target, visible)
 }
 
 // AgentPresence reserves the mascot's space until its shared appearance arrives.
@@ -91,41 +93,32 @@ export function AgentAvatar({
   )
 }
 
-// gesture plays the one-shot greeting used on hover and when an Agent wakes.
-function gesture(target: HTMLElement) {
-  const gestures: [string, Keyframe[]][] = [
-    [
-      "gesture",
-      [
-        { transform: "none", offset: 0 },
-        { transform: "translateY(1.3px) rotate(5deg) scale(1.025,.96)", offset: 0.2 },
-        { transform: "translateY(-1.4px) rotate(-3deg) scale(.98,1.025)", offset: 0.52 },
-        { transform: "translateY(.3px) rotate(.5deg)", offset: 0.8 },
-        { transform: "none", offset: 1 },
-      ],
-    ],
-    [
-      "eyelid",
-      [
-        { opacity: 1, offset: 0 },
-        { opacity: 0, offset: 0.18 },
-        { opacity: 0, offset: 0.65 },
-        { opacity: 1, offset: 0.82 },
-        { opacity: 1, offset: 1 },
-      ],
-    ],
-    [
-      "happy",
-      [
-        { opacity: 0, offset: 0 },
-        { opacity: 1, offset: 0.18 },
-        { opacity: 1, offset: 0.65 },
-        { opacity: 0, offset: 0.82 },
-        { opacity: 0, offset: 1 },
-      ],
-    ],
-  ]
-  for (const [part, frames] of gestures) {
+const greetingFrames = {
+  gesture: [
+    { transform: "none", offset: 0 },
+    { transform: "translateY(1.3px) rotate(5deg) scale(1.025,.96)", offset: 0.2 },
+    { transform: "translateY(-1.4px) rotate(-3deg) scale(.98,1.025)", offset: 0.52 },
+    { transform: "translateY(.3px) rotate(.5deg)", offset: 0.8 },
+    { transform: "none", offset: 1 },
+  ],
+  eyelid: [
+    { opacity: 1, offset: 0 },
+    { opacity: 0, offset: 0.18 },
+    { opacity: 0, offset: 0.65 },
+    { opacity: 1, offset: 0.82 },
+    { opacity: 1, offset: 1 },
+  ],
+  happy: [
+    { opacity: 0, offset: 0 },
+    { opacity: 1, offset: 0.18 },
+    { opacity: 1, offset: 0.65 },
+    { opacity: 0, offset: 0.82 },
+    { opacity: 0, offset: 1 },
+  ],
+} satisfies Record<string, Keyframe[]>
+
+function greet(target: HTMLElement) {
+  for (const [part, frames] of Object.entries(greetingFrames)) {
     const element = target.querySelector(`[data-part=${part}]`)
     if (!element) continue
     for (const animation of element.getAnimations()) {
@@ -164,11 +157,12 @@ function Mascot({
     if (!observer) {
       observer = new IntersectionObserver((entries) => {
         for (const entry of entries) {
-          if (targets.has(entry.target)) targets.set(entry.target, entry.isIntersecting)
+          if (!targets.has(entry.target)) continue
+          targets.set(entry.target, entry.isIntersecting)
+          updateVisibility(entry.target, entry.isIntersecting)
         }
-        updateVisibility()
       })
-      document.addEventListener("visibilitychange", updateVisibility)
+      document.addEventListener("visibilitychange", updateDocumentVisibility)
     }
     targets.set(target, false)
     observer.observe(target)
@@ -179,7 +173,7 @@ function Mascot({
       if (targets.size !== 0) return
       observer?.disconnect()
       observer = undefined
-      document.removeEventListener("visibilitychange", updateVisibility)
+      document.removeEventListener("visibilitychange", updateDocumentVisibility)
     }
   }, [animated])
 
@@ -196,7 +190,7 @@ function Mascot({
     const woke = resting.has(previousState.current) && state === "idle"
     previousState.current = state
 
-    const start = (greet = false) => {
+    const start = (justWoke = false) => {
       const eyelid = target.querySelector("[data-part=eyelid]")
       const parts = [body, face, eyelid]
       const previous = target.getAnimations({ subtree: true })
@@ -417,8 +411,8 @@ function Mascot({
         })
         animation.pause()
       }
-      updateVisibility()
-      if (greet && targets.get(target) && !document.hidden) gesture(target)
+      updateVisibility(target, targets.get(target) ?? false)
+      if (justWoke && targets.get(target) && !document.hidden) greet(target)
     }
     start(woke)
     const restart = () => start()
@@ -433,14 +427,13 @@ function Mascot({
       className={styles.bot}
       data-mascot={mascot}
       data-state={state}
-      data-color={color}
       data-running="false"
       aria-hidden="true"
       onPointerEnter={() => {
         const target = ref.current
         if (!target || !motionAllowed.current || resting.has(state)) return
         if (document.hidden || !targets.get(target)) return
-        gesture(target)
+        greet(target)
       }}
     >
       <svg viewBox="0 0 124 128" focusable="false">

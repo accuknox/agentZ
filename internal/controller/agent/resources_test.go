@@ -4,6 +4,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"testing"
 
@@ -45,8 +46,11 @@ var tenantPods = resources.TenantPods{
 
 func tierSpec(count int32, cpu, request, limit, priorityClass string) agentzv1alpha1.TierSpec {
 	return agentzv1alpha1.TierSpec{Agents: agentzv1alpha1.AgentTier{
-		Count:             count,
-		Request:           agentzv1alpha1.ComputeResources{CPU: resource.MustParse(cpu), Memory: resource.MustParse(request)},
+		Count: count,
+		Request: agentzv1alpha1.ComputeResources{
+			CPU:    resource.MustParse(cpu),
+			Memory: resource.MustParse(request),
+		},
 		Limit:             agentzv1alpha1.MemoryLimit{Memory: resource.MustParse(limit)},
 		PriorityClassName: priorityClass,
 	}}
@@ -88,7 +92,10 @@ func newSizingReconciler(t *testing.T, tenant agentzv1alpha1.TenantSpec) (*Recon
 				agentzv1alpha1.TenantOrganizationIDLabel: tenantName,
 			},
 		}},
-		&agentzv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: tenantName}, Spec: tenant},
+		&agentzv1alpha1.Tenant{
+			ObjectMeta: metav1.ObjectMeta{Name: tenantName},
+			Spec:       tenant,
+		},
 	).Build()
 	return &Reconciler{
 		Client: c,
@@ -112,8 +119,11 @@ func sizingAgent(spec agentzv1alpha1.AgentSpec) *agentzv1alpha1.Agent {
 
 func podResources(cpu, request, limit string) *corev1.ResourceRequirements {
 	return &corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{corev1.ResourceCPU: resource.MustParse(cpu), corev1.ResourceMemory: resource.MustParse(request)},
-		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(limit)},
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse(cpu),
+			corev1.ResourceMemory: resource.MustParse(request),
+		},
+		Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(limit)},
 	}
 }
 
@@ -123,7 +133,8 @@ func reconcileAgentPod(t *testing.T, r *Reconciler, c client.Client, agt *agentz
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := r.reconcileDeployment(t.Context(), agt, tier, 1, "hash", sandboxConfig{Packages: []string{"git"}}); err != nil {
+	envCfg := sandboxConfig{Packages: []string{"git"}}
+	if err := r.reconcileDeployment(t.Context(), agt, tier, 1, "hash", envCfg); err != nil {
 		t.Fatal(err)
 	}
 	deployment := &appsv1.Deployment{}
@@ -167,6 +178,73 @@ func TestAgentPodResourcesFollowTier(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestAgentPodsKubernetesAccepts builds Agent pods whose sizing passes
+// validation and checks them against Kubernetes's pod-level resource rules:
+// the pod's requests cover what its other containers request, and no
+// container's limit exceeds the pod's.
+func TestAgentPodsKubernetesAccepts(t *testing.T) {
+	t.Parallel()
+	smallest := func(browser bool) corev1.ResourceRequirements {
+		requests := corev1.ResourceList{
+			corev1.ResourceCPU:    resource.MustParse("1m"),
+			corev1.ResourceMemory: resource.MustParse("16Mi"),
+		}
+		if browser {
+			requests[corev1.ResourceMemory] = resource.MustParse("144Mi")
+		}
+		limits := corev1.ResourceList{corev1.ResourceMemory: requests[corev1.ResourceMemory]}
+		return corev1.ResourceRequirements{Requests: requests, Limits: limits}
+	}
+	for _, browser := range []bool{false, true} {
+		overrides := map[string]corev1.ResourceRequirements{
+			"tier":              {},
+			"smallest override": smallest(browser),
+		}
+		for name, override := range overrides {
+			t.Run(fmt.Sprintf("%s, browser %t", name, browser), func(t *testing.T) {
+				t.Parallel()
+				errs := resources.ValidateRequirements(override, nil)
+				if len(override.Requests) > 0 && len(errs) > 0 {
+					t.Fatal(errs)
+				}
+				if errs := tenantPods.ValidateAgentPodRequests(override.Requests, browser, nil); len(errs) > 0 {
+					t.Fatal(errs)
+				}
+				r, c := newSizingReconciler(t, agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree})
+				pod := reconcileAgentPod(t, r, c, sizingAgent(agentzv1alpha1.AgentSpec{
+					Resources: override,
+					Browser:   agentzv1alpha1.BrowserConfig{Enabled: browser},
+				}))
+				for _, resourceName := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+					var running, initMax resource.Quantity
+					for _, container := range pod.Containers {
+						running.Add(container.Resources.Requests[resourceName])
+					}
+					for _, container := range pod.InitContainers {
+						if request := container.Resources.Requests[resourceName]; request.Cmp(initMax) > 0 {
+							initMax = request
+						}
+					}
+					request, ok := pod.Resources.Requests[resourceName]
+					if ok && (request.Cmp(running) < 0 || request.Cmp(initMax) < 0) {
+						t.Errorf("pod %s request %s, want at least %s and %s",
+							resourceName, request.String(), running.String(), initMax.String())
+					}
+					podLimit, ok := pod.Resources.Limits[resourceName]
+					if !ok {
+						continue
+					}
+					for _, container := range slices.Concat(pod.InitContainers, pod.Containers) {
+						if limit, ok := container.Resources.Limits[resourceName]; ok && limit.Cmp(podLimit) > 0 {
+							t.Errorf("%s %s limit %s above the pod's %s", container.Name, resourceName, limit.String(), podLimit.String())
+						}
+					}
+				}
+			})
+		}
 	}
 }
 
@@ -219,7 +297,8 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 			if !errors.Is(err, errPodCreateFailed) {
 				t.Fatalf("reconcile error = %v, want %v", err, errPodCreateFailed)
 			}
-			if err := r.setDegradedStatus(t.Context(), client.ObjectKeyFromObject(agt), agt.Generation, err); err != nil {
+			err = r.setDegradedStatus(t.Context(), client.ObjectKeyFromObject(agt), agt.Generation, err)
+			if err != nil {
 				t.Fatal(err)
 			}
 

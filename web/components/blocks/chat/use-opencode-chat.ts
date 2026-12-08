@@ -723,9 +723,9 @@ function sessionStatusQueryOptions(agentName: string, workspaceId: string, direc
 export function useOpencodeChat(
   agentName: string,
   workspaceId: string,
-  sessionID?: string,
-  userID?: string,
-  { live = true, previewAllowed = false }: { live?: boolean; previewAllowed?: boolean } = {}
+  sessionID: string | undefined,
+  userID: string | undefined,
+  { live, previewAllowed }: { live: boolean; previewAllowed: boolean }
 ) {
   const queryClient = useQueryClient()
   const [liveStore, setLiveStore] = useState<{
@@ -740,17 +740,19 @@ export function useOpencodeChat(
     ...sessionOptions,
     enabled: Boolean(sessionID) && live,
   })
+  const directory = session.data?.directory ?? ""
+  const liveSession = live && Boolean(sessionID && directory)
   const previewKey = JSON.stringify([userID, workspaceId, agentName, sessionID])
   const historyOptions = sessionMessagesQueryOptions(
     agentName,
     workspaceId,
     sessionID ?? "",
-    session.data?.directory ?? ""
+    directory
   )
   const [openingHistory] = useState(() => queryClient.getQueryState(historyOptions.queryKey))
   const history = useInfiniteQuery({
     ...historyOptions,
-    enabled: Boolean(sessionID && session.data?.directory) && live,
+    enabled: liveSession,
   })
   const preview = useQuery(
     queryOptions({
@@ -762,23 +764,19 @@ export function useOpencodeChat(
     })
   )
   const { fetchNextPage: fetchNextHistoryPage } = history
-  const hitlOptions = sessionTreeQueryOptions(agentName, workspaceId, session.data?.directory ?? "")
+  const hitlOptions = sessionTreeQueryOptions(agentName, workspaceId, directory)
   const hitl = useQuery({
     ...hitlOptions,
-    enabled: Boolean(sessionID && session.data?.directory) && live,
+    enabled: liveSession,
   })
   const refetchSession = session.refetch
   const refetchHistory = history.refetch
   const refetchHitl = hitl.refetch
-  const sessionStatusOptions = sessionStatusQueryOptions(
-    agentName,
-    workspaceId,
-    session.data?.directory ?? ""
-  )
+  const sessionStatusOptions = sessionStatusQueryOptions(agentName, workspaceId, directory)
   const sessionStatusKey = sessionStatusOptions.queryKey
   const status = useQuery({
     ...sessionStatusOptions,
-    enabled: Boolean(sessionID && session.data?.directory) && live,
+    enabled: liveSession,
   })
   const refetchStatus = status.refetch
   const sessionUnavailable = session.data === null

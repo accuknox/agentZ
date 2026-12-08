@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -327,7 +328,10 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 
 	ptyConnect := route.ID == "pty.connect" || route.ID == "v2.pty.connect"
 	if r.Method != http.MethodGet || ptyConnect {
-		s.wakeAgent(r.Context(), access.namespace, agentName)
+		if err := s.wakeAgent(r.Context(), access.namespace, agentName); err != nil {
+			apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
+			return
+		}
 	}
 	resolved, err := s.resolver.resolveAgent(r.Context(), access.namespace, agentName)
 	if err != nil {
@@ -354,7 +358,8 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 	}
 	if ptyConnect {
 		ctx := r.Context()
-		w = ptyInput{ResponseWriter: w, wake: func() { s.wakeAgent(ctx, access.namespace, agentName) }}
+		wake := func() error { return s.wakeAgent(ctx, access.namespace, agentName) }
+		w = ptyInput{ResponseWriter: w, wake: wake}
 	}
 
 	target, err := openCodeTargetURL(resolved.Target)
@@ -429,6 +434,16 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 
 			if apiErr, ok := errors.AsType[*apiutil.APIError](proxyErr); ok {
 				apiutil.WriteError(rw, req, apiErr)
+				return
+			}
+
+			if dialErr, ok := errors.AsType[*net.OpError](proxyErr); ok && dialErr.Op == "dial" {
+				apiutil.WriteError(rw, req, apiutil.NewError(
+					http.StatusBadGateway,
+					apiutil.AgentUnreachableCode,
+					"Agent is not reachable",
+					proxyErr,
+				))
 				return
 			}
 

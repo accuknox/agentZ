@@ -1317,6 +1317,7 @@ var managerCmd = &cli.Command{
 				agentwebhook.WebhookConfig{
 					AgentDefaultImage: agentImage,
 					Tiers:             resourcesConfig.Tiers,
+					TenantPods:        resourcesConfig.TenantPods,
 				},
 			)
 			if err != nil {
@@ -1397,6 +1398,7 @@ var managerCmd = &cli.Command{
 				mgr,
 				tenantwebhook.WebhookConfig{
 					DashboardQuota: defDashboardQuota,
+					TenantPods:     resourcesConfig.TenantPods,
 				},
 			)
 			if err != nil {

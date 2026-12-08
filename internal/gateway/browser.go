@@ -79,7 +79,10 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 		return
 	}
 	if wake {
-		s.wakeAgent(ctx, access.namespace, agent)
+		if err := s.wakeAgent(ctx, access.namespace, agent); err != nil {
+			apiutil.WriteError(w, r, mapGatewayStoreError("get browser agent", err))
+			return
+		}
 	}
 	resolved, err := s.resolver.resolveAgent(ctx, access.namespace, agent)
 	if err != nil {
@@ -91,7 +94,10 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 		return
 	}
 	secret := &corev1.Secret{}
-	key := types.NamespacedName{Namespace: resolved.Agent.Namespace, Name: agent + agentzv1alpha1.BrowserSecretSuffix}
+	key := types.NamespacedName{
+		Namespace: resolved.Agent.Namespace,
+		Name:      agent + agentzv1alpha1.BrowserSecretSuffix,
+	}
 	err = s.k8sClient.Get(ctx, key, secret)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, "browser_unavailable", "Browser is starting", err))

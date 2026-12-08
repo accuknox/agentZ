@@ -834,9 +834,12 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 		organizationID: row.OrganizationID,
 	})
 	access, directory, project, err := s.reachChatAgent(ctx, row.AgentName, row.SessionID)
-	if agentNotReady(err) && row.State == string(gatewayapi.ChatInputStateQueued) {
-		// A waiting prompt is user activity; this retries a wake its admission lost.
-		s.wakeAgent(ctx, access.namespace, row.AgentName)
+	if (err == nil || agentNotReady(err)) && row.State == string(gatewayapi.ChatInputStateQueued) {
+		// A waiting prompt is user activity; this retries a wake its admission
+		// lost, and keeps the prompt from an Agent that is stopping.
+		if wakeErr := s.wakeAgent(ctx, access.namespace, row.AgentName); wakeErr != nil {
+			err = wakeErr
+		}
 	}
 	if err != nil {
 		if row.Origin != gatewaydb.ChatInputOriginUser {

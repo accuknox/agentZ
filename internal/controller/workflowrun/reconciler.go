@@ -19,6 +19,7 @@ package workflowrun
 import (
 	"context"
 	_ "embed"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -536,14 +537,22 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	if err != nil {
 		return fmt.Errorf("create session: %w", err)
 	}
-	// Service routing briefly lags a just-woken Agent turning Ready, and the
-	// gateway reports that as 502. No prompt was sent, so retrying is safe.
-	notReady := createResp.JSON409 != nil && createResp.JSON409.Code == apiutil.AgentNotReadyCode
-	if notReady || createResp.StatusCode() == http.StatusBadGateway {
-		return errAgentNotReady
-	}
 	if createResp.JSON200 == nil {
-		return fmt.Errorf("create session returned status %d", createResp.StatusCode())
+		// Service routing briefly lags a just-woken Agent turning Ready. Only a
+		// call that never reached the Agent is retried: once OpenCode has made
+		// the session, as before a failure to record it, a retry makes another.
+		var failure gatewayapi.Error
+		_ = json.Unmarshal(createResp.Body, &failure)
+		status := createResp.StatusCode()
+		notReady := status == http.StatusConflict && failure.Code == apiutil.AgentNotReadyCode
+		unreachable := status == http.StatusBadGateway && failure.Code == apiutil.AgentUnreachableCode
+		if notReady || unreachable {
+			return errAgentNotReady
+		}
+		if failure.Message == "" {
+			return fmt.Errorf("create session returned status %d", status)
+		}
+		return fmt.Errorf("create session returned status %d: %s", status, failure.Message)
 	}
 
 	sessionID := createResp.JSON200.Id

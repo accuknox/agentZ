@@ -37,14 +37,16 @@ const (
 type fakeGateway struct {
 	*httptest.Server
 	ready atomic.Bool
-	mu    sync.Mutex
-	calls []string
+	// createFailure, when set, is the code of a 502 for session creates.
+	createFailure atomic.Pointer[string]
+	mu            sync.Mutex
+	calls         []string
 }
 
 func newFakeGateway(t *testing.T) *fakeGateway {
 	t.Helper()
 	gateway := &fakeGateway{}
-	gateway.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	gateway.Server = httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		call := r.Method + " " + r.URL.Path
 		gateway.mu.Lock()
 		gateway.calls = append(gateway.calls, call)
@@ -57,6 +59,11 @@ func newFakeGateway(t *testing.T) *fakeGateway {
 		}
 		switch call {
 		case "POST /api/opencode/agent/session":
+			if code := gateway.createFailure.Load(); code != nil {
+				w.WriteHeader(http.StatusBadGateway)
+				json.NewEncoder(w).Encode(gatewayapi.Error{Code: *code, Message: "session create failed"})
+				return
+			}
 			json.NewEncoder(w).Encode(map[string]string{"id": sessionID})
 		case "POST /api/opencode/agent/session/" + sessionID + "/prompt_async":
 			w.WriteHeader(http.StatusNoContent)
@@ -70,8 +77,19 @@ func newFakeGateway(t *testing.T) *fakeGateway {
 			w.WriteHeader(http.StatusNotFound)
 		}
 	}))
-	t.Cleanup(gateway.Close)
 	return gateway
+}
+
+func (g *fakeGateway) count(call string) int {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	n := 0
+	for _, c := range g.calls {
+		if c == call {
+			n++
+		}
+	}
+	return n
 }
 
 func (g *fakeGateway) called(call string) bool {
@@ -136,7 +154,8 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 		t.Fatal(err)
 	}
 	gateway := newFakeGateway(t)
-	gatewayClient, err := gatewayapi.NewClientWithResponses(gateway.URL)
+	httpClient := gateway.Client()
+	gatewayClient, err := gatewayapi.NewClientWithResponses(gateway.URL, gatewayapi.WithHTTPClient(httpClient))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -289,5 +308,35 @@ func TestDeletingARunOfASleepingAgentAbortsOnceReady(t *testing.T) {
 		if !h.gateway.called(call) {
 			t.Fatalf("finalizer did not call %s", call)
 		}
+	}
+}
+
+// TestSessionCreateRetriesOnlyUndeliveredCalls retries a session create the
+// gateway could not deliver to the Agent, and fails the run rather than make a
+// second session when the Agent may already have made one.
+func TestSessionCreateRetriesOnlyUndeliveredCalls(t *testing.T) {
+	cases := map[string]bool{
+		apiutil.AgentUnreachableCode: true,
+		"session_persistence_failed": false,
+		"proxy_error":                false,
+	}
+	for code, retried := range cases {
+		t.Run(code, func(t *testing.T) {
+			h := newHarness(t, pendingRun(time.Now()))
+			h.gateway.ready.Store(true)
+			h.gateway.createFailure.Store(&code)
+			h.reconcile()
+			h.gateway.createFailure.Store(nil)
+			h.reconcile()
+
+			run := h.current()
+			creates := h.gateway.count("POST /api/opencode/agent/session")
+			switch {
+			case retried && (run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || creates != 2):
+				t.Fatalf("phase %q after %d creates, want Running after a retry", run.Status.Phase, creates)
+			case !retried && (run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || creates != 1):
+				t.Fatalf("phase %q after %d creates, want Failed without another create", run.Status.Phase, creates)
+			}
+		})
 	}
 }

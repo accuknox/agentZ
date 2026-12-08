@@ -86,16 +86,10 @@ export function RequestError({
 }
 
 function RequestErrorArt({ code }: { code?: string }) {
-  const denied = code === "forbidden" || code === "unauthorized"
-  const Icon =
-    code === "invalid_time_range"
-      ? Calendar
-      : denied
-        ? ShieldQuestion
-        : code === "invalid_request"
-          ? CircleAlert
-          : CloudOff
-
+  let Icon = CloudOff
+  if (code === "invalid_time_range") Icon = Calendar
+  if (code === "forbidden" || code === "unauthorized") Icon = ShieldQuestion
+  if (code === "invalid_request") Icon = CircleAlert
   return (
     <StateIllustration badge="!">
       <div className="relative grid size-20 rotate-6 place-items-center rounded-2xl bg-background shadow-sm ring-1 ring-border">

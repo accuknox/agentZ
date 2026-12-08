@@ -504,7 +504,10 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 	// An admin override replaces the tier verbatim. The webhook guarantees it
 	// has a memory request and limit.
 	if !apiequality.Semantic.DeepEqual(agt.Spec.Resources, corev1.ResourceRequirements{}) {
-		podResources = &corev1.ResourceRequirements{Requests: corev1.ResourceList{}, Limits: corev1.ResourceList{}}
+		podResources = &corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{},
+			Limits:   corev1.ResourceList{},
+		}
 		for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
 			if quantity, ok := containerResources.Requests[name]; ok {
 				podResources.Requests[name] = quantity
@@ -648,11 +651,13 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alp
 		r.addBrowser(agt, pod)
 	}
 	// Kubernetes rejects container limits above the pod limit.
-	for i := range pod.Containers {
-		limits := pod.Containers[i].Resources.Limits
-		for name, podLimit := range podResources.Limits {
-			if limit, ok := limits[name]; ok && limit.Cmp(podLimit) > 0 {
-				limits[name] = podLimit
+	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
+		for i := range containers {
+			limits := containers[i].Resources.Limits
+			for name, podLimit := range podResources.Limits {
+				if limit, ok := limits[name]; ok && limit.Cmp(podLimit) > 0 {
+					limits[name] = podLimit
+				}
 			}
 		}
 	}
@@ -676,7 +681,10 @@ func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) [
 		)
 	}
 	noProxy := r.agentNoProxyHosts(agt)
-	forced = append(forced, corev1.EnvVar{Name: "OPENCODE_CONFIG", Value: opencodeConfigDir + "/" + opencodeConfigKey})
+	forced = append(forced, corev1.EnvVar{
+		Name:  "OPENCODE_CONFIG",
+		Value: opencodeConfigDir + "/" + opencodeConfigKey,
+	})
 	noProxyValue := strings.Join(noProxy, ",")
 	forced = append(
 		forced,

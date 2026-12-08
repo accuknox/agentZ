@@ -4,9 +4,11 @@ import (
 	"testing"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 
+	"github.com/accuknox/agentz/internal/resources"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -80,26 +82,49 @@ func TestValidatorRejectsNonPositiveDashboardQuota(t *testing.T) {
 func TestValidatorTier(t *testing.T) {
 	t.Parallel()
 	valid := &agentzv1alpha1.TierSpec{Agents: agentzv1alpha1.AgentTier{
-		Count:   50,
-		Request: agentzv1alpha1.ComputeResources{CPU: resource.MustParse("100m"), Memory: resource.MustParse("1Gi")},
-		Limit:   agentzv1alpha1.MemoryLimit{Memory: resource.MustParse("4Gi")},
+		Count: 50,
+		Request: agentzv1alpha1.ComputeResources{
+			CPU:    resource.MustParse("100m"),
+			Memory: resource.MustParse("1Gi"),
+		},
+		Limit: agentzv1alpha1.MemoryLimit{Memory: resource.MustParse("4Gi")},
 	}}
 	invalid := valid.DeepCopy()
 	invalid.Agents.Count = 0
 	shortIdle := valid.DeepCopy()
 	shortIdle.Agents.IdleTimeout = metav1.Duration{Duration: 20 * time.Second}
+	noBrowser := valid.DeepCopy()
+	noBrowser.Agents.Request.Memory = resource.MustParse("64Mi")
+	pods := resources.TenantPods{
+		Filesystem: corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("16Mi")}},
+		Browser:    corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")}},
+		Init:       corev1.ResourceRequirements{Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("16Mi")}},
+	}
 	cases := map[string]tierCase{
 		"catalog tier":            {tier: agentzv1alpha1.TierPro},
 		"custom":                  {tier: agentzv1alpha1.TierCustom, tierSpec: valid},
 		"tierSpec without custom": {tier: agentzv1alpha1.TierMax, tierSpec: valid, field: "spec.tierSpec"},
 		"custom without tierSpec": {tier: agentzv1alpha1.TierCustom, field: "spec.tierSpec"},
-		"invalid custom":          {tier: agentzv1alpha1.TierCustom, tierSpec: invalid, field: "spec.tierSpec.agents.count"},
-		"idle timeout too short":  {tier: agentzv1alpha1.TierCustom, tierSpec: shortIdle, field: "spec.tierSpec.agents.idleTimeout"},
+		"invalid custom": {
+			tier:     agentzv1alpha1.TierCustom,
+			tierSpec: invalid,
+			field:    "spec.tierSpec.agents.count",
+		},
+		"idle timeout too short": {
+			tier:     agentzv1alpha1.TierCustom,
+			tierSpec: shortIdle,
+			field:    "spec.tierSpec.agents.idleTimeout",
+		},
+		"no room for the browser": {
+			tier:     agentzv1alpha1.TierCustom,
+			tierSpec: noBrowser,
+			field:    "spec.tierSpec.agents.request[memory]",
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			issues := validateTier(agentzv1alpha1.TenantSpec{Tier: tc.tier, TierSpec: tc.tierSpec})
+			issues := validateTier(agentzv1alpha1.TenantSpec{Tier: tc.tier, TierSpec: tc.tierSpec}, pods)
 			if tc.field == "" {
 				if len(issues) != 0 {
 					t.Fatalf("validateTier() = %v, want none", issues)

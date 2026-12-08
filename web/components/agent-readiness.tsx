@@ -5,7 +5,6 @@ import { AlarmClock, Bot, CircleAlert, Moon, RefreshCw } from "lucide-react"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { AgentAvatar } from "@/components/interior/agent-presence"
-import { defaultAgentAppearance } from "@/data/mascots"
 import {
   listAgentsOptions,
   wakeAgentMutation,
@@ -27,9 +26,11 @@ import {
 } from "@tanstack/react-query"
 import { useCallback, useEffect, useRef, useState } from "react"
 
+const noAgents: Agent[] = []
+
 export function watchAgentsQueryOptions(
   workspaceId: string,
-  initialAgents: Agent[] = [],
+  initialAgents: Agent[] = noAgents,
   agentNames?: Agent["name"][]
 ) {
   return queryOptions({
@@ -42,16 +43,12 @@ export function watchAgentsQueryOptions(
       initialValue: initialAgents,
       refetchMode: "reset",
       reducer: (agents, event) => {
-        const updates = new Map(event.agents.map((agent) => [agent.name, agent]))
-        const names = new Set(agents.map((agent) => agent.name))
-        const next = agents.flatMap((agent) => {
-          const update = updates.get(agent.name)
-          return update?.status === "DELETED" ? [] : [update ?? agent]
-        })
+        const byName = new Map(agents.map((agent) => [agent.name, agent]))
         for (const agent of event.agents) {
-          if (!names.has(agent.name) && agent.status !== "DELETED") next.push(agent)
+          if (agent.status === "DELETED") byName.delete(agent.name)
+          else byName.set(agent.name, agent)
         }
-        return next
+        return [...byName.values()]
       },
       streamFn: async function* ({ signal }) {
         const result = await watchAgents({
@@ -82,7 +79,7 @@ export type AgentReadiness =
   | { kind: "starting"; since: number | undefined }
   | { kind: "failed" }
 
-function readinessOf(
+export function agentReadiness(
   agent: Pick<Agent, "status" | "wake_stage" | "status_since"> | undefined
 ): AgentReadiness {
   const since = agent?.status_since ? Date.parse(agent.status_since) : undefined
@@ -104,35 +101,28 @@ function readinessOf(
   }
 }
 
-/**
- * useAgentReadinessState reads an Agent's readiness. Observers never open a
- * watch of their own; lists and pickers reuse the one their view keeps.
- */
+function useWatchedAgent(agentName: string, workspaceId: string, enabled: boolean) {
+  const { data: agent } = useQuery({
+    ...watchAgentsQueryOptions(workspaceId),
+    enabled,
+    select: (agents) => agents.find((agent) => agent.name === agentName),
+  })
+  return agent
+}
+
+// Lists and pickers reuse their view's watch.
 export function useAgentReadinessState(
   agentName: string,
   workspaceId: string,
   { initial, observe = false }: { initial?: AgentStatus; observe?: boolean } = {}
 ) {
-  const { data: agent } = useQuery({
-    ...watchAgentsQueryOptions(workspaceId),
-    enabled: !observe,
-    select: (agents) => agents.find((agent) => agent.name === agentName),
-  })
-  return readinessOf(agent ?? (initial && { status: initial }))
+  const agent = useWatchedAgent(agentName, workspaceId, !observe)
+  return agentReadiness(agent ?? (initial && { status: initial }))
 }
 
-/**
- * useAgentReadiness follows an Agent a view needs. Waking is explicit: call
- * wake() for an intent such as opening a conversation, typing, or Try again.
- */
 export function useAgentReadiness(agentName: string, workspaceId: string, initial?: AgentStatus) {
-  const { data: agent } = useQuery({
-    ...watchAgentsQueryOptions(workspaceId),
-    select: (agents) => agents.find((agent) => agent.name === agentName),
-  })
-  const observed = readinessOf(agent ?? (initial && { status: initial }))
-  // The live watch describes the Agent now; a status rendered with the page may be stale.
-  const current = agent !== undefined
+  const agent = useWatchedAgent(agentName, workspaceId, true)
+  const observed = agentReadiness(agent ?? (initial && { status: initial }))
   // A requested wake reads as waking at once, until the Agent's status moves.
   const [requested, setRequested] = useState<{ from: AgentReadiness["kind"]; at: number }>()
   if (requested && observed.kind !== requested.from) setRequested(undefined)
@@ -159,8 +149,8 @@ export function useAgentReadiness(agentName: string, workspaceId: string, initia
       : observed
   // The cache, not this observer, knows a wake is running: StrictMode's remount
   // detaches an observer from a mutation it started while mounting.
-  const waking = useIsMutating({ mutationKey }) > 0
-  return { readiness, current, wake, waking }
+  const wakePending = useIsMutating({ mutationKey }) > 0
+  return { readiness, hasLiveStatus: agent !== undefined, wake, wakePending }
 }
 
 /**
@@ -175,14 +165,14 @@ export function useWakeWhenOpened(readiness: AgentReadiness, wake: () => void, e
   const woken = useRef(false)
   useEffect(() => {
     if (!due || woken.current) return
-    const wakeWhenVisible = () => {
+    function wakeWhenVisible() {
       if (document.visibilityState !== "visible") return
       document.removeEventListener("visibilitychange", wakeWhenVisible)
       woken.current = true
       wake()
     }
-    wakeWhenVisible()
     document.addEventListener("visibilitychange", wakeWhenVisible)
+    wakeWhenVisible()
     return () => document.removeEventListener("visibilitychange", wakeWhenVisible)
   }, [due, wake])
 }
@@ -200,10 +190,7 @@ export function AgentIcon({
   const watch = useQuery({
     ...watchAgentsQueryOptions(workspaceId),
     enabled: false,
-    select: (agents) => {
-      const agent = agents.find((agent) => agent.name === name)
-      return agent ? agentLook(agent) : null
-    },
+    select: (agents) => agentIconState(agents.find((agent) => agent.name === name)),
   })
   const snapshot = useQuery({
     ...listAgentsOptions({
@@ -212,25 +199,19 @@ export function AgentIcon({
     }),
     enabled: !watch.isFetching && !watch.data,
     staleTime: 60_000,
-    select: ({ agents }) => {
-      const [agent] = agents
-      return agent ? agentLook(agent) : null
-    },
+    select: ({ agents }) => agentIconState(agents[0]),
   })
-  const look = watch.data ?? snapshot.data
-  if (!look)
+  const icon = watch.data ?? snapshot.data
+  if (!icon)
     return <Bot aria-hidden="true" style={{ width: size, height: size }} className="shrink-0" />
-  return <AgentAvatar appearance={look.appearance} asleep={look.asleep} size={size} />
+  return <AgentAvatar appearance={icon.appearance} asleep={icon.asleep} size={size} />
 }
 
-function agentLook(agent: Agent) {
-  return {
-    appearance: agent.appearance ?? defaultAgentAppearance,
-    asleep: agent.status === "SLEEPING",
-  }
+function agentIconState(agent: Agent | undefined) {
+  if (!agent) return null
+  return { appearance: agent.appearance, asleep: agent.status === "SLEEPING" }
 }
 
-/** agentStatusLabel uses the same words for an Agent everywhere it appears. */
 export function agentStatusLabel(readiness: AgentReadiness): string | undefined {
   switch (readiness.kind) {
     case "asleep":
@@ -275,10 +256,6 @@ export function AgentStatusGlyph({
   )
 }
 
-/**
- * WakeButton is the one action that wakes an Agent. Given agentName it wakes
- * a sleeping Agent; otherwise it tries a failed wake again.
- */
 export function WakeButton({
   pending,
   onClick,

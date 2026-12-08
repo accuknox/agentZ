@@ -189,9 +189,13 @@ type DashboardQuotaStatus struct {
 type Tier string
 
 const (
-	TierFree   Tier = "free"
-	TierPro    Tier = "pro"
-	TierMax    Tier = "max"
+	// TierFree is the catalog's free tier, and the default.
+	TierFree Tier = "free"
+	// TierPro is the catalog's pro tier.
+	TierPro Tier = "pro"
+	// TierMax is the catalog's max tier.
+	TierMax Tier = "max"
+	// TierCustom uses the Tenant's own TierSpec.
 	TierCustom Tier = "custom"
 )
 

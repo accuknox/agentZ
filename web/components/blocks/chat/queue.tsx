@@ -79,9 +79,7 @@ export function ChatQueue({ items, submissions, error, ...props }: ChatQueueProp
       {error ? (
         <Alert variant="destructive" role="status">
           <CircleAlert />
-          <AlertDescription>
-            Couldn&apos;t sync queued messages. They&apos;re safe; try again in a moment.
-          </AlertDescription>
+          <AlertDescription>Couldn&apos;t sync queued messages. Try again.</AlertDescription>
         </Alert>
       ) : null}
     </section>

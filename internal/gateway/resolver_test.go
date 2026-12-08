@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"io"
-	"net"
 	"net/http"
 	"net/http/httptest"
 	"slices"
@@ -254,12 +253,11 @@ func newReadinessUpstream(t *testing.T) *readinessUpstream {
 		upstream.prompt.Store(new(string(body)))
 		w.WriteHeader(http.StatusNoContent)
 	})
-	upstream.Server = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	upstream.Server = httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstream.hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		mux.ServeHTTP(w, r)
 	}))
-	t.Cleanup(upstream.Close)
 	return upstream
 }
 
@@ -415,33 +413,6 @@ func TestAgentStatus(t *testing.T) {
 	}
 }
 
-// TestAgentTransportWaitsForRouting reaches an Agent whose Service refuses
-// connections for a moment after the Agent turns ready.
-func TestAgentTransportWaitsForRouting(t *testing.T) {
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		t.Fatal(err)
-	}
-	addr := listener.Addr().String()
-	listener.Close()
-	server := &http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {})}
-	t.Cleanup(func() { server.Close() })
-	go func() {
-		time.Sleep(200 * time.Millisecond)
-		listener, err := net.Listen("tcp", addr)
-		if err != nil {
-			t.Error(err)
-			return
-		}
-		server.Serve(listener)
-	}()
-	res, err := (&http.Client{Transport: agentTransport()}).Get("http://" + addr)
-	if err != nil {
-		t.Fatalf("request while routing converges: %v", err)
-	}
-	res.Body.Close()
-}
-
 // TestOpenCodeProxyAgentNotReady keeps reads and event streams from dialing a
 // pod that is not ready, and tells the client why.
 func TestOpenCodeProxyAgentNotReady(t *testing.T) {
@@ -537,10 +508,8 @@ func TestChatInputQueuesUntilAgentReady(t *testing.T) {
 	upstream := newReadinessUpstream(t)
 	svc, queries, agents := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeProgressing))
 	content := gatewayapi.ChatInputContent{Text: "hello while restarting"}
-	content.Model = struct {
-		ModelID    string `json:"modelID"`
-		ProviderID string `json:"providerID"`
-	}{ModelID: "chosen", ProviderID: "provider"}
+	content.Model.ModelID = "chosen"
+	content.Model.ProviderID = "provider"
 	ctx := readinessUserContext(t.Context())
 	submitChatInput(t, svc, ctx, content)
 
@@ -658,7 +627,11 @@ type projectQueries struct {
 }
 
 func readinessProject() gatewaydb.CodingProject {
-	return gatewaydb.CodingProject{ID: "project", WorkspaceID: testWorkspaceID, OwnerID: testUserID}
+	return gatewaydb.CodingProject{
+		ID:          "project",
+		WorkspaceID: testWorkspaceID,
+		OwnerID:     testUserID,
+	}
 }
 
 func (q *projectQueries) GatewayGetCodingProject(context.Context, gatewaydb.GatewayGetCodingProjectParams) (gatewaydb.CodingProject, error) {

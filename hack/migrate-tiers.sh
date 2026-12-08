@@ -252,6 +252,7 @@ if [[ -n "$tenant_writes" ]]; then
 fi
 
 patch_webhooks restore
+trap - EXIT
 
 cat <<EOF
 

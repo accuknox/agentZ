@@ -54,7 +54,7 @@ func TestValidatorNixStoreResize(t *testing.T) {
 			newAgt := oldAgt.DeepCopy()
 			newAgt.Spec.NixStoreSize = resource.MustParse(tt.size)
 
-			validator := NewValidator(nil, resources.Tiers{})
+			validator := NewValidator(nil, resources.Tiers{}, resources.TenantPods{})
 			_, err := validator.ValidateUpdate(t.Context(), oldAgt, newAgt)
 			if !tt.reject {
 				if err != nil {
@@ -97,7 +97,8 @@ func TestMetadataUpdatePreservesStoredDefaults(t *testing.T) {
 	if !apiequality.Semantic.DeepEqual(old.Spec, updated.Spec) {
 		t.Fatal("metadata update changed the stored spec")
 	}
-	if _, err := NewValidator(nil, resources.Tiers{}).ValidateUpdate(ctx, old, updated); err != nil {
+	validator := NewValidator(nil, resources.Tiers{}, resources.TenantPods{})
+	if _, err := validator.ValidateUpdate(ctx, old, updated); err != nil {
 		t.Fatalf("finalizer removal: %v", err)
 	}
 }
@@ -123,6 +124,7 @@ type agentCountCase struct {
 // first rejected field, or is empty when the Agent is allowed.
 type resourceOverrideCase struct {
 	resources corev1.ResourceRequirements
+	browser   bool
 	field     string
 }
 
@@ -130,7 +132,10 @@ func quotaAgent(namespace, name string) *agentzv1alpha1.Agent {
 	return &agentzv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
 		Spec: agentzv1alpha1.AgentSpec{
-			SandboxRef: agentzv1alpha1.ResourceReference{Scope: agentzv1alpha1.ResourceScopeWorkspace, Name: "python"},
+			SandboxRef: agentzv1alpha1.ResourceReference{
+				Scope: agentzv1alpha1.ResourceScopeWorkspace,
+				Name:  "python",
+			},
 		},
 	}
 }
@@ -183,9 +188,17 @@ func TestValidatorEnforcesTierAgentCount(t *testing.T) {
 	t.Parallel()
 	custom := &agentzv1alpha1.TierSpec{Agents: agentzv1alpha1.AgentTier{Count: 4}}
 	cases := map[string]agentCountCase{
-		"free below count":   {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}, agents: 1, allow: true},
-		"free at count":      {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}, agents: 2},
-		"pro below count":    {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierPro}, agents: 2, allow: true},
+		"free below count": {
+			tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree},
+			agents: 1,
+			allow:  true,
+		},
+		"free at count": {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}, agents: 2},
+		"pro below count": {
+			tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierPro},
+			agents: 2,
+			allow:  true,
+		},
 		"downgraded to free": {tenant: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}, agents: 3},
 		"defaults to free":   {agents: 2},
 		"custom within count": {
@@ -198,7 +211,7 @@ func TestValidatorEnforcesTierAgentCount(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			c := quotaClient(t, tc.tenant, tc.agents)
-			_, err := NewValidator(c, tiers).ValidateCreate(t.Context(), quotaAgent(workspaceNS, "new"))
+			_, err := NewValidator(c, tiers, resources.TenantPods{}).ValidateCreate(t.Context(), quotaAgent(workspaceNS, "new"))
 			if tc.allow {
 				if err != nil {
 					t.Fatalf("ValidateCreate(): %v", err)
@@ -218,7 +231,8 @@ func TestValidatorKeepsAgentsAboveCountAfterDowngrade(t *testing.T) {
 	old := quotaAgent(workspaceNS, "agent-c")
 	updated := old.DeepCopy()
 	updated.Spec.Instruction = "keep working"
-	if _, err := NewValidator(c, tiers).ValidateUpdate(t.Context(), old, updated); err != nil {
+	validator := NewValidator(c, tiers, resources.TenantPods{})
+	if _, err := validator.ValidateUpdate(t.Context(), old, updated); err != nil {
 		t.Fatalf("ValidateUpdate() over count: %v", err)
 	}
 }
@@ -226,6 +240,14 @@ func TestValidatorKeepsAgentsAboveCountAfterDowngrade(t *testing.T) {
 func TestValidatorRequiresBoundedResourceOverride(t *testing.T) {
 	t.Parallel()
 	memory := corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")}
+	request := func(memory string) corev1.ResourceList {
+		return corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(memory)}
+	}
+	pods := resources.TenantPods{
+		Filesystem: corev1.ResourceRequirements{Requests: request("16Mi")},
+		Browser:    corev1.ResourceRequirements{Requests: request("128Mi")},
+		Init:       corev1.ResourceRequirements{Requests: request("32Mi")},
+	}
 	cases := map[string]resourceOverrideCase{
 		"none":     {},
 		"override": {resources: corev1.ResourceRequirements{Requests: memory, Limits: memory}},
@@ -237,13 +259,27 @@ func TestValidatorRequiresBoundedResourceOverride(t *testing.T) {
 			resources: corev1.ResourceRequirements{Requests: memory},
 			field:     "spec.resources.limits[memory]",
 		},
+		"no room for an init container": {
+			resources: corev1.ResourceRequirements{Requests: request("24Mi"), Limits: memory},
+			field:     "spec.resources.requests[memory]",
+		},
+		"no room for the browser": {
+			resources: corev1.ResourceRequirements{Requests: request("128Mi"), Limits: memory},
+			browser:   true,
+			field:     "spec.resources.requests[memory]",
+		},
+		"room for the browser": {
+			resources: corev1.ResourceRequirements{Requests: request("144Mi"), Limits: memory},
+			browser:   true,
+		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
 			agt := quotaAgent(workspaceNS, "new")
 			agt.Spec.Resources = tc.resources
-			_, err := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers).ValidateCreate(t.Context(), agt)
+			agt.Spec.Browser.Enabled = tc.browser
+			_, err := NewValidator(quotaClient(t, agentzv1alpha1.TenantSpec{}, 0), tiers, pods).ValidateCreate(t.Context(), agt)
 			if tc.field == "" {
 				if err != nil {
 					t.Fatalf("ValidateCreate(): %v", err)

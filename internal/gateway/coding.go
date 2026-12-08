@@ -406,7 +406,11 @@ func (s *Service) finishCodingProjectDeletions(ctx context.Context) {
 func (s *Service) finishCodingProjectDeletion(ctx context.Context, namespace string, project gatewaydb.CodingProject) {
 	ctx, cancel := context.WithTimeout(ctx, 5*time.Minute)
 	defer cancel()
-	access := resourceAccess{workspaceID: project.WorkspaceID, namespace: namespace, userID: project.OwnerID}
+	access := resourceAccess{
+		workspaceID: project.WorkspaceID,
+		namespace:   namespace,
+		userID:      project.OwnerID,
+	}
 	if err := s.deleteCodingProject(ctx, access, project); err != nil && ctx.Err() == nil {
 		slog.ErrorContext(ctx, "delete coding project", "project", project.ID, "error", err)
 	}

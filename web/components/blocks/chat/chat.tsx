@@ -700,15 +700,14 @@ export default function Chat({
   const showWork = useContext(ChatActivityContext)
   const followUpBehavior = useContext(ChatFollowUpContext)
   const reducedMotion = useReducedMotion()
-  const {
-    readiness,
-    current: readinessCurrent,
-    wake,
-    waking: wakeRequested,
-  } = useAgentReadiness(agentName, workspaceId, agentStatus)
+  const { readiness, hasLiveStatus, wake, wakePending } = useAgentReadiness(
+    agentName,
+    workspaceId,
+    agentStatus
+  )
   // Agent calls wait until it is ready; the gateway still takes queued input.
   const live = readiness.kind === "idle"
-  useWakeWhenOpened(readiness, wake, Boolean(sessionId) && readinessCurrent)
+  useWakeWhenOpened(readiness, wake, Boolean(sessionId) && hasLiveStatus)
   const composerRef = useRef<PromptInputController | null>(null)
 
   const { browserContext, clearBrowserContext } = useFileWorkspace()
@@ -1085,46 +1084,36 @@ export default function Chat({
   const sessionModel = session?.model
   const agentModel = catalogAgent?.model
   const selectedModel = (() => {
+    const findModel = (providerID: string | undefined, modelID: string) =>
+      models.find((item) => item.providerID === providerID && item.modelID === modelID)
     const explicitModel = model ? models.find((item) => item.id === model) : undefined
     if (explicitModel) return explicitModel
     if (sessionId && !session) return undefined
 
     if (sessionModel) {
-      const match = models.find((item) => {
-        return item.providerID === sessionModel.providerID && item.modelID === sessionModel.id
-      })
+      const match = findModel(sessionModel.providerID, sessionModel.id)
       if (match) return match
     }
 
     if (agentModel) {
-      const match = models.find((item) => {
-        return item.providerID === agentModel.providerID && item.modelID === agentModel.modelID
-      })
+      const match = findModel(agentModel.providerID, agentModel.modelID)
       if (match) return match
     }
 
     if (catalog?.config.model) {
       const [providerID, ...modelID] = catalog.config.model.split("/")
-      const match = models.find((item) => {
-        return item.providerID === providerID && item.modelID === modelID.join("/")
-      })
+      const match = findModel(providerID, modelID.join("/"))
       if (match) return match
     }
 
     for (const storedModel of recent) {
-      const match = models.find((item) => {
-        return item.providerID === storedModel.providerID && item.modelID === storedModel.modelID
-      })
+      const match = findModel(storedModel.providerID, storedModel.modelID)
       if (match) return match
     }
 
-    const providerDefaults = catalog?.providerDefaults ?? {}
-    for (const provider of Object.keys(providerDefaults)) {
-      const modelID = providerDefaults[provider]
+    for (const [providerID, modelID] of Object.entries(catalog?.providerDefaults ?? {})) {
       if (!modelID) continue
-      const match = models.find((item) => {
-        return item.providerID === provider && item.modelID === modelID
-      })
+      const match = findModel(providerID, modelID)
       if (match) return match
     }
 
@@ -1138,8 +1127,9 @@ export default function Chat({
   const lastIntentWake = useRef(0)
   const wakeOnIntent = () => {
     // Typing wakes an asleep Agent; keystrokes before its status updates don't repeat it.
-    if (readiness.kind !== "asleep" || Date.now() - lastIntentWake.current < 5_000) return
-    lastIntentWake.current = Date.now()
+    const now = Date.now()
+    if (readiness.kind !== "asleep" || now - lastIntentWake.current < 5_000) return
+    lastIntentWake.current = now
     wake()
   }
   const selectedModelID = selectedModel?.id ?? ""
@@ -1483,6 +1473,8 @@ export default function Chat({
       setEditSaving(false)
     }
   }
+  const loadingSession = (live || coding) && isPending
+  const missingMode = coding && !modeAvailable
   const handleSubmit = async (
     message: PromptInputMessage,
     delivery: ChatInput["delivery"] = "steer"
@@ -1496,7 +1488,7 @@ export default function Chat({
       (blocked && delivery === "steer")
     )
       throw new Error("Chat is not ready to send")
-    if ((live && isPending) || (coding && (isPending || modeHistoryPending || !modeAvailable))) {
+    if (loadingSession || modeHistoryPending || missingMode) {
       const error = new Error(
         isPending || modeHistoryPending
           ? "Chat is still loading"
@@ -1806,12 +1798,13 @@ export default function Chat({
   const submitDisabled =
     inputDisabled ||
     sendWaiting ||
-    (live && isPending) ||
+    loadingSession ||
+    modeHistoryPending ||
+    missingMode ||
     isStopping ||
     revertPending ||
     !selectedModel ||
-    !canSubmit ||
-    (coding && (isPending || !modeAvailable || modeHistoryPending))
+    !canSubmit
   const modeDisabled =
     inputDisabled ||
     isPending ||
@@ -1836,9 +1829,9 @@ export default function Chat({
       name={agentName}
       readiness={readiness}
       nudge={nudge}
-      retrying={wakeRequested}
-      onRetry={wake}
-      onWake={showWake ? wake : undefined}
+      retrying={wakePending}
+      wake={wake}
+      showWakeButton={showWake}
     />
   ) : null
   const showHistorySkeleton =

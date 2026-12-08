@@ -57,6 +57,12 @@ const (
 	// failed wake that AgentStatus.FailedWake identifies. Activity alone never
 	// retries a failed wake.
 	AgentWakeRetryAnnotation = "agentz.accuknox.com/wake-retry"
+	// AgentAsleepAnnotation on an Agent's activity Lease records that the
+	// Agent controller decided to stop the Agent. The gateway renews the Lease
+	// before it sends the Agent work, so a renewal that finds it sends none,
+	// though the gateway may still see the Agent ready. The controller removes
+	// it once the stopped pods are gone and the Agent starts again.
+	AgentAsleepAnnotation = "agentz.accuknox.com/asleep"
 	// AgentActivityRenewInterval is the most often the gateway renews an
 	// Agent's activity Lease, so the Lease may trail the Agent's last user
 	// call by up to this long.

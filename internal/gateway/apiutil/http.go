@@ -14,6 +14,10 @@ import (
 // ready. The refused call has already woken a sleeping Agent.
 const AgentNotReadyCode = "agent_not_ready"
 
+// AgentUnreachableCode identifies an availability failure before the gateway
+// sends the request to the Agent. The call is safe to retry.
+const AgentUnreachableCode = "agent_unreachable"
+
 // APIError describes an HTTP API error response.
 type APIError struct {
 	Status              int

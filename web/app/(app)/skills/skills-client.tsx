@@ -23,7 +23,7 @@ import {
 import { usePathname, useSearchParams } from "next/navigation"
 import * as z from "zod"
 import {
-  useAgentReadinessState,
+  agentReadiness,
   useWakeWhenOpened,
   watchAgentsQueryOptions,
   AgentStatusGlyph,
@@ -178,24 +178,24 @@ function Skills({
       ? (searchParams.get("page_token") ?? "")
       : ""
   const selectedAgent = liveAgents.find((agent) => agent.name === agentName)
-  const ready = type === "immutable" || selectedAgent?.status === "IDLE"
-  // An Agent's own skills live with it. Picking an Agent wakes it; landing on the default does not.
-  const readiness = useAgentReadinessState(agentName, workspaceId ?? "", {
-    initial: selectedAgent?.status,
-    observe: true,
-  })
+  const readiness = agentReadiness(selectedAgent)
+  const ready = type === "immutable" || readiness.kind === "idle"
   const { mutate: wakeAgent, isPending: wakePending } = useMutation({
     ...wakeAgentMutation(),
     retry: 3,
   })
-  const wake = (name = agentName) => {
-    if (workspaceId)
-      wakeAgent({ headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName: name } })
-  }
+  const wake = React.useCallback(
+    (name = agentName) => {
+      if (workspaceId)
+        wakeAgent({ headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName: name } })
+    },
+    [agentName, wakeAgent, workspaceId]
+  )
   useWakeWhenOpened(readiness, wake, startType === "mutable" && requestedAgent !== undefined)
   const wakePicked = (nextType: SkillKind, name: string) => {
-    const asleep = liveAgents.find((agent) => agent.name === name)?.status === "SLEEPING"
-    if (nextType === "mutable" && asleep) wake(name)
+    if (nextType !== "mutable") return
+    const agent = liveAgents.find((agent) => agent.name === name)
+    if (agent?.status === "SLEEPING") wake(name)
   }
   let waitingText = `Waking ${agentName}...`
   if (readiness.kind === "asleep")

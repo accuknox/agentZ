@@ -33,7 +33,9 @@ import (
 // +kubebuilder:webhook:path=/validate-agentz-accuknox-com-v1alpha1-tenant,mutating=false,failurePolicy=fail,sideEffects=None,groups=agentz.accuknox.com,resources=tenants,verbs=create;update;delete,versions=v1alpha1,name=vtenant-v1alpha1.kb.io,admissionReviewVersions=v1
 
 // Validator validates Tenant resources.
-type Validator struct{}
+type Validator struct {
+	pods resources.TenantPods
+}
 
 type dashboardQuotaCount struct {
 	path  *field.Path
@@ -59,12 +61,12 @@ var tenantGroupKind = schema.GroupKind{
 
 // ValidateCreate validates Tenant creation.
 func (v *Validator) ValidateCreate(_ context.Context, obj *agentzv1alpha1.Tenant) (admission.Warnings, error) {
-	return nil, validateTenant(nil, obj)
+	return nil, validateTenant(nil, obj, v.pods)
 }
 
 // ValidateUpdate validates Tenant updates.
 func (v *Validator) ValidateUpdate(_ context.Context, oldObj, newObj *agentzv1alpha1.Tenant) (admission.Warnings, error) {
-	return nil, validateTenant(oldObj, newObj)
+	return nil, validateTenant(oldObj, newObj, v.pods)
 }
 
 // ValidateDelete validates Tenant deletion.
@@ -72,7 +74,7 @@ func (v *Validator) ValidateDelete(_ context.Context, _ *agentzv1alpha1.Tenant) 
 	return nil, nil
 }
 
-func validateTenant(oldObj, newObj *agentzv1alpha1.Tenant) error {
+func validateTenant(oldObj, newObj *agentzv1alpha1.Tenant, pods resources.TenantPods) error {
 	issues := field.ErrorList{}
 	if oldObj == nil {
 		expectedName := agentzv1alpha1.ScopeNamespace(
@@ -100,7 +102,7 @@ func validateTenant(oldObj, newObj *agentzv1alpha1.Tenant) error {
 			),
 		)
 	}
-	issues = append(issues, validateTier(newObj.Spec)...)
+	issues = append(issues, validateTier(newObj.Spec, pods)...)
 	issues = append(issues, validateDashboardQuota(oldObj, newObj)...)
 
 	if len(issues) == 0 {
@@ -301,7 +303,7 @@ func validateDashboardQuota(oldObj, newObj *agentzv1alpha1.Tenant) field.ErrorLi
 	return issues
 }
 
-func validateTier(spec agentzv1alpha1.TenantSpec) field.ErrorList {
+func validateTier(spec agentzv1alpha1.TenantSpec, pods resources.TenantPods) field.ErrorList {
 	path := field.NewPath("spec").Child("tierSpec")
 	switch {
 	case spec.Tier != agentzv1alpha1.TierCustom && spec.TierSpec != nil:
@@ -309,7 +311,7 @@ func validateTier(spec agentzv1alpha1.TenantSpec) field.ErrorList {
 	case spec.Tier == agentzv1alpha1.TierCustom && spec.TierSpec == nil:
 		return field.ErrorList{field.Required(path, "required when tier is custom")}
 	case spec.TierSpec != nil:
-		return resources.ValidateTierSpec(*spec.TierSpec, path)
+		return resources.ValidateTierSpec(*spec.TierSpec, pods, path)
 	}
 	return nil
 }

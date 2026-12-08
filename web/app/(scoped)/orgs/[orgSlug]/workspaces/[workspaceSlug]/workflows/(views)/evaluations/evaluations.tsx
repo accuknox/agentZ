@@ -110,14 +110,14 @@ export function Evaluations({
   const [selected, setSelected] = useState<string>()
   const [pickerOpen, setPickerOpen] = useState(false)
   const [hint, setHint] = useState<string>()
-  const [creating, setCreating] = useState(false)
-  const [retrying, setRetrying] = useState(false)
+  const [sheet, setSheet] = useState<"create" | "judge">()
   const [deleting, setDeleting] = useState<string>()
   const [actionPending, setActionPending] = useState(false)
   const [actionError, setActionError] = useState<string>()
   const headers = { "X-AgentZ-Workspace-ID": workspaceId }
   const agentName = workflow.agent_name
-  const sheetOpen = creating || retrying
+  const sheetOpen = sheet !== undefined
+  const retrying = sheet === "judge"
   // Its models come from the Agent, so opening the sheet wakes it.
   const readiness = useAgentReadinessState(agentName, workspaceId, { observe: !sheetOpen })
   const { mutate: wakeAgent, isPending: wakePending } = useMutation({
@@ -125,9 +125,9 @@ export function Evaluations({
     retry: 3,
   })
   const wake = () => wakeAgent({ headers, path: { agentName } })
-  const openSheet = (setOpen: (open: boolean) => void) => {
+  const openSheet = (mode: NonNullable<typeof sheet>) => {
     wake()
-    setOpen(true)
+    setSheet(mode)
   }
   const branding = useQuery({
     ...listAgentModelCatalogOptions({ headers, path: { agentName } }),
@@ -346,12 +346,12 @@ export function Evaluations({
             </Button>
           ) : null}
           {evaluation?.state === "completed" ? (
-            <Button size="sm" variant="outline" onClick={() => openSheet(setRetrying)}>
+            <Button size="sm" variant="outline" onClick={() => openSheet("judge")}>
               <RefreshCw />
               Judge again
             </Button>
           ) : null}
-          <Button size="sm" onClick={() => openSheet(setCreating)}>
+          <Button size="sm" onClick={() => openSheet("create")}>
             <Plus />
             New evaluation
           </Button>
@@ -435,12 +435,9 @@ export function Evaluations({
         </DialogContent>
       </Dialog>
       <Sheet
-        open={creating || retrying}
+        open={sheetOpen}
         onOpenChange={(open) => {
-          if (!open) {
-            setCreating(false)
-            setRetrying(false)
-          }
+          if (!open) setSheet(undefined)
         }}
       >
         <SheetContent className="flex w-full flex-col sm:max-w-xl">
@@ -540,8 +537,7 @@ export function Evaluations({
               workspaceId={workspaceId}
               retry={retrying ? evaluation : undefined}
               onComplete={async (result) => {
-                setCreating(false)
-                setRetrying(false)
+                setSheet(undefined)
                 await refresh(result)
               }}
             />

@@ -99,11 +99,6 @@ manager:
     # Create RBAC for the manager.
     create: true
 
-  # agentPriorityClasses creates agentz-agent-paid and agentz-agent-free, which
-  # the default tiers name. Disable it to point tiers at your own classes.
-  agentPriorityClasses:
-    create: true
-
   # Extra annotations added to the manager pod template.
   podAnnotations: {}
 
@@ -365,60 +360,7 @@ manager:
     # Pre-created ClusterIssuer used for tenant sinjector CA certificates.
     tenantSinjectorClusterIssuerName: selfsigned
 
-    # tiers defines the free, pro and max plans a Tenant names in spec.tier.
-    # A custom Tenant carries its own tierSpec instead. Agents follow their
-    # Tenant's tier on every reconcile; an empty idleTimeout means always on.
-    tiers:
-      free:
-        agents:
-          count: 2
-          request: {cpu: 10m, memory: 256Mi}
-          limit: {memory: 1Gi}
-          priorityClassName: agentz-agent-free
-          idleTimeout: 30m
-      pro:
-        agents:
-          count: 10
-          request: {cpu: 25m, memory: 512Mi}
-          limit: {memory: 2Gi}
-          priorityClassName: agentz-agent-paid
-          idleTimeout: 2h
-      max:
-        agents:
-          count: 25
-          request: {cpu: 100m, memory: 1Gi}
-          limit: {memory: 4Gi}
-          priorityClassName: agentz-agent-paid
-
-    # tenantPods sizes every pod and container a Tenant owns besides the Agent
-    # container. Containers inside the Agent pod (filesystem, browser and init)
-    # share the Agent's pod-level resources and are capped at its memory limit.
-    tenantPods:
-      sinjector:
-        requests: {cpu: 5m, memory: 32Mi}
-        limits: {memory: 128Mi}
-      extauth:
-        requests: {cpu: 5m, memory: 32Mi}
-        limits: {memory: 128Mi}
-      proxy:
-        requests: {cpu: 5m, memory: 16Mi}
-        limits: {memory: 128Mi}
-      nixJob:
-        requests: {cpu: 100m, memory: 256Mi}
-        limits: {memory: 2Gi}
-      workflowTrigger:
-        requests: {cpu: 5m, memory: 16Mi}
-        limits: {memory: 64Mi}
-      filesystem:
-        requests: {memory: 16Mi}
-        limits: {memory: 64Mi}
-      # Chromium's /dev/shm is a 256Mi memory-backed volume charged to this limit.
-      browser:
-        requests: {memory: 128Mi}
-        limits: {memory: 1Gi}
-      init:
-        requests: {memory: 16Mi}
-        limits: {memory: 64Mi}
+    # Override tiers and tenantPods here. Defaults live in charts/manager/values.yaml.
 
     tenantDashboardQuota:
       dashboardsPerAgent: 25

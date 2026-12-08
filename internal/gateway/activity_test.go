@@ -22,6 +22,7 @@ import (
 	k8sfake "k8s.io/client-go/kubernetes/fake"
 	k8stesting "k8s.io/client-go/testing"
 
+	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -50,9 +51,21 @@ func (q *activityQueries) GatewayAgentActivity(context.Context, gatewaydb.Gatewa
 func hibernatingAgent(reason string) *agentzv1alpha1.Agent {
 	agt := readinessAgent(agentzv1alpha1.ConditionTypeReady)
 	agt.Status.Conditions = []metav1.Condition{
-		{Type: agentzv1alpha1.ConditionTypeReady.String(), Status: metav1.ConditionFalse, Reason: reason},
-		{Type: agentzv1alpha1.ConditionTypeProgressing.String(), Status: metav1.ConditionFalse, Reason: reason},
-		{Type: agentzv1alpha1.ConditionTypeDegraded.String(), Status: metav1.ConditionFalse, Reason: reason},
+		{
+			Type:   agentzv1alpha1.ConditionTypeReady.String(),
+			Status: metav1.ConditionFalse,
+			Reason: reason,
+		},
+		{
+			Type:   agentzv1alpha1.ConditionTypeProgressing.String(),
+			Status: metav1.ConditionFalse,
+			Reason: reason,
+		},
+		{
+			Type:   agentzv1alpha1.ConditionTypeDegraded.String(),
+			Status: metav1.ConditionFalse,
+			Reason: reason,
+		},
 	}
 	return agt
 }
@@ -100,10 +113,28 @@ func systemRequest(r *http.Request, workspaceType agentzv1alpha1.WorkspaceType) 
 // while they still get 409, and leaves it alone for reads and streams.
 func TestUserCallsWakeAgent(t *testing.T) {
 	calls := []activityCall{
-		{name: "OpenCode mutation", method: http.MethodPatch, path: opencodePrefix + "/agent/config", wake: true},
-		{name: "terminal connect", method: http.MethodGet, path: opencodePrefix + "/agent/pty/pty_1/connect", wake: true},
-		{name: "OpenCode read", method: http.MethodGet, path: opencodePrefix + "/agent/config"},
-		{name: "event stream", method: http.MethodGet, path: opencodePrefix + "/agent/event"},
+		{
+			name:   "OpenCode mutation",
+			method: http.MethodPatch,
+			path:   opencodePrefix + "/agent/config",
+			wake:   true,
+		},
+		{
+			name:   "terminal connect",
+			method: http.MethodGet,
+			path:   opencodePrefix + "/agent/pty/pty_1/connect",
+			wake:   true,
+		},
+		{
+			name:   "OpenCode read",
+			method: http.MethodGet,
+			path:   opencodePrefix + "/agent/config",
+		},
+		{
+			name:   "event stream",
+			method: http.MethodGet,
+			path:   opencodePrefix + "/agent/event",
+		},
 		{name: "filesystem write", method: http.MethodPut, path: "/fs/file", wake: true},
 		{name: "filesystem read", method: http.MethodGet, path: "/fs/file"},
 	}
@@ -185,7 +216,8 @@ func TestTryAgainAfterFailedWake(t *testing.T) {
 	}
 
 	agt := &agentzv1alpha1.Agent{}
-	if err := svc.k8sClient.Get(t.Context(), types.NamespacedName{Namespace: testWorkspaceNS, Name: readinessAgentName}, agt); err != nil {
+	key := types.NamespacedName{Namespace: testWorkspaceNS, Name: readinessAgentName}
+	if err := svc.k8sClient.Get(t.Context(), key, agt); err != nil {
 		t.Fatal(err)
 	}
 	agt.Status.SetCondition(metav1.Condition{
@@ -274,8 +306,8 @@ func TestFailedWakeIsRetried(t *testing.T) {
 		return res.Code
 	}
 
-	if status := wake(); status != http.StatusInternalServerError {
-		t.Fatalf("status = %d, want %d for a failed renewal", status, http.StatusInternalServerError)
+	if status := wake(); status != http.StatusBadGateway {
+		t.Fatalf("status = %d, want %d for a failed renewal", status, http.StatusBadGateway)
 	}
 	if status := wake(); status != http.StatusNoContent {
 		t.Fatalf("status = %d, want %d on retry", status, http.StatusNoContent)
@@ -322,7 +354,11 @@ func TestTerminalInputWakesAgent(t *testing.T) {
 	for name, reader := range readers {
 		t.Run(name, func(t *testing.T) {
 			wakes := 0
-			conn := &ptyFrames{Conn: frameConn{r: reader(bytes.NewReader(stream))}, wake: func() { wakes++ }}
+			wake := func() error {
+				wakes++
+				return nil
+			}
+			conn := &ptyFrames{Conn: frameConn{r: reader(bytes.NewReader(stream))}, wake: wake}
 			forwarded, err := io.ReadAll(conn)
 			if err != nil {
 				t.Fatal(err)
@@ -334,6 +370,18 @@ func TestTerminalInputWakesAgent(t *testing.T) {
 				t.Fatalf("wakes = %d, want 2 for two data frames", wakes)
 			}
 		})
+	}
+}
+
+func TestTerminalInputRequiresRenewal(t *testing.T) {
+	wakeErr := errors.New("Agent is unavailable")
+	conn := &ptyFrames{
+		Conn: frameConn{r: bytes.NewReader(clientFrame(0x1, []byte("ls\n")))},
+		wake: func() error { return wakeErr },
+	}
+	forwarded, err := io.ReadAll(conn)
+	if len(forwarded) != 0 || !errors.Is(err, wakeErr) {
+		t.Fatalf("read = %q, %v, want no input and %v", forwarded, err, wakeErr)
 	}
 }
 
@@ -531,7 +579,8 @@ func TestPromptWakesSleepingAgent(t *testing.T) {
 			if err := svc.deliverChatInput(ctx, queries.input); err != nil {
 				t.Fatalf("deliverChatInput() error = %v", err)
 			}
-			if prompt := upstream.prompt.Load(); prompt == nil || !strings.Contains(*prompt, "hello while asleep") {
+			prompt := upstream.prompt.Load()
+			if prompt == nil || !strings.Contains(*prompt, "hello while asleep") {
 				t.Fatal("the Agent did not receive the queued text")
 			}
 		})
@@ -570,9 +619,9 @@ func TestDeliveredCodingPromptKeepsAgentAwake(t *testing.T) {
 // TestPromptAdmissionNeedsNoAgent queues a prompt even when the Agent's
 // Service does not answer yet, as right after the Agent turns ready.
 func TestPromptAdmissionNeedsNoAgent(t *testing.T) {
-	upstream := newReadinessUpstream(t)
+	upstream := &readinessUpstream{Server: &httptest.Server{URL: "http://agent.test"}}
 	svc, queries, _ := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeReady))
-	upstream.Close()
+	svc.agentHTTP = &http.Client{Transport: failedAgentTransport{err: errors.New("connection refused")}}
 	ctx := readinessUserContext(t.Context())
 
 	submitChatInput(t, svc, ctx, gatewayapi.ChatInputContent{Text: "hello during routing lag"})
@@ -584,5 +633,141 @@ func TestPromptAdmissionNeedsNoAgent(t *testing.T) {
 	}
 	if queries.input.State != string(gatewayapi.ChatInputStateQueued) {
 		t.Fatalf("input state = %s, want it still queued for the worker's retry", queries.input.State)
+	}
+}
+
+// markAsleep sets or clears the Agent controller's mark that it is stopping
+// the Agent.
+func markAsleep(t *testing.T, svc *Service, asleep bool) {
+	t.Helper()
+	leases := svc.k8s.CoordinationV1().Leases(testWorkspaceNS)
+	lease, err := leases.Get(t.Context(), activityLeaseName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	delete(lease.Annotations, agentzv1alpha1.AgentAsleepAnnotation)
+	if asleep {
+		metav1.SetMetaDataAnnotation(&lease.ObjectMeta, agentzv1alpha1.AgentAsleepAnnotation, "true")
+	}
+	if _, err := leases.Update(t.Context(), lease, metav1.UpdateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestStoppingAgentGetsNoWork refuses a user call the gateway admits after the
+// Agent controller decided to stop the Agent, though the gateway still sees
+// the Agent ready, and sends work again once the Agent is back.
+func TestStoppingAgentGetsNoWork(t *testing.T) {
+	calls := []activityCall{
+		{
+			name:   "OpenCode mutation",
+			method: http.MethodPatch,
+			path:   opencodePrefix + "/agent/config",
+		},
+		{name: "filesystem write", method: http.MethodPut, path: "/fs/file"},
+	}
+	for _, call := range calls {
+		t.Run(call.name, func(t *testing.T) {
+			upstream := newReadinessUpstream(t)
+			svc, _, _ := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeReady))
+			svc.cfg.FilesystemTargetOverride = upstream.URL
+			router := chi.NewRouter()
+			router.HandleFunc(opencodePrefix+"/{agentName}/*", svc.handleOpenCodeProxy)
+			router.HandleFunc("/fs/file", func(w http.ResponseWriter, r *http.Request) {
+				svc.proxyFilesystem(w, r, readinessAgentName, "/file")
+			})
+			serve := func() *httptest.ResponseRecorder {
+				req := systemRequest(httptest.NewRequest(call.method, call.path, strings.NewReader("{}")), "")
+				res := httptest.NewRecorder()
+				router.ServeHTTP(res, req)
+				return res
+			}
+			markAsleep(t, svc, true)
+			failed := false
+			svc.k8s.(*k8sfake.Clientset).PrependReactor("update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+				if failed {
+					return false, nil, nil
+				}
+				failed = true
+				return true, nil, errors.New("API server unavailable")
+			})
+			res := serve()
+			if res.Code != http.StatusBadGateway || !strings.Contains(res.Body.String(), apiutil.AgentUnreachableCode) {
+				t.Fatalf("failed renewal returned %d: %s", res.Code, res.Body)
+			}
+
+			for range 2 {
+				res := serve()
+				if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), "agent_not_ready") {
+					t.Fatalf("status = %d, want %d agent_not_ready: %s", res.Code, http.StatusConflict, res.Body)
+				}
+			}
+			if upstream.hits.Load() != 0 {
+				t.Fatal("gateway sent work to an Agent that is stopping")
+			}
+			if !woken(t, svc) {
+				t.Fatal("the refused call did not wake the Agent")
+			}
+
+			markAsleep(t, svc, false)
+			serve()
+			if upstream.hits.Load() == 0 {
+				t.Fatal("gateway kept refusing work once the Agent was back")
+			}
+		})
+	}
+}
+
+// TestStoppingAgentGetsNoQueuedPrompt holds a queued prompt from an Agent the
+// Agent controller decided to stop, and delivers it once the Agent is back.
+func TestStoppingAgentGetsNoQueuedPrompt(t *testing.T) {
+	upstream := newReadinessUpstream(t)
+	svc, queries, _ := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeReady))
+	ctx := readinessUserContext(t.Context())
+	submitChatInput(t, svc, ctx, gatewayapi.ChatInputContent{Text: "hello while stopping"})
+	clear(svc.wakes.agents)
+	markAsleep(t, svc, true)
+
+	if err := svc.deliverChatInput(ctx, queries.input); !agentNotReady(err) {
+		t.Fatalf("deliverChatInput() error = %v, want agent not ready", err)
+	}
+	if upstream.prompt.Load() != nil {
+		t.Fatal("the queue sent a prompt to an Agent that is stopping")
+	}
+	if queries.input.State != string(gatewayapi.ChatInputStateQueued) {
+		t.Fatalf("input state = %s, want it still queued", queries.input.State)
+	}
+
+	markAsleep(t, svc, false)
+	if err := svc.deliverChatInput(ctx, queries.input); err != nil {
+		t.Fatalf("deliverChatInput() error = %v", err)
+	}
+	prompt := upstream.prompt.Load()
+	if prompt == nil || !strings.Contains(*prompt, "hello while stopping") {
+		t.Fatal("the Agent did not receive the queued prompt once back")
+	}
+}
+
+type failedAgentTransport struct{ err error }
+
+func (transport failedAgentTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, transport.err
+}
+
+func TestOnlyUndeliveredAgentRequestsAreSafeToRetry(t *testing.T) {
+	upstream := &readinessUpstream{Server: &httptest.Server{URL: "http://agent.test"}}
+	svc, _, _ := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeReady))
+	router := chi.NewRouter()
+	router.HandleFunc(opencodePrefix+"/{agentName}/*", svc.handleOpenCodeProxy)
+	for op, code := range map[string]string{"dial": apiutil.AgentUnreachableCode, "read": "proxy_error"} {
+		svc.agentHTTP = &http.Client{Transport: failedAgentTransport{
+			err: &net.OpError{Op: op, Err: errors.New("connection failed")},
+		}}
+		req := httptest.NewRequest(http.MethodPatch, opencodePrefix+"/agent/config", strings.NewReader("{}"))
+		res := httptest.NewRecorder()
+		router.ServeHTTP(res, systemRequest(req, ""))
+		if res.Code != http.StatusBadGateway || !strings.Contains(res.Body.String(), code) {
+			t.Errorf("%s returned %d %s, want 502 %s", op, res.Code, res.Body, code)
+		}
 	}
 }

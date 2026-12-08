@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"time"
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	ciliumlabels "github.com/cilium/cilium/pkg/labels"
@@ -39,6 +40,8 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+const sinjectorProvisionInterval = 15 * time.Minute
+
 func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, allowedHosts []string) error {
 	sipLabels := sinjectorLabels(agt)
 	sipName := sinjectorName(agt)
@@ -51,20 +54,13 @@ func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1
 	if r.Bao == nil {
 		return fmt.Errorf("openbao provisioner is not configured")
 	}
-	baoName := openBaoSinjectorName(agt)
-	err := r.Bao.ProvisionSinjector(
-		ctx,
-		r.Config,
-		SinjectorOpenBaoOptions{
-			Namespace:          agt.Namespace,
-			ServiceAccountName: sipName,
-			RoleName:           baoName,
-			PolicyName:         baoName,
-			AgentName:          agt.Name,
-		},
-	)
-	if err != nil {
-		return err
+	opts := sinjectorOpenBaoOptions(agt)
+	last, ok := r.provisioned.Load(opts)
+	if !ok || time.Since(last.(time.Time)) >= sinjectorProvisionInterval {
+		if err := r.Bao.ProvisionSinjector(ctx, r.Config, opts); err != nil {
+			return err
+		}
+		r.provisioned.Store(opts, time.Now())
 	}
 
 	if err := r.reconcileSinjectorService(ctx, agt); err != nil {
@@ -83,17 +79,20 @@ func (r *Reconciler) cleanupSinjector(ctx context.Context, agt *agentzv1alpha1.A
 	if r.Bao == nil {
 		return fmt.Errorf("openbao provisioner is not configured")
 	}
+	opts := sinjectorOpenBaoOptions(agt)
+	r.provisioned.Delete(opts)
+	return r.Bao.CleanupSinjector(ctx, r.Config, opts)
+}
+
+func sinjectorOpenBaoOptions(agt *agentzv1alpha1.Agent) SinjectorOpenBaoOptions {
 	baoName := openBaoSinjectorName(agt)
-	return r.Bao.CleanupSinjector(
-		ctx,
-		r.Config,
-		SinjectorOpenBaoOptions{
-			Namespace:          agt.Namespace,
-			ServiceAccountName: sinjectorName(agt),
-			RoleName:           baoName,
-			PolicyName:         baoName,
-		},
-	)
+	return SinjectorOpenBaoOptions{
+		Namespace:          agt.Namespace,
+		ServiceAccountName: sinjectorName(agt),
+		RoleName:           baoName,
+		PolicyName:         baoName,
+		AgentName:          agt.Name,
+	}
 }
 
 func (r *Reconciler) reconcileServiceAccount(ctx context.Context, agt *agentzv1alpha1.Agent, name string, labels map[string]string) error {

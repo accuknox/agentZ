@@ -19,18 +19,20 @@ package v1alpha1
 import (
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	"github.com/accuknox/agentz/internal/resources"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 // WebhookConfig configures Tenant defaulting behavior.
 type WebhookConfig struct {
 	DashboardQuota agentzv1alpha1.DashboardQuota
+	TenantPods     resources.TenantPods
 }
 
 // RegisterWithManager registers the Tenant webhook with the manager.
 func RegisterWithManager(mgr ctrl.Manager, cfg WebhookConfig) error {
 	return ctrl.NewWebhookManagedBy(mgr, &agentzv1alpha1.Tenant{}).
-		WithValidator(&Validator{}).
+		WithValidator(&Validator{pods: cfg.TenantPods}).
 		WithDefaulter(NewDefaulter(cfg.DashboardQuota)).
 		Complete()
 }

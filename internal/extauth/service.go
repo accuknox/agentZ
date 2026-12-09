@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -871,25 +872,30 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 		).response, nil
 	}
 	operation := extensions["agentz.operation"]
+	endpointDenied := denyDecision(
+		codes.PermissionDenied, typev3.StatusCode_Forbidden,
+		"inference endpoint is not delegated", "delegation_endpoint", slog.LevelWarn,
+	).response
+	var endpoint inference.Operation
+	var input *inference.DelegatedRequest
 	if operation == "inference" {
-		path, _, _ := strings.Cut(httpRequest.GetPath(), "?")
-		var endpoint inference.Operation
+		path, rawQuery, _ := strings.Cut(httpRequest.GetPath(), "?")
 		for _, operation := range inference.DelegatedOperations {
 			if strings.HasSuffix(path, string(operation)) && len(operation) > len(endpoint) {
 				endpoint = operation
 			}
 		}
-		if httpRequest.GetMethod() != "POST" || endpoint == "" {
-			return denyDecision(
-				codes.PermissionDenied, typev3.StatusCode_Forbidden,
-				"inference endpoint is not delegated", "delegation_endpoint", slog.LevelWarn,
-			).response, nil
+		if endpoint == "" || httpRequest.GetMethod() != endpoint.Method() {
+			return endpointDenied, nil
 		}
 		body := httpRequest.GetRawBody()
 		if len(body) == 0 {
 			body = []byte(httpRequest.GetBody())
 		}
-		input, err := inference.ValidateDelegated(endpoint, body)
+		query, err := url.ParseQuery(rawQuery)
+		if err == nil {
+			input, err = inference.ValidateDelegated(endpoint, query, body)
+		}
 		if err != nil || input.Model != extensions["agentz.target"] {
 			return denyDecision(
 				codes.PermissionDenied, typev3.StatusCode_Forbidden,
@@ -911,8 +917,15 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 		if err == nil && changed {
 			err = errors.New("provider changed; waiting for its delegated route")
 		}
+		if err == nil && input.ValidateProvider(provider.Spec.Kind) != nil {
+			return endpointDenied, nil
+		}
 		if err == nil {
 			injection, err = s.inferenceCredentials(ctx, provider)
+		}
+		// agentgateway pins the upstream model in bodies only.
+		if err == nil && endpoint == inference.Realtime {
+			injection.QueryParametersToSet = []*corev3.QueryParameter{{Key: "model", Value: extensions["agentz.model"]}}
 		}
 	case "mcp":
 		connection := &agentzv1alpha1.MCPConnection{}

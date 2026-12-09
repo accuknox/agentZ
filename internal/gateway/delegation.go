@@ -14,6 +14,7 @@ import (
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -864,8 +865,16 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 	claudeSubscription := false
 	initializingMCP := false
 	path := "/delegations/" + claims.GrantID + "/mcp"
+	query := ""
+	transport := s.delegationTransport
 	if !mcpRequest {
-		input, err := inference.ValidateDelegated(operation, body)
+		upgrade := r.ContentLength == 0 && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") &&
+			httpguts.HeaderValuesContainsToken(r.Header["Connection"], "Upgrade")
+		if operation == inference.Realtime && !upgrade {
+			s.delegationError(w, r, http.StatusBadRequest, "invalid_request_error", "Open Realtime with a WebSocket upgrade and no body.")
+			return
+		}
+		input, err := inference.ValidateDelegated(operation, r.URL.Query(), body)
 		if err != nil {
 			s.delegationError(w, r, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return
@@ -937,6 +946,10 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		path = fmt.Sprintf("/delegations/%s/models/%d%s", claims.GrantID, index, strings.TrimPrefix(r.URL.Path, resourcePath))
+		if operation == inference.Realtime {
+			query = url.Values{"model": {input.Model}}.Encode()
+			transport = s.delegationUpgrades
+		}
 	}
 	if mcpRequest {
 		if r.Method != http.MethodPost {
@@ -1065,10 +1078,10 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 	cancelAdmission()
 	defer cancel()
 	proxy := &httputil.ReverseProxy{
-		Transport: s.delegationTransport,
+		Transport: transport,
 		Rewrite: func(req *httputil.ProxyRequest) {
 			req.SetURL(s.delegationTarget)
-			req.Out.URL.RawQuery = ""
+			req.Out.URL.RawQuery = query
 			req.Out.URL.Path = path
 			req.Out.URL.RawPath = ""
 			// Let the transport negotiate and decode compression before inspecting errors.
@@ -1085,6 +1098,20 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			req.Out.Header.Del("Api-Key")
 			req.Out.Header.Del("X-Api-Key")
 			req.Out.Header.Del("X-Goog-Api-Key")
+			// OpenAI Realtime clients may also carry their key as a subprotocol.
+			var protocols []string
+			for _, value := range req.Out.Header.Values("Sec-WebSocket-Protocol") {
+				for protocol := range strings.SplitSeq(value, ",") {
+					protocol = strings.TrimSpace(protocol)
+					if !strings.HasPrefix(protocol, "openai-insecure-api-key.") {
+						protocols = append(protocols, protocol)
+					}
+				}
+			}
+			req.Out.Header.Del("Sec-WebSocket-Protocol")
+			if len(protocols) != 0 {
+				req.Out.Header.Set("Sec-WebSocket-Protocol", strings.Join(protocols, ", "))
+			}
 			for key := range req.Out.Header {
 				name := strings.ToLower(key)
 				if strings.HasPrefix(name, "x-agentz-") || strings.HasPrefix(name, "x-sandbox-") {
@@ -1335,7 +1362,7 @@ func (s *Service) delegationCORS(next http.Handler) http.Handler {
 			"MCP-Session-Id, MCP-Protocol-Version, WWW-Authenticate, Retry-After, X-Request-Id",
 		)
 		if r.Method == http.MethodOptions {
-			methods := []string{http.MethodPost}
+			var methods []string
 			switch r.URL.Path {
 			case "/api/mcp":
 				methods = []string{http.MethodGet, http.MethodPost, http.MethodDelete}
@@ -1343,8 +1370,8 @@ func (s *Service) delegationCORS(next http.Handler) http.Handler {
 				methods = []string{http.MethodGet}
 			default:
 				operation := inference.Operation(strings.TrimPrefix(r.URL.Path, "/api/inference/v1"))
-				if !slices.Contains(inference.DelegatedOperations, operation) {
-					methods = nil
+				if slices.Contains(inference.DelegatedOperations, operation) {
+					methods = []string{operation.Method()}
 				}
 			}
 			if !slices.Contains(methods, r.Header.Get("Access-Control-Request-Method")) {

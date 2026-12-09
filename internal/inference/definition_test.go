@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -889,6 +890,7 @@ func TestDelegatedProviderOperations(t *testing.T) {
 
 	full := []string{"/chat/completions", "/responses", "/messages", "/messages/count_tokens"}
 	anthropic := []string{"/chat/completions", "/messages", "/messages/count_tokens"}
+	realtime := append(slices.Clone(full), "/realtime")
 	want := map[agentzv1alpha1.InferenceProviderKind][]string{
 		agentzv1alpha1.InferenceProviderKindClaudeSubscription:  {"/messages", "/messages/count_tokens"},
 		agentzv1alpha1.InferenceProviderKindOpenAICodex:         {"/responses"},
@@ -896,7 +898,7 @@ func TestDelegatedProviderOperations(t *testing.T) {
 		agentzv1alpha1.InferenceProviderKindAnthropicCompatible: anthropic,
 		agentzv1alpha1.InferenceProviderKindGemini:              {"/chat/completions"},
 		agentzv1alpha1.InferenceProviderKindVertexAI:            {"/chat/completions"},
-		agentzv1alpha1.InferenceProviderKindOpenAI:              full,
+		agentzv1alpha1.InferenceProviderKindOpenAI:              realtime,
 		agentzv1alpha1.InferenceProviderKindOpenAICompatible:    full,
 		agentzv1alpha1.InferenceProviderKindAzure:               full,
 		agentzv1alpha1.InferenceProviderKindBedrock:             full,
@@ -909,6 +911,9 @@ func TestDelegatedProviderOperations(t *testing.T) {
 		"/responses":             func() (*DelegatedRequest, error) { return ValidateDelegatedRequest(openAI, true) },
 		"/messages":              func() (*DelegatedRequest, error) { return ValidateDelegatedMessages(anthropicBody, false) },
 		"/messages/count_tokens": func() (*DelegatedRequest, error) { return ValidateDelegatedMessages(anthropicBody, true) },
+		"/realtime": func() (*DelegatedRequest, error) {
+			return ValidateDelegated(Realtime, url.Values{"model": {"model"}}, nil)
+		},
 	}
 	for kind, endpoints := range want {
 		for endpoint, request := range requests {

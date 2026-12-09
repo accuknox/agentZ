@@ -268,6 +268,8 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 			target.Policies.AI.FinalTransformations = []agw.FieldTransformation{{Field: "store", Expression: `false`}}
 		}
 		name := fmt.Sprintf("d-%s-model-%d", grant.ID, index)
+		extAuth := delegatedExtAuth(selected.Id, provider, "inference")
+		extAuth.GRPC.ContextExtensions["agentz.model"] = selected.Model
 		ownerEgress[selected.Namespace] = append(ownerEgress[selected.Namespace], networkpolicy.Target{
 			Host: target.LLM.Host,
 			Port: target.LLM.Port,
@@ -290,7 +292,7 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 					BackendSimple:  target.Policies.BackendSimple,
 					AI:             target.Policies.AI,
 					Transformation: target.Policies.Transformation,
-					ExtAuth:        delegatedExtAuth(selected.Id, provider, "inference"),
+					ExtAuth:        extAuth,
 				},
 			},
 		}
@@ -340,6 +342,8 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 		objects = append(objects, backend, route, telemetry)
 		// Keep the owner route intact through the shared private ingress. Only the
 		// owner gateway rewrites it to the provider's API and injects credentials.
+		// The hop keeps the caller's protocol: HTTP/2 for requests, HTTP/1.1 for
+		// WebSocket upgrades, which HTTP/2 cannot carry.
 		forward := &agw.AgentgatewayBackend{
 			TypeMeta: metav1.TypeMeta{
 				APIVersion: agw.GroupVersion.String(),
@@ -350,9 +354,6 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 				Static: &agw.StaticBackend{
 					Host: "inference." + selected.Namespace + ".svc.cluster.local",
 					Port: 8080,
-				},
-				Policies: &agw.BackendFull{
-					BackendSimple: agw.BackendSimple{HTTP: &agw.BackendHTTP{Version: new(agw.HTTPVersion2)}},
 				},
 			},
 		}

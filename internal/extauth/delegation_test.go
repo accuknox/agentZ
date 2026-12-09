@@ -398,6 +398,7 @@ func TestMCPProbeCatalogRequiresCurrentResourceRevision(t *testing.T) {
 
 type delegatedEndpointCase struct {
 	method, path, body, want string
+	provider, model          string
 }
 
 func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
@@ -409,37 +410,48 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "selected", Namespace: "owner", UID: "original", Generation: 2},
 		Spec:       agentzv1alpha1.InferenceProviderSpec{Kind: agentzv1alpha1.InferenceProviderKindOpenAI},
 	}
+	anthropic := provider.DeepCopy()
+	anthropic.Name = "anthropic"
+	anthropic.Spec.Kind = agentzv1alpha1.InferenceProviderKindAnthropic
 	service := &Service{
 		namespace: "owner",
-		kube:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider).Build(),
+		kube:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider, anthropic).Build(),
 	}
 	chat := `{"model":"model","messages":[]}`
 	responses := `{"model":"model","store":false,"input":"hello"}`
 	const endpoint, body = "inference endpoint is not delegated", "invalid delegated inference request"
 	cases := []delegatedEndpointCase{
-		{"POST", "/v1/chat/completions", chat, ""},
-		{"POST", "/v1/responses", responses, ""},
-		{"POST", "/v1/messages", chat, ""},
-		{"POST", "/v1/messages/count_tokens", chat, ""},
-		{"POST", "/v1/responses", chat, body},
-		{"POST", "/v1/chat/completions", `{"model":"other","messages":[]}`, body},
-		{"GET", "/v1/chat/completions", chat, endpoint},
-		{"POST", "/v1/embeddings", chat, endpoint},
-		{"POST", "/v1/realtime", chat, endpoint},
-		{"POST", "/v1/models", chat, endpoint},
-		{"POST", "/v1/completions", chat, endpoint},
+		{"POST", "/v1/chat/completions", chat, "", "", ""},
+		{"POST", "/v1/responses", responses, "", "", ""},
+		{"POST", "/v1/messages", chat, "", "", ""},
+		{"POST", "/v1/messages/count_tokens", chat, "", "", ""},
+		{"POST", "/v1/responses", chat, body, "", ""},
+		{"POST", "/v1/chat/completions", `{"model":"other","messages":[]}`, body, "", ""},
+		{"GET", "/v1/chat/completions", chat, endpoint, "", ""},
+		{"POST", "/v1/embeddings", chat, endpoint, "", ""},
+		{"POST", "/v1/realtime", chat, endpoint, "", ""},
+		{"POST", "/v1/models", chat, endpoint, "", ""},
+		{"POST", "/v1/completions", chat, endpoint, "", ""},
+		{"GET", "/v1/realtime?model=model", "", "", "", "upstream"},
+		{"GET", "/v1/realtime?model=other", "", body, "", ""},
+		{"GET", "/v1/realtime?model=model&model=model", "", body, "", ""},
+		{"GET", "/v1/realtime", "", body, "", ""},
+		{"GET", "/v1/realtime?model=model", chat, body, "", ""},
+		{"GET", "/v1/realtime?model=model", "", endpoint, "anthropic", ""},
+		{"POST", "/v1/responses", responses, endpoint, "anthropic", ""},
 	}
 	for _, test := range cases {
-		t.Run(test.method+" "+test.path, func(t *testing.T) {
+		t.Run(test.provider+" "+test.method+" "+test.path, func(t *testing.T) {
 			response, err := (&delegationServer{Service: service}).Check(t.Context(), &authv3.CheckRequest{
 				Attributes: &authv3.AttributeContext{
 					ContextExtensions: map[string]string{
 						"agentz.operation":  "inference",
 						"agentz.namespace":  "owner",
-						"agentz.name":       "selected",
+						"agentz.name":       cmp.Or(test.provider, "selected"),
 						"agentz.uid":        "original",
 						"agentz.generation": "2",
 						"agentz.target":     "model",
+						"agentz.model":      "upstream",
 					},
 					Request: &authv3.AttributeContext_Request{
 						Http: &authv3.AttributeContext_HttpRequest{Method: test.method, Path: test.path, Body: test.body},
@@ -455,6 +467,17 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 			}
 			if test.want != "" && (status.GetCode() != int32(codes.PermissionDenied) || status.GetMessage() != test.want) {
 				t.Fatalf("status %v, want %q", status, test.want)
+			}
+			pinned := ""
+			for _, parameter := range response.GetOkResponse().GetQueryParametersToSet() {
+				pinned += parameter.GetKey() + "=" + parameter.GetValue()
+			}
+			want := ""
+			if test.model != "" {
+				want = "model=" + test.model
+			}
+			if pinned != want {
+				t.Fatalf("pinned query %q, want %q", pinned, want)
 			}
 		})
 	}

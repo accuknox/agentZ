@@ -5910,6 +5910,13 @@ components:
           maxLength: 128
           minLength: 1
           type: string
+        endpoints:
+          items:
+            $ref: '#/components/schemas/InferenceModelEndpoint'
+          maxItems: 9
+          type: array
+          uniqueItems: true
+          x-go-type-skip-optional-pointer: true
         id:
           maxLength: 512
           minLength: 1
@@ -5948,6 +5955,28 @@ components:
       - temperature
       - tool_call
       type: object
+    InferenceModelEndpoint:
+      enum:
+      - /chat/completions
+      - /responses
+      - /messages
+      - /embeddings
+      - /rerank
+      - /images/generations
+      - /images/edits
+      - /audio/speech
+      - /audio/transcriptions
+      type: string
+      x-enum-varnames:
+      - EndpointChatCompletions
+      - EndpointResponses
+      - EndpointMessages
+      - EndpointEmbeddings
+      - EndpointRerank
+      - EndpointImageGenerations
+      - EndpointImageEdits
+      - EndpointAudioSpeech
+      - EndpointAudioTranscriptions
     InferenceModelLimits:
       additionalProperties: false
       properties:
@@ -5966,9 +5995,9 @@ components:
           maximum: 2147483647
           minimum: 1
           type: integer
+          x-go-type-skip-optional-pointer: true
       required:
       - context
-      - output
       type: object
     InferenceModelModalities:
       additionalProperties: false
@@ -5982,7 +6011,6 @@ components:
         output:
           items:
             $ref: '#/components/schemas/InferenceModelModality'
-          minItems: 1
           type: array
           uniqueItems: true
       required:

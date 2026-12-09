@@ -46,6 +46,43 @@ func TestValidateProvider(t *testing.T) {
 			}(),
 		},
 		{
+			name: "embedding model without output limit or output media",
+			spec: func() agentzv1alpha1.InferenceProviderSpec {
+				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAI)
+				spec.Models[0].Endpoints = []agentzv1alpha1.InferenceModelEndpoint{"/embeddings"}
+				spec.Models[0].Limits.Output = 0
+				spec.Models[0].Modalities.Output = nil
+				return spec
+			}(),
+			valid: true,
+		},
+		{
+			name: "chat model without output limit",
+			spec: func() agentzv1alpha1.InferenceProviderSpec {
+				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAI)
+				spec.Models[0].Limits.Output = 0
+				return spec
+			}(),
+		},
+		{
+			name: "model serving chat and embeddings without output media",
+			spec: func() agentzv1alpha1.InferenceProviderSpec {
+				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAI)
+				spec.Models[0].Endpoints = []agentzv1alpha1.InferenceModelEndpoint{"/embeddings", "/responses"}
+				spec.Models[0].Modalities.Output = nil
+				return spec
+			}(),
+		},
+		{
+			name: "non-chat model output limit above context",
+			spec: func() agentzv1alpha1.InferenceProviderSpec {
+				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAI)
+				spec.Models[0].Endpoints = []agentzv1alpha1.InferenceModelEndpoint{"/rerank"}
+				spec.Models[0].Limits.Output = spec.Models[0].Limits.Context + 1
+				return spec
+			}(),
+		},
+		{
 			name: "valid custom authorization header",
 			spec: func() agentzv1alpha1.InferenceProviderSpec {
 				spec := providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible)

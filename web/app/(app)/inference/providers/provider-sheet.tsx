@@ -103,13 +103,14 @@ import {
 } from "@/lib/gateway/client"
 import {
   zInferenceModel,
-  zInferenceModelApi,
   zInferenceModelCapabilities,
+  zInferenceModelEndpoint,
   zInferenceModelLimits,
   zInferenceModelModalities,
   zInferenceModelModality,
   zInferenceProviderWriteDiscriminatorWritable,
 } from "@/lib/gateway/client/zod.gen"
+import { inferenceModelInput } from "@/data/schema"
 import { ProviderIcon, providerKindLabels } from "./provider-shared"
 import { cn } from "@/lib/utils"
 
@@ -164,75 +165,6 @@ const credentialHeaders = new Set([
   "x-goog-api-key",
 ])
 
-const providerModelSchema = z.object({
-  id: z
-    .string({ error: "Model ID is required" })
-    .min(1, { error: "Model ID is required" })
-    .max(512, { error: "Model ID must be at most 512 characters" }),
-  display_name: z
-    .string({ error: "Model display name is required" })
-    .min(1, { error: "Model display name is required" })
-    .max(128, { error: "Model display name must be at most 128 characters" }),
-  capabilities: z.object(
-    {
-      attachment: z.boolean({ error: "Choose whether this model accepts attachments" }),
-      reasoning: z.boolean({ error: "Choose whether this model supports reasoning" }),
-      temperature: z.boolean({ error: "Choose whether this model supports temperature" }),
-      tool_call: z.boolean({ error: "Choose whether this model can call tools" }),
-    },
-    { error: "Choose the model capabilities" }
-  ),
-  modalities: z.object(
-    {
-      input: z
-        .array(
-          z.enum(zInferenceModelModality.options, { error: "Select a supported input type" }),
-          {
-            error: "Choose the model's supported input types",
-          }
-        )
-        .min(1, { error: "Select at least one input type" }),
-      output: z
-        .array(
-          z.enum(zInferenceModelModality.options, { error: "Select a supported output type" }),
-          {
-            error: "Choose the model's supported output types",
-          }
-        )
-        .min(1, { error: "Select at least one output type" }),
-    },
-    { error: "Choose the model's supported input and output types" }
-  ),
-  limits: z.object(
-    {
-      context: z
-        .int({ error: "Enter the context limit as a whole number" })
-        .gte(1, { error: "Context limit must be at least 1" })
-        .lte(2147483647, { error: "Context limit must be at most 2,147,483,647" }),
-      input: z
-        .int({ error: "Enter maximum input tokens as a whole number" })
-        .gte(1, { error: "Maximum input tokens must be at least 1" })
-        .lte(2147483647, { error: "Maximum input tokens must be at most 2,147,483,647" })
-        .optional(),
-      output: z
-        .int({ error: "Enter maximum output tokens as a whole number" })
-        .gte(1, { error: "Maximum output tokens must be at least 1" })
-        .lte(2147483647, { error: "Maximum output tokens must be at most 2,147,483,647" }),
-    },
-    { error: "Enter the model's token limits" }
-  ),
-  api: z
-    .enum(zInferenceModelApi.options, {
-      error: "Choose an API format supported by this model",
-    })
-    .optional(),
-  catalog_provider: z
-    .string({ error: "Catalog provider must be text" })
-    .min(1, { error: "Catalog provider is required" })
-    .max(128, { error: "Catalog provider must be at most 128 characters" })
-    .optional(),
-})
-
 const providerFields = {
   catalog_provider: z
     .string({ error: "Provider is required" })
@@ -243,7 +175,7 @@ const providerFields = {
     .min(1, { error: "Display name is required" })
     .max(128, { error: "Display name must be at most 128 characters" }),
   models: z
-    .array(providerModelSchema, { error: "Models must be a list" })
+    .array(inferenceModelInput, { error: "Models must be a list" })
     .min(1, { error: "Select at least one model" })
     .max(500, { error: "Select at most 500 models" }),
 }
@@ -1113,7 +1045,8 @@ export function ProviderSheet({
           !prior ||
           JSON.stringify(prior.capabilities) !== JSON.stringify(model.capabilities) ||
           JSON.stringify(prior.modalities) !== JSON.stringify(model.modalities) ||
-          JSON.stringify(prior.limits) !== JSON.stringify(model.limits)
+          JSON.stringify(prior.limits) !== JSON.stringify(model.limits) ||
+          JSON.stringify(prior.endpoints) !== JSON.stringify(model.endpoints)
         )
       })
     if (!changed) {
@@ -2336,6 +2269,12 @@ export function ProviderSheet({
                         <span className="tabular-nums">
                           {formatCompactNumber(model.limits.context)} context
                         </span>
+                        {model.endpoints?.length ? (
+                          <>
+                            <span aria-hidden> · </span>
+                            <span className="font-mono">{model.endpoints.join(", ")}</span>
+                          </>
+                        ) : null}
                       </div>
                       <FieldError
                         errors={[
@@ -2343,6 +2282,7 @@ export function ProviderSheet({
                           getFieldState(`models.${index}.display_name`, formState).error,
                           getFieldState(`models.${index}.api`, formState).error,
                           getFieldState(`models.${index}.catalog_provider`, formState).error,
+                          getFieldState(`models.${index}.endpoints`, formState).error,
                           ...limitFields.map(
                             (key) => getFieldState(`models.${index}.limits.${key}`, formState).error
                           ),
@@ -2578,7 +2518,7 @@ function ServiceAccountJsonField({
 
 /**
  * ModelMetadataDialog edits one model's display name, limits, capabilities,
- * and modalities.
+ * modalities, and endpoints.
  */
 function ModelMetadataDialog({
   form,
@@ -2664,17 +2604,24 @@ function ModelMetadataDialog({
                 />
               </Field>
               <Field>
-                <FieldLabel required>Max output</FieldLabel>
-                <Input
-                  type="number"
-                  min={1}
-                  aria-invalid={
-                    getFieldState(`models.${editingModel}.limits.output`, formState).invalid
-                  }
-                  {...form.register(`models.${editingModel}.limits.output`, {
-                    valueAsNumber: true,
-                  })}
-                  aria-required="true"
+                <FieldLabel>Max output</FieldLabel>
+                <Controller
+                  control={form.control}
+                  name={`models.${editingModel}.limits.output`}
+                  render={({ field, fieldState }) => (
+                    <Input
+                      type="number"
+                      min={1}
+                      aria-invalid={fieldState.invalid}
+                      value={field.value ?? ""}
+                      onBlur={field.onBlur}
+                      onChange={(event) =>
+                        field.onChange(
+                          event.target.value === "" ? undefined : event.target.valueAsNumber
+                        )
+                      }
+                    />
+                  )}
                 />
                 <FieldError
                   errors={[getFieldState(`models.${editingModel}.limits.output`, formState).error]}
@@ -2749,6 +2696,42 @@ function ModelMetadataDialog({
                 )}
               />
             ))}
+            <Controller
+              control={form.control}
+              name={`models.${editingModel}.endpoints`}
+              render={({ field, fieldState }) => (
+                <Field>
+                  <FieldLabel>Endpoints</FieldLabel>
+                  <FieldDescription>
+                    Leave empty for chat models. Endpoints are advertised to clients, not enforced.
+                  </FieldDescription>
+                  <div className="grid grid-cols-2 gap-2 sm:grid-cols-3">
+                    {zInferenceModelEndpoint.options.map((endpoint) => (
+                      <label
+                        key={endpoint}
+                        className="flex cursor-pointer items-center gap-2 rounded-md border p-2 font-mono text-xs transition-colors hover:bg-muted/50 has-data-checked:border-primary/40 has-data-checked:bg-primary/5"
+                      >
+                        <Checkbox
+                          checked={field.value?.includes(endpoint) ?? false}
+                          aria-invalid={fieldState.invalid}
+                          onCheckedChange={(checked) => {
+                            const endpoints = (field.value ?? []).filter(
+                              (value) => value !== endpoint
+                            )
+                            if (checked === true) endpoints.push(endpoint)
+                            field.onChange(endpoints.length ? endpoints : undefined)
+                          }}
+                        />
+                        {endpoint}
+                      </label>
+                    ))}
+                  </div>
+                  <FieldError
+                    errors={[getFieldState(`models.${editingModel}.endpoints`, formState).error]}
+                  />
+                </Field>
+              )}
+            />
           </div>
         )}
         <DialogFooter>

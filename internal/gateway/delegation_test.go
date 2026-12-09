@@ -1130,7 +1130,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 
 	t.Run("models and catalog advertise provider operations", func(t *testing.T) {
 		want := map[string]string{
-			"/api/inference/v1/models":  `{"object":"list","data":[{"id":"` + selection.Models[0].Id + `","object":"model","created":-62135596800,"owned_by":"selected","supported_endpoints":["/chat/completions","/responses","/messages","/messages/count_tokens"],"streaming_only":false}]}`,
+			"/api/inference/v1/models":  `{"object":"list","data":[{"id":"` + selection.Models[0].Id + `","object":"model","created":-62135596800,"owned_by":"selected","supported_endpoints":["/chat/completions","/responses","/messages","/messages/count_tokens"],"streaming_only":false,"preferred_endpoints":["/chat/completions","/responses","/messages"]}]}`,
 			"/api/inference/v1/catalog": `"api_compatibility":[{"api":"ChatCompletions","support":"native","warning":""},{"api":"Responses","support":"native","warning":""},{"api":"Messages","support":"translated","warning":"Conversion may omit provider-specific reasoning, media or tool fields. Use the native API for full fidelity."}]`,
 		}
 		for path, body := range want {
@@ -1140,6 +1140,34 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			service.handleDelegatedRequest(response, request)
 			if !strings.Contains(response.Body.String(), body) {
 				t.Fatalf("%s returned %d: %s", path, response.Code, response.Body.String())
+			}
+		}
+	})
+
+	t.Run("models prefer the model endpoints its provider allows", func(t *testing.T) {
+		defer func() {
+			provider.Spec.Models[0].Endpoints = nil
+			if err := service.k8sClient.Update(t.Context(), provider); err != nil {
+				t.Fatal(err)
+			}
+		}()
+		for endpoints, want := range map[string]string{
+			"/images/generations /responses": `,"streaming_only":false,"preferred_endpoints":["/responses"]}`,
+			"/images/generations":            `,"streaming_only":false}`,
+		} {
+			provider.Spec.Models[0].Endpoints = nil
+			for endpoint := range strings.FieldsSeq(endpoints) {
+				provider.Spec.Models[0].Endpoints = append(provider.Spec.Models[0].Endpoints, agentzv1alpha1.InferenceModelEndpoint(endpoint))
+			}
+			if err := service.k8sClient.Update(t.Context(), provider); err != nil {
+				t.Fatal(err)
+			}
+			request := httptest.NewRequest(http.MethodGet, "/api/inference/v1/models", nil)
+			request.Header.Set("Authorization", "Bearer "+signed)
+			response := httptest.NewRecorder()
+			service.handleDelegatedRequest(response, request)
+			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), want) {
+				t.Fatalf("models for %q returned %d: %s", endpoints, response.Code, response.Body.String())
 			}
 		}
 	})

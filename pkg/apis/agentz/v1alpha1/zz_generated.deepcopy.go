@@ -21,7 +21,7 @@ limitations under the License.
 package v1alpha1
 
 import (
-	v1 "k8s.io/api/core/v1"
+	"k8s.io/api/core/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
@@ -692,6 +692,11 @@ func (in *InferenceModel) DeepCopyInto(out *InferenceModel) {
 	out.Capabilities = in.Capabilities
 	in.Modalities.DeepCopyInto(&out.Modalities)
 	in.Limits.DeepCopyInto(&out.Limits)
+	if in.Endpoints != nil {
+		in, out := &in.Endpoints, &out.Endpoints
+		*out = make([]InferenceModelEndpoint, len(*in))
+		copy(*out, *in)
+	}
 	if in.API != nil {
 		in, out := &in.API, &out.API
 		*out = new(InferenceModelAPI)

@@ -2305,6 +2305,9 @@ func modelsFromAPI(models []gatewayapi.InferenceModel) []agentzv1alpha1.Inferenc
 				Output:  model.Limits.Output,
 			},
 		}
+		for _, endpoint := range model.Endpoints {
+			value.Endpoints = append(value.Endpoints, agentzv1alpha1.InferenceModelEndpoint(endpoint))
+		}
 		for i, modality := range model.Modalities.Input {
 			value.Modalities.Input[i] = agentzv1alpha1.InferenceModelModality(modality)
 		}
@@ -2339,6 +2342,7 @@ func modelSuggestionsToAPI(models []agentzv1alpha1.InferenceModel) []gatewayapi.
 				Capabilities:    model.Capabilities,
 				Modalities:      model.Modalities,
 				Limits:          model.Limits,
+				Endpoints:       model.Endpoints,
 				CatalogProvider: catalogProvider,
 				Api:             model.Api,
 			},
@@ -2368,6 +2372,9 @@ func modelsToAPI(models []agentzv1alpha1.InferenceModel) []gatewayapi.InferenceM
 				Input:   model.Limits.Input,
 				Output:  model.Limits.Output,
 			},
+		}
+		for _, endpoint := range model.Endpoints {
+			value.Endpoints = append(value.Endpoints, gatewayapi.InferenceModelEndpoint(endpoint))
 		}
 		for i, modality := range model.Modalities.Input {
 			value.Modalities.Input[i] = gatewayapi.InferenceModelModality(modality)

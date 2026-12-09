@@ -3925,9 +3925,10 @@ components:
         time_zone:
           type: string
         timeout_seconds:
+          description: Seconds a run may take. 0 means no timeout.
           format: int32
           maximum: 604800
-          minimum: 1
+          minimum: 0
           type: integer
       required:
       - name
@@ -22733,9 +22734,10 @@ components:
           $ref: '#/components/schemas/JSONValue'
         timeout_seconds:
           default: 3600
+          description: Seconds a run may take. 0 means no timeout.
           format: int32
           maximum: 604800
-          minimum: 1
+          minimum: 0
           type: integer
       type: object
     StepBatchID:
@@ -23390,9 +23392,10 @@ components:
         time_zone:
           type: string
         timeout_seconds:
+          description: Seconds a run may take. 0 means no timeout.
           format: int32
           maximum: 604800
-          minimum: 1
+          minimum: 0
           type: integer
       required:
       - schedule
@@ -23797,10 +23800,10 @@ components:
           type: array
         timeout_seconds:
           default: 900
-          description: Maximum execution time for each workflow run, in seconds.
+          description: Maximum execution time for each workflow run, in seconds. 0 means no timeout.
           format: int32
           maximum: 604800
-          minimum: 1
+          minimum: 0
           type: integer
       required:
       - id
@@ -24053,7 +24056,7 @@ components:
         timeout_seconds:
           format: int32
           maximum: 604800
-          minimum: 1
+          minimum: 0
           type: integer
         trigger_type:
           $ref: '#/components/schemas/WorkflowRunTriggerType'
@@ -24221,7 +24224,7 @@ components:
         timeout_seconds:
           format: int32
           maximum: 604800
-          minimum: 1
+          minimum: 0
           type: integer
         trigger_type:
           $ref: '#/components/schemas/WorkflowRunTriggerType'
@@ -24293,7 +24296,7 @@ components:
         timeout_seconds:
           format: int32
           maximum: 604800
-          minimum: 1
+          minimum: 0
           type: integer
         workflow_name:
           $ref: '#/components/schemas/WorkflowName'
@@ -44308,7 +44311,7 @@ paths:
         required: true
         schema:
           $ref: '#/components/schemas/WorkflowName'
-      - description: Timeout for the created WorkflowRun.
+      - description: Timeout for the created WorkflowRun, in seconds. 0 means no timeout.
         in: query
         name: timeout_seconds
         required: false
@@ -44316,7 +44319,7 @@ paths:
           default: 3600
           format: int32
           maximum: 604800
-          minimum: 1
+          minimum: 0
           type: integer
       requestBody:
         content:

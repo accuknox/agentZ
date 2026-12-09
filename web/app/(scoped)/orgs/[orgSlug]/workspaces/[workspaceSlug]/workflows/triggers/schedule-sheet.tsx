@@ -40,6 +40,7 @@ import {
   SheetTitle,
 } from "@/components/ui/sheet"
 import { SliderDetents } from "@/components/interior/slider-detents"
+import { TimeoutField } from "@/components/blocks/workflow/timeout-field"
 import {
   jsonText,
   setWorkflowInputErrors,
@@ -475,39 +476,10 @@ export function ScheduleSheet({
                   </Field>
                 )}
               />
-              <Controller
-                name="timeout_seconds"
-                control={form.control}
-                render={({ field, fieldState }) => (
-                  <Field data-invalid={fieldState.invalid}>
-                    <FieldLabel htmlFor="schedule-timeout" required>
-                      Timeout seconds
-                    </FieldLabel>
-                    <Input
-                      id="schedule-timeout"
-                      name={field.name}
-                      ref={field.ref}
-                      type="number"
-                      min={1}
-                      max={604800}
-                      value={field.value}
-                      onBlur={field.onBlur}
-                      onChange={(event) => {
-                        const nextValue = Number(event.target.value)
-                        field.onChange(Number.isNaN(nextValue) ? event.target.value : nextValue)
-                      }}
-                      aria-invalid={fieldState.invalid}
-                      aria-required="true"
-                      aria-describedby="schedule-timeout-error"
-                    />
-                    <FieldDescription>
-                      Stop a scheduled Workflow run after this many seconds.
-                    </FieldDescription>
-                    {fieldState.invalid ? (
-                      <FieldError errors={[fieldState.error]} id="schedule-timeout-error" />
-                    ) : null}
-                  </Field>
-                )}
+              <TimeoutField
+                id="schedule-timeout"
+                {...form.register("timeout_seconds", { valueAsNumber: true })}
+                errors={[errors.timeout_seconds]}
               />
               {historyLimits.map(({ name, label, description }) => (
                 <Controller

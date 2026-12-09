@@ -56,9 +56,13 @@ func runLifetime(timeoutSeconds int32) time.Duration {
 	return 2*time.Duration(timeoutSeconds)*time.Second + runSlack
 }
 
-// TriggerDeadline bounds a trigger Job: it starts, then waits for its run.
-func TriggerDeadline(timeoutSeconds int32) time.Duration {
-	return runLifetime(timeoutSeconds) + runSlack
+// TriggerDeadline bounds a trigger Job in seconds: it starts, then waits for
+// its run. A run without a timeout leaves its trigger unbounded too.
+func TriggerDeadline(timeoutSeconds int32) *int64 {
+	if timeoutSeconds == 0 {
+		return nil
+	}
+	return new(int64((runLifetime(timeoutSeconds) + runSlack).Seconds()))
 }
 
 // Config defines one CronJob-triggered WorkflowRun request.
@@ -138,9 +142,12 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 	}
 	slog.InfoContext(ctx, "created workflow run", "namespace", run.Namespace, "schedule", cfg.ScheduleName, "workflowRun", run.Name)
 
-	waitCtx, cancel := context.WithTimeout(ctx, runLifetime(cfg.TimeoutSeconds))
-	defer cancel()
-
+	waitCtx := ctx
+	if cfg.TimeoutSeconds > 0 {
+		var cancel context.CancelFunc
+		waitCtx, cancel = context.WithTimeout(ctx, runLifetime(cfg.TimeoutSeconds))
+		defer cancel()
+	}
 	run, err = waitForRun(waitCtx, k8sClient, client.ObjectKeyFromObject(run))
 	if err != nil {
 		return fmt.Errorf("wait for workflow run: %w", err)

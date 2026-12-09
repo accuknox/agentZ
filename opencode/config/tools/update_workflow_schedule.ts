@@ -27,7 +27,9 @@ const input = z.object({
     .describe(
       'New JSON-encoded run input for an arbitrary_json workflow, such as {"message":"hello","count":42}. Use instead of inputs.'
     ),
-  timeout_seconds: shape.timeout_seconds.describe("Longest a scheduled run may take, in seconds."),
+  timeout_seconds: shape.timeout_seconds.describe(
+    "Longest a scheduled run may take, in seconds. 0 means no timeout."
+  ),
 })
 
 export default {

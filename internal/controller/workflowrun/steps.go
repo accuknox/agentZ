@@ -51,7 +51,7 @@ func (r *Reconciler) trackQueue(ctx context.Context, run *agentzv1alpha1.Workflo
 // waking its Agent, and again from its start to execute, not counting time
 // every outstanding step spent queued.
 func timedOut(run *agentzv1alpha1.WorkflowRun) string {
-	if run.Spec.TimeoutSeconds <= 0 || run.Status.Phase.Terminal() {
+	if run.Spec.TimeoutSeconds == 0 || run.Status.Phase.Terminal() {
 		return ""
 	}
 	timeout := time.Duration(run.Spec.TimeoutSeconds) * time.Second

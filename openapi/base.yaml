@@ -4605,12 +4605,12 @@ paths:
       - name: timeout_seconds
         in: query
         required: false
-        description: Timeout for the created WorkflowRun.
+        description: Timeout for the created WorkflowRun, in seconds. 0 means no timeout.
         schema:
           type: integer
           format: int32
           default: 3600
-          minimum: 1
+          minimum: 0
           maximum: 604800
       requestBody:
         required: false
@@ -10941,7 +10941,7 @@ components:
         timeout_seconds:
           type: integer
           format: int32
-          minimum: 1
+          minimum: 0
           maximum: 604800
         suspend:
           type: boolean
@@ -11011,10 +11011,10 @@ components:
           type: string
           description: Optional judging instructions or expected workflow output. Sent only to the judge.
         timeout_seconds:
-          description: Maximum execution time for each workflow run, in seconds.
+          description: Maximum execution time for each workflow run, in seconds. 0 means no timeout.
           type: integer
           format: int32
-          minimum: 1
+          minimum: 0
           maximum: 604800
           default: 900
         concurrency:
@@ -11171,7 +11171,7 @@ components:
         timeout_seconds:
           type: integer
           format: int32
-          minimum: 1
+          minimum: 0
           maximum: 604800
         status:
           $ref: '#/components/schemas/WorkflowRunStatus'
@@ -11226,7 +11226,7 @@ components:
         timeout_seconds:
           type: integer
           format: int32
-          minimum: 1
+          minimum: 0
           maximum: 604800
         status:
           $ref: '#/components/schemas/WorkflowRunStatus'
@@ -11328,9 +11328,10 @@ components:
         inputs:
           $ref: '#/components/schemas/JSONValue'
         timeout_seconds:
+          description: Seconds a run may take. 0 means no timeout.
           type: integer
           format: int32
-          minimum: 1
+          minimum: 0
           maximum: 604800
           default: 3600
 
@@ -11350,9 +11351,10 @@ components:
         inputs:
           $ref: '#/components/schemas/JSONValue'
         timeout_seconds:
+          description: Seconds a run may take. 0 means no timeout.
           type: integer
           format: int32
-          minimum: 1
+          minimum: 0
           maximum: 604800
         suspend:
           type: boolean
@@ -11384,9 +11386,10 @@ components:
         inputs:
           $ref: '#/components/schemas/JSONValue'
         timeout_seconds:
+          description: Seconds a run may take. 0 means no timeout.
           type: integer
           format: int32
-          minimum: 1
+          minimum: 0
           maximum: 604800
         suspend:
           type: boolean

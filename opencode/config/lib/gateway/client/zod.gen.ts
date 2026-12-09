@@ -1909,7 +1909,7 @@ export const zWorkflowRunSummary = z.object({
   schedule_name: zWorkflowScheduleName.optional(),
   webhook_api_key_id: zApiKeyId.optional(),
   stage_counts: zWorkflowRunStageCounts,
-  timeout_seconds: z.int().gte(1).lte(604800),
+  timeout_seconds: z.int().gte(0).lte(604800),
   status: zWorkflowRunStatus,
   reason: zWorkflowRunReason,
   message: z.string(),
@@ -2519,7 +2519,7 @@ export const zWorkflowSchedule = z.object({
   schedule: z.string().min(1),
   time_zone: z.string().optional(),
   inputs: zJsonValue,
-  timeout_seconds: z.int().gte(1).lte(604800),
+  timeout_seconds: z.int().gte(0).lte(604800),
   suspend: z.boolean(),
   successful_runs_history_limit: z.int().gte(1).lte(10),
   failed_runs_history_limit: z.int().gte(1).lte(10),
@@ -2538,7 +2538,7 @@ export const zWorkflowEvaluationRequest = z.object({
   models: z.array(zEvaluationModel).min(1).max(8),
   judge: zEvaluationModel,
   judge_instructions: z.string().optional(),
-  timeout_seconds: z.int().gte(1).lte(604800).default(900),
+  timeout_seconds: z.int().gte(0).lte(604800).default(900),
   concurrency: z.int().gte(1).lte(5).default(1),
 })
 
@@ -2553,7 +2553,7 @@ export const zWorkflowRunDetail = z.object({
   webhook_api_key_id: zApiKeyId.optional(),
   stage_counts: zWorkflowRunStageCounts,
   inputs: zJsonValue,
-  timeout_seconds: z.int().gte(1).lte(604800),
+  timeout_seconds: z.int().gte(0).lte(604800),
   status: zWorkflowRunStatus,
   reason: zWorkflowRunReason,
   message: z.string(),
@@ -2588,7 +2588,7 @@ export const zWatchWorkflowRunEvent = z.object({
 
 export const zStartWorkflowRunRequest = z.object({
   inputs: zJsonValue.optional(),
-  timeout_seconds: z.int().gte(1).lte(604800).optional().default(3600),
+  timeout_seconds: z.int().gte(0).lte(604800).optional().default(3600),
 })
 
 export const zCreateWorkflowScheduleRequest = z.object({
@@ -2598,7 +2598,7 @@ export const zCreateWorkflowScheduleRequest = z.object({
   schedule: z.string().min(1),
   time_zone: z.string().optional(),
   inputs: zJsonValue.optional(),
-  timeout_seconds: z.int().gte(1).lte(604800),
+  timeout_seconds: z.int().gte(0).lte(604800),
   suspend: z.boolean().optional(),
   successful_runs_history_limit: z.int().gte(1).lte(10).optional(),
   failed_runs_history_limit: z.int().gte(1).lte(10).optional(),
@@ -2609,7 +2609,7 @@ export const zUpdateWorkflowScheduleRequest = z.object({
   schedule: z.string().min(1),
   time_zone: z.string().optional(),
   inputs: zJsonValue.optional(),
-  timeout_seconds: z.int().gte(1).lte(604800),
+  timeout_seconds: z.int().gte(0).lte(604800),
   suspend: z.boolean().optional(),
   successful_runs_history_limit: z.int().gte(1).lte(10).optional(),
   failed_runs_history_limit: z.int().gte(1).lte(10).optional(),
@@ -7165,7 +7165,7 @@ export const zInvokeWorkflowWebhookPath = z.object({
 })
 
 export const zInvokeWorkflowWebhookQuery = z.object({
-  timeout_seconds: z.int().gte(1).lte(604800).optional().default(3600),
+  timeout_seconds: z.int().gte(0).lte(604800).optional().default(3600),
 })
 
 /**

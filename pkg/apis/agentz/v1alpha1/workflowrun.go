@@ -173,11 +173,13 @@ type WorkflowRunSpec struct {
 	// +optional
 	Inputs apiextensionsv1.JSON `json:"inputs,omitempty"`
 
-	// TimeoutSeconds bounds total execution time for one run.
-	// +kubebuilder:validation:Minimum=1
+	// TimeoutSeconds bounds total execution time for one run. 0 means no
+	// timeout.
+	// +kubebuilder:default=3600
+	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=604800
 	// +optional
-	TimeoutSeconds int32 `json:"timeoutSeconds,omitempty"`
+	TimeoutSeconds int32 `json:"timeoutSeconds"`
 
 	// ScheduleRef points back to the owning WorkflowSchedule when created by cron.
 	// +optional

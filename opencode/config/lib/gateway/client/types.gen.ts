@@ -1924,7 +1924,7 @@ export type WorkflowEvaluationRequest = {
    */
   judge_instructions?: string
   /**
-   * Maximum execution time for each workflow run, in seconds.
+   * Maximum execution time for each workflow run, in seconds. 0 means no timeout.
    */
   timeout_seconds: number
   /**
@@ -2103,6 +2103,9 @@ export type WorkflowWebhookTrigger = {
 
 export type StartWorkflowRunRequest = {
   inputs?: JsonValue
+  /**
+   * Seconds a run may take. 0 means no timeout.
+   */
   timeout_seconds?: number
 }
 
@@ -2116,6 +2119,9 @@ export type CreateWorkflowScheduleRequest = {
   schedule: string
   time_zone?: string
   inputs?: JsonValue
+  /**
+   * Seconds a run may take. 0 means no timeout.
+   */
   timeout_seconds: number
   suspend?: boolean
   successful_runs_history_limit?: number
@@ -2127,6 +2133,9 @@ export type UpdateWorkflowScheduleRequest = {
   schedule: string
   time_zone?: string
   inputs?: JsonValue
+  /**
+   * Seconds a run may take. 0 means no timeout.
+   */
   timeout_seconds: number
   suspend?: boolean
   successful_runs_history_limit?: number
@@ -12349,7 +12358,7 @@ export type InvokeWorkflowWebhookData = {
   }
   query?: {
     /**
-     * Timeout for the created WorkflowRun.
+     * Timeout for the created WorkflowRun, in seconds. 0 means no timeout.
      */
     timeout_seconds?: number
   }

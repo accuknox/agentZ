@@ -114,10 +114,13 @@ spec:
                 type: object
                 x-kubernetes-map-type: atomic
               timeoutSeconds:
-                description: TimeoutSeconds bounds total execution time for one run.
+                default: 3600
+                description: |-
+                  TimeoutSeconds bounds total execution time for one run. 0 means no
+                  timeout.
                 format: int32
                 maximum: 604800
-                minimum: 1
+                minimum: 0
                 type: integer
               workflowName:
                 description: WorkflowName identifies the saved workflow definition for the Agent.

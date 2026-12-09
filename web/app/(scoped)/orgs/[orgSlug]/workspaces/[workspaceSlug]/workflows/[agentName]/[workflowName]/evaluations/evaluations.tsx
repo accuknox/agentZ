@@ -19,7 +19,6 @@ import {
   Play,
   RefreshCw,
   Trash2,
-  Timer,
   Layers,
 } from "lucide-react"
 import {
@@ -39,10 +38,10 @@ import {
   getWorkflowEvaluationOptions,
   getWorkflowEvaluationQueryKey,
 } from "@/lib/gateway/client/@tanstack/react-query.gen"
-import { zWorkflowEvaluationRequest } from "@/lib/gateway/client/zod.gen"
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
 import {
   buildWorkflowInputObjectSchema,
+  runTimeoutSchema,
   workflowInputDefaultValues,
   workflowScheduleArbitraryJSONSchema,
 } from "@/data/workflow-schedule.schema"
@@ -58,6 +57,7 @@ import { Button } from "@/components/ui/button"
 import { Status, statuses } from "@/components/status"
 import { Field, FieldLabel, FieldError, FieldDescription, FieldGroup } from "@/components/ui/field"
 import { Input } from "@/components/ui/input"
+import { TimeoutField } from "@/components/blocks/workflow/timeout-field"
 import { SliderDetents } from "@/components/interior/slider-detents"
 import { Textarea } from "@/components/ui/textarea"
 import { MultiSelectDropdown } from "@/components/ui/multi-select-dropdown"
@@ -659,11 +659,11 @@ function EvaluationForm({
     if (busy.current) return
     const form = event.currentTarget
     const issues: APIFieldError[] = []
-    const timeoutSeconds = zWorkflowEvaluationRequest.shape.timeout_seconds
-      .unwrap()
-      .safeParse(timeout.current?.valueAsNumber)
+    const timeoutSeconds = runTimeoutSchema.safeParse(timeout.current?.valueAsNumber)
     if (!retry && !timeoutSeconds.success)
-      issues.push({ field: "timeout_seconds", message: "Enter 1–604800 whole seconds" })
+      issues.push(
+        ...timeoutSeconds.error.issues.map(({ message }) => ({ field: "timeout_seconds", message }))
+      )
     const judge = models.find((item) => item.key === judgeKey)?.model
     const chosen = models.filter((item) => selection.includes(item.key)).map((item) => item.model)
     if (!judge) issues.push({ field: "judge", message: "Select a judge" })
@@ -890,33 +890,15 @@ function EvaluationForm({
                   </Alert>
                 ) : null}
               </Field>
-              <Field data-invalid={errors.some((error) => error.field === "timeout_seconds")}>
-                <FieldLabel htmlFor="evaluation-timeout" required>
-                  <Timer className="size-4 text-muted-foreground" />
-                  Run timeout (seconds)
-                </FieldLabel>
-                <Input
-                  ref={timeout}
-                  id="evaluation-timeout"
-                  type="number"
-                  defaultValue={900}
-                  min={1}
-                  max={604800}
-                  step={1}
-                  required
-                  onChange={() =>
-                    setErrors((errors) =>
-                      errors.filter((error) => error.field !== "timeout_seconds")
-                    )
-                  }
-                  aria-invalid={errors.some((error) => error.field === "timeout_seconds")}
-                  aria-describedby="evaluation-timeout-error"
-                />
-                <FieldError
-                  errors={errors.filter((error) => error.field === "timeout_seconds")}
-                  id="evaluation-timeout-error"
-                />
-              </Field>
+              <TimeoutField
+                ref={timeout}
+                id="evaluation-timeout"
+                defaultValue={900}
+                onChange={() =>
+                  setErrors((errors) => errors.filter((error) => error.field !== "timeout_seconds"))
+                }
+                errors={errors.filter((error) => error.field === "timeout_seconds")}
+              />
             </>
           ) : null}
           {!retry && workflow.arbitrary_json ? (

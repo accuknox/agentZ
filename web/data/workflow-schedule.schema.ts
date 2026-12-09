@@ -16,6 +16,15 @@ const workflowNameSchema = z
   .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "Use lowercase letters, numbers, and hyphens")
   .pipe(zWorkflowName)
 
+export const maxRunTimeoutSeconds = 604800
+
+/** A Workflow run's timeout in seconds, where 0 means none. */
+export const runTimeoutSchema = z
+  .number({ error: "Timeout must be a number" })
+  .int("Timeout must be a whole number")
+  .min(0, "Timeout cannot be negative")
+  .max(maxRunTimeoutSeconds, `Timeout must be at most ${maxRunTimeoutSeconds} seconds`)
+
 export const workflowScheduleNameSchema = z
   .string()
   .trim()
@@ -118,11 +127,7 @@ export const workflowScheduleFormSchema = z.object({
       }
     ),
   time_zone: z.string({ error: "Timezone is required" }).trim().min(1, "Timezone is required"),
-  timeout_seconds: z
-    .number({ error: "Timeout must be a number" })
-    .int("Timeout must be a whole number")
-    .min(1, "Timeout must be at least 1 second")
-    .max(604800, "Timeout must be at most 604800 seconds"),
+  timeout_seconds: runTimeoutSchema,
   successful_runs_history_limit: z
     .number({ error: "Successful runs history limit is required" })
     .int("Successful runs history limit must be a whole number")

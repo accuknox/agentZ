@@ -25,6 +25,7 @@ import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover
 import type { Error, RunStep, StepKind, StepStatus } from "@/lib/gateway/client"
 import { elapsedSeconds, formatDurationSeconds } from "@/lib/format"
 import { cn } from "@/lib/utils"
+import { maxRunTimeoutSeconds } from "@/data/workflow-schedule.schema"
 
 export type CancelBatchAction = (batchId: string) => Promise<Error | undefined>
 
@@ -220,8 +221,9 @@ const entrance =
   "duration-180 motion-safe:animate-in motion-safe:fade-in motion-safe:slide-in-from-bottom-1"
 
 // Bars place time since their batch's first step started on a log scale that
-// ends at the run's timeout. The scale is fixed, so finished bars keep their
-// length and running bars only grow, more slowly as they near the timeout.
+// ends at the run's timeout, or the longest timeout for a run without one. The
+// scale is fixed, so finished bars keep their length and running bars only
+// grow, more slowly as they near its end.
 const scaleStart = 30_000
 // The browser keeps hundredths of a percent when it serializes CSS, so server and client agree.
 const position = (elapsed: number, horizon: number) =>
@@ -235,9 +237,10 @@ const position = (elapsed: number, horizon: number) =>
 const tickSeconds = [30, 60, 300, 900, 3600, 3 * 3600, 6 * 3600, 86_400]
 const compact = (seconds: number) => formatDurationSeconds(seconds).replace(/ 0[ms]$/, "")
 
-/** Ruler labels the batch's time scale under its bars, from its start to the run's timeout. */
+/** Ruler labels the batch's time scale under its bars, from its start to the scale's end. */
 function Ruler({ timeoutSeconds }: { timeoutSeconds: number }) {
-  const horizon = timeoutSeconds * 1000
+  const end = timeoutSeconds || maxRunTimeoutSeconds
+  const horizon = end * 1000
   // Ticks keep clear of each other and of the labels at either end.
   const ticks: { label: string; at: number }[] = []
   for (const seconds of tickSeconds) {
@@ -248,7 +251,7 @@ function Ruler({ timeoutSeconds }: { timeoutSeconds: number }) {
     <div
       aria-hidden
       className={cn(rowGrid, "h-5 [content-visibility:visible] max-md:hidden")}
-      title={`Time since the batch's first step started, on a scale that ends at the run's ${compact(timeoutSeconds)} timeout`}
+      title={`Time since the batch's first step started, on a scale that ends at ${timeoutSeconds ? `the run's ${compact(end)} timeout` : `${compact(end)}, as the run has no timeout`}`}
     >
       <span className="relative col-start-5 h-full text-[10px] leading-5 text-muted-foreground/80 tabular-nums">
         <span className="absolute left-0">0</span>
@@ -257,7 +260,7 @@ function Ruler({ timeoutSeconds }: { timeoutSeconds: number }) {
             {label}
           </span>
         ))}
-        <span className="absolute right-0">{compact(timeoutSeconds)}</span>
+        <span className="absolute right-0">{compact(end)}</span>
       </span>
     </div>
   )
@@ -286,7 +289,8 @@ function Batch({
       .flatMap((row) => (row.type === "step" ? [row.step] : row.steps))
       .flatMap((step) => (step.started_at ? [Date.parse(step.started_at)] : []))
   )
-  const at = (time: number) => position(time - origin, timeoutSeconds * 1000)
+  const at = (time: number) =>
+    position(time - origin, (timeoutSeconds || maxRunTimeoutSeconds) * 1000)
   // Live bar ends read --now, so the shared clock re-renders the batch, never its rows.
   const style: React.CSSProperties & { "--now": number } = { "--now": at(now) }
   const [expanded, setExpanded] = React.useState<ReadonlySet<string>>(

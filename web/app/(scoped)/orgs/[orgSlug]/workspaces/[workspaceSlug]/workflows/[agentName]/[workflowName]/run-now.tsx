@@ -4,11 +4,9 @@ import * as React from "react"
 import { CircleAlert, Play } from "lucide-react"
 import { useRouter } from "@bprogress/next/app"
 import { zodResolver } from "@hookform/resolvers/zod"
-import { Controller, useForm } from "react-hook-form"
+import { useForm } from "react-hook-form"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Button } from "@/components/ui/button"
-import { Field, FieldDescription, FieldError, FieldLabel } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
 import { LoadingButton } from "@/components/interior/loading-button"
 import {
   Sheet,
@@ -25,6 +23,7 @@ import {
   workflowInputFormDefaults,
   WorkflowInputsFields,
 } from "@/components/blocks/workflow/workflow-inputs-form"
+import { TimeoutField } from "@/components/blocks/workflow/timeout-field"
 import type { FieldError as GatewayFieldError } from "@/lib/gateway/client"
 import type { TriggerWorkflowRunActionState } from "@/data/workflow-run.actions"
 import {
@@ -149,37 +148,10 @@ export function RunNow({
           <form action={submit} className="flex min-h-0 flex-1 flex-col" noValidate>
             <SheetBody className="flex flex-col gap-4">
               <WorkflowInputsFields control={form.control} contract={contract} />
-              <Controller
-                name="timeout_seconds"
-                control={runForm.control}
-                render={({ field, fieldState }) => (
-                  <Field data-invalid={fieldState.invalid}>
-                    <FieldLabel htmlFor="run-timeout" required>
-                      Timeout seconds
-                    </FieldLabel>
-                    <Input
-                      id="run-timeout"
-                      name={field.name}
-                      ref={field.ref}
-                      type="number"
-                      min={1}
-                      max={604800}
-                      value={field.value}
-                      onBlur={field.onBlur}
-                      onChange={(event) => {
-                        const nextValue = Number(event.target.value)
-                        field.onChange(Number.isNaN(nextValue) ? event.target.value : nextValue)
-                      }}
-                      aria-invalid={fieldState.invalid}
-                      aria-required="true"
-                      aria-describedby="run-timeout-error"
-                    />
-                    <FieldDescription>Stop this run after this many seconds.</FieldDescription>
-                    {fieldState.invalid ? (
-                      <FieldError errors={[fieldState.error]} id="run-timeout-error" />
-                    ) : null}
-                  </Field>
-                )}
+              <TimeoutField
+                id="run-timeout"
+                {...runForm.register("timeout_seconds", { valueAsNumber: true })}
+                errors={[runForm.formState.errors.timeout_seconds]}
               />
               {rootError ? (
                 <Alert variant="destructive">

@@ -30,8 +30,6 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-const defaultWorkflowRunTimeoutSeconds int32 = 3600
-
 // Defaulter applies defaults to WorkflowRun resources.
 //
 // +kubebuilder:object:generate=false
@@ -52,9 +50,6 @@ func NewDefaulter(gatewayClient *gatewayapi.ClientWithResponses, tokenPath strin
 // Default applies defaults to a WorkflowRun resource and, on create, freezes
 // the saved workflow it executes.
 func (d *Defaulter) Default(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
-	if run.Spec.TimeoutSeconds == 0 {
-		run.Spec.TimeoutSeconds = defaultWorkflowRunTimeoutSeconds
-	}
 	request, err := admission.RequestFromContext(ctx)
 	if err != nil {
 		return err

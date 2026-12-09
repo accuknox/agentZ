@@ -260,7 +260,7 @@ function RunHeader({
               className="text-muted-foreground"
               title={
                 waiting
-                  ? `Every remaining step is waiting for your organization's step quota. Queue time doesn't count toward the ${formatDurationSeconds(run.timeout_seconds)} timeout.`
+                  ? `Every remaining step is waiting for your organization's step quota.${run.timeout_seconds ? ` Queue time doesn't count toward the ${formatDurationSeconds(run.timeout_seconds)} timeout.` : ""}`
                   : undefined
               }
             >
@@ -382,7 +382,9 @@ function RunHeader({
         ) : null}
         <div>
           <dt>Timeout</dt>
-          <dd className="tabular-nums">{formatDurationSeconds(run.timeout_seconds)}</dd>
+          <dd className="tabular-nums">
+            {run.timeout_seconds ? formatDurationSeconds(run.timeout_seconds) : "None"}
+          </dd>
         </div>
       </dl>
       <Inputs inputs={run.inputs} />

@@ -26,12 +26,12 @@ export async function revokeAPIKeyAction(id: string) {
   }
 }
 
-export async function rotateAPIKeyAction(id: string) {
+export async function rotateAPIKeyAction(id: string, start: string) {
   try {
-    const result = await rotateAPIKey(id)
-    revalidatePath("/settings/applications")
-    return result
+    return await rotateAPIKey(id, start)
   } catch (error) {
     return { error: error instanceof Error ? error.message : "The API key could not be rotated." }
+  } finally {
+    revalidatePath("/settings/applications")
   }
 }

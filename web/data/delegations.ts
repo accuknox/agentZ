@@ -431,8 +431,12 @@ export async function revokeAPIKey(id: string) {
     )
 }
 
-/** rotateAPIKey replaces a live key's secret in place, so its grant, selection and lifetime carry over. */
-export async function rotateAPIKey(id: string) {
+/**
+ * rotateAPIKey replaces a live key's secret in place, so its grant, selection and lifetime carry
+ * over. It replaces only the secret whose display prefix the caller saw, so a retried or
+ * concurrent rotation cannot invalidate the replacement another response shows.
+ */
+export async function rotateAPIKey(id: string, start: string) {
   const session = await getAuthSession()
   if (!session) throw new Error("Sign in to manage API keys.")
   const secret = apiKeySecret()
@@ -448,6 +452,7 @@ export async function rotateAPIKey(id: string) {
     .where(
       and(
         eq(keys.id, id),
+        eq(keys.start, start),
         or(isNull(keys.expiresAt), gt(keys.expiresAt, sql`now()`)),
         inArray(
           keys.grantId,
@@ -464,7 +469,7 @@ export async function rotateAPIKey(id: string) {
       )
     )
     .returning({ id: keys.id })
-  if (!rotated) throw new Error("This API key is no longer available.")
+  if (!rotated) throw new Error("This API key changed or is no longer available.")
   return { key: secret.key }
 }
 

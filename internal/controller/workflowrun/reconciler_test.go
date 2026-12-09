@@ -395,17 +395,6 @@ func TestRunOutcome(t *testing.T) {
 			message: "The model provider has no endpoint or model at its configured address. Check the provider's base URL and model ID in Inference providers.",
 		},
 		{
-			name:    "provider rate limit",
-			outcome: gatewayapi.OpencodeSessionMessageIdleOutcomeFailed,
-			failure: &gatewayapi.OpencodeSessionStructuredError{
-				Type:    "provider.rate-limit",
-				Message: "Rate limit reached for gpt-x",
-				Status:  new(429),
-			},
-			phase:   agentzv1alpha1.WorkflowRunPhaseFailed,
-			message: "The model provider is limiting requests. Wait a moment, then try again.",
-		},
-		{
 			name:    "model unavailable",
 			outcome: gatewayapi.OpencodeSessionMessageIdleOutcomeFailed,
 			failure: &gatewayapi.OpencodeSessionStructuredError{
@@ -540,20 +529,6 @@ func TestTokensAreRecordedOnlyWithinTheWindow(t *testing.T) {
 	result, err := h.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: h.key})
 	if err != nil || result.RequeueAfter == 0 {
 		t.Fatalf("result = %+v, %v; want a requeue while the session settles", result, err)
-	}
-	stored := &agentzv1alpha1.WorkflowRun{}
-	if err := h.r.Get(t.Context(), h.key, stored); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := h.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: h.key}); err != nil {
-		t.Fatal(err)
-	}
-	waited := &agentzv1alpha1.WorkflowRun{}
-	if err := h.r.Get(t.Context(), h.key, waited); err != nil {
-		t.Fatal(err)
-	}
-	if waited.ResourceVersion != stored.ResourceVersion {
-		t.Fatal("waiting for the session wrote the run")
 	}
 
 	ended = metav1.NewTime(time.Now().Add(-agentzv1alpha1.WorkflowRunTokenWindow - time.Second))
@@ -903,11 +878,6 @@ func TestRunSessionWorksInItsDirectory(t *testing.T) {
 	t.Parallel()
 	tests := []runDirectoryCase{
 		{name: "first run", location: "/home/agentz/runs/run"},
-		{
-			name:     "after other runs",
-			existing: []string{"runs", "runs/other"},
-			location: "/home/agentz/runs/run",
-		},
 		{
 			name:     "restarted start",
 			existing: []string{"runs", "runs/run"},

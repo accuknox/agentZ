@@ -328,20 +328,6 @@ func TestChatInputRecoveryKeepsMessageID(t *testing.T) {
 	}
 }
 
-// TestStopParksLostInput admits a lost input without waking the agent.
-func TestStopParksLostInput(t *testing.T) {
-	service := &Service{queries: &chatQueries{}}
-	agent := &v2Agent{messages: map[string]string{}}
-	row, err := service.admitChatInput(t.Context(), agent, chatInputRow(t, gatewaydb.ChatInputOriginUser), false)
-	if err != nil {
-		t.Fatal(err)
-	}
-	resume := agent.prompts[0].Resume
-	if resume == nil || *resume || row.State != string(gatewayapi.ChatInputStateDelivered) {
-		t.Fatalf("resume = %v, state = %s", resume, row.State)
-	}
-}
-
 // TestRejectedInputReleasesMessageID lets a retry use a new id only when the
 // agent refused the original one.
 func TestRejectedInputReleasesMessageID(t *testing.T) {

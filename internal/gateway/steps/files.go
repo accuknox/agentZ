@@ -109,7 +109,7 @@ func Permits(wf *wfv1.Workflow, task string, save bool, key string) bool {
 	if tmpl == nil {
 		return false
 	}
-	keyed := func(art wfv1.Artifact) bool { return art.Plugin != nil && art.Plugin.Key == key }
+	keyed := func(art wfv1.Artifact) bool { return art.Plugin.Key == key }
 	if !save {
 		return slices.ContainsFunc(tmpl.Inputs.Artifacts, keyed)
 	}
@@ -246,9 +246,6 @@ func tokenPatch(audience string, inputs bool) string {
 			VolumeMounts: mounts,
 		}}
 	}
-	raw, err := json.Marshal(patch)
-	if err != nil {
-		panic(err)
-	}
+	raw, _ := json.Marshal(patch)
 	return string(raw)
 }

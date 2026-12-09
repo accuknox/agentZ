@@ -137,14 +137,12 @@ const providerNotFound = {
 
 // Step and execution failures carry a structured error discriminated by type.
 // Every variant gets a stable label. Provider wording stays in the detail.
-export function describeMessageError(error: SessionStructuredError | undefined): {
+export function describeMessageError(error: SessionStructuredError): {
   body: string
   detail?: string
   guardrail?: boolean
   label: string
 } {
-  if (!error) return { body: "An unexpected error occurred", label: "Session error" }
-
   switch (error.type) {
     case "aborted":
       return { body: error.message || "Run stopped", label: "Interrupted" }

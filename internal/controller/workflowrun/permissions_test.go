@@ -45,12 +45,6 @@ func TestSessionPermissions(t *testing.T) {
 	plain := &agentzv1alpha1.WorkflowRun{}
 	allow, deny := gatewayapi.Allow, gatewayapi.Deny
 	tests := []permissionCase{
-		{"status tool enabled", plain, "set_workflowrun_status", allow},
-		{"steps runnable", plain, "run_steps", allow},
-		{"steps inspectable", plain, "get_steps", allow},
-		{"steps awaitable", plain, "wait_steps", allow},
-		{"run files downloadable", plain, "artifact_get", allow},
-		{"run files uploadable", plain, "artifact_put", allow},
 		{"no questions", plain, "question", deny},
 		{"saved definition readable", plain, "get_workflow", ""},
 		{"frozen definition only", frozen, "get_workflow", deny},

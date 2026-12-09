@@ -17,17 +17,13 @@ const tool: AgentTool = {
   ],
 }
 
-test("accepts the declared inputs", () => {
-  assert.deepEqual(scriptInput(tool).parse({ query: "cats", limit: 3, filters: { a: [1] } }), {
+test("accepts the declared inputs and rejects missing, mistyped and undeclared ones", () => {
+  const input = scriptInput(tool)
+  assert.deepEqual(input.parse({ query: "cats", limit: 3, filters: { a: [1] } }), {
     query: "cats",
     limit: 3,
     filters: { a: [1] },
   })
-  assert.deepEqual(scriptInput(tool).parse({ query: "cats" }), { query: "cats" })
-})
-
-test("rejects missing, mistyped and undeclared inputs", () => {
-  const input = scriptInput(tool)
   assert.equal(input.safeParse({}).success, false)
   assert.equal(input.safeParse({ query: "cats", limit: 1.5 }).success, false)
   assert.equal(input.safeParse({ query: "cats", shell: "rm -rf /" }).success, false)

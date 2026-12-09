@@ -16,9 +16,7 @@ import type { WorkflowActionScope } from "@/data/types"
 import { getWorkspaceScope } from "@/data/workspaces"
 import { NewScheduleButton } from "./new-schedule-button"
 import { TriggersFilters, TriggersFiltersSkeleton } from "./triggers-filters"
-import { ScheduleTriggersTableSkeleton } from "./triggers-table"
-import { WebhookTriggersTableSkeleton } from "./webhook-triggers-table"
-import { scheduleWorkflows, TriggerList } from "./trigger-list"
+import { scheduleWorkflows, TriggerList, TriggerListSkeleton } from "./trigger-list"
 import { zSortOrderQuery, zWorkflowScheduleSortByQuery } from "@/lib/gateway/client/zod.gen"
 import { searchParamStringSchema } from "@/lib/search-params"
 
@@ -95,17 +93,7 @@ async function WorkspaceTriggers({
   if (error) body = <RequestError title="Could not load workflow triggers" error={error} />
   if (agentName) {
     body = (
-      <Suspense
-        fallback={
-          <div role="status" aria-label="Loading triggers">
-            {type === "webhook" ? (
-              <WebhookTriggersTableSkeleton scoped={false} />
-            ) : (
-              <ScheduleTriggersTableSkeleton scoped={false} />
-            )}
-          </div>
-        }
-      >
+      <Suspense fallback={<TriggerListSkeleton type={type} scoped={false} />}>
         <TriggerList
           actionScope={actionScope}
           agentName={agentName}

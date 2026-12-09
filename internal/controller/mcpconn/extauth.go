@@ -108,10 +108,7 @@ func (r *ExtAuthRuntimeReconciler) SetupWithManager(mgr ctrl.Manager) error {
 }
 
 func (r *ExtAuthRuntimeReconciler) namespaceForWorkspace(_ context.Context, obj client.Object) []reconcile.Request {
-	workspace, ok := obj.(*agentzv1alpha1.Workspace)
-	if !ok {
-		return nil
-	}
+	workspace := obj.(*agentzv1alpha1.Workspace)
 	name := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, workspace.Spec.OrganizationID)
 	return []reconcile.Request{{NamespacedName: types.NamespacedName{Name: name}}}
 }
@@ -170,24 +167,14 @@ func (r *ExtAuthRuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 	}
 	if !needed {
 		if r.DelegationNamespace != "" {
-			err := r.reconcileDelegationRuntime(ctx, ns)
-			if err != nil {
+			if err := r.reconcileDelegationRuntime(ctx, ns); err != nil {
 				return ctrl.Result{}, err
 			}
 		}
 		return ctrl.Result{}, r.deleteExtAuthRuntime(ctx, ns.Name)
 	}
-	if strings.TrimSpace(r.ControllerImage) == "" {
+	if r.ControllerImage == "" {
 		return ctrl.Result{}, fmt.Errorf("controller image is required for ext auth runtime")
-	}
-	if strings.TrimSpace(r.OpenBaoAddr) == "" {
-		return ctrl.Result{}, fmt.Errorf("openbao addr is required for ext auth runtime")
-	}
-	if strings.TrimSpace(r.OpenBaoSecretMountPath) == "" {
-		return ctrl.Result{}, fmt.Errorf("openbao secret mount path is required for ext auth runtime")
-	}
-	if r.Bao == nil {
-		return ctrl.Result{}, fmt.Errorf("manager openbao client is required for ext auth runtime")
 	}
 	ownerRefs := []metav1.OwnerReference{*metav1.NewControllerRef(ns, corev1.SchemeGroupVersion.WithKind("Namespace"))}
 

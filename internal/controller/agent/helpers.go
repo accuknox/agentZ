@@ -428,13 +428,13 @@ type skillsJobHashInput struct {
 	Skills     []skill.ManifestSkill `json:"skills"`
 }
 
-func configHash(opencodeCfg []byte, instructionFiles []opencodeInstructionFile, env []corev1.EnvVar, envCfg sandboxConfig, tools []agentzv1alpha1.AgentTool) (string, error) {
+func configHash(opencodeCfg []byte, instructionFiles []opencodeInstructionFile, env []corev1.EnvVar, envCfg sandboxConfig, tools []agentzv1alpha1.AgentTool) string {
 	instructions := make([]string, 0, len(instructionFiles))
 	for _, item := range instructionFiles {
 		instructions = append(instructions, item.Path+"\n"+item.Content)
 	}
 
-	hashInput, err := json.Marshal(configHashInput{
+	hashInput, _ := json.Marshal(configHashInput{
 		Config:                  opencodeCfg,
 		Instructions:            instructions,
 		Env:                     env,
@@ -446,25 +446,17 @@ func configHash(opencodeCfg []byte, instructionFiles []opencodeInstructionFile, 
 		OpenAICodexProviderIDs:  envCfg.OpenAICodexProviderIDs,
 		OpenAICodexPoolIDs:      envCfg.OpenAICodexPoolIDs,
 	})
-	if err != nil {
-		return "", fmt.Errorf("marshal agent config hash input: %w", err)
-	}
-	sum := sha256.Sum256(hashInput)
-	return fmt.Sprintf("%x", sum), nil
+	return fmt.Sprintf("%x", sha256.Sum256(hashInput))
 }
 
-func skillsJobHash(store skill.Config, skills []skill.ManifestSkill) (string, error) {
-	hashInput, err := json.Marshal(skillsJobHashInput{
+func skillsJobHash(store skill.Config, skills []skill.ManifestSkill) string {
+	hashInput, _ := json.Marshal(skillsJobHashInput{
 		S3Endpoint: store.Endpoint,
 		Region:     store.Region,
 		Bucket:     store.Bucket,
 		Skills:     skills,
 	})
-	if err != nil {
-		return "", fmt.Errorf("marshal skills job hash input: %w", err)
-	}
-	sum := sha256.Sum256(hashInput)
-	return fmt.Sprintf("%x", sum), nil
+	return fmt.Sprintf("%x", sha256.Sum256(hashInput))
 }
 
 func renderOpencodeInstructions(agt *agentzv1alpha1.Agent, workspaceType agentzv1alpha1.WorkspaceType) ([]opencodeInstructionFile, error) {

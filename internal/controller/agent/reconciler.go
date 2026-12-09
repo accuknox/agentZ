@@ -82,19 +82,15 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups=argoproj.io,resources=workflowtemplates,verbs=get;list;watch;create;update;patch;delete
 
 // Reconcile moves the cluster state toward the desired Agent state.
-//
-//nolint:gocyclo
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
 	agt := &agentzv1alpha1.Agent{}
-	err := r.Get(ctx, req.NamespacedName, agt)
-	if err != nil {
+	if err := r.Get(ctx, req.NamespacedName, agt); err != nil {
 		return ctrl.Result{}, client.IgnoreNotFound(err)
 	}
 
 	if !agt.DeletionTimestamp.IsZero() {
 		if ctrlutil.ContainsFinalizer(agt, sinjectorFinalizer) {
-			err := r.cleanupSinjector(ctx, agt)
-			if err != nil {
+			if err := r.cleanupSinjector(ctx, agt); err != nil {
 				return ctrl.Result{}, fmt.Errorf("cleanup sinjector: %w", err)
 			}
 			patch := client.MergeFrom(agt.DeepCopy())
@@ -106,96 +102,44 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{}, nil
 	}
 
+	degraded := func(step string, err error) (ctrl.Result, error) {
+		if updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err); updateErr != nil {
+			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
+		}
+		return ctrl.Result{}, fmt.Errorf("%s: %w", step, err)
+	}
+
 	envCfg, err := r.resolveSandbox(ctx, agt)
 	if err != nil {
-		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-		if updateErr != nil {
-			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-		}
-		return ctrl.Result{}, fmt.Errorf("resolve sandbox: %w", err)
+		return degraded("resolve sandbox", err)
 	}
-
-	var opencodeCfg []byte
-	var instructionFiles []opencodeInstructionFile
-
-	opencodeCfg, instructionFiles, err = renderOpencodeConfig(agt, envCfg)
+	opencodeCfg, instructionFiles, err := renderOpencodeConfig(agt, envCfg)
 	if err != nil {
-		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-		if updateErr != nil {
-			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-		}
-		return ctrl.Result{}, fmt.Errorf("render opencode config: %w", err)
+		return degraded("render opencode config", err)
 	}
-
-	err = r.reconcileConfigMap(ctx, agt, string(opencodeCfg), instructionFiles, envCfg.Skills)
-	if err != nil {
-		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-		if updateErr != nil {
-			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-		}
-		return ctrl.Result{}, fmt.Errorf("reconcile configmap: %w", err)
+	if err := r.reconcileConfigMap(ctx, agt, string(opencodeCfg), instructionFiles, envCfg.Skills); err != nil {
+		return degraded("reconcile configmap", err)
 	}
-
-	err = r.reconcileImmutableSkillsBucketSecret(ctx, agt)
-	if err != nil {
-		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-		if updateErr != nil {
-			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-		}
-		return ctrl.Result{}, fmt.Errorf("reconcile immutable skills bucket secret: %w", err)
+	if err := r.reconcileImmutableSkillsBucketSecret(ctx, agt); err != nil {
+		return degraded("reconcile immutable skills bucket secret", err)
 	}
-
-	err = r.reconcileServiceAccount(ctx, agt, agt.Name, resourceLabels(agt))
-	if err != nil {
-		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-		if updateErr != nil {
-			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-		}
-		return ctrl.Result{}, fmt.Errorf("reconcile agent serviceaccount: %w", err)
+	if err := r.reconcileServiceAccount(ctx, agt, agt.Name, resourceLabels(agt)); err != nil {
+		return degraded("reconcile agent serviceaccount", err)
 	}
-	err = r.reconcileGatewayAccess(ctx, agt)
-	if err != nil {
-		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-		if updateErr != nil {
-			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-		}
-		return ctrl.Result{}, fmt.Errorf("reconcile agent gateway access: %w", err)
+	if err := r.reconcileGatewayAccess(ctx, agt); err != nil {
+		return degraded("reconcile agent gateway access", err)
 	}
-
-	err = r.reconcileOpenCodeSecret(ctx, agt)
-	if err != nil {
-		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-		if updateErr != nil {
-			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-		}
-		return ctrl.Result{}, fmt.Errorf("reconcile opencode secret: %w", err)
+	if err := r.reconcileOpenCodeSecret(ctx, agt); err != nil {
+		return degraded("reconcile opencode secret", err)
 	}
-
-	err = r.reconcileBrowser(ctx, agt)
-	if err != nil {
-		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-		if updateErr != nil {
-			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-		}
-		return ctrl.Result{}, fmt.Errorf("reconcile browser: %w", err)
+	if err := r.reconcileBrowser(ctx, agt); err != nil {
+		return degraded("reconcile browser", err)
 	}
-
-	err = r.reconcileService(ctx, agt)
-	if err != nil {
-		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-		if updateErr != nil {
-			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-		}
-		return ctrl.Result{}, fmt.Errorf("reconcile service: %w", err)
+	if err := r.reconcileService(ctx, agt); err != nil {
+		return degraded("reconcile service", err)
 	}
-
-	err = r.reconcilePVCs(ctx, agt)
-	if err != nil {
-		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-		if updateErr != nil {
-			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-		}
-		return ctrl.Result{}, fmt.Errorf("reconcile agent pvcs: %w", err)
+	if err := r.reconcilePVCs(ctx, agt); err != nil {
+		return degraded("reconcile agent pvcs", err)
 	}
 
 	if !ctrlutil.ContainsFinalizer(agt, sinjectorFinalizer) {
@@ -206,13 +150,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
-	err = r.reconcileSinjector(ctx, agt, envCfg.AllowedHosts)
-	if err != nil {
-		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-		if updateErr != nil {
-			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-		}
-		return ctrl.Result{}, fmt.Errorf("reconcile sinjector: %w", err)
+	if err := r.reconcileSinjector(ctx, agt, envCfg.AllowedHosts); err != nil {
+		return degraded("reconcile sinjector", err)
 	}
 	ready, err := r.sinjectorReady(ctx, agt)
 	if err != nil {
@@ -222,28 +161,15 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
 	}
 
-	err = r.reconcileEgressPolicy(ctx, agt, envCfg)
-	if err != nil {
-		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-		if updateErr != nil {
-			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-		}
-		return ctrl.Result{}, fmt.Errorf("reconcile egress policy: %w", err)
+	if err := r.reconcileEgressPolicy(ctx, agt, envCfg); err != nil {
+		return degraded("reconcile egress policy", err)
 	}
-
 	skills, err := r.reconcileSkillsJob(ctx, agt, envCfg.Skills)
 	if err != nil {
-		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-		if updateErr != nil {
-			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-		}
-		return ctrl.Result{}, fmt.Errorf("reconcile skills job: %w", err)
+		return degraded("reconcile skills job", err)
 	}
 
-	hash, err := configHash(opencodeCfg, instructionFiles, agt.Spec.Env, envCfg, agt.Spec.Tools)
-	if err != nil {
-		return ctrl.Result{}, err
-	}
+	hash := configHash(opencodeCfg, instructionFiles, agt.Spec.Env, envCfg, agt.Spec.Tools)
 	// The sync Job writes into the Agent's ReadWriteOnce claim. Scaling to
 	// zero frees the claim and keeps the template's environment.
 	replicas := int32(1)
@@ -252,21 +178,12 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 	environment, err := r.reconcileDeployment(ctx, agt, hash, envCfg, replicas)
 	if err != nil {
-		updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-		if updateErr != nil {
-			return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-		}
-		return ctrl.Result{}, fmt.Errorf("reconcile deployment: %w", err)
+		return degraded("reconcile deployment", err)
 	}
 
 	if environment != "" && envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding {
-		err = r.reconcileSteps(ctx, agt, envCfg, environment)
-		if err != nil {
-			updateErr := r.setDegradedStatus(ctx, req.NamespacedName, agt.Generation, err)
-			if updateErr != nil {
-				return ctrl.Result{}, fmt.Errorf("set degraded status: %w", updateErr)
-			}
-			return ctrl.Result{}, fmt.Errorf("reconcile steps: %w", err)
+		if err := r.reconcileSteps(ctx, agt, envCfg, environment); err != nil {
+			return degraded("reconcile steps", err)
 		}
 	}
 
@@ -281,11 +198,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			blocked.failed = ready.Reason == agentzv1alpha1.SandboxReasonEnvironmentBuildFailed
 		}
 	}
-	err = r.updateAgentStatus(ctx, req.NamespacedName, blocked)
-	if err != nil {
+	if err := r.updateAgentStatus(ctx, req.NamespacedName, blocked); err != nil {
 		return ctrl.Result{}, fmt.Errorf("update agent status: %w", err)
 	}
-
 	return ctrl.Result{}, nil
 }
 

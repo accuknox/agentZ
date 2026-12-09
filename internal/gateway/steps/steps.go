@@ -44,7 +44,7 @@ type Step struct {
 type Input struct {
 	Name    string
 	File    File
-	Sibling *gatewayapi.ArtifactRef `json:",omitempty"`
+	Sibling *gatewayapi.ArtifactRef
 }
 
 // Batch is a validated batch of steps.
@@ -96,15 +96,11 @@ func Resolve(run *agentzv1alpha1.WorkflowRun, req gatewayapi.SubmitStepsRequest,
 	fail := func(field, format string, args ...any) {
 		errs = append(errs, gatewayapi.FieldError{Field: field, Message: fmt.Sprintf(format, args...)})
 	}
-	request, err := requestHash(req)
-	if err != nil {
-		return Batch{}, nil, err
-	}
 	batch := Batch{
 		Key:       req.BatchKey,
 		Rationale: req.Rationale,
 		Steps:     make([]Step, len(req.Steps)),
-		Request:   request,
+		Request:   requestHash(req),
 	}
 	running, runningErr := runningNode(run)
 	nodeless := false
@@ -297,7 +293,7 @@ func (b *Batch) readSibling(workflow string, i, j int, index map[string]int) err
 		input.File = File{Key: outputKey(prefix, output), Type: outputs[o].Type}
 	}
 	if !slices.Contains(step.DependsOn, name) {
-		step.DependsOn = append(slices.Clone(step.DependsOn), name)
+		step.DependsOn = append(step.DependsOn, name)
 	}
 	return nil
 }
@@ -432,7 +428,6 @@ func cycle(steps []Step, index map[string]int) (string, bool) {
 }
 
 const (
-	specHashAnnotation  = "agentz.accuknox.com/spec-hash"
 	requestAnnotation   = "agentz.accuknox.com/request-hash"
 	batchKeyAnnotation  = "agentz.accuknox.com/batch-key"
 	rationaleAnnotation = "agentz.accuknox.com/rationale"
@@ -444,16 +439,10 @@ const (
 // Compile turns a resolved batch into the Argo Workflow that runs it, named
 // by BatchName. Each step runs a copy of the Agent's template for its kind on
 // the run's environment, so a package edit never reaches a running run.
-func Compile(run *agentzv1alpha1.WorkflowRun, tenant string, batch Batch, kinds *wfv1.WorkflowTemplate, audience string) (*wfv1.Workflow, error) {
+func Compile(run *agentzv1alpha1.WorkflowRun, tenant string, batch Batch, kinds *wfv1.WorkflowTemplate, audience string) *wfv1.Workflow {
 	agent := run.Spec.AgentName
 	name := BatchName(run.UID, batch.Key)
-	steps, err := json.Marshal(batch.Steps)
-	if err != nil {
-		return nil, err
-	}
-	spec := sha256.Sum256(steps)
 	annotations := map[string]string{
-		specHashAnnotation:  hex.EncodeToString(spec[:]),
 		requestAnnotation:   batch.Request,
 		batchKeyAnnotation:  batch.Key,
 		rationaleAnnotation: batch.Rationale,
@@ -501,10 +490,7 @@ func Compile(run *agentzv1alpha1.WorkflowRun, tenant string, batch Batch, kinds 
 		}
 	}
 	if len(retries) > 0 {
-		lineage, err := json.Marshal(retries)
-		if err != nil {
-			return nil, err
-		}
+		lineage, _ := json.Marshal(retries)
 		annotations[retryOfAnnotation] = string(lineage)
 	}
 	templates[0] = wfv1.Template{
@@ -554,7 +540,7 @@ func Compile(run *agentzv1alpha1.WorkflowRun, tenant string, batch Batch, kinds 
 			},
 			Templates: templates,
 		},
-	}, nil
+	}
 }
 
 // sandboxModel resolves a sub-agent's model against the sandbox's models,
@@ -575,32 +561,15 @@ func sandboxModel(tmpl *wfv1.Template, requested *string) (string, error) {
 	return model, nil
 }
 
-// SameSubmission reports whether two batches have the same request or resolved steps.
-func SameSubmission(a, b *wfv1.Workflow) bool {
-	request := a.Annotations[requestAnnotation]
-	if request != "" && request == b.Annotations[requestAnnotation] {
-		return true
-	}
-	return a.Annotations[specHashAnnotation] == b.Annotations[specHashAnnotation]
+// Resubmits reports whether req repeats the request that submitted wf.
+func Resubmits(wf *wfv1.Workflow, req gatewayapi.SubmitStepsRequest) bool {
+	return wf.Annotations[requestAnnotation] == requestHash(req)
 }
 
-// Resubmits reports whether req repeats the request that submitted wf. A
-// batch submitted before requests were recorded matches no request.
-func Resubmits(wf *wfv1.Workflow, req gatewayapi.SubmitStepsRequest) (bool, error) {
-	request, err := requestHash(req)
-	if err != nil {
-		return false, err
-	}
-	return wf.Annotations[requestAnnotation] == request, nil
-}
-
-func requestHash(req gatewayapi.SubmitStepsRequest) (string, error) {
-	raw, err := json.Marshal(req.Steps)
-	if err != nil {
-		return "", err
-	}
+func requestHash(req gatewayapi.SubmitStepsRequest) string {
+	raw, _ := json.Marshal(req.Steps)
 	hash := sha256.Sum256(raw)
-	return hex.EncodeToString(hash[:]), nil
+	return hex.EncodeToString(hash[:])
 }
 
 // Submitted lists the ids of a batch's steps.

@@ -19,10 +19,12 @@ import type {
   WorkflowScheduleSortByQuery,
   WorkflowSummary,
 } from "@/lib/gateway/client"
-import { ScheduleTriggersTable } from "./triggers-table"
-import { WebhookTriggersTable } from "./webhook-triggers-table"
+import { ScheduleTriggersTable, ScheduleTriggersTableSkeleton } from "./triggers-table"
+import { WebhookTriggersTable, WebhookTriggersTableSkeleton } from "./webhook-triggers-table"
 
 export const triggerTypes = ["schedule", "webhook"] as const
+
+type TriggerType = (typeof triggerTypes)[number]
 
 /** The schedules or webhooks of an agent, or of one of its workflows when workflowName is set. */
 export async function TriggerList({
@@ -37,7 +39,7 @@ export async function TriggerList({
   actionScope: WorkflowActionScope
   agentName: string
   workflowName?: string
-  type: (typeof triggerTypes)[number]
+  type: TriggerType
   pageToken?: string
   sortBy: WorkflowScheduleSortByQuery
   sortOrder: SortOrderQuery
@@ -101,6 +103,18 @@ export async function TriggerList({
       workflowSchedules={schedules.workflowSchedules}
       workflows={workflows}
     />
+  )
+}
+
+export function TriggerListSkeleton({ type, scoped }: { type: TriggerType; scoped: boolean }) {
+  return (
+    <div role="status" aria-label="Loading triggers">
+      {type === "webhook" ? (
+        <WebhookTriggersTableSkeleton scoped={scoped} />
+      ) : (
+        <ScheduleTriggersTableSkeleton scoped={scoped} />
+      )}
+    </div>
   )
 }
 

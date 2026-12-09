@@ -68,7 +68,8 @@ func Run(ctx context.Context, cfg Config) error {
 			}
 		}
 	}
-	// The run's events become the step's log.
+	// A line too long for the scanner stops it, and opencode would then block
+	// on a full pipe, so drain the rest into the step's log.
 	_, _ = io.Copy(os.Stdout, events)
 	runErr := run.Wait()
 	if session == "" {

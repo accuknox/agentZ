@@ -153,8 +153,7 @@ export function ScheduleSheet({
   const workflowName = useWatch({ control: form.control, name: "workflow_name" })
   // Only the selected workflow's contract counts. Until it arrives, the form cannot submit.
   const current = loaded?.workflowName === workflowName ? loaded : undefined
-  let contract = workflowName ? undefined : noInputs
-  if (current?.ok) contract = current.contract
+  const contract = current?.ok ? current.contract : undefined
   const schemaError = current?.ok === false ? current.error : undefined
   const inputsForm = useWorkflowInputsForm(contract ?? noInputs)
   const {
@@ -177,11 +176,6 @@ export function ScheduleSheet({
     (workflowName: string, currentInputs: WorkflowInputFormValues) => {
       const requestId = schemaRequestRef.current + 1
       schemaRequestRef.current = requestId
-      if (!workflowName) {
-        inputsForm.reset({ inputs: {}, arbitrary_json: "" })
-        return
-      }
-
       void getWorkflowInputContractAction(agentName, workflowName)
         .catch(() => undefined)
         .then((result) => {
@@ -555,9 +549,9 @@ export function ScheduleSheet({
                   )}
                 />
               ))}
-              {workflowName && !schemaError ? (
+              {schemaError ? null : (
                 <WorkflowInputsFields control={inputsForm.control} contract={contract} />
-              ) : null}
+              )}
             </FieldGroup>
             {generalErrorMessage ? (
               <Alert variant="destructive">

@@ -62,10 +62,7 @@ func (h *harness) batch(run *agentzv1alpha1.WorkflowRun, names ...string) *wfv1.
 			Timeout: 60,
 		})
 	}
-	wf, err := steps.Compile(run, "acme", b, scriptTemplate, "")
-	if err != nil {
-		h.t.Fatal(err)
-	}
+	wf := steps.Compile(run, "acme", b, scriptTemplate, "")
 	if err := h.r.Create(h.t.Context(), wf); err != nil {
 		h.t.Fatal(err)
 	}
@@ -181,10 +178,7 @@ func TestNotificationNamesAttempts(t *testing.T) {
 			RetryOf: first.Name + ".a",
 		}},
 	}
-	second, err := steps.Compile(run, "acme", retry, scriptTemplate, "")
-	if err != nil {
-		t.Fatal(err)
-	}
+	second := steps.Compile(run, "acme", retry, scriptTemplate, "")
 	if err := h.r.Create(t.Context(), second); err != nil {
 		t.Fatal(err)
 	}
@@ -372,10 +366,7 @@ func TestNotificationSummarizesResults(t *testing.T) {
 			Timeout: 60,
 		})
 	}
-	wf, err := steps.Compile(run, "acme", b, scriptTemplate, "")
-	if err != nil {
-		h.t.Fatal(err)
-	}
+	wf := steps.Compile(run, "acme", b, scriptTemplate, "")
 	wf.Status.Nodes = wfv1.Nodes{}
 	result := strings.Repeat("é", 400)
 	for _, step := range b.Steps {

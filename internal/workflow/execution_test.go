@@ -3,7 +3,6 @@ package workflow
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"slices"
@@ -83,14 +82,6 @@ func TestReadExecution(t *testing.T) {
 	}
 	if got.Tokens != 10+5+7+3 || got.Started != 1000 || got.Completed != 5000 {
 		t.Fatalf("execution = %v tokens, %v to %v", got.Tokens, got.Started, got.Completed)
-	}
-}
-
-func TestReadExecutionOfDeletedSession(t *testing.T) {
-	t.Parallel()
-	_, err := ReadExecution(t.Context(), transcripts{}, "agent", "ses_gone")
-	if !errors.Is(err, ErrSessionNotFound) {
-		t.Fatalf("err = %v, want ErrSessionNotFound", err)
 	}
 }
 

@@ -133,7 +133,6 @@ export function ScheduleTriggersTable({
           : row
       )
   )
-  // Saving the same suspend twice is harmless, so a retry after a lost response is safe.
   const toggleSuspend = React.useCallback(
     (schedule: WorkflowSchedule) =>
       React.startTransition(async () => {
@@ -179,7 +178,7 @@ export function ScheduleTriggersTable({
               )}
               <span className={whileHidden(layout.schedule)}>
                 {scoped ? null : " · "}
-                {describeCron(original.schedule, original.time_zone ?? "UTC") || original.schedule}
+                {describeCron(original.schedule, original.time_zone ?? "UTC") ?? original.schedule}
                 {original.next_run_at ? (
                   <>
                     {" · "}

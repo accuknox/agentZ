@@ -89,7 +89,7 @@ export const zStep = z.object({
 export type StepCall = z.infer<typeof zStep>
 export type Run = Awaited<ReturnType<typeof runRequest>>
 
-const quote = JSON.stringify
+const quote = (value: string) => JSON.stringify(value)
 const finished: Record<StepStatus, boolean> = {
   Queued: false,
   Running: false,
@@ -137,21 +137,20 @@ export async function readSteps(run: Run) {
   return index(result.data)
 }
 
-function unknownName(run: RunIndex, name: string) {
+function knownSteps(run: RunIndex) {
   const known = [...run.latest.keys()]
   if (known.length === 0) {
-    return `no step named ${quote(name)}. This run has no steps yet`
+    return "This run has no steps yet"
   }
   const more = known.length > 20 ? ", ..." : ""
-  return `no step named ${quote(name)}. Steps in this run: ${known.slice(0, 20).join(", ")}${more}`
+  return `Steps in this run: ${known.slice(0, 20).join(", ")}${more}`
 }
 
 /** The latest attempts of names, or an Error naming the unknown ones. */
 export function latestOf(run: RunIndex, names: string[]) {
   const unknown = names.filter((name) => !run.latest.has(name))
   if (unknown.length > 0) {
-    const message = unknown.map((name) => unknownName(run, name)).join("; ")
-    throw new Error(message.charAt(0).toUpperCase() + message.slice(1) + ".")
+    throw new Error(`No step named ${unknown.map(quote).join(", ")}. ${knownSteps(run)}.`)
   }
   return [...new Set(names)].map((name) => run.latest.get(name)!)
 }
@@ -192,6 +191,7 @@ export function missingOutput(name: string, declared: string[], output: string) 
 }
 
 const kinds = ["bash", "python", "agent"] as const
+const interpreters = { bash: "bash", python: "python3" }
 type Kind = (typeof kinds)[number]
 type Input = [name: string, ref: Ref]
 
@@ -214,12 +214,6 @@ interface Entry {
   deps: Set<string>
 }
 
-/** One batch of the call: a connected component of its new steps. */
-export interface Component {
-  indexes: number[]
-  request: SubmitStepsRequest
-}
-
 const compare = (a: string, b: string) => (a < b ? -1 : a > b ? 1 : 0)
 const byName = <T extends { name?: string }>(a: T, b: T) => compare(a.name!, b.name!)
 
@@ -229,11 +223,16 @@ const byName = <T extends { name?: string }>(a: T, b: T) => compare(a.name!, b.n
  * hashes its batch, so sending the same call again returns the same steps.
  */
 export function plan(steps: StepCall[], rationale: string | undefined, run: RunIndex) {
-  const errors: string[] = []
+  const errors: [index: number, message: string][] = []
+  const failer =
+    ({ index, label }: Pick<Entry, "index" | "label">) =>
+    (message: string) => {
+      errors.push([index, `${label}: ${message}`])
+    }
   const entries = new Map<string, Entry>()
   steps.forEach((call, index) => {
     const label = `steps[${index}] (${call.name})`
-    const fail = (message: string) => errors.push(`${label}: ${message}`)
+    const fail = failer({ index, label })
     if (entries.has(call.name)) {
       return fail("the name appears twice in this call")
     }
@@ -242,42 +241,46 @@ export function plan(steps: StepCall[], rationale: string | undefined, run: RunI
   })
 
   const fresh = [...entries.values()].filter((e) => e.state === "new")
-  for (const entry of fresh) {
-    resolve(entry, entries, run, (message) => errors.push(`${entry.label}: ${message}`))
-  }
-  const cyclic = cycle(fresh, entries)
-  if (cyclic) {
-    errors.push(`the steps' inputs and after form a cycle through ${quote(cyclic)}`)
+  for (const e of fresh) {
+    resolve(e, entries, run, failer(e))
   }
 
-  const existing = new Map<number, RunStep>()
+  const existing = new Map<string, RunStep>()
   for (const e of entries.values()) {
-    if (e.state === "existing") existing.set(e.index, e.prev!)
+    if (e.state === "existing") existing.set(e.call.name, e.prev!)
   }
   const same = [...entries.values()].filter((e) => e.state === "same")
   for (const e of same) {
     const producers = e.inputs.flatMap(([, ref]) => ("step" in ref ? [ref.step] : []))
     for (const name of [...producers, ...e.after]) {
-      if (name !== e.call.name && entries.get(name)?.state === "same") e.deps.add(name)
+      if (entries.get(name)?.state === "same") e.deps.add(name)
     }
   }
   for (const group of connected(same, entries)) {
     const attempts = original(group, run)
     if (attempts) {
-      group.forEach((e, i) => existing.set(e.index, attempts[i]!))
-    } else {
-      errors.push(...different(group, run))
+      group.forEach((e, i) => existing.set(e.call.name, attempts[i]!))
+      continue
+    }
+    const others = startedWith(group, run)
+    const together =
+      others.length > 0
+        ? ` It started together with ${others.join(", ")}: to repeat that call, send them all unchanged.`
+        : ""
+    for (const e of group) {
+      failer(e)(
+        `a step named ${quote(e.call.name)} already exists (attempt ${run.attemptOf(e.prev!)}, ${e.prev!.status}) with a different definition. Set retry: true to start a new attempt with this definition, or choose a new name.${together}`
+      )
     }
   }
 
   if (errors.length > 0) {
-    const order = (e: string) => Number(e.match(/^steps\[(\d+)\]/)?.[1] ?? Infinity)
-    errors.sort((a, b) => order(a) - order(b))
+    const lines = errors.sort(([a], [b]) => a - b).map(([, message]) => message)
     throw new Error(
-      `No steps were started. Fix these and call run_steps again:\n${errors.join("\n")}`
+      `No steps were started. Fix these and call run_steps again:\n${lines.join("\n")}`
     )
   }
-  return { components: components(fresh, entries, rationale, run), existing }
+  return { requests: requests(fresh, entries, rationale, run), existing }
 }
 
 /** Checks one step of a call on its own, or undefined when it has no usable kind. */
@@ -302,13 +305,9 @@ function parse(
     fail("model applies only to agent steps")
   }
   const outputs = (call.outputs ?? []).map((o) => o.replace(/\/$/, ""))
-  outputs.forEach((o, j) => {
-    if (outputs.indexOf(o) !== j) fail(`output ${quote(o)} is declared twice`)
-    if (o === "log") fail(`"${call.name}/log" is the step's log. Choose another output name`)
-    if (o === "transcript" && call.agent !== undefined) {
-      fail('a sub-agent stores its transcript as output "transcript". Choose another name')
-    }
-  })
+  if (outputs.includes("log")) {
+    fail(`"${call.name}/log" is the step's log. Choose another output name`)
+  }
   const inputs: Input[] = []
   for (const [name, value] of Object.entries(call.inputs ?? {})) {
     const ref = parseRef(value)
@@ -351,7 +350,7 @@ function resolve(
   const external = (name: string, what: string): RunStep | undefined => {
     const step = run.latest.get(name)
     if (!step) {
-      fail(`${what}: ${unknownName(run, name)}`)
+      fail(`${what}: no step named ${quote(name)}. ${knownSteps(run)}`)
       return undefined
     }
     const attempt = `attempt ${run.attemptOf(step)}`
@@ -376,10 +375,6 @@ function resolve(
       continue
     }
     const what = `input ${quote(name)}`
-    if (ref.step === entry.call.name) {
-      fail(`${what}: a step cannot take its own output`)
-      continue
-    }
     const sibling = entries.get(ref.step)
     let declared: string[]
     if (sibling?.state === "new") {
@@ -398,9 +393,7 @@ function resolve(
     }
   }
   for (const name of entry.after) {
-    if (name === entry.call.name) {
-      fail("after: a step cannot wait for itself")
-    } else if (entries.get(name)?.state === "new") {
+    if (entries.get(name)?.state === "new") {
       entry.deps.add(name)
     } else {
       external(name, `after ${quote(name)}`)
@@ -419,15 +412,13 @@ function rerun(entry: Entry, run: RunIndex, fail: (message: string) => void) {
       continue
     }
     const producer = from.step_id === undefined ? undefined : run.byId.get(from.step_id)
-    const output = from.log ? "log" : from.output
-    if (!producer || output === undefined) {
+    if (!producer) {
       return fail(
         "its latest attempt reads a file this run no longer has. Give its full definition"
       )
     }
     const step = producer.name
-    const ref: Ref = output === "log" ? { step, log: true } : { step, output }
-    inherited.push([name, ref])
+    inherited.push([name, from.log ? { step, log: true } : { step, output: from.output! }])
     read.add(step)
   }
   if (entry.call.inputs === undefined) {
@@ -462,38 +453,13 @@ function original(group: Entry[], run: RunIndex) {
   return undefined
 }
 
-function different(group: Entry[], run: RunIndex) {
+/** The steps the earlier attempts of group started with, other than group. */
+function startedWith(group: Entry[], run: RunIndex) {
   const names = new Set(group.map((e) => e.call.name))
   const batches = new Set(group.map((e) => e.prev!.batch_id))
-  const others = [...run.latest.values()]
+  return [...run.latest.values()]
     .filter((s) => batches.has(s.batch_id) && !names.has(s.name))
     .map((s) => s.name)
-  const together =
-    others.length > 0
-      ? ` It started together with ${others.join(", ")}: to repeat that call, send them all unchanged.`
-      : ""
-  return group.map(
-    (e) =>
-      `${e.label}: a step named ${quote(e.call.name)} already exists (attempt ${run.attemptOf(e.prev!)}, ${e.prev!.status}) with a different definition. Set retry: true to start a new attempt with this definition, or choose a new name.${together}`
-  )
-}
-
-function cycle(fresh: Entry[], entries: Map<string, Entry>) {
-  const state = new Map<Entry, "visiting" | "done">()
-  const visit = (e: Entry): string | undefined => {
-    state.set(e, "visiting")
-    for (const name of e.deps) {
-      const next = entries.get(name)!
-      if (state.get(next) === "visiting") return name
-      const found = state.has(next) ? undefined : visit(next)
-      if (found) return found
-    }
-    state.set(e, "done")
-  }
-  for (const e of fresh) {
-    const found = state.has(e) ? undefined : visit(e)
-    if (found) return found
-  }
 }
 
 /** Splits group into the connected components of its steps' deps. */
@@ -512,24 +478,18 @@ function connected(group: Entry[], entries: Map<string, Entry>) {
   return [...parts.values()]
 }
 
-function components(
+/** One request per batch: a connected component of the call's new steps. */
+function requests(
   fresh: Entry[],
   entries: Map<string, Entry>,
   rationale: string | undefined,
   run: RunIndex
 ) {
-  return connected(fresh, entries).map((group): Component => {
+  return connected(fresh, entries).map((group): SubmitStepsRequest => {
     const names = new Set(group.map((e) => e.call.name))
     const steps = group.map((e) => definition(e, names, run))
     const why = rationale ?? `Run ${[...names].join(", ")}`
-    return {
-      indexes: group.map((e) => e.index).sort((a, b) => a - b),
-      request: {
-        batch_key: batchKey(steps),
-        rationale: why.slice(0, 500),
-        steps: steps.sort(byName),
-      },
-    }
+    return { batch_key: batchKey(steps), rationale: why.slice(0, 500), steps: steps.sort(byName) }
   })
 }
 
@@ -557,19 +517,15 @@ function definition(e: Entry, local: Set<string>, run: RunIndex, earlier?: RunSt
     inputs: e.inputs.map(([name, ref]) => ({ name, from: from(ref) })),
     depends_on: e.after.filter((name) => local.has(name)),
   }
-  const source = e.kind === undefined ? undefined : e.call[e.kind]!
   switch (e.kind) {
     case "bash":
     case "python":
       def.kind = "script"
-      def.script = { interpreter: e.kind === "bash" ? "bash" : "python3", source: source! }
+      def.script = { interpreter: interpreters[e.kind], source: e.call[e.kind]! }
       break
     case "agent":
       def.kind = "subagent"
-      def.subagent = {
-        prompt: source!,
-        ...(e.call.model === undefined ? {} : { model: e.call.model }),
-      }
+      def.subagent = { prompt: e.call.agent!, model: e.call.model }
       break
   }
   if (e.kind !== undefined || e.call.outputs !== undefined) {
@@ -655,7 +611,7 @@ export function waitSummary(steps: (RunStep | undefined)[], names: string[], unt
  */
 export async function waitFor(run: Run, targets: Target[], until: Until, timeout: number) {
   const ids = targets.map((target) => target.id)
-  const deadline = Date.now() + Math.min(timeout, MAX_WAIT_SECONDS) * 1000
+  const deadline = Date.now() + timeout * 1000
   let current = await readSteps(run)
   const steps = () => ids.map((id) => current.byId.get(id))
   while (!waitOver(steps(), until) && Date.now() < deadline) {

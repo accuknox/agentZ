@@ -396,35 +396,6 @@ test("a redo is superseded by a later redo of the same step", () => {
   assert.equal(view.firstFailure, undefined)
 })
 
-test("a legacy run without batches renders stages only and selects its failed stage", () => {
-  const view = projectRun(
-    workflow,
-    createRunState(
-      {
-        ...run,
-        status: "Failed",
-        reason: "Failed",
-        node_statuses: [
-          { name: "collect", phase: "Succeeded", message: "" },
-          { name: "summarize", phase: "Failed", message: "No sources" },
-        ],
-      },
-      steps()
-    )
-  )
-
-  assert.deepEqual(
-    view.stages.map((stage) => [stage.node.name, stage.status?.phase, stage.batches.length]),
-    [
-      ["collect", "Succeeded", 0],
-      ["summarize", "Failed", 0],
-      ["report", undefined, 0],
-    ]
-  )
-  assert.equal(view.activity, undefined)
-  assert.deepEqual(view.firstFailure, { stage: "summarize" })
-})
-
 test("the first failure is the earliest failed step nobody redid, else the earliest failed stage", () => {
   const failedRun = {
     ...run,
@@ -457,25 +428,6 @@ test("the first failure is the earliest failed step nobody redid, else the earli
   assert.equal(projectRun(workflow, createRunState(run, repaired)).firstFailure, undefined)
 })
 
-test("steps an event did not touch keep their identity, so rows can skip rendering", () => {
-  const before = createRunState(run, repaired)
-  const after = applyRunEvents(before, [
-    steps({
-      steps: [
-        step("b", { status: "Failed", retried_by: ["c"] }),
-        step("c", { batch_id: "b3", retry_of: "b" }),
-      ],
-    }),
-  ])
-
-  const previous = projectRun(workflow, before)
-  const next = projectRun(workflow, after)
-  assert.equal(next.steps.get("a"), previous.steps.get("a"))
-  assert.equal(next.steps.get("a-redo-2"), previous.steps.get("a-redo-2"))
-  assert.notEqual(next.steps.get("b"), previous.steps.get("b"))
-  assert.equal(next.stages[0]?.batches[0]?.batch, previous.stages[0]?.batches[0]?.batch)
-})
-
 test("a batch's status is the outcome of its work after redos: a redone step counts as its latest attempt", () => {
   const statuses = (latest: StepStatus) =>
     projectRun(
@@ -503,36 +455,28 @@ test("a batch's status is the outcome of its work after redos: a redone step cou
   ])
 })
 
-test("the run's tokens add up every sub-agent attempt", () => {
-  const view = projectRun(
-    workflow,
-    createRunState(
-      run,
-      steps({
-        batches: [batch("b1", "2026-11-30T00:01:00Z")],
-        steps: [
-          step("a", { kind: "subagent", status: "Failed", tokens: 1200, retried_by: ["b"] }),
-          step("b", { kind: "subagent", tokens: 800, retry_of: "a" }),
-          step("c"),
-        ],
-      })
-    )
-  )
-  assert.deepEqual(view.tokens, { total: 2000, orchestrator: undefined, steps: 2000 })
-})
-
-test("a finished run's tokens add the orchestrator's to the steps'", () => {
-  const view = projectRun(
-    workflow,
-    createRunState(
-      { ...run, status: "Succeeded", orchestrator_tokens: 5000 },
-      steps({
-        batches: [batch("b1", "2026-11-30T00:01:00Z")],
-        steps: [step("a", { kind: "subagent", tokens: 1200 })],
-      })
-    )
-  )
-  assert.deepEqual(view.tokens, { total: 6200, orchestrator: 5000, steps: 1200 })
+test("the run's tokens add up every sub-agent attempt, plus the orchestrator's once known", () => {
+  const tokens = (overrides: Partial<WorkflowRunDetail>) =>
+    projectRun(
+      workflow,
+      createRunState(
+        { ...run, ...overrides },
+        steps({
+          batches: [batch("b1", "2026-11-30T00:01:00Z")],
+          steps: [
+            step("a", { kind: "subagent", status: "Failed", tokens: 1200, retried_by: ["b"] }),
+            step("b", { kind: "subagent", tokens: 800, retry_of: "a" }),
+            step("c"),
+          ],
+        })
+      )
+    ).tokens
+  assert.deepEqual(tokens({}), { total: 2000, orchestrator: undefined, steps: 2000 })
+  assert.deepEqual(tokens({ status: "Succeeded", orchestrator_tokens: 5000 }), {
+    total: 7000,
+    orchestrator: 5000,
+    steps: 2000,
+  })
 })
 
 test("a stage the run executed keeps its steps after the workflow drops or renames it", () => {

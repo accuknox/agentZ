@@ -24,7 +24,6 @@ import (
 	"maps"
 	"reflect"
 	"slices"
-	"strings"
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	agentgatewayclientset "github.com/agentgateway/agentgateway/controller/pkg/client/clientset/versioned"
@@ -209,11 +208,7 @@ func (r *MCPConnectionReconciler) mcpConnectionsForExtAuth(ctx context.Context, 
 }
 
 func (r *MCPConnectionReconciler) mcpConnectionsForSandbox(ctx context.Context, obj client.Object) []reconcile.Request {
-	sandbox, ok := obj.(*agentzv1alpha1.Sandbox)
-	if !ok {
-		return nil
-	}
-
+	sandbox := obj.(*agentzv1alpha1.Sandbox)
 	requests := make([]reconcile.Request, 0, len(sandbox.Spec.MCPConnectionRefs))
 	for _, ref := range sandbox.Spec.MCPConnectionRefs {
 		namespace, err := scope.SelectedNamespace(ctx, r.Client, sandbox.Namespace, scope.Selection{
@@ -560,10 +555,6 @@ func (r *MCPConnectionReconciler) deleteAuthPolicies(ctx context.Context, conn *
 func (r *MCPConnectionReconciler) deleteRuntime(ctx context.Context, conn *agentzv1alpha1.MCPConnection) error {
 	if err := r.deleteAuthPolicies(ctx, conn); err != nil {
 		return err
-	}
-
-	if r.Bao == nil || strings.TrimSpace(r.OpenBaoSecretMountPath) == "" {
-		return nil
 	}
 
 	path := mcp.SecretPath(conn.Namespace, conn.Name)

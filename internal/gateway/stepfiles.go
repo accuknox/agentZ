@@ -88,18 +88,14 @@ func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.Use
 	if len(podName) != 1 || len(podUID) != 1 {
 		return "", forbidden("token is not bound to a pod")
 	}
-	account, err := serviceAccountUser(user.Username)
-	if err != nil {
-		return "", forbidden(err.Error())
-	}
-	ns := account.namespace
-
+	// reviewServiceAccountToken accepted only a service account user.
+	account, _ := serviceAccountUser(user.Username)
 	// Only a missing record denies. Failing to read one is the gateway's fault.
 	unreadable := func(err error) *apiutil.APIError {
 		return apiutil.NewError(http.StatusInternalServerError, "internal_error", "unexpected server error", err)
 	}
 	pod := &corev1.Pod{}
-	err = s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Namespace: ns, Name: podName[0]}, pod)
+	err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Namespace: account.namespace, Name: podName[0]}, pod)
 	if err != nil && !apierrors.IsNotFound(err) {
 		return "", unreadable(err)
 	}
@@ -119,7 +115,7 @@ func (s *Service) stepArtifactKey(ctx context.Context, user authenticationv1.Use
 	if err != nil {
 		return "", unreadable(err)
 	}
-	if !ok || wf.Labels[agentzv1alpha1.WorkflowRunUIDLabel] != string(run.UID) {
+	if !ok {
 		return "", forbidden("batch belongs to no WorkflowRun")
 	}
 	task, ok := strings.CutPrefix(pod.Annotations[agentzv1alpha1.ArgoNodeNameAnnotation], wf.Name+".")

@@ -105,9 +105,6 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 	if err == nil {
 		err = s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: string(local.Spec.ClusterQueue)}, queue)
 	}
-	if err == nil && !queue.DeletionTimestamp.IsZero() {
-		err = apierrors.NewNotFound(kueue.SchemeGroupVersion.WithResource("clusterqueues").GroupResource(), queue.Name)
-	}
 	if apierrors.IsNotFound(err) {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "no_quota", "no quota configured for this Organisation", err))
 		return
@@ -126,25 +123,19 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 		apiutil.WriteError(w, r, mapKubeHTTPError("workflow run", err))
 		return
 	}
-	wf, err := steps.Compile(run, tenant, batch, stepTemplates, s.cfg.InternalK8sTokenAudience)
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
+	wf := steps.Compile(run, tenant, batch, stepTemplates, s.cfg.InternalK8sTokenAudience)
 	if err := s.stageSkills(ctx, steps.RunPrefix(tenant, run.Namespace, run.UID), wf); err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
 	err = s.k8sClient.Create(ctx, wf)
 	if apierrors.IsAlreadyExists(err) {
-		submitted := &wfv1.Workflow{}
-		err = s.k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(wf), submitted)
-		if err == nil && (!metav1.IsControlledBy(submitted, run) || !steps.SameSubmission(submitted, wf)) {
+		wf, err = s.resubmitted(ctx, run, req)
+		if err == nil && wf == nil {
 			reason := fmt.Sprintf("batch_key %q was already submitted with different steps. Choose a new batch_key", req.BatchKey)
 			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "batch_key_conflict", reason, nil))
 			return
 		}
-		wf = submitted
 	}
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("submit steps", err))
@@ -169,9 +160,8 @@ func (s *Service) resubmitted(ctx context.Context, run *agentzv1alpha1.WorkflowR
 	if err != nil {
 		return nil, err
 	}
-	same, err := steps.Resubmits(wf, req)
-	if err != nil || !same || !metav1.IsControlledBy(wf, run) {
-		return nil, err
+	if !steps.Resubmits(wf, req) || !metav1.IsControlledBy(wf, run) {
+		return nil, nil
 	}
 	return wf, nil
 }
@@ -259,13 +249,8 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 			Batches: []gatewayapi.RunBatch{},
 			Steps:   []gatewayapi.RunStep{},
 		}
-		var marshalErr error
 		changed := func(key string, item any) bool {
-			raw, err := json.Marshal(item)
-			if err != nil {
-				marshalErr = err
-				return false
-			}
+			raw, _ := json.Marshal(item)
 			if sent[key] == string(raw) {
 				return false
 			}
@@ -288,9 +273,6 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 			if changed(step.Id, step) {
 				event.Steps = append(event.Steps, step)
 			}
-		}
-		if marshalErr != nil {
-			return marshalErr
 		}
 		if event.Run == nil && len(event.Batches) == 0 && len(event.Steps) == 0 {
 			return nil

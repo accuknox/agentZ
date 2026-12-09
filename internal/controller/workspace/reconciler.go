@@ -627,10 +627,6 @@ func (r *Reconciler) failWorkspace(ctx context.Context, workspace *agentzv1alpha
 }
 
 func (r *Reconciler) reportLifecycleState(ctx context.Context, workspace *agentzv1alpha1.Workspace, attempt int64, state gatewayapi.UpdateWorkspaceLifecycleRequestState, failureReason *string) error {
-	if r.GatewayClient == nil {
-		return fmt.Errorf("gateway client is not configured")
-	}
-
 	tenantNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, workspace.Spec.OrganizationID)
 	resp, err := r.GatewayClient.UpdateWorkspaceLifecycleWithResponse(
 		ctx,

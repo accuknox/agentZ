@@ -2,7 +2,6 @@ package workflow
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 
@@ -27,11 +26,6 @@ type Execution struct {
 type ExecutionSession struct {
 	ID       string
 	Messages []gatewayapi.OpencodeSessionMessageInfo
-}
-
-// subagentMetadata follows the native subagent tool's metadata contract.
-type subagentMetadata struct {
-	SessionID string `json:"sessionID"`
 }
 
 // ReadExecution reads the execution of a run's session.
@@ -125,16 +119,12 @@ func subagentSessions(message gatewayapi.OpencodeSessionMessageAssistant) ([]str
 		if err != nil {
 			return nil, err
 		}
-		raw, err := json.Marshal(completed.Metadata)
-		if err != nil {
-			return nil, err
+		if completed.Metadata == nil {
+			continue
 		}
-		var metadata subagentMetadata
-		if err = json.Unmarshal(raw, &metadata); err != nil {
-			return nil, err
-		}
-		if metadata.SessionID != "" {
-			sessions = append(sessions, metadata.SessionID)
+		// The native subagent tool records the session it started as sessionID.
+		if id, _ := (*completed.Metadata)["sessionID"].(string); id != "" {
+			sessions = append(sessions, id)
 		}
 	}
 	return sessions, nil

@@ -2,7 +2,13 @@
 
 import * as React from "react"
 import { zodResolver } from "@hookform/resolvers/zod"
-import { Controller, useForm, type Control, type UseFormSetError } from "react-hook-form"
+import {
+  Controller,
+  useForm,
+  type Control,
+  type ControllerRenderProps,
+  type UseFormSetError,
+} from "react-hook-form"
 import { ListFilter, MinusCircle } from "lucide-react"
 import type {
   FieldError as GatewayFieldError,
@@ -37,6 +43,8 @@ const formatInputTypes: Partial<Record<WorkflowInputStringFormat, string>> = {
   email: "email",
   uri: "url",
 }
+
+const unset = "__empty__"
 
 type WorkflowInputsControl = Control<WorkflowInputFormValues, unknown, WorkflowInputFormValues>
 
@@ -181,131 +189,27 @@ function WorkflowInputField({
   input: WorkflowInputSchema
   control: WorkflowInputsControl
 }) {
-  const enumValues = input.enum
-
-  if (enumValues && enumValues.length > 0) {
-    const unsetValue = input.required ? "" : "__empty__"
-
-    return (
-      <Controller
-        name={`inputs.${name}` as const}
-        control={control}
-        render={({ field, fieldState }) => (
-          <Field data-invalid={fieldState.invalid}>
-            <div className="flex flex-col gap-2">
-              <WorkflowInputLabel name={name} input={input} />
-              <Select
-                value={field.value === undefined ? unsetValue : JSON.stringify(field.value)}
-                onValueChange={(value) => {
-                  field.onChange(
-                    value === "__empty__"
-                      ? undefined
-                      : enumValues.find((enumValue) => JSON.stringify(enumValue) === value)
-                  )
-                }}
-              >
-                <SelectTrigger
-                  ref={field.ref}
-                  id={`input-${name}`}
-                  className="w-full"
-                  aria-invalid={fieldState.invalid}
-                  aria-required={input.required}
-                >
-                  <SelectValue placeholder={input.required ? "Select a value" : "Optional"} />
-                </SelectTrigger>
-                <SelectContent>
-                  <SelectGroup>
-                    {!input.required ? (
-                      <SelectItem value="__empty__">
-                        <MinusCircle /> Unset
-                      </SelectItem>
-                    ) : null}
-                    {enumValues.map((value) => {
-                      const serialized = JSON.stringify(value)
-                      return (
-                        <SelectItem key={serialized} value={serialized}>
-                          <ListFilter />
-                          {value.toString()}
-                        </SelectItem>
-                      )
-                    })}
-                  </SelectGroup>
-                </SelectContent>
-              </Select>
-            </div>
-            {fieldState.invalid ? <FieldError errors={[fieldState.error]} /> : null}
-          </Field>
-        )}
-      />
-    )
-  }
-
-  if (input.type === "boolean") {
-    return (
-      <Controller
-        name={`inputs.${name}` as const}
-        control={control}
-        render={({ field, fieldState }) => (
-          <Field data-invalid={fieldState.invalid}>
-            <div className="flex flex-col gap-2">
-              <WorkflowInputLabel name={name} input={input} />
-              <InputGroup className="h-9">
-                <div className="flex items-center gap-3 px-2.5">
-                  <Checkbox
-                    ref={field.ref}
-                    id={`input-${name}`}
-                    checked={field.value === true}
-                    onCheckedChange={(checked) => field.onChange(checked === true)}
-                    aria-invalid={fieldState.invalid}
-                    aria-required={input.required}
-                  />
-                  <span className="text-sm text-muted-foreground">
-                    {input.required ? "Required" : "Optional"}
-                  </span>
-                </div>
-              </InputGroup>
-            </div>
-            {fieldState.invalid ? <FieldError errors={[fieldState.error]} /> : null}
-          </Field>
-        )}
-      />
-    )
-  }
-
-  const numeric = input.type === "integer" || input.type === "number"
-  const inputType = numeric
-    ? "number"
-    : ((input.format && formatInputTypes[input.format]) ?? "text")
-
+  const id = `input-${name}`
   return (
     <Controller
-      name={`inputs.${name}` as const}
+      name={`inputs.${name}`}
       control={control}
       render={({ field, fieldState }) => (
         <Field data-invalid={fieldState.invalid}>
           <div className="flex flex-col gap-2">
-            <WorkflowInputLabel name={name} input={input} />
-            <InputGroup>
-              <InputGroupInput
-                id={`input-${name}`}
-                name={field.name}
-                ref={field.ref}
-                type={inputType}
-                step={numeric ? (input.type === "integer" ? 1 : "any") : undefined}
-                min={input.minimum ?? input.exclusiveMinimum}
-                max={input.maximum ?? input.exclusiveMaximum}
-                value={field.value === undefined ? "" : field.value.toString()}
-                onBlur={field.onBlur}
-                onChange={(event) => {
-                  const { value } = event.target
-                  if (!numeric) return field.onChange(value)
-                  field.onChange(value === "" ? undefined : Number(value))
-                }}
-                className="font-mono"
-                aria-invalid={fieldState.invalid}
-                aria-required={input.required}
-              />
-            </InputGroup>
+            <div className="flex flex-col gap-0.5">
+              <label
+                htmlFor={id}
+                className="flex items-center gap-1 font-mono text-sm text-foreground"
+              >
+                <span>{name}</span>
+                {input.required ? <RequiredIndicator className="text-xs" /> : null}
+              </label>
+              {input.description ? (
+                <div className="text-sm text-muted-foreground">{input.description}</div>
+              ) : null}
+            </div>
+            {inputControl(id, input, field, fieldState.invalid)}
           </div>
           {fieldState.invalid ? <FieldError errors={[fieldState.error]} /> : null}
         </Field>
@@ -314,19 +218,91 @@ function WorkflowInputField({
   )
 }
 
-function WorkflowInputLabel({ name, input }: { name: string; input: WorkflowInputSchema }) {
-  return (
-    <div className="flex flex-col gap-0.5">
-      <label
-        htmlFor={`input-${name}`}
-        className="flex items-center gap-1 font-mono text-sm text-foreground"
+function inputControl(
+  id: string,
+  input: WorkflowInputSchema,
+  field: ControllerRenderProps<WorkflowInputFormValues, `inputs.${string}`>,
+  invalid: boolean
+) {
+  if (input.enum?.length) {
+    const options = input.enum
+    const empty = input.required ? "" : unset
+    return (
+      <Select
+        value={field.value === undefined ? empty : JSON.stringify(field.value)}
+        onValueChange={(value) =>
+          field.onChange(options.find((option) => JSON.stringify(option) === value))
+        }
       >
-        <span>{name}</span>
-        {input.required ? <RequiredIndicator className="text-xs" /> : null}
-      </label>
-      {input.description ? (
-        <div className="text-sm text-muted-foreground">{input.description}</div>
-      ) : null}
-    </div>
+        <SelectTrigger
+          ref={field.ref}
+          id={id}
+          className="w-full"
+          aria-invalid={invalid}
+          aria-required={input.required}
+        >
+          <SelectValue placeholder={input.required ? "Select a value" : "Optional"} />
+        </SelectTrigger>
+        <SelectContent>
+          <SelectGroup>
+            {input.required ? null : (
+              <SelectItem value={unset}>
+                <MinusCircle /> Unset
+              </SelectItem>
+            )}
+            {options.map((option) => (
+              <SelectItem key={JSON.stringify(option)} value={JSON.stringify(option)}>
+                <ListFilter />
+                {String(option)}
+              </SelectItem>
+            ))}
+          </SelectGroup>
+        </SelectContent>
+      </Select>
+    )
+  }
+
+  if (input.type === "boolean") {
+    return (
+      <InputGroup className="h-9">
+        <div className="flex items-center gap-3 px-2.5">
+          <Checkbox
+            ref={field.ref}
+            id={id}
+            checked={field.value === true}
+            onCheckedChange={(checked) => field.onChange(checked === true)}
+            aria-invalid={invalid}
+            aria-required={input.required}
+          />
+          <span className="text-sm text-muted-foreground">
+            {input.required ? "Required" : "Optional"}
+          </span>
+        </div>
+      </InputGroup>
+    )
+  }
+
+  const numeric = input.type === "integer" || input.type === "number"
+  return (
+    <InputGroup>
+      <InputGroupInput
+        id={id}
+        name={field.name}
+        ref={field.ref}
+        type={numeric ? "number" : ((input.format && formatInputTypes[input.format]) ?? "text")}
+        step={numeric ? (input.type === "integer" ? 1 : "any") : undefined}
+        min={input.minimum ?? input.exclusiveMinimum}
+        max={input.maximum ?? input.exclusiveMaximum}
+        value={field.value === undefined ? "" : String(field.value)}
+        onBlur={field.onBlur}
+        onChange={({ target: { value } }) => {
+          if (!numeric) return field.onChange(value)
+          field.onChange(value === "" ? undefined : Number(value))
+        }}
+        className="font-mono"
+        aria-invalid={invalid}
+        aria-required={input.required}
+      />
+    </InputGroup>
   )
 }

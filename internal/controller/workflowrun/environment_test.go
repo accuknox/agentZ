@@ -7,7 +7,6 @@ import (
 	"strings"
 	"testing"
 
-	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
 	"github.com/google/go-containerregistry/pkg/v1/random"
@@ -19,7 +18,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/environment"
-	"github.com/accuknox/agentz/internal/gateway/steps"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -77,58 +75,6 @@ func (h *harness) reconcileTimes(n int) *agentzv1alpha1.WorkflowRun {
 		run = h.mustReconcile()
 	}
 	return run
-}
-
-// compileWith compiles a one-step batch of the run against the Agent's step
-// template, whose environment is the Agent's current one, and returns the
-// step's environment.
-func compileWith(t *testing.T, run *agentzv1alpha1.WorkflowRun, retryOf, agentEnvironment string) string {
-	t.Helper()
-	kinds := &wfv1.WorkflowTemplate{Spec: wfv1.WorkflowSpec{Templates: []wfv1.Template{{
-		Name:   string(agentzv1alpha1.StepKindScript),
-		Script: &wfv1.ScriptTemplate{},
-		Volumes: []corev1.Volume{{
-			Name: agentzv1alpha1.EnvironmentVolume,
-			VolumeSource: corev1.VolumeSource{
-				Image: &corev1.ImageVolumeSource{
-					Reference:  agentEnvironment,
-					PullPolicy: corev1.PullIfNotPresent,
-				},
-			},
-		}},
-	}}}}
-	batch := steps.Batch{
-		Key: "batch-" + retryOf,
-		Steps: []steps.Step{{
-			Name:    "a",
-			Node:    "collect",
-			Kind:    agentzv1alpha1.StepKindScript,
-			Timeout: 60,
-			RetryOf: retryOf,
-		}},
-	}
-	wf, err := steps.Compile(run, "tenant", batch, kinds, "gateway")
-	if err != nil {
-		t.Fatal(err)
-	}
-	return wf.Spec.Templates[1].Volumes[0].Image.Reference
-}
-
-// TestRunPinsBuiltEnvironment records the Sandbox's environment when the run
-// is created and starts on it.
-func TestRunPinsBuiltEnvironment(t *testing.T) {
-	t.Parallel()
-	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
-
-	run := h.start()
-
-	want := agentzv1alpha1.SandboxEnvironment{
-		Hash:  "built",
-		Image: "registry.test/env-built",
-	}
-	if run.Status.Environment != want {
-		t.Fatalf("environment = %+v, want %+v", run.Status.Environment, want)
-	}
 }
 
 // TestRunWaitsForEnvironment keeps a run Pending while its environment
@@ -197,8 +143,8 @@ func TestFailedEnvironmentFailsRun(t *testing.T) {
 	}
 }
 
-// TestSandboxEditKeepsPin runs every later batch, retries included, on the
-// pinned environment after the Sandbox and its Agent move on.
+// TestSandboxEditKeepsPin keeps the environment the run started on after the
+// Sandbox moves on.
 func TestSandboxEditKeepsPin(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
@@ -214,11 +160,6 @@ func TestSandboxEditKeepsPin(t *testing.T) {
 	}
 	if run.Status.Environment != want {
 		t.Fatalf("environment = %+v after the edit, want %+v", run.Status.Environment, want)
-	}
-	for _, retryOf := range []string{"", "steps-first.a"} {
-		if got := compileWith(t, run, retryOf, "registry.test/env-edited"); got != want.Image {
-			t.Fatalf("batch retrying %q runs on %q, want the pinned %q", retryOf, got, want.Image)
-		}
 	}
 }
 

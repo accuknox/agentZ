@@ -202,10 +202,7 @@ func (p *Plugin) presign(ctx context.Context, req steps.ArtifactRequest) (*url.U
 	if err != nil {
 		return nil, fmt.Errorf("read gateway token: %w", err)
 	}
-	body, err := json.Marshal(req)
-	if err != nil {
-		return nil, err
-	}
+	body, _ := json.Marshal(req)
 	endpoint := strings.TrimSuffix(p.Gateway, "/") + steps.ArtifactRoute
 	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, endpoint, bytes.NewReader(body))
 	if err != nil {

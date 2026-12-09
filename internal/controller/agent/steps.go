@@ -17,6 +17,7 @@ limitations under the License.
 package agent
 
 import (
+	"cmp"
 	"context"
 	"fmt"
 	"maps"
@@ -76,10 +77,7 @@ func (r *Reconciler) reconcileSteps(ctx context.Context, agt *agentzv1alpha1.Age
 // node. The gateway's compiled Workflow supplies pod identity and quota
 // labels.
 func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, environment string) *wfv1.WorkflowTemplate {
-	image := agt.Spec.Image
-	if image == "" {
-		image = r.Config.AgentDefaultImage
-	}
+	image := cmp.Or(agt.Spec.Image, r.Config.AgentDefaultImage)
 	param := func(name string) string { return "{{inputs.parameters." + name + "}}" }
 
 	// Argo reads declared outputs and the result from the outputs volume.

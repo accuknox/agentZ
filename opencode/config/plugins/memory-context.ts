@@ -44,7 +44,7 @@ export default {
     await ctx.session.hook("context", async (event) => {
       const snapshot = await memory.snapshot(event.sessionID).catch(() => undefined)
       if (snapshot) {
-        event.system.splice(Math.min(1, event.system.length), 0, { type: "text", text: snapshot })
+        event.system.splice(1, 0, { type: "text", text: snapshot })
       }
       if (reviewDue.delete(event.sessionID)) {
         event.system.push({ type: "text", text: reviewPrompt })

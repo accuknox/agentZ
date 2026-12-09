@@ -76,23 +76,25 @@ function stepColumns({ rows }: BatchView) {
   const steps = rows.flatMap((row) => (row.type === "step" ? [row.step] : row.steps))
   const byName = new Map(steps.map((step) => [step.name, step]))
   const depth = new Map<string, number>()
+  const columns: { depth: number; steps: RunStep[] }[] = []
   for (const step of steps) {
-    depth.set(
-      step.id,
-      Math.max(
-        0,
-        ...step.depends_on.map((name) => (depth.get(byName.get(name)?.id ?? "") ?? -1) + 1)
-      )
-    )
-  }
-  const columns: RunStep[][] = []
-  for (const step of steps) {
-    const level = columns.filter((column) => depth.get(column[0]?.id ?? "") === depth.get(step.id))
-    const last = level.at(-1)
-    if (last && last.length < maxRows) last.push(step)
-    else columns.push([step])
+    const level = Math.max(0, ...step.depends_on.map((name) => (depth.get(name) ?? -1) + 1))
+    depth.set(step.name, level)
+    const last = columns.findLast((column) => column.depth === level)
+    if (last && last.steps.length < maxRows) last.steps.push(step)
+    else columns.push({ depth: level, steps: [step] })
   }
   return { byName, columns }
+}
+
+type Cache<T> = Map<string, { key: string; value: T }>
+type LayoutCache = { nodes: Cache<GraphNode>; edges: Cache<Edge> }
+
+function reuse<T extends { id: string }>(cache: Cache<T>, value: T, key = JSON.stringify(value)) {
+  const hit = cache.get(value.id)
+  if (hit?.key === key) return hit.value
+  cache.set(value.id, { key, value })
+  return value
 }
 
 // Stages sit in columns by their depth in the workflow, each above its batches.
@@ -105,26 +107,12 @@ function layout(
   entering: ReadonlySet<string>,
   selectedStage: string | undefined,
   selectedStep: string | undefined,
-  cache: Map<string, { key: string; node: GraphNode }>,
-  edgeCache: Map<string, { key: string; edge: Edge }>
+  cache: LayoutCache
 ) {
-  const cached = <T extends GraphNode>(node: T, key = JSON.stringify(node)) => {
-    const hit = cache.get(node.id)
-    if (hit?.key === key) return hit.node
-    cache.set(node.id, { key, node })
-    return node
-  }
   const nodes: GraphNode[] = []
   const edges: Edge[] = []
-  const edge = (next: Edge) => {
-    const key = JSON.stringify(next)
-    let hit = edgeCache.get(next.id)
-    if (hit?.key !== key) {
-      hit = { key, edge: next }
-      edgeCache.set(next.id, hit)
-    }
-    edges.push(hit.edge)
-  }
+  const node = (next: GraphNode, key?: string) => nodes.push(reuse(cache.nodes, next, key))
+  const edge = (next: Edge) => edges.push(reuse(cache.edges, next))
 
   // A stage's depth is its longest path from an entry stage. One relaxation
   // pass per stage is exact for an acyclic workflow and bounds a cyclic one.
@@ -143,7 +131,7 @@ function layout(
       const { byName, columns } = stepColumns(batch)
       const placed = { batch, byName, columns, x: width ? width + batchGap : 0 }
       width = placed.x + columns.length * (nodeWidth + columnGap) - columnGap
-      rows = Math.max(rows, ...columns.map((column) => column.length))
+      rows = Math.max(rows, ...columns.map((column) => column.steps.length))
       return placed
     })
     return {
@@ -161,37 +149,33 @@ function layout(
     let width = 0
     for (const block of blocks.filter((block) => rank.get(block.stage.node.name) === level)) {
       const { stage } = block
-      nodes.push(
-        cached({
-          id: `stage:${stage.node.name}`,
-          type: "stage",
-          position: { x, y },
-          data: {
-            name: stage.node.name,
-            role: stepRole(counts(stage.node.name)),
-            status: stageStatus(stage),
-            steps: stage.steps,
-            width: block.width,
-            selected: stage.node.name === selectedStage && !selectedStep,
-          },
-        })
-      )
+      node({
+        id: `stage:${stage.node.name}`,
+        type: "stage",
+        position: { x, y },
+        data: {
+          name: stage.node.name,
+          role: stepRole(counts(stage.node.name)),
+          status: stageStatus(stage),
+          steps: stage.steps,
+          width: block.width,
+          selected: stage.node.name === selectedStage && !selectedStep,
+        },
+      })
       for (const { batch, byName, columns, x: offset } of block.batches) {
-        nodes.push(
-          cached({
-            id: `batch:${batch.batch.id}:${stage.node.name}`,
-            type: "batch",
-            position: { x: x + offset, y: y + batchTop },
-            data: {
-              label: `Batch ${batch.number}`,
-              rationale: batch.batch.rationale,
-              width: columns.length * (nodeWidth + columnGap) - columnGap,
-            },
-            selectable: false,
-          })
-        )
+        node({
+          id: `batch:${batch.batch.id}:${stage.node.name}`,
+          type: "batch",
+          position: { x: x + offset, y: y + batchTop },
+          data: {
+            label: `Batch ${batch.number}`,
+            rationale: batch.batch.rationale,
+            width: columns.length * (nodeWidth + columnGap) - columnGap,
+          },
+          selectable: false,
+        })
         columns.forEach((column, index) =>
-          column.forEach((step, row) => {
+          column.steps.forEach((step, row) => {
             const data: StepCardData = {
               name: step.name,
               status: step.status,
@@ -204,12 +188,7 @@ function layout(
               x: x + offset + index * (nodeWidth + columnGap),
               y: y + stepsTop + row * (nodeHeight + rowGap),
             }
-            nodes.push(
-              cached(
-                { id: step.id, type: "step", position, data },
-                JSON.stringify([position, data])
-              )
-            )
+            node({ id: step.id, type: "step", position, data }, JSON.stringify([position, data]))
             for (const name of step.depends_on) {
               const source = byName.get(name)
               if (source)
@@ -234,7 +213,6 @@ function layout(
 
   const phases = new Map(view.stages.map((stage) => [stage.node.name, stage.status?.phase]))
   for (const { source, target, branch_label } of workflowEdges) {
-    if (!phases.has(source) || !phases.has(target)) continue
     edge({
       id: `stage:${source}>${target}`,
       type: "stage",
@@ -264,11 +242,10 @@ export default function RunGraph({
   onSelectStage: (stage: string) => void
   onSelectStep: (step: string) => void
 }) {
-  const [cache] = React.useState(() => new Map<string, { key: string; node: GraphNode }>())
-  const [edgeCache] = React.useState(() => new Map<string, { key: string; edge: Edge }>())
+  const [cache] = React.useState<LayoutCache>(() => ({ nodes: new Map(), edges: new Map() }))
   const { nodes, edges } = React.useMemo(
-    () => layout(view, workflowEdges, entering, selectedStage, selectedStep, cache, edgeCache),
-    [view, workflowEdges, entering, selectedStage, selectedStep, cache, edgeCache]
+    () => layout(view, workflowEdges, entering, selectedStage, selectedStep, cache),
+    [view, workflowEdges, entering, selectedStage, selectedStep, cache]
   )
   // A selection made before the graph opened keeps the viewport. Otherwise it follows the run.
   const [focus] = React.useState(

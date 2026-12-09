@@ -315,7 +315,6 @@ export function AdministrationState({
   )
 }
 
-/** Stands in for a page whose scope is still resolving. Known routes keep their real header. */
 /** Holds a page while its scope resolves. Pass the header facts already known to the route. */
 export function AdministrationLoadingState({ scope, title }: { scope?: boolean; title?: string }) {
   return (

@@ -436,9 +436,7 @@ func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, t
 			return
 		}
 		if err != nil {
-			if r.Context().Err() == nil {
-				slog.ErrorContext(r.Context(), "read agent events", "agent", agentName, "error", err)
-			}
+			slog.ErrorContext(r.Context(), "read agent events", "agent", agentName, "error", err)
 			return
 		}
 		_, apiErr := s.resolveAgentAccess(r.Context(), agentName, authorization.OperationUseSharedAgent)

@@ -491,10 +491,7 @@ func (r *Reconciler) sandboxesForInferencePool(ctx context.Context, obj client.O
 }
 
 func (r *Reconciler) sandboxForAgent(ctx context.Context, obj client.Object) []reconcile.Request {
-	agt, ok := obj.(*agentzv1alpha1.Agent)
-	if !ok {
-		return nil
-	}
+	agt := obj.(*agentzv1alpha1.Agent)
 	ref := agt.Spec.SandboxRef
 	if ref.Name == "" {
 		return nil
@@ -517,11 +514,7 @@ func (r *Reconciler) sandboxForAgent(ctx context.Context, obj client.Object) []r
 }
 
 func (r *Reconciler) sandboxesForMCPConnection(ctx context.Context, obj client.Object) []reconcile.Request {
-	conn, ok := obj.(*agentzv1alpha1.MCPConnection)
-	if !ok {
-		return nil
-	}
-
+	conn := obj.(*agentzv1alpha1.MCPConnection)
 	sandboxes := &agentzv1alpha1.SandboxList{}
 	err := r.List(ctx, sandboxes, client.MatchingFields{mcp.SandboxByMCPConnectionIndex: conn.Name})
 	if err != nil {

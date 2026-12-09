@@ -83,9 +83,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if len(issues) > 0 {
 		err := fmt.Errorf("provider configuration is invalid: %s", issues[0].Message)
 		statusErr := r.updateStatus(ctx, provider, inference.Runtime{}, err)
-		if r.Recorder != nil {
-			r.Recorder.Eventf(provider, nil, corev1.EventTypeWarning, "InvalidConfiguration", "Reconcile", "%s", err.Error())
-		}
+		r.Recorder.Eventf(provider, nil, corev1.EventTypeWarning, "InvalidConfiguration", "Reconcile", "%s", err.Error())
 		return ctrl.Result{}, statusErr
 	}
 	runtime, err := inference.RenderRuntime(provider, r.Config.StoreName, r.Config.RefreshInterval)
@@ -147,7 +145,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		runtime.ExternalSecret = currentExternalSecret
 	}
 	credentialsReady := runtime.ExternalSecret == nil || externalSecretReady(runtime.ExternalSecret)
-	if r.Recorder != nil && !credentialsReady {
+	if !credentialsReady {
 		r.Recorder.Eventf(
 			provider,
 			nil,
@@ -157,7 +155,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			"ExternalSecret has not materialized the expected credential keys",
 		)
 	}
-	if r.Recorder != nil && !backendAccepted(runtime.Backend) {
+	if !backendAccepted(runtime.Backend) {
 		r.Recorder.Eventf(
 			provider,
 			nil,
@@ -268,13 +266,8 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, provider *agentzv1alph
 			return ctrl.Result{}, errors.Join(err, r.blockDeletion(ctx, provider, "FinalizerCleanupFailed", err))
 		}
 	}
-	mount := strings.TrimSpace(r.Config.OpenBaoSecretMountPath)
-	if r.Bao == nil || mount == "" {
-		err := fmt.Errorf("complete manager openbao configuration is required for provider cleanup")
-		return ctrl.Result{}, errors.Join(err, r.blockDeletion(ctx, provider, "FinalizerOpenBaoFailed", err))
-	}
 	path := inference.CredentialPath(provider.Namespace, provider.Name, provider.Spec.Kind, provider.Spec.CredentialRevision)
-	err = r.Bao.KVv2(mount).DeleteMetadata(ctx, path)
+	err = r.Bao.KVv2(r.Config.OpenBaoSecretMountPath).DeleteMetadata(ctx, path)
 	if err != nil && !errors.Is(err, baoapi.ErrSecretNotFound) {
 		err = fmt.Errorf("delete inference credential metadata: %w", err)
 		return ctrl.Result{}, errors.Join(err, r.blockDeletion(ctx, provider, "FinalizerOpenBaoFailed", err))
@@ -295,12 +288,8 @@ func (r *Reconciler) deleteSupersededCredentials(ctx context.Context, provider *
 	if len(paths) == 0 {
 		return nil
 	}
-	mount := strings.TrimSpace(r.Config.OpenBaoSecretMountPath)
-	if r.Bao == nil || mount == "" {
-		return errors.New("openbao configuration is required for credential cleanup")
-	}
 	for _, path := range paths {
-		err := r.Bao.KVv2(mount).DeleteMetadata(ctx, path)
+		err := r.Bao.KVv2(r.Config.OpenBaoSecretMountPath).DeleteMetadata(ctx, path)
 		if err != nil && !errors.Is(err, baoapi.ErrSecretNotFound) {
 			return fmt.Errorf("delete superseded provider credentials: %w", err)
 		}
@@ -313,9 +302,7 @@ func (r *Reconciler) blockDeletion(ctx context.Context, provider *agentzv1alpha1
 	if reason == "DeletionBlocked" {
 		message = reconcileErr.Error()
 	}
-	if r.Recorder != nil {
-		r.Recorder.Eventf(provider, nil, corev1.EventTypeWarning, reason, "Delete", "%s", message)
-	}
+	r.Recorder.Eventf(provider, nil, corev1.EventTypeWarning, reason, "Delete", "%s", message)
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		current := &agentzv1alpha1.InferenceProvider{}
 		if err := r.Get(ctx, client.ObjectKeyFromObject(provider), current); err != nil {
@@ -419,7 +406,7 @@ func (r *Reconciler) updateStatus(ctx context.Context, provider *agentzv1alpha1.
 			case err == nil:
 				keysReady := hasKeys(secret, runtime.SecretKeys)
 				credentialsReady = credentialsReady && keysReady
-				if !keysReady && r.Recorder != nil {
+				if !keysReady {
 					r.Recorder.Eventf(
 						current,
 						nil,
@@ -533,7 +520,7 @@ func setReadyCondition(conditions *[]metav1.Condition, conditionType string, rea
 
 // SetupWithManager registers provider and owned-resource watches.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if strings.TrimSpace(r.Config.StoreName) == "" {
+	if r.Config.StoreName == "" {
 		return fmt.Errorf("inference provider secret store name is required")
 	}
 	if r.Config.RefreshInterval <= 0 {

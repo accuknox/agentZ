@@ -176,8 +176,7 @@ func (r *BatchReconciler) failInadmissible(ctx context.Context, wf *wfv1.Workflo
 		if err != nil {
 			return fmt.Errorf("get pod %s: %w", owner.Name, err)
 		}
-		ours := pod.UID == owner.UID && pod.Labels[agentzv1alpha1.ArgoWorkflowLabel] == wf.Name
-		if !ours || pod.Status.Phase != corev1.PodPending {
+		if pod.UID != owner.UID || pod.Status.Phase != corev1.PodPending {
 			continue
 		}
 		patch := client.MergeFrom(pod.DeepCopy())

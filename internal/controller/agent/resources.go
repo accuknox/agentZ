@@ -17,6 +17,7 @@ limitations under the License.
 package agent
 
 import (
+	"cmp"
 	"context"
 	"crypto/rand"
 	"encoding/json"
@@ -155,12 +156,9 @@ func (r *Reconciler) reconcileOpenCodeSecret(ctx context.Context, agt *agentzv1a
 		if len(secret.Data[agentzv1alpha1.OpenCodePasswordKey]) == 0 {
 			secret.Data = map[string][]byte{agentzv1alpha1.OpenCodePasswordKey: []byte(rand.Text())}
 		}
-		service, err := json.Marshal(map[string]string{
+		service, _ := json.Marshal(map[string]string{
 			"password": string(secret.Data[agentzv1alpha1.OpenCodePasswordKey]),
 		})
-		if err != nil {
-			return err
-		}
 		secret.Data[opencodeServiceKey] = service
 		return ctrl.SetControllerReference(agt, secret, r.Scheme)
 	})
@@ -185,6 +183,7 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha
 		for _, volume := range current.Spec.Template.Spec.Volumes {
 			if volume.Name == agentzv1alpha1.EnvironmentVolume && volume.Image != nil {
 				environment = volume.Image.Reference
+				break
 			}
 		}
 	}
@@ -258,11 +257,7 @@ func (r *Reconciler) buildService(agt *agentzv1alpha1.Agent) *corev1.Service {
 }
 
 func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, envCfg sandboxConfig, environment string, replicas int32) *appsv1.Deployment {
-	image := agt.Spec.Image
-	if image == "" {
-		image = r.Config.AgentDefaultImage
-	}
-
+	image := cmp.Or(agt.Spec.Image, r.Config.AgentDefaultImage)
 	labels := resourceLabels(agt)
 	podLabels := make(map[string]string, len(labels))
 	maps.Copy(podLabels, labels)
@@ -668,9 +663,6 @@ func (r *Reconciler) sinjectorCA() (corev1.Volume, corev1.VolumeMount) {
 // egressEnv sends HTTPS through the Agent's sinjector and trusts its CA.
 func (r *Reconciler) egressEnv(agt *agentzv1alpha1.Agent, workspace agentzv1alpha1.WorkspaceType) []corev1.EnvVar {
 	proxy := r.proxyAddress(agt)
-	proxy = strings.TrimPrefix(proxy, "https://")
-	proxy = strings.TrimPrefix(proxy, "http://")
-	proxy = "http://" + proxy
 	noProxy := strings.Join(r.agentNoProxyHosts(agt, workspace), ",")
 	return []corev1.EnvVar{
 		{Name: "https_proxy", Value: proxy},

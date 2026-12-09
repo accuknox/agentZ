@@ -150,10 +150,7 @@ func scheduleForJob(_ context.Context, object client.Object) []reconcile.Request
 // IndexWorkflowRunsBySchedule registers the WorkflowRun schedule reference index.
 func IndexWorkflowRunsBySchedule(ctx context.Context, idx client.FieldIndexer) error {
 	return idx.IndexField(ctx, &agentzv1alpha1.WorkflowRun{}, WorkflowRunByScheduleIndex, func(obj client.Object) []string {
-		run, ok := obj.(*agentzv1alpha1.WorkflowRun)
-		if !ok {
-			return nil
-		}
+		run := obj.(*agentzv1alpha1.WorkflowRun)
 		if run.Spec.ScheduleRef == nil || run.Spec.ScheduleRef.Name == "" {
 			return nil
 		}

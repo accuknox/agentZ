@@ -20,7 +20,6 @@ import (
 	"cmp"
 	"context"
 	"fmt"
-	"strings"
 
 	batchv1 "k8s.io/api/batch/v1"
 	corev1 "k8s.io/api/core/v1"
@@ -40,16 +39,13 @@ func (r *Reconciler) reconcileSkillsJob(ctx context.Context, agt *agentzv1alpha1
 		reason:  agentzv1alpha1.ReasonSkillsSyncing,
 		message: "Waiting for immutable skills to sync",
 	}
-	desired, err := r.buildSkillsJob(agt, skills)
-	if err != nil {
-		return nil, err
-	}
+	desired := r.buildSkillsJob(agt, skills)
 	if err := ctrl.SetControllerReference(agt, desired, r.Scheme); err != nil {
 		return nil, fmt.Errorf("set controller reference: %w", err)
 	}
 
 	current := &batchv1.Job{}
-	err = r.Get(ctx, client.ObjectKeyFromObject(desired), current)
+	err := r.Get(ctx, client.ObjectKeyFromObject(desired), current)
 	if apierrors.IsNotFound(err) {
 		if err := r.Create(ctx, desired); err != nil {
 			return nil, fmt.Errorf("create skills job: %w", err)
@@ -76,10 +72,9 @@ func (r *Reconciler) reconcileSkillsJob(ctx context.Context, agt *agentzv1alpha1
 		}
 		switch condition.Type {
 		case batchv1.JobFailed:
-			message := cmp.Or(strings.TrimSpace(condition.Message), strings.TrimSpace(condition.Reason), "immutable skill sync failed")
 			return &blocker{
 				reason:  agentzv1alpha1.ReasonSkillsSyncFailed,
-				message: message,
+				message: cmp.Or(condition.Message, condition.Reason, "immutable skill sync failed"),
 				failed:  true,
 			}, nil
 		case batchv1.JobComplete:
@@ -91,18 +86,14 @@ func (r *Reconciler) reconcileSkillsJob(ctx context.Context, agt *agentzv1alpha1
 
 // buildSkillsJob runs the manager's own image, which ships the agentz CLI and
 // needs no environment.
-func (r *Reconciler) buildSkillsJob(agt *agentzv1alpha1.Agent, skills []skill.ManifestSkill) (*batchv1.Job, error) {
-	hash, err := skillsJobHash(r.Config.SkillStore, skills)
-	if err != nil {
-		return nil, err
-	}
+func (r *Reconciler) buildSkillsJob(agt *agentzv1alpha1.Agent, skills []skill.ManifestSkill) *batchv1.Job {
 	labels := skillsJobLabels(agt)
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        agt.Name + skillsJobNameSuffix,
 			Namespace:   agt.Namespace,
 			Labels:      labels,
-			Annotations: map[string]string{skillsJobHashAnnotation: hash},
+			Annotations: map[string]string{skillsJobHashAnnotation: skillsJobHash(r.Config.SkillStore, skills)},
 		},
 		Spec: batchv1.JobSpec{
 			BackoffLimit: new(int32(1)),
@@ -175,5 +166,5 @@ func (r *Reconciler) buildSkillsJob(agt *agentzv1alpha1.Agent, skills []skill.Ma
 				},
 			},
 		},
-	}, nil
+	}
 }

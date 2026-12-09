@@ -1436,7 +1436,7 @@ export default function Chat({
         .find((message) => message.type === "assistant" && message.error)
     : undefined
   const revertedError =
-    revertedAssistant?.type === "assistant"
+    revertedAssistant?.type === "assistant" && revertedAssistant.error
       ? describeMessageError(revertedAssistant.error)
       : undefined
   const recoveredError = revertedError?.guardrail ? revertedError : undefined
@@ -1456,7 +1456,7 @@ export default function Chat({
     const error = rows.findLast(
       (row) => row.type === "assistant-error" && row.revertMessageID === guardrailMessageID
     )
-    if (!error || error.type !== "assistant-error") return
+    if (!error) return
     const key = `${sessionId}:${error.key}`
     if (handledGuardrail.current === key) return
     // Restore each rejected turn once. An explicit restore in the revert dock

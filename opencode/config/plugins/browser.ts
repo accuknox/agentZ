@@ -149,7 +149,6 @@ export default {
         for (;;) {
           if (ancestors.has(id)) throw new Error("Session ancestry contains a cycle")
           ancestors.add(id)
-          signal.throwIfAborted()
           const current = await ctx.session.get({ sessionID: id })
           if (!current.parentID) {
             root = { id, directory: current.location.directory, exported: new Map() }
@@ -470,7 +469,6 @@ Use preview_wait_for for observable conditions and preview_close for tabs you no
         types: ["session.deleted"],
         signal: events.signal,
       })) {
-        if (event.type !== "session.deleted") continue
         const session = event.data.sessionID
         if (!roots.has(session)) continue
         await call(session, { operation: "closeSession" }, AbortSignal.timeout(10000)).catch(

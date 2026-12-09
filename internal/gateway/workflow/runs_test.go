@@ -73,9 +73,13 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 	}
 	list := func(params gatewayapi.ListWorkflowRunsParams) []gatewayapi.WorkflowRunSummary {
 		t.Helper()
-		items, _, err := ListRuns(context.Background(), k8s, "tenant", "agent", "triage", params, 50, 0, nil, stages)
+		runs, _, err := ListRuns(context.Background(), k8s, "tenant", "agent", "triage", params, 50, 0, nil)
 		if err != nil {
 			t.Fatal(err)
+		}
+		items := make([]gatewayapi.WorkflowRunSummary, len(runs))
+		for i, run := range runs {
+			items[i] = RunSummary(run, stages)
 		}
 		return items
 	}

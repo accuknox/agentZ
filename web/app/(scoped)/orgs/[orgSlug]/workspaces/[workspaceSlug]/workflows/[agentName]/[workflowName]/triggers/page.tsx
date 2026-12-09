@@ -13,10 +13,13 @@ import { getWorkspaceScope } from "@/data/workspaces"
 import { zSortOrderQuery, zWorkflowScheduleSortByQuery } from "@/lib/gateway/client/zod.gen"
 import { searchParamStringSchema } from "@/lib/search-params"
 import { NewScheduleButton } from "../../../triggers/new-schedule-button"
-import { scheduleWorkflows, TriggerList, triggerTypes } from "../../../triggers/trigger-list"
+import {
+  scheduleWorkflows,
+  TriggerList,
+  TriggerListSkeleton,
+  triggerTypes,
+} from "../../../triggers/trigger-list"
 import { TriggersFilters, TriggersFiltersSkeleton } from "../../../triggers/triggers-filters"
-import { ScheduleTriggersTableSkeleton } from "../../../triggers/triggers-table"
-import { WebhookTriggersTableSkeleton } from "../../../triggers/webhook-triggers-table"
 
 export const metadata: Metadata = { title: "Triggers" }
 
@@ -90,17 +93,7 @@ async function Triggers({ params, searchParams }: Props) {
           ) : null
         }
       />
-      <Suspense
-        fallback={
-          <div role="status" aria-label="Loading triggers">
-            {type === "webhook" ? (
-              <WebhookTriggersTableSkeleton scoped />
-            ) : (
-              <ScheduleTriggersTableSkeleton scoped />
-            )}
-          </div>
-        }
-      >
+      <Suspense fallback={<TriggerListSkeleton type={type} scoped />}>
         <TriggerList
           actionScope={actionScope}
           agentName={agentName}

@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
-	"strings"
 	"time"
 
 	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
@@ -132,12 +131,8 @@ func (r *ConnectionReconciler) reconcileDelete(ctx context.Context, connection *
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	if connection.Spec.SecretName != "" {
-		mount := strings.TrimSpace(r.OpenBaoSecretMountPath)
-		if r.Bao == nil || mount == "" {
-			return ctrl.Result{}, fmt.Errorf("complete manager OpenBao configuration is required for guardrail credential cleanup")
-		}
 		path := connection.Namespace + "/guardrail-connections/" + connection.Name
-		request := r.Bao.NewRequest("LIST", "/v1/"+mount+"/metadata/"+path)
+		request := r.Bao.NewRequest("LIST", "/v1/"+r.OpenBaoSecretMountPath+"/metadata/"+path)
 		response, err := r.Bao.RawRequestWithContext(ctx, request)
 		if response != nil {
 			defer response.Body.Close()
@@ -160,7 +155,7 @@ func (r *ConnectionReconciler) reconcileDelete(ctx context.Context, connection *
 			paths = append(paths, path+"/"+key)
 		}
 		for _, key := range paths {
-			err := r.Bao.KVv2(mount).DeleteMetadata(ctx, key)
+			err := r.Bao.KVv2(r.OpenBaoSecretMountPath).DeleteMetadata(ctx, key)
 			if err != nil && !errors.Is(err, baoapi.ErrSecretNotFound) {
 				return ctrl.Result{}, fmt.Errorf("delete guardrail credential metadata: %w", err)
 			}

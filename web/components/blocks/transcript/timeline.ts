@@ -372,29 +372,27 @@ export function projectTimeline(input: ProjectInput): {
   const activeTurn = visible[activeIndex]
   const activity: Activity | undefined = activeTurn && { thinking: false, responding: false }
   let todos: Todo[] = []
-  if (activeTurn && activity) {
-    for (const message of activeTurn.items) {
-      if (message.type !== "assistant") continue
-      message.content.forEach((part, index) => {
-        if (part.type === "reasoning") {
-          activity.thinking = true
-          activity.responding = false
-          return
-        }
-        if (part.type === "text") {
-          if ((textByPart[`${message.id}:${index}`] ?? part.text).trim()) activity.responding = true
-          return
-        }
+  for (const message of activeTurn?.items ?? []) {
+    if (message.type !== "assistant" || !activity) continue
+    for (const [index, part] of message.content.entries()) {
+      if (part.type === "reasoning") {
+        activity.thinking = true
         activity.responding = false
-        activity.thinking = false
-        if (part.name === "todowrite") {
-          const result = todosSchema.safeParse(part.state.input)
-          if (result.success) todos = result.data.todos
-        }
-        if (part.name !== "report_progress" || part.state.status === "streaming") return
-        const title = toolText.safeParse(part.state.metadata?.title)
-        if (title.success && title.data) activity.text = title.data
-      })
+        continue
+      }
+      if (part.type === "text") {
+        if ((textByPart[`${message.id}:${index}`] ?? part.text).trim()) activity.responding = true
+        continue
+      }
+      activity.responding = false
+      activity.thinking = false
+      if (part.name === "todowrite") {
+        const result = todosSchema.safeParse(part.state.input)
+        if (result.success) todos = result.data.todos
+      }
+      if (part.name !== "report_progress" || part.state.status === "streaming") continue
+      const title = toolText.safeParse(part.state.metadata?.title)
+      if (title.success && title.data) activity.text = title.data
     }
   }
 

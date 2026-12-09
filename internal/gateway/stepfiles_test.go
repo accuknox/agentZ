@@ -57,10 +57,7 @@ func batchOf(t *testing.T, g stepsGateway, run *agentzv1alpha1.WorkflowRun, key 
 	if len(errs) > 0 || err != nil {
 		t.Fatal(errs, err)
 	}
-	wf, err := steps.Compile(run, testOrgNamespace, b, templates, "gateway-aud")
-	if err != nil {
-		t.Fatal(err)
-	}
+	wf := steps.Compile(run, testOrgNamespace, b, templates, "gateway-aud")
 	wf.UID = types.UID(wf.Name + "-uid")
 	if done {
 		wf.Status.Nodes = wfv1.Nodes{}
@@ -764,7 +761,7 @@ func TestSubmitStagesSkills(t *testing.T) {
 	}
 
 	for range 2 {
-		code, body := g.do(t, http.MethodPost, "batches", subagentStep(""))
+		code, body := g.do(t, http.MethodPost, "batches", subagentStep)
 		if code != http.StatusOK {
 			t.Fatalf("submit = %d %s", code, body)
 		}

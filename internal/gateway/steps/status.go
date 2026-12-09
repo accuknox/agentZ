@@ -330,12 +330,8 @@ func failure(step *gatewayapi.RunStep, node *wfv1.NodeStatus, pod *corev1.Pod) s
 	case main.Terminated == nil:
 		return "Its runtime could not start"
 	case main.Terminated.Reason == "OOMKilled":
-		for _, c := range pod.Spec.Containers {
-			if c.Name == mainContainer {
-				return fmt.Sprintf("Ran out of memory (limit %s)", c.Resources.Limits.Memory())
-			}
-		}
-		return "Ran out of memory"
+		i := slices.IndexFunc(pod.Spec.Containers, func(c corev1.Container) bool { return c.Name == mainContainer })
+		return fmt.Sprintf("Ran out of memory (limit %s)", pod.Spec.Containers[i].Resources.Limits.Memory())
 	case main.Terminated.ExitCode != 0:
 		return exited(int(main.Terminated.ExitCode))
 	}

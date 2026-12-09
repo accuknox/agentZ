@@ -128,16 +128,9 @@ func TestMCPConsent(t *testing.T) {
 func TestToolSourceTriggersRollout(t *testing.T) {
 	t.Parallel()
 	tools := []agentzv1alpha1.AgentTool{{Name: "trusted_script", Script: "echo before"}}
-	before, err := configHash(nil, nil, nil, sandboxConfig{}, tools)
-	if err != nil {
-		t.Fatal(err)
-	}
+	before := configHash(nil, nil, nil, sandboxConfig{}, tools)
 	tools[0].Script = "echo after"
-	after, err := configHash(nil, nil, nil, sandboxConfig{}, tools)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if before == after {
+	if before == configHash(nil, nil, nil, sandboxConfig{}, tools) {
 		t.Fatal("replacing tool source did not change the rollout hash")
 	}
 }

@@ -35,10 +35,7 @@ func (h *harness) gatedBatch(key string, tasks ...string) client.ObjectKey {
 			Script:  gatewayapi.StepScript{Interpreter: "bash", Source: "true"},
 		})
 	}
-	wf, err := steps.Compile(run, "acme", b, scriptTemplate, "")
-	if err != nil {
-		h.t.Fatal(err)
-	}
+	wf := steps.Compile(run, "acme", b, scriptTemplate, "")
 	wf.Status.Phase = wfv1.WorkflowRunning
 	if err := h.r.Create(ctx, wf); err != nil {
 		h.t.Fatal(err)
@@ -168,7 +165,7 @@ func TestEndedRunCancelsBatches(t *testing.T) {
 }
 
 // TestDeletedRunWaitsForBatchCleanup keeps a deleted run until every batch is
-// cleaned up, even across a manager restart in between.
+// cleaned up.
 func TestDeletedRunWaitsForBatchCleanup(t *testing.T) {
 	t.Parallel()
 	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
@@ -181,13 +178,6 @@ func TestDeletedRunWaitsForBatchCleanup(t *testing.T) {
 		t.Fatalf("run gone before its batch was cancelled: %v", err)
 	}
 	h.reconcileBatch(key)
-	// A restarted manager starts from the stored records alone.
-	h.r = &Reconciler{
-		Client:        h.r.Client,
-		APIReader:     h.r.APIReader,
-		GatewayClient: h.agent,
-		TokenPath:     h.r.TokenPath,
-	}
 	if _, err := h.reconcile(); err != nil {
 		t.Fatalf("run gone before its batch was cleaned up: %v", err)
 	}

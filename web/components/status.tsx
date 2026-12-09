@@ -2,7 +2,6 @@ import type * as React from "react"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type {
   AgentStatus,
-  ChatBackground,
   EvaluationExecution,
   GuardrailStatus,
   InferencePoolState,
@@ -115,11 +114,8 @@ export const statuses = {
     cancelled: { status: "canceled", label: "Canceled" },
   } satisfies Record<EvaluationExecution["state"], StatusEntry>,
   delivery: {
-    quiet: { status: "succeeded", label: "Quiet" },
-    update: { status: "succeeded", label: "Delivered" },
     failed: { status: "failed", label: "Workflow update failed" },
-    canceled: { status: "canceled", label: "Canceled" },
-  } satisfies Record<NonNullable<ChatBackground["outcome"]>, StatusEntry>,
+  },
   agent: {
     UNSPECIFIED: { status: "pending", label: "Unknown" },
     PROGRESSING: { status: "running", label: "Progressing" },

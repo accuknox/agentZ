@@ -5,11 +5,11 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base32"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"math"
-	"math/big"
 	"slices"
 	"strings"
 	"time"
@@ -20,7 +20,6 @@ import (
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/types"
-	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/util/retry"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -29,11 +28,7 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-const (
-	workflowRunNameAlphabet  = "abcdefghijklmnopqrstuvwxyz0123456789"
-	workflowRunNameSuffixLen = 10
-	workflowRunDeletePoll    = 200 * time.Millisecond
-)
+const workflowRunDeletePoll = 200 * time.Millisecond
 
 var (
 	// ErrWorkflowRunTerminal reports an attempted update to a finished run.
@@ -67,135 +62,16 @@ func (e *NodePhaseConflictError) Error() string {
 	return fmt.Sprintf("workflow run node %q phase %q cannot transition to %q", e.Node, e.Current, e.Target)
 }
 
-// ValidateRunStatusMessage validates one terminal status message.
-func ValidateRunStatusMessage(message string) []gatewayapi.FieldError {
-	if len(message) <= 4096 {
-		return nil
-	}
-
-	return []gatewayapi.FieldError{{Field: "message", Message: "must be 4096 characters or fewer"}}
-}
-
-// ValidateRunTerminalPhase validates a terminal WorkflowRun patch phase.
-func ValidateRunTerminalPhase(phase gatewayapi.WorkflowRunTerminalPhase) []gatewayapi.FieldError {
-	switch phase {
-	case gatewayapi.WorkflowRunTerminalPhaseSucceeded,
-		gatewayapi.WorkflowRunTerminalPhaseFailed:
-		return nil
-	default:
-		return []gatewayapi.FieldError{{Field: "phase", Message: "must be Succeeded or Failed"}}
-	}
-}
-
-// ValidateRunNodePatchPhase validates one node status patch phase.
-func ValidateRunNodePatchPhase(phase gatewayapi.WorkflowRunNodePatchPhase) []gatewayapi.FieldError {
-	switch phase {
-	case gatewayapi.WorkflowRunNodePatchPhaseRunning,
-		gatewayapi.WorkflowRunNodePatchPhaseSucceeded,
-		gatewayapi.WorkflowRunNodePatchPhaseFailed,
-		gatewayapi.WorkflowRunNodePatchPhaseSkipped:
-		return nil
-	default:
-		return []gatewayapi.FieldError{{Field: "phase", Message: "must be Running, Succeeded, Failed, or Skipped"}}
-	}
-}
-
-// ValidateRunName validates one workflow run resource name.
-func ValidateRunName(name string) []gatewayapi.FieldError {
-	if name == "" {
-		return []gatewayapi.FieldError{{Field: "runName", Message: "required"}}
-	}
-	if errs := validation.IsDNS1123Subdomain(name); len(errs) > 0 {
-		return []gatewayapi.FieldError{{Field: "runName", Message: "must be a valid DNS subdomain"}}
-	}
-	return nil
-}
-
-// ValidateRunListStatus validates one workflow run phase filter.
-func ValidateRunListStatus(status *gatewayapi.WorkflowRunStatus) []gatewayapi.FieldError {
-	if status == nil {
-		return nil
-	}
-
-	switch *status {
-	case gatewayapi.WorkflowRunStatusPending,
-		gatewayapi.WorkflowRunStatusRunning,
-		gatewayapi.WorkflowRunStatusSucceeded,
-		gatewayapi.WorkflowRunStatusFailed,
-		gatewayapi.WorkflowRunStatusCanceled,
-		gatewayapi.WorkflowRunStatusUnacked:
-		return nil
-	default:
-		return []gatewayapi.FieldError{{Field: "status", Message: "must be a valid workflow run status"}}
-	}
-}
-
-// ValidateRunListFilters validates workflow run trigger filters.
+// ValidateRunListFilters checks the filters that only apply to one trigger
+// type. The API contract validates each filter alone.
 func ValidateRunListFilters(params gatewayapi.ListWorkflowRunsParams) []gatewayapi.FieldError {
-	fields := ValidateRunListStatus(params.Status)
-
-	if params.TriggerType != nil {
-		switch *params.TriggerType {
-		case gatewayapi.WorkflowRunTriggerTypeSchedule,
-			gatewayapi.WorkflowRunTriggerTypeWebhook,
-			gatewayapi.WorkflowRunTriggerTypeEvaluation,
-			gatewayapi.WorkflowRunTriggerTypeManual:
-		default:
-			fields = append(fields, gatewayapi.FieldError{
-				Field:   "trigger_type",
-				Message: "must be a valid workflow run trigger type",
-			})
-		}
+	var fields []gatewayapi.FieldError
+	trigger := params.TriggerType
+	if params.ScheduleName != nil && (trigger == nil || *trigger != gatewayapi.WorkflowRunTriggerTypeSchedule) {
+		fields = append(fields, gatewayapi.FieldError{Field: "schedule_name", Message: "requires trigger_type=Schedule"})
 	}
-
-	if params.ScheduleName != nil {
-		name := *params.ScheduleName
-		switch {
-		case name == "":
-			fields = append(fields, gatewayapi.FieldError{Field: "schedule_name", Message: "required"})
-		case len(validation.IsDNS1123Subdomain(name)) > 0:
-			fields = append(fields, gatewayapi.FieldError{
-				Field:   "schedule_name",
-				Message: "must be a valid DNS subdomain",
-			})
-		}
-		if params.TriggerType == nil || *params.TriggerType != gatewayapi.WorkflowRunTriggerTypeSchedule {
-			fields = append(fields, gatewayapi.FieldError{
-				Field:   "schedule_name",
-				Message: "requires trigger_type=Schedule",
-			})
-		}
-	}
-
-	if params.WebhookApiKeyId != nil {
-		if *params.WebhookApiKeyId == "" {
-			fields = append(fields, gatewayapi.FieldError{Field: "webhook_api_key_id", Message: "required"})
-		}
-		if params.TriggerType == nil || *params.TriggerType != gatewayapi.WorkflowRunTriggerTypeWebhook {
-			fields = append(fields, gatewayapi.FieldError{
-				Field:   "webhook_api_key_id",
-				Message: "requires trigger_type=Webhook",
-			})
-		}
-	}
-
-	return fields
-}
-
-// ValidateRunWatchNames validates run names used by one watch request.
-func ValidateRunWatchNames(runNames *[]gatewayapi.WorkflowRunName) []gatewayapi.FieldError {
-	if runNames == nil {
-		return nil
-	}
-
-	fields := make([]gatewayapi.FieldError, 0, len(*runNames))
-	for i, runName := range *runNames {
-		if errs := ValidateRunName(runName); len(errs) > 0 {
-			fields = append(fields, gatewayapi.FieldError{
-				Field:   fmt.Sprintf("run_names.%d", i),
-				Message: errs[0].Message,
-			})
-		}
+	if params.WebhookApiKeyId != nil && (trigger == nil || *trigger != gatewayapi.WorkflowRunTriggerTypeWebhook) {
+		fields = append(fields, gatewayapi.FieldError{Field: "webhook_api_key_id", Message: "requires trigger_type=Webhook"})
 	}
 	return fields
 }
@@ -299,8 +175,8 @@ func PatchRunNodeStatus(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlc
 			}
 		}
 
-		nodes := current.Status.Nodes
-		target := slices.IndexFunc(nodes, func(node agentzv1alpha1.WorkflowRunNodeStatus) bool {
+		patch := ctrlclient.MergeFromWithOptions(current.DeepCopy(), ctrlclient.MergeFromWithOptimisticLock{})
+		target := slices.IndexFunc(current.Status.Nodes, func(node agentzv1alpha1.WorkflowRunNodeStatus) bool {
 			return node.Name == nodeName
 		})
 		if target < 0 {
@@ -314,77 +190,58 @@ func PatchRunNodeStatus(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlc
 			if !defined {
 				return ErrWorkflowRunNodeNotFound
 			}
-			target = len(nodes)
-			nodes = append(nodes, agentzv1alpha1.WorkflowRunNodeStatus{Name: nodeName})
+			target = len(current.Status.Nodes)
+			current.Status.Nodes = append(current.Status.Nodes, agentzv1alpha1.WorkflowRunNodeStatus{Name: nodeName})
 		}
-		now := metav1.Now()
-		nodes, changed, err := applyNodeStatusPatch(nodes, target, phase, msg, now)
+		changed, err := applyNodeStatusPatch(current.Status.Nodes, target, phase, msg, metav1.Now())
 		if err != nil || !changed {
 			return err
 		}
-		patch := ctrlclient.MergeFromWithOptions(current.DeepCopy(), ctrlclient.MergeFromWithOptimisticLock{})
-		current.Status.Nodes = nodes
 		return k8sClient.Status().Patch(ctx, current, patch)
 	})
 }
 
-func applyNodeStatusPatch(nodes []agentzv1alpha1.WorkflowRunNodeStatus, target int, phase agentzv1alpha1.WorkflowRunNodePhase, msg string, now metav1.Time) ([]agentzv1alpha1.WorkflowRunNodeStatus, bool, error) {
-	next := slices.Clone(nodes)
+// applyNodeStatusPatch moves nodes[target] to phase in place and reports
+// whether anything changed.
+func applyNodeStatusPatch(nodes []agentzv1alpha1.WorkflowRunNodeStatus, target int, phase agentzv1alpha1.WorkflowRunNodePhase, msg string, now metav1.Time) (bool, error) {
 	var changed bool
-
 	if phase == agentzv1alpha1.WorkflowRunNodePhaseRunning {
 		for i := range target {
-			if next[i].Phase != agentzv1alpha1.WorkflowRunNodePhaseRunning {
+			if nodes[i].Phase != agentzv1alpha1.WorkflowRunNodePhaseRunning {
 				continue
 			}
-			next[i].Phase = agentzv1alpha1.WorkflowRunNodePhaseUnacked
-			next[i].CompletedAt = &now
+			nodes[i].Phase = agentzv1alpha1.WorkflowRunNodePhaseUnacked
+			nodes[i].CompletedAt = &now
 			changed = true
 		}
 	}
 
-	current := next[target]
-
-	switch phase {
-	case agentzv1alpha1.WorkflowRunNodePhaseSkipped,
-		agentzv1alpha1.WorkflowRunNodePhaseRunning,
-		agentzv1alpha1.WorkflowRunNodePhaseSucceeded,
-		agentzv1alpha1.WorkflowRunNodePhaseFailed:
-	default:
-		return nil, false, &NodePhaseConflictError{Node: current.Name, Current: current.Phase, Target: phase}
-	}
-
-	if current.Phase == phase && current.Message == msg {
-		return next, changed, nil
+	node := &nodes[target]
+	if node.Phase == phase && node.Message == msg {
+		return changed, nil
 	}
 
 	// Nodes are stored in report order, and a node without a phase has not
 	// been reported yet. A node reported after this one means the agent went
 	// back, so any transition goes.
-	if target == len(next)-1 {
-		switch phase {
-		case agentzv1alpha1.WorkflowRunNodePhaseSkipped,
-			agentzv1alpha1.WorkflowRunNodePhaseRunning:
-			if current.Phase != "" {
-				return nil, false, &NodePhaseConflictError{Node: current.Name, Current: current.Phase, Target: phase}
-			}
-		case agentzv1alpha1.WorkflowRunNodePhaseSucceeded,
-			agentzv1alpha1.WorkflowRunNodePhaseFailed:
-			if current.Phase != agentzv1alpha1.WorkflowRunNodePhaseRunning {
-				return nil, false, &NodePhaseConflictError{Node: current.Name, Current: current.Phase, Target: phase}
-			}
+	if target == len(nodes)-1 {
+		required := agentzv1alpha1.WorkflowRunNodePhaseRunning
+		if phase == agentzv1alpha1.WorkflowRunNodePhaseSkipped || phase == agentzv1alpha1.WorkflowRunNodePhaseRunning {
+			required = ""
+		}
+		if node.Phase != required {
+			return false, &NodePhaseConflictError{Node: node.Name, Current: node.Phase, Target: phase}
 		}
 	}
 
-	next[target].Phase = phase
-	next[target].Message = msg
-	next[target].CompletedAt = &now
+	node.Phase = phase
+	node.Message = msg
+	node.CompletedAt = &now
 	if phase == agentzv1alpha1.WorkflowRunNodePhaseRunning {
-		next[target].StartedAt = &now
-		next[target].CompletedAt = nil
+		node.StartedAt = &now
+		node.CompletedAt = nil
 	}
-
-	return next, true, nil
+	return true, nil
 }
 
 // CreateScheduledRun creates one run from one workflow schedule.
@@ -394,12 +251,7 @@ func CreateScheduledRun(ctx context.Context, k8sClient ctrlclient.Client, ns, ag
 		return gatewayapi.WorkflowRunSummary{}, err
 	}
 
-	name, err := workflowRunName(schedule.Name)
-	if err != nil {
-		return gatewayapi.WorkflowRunSummary{}, err
-	}
-
-	return createRun(ctx, k8sClient, inputworkflow.ScheduledRun(schedule, name))
+	return createRun(ctx, k8sClient, inputworkflow.ScheduledRun(schedule, runName(schedule.Name, rand.Text())))
 }
 
 // CreateDirectRun creates one workflow run outside any schedule. apiKeyID
@@ -413,17 +265,10 @@ func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNa
 		return gatewayapi.WorkflowRunSummary{}, fmt.Errorf("get agent %q: %w", agtName, err)
 	}
 
-	name, err := workflowRunName(wfName)
-	if err != nil {
-		return gatewayapi.WorkflowRunSummary{}, err
-	}
+	name := runName(wfName, rand.Text())
 	if key != "" {
 		sum := sha256.Sum256(fmt.Appendf(nil, "%s\n%s\n%d\n%s", agtName, key, timeoutSeconds, inputs))
-		suffix := make([]byte, workflowRunNameSuffixLen)
-		for i := range suffix {
-			suffix[i] = workflowRunNameAlphabet[int(sum[i])%len(workflowRunNameAlphabet)]
-		}
-		name = wfName + "-" + string(suffix)
+		name = runName(wfName, base32.StdEncoding.EncodeToString(sum[:]))
 	}
 
 	run := &agentzv1alpha1.WorkflowRun{
@@ -461,7 +306,7 @@ func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNa
 	if existing.Spec.AgentName != agtName || existing.Spec.WorkflowName != wfName {
 		return gatewayapi.WorkflowRunSummary{}, err
 	}
-	return runSummaryFromCRD(existing, nil), nil
+	return RunSummary(existing, nil), nil
 }
 
 // ListWebhookTriggers lists distinct webhook trigger rows for one agent.
@@ -521,33 +366,17 @@ func ListWebhookTriggers(ctx context.Context, k8sClient ctrlclient.Client, ns, a
 	return items[start:end], nextOffset, nil
 }
 
-// ListRuns lists one workflow's runs, newest first.
-func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, params gatewayapi.ListWorkflowRunsParams, limit, offset int, destinations map[string]int64, stages Stages) ([]gatewayapi.WorkflowRunSummary, int, error) {
+// ListRuns lists one page of a workflow's runs, newest first.
+func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, params gatewayapi.ListWorkflowRunsParams, limit, offset int, destinations map[string]int64) ([]*agentzv1alpha1.WorkflowRun, int, error) {
 	list := &agentzv1alpha1.WorkflowRunList{}
 	if err := k8sClient.List(ctx, list, ctrlclient.InNamespace(ns)); err != nil {
 		return nil, 0, err
 	}
 
-	var scheduleName string
-	if params.ScheduleName != nil {
-		scheduleName = *params.ScheduleName
-	}
-
-	var webhookAPIKeyID string
-	if params.WebhookApiKeyId != nil {
-		webhookAPIKeyID = *params.WebhookApiKeyId
-	}
-
 	runs := make([]*agentzv1alpha1.WorkflowRun, 0, len(list.Items))
 	for i := range list.Items {
 		run := &list.Items[i]
-		if !delivered(run.Spec.Delivery, destinations) {
-			continue
-		}
-		if run.Spec.AgentName != agtName {
-			continue
-		}
-		if run.Spec.WorkflowName != wfName {
+		if run.Spec.AgentName != agtName || run.Spec.WorkflowName != wfName || !delivered(run.Spec.Delivery, destinations) {
 			continue
 		}
 		if params.Status != nil && string(*params.Status) != string(run.Status.Phase) {
@@ -556,16 +385,14 @@ func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfN
 		if params.TriggerType != nil && *params.TriggerType != workflowRunTriggerType(run) {
 			continue
 		}
-		if scheduleName != "" && (run.Spec.ScheduleRef == nil || run.Spec.ScheduleRef.Name != scheduleName) {
+		schedule := run.Spec.ScheduleRef
+		if params.ScheduleName != nil && (schedule == nil || schedule.Name != *params.ScheduleName) {
 			continue
 		}
-		if webhookAPIKeyID != "" {
-			apiKeyID := run.Annotations[agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID]
-			if apiKeyID != webhookAPIKeyID {
-				continue
-			}
+		apiKeyID := run.Annotations[agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID]
+		if params.WebhookApiKeyId != nil && apiKeyID != *params.WebhookApiKeyId {
+			continue
 		}
-
 		runs = append(runs, run)
 	}
 	slices.SortFunc(runs, newestFirst)
@@ -576,11 +403,7 @@ func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfN
 	if end < len(runs) {
 		nextOffset = end
 	}
-	items := make([]gatewayapi.WorkflowRunSummary, 0, end-start)
-	for _, run := range runs[start:end] {
-		items = append(items, runSummaryFromCRD(run, stages))
-	}
-	return items, nextOffset, nil
+	return runs[start:end], nextOffset, nil
 }
 
 // Key names a workflow across agents.
@@ -610,7 +433,7 @@ func LatestRuns(ctx context.Context, k8sClient ctrlclient.Client, ns string, des
 	}
 	runs := make(map[Key]gatewayapi.WorkflowRunSummary, len(latest))
 	for key, run := range latest {
-		runs[key] = runSummaryFromCRD(run, stages)
+		runs[key] = RunSummary(run, stages)
 	}
 	return runs, nil
 }
@@ -632,34 +455,23 @@ func newestFirst(a, b *agentzv1alpha1.WorkflowRun) int {
 	return strings.Compare(a.Name, b.Name)
 }
 
-// DeleteRun deletes one workflow run.
-func DeleteRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName, runName string) error {
-	run := &agentzv1alpha1.WorkflowRun{}
-	key := types.NamespacedName{Namespace: ns, Name: runName}
-	if err := k8sClient.Get(ctx, key, run); err != nil {
-		return err
-	}
-	if run.Spec.AgentName != agtName || run.Spec.WorkflowName != wfName {
-		return ErrWorkflowRunScopeMismatch
-	}
-
-	if err := k8sClient.Delete(ctx, run); err != nil && !apierrors.IsNotFound(err) {
+// DeleteRun deletes one workflow run and waits until it is gone.
+func DeleteRun(ctx context.Context, k8sClient ctrlclient.Client, run *agentzv1alpha1.WorkflowRun) error {
+	err := k8sClient.Delete(ctx, run, ctrlclient.Preconditions{UID: &run.UID})
+	if err != nil && !apierrors.IsNotFound(err) {
 		return err
 	}
 
 	ticker := time.NewTicker(workflowRunDeletePoll)
 	defer ticker.Stop()
-
 	for {
-		current := &agentzv1alpha1.WorkflowRun{}
-		err := k8sClient.Get(ctx, key, current)
+		err := k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(run), &agentzv1alpha1.WorkflowRun{})
 		if apierrors.IsNotFound(err) {
 			return nil
 		}
 		if err != nil {
 			return err
 		}
-
 		select {
 		case <-ctx.Done():
 			return ctx.Err()
@@ -675,10 +487,11 @@ func createRun(ctx context.Context, k8sClient ctrlclient.Client, run *agentzv1al
 	if err := k8sClient.Get(ctx, ctrlclient.ObjectKeyFromObject(run), run); err != nil {
 		return gatewayapi.WorkflowRunSummary{}, err
 	}
-	return runSummaryFromCRD(run, nil), nil
+	return RunSummary(run, nil), nil
 }
 
-func runSummaryFromCRD(run *agentzv1alpha1.WorkflowRun, stages Stages) gatewayapi.WorkflowRunSummary {
+// RunSummary projects one run for lists.
+func RunSummary(run *agentzv1alpha1.WorkflowRun, stages Stages) gatewayapi.WorkflowRunSummary {
 	summary := gatewayapi.WorkflowRunSummary{
 		Name:           run.Name,
 		WorkflowName:   run.Spec.WorkflowName,
@@ -750,12 +563,10 @@ func RunDetail(run *agentzv1alpha1.WorkflowRun, stages Stages) gatewayapi.Workfl
 		detail.CanceledBy = &gatewayapi.ResourceActor{Id: run.Status.CanceledBy}
 	}
 	if run.Status.StartedAt != nil {
-		startedAt := run.Status.StartedAt.Time
-		detail.StartedAt = &startedAt
+		detail.StartedAt = &run.Status.StartedAt.Time
 	}
 	if run.Status.CompletedAt != nil {
-		completedAt := run.Status.CompletedAt.Time
-		detail.CompletedAt = &completedAt
+		detail.CompletedAt = &run.Status.CompletedAt.Time
 	}
 	if run.Status.StartedAt != nil && run.Status.CompletedAt != nil {
 		durationSeconds := int64(math.Ceil(run.Status.CompletedAt.Time.Sub(run.Status.StartedAt.Time).Seconds()))
@@ -769,12 +580,10 @@ func RunDetail(run *agentzv1alpha1.WorkflowRun, stages Stages) gatewayapi.Workfl
 			Message: node.Message,
 		}
 		if node.StartedAt != nil {
-			startedAt := node.StartedAt.Time
-			item.StartedAt = &startedAt
+			item.StartedAt = &node.StartedAt.Time
 		}
 		if node.CompletedAt != nil {
-			completedAt := node.CompletedAt.Time
-			item.CompletedAt = &completedAt
+			item.CompletedAt = &node.CompletedAt.Time
 		}
 		detail.NodeStatuses = append(detail.NodeStatuses, item)
 	}
@@ -782,22 +591,10 @@ func RunDetail(run *agentzv1alpha1.WorkflowRun, stages Stages) gatewayapi.Workfl
 }
 
 func workflowRunStatus(phase agentzv1alpha1.WorkflowRunPhase) gatewayapi.WorkflowRunStatus {
-	switch phase {
-	case agentzv1alpha1.WorkflowRunPhasePending:
-		return gatewayapi.WorkflowRunStatusPending
-	case agentzv1alpha1.WorkflowRunPhaseRunning:
-		return gatewayapi.WorkflowRunStatusRunning
-	case agentzv1alpha1.WorkflowRunPhaseSucceeded:
-		return gatewayapi.WorkflowRunStatusSucceeded
-	case agentzv1alpha1.WorkflowRunPhaseFailed:
-		return gatewayapi.WorkflowRunStatusFailed
-	case agentzv1alpha1.WorkflowRunPhaseCanceled:
-		return gatewayapi.WorkflowRunStatusCanceled
-	case agentzv1alpha1.WorkflowRunPhaseUnacked:
-		return gatewayapi.WorkflowRunStatusUnacked
-	default:
+	if phase == agentzv1alpha1.WorkflowRunPhaseUnknown {
 		return gatewayapi.WorkflowRunStatusPending
 	}
+	return gatewayapi.WorkflowRunStatus(phase)
 }
 
 // workflowRunReason trusts the Ready condition only once it agrees with the
@@ -929,15 +726,7 @@ func getSchedule(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, 
 	return schedule, nil
 }
 
-func workflowRunName(prefix string) (string, error) {
-	buf := make([]byte, workflowRunNameSuffixLen)
-	size := big.NewInt(int64(len(workflowRunNameAlphabet)))
-	for i := range buf {
-		n, err := rand.Int(rand.Reader, size)
-		if err != nil {
-			return "", fmt.Errorf("generate workflow run suffix: %w", err)
-		}
-		buf[i] = workflowRunNameAlphabet[n.Int64()]
-	}
-	return prefix + "-" + string(buf), nil
+// runName names a run after prefix and the start of a base32 suffix.
+func runName(prefix, suffix string) string {
+	return prefix + "-" + strings.ToLower(suffix[:10])
 }

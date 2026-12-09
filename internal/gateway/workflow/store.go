@@ -213,7 +213,7 @@ func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client
 		return workflowdb.Workflow{}, fmt.Errorf("create workflow nodes: %w", err)
 	}
 
-	if len(preferredToolsJSON) > 0 && string(preferredToolsJSON) != "[]" {
+	if string(preferredToolsJSON) != "[]" {
 		err := queries.WorkflowCreatePreferredTools(ctx, workflowdb.WorkflowCreatePreferredToolsParams{
 			TenantNamespace: tenantNamespace,
 			AgentName:       agtName,
@@ -225,7 +225,7 @@ func Create(ctx context.Context, pool *pgxpool.Pool, k8sClient ctrlclient.Client
 		}
 	}
 
-	if len(preferredSkillsJSON) > 0 && string(preferredSkillsJSON) != "[]" {
+	if string(preferredSkillsJSON) != "[]" {
 		err := queries.WorkflowCreatePreferredSkills(ctx, workflowdb.WorkflowCreatePreferredSkillsParams{
 			TenantNamespace: tenantNamespace,
 			AgentName:       agtName,
@@ -409,15 +409,13 @@ func Get(ctx context.Context, pool *pgxpool.Pool, tenantNamespace, agtName, wfNa
 	nodes := make([]gatewayapi.WorkflowNode, 0, len(nodeRows))
 	for _, nodeRow := range nodeRows {
 		var preferredTools *[]string
-		if toolNames := preferredToolsByNode[nodeRow.NodeName]; toolNames != nil {
-			clonedToolNames := slices.Clone(toolNames)
-			preferredTools = &clonedToolNames
+		if toolNames, ok := preferredToolsByNode[nodeRow.NodeName]; ok {
+			preferredTools = &toolNames
 		}
 
 		var preferredSkills *[]string
-		if skillNames := preferredSkillsByNode[nodeRow.NodeName]; skillNames != nil {
-			clonedSkillNames := slices.Clone(skillNames)
-			preferredSkills = &clonedSkillNames
+		if skillNames, ok := preferredSkillsByNode[nodeRow.NodeName]; ok {
+			preferredSkills = &skillNames
 		}
 
 		nodes = append(nodes, gatewayapi.WorkflowNode{

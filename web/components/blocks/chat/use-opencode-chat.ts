@@ -146,9 +146,9 @@ function editContent<T extends Content>(
   edit: (item: T) => T
 ): ChatStore {
   return editAssistant(store, messageID, (assistant) => {
-    const index = assistant.content.findLastIndex(match)
-    const item = assistant.content[index]
-    if (!item || !match(item)) return assistant
+    const item = assistant.content.findLast(match)
+    if (!item) return assistant
+    const index = assistant.content.lastIndexOf(item)
     return { ...assistant, content: assistant.content.with(index, edit(item)) }
   })
 }
@@ -949,10 +949,8 @@ export function useOpencodeChat(
     let flushTimer: ReturnType<typeof setTimeout> | undefined
 
     function flushQueue() {
-      if (flushTimer) {
-        clearTimeout(flushTimer)
-        flushTimer = undefined
-      }
+      clearTimeout(flushTimer)
+      flushTimer = undefined
       if (queue.length === 0) return
       flushEvents(queue.splice(0))
     }
@@ -1013,7 +1011,7 @@ export function useOpencodeChat(
 
     return () => {
       abortController.abort()
-      if (flushTimer) clearTimeout(flushTimer)
+      clearTimeout(flushTimer)
     }
   }, [
     agentName,

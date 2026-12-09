@@ -51,18 +51,9 @@ func ValidateInputs(ctx context.Context, c *gatewayapi.ClientWithResponses, tknP
 // Load reads one tenant's saved workflow definition through the gateway,
 // reporting failures as admission errors on path.
 func Load(ctx context.Context, c *gatewayapi.ClientWithResponses, tknPath, ns string, gk schema.GroupKind, name, agtName, wfName string, path *field.Path) (*gatewayapi.Workflow, error) {
-	if c == nil {
-		fields := field.ErrorList{
-			field.InternalError(path, fmt.Errorf("workflow validation client is not configured")),
-		}
-		return nil, apierrors.NewInvalid(gk, name, fields)
-	}
-
 	resp, err := c.GetWorkflowWithResponse(ctx, agtName, wfName, gwreq.RequestEditor(tknPath, ns))
 	if err != nil {
-		fields := field.ErrorList{
-			field.InternalError(path, fmt.Errorf("get workflow definition: %w", err)),
-		}
+		fields := field.ErrorList{field.InternalError(path, fmt.Errorf("get workflow definition: %w", err))}
 		return nil, apierrors.NewInvalid(gk, name, fields)
 	}
 

@@ -384,14 +384,12 @@ func (r *Reconciler) finalizeRun(ctx context.Context, run *agentzv1alpha1.Workfl
 }
 
 func (r *Reconciler) reconcileRunning(ctx context.Context, run *agentzv1alpha1.WorkflowRun) (ctrl.Result, error) {
-	// Read the session before the steps, so a batch submitted before the
-	// session settled is always seen.
+	// Read the session before the steps, and the steps past the cache, so a
+	// batch submitted just before the session settled keeps the run open.
 	done, err := r.sessionSettled(ctx, run)
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("inspect workflow session status: %w", err)
 	}
-	// Read past the cache because a batch submitted just before the session
-	// settled must keep the run open.
 	batches, pods, err := steps.List(ctx, r.APIReader, run)
 	if err != nil {
 		return ctrl.Result{}, err
@@ -808,9 +806,6 @@ func (r *Reconciler) syncTerminalStatus(ctx context.Context, run *agentzv1alpha1
 }
 
 func (r *Reconciler) abortRun(ctx context.Context, run *agentzv1alpha1.WorkflowRun) error {
-	if run.Status.SessionID == "" {
-		return nil
-	}
 	editor := gwreq.RequestEditor(r.TokenPath, run.Namespace)
 	resp, err := r.GatewayClient.SessionInterruptWithResponse(ctx, run.Spec.AgentName, run.Status.SessionID, nil, editor)
 	if err != nil {
@@ -1026,9 +1021,6 @@ func failureMessage(outcome *gatewayapi.OpencodeSessionMessageIdle) string {
 // settledFailure explains a running session that already failed, or returns
 // "" when it has not, or cannot be read.
 func (r *Reconciler) settledFailure(ctx context.Context, run *agentzv1alpha1.WorkflowRun) string {
-	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
-		return ""
-	}
 	settled, err := r.sessionSettled(ctx, run)
 	if err != nil || !settled {
 		return ""

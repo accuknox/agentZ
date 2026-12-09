@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	baoapi "github.com/openbao/openbao/api/v2"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -131,13 +130,6 @@ func (r *SecretReconciler) reconcileActive(ctx context.Context, secret *agentzv1
 }
 
 func (r *SecretReconciler) deleteRuntime(ctx context.Context, secret *agentzv1alpha1.Secret) error {
-	if r.Bao == nil {
-		return fmt.Errorf("manager openbao client is required for secret cleanup")
-	}
-	if strings.TrimSpace(r.OpenBaoSecretMountPath) == "" {
-		return fmt.Errorf("openbao secret mount path is required for secret cleanup")
-	}
-
 	path := secretstore.SecretPath(secret.Namespace, secret.Spec.AgentRef.Name, secret.Spec.Key)
 	err := r.Bao.KVv2(r.OpenBaoSecretMountPath).DeleteMetadata(ctx, path)
 	if err != nil && !errors.Is(err, baoapi.ErrSecretNotFound) {

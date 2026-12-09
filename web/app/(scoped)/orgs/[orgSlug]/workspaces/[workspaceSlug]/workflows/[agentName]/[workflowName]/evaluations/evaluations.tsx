@@ -332,12 +332,12 @@ export function Evaluations({
       >
         <SheetBody aria-hidden>
           <FieldGroup>
-            {!retrying ? (
+            {retrying ? null : (
               <Field>
                 <FieldLabel>Models</FieldLabel>
                 <Skeleton className="h-8 w-full" />
               </Field>
-            ) : null}
+            )}
             <Field>
               <FieldLabel>
                 <Scale className="size-4 text-muted-foreground" />
@@ -346,7 +346,7 @@ export function Evaluations({
               <Skeleton className="h-8 w-full" />
               <FieldDescription>Use your strongest model.</FieldDescription>
             </Field>
-            {!retrying ? (
+            {retrying ? null : (
               <>
                 <Field>
                   <FieldLabel>Parallel runs</FieldLabel>
@@ -356,25 +356,24 @@ export function Evaluations({
                   <FieldLabel>Run timeout (seconds)</FieldLabel>
                   <Skeleton className="h-8 w-full" />
                 </Field>
-              </>
-            ) : null}
-            {!retrying && workflow.arbitrary_json ? (
-              <Field>
-                <FieldLabel>Inputs</FieldLabel>
-                <Skeleton className="h-36 w-full" />
-              </Field>
-            ) : null}
-            {!retrying && !workflow.arbitrary_json
-              ? Object.entries(workflow.inputs ?? {}).map(([name, input]) => (
-                  <Field key={name}>
-                    <FieldLabel required={input.required}>{name}</FieldLabel>
-                    <Skeleton className="h-8 w-full" />
-                    {input.description ? (
-                      <FieldDescription>{input.description}</FieldDescription>
-                    ) : null}
+                {workflow.arbitrary_json ? (
+                  <Field>
+                    <FieldLabel>Inputs</FieldLabel>
+                    <Skeleton className="h-36 w-full" />
                   </Field>
-                ))
-              : null}
+                ) : (
+                  Object.entries(workflow.inputs ?? {}).map(([name, input]) => (
+                    <Field key={name}>
+                      <FieldLabel required={input.required}>{name}</FieldLabel>
+                      <Skeleton className="h-8 w-full" />
+                      {input.description ? (
+                        <FieldDescription>{input.description}</FieldDescription>
+                      ) : null}
+                    </Field>
+                  ))
+                )}
+              </>
+            )}
           </FieldGroup>
         </SheetBody>
         <SheetFooter aria-hidden>

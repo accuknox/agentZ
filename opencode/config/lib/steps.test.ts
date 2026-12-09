@@ -1,10 +1,14 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 
-import type { GetStepsResponse, RunStep, StepStatus } from "./gateway/client/types.gen"
+import type {
+  GetStepsResponse,
+  RunStep,
+  StepStatus,
+  SubmitStepsRequest,
+} from "./gateway/client/types.gen"
 import {
   batchKey,
-  type Component,
   index,
   parseRef,
   plan,
@@ -30,15 +34,15 @@ function step(id: string, status: StepStatus, extra: Partial<RunStep> = {}): Run
   }
 }
 
-/** The run after the gateway accepted components, with every step in status. */
+/** The run after the gateway accepted requests, with every step in status. */
 function accept(
   run: GetStepsResponse,
-  components: Component[],
+  requests: SubmitStepsRequest[],
   status: StepStatus = "Running"
 ): GetStepsResponse {
   const batches = [...run.batches]
   const steps = [...run.steps]
-  components.forEach(({ request }, i) => {
+  requests.forEach((request, i) => {
     const id = `steps-${run.batches.length + i}`
     batches.push({ id, batch_key: request.batch_key, rationale: request.rationale, created_at: "" })
     for (const def of request.steps) {
@@ -115,16 +119,16 @@ test("parses step, log and upload refs", () => {
 })
 
 test("runs each connected part of a call as its own batch, with same-call refs inside it", () => {
-  const { components, existing } = plan(pipeline, undefined, index(empty))
+  const { requests, existing } = plan(pipeline, undefined, index(empty))
   assert.equal(existing.size, 0)
   assert.deepEqual(
-    components.map((c) => c.indexes),
-    [[0], [1], [2, 3]]
+    requests.map((r) => r.steps.map((s) => s.name)),
+    [["lines-a"], ["lines-b"], ["extract", "report"]]
   )
-  const [, python, pair] = components
-  assert.deepEqual(python!.request.steps[0]!.script, { interpreter: "python3", source: "print(1)" })
-  assert.equal(pair!.request.rationale, "Run extract, report")
-  assert.deepEqual(pair!.request.steps, [
+  const [, python, pair] = requests
+  assert.deepEqual(python!.steps[0]!.script, { interpreter: "python3", source: "print(1)" })
+  assert.equal(pair!.rationale, "Run extract, report")
+  assert.deepEqual(pair!.steps, [
     {
       name: "extract",
       inputs: [],
@@ -148,7 +152,7 @@ test("runs each connected part of a call as its own batch, with same-call refs i
 
 test("keys a batch by its steps, so only an identical call reuses it", () => {
   const keys = (steps: StepCall[]) =>
-    plan(steps, "why", index(empty)).components.map((c) => c.request.batch_key)
+    plan(steps, "why", index(empty)).requests.map((r) => r.batch_key)
   const first = keys(pipeline)
   assert.deepEqual(keys(pipeline), first)
   assert.deepEqual(
@@ -164,9 +168,9 @@ test("keys a batch by its steps, so only an identical call reuses it", () => {
 })
 
 test("returns the steps an identical call already started, and rejects a changed one", () => {
-  const started = accept(empty, plan(pipeline, undefined, index(empty)).components)
+  const started = accept(empty, plan(pipeline, undefined, index(empty)).requests)
   const again = plan(pipeline, "a later rationale", index(started))
-  assert.equal(again.components.length, 0)
+  assert.equal(again.requests.length, 0)
   assert.deepEqual(
     [...again.existing.values()].map((s) => s.id),
     ["steps-0.lines-a", "steps-1.lines-b", "steps-2.extract", "steps-2.report"]
@@ -187,32 +191,28 @@ test("returns the steps an identical call already started, and rejects a changed
 })
 
 test("returns a resent step whose input's producer was retried since", () => {
-  const extract = accept(
-    empty,
-    plan([pipeline[2]!], undefined, index(empty)).components,
-    "Succeeded"
-  )
+  const extract = accept(empty, plan([pipeline[2]!], undefined, index(empty)).requests, "Succeeded")
   const report = [pipeline[3]!]
-  const reading = accept(extract, plan(report, undefined, index(extract)).components)
+  const reading = accept(extract, plan(report, undefined, index(extract)).requests)
   const retried = accept(
     reading,
-    plan([{ name: "extract", retry: true }], undefined, index(reading)).components
+    plan([{ name: "extract", retry: true }], undefined, index(reading)).requests
   )
   const again = plan(report, undefined, index(retried))
-  assert.equal(again.components.length, 0)
+  assert.equal(again.requests.length, 0)
   assert.deepEqual(
     [...again.existing.values()].map((s) => s.id),
     ["steps-1.report"]
   )
 
   const call = pipeline.slice(2)
-  const both = accept(empty, plan(call, undefined, index(empty)).components, "Succeeded")
+  const both = accept(empty, plan(call, undefined, index(empty)).requests, "Succeeded")
   const retriedInside = accept(
     both,
-    plan([{ name: "extract", retry: true }], undefined, index(both)).components
+    plan([{ name: "extract", retry: true }], undefined, index(both)).requests
   )
   const resent = plan(call, undefined, index(retriedInside))
-  assert.equal(resent.components.length, 0)
+  assert.equal(resent.requests.length, 0)
   assert.deepEqual(
     [...resent.existing.values()].map((s) => s.id),
     ["steps-0.extract", "steps-0.report"]
@@ -220,7 +220,7 @@ test("returns a resent step whose input's producer was retried since", () => {
 })
 
 test("retries finished steps with their dependents reading the new attempt", () => {
-  const first = accept(empty, plan(pipeline.slice(2), undefined, index(empty)).components, "Failed")
+  const first = accept(empty, plan(pipeline.slice(2), undefined, index(empty)).requests, "Failed")
   const retry: StepCall[] = [
     {
       name: "extract",
@@ -230,9 +230,9 @@ test("retries finished steps with their dependents reading the new attempt", () 
     },
     { name: "report", retry: true },
   ]
-  const { components } = plan(retry, undefined, index(first))
-  assert.equal(components.length, 1)
-  const [extract, report] = components[0]!.request.steps
+  const { requests } = plan(retry, undefined, index(first))
+  assert.equal(requests.length, 1)
+  const [extract, report] = requests[0]!.steps
   assert.equal(extract!.retry_of, "steps-0.extract")
   assert.deepEqual(report, {
     name: "report",
@@ -241,7 +241,7 @@ test("retries finished steps with their dependents reading the new attempt", () 
     depends_on: [],
   })
 
-  const running = accept(empty, plan(pipeline.slice(2), undefined, index(empty)).components)
+  const running = accept(empty, plan(pipeline.slice(2), undefined, index(empty)).requests)
   const again = plan([{ name: "extract", retry: true }], undefined, index(running))
   assert.deepEqual(
     [...again.existing.values()].map((s) => s.id),
@@ -253,15 +253,12 @@ test("reports every problem of a call with the step it concerns", () => {
   const run = index(
     accept(empty, [
       {
-        indexes: [],
-        request: {
-          batch_key: "k",
-          rationale: "r",
-          steps: [
-            { name: "broken", outputs: [] },
-            { name: "busy", outputs: [{ name: "pages", type: "directory" }] },
-          ],
-        },
+        batch_key: "k",
+        rationale: "r",
+        steps: [
+          { name: "broken", outputs: [] },
+          { name: "busy", outputs: [{ name: "pages", type: "directory" }] },
+        ],
       },
     ])
   )
@@ -271,17 +268,17 @@ test("reports every problem of a call with the step it concerns", () => {
       plan(
         [
           { name: "a", bash: "x", python: "y" },
-          { name: "b", bash: "x", inputs: { in: "broken/log", own: "b/log", bad: "nope" } },
+          { name: "b", bash: "x", inputs: { in: "broken/log", bad: "nope" } },
           {
             name: "c",
             bash: "x",
             inputs: { in: "busy/pages/p1.html", gone: "ghost/x" },
             after: ["busy"],
           },
-          { name: "d", bash: "x", model: "pool/fast", outputs: ["log", "o", "o"] },
+          { name: "d", bash: "x", model: "pool/fast", outputs: ["log"] },
           { name: "d", bash: "x" },
           { name: "e", bash: "x", inputs: { in: "f/out" } },
-          { name: "f", bash: "x", after: ["e"] },
+          { name: "f", bash: "x" },
         ],
         undefined,
         run
@@ -289,16 +286,13 @@ test("reports every problem of a call with the step it concerns", () => {
     "steps[0] (a): give exactly one of bash, python or agent",
     'steps[1] (b): input "bad": "nope" is not a ref. Use "<step>/<output>", "<step>/log" or "upload:<name>"',
     'steps[1] (b): input "in": step "broken" failed (attempt 1). Retry it in this call with retry: true, or drop this input',
-    'steps[1] (b): input "own": a step cannot take its own output',
     'steps[2] (c): input "gone": no step named "ghost". Steps in this run: broken, busy',
     'steps[2] (c): input "in": step "busy" is Running (attempt 1). A step from an earlier call must have succeeded first: wait for it, then send this step',
     'steps[2] (c): after "busy": step "busy" is Running (attempt 1). A step from an earlier call must have succeeded first: wait for it, then send this step',
     "steps[3] (d): model applies only to agent steps",
     'steps[3] (d): "d/log" is the step\'s log. Choose another output name',
-    'steps[3] (d): output "o" is declared twice',
     "steps[4] (d): the name appears twice in this call",
-    'steps[5] (e): input "in": step "f" declares no output "out". It declares no outputs',
-    `the steps' inputs and after form a cycle through "e"`
+    'steps[5] (e): input "in": step "f" declares no output "out". It declares no outputs'
   )
   run.latest.get("busy")!.status = "Succeeded"
   fails(

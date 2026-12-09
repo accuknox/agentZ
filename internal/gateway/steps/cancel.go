@@ -8,6 +8,7 @@ import (
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -79,7 +80,7 @@ func RecordStarts(ctx context.Context, c ctrlclient.Client, wf *wfv1.Workflow, p
 	recorded := len(starts)
 	for _, pod := range pods {
 		node := pod.Annotations[agentzv1alpha1.ArgoNodeIDAnnotation]
-		if _, ok := starts[node]; !ok && node != "" {
+		if _, ok := starts[node]; !ok {
 			if at := startedAt(containerState(&pod, mainContainer)); at != nil {
 				starts[node] = *at
 			}
@@ -88,15 +89,9 @@ func RecordStarts(ctx context.Context, c ctrlclient.Client, wf *wfv1.Workflow, p
 	if len(starts) == recorded {
 		return nil
 	}
-	raw, err := json.Marshal(starts)
-	if err != nil {
-		return err
-	}
+	raw, _ := json.Marshal(starts)
 	patch := ctrlclient.MergeFrom(wf.DeepCopy())
-	if wf.Annotations == nil {
-		wf.Annotations = map[string]string{}
-	}
-	wf.Annotations[startedAnnotation] = string(raw)
+	metav1.SetMetaDataAnnotation(&wf.ObjectMeta, startedAnnotation, string(raw))
 	return c.Patch(ctx, wf, patch)
 }
 
@@ -120,8 +115,5 @@ func cancelRequested(wf *wfv1.Workflow) (time.Time, bool) {
 }
 
 func mark(wf *wfv1.Workflow, annotation string) {
-	if wf.Annotations == nil {
-		wf.Annotations = map[string]string{}
-	}
-	wf.Annotations[annotation] = time.Now().UTC().Format(time.RFC3339)
+	metav1.SetMetaDataAnnotation(&wf.ObjectMeta, annotation, time.Now().UTC().Format(time.RFC3339))
 }

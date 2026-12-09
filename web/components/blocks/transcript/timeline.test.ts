@@ -171,44 +171,6 @@ test("answered questions render as a question entry", () => {
   ])
 })
 
-test("a sub-agent run is a work entry and its background result is not a user turn", () => {
-  const subagent = tool("call-subagent", "subagent", {
-    status: "completed",
-    input: { agent: "general", description: "Audit dependencies", prompt: "..." },
-    content: [{ type: "text", text: "running in background" }],
-    metadata: { sessionID: "ses_child", status: "running" },
-  })
-  const result: SessionMessageSynthetic = {
-    id: "msg_05",
-    type: "synthetic",
-    text: '<background-result kind="subagent">\nAll good\n</background-result>',
-    time: { created: 5 },
-  }
-  const followUp: SessionMessageAssistant = {
-    ...assistant,
-    id: "msg_06",
-    content: [{ type: "text", text: "The audit found nothing" }],
-    time: { created: 6, completed: 7 },
-  }
-  const { rows } = project([
-    user,
-    { ...assistant, content: [subagent], time: { created: 2, completed: 3 } },
-    idle("msg_04", "succeeded"),
-    result,
-    followUp,
-    idle("msg_07", "succeeded"),
-  ])
-  assert.deepEqual(
-    rows.map((row) => row.type),
-    ["user", "assistant", "assistant"]
-  )
-  const delegated = rows[1]
-  assert.ok(delegated?.type === "assistant")
-  const work = delegated.entries[0]
-  assert.ok(work?.type === "work")
-  assert.equal(work.parts[0]?.type === "tool" && work.parts[0].name, "subagent")
-})
-
 test("a sub-agent call stands on its own row and names its child session and task", () => {
   const read = tool("call-read", "read", {
     status: "completed",

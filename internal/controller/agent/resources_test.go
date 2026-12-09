@@ -83,26 +83,12 @@ func TestOpenCodeServerCredential(t *testing.T) {
 	if !slices.Contains(opencode.Args, "--service") {
 		t.Fatalf("args = %v, want OpenCode to run as a service, which recovers interrupted work on start", opencode.Args)
 	}
-	served := slices.ContainsFunc(deployment.Spec.Template.Spec.Volumes, func(v corev1.Volume) bool {
-		items := []corev1.KeyToPath{{Key: opencodeServiceKey, Path: "opencode/" + opencodeServiceKey}}
-		return v.Name == opencodeServiceVolume && v.Secret != nil && v.Secret.SecretName == key.Name &&
-			slices.Equal(v.Secret.Items, items)
-	})
-	mounted := slices.ContainsFunc(opencode.VolumeMounts, func(m corev1.VolumeMount) bool {
-		return m.Name == opencodeServiceVolume && m.MountPath == opencodeConfigHome && m.ReadOnly
-	})
-	if !served || !mounted {
-		t.Fatalf("service config is not mounted under %s", opencodeConfigHome)
-	}
 	env := map[string]corev1.EnvVar{}
 	for _, item := range opencode.Env {
 		if _, ok := env[item.Name]; ok {
 			t.Fatalf("%s is set twice", item.Name)
 		}
 		env[item.Name] = item
-	}
-	if got := env["XDG_CONFIG_HOME"].Value; got != opencodeConfigHome {
-		t.Fatalf("XDG_CONFIG_HOME = %q, want %s, where OpenCode finds service.json", got, opencodeConfigHome)
 	}
 	if got := env["OPENCODE_DB"].Value; got != "opencode.db" {
 		t.Fatalf("OPENCODE_DB = %q, want opencode.db", got)

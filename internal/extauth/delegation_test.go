@@ -427,7 +427,17 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 		{"POST", "/v1/embeddings", chat, endpoint},
 		{"POST", "/v1/realtime", chat, endpoint},
 		{"POST", "/v1/models", chat, endpoint},
-		{"POST", "/v1/completions", chat, endpoint},
+		{"POST", "/v1/fim/completions", `{"model":"model","prompt":"def f(","suffix":"return 1","stream":true}`, ""},
+		{"POST", "/v1/completions", `{"model":"model","prompt":"a"}`, ""},
+		{"POST", "/v1/responses/compact", `{"model":"model","input":"hello"}`, ""},
+		{"POST", "/v1/images/generations", `{"model":"model","prompt":"a cat"}`, ""},
+		{"POST", "/v1/images/variations", `{"model":"model","image":"data:image/png;base64,AA=="}`, ""},
+		{"POST", "/v1/ocr", `{"model":"model","document":{"type":"document_url","document_url":"https://example.com"}}`, ""},
+		{"POST", "/v1/fim/completions", `{"model":"other","prompt":"a"}`, body},
+		{"POST", "/v1/ocr", `{"model":"model","document":{"type":"file","file_id":"private"}}`, body},
+		{"POST", "/v1/responses/compact", `{"model":"model","previous_response_id":"resp-private"}`, body},
+		{"POST", "/v1/chat/completions", `{"model":"model","prompt":{"id":"stored"}}`, body},
+		{"GET", "/v1/fim/completions", chat, endpoint},
 	}
 	for _, test := range cases {
 		t.Run(test.method+" "+test.path, func(t *testing.T) {

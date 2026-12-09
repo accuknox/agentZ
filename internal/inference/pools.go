@@ -305,8 +305,16 @@ func ProviderProtocol(kind agentzv1alpha1.InferenceProviderKind, model agentzv1a
 // member. Passive eviction changes only subsequent request selection.
 func RenderPoolBackend(pool *agentzv1alpha1.InferencePool, definition PoolDefinition) (*agentgatewayv1alpha1.AgentgatewayBackend, error) {
 	groups := make([]agentgatewayv1alpha1.PriorityGroup, 0, len(definition.Members))
+	var operations []Operation
 	for i, member := range definition.Members {
 		provider := member.Provider
+		memberOperations := ProviderOperations(provider.Spec.Kind)
+		if i == 0 {
+			operations = memberOperations
+		}
+		operations = slices.DeleteFunc(operations, func(operation Operation) bool {
+			return !slices.Contains(memberOperations, operation)
+		})
 		if member.Ref.Scope == agentzv1alpha1.ResourceScopeOrganisation {
 			provider = member.Provider.DeepCopy()
 			provider.Name = PoolProviderSecretName(pool.Name, member.Provider.Name)
@@ -362,7 +370,7 @@ func RenderPoolBackend(pool *agentzv1alpha1.InferencePool, definition PoolDefini
 		Spec: agentgatewayv1alpha1.AgentgatewayBackendSpec{
 			AI: &agentgatewayv1alpha1.AIBackend{PriorityGroups: groups},
 			Policies: &agentgatewayv1alpha1.BackendFull{
-				AI: &agentgatewayv1alpha1.BackendAI{Routes: BackendRoutes()},
+				AI: &agentgatewayv1alpha1.BackendAI{Routes: BackendRoutes(operations)},
 			},
 		},
 	}, nil

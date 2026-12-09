@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	"io"
+	"maps"
 	"net/http"
 	"reflect"
 	"slices"
@@ -14,6 +15,7 @@ import (
 	"github.com/andybalholm/brotli"
 	"golang.org/x/oauth2"
 
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
@@ -390,11 +392,11 @@ type delegationInferenceCase struct {
 func TestDelegatedAnthropicRequiresChatCompletions(t *testing.T) {
 	t.Parallel()
 	body := []byte(`{"model":"selected","store":false,"stream":true,"instructions":"Play chess"}`)
-	responses, err := ValidateDelegatedRequest(body, true)
+	responses, err := ValidateDelegatedRequest(body, Responses)
 	if err != nil {
 		t.Fatal(err)
 	}
-	chat, err := ValidateDelegatedRequest(body, false)
+	chat, err := ValidateDelegatedRequest(body, ChatCompletions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -447,7 +449,11 @@ func TestDelegatedCodexRequiresResponsesStreaming(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			input, err := ValidateDelegatedRequest([]byte(test.body), test.responses)
+			operation := ChatCompletions
+			if test.responses {
+				operation = Responses
+			}
+			input, err := ValidateDelegatedRequest([]byte(test.body), operation)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -613,7 +619,11 @@ func TestDelegatedInferenceRejectsProviderResourceBypasses(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			input, err := ValidateDelegatedRequest([]byte(test.body), test.responses)
+			operation := ChatCompletions
+			if test.responses {
+				operation = Responses
+			}
+			input, err := ValidateDelegatedRequest([]byte(test.body), operation)
 			if (err == nil) != test.allowed {
 				t.Fatalf("allowed %v, want %v: %v", err == nil, test.allowed, err)
 			}
@@ -717,7 +727,7 @@ func TestDelegatedResponsesClientTools(t *testing.T) {
 	body := []byte(
 		`{"model":"selected","store":false,"stream":true,"instructions":"Code","tools":[{"type":"namespace","name":"local","tools":[{"type":"custom","name":"patch"},{"type":"function","name":"read"}]}]}`,
 	)
-	input, err := ValidateDelegatedRequest(body, true)
+	input, err := ValidateDelegatedRequest(body, Responses)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -728,7 +738,7 @@ func TestDelegatedResponsesClientTools(t *testing.T) {
 	if err == nil {
 		t.Fatal("accepted custom tools for Responses to Chat conversion")
 	}
-	if _, err := ValidateDelegatedRequest(body, false); err == nil {
+	if _, err := ValidateDelegatedRequest(body, ChatCompletions); err == nil {
 		t.Fatal("accepted Responses tools in Chat Completions")
 	}
 
@@ -739,7 +749,7 @@ func TestDelegatedResponsesClientTools(t *testing.T) {
 	}
 	for name, body := range searches {
 		t.Run(name, func(t *testing.T) {
-			input, err := ValidateDelegatedRequest([]byte(body), true)
+			input, err := ValidateDelegatedRequest([]byte(body), Responses)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -759,18 +769,18 @@ func TestDelegatedResponsesClientTools(t *testing.T) {
 		`{"model":"selected","store":false,"tools":[{"type":"tool_search"},{"type":"namespace","name":"agentz","tools":[{"type":"mcp","server_url":"https://example.com"}]}]}`,
 	}
 	for _, body := range forbidden {
-		if _, err := ValidateDelegatedRequest([]byte(body), true); err == nil {
+		if _, err := ValidateDelegatedRequest([]byte(body), Responses); err == nil {
 			t.Fatal("accepted invalid discovery or provider account tools")
 		}
 	}
 	hosted := []byte(`{"model":"selected","store":false,"tools":[{"type":"namespace","name":"local","tools":[{"type":"file_search"}]}]}`)
-	if _, err := ValidateDelegatedRequest(hosted, true); err == nil {
+	if _, err := ValidateDelegatedRequest(hosted, Responses); err == nil {
 		t.Fatal("accepted hosted tools hidden inside a namespace")
 	}
 	file := []byte(
 		`{"model":"selected","store":false,"input":[{"type":"custom_tool_call_output","output":[{"type":"input_file","file_id":"private"}]}]}`,
 	)
-	if _, err := ValidateDelegatedRequest(file, true); err == nil {
+	if _, err := ValidateDelegatedRequest(file, Responses); err == nil {
 		t.Fatal("accepted a stored file in custom tool output")
 	}
 }
@@ -835,7 +845,7 @@ func TestClaudeRefreshBounds(t *testing.T) {
 func TestBackendRoutes(t *testing.T) {
 	t.Parallel()
 
-	want := map[string]agentgatewayv1alpha1.RouteType{
+	typed := map[string]agentgatewayv1alpha1.RouteType{
 		"/chat/completions":      agentgatewayv1alpha1.RouteTypeCompletions,
 		"/embeddings":            agentgatewayv1alpha1.RouteTypeEmbeddings,
 		"/messages":              agentgatewayv1alpha1.RouteTypeMessages,
@@ -844,20 +854,26 @@ func TestBackendRoutes(t *testing.T) {
 		"/realtime":              agentgatewayv1alpha1.RouteTypeRealtime,
 		"/responses":             agentgatewayv1alpha1.RouteTypeResponses,
 	}
-	kinds := []agentzv1alpha1.InferenceProviderKind{
-		agentzv1alpha1.InferenceProviderKindOpenAI,
-		agentzv1alpha1.InferenceProviderKindAnthropic,
-		agentzv1alpha1.InferenceProviderKindClaudeSubscription,
-		agentzv1alpha1.InferenceProviderKindOpenAICodex,
-		agentzv1alpha1.InferenceProviderKindGemini,
-		agentzv1alpha1.InferenceProviderKindVertexAI,
-		agentzv1alpha1.InferenceProviderKindBedrock,
-		agentzv1alpha1.InferenceProviderKindAzure,
-		agentzv1alpha1.InferenceProviderKindOpenAICompatible,
-		agentzv1alpha1.InferenceProviderKindAnthropicCompatible,
+	forwarded := maps.Clone(typed)
+	for _, suffix := range []string{
+		"/fim/completions", "/completions", "/responses/compact", "/images/generations", "/images/variations", "/ocr",
+	} {
+		forwarded[suffix] = agentgatewayv1alpha1.RouteTypeDetect
 	}
-	members := make([]ResolvedPoolMember, 0, len(kinds))
-	for _, kind := range kinds {
+	want := map[agentzv1alpha1.InferenceProviderKind]map[string]agentgatewayv1alpha1.RouteType{
+		agentzv1alpha1.InferenceProviderKindOpenAI:              forwarded,
+		agentzv1alpha1.InferenceProviderKindAnthropic:           forwarded,
+		agentzv1alpha1.InferenceProviderKindClaudeSubscription:  typed,
+		agentzv1alpha1.InferenceProviderKindOpenAICodex:         typed,
+		agentzv1alpha1.InferenceProviderKindGemini:              forwarded,
+		agentzv1alpha1.InferenceProviderKindVertexAI:            forwarded,
+		agentzv1alpha1.InferenceProviderKindBedrock:             forwarded,
+		agentzv1alpha1.InferenceProviderKindAzure:               forwarded,
+		agentzv1alpha1.InferenceProviderKindOpenAICompatible:    forwarded,
+		agentzv1alpha1.InferenceProviderKindAnthropicCompatible: forwarded,
+	}
+	var members []ResolvedPoolMember
+	for kind, routes := range want {
 		provider := poolProvider(string(kind), kind)
 		if kind == agentzv1alpha1.InferenceProviderKindAzure {
 			provider.Spec.Azure = &agentzv1alpha1.AzureProviderConfig{ResourceName: "resource"}
@@ -866,8 +882,11 @@ func TestBackendRoutes(t *testing.T) {
 		if err != nil {
 			t.Fatalf("%s: %v", kind, err)
 		}
-		if !reflect.DeepEqual(target.Policies.AI.Routes, want) {
-			t.Errorf("%s routes = %v, want %v", kind, target.Policies.AI.Routes, want)
+		if !reflect.DeepEqual(target.Policies.AI.Routes, routes) {
+			t.Errorf("%s routes = %v, want %v", kind, target.Policies.AI.Routes, routes)
+		}
+		if kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
+			continue
 		}
 		members = append(members, ResolvedPoolMember{
 			Ref:      agentzv1alpha1.InferencePoolMember{Provider: provider.Name, Model: "model"},
@@ -875,44 +894,91 @@ func TestBackendRoutes(t *testing.T) {
 		})
 	}
 	pool := &agentzv1alpha1.InferencePool{ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "default"}}
-	backend, err := RenderPoolBackend(pool, PoolDefinition{Members: members})
+	codex := slices.IndexFunc(members, func(member ResolvedPoolMember) bool {
+		return member.Provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex
+	})
+	pools := map[string]struct {
+		members []ResolvedPoolMember
+		routes  map[string]agentgatewayv1alpha1.RouteType
+	}{
+		"API key providers":   {slices.Delete(slices.Clone(members), codex, codex+1), forwarded},
+		"subscription member": {members, typed},
+	}
+	for name, test := range pools {
+		backend, err := RenderPoolBackend(pool, PoolDefinition{Members: test.members})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(backend.Spec.Policies.AI.Routes, test.routes) {
+			t.Errorf("%s pool routes = %v, want %v", name, backend.Spec.Policies.AI.Routes, test.routes)
+		}
+	}
+}
+
+func TestPinnedTargetsOverrideForwardedModel(t *testing.T) {
+	t.Parallel()
+
+	kinds := []agentzv1alpha1.InferenceProviderKind{
+		agentzv1alpha1.InferenceProviderKindOpenAI,
+		agentzv1alpha1.InferenceProviderKindAnthropic,
+		agentzv1alpha1.InferenceProviderKindGemini,
+		agentzv1alpha1.InferenceProviderKindBedrock,
+		agentzv1alpha1.InferenceProviderKindOpenAICompatible,
+		agentzv1alpha1.InferenceProviderKindAnthropicCompatible,
+	}
+	for _, kind := range kinds {
+		provider := poolProvider(string(kind), kind)
+		pinned, err := RenderProviderTarget(provider, "model")
+		if err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		want := []agentgatewayv1alpha1.FieldDefault{{Field: "model", Value: apiextensionsv1.JSON{Raw: []byte(`"model"`)}}}
+		if !reflect.DeepEqual(pinned.Policies.AI.Overrides, want) {
+			t.Errorf("%s pinned overrides = %v, want %v", kind, pinned.Policies.AI.Overrides, want)
+		}
+		unpinned, err := RenderProviderTarget(provider, "")
+		if err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		if unpinned.Policies.AI.Overrides != nil {
+			t.Errorf("%s unpinned target overrides the caller's model: %v", kind, unpinned.Policies.AI.Overrides)
+		}
+	}
+	vertex := poolProvider("vertex", agentzv1alpha1.InferenceProviderKindVertexAI)
+	vertex.Spec.Models[0].ID = "gemini-2.5-flash"
+	pinned, err := RenderProviderTarget(vertex, "gemini-2.5-flash")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !reflect.DeepEqual(backend.Spec.Policies.AI.Routes, want) {
-		t.Errorf("pool routes = %v, want %v", backend.Spec.Policies.AI.Routes, want)
+	if got := pinned.Policies.AI.Overrides; len(got) != 1 || string(got[0].Value.Raw) != `"google/gemini-2.5-flash"` {
+		t.Fatalf("Vertex pinned overrides = %v, want the qualified upstream model", got)
 	}
 }
 
 func TestDelegatedProviderOperations(t *testing.T) {
 	t.Parallel()
 
-	full := []string{"/chat/completions", "/responses", "/messages", "/messages/count_tokens"}
-	anthropic := []string{"/chat/completions", "/messages", "/messages/count_tokens"}
+	forwarded := []string{"/fim/completions", "/completions", "/responses/compact", "/images/generations", "/images/variations", "/ocr"}
+	full := append([]string{"/chat/completions", "/responses", "/messages", "/messages/count_tokens"}, forwarded...)
+	anthropic := append([]string{"/chat/completions", "/messages", "/messages/count_tokens"}, forwarded...)
+	google := append([]string{"/chat/completions"}, forwarded...)
 	want := map[agentzv1alpha1.InferenceProviderKind][]string{
 		agentzv1alpha1.InferenceProviderKindClaudeSubscription:  {"/messages", "/messages/count_tokens"},
 		agentzv1alpha1.InferenceProviderKindOpenAICodex:         {"/responses"},
 		agentzv1alpha1.InferenceProviderKindAnthropic:           anthropic,
 		agentzv1alpha1.InferenceProviderKindAnthropicCompatible: anthropic,
-		agentzv1alpha1.InferenceProviderKindGemini:              {"/chat/completions"},
-		agentzv1alpha1.InferenceProviderKindVertexAI:            {"/chat/completions"},
+		agentzv1alpha1.InferenceProviderKindGemini:              google,
+		agentzv1alpha1.InferenceProviderKindVertexAI:            google,
 		agentzv1alpha1.InferenceProviderKindOpenAI:              full,
 		agentzv1alpha1.InferenceProviderKindOpenAICompatible:    full,
 		agentzv1alpha1.InferenceProviderKindAzure:               full,
 		agentzv1alpha1.InferenceProviderKindBedrock:             full,
 		"Unknown": nil,
 	}
-	openAI := []byte(`{"model":"model","store":false,"stream":true}`)
-	anthropicBody := []byte(`{"model":"model","stream":true}`)
-	requests := map[string]func() (*DelegatedRequest, error){
-		"/chat/completions":      func() (*DelegatedRequest, error) { return ValidateDelegatedRequest(openAI, false) },
-		"/responses":             func() (*DelegatedRequest, error) { return ValidateDelegatedRequest(openAI, true) },
-		"/messages":              func() (*DelegatedRequest, error) { return ValidateDelegatedMessages(anthropicBody, false) },
-		"/messages/count_tokens": func() (*DelegatedRequest, error) { return ValidateDelegatedMessages(anthropicBody, true) },
-	}
+	body := []byte(`{"model":"model","store":false,"stream":true}`)
 	for kind, endpoints := range want {
-		for endpoint, request := range requests {
-			input, err := request()
+		for _, endpoint := range full {
+			input, err := ValidateDelegated(Operation(endpoint), body)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -932,5 +998,41 @@ func TestDelegatedProviderOperations(t *testing.T) {
 				t.Errorf("%s %s error = %q, want %q", kind, endpoint, err, message)
 			}
 		}
+	}
+}
+
+func TestDelegatedForwardedRequests(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		operation Operation
+		body      string
+		allowed   bool
+	}{
+		{"streamed FIM", FIMCompletions, `{"model":"m","prompt":"def f(","suffix":"return 1","stream":true}`, true},
+		{"legacy completions", Completions, `{"model":"m","prompt":["a","b"],"suffix":"c"}`, true},
+		{"image generation", ImageGenerations, `{"model":"m","prompt":"a cat","n":1}`, true},
+		{"image variation", ImageVariations, `{"model":"m","image":"data:image/png;base64,AA=="}`, true},
+		{"OCR document URL", OCR, `{"model":"m","document":{"type":"document_url","document_url":"https://example.com/a.pdf"}}`, true},
+		{"OCR stored file", OCR, `{"model":"m","document":{"type":"file","file_id":"private"}}`, false},
+		{"compaction without store", ResponsesCompact, `{"model":"m","input":[{"type":"message","role":"user","content":"hi"}]}`, true},
+		{"compaction of a stored response", ResponsesCompact, `{"model":"m","previous_response_id":"resp-private"}`, false},
+		{"compaction of stored items", ResponsesCompact, `{"model":"m","input":[{"type":"item_reference","id":"msg-private"}]}`, false},
+		{"missing model", FIMCompletions, `{"prompt":"a"}`, false},
+		{"duplicate model", FIMCompletions, `{"model":"m","model":"other"}`, false},
+		{"case sensitive model", Completions, `{"model":"m","MODEL":"other"}`, true},
+		{"not JSON", ImageGenerations, "--boundary\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nm", false},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			input, err := ValidateDelegated(test.operation, []byte(test.body))
+			if (err == nil) != test.allowed {
+				t.Fatalf("allowed %v, want %v: %v", err == nil, test.allowed, err)
+			}
+			if test.allowed && input.Model != "m" {
+				t.Fatalf("model %q, want m", input.Model)
+			}
+		})
 	}
 }

@@ -199,14 +199,26 @@ func (r *Reconciler) reconcileCronJob(ctx context.Context, schedule *agentzv1alp
 		cronJob.Spec.JobTemplate.Labels = scheduleLabels(schedule)
 		cronJob.Spec.JobTemplate.Spec.BackoffLimit = new(int32(2))
 		cronJob.Spec.JobTemplate.Spec.PodFailurePolicy = &batchv1.PodFailurePolicy{
-			Rules: []batchv1.PodFailurePolicyRule{{
-				Action: batchv1.PodFailurePolicyActionFailJob,
-				OnExitCodes: &batchv1.PodFailurePolicyOnExitCodesRequirement{
-					ContainerName: new("workflow-trigger"),
-					Operator:      batchv1.PodFailurePolicyOnExitCodesOpIn,
-					Values:        []int32{workflow.RunUnsuccessfulExitCode},
+			Rules: []batchv1.PodFailurePolicyRule{
+				{
+					Action: batchv1.PodFailurePolicyActionFailJob,
+					OnExitCodes: &batchv1.PodFailurePolicyOnExitCodesRequirement{
+						ContainerName: new("workflow-trigger"),
+						Operator:      batchv1.PodFailurePolicyOnExitCodesOpIn,
+						Values:        []int32{workflow.RunUnsuccessfulExitCode},
+					},
 				},
-			}},
+				// The trigger lives as long as its run, so drains and
+				// evictions must not use up its retries. A replacement pod
+				// waits on the same run.
+				{
+					Action: batchv1.PodFailurePolicyActionIgnore,
+					OnPodConditions: []batchv1.PodFailurePolicyOnPodConditionsPattern{{
+						Type:   corev1.DisruptionTarget,
+						Status: corev1.ConditionTrue,
+					}},
+				},
+			},
 		}
 		cronJob.Spec.JobTemplate.Spec.ActiveDeadlineSeconds = nil
 		podLabels := scheduleLabels(schedule)

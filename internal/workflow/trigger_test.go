@@ -52,7 +52,10 @@ func TestWaitForRun(t *testing.T) {
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
 	}
-	schedule := &agentzv1alpha1.WorkflowSchedule{ObjectMeta: metav1.ObjectMeta{Name: "nightly", Namespace: "workspace"}}
+	schedule := &agentzv1alpha1.WorkflowSchedule{ObjectMeta: metav1.ObjectMeta{
+		Name:      "nightly",
+		Namespace: "workspace",
+	}}
 	settled := ScheduledRun(schedule, "nightly-settled")
 	settled.Status.CompletedAt = new(metav1.Now())
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(settled).Build()

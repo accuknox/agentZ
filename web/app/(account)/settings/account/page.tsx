@@ -44,6 +44,8 @@ const signInMethods: Record<string, { label: string; icon: ReactNode }> = {
 }
 
 const listAccounts = cache(async () => {
+  // Await headers() before getAuth(): Next prerenders this page, and getAuth
+  // reads env that exists only at runtime.
   const requestHeaders = await headers()
   return getAuth().api.listUserAccounts({ headers: requestHeaders })
 })

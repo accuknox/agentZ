@@ -1181,6 +1181,15 @@ func TestOverQuota(t *testing.T) {
 	if got := OverQuota(b, testTemplates(), queue("4", 0)); !strings.Contains(got, "need 1 pods each") {
 		t.Fatalf("no script pods = %q", got)
 	}
+	initSized := testTemplates()
+	initSized.Spec.Templates[0].InitContainers = []wfv1.UserContainer{{Container: corev1.Container{
+		Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+			corev1.ResourceMemory: resource.MustParse("8Gi"),
+		}},
+	}}}
+	if got := OverQuota(b, initSized, queue("4", 2)); !strings.Contains(got, "need 8Gi memory each") {
+		t.Fatalf("larger init container = %q", got)
+	}
 }
 
 // TestStatusSubagent reports a sub-agent's model, final answer, transcript and

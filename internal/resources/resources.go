@@ -25,7 +25,6 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
-	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -166,20 +165,33 @@ func ValidateTierSpec(spec agentzv1alpha1.TierSpec, pods TenantPods, path *field
 		errs = append(errs, field.Invalid(agents.Child("idleTimeout"), idle.String(), message))
 	}
 	steps := path.Child("steps")
-	stepRequest, pool := spec.Steps.Request, spec.Steps.Quota.Resources
-	// A step requesting more than the whole pool is never admitted. Requests
-	// are positive, so this also rejects an empty or negative pool.
-	fits := func(name string, request, pool resource.Quantity) {
-		requestPath := steps.Child("request", name)
-		switch {
-		case request.Sign() <= 0:
-			errs = append(errs, field.Invalid(requestPath, request.String(), "must be positive"))
-		case request.Cmp(pool) > 0:
-			errs = append(errs, field.Invalid(requestPath, request.String(), "must not exceed the step quota of "+pool.String()))
+	stepRequest := spec.Steps.Request
+	if stepRequest.CPU.Sign() <= 0 {
+		errs = append(errs, field.Invalid(steps.Child("request", "cpu"), stepRequest.CPU.String(), "must be positive"))
+	}
+	if stepRequest.Memory.Sign() <= 0 {
+		errs = append(errs, field.Invalid(steps.Child("request", "memory"), stepRequest.Memory.String(), "must be positive"))
+	}
+	// Kueue meters a step pod at its script's request or its init container's,
+	// whichever is larger, and never admits a pod larger than the whole pool.
+	stepPod := corev1.ResourceList{
+		corev1.ResourceCPU:    stepRequest.CPU,
+		corev1.ResourceMemory: stepRequest.Memory,
+	}
+	pool := corev1.ResourceList{
+		corev1.ResourceCPU:    spec.Steps.Quota.Resources.CPU,
+		corev1.ResourceMemory: spec.Steps.Quota.Resources.Memory,
+	}
+	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		needed, capacity := stepPod[name], pool[name]
+		if init := pods.Init.Requests[name]; init.Cmp(needed) > 0 {
+			needed = init
+		}
+		if capacity.Cmp(needed) < 0 {
+			message := "must be at least " + needed.String() + ", what a step pod requests"
+			errs = append(errs, field.Invalid(steps.Child("quota", "resources", string(name)), capacity.String(), message))
 		}
 	}
-	fits("cpu", stepRequest.CPU, pool.CPU)
-	fits("memory", stepRequest.Memory, pool.Memory)
 	stepLimit := spec.Steps.Limit.Memory
 	if stepLimit.Sign() <= 0 || stepLimit.Cmp(stepRequest.Memory) < 0 {
 		message := "must be positive and at least the memory request"

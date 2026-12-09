@@ -159,18 +159,11 @@ func activeScheduledRun(ctx context.Context, reader client.Reader, schedule *age
 		if run.Name == next.Name {
 			return "", nil
 		}
-		if !ended(run) {
+		if !run.Status.Ended() {
 			previous = run.Name
 		}
 	}
 	return previous, nil
-}
-
-// ended reports whether run is over: in a terminal phase, or settled without
-// one.
-func ended(run *agentzv1alpha1.WorkflowRun) bool {
-	settled := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseUnknown && run.Status.CompletedAt != nil
-	return run.Status.Phase.Terminal() || settled
 }
 
 func waitForRun(ctx context.Context, k8sClient client.Client, key types.NamespacedName) (*agentzv1alpha1.WorkflowRun, error) {
@@ -180,14 +173,15 @@ func waitForRun(ctx context.Context, k8sClient client.Client, key types.Namespac
 	for {
 		run := &agentzv1alpha1.WorkflowRun{}
 		err := k8sClient.Get(ctx, key, run)
-		// Retrying would recreate a run someone deleted.
+		// A deleted run fails the Job at once, because a retried pod would
+		// create the run again under the same name.
 		if apierrors.IsNotFound(err) {
 			return nil, fmt.Errorf("%w: %s was deleted", ErrRunUnsuccessful, key)
 		}
 		if err != nil {
 			return nil, fmt.Errorf("get workflow run: %w", err)
 		}
-		if ended(run) {
+		if run.Status.Ended() {
 			return run, nil
 		}
 

@@ -11,6 +11,11 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+const maxTier = `  max:
+    agents: {count: 25, request: {cpu: 100m, memory: 1Gi}, limit: {memory: 4Gi}, priorityClassName: agentz-agent-paid}
+    steps: {quota: {resources: {cpu: "16", memory: 32Gi}, subAgentSessions: 16, scriptPods: 32}, request: {cpu: "1", memory: 1Gi}, limit: {memory: 4Gi}, priorityClassName: agentz-step}
+`
+
 const valid = `
 tiers:
   free:
@@ -19,10 +24,7 @@ tiers:
   pro:
     agents: {count: 10, request: {cpu: 25m, memory: 512Mi}, limit: {memory: 2Gi}, priorityClassName: agentz-agent-paid, idleTimeout: 2h}
     steps: {quota: {resources: {cpu: "4", memory: 8Gi}, subAgentSessions: 4, scriptPods: 8}, request: {cpu: 500m, memory: 512Mi}, limit: {memory: 2Gi}, priorityClassName: agentz-step}
-  max:
-    agents: {count: 25, request: {cpu: 100m, memory: 1Gi}, limit: {memory: 4Gi}, priorityClassName: agentz-agent-paid}
-    steps: {quota: {resources: {cpu: "16", memory: 32Gi}, subAgentSessions: 16, scriptPods: 32}, request: {cpu: "1", memory: 1Gi}, limit: {memory: 4Gi}, priorityClassName: agentz-step}
-tenantPods:
+` + maxTier + `tenantPods:
   sinjector: {requests: {cpu: 5m, memory: 32Mi}, limits: {memory: 128Mi}}
   extauth: {requests: {cpu: 5m, memory: 32Mi}, limits: {memory: 128Mi}}
   proxy: {requests: {cpu: 5m, memory: 16Mi}, limits: {memory: 128Mi}}
@@ -75,7 +77,7 @@ func TestLoadRejects(t *testing.T) {
 			want:    "tenantPods.browser.limits[cpu]: Forbidden",
 		},
 		"missing tier": {
-			content: valid[:strings.Index(valid, "  max:")] + "  max: {}\n" + valid[strings.Index(valid, "tenantPods:"):],
+			content: strings.Replace(valid, maxTier, "", 1),
 			want:    "tiers.max.agents.count: Invalid value: 0: must be at least 1",
 		},
 		"tier without CPU request": {
@@ -95,8 +97,13 @@ func TestLoadRejects(t *testing.T) {
 			want:    "tiers.pro.steps.request.cpu: Invalid value",
 		},
 		"step limit below request": {
-			content: strings.Replace(valid, "request: {cpu: 250m, memory: 256Mi}, limit: {memory: 1Gi}", "request: {cpu: 250m, memory: 256Mi}, limit: {memory: 128Mi}", 1),
-			want:    "tiers.free.steps.limit.memory: Invalid value",
+			content: strings.Replace(
+				valid,
+				"request: {cpu: 250m, memory: 256Mi}, limit: {memory: 1Gi}",
+				"request: {cpu: 250m, memory: 256Mi}, limit: {memory: 128Mi}",
+				1,
+			),
+			want: "tiers.free.steps.limit.memory: Invalid value",
 		},
 		"negative step pods": {
 			content: strings.Replace(valid, "scriptPods: 2", "scriptPods: -1", 1),
@@ -104,7 +111,14 @@ func TestLoadRejects(t *testing.T) {
 		},
 		"step request beyond the quota": {
 			content: strings.Replace(valid, `resources: {cpu: "1", memory: 2Gi}`, `resources: {cpu: 100m, memory: 2Gi}`, 1),
-			want:    `tiers.free.steps.request.cpu: Invalid value: "250m": must not exceed the step quota of 100m`,
+			want:    `tiers.free.steps.quota.resources.cpu: Invalid value: "100m": must be at least 250m`,
+		},
+		"step quota without room for the init container": {
+			content: strings.NewReplacer(
+				"memory: 2Gi}, subAgentSessions", "memory: 8Mi}, subAgentSessions",
+				"{cpu: 250m, memory: 256Mi}", "{cpu: 250m, memory: 1Mi}",
+			).Replace(valid),
+			want: `tiers.free.steps.quota.resources.memory: Invalid value: "8Mi": must be at least 16Mi`,
 		},
 		"tier tolerations without nodeSelector": {
 			content: strings.Replace(valid, "  pro:\n", "    placement: {tolerations: [{key: pool, operator: Exists}]}\n  pro:\n", 1),

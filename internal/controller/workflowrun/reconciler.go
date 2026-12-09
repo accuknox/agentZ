@@ -208,11 +208,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 	}
 
-	terminal := run.Status.Phase.Terminal()
-	if run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseUnknown {
-		terminal = run.Status.CompletedAt != nil
-	}
-	if terminal {
+	if run.Status.Ended() {
 		err = r.syncTerminalStatus(ctx, run)
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("sync terminal workflow run status: %w", err)

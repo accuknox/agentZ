@@ -41,8 +41,17 @@ func TestStepTemplates(t *testing.T) {
 		Spec:       agentzv1alpha1.AgentSpec{Image: "agent:test"},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agt).Build()
-	r := &Reconciler{Client: c, Scheme: scheme, Config: RuntimeConfig{TenantPods: tenantPods}}
-	placed := corev1.Toleration{Key: "pool", Operator: corev1.TolerationOpEqual, Value: "acme", Effect: corev1.TaintEffectNoSchedule}
+	r := &Reconciler{
+		Client: c,
+		Scheme: scheme,
+		Config: RuntimeConfig{TenantPods: tenantPods},
+	}
+	placed := corev1.Toleration{
+		Key:      "pool",
+		Operator: corev1.TolerationOpEqual,
+		Value:    "acme",
+		Effect:   corev1.TaintEffectNoSchedule,
+	}
 	tier := agentzv1alpha1.TierSpec{
 		Steps: agentzv1alpha1.StepTier{
 			Request: agentzv1alpha1.ComputeResources{
@@ -140,7 +149,9 @@ func TestStepTemplates(t *testing.T) {
 		if !slices.Equal(tmpl.Tolerations, []corev1.Toleration{toleration, placed}) {
 			t.Fatalf("%s tolerations = %v", tc.kind, tmpl.Tolerations)
 		}
-		if tmpl.PriorityClassName != "agentz-step" || !reflect.DeepEqual(tmpl.NodeSelector, map[string]string{"pool": "acme"}) {
+		prioritised := tmpl.PriorityClassName == "agentz-step"
+		pinned := reflect.DeepEqual(tmpl.NodeSelector, map[string]string{"pool": "acme"})
+		if !prioritised || !pinned {
 			t.Fatalf("%s priority class = %q, node selector = %v", tc.kind, tmpl.PriorityClassName, tmpl.NodeSelector)
 		}
 		sized := corev1.ResourceRequirements{

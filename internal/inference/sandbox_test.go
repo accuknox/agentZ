@@ -1,10 +1,12 @@
 package inference
 
 import (
+	"cmp"
 	"encoding/json"
 	"fmt"
 	"net/url"
 	"reflect"
+	"regexp"
 	"strings"
 	"testing"
 
@@ -183,5 +185,88 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 	upload.ForwardBody = nil
 	if !reflect.DeepEqual(upload, admission) || !reflect.DeepEqual(other, admission) {
 		t.Fatalf("admission changed: %v, %v", upload, other)
+	}
+}
+
+// TestSandboxTargetForwardedPaths evaluates the route's path rewrite with
+// agentgateway's regexReplace semantics. agentgateway forwards Detect paths
+// as-is, so a native caller's canonical path must reach the provider exactly
+// as a delegated caller's does, and nothing else may change.
+func TestSandboxTargetForwardedPaths(t *testing.T) {
+	agents := []api.Agent{{ObjectMeta: metav1.ObjectMeta{Namespace: "workspace", Name: "billy"}}}
+	env, err := cel.NewEnv(
+		cel.Variable("request", cel.MapType(cel.StringType, cel.DynType)),
+		cel.Function("regexReplace", cel.MemberOverload("regex_replace", []*cel.Type{cel.StringType, cel.StringType, cel.StringType}, cel.StringType,
+			cel.FunctionBinding(func(args ...ref.Val) ref.Val {
+				pattern := regexp.MustCompile(string(args[1].(types.String)))
+				return types.String(pattern.ReplaceAllString(string(args[0].(types.String)), string(args[2].(types.String))))
+			}),
+		)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	vertex := &api.VertexAIProviderConfig{Project: "owner", Region: "us-east5"}
+	cases := []struct {
+		name, path string
+		// forwarded is the rewritten path, or empty when the path is unchanged.
+		forwarded string
+		vertex    *api.VertexAIProviderConfig
+	}{
+		{name: "legacy completions", path: "/completions", forwarded: "/v1/completions"},
+		{name: "FIM", path: "/fim/completions", forwarded: "/v1/fim/completions"},
+		{name: "Responses compaction", path: "/responses/compact", forwarded: "/v1/responses/compact"},
+		{name: "image edits", path: "/images/edits", forwarded: "/v1/images/edits"},
+		{name: "OCR", path: "/ocr", forwarded: "/v1/ocr"},
+		{name: "speech", path: "/audio/speech", forwarded: "/v1/audio/speech"},
+		{name: "Bedrock", path: "/model/us.anthropic.claude-v1%3A0/converse-stream", forwarded: "/model/us.anthropic.claude-v1%3A0/converse-stream"},
+		{
+			name:      "Vertex names the provider's project and location",
+			path:      "/projects/caller/locations/elsewhere/publishers/anthropic/models/claude@1:streamRawPredict",
+			forwarded: "/v1/projects/owner/locations/us-east5/publishers/anthropic/models/claude@1:streamRawPredict",
+			vertex:    vertex,
+		},
+		{name: "typed chat", path: "/chat/completions"},
+		{name: "typed Responses", path: "/responses"},
+		{name: "Realtime keeps its query", path: "/realtime?model=model"},
+		{name: "typed Gemini keeps its query", path: "/v1beta/models/model:streamGenerateContent?alt=sse"},
+		{name: "Vertex path without a Vertex provider", path: "/projects/p/locations/l/publishers/google/models/m:rawPredict"},
+		{name: "operation below another path", path: "/v1/images/generations"},
+		{name: "Bedrock model with a path", path: "/model/a/b/invoke"},
+		{name: "Vertex model with a path", path: "/projects/p/locations/l/publishers/google/models/a/../b:rawPredict", vertex: vertex},
+		{name: "Vertex publisher with an encoded path", path: "/projects/p/locations/l/publishers/..%2F..%2Fprojects%2Fother/models/m:rawPredict", vertex: vertex},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			target := SandboxTarget{Name: "provider", Backend: "provider", Path: SandboxProviderPath("shared", "provider"), Models: []string{"model"}, VertexAI: test.vertex}
+			transform := RenderSandboxTarget("organization", "shared", target, agents, agentgatewayv1alpha1.ExtAuth{}).Policy.Spec.Traffic.Transformation.Request
+			if len(transform.Set) != 1 || transform.Set[0].Name != ":path" {
+				t.Fatalf("path rewrite = %v", transform.Set)
+			}
+			prefix := AgentRoutePath("workspace", "billy", target.Path)
+			path, _, _ := strings.Cut(test.path, "?")
+			request := map[string]any{"path": prefix + path, "pathAndQuery": prefix + test.path}
+			forwarded := cmp.Or(test.forwarded, prefix+test.path)
+			for expression, want := range map[agentgatewayv1alpha1.CELExpression]string{
+				transform.Set[0].Value:                  forwarded,
+				transform.Metadata[RequestPathMetadata]: prefix + path,
+			} {
+				ast, issues := env.Compile(string(expression))
+				if issues.Err() != nil {
+					t.Fatal(issues.Err())
+				}
+				program, err := env.Program(ast)
+				if err != nil {
+					t.Fatal(err)
+				}
+				got, _, err := program.Eval(map[string]any{"request": request})
+				if err != nil {
+					t.Fatal(err)
+				}
+				if got != types.String(want) {
+					t.Fatalf("%s = %v, want %s", expression, got, want)
+				}
+			}
+		})
 	}
 }

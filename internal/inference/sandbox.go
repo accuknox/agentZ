@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
@@ -28,6 +29,9 @@ const (
 	SandboxHeader = "x-agentz-inference-sandbox"
 	// SandboxNamespaceHeader binds the route to its source Workspace.
 	SandboxNamespaceHeader = "x-agentz-inference-sandbox-namespace"
+	// RequestPathMetadata keeps the caller's path, which carries its identity,
+	// after the route rewrites forwarded paths.
+	RequestPathMetadata = "agentz_request_path"
 )
 
 // Gateway returns the isolated namespace-local inference Gateway.
@@ -62,6 +66,8 @@ type SandboxTarget struct {
 	Labels           map[string]string
 	ExtAuth          bool
 	Retries          int
+	// VertexAI pins native Vertex paths to the provider's project and location.
+	VertexAI *api.VertexAIProviderConfig
 }
 
 // SandboxTargetRuntime contains the fail-closed route and authorization policy
@@ -202,6 +208,37 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 			`default(json(request.body).model, "") in [%[1]s]`,
 		strings.Join(quoted, ", "), Realtime, suffixes(slices.Concat(FormOperations, ModelPathOperations)...),
 	))
+	// agentgateway forwards Detect paths as-is, so a canonical forwarded path
+	// is rewritten to what a delegated caller forwards: the operation below the
+	// provider's API version, or the native model path. Other paths keep the
+	// caller's prefix, which no provider serves. Vertex paths name the
+	// provider's project and location, never the caller's, and carry no
+	// encoded separator an upstream could decode into another project.
+	prefix := `^/agents/[^/]+/[^/]+` + regexp.QuoteMeta(target.Path)
+	forwarded := func(operations []Operation, marker byte) string {
+		var quoted []string
+		for _, operation := range operations {
+			if routes[operation] == agentgatewayv1alpha1.RouteTypeDetect && operation[0] == marker {
+				quoted = append(quoted, regexp.QuoteMeta(string(operation)))
+			}
+		}
+		return strings.Join(quoted, "|")
+	}
+	rewrites := [][2]string{
+		{prefix + `(` + forwarded(DelegatedOperations, '/') + `)$`, "/v1$1"},
+		{prefix + `(/model/[^/]+(?:` + forwarded(ModelPathOperations, '/') + `))$`, "$1"},
+	}
+	if config := target.VertexAI; config != nil {
+		rewrites = append(rewrites, [2]string{
+			prefix + `/projects/[^/]+/locations/[^/]+(/publishers/[^/%]+/models/[^/%]+(?:` + forwarded(ModelPathOperations, ':') + `))$`,
+			strings.ReplaceAll("/v1/projects/"+config.Project+"/locations/"+config.Region, "$", "$$") + "$1",
+		})
+	}
+	path := "request.pathAndQuery"
+	for _, rewrite := range slices.Backward(rewrites) {
+		pattern, replacement := strconv.Quote(rewrite[0]), strconv.Quote(rewrite[1])
+		path = fmt.Sprintf(`request.path.matches(%s) ? request.path.regexReplace(%s, %s) : %s`, pattern, pattern, replacement, path)
+	}
 	upload := admission
 	limit := resource.MustParse("32Mi")
 	upload.ForwardBody = &agentgatewayv1alpha1.ExtAuthBody{MaxSize: agentgatewayv1alpha1.ByteSize{Value: &limit}}
@@ -226,6 +263,15 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 					Conditional: []agentgatewayv1alpha1.ExtAuthConditional{
 						{Condition: agentgatewayv1alpha1.CELExpression(formRequest), Policy: upload},
 						{Policy: admission},
+					},
+				},
+				Transformation: &agentgatewayv1alpha1.TransformationOrConditional{
+					Request: &agentgatewayv1alpha1.Transform{
+						Set: []agentgatewayv1alpha1.HeaderTransformation{{
+							Name:  ":path",
+							Value: agentgatewayv1alpha1.CELExpression(path),
+						}},
+						Metadata: map[string]agentgatewayv1alpha1.CELExpression{RequestPathMetadata: "request.path"},
 					},
 				},
 			},

@@ -41,3 +41,9 @@ test("chat models, with or without endpoints, need output limits and types", () 
     ])
   }
 })
+
+test("models list at most nine endpoints", () => {
+  assert.deepEqual(failedPaths({ ...unbounded, endpoints: Array(10).fill("/embeddings") }), [
+    "endpoints",
+  ])
+})

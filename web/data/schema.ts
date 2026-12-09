@@ -14,9 +14,7 @@ import {
   zSecretKey,
   zSkillName,
   zLensApp,
-  zInferenceModelApi,
-  zInferenceModelEndpoint,
-  zInferenceModelModality,
+  zInferenceModel,
 } from "@/lib/gateway/client/zod.gen"
 import type {
   DelegationModel,
@@ -105,101 +103,30 @@ const chatEndpoints: readonly InferenceModelEndpoint[] = [
 ]
 
 /** isChatModel follows agentgateway's catalog: a model without endpoints is a chat model. */
-export function isChatModel(model: Pick<InferenceModel, "endpoints">) {
+function isChatModel(model: Pick<InferenceModel, "endpoints">) {
   return (
     !model.endpoints?.length || model.endpoints.some((endpoint) => chatEndpoints.includes(endpoint))
   )
 }
 
 /** inferenceModelInput validates saved model metadata; only chat models need output limits and types. */
-export const inferenceModelInput = z
-  .object({
-    id: z
-      .string({ error: "Model ID is required" })
-      .min(1, { error: "Model ID is required" })
-      .max(512, { error: "Model ID must be at most 512 characters" }),
-    display_name: z
-      .string({ error: "Model display name is required" })
-      .min(1, { error: "Model display name is required" })
-      .max(128, { error: "Model display name must be at most 128 characters" }),
-    capabilities: z.object(
-      {
-        attachment: z.boolean({ error: "Choose whether this model accepts attachments" }),
-        reasoning: z.boolean({ error: "Choose whether this model supports reasoning" }),
-        temperature: z.boolean({ error: "Choose whether this model supports temperature" }),
-        tool_call: z.boolean({ error: "Choose whether this model can call tools" }),
-      },
-      { error: "Choose the model capabilities" }
-    ),
-    modalities: z.object(
-      {
-        input: z
-          .array(
-            z.enum(zInferenceModelModality.options, { error: "Select a supported input type" }),
-            {
-              error: "Choose the model's supported input types",
-            }
-          )
-          .min(1, { error: "Select at least one input type" }),
-        output: z.array(
-          z.enum(zInferenceModelModality.options, { error: "Select a supported output type" }),
-          {
-            error: "Choose the model's supported output types",
-          }
-        ),
-      },
-      { error: "Choose the model's supported input and output types" }
-    ),
-    limits: z.object(
-      {
-        context: z
-          .int({ error: "Enter the context limit as a whole number" })
-          .gte(1, { error: "Context limit must be at least 1" })
-          .lte(2147483647, { error: "Context limit must be at most 2,147,483,647" }),
-        input: z
-          .int({ error: "Enter maximum input tokens as a whole number" })
-          .gte(1, { error: "Maximum input tokens must be at least 1" })
-          .lte(2147483647, { error: "Maximum input tokens must be at most 2,147,483,647" })
-          .optional(),
-        output: z
-          .int({ error: "Enter maximum output tokens as a whole number" })
-          .gte(1, { error: "Maximum output tokens must be at least 1" })
-          .lte(2147483647, { error: "Maximum output tokens must be at most 2,147,483,647" })
-          .optional(),
-      },
-      { error: "Enter the model's token limits" }
-    ),
-    endpoints: z
-      .array(zInferenceModelEndpoint, { error: "Choose the endpoints this model serves" })
-      .optional(),
-    api: z
-      .enum(zInferenceModelApi.options, {
-        error: "Choose an API format supported by this model",
-      })
-      .optional(),
-    catalog_provider: z
-      .string({ error: "Catalog provider must be text" })
-      .min(1, { error: "Catalog provider is required" })
-      .max(128, { error: "Catalog provider must be at most 128 characters" })
-      .optional(),
-  })
-  .superRefine((model, ctx) => {
-    if (!isChatModel(model)) return
-    if (model.modalities.output.length === 0) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["modalities", "output"],
-        message: "Select at least one output type for chat models",
-      })
-    }
-    if (model.limits.output === undefined) {
-      ctx.addIssue({
-        code: "custom",
-        path: ["limits", "output"],
-        message: "Enter maximum output tokens for chat models",
-      })
-    }
-  })
+export const inferenceModelInput = zInferenceModel.superRefine((model, ctx) => {
+  if (!isChatModel(model)) return
+  if (model.modalities.output.length === 0) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["modalities", "output"],
+      message: "Select at least one output type for chat models",
+    })
+  }
+  if (model.limits.output === undefined) {
+    ctx.addIssue({
+      code: "custom",
+      path: ["limits", "output"],
+      message: "Enter maximum output tokens for chat models",
+    })
+  }
+})
 
 export const oauthApplicationInput = z
   .object({

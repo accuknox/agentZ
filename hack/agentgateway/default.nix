@@ -1,7 +1,7 @@
 { pkgs }:
 
 let
-  version = "1.8.1-agentz.1";
+  version = "1.8.1-agentz.2";
   # Matches upstream rust-toolchain.toml; nixpkgs does not ship this release yet.
   rust = pkgs.rust-bin.stable."1.100.0".minimal;
   revision = "b22a72a024a29699b559ea8df2deb32c7bcb4ccf";
@@ -39,7 +39,7 @@ in
 (pkgs.makeRustPlatform { cargo = rust; rustc = rust; }).buildRustPackage {
   pname = "agentgateway";
   inherit version src;
-  patches = [ ./telemetry.patch ];
+  patches = [ ./telemetry.patch ./guardrails.patch ];
   cargoHash = "sha256-ySOH/TtxyijA8MoOCyLoGQOmwzT0V1uamsKHWrc3xhw=";
   # keep Cargo's vendored native libraries. The Nixpkgs hook requires system
   # AWS-LC and zstd and overrides the bundled jemalloc build.
@@ -62,7 +62,7 @@ in
   '';
   env = {
     VERSION = version;
-    GIT_REVISION = "${revision}-agentz.1";
+    GIT_REVISION = "${revision}-agentz.2";
   } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isAarch64 {
     JEMALLOC_SYS_WITH_LG_PAGE = "16";
   };

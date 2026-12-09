@@ -1,8 +1,20 @@
+diff --git a/crates/agentgateway/src/cel/tests.rs b/crates/agentgateway/src/cel/tests.rs
+index 54946cbce..0d51dc4e7 100644
+--- a/crates/agentgateway/src/cel/tests.rs
++++ b/crates/agentgateway/src/cel/tests.rs
+@@ -714,6 +714,7 @@ fn log_guardrails_binding() {
+ 					"piiEntities": [{"type": "EMAIL", "action": "BLOCKED", "detected": true}]
+ 				}
+ 			})],
++			..Default::default()
+ 		},
+ 	}];
+ 	let exec = Executor::new_logger(None, None, None, None, Some(&entries), None, None);
 diff --git a/crates/agentgateway/src/cel/types.rs b/crates/agentgateway/src/cel/types.rs
-index 6d5f31f..7f2441c 100644
+index 365a28e43..17dca3db6 100644
 --- a/crates/agentgateway/src/cel/types.rs
 +++ b/crates/agentgateway/src/cel/types.rs
-@@ -1437,10 +1437,36 @@ pub struct GuardrailInfo {
+@@ -1478,10 +1478,36 @@ pub struct GuardrailInfo {
  	pub detail: GuardDetail,
  }
  
@@ -39,7 +51,7 @@ index 6d5f31f..7f2441c 100644
  	/// The configured guardrail identifier.
  	#[serde(default, skip_serializing_if = "Option::is_none")]
  	pub guardrail_id: Option<Strng>,
-@@ -2534,6 +2560,7 @@ pub fn full_example_executor() -> ExecutorSerde {
+@@ -2704,6 +2730,7 @@ pub fn full_example_executor() -> ExecutorSerde {
  				guardrail_version: Some("1".into()),
  				action_reason: Some("Guardrail blocked.".into()),
  				assessments: vec![],
@@ -48,10 +60,10 @@ index 6d5f31f..7f2441c 100644
  		}]),
  		metadata: Some(TransformationMetadata::default()),
 diff --git a/crates/agentgateway/src/llm/mod.rs b/crates/agentgateway/src/llm/mod.rs
-index d047889..e0d573e 100644
+index 4465bb22a..ace6bd637 100644
 --- a/crates/agentgateway/src/llm/mod.rs
 +++ b/crates/agentgateway/src/llm/mod.rs
-@@ -2245,7 +2245,7 @@ impl AIProvider {
+@@ -2529,7 +2529,7 @@ impl AIProvider {
  				log.llm_request = Some(llm_info);
  			}
  			return Ok(PreparedRequest::GuardrailRejected {
@@ -60,7 +72,7 @@ index d047889..e0d573e 100644
  				guardrail,
  			});
  		}
-@@ -2424,8 +2424,10 @@ impl AIProvider {
+@@ -2707,8 +2707,10 @@ impl AIProvider {
  		req_snapshot: Option<Arc<RequestSnapshot>>,
  		logging: LLMLogging,
  		model_catalog: Option<&Arc<catalog::ModelCatalog>>,
@@ -69,42 +81,39 @@ index d047889..e0d573e 100644
  	) -> Result<Response, AIError> {
 +		// Only locally evaluated rejections may carry this marker through private gateway hops.
 +		resp.headers_mut().remove("x-agentgateway-guardrail-error");
- 		// Non-success responses are plain JSON, not event-stream data.
- 		// Only enter the streaming path for successful responses; errors
- 		// fall through to the buffered path where process_error translates them.
-@@ -2527,10 +2529,12 @@ impl AIProvider {
- 					warn!("failed to apply response prompt guard: {e}");
- 					AIError::PromptWebhookError
- 				})? {
--				return Ok(dr.map(|replacement| {
--					managed_body.replace_content(replacement.into_boxed().into());
--					managed_body
--				}));
-+				return Ok(
-+					policy::render_guardrail_response(dr, req.input_format).map(|replacement| {
-+						managed_body.replace_content(replacement.into_boxed().into());
-+						managed_body
-+					}),
-+				);
- 			}
+ 		// Detect requests are opaque, so the response decides how it is handled: event streams are
+ 		// inspected as they pass, JSON is buffered, and anything else (e.g. audio) has no usage to read.
+ 		if matches!(req.input_format, InputFormat::Detect(_))
+@@ -2888,10 +2890,12 @@ impl AIProvider {
+ 						warn!("failed to apply response prompt guard: {e}");
+ 						AIError::PromptWebhookError
+ 					})? {
+-					return Ok(dr.map(|replacement| {
+-						managed_body.replace_content(replacement.into_boxed().into());
+-						managed_body
+-					}));
++					return Ok(
++						policy::render_guardrail_response(dr, req.input_format).map(|replacement| {
++							managed_body.replace_content(replacement.into_boxed().into());
++							managed_body
++						}),
++					);
+ 				}
  
- 			let llm_resp = resp.to_llm_response(log_content);
-@@ -3042,10 +3046,9 @@ impl AIProvider {
- 
- 		if !evaluators.is_empty() {
+ 				let mut llm_resp = resp.to_llm_response(log_content);
+@@ -3448,7 +3452,9 @@ impl AIProvider {
+ 			translated
+ 		} else {
  			// `logger` is owned by the translated body; pass None to avoid double-logging.
--			return Ok(
--				translated
--					.map(|b| b.transform_stream(|b| GuardedSseBody::new(b, evaluators, buffer, None))),
--			);
-+			return Ok(translated.map(|b| {
+-			translated.map(|b| b.transform_stream(|b| GuardedSseBody::new(b, evaluators, buffer, None)))
++			translated.map(|b| {
 +				b.transform_stream(|b| GuardedSseBody::new(b, evaluators, buffer, None, input_format))
-+			}));
- 		}
- 		Ok(translated)
- 	}
++			})
+ 		};
+ 		if gemini_json_stream {
+ 			resp.headers_mut().insert(
 diff --git a/crates/agentgateway/src/llm/policy/bedrock_guardrails.rs b/crates/agentgateway/src/llm/policy/bedrock_guardrails.rs
-index fdd936b..211cd86 100644
+index e932cdda2..351eec504 100644
 --- a/crates/agentgateway/src/llm/policy/bedrock_guardrails.rs
 +++ b/crates/agentgateway/src/llm/policy/bedrock_guardrails.rs
 @@ -196,6 +196,7 @@ impl ApplyGuardrailResponse {
@@ -115,55 +124,22 @@ index fdd936b..211cd86 100644
  		}
  	}
  }
-diff --git a/crates/agentgateway/src/llm/policy/google_model_armor.rs b/crates/agentgateway/src/llm/policy/google_model_armor.rs
-index 448d93b..3dbe02e 100644
---- a/crates/agentgateway/src/llm/policy/google_model_armor.rs
-+++ b/crates/agentgateway/src/llm/policy/google_model_armor.rs
-@@ -5,7 +5,6 @@
- //! via the backend policies.
- 
- use agent_core::strng;
--use itertools::Itertools;
- use serde::{Deserialize, Serialize};
- use tracing::{debug, warn};
- 
-@@ -248,12 +247,16 @@ pub async fn send_request(
- 	client: &PolicyClient,
- 	model_armor: &GoogleModelArmor,
- ) -> anyhow::Result<SanitizeResponse> {
--	let content = req
--		.get_messages()
--		.into_iter()
--		.map(|m| m.content.to_string())
--		.collect_vec()
--		.join("\n");
-+	let mut texts = Vec::new();
-+	req.visit_text_mut(&mut |scope, text| {
-+		if matches!(
-+			scope,
-+			agent_llm::types::ContentScope::SystemPrompt | agent_llm::types::ContentScope::Messages
-+		) {
-+			texts.push(text.clone());
-+		}
-+	});
-+	let content = texts.join("\n");
- 
- 	let request_body = SanitizeUserPromptRequest {
- 		user_prompt_data: UserPromptData { text: content },
 diff --git a/crates/agentgateway/src/llm/policy/mod.rs b/crates/agentgateway/src/llm/policy/mod.rs
-index 34f4f97..2ec308f 100644
+index 9b83ffe10..18a5d42e3 100644
 --- a/crates/agentgateway/src/llm/policy/mod.rs
 +++ b/crates/agentgateway/src/llm/policy/mod.rs
-@@ -39,7 +39,7 @@ fn record_guardrail(
+@@ -43,7 +43,9 @@ fn record_guardrail(
+ 	action: GuardrailAction,
  	detail: Option<GuardDetail>,
  ) {
- 	let action = match action {
--		GuardrailAction::Allow => strng::literal!("allow"),
-+		GuardrailAction::Allow => return,
- 		GuardrailAction::FailOpen => strng::literal!("failOpen"),
- 		GuardrailAction::Audit => strng::literal!("audit"),
- 		GuardrailAction::Mask => strng::literal!("mask"),
-@@ -56,6 +56,45 @@ fn record_guardrail(
+-	let Some(log) = log else { return };
++	let Some(log) = log.filter(|_| action != GuardrailAction::Allow) else {
++		return;
++	};
+ 	log.mutate_or_default(|entries| {
+ 		entries.push(cel::GuardrailInfo {
+ 			phase: guardrail_phase(phase),
+@@ -54,6 +56,45 @@ fn record_guardrail(
  	});
  }
  
@@ -206,10 +182,45 @@ index 34f4f97..2ec308f 100644
 +	response
 +}
 +
+ /// Merge `new` into a log shared across many evaluations, such as a realtime connection.
+ /// Keeps one entry per phase and guard with the most severe action seen, so a client that keeps
+ /// tripping a guard cannot grow the log, and a reject stays visible in the access log.
+@@ -73,6 +114,11 @@ fn merge_most_severe_guardrails(log: &GuardrailLog, new: GuardrailLog) {
+ 	});
+ }
+ 
++/// Tool results are outside the systemPrompt + messages scope that webhooks inspect.
++fn is_tool_message(message: &crate::llm::SimpleChatCompletionMessage) -> bool {
++	matches!(message.role.as_str(), "tool" | "function")
++}
++
  fn reject_or_audit<M>(audit: bool, rejection: &RequestRejection) -> GuardrailOutcome<M> {
  	if audit {
  		GuardrailOutcome::Audit
-@@ -982,17 +1021,30 @@ impl Policy {
+@@ -444,7 +490,6 @@ impl TextReplacements {
+ 
+ enum RequestGuardMutation {
+ 	Texts(TextReplacements),
+-	Messages(Vec<crate::llm::SimpleChatCompletionMessage>),
+ }
+ 
+ enum ResponseGuardMutation {
+@@ -959,12 +1004,8 @@ impl Policy {
+ 		req: &mut dyn RequestType,
+ 	) -> anyhow::Result<(GuardrailAction, Option<Response>)> {
+ 		Self::apply_guardrail_outcome(outcome, |mutation| {
+-			match mutation {
+-				RequestGuardMutation::Texts(replacements) => {
+-					replacements.apply(|visitor| req.visit_text_mut(visitor), |_| true);
+-				},
+-				RequestGuardMutation::Messages(messages) => req.set_messages(messages),
+-			}
++			let RequestGuardMutation::Texts(replacements) = mutation;
++			replacements.apply(|visitor| req.visit_text_mut(visitor), |_| true);
+ 			Ok(None)
+ 		})
+ 	}
+@@ -1038,17 +1079,30 @@ impl Policy {
  		original: Option<&cel::RequestSnapshot>,
  		guardrail_log: Option<&GuardrailLog>,
  	) -> anyhow::Result<(GuardrailAction, Option<Response>)> {
@@ -242,7 +253,7 @@ index 34f4f97..2ec308f 100644
  		record_guardrail(
  			guardrail_log,
  			GuardrailPhase::Request,
-@@ -1012,9 +1064,11 @@ impl Policy {
+@@ -1068,12 +1122,15 @@ impl Policy {
  		original: Option<&cel::RequestSnapshot>,
  	) -> anyhow::Result<(GuardrailOutcome<RequestGuardMutation>, Option<GuardDetail>)> {
  		match &guard.kind {
@@ -256,8 +267,22 @@ index 34f4f97..2ec308f 100644
 +				&guard.scope,
  			)),
  			RequestGuardKind::Webhook(wh) => {
- 				Self::evaluate_webhook_request(req, http_headers, client, wh, original).await
-@@ -1437,10 +1491,11 @@ impl Policy {
+-				Self::evaluate_webhook_request(req, http_headers, client, wh, original).await
++				Self::evaluate_webhook_request(req, http_headers, client, wh, &guard.rejection, original)
++					.await
+ 			},
+ 			RequestGuardKind::OpenAIModeration(m) => {
+ 				Self::evaluate_moderation(req, claims, client, m, &guard.rejection, &guard.scope).await
+@@ -1523,7 +1580,7 @@ impl Policy {
+ 		rej: &RequestRejection,
+ 		guard_scope: &[ContentScope],
+ 	) -> anyhow::Result<GuardrailAction> {
+-		let outcome = Self::evaluate_regex_request(req, rgx, rej, guard_scope);
++		let (outcome, _) = Self::evaluate_regex_request(req, rgx, rej, guard_scope);
+ 		let (action, _) = Self::apply_request_guard_outcome(outcome, req)?;
+ 		Ok(action)
+ 	}
+@@ -1533,10 +1590,11 @@ impl Policy {
  		rgx: &RegexRules,
  		rejection: &RequestRejection,
  		guard_scope: &[ContentScope],
@@ -267,28 +292,23 @@ index 34f4f97..2ec308f 100644
  		let mut rejected = false;
  		let mut audited = false;
 +		let mut matched_scope = None;
- 		req.visit_text_mut(&mut |content_scope, text| {
+ 		req.visit_text_mut(&mut |content, text| {
  			if rejected || audited {
  				return;
-@@ -1450,7 +1505,16 @@ impl Policy {
+@@ -1546,7 +1604,11 @@ impl Policy {
  				replacements.push(None);
  				return;
  			}
 -			match Self::apply_prompt_guard_regex(text, rgx, GuardrailPhase::Request) {
 +			let result = Self::apply_prompt_guard_regex(text, rgx, GuardrailPhase::Request);
-+			if result.is_some() && matched_scope.is_none() {
-+				matched_scope = Some(match content_scope {
-+					ContentScope::SystemPrompt => strng::literal!("instructions"),
-+					ContentScope::Messages => strng::literal!("conversation"),
-+					ContentScope::ToolInput => strng::literal!("toolArguments"),
-+					ContentScope::ToolOutput => strng::literal!("toolResults"),
-+				});
++			if result.is_some() {
++				matched_scope.get_or_insert(content.scope);
 +			}
 +			match result {
  				Some(RegexResult::Audit) => {
  					audited = true;
  				},
-@@ -1463,17 +1527,23 @@ impl Policy {
+@@ -1559,17 +1621,16 @@ impl Policy {
  				None => replacements.push(None),
  			}
  		});
@@ -299,13 +319,6 @@ index 34f4f97..2ec308f 100644
 -			return GuardrailOutcome::Rejected(rejection.as_response());
 -		}
 -		if replacements.iter().all(Option::is_none) {
-+		let detail = rejection.structured_error().map(|mut error| {
-+			error.guardrail.matched_scope = matched_scope;
-+			GuardDetail {
-+				context: Some(error.guardrail),
-+				..Default::default()
-+			}
-+		});
 +		let outcome = if audited {
 +			GuardrailOutcome::Audit
 +		} else if rejected {
@@ -316,34 +329,46 @@ index 34f4f97..2ec308f 100644
  			GuardrailOutcome::Masked(RequestGuardMutation::Texts(TextReplacements(replacements)))
 -		}
 +		};
-+		(outcome, detail)
++		(outcome, rejection.matched_detail(matched_scope))
  	}
  
  	#[cfg(test)]
-@@ -1491,15 +1561,20 @@ impl Policy {
- 		resp: &mut dyn ResponseType,
+@@ -1579,7 +1640,7 @@ impl Policy {
+ 		rej: &RequestRejection,
+ 		guard_scope: &[ContentScope],
+ 	) -> anyhow::Result<GuardrailAction> {
+-		let outcome = Self::evaluate_regex_response(resp, rgx, rej, guard_scope);
++		let (outcome, _) = Self::evaluate_regex_response(resp, rgx, rej, guard_scope);
+ 		let (action, _) = Self::apply_response_guard_outcome(outcome, rej, resp)?;
+ 		Ok(action)
+ 	}
+@@ -1589,10 +1650,11 @@ impl Policy {
  		rgx: &RegexRules,
  		rejection: &RequestRejection,
+ 		guard_scope: &[ContentScope],
 -	) -> GuardrailOutcome<ResponseGuardMutation> {
 +	) -> (GuardrailOutcome<ResponseGuardMutation>, Option<GuardDetail>) {
  		let mut replacements = Vec::new();
  		let mut rejected = false;
  		let mut audited = false;
 +		let mut matched_scope = None;
- 		resp.visit_text_mut(&mut |text| {
+ 		resp.visit_text_mut(&mut |content, text| {
  			if rejected || audited {
+ 				return;
+@@ -1602,7 +1664,11 @@ impl Policy {
+ 				replacements.push(None);
  				return;
  			}
 -			match Self::apply_prompt_guard_regex(text, rgx, GuardrailPhase::Response) {
 +			let result = Self::apply_prompt_guard_regex(text, rgx, GuardrailPhase::Response);
-+			if result.is_some() && matched_scope.is_none() {
-+				matched_scope = Some(strng::literal!("conversation"));
++			if result.is_some() {
++				matched_scope.get_or_insert(content.scope);
 +			}
 +			match result {
  				Some(RegexResult::Audit) => {
  					audited = true;
  				},
-@@ -1512,17 +1587,23 @@ impl Policy {
+@@ -1615,17 +1681,16 @@ impl Policy {
  				None => replacements.push(None),
  			}
  		});
@@ -354,13 +379,6 @@ index 34f4f97..2ec308f 100644
 -			return GuardrailOutcome::Rejected(rejection.as_response());
 -		}
 -		if replacements.iter().all(Option::is_none) {
-+		let detail = rejection.structured_error().map(|mut error| {
-+			error.guardrail.matched_scope = matched_scope;
-+			GuardDetail {
-+				context: Some(error.guardrail),
-+				..Default::default()
-+			}
-+		});
 +		let outcome = if audited {
 +			GuardrailOutcome::Audit
 +		} else if rejected {
@@ -371,66 +389,156 @@ index 34f4f97..2ec308f 100644
  			GuardrailOutcome::Masked(ResponseGuardMutation::Texts(TextReplacements(replacements)))
 -		}
 +		};
-+		(outcome, detail)
++		(outcome, rejection.matched_detail(matched_scope))
  	}
  
  	async fn evaluate_webhook_request(
-@@ -1539,7 +1620,13 @@ impl Policy {
- 			.then(|| req.to_value())
- 			.transpose()?;
+@@ -1633,6 +1698,7 @@ impl Policy {
+ 		http_headers: &HeaderMap,
+ 		client: &PolicyClient,
+ 		webhook: &Webhook,
++		rejection: &RequestRejection,
+ 		original: Option<&cel::RequestSnapshot>,
+ 	) -> anyhow::Result<(GuardrailOutcome<RequestGuardMutation>, Option<GuardDetail>)> {
+ 		let llm_request = webhook
+@@ -1644,7 +1710,12 @@ impl Policy {
  		let context = webhook::EvaluationContext::new(original, llm_request.as_ref());
--		let messages = req.get_messages();
-+		let mut all_messages = req.get_messages();
-+		let messages: Vec<_> = all_messages
+ 		let sent = req.get_messages();
+ 		let headers = Self::get_webhook_forward_headers(http_headers, &webhook.forward_header_matches);
+-		let whr = webhook::send_request(client, webhook, context, &headers, sent.clone()).await?;
++		let inspected = sent
 +			.iter()
-+			.filter(|message| !matches!(message.role.as_str(), "tool" | "function"))
++			.filter(|m| !is_tool_message(m))
 +			.cloned()
 +			.collect();
-+		let checked_count = messages.len();
- 		let headers = Self::get_webhook_forward_headers(http_headers, &webhook.forward_header_matches);
- 		let whr = webhook::send_request(client, webhook, context, &headers, messages).await?;
++		let whr = webhook::send_request(client, webhook, context, &headers, inspected).await?;
  		if webhook.action == RejectAuditAction::Audit {
-@@ -1557,7 +1644,26 @@ impl Policy {
+ 			let (would_action, reason) = match whr.action {
+ 				RequestAction::Mask(m) => ("mask", m.reason),
+@@ -1660,30 +1731,44 @@ impl Policy {
  				}),
  			));
  		}
--		Self::webhook_request_outcome(whr.action)
-+		let (mut outcome, detail) = Self::webhook_request_outcome(whr.action)?;
-+		if let GuardrailOutcome::Masked(RequestGuardMutation::Messages(messages)) = &mut outcome {
-+			anyhow::ensure!(
-+				messages.len() == checked_count,
-+				"webhook masking must preserve the number of inspected messages"
-+			);
-+			for (original, replacement) in all_messages
-+				.iter_mut()
-+				.filter(|message| !matches!(message.role.as_str(), "tool" | "function"))
-+				.zip(messages.drain(..))
-+			{
-+				anyhow::ensure!(
-+					original.role == replacement.role,
-+					"webhook masking must preserve message roles"
-+				);
-+				*original = replacement;
+-		Self::webhook_request_outcome(whr.action, &sent, req)
++		Self::webhook_request_outcome(whr.action, &sent, rejection, req)
+ 	}
+ 
+-	/// Apply a same-shape Mask as text patches so request structure survives. The reply is one
+-	/// string per message, so it goes in the message's last text slot and the others are cleared.
+-	/// Any other shape keeps the v1 meaning of "here is the new conversation".
++	/// Apply a Mask as text patches so request structure survives. The reply is one string per
++	/// inspected message, so it goes in the message's last text slot and the others are cleared.
++	/// A reply that changes the message count or roles is a checker failure; returns `None` when
++	/// the masked text cannot be patched in place.
+ 	fn webhook_mask_mutation(
+ 		sent: &[crate::llm::SimpleChatCompletionMessage],
+ 		reply: Vec<crate::llm::SimpleChatCompletionMessage>,
+ 		req: &mut dyn RequestType,
+-	) -> RequestGuardMutation {
+-		let same_shape =
+-			reply.len() == sent.len() && reply.iter().zip(sent).all(|(r, s)| r.role == s.role);
+-		if !same_shape {
+-			debug!("webhook mask changed the message count or roles; rebuilding the request");
+-			return RequestGuardMutation::Messages(reply);
++	) -> anyhow::Result<Option<RequestGuardMutation>> {
++		let mut reply = reply.into_iter();
++		let mut masked = Vec::with_capacity(sent.len());
++		for message in sent {
++			if is_tool_message(message) {
++				masked.push(None);
++				continue;
 +			}
-+			*messages = all_messages;
-+		}
-+		Ok((outcome, detail))
++			let replacement = reply
++				.next()
++				.context("webhook masking must preserve the number of inspected messages")?;
++			anyhow::ensure!(
++				replacement.role == message.role,
++				"webhook masking must preserve message roles"
++			);
++			masked.push((replacement.content != message.content).then_some(replacement.content));
+ 		}
++		anyhow::ensure!(
++			reply.next().is_none(),
++			"webhook masking must preserve the number of inspected messages"
++		);
+ 
+-		let changed: Vec<bool> = reply.iter().zip(sent).map(|(r, s)| r != s).collect();
+ 		let mut slots: Vec<Vec<(usize, String)>> = vec![Vec::new(); sent.len()];
+ 		let mut replacements = Vec::new();
+ 		req.visit_text_mut(&mut |content, text| {
+ 			if let Some(message) = content.get_messages_idx
+-				&& changed.get(message).copied().unwrap_or_default()
++				&& masked.get(message).is_some_and(Option::is_some)
+ 			{
+ 				slots[message].push((replacements.len(), text.clone()));
+ 			}
+@@ -1691,32 +1776,34 @@ impl Policy {
+ 		});
+ 
+ 		// signed text isn't visited, so patching around it would forward what the webhook masked
+-		let all_editable = (0..sent.len()).filter(|&i| changed[i]).all(|i| {
++		let all_editable = (0..sent.len()).filter(|&i| masked[i].is_some()).all(|i| {
+ 			slots[i]
+ 				.iter()
+ 				.flat_map(|(_, text)| text.split_whitespace())
+ 				.eq(sent[i].content.split_whitespace())
+ 		});
+ 		if !all_editable {
+-			debug!("webhook masked text that cannot be patched; rebuilding the request");
+-			return RequestGuardMutation::Messages(reply);
++			return Ok(None);
+ 		}
+ 
+-		for (masked, slots) in reply.iter().zip(&slots) {
+-			let Some(((last, _), others)) = slots.split_last() else {
++		for (masked, slots) in masked.into_iter().zip(&slots) {
++			let (Some(masked), Some(((last, _), others))) = (masked, slots.split_last()) else {
+ 				continue;
+ 			};
+ 			for (position, _) in others {
+ 				replacements[*position] = Some(String::new());
+ 			}
+-			replacements[*last] = Some(masked.content.to_string());
++			replacements[*last] = Some(masked.to_string());
+ 		}
+-		RequestGuardMutation::Texts(TextReplacements(replacements))
++		Ok(Some(RequestGuardMutation::Texts(TextReplacements(
++			replacements,
++		))))
  	}
  
  	fn webhook_request_outcome(
-@@ -1882,16 +1988,23 @@ impl Policy {
+ 		action: RequestAction,
+ 		sent: &[crate::llm::SimpleChatCompletionMessage],
++		rejection: &RequestRejection,
+ 		req: &mut dyn RequestType,
+ 	) -> anyhow::Result<(GuardrailOutcome<RequestGuardMutation>, Option<GuardDetail>)> {
+ 		match action {
+@@ -1728,8 +1815,13 @@ impl Policy {
+ 				let MaskActionBody::PromptMessages(body) = mask.body else {
+ 					anyhow::bail!("invalid webhook response");
+ 				};
++				let outcome = match Self::webhook_mask_mutation(sent, body.messages, req)? {
++					Some(mutation) => GuardrailOutcome::Masked(mutation),
++					// Rebuilding the conversation would drop non-text content.
++					None => GuardrailOutcome::Rejected(rejection.as_response()),
++				};
+ 				Ok((
+-					GuardrailOutcome::Masked(Self::webhook_mask_mutation(sent, body.messages, req)),
++					outcome,
+ 					Some(GuardDetail {
+ 						action_reason: mask.reason,
+ 						..Default::default()
+@@ -2038,13 +2130,23 @@ impl Policy {
  		guardrail_log: Option<&GuardrailLog>,
- 		streaming_allow_recorded: Option<&mut bool>,
+ 		streaming: bool,
  	) -> anyhow::Result<(GuardrailAction, Option<Response>)> {
 -		let (outcome, detail) =
 +		let mut checker_error = None;
 +		let (outcome, mut detail) =
  			match Self::evaluate_single_response_guard(guard, resp, http_headers, client, original).await
  			{
--				Err(e)
--					if streaming_allow_recorded.is_none()
--						&& guard.failure_mode() == FailureMode::FailOpen =>
--				{
+-				Err(e) if !streaming && guard.failure_mode() == FailureMode::FailOpen => {
 +				Err(e) if guard.failure_mode() == FailureMode::FailOpen => {
  					tracing::warn!("response guard error, failing open: {e}");
 +					checker_error = Some(e);
@@ -447,31 +555,35 @@ index 34f4f97..2ec308f 100644
  				result => result?,
  			};
  
-@@ -1900,7 +2013,10 @@ impl Policy {
+@@ -2053,7 +2155,11 @@ impl Policy {
  			return Ok((GuardrailAction::Allow, None));
  		}
  
--		let (action, rejection) = Self::apply_response_guard_outcome(outcome, resp)?;
-+		let (action, mut rejection) = Self::apply_response_guard_outcome(outcome, resp)?;
+-		let (action, rejection) = Self::apply_response_guard_outcome(outcome, &guard.rejection, resp)?;
++		let (action, mut rejection) =
++			Self::apply_response_guard_outcome(outcome, &guard.rejection, resp)?;
 +		guard
 +			.rejection
 +			.describe_outcome(action, &mut rejection, &mut detail, checker_error.as_ref());
- 		let record = match streaming_allow_recorded {
- 			Some(recorded) if action == GuardrailAction::Allow => !std::mem::replace(recorded, true),
- 			_ => true,
-@@ -1925,10 +2041,7 @@ impl Policy {
+ 		record_guardrail(
+ 			guardrail_log,
+ 			GuardrailPhase::Response,
+@@ -2072,9 +2178,11 @@ impl Policy {
  		original: Option<&cel::RequestSnapshot>,
  	) -> anyhow::Result<(GuardrailOutcome<ResponseGuardMutation>, Option<GuardDetail>)> {
  		match &guard.kind {
 -			ResponseGuardKind::Regex(rg) => Ok((
--				Self::evaluate_regex_response(resp, rg, &guard.rejection),
+-				Self::evaluate_regex_response(resp, rg, &guard.rejection, &guard.scope),
 -				None,
--			)),
-+			ResponseGuardKind::Regex(rg) => Ok(Self::evaluate_regex_response(resp, rg, &guard.rejection)),
++			ResponseGuardKind::Regex(rg) => Ok(Self::evaluate_regex_response(
++				resp,
++				rg,
++				&guard.rejection,
++				&guard.scope,
+ 			)),
  			ResponseGuardKind::Webhook(wh) => {
  				Self::evaluate_webhook_response(resp, http_headers, client, wh, original).await
- 			},
-@@ -2077,6 +2190,98 @@ pub enum RegexRule {
+@@ -2248,6 +2356,112 @@ pub enum RegexRule {
  }
  
  impl RequestRejection {
@@ -479,6 +591,20 @@ index 34f4f97..2ec308f 100644
 +		serde_json::from_slice::<GuardrailErrorResponse>(&self.body)
 +			.ok()
 +			.map(|body| body.error)
++	}
++
++	fn matched_detail(&self, scope: Option<ContentScope>) -> Option<GuardDetail> {
++		let mut error = self.structured_error()?;
++		error.guardrail.matched_scope = Some(match scope? {
++			ContentScope::SystemPrompt => strng::literal!("instructions"),
++			ContentScope::Messages => strng::literal!("conversation"),
++			ContentScope::ToolInput => strng::literal!("toolArguments"),
++			ContentScope::ToolOutput => strng::literal!("toolResults"),
++		});
++		Some(GuardDetail {
++			context: Some(error.guardrail),
++			..Default::default()
++		})
 +	}
 +
 +	fn describe_outcome(
@@ -570,53 +696,33 @@ index 34f4f97..2ec308f 100644
  	pub fn as_response(&self) -> Response {
  		let mut response = ::http::response::Builder::new()
  			.status(self.status)
-diff --git a/crates/agentgateway/src/llm/policy/moderation.rs b/crates/agentgateway/src/llm/policy/moderation.rs
-index 9c836e1..fa10807 100644
---- a/crates/agentgateway/src/llm/policy/moderation.rs
-+++ b/crates/agentgateway/src/llm/policy/moderation.rs
-@@ -1,5 +1,4 @@
- use agent_core::strng;
--use itertools::Itertools;
- 
- use crate::http::jwt::Claims;
- use crate::json;
-@@ -24,11 +23,15 @@ pub async fn send_request(
- 	)];
- 	pols.extend(moderation.policies.iter().cloned());
- 	// let auth = BackendAuth::from(moderation.auth.clone());
--	let content = req
--		.get_messages()
--		.into_iter()
--		.map(|t| t.content)
--		.collect_vec();
-+	let mut content = Vec::new();
-+	req.visit_text_mut(&mut |scope, text| {
-+		if matches!(
-+			scope,
-+			agent_llm::types::ContentScope::SystemPrompt | agent_llm::types::ContentScope::Messages
-+		) {
-+			content.push(text.clone());
-+		}
-+	});
- 	let mut rb = ::http::Request::builder()
- 		.uri("https://api.openai.com/v1/moderations")
- 		.method(::http::Method::POST)
 diff --git a/crates/agentgateway/src/llm/policy/streaming_guardrails.rs b/crates/agentgateway/src/llm/policy/streaming_guardrails.rs
-index 8a4a827..12478f5 100644
+index 0b28a0c02..4619b413c 100644
 --- a/crates/agentgateway/src/llm/policy/streaming_guardrails.rs
 +++ b/crates/agentgateway/src/llm/policy/streaming_guardrails.rs
-@@ -27,6 +27,7 @@ use ::http::HeaderMap;
+@@ -25,6 +25,7 @@ use std::task::{Context, Poll};
+ 
+ use ::http::HeaderMap;
+ use agent_llm::parse::sse_decoder::{SseDecoder, SseFrame};
++use agent_llm::types::responses;
  use bytes::Bytes;
+ use futures_util::future::BoxFuture;
  use http_body::Frame;
- use pin_project_lite::pin_project;
-+use serde::Deserialize;
- use tokio_sse_codec::{Event, Frame as SseFrame, SseDecoder};
- use tokio_util::codec::Decoder;
- use tracing::warn;
-@@ -197,16 +198,59 @@ impl StreamingEvaluator for ResponseGuardEvaluator {
- /// Synthetic SSE error event sent to the client when a guardrail blocks content.
- ///
- /// Encoded as a single `data: {...}\n\n` SSE frame.
+@@ -34,6 +35,7 @@ use tracing::warn;
+ 
+ use super::{FailureMode, ResponseGuard, StreamingEvaluator, StreamingGuardrailOutcome};
+ use crate::cel::RequestSnapshot;
++use crate::llm::InputFormat;
+ use crate::llm::policy::{Policy, PromptGuard};
+ use crate::proxy::httpproxy::PolicyClient;
+ use crate::telemetry::log::GuardrailLog;
+@@ -196,19 +198,84 @@ impl StreamingEvaluator for ResponseGuardEvaluator {
+ // GuardedSseBody
+ // ---------------------------------------------------------------------------
+ 
+-/// Synthetic SSE error event sent to the client when a guardrail blocks content.
+-///
+-/// Encoded as a single `data: {...}\n\n` SSE frame.
 -fn guardrail_blocked_sse_bytes(body: Bytes) -> Bytes {
 -	let message = String::from_utf8_lossy(&body);
 -	let event = serde_json::json!({
@@ -624,83 +730,106 @@ index 8a4a827..12478f5 100644
 -			"type": "guardrail_blocked",
 -			"code": "guardrail_intervention",
 -			"message": message,
-+fn guardrail_blocked_sse_bytes(
-+	body: Bytes,
-+	format: crate::llm::InputFormat,
++/// The client's stream, as far as a synthesized terminal event must match it.
++#[derive(Default)]
++struct ClientStream {
++	format: InputFormat,
++	// Responses events continue the upstream sequence, and a blocked stream ends with a
++	// response.failed for the original envelope without forwarding withheld output.
 +	sequence_number: u64,
-+	response: Option<&agent_llm::types::responses::Response>,
-+) -> Bytes {
-+	let parsed = serde_json::from_slice::<super::GuardrailErrorResponse>(&body);
-+	let error = match parsed {
-+		Ok(body) => body.error,
-+		Err(_) => {
++	response: Option<responses::Response>,
++}
++
++const UNSUPPORTED_CHOICES: &[u8] = b"data: {\"error\":{\"type\":\"invalid_request_error\",\"code\":\"unsupported_value\",\"param\":\"n\",\"message\":\"Checked streaming requires one completion choice.\"}}\n\n";
++
++impl ClientStream {
++	/// Records what a rejection needs; fails for output that cannot be checked as one text.
++	fn observe(&mut self, event: &serde_json::Value) -> Result<(), Bytes> {
++		if self.format == InputFormat::Responses {
++			if let Some(number) = event.get("sequence_number").and_then(|n| n.as_u64()) {
++				self.sequence_number = number.saturating_add(1);
++			}
++			if self.response.is_none() {
++				self.response = event
++					.get("response")
++					.and_then(|r| serde::Deserialize::deserialize(r).ok());
++			}
+ 		}
+-	});
+-	Bytes::from(format!("data: {event}\n\n"))
++		let choices = event.get("choices").and_then(|c| c.as_array());
++		if choices.is_some_and(|choices| {
++			choices.len() > 1
++				|| choices.iter().any(|choice| {
++					choice
++						.get("index")
++						.and_then(|i| i.as_u64())
++						.is_some_and(|i| i != 0)
++				})
++		}) {
++			return Err(Bytes::from_static(UNSUPPORTED_CHOICES));
++		}
++		Ok(())
++	}
++
++	/// Synthetic SSE events sent to the client when a guardrail blocks content.
++	fn blocked_sse_bytes(&self, body: Bytes) -> Bytes {
++		let Ok(super::GuardrailErrorResponse { error }) = serde_json::from_slice(&body) else {
 +			let event = serde_json::json!({"error": {
 +				"type": "guardrail_blocked", "code": "guardrail_intervention",
 +				"message": String::from_utf8_lossy(&body),
 +			}});
 +			return Bytes::from(format!("data: {event}\n\n"));
-+		},
-+	};
-+	if format == crate::llm::InputFormat::Responses {
-+		let event = serde_json::json!({
-+				"type": "error", "code": error.code, "message": error.message,
-+				"param": error.param, "sequence_number": sequence_number, "guardrail": error.guardrail,
-+		});
-+		let mut frames = format!("event: error\ndata: {event}\n\n");
-+		if let Some(response) = response {
-+			let mut failed = response.clone();
-+			failed.status = "failed".into();
-+			failed.output.clear();
-+			failed.usage = None;
-+			failed.rest["error"] = serde_json::json!(&error);
-+			let terminal = serde_json::json!({
-+					"type": "response.failed", "sequence_number": sequence_number.saturating_add(1),
-+					"response": failed,
-+			});
-+			frames.push_str(&format!("event: response.failed\ndata: {terminal}\n\n"));
- 		}
--	});
--	Bytes::from(format!("data: {event}\n\n"))
-+		return Bytes::from(frames);
++		};
++		match self.format {
++			InputFormat::Responses => {
++				let event = serde_json::json!({
++					"type": "error", "code": error.code, "message": error.message,
++					"param": error.param, "sequence_number": self.sequence_number, "guardrail": error.guardrail,
++				});
++				let mut frames = format!("event: error\ndata: {event}\n\n");
++				if let Some(response) = &self.response {
++					let mut failed = response.clone();
++					failed.status = "failed".into();
++					failed.output.clear();
++					failed.usage = None;
++					failed.rest["error"] = serde_json::json!(&error);
++					let terminal = serde_json::json!({
++						"type": "response.failed",
++						"sequence_number": self.sequence_number.saturating_add(1),
++						"response": failed,
++					});
++					frames.push_str(&format!("event: response.failed\ndata: {terminal}\n\n"));
++				}
++				Bytes::from(frames)
++			},
++			InputFormat::Messages => {
++				let event = serde_json::json!({"type": "error", "error": error});
++				Bytes::from(format!("event: error\ndata: {event}\n\n"))
++			},
++			_ => Bytes::from(format!("data: {}\n\n", serde_json::json!({"error": error}))),
++		}
 +	}
-+	let (name, event) = match format {
-+		crate::llm::InputFormat::Messages => (
-+			"event: error\n",
-+			serde_json::json!({"type": "error", "error": error}),
-+		),
-+		_ => ("", serde_json::json!({"error": error})),
-+	};
-+	Bytes::from(format!("{name}data: {event}\n\n"))
-+}
-+
-+// Keep the response envelope so a blocked Responses stream can end with a
-+// matching response.failed event without forwarding withheld output.
-+#[derive(Deserialize)]
-+struct ResponseMetadata {
-+	sequence_number: Option<u64>,
-+	response: Option<agent_llm::types::responses::Response>,
  }
  
  type EvalFuture =
-@@ -242,6 +286,9 @@ pin_project! {
- 		sse_decoder: SseDecoder<Bytes>,
+@@ -281,6 +348,7 @@ pin_project! {
+ 		sse_decoder: SseDecoder,
  		decode_buffer: bytes::BytesMut,
  		state: GuardedBodyState,
-+		format: crate::llm::InputFormat,
-+		sequence_number: u64,
-+		response: Option<agent_llm::types::responses::Response>,
++		stream: ClientStream,
  		// Owns the rate-limit logger; dropped only when this body is fully consumed,
  		// so telemetry is recorded at the correct time.
  		logger: Option<crate::llm::AmendOnDrop>,
-@@ -262,6 +309,7 @@ impl GuardedSseBody {
+@@ -301,6 +369,7 @@ impl GuardedSseBody {
  		evaluators: Vec<Box<dyn StreamingEvaluator>>,
  		buffer_limit: usize,
  		logger: Option<crate::llm::AmendOnDrop>,
-+		format: crate::llm::InputFormat,
++		format: InputFormat,
  	) -> agent_http::RawBody {
  		Self::with_threshold(
  			inner,
-@@ -269,6 +317,7 @@ impl GuardedSseBody {
+@@ -308,6 +377,7 @@ impl GuardedSseBody {
  			buffer_limit,
  			logger,
  			DEFAULT_EVAL_THRESHOLD,
@@ -708,180 +837,862 @@ index 8a4a827..12478f5 100644
  		)
  	}
  
-@@ -279,6 +328,7 @@ impl GuardedSseBody {
+@@ -318,6 +388,7 @@ impl GuardedSseBody {
  		buffer_limit: usize,
  		logger: Option<crate::llm::AmendOnDrop>,
  		eval_threshold: usize,
-+		format: crate::llm::InputFormat,
++		format: InputFormat,
  	) -> agent_http::RawBody {
  		agent_http::RawBody::new(Self {
  			inner,
-@@ -292,24 +342,50 @@ impl GuardedSseBody {
- 			sse_decoder: SseDecoder::with_max_size(buffer_limit),
+@@ -331,16 +402,16 @@ impl GuardedSseBody {
+ 			sse_decoder: SseDecoder::new(buffer_limit),
  			decode_buffer: bytes::BytesMut::new(),
  			state: GuardedBodyState::Buffering,
-+			format,
-+			sequence_number: 0,
-+			response: None,
++			stream: ClientStream {
++				format,
++				..Default::default()
++			},
  			logger,
  		})
  	}
  
--	/// Extract text delta from a parsed SSE frame if present.
--	fn extract_text_delta(frame: SseFrame<Bytes>) -> Option<String> {
-+	/// Inspect held frames before releasing content or synthesizing a rejection.
-+	fn inspect_frame(
-+		frame: SseFrame<Bytes>,
-+		format: crate::llm::InputFormat,
-+		sequence_number: &mut u64,
-+		response: &mut Option<agent_llm::types::responses::Response>,
-+	) -> Result<Option<String>, Bytes> {
- 		let SseFrame::Event(Event { data, .. }) = frame else {
+-	/// Extract text and reasoning deltas from an SSE event's data if present.
+-	fn extract_text_delta(data: Bytes) -> Option<ResponseDelta> {
+-		if data.as_ref() == b"[DONE]" {
 -			return None;
-+			return Ok(None);
- 		};
- 		if data.as_ref() == b"[DONE]" {
--			return None;
-+			return Ok(None);
- 		}
- 		if let Ok(v) = serde_json::from_slice::<serde_json::Value>(&data) {
-+			if format == crate::llm::InputFormat::Responses
-+				&& let Ok(metadata) = ResponseMetadata::deserialize(&v)
-+			{
-+				if let Some(number) = metadata.sequence_number {
-+					*sequence_number = number.saturating_add(1);
-+				}
-+				if response.is_none() {
-+					*response = metadata.response;
-+				}
-+			}
-+			if let Some(choices) = v.get("choices").and_then(serde_json::Value::as_array) {
-+				if choices
-+					.iter()
-+					.any(|choice| choice.get("index").and_then(serde_json::Value::as_u64) != Some(0))
-+				{
-+					return Err(Bytes::from_static(b"data: {\"error\":{\"type\":\"invalid_request_error\",\"code\":\"unsupported_value\",\"param\":\"n\",\"message\":\"Checked streaming requires one completion choice.\"}}\n\n"));
-+				}
-+			}
- 			// OpenAI responses: response.output_text.delta
- 			if v.get("type").and_then(|t| t.as_str()) == Some("response.output_text.delta")
- 				&& let Some(text) = v.get("delta").and_then(|s| s.as_str())
- 			{
--				return Some(text.to_string());
-+				return Ok(Some(text.to_string()));
- 			}
- 			// OpenAI completions: choices[0].delta.content
- 			if let Some(text) = v
-@@ -319,7 +395,15 @@ impl GuardedSseBody {
- 				.and_then(|d| d.get("content"))
- 				.and_then(|s| s.as_str())
- 			{
--				return Some(text.to_string());
-+				return Ok(Some(text.to_string()));
-+			}
-+			// Anthropic permits initial text in content_block_start.
-+			if v.get("type").and_then(|value| value.as_str()) == Some("content_block_start")
-+				&& let Some(block) = v.get("content_block")
-+				&& block.get("type").and_then(|value| value.as_str()) == Some("text")
-+				&& let Some(text) = block.get("text").and_then(|value| value.as_str())
-+			{
-+				return Ok(Some(text.to_string()));
- 			}
- 			// Anthropic messages: delta.text
- 			if let Some(text) = v
-@@ -327,7 +411,7 @@ impl GuardedSseBody {
- 				.and_then(|d| d.get("text"))
- 				.and_then(|s| s.as_str())
- 			{
--				return Some(text.to_string());
-+				return Ok(Some(text.to_string()));
- 			}
- 			// Native Gemini: candidates[].content.parts[].text. `candidateCount` is client
- 			// controlled, so reading only candidates[0] would let the client hide text from the
-@@ -337,7 +421,7 @@ impl GuardedSseBody {
- 			// a single candidate is still contiguous in the concatenation. Thought parts are
- 			// excluded, as they are on the non-streaming path (types::gemini::candidate_text).
- 			if let Some(candidates) = v.get("candidates").and_then(|c| c.as_array()) {
--				return Some(
-+				return Ok(Some(
- 					candidates
- 						.iter()
- 						.filter_map(|c| {
-@@ -349,10 +433,10 @@ impl GuardedSseBody {
- 						.filter(|p| p.get("thought").and_then(serde_json::Value::as_bool) != Some(true))
- 						.filter_map(|p| p.get("text").and_then(|t| t.as_str()))
- 						.collect(),
--				);
-+				));
- 			}
- 		}
--		None
-+		Ok(None)
- 	}
- }
- 
-@@ -387,7 +471,12 @@ impl http_body::Body for GuardedSseBody {
+-		}
+-		let v = serde_json::from_slice::<serde_json::Value>(&data).ok()?;
++	/// Extract text and reasoning deltas from an SSE event if present.
++	fn extract_text_delta(v: &serde_json::Value) -> Option<ResponseDelta> {
+ 		let str_at = |v: &serde_json::Value, key: &str| v.get(key)?.as_str().map(str::to_string);
+ 		let mut out = ResponseDelta::default();
+ 		// OpenAI Responses
+@@ -441,7 +512,7 @@ impl http_body::Body for GuardedSseBody {
  				GuardedBodyState::Blocked(body) => {
  					let body = std::mem::take(body);
  					*this.state = GuardedBodyState::Done;
 -					return Poll::Ready(Some(Ok(Frame::data(guardrail_blocked_sse_bytes(body)))));
-+					return Poll::Ready(Some(Ok(Frame::data(guardrail_blocked_sse_bytes(
-+						body,
-+						*this.format,
-+						*this.sequence_number,
-+						this.response.as_ref(),
-+					)))));
++					return Poll::Ready(Some(Ok(Frame::data(this.stream.blocked_sse_bytes(body)))));
  				},
  				// -----------------------------------------------------------------
  				// Done: stream exhausted.
-@@ -433,8 +522,19 @@ impl http_body::Body for GuardedSseBody {
- 							loop {
- 								match this.sse_decoder.decode(this.decode_buffer) {
- 									Ok(Some(sse_frame)) => {
--										if let Some(delta) = GuardedSseBody::extract_text_delta(sse_frame) {
--											this.pending_text.push_str(&delta);
-+										match GuardedSseBody::inspect_frame(
-+											sse_frame,
-+											*this.format,
-+											this.sequence_number,
-+											this.response,
-+										) {
-+											Ok(Some(delta)) => this.pending_text.push_str(&delta),
-+											Ok(None) => {},
-+											Err(error) => {
-+												this.held_frames.clear();
-+												*this.state = GuardedBodyState::Done;
-+												return Poll::Ready(Some(Ok(Frame::data(error))));
-+											},
- 										}
- 									},
- 									Ok(None) => break,
-@@ -474,10 +574,19 @@ impl http_body::Body for GuardedSseBody {
+@@ -489,7 +560,11 @@ impl http_body::Body for GuardedSseBody {
+ 								.decode(this.decode_buffer)
+ 								.expect("decoding SSE fails only at end of stream")
+ 							{
+-								take_text_delta(sse_frame, this.pending_text);
++								if let Err(error) = take_text_delta(sse_frame, this.stream, this.pending_text) {
++									this.held_frames.clear();
++									*this.state = GuardedBodyState::Done;
++									return Poll::Ready(Some(Ok(Frame::data(error))));
++								}
+ 							}
+ 
+ 							let over_limit = *this.held_bytes >= *this.buffer_limit;
+@@ -512,7 +587,13 @@ impl http_body::Body for GuardedSseBody {
  						Poll::Ready(None) => {
  							loop {
  								match this.sse_decoder.decode_eof(this.decode_buffer) {
--									Ok(Some(sse_frame)) => {
--										if let Some(delta) = GuardedSseBody::extract_text_delta(sse_frame) {
--											this.pending_text.push_str(&delta);
--										}
-+									Ok(Some(sse_frame)) => match GuardedSseBody::inspect_frame(
-+										sse_frame,
-+										*this.format,
-+										this.sequence_number,
-+										this.response,
-+									) {
-+										Ok(Some(delta)) => this.pending_text.push_str(&delta),
-+										Ok(None) => {},
-+										Err(error) => {
+-									Ok(Some(sse_frame)) => take_text_delta(sse_frame, this.pending_text),
++									Ok(Some(sse_frame)) => {
++										if let Err(error) = take_text_delta(sse_frame, this.stream, this.pending_text) {
 +											this.held_frames.clear();
 +											*this.state = GuardedBodyState::Done;
 +											return Poll::Ready(Some(Ok(Frame::data(error))));
-+										},
- 									},
++										}
++									},
  									Ok(None) => break,
  									Err(e) => {
+ 										warn!("SSE decode error at EOF in streaming guardrail body: {e}");
+@@ -541,10 +622,19 @@ impl http_body::Body for GuardedSseBody {
+ }
+ 
+ /// An oversized event isn't evaluated, but its bytes are still forwarded.
+-fn take_text_delta(frame: SseFrame, pending_text: &mut ResponseDelta) {
++fn take_text_delta(
++	frame: SseFrame,
++	stream: &mut ClientStream,
++	pending_text: &mut ResponseDelta,
++) -> Result<(), Bytes> {
+ 	match frame {
+ 		SseFrame::Event(data) => {
+-			if let Some(delta) = GuardedSseBody::extract_text_delta(data) {
++			// `[DONE]` and other non-JSON data carry no text.
++			let Ok(event) = serde_json::from_slice::<serde_json::Value>(&data) else {
++				return Ok(());
++			};
++			stream.observe(&event)?;
++			if let Some(delta) = GuardedSseBody::extract_text_delta(&event) {
+ 				pending_text.append(delta);
+ 			}
+ 		},
+@@ -552,6 +642,7 @@ fn take_text_delta(frame: SseFrame, pending_text: &mut ResponseDelta) {
+ 			warn!("SSE event over the buffer limit in streaming guardrail body; not evaluated")
+ 		},
+ 	}
++	Ok(())
+ }
+ 
+ #[cfg(test)]
+@@ -652,7 +743,13 @@ mod tests {
+ 		let done = sse_bytes("[DONE]");
+ 		let body = make_body(vec![chunk.clone(), done.clone()]);
+ 
+-		let guarded = GuardedSseBody::new(body, vec![Box::new(PassEvaluator)], 1024 * 1024, None);
++		let guarded = GuardedSseBody::new(
++			body,
++			vec![Box::new(PassEvaluator)],
++			1024 * 1024,
++			None,
++			InputFormat::Completions,
++		);
+ 
+ 		let bytes = guarded.collect().await.unwrap().to_bytes();
+ 		assert!(bytes.starts_with(&chunk));
+@@ -664,7 +761,13 @@ mod tests {
+ 		let done = sse_bytes("[DONE]");
+ 		let body = make_body(vec![chunk, done]);
+ 
+-		let guarded = GuardedSseBody::new(body, vec![Box::new(BlockEvaluator)], 1024 * 1024, None);
++		let guarded = GuardedSseBody::new(
++			body,
++			vec![Box::new(BlockEvaluator)],
++			1024 * 1024,
++			None,
++			InputFormat::Completions,
++		);
+ 
+ 		let bytes = guarded.collect().await.unwrap().to_bytes();
+ 		assert!(contains(&bytes, b"guardrail_blocked"));
+@@ -688,6 +791,7 @@ mod tests {
+ 			vec![Box::new(pattern_evaluator("SSN"))],
+ 			1024 * 1024,
+ 			None,
++			InputFormat::Completions,
+ 		);
+ 
+ 		let bytes = guarded.collect().await.unwrap().to_bytes();
+@@ -713,6 +817,7 @@ mod tests {
+ 			vec![Box::new(pattern_evaluator("SSN is"))],
+ 			1024 * 1024,
+ 			None,
++			InputFormat::Completions,
+ 		);
+ 
+ 		let bytes = guarded.collect().await.unwrap().to_bytes();
+@@ -739,6 +844,7 @@ mod tests {
+ 			vec![Box::new(pattern_evaluator("SSN is"))],
+ 			1024 * 1024,
+ 			None,
++			InputFormat::Completions,
+ 		);
+ 
+ 		let bytes = guarded.collect().await.unwrap().to_bytes();
+@@ -752,7 +858,13 @@ mod tests {
+ 		chunk.extend_from_slice(&delta_bytes("my SSN is 1"));
+ 		let body = make_body(vec![Bytes::from(chunk)]);
+ 
+-		let guarded = GuardedSseBody::new(body, vec![Box::new(pattern_evaluator("SSN is"))], 256, None);
++		let guarded = GuardedSseBody::new(
++			body,
++			vec![Box::new(pattern_evaluator("SSN is"))],
++			256,
++			None,
++			InputFormat::Completions,
++		);
+ 
+ 		let bytes = guarded.collect().await.unwrap().to_bytes();
+ 		assert!(contains(&bytes, b"guardrail_blocked"));
+@@ -778,6 +890,7 @@ mod tests {
+ 			vec![Box::new(pattern_evaluator("SSN"))],
+ 			1024 * 1024,
+ 			None,
++			InputFormat::Completions,
+ 		);
+ 
+ 		let bytes = guarded.collect().await.unwrap().to_bytes();
+@@ -799,6 +912,7 @@ mod tests {
+ 			vec![Box::new(pattern_evaluator("forbidden"))],
+ 			1024 * 1024,
+ 			None,
++			InputFormat::Completions,
+ 		);
+ 
+ 		let bytes = guarded.collect().await.unwrap().to_bytes();
+@@ -807,7 +921,7 @@ mod tests {
+ 	}
+ 
+ 	fn text_delta(chunk: serde_json::Value) -> Option<Vec<String>> {
+-		GuardedSseBody::extract_text_delta(Bytes::from(chunk.to_string()))
++		GuardedSseBody::extract_text_delta(&chunk)
+ 			.map(|mut delta| delta.take_windows(&mut ResponseDelta::default()))
+ 	}
+ 
+@@ -847,6 +961,7 @@ mod tests {
+ 			vec![Box::new(pattern_evaluator("forbidden"))],
+ 			1024 * 1024,
+ 			None,
++			InputFormat::Completions,
+ 		);
+ 
+ 		let bytes = guarded.collect().await.unwrap().to_bytes();
+@@ -861,7 +976,6 @@ mod tests {
+ 	#[case::completions_reasoning_content(serde_json::json!({"choices": [{"delta": {"reasoning_content": "forbidden", "content": null}}]}))]
+ 	#[case::completions_details(serde_json::json!({"choices": [{"delta": {"reasoning_details": [{"type": "reasoning.text", "text": "forbidden"}]}}]}))]
+ 	#[case::completions_summary(serde_json::json!({"choices": [{"delta": {"reasoning_details": [{"type": "reasoning.summary", "summary": "forbidden"}]}}]}))]
+-	#[case::second_choice(serde_json::json!({"choices": [{"delta": {"content": "fine"}}, {"delta": {"reasoning_content": "forbidden"}}]}))]
+ 	#[case::anthropic(serde_json::json!({"type": "content_block_delta", "delta": {"type": "thinking_delta", "thinking": "forbidden"}}))]
+ 	#[case::anthropic_start(serde_json::json!({"type": "content_block_start", "content_block": {"type": "thinking", "thinking": "forbidden", "signature": "opaque"}}))]
+ 	#[tokio::test]
+@@ -875,6 +989,7 @@ mod tests {
+ 			vec![Box::new(pattern_evaluator("forbidden"))],
+ 			1024 * 1024,
+ 			None,
++			InputFormat::Completions,
+ 		);
+ 		let bytes = guarded.collect().await.unwrap().to_bytes();
+ 		assert!(contains(&bytes, b"guardrail_blocked"));
+@@ -904,6 +1019,7 @@ mod tests {
+ 				1024 * 1024,
+ 				None,
+ 				threshold,
++				InputFormat::Completions,
+ 			);
+ 			let bytes = guarded.collect().await.unwrap().to_bytes();
+ 			assert!(contains(&bytes, b"guardrail_blocked"));
+@@ -918,6 +1034,7 @@ mod tests {
+ 			vec![Box::new(pattern_evaluator(r"credit\s*card"))],
+ 			1024 * 1024,
+ 			None,
++			InputFormat::Completions,
+ 		);
+ 		let bytes = guarded.collect().await.unwrap().to_bytes();
+ 		assert!(!contains(&bytes, b"guardrail_blocked"));
+@@ -942,6 +1059,7 @@ mod tests {
+ 			vec![Box::new(pattern_evaluator("forbidden"))],
+ 			1024 * 1024,
+ 			None,
++			InputFormat::Completions,
+ 		);
+ 		assert_eq!(
+ 			guarded.collect().await.unwrap().to_bytes().as_ref(),
+@@ -960,6 +1078,7 @@ mod tests {
+ 			vec![Box::new(pattern_evaluator("SSN"))],
+ 			1024 * 1024,
+ 			None,
++			InputFormat::Completions,
+ 		);
+ 
+ 		let bytes = guarded.collect().await.unwrap().to_bytes();
+@@ -979,6 +1098,7 @@ mod tests {
+ 			vec![Box::new(pattern_evaluator("credit card"))],
+ 			1024 * 1024,
+ 			None,
++			InputFormat::Completions,
+ 		);
+ 
+ 		let bytes = guarded.collect().await.unwrap().to_bytes();
+@@ -999,6 +1119,7 @@ mod tests {
+ 			1024 * 1024,
+ 			None,
+ 			4,
++			InputFormat::Completions,
+ 		);
+ 
+ 		let bytes = guarded.collect().await.unwrap().to_bytes();
+@@ -1020,6 +1141,7 @@ mod tests {
+ 			1024 * 1024,
+ 			None,
+ 			4,
++			InputFormat::Completions,
+ 		);
+ 
+ 		let bytes = guarded.collect().await.unwrap().to_bytes();
+@@ -1050,6 +1172,133 @@ mod tests {
+ 		);
+ 	}
+ 
++	struct RejectEvaluator;
++
++	impl StreamingEvaluator for RejectEvaluator {
++		fn evaluate<'a>(
++			&'a mut self,
++			window: &'a str,
++		) -> BoxFuture<'a, anyhow::Result<Option<StreamingGuardrailOutcome>>> {
++			Box::pin(async move {
++				if !window.contains("forbidden") {
++					return Ok(None);
++				}
++				let body = serde_json::json!({"error": {
++					"type": "invalid_request_error", "code": "content_policy_violation",
++					"message": "Assistant response blocked by policy", "param": null,
++					"guardrail": {
++						"phase": "response", "guard": "regex", "policyId": "p", "policyName": "",
++						"checkId": "c", "checkName": "C", "message": "", "scopes": ["conversation"],
++					},
++				}});
++				Ok(Some(StreamingGuardrailOutcome::Blocked(Bytes::from(
++					body.to_string(),
++				))))
++			})
++		}
++	}
++
++	/// Returns each SSE event as its optional name and JSON data.
++	async fn rejected_events(
++		format: InputFormat,
++		chunks: Vec<Bytes>,
++	) -> Vec<(Option<String>, serde_json::Value)> {
++		let guarded = GuardedSseBody::new(
++			make_body(chunks),
++			vec![Box::new(RejectEvaluator)],
++			1024 * 1024,
++			None,
++			format,
++		);
++		let bytes = guarded.collect().await.unwrap().to_bytes();
++		let text = String::from_utf8(bytes.to_vec()).unwrap();
++		assert!(!text.contains("forbidden"), "{text}");
++		text
++			.split_terminator("\n\n")
++			.map(|event| {
++				let mut name = None;
++				let mut data = serde_json::Value::Null;
++				for line in event.lines() {
++					if let Some(value) = line.strip_prefix("event: ") {
++						name = Some(value.to_string());
++					} else if let Some(value) = line.strip_prefix("data: ") {
++						data = serde_json::from_str(value).unwrap();
++					}
++				}
++				(name, data)
++			})
++			.collect()
++	}
++
++	#[tokio::test]
++	async fn completions_rejection_keeps_guardrail_error() {
++		let events = rejected_events(
++			InputFormat::Completions,
++			vec![delta_bytes("forbidden"), sse_bytes("[DONE]")],
++		)
++		.await;
++		assert_eq!(events.len(), 1);
++		let (name, data) = &events[0];
++		assert_eq!(*name, None);
++		assert_eq!(data["error"]["code"], "content_policy_violation");
++		assert_eq!(data["error"]["guardrail"]["checkId"], "c");
++	}
++
++	#[tokio::test]
++	async fn messages_rejection_is_an_error_event() {
++		let chunk = sse_bytes(r#"{"type":"content_block_delta","delta":{"text":"forbidden"}}"#);
++		let events = rejected_events(InputFormat::Messages, vec![chunk]).await;
++		assert_eq!(events.len(), 1);
++		let (name, data) = &events[0];
++		assert_eq!(name.as_deref(), Some("error"));
++		assert_eq!(data["type"], "error");
++		assert_eq!(data["error"]["code"], "content_policy_violation");
++	}
++
++	#[tokio::test]
++	async fn responses_rejection_continues_sequence_and_fails_response() {
++		let created = Bytes::from(
++			"event: response.created\ndata: {\"type\":\"response.created\",\"sequence_number\":0,\"response\":{\"id\":\"resp_1\",\"status\":\"in_progress\",\"output\":[],\"model\":\"m\"}}\n\n",
++		);
++		let delta = Bytes::from(
++			"event: response.output_text.delta\ndata: {\"type\":\"response.output_text.delta\",\"sequence_number\":4,\"delta\":\"forbidden\"}\n\n",
++		);
++		let events = rejected_events(InputFormat::Responses, vec![created, delta]).await;
++		assert_eq!(events.len(), 2);
++		let (name, error) = &events[0];
++		assert_eq!(name.as_deref(), Some("error"));
++		assert_eq!(error["type"], "error");
++		assert_eq!(error["code"], "content_policy_violation");
++		assert_eq!(error["sequence_number"], 5);
++		assert_eq!(error["guardrail"]["checkId"], "c");
++		let (name, failed) = &events[1];
++		assert_eq!(name.as_deref(), Some("response.failed"));
++		assert_eq!(failed["sequence_number"], 6);
++		assert_eq!(failed["response"]["id"], "resp_1");
++		assert_eq!(failed["response"]["status"], "failed");
++		assert_eq!(failed["response"]["output"], serde_json::json!([]));
++		assert_eq!(
++			failed["response"]["error"]["code"],
++			"content_policy_violation"
++		);
++	}
++
++	#[rstest::rstest]
++	#[case::second_index(r#"{"choices":[{"index":1,"delta":{"content":"zebra"}}]}"#)]
++	#[case::two_choices(r#"{"choices":[{"index":0,"delta":{"content":"zebra"}},{"index":1,"delta":{"content":"zebra"}}]}"#)]
++	#[tokio::test]
++	async fn multiple_choices_are_rejected_unforwarded(#[case] chunk: &str) {
++		let guarded = GuardedSseBody::new(
++			make_body(vec![delta_bytes("fine"), sse_bytes(chunk)]),
++			vec![Box::new(PassEvaluator)],
++			1024 * 1024,
++			None,
++			InputFormat::Completions,
++		);
++		let bytes = guarded.collect().await.unwrap().to_bytes();
++		assert_eq!(bytes.as_ref(), UNSUPPORTED_CHOICES);
++	}
++
+ 	#[tokio::test]
+ 	async fn evaluate_window_fail_open_passes_on_error() {
+ 		use crate::llm::policy::FailureMode;
+diff --git a/crates/agentgateway/src/llm/policy/tests.rs b/crates/agentgateway/src/llm/policy/tests.rs
+index 859befd2c..adc639c18 100644
+--- a/crates/agentgateway/src/llm/policy/tests.rs
++++ b/crates/agentgateway/src/llm/policy/tests.rs
+@@ -359,6 +359,7 @@ fn webhook_reject_records_guardrail_info() {
+ 			reason: Some("policy violation".to_string()),
+ 		}),
+ 		&[],
++		&RequestRejection::default(),
+ 		&mut req,
+ 	)
+ 	.unwrap();
+@@ -2696,7 +2697,7 @@ fn regex_evaluation_does_not_mutate_until_enforced() {
+ 	};
+ 
+ 	let rejection = RequestRejection::default();
+-	let result =
++	let (result, _) =
+ 		Policy::evaluate_regex_request(&mut req, &rules, &rejection, &default_content_scope());
+ 	assert!(matches!(&result, GuardrailOutcome::Masked(_)));
+ 	assert_eq!(serde_json::to_value(&req).unwrap(), before);
+@@ -4346,7 +4347,9 @@ mod webhook_mask {
+ 		for (index, text) in edits {
+ 			reply[*index].content = (*text).into();
+ 		}
+-		let mutation = Policy::webhook_mask_mutation(&sent, reply, req);
++		let mutation = Policy::webhook_mask_mutation(&sent, reply, req)
++			.unwrap()
++			.expect("mask can be patched in place");
+ 		let (_, rejection) =
+ 			Policy::apply_request_guard_outcome(GuardrailOutcome::Masked(mutation), req).unwrap();
+ 		assert!(rejection.is_none());
+@@ -4375,11 +4378,12 @@ mod webhook_mask {
+ 	}
+ 
+ 	/// Send `req` to a webhook that answers with `reply_messages`, and apply its verdict.
++	/// Returns the messages the webhook received.
+ 	async fn webhook_round_trip(
+ 		client: &crate::proxy::httpproxy::PolicyClient,
+ 		req: &mut dyn RequestType,
+ 		reply_messages: Value,
+-	) {
++	) -> anyhow::Result<Value> {
+ 		use wiremock::matchers::{method, path};
+ 		use wiremock::{Mock, MockServer, ResponseTemplate};
+ 
+@@ -4405,12 +4409,19 @@ mod webhook_mask {
+ 			failure_mode: FailureMode::FailClosed,
+ 			action: RejectAuditAction::Reject,
+ 		};
+-		let (outcome, _) =
+-			Policy::evaluate_webhook_request(req, &HeaderMap::new(), client, &webhook, None)
+-				.await
+-				.unwrap();
++		let (outcome, _) = Policy::evaluate_webhook_request(
++			req,
++			&HeaderMap::new(),
++			client,
++			&webhook,
++			&RequestRejection::default(),
++			None,
++		)
++		.await?;
+ 		let (_, rejection) = Policy::apply_request_guard_outcome(outcome, req).unwrap();
+ 		assert!(rejection.is_none());
++		let received = &server.received_requests().await.unwrap()[0];
++		Ok(serde_json::from_slice::<Value>(&received.body).unwrap()["body"]["messages"].clone())
+ 	}
+ 
+ 	//  OpenAI returns 400 if the mask strips tool_calls or tool_call_id
+@@ -4420,29 +4431,41 @@ mod webhook_mask {
+ 		let mut req: completions::Request = request(tool_history());
+ 		let baseline = req.to_value().unwrap();
+ 		let mut reply = serde_json::to_value(req.get_messages()).unwrap();
+-		reply[4]["content"] = json!("my ssn is <ssn>");
++		reply.as_array_mut().unwrap().remove(3);
++		reply[3]["content"] = json!("my ssn is <ssn>");
+ 
+-		webhook_round_trip(&client, &mut req, reply).await;
++		let received = webhook_round_trip(&client, &mut req, reply).await.unwrap();
+ 
++		assert!(
++			received
++				.as_array()
++				.unwrap()
++				.iter()
++				.all(|m| m["role"] != "tool"),
++			"tool results are outside the webhook scope: {received}"
++		);
+ 		assert_eq!(
+ 			req.to_value().unwrap(),
+ 			with(baseline, "/messages/4/content", json!("my ssn is <ssn>"))
+ 		);
+ 	}
+ 
+-	// a server dropping a message keeps today's rebuild
+ 	#[tokio::test]
+-	async fn dropped_message_rebuilds() {
++	async fn dropped_message_fails() {
+ 		let client = crate::test_helpers::policy_client();
+ 		let mut req: completions::Request = request(tool_history());
+-		let reply = json!([{"role": "user", "content": "hi"}]);
++		let baseline = req.to_value().unwrap();
++		let reply = json!([{"role": "system", "content": "be helpful"}]);
+ 
+-		webhook_round_trip(&client, &mut req, reply).await;
++		let err = webhook_round_trip(&client, &mut req, reply)
++			.await
++			.unwrap_err();
+ 
+-		assert_eq!(
+-			req.to_value().unwrap()["messages"],
+-			json!([{"role": "user", "content": "hi"}])
++		assert!(
++			err.to_string().contains("number of inspected messages"),
++			"{err}"
+ 		);
++		assert_eq!(req.to_value().unwrap(), baseline);
+ 	}
+ 
+ 	#[test]
+@@ -4618,17 +4641,27 @@ mod webhook_mask {
+ 
+ 	// the signed part isn't visited, so patching only the other part would forward the ssn
+ 	#[test]
+-	fn signed_text_is_not_forwarded() {
++	fn signed_text_is_rejected() {
+ 		let mut req: gemini::Request = request(json!({
+ 			"contents": [{"role": "model", "parts": [
+ 				{"text": "my ssn is 123", "thoughtSignature": "sig"},
+ 				{"text": "thanks"},
+ 			]}],
+ 		}));
+-		apply_mask(&mut req, &[(0, "my ssn is *** thanks")]);
+-		let body = req.to_value().unwrap().to_string();
+-		assert!(!body.contains("123"), "{body}");
+-		assert!(body.contains("my ssn is ***"), "{body}");
++		let sent = req.get_messages();
++		let mut masked = sent.clone();
++		masked[0].content = "my ssn is *** thanks".into();
++		let (outcome, _) = Policy::webhook_request_outcome(
++			RequestAction::Mask(webhook::MaskAction {
++				body: MaskActionBody::PromptMessages(webhook::PromptMessages { messages: masked }),
++				reason: None,
++			}),
++			&sent,
++			&RequestRejection::default(),
++			&mut req,
++		)
++		.unwrap();
++		assert!(matches!(outcome, GuardrailOutcome::Rejected(_)));
+ 	}
+ 
+ 	// a tool_use-only turn has no text to patch
+@@ -4640,9 +4673,8 @@ mod webhook_mask {
+ 		assert_eq!(req.to_value().unwrap(), body);
+ 	}
+ 
+-	// servers may drop, add or re-role messages in v1
+ 	#[test]
+-	fn other_shapes_rebuild() {
++	fn other_shapes_fail() {
+ 		let msg = |role: &str, content: &str| SimpleChatCompletionMessage {
+ 			role: role.into(),
+ 			content: content.into(),
+@@ -4656,8 +4688,280 @@ mod webhook_mask {
+ 			let mut req = TextRequest {
+ 				content: String::new(),
+ 			};
+-			let mutation = Policy::webhook_mask_mutation(&sent, reply.clone(), &mut req);
+-			assert!(matches!(mutation, RequestGuardMutation::Messages(m) if m == reply));
++			assert!(Policy::webhook_mask_mutation(&sent, reply, &mut req).is_err());
++		}
++	}
++}
++
++mod guardrail_context {
++	use serde_json::{Value, json};
++	use wiremock::matchers::method;
++	use wiremock::{Mock, MockServer, ResponseTemplate};
++
++	use super::*;
++	use crate::llm::InputFormat;
++	use crate::llm::types::completions;
++	use crate::types::agent::{SimpleBackendReference, SimpleBackendReferenceWithPolicies, Target};
++
++	fn structured_rejection(phase: &str, scopes: &[&str]) -> RequestRejection {
++		RequestRejection {
++			status: StatusCode::UNPROCESSABLE_ENTITY,
++			body: Bytes::from(
++				json!({"error": {
++					"type": "invalid_request_error",
++					"code": "content_policy_violation",
++					"message": "Blocked by policy named \"Corp\": No secrets",
++					"param": null,
++					"guardrail": {
++						"phase": phase, "guard": "regex", "policyId": "corp", "policyName": "Corp",
++						"checkId": "c1", "checkName": "Secrets", "message": "No secrets", "scopes": scopes,
++					},
++				}})
++				.to_string(),
++			),
++			headers: None,
+ 		}
+ 	}
++
++	fn secret_regex() -> RegexRules {
++		RegexRules {
++			action: Action::Reject,
++			rules: vec![RegexRule::Regex {
++				pattern: regex::Regex::new("SECRET").unwrap(),
++			}],
++		}
++	}
++
++	fn webhook(target: SimpleBackendReference, failure_mode: FailureMode) -> Webhook {
++		Webhook {
++			target: SimpleBackendReferenceWithPolicies {
++				target: Arc::new(target),
++				policies: vec![],
++			},
++			headers: Default::default(),
++			forward_header_matches: vec![],
++			failure_mode,
++			action: RejectAuditAction::Reject,
++		}
++	}
++
++	async fn webhook_replying(status: u16, reply: Value) -> (MockServer, Webhook) {
++		let server = MockServer::start().await;
++		Mock::given(method("POST"))
++			.respond_with(ResponseTemplate::new(status).set_body_json(reply))
++			.mount(&server)
++			.await;
++		let target = SimpleBackendReference::InlineBackend(Target::Address(*server.address()));
++		(server, webhook(target, FailureMode::FailClosed))
++	}
++
++	fn input_guard(kind: RequestGuardKind) -> RequestGuard {
++		RequestGuard {
++			rejection: structured_rejection("request", &["instructions", "conversation"]),
++			scope: vec![ContentScope::SystemPrompt, ContentScope::Messages],
++			kind,
++		}
++	}
++
++	fn chat(system: &str, user: &str) -> completions::Request {
++		serde_json::from_value(json!({"model": "m", "messages": [
++			{"role": "system", "content": system},
++			{"role": "user", "content": user},
++		]}))
++		.unwrap()
++	}
++
++	async fn apply(guard: &RequestGuard, log: &GuardrailLog) -> (GuardrailAction, Option<Response>) {
++		let mut req = chat("the SECRET plan", "hi");
++		let client = crate::test_helpers::policy_client();
++		Policy::apply_single_request_guard(
++			guard,
++			&mut req,
++			&HeaderMap::new(),
++			&client,
++			None,
++			None,
++			Some(log),
++		)
++		.await
++		.unwrap()
++	}
++
++	async fn body_json(response: Response) -> Value {
++		let body = response.into_body().collect().await.unwrap().to_bytes();
++		serde_json::from_slice(&body).unwrap()
++	}
++
++	#[tokio::test]
++	async fn rejection_names_matched_scope_and_policy() {
++		let guard = input_guard(RequestGuardKind::Regex(secret_regex()));
++		let log = GuardrailLog::default();
++		let (action, rejection) = apply(&guard, &log).await;
++		assert_eq!(action, GuardrailAction::Reject);
++		let rejection = render_guardrail_response(rejection.unwrap(), InputFormat::Completions);
++		assert_eq!(rejection.status(), StatusCode::UNPROCESSABLE_ENTITY);
++		assert_eq!(
++			rejection.headers()["x-agentgateway-guardrail-error"],
++			"true"
++		);
++		let body = body_json(rejection).await;
++		assert_eq!(
++			body["error"]["message"],
++			"System instructions blocked by policy named \"Corp\": No secrets"
++		);
++		assert_eq!(body["error"]["guardrail"]["matchedScope"], "instructions");
++		assert_eq!(body["error"]["guardrail"]["reason"], "policy_violation");
++
++		let entry = &log.take().unwrap()[0];
++		let context = entry.detail.context.as_ref().unwrap();
++		assert_eq!(context.check_id, "c1");
++		assert_eq!(context.matched_scope.as_deref(), Some("instructions"));
++		assert!(entry.detail.error.is_none());
++	}
++
++	#[tokio::test]
++	async fn allow_is_not_logged() {
++		let guard = input_guard(RequestGuardKind::Regex(RegexRules {
++			rules: vec![RegexRule::Regex {
++				pattern: regex::Regex::new("NOTHING").unwrap(),
++			}],
++			..secret_regex()
++		}));
++		let log = GuardrailLog::default();
++		let (action, rejection) = apply(&guard, &log).await;
++		assert_eq!(action, GuardrailAction::Allow);
++		assert!(rejection.is_none());
++		assert!(log.take().unwrap_or_default().is_empty());
++	}
++
++	#[tokio::test]
++	async fn response_rejection_names_assistant_response() {
++		let guard = ResponseGuard {
++			rejection: structured_rejection("response", &["conversation"]),
++			scope: default_response_scope(),
++			kind: ResponseGuardKind::Regex(secret_regex()),
++		};
++		let mut resp = TextResponse {
++			content: "the SECRET plan".to_string(),
++		};
++		let client = crate::test_helpers::policy_client();
++		let (_, rejection) = Policy::apply_single_response_guard(
++			&guard,
++			&mut resp,
++			&HeaderMap::new(),
++			&client,
++			None,
++			None,
++			false,
++		)
++		.await
++		.unwrap();
++		let body = body_json(rejection.unwrap()).await;
++		assert_eq!(
++			body["error"]["message"],
++			"Assistant response blocked by policy named \"Corp\": No secrets"
++		);
++		assert_eq!(body["error"]["guardrail"]["matchedScope"], "conversation");
++	}
++
++	#[tokio::test]
++	async fn messages_rejection_uses_error_event_envelope() {
++		let rejection = structured_rejection("request", &["conversation"]);
++		let mut response = Some(rejection.as_response());
++		rejection.describe_outcome(GuardrailAction::Reject, &mut response, &mut None, None);
++		let body = body_json(render_guardrail_response(
++			response.unwrap(),
++			InputFormat::Messages,
++		))
++		.await;
++		assert_eq!(body["type"], "error");
++		assert_eq!(body["error"]["code"], "content_policy_violation");
++		assert_eq!(
++			body["error"]["message"],
++			"Chat messages blocked by policy named \"Corp\": No secrets"
++		);
++	}
++
++	#[test]
++	fn unstructured_rejection_is_not_marked() {
++		let rendered = render_guardrail_response(
++			RequestRejection::default().as_response(),
++			InputFormat::Messages,
++		);
++		assert!(
++			!rendered
++				.headers()
++				.contains_key("x-agentgateway-guardrail-error")
++		);
++	}
++
++	#[tokio::test]
++	async fn checker_failure_is_unavailable_with_private_diagnostics() {
++		let guard = input_guard(RequestGuardKind::Webhook(webhook(
++			SimpleBackendReference::Invalid,
++			FailureMode::FailClosed,
++		)));
++		let log = GuardrailLog::default();
++		let (action, rejection) = apply(&guard, &log).await;
++		assert_eq!(action, GuardrailAction::Reject);
++		let rejection = rejection.unwrap();
++		assert_eq!(rejection.status(), StatusCode::SERVICE_UNAVAILABLE);
++		let body = body_json(rejection).await;
++		assert_eq!(body["error"]["code"], "guardrail_unavailable");
++		assert_eq!(body["error"]["type"], "api_error");
++		assert_eq!(
++			body["error"]["message"],
++			"Guardrail checker Secrets is unavailable"
++		);
++		assert_eq!(body["error"]["guardrail"]["reason"], "checker_error");
++
++		let entry = &log.take().unwrap()[0];
++		let error = entry.detail.error.as_deref().unwrap();
++		assert!(!body.to_string().contains(error), "{body}");
++	}
++
++	#[tokio::test]
++	async fn fail_open_records_checker_error() {
++		let guard = input_guard(RequestGuardKind::Webhook(webhook(
++			SimpleBackendReference::Invalid,
++			FailureMode::FailOpen,
++		)));
++		let log = GuardrailLog::default();
++		let (action, rejection) = apply(&guard, &log).await;
++		assert_eq!(action, GuardrailAction::FailOpen);
++		assert!(rejection.is_none());
++		let entry = &log.take().unwrap()[0];
++		assert!(entry.detail.error.is_some());
++		let context = entry.detail.context.as_ref().unwrap();
++		assert_eq!(context.reason.as_deref(), Some("checker_error"));
++	}
++
++	#[tokio::test]
++	async fn webhook_rejection_keeps_vendor_details_private() {
++		let (_server, webhook) = webhook_replying(
++			200,
++			json!({"action": {"body": "vendor internals", "status_code": 403, "reason": "pii found"}}),
++		)
++		.await;
++		let log = GuardrailLog::default();
++		let (_, rejection) = apply(&input_guard(RequestGuardKind::Webhook(webhook)), &log).await;
++		let rejection = rejection.unwrap();
++		assert_eq!(rejection.status(), StatusCode::UNPROCESSABLE_ENTITY);
++		let body = body_json(rejection).await;
++		assert!(!body.to_string().contains("vendor internals"), "{body}");
++		assert!(!body.to_string().contains("pii found"), "{body}");
++		let entry = &log.take().unwrap()[0];
++		assert_eq!(entry.detail.action_reason.as_deref(), Some("pii found"));
++	}
++
++	#[tokio::test]
++	async fn webhook_http_error_with_pass_body_fails() {
++		let (_server, webhook) = webhook_replying(500, json!({"action": {"reason": "ok"}})).await;
++		let log = GuardrailLog::default();
++		let (_, rejection) = apply(&input_guard(RequestGuardKind::Webhook(webhook)), &log).await;
++		assert_eq!(rejection.unwrap().status(), StatusCode::SERVICE_UNAVAILABLE);
++		let entry = &log.take().unwrap()[0];
++		let error = entry.detail.error.as_deref().unwrap();
++		assert!(error.contains("HTTP 500"), "{error}");
++	}
+ }
 diff --git a/crates/agentgateway/src/llm/policy/webhook.rs b/crates/agentgateway/src/llm/policy/webhook.rs
-index fc32ee5..1bbf0b0 100644
+index 30c24ff3d..26aef0739 100644
 --- a/crates/agentgateway/src/llm/policy/webhook.rs
 +++ b/crates/agentgateway/src/llm/policy/webhook.rs
 @@ -1,7 +1,8 @@
@@ -907,7 +1718,7 @@ index fc32ee5..1bbf0b0 100644
  }
  
  pub(super) async fn send_response(
-@@ -285,9 +286,26 @@ pub(super) async fn send_response(
+@@ -283,9 +284,26 @@ pub(super) async fn send_response(
  			&webhook.target.target,
  			webhook.target.policies.as_slice(),
  		)
@@ -937,162 +1748,53 @@ index fc32ee5..1bbf0b0 100644
  }
  
  #[cfg(test)]
-diff --git a/crates/llm/src/types/completions.rs b/crates/llm/src/types/completions.rs
-index 4ec471c..5cfecf6 100644
---- a/crates/llm/src/types/completions.rs
-+++ b/crates/llm/src/types/completions.rs
-@@ -494,7 +494,27 @@ impl super::RequestType for Request {
- 	}
+diff --git a/crates/agentgateway/src/llm/tests.rs b/crates/agentgateway/src/llm/tests.rs
+index 76bc8faa4..8838b56ee 100644
+--- a/crates/agentgateway/src/llm/tests.rs
++++ b/crates/agentgateway/src/llm/tests.rs
+@@ -2588,6 +2588,45 @@ async fn process_response_routes_streaming_error_to_buffered_path() {
+ 	);
+ }
  
- 	fn set_messages(&mut self, messages: Vec<SimpleChatCompletionMessage>) {
--		self.messages = messages.into_iter().map(convert_message).collect();
-+		let originals = self.get_messages();
-+		for (message, (original, replacement)) in self
-+			.messages
-+			.iter_mut()
-+			.zip(originals.into_iter().zip(messages))
-+		{
-+			if original.content == replacement.content {
-+				continue;
-+			}
-+			match &mut message.content {
-+				Some(Content::Array(parts)) => {
-+					let mut replacement = Some(replacement.content.to_string());
-+					for part in parts {
-+						if let Some(text) = &mut part.text {
-+							*text = replacement.take().unwrap_or_default();
-+						}
-+					}
-+				},
-+				_ => message.content = Some(Content::Text(replacement.content.to_string())),
-+			}
-+		}
- 	}
- 
- 	fn visit_text_mut(&mut self, f: &mut dyn FnMut(ContentScope, &mut String)) {
-diff --git a/crates/llm/src/types/messages.rs b/crates/llm/src/types/messages.rs
-index 5fda00b..43a5b86 100644
---- a/crates/llm/src/types/messages.rs
-+++ b/crates/llm/src/types/messages.rs
-@@ -303,25 +303,47 @@ impl RequestType for Request {
- 	}
- 
- 	fn set_messages(&mut self, messages: Vec<SimpleChatCompletionMessage>) {
--		let (system_prompts, message_prompts): (Vec<_>, Vec<_>) = messages
--			.into_iter()
--			.partition(|m| m.role.as_str() == "system");
--
--		self.system = if system_prompts.is_empty() {
--			None
--		} else {
--			Some(TextBlock::Array(
--				system_prompts
--					.into_iter()
--					.map(|p| TextPart::Text {
--						r#type: "text".to_string(),
--						text: p.content.to_string(),
--						rest: Default::default(),
--					})
--					.collect(),
--			))
--		};
--		self.messages = message_prompts.into_iter().map(Into::into).collect();
-+		let originals = self.get_messages();
-+		let mut messages = originals.into_iter().zip(messages);
-+		if self.system.is_some()
-+			&& messages
-+				.clone()
-+				.next()
-+				.is_some_and(|(message, _)| message.role == "system")
-+		{
-+			if let Some((original, message)) = messages.next()
-+				&& original.content != message.content
-+			{
-+				let mut replacement = Some(message.content.to_string());
-+				match &mut self.system {
-+					Some(TextBlock::Text(text)) => *text = replacement.take().unwrap_or_default(),
-+					Some(TextBlock::Array(parts)) => {
-+						for part in parts {
-+							if let Some(text) = part.text_mut() {
-+								*text = replacement.take().unwrap_or_default();
-+							}
-+						}
-+					},
-+					None => {},
-+				}
-+			}
-+		}
-+		for (message, (original, replacement)) in self.messages.iter_mut().zip(messages) {
-+			if original.content == replacement.content {
-+				continue;
-+			}
-+			match &mut message.content {
-+				Some(ContentBlock::Array(parts)) => {
-+					let mut replacement = Some(replacement.content.to_string());
-+					for part in parts {
-+						if let Some(text) = part.text_mut() {
-+							*text = replacement.take().unwrap_or_default();
-+						}
-+					}
-+				},
-+				_ => message.content = Some(ContentBlock::Text(replacement.content.to_string())),
-+			}
-+		}
- 	}
- 
- 	fn visit_text_mut(&mut self, f: &mut dyn FnMut(ContentScope, &mut String)) {
-diff --git a/crates/llm/src/types/responses.rs b/crates/llm/src/types/responses.rs
-index 4c14126..a6b267b 100644
---- a/crates/llm/src/types/responses.rs
-+++ b/crates/llm/src/types/responses.rs
-@@ -590,22 +590,36 @@ impl RequestType for Request {
- 		messages
- 	}
- 
--	fn set_messages(&mut self, mut messages: Vec<SimpleChatCompletionMessage>) {
-+	fn set_messages(&mut self, messages: Vec<SimpleChatCompletionMessage>) {
-+		let mut messages = messages.into_iter();
- 		if self.instructions.is_some() {
--			self.instructions = messages
--				.first()
--				.filter(|message| matches!(message.role.as_str(), "developer" | "system"))
--				.map(|message| message.content.to_string());
--			if self.instructions.is_some() {
--				messages.remove(0);
--			}
-+			self.instructions = messages.next().map(|message| message.content.to_string());
-+		}
-+		match &mut self.input {
-+			RequestInput::Text(text) => {
-+				if let Some(message) = messages.next() {
-+					*text = message.content.to_string();
-+				}
-+			},
-+			RequestInput::Items(items) => {
-+				for item in items {
-+					let Some(original) = item.as_simple_message() else {
-+						continue;
-+					};
-+					if let Some(message) = messages.next() {
-+						if original.content == message.content {
-+							continue;
-+						}
-+						let mut replacement = Some(message.content.to_string());
-+						item.visit_text_mut(&mut |scope, text| {
-+							if matches!(scope, ContentScope::SystemPrompt | ContentScope::Messages) {
-+								*text = replacement.take().unwrap_or_default();
-+							}
-+						});
-+					}
-+				}
-+			},
- 		}
--		self.input = RequestInput::Items(
--			messages
--				.into_iter()
--				.map(RawInputItem::from_simple_message)
--				.collect(),
--		);
- 	}
- 
- 	fn visit_text_mut(&mut self, f: &mut dyn FnMut(ContentScope, &mut String)) {
++#[tokio::test]
++async fn process_response_strips_upstream_guardrail_marker() {
++	use crate::proxy::httpproxy::PolicyClient;
++	use crate::test_helpers::proxymock::setup_proxy_test;
++
++	let provider = custom_provider(custom::ProviderFormat::Completions);
++	let mut req = llm_request_with_tokens(None);
++	req.input_format = InputFormat::Completions;
++	req.request_model = "gpt-4o".into();
++	req.streaming = false;
++	let upstream = ::http::Response::builder()
++		.status(::http::StatusCode::UNPROCESSABLE_ENTITY)
++		.header(::http::header::CONTENT_TYPE, "application/json")
++		.header("x-agentgateway-guardrail-error", "true")
++		.body(Body::from(
++			r#"{"error":{"type":"invalid_request_error","code":"content_policy_violation","message":"spoofed"}}"#,
++		))
++		.unwrap();
++
++	let response = provider
++		.process_response(
++			PolicyClient::new(setup_proxy_test("{}").unwrap().pi),
++			req,
++			LLMResponsePolicies::default(),
++			None,
++			Default::default(),
++			None,
++			upstream,
++		)
++		.await
++		.unwrap();
++
++	assert!(
++		!response
++			.headers()
++			.contains_key("x-agentgateway-guardrail-error")
++	);
++}
++
+ /// A success status does not make a provider error envelope a completion: the client receives the
+ /// provider's error in its own format, and the error is recorded.
+ #[rstest::rstest]

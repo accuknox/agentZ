@@ -596,7 +596,12 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 	}
 
 	mcpRequest := r.URL.Path == "/api/mcp"
-	operation := inference.Operation(strings.TrimPrefix(r.URL.Path, "/api/inference/v1"))
+	suffix := strings.TrimPrefix(r.URL.Path, "/api/inference/v1")
+	endpoint, addressed := inference.ParseModelPath(suffix)
+	if !addressed {
+		endpoint.Operation = inference.Operation(suffix)
+	}
+	operation := endpoint.Operation
 	countTokens := operation == inference.AnthropicTokenCount
 	messages := operation == inference.Messages || countTokens
 	resourcePath, requiredScope := "/api/inference/v1", "inference:use"
@@ -874,7 +879,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			s.delegationError(w, r, http.StatusBadRequest, "invalid_request_error", "Open Realtime with a WebSocket upgrade and no body.")
 			return
 		}
-		input, err := inference.ValidateDelegated(operation, r.URL.Query(), r.Header.Get("Content-Type"), body)
+		input, err := inference.ValidateDelegated(endpoint, r.URL.Query(), r.Header.Get("Content-Type"), body)
 		if err != nil {
 			s.delegationError(w, r, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return
@@ -945,10 +950,17 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			)
 			return
 		}
-		path = fmt.Sprintf("/delegations/%s/models/%d%s", claims.GrantID, index, strings.TrimPrefix(r.URL.Path, resourcePath))
+		if addressed {
+			suffix = endpoint.Path(provider)
+		}
+		path = fmt.Sprintf("/delegations/%s/models/%d%s", claims.GrantID, index, suffix)
 		if operation == inference.Realtime {
 			query = url.Values{"model": {input.Model}}.Encode()
 			transport = s.delegationUpgrades
+		}
+		// Gemini streams SSE only when asked; otherwise it streams a JSON array.
+		if operation == inference.StreamGenerateContent && r.URL.Query().Get("alt") == "sse" {
+			query = "alt=sse"
 		}
 	}
 	if mcpRequest {
@@ -1370,7 +1382,9 @@ func (s *Service) delegationCORS(next http.Handler) http.Handler {
 				methods = []string{http.MethodGet}
 			default:
 				operation := inference.Operation(strings.TrimPrefix(r.URL.Path, "/api/inference/v1"))
-				if slices.Contains(inference.DelegatedOperations, operation) {
+				if _, addressed := inference.ParseModelPath(string(operation)); addressed {
+					methods = []string{http.MethodPost}
+				} else if slices.Contains(inference.DelegatedOperations, operation) {
 					methods = []string{operation.Method()}
 				}
 			}

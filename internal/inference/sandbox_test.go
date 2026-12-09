@@ -134,6 +134,18 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 		{name: "other form model", path: "/images/edits", body: form, requestModel: "other"},
 		{name: "JSON model on a form operation", path: "/images/variations", body: `{"model":"model"}`, requestModel: "model", allowed: true},
 		{name: "request model outside form operations", path: "/chat/completions", body: `{}`, requestModel: "model"},
+		{name: "form model outside form operations", path: "/images/generations", body: form, requestModel: "model"},
+		{name: "form model with another JSON model", path: "/audio/translations", body: `{"model":"other"}`, requestModel: "model"},
+		{name: "Gemini path model", path: "/v1beta/models/model:streamGenerateContent?alt=sse", body: `{"contents":[]}`, requestModel: "model", allowed: true},
+		{name: "other Gemini path model", path: "/v1beta/models/other:generateContent", body: `{"contents":[]}`, requestModel: "other"},
+		{name: "Vertex path model", path: "/projects/p/locations/l/publishers/anthropic/models/model:rawPredict", body: `{"messages":[]}`, requestModel: "model", allowed: true},
+		{name: "Bedrock path model", path: "/model/model/converse-stream", body: `{"messages":[]}`, requestModel: "model", allowed: true},
+		{name: "allowed body model on another path model", path: "/model/other/invoke", body: `{"model":"model"}`, requestModel: "other"},
+		{name: "path model with another body model", path: "/model/model/converse", body: `{"model":"other"}`, requestModel: "model"},
+		{name: "path model with an allowed body model", path: "/projects/p/locations/l/publishers/mistralai/models/model:rawPredict", body: `{"model":"model"}`, requestModel: "model", allowed: true},
+		{name: "unread path model", path: "/v1beta/models/model:countTokens", body: `{"contents":[]}`},
+		{name: "path model outside native operations", path: "/models/model/chat/completions", body: `{}`, requestModel: "model"},
+		{name: "path model cannot select a Realtime model", path: "/realtime?model=other", requestModel: "model"},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -157,7 +169,7 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 	}
 
 	// Admission checks every form that the allowlist reads a model from.
-	forms := `["/audio/transcriptions", "/audio/translations", "/images/edits", "/images/variations"].exists(form, request.path.endsWith(form))`
+	forms := `["/audio/transcriptions", "/audio/translations", "/images/edits", "/images/variations"].exists(operation, request.path.endsWith(operation))`
 	conditional := traffic.ExtAuth.Conditional
 	if len(conditional) != 2 || string(conditional[0].Condition) != forms || conditional[1].Condition != "" {
 		t.Fatalf("admission conditions = %v", conditional)

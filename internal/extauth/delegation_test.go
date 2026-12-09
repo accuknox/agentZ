@@ -413,9 +413,18 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 	anthropic := provider.DeepCopy()
 	anthropic.Name = "anthropic"
 	anthropic.Spec.Kind = agentzv1alpha1.InferenceProviderKindAnthropic
+	gemini := provider.DeepCopy()
+	gemini.Name = "gemini"
+	gemini.Spec.Kind = agentzv1alpha1.InferenceProviderKindGemini
+	vertex := provider.DeepCopy()
+	vertex.Name = "vertex"
+	vertex.Spec.Kind = agentzv1alpha1.InferenceProviderKindVertexAI
+	bedrock := provider.DeepCopy()
+	bedrock.Name = "bedrock"
+	bedrock.Spec.Kind = agentzv1alpha1.InferenceProviderKindBedrock
 	service := &Service{
 		namespace: "owner",
-		kube:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider, anthropic).Build(),
+		kube:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider, anthropic, gemini, vertex, bedrock).Build(),
 	}
 	// Bodies starting with the boundary are sent as multipart forms.
 	form := func(field string, values ...string) string {
@@ -467,6 +476,19 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 		{"POST", "/v1/audio/transcriptions", form("model", "model", "other"), body, "", ""},
 		{"POST", "/v1/audio/transcriptions", strings.TrimSuffix(form("model", "model"), "--b--\r\n"), body, "", ""},
 		{"POST", "/v1/images/generations", form("model", "model"), body, "", ""},
+		{"POST", "/v1/models/model:streamGenerateContent", `{"contents":[{"parts":[{"text":"hi"}]}]}`, "", "gemini", ""},
+		{"POST", "/v1/models/mo%64el:countTokens", `{"contents":[]}`, "", "gemini", ""},
+		{"POST", "/v1/projects/p/locations/l/publishers/anthropic/models/model:rawPredict", `{"messages":[]}`, "", "vertex", ""},
+		{"POST", "/model/model/converse-stream", `{"messages":[]}`, "", "bedrock", ""},
+		{"POST", "/v1/models/other:generateContent", `{"contents":[]}`, body, "gemini", ""},
+		{"POST", "/model/other/invoke", `{"messages":[]}`, body, "bedrock", ""},
+		{"POST", "/v1/models/model:generateContent", `{"cachedContent":"cachedContents/private"}`, body, "gemini", ""},
+		{"POST", "/model/model/converse", `{"messages":[{"content":[{"image":{"source":{"s3Location":{}}}}]}]}`, body, "bedrock", ""},
+		{"POST", "/model/model/converse", `{"messages":[]}`, endpoint, "gemini", ""},
+		{"POST", "/v1/models/model:generateContent", `{"contents":[]}`, endpoint, "", ""},
+		{"POST", "/v1/models/:generateContent", `{"contents":[]}`, endpoint, "gemini", ""},
+		{"POST", "/v1/models/model:embedContent", `{"contents":[]}`, endpoint, "gemini", ""},
+		{"GET", "/model/model/converse", `{"messages":[]}`, endpoint, "bedrock", ""},
 	}
 	for _, test := range cases {
 		t.Run(test.provider+" "+test.method+" "+test.path, func(t *testing.T) {

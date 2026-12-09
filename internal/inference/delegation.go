@@ -87,9 +87,11 @@ type inferenceFile struct {
 	FileID string `json:"file_id"`
 }
 
-// ValidateDelegated validates a delegated request for its operation. Only
-// Realtime reads its model from the query; it has no body.
-func ValidateDelegated(operation Operation, query url.Values, contentType string, body []byte) (*DelegatedRequest, error) {
+// ValidateDelegated validates a delegated request for the operation of its
+// path. Native paths carry their model, and Realtime reads it from the query;
+// it has no body.
+func ValidateDelegated(path ModelPath, query url.Values, contentType string, body []byte) (*DelegatedRequest, error) {
+	operation := path.Operation
 	switch operation {
 	case Realtime:
 		models := query["model"]
@@ -121,6 +123,29 @@ func ValidateDelegated(operation Operation, query url.Values, contentType string
 			return nil, errors.New("stored provider files are unavailable; provide inline content or a URL")
 		}
 		return &DelegatedRequest{Model: input.Model, Stream: input.Stream, operation: operation}, nil
+	case GenerateContent, StreamGenerateContent, GeminiCountTokens, RawPredict, StreamRawPredict,
+		BedrockInvoke, BedrockInvokeStream, BedrockConverse, BedrockConverseStream:
+		if err := validateNativeFields(body); err != nil {
+			return nil, err
+		}
+		input := DelegatedRequest{Model: path.Model, operation: operation}
+		if operation != GenerateContent && operation != StreamGenerateContent {
+			return &input, nil
+		}
+		var generation struct {
+			Tools []map[string]json.RawMessage `json:"tools"`
+		}
+		if err := json.Unmarshal(body, &generation); err != nil {
+			return nil, errors.New("provide a valid JSON request")
+		}
+		for _, tool := range generation.Tools {
+			for name := range tool {
+				if name != "functionDeclarations" && name != "function_declarations" {
+					return nil, errors.New("use client-side function tools; provider hosted tools are unavailable")
+				}
+			}
+		}
+		return &input, nil
 	default:
 		return nil, fmt.Errorf("%s is not delegated", operation)
 	}
@@ -175,6 +200,58 @@ func FormModel(contentType string, body []byte) (string, error) {
 		return "", invalid
 	}
 	return models[0], nil
+}
+
+// nativeStoredFields reference the owner's cached content, uploaded files or
+// buckets in native Gemini, Vertex and Bedrock bodies, which agentgateway
+// forwards with unknown fields. Google accepts both JSON spellings.
+var nativeStoredFields = []string{"cachedContent", "cached_content", "fileData", "file_data", "s3Location"}
+
+// validateNativeFields walks a native body once: one JSON object with no
+// duplicate fields, so AgentZ and the provider read the same request, and no
+// stored provider resources at any depth.
+func validateNativeFields(body []byte) error {
+	invalid := errors.New("provide a valid JSON request with no duplicate fields")
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return invalid
+	}
+	// The keys of each open object; arrays are nil.
+	open := []map[string]bool{{}}
+	key := true
+	for len(open) > 0 {
+		token, err := decoder.Token()
+		if err != nil {
+			return invalid
+		}
+		switch token {
+		case json.Delim('{'):
+			open, key = append(open, map[string]bool{}), true
+			continue
+		case json.Delim('['):
+			open, key = append(open, nil), false
+			continue
+		case json.Delim('}'), json.Delim(']'):
+			open = open[:len(open)-1]
+		default:
+			if name, ok := token.(string); ok && key {
+				keys := open[len(open)-1]
+				if keys[name] {
+					return invalid
+				}
+				if slices.Contains(nativeStoredFields, name) {
+					return errors.New("stored provider files are unavailable; provide inline content")
+				}
+				keys[name], key = true, false
+				continue
+			}
+		}
+		key = len(open) > 0 && open[len(open)-1] != nil
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return invalid
+	}
+	return nil
 }
 
 // forwardedRequest holds what AgentZ enforces on a body agentgateway forwards

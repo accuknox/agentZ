@@ -1,8 +1,10 @@
 package inference
 
 import (
+	"cmp"
 	"net/http"
 	"slices"
+	"strings"
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 
@@ -31,6 +33,16 @@ const (
 	AudioTranscriptions Operation = "/audio/transcriptions"
 	AudioTranslations   Operation = "/audio/translations"
 	AudioSpeech         Operation = "/audio/speech"
+
+	GenerateContent       Operation = ":generateContent"
+	StreamGenerateContent Operation = ":streamGenerateContent"
+	GeminiCountTokens     Operation = ":countTokens"
+	RawPredict            Operation = ":rawPredict"
+	StreamRawPredict      Operation = ":streamRawPredict"
+	BedrockInvoke         Operation = "/invoke"
+	BedrockInvokeStream   Operation = "/invoke-with-response-stream"
+	BedrockConverse       Operation = "/converse"
+	BedrockConverseStream Operation = "/converse-stream"
 )
 
 // routes is how agentgateway parses each operation behind a provider or Pool
@@ -54,10 +66,20 @@ var routes = map[Operation]agentgatewayv1alpha1.RouteType{
 	AudioTranscriptions: agentgatewayv1alpha1.RouteTypeDetect,
 	AudioTranslations:   agentgatewayv1alpha1.RouteTypeDetect,
 	AudioSpeech:         agentgatewayv1alpha1.RouteTypeDetect,
+
+	GenerateContent:       agentgatewayv1alpha1.RouteTypeGenerateContent,
+	StreamGenerateContent: agentgatewayv1alpha1.RouteTypeGenerateContent,
+	GeminiCountTokens:     agentgatewayv1alpha1.RouteTypeGeminiCountTokens,
+	RawPredict:            agentgatewayv1alpha1.RouteTypeDetect,
+	StreamRawPredict:      agentgatewayv1alpha1.RouteTypeDetect,
+	BedrockInvoke:         agentgatewayv1alpha1.RouteTypeDetect,
+	BedrockInvokeStream:   agentgatewayv1alpha1.RouteTypeDetect,
+	BedrockConverse:       agentgatewayv1alpha1.RouteTypeDetect,
+	BedrockConverseStream: agentgatewayv1alpha1.RouteTypeDetect,
 }
 
 // DelegatedOperations are the operations AgentZ validates and forwards for
-// delegated callers, in the order clients see them.
+// delegated callers at their own path, in the order clients see them.
 var DelegatedOperations = []Operation{
 	ChatCompletions, Responses, Messages, AnthropicTokenCount, Realtime,
 	FIMCompletions, Completions, ResponsesCompact, ImageGenerations, ImageEdits, ImageVariations, OCR,
@@ -76,12 +98,21 @@ func (operation Operation) Method() string {
 	return http.MethodPost
 }
 
+// ModelPathOperations are the delegated operations of native Gemini, Vertex
+// and Bedrock APIs, which carry the model in the path before the operation.
+var ModelPathOperations = []Operation{
+	GenerateContent, StreamGenerateContent, GeminiCountTokens, RawPredict, StreamRawPredict,
+	BedrockInvoke, BedrockInvokeStream, BedrockConverse, BedrockConverseStream,
+}
+
 // ProviderOperations returns the delegated operations agentgateway serves for
 // a provider kind, natively or by translation. Routes alone do not establish
 // support: Responses cannot be translated to Anthropic Messages or Gemini, and
-// agentgateway declares Realtime only for OpenAI. Forwarded operations are not
-// gated by agentgateway, so every API-key provider allows them and its upstream
-// answers. Subscriptions keep only the operations their tokens are issued for.
+// agentgateway declares Realtime only for OpenAI. Native Gemini routes serve
+// Gemini models on Vertex; native Vertex and Bedrock paths belong to their own
+// provider's API. Other forwarded operations are not gated by agentgateway, so
+// every API-key provider allows them and its upstream answers. Subscriptions
+// keep only the operations their tokens are issued for.
 func ProviderOperations(kind agentzv1alpha1.InferenceProviderKind) []Operation {
 	var operations []Operation
 	switch kind {
@@ -91,12 +122,20 @@ func ProviderOperations(kind agentzv1alpha1.InferenceProviderKind) []Operation {
 		return []Operation{Responses}
 	case agentzv1alpha1.InferenceProviderKindAnthropic, agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
 		operations = []Operation{ChatCompletions, Messages, AnthropicTokenCount}
-	case agentzv1alpha1.InferenceProviderKindGemini, agentzv1alpha1.InferenceProviderKindVertexAI:
-		operations = []Operation{ChatCompletions}
+	case agentzv1alpha1.InferenceProviderKindGemini:
+		operations = []Operation{ChatCompletions, GenerateContent, StreamGenerateContent, GeminiCountTokens}
+	case agentzv1alpha1.InferenceProviderKindVertexAI:
+		operations = []Operation{
+			ChatCompletions, GenerateContent, StreamGenerateContent, GeminiCountTokens, RawPredict, StreamRawPredict,
+		}
+	case agentzv1alpha1.InferenceProviderKindBedrock:
+		operations = []Operation{
+			ChatCompletions, Responses, Messages, AnthropicTokenCount,
+			BedrockInvoke, BedrockInvokeStream, BedrockConverse, BedrockConverseStream,
+		}
 	case agentzv1alpha1.InferenceProviderKindOpenAI:
 		operations = []Operation{ChatCompletions, Responses, Messages, AnthropicTokenCount, Realtime}
-	case agentzv1alpha1.InferenceProviderKindOpenAICompatible, agentzv1alpha1.InferenceProviderKindAzure,
-		agentzv1alpha1.InferenceProviderKindBedrock:
+	case agentzv1alpha1.InferenceProviderKindOpenAICompatible, agentzv1alpha1.InferenceProviderKindAzure:
 		operations = []Operation{ChatCompletions, Responses, Messages, AnthropicTokenCount}
 	default:
 		return nil
@@ -121,4 +160,55 @@ func BackendRoutes(operations []Operation) map[string]agentgatewayv1alpha1.Route
 		}
 	}
 	return backend
+}
+
+// ModelPath is the operation of a request path and, for native Gemini, Vertex
+// and Bedrock paths, the model it carries, read as agentgateway reads it: a
+// Vertex path's model follows its publisher.
+type ModelPath struct {
+	Operation Operation
+	Publisher string
+	Model     string
+}
+
+// ParseModelPath reads a decoded path that ends in a model path operation.
+// Vertex raw predictions name their publisher.
+func ParseModelPath(path string) (ModelPath, bool) {
+	for _, operation := range ModelPathOperations {
+		rest, found := strings.CutSuffix(path, string(operation))
+		if !found {
+			continue
+		}
+		parsed := ModelPath{Operation: operation}
+		marker := "/model/"
+		if operation[0] == ':' {
+			marker = "/models/"
+			if _, scoped, vertex := strings.Cut(rest, "/publishers/"); vertex {
+				parsed.Publisher, _, _ = strings.Cut(scoped, "/")
+				rest = scoped
+			}
+		}
+		_, parsed.Model, found = strings.Cut(rest, marker)
+		prediction := operation == RawPredict || operation == StreamRawPredict
+		if found && parsed.Model != "" && (parsed.Publisher != "" || !prediction) {
+			return parsed, true
+		}
+		return ModelPath{}, false
+	}
+	return ModelPath{}, false
+}
+
+// Path returns the path below an inference base URL that forwards p to
+// provider. Vertex paths name the provider's project and location, never the
+// caller's, so a grant cannot spend the owner's credentials elsewhere.
+func (p ModelPath) Path(provider *agentzv1alpha1.InferenceProvider) string {
+	switch vertex := provider.Spec.VertexAI; {
+	case p.Operation[0] == '/':
+		return "/model/" + p.Model + string(p.Operation)
+	case p.Publisher != "" && vertex != nil:
+		return "/projects/" + vertex.Project + "/locations/" + cmp.Or(vertex.Region, "global") +
+			"/publishers/" + p.Publisher + "/models/" + p.Model + string(p.Operation)
+	default:
+		return "/models/" + p.Model + string(p.Operation)
+	}
 }

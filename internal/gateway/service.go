@@ -929,9 +929,22 @@ func (s *Service) routes() http.Handler {
 				r.Method(operation.Method(), string(operation), http.HandlerFunc(s.handleDelegatedRequest))
 				r.Options(string(operation), preflight)
 			}
-			r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+			notFound := func(w http.ResponseWriter, r *http.Request) {
 				s.delegationError(w, r, http.StatusNotFound, "not_found", "This inference endpoint is unavailable.")
-			})
+			}
+			// Native Gemini, Vertex and Bedrock paths carry their model.
+			modelPath := func(next http.HandlerFunc) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					if _, ok := inference.ParseModelPath(strings.TrimPrefix(r.URL.Path, "/api/inference/v1")); !ok {
+						notFound(w, r)
+						return
+					}
+					next(w, r)
+				}
+			}
+			r.Post("/*", modelPath(s.handleDelegatedRequest))
+			r.Options("/*", modelPath(preflight))
+			r.NotFound(notFound)
 			r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
 				s.delegationError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "Use the supported HTTP method for this endpoint.")
 			})

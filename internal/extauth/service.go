@@ -879,16 +879,18 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 		codes.PermissionDenied, typev3.StatusCode_Forbidden,
 		"inference endpoint is not delegated", "delegation_endpoint", slog.LevelWarn,
 	).response
-	var endpoint inference.Operation
+	var endpoint inference.ModelPath
 	var input *inference.DelegatedRequest
 	if operation == "inference" {
 		path, rawQuery, _ := strings.Cut(httpRequest.GetPath(), "?")
+		decoded, err := url.PathUnescape(path)
+		endpoint, _ = inference.ParseModelPath(decoded)
 		for _, operation := range inference.DelegatedOperations {
-			if strings.HasSuffix(path, string(operation)) && len(operation) > len(endpoint) {
-				endpoint = operation
+			if strings.HasSuffix(path, string(operation)) && len(operation) > len(endpoint.Operation) {
+				endpoint.Operation = operation
 			}
 		}
-		if endpoint == "" || httpRequest.GetMethod() != endpoint.Method() {
+		if err != nil || endpoint.Operation == "" || httpRequest.GetMethod() != endpoint.Operation.Method() {
 			return endpointDenied, nil
 		}
 		body := httpRequest.GetRawBody()
@@ -927,7 +929,7 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 			injection, err = s.inferenceCredentials(ctx, provider)
 		}
 		// agentgateway pins the upstream model in bodies only.
-		if err == nil && endpoint == inference.Realtime {
+		if err == nil && endpoint.Operation == inference.Realtime {
 			injection.QueryParametersToSet = []*corev3.QueryParameter{{Key: "model", Value: extensions["agentz.model"]}}
 		}
 	case "mcp":

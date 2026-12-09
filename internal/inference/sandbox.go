@@ -5,6 +5,7 @@ import (
 	"encoding/hex"
 	"fmt"
 	"maps"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -177,21 +178,29 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 	for _, model := range target.Models {
 		quoted = append(quoted, strconv.Quote(model))
 	}
-	forms := make([]string, len(FormOperations))
-	for i, operation := range FormOperations {
-		forms[i] = strconv.Quote(string(operation))
+	suffixes := func(operations ...Operation) string {
+		quoted := make([]string, len(operations))
+		for i, operation := range operations {
+			quoted[i] = strconv.Quote(string(operation))
+		}
+		return fmt.Sprintf(`[%s].exists(operation, request.path.endsWith(operation))`, strings.Join(quoted, ", "))
 	}
-	formRequest := fmt.Sprintf(`[%s].exists(form, request.path.endsWith(form))`, strings.Join(forms, ", "))
+	formRequest := suffixes(FormOperations...)
 	// Realtime carries its model in the query of a body-less WebSocket upgrade.
-	// Repeated query models are refused rather than resolved.
-	// llm.requestModel also reads multipart forms, but prefers a model in the
-	// path that a typed route ignores for the body's model. Form operation
-	// paths never carry one. It is a form's first model field, so admission
-	// rejects forms that an upstream could read another model from.
+	// Repeated query models are refused rather than resolved. Elsewhere
+	// llm.requestModel is the model agentgateway reads from a native path, else
+	// a multipart form, else the JSON body. It counts only where a path or form
+	// can carry it: a form's first model field, so admission rejects forms that
+	// an upstream could read another model from, and a native path model. A
+	// native path the backend does not route is parsed as chat, which reads the
+	// body, so any body model must pass too.
 	expression := agentgatewayv1alpha1.CELExpression(fmt.Sprintf(
-		`default(request.path.endsWith(%[2]q) ? (size(request.uri.query("model")) == 1 ? request.uri.query("model")[0] : "") : json(request.body).model, "") in [%[1]s] || `+
-			`%[3]s && default(llm.requestModel, "") in [%[1]s]`,
-		strings.Join(quoted, ", "), Realtime, formRequest,
+		`request.path.endsWith(%[2]q) ? `+
+			`default(size(request.uri.query("model")) == 1 ? request.uri.query("model")[0] : "", "") in [%[1]s] : `+
+			`%[3]s ? `+
+			`default(llm.requestModel, "") in [%[1]s] && default(json(request.body).model, llm.requestModel) in [%[1]s] : `+
+			`default(json(request.body).model, "") in [%[1]s]`,
+		strings.Join(quoted, ", "), Realtime, suffixes(slices.Concat(FormOperations, ModelPathOperations)...),
 	))
 	upload := admission
 	limit := resource.MustParse("32Mi")

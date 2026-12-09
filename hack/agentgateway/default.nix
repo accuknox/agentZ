@@ -1,13 +1,15 @@
 { pkgs }:
 
 let
-  version = "1.6.0-agentz.5";
-  revision = "ea5608642b9d5c94c5baf5fd9f2f9849b808e963";
+  version = "1.8.1-agentz.1";
+  # Matches upstream rust-toolchain.toml; nixpkgs does not ship this release yet.
+  rust = pkgs.rust-bin.stable."1.100.0".minimal;
+  revision = "b22a72a024a29699b559ea8df2deb32c7bcb4ccf";
   src = pkgs.fetchFromGitHub {
     owner = "agentgateway";
     repo = "agentgateway";
     rev = revision;
-    hash = "sha256-rxRDONkTVFbav+cVO+aYtIzjcFu9JfnD/DTwumXgEYA=";
+    hash = "sha256-zymMG30yZ0tnLQ7oH75UCPd9O3li4bwwtVvxZb8ubXM=";
   };
   ui = pkgs.stdenvNoCC.mkDerivation {
     pname = "agentgateway-ui";
@@ -19,7 +21,7 @@ let
       sourceRoot = "source/ui";
       pnpm = pkgs.pnpm_11;
       fetcherVersion = 4;
-      hash = "sha256-g27D5XrehjTH/ThyPJiTjljvO5cjQ60NinFNDcleWjw=";
+      hash = "sha256-lRxnsSb0hcZNlJMFSEoUj3xaPRCnfFe+SF5obugaO5Q=";
     };
     nativeBuildInputs = [ pkgs.nodejs pkgs.pnpm_11 pkgs.pnpmConfigHook ];
     buildPhase = ''
@@ -34,11 +36,11 @@ let
     '';
   };
 in
-pkgs.rustPlatform.buildRustPackage {
+(pkgs.makeRustPlatform { cargo = rust; rustc = rust; }).buildRustPackage {
   pname = "agentgateway";
   inherit version src;
-  patches = [ ./telemetry.patch ./guardrails.patch ];
-  cargoHash = "sha256-PCE/wyslj4UPHocBKNp24QaqeKIGXRig9KZovBqdcHo=";
+  patches = [ ./telemetry.patch ];
+  cargoHash = "sha256-ySOH/TtxyijA8MoOCyLoGQOmwzT0V1uamsKHWrc3xhw=";
   # keep Cargo's vendored native libraries. The Nixpkgs hook requires system
   # AWS-LC and zstd and overrides the bundled jemalloc build.
   dontCargoUseSystemLibs = true;
@@ -60,7 +62,7 @@ pkgs.rustPlatform.buildRustPackage {
   '';
   env = {
     VERSION = version;
-    GIT_REVISION = "${revision}-agentz.5";
+    GIT_REVISION = "${revision}-agentz.1";
   } // pkgs.lib.optionalAttrs pkgs.stdenv.hostPlatform.isAarch64 {
     JEMALLOC_SYS_WITH_LG_PAGE = "16";
   };

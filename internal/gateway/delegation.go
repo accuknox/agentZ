@@ -102,9 +102,10 @@ func (s *Service) GetDelegatedCatalog(w http.ResponseWriter, r *http.Request) {
 	s.handleDelegatedRequest(w, r)
 }
 
-func delegatedModelCompatibility(kind agentzv1alpha1.InferenceProviderKind, model agentzv1alpha1.InferenceModel) []gatewayapi.DelegationAPICompatibility {
+func delegatedModelCompatibility(spec agentzv1alpha1.InferenceProviderSpec, model agentzv1alpha1.InferenceModel) []gatewayapi.DelegationAPICompatibility {
+	kind := spec.Kind
 	upstream := inference.ProviderAPI(kind, model)
-	operations := inference.ProviderOperations(kind)
+	operations := inference.ProviderOperations(spec)
 	openAI := kind == agentzv1alpha1.InferenceProviderKindOpenAI || kind == agentzv1alpha1.InferenceProviderKindAzure
 	providerConversion := kind == agentzv1alpha1.InferenceProviderKindGemini ||
 		kind == agentzv1alpha1.InferenceProviderKindVertexAI || kind == agentzv1alpha1.InferenceProviderKindBedrock
@@ -236,7 +237,7 @@ func (s *Service) delegationCatalog(ctx context.Context, userID, organizationID,
 					if err != nil || target.Policies.TLS == nil || target.Policies.TLS.InsecureSkipVerify != nil {
 						continue
 					}
-					compatibility := delegatedModelCompatibility(provider.Spec.Kind, model)
+					compatibility := delegatedModelCompatibility(provider.Spec, model)
 					metadata := modelsToAPI([]agentzv1alpha1.InferenceModel{model})[0]
 					catalog.Models = append(catalog.Models, gatewayapi.DelegationModel{
 						Id:                  workspaceID + "/" + string(provider.UID) + "/" + model.ID,
@@ -771,7 +772,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 				provider := resources.providers[ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: selected.Provider}]
 				for _, model := range provider.Spec.Models {
 					if model.ID == selected.Model {
-						compatibility := delegatedModelCompatibility(provider.Spec.Kind, model)
+						compatibility := delegatedModelCompatibility(provider.Spec, model)
 						selected.ApiCompatibility = &compatibility
 						metadata := modelsToAPI([]agentzv1alpha1.InferenceModel{model})[0]
 						selected.ModelInfo = &metadata
@@ -792,7 +793,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 				Object:             "model",
 				Created:            grant.CreatedAt.Time.Unix(),
 				OwnedBy:            model.Provider,
-				SupportedEndpoints: inference.ProviderOperations(provider.Spec.Kind),
+				SupportedEndpoints: inference.ProviderOperations(provider.Spec),
 				StreamingOnly:      provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex,
 			})
 		}
@@ -898,7 +899,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		key := ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: selected.Provider}
 		provider := resources.providers[key]
 		claudeSubscription = provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription
-		err = input.ValidateProvider(provider.Spec.Kind)
+		err = input.ValidateProvider(provider.Spec)
 		if err != nil {
 			s.delegationError(w, r, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return

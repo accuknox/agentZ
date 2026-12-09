@@ -2559,6 +2559,26 @@ export const zInferenceProviderHeader = z.object({
   value: z.string().min(1).max(1024),
 })
 
+/**
+ * An AgentGateway custom provider format and its optional upstream path.
+ */
+export const zInferenceProviderFormat = z.object({
+  type: z.enum([
+    "Completions",
+    "Messages",
+    "Responses",
+    "Embeddings",
+    "AnthropicTokenCount",
+    "Realtime",
+    "Rerank",
+    "Decisions",
+    "SystemOne",
+  ]),
+  path: z.string().min(1).max(1024).regex(/^\//).optional(),
+})
+
+export const zInferenceProviderFormats = z.array(zInferenceProviderFormat).min(1).max(6)
+
 export const zOpenAiProviderConfig = z.object({
   base_url: z.url().max(2048).optional(),
 })
@@ -2605,6 +2625,7 @@ export const zCompatibleProviderConfig = z.object({
     .max(1024)
     .regex(/^\/[^?#]*$/)
     .optional(),
+  formats: zInferenceProviderFormats.optional(),
   auth_mode: z.enum(["None", "APIKey"]),
   auth_header: z
     .string()
@@ -2957,6 +2978,7 @@ export const zInferenceProviderCatalogEntry = z.object({
   auth_header: z.string().max(128).optional(),
   auth_prefix: z.string().max(128).optional(),
   documentation_url: z.url().max(2048).optional(),
+  formats: zInferenceProviderFormats.optional(),
 })
 
 export const zInferenceProviderCatalog = z.object({

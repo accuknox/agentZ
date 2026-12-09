@@ -8,6 +8,7 @@ import (
 	"net"
 	"net/http"
 	"os/signal"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
@@ -871,9 +872,9 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 		).response, nil
 	}
 	operation := extensions["agentz.operation"]
+	var endpoint inference.Operation
 	if operation == "inference" {
 		path, _, _ := strings.Cut(httpRequest.GetPath(), "?")
-		var endpoint inference.Operation
 		for _, operation := range inference.DelegatedOperations {
 			if strings.HasSuffix(path, string(operation)) && len(operation) > len(endpoint) {
 				endpoint = operation
@@ -910,6 +911,12 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 			strconv.FormatInt(provider.Generation, 10) != extensions["agentz.generation"]
 		if err == nil && changed {
 			err = errors.New("provider changed; waiting for its delegated route")
+		}
+		if err == nil && !slices.Contains(inference.ProviderOperations(provider.Spec), endpoint) {
+			return denyDecision(
+				codes.PermissionDenied, typev3.StatusCode_Forbidden,
+				"inference endpoint is not served by the provider", "delegation_endpoint", slog.LevelWarn,
+			).response, nil
 		}
 		if err == nil {
 			injection, err = s.inferenceCredentials(ctx, provider)

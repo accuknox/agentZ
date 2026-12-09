@@ -3167,6 +3167,8 @@ components:
           format: uri
           maxLength: 2048
           type: string
+        formats:
+          $ref: '#/components/schemas/InferenceProviderFormats'
         headers:
           items:
             $ref: '#/components/schemas/InferenceProviderHeader'
@@ -6364,6 +6366,8 @@ components:
           format: uri
           maxLength: 2048
           type: string
+        formats:
+          $ref: '#/components/schemas/InferenceProviderFormats'
         name:
           maxLength: 128
           minLength: 1
@@ -6400,6 +6404,40 @@ components:
       - reason
       - message
       type: object
+    InferenceProviderFormat:
+      additionalProperties: false
+      description: An AgentGateway custom provider format and its optional upstream path.
+      properties:
+        path:
+          maxLength: 1024
+          minLength: 1
+          pattern: ^/
+          type: string
+        type:
+          enum:
+          - Completions
+          - Messages
+          - Responses
+          - Embeddings
+          - AnthropicTokenCount
+          - Realtime
+          - Rerank
+          - Decisions
+          - SystemOne
+          type: string
+      required:
+      - type
+      type: object
+      x-go-type: agentgatewayv1alpha1.ProviderFormatConfig
+      x-go-type-import:
+        name: agentgatewayv1alpha1
+        path: github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway
+    InferenceProviderFormats:
+      items:
+        $ref: '#/components/schemas/InferenceProviderFormat'
+      maxItems: 6
+      minItems: 1
+      type: array
     InferenceProviderHeader:
       additionalProperties: false
       properties:

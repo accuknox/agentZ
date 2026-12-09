@@ -2386,6 +2386,25 @@ export type InferenceProviderHeader = {
   value: string
 }
 
+/**
+ * An AgentGateway custom provider format and its optional upstream path.
+ */
+export type InferenceProviderFormat = {
+  type:
+    | "Completions"
+    | "Messages"
+    | "Responses"
+    | "Embeddings"
+    | "AnthropicTokenCount"
+    | "Realtime"
+    | "Rerank"
+    | "Decisions"
+    | "SystemOne"
+  path?: string
+}
+
+export type InferenceProviderFormats = Array<InferenceProviderFormat>
+
 export type OpenAiProviderConfig = {
   base_url?: string
 }
@@ -2420,6 +2439,7 @@ export type CompatibleProviderConfig = {
   base_url: string
   path?: string
   path_prefix?: string
+  formats?: InferenceProviderFormats
   auth_mode: "None" | "APIKey"
   auth_header?: string
   auth_prefix?: string
@@ -2809,6 +2829,7 @@ export type InferenceProviderCatalogEntry = {
   auth_header?: string
   auth_prefix?: string
   documentation_url?: string
+  formats?: InferenceProviderFormats
 }
 
 export type InferenceProviderCatalog = {

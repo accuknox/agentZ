@@ -63,6 +63,29 @@ func TestValidateProvider(t *testing.T) {
 			valid: true,
 		},
 		{
+			name: "declared formats",
+			spec: func() agentzv1alpha1.InferenceProviderSpec {
+				spec := providerSpec(agentzv1alpha1.InferenceProviderKindAnthropicCompatible)
+				spec.AnthropicCompatible.Formats = []agentgatewayv1alpha1.ProviderFormatConfig{
+					{Type: agentgatewayv1alpha1.ProviderFormatMessages},
+					{Type: agentgatewayv1alpha1.ProviderFormatEmbeddings, Path: "/v1/embeddings"},
+				}
+				return spec
+			}(),
+			valid: true,
+		},
+		{
+			name: "duplicate format",
+			spec: func() agentzv1alpha1.InferenceProviderSpec {
+				spec := providerSpec(agentzv1alpha1.InferenceProviderKindAnthropicCompatible)
+				spec.AnthropicCompatible.Formats = []agentgatewayv1alpha1.ProviderFormatConfig{
+					{Type: agentgatewayv1alpha1.ProviderFormatMessages},
+					{Type: agentgatewayv1alpha1.ProviderFormatMessages, Path: "/v1/messages"},
+				}
+				return spec
+			}(),
+		},
+		{
 			name: "custom http without explicit exception",
 			spec: providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible),
 		},
@@ -272,6 +295,80 @@ func TestRenderProviderTargetVertexModelNames(t *testing.T) {
 	}
 }
 
+func TestRenderProviderTargetCompatibleFormats(t *testing.T) {
+	t.Parallel()
+
+	embeddings := []agentgatewayv1alpha1.ProviderFormatConfig{
+		{Type: agentgatewayv1alpha1.ProviderFormatCompletions},
+		{Type: agentgatewayv1alpha1.ProviderFormatEmbeddings, Path: "/v1/embeddings"},
+	}
+	cases := []struct {
+		kind     agentzv1alpha1.InferenceProviderKind
+		declared []agentgatewayv1alpha1.ProviderFormatConfig
+		want     []agentgatewayv1alpha1.ProviderFormatConfig
+	}{
+		{
+			kind: agentzv1alpha1.InferenceProviderKindOpenAICompatible,
+			want: []agentgatewayv1alpha1.ProviderFormatConfig{{Type: agentgatewayv1alpha1.ProviderFormatCompletions}},
+		},
+		{
+			kind: agentzv1alpha1.InferenceProviderKindAnthropicCompatible,
+			want: []agentgatewayv1alpha1.ProviderFormatConfig{
+				{Type: agentgatewayv1alpha1.ProviderFormatMessages},
+				{Type: agentgatewayv1alpha1.ProviderFormatAnthropicTokenCount},
+			},
+		},
+		{kind: agentzv1alpha1.InferenceProviderKindOpenAICompatible, declared: embeddings, want: embeddings},
+		{kind: agentzv1alpha1.InferenceProviderKindAnthropicCompatible, declared: embeddings, want: embeddings},
+	}
+	for _, test := range cases {
+		provider := poolProvider("compatible", test.kind)
+		config := provider.Spec.OpenAICompatible
+		if test.kind == agentzv1alpha1.InferenceProviderKindAnthropicCompatible {
+			config = provider.Spec.AnthropicCompatible
+		}
+		config.Formats = test.declared
+		target, err := RenderProviderTarget(provider, "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !reflect.DeepEqual(target.LLM.Custom.Formats, test.want) {
+			t.Errorf("%s %v formats = %v, want %v", test.kind, test.declared, target.LLM.Custom.Formats, test.want)
+		}
+	}
+}
+
+func TestCatalogFormats(t *testing.T) {
+	t.Parallel()
+
+	want := map[string][]agentgatewayv1alpha1.ProviderFormatConfig{
+		"Custom OpenAI-compatible":    {{Type: agentgatewayv1alpha1.ProviderFormatCompletions}},
+		"Custom Anthropic-compatible": {{Type: agentgatewayv1alpha1.ProviderFormatMessages}, {Type: agentgatewayv1alpha1.ProviderFormatAnthropicTokenCount}},
+		"Mistral":                     {{Type: agentgatewayv1alpha1.ProviderFormatCompletions}, {Type: agentgatewayv1alpha1.ProviderFormatEmbeddings}},
+		"Cohere": {
+			{Type: agentgatewayv1alpha1.ProviderFormatCompletions, Path: "/compatibility/v1/chat/completions"},
+			{Type: agentgatewayv1alpha1.ProviderFormatEmbeddings, Path: "/compatibility/v1/embeddings"},
+			{Type: agentgatewayv1alpha1.ProviderFormatRerank, Path: "/v2/rerank"},
+		},
+		"MiniMax Token Plan (minimax.io)": {{Type: agentgatewayv1alpha1.ProviderFormatMessages}, {Type: agentgatewayv1alpha1.ProviderFormatAnthropicTokenCount}},
+		"OpenAI":                          nil,
+	}
+	_, entries := NewCatalog(nil).Entries("")
+	for _, entry := range entries {
+		formats, ok := want[entry.Name]
+		if !ok || entry.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex {
+			continue
+		}
+		delete(want, entry.Name)
+		if !reflect.DeepEqual(entry.Formats, formats) {
+			t.Errorf("%s formats = %v, want %v", entry.Name, entry.Formats, formats)
+		}
+	}
+	if len(want) > 0 {
+		t.Errorf("catalog is missing %v", want)
+	}
+}
+
 func TestValidateModelRemovalRejectsPoolReference(t *testing.T) {
 	t.Parallel()
 
@@ -403,10 +500,10 @@ func TestDelegatedAnthropicRequiresChatCompletions(t *testing.T) {
 		agentzv1alpha1.InferenceProviderKindAnthropicCompatible,
 	}
 	for _, kind := range kinds {
-		if err := responses.ValidateProvider(kind); err == nil {
+		if err := responses.ValidateProvider(agentzv1alpha1.InferenceProviderSpec{Kind: kind}); err == nil {
 			t.Errorf("%s accepted an unsupported Responses request", kind)
 		}
-		if err := chat.ValidateProvider(kind); err != nil {
+		if err := chat.ValidateProvider(agentzv1alpha1.InferenceProviderSpec{Kind: kind}); err != nil {
 			t.Errorf("%s rejected Chat Completions: %v", kind, err)
 		}
 	}
@@ -451,11 +548,11 @@ func TestDelegatedCodexRequiresResponsesStreaming(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = input.ValidateProvider(agentzv1alpha1.InferenceProviderKindOpenAICodex)
+			err = input.ValidateProvider(agentzv1alpha1.InferenceProviderSpec{Kind: agentzv1alpha1.InferenceProviderKindOpenAICodex})
 			if (err == nil) != test.allowed {
 				t.Fatalf("allowed %v, want %v: %v", err == nil, test.allowed, err)
 			}
-			err = input.ValidateProvider(agentzv1alpha1.InferenceProviderKindOpenAI)
+			err = input.ValidateProvider(agentzv1alpha1.InferenceProviderSpec{Kind: agentzv1alpha1.InferenceProviderKindOpenAI})
 			if err != nil {
 				t.Fatalf("Codex constraints applied to an API-key provider: %v", err)
 			}
@@ -721,10 +818,10 @@ func TestDelegatedResponsesClientTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := input.ValidateProvider(agentzv1alpha1.InferenceProviderKindOpenAI); err != nil {
+	if err := input.ValidateProvider(agentzv1alpha1.InferenceProviderSpec{Kind: agentzv1alpha1.InferenceProviderKindOpenAI}); err != nil {
 		t.Fatal(err)
 	}
-	err = input.ValidateProvider(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
+	err = input.ValidateProvider(agentzv1alpha1.InferenceProviderSpec{Kind: agentzv1alpha1.InferenceProviderKindOpenAICompatible})
 	if err == nil {
 		t.Fatal("accepted custom tools for Responses to Chat conversion")
 	}
@@ -743,10 +840,10 @@ func TestDelegatedResponsesClientTools(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := input.ValidateProvider(agentzv1alpha1.InferenceProviderKindOpenAI); err != nil {
+			if err := input.ValidateProvider(agentzv1alpha1.InferenceProviderSpec{Kind: agentzv1alpha1.InferenceProviderKindOpenAI}); err != nil {
 				t.Fatal(err)
 			}
-			err = input.ValidateProvider(agentzv1alpha1.InferenceProviderKindOpenAICompatible)
+			err = input.ValidateProvider(agentzv1alpha1.InferenceProviderSpec{Kind: agentzv1alpha1.InferenceProviderKindOpenAICompatible})
 			if err == nil {
 				t.Fatal("accepted tool search for Responses to Chat conversion")
 			}
@@ -889,18 +986,43 @@ func TestDelegatedProviderOperations(t *testing.T) {
 
 	full := []string{"/chat/completions", "/responses", "/messages", "/messages/count_tokens"}
 	anthropic := []string{"/chat/completions", "/messages", "/messages/count_tokens"}
-	want := map[agentzv1alpha1.InferenceProviderKind][]string{
-		agentzv1alpha1.InferenceProviderKindClaudeSubscription:  {"/messages", "/messages/count_tokens"},
-		agentzv1alpha1.InferenceProviderKindOpenAICodex:         {"/responses"},
-		agentzv1alpha1.InferenceProviderKindAnthropic:           anthropic,
-		agentzv1alpha1.InferenceProviderKindAnthropicCompatible: anthropic,
-		agentzv1alpha1.InferenceProviderKindGemini:              {"/chat/completions"},
-		agentzv1alpha1.InferenceProviderKindVertexAI:            {"/chat/completions"},
-		agentzv1alpha1.InferenceProviderKindOpenAI:              full,
-		agentzv1alpha1.InferenceProviderKindOpenAICompatible:    full,
-		agentzv1alpha1.InferenceProviderKindAzure:               full,
-		agentzv1alpha1.InferenceProviderKindBedrock:             full,
-		"Unknown": nil,
+	kind := func(kind agentzv1alpha1.InferenceProviderKind) agentzv1alpha1.InferenceProviderSpec {
+		return agentzv1alpha1.InferenceProviderSpec{Kind: kind}
+	}
+	declaring := func(kind agentzv1alpha1.InferenceProviderKind, types ...agentgatewayv1alpha1.ProviderFormat) agentzv1alpha1.InferenceProviderSpec {
+		spec := providerSpec(kind)
+		config := spec.OpenAICompatible
+		if kind == agentzv1alpha1.InferenceProviderKindAnthropicCompatible {
+			config = spec.AnthropicCompatible
+		}
+		for _, format := range types {
+			config.Formats = append(config.Formats, agentgatewayv1alpha1.ProviderFormatConfig{Type: format})
+		}
+		return spec
+	}
+	openAICompatible := agentzv1alpha1.InferenceProviderKindOpenAICompatible
+	anthropicCompatible := agentzv1alpha1.InferenceProviderKindAnthropicCompatible
+	want := map[string]struct {
+		spec      agentzv1alpha1.InferenceProviderSpec
+		endpoints []string
+	}{
+		"Claude subscription":     {kind(agentzv1alpha1.InferenceProviderKindClaudeSubscription), []string{"/messages", "/messages/count_tokens"}},
+		"Codex":                   {kind(agentzv1alpha1.InferenceProviderKindOpenAICodex), []string{"/responses"}},
+		"Anthropic":               {kind(agentzv1alpha1.InferenceProviderKindAnthropic), anthropic},
+		"Gemini":                  {kind(agentzv1alpha1.InferenceProviderKindGemini), []string{"/chat/completions"}},
+		"Vertex AI":               {kind(agentzv1alpha1.InferenceProviderKindVertexAI), []string{"/chat/completions"}},
+		"OpenAI":                  {kind(agentzv1alpha1.InferenceProviderKindOpenAI), full},
+		"Azure":                   {kind(agentzv1alpha1.InferenceProviderKindAzure), full},
+		"Bedrock":                 {kind(agentzv1alpha1.InferenceProviderKindBedrock), full},
+		"Unknown":                 {kind("Unknown"), nil},
+		"OpenAI-compatible":       {declaring(openAICompatible), full},
+		"Anthropic-compatible":    {declaring(anthropicCompatible), anthropic},
+		"Completions":             {declaring(anthropicCompatible, agentgatewayv1alpha1.ProviderFormatCompletions), full},
+		"Messages":                {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatMessages), anthropic},
+		"Responses":               {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatResponses), []string{"/responses", "/messages", "/messages/count_tokens"}},
+		"Messages and Responses":  {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatMessages, agentgatewayv1alpha1.ProviderFormatResponses), full},
+		"Embeddings":              {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatEmbeddings), []string{"/messages/count_tokens"}},
+		"Completions, Embeddings": {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatCompletions, agentgatewayv1alpha1.ProviderFormatEmbeddings), full},
 	}
 	openAI := []byte(`{"model":"model","store":false,"stream":true}`)
 	anthropicBody := []byte(`{"model":"model","stream":true}`)
@@ -910,16 +1032,17 @@ func TestDelegatedProviderOperations(t *testing.T) {
 		"/messages":              func() (*DelegatedRequest, error) { return ValidateDelegatedMessages(anthropicBody, false) },
 		"/messages/count_tokens": func() (*DelegatedRequest, error) { return ValidateDelegatedMessages(anthropicBody, true) },
 	}
-	for kind, endpoints := range want {
+	for name, test := range want {
+		endpoints := test.endpoints
 		for endpoint, request := range requests {
 			input, err := request()
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = input.ValidateProvider(kind)
+			err = input.ValidateProvider(test.spec)
 			allowed := slices.Contains(endpoints, endpoint)
 			if (err == nil) != allowed {
-				t.Errorf("%s %s allowed = %v, want %v", kind, endpoint, err == nil, allowed)
+				t.Errorf("%s %s allowed = %v, want %v", name, endpoint, err == nil, allowed)
 			}
 			if err == nil {
 				continue
@@ -929,7 +1052,7 @@ func TestDelegatedProviderOperations(t *testing.T) {
 				message = "this model supports " + strings.Join(endpoints, ", ") + "; choose a supported endpoint"
 			}
 			if err.Error() != message {
-				t.Errorf("%s %s error = %q, want %q", kind, endpoint, err, message)
+				t.Errorf("%s %s error = %q, want %q", name, endpoint, err, message)
 			}
 		}
 	}

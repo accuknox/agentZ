@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 	"google.golang.org/grpc/codes"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -397,7 +398,7 @@ func TestMCPProbeCatalogRequiresCurrentResourceRevision(t *testing.T) {
 }
 
 type delegatedEndpointCase struct {
-	method, path, body, want string
+	provider, method, path, body, want string
 }
 
 func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
@@ -409,34 +410,47 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "selected", Namespace: "owner", UID: "original", Generation: 2},
 		Spec:       agentzv1alpha1.InferenceProviderSpec{Kind: agentzv1alpha1.InferenceProviderKindOpenAI},
 	}
+	messagesOnly := &agentzv1alpha1.InferenceProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "messages-only", Namespace: "owner", UID: "original", Generation: 2},
+		Spec: agentzv1alpha1.InferenceProviderSpec{
+			Kind: agentzv1alpha1.InferenceProviderKindOpenAICompatible,
+			OpenAICompatible: &agentzv1alpha1.CompatibleProviderConfig{
+				Formats: []agentgatewayv1alpha1.ProviderFormatConfig{{Type: agentgatewayv1alpha1.ProviderFormatMessages}},
+			},
+		},
+	}
 	service := &Service{
 		namespace: "owner",
-		kube:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider).Build(),
+		kube:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider, messagesOnly).Build(),
 	}
 	chat := `{"model":"model","messages":[]}`
 	responses := `{"model":"model","store":false,"input":"hello"}`
 	const endpoint, body = "inference endpoint is not delegated", "invalid delegated inference request"
+	const unserved = "inference endpoint is not served by the provider"
 	cases := []delegatedEndpointCase{
-		{"POST", "/v1/chat/completions", chat, ""},
-		{"POST", "/v1/responses", responses, ""},
-		{"POST", "/v1/messages", chat, ""},
-		{"POST", "/v1/messages/count_tokens", chat, ""},
-		{"POST", "/v1/responses", chat, body},
-		{"POST", "/v1/chat/completions", `{"model":"other","messages":[]}`, body},
-		{"GET", "/v1/chat/completions", chat, endpoint},
-		{"POST", "/v1/embeddings", chat, endpoint},
-		{"POST", "/v1/realtime", chat, endpoint},
-		{"POST", "/v1/models", chat, endpoint},
-		{"POST", "/v1/completions", chat, endpoint},
+		{"selected", "POST", "/v1/chat/completions", chat, ""},
+		{"selected", "POST", "/v1/responses", responses, ""},
+		{"selected", "POST", "/v1/messages", chat, ""},
+		{"selected", "POST", "/v1/messages/count_tokens", chat, ""},
+		{"selected", "POST", "/v1/responses", chat, body},
+		{"selected", "POST", "/v1/chat/completions", `{"model":"other","messages":[]}`, body},
+		{"selected", "GET", "/v1/chat/completions", chat, endpoint},
+		{"selected", "POST", "/v1/embeddings", chat, endpoint},
+		{"selected", "POST", "/v1/realtime", chat, endpoint},
+		{"selected", "POST", "/v1/models", chat, endpoint},
+		{"selected", "POST", "/v1/completions", chat, endpoint},
+		{"messages-only", "POST", "/v1/chat/completions", chat, ""},
+		{"messages-only", "POST", "/v1/messages", chat, ""},
+		{"messages-only", "POST", "/v1/responses", responses, unserved},
 	}
 	for _, test := range cases {
-		t.Run(test.method+" "+test.path, func(t *testing.T) {
+		t.Run(test.provider+" "+test.method+" "+test.path, func(t *testing.T) {
 			response, err := (&delegationServer{Service: service}).Check(t.Context(), &authv3.CheckRequest{
 				Attributes: &authv3.AttributeContext{
 					ContextExtensions: map[string]string{
 						"agentz.operation":  "inference",
 						"agentz.namespace":  "owner",
-						"agentz.name":       "selected",
+						"agentz.name":       test.provider,
 						"agentz.uid":        "original",
 						"agentz.generation": "2",
 						"agentz.target":     "model",

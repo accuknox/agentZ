@@ -1144,6 +1144,42 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		}
 	})
 
+	t.Run("compatible providers follow declared formats", func(t *testing.T) {
+		provider.Spec.Kind = agentzv1alpha1.InferenceProviderKindOpenAICompatible
+		provider.Spec.OpenAI = nil
+		provider.Spec.OpenAICompatible = &agentzv1alpha1.CompatibleProviderConfig{
+			Formats: []agw.ProviderFormatConfig{{Type: agw.ProviderFormatMessages}},
+		}
+		if err := service.k8sClient.Update(t.Context(), provider); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() {
+			provider.Spec.Kind = agentzv1alpha1.InferenceProviderKindOpenAI
+			provider.Spec.OpenAI = &agentzv1alpha1.OpenAIProviderConfig{}
+			provider.Spec.OpenAICompatible = nil
+			if err := service.k8sClient.Update(t.Context(), provider); err != nil {
+				t.Fatal(err)
+			}
+		})
+		request := httptest.NewRequest(http.MethodGet, "/api/inference/v1/models", nil)
+		request.Header.Set("Authorization", "Bearer "+signed)
+		response := httptest.NewRecorder()
+		service.handleDelegatedRequest(response, request)
+		const endpoints = `"supported_endpoints":["/chat/completions","/messages","/messages/count_tokens"]`
+		if !strings.Contains(response.Body.String(), endpoints) {
+			t.Fatalf("models returned %d: %s", response.Code, response.Body.String())
+		}
+		upstream.request = nil
+		body := fmt.Sprintf(`{"model":%q,"store":false,"input":"hello"}`, selection.Models[0].Id)
+		request = httptest.NewRequest(http.MethodPost, "/api/inference/v1/responses", strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+signed)
+		response = httptest.NewRecorder()
+		service.handleDelegatedRequest(response, request)
+		if response.Code != http.StatusBadRequest || upstream.request != nil {
+			t.Fatalf("undeclared Responses returned %d: %s", response.Code, response.Body.String())
+		}
+	})
+
 	t.Run("Claude subscription identities and tenant revocation", func(t *testing.T) {
 		provider.Spec.Kind = agentzv1alpha1.InferenceProviderKindClaudeSubscription
 		provider.Spec.OpenAI = nil

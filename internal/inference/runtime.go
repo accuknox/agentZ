@@ -461,18 +461,11 @@ func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model stri
 	case agentzv1alpha1.InferenceProviderKindOpenAICompatible,
 		agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
 		custom := provider.Spec.OpenAICompatible
-		formats := []agentgatewayv1alpha1.ProviderFormatConfig{{
-			Type: agentgatewayv1alpha1.ProviderFormatCompletions,
-		}}
 		if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindAnthropicCompatible {
 			custom = provider.Spec.AnthropicCompatible
-			formats = []agentgatewayv1alpha1.ProviderFormatConfig{
-				{Type: agentgatewayv1alpha1.ProviderFormatMessages},
-				{Type: agentgatewayv1alpha1.ProviderFormatAnthropicTokenCount},
-			}
 		}
 		target.LLM.Custom = &agentgatewayv1alpha1.CustomProvider{
-			Formats: formats,
+			Formats: Formats(provider.Spec),
 			Model:   modelRef,
 		}
 		err := applyEndpoint(

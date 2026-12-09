@@ -5,12 +5,16 @@
     nixpkgs-opencode-v1.url = "github:NixOS/nixpkgs/7fd4004d0511991fff3a0524856a9be09e28c5f0"; # pin OpenCode to v1.19.0 until we upgrade to v2
     nixpkgs-oapi-codegen.url = "github:NixOS/nixpkgs/e7a3ca8092b61ff85b6a45bf863ea2b2d6a661b3";
     flake-utils.url = "github:numtide/flake-utils";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
   };
-  outputs = { nixpkgs, nixpkgs-opencode-v1, nixpkgs-oapi-codegen, flake-utils, ... }:
+  outputs = { nixpkgs, nixpkgs-opencode-v1, nixpkgs-oapi-codegen, flake-utils, rust-overlay, ... }:
     flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" ]
       (system:
         let
-          pkgs = import nixpkgs { inherit system; };
+          pkgs = import nixpkgs { inherit system; overlays = [ rust-overlay.overlays.default ]; };
           # Shared by Make and the development shell; versions come from flake.lock.
           generators = {
             controller-gen = pkgs.kubernetes-controller-tools;

@@ -501,14 +501,12 @@ func TestDelegatedAccessAcceptsAPIKeysOnlyFromHeaders(t *testing.T) {
 			Resources: []string{issuer + "/api/inference/v1"},
 			Selection: []byte(`{"models":[],"mcp":[]}`),
 		},
-		apiKeys: map[string]gatewaydb.GatewayGetDelegationAPIKeyGrantRow{
-			delegationAPIKeyHash(key): {
-				ID:       "grant-1",
-				ClientID: "api-key-client",
-				UserID:   testUserID,
-				Scopes:   []string{"inference:use"},
-			},
-		},
+	}
+	keyGrant := gatewaydb.GatewayGetDelegationAPIKeyGrantRow{
+		ID:       "grant-1",
+		ClientID: "api-key-client",
+		UserID:   testUserID,
+		Scopes:   []string{"inference:use"},
 	}
 	service := sandboxTestService(t, queries)
 	service.cfg.ExternalJWTIssuer = issuer
@@ -593,6 +591,28 @@ func TestDelegatedAccessAcceptsAPIKeysOnlyFromHeaders(t *testing.T) {
 			want:    http.StatusForbidden,
 		},
 		{
+			name:    "revoked key on the next request",
+			headers: http.Header{"X-Api-Key": {key}},
+			mutate:  func() { clear(queries.apiKeys) },
+			want:    http.StatusUnauthorized,
+		},
+		{
+			name:    "rotated key on the next request",
+			headers: http.Header{"X-Api-Key": {key}},
+			mutate: func() {
+				queries.apiKeys = map[string]gatewaydb.GatewayGetDelegationAPIKeyGrantRow{delegationAPIKeyHash("azk_rotated"): keyGrant}
+			},
+			want: http.StatusUnauthorized,
+		},
+		{
+			name:    "rotated key keeps its grant",
+			headers: http.Header{"Authorization": {"Bearer azk_rotated"}},
+			mutate: func() {
+				queries.apiKeys = map[string]gatewaydb.GatewayGetDelegationAPIKeyGrantRow{delegationAPIKeyHash("azk_rotated"): keyGrant}
+			},
+			want: http.StatusOK,
+		},
+		{
 			name:    "MCP is outside the key's scope",
 			path:    "/api/mcp",
 			headers: http.Header{"X-Api-Key": {key}},
@@ -602,6 +622,7 @@ func TestDelegatedAccessAcceptsAPIKeysOnlyFromHeaders(t *testing.T) {
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			queries.err, queries.revoked = nil, false
+			queries.apiKeys = map[string]gatewaydb.GatewayGetDelegationAPIKeyGrantRow{delegationAPIKeyHash(key): keyGrant}
 			if test.mutate != nil {
 				test.mutate()
 			}

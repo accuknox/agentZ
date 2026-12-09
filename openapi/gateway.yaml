@@ -1156,6 +1156,9 @@ components:
     AppSpan:
       additionalProperties: false
       properties:
+        api_key_id:
+          description: API key that authenticated the request, or empty for OAuth access.
+          type: string
         cached_input_tokens:
           format: int64
           minimum: 0
@@ -1274,6 +1277,7 @@ components:
       - cost_usd
       - ingested_at
       - grant_id
+      - api_key_id
       - user_id
       - resource_namespace
       - resource_name

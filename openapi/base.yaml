@@ -6957,6 +6957,9 @@ components:
           format: date-time
         grant_id:
           type: string
+        api_key_id:
+          type: string
+          description: API key that authenticated the request, or empty for OAuth access.
         user_id:
           type: string
         resource_namespace:
@@ -6999,6 +7002,7 @@ components:
       - cost_usd
       - ingested_at
       - grant_id
+      - api_key_id
       - user_id
       - resource_namespace
       - resource_name

@@ -490,6 +490,7 @@ export const zAppSpan = z.object({
   cost_usd: z.number().gte(0).nullable(),
   ingested_at: z.iso.datetime({ offset: true }),
   grant_id: z.string(),
+  api_key_id: z.string(),
   user_id: z.string(),
   resource_namespace: z.string(),
   resource_name: z.string(),

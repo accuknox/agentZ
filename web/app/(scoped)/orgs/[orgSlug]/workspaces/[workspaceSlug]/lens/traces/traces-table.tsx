@@ -901,6 +901,7 @@ function SpanJSONSections({
     )
   } else {
     rows.push(["app.client_id", span.subject.clientID])
+    if (span.apiKeyID) rows.push(["app.api_key_id", span.apiKeyID])
   }
 
   return (

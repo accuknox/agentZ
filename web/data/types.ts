@@ -221,6 +221,7 @@ export type SpanListItem = {
   kind: string
   statusCode: string
   llmFinishReason?: string
+  apiKeyID: string
   hasError: boolean
   error: string
   spanType: "agent" | "model" | "tool" | "span"

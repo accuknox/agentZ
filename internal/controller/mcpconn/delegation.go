@@ -293,7 +293,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationTracing(ctx context.Contex
 	}
 	attrs := []agw.AttributeAdd{}
 	fields := []string{
-		"client_id", "app_name", "grant_id", "user_id", "organization_id", "workspace_id",
+		"client_id", "app_name", "grant_id", "api_key_id", "user_id", "organization_id", "workspace_id",
 		"resource_kind", "resource_namespace", "resource_name", "resource_uid", "target_id", "tenant_namespace",
 	}
 	for _, field := range fields {

@@ -442,6 +442,7 @@ CREATE TABLE observer_app_operations (
   cost_usd DOUBLE PRECISION,
   ingested_at TIMESTAMPTZ NOT NULL DEFAULT now(),
   native BOOLEAN NOT NULL DEFAULT false,
+  api_key_id TEXT NOT NULL DEFAULT '',
   UNIQUE (organization_id, workspace_id, client_id, trace_id, span_id, start_time)
 );
 
@@ -532,7 +533,7 @@ SELECT op.id, op.organization_id, op.workspace_id, op.client_id, op.app_name, op
       AND mcp.client_id = op.client_id AND mcp.user_id = op.user_id
       AND mcp.resource_kind = 'mcp' AND mcp.tool_call_id = op.tool_call_id AND mcp.run_id = op.run_id
       AND mcp.agent_kind = op.agent_kind
-  ))) AS visible, op.native
+  ))) AS visible, op.native, op.api_key_id
 FROM observer_app_operations op
 LEFT JOIN observer_app_operations run ON run.id = op.run_id
 LEFT JOIN observer_app_tool_results result ON result.id = op.result_id;

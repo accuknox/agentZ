@@ -223,6 +223,7 @@ func appOperationFromOTLPSpan(sp *tracepb.Span) (observerdb.InsertAppOperationPa
 		ClientID:          attrs["agentz.client_id"].GetStringValue(),
 		AppName:           attrs["agentz.app_name"].GetStringValue(),
 		GrantID:           attrs["agentz.grant_id"].GetStringValue(),
+		ApiKeyID:          attrs["agentz.api_key_id"].GetStringValue(),
 		UserID:            attrs["agentz.user_id"].GetStringValue(),
 		ResourceKind:      attrs["agentz.resource_kind"].GetStringValue(),
 		ResourceNamespace: attrs["agentz.resource_namespace"].GetStringValue(),

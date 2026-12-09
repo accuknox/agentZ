@@ -11,6 +11,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/guardrails"
+	"github.com/accuknox/agentz/internal/inference"
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -29,6 +30,19 @@ func (s *Service) evaluateGuardrailRevision(ctx context.Context, attrs *authv3.A
 		var bundle *guardrails.Bundle
 		bundle, err = guardrails.Resolve(ctx, s.kube, namespace, sandbox.Spec.Guardrails)
 		if err == nil && bundle.Revision == extensions["agentz.guardrail_revision"] {
+			// Only form uploads are forwarded; see inference.RenderSandboxTarget.
+			httpRequest := attrs.GetRequest().GetHttp()
+			body := httpRequest.GetRawBody()
+			if len(body) == 0 {
+				body = []byte(httpRequest.GetBody())
+			}
+			if len(body) != 0 {
+				if _, err := inference.FormModel(httpRequest.GetHeaders()["content-type"], body); err != nil {
+					return denyDecision(
+						codes.InvalidArgument, typev3.StatusCode_BadRequest, err.Error(), "invalid_form", slog.LevelWarn,
+					), request
+				}
+			}
 			return allowDecision(injectedRequest{}), request
 		}
 	}

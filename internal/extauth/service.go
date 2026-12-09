@@ -238,6 +238,9 @@ func Serve(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("sync mcpconnection informer cache")
 	}
 
+	// agentgateway forwards bodies of up to 32Mi as lossy UTF-8, which turns
+	// each invalid byte of an upload into three.
+	maxCheck := grpc.MaxRecvMsgSize(3*32<<20 + 2<<20)
 	var delegatedServer *grpc.Server
 	var delegatedListener net.Listener
 	if cfg.DelegationEnabled {
@@ -246,10 +249,10 @@ func Serve(ctx context.Context, cfg Config) error {
 			return err
 		}
 		defer delegatedListener.Close()
-		delegatedServer = grpc.NewServer(grpc.MaxRecvMsgSize(34 << 20))
+		delegatedServer = grpc.NewServer(maxCheck)
 		authv3.RegisterAuthorizationServer(delegatedServer, &delegationServer{Service: svc})
 	}
-	srv := grpc.NewServer()
+	srv := grpc.NewServer(maxCheck)
 	authv3.RegisterAuthorizationServer(srv, svc)
 
 	healthSrv := health.NewServer()
@@ -889,7 +892,7 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 		if len(body) == 0 {
 			body = []byte(httpRequest.GetBody())
 		}
-		input, err := inference.ValidateDelegated(endpoint, body)
+		input, err := inference.ValidateDelegated(endpoint, httpRequest.GetHeaders()["content-type"], body)
 		if err != nil || input.Model != extensions["agentz.target"] {
 			return denyDecision(
 				codes.PermissionDenied, typev3.StatusCode_Forbidden,

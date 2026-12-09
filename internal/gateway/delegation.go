@@ -865,7 +865,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 	initializingMCP := false
 	path := "/delegations/" + claims.GrantID + "/mcp"
 	if !mcpRequest {
-		input, err := inference.ValidateDelegated(operation, body)
+		input, err := inference.ValidateDelegated(operation, r.Header.Get("Content-Type"), body)
 		if err != nil {
 			s.delegationError(w, r, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return

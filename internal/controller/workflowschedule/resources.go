@@ -208,9 +208,8 @@ func (r *Reconciler) reconcileCronJob(ctx context.Context, schedule *agentzv1alp
 						Values:        []int32{workflow.RunUnsuccessfulExitCode},
 					},
 				},
-				// The trigger lives as long as its run, so drains and
-				// evictions must not use up its retries. A replacement pod
-				// waits on the same run.
+				// Drains and evictions must not use up the trigger's retries.
+				// A replacement pod waits on the same run.
 				{
 					Action: batchv1.PodFailurePolicyActionIgnore,
 					OnPodConditions: []batchv1.PodFailurePolicyOnPodConditionsPattern{{
@@ -220,6 +219,8 @@ func (r *Reconciler) reconcileCronJob(ctx context.Context, schedule *agentzv1alp
 				},
 			},
 		}
+		deadline := workflow.TriggerDeadline(schedule.Spec.TimeoutSeconds)
+		cronJob.Spec.JobTemplate.Spec.ActiveDeadlineSeconds = new(int64(deadline.Seconds()))
 		podLabels := scheduleLabels(schedule)
 		podLabels[scheduleRunnerLabel] = schedule.Name
 		cronJob.Spec.JobTemplate.Spec.Template.Labels = podLabels

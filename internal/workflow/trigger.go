@@ -46,6 +46,21 @@ const RunUnsuccessfulExitCode = 3
 // ErrRunUnsuccessful reports a scheduled run that finished without succeeding.
 var ErrRunUnsuccessful = errors.New("workflow run did not succeed")
 
+// runSlack covers the controller noticing a run out of time, and a trigger pod
+// starting before it creates its run.
+const runSlack = 5 * time.Minute
+
+// runLifetime bounds how long a WorkflowRun stays live: its timeout to find its
+// Agent ready, then its timeout to execute, plus slack to record the end.
+func runLifetime(timeoutSeconds int32) time.Duration {
+	return 2*time.Duration(timeoutSeconds)*time.Second + runSlack
+}
+
+// TriggerDeadline bounds a trigger Job: it starts, then waits for its run.
+func TriggerDeadline(timeoutSeconds int32) time.Duration {
+	return runLifetime(timeoutSeconds) + runSlack
+}
+
 // Config defines one CronJob-triggered WorkflowRun request.
 type Config struct {
 	Namespace      string
@@ -123,9 +138,10 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 	}
 	slog.InfoContext(ctx, "created workflow run", "namespace", run.Namespace, "schedule", cfg.ScheduleName, "workflowRun", run.Name)
 
-	// No deadline of our own: the run's timeout pauses while its steps queue,
-	// so only the run knows when it is over.
-	run, err = waitForRun(ctx, k8sClient, client.ObjectKeyFromObject(run))
+	waitCtx, cancel := context.WithTimeout(ctx, runLifetime(cfg.TimeoutSeconds))
+	defer cancel()
+
+	run, err = waitForRun(waitCtx, k8sClient, client.ObjectKeyFromObject(run))
 	if err != nil {
 		return fmt.Errorf("wait for workflow run: %w", err)
 	}

@@ -31,6 +31,7 @@ export type TriggerWorkflowRunActionState = {
 const startWorkflowRunFormSchema = z.object({
   inputs: workflowScheduleArbitraryJSONSchema,
   idempotency_key: z.uuid(),
+  timeout_seconds: z.coerce.number(),
 })
 
 const deleteWorkflowRunFormSchema = z.object({
@@ -151,7 +152,7 @@ export async function startWorkflowRunAction(
       success: false,
       error: {
         code: "INVALID_FORM",
-        message: "Workflow inputs must be valid JSON",
+        message: "Workflow inputs must be valid JSON and the timeout a number",
       },
     }
   }
@@ -163,7 +164,7 @@ export async function startWorkflowRunAction(
       "Idempotency-Key": parsed.data.idempotency_key,
     },
     path: { agentName, workflowName },
-    body: { inputs: parsed.data.inputs },
+    body: { inputs: parsed.data.inputs, timeout_seconds: parsed.data.timeout_seconds },
   })
   if (result.error) {
     return {

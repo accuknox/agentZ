@@ -3,6 +3,7 @@ package inference
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
 	"regexp"
@@ -32,6 +33,8 @@ const (
 	// RequestPathMetadata keeps the caller's path, which carries its identity,
 	// after the route rewrites forwarded paths.
 	RequestPathMetadata = "agentz_request_path"
+	// FormModelsExtension gives form admission the target's models as JSON.
+	FormModelsExtension = "agentz.form_models"
 )
 
 // Gateway returns the isolated namespace-local inference Gateway.
@@ -107,7 +110,7 @@ func AgentRoutePath(namespace, name, path string) string {
 }
 
 // RenderSandboxTarget creates a route and fail-closed logical model policy
-// whose admission extAuth also receives form uploads.
+// whose admission extAuth also checks form uploads.
 func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, agents []api.Agent, admission agentgatewayv1alpha1.ExtAuth) SandboxTargetRuntime {
 	name := SandboxProviderRuntimeName(sandboxName, target.Name)
 	pathType := gwv1.PathMatchPathPrefix
@@ -193,20 +196,20 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 	}
 	formRequest := suffixes(FormOperations...)
 	// Realtime carries its model in the query of a body-less WebSocket upgrade.
-	// Repeated query models are refused rather than resolved. Elsewhere
-	// llm.requestModel is the model agentgateway reads from a native path, else
-	// a multipart form, else the JSON body. It counts only where a path or form
-	// can carry it: a form's first model field, so admission rejects forms that
-	// an upstream could read another model from, and a native path model. A
-	// native path the backend does not route is parsed as chat, which reads the
-	// body, so any body model must pass too.
+	// Repeated query models are refused rather than resolved. A native path
+	// model is llm.requestModel; a native path the backend does not route is
+	// parsed as chat, which reads the body, so any body model must pass too.
+	// Admission parses forms and checks their one model, since json() fails on
+	// a form and default() keeps that error. Go's MIME parser reads every
+	// Content-Type this pattern matches as a form, or rejects it.
 	expression := agentgatewayv1alpha1.CELExpression(fmt.Sprintf(
 		`request.path.endsWith(%[2]q) ? `+
 			`default(size(request.uri.query("model")) == 1 ? request.uri.query("model")[0] : "", "") in [%[1]s] : `+
 			`%[3]s ? `+
 			`default(llm.requestModel, "") in [%[1]s] && default(json(request.body).model, llm.requestModel) in [%[1]s] : `+
+			`%[4]s && default(request.headers["content-type"], "").matches(%[5]q) || `+
 			`default(json(request.body).model, "") in [%[1]s]`,
-		strings.Join(quoted, ", "), Realtime, suffixes(slices.Concat(FormOperations, ModelPathOperations)...),
+		strings.Join(quoted, ", "), Realtime, suffixes(ModelPathOperations...), formRequest, `^multipart/form-data\s*(;|$)`,
 	))
 	// agentgateway forwards Detect paths as-is, so a canonical forwarded path
 	// is rewritten to what a delegated caller forwards: the operation below the
@@ -239,9 +242,12 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 		pattern, replacement := strconv.Quote(rewrite[0]), strconv.Quote(rewrite[1])
 		path = fmt.Sprintf(`request.path.matches(%s) ? request.path.regexReplace(%s, %s) : %s`, pattern, pattern, replacement, path)
 	}
-	upload := admission
+	upload, grpc := admission, *admission.GRPC
+	models, _ := json.Marshal(target.Models)
+	grpc.ContextExtensions = map[string]string{FormModelsExtension: string(models)}
+	maps.Copy(grpc.ContextExtensions, admission.GRPC.ContextExtensions)
 	limit := resource.MustParse("32Mi")
-	upload.ForwardBody = &agentgatewayv1alpha1.ExtAuthBody{MaxSize: agentgatewayv1alpha1.ByteSize{Value: &limit}}
+	upload.GRPC, upload.ForwardBody = &grpc, &agentgatewayv1alpha1.ExtAuthBody{MaxSize: agentgatewayv1alpha1.ByteSize{Value: &limit}}
 	policy := &agentgatewayv1alpha1.AgentgatewayPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels},
 		Spec: agentgatewayv1alpha1.AgentgatewayPolicySpec{

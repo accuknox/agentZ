@@ -11,15 +11,17 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	"github.com/accuknox/agentz/internal/guardrails"
+	"github.com/accuknox/agentz/internal/inference"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 type admissionCase struct {
 	name, contentType, body string
+	upload                  bool
 	want                    codes.Code
 }
 
-func TestSandboxAdmissionRejectsAmbiguousForms(t *testing.T) {
+func TestSandboxAdmissionChecksFormModels(t *testing.T) {
 	scheme := runtime.NewScheme()
 	for _, add := range []func(*runtime.Scheme) error{corev1.AddToScheme, agentzv1alpha1.AddToScheme} {
 		if err := add(scheme); err != nil {
@@ -49,21 +51,27 @@ func TestSandboxAdmissionRejectsAmbiguousForms(t *testing.T) {
 	file := "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\nRIFF�\r\n"
 	other := "--b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nforbidden\r\n"
 	cases := []admissionCase{
-		{"one model", form, model + file + "--b--\r\n", codes.OK},
-		{"duplicate model", form, model + file + other + "--b--\r\n", codes.InvalidArgument},
-		{"truncated", form, model + file, codes.InvalidArgument},
-		{"JSON", "application/json", `{"model":"a"}`, codes.OK},
-		{"body not forwarded", form, "", codes.OK},
+		{"allowed model", form, model + file + "--b--\r\n", true, codes.OK},
+		{"other model", form, file + other + "--b--\r\n", true, codes.PermissionDenied},
+		{"duplicate model", form, model + file + other + "--b--\r\n", true, codes.InvalidArgument},
+		{"truncated", form, model + file, true, codes.InvalidArgument},
+		{"empty", form, "", true, codes.InvalidArgument},
+		{"JSON left to the allowlist", "application/json", `{"model":"forbidden"}`, true, codes.OK},
+		{"not an upload", form, "", false, codes.OK},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
+			extensions := map[string]string{
+				"agentz.guardrail_namespace": "workspace",
+				"agentz.guardrail_sandbox":   "debug",
+				"agentz.guardrail_revision":  bundle.Revision,
+			}
+			if test.upload {
+				extensions[inference.FormModelsExtension] = `["z","a"]`
+			}
 			response, err := service.Check(t.Context(), &authv3.CheckRequest{
 				Attributes: &authv3.AttributeContext{
-					ContextExtensions: map[string]string{
-						"agentz.guardrail_namespace": "workspace",
-						"agentz.guardrail_sandbox":   "debug",
-						"agentz.guardrail_revision":  bundle.Revision,
-					},
+					ContextExtensions: extensions,
 					Request: &authv3.AttributeContext_Request{
 						Http: &authv3.AttributeContext_HttpRequest{
 							Method:  "POST",

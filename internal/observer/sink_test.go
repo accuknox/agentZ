@@ -1,6 +1,7 @@
 package observer
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -11,6 +12,8 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
+	commonpb "go.opentelemetry.io/proto/otlp/common/v1"
+	tracepb "go.opentelemetry.io/proto/otlp/trace/v1"
 
 	observerdb "github.com/accuknox/agentz/internal/observer/db"
 )
@@ -238,5 +241,56 @@ func TestSinkRetriesSystemErrors(t *testing.T) {
 				t.Fatalf("system error mishandled: attempts=%d stats=%+v", store.attempts, s.stats.values())
 			}
 		})
+	}
+}
+
+// jsonbStore rejects payloads with NUL, as PostgreSQL JSONB does.
+type jsonbStore struct {
+	stored []observerdb.InsertAppOperationParams
+}
+
+func (s *jsonbStore) insertBatch(_ context.Context, b batch) error {
+	for i, op := range b.apps {
+		for _, payload := range [][]byte{op.InputMessages, op.OutputMessages, op.ToolArguments, op.ToolResult, op.ToolError} {
+			if bytes.Contains(payload, []byte(`\u0000`)) {
+				return &recordError{error: &pgconn.PgError{Code: "22P05"}, index: i, stage: "app operation"}
+			}
+		}
+	}
+	s.stored = append(s.stored, b.apps...)
+	return nil
+}
+
+func TestSinkKeepsOperationsWithUnstorablePayloads(t *testing.T) {
+	upload := appSpanFixture(0)
+	for _, attribute := range upload.Attributes {
+		if attribute.Key == attrLLMInputMessages {
+			attribute.Value.Value = &commonpb.AnyValue_StringValue{StringValue: "--b\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\nRIFF\x00\x00\r\n--b--\r\n"}
+		}
+	}
+	events := make(chan event, 2)
+	for _, span := range []*tracepb.Span{appSpanFixture(1), upload} {
+		op, err := appOperationFromOTLPSpan(span)
+		if err != nil {
+			t.Fatal(err)
+		}
+		events <- event{app: &op}
+	}
+	close(events)
+	store := &jsonbStore{}
+	s := &sink{store: store, stats: &stats{}, cfg: Config{BatchSize: 2, FlushInterval: time.Millisecond}, events: events}
+	s.run(t.Context())
+	if len(store.stored) != 2 || s.stats.discarded != 0 {
+		t.Fatalf("stored %d operations, discarded %d", len(store.stored), s.stats.discarded)
+	}
+	kept, stripped := store.stored[0], store.stored[1]
+	if !hasPayloadValue(kept.InputMessages) || !hasPayloadValue(kept.OutputMessages) {
+		t.Fatal("a storable operation lost its payloads")
+	}
+	if hasPayloadValue(stripped.InputMessages) || hasPayloadValue(stripped.OutputMessages) {
+		t.Fatal("unstorable payloads were retained")
+	}
+	if stripped.GrantID != "telemetry-test-grant" || !stripped.InputTokens.Valid || !stripped.CostUsd.Valid {
+		t.Fatalf("operation identity or usage lost: %+v", stripped)
 	}
 }

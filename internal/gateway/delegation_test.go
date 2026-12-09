@@ -1266,6 +1266,46 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		}
 	})
 
+	t.Run("Cohere v2 rerank is v1 rerank", func(t *testing.T) {
+		spec, err := gatewayapi.GetSwagger()
+		if err != nil {
+			t.Fatal(err)
+		}
+		service.openAPI = spec
+		service.delegationRequests = make(chan struct{}, 1)
+		router := service.routes()
+		body := fmt.Sprintf(`{"model":%q,"query":"q","documents":["a"]}`, selection.Models[0].Id)
+		upstream.request = nil
+		upstream.response = &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"results":[]}`)),
+		}
+		request := httptest.NewRequest(http.MethodPost, "/api/inference/v2/rerank", strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+signed)
+		request.Header.Set("Origin", "https://app.example")
+		response := httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		if response.Code != http.StatusOK || response.Header().Get("Access-Control-Allow-Origin") != "https://app.example" {
+			t.Fatalf("v2 rerank returned %d: %s", response.Code, response.Body)
+		}
+		if upstream.request.URL.Path != "/delegations/grant-1/models/0/rerank" {
+			t.Fatalf("v2 rerank forwarded to %s", upstream.request.URL.Path)
+		}
+		if forwarded, err := io.ReadAll(upstream.request.Body); err != nil || string(forwarded) != body {
+			t.Fatalf("v2 rerank body changed: %s, %v", forwarded, err)
+		}
+
+		request = httptest.NewRequest(http.MethodOptions, "/api/inference/v2/rerank", nil)
+		request.Header.Set("Origin", "https://app.example")
+		request.Header.Set("Access-Control-Request-Method", http.MethodPost)
+		response = httptest.NewRecorder()
+		router.ServeHTTP(response, request)
+		if response.Code != http.StatusNoContent || response.Header().Get("Access-Control-Allow-Methods") != "POST, OPTIONS" {
+			t.Fatalf("v2 rerank preflight returned %d: %v", response.Code, response.Header())
+		}
+	})
+
 	t.Run("multipart uploads reach the owner byte for byte", func(t *testing.T) {
 		upload := func(model string, extra ...string) (string, []byte) {
 			var body bytes.Buffer

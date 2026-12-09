@@ -24,7 +24,7 @@ import {
 import { Controller, useForm, useWatch } from "react-hook-form"
 import { zodResolver } from "@hookform/resolvers/zod"
 import { z } from "zod"
-import { oauthApplicationInput } from "@/data/schema"
+import { applicationType, oauthApplicationInput } from "@/data/schema"
 import { toast } from "sonner"
 import { AdministrationPageHeader } from "@/components/administration"
 import type { oauthClients } from "@/db/auth-schema"
@@ -128,6 +128,12 @@ const clientTypes = {
     description:
       "For mobile and desktop apps. Uses PKCE without a client secret and supports native callback URLs.",
   },
+  api_key: {
+    icon: KeyRound,
+    label: "API key",
+    description:
+      "For tools configured with a base URL and an API key. Members create keys for the models they choose.",
+  },
 } satisfies Record<
   Parameters<typeof saveApplicationAction>[1]["type"],
   { label: string; description: string; icon: LucideIcon }
@@ -192,15 +198,16 @@ export function Applications({
         id: "type",
         header: "Client type",
         cell: ({ row: { original: client } }) => {
-          let type: keyof typeof clientTypes = "confidential"
-          if (client.tokenEndpointAuthMethod === "none") {
-            type = client.applicationType === "native" ? "native" : "browser"
-          }
+          const type = applicationType(client)
           const Icon = clientTypes[type].icon
           return (
             <span
               className="flex min-w-0 items-center gap-2"
-              title={`${clientTypes[type].label}. S256 PKCE required.`}
+              title={
+                type === "api_key"
+                  ? clientTypes[type].label
+                  : `${clientTypes[type].label}. S256 PKCE required.`
+              }
             >
               <Icon aria-hidden="true" className="size-4 shrink-0 text-muted-foreground" />
               <span className="truncate">{clientTypes[type].label}</span>
@@ -568,10 +575,13 @@ const applicationFormSchema = z
   .transform((input, ctx) => {
     const parsed = oauthApplicationInput.safeParse({
       ...input,
-      redirectUris: input.redirectUris
-        .split("\n")
-        .map((uri) => uri.trim())
-        .filter(Boolean),
+      redirectUris:
+        input.type === "api_key"
+          ? []
+          : input.redirectUris
+              .split("\n")
+              .map((uri) => uri.trim())
+              .filter(Boolean),
       authorizedOrigins:
         input.type === "browser"
           ? input.authorizedOrigins
@@ -579,6 +589,7 @@ const applicationFormSchema = z
               .map((origin) => origin.trim())
               .filter(Boolean)
           : [],
+      scopes: input.type === "api_key" ? ["inference:use"] : input.scopes,
     })
     if (!parsed.success) {
       for (const issue of parsed.error.issues)
@@ -599,9 +610,6 @@ function ApplicationEditor({
   onClose: () => void
   onSaved: (credential?: Credential) => void
 }) {
-  let initialType: keyof typeof clientTypes = "confidential"
-  if (client?.tokenEndpointAuthMethod === "none")
-    initialType = client.applicationType === "native" ? "native" : "browser"
   const form = useForm<
     z.input<typeof applicationFormSchema>,
     undefined,
@@ -610,7 +618,7 @@ function ApplicationEditor({
     resolver: zodResolver(applicationFormSchema),
     defaultValues: {
       name: client?.name ?? "",
-      type: initialType,
+      type: client ? applicationType(client) : "confidential",
       loginMethods: client
         ? [
             ...(client.grantTypes?.includes("authorization_code")
@@ -761,40 +769,42 @@ function ApplicationEditor({
                   )}
                 />
               ) : null}
-              <Controller
-                name="redirectUris"
-                control={form.control}
-                render={({ field, fieldState }) => (
-                  <Field data-invalid={fieldState.invalid}>
-                    <FieldLabel
-                      htmlFor="application-redirects"
-                      required={loginMethods?.includes("authorization_code")}
-                    >
-                      Callback URLs
-                    </FieldLabel>
-                    <Textarea
-                      {...field}
-                      id="application-redirects"
-                      required={loginMethods?.includes("authorization_code")}
-                      disabled={pending}
-                      aria-invalid={fieldState.invalid}
-                      aria-describedby="application-redirects-description application-redirects-error"
-                      placeholder="https://app.example.com/auth/agentz/callback"
-                    />
-                    <FieldDescription id="application-redirects-description">
-                      One URL per line. Web clients need HTTPS on a public hostname.
-                      {type === "browser" &&
-                        " Browser callbacks must match the exact port and path."}
-                      {type === "browser" &&
-                        process.env.NODE_ENV === "development" &&
-                        " In development, browser clients may also use HTTP on localhost, 127.0.0.1, or [::1]."}
-                      {type === "native" &&
-                        " Native clients can use HTTP loopback URLs or a reverse-domain URI scheme. Device-only applications need no callback URL."}
-                    </FieldDescription>
-                    <FieldError id="application-redirects-error" errors={[fieldState.error]} />
-                  </Field>
-                )}
-              />
+              {type !== "api_key" && (
+                <Controller
+                  name="redirectUris"
+                  control={form.control}
+                  render={({ field, fieldState }) => (
+                    <Field data-invalid={fieldState.invalid}>
+                      <FieldLabel
+                        htmlFor="application-redirects"
+                        required={loginMethods?.includes("authorization_code")}
+                      >
+                        Callback URLs
+                      </FieldLabel>
+                      <Textarea
+                        {...field}
+                        id="application-redirects"
+                        required={loginMethods?.includes("authorization_code")}
+                        disabled={pending}
+                        aria-invalid={fieldState.invalid}
+                        aria-describedby="application-redirects-description application-redirects-error"
+                        placeholder="https://app.example.com/auth/agentz/callback"
+                      />
+                      <FieldDescription id="application-redirects-description">
+                        One URL per line. Web clients need HTTPS on a public hostname.
+                        {type === "browser" &&
+                          " Browser callbacks must match the exact port and path."}
+                        {type === "browser" &&
+                          process.env.NODE_ENV === "development" &&
+                          " In development, browser clients may also use HTTP on localhost, 127.0.0.1, or [::1]."}
+                        {type === "native" &&
+                          " Native clients can use HTTP loopback URLs or a reverse-domain URI scheme. Device-only applications need no callback URL."}
+                      </FieldDescription>
+                      <FieldError id="application-redirects-error" errors={[fieldState.error]} />
+                    </Field>
+                  )}
+                />
+              )}
               {type === "browser" && (
                 <Controller
                   name="authorizedOrigins"
@@ -823,55 +833,57 @@ function ApplicationEditor({
                   )}
                 />
               )}
-              <Controller
-                name="scopes"
-                control={form.control}
-                render={({ field, fieldState }) => (
-                  <FieldSet
-                    disabled={pending}
-                    data-invalid={fieldState.invalid}
-                    aria-describedby="application-scopes-error"
-                  >
-                    <FieldLegend variant="label">
-                      Allowed scopes <RequiredIndicator />
-                    </FieldLegend>
-                    <FieldGroup data-slot="checkbox-group">
-                      {scopes.map((scope, index) => (
-                        <Field key={scope.value} orientation="horizontal">
-                          <Checkbox
-                            id={`application-scope-${scope.value}`}
-                            ref={index === 0 ? field.ref : undefined}
-                            onBlur={field.onBlur}
-                            checked={field.value.includes(scope.value)}
-                            disabled={pending}
-                            aria-invalid={fieldState.invalid}
-                            aria-describedby={`application-scope-${scope.value}-description application-scopes-error`}
-                            onCheckedChange={(checked) =>
-                              field.onChange(
-                                checked === true
-                                  ? [...field.value, scope.value]
-                                  : field.value.filter((value) => value !== scope.value)
-                              )
-                            }
-                          />
-                          <FieldContent>
-                            <FieldLabel htmlFor={`application-scope-${scope.value}`}>
-                              {scope.label}{" "}
-                              <code className="text-xs font-normal text-muted-foreground">
-                                {scope.value}
-                              </code>
-                            </FieldLabel>
-                            <FieldDescription id={`application-scope-${scope.value}-description`}>
-                              {scope.description}
-                            </FieldDescription>
-                          </FieldContent>
-                        </Field>
-                      ))}
-                    </FieldGroup>
-                    <FieldError id="application-scopes-error" errors={[fieldState.error]} />
-                  </FieldSet>
-                )}
-              />
+              {type !== "api_key" && (
+                <Controller
+                  name="scopes"
+                  control={form.control}
+                  render={({ field, fieldState }) => (
+                    <FieldSet
+                      disabled={pending}
+                      data-invalid={fieldState.invalid}
+                      aria-describedby="application-scopes-error"
+                    >
+                      <FieldLegend variant="label">
+                        Allowed scopes <RequiredIndicator />
+                      </FieldLegend>
+                      <FieldGroup data-slot="checkbox-group">
+                        {scopes.map((scope, index) => (
+                          <Field key={scope.value} orientation="horizontal">
+                            <Checkbox
+                              id={`application-scope-${scope.value}`}
+                              ref={index === 0 ? field.ref : undefined}
+                              onBlur={field.onBlur}
+                              checked={field.value.includes(scope.value)}
+                              disabled={pending}
+                              aria-invalid={fieldState.invalid}
+                              aria-describedby={`application-scope-${scope.value}-description application-scopes-error`}
+                              onCheckedChange={(checked) =>
+                                field.onChange(
+                                  checked === true
+                                    ? [...field.value, scope.value]
+                                    : field.value.filter((value) => value !== scope.value)
+                                )
+                              }
+                            />
+                            <FieldContent>
+                              <FieldLabel htmlFor={`application-scope-${scope.value}`}>
+                                {scope.label}{" "}
+                                <code className="text-xs font-normal text-muted-foreground">
+                                  {scope.value}
+                                </code>
+                              </FieldLabel>
+                              <FieldDescription id={`application-scope-${scope.value}-description`}>
+                                {scope.description}
+                              </FieldDescription>
+                            </FieldContent>
+                          </Field>
+                        ))}
+                      </FieldGroup>
+                      <FieldError id="application-scopes-error" errors={[fieldState.error]} />
+                    </FieldSet>
+                  )}
+                />
+              )}
               {error && !pending ? (
                 <Alert variant="destructive">
                   <CircleAlert aria-hidden="true" />

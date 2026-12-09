@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { z } from "zod"
-import { oauthApplicationInput } from "./schema"
+import { apiKeyGrantType, applicationType, oauthApplicationInput } from "./schema"
 
 const browser = {
   name: "Browser",
@@ -117,4 +117,35 @@ test("browser callbacks reject insecure hosts and ambiguous URLs", () => {
       uri
     )
   }
+})
+
+test("API key applications register no callbacks, origins, or scopes beyond inference", () => {
+  const apiKey = {
+    name: "Continue",
+    type: "api_key",
+    redirectUris: [],
+    authorizedOrigins: [],
+    scopes: ["inference:use"],
+  } satisfies z.input<typeof oauthApplicationInput>
+  assert.equal(oauthApplicationInput.safeParse(apiKey).success, true)
+  for (const invalid of [
+    { redirectUris: ["https://app.example/callback"] },
+    { authorizedOrigins: ["https://app.example"] },
+    { scopes: ["inference:use", "offline_access"] },
+    { scopes: ["mcp:use"] },
+  ]) {
+    assert.equal(
+      oauthApplicationInput.safeParse({ ...apiKey, ...invalid }).success,
+      false,
+      JSON.stringify(invalid)
+    )
+  }
+  assert.equal(
+    applicationType({
+      tokenEndpointAuthMethod: "none",
+      applicationType: null,
+      grantTypes: [apiKeyGrantType],
+    }),
+    "api_key"
+  )
 })

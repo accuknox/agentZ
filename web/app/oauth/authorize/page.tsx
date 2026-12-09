@@ -62,9 +62,12 @@ async function AuthorizeContent({ searchParams }: PageProps<"/oauth/authorize">)
   }
   if (!oauthQuery) return <DeviceCodeForm />
   const userCode = params.get("user_code")
+  const apiKeyClient = params.get("api_key")
   let request: DelegationRequest = { type: "authorization_code", oauthQuery }
   if (userCode !== null)
     request = { type: "device_code", userCode: userCode.replace(/[^a-z0-9]/gi, "").toUpperCase() }
+  if (apiKeyClient !== null)
+    request = { type: "api_key", clientId: apiKeyClient, expiresInDays: "90" }
   if (
     request.type === "authorization_code" &&
     !(await verifyOAuthQueryParams(oauthQuery, getEnv().BETTER_AUTH_SECRET))
@@ -72,11 +75,8 @@ async function AuthorizeContent({ searchParams }: PageProps<"/oauth/authorize">)
     return expiredRequest
   const session = await getAuthSession()
   if (!session) {
-    if (request.type === "device_code")
-      redirect(
-        `/signin?returnTo=${encodeURIComponent(`/oauth/authorize?user_code=${request.userCode}`)}`
-      )
-    redirect(`/signin?${oauthQuery}`)
+    if (request.type === "authorization_code") redirect(`/signin?${oauthQuery}`)
+    redirect(`/signin?returnTo=${encodeURIComponent(`/oauth/authorize?${oauthQuery}`)}`)
   }
   if (request.type === "authorization_code" && !params.has("agentz_tx"))
     redirect(`/signin?${oauthQuery}`)
@@ -123,6 +123,8 @@ async function AuthorizeContent({ searchParams }: PageProps<"/oauth/authorize">)
     )
   if (request.type === "authorization_code" && transaction.grantId)
     return <ResumeAuthorization oauthQuery={oauthQuery} />
+  const organizationId =
+    transaction.type === "api_key" ? transaction.organizationId : client.agent?.organizationId
   const organizations = await getDB()
     .select({ id: schema.organizations.id, name: schema.organizations.name })
     .from(schema.members)
@@ -138,7 +140,7 @@ async function AuthorizeContent({ searchParams }: PageProps<"/oauth/authorize">)
       and(
         eq(schema.members.userId, session.session.user.id),
         isNull(schema.members.disabledAt),
-        client.agent ? eq(schema.organizations.id, client.agent.organizationId) : undefined
+        organizationId ? eq(schema.organizations.id, organizationId) : undefined
       )
     )
     .orderBy(asc(schema.organizations.name))

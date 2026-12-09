@@ -31,6 +31,17 @@ import { UserIdentity } from "@/components/ui/avatar"
 import { MultiSelectDropdown } from "@/components/ui/multi-select-dropdown"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Alert, AlertDescription } from "@/components/ui/alert"
+import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
+import { CopyButton } from "@/components/interior/copy-button"
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from "@/components/ui/dialog"
 import {
   Select,
   SelectTrigger,
@@ -60,6 +71,11 @@ const identityScopes = [
 ]
 
 const mcpKinds = ["tools", "prompts", "resources"] as const
+
+const apiKeyExpiries = ["30", "90", "365", "never"] as const satisfies readonly Extract<
+  DelegationRequest,
+  { type: "api_key" }
+>["expiresInDays"][]
 
 type ConsentProps = {
   request: DelegationRequest
@@ -103,6 +119,8 @@ export function Consent({
   const needsModel =
     !selection.models.length && delegationRequiresModel(client.agent, request.type, scopes)
   const [error, setError] = useState<string>()
+  const [expiresInDays, setExpiresInDays] = useState<(typeof apiKeyExpiries)[number]>("90")
+  const [created, setCreated] = useState<{ key: string; baseURL: string }>()
   const [pending, startTransition] = useTransition()
   const [loadError, setLoadError] = useState<string>()
   const [loading, startLoading] = useTransition()
@@ -178,11 +196,13 @@ export function Consent({
         </div>
         <div className="flex flex-col gap-3">
           <h1 className="text-3xl font-semibold tracking-tight">
-            Authorize <span className="wrap-anywhere text-primary">{client.name}</span>
+            {request.type === "api_key" ? "Create an API key for" : "Authorize"}{" "}
+            <span className="wrap-anywhere text-primary">{client.name}</span>
           </h1>
           <p className="text-sm text-pretty text-muted-foreground">
-            {client.owner ? `An app from the ${client.owner} organization` : "This app"} wants
-            access to your account.
+            {request.type === "api_key"
+              ? "The key can use only the models you choose, while you keep access to them."
+              : `${client.owner ? `An app from the ${client.owner} organization` : "This app"} wants access to your account.`}
           </p>
         </div>
       </header>
@@ -467,6 +487,31 @@ export function Consent({
               })}
             </>
           )}
+          {request.type === "api_key" ? (
+            <Field>
+              <FieldLabel htmlFor="api-key-expiry">Expires after</FieldLabel>
+              <Select
+                value={expiresInDays}
+                disabled={pending}
+                onValueChange={(value) =>
+                  setExpiresInDays(apiKeyExpiries.find((expiry) => expiry === value) ?? "90")
+                }
+              >
+                <SelectTrigger id="api-key-expiry" className="w-full sm:w-48">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {apiKeyExpiries.map((expiry) => (
+                      <SelectItem key={expiry} value={expiry}>
+                        {expiry === "never" ? "Never" : `${expiry} days`}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
+          ) : null}
           {selectedSummary.some(([count]) => count > 0) ? (
             <p role="status" className="text-sm text-muted-foreground">
               {selectedSummary
@@ -497,9 +542,7 @@ export function Consent({
         </Alert>
       ) : null}
       {needsModel ? (
-        <p className="text-sm text-muted-foreground">
-          Choose at least one model to connect Claude Code.
-        </p>
+        <p className="text-sm text-muted-foreground">Choose at least one model.</p>
       ) : null}
       <div className="grid grid-cols-2 gap-3 sm:gap-4">
         <Button
@@ -509,6 +552,10 @@ export function Consent({
           onClick={() =>
             startTransition(async () => {
               try {
+                if (request.type === "api_key") {
+                  window.location.assign("/settings/applications")
+                  return
+                }
                 if (request.type === "device_code") {
                   const result = await denyDeviceConsentAction(request)
                   if ("error" in result) {
@@ -545,12 +592,20 @@ export function Consent({
               setError(undefined)
               try {
                 const result = await approveConsentAction(
-                  request,
+                  request.type === "api_key" ? { ...request, expiresInDays } : request,
                   resourceAccess ? organizationId || null : null,
                   selection
                 )
                 if ("error" in result) {
                   setError(result.error)
+                  return
+                }
+                if (request.type === "api_key") {
+                  if (result.key)
+                    setCreated({
+                      key: result.key,
+                      baseURL: `${window.location.origin}/api/inference/v1`,
+                    })
                   return
                 }
                 if (request.type === "device_code") {
@@ -575,20 +630,90 @@ export function Consent({
             })
           }
         >
-          {pending ? "Connecting…" : "Authorize"}
+          {request.type === "api_key" && (pending ? "Creating…" : "Create API key")}
+          {request.type !== "api_key" && (pending ? "Connecting…" : "Authorize")}
         </Button>
       </div>
-      <p className="text-center text-sm leading-relaxed text-muted-foreground">
-        {request.type === "device_code"
-          ? "Return to your device after authorization."
-          : "You will be redirected to"}
-        {request.type === "authorization_code" ? (
-          <strong className="block font-bold wrap-anywhere text-foreground">
-            {client.callback || "your application"}
-          </strong>
-        ) : null}
-      </p>
+      {request.type === "api_key" ? (
+        <APIKeyCreated
+          created={created}
+          models={selection.models.map((model) => model.id)}
+          onClose={() => window.location.assign("/settings/applications")}
+        />
+      ) : (
+        <p className="text-center text-sm leading-relaxed text-muted-foreground">
+          {request.type === "device_code"
+            ? "Return to your device after authorization."
+            : "You will be redirected to"}
+          {request.type === "authorization_code" ? (
+            <strong className="block font-bold wrap-anywhere text-foreground">
+              {client.callback || "your application"}
+            </strong>
+          ) : null}
+        </p>
+      )}
     </div>
+  )
+}
+
+function APIKeyCreated({
+  created,
+  models,
+  onClose,
+}: {
+  created?: { key: string; baseURL: string }
+  models: string[]
+  onClose: () => void
+}) {
+  return (
+    <Dialog open={created !== undefined} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>API key created</DialogTitle>
+          <DialogDescription>
+            Copy the key now. We store only its hash and cannot show it again.
+          </DialogDescription>
+        </DialogHeader>
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="api-key">API key</FieldLabel>
+            <div className="flex items-center gap-2">
+              <Input
+                id="api-key"
+                readOnly
+                type="password"
+                value={created?.key ?? ""}
+                autoComplete="off"
+              />
+              <CopyButton content={created?.key ?? ""} label="Copy API key" />
+            </div>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="api-key-base-url">Base URL</FieldLabel>
+            <div className="flex items-center gap-2">
+              <Input id="api-key-base-url" readOnly value={created?.baseURL ?? ""} />
+              <CopyButton content={created?.baseURL ?? ""} label="Copy base URL" />
+            </div>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="api-key-models">Model IDs</FieldLabel>
+            <div className="flex items-start gap-2">
+              <Textarea
+                id="api-key-models"
+                readOnly
+                rows={Math.min(models.length, 6)}
+                value={models.join("\n")}
+                className="font-mono text-xs"
+              />
+              <CopyButton content={models.join("\n")} label="Copy model IDs" />
+            </div>
+          </Field>
+        </FieldGroup>
+        <DialogFooter>
+          <Button onClick={onClose}>Done</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }
 

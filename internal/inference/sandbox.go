@@ -203,7 +203,7 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 			`%s ? [default(llm.requestModel, ""), default(json(request.body).model, llm.requestModel)] : `+
 			`%s && default(request.headers["content-type"], "").matches(%q) ? [] : `+
 			`[default(json(request.body).model, "")])`,
-		Realtime, suffixes(ModelPathOperations...), formRequest, `^multipart/form-data\s*(;|$)`,
+		Realtime, suffixes(ModelPathOperations...), formRequest, `(?i)^multipart/form-data\s*(;|$)`,
 	)
 	// A CELExpression holds at most 16,384 characters, fewer than the largest
 	// allowlist. Each Require expression checks the candidates that sort into

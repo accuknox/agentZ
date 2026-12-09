@@ -135,6 +135,7 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 		{name: "request model cannot select a Realtime model", path: "/realtime", requestModel: "model"},
 		{name: "form left to admission", path: "/audio/transcriptions", contentType: multipart, body: form, allowed: true},
 		{name: "form with parameter spacing", path: "/images/edits", contentType: "multipart/form-data ; boundary=b", body: form, allowed: true},
+		{name: "form under a mixed-case media type", path: "/audio/transcriptions", contentType: "Multipart/Form-Data; boundary=b", body: form, allowed: true},
 		{name: "form outside form operations", path: "/images/generations", contentType: multipart, body: form, requestModel: "model"},
 		{name: "form under another media type", path: "/images/variations", contentType: "multipart/form-datax; boundary=b", body: form, requestModel: "model"},
 		{name: "unlabelled form", path: "/audio/translations", body: form, requestModel: "model"},

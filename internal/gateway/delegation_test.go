@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -1130,7 +1131,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 
 	t.Run("models and catalog advertise provider operations", func(t *testing.T) {
 		want := map[string]string{
-			"/api/inference/v1/models":  `{"object":"list","data":[{"id":"` + selection.Models[0].Id + `","object":"model","created":-62135596800,"owned_by":"selected","supported_endpoints":["/chat/completions","/responses","/messages","/messages/count_tokens"],"streaming_only":false}]}`,
+			"/api/inference/v1/models":  `{"object":"list","data":[{"id":"` + selection.Models[0].Id + `","object":"model","created":-62135596800,"owned_by":"selected","supported_endpoints":["/chat/completions","/responses","/messages","/messages/count_tokens","/fim/completions","/completions","/responses/compact","/images/generations","/images/variations","/ocr"],"streaming_only":false}]}`,
 			"/api/inference/v1/catalog": `"api_compatibility":[{"api":"ChatCompletions","support":"native","warning":""},{"api":"Responses","support":"native","warning":""},{"api":"Messages","support":"translated","warning":"Conversion may omit provider-specific reasoning, media or tool fields. Use the native API for full fidelity."}]`,
 		}
 		for path, body := range want {
@@ -1141,6 +1142,103 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			if !strings.Contains(response.Body.String(), body) {
 				t.Fatalf("%s returned %d: %s", path, response.Code, response.Body.String())
 			}
+		}
+	})
+
+	t.Run("forwarded operations reach the owner unchanged", func(t *testing.T) {
+		operations := map[string]string{
+			"/fim/completions":    `"prompt":"def f(","suffix":"return 1"`,
+			"/completions":        `"prompt":"a","suffix":"b"`,
+			"/responses/compact":  `"input":"hello"`,
+			"/images/generations": `"prompt":"a cat"`,
+			"/images/variations":  `"image":"data:image/png;base64,AA=="`,
+			"/ocr":                `"document":{"type":"document_url","document_url":"https://example.com/a.pdf"}`,
+		}
+		for operation, fields := range operations {
+			body := fmt.Sprintf(`{"model":%q,%s}`, selection.Models[0].Id, fields)
+			upstream.request = nil
+			upstream.response = &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"usage":{"prompt_tokens":3}}`)),
+			}
+			request := httptest.NewRequest(http.MethodPost, "/api/inference/v1"+operation, strings.NewReader(body))
+			request.Header.Set("Authorization", "Bearer "+signed)
+			response := httptest.NewRecorder()
+			service.handleDelegatedRequest(response, request)
+			if response.Code != http.StatusOK || response.Body.String() != `{"usage":{"prompt_tokens":3}}` {
+				t.Fatalf("%s returned %d: %s", operation, response.Code, response.Body)
+			}
+			if upstream.request.URL.Path != "/delegations/grant-1/models/0"+operation || upstream.request.Header.Get("Authorization") != "" {
+				t.Fatalf("%s forwarded to %s with its credential", operation, upstream.request.URL.Path)
+			}
+			if forwarded, err := io.ReadAll(upstream.request.Body); err != nil || string(forwarded) != body {
+				t.Fatalf("%s body changed: %s, %v", operation, forwarded, err)
+			}
+		}
+
+		body := `{"model":"other","prompt":"a"}`
+		upstream.request = nil
+		request := httptest.NewRequest(http.MethodPost, "/api/inference/v1/fim/completions", strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+signed)
+		response := httptest.NewRecorder()
+		service.handleDelegatedRequest(response, request)
+		if response.Code != http.StatusNotFound || upstream.request != nil {
+			t.Fatalf("an unselected FIM model was forwarded: HTTP %d", response.Code)
+		}
+
+		upstream.response = &http.Response{
+			StatusCode: http.StatusNotFound,
+			Header:     http.Header{"X-Diagnostic": {"private-credential"}},
+			Body:       io.NopCloser(strings.NewReader("private-credential")),
+		}
+		body = fmt.Sprintf(`{"model":%q,"prompt":"a"}`, selection.Models[0].Id)
+		request = httptest.NewRequest(http.MethodPost, "/api/inference/v1/completions", strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+signed)
+		response = httptest.NewRecorder()
+		service.handleDelegatedRequest(response, request)
+		if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), "private-credential") {
+			t.Fatalf("upstream refusal lost its status or leaked diagnostics: HTTP %d: %s", response.Code, response.Body)
+		}
+	})
+
+	t.Run("FIM streams incrementally", func(t *testing.T) {
+		events, writer := io.Pipe()
+		upstream.response = &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"text/event-stream"}},
+			Body:       events,
+		}
+		server := httptest.NewServer(http.HandlerFunc(service.handleDelegatedRequest))
+		defer server.Close()
+		body := fmt.Sprintf(`{"model":%q,"prompt":"def f(","stream":true}`, selection.Models[0].Id)
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		defer cancel()
+		request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/inference/v1/fim/completions", strings.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		request.Header.Set("Authorization", "Bearer "+signed)
+		go func() {
+			_, _ = io.WriteString(writer, "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n")
+		}()
+		response, err := server.Client().Do(request)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer response.Body.Close()
+		reader := bufio.NewReader(response.Body)
+		first, err := reader.ReadString('\n')
+		if err != nil || !strings.HasPrefix(first, "data: ") {
+			t.Fatalf("first event was not delivered before the stream ended: %q, %v", first, err)
+		}
+		go func() {
+			_, _ = io.WriteString(writer, "data: [DONE]\n\n")
+			_ = writer.Close()
+		}()
+		rest, err := io.ReadAll(reader)
+		if err != nil || !strings.Contains(string(rest), "data: [DONE]") {
+			t.Fatalf("stream did not complete: %q, %v", rest, err)
 		}
 	})
 
@@ -1200,6 +1298,15 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			if err != nil || string(forwarded) != body {
 				t.Fatalf("native Claude parameters changed: %s, %v", forwarded, err)
 			}
+		}
+		upstream.request = nil
+		fim := fmt.Sprintf(`{"model":%q,"prompt":"a"}`, selection.Models[0].Id)
+		request := httptest.NewRequest(http.MethodPost, "/api/inference/v1/fim/completions", strings.NewReader(fim))
+		request.Header.Set("Authorization", "Bearer "+signed)
+		response := httptest.NewRecorder()
+		service.handleDelegatedRequest(response, request)
+		if response.Code != http.StatusBadRequest || upstream.request != nil {
+			t.Fatalf("a Claude subscription accepted a forwarded operation: HTTP %d: %s", response.Code, response.Body)
 		}
 		t.Run("compressed token count with deferred tools", func(t *testing.T) {
 			body := fmt.Sprintf(

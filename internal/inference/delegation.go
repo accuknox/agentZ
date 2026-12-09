@@ -85,28 +85,49 @@ type inferenceFile struct {
 // ValidateDelegated validates a delegated request body for its operation.
 func ValidateDelegated(operation Operation, body []byte) (*DelegatedRequest, error) {
 	switch operation {
-	case ChatCompletions, Responses:
-		return ValidateDelegatedRequest(body, operation == Responses)
+	case ChatCompletions, Responses, ResponsesCompact:
+		return ValidateDelegatedRequest(body, operation)
 	case Messages, AnthropicTokenCount:
 		return ValidateDelegatedMessages(body, operation == AnthropicTokenCount)
+	case FIMCompletions, Completions, ImageGenerations, ImageVariations, OCR:
+		var input forwardedRequest
+		strictErrors, err := kjson.UnmarshalStrict(body, &input, kjson.DisallowDuplicateFields)
+		if err != nil || len(strictErrors) != 0 || input.Model == "" {
+			return nil, errors.New("provide a valid JSON request with a model and no duplicate fields")
+		}
+		if input.Document.Type == "file" || input.Document.FileID != "" {
+			return nil, errors.New("stored provider files are unavailable; provide inline content or a URL")
+		}
+		return &DelegatedRequest{Model: input.Model, Stream: input.Stream, operation: operation}, nil
 	default:
 		return nil, fmt.Errorf("%s is not delegated", operation)
 	}
 }
 
+// forwardedRequest holds what AgentZ enforces on a body agentgateway forwards
+// as-is: the model, and no reference to the owner's stored OCR documents.
+type forwardedRequest struct {
+	Model    string `json:"model"`
+	Stream   bool   `json:"stream"`
+	Document struct {
+		Type   string `json:"type"`
+		FileID string `json:"file_id"`
+	} `json:"document"`
+}
+
 // ValidateDelegatedRequest validates the resource-bearing portions of the OpenAI
 // request. Case-sensitive decoding matches the upstream contract, while strict
 // duplicate detection prevents two parsers from authorizing different values.
-func ValidateDelegatedRequest(body []byte, responses bool) (*DelegatedRequest, error) {
-	input := DelegatedRequest{operation: ChatCompletions}
-	if responses {
-		input.operation = Responses
-	}
+func ValidateDelegatedRequest(body []byte, operation Operation) (*DelegatedRequest, error) {
+	input := DelegatedRequest{operation: operation}
+	responses := operation != ChatCompletions
 	strictErrors, err := kjson.UnmarshalStrict(body, &input, kjson.DisallowDuplicateFields)
 	if err != nil || len(strictErrors) != 0 || input.Model == "" {
 		return nil, errors.New("provide a valid inference request with a model and no duplicate fields")
 	}
-	storedResponse := responses && (input.Store == nil || input.Background || input.PreviousResponseID != "")
+	// Responses default to store:true; compaction returns its result unstored.
+	defaultStore := input.Store == nil && operation == Responses
+	storedResponse := responses && (defaultStore || input.Background || input.PreviousResponseID != "")
 	conversation := len(input.Conversation) != 0 && string(input.Conversation) != "null"
 	if input.Store != nil && *input.Store || storedResponse || responses && conversation {
 		return nil, errors.New("use store:false and explicit conversation input; stored and background responses are unavailable")

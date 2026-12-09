@@ -17,6 +17,7 @@ import { cn } from "@/lib/utils"
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
 import { MessageResponse } from "@/components/ai-elements/message"
 import { Button } from "@/components/ui/button"
+import { DisabledReason } from "@/components/ui/tooltip"
 import { CopyButton } from "@/components/interior/copy-button"
 import { FieldSet, FieldLegend } from "@/components/ui/field"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
@@ -592,12 +593,14 @@ export function RevertDock({
   pending,
   restoringId,
   summary,
+  waitingFor,
 }: {
   items: { id: string; text: string }[]
   onRestore: (id: string) => void
   pending: boolean
   restoringId?: string
   summary?: { additions: number; deletions: number; files: number }
+  waitingFor?: string
 }) {
   const [open, setOpen] = useState(false)
   if (items.length === 0) return null
@@ -644,18 +647,20 @@ export function RevertDock({
               <span className="min-w-0 flex-1 truncate text-sm text-foreground">
                 {item.text || "[attachment]"}
               </span>
-              <LoadingButton
-                pending={restoringId === item.id}
-                aria-label="Restore message"
-                className="h-6 w-6 shrink-0"
-                disabled={pending}
-                onClick={() => onRestore(item.id)}
-                size="icon"
-                type="button"
-                variant="ghost"
-              >
-                <Redo2Icon className="h-4 w-4" />
-              </LoadingButton>
+              <DisabledReason reason={waitingFor && `Restore when ${waitingFor} is awake`}>
+                <LoadingButton
+                  pending={restoringId === item.id}
+                  aria-label="Restore message"
+                  className="h-6 w-6 shrink-0"
+                  disabled={pending || !!waitingFor}
+                  onClick={() => onRestore(item.id)}
+                  size="icon"
+                  type="button"
+                  variant="ghost"
+                >
+                  <Redo2Icon className="h-4 w-4" />
+                </LoadingButton>
+              </DisabledReason>
             </div>
           ))}
         </div>

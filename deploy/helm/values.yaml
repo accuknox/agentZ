@@ -10,6 +10,13 @@ global:
     delegationEnabled: true
     # Uses the private guardrail runtime even when delegation is disabled.
     copilotStudioEnabled: false
+  # Places manager, gateway, observer, web, migrations and the delegations proxy
+  # on a dedicated node pool. A component's own nodeSelector, tolerations or
+  # priorityClassName wins.
+  controlPlane:
+    nodeSelector: {}
+    tolerations: []
+    priorityClassName: ""
 
 migrations:
   # Umbrella installs/upgrades prepare the complete shared database before
@@ -34,6 +41,7 @@ migrations:
   nodeSelector: {}
   tolerations: []
   affinity: {}
+  priorityClassName: ""
   # Uses web.image and gateway.image, including when those services are off.
   # Supply immutable release tags or digests; latest is rejected. An enabled
   # observer must use the same Go image. Pull Secrets must already exist.
@@ -352,18 +360,8 @@ manager:
     # Pre-created ClusterIssuer used for tenant sinjector CA certificates.
     tenantSinjectorClusterIssuerName: selfsigned
 
-    # Cluster-admin-only policy copied to each new Tenant CR. Helm upgrades do
-    # not rewrite existing Tenant quotas or existing Agent resources.
-    tenantAgentQuota:
-      count: 2
-      resources:
-        cpu: "1"
-        memory: 1600Mi
-      defaults:
-        resources:
-          cpu: 500m
-          memory: 800Mi
-        qosClass: guaranteed
+    # Override tiers and tenantPods here. Defaults live in charts/manager/values.yaml.
+
     tenantDashboardQuota:
       dashboardsPerAgent: 25
       widgetsPerDashboard: 24

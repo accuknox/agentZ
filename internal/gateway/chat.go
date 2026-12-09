@@ -1113,6 +1113,10 @@ func (s *Service) UpdateChatSession(w http.ResponseWriter, r *http.Request, agen
 		))
 		return
 	}
+	if body.Title != nil {
+		s.renameChatSession(w, r, access, agent, session, body)
+		return
+	}
 	var until pgtype.Timestamptz
 	if body.Pinned != nil || body.Locked != nil {
 		s.setChatSessionState(w, r, access, agent, session, body)
@@ -1257,6 +1261,7 @@ func (s *Service) GetChatSessionState(w http.ResponseWriter, r *http.Request, ag
 		return
 	}
 	state := gatewayapi.ChatSessionState{
+		Title:         row.Title,
 		Pinned:        row.Pinned,
 		Locked:        row.Locked,
 		Version:       row.StateVersion,
@@ -1275,6 +1280,91 @@ func (s *Service) GetChatSessionState(w http.ResponseWriter, r *http.Request, ag
 		state.Actor = &actor
 	}
 	apiutil.WriteJSON(w, http.StatusOK, state)
+}
+
+// renameChatSession shows a new title at once, so a sleeping Agent never holds
+// up a rename. The Agent receives it now or, once ready, from the repair pass.
+func (s *Service) renameChatSession(w http.ResponseWriter, r *http.Request, access resourceAccess, agent string, session string, body gatewayapi.UpdateChatSessionRequest) {
+	title := strings.TrimSpace(*body.Title)
+	alone := body.Pinned == nil && body.Locked == nil && body.Shelf == nil &&
+		body.SnoozedUntil == nil && body.ExpectedVersion == nil
+	if title == "" || !alone {
+		apiutil.WriteError(w, r, apiutil.NewError(
+			http.StatusBadRequest, "invalid_request",
+			"A rename needs a title and cannot change anything else", errBadRequest,
+		))
+		return
+	}
+	auth, _ := requestAuthState(r.Context())
+	if auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding {
+		if _, err := s.resolveCodingSession(r.Context(), access, agent, session); err != nil {
+			apiutil.WriteError(w, r, mapGatewayStoreError("rename chat", err))
+			return
+		}
+	}
+	renamed, err := s.queries.GatewayRenameChatSession(r.Context(), gatewaydb.GatewayRenameChatSessionParams{
+		WorkspaceID: access.workspaceID,
+		AgentName:   agent,
+		SessionID:   session,
+		Title:       title,
+	})
+	if err == nil && renamed == 0 {
+		err = pgx.ErrNoRows
+	}
+	if err != nil {
+		apiutil.WriteError(w, r, mapGatewayStoreError("rename chat", err))
+		return
+	}
+	// A busy chat must not hold up the reply; the repair pass retries.
+	ctx, cancel := context.WithTimeout(r.Context(), 3*time.Second)
+	defer cancel()
+	if err := s.syncChatTitle(ctx, access, agent, session); err != nil && !agentNotReady(err) {
+		slog.WarnContext(ctx, "rename chat on Agent", "session", session, "error", err)
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// syncChatTitle gives the Agent the newest rename it has not received. The
+// chat lock keeps an older rename from reaching the Agent after a newer one.
+func (s *Service) syncChatTitle(ctx context.Context, access resourceAccess, agent, session string) error {
+	params := gatewaydb.GatewayGetChatSessionParams{
+		WorkspaceID: access.workspaceID,
+		AgentName:   agent,
+		SessionID:   session,
+	}
+	row, err := s.queries.GatewayGetChatSession(ctx, params)
+	if err != nil || !row.PendingTitle.Valid {
+		return err
+	}
+	release, err := s.lockChatInputs(ctx, access.workspaceID, agent, session, "")
+	if err != nil {
+		return err
+	}
+	defer release()
+	row, err = s.queries.GatewayGetChatSession(ctx, params)
+	if err != nil || !row.PendingTitle.Valid || row.Deleting {
+		return err
+	}
+	client, err := s.agentClient(ctx, access.namespace, agent, s.agentHTTP)
+	if err != nil {
+		return err
+	}
+	updated, err := client.SessionUpdateWithResponse(ctx, agent, session, nil, gatewayapi.SessionUpdateJSONRequestBody{
+		Title: &row.PendingTitle.String,
+	})
+	if err != nil {
+		return err
+	}
+	// An Agent without the session has no title left to receive.
+	if updated.StatusCode() != http.StatusOK && updated.StatusCode() != http.StatusNotFound {
+		return fmt.Errorf("agent answered rename with %d", updated.StatusCode())
+	}
+	return s.queries.GatewaySettleChatTitle(ctx, gatewaydb.GatewaySettleChatTitleParams{
+		WorkspaceID: access.workspaceID,
+		AgentName:   agent,
+		SessionID:   session,
+		Title:       row.PendingTitle,
+	})
 }
 
 func (s *Service) setChatSessionState(w http.ResponseWriter, r *http.Request, access resourceAccess, agent string, session string, body gatewayapi.UpdateChatSessionRequest) {

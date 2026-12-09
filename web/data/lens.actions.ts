@@ -30,7 +30,8 @@ import {
   type Span,
   type AppPayload,
   type TraceSession,
-  type WorkspaceType,
+  type ChatSession,
+  type ChatSessionShelf,
 } from "@/lib/gateway/client"
 import type {
   LensSubject,
@@ -54,11 +55,9 @@ import type {
   EventsChartPoint,
   TraceListItem,
   TraceSessionFilterActionResponse,
-  TraceSessionFilterItem,
 } from "@/data/types"
 import { dayjs, formatDurationMs, formatRecentTimestamp } from "@/lib/format"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
-import { createAgentOpencodeClient } from "@/lib/opencode/server-client"
 import { readTraceRecording, readToolContent } from "@/lib/trace-recording"
 
 const maxChartPoints = 25
@@ -186,58 +185,42 @@ export async function listAppSessionsAction(
 
 export async function listTraceSessionFilterAction(
   agentName: string,
-  workspaceId: string,
-  workspaceType: WorkspaceType
+  workspaceId: string
 ): Promise<TraceSessionFilterActionResponse> {
-  if (workspaceType === "coding") {
-    const client = getGatewayServerClient(workspaceId)
-    const sessions: TraceSessionFilterItem[] = []
-    let pageToken: string | undefined
-    for (;;) {
-      const result = await listChatSessions({
-        client,
-        query: {
-          agent_name: agentName,
-          limit: 50,
-          page_token: pageToken,
-          include_filter_options: false,
-        },
-      })
-      if (result.error) return { data: undefined, error: result.error }
-      for (const session of result.data.sessions) {
-        sessions.push({ sessionId: session.session_id, title: session.title || session.session_id })
+  const client = getGatewayServerClient(workspaceId)
+  const allShelves: ChatSessionShelf[] = ["pinned", "active", "snoozed", "archived"]
+  const shelves = await Promise.all(
+    allShelves.map(async (shelf) => {
+      const sessions: ChatSession[] = []
+      let pageToken: string | undefined
+      for (;;) {
+        const result = await listChatSessions({
+          client,
+          query: {
+            agent_name: agentName,
+            shelf,
+            include_workflow_runs: true,
+            include_filter_options: false,
+            limit: 50,
+            page_token: pageToken,
+          },
+        })
+        if (result.error) return { sessions, error: result.error }
+        sessions.push(...result.data.sessions)
+        if (!result.data.has_next_page) return { sessions, error: undefined }
+        pageToken = result.data.next_page_token
       }
-      if (!result.data.has_next_page) return { data: sessions, error: undefined }
-      pageToken = result.data.next_page_token
-    }
-  }
-
-  const client = await createAgentOpencodeClient(agentName, { workspaceId })
-  const sessionListResult = await client.session.list().catch(() => undefined)
-  if (sessionListResult?.response.status === 403) {
-    return {
-      data: undefined,
-      error: {
-        code: "forbidden",
-        message: "You do not have access to this agent's conversations.",
-      },
-    }
-  }
-  if (!sessionListResult?.data) {
-    return {
-      data: undefined,
-      error: {
-        code: sessionListResult?.response.status === 404 ? "not_found" : "agent_unavailable",
-        message: "This agent cannot respond right now. Contact the platform administrator.",
-      },
-    }
-  }
-
-  const sessions: TraceSessionFilterItem[] = sessionListResult.data.map((session) => ({
-    sessionId: session.id,
-    title: session.title || session.id,
-  }))
-
+    })
+  )
+  const error = shelves.find((shelf) => shelf.error)?.error
+  if (error) return { data: undefined, error }
+  const sessions = shelves
+    .flatMap((shelf) => shelf.sessions)
+    .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+    .map((session) => ({
+      sessionId: session.session_id,
+      title: session.title || session.session_id,
+    }))
   return { data: sessions, error: undefined }
 }
 

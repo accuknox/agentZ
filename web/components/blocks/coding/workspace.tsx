@@ -1,17 +1,18 @@
 "use client"
 
 import dynamic from "next/dynamic"
-import { queryOptions, useQuery } from "@tanstack/react-query"
+import { useQuery } from "@tanstack/react-query"
 import { FolderCode, GitBranch, TerminalSquare } from "lucide-react"
 import { toast } from "sonner"
 import { authClient } from "@/lib/auth-client"
+import { useAgentReadinessState } from "@/components/agent-readiness"
 import { Workspace } from "@/components/blocks/chat/workspace"
 import { Spinner } from "@/components/ui/spinner"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Button } from "@/components/ui/button"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { type CodingThread } from "@/lib/gateway/client"
-import { runWorkspaceGit } from "@/lib/coding/review"
+import { codingGitOptions } from "@/lib/coding/review"
 
 const GitChanges = dynamic(() => import("./git").then((module) => module.GitChanges), {
   ssr: false,
@@ -38,14 +39,13 @@ export function CodingWorkspace({
 }) {
   const { data: actor } = authClient.useSession()
   const tree = thread.worktree
-  const status = useQuery(
-    queryOptions({
-      queryKey: ["coding", "git", workspaceId, tree.id, actor?.user.id],
-      queryFn: () => runWorkspaceGit(workspaceId, tree.id, { operation: "status" }),
-      enabled: !!actor?.user.id,
-      refetchInterval: 30_000,
-    })
-  )
+  const readiness = useAgentReadinessState(tree.agent_name, workspaceId)
+  const git = codingGitOptions(workspaceId, tree.id, actor?.user.id)
+  const status = useQuery({
+    ...git,
+    enabled: git.enabled && readiness.kind === "idle",
+    refetchInterval: 30_000,
+  })
   const data = status.data
 
   return (

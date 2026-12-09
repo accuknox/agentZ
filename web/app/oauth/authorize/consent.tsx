@@ -309,7 +309,7 @@ export function Consent({
               )}
               {loading ? (
                 <div role="status" className="flex flex-col gap-4">
-                  <span className="sr-only">Loading workspace resources…</span>
+                  <span className="sr-only">Loading workspace resources...</span>
                   {[inference ? "Models" : null, mcp ? "MCP connections" : null]
                     .filter((label) => label !== null)
                     .map((label) => (
@@ -360,7 +360,7 @@ export function Consent({
                           placeholder={
                             catalog.models.length ? "Select models" : "No models available"
                           }
-                          searchPlaceholder="Search models or providers…"
+                          searchPlaceholder="Search models or providers..."
                           emptyMessage="No matching models."
                           options={catalog.models.map((model) => {
                             const compatibility = delegationModelCompatibility(client.agent, model)
@@ -418,7 +418,7 @@ export function Consent({
                               id={`mcp-${connection.id}`}
                               disabled={pending || loading}
                               placeholder="Select tools, prompts, and resources"
-                              searchPlaceholder="Search tools, prompts, and resources…"
+                              searchPlaceholder="Search tools, prompts, and resources..."
                               emptyMessage="No matching tools, prompts, or resources."
                               options={mcpKinds.flatMap((capability) =>
                                 connection[capability].map((name) => ({
@@ -575,7 +575,7 @@ export function Consent({
             })
           }
         >
-          {pending ? "Connecting…" : "Authorize"}
+          {pending ? "Connecting..." : "Authorize"}
         </Button>
       </div>
       <p className="text-center text-sm leading-relaxed text-muted-foreground">

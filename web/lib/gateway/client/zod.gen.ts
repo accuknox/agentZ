@@ -167,6 +167,7 @@ export const zUpdateChatSessionRequest = z.object({
     .optional(),
   shelf: zChatSessionShelf.optional(),
   snoozed_until: z.iso.datetime({ offset: true }).optional(),
+  title: z.string().min(1).max(200).optional(),
 })
 
 export const zChatSessionStatus = z.enum(["idle", "busy", "retry"])
@@ -572,6 +573,7 @@ export const zListLensAppsResponse = z.object({
 })
 
 export const zChatSessionState = z.object({
+  title: z.string(),
   pinned: z.boolean(),
   locked: z.boolean(),
   version: z.coerce
@@ -1364,6 +1366,10 @@ export const zAgentCapabilities = z.object({
   delete_secrets: z.boolean(),
 })
 
+export const zAgentActivity = z.object({
+  in_flight: z.boolean(),
+})
+
 export const zAgentOwner = z.object({
   agent_name: zAgentName,
   creator_user_id: z.string(),
@@ -1554,7 +1560,15 @@ export const zUpdateSkillRequest = z.object({
   }),
 })
 
-export const zAgentStatus = z.enum(["UNSPECIFIED", "PROGRESSING", "DEGRADED", "DELETED", "IDLE"])
+export const zAgentStatus = z.enum([
+  "UNSPECIFIED",
+  "PROGRESSING",
+  "DEGRADED",
+  "DELETED",
+  "IDLE",
+  "SLEEPING",
+  "WAKING",
+])
 
 export const zAgentTools = z.object({
   tools: z.array(zAgentTool),
@@ -1563,6 +1577,11 @@ export const zAgentTools = z.object({
   status: zAgentStatus,
   message: z.string(),
 })
+
+/**
+ * How far a WAKING Agent has come: waiting for a machine, loading the Agent onto it, or starting it. Present only while the status is WAKING.
+ */
+export const zAgentWakeStage = z.enum(["SCHEDULING", "LOADING", "STARTING"])
 
 export const zWorkflowLock = z.object({
   locked: z.boolean(),
@@ -1781,6 +1800,8 @@ export const zAgent = z.object({
   modified_at: z.iso.datetime({ offset: true }),
   skills: z.array(zResourceReference),
   status: zAgentStatus,
+  status_since: z.iso.datetime({ offset: true }).optional(),
+  wake_stage: zAgentWakeStage.optional(),
   capabilities: zAgentCapabilities,
 })
 
@@ -4959,7 +4980,8 @@ export const zListCodingProjectsResponse = z.array(zCodingProject)
 export const zCreateCodingProjectResponse = zCodingProject
 
 /**
- * Project, conversations, and all managed checkout files deleted.
+ * Project deleted. Its conversations and checkout files leave each Agent once that Agent is ready, so a sleeping Agent never holds up deletion.
+ *
  */
 export const zDeleteCodingProjectResponse = z.void()
 
@@ -5267,6 +5289,16 @@ export const zUpsertAgentShareResponse = zAgentShare
  * Agent Share deleted.
  */
 export const zDeleteAgentShareResponse = z.void()
+
+/**
+ * Agent activity.
+ */
+export const zGetAgentActivityResponse = zAgentActivity
+
+/**
+ * Agent activity renewed.
+ */
+export const zWakeAgentResponse = z.void()
 
 /**
  * Active Users and Teams with their eligible Agent capabilities.

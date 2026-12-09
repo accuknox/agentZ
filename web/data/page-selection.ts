@@ -332,11 +332,7 @@ async function resolveSelection(
       delete state.requested.session_id
       return state
     }
-    const result = await listTraceSessionFilterAction(
-      agent.name,
-      workspaceId,
-      workspace.workspace.type
-    )
+    const result = await listTraceSessionFilterAction(agent.name, workspaceId)
     if (result.error && page !== "lens/mcp") return { ...state, error: result.error }
     if (result.error?.code === "not_found" && page === "lens/mcp") {
       const exact = await listAgentsCachedQuery({ agent_name: [agent.name], limit: 1 }, workspaceId)

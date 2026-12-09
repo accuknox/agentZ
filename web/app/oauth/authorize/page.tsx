@@ -27,7 +27,7 @@ export default function AuthorizePage(props: PageProps<"/oauth/authorize">) {
         fallback={
           <AuthorizationState
             title="Connecting your account"
-            description="Loading the application's access request…"
+            description="Loading the application's access request..."
             pending
           />
         }

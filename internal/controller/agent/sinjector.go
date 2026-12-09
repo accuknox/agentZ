@@ -20,6 +20,7 @@ import (
 	"context"
 	"fmt"
 	"maps"
+	"time"
 
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	ciliumlabels "github.com/cilium/cilium/pkg/labels"
@@ -39,7 +40,9 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1.Agent, allowedHosts []string) error {
+const sinjectorProvisionInterval = 15 * time.Minute
+
+func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, allowedHosts []string) error {
 	sipLabels := sinjectorLabels(agt)
 	sipName := sinjectorName(agt)
 	if err := r.reconcileServiceAccount(ctx, agt, sipName, sipLabels); err != nil {
@@ -51,26 +54,19 @@ func (r *Reconciler) reconcileSinjector(ctx context.Context, agt *agentzv1alpha1
 	if r.Bao == nil {
 		return fmt.Errorf("openbao provisioner is not configured")
 	}
-	baoName := openBaoSinjectorName(agt)
-	err := r.Bao.ProvisionSinjector(
-		ctx,
-		r.Config,
-		SinjectorOpenBaoOptions{
-			Namespace:          agt.Namespace,
-			ServiceAccountName: sipName,
-			RoleName:           baoName,
-			PolicyName:         baoName,
-			AgentName:          agt.Name,
-		},
-	)
-	if err != nil {
-		return err
+	opts := sinjectorOpenBaoOptions(agt)
+	last, ok := r.provisioned.Load(opts)
+	if !ok || time.Since(last.(time.Time)) >= sinjectorProvisionInterval {
+		if err := r.Bao.ProvisionSinjector(ctx, r.Config, opts); err != nil {
+			return err
+		}
+		r.provisioned.Store(opts, time.Now())
 	}
 
 	if err := r.reconcileSinjectorService(ctx, agt); err != nil {
 		return err
 	}
-	if err := r.reconcileSinjectorDeployment(ctx, agt); err != nil {
+	if err := r.reconcileSinjectorDeployment(ctx, agt, tier, replicas); err != nil {
 		return err
 	}
 	if err := r.reconcileSinjectorPolicy(ctx, agt, allowedHosts); err != nil {
@@ -83,17 +79,20 @@ func (r *Reconciler) cleanupSinjector(ctx context.Context, agt *agentzv1alpha1.A
 	if r.Bao == nil {
 		return fmt.Errorf("openbao provisioner is not configured")
 	}
+	opts := sinjectorOpenBaoOptions(agt)
+	r.provisioned.Delete(opts)
+	return r.Bao.CleanupSinjector(ctx, r.Config, opts)
+}
+
+func sinjectorOpenBaoOptions(agt *agentzv1alpha1.Agent) SinjectorOpenBaoOptions {
 	baoName := openBaoSinjectorName(agt)
-	return r.Bao.CleanupSinjector(
-		ctx,
-		r.Config,
-		SinjectorOpenBaoOptions{
-			Namespace:          agt.Namespace,
-			ServiceAccountName: sinjectorName(agt),
-			RoleName:           baoName,
-			PolicyName:         baoName,
-		},
-	)
+	return SinjectorOpenBaoOptions{
+		Namespace:          agt.Namespace,
+		ServiceAccountName: sinjectorName(agt),
+		RoleName:           baoName,
+		PolicyName:         baoName,
+		AgentName:          agt.Name,
+	}
 }
 
 func (r *Reconciler) reconcileServiceAccount(ctx context.Context, agt *agentzv1alpha1.Agent, name string, labels map[string]string) error {
@@ -213,8 +212,8 @@ func (r *Reconciler) reconcileSinjectorService(ctx context.Context, agt *agentzv
 	return nil
 }
 
-func (r *Reconciler) reconcileSinjectorDeployment(ctx context.Context, agt *agentzv1alpha1.Agent) error {
-	desired := r.buildSinjectorDeployment(agt)
+func (r *Reconciler) reconcileSinjectorDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32) error {
+	desired := r.buildSinjectorDeployment(agt, tier, replicas)
 	if err := ctrl.SetControllerReference(agt, desired, r.Scheme); err != nil {
 		return fmt.Errorf("set controller reference: %w", err)
 	}
@@ -432,10 +431,8 @@ func kubeAPIServerEgressRule() ciliumapi.EgressRule {
 	}
 }
 
-func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent) *appsv1.Deployment {
+func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32) *appsv1.Deployment {
 	labels := sinjectorLabels(agt)
-	podLabels := make(map[string]string, len(labels))
-	maps.Copy(podLabels, labels)
 	baoName := openBaoSinjectorName(agt)
 
 	args := []string{
@@ -459,19 +456,22 @@ func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent) *appsv1
 			Annotations: agt.Annotations,
 		},
 		Spec: appsv1.DeploymentSpec{
-			Replicas: new(int32(1)),
+			Replicas: &replicas,
 			Selector: &metav1.LabelSelector{
 				MatchLabels: sinjectorSelectorLabels(agt),
 			},
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
-					Labels:      podLabels,
+					Labels:      maps.Clone(labels),
 					Annotations: agt.Annotations,
 				},
 				Spec: corev1.PodSpec{
 					ServiceAccountName:            sinjectorName(agt),
 					AutomountServiceAccountToken:  new(true),
 					TerminationGracePeriodSeconds: new(int64(5)),
+					PriorityClassName:             tier.Agents.PriorityClassName,
+					NodeSelector:                  tier.Placement.NodeSelector,
+					Tolerations:                   tier.Placement.Tolerations,
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot: new(true),
 						SeccompProfile: &corev1.SeccompProfile{
@@ -495,6 +495,7 @@ func (r *Reconciler) buildSinjectorDeployment(agt *agentzv1alpha1.Agent) *appsv1
 						Image:           r.Config.ControllerImage,
 						ImagePullPolicy: agt.Spec.ImagePullPolicy,
 						Args:            args,
+						Resources:       *r.Config.TenantPods.Sinjector.DeepCopy(),
 						Ports: []corev1.ContainerPort{{
 							Name:          "http",
 							ContainerPort: 4096,
@@ -527,5 +528,8 @@ func (r *Reconciler) sinjectorReady(ctx context.Context, agt *agentzv1alpha1.Age
 	if err != nil {
 		return false, client.IgnoreNotFound(err)
 	}
-	return dep.Status.ReadyReplicas > 0, nil
+	if dep.Status.ReadyReplicas > 0 {
+		return true, nil
+	}
+	return false, podCreateFailure(dep)
 }

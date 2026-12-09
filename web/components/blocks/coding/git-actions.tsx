@@ -54,6 +54,7 @@ import { Field, FieldLabel } from "@/components/ui/field"
 import { Textarea } from "@/components/ui/textarea"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { cn } from "@/lib/utils"
+import { useAgentReadinessState } from "@/components/agent-readiness"
 import { Alert, AlertDescription } from "@/components/ui/alert"
 
 type Action = NonNullable<ReturnType<typeof gitQuickAction>["action"]> | "commit"
@@ -72,7 +73,13 @@ export function GitActions({ thread, workspaceId }: { thread: CodingThread; work
         operation.project_id === tree.project_id &&
         (operation.state === "queued" || operation.state === "running")
     ) === true
-  const status = useQuery(codingGitOptions(workspaceId, tree.id, actor?.user.id))
+  const readiness = useAgentReadinessState(tree.agent_name, workspaceId)
+  const awake = readiness.kind === "idle"
+  const git = codingGitOptions(workspaceId, tree.id, actor?.user.id)
+  const status = useQuery({
+    ...git,
+    enabled: git.enabled && awake,
+  })
   const [dialog, setDialog] = useState(false)
   const [message, setMessage] = useState("")
   const [excluded, setExcluded] = useState<Set<string>>(new Set())
@@ -115,15 +122,15 @@ export function GitActions({ thread, workspaceId }: { thread: CodingThread; work
   const confirmingPR = confirmation === "create_pr" || confirmation === "commit_push_pr"
   const confirmingCommit =
     files.length > 0 && confirmation !== "push" && confirmation !== "create_pr"
-  const reason = busy
-    ? "Git action in progress."
-    : (status.error?.message ??
-      data?.remote_error ??
-      (files.some((file) => file.conflict)
-        ? "Resolve conflicts before committing."
-        : data && !data.head
-          ? "This repository has no initial commit."
-          : undefined))
+  const reason = (() => {
+    if (!awake) return `Git works when ${tree.agent_name} is awake.`
+    if (busy) return "Git action in progress."
+    const error = status.error?.message ?? data?.remote_error
+    if (error !== undefined) return error
+    if (files.some((file) => file.conflict)) return "Resolve conflicts before committing."
+    if (data && !data.head) return "This repository has no initial commit."
+    return undefined
+  })()
   const disabledReason = reason ?? quick.hint
   const Icon =
     quick.action === "pull"

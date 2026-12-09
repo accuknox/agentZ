@@ -301,7 +301,8 @@ func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 			Port: 4317,
 		},
 	}
-	if err := r.reconcileDelegationRuntime(t.Context(), namespace); err != nil {
+	err := r.reconcileDelegationRuntime(t.Context(), namespace, agentzv1alpha1.Placement{})
+	if err != nil {
 		t.Fatal(err)
 	}
 	key := client.ObjectKeyFromObject(parameters)
@@ -323,7 +324,8 @@ func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 	if err := c.Delete(t.Context(), delegated); err != nil {
 		t.Fatal(err)
 	}
-	if err := r.reconcileDelegationRuntime(t.Context(), namespace); err != nil {
+	err = r.reconcileDelegationRuntime(t.Context(), namespace, agentzv1alpha1.Placement{})
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := c.Get(t.Context(), key, parameters); err != nil {
@@ -354,7 +356,7 @@ func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 		Namespace: namespace.Name,
 		Name:      inference.GatewayName + "-delegation-tracing",
 	}
-	err := c.Get(t.Context(), key, policy)
+	err = c.Get(t.Context(), key, policy)
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("delegation tracing retained: %v", err)
 	}

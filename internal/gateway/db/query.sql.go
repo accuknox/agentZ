@@ -90,6 +90,43 @@ func (q *Queries) GatewayAdoptCodingWorktree(ctx context.Context, arg GatewayAdo
 	return i, err
 }
 
+const gatewayAgentActivity = `-- name: GatewayAgentActivity :one
+SELECT
+  EXISTS (
+    SELECT 1 FROM chat_inputs input
+    WHERE input.workspace_id = $1 AND input.agent_name = $2
+      AND input.state IN ('queued', 'sending')
+  )::boolean AS pending_inputs,
+  ARRAY(
+    SELECT DISTINCT tree.directory
+    FROM chat_sessions chat
+    JOIN coding_threads thread ON thread.workspace_id = chat.workspace_id
+      AND thread.agent_name = chat.agent_name AND thread.session_id = chat.session_id
+    JOIN coding_worktrees tree ON tree.id = thread.worktree_id
+    WHERE chat.workspace_id = $1 AND chat.agent_name = $2
+      AND chat.status <> 'idle'
+  )::text[] AS busy_checkouts
+`
+
+type GatewayAgentActivityParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	AgentName   string `json:"agent_name"`
+}
+
+type GatewayAgentActivityRow struct {
+	PendingInputs bool     `json:"pending_inputs"`
+	BusyCheckouts []string `json:"busy_checkouts"`
+}
+
+// Busy checkouts are where a Coding Agent may run turns; the caller confirms
+// them against the Agent, since a mirrored status goes stale without a reader.
+func (q *Queries) GatewayAgentActivity(ctx context.Context, arg GatewayAgentActivityParams) (GatewayAgentActivityRow, error) {
+	row := q.db.QueryRow(ctx, gatewayAgentActivity, arg.WorkspaceID, arg.AgentName)
+	var i GatewayAgentActivityRow
+	err := row.Scan(&i.PendingInputs, &i.BusyCheckouts)
+	return i, err
+}
+
 const gatewayAgentExists = `-- name: GatewayAgentExists :one
 SELECT EXISTS(
   SELECT 1
@@ -227,7 +264,7 @@ WITH RECURSIVE lineage AS (
   JOIN lineage c ON p.session_id = c.parent_session_id
   WHERE p.workspace_id = $1 AND p.agent_name = $2
 )
-SELECT s.pinned, s.locked, s.state_version, s.state_changed_by, s.state_changed_at, s.workspace_id, s.agent_name, s.session_id, s.parent_session_id, s.title, s.archived_at, s.snoozed_until, s.resumed_at, s.woke_at, s.kind, s.status, s.source_created_at, s.source_updated_at, s.created_at, s.updated_at, s.deleting, s.cleanup_completed_at, s.generation FROM chat_sessions s JOIN lineage l ON l.session_id = s.session_id
+SELECT s.pinned, s.locked, s.state_version, s.state_changed_by, s.state_changed_at, s.workspace_id, s.agent_name, s.session_id, s.parent_session_id, s.title, s.pending_title, s.archived_at, s.snoozed_until, s.resumed_at, s.woke_at, s.kind, s.status, s.source_created_at, s.source_updated_at, s.created_at, s.updated_at, s.deleting, s.cleanup_completed_at, s.generation FROM chat_sessions s JOIN lineage l ON l.session_id = s.session_id
 WHERE s.workspace_id = $1 AND s.agent_name = $2 AND s.parent_session_id IS NULL LIMIT 1
 `
 
@@ -251,6 +288,7 @@ func (q *Queries) GatewayChatRoot(ctx context.Context, arg GatewayChatRootParams
 		&i.SessionID,
 		&i.ParentSessionID,
 		&i.Title,
+		&i.PendingTitle,
 		&i.ArchivedAt,
 		&i.SnoozedUntil,
 		&i.ResumedAt,
@@ -745,7 +783,7 @@ WHERE sessions.workspace_id = $2
   AND sessions.agent_name = ANY($3::text[])
   AND sessions.parent_session_id IS NULL
   AND NOT (sessions.pinned OR (sessions.locked AND viewer.user_id IS NOT NULL))
-  AND NOT sessions.deleting
+  AND NOT sessions.deleting AND project.deleting IS NOT TRUE
   AND (sessions.archived_at IS NOT NULL OR sessions.snoozed_until > now())
   AND ($4::text IS NULL OR project.owner_id = $4)
   AND (
@@ -1714,6 +1752,49 @@ func (q *Queries) GatewayDeleteWorkspaceInheritedResources(ctx context.Context, 
 	return result.RowsAffected(), nil
 }
 
+const gatewayDeletingCodingProjects = `-- name: GatewayDeletingCodingProjects :many
+SELECT p.id, p.workspace_id, p.owner_id, p.name, p.repository_id, p.repository, p.last_agent_name, p.deleting, p.default_branch, p.created_at, w.namespace FROM coding_projects p
+JOIN workspaces w ON w.id = p.workspace_id
+WHERE p.deleting ORDER BY p.id
+`
+
+type GatewayDeletingCodingProjectsRow struct {
+	CodingProject CodingProject `json:"coding_project"`
+	Namespace     string        `json:"namespace"`
+}
+
+func (q *Queries) GatewayDeletingCodingProjects(ctx context.Context) ([]GatewayDeletingCodingProjectsRow, error) {
+	rows, err := q.db.Query(ctx, gatewayDeletingCodingProjects)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []GatewayDeletingCodingProjectsRow{}
+	for rows.Next() {
+		var i GatewayDeletingCodingProjectsRow
+		if err := rows.Scan(
+			&i.CodingProject.ID,
+			&i.CodingProject.WorkspaceID,
+			&i.CodingProject.OwnerID,
+			&i.CodingProject.Name,
+			&i.CodingProject.RepositoryID,
+			&i.CodingProject.Repository,
+			&i.CodingProject.LastAgentName,
+			&i.CodingProject.Deleting,
+			&i.CodingProject.DefaultBranch,
+			&i.CodingProject.CreatedAt,
+			&i.Namespace,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const gatewayDeletingCodingWorktree = `-- name: GatewayDeletingCodingWorktree :exec
 UPDATE coding_worktrees SET deleting = $1 WHERE id = $2
 `
@@ -2592,7 +2673,7 @@ func (q *Queries) GatewayGetChatInput(ctx context.Context, arg GatewayGetChatInp
 }
 
 const gatewayGetChatSession = `-- name: GatewayGetChatSession :one
-SELECT pinned, locked, state_version, state_changed_by, state_changed_at, workspace_id, agent_name, session_id, parent_session_id, title, archived_at, snoozed_until, resumed_at, woke_at, kind, status, source_created_at, source_updated_at, created_at, updated_at, deleting, cleanup_completed_at, generation FROM chat_sessions
+SELECT pinned, locked, state_version, state_changed_by, state_changed_at, workspace_id, agent_name, session_id, parent_session_id, title, pending_title, archived_at, snoozed_until, resumed_at, woke_at, kind, status, source_created_at, source_updated_at, created_at, updated_at, deleting, cleanup_completed_at, generation FROM chat_sessions
 WHERE workspace_id = $1 AND agent_name = $2 AND session_id = $3
 `
 
@@ -2616,6 +2697,7 @@ func (q *Queries) GatewayGetChatSession(ctx context.Context, arg GatewayGetChatS
 		&i.SessionID,
 		&i.ParentSessionID,
 		&i.Title,
+		&i.PendingTitle,
 		&i.ArchivedAt,
 		&i.SnoozedUntil,
 		&i.ResumedAt,
@@ -2645,7 +2727,7 @@ WHERE sessions.workspace_id = $1
   AND sessions.session_id = $3
   AND sessions.parent_session_id IS NULL
   AND ($4::text IS NULL OR project.owner_id = $4)
-  AND NOT sessions.deleting
+  AND NOT sessions.deleting AND project.deleting IS NOT TRUE
 `
 
 type GatewayGetChatSessionGroupParams struct {
@@ -2674,7 +2756,7 @@ func (q *Queries) GatewayGetChatSessionGroup(ctx context.Context, arg GatewayGet
 }
 
 const gatewayGetChatSessionState = `-- name: GatewayGetChatSessionState :one
-SELECT sessions.pinned, sessions.locked, sessions.state_version,
+SELECT sessions.title, sessions.pinned, sessions.locked, sessions.state_version,
   sessions.state_changed_by, sessions.state_changed_at,
   EXISTS (SELECT 1 FROM chat_session_participants member
       WHERE member.workspace_id = sessions.workspace_id AND member.agent_name = sessions.agent_name
@@ -2692,6 +2774,7 @@ type GatewayGetChatSessionStateParams struct {
 }
 
 type GatewayGetChatSessionStateRow struct {
+	Title          string             `json:"title"`
 	Pinned         bool               `json:"pinned"`
 	Locked         bool               `json:"locked"`
 	StateVersion   int64              `json:"state_version"`
@@ -2709,6 +2792,7 @@ func (q *Queries) GatewayGetChatSessionState(ctx context.Context, arg GatewayGet
 	)
 	var i GatewayGetChatSessionStateRow
 	err := row.Scan(
+		&i.Title,
 		&i.Pinned,
 		&i.Locked,
 		&i.StateVersion,
@@ -3224,7 +3308,12 @@ WITH range_rows AS (
   FROM observer_mcp_tool_invocations inv
   WHERE inv.tenant_namespace = $1
     AND inv.agent_name = $2
-    AND ($3::text = '' OR inv.session_id = $3)
+    AND ($3::text = '' OR inv.trace_id IN (
+      SELECT ots.trace_id FROM observer_trace_sessions ots
+      WHERE ots.tenant_namespace = $1
+        AND ots.agent_name = $2
+        AND ots.session_id = $3
+    ))
     AND inv.start_time >= $4
     AND inv.start_time < $5
   GROUP BY
@@ -3329,9 +3418,15 @@ WITH span_row AS (
   FROM observer_trace_spans sp
   WHERE sp.tenant_namespace = $1
     AND sp.agent_name = $2
-    AND sp.session_id = $3
-    AND sp.trace_id = $4
-    AND sp.span_id = $5
+    AND sp.trace_id = $3
+    AND sp.span_id = $4
+    AND EXISTS (
+      SELECT 1 FROM observer_trace_sessions ots
+      WHERE ots.trace_id = $3
+        AND ots.session_id = $5
+        AND ots.tenant_namespace = $1
+        AND ots.agent_name = $2
+    )
   ORDER BY sp.start_time ASC, sp.id ASC
   LIMIT 1
 )
@@ -3375,9 +3470,9 @@ LEFT JOIN observer_trace_span_payloads p
 type GatewayGetSpanDetailParams struct {
 	TenantNamespace string `json:"tenant_namespace"`
 	AgentName       string `json:"agent_name"`
-	SessionID       string `json:"session_id"`
 	TraceID         []byte `json:"trace_id"`
 	SpanID          []byte `json:"span_id"`
+	SessionID       string `json:"session_id"`
 }
 
 type GatewayGetSpanDetailRow struct {
@@ -3416,9 +3511,9 @@ func (q *Queries) GatewayGetSpanDetail(ctx context.Context, arg GatewayGetSpanDe
 	row := q.db.QueryRow(ctx, gatewayGetSpanDetail,
 		arg.TenantNamespace,
 		arg.AgentName,
-		arg.SessionID,
 		arg.TraceID,
 		arg.SpanID,
+		arg.SessionID,
 	)
 	var i GatewayGetSpanDetailRow
 	err := row.Scan(
@@ -4866,7 +4961,7 @@ WHERE sessions.workspace_id = $5
     END
   END
   AND ($8::text IS NULL OR project.owner_id = $8)
-  AND NOT sessions.deleting
+  AND NOT sessions.deleting AND project.deleting IS NOT TRUE
 
   AND (
     $9::boolean
@@ -4947,7 +5042,7 @@ WHERE participants.workspace_id = $1
   AND sessions.agent_name = ANY($2::text[])
   AND sessions.parent_session_id IS NULL
   AND ($3::text IS NULL OR project.owner_id = $3)
-  AND NOT sessions.deleting
+  AND NOT sessions.deleting AND project.deleting IS NOT TRUE
 
   AND (
     $4::boolean
@@ -5053,7 +5148,7 @@ WHERE ($2::text IS NULL OR project.id = $2)
     END
   END
   AND ($6::text IS NULL OR project.owner_id = $6)
-  AND NOT sessions.deleting
+  AND NOT sessions.deleting AND project.deleting IS NOT TRUE
 
   AND (
     $7::boolean
@@ -5265,7 +5360,7 @@ func (q *Queries) GatewayListCodingOperations(ctx context.Context, arg GatewayLi
 
 const gatewayListCodingProjects = `-- name: GatewayListCodingProjects :many
 SELECT id, workspace_id, owner_id, name, repository_id, repository, last_agent_name, deleting, default_branch, created_at FROM coding_projects
-WHERE workspace_id = $1 AND owner_id = $2
+WHERE workspace_id = $1 AND owner_id = $2 AND NOT deleting
 ORDER BY lower(name), id
 `
 
@@ -7078,10 +7173,19 @@ LEFT JOIN observer_trace_span_payloads p
   AND p.trace_id = sp.trace_id
   AND p.span_id = sp.span_id
   AND p.start_time = sp.start_time
-WHERE tenant_namespace = $2
-  AND agent_name = $3
-  AND session_id = $4
+WHERE sp.tenant_namespace = $2
+  AND sp.agent_name = $3
   AND sp.trace_id = $5
+  AND EXISTS (
+    SELECT 1 FROM observer_trace_sessions ots
+    WHERE ots.trace_id = $5
+      AND ots.session_id = $4
+      AND ots.tenant_namespace = $2
+      AND ots.agent_name = $3
+  )
+  -- A recording is the conversation itself; subagents report through its
+  -- task tool.
+  AND (NOT $1::bool OR sp.session_id = $4)
   AND (
     NOT $6::bool
     OR sp.start_time > $7
@@ -7256,61 +7360,50 @@ func (q *Queries) GatewayListTeamAgentShareCapabilities(ctx context.Context, arg
 
 const gatewayListTraceSessions = `-- name: GatewayListTraceSessions :many
 SELECT
-  trace_id,
-  session_id,
-  agent_name,
-  root_span_id,
-  started_at,
-  ended_at,
-  duration_ns,
-  span_count,
-  error_count,
-  tool_count,
-  model_count,
-  input_tokens,
-  output_tokens,
-  cached_input_tokens,
-  cached_write_tokens,
-  cost_usd,
-  status_code,
-  updated_at
-FROM observer_trace_sessions
-WHERE tenant_namespace = $1
-  AND agent_name = $2
-  AND (
-    $3::text IS NULL
-    OR session_id = $3::text
-  )
-  AND started_at >= $4
-  AND started_at <= $5
+  t.trace_id,
+  ots.session_id,
+  t.agent_name,
+  t.root_span_id,
+  ots.started_at AS session_started_at,
+  t.started_at,
+  t.ended_at,
+  t.duration_ns,
+  t.span_count,
+  t.error_count,
+  t.tool_count,
+  t.model_count,
+  t.input_tokens,
+  t.output_tokens,
+  t.cached_input_tokens,
+  t.cached_write_tokens,
+  t.cost_usd,
+  t.status_code,
+  t.updated_at
+FROM observer_trace_sessions ots
+JOIN observer_traces t ON t.trace_id = ots.trace_id
+WHERE ots.tenant_namespace = $1
+  AND ots.agent_name = $2
+  AND ots.session_id = $3
+  AND ots.started_at >= $4
+  AND ots.started_at <= $5
   AND (
     NOT $6::bool
-    OR started_at < $7
-    OR (
-      started_at = $7
-      AND trace_id < $8
-    )
-    OR (
-      started_at = $7
-      AND trace_id = $8
-      AND session_id < $9
-    )
+    OR (ots.started_at, ots.trace_id) < ($7::timestamptz, $8::bytea)
   )
-ORDER BY started_at DESC, trace_id DESC, session_id DESC
-LIMIT $10
+ORDER BY ots.started_at DESC, ots.trace_id DESC
+LIMIT $9
 `
 
 type GatewayListTraceSessionsParams struct {
-	TenantNamespace string      `json:"tenant_namespace"`
-	AgentName       string      `json:"agent_name"`
-	SessionID       pgtype.Text `json:"session_id"`
-	StartedAfter    time.Time   `json:"started_after"`
-	StartedBefore   time.Time   `json:"started_before"`
-	CursorSet       bool        `json:"cursor_set"`
-	CursorStartedAt time.Time   `json:"cursor_started_at"`
-	CursorTraceID   []byte      `json:"cursor_trace_id"`
-	CursorSessionID string      `json:"cursor_session_id"`
-	PageSize        int32       `json:"page_size"`
+	TenantNamespace string    `json:"tenant_namespace"`
+	AgentName       string    `json:"agent_name"`
+	SessionID       string    `json:"session_id"`
+	StartedAfter    time.Time `json:"started_after"`
+	StartedBefore   time.Time `json:"started_before"`
+	CursorSet       bool      `json:"cursor_set"`
+	CursorStartedAt time.Time `json:"cursor_started_at"`
+	CursorTraceID   []byte    `json:"cursor_trace_id"`
+	PageSize        int32     `json:"page_size"`
 }
 
 type GatewayListTraceSessionsRow struct {
@@ -7318,6 +7411,7 @@ type GatewayListTraceSessionsRow struct {
 	SessionID         string    `json:"session_id"`
 	AgentName         string    `json:"agent_name"`
 	RootSpanID        []byte    `json:"root_span_id"`
+	SessionStartedAt  time.Time `json:"session_started_at"`
 	StartedAt         time.Time `json:"started_at"`
 	EndedAt           time.Time `json:"ended_at"`
 	DurationNs        int64     `json:"duration_ns"`
@@ -7334,6 +7428,9 @@ type GatewayListTraceSessionsRow struct {
 	UpdatedAt         time.Time `json:"updated_at"`
 }
 
+// A conversation's trace includes its subagents, whose spans join the
+// parent's trace under their own session IDs. Pages follow the session's own
+// start, which is the trace's start unless the session is a subagent.
 func (q *Queries) GatewayListTraceSessions(ctx context.Context, arg GatewayListTraceSessionsParams) ([]GatewayListTraceSessionsRow, error) {
 	rows, err := q.db.Query(ctx, gatewayListTraceSessions,
 		arg.TenantNamespace,
@@ -7344,7 +7441,6 @@ func (q *Queries) GatewayListTraceSessions(ctx context.Context, arg GatewayListT
 		arg.CursorSet,
 		arg.CursorStartedAt,
 		arg.CursorTraceID,
-		arg.CursorSessionID,
 		arg.PageSize,
 	)
 	if err != nil {
@@ -7359,6 +7455,7 @@ func (q *Queries) GatewayListTraceSessions(ctx context.Context, arg GatewayListT
 			&i.SessionID,
 			&i.AgentName,
 			&i.RootSpanID,
+			&i.SessionStartedAt,
 			&i.StartedAt,
 			&i.EndedAt,
 			&i.DurationNs,
@@ -7873,13 +7970,13 @@ WITH changed AS (
   UPDATE chat_sessions s SET deleting = true,
     generation = generation + 1, updated_at = now()
   WHERE s.workspace_id = $1 AND s.agent_name = $2 AND s.session_id = $3
-    AND kind = 'chat' AND parent_session_id IS NULL AND NOT deleting
-  RETURNING s.pinned, s.locked, s.state_version, s.state_changed_by, s.state_changed_at, s.workspace_id, s.agent_name, s.session_id, s.parent_session_id, s.title, s.archived_at, s.snoozed_until, s.resumed_at, s.woke_at, s.kind, s.status, s.source_created_at, s.source_updated_at, s.created_at, s.updated_at, s.deleting, s.cleanup_completed_at, s.generation
+    AND parent_session_id IS NULL AND NOT deleting
+  RETURNING s.pinned, s.locked, s.state_version, s.state_changed_by, s.state_changed_at, s.workspace_id, s.agent_name, s.session_id, s.parent_session_id, s.title, s.pending_title, s.archived_at, s.snoozed_until, s.resumed_at, s.woke_at, s.kind, s.status, s.source_created_at, s.source_updated_at, s.created_at, s.updated_at, s.deleting, s.cleanup_completed_at, s.generation
 ), removed AS (
  DELETE FROM chat_inputs i USING changed c
  WHERE i.workspace_id=c.workspace_id AND i.agent_name=c.agent_name AND i.session_id=c.session_id
 )
-SELECT pinned, locked, state_version, state_changed_by, state_changed_at, workspace_id, agent_name, session_id, parent_session_id, title, archived_at, snoozed_until, resumed_at, woke_at, kind, status, source_created_at, source_updated_at, created_at, updated_at, deleting, cleanup_completed_at, generation FROM changed
+SELECT pinned, locked, state_version, state_changed_by, state_changed_at, workspace_id, agent_name, session_id, parent_session_id, title, pending_title, archived_at, snoozed_until, resumed_at, woke_at, kind, status, source_created_at, source_updated_at, created_at, updated_at, deleting, cleanup_completed_at, generation FROM changed
 `
 
 type GatewayMarkChatDeletingParams struct {
@@ -7899,6 +7996,7 @@ type GatewayMarkChatDeletingRow struct {
 	SessionID          string             `json:"session_id"`
 	ParentSessionID    pgtype.Text        `json:"parent_session_id"`
 	Title              string             `json:"title"`
+	PendingTitle       pgtype.Text        `json:"pending_title"`
 	ArchivedAt         pgtype.Timestamptz `json:"archived_at"`
 	SnoozedUntil       pgtype.Timestamptz `json:"snoozed_until"`
 	ResumedAt          pgtype.Timestamptz `json:"resumed_at"`
@@ -7928,6 +8026,7 @@ func (q *Queries) GatewayMarkChatDeleting(ctx context.Context, arg GatewayMarkCh
 		&i.SessionID,
 		&i.ParentSessionID,
 		&i.Title,
+		&i.PendingTitle,
 		&i.ArchivedAt,
 		&i.SnoozedUntil,
 		&i.ResumedAt,
@@ -7943,6 +8042,34 @@ func (q *Queries) GatewayMarkChatDeleting(ctx context.Context, arg GatewayMarkCh
 		&i.Generation,
 	)
 	return i, err
+}
+
+const gatewayMarkChatSessionBusy = `-- name: GatewayMarkChatSessionBusy :exec
+WITH changed AS (
+UPDATE chat_sessions SET status = 'busy', updated_at = NOW()
+WHERE chat_sessions.workspace_id = $1 AND chat_sessions.agent_name = $2
+  AND chat_sessions.session_id = $3 AND chat_sessions.status = 'idle'
+RETURNING chat_sessions.workspace_id, chat_sessions.agent_name, chat_sessions.session_id
+)
+SELECT pg_notify('agentz_chat_sessions', changed.workspace_id || COALESCE('/' || project.owner_id, ''))
+FROM changed
+LEFT JOIN coding_threads thread ON thread.workspace_id = changed.workspace_id
+  AND thread.agent_name = changed.agent_name AND thread.session_id = changed.session_id
+LEFT JOIN coding_worktrees tree ON tree.id = thread.worktree_id
+LEFT JOIN coding_projects project ON project.id = tree.project_id
+`
+
+type GatewayMarkChatSessionBusyParams struct {
+	WorkspaceID string `json:"workspace_id"`
+	AgentName   string `json:"agent_name"`
+	SessionID   string `json:"session_id"`
+}
+
+// A turn the gateway starts shows in the mirror without a status reader, so
+// GatewayAgentActivity always names its checkout.
+func (q *Queries) GatewayMarkChatSessionBusy(ctx context.Context, arg GatewayMarkChatSessionBusyParams) error {
+	_, err := q.db.Exec(ctx, gatewayMarkChatSessionBusy, arg.WorkspaceID, arg.AgentName, arg.SessionID)
+	return err
 }
 
 const gatewayNotifyChatInputs = `-- name: GatewayNotifyChatInputs :exec
@@ -8031,12 +8158,13 @@ func (q *Queries) GatewayOwnedCodingDirectory(ctx context.Context, arg GatewayOw
 }
 
 const gatewayPendingChatCleanup = `-- name: GatewayPendingChatCleanup :many
-SELECT s.pinned, s.locked, s.state_version, s.state_changed_by, s.state_changed_at, s.workspace_id, s.agent_name, s.session_id, s.parent_session_id, s.title, s.archived_at, s.snoozed_until, s.resumed_at, s.woke_at, s.kind, s.status, s.source_created_at, s.source_updated_at, s.created_at, s.updated_at, s.deleting, s.cleanup_completed_at, s.generation, w.organization_id, w.namespace, COALESCE(o.owner_user_id, '')::text AS author_id
+SELECT s.pinned, s.locked, s.state_version, s.state_changed_by, s.state_changed_at, s.workspace_id, s.agent_name, s.session_id, s.parent_session_id, s.title, s.pending_title, s.archived_at, s.snoozed_until, s.resumed_at, s.woke_at, s.kind, s.status, s.source_created_at, s.source_updated_at, s.created_at, s.updated_at, s.deleting, s.cleanup_completed_at, s.generation, w.organization_id, w.namespace, COALESCE(o.owner_user_id, '')::text AS author_id
 FROM chat_sessions s JOIN workspaces w ON w.id = s.workspace_id
 LEFT JOIN agent_owners o ON o.workspace_id = s.workspace_id AND o.agent_name = s.agent_name
 LEFT JOIN chat_input_sessions i ON i.workspace_id = s.workspace_id
  AND i.agent_name = s.agent_name AND i.session_id = s.session_id
-WHERE s.kind = 'chat' AND s.parent_session_id IS NULL AND s.cleanup_completed_at IS NULL AND (s.deleting OR i.stopping)
+WHERE s.parent_session_id IS NULL AND s.cleanup_completed_at IS NULL
+ AND (s.deleting OR s.pending_title IS NOT NULL OR (s.kind = 'chat' AND i.stopping))
  AND (s.workspace_id || '/' || s.agent_name || '/' || s.session_id) > $1::text
 ORDER BY (s.workspace_id || '/' || s.agent_name || '/' || s.session_id) LIMIT 128
 `
@@ -8068,6 +8196,7 @@ func (q *Queries) GatewayPendingChatCleanup(ctx context.Context, afterKey string
 			&i.ChatSession.SessionID,
 			&i.ChatSession.ParentSessionID,
 			&i.ChatSession.Title,
+			&i.ChatSession.PendingTitle,
 			&i.ChatSession.ArchivedAt,
 			&i.ChatSession.SnoozedUntil,
 			&i.ChatSession.ResumedAt,
@@ -8374,6 +8503,41 @@ func (q *Queries) GatewayRegisterCopilotStudioAgent(ctx context.Context, arg Gat
 		&i.CreatedAt,
 	)
 	return i, err
+}
+
+const gatewayRenameChatSession = `-- name: GatewayRenameChatSession :execrows
+WITH changed AS (
+UPDATE chat_sessions s SET title = $1, pending_title = $1, updated_at = NOW()
+WHERE s.workspace_id = $2 AND s.agent_name = $3 AND s.session_id = $4
+  AND s.parent_session_id IS NULL AND NOT s.deleting
+RETURNING s.workspace_id, s.agent_name, s.session_id
+)
+SELECT pg_notify('agentz_chat_sessions', changed.workspace_id || COALESCE('/' || project.owner_id, ''))
+FROM changed
+LEFT JOIN coding_threads thread ON thread.workspace_id = changed.workspace_id
+  AND thread.agent_name = changed.agent_name AND thread.session_id = changed.session_id
+LEFT JOIN coding_worktrees tree ON tree.id = thread.worktree_id
+LEFT JOIN coding_projects project ON project.id = tree.project_id
+`
+
+type GatewayRenameChatSessionParams struct {
+	Title       string `json:"title"`
+	WorkspaceID string `json:"workspace_id"`
+	AgentName   string `json:"agent_name"`
+	SessionID   string `json:"session_id"`
+}
+
+func (q *Queries) GatewayRenameChatSession(ctx context.Context, arg GatewayRenameChatSessionParams) (int64, error) {
+	result, err := q.db.Exec(ctx, gatewayRenameChatSession,
+		arg.Title,
+		arg.WorkspaceID,
+		arg.AgentName,
+		arg.SessionID,
+	)
+	if err != nil {
+		return 0, err
+	}
+	return result.RowsAffected(), nil
 }
 
 const gatewayRenameCodingProject = `-- name: GatewayRenameCodingProject :execrows
@@ -8999,7 +9163,7 @@ LEFT JOIN coding_projects AS project ON project.id = tree.project_id
     END
   END
   AND ($10::text IS NULL OR project.owner_id = $10)
-  AND NOT sessions.deleting
+  AND NOT sessions.deleting AND project.deleting IS NOT TRUE
 
     AND (
       $11::boolean
@@ -9231,6 +9395,29 @@ func (q *Queries) GatewaySetChatSessionState(ctx context.Context, arg GatewaySet
 	var pg_notify interface{}
 	err := row.Scan(&pg_notify)
 	return pg_notify, err
+}
+
+const gatewaySettleChatTitle = `-- name: GatewaySettleChatTitle :exec
+UPDATE chat_sessions SET pending_title = NULL
+WHERE workspace_id = $1 AND agent_name = $2 AND session_id = $3
+  AND pending_title = $4
+`
+
+type GatewaySettleChatTitleParams struct {
+	WorkspaceID string      `json:"workspace_id"`
+	AgentName   string      `json:"agent_name"`
+	SessionID   string      `json:"session_id"`
+	Title       pgtype.Text `json:"title"`
+}
+
+func (q *Queries) GatewaySettleChatTitle(ctx context.Context, arg GatewaySettleChatTitleParams) error {
+	_, err := q.db.Exec(ctx, gatewaySettleChatTitle,
+		arg.WorkspaceID,
+		arg.AgentName,
+		arg.SessionID,
+		arg.Title,
+	)
+	return err
 }
 
 const gatewayStopChatInputs = `-- name: GatewayStopChatInputs :exec
@@ -9909,7 +10096,8 @@ ON CONFLICT (workspace_id, agent_name, session_id) DO UPDATE SET
   -- Gateway participant activity can be newer than OpenCode's session time,
   -- and generated titles do not advance that time.
   parent_session_id = EXCLUDED.parent_session_id,
-  title = EXCLUDED.title,
+  -- A rename the Agent has not received yet outlives the Agent's old title.
+  title = COALESCE(chat_sessions.pending_title, EXCLUDED.title),
   kind = chat_sessions.kind,
   status = chat_sessions.status,
   source_created_at = EXCLUDED.source_created_at,
@@ -9925,7 +10113,7 @@ WHERE ROW(
   chat_sessions.source_updated_at
 ) IS DISTINCT FROM ROW(
   EXCLUDED.parent_session_id,
-  EXCLUDED.title,
+  COALESCE(chat_sessions.pending_title, EXCLUDED.title),
   EXCLUDED.source_created_at,
   GREATEST(chat_sessions.source_updated_at, EXCLUDED.source_updated_at)
 )

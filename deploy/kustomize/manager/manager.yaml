@@ -66,6 +66,7 @@ spec:
         - --health-probe-bind-address=:8081
         - --workflowrun-orphan-retention=168h
         - --controller-image=controller:latest
+        - --resources-file=/etc/agentz/resources.yaml
         - --gateway-url=http://gateway.agentz-system.svc.cluster.local:8090
         - --agentgateway-trace-mode=service
         - --agentgateway-trace-service-name=observer
@@ -140,10 +141,16 @@ spec:
             cpu: 10m
             memory: 64Mi
         volumeMounts:
+        - mountPath: /etc/agentz
+          name: resources
+          readOnly: true
         - mountPath: /var/run/secrets/agentz/gateway
           name: gateway-token
           readOnly: true
       volumes:
+      - name: resources
+        configMap:
+          name: resources
       - name: gateway-token
         projected:
           sources:

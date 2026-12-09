@@ -11,6 +11,7 @@ import {
   CircleDashed,
   LoaderCircle,
   type LucideIcon,
+  Moon,
   MoreHorizontal,
   Pencil,
   Settings,
@@ -52,8 +53,10 @@ type DeleteAgentAction = (
 
 const agentStatusMeta = {
   IDLE: { icon: CheckCircle2, label: "Idle", variant: "success" },
-  PROGRESSING: { icon: LoaderCircle, label: "Progressing", variant: "pending" },
-  DEGRADED: { icon: XCircle, label: "Degraded", variant: "destructive" },
+  SLEEPING: { icon: Moon, label: "Sleeping", variant: "pending" },
+  WAKING: { icon: LoaderCircle, label: "Waking up", variant: "pending" },
+  PROGRESSING: { icon: LoaderCircle, label: "Getting ready", variant: "pending" },
+  DEGRADED: { icon: XCircle, label: "Couldn't wake", variant: "destructive" },
   UNSPECIFIED: { icon: CircleDashed, label: "Unknown", variant: "pending" },
   DELETED: { icon: Trash2, label: "Deleted", variant: "destructive" },
 } satisfies Record<
@@ -102,7 +105,11 @@ export const agentColumns: ColumnDef<Agent>[] = [
         <Badge variant={meta.variant}>
           <meta.icon
             aria-hidden="true"
-            className={status === "PROGRESSING" ? "motion-safe:animate-spin" : undefined}
+            className={
+              status === "PROGRESSING" || status === "WAKING"
+                ? "motion-safe:animate-spin"
+                : undefined
+            }
             data-icon="inline-start"
           />
           {meta.label}

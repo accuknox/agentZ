@@ -31,6 +31,7 @@ type ChatQueueProps = {
   editingID?: string
   editDisabled: boolean
   sendDisabled: boolean
+  asleep: boolean
   onRestore: (item: ChatInput) => void
   onEdit: (item: ChatInput) => Promise<void>
   onUpdate: ReturnType<typeof useOpencodeSend>["updateInput"]
@@ -78,7 +79,7 @@ export function ChatQueue({ items, submissions, error, ...props }: ChatQueueProp
       {error ? (
         <Alert variant="destructive" role="status">
           <CircleAlert />
-          <AlertDescription>Could not synchronize messages. {error}</AlertDescription>
+          <AlertDescription>Couldn&apos;t sync queued messages. Try again.</AlertDescription>
         </Alert>
       ) : null}
     </section>
@@ -96,6 +97,7 @@ function QueueRow({
   editingID,
   editDisabled,
   sendDisabled,
+  asleep,
   onUpdate,
   onEdit,
   onRestore,
@@ -117,6 +119,7 @@ function QueueRow({
   if (item?.state === "recovered") status = "Unsent draft"
   if (item?.state === "failed") status = "Needs attention"
   if (item && locked) status = "Sending"
+  if (item?.state === "queued" && asleep) status = `Sends when ${agentName} is awake`
   const change = async (action: ChatInputUpdate["action"]) => {
     if (!item || inFlight.current) return
     inFlight.current = true

@@ -26,9 +26,11 @@ import (
 	"slices"
 	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/skill"
 	"github.com/accuknox/agentz/internal/tool"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -92,7 +94,24 @@ const (
 var (
 	errImageEmpty       = errors.New("agent image must not be empty")
 	errPackageJobFailed = errors.New("package job failed")
+	errPodCreateFailed  = errors.New("cannot create pods")
 )
+
+// podCreateFailure reports the ReplicaFailure dep has observed. A missing or
+// rejected PriorityClass surfaces only here, as a pod create the API server
+// refuses.
+func podCreateFailure(dep *appsv1.Deployment) error {
+	if dep.Status.ObservedGeneration != dep.Generation {
+		return nil
+	}
+	for _, c := range dep.Status.Conditions {
+		if c.Type == appsv1.DeploymentReplicaFailure && c.Status == corev1.ConditionTrue {
+			class := dep.Spec.Template.Spec.PriorityClassName
+			return fmt.Errorf("%w: deployment %s, priorityClassName %q: %s", errPodCreateFailed, dep.Name, class, c.Message)
+		}
+	}
+	return nil
+}
 
 // RuntimeConfig configures controller-side launch defaults.
 type RuntimeConfig struct {
@@ -117,13 +136,22 @@ type RuntimeConfig struct {
 	SinjectorOpenBaoK8sAuthTokenPath string
 	GatewayTokenAudience             string
 	SkillStore                       skill.Config
+	TenantPods                       resources.TenantPods
+	Tiers                            resources.Tiers
 }
+
+const (
+	agentPodName     = "agentz-agent"
+	agentLabel       = "agentz.accuknox.com/agent"
+	sinjectorPodName = "agentz-sinjector"
+	sinjectorLabel   = "agentz.accuknox.com/sinjector"
+)
 
 func selectorLabels(agt *agentzv1alpha1.Agent) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":      "agentz-agent",
+		"app.kubernetes.io/name":      agentPodName,
 		"app.kubernetes.io/instance":  agt.Name,
-		"agentz.accuknox.com/agent":   agt.Name,
+		agentLabel:                    agt.Name,
 		"agentz.accuknox.com/managed": "true",
 	}
 }
@@ -144,10 +172,10 @@ func packageJobName(agt *agentzv1alpha1.Agent) string {
 
 func sinjectorSelectorLabels(agt *agentzv1alpha1.Agent) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":        "agentz-sinjector",
-		"app.kubernetes.io/instance":    agt.Name,
-		"agentz.accuknox.com/sinjector": agt.Name,
-		"agentz.accuknox.com/managed":   "true",
+		"app.kubernetes.io/name":      sinjectorPodName,
+		"app.kubernetes.io/instance":  agt.Name,
+		sinjectorLabel:                agt.Name,
+		"agentz.accuknox.com/managed": "true",
 	}
 }
 
@@ -443,6 +471,8 @@ type packageJobHashInput struct {
 	Bucket           string                `json:"bucket"`
 	Packages         []string              `json:"packages"`
 	Skills           []skill.ManifestSkill `json:"skills"`
+	// Placement is omitted when empty so Tenants without one keep their hash.
+	Placement agentzv1alpha1.Placement `json:"placement,omitzero"`
 }
 
 func configHash(opencodeCfg []byte, instructionFiles []opencodeInstructionFile, env []corev1.EnvVar, envCfg sandboxConfig, tools []agentzv1alpha1.AgentTool) (string, error) {
@@ -471,7 +501,7 @@ func configHash(opencodeCfg []byte, instructionFiles []opencodeInstructionFile, 
 	return fmt.Sprintf("%x", sum), nil
 }
 
-func packageJobHash(image, nixCacheEndpoint string, store skill.Config, envCfg sandboxConfig) (string, error) {
+func packageJobHash(image, nixCacheEndpoint string, store skill.Config, envCfg sandboxConfig, placement agentzv1alpha1.Placement) (string, error) {
 	hashInput, err := json.Marshal(packageJobHashInput{
 		Image:            strings.TrimSpace(image),
 		NixCacheEndpoint: nixCacheEndpoint,
@@ -480,6 +510,7 @@ func packageJobHash(image, nixCacheEndpoint string, store skill.Config, envCfg s
 		Bucket:           store.Bucket,
 		Packages:         envCfg.Packages,
 		Skills:           envCfg.Skills,
+		Placement:        placement,
 	})
 	if err != nil {
 		return "", fmt.Errorf("marshal package job hash input: %w", err)

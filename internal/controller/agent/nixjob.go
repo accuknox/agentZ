@@ -33,8 +33,8 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-func (r *Reconciler) reconcilePackageJob(ctx context.Context, agt *agentzv1alpha1.Agent, envCfg sandboxConfig) (bool, error) {
-	desired, err := r.buildPackageJob(agt, envCfg)
+func (r *Reconciler) reconcilePackageJob(ctx context.Context, agt *agentzv1alpha1.Agent, envCfg sandboxConfig, placement agentzv1alpha1.Placement) (bool, error) {
+	desired, err := r.buildPackageJob(agt, envCfg, placement)
 	if err != nil {
 		return false, err
 	}
@@ -92,7 +92,7 @@ func (r *Reconciler) reconcilePackageJob(ctx context.Context, agt *agentzv1alpha
 	return false, nil
 }
 
-func (r *Reconciler) buildPackageJob(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) (*batchv1.Job, error) {
+func (r *Reconciler) buildPackageJob(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, placement agentzv1alpha1.Placement) (*batchv1.Job, error) {
 	image := r.Config.AgentInitImage
 	if image == "" {
 		image = nixInitImage
@@ -103,15 +103,12 @@ func (r *Reconciler) buildPackageJob(agt *agentzv1alpha1.Agent, envCfg sandboxCo
 		r.Config.NixCacheEndpoint,
 		r.Config.SkillStore,
 		envCfg,
+		placement,
 	)
 	if err != nil {
 		return nil, err
 	}
 	labels := packageJobLabels(agt)
-	podLabels := make(map[string]string, len(labels))
-	maps.Copy(podLabels, labels)
-
-	backoffLimit := int32(1)
 	volumes := []corev1.Volume{{
 		Name: packageJobRootVolume,
 		VolumeSource: corev1.VolumeSource{
@@ -131,7 +128,6 @@ func (r *Reconciler) buildPackageJob(agt *agentzv1alpha1.Agent, envCfg sandboxCo
 		Name:  "AGENTZ_NIX_CACHE_ENDPOINT",
 		Value: r.Config.NixCacheEndpoint,
 	}}
-	initContainers := make([]corev1.Container, 0, 1)
 
 	if len(envCfg.Packages) > 0 {
 		env = append(
@@ -211,29 +207,6 @@ func (r *Reconciler) buildPackageJob(agt *agentzv1alpha1.Agent, envCfg sandboxCo
 			},
 		)
 	}
-	initContainers = append(
-		initContainers,
-		corev1.Container{
-			Name:            immutableSkillsInitName,
-			Image:           image,
-			ImagePullPolicy: corev1.PullIfNotPresent,
-			Args:            immutableArgs,
-			Env: []corev1.EnvVar{{
-				Name:  "AGENTZ_IMMUTABLE_SKILLS_TARGET",
-				Value: nixVolumeRootMount + "/" + immutableSkillsSubPath,
-			}},
-			SecurityContext: &corev1.SecurityContext{
-				AllowPrivilegeEscalation: new(false),
-				RunAsUser:                new(agentRuntimeUID),
-				RunAsGroup:               new(agentRuntimeGID),
-				RunAsNonRoot:             new(true),
-				Capabilities: &corev1.Capabilities{
-					Drop: []corev1.Capability{"ALL"},
-				},
-			},
-			VolumeMounts: immutableMounts,
-		},
-	)
 
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
@@ -245,16 +218,18 @@ func (r *Reconciler) buildPackageJob(agt *agentzv1alpha1.Agent, envCfg sandboxCo
 			},
 		},
 		Spec: batchv1.JobSpec{
-			BackoffLimit: &backoffLimit,
+			BackoffLimit: new(int32(1)),
 			Template: corev1.PodTemplateSpec{
 				ObjectMeta: metav1.ObjectMeta{
-					Labels:      podLabels,
+					Labels:      maps.Clone(labels),
 					Annotations: map[string]string{},
 				},
 				Spec: corev1.PodSpec{
 					ServiceAccountName:           agt.Name,
 					AutomountServiceAccountToken: new(bool),
 					RestartPolicy:                corev1.RestartPolicyNever,
+					NodeSelector:                 placement.NodeSelector,
+					Tolerations:                  placement.Tolerations,
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot: new(bool),
 						FSGroup:      new(agentRuntimeGID),
@@ -262,13 +237,34 @@ func (r *Reconciler) buildPackageJob(agt *agentzv1alpha1.Agent, envCfg sandboxCo
 							Type: corev1.SeccompProfileTypeRuntimeDefault,
 						},
 					},
-					Volumes:        volumes,
-					InitContainers: initContainers,
+					Volumes: volumes,
+					InitContainers: []corev1.Container{{
+						Name:            immutableSkillsInitName,
+						Image:           image,
+						ImagePullPolicy: corev1.PullIfNotPresent,
+						Args:            immutableArgs,
+						Resources:       *r.Config.TenantPods.NixJob.DeepCopy(),
+						Env: []corev1.EnvVar{{
+							Name:  "AGENTZ_IMMUTABLE_SKILLS_TARGET",
+							Value: nixVolumeRootMount + "/" + immutableSkillsSubPath,
+						}},
+						SecurityContext: &corev1.SecurityContext{
+							AllowPrivilegeEscalation: new(false),
+							RunAsUser:                new(agentRuntimeUID),
+							RunAsGroup:               new(agentRuntimeGID),
+							RunAsNonRoot:             new(true),
+							Capabilities: &corev1.Capabilities{
+								Drop: []corev1.Capability{"ALL"},
+							},
+						},
+						VolumeMounts: immutableMounts,
+					}},
 					Containers: []corev1.Container{{
 						Name:            "nix-prepare",
 						Image:           image,
 						ImagePullPolicy: corev1.PullIfNotPresent,
 						Env:             env,
+						Resources:       *r.Config.TenantPods.NixJob.DeepCopy(),
 						SecurityContext: &corev1.SecurityContext{
 							AllowPrivilegeEscalation: new(bool),
 							RunAsUser:                new(int64),

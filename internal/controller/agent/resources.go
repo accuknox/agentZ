@@ -27,6 +27,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -152,8 +153,8 @@ func (r *Reconciler) reconcileImmutableSkillsBucketSecret(ctx context.Context, a
 	return nil
 }
 
-func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, hash string, envCfg sandboxConfig, mountConfig bool) error {
-	desired := r.buildDeployment(agt, hash, envCfg, mountConfig)
+func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hash string, envCfg sandboxConfig) error {
+	desired := r.buildDeployment(agt, tier, replicas, hash, envCfg)
 	if err := ctrl.SetControllerReference(agt, desired, r.Scheme); err != nil {
 		return fmt.Errorf("set controller reference: %w", err)
 	}
@@ -188,7 +189,7 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha
 	if err != nil {
 		return fmt.Errorf("patch deployment: %w", err)
 	}
-	return nil
+	return podCreateFailure(current)
 }
 
 func (r *Reconciler) deleteDeployment(ctx context.Context, agt *agentzv1alpha1.Agent) error {
@@ -243,7 +244,7 @@ func (r *Reconciler) buildService(agt *agentzv1alpha1.Agent) *corev1.Service {
 	return service
 }
 
-func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, envCfg sandboxConfig, mountConfig bool) *appsv1.Deployment {
+func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hash string, envCfg sandboxConfig) *appsv1.Deployment {
 	image := agt.Spec.Image
 	if image == "" {
 		image = r.Config.AgentDefaultImage
@@ -302,6 +303,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 			Image:           agentInitImage,
 			ImagePullPolicy: corev1.PullIfNotPresent,
 			Args:            []string{"prepare-home"},
+			Resources:       *r.Config.TenantPods.Init.DeepCopy(),
 			SecurityContext: &corev1.SecurityContext{
 				AllowPrivilegeEscalation: new(false),
 				RunAsUser:                new(agentRuntimeUID),
@@ -318,29 +320,27 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 		},
 	)
 
-	if mountConfig {
-		volumes = append(
-			volumes,
-			corev1.Volume{
-				Name: configVolume,
-				VolumeSource: corev1.VolumeSource{
-					ConfigMap: &corev1.ConfigMapVolumeSource{
-						LocalObjectReference: corev1.LocalObjectReference{
-							Name: agt.Name,
-						},
+	volumes = append(
+		volumes,
+		corev1.Volume{
+			Name: configVolume,
+			VolumeSource: corev1.VolumeSource{
+				ConfigMap: &corev1.ConfigMapVolumeSource{
+					LocalObjectReference: corev1.LocalObjectReference{
+						Name: agt.Name,
 					},
 				},
 			},
-		)
-		volumeMounts = append(
-			volumeMounts,
-			corev1.VolumeMount{
-				Name:      configVolume,
-				MountPath: opencodeConfigDir,
-				ReadOnly:  true,
-			},
-		)
-	}
+		},
+	)
+	volumeMounts = append(
+		volumeMounts,
+		corev1.VolumeMount{
+			Name:      configVolume,
+			MountPath: opencodeConfigDir,
+			ReadOnly:  true,
+		},
+	)
 
 	volumeMounts = append(
 		volumeMounts,
@@ -430,6 +430,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 				// the same namespace.
 				"cp -a /nix/store/. " + nixRuntimeStageMount + "/",
 			},
+			Resources: *r.Config.TenantPods.Init.DeepCopy(),
 			SecurityContext: &corev1.SecurityContext{
 				AllowPrivilegeEscalation: new(false),
 				RunAsUser:                new(int64(0)),
@@ -451,6 +452,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 				Image:           agentInitImage,
 				ImagePullPolicy: corev1.PullIfNotPresent,
 				Args:            []string{"stage-runtime"},
+				Resources:       *r.Config.TenantPods.Init.DeepCopy(),
 				SecurityContext: &corev1.SecurityContext{
 					AllowPrivilegeEscalation: new(false),
 					RunAsUser:                new(int64(0)),
@@ -491,24 +493,31 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 		)
 	}
 
-	containerResources := agt.Spec.Resources.DeepCopy()
 	podResources := &corev1.ResourceRequirements{
-		Limits:   corev1.ResourceList{},
-		Requests: corev1.ResourceList{},
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    tier.Agents.Request.CPU,
+			corev1.ResourceMemory: tier.Agents.Request.Memory,
+		},
+		Limits: corev1.ResourceList{corev1.ResourceMemory: tier.Agents.Limit.Memory},
 	}
-	names := []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory}
-	for _, name := range names {
-		if quantity, ok := containerResources.Limits[name]; ok {
-			podResources.Limits[name] = quantity
-			delete(containerResources.Limits, name)
+	containerResources := agt.Spec.Resources.DeepCopy()
+	// An admin override replaces the tier verbatim. The webhook guarantees it
+	// has a memory request and limit.
+	if !apiequality.Semantic.DeepEqual(agt.Spec.Resources, corev1.ResourceRequirements{}) {
+		podResources = &corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{},
+			Limits:   corev1.ResourceList{},
 		}
-		if quantity, ok := containerResources.Requests[name]; ok {
-			podResources.Requests[name] = quantity
-			delete(containerResources.Requests, name)
+		for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+			if quantity, ok := containerResources.Requests[name]; ok {
+				podResources.Requests[name] = quantity
+				delete(containerResources.Requests, name)
+			}
+			if quantity, ok := containerResources.Limits[name]; ok {
+				podResources.Limits[name] = quantity
+				delete(containerResources.Limits, name)
+			}
 		}
-	}
-	if len(podResources.Limits) == 0 && len(podResources.Requests) == 0 {
-		podResources = nil
 	}
 
 	deployment := &appsv1.Deployment{
@@ -519,7 +528,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 			Annotations: agt.Annotations,
 		},
 		Spec: appsv1.DeploymentSpec{
-			Replicas: new(int32(1)),
+			Replicas: &replicas,
 			Selector: &metav1.LabelSelector{
 				MatchLabels: selectorLabels(agt),
 			},
@@ -534,6 +543,9 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 				Spec: corev1.PodSpec{
 					ServiceAccountName:           agt.Name,
 					AutomountServiceAccountToken: new(false),
+					PriorityClassName:            tier.Agents.PriorityClassName,
+					NodeSelector:                 tier.Placement.NodeSelector,
+					Tolerations:                  tier.Placement.Tolerations,
 					Resources:                    podResources,
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot:        new(true),
@@ -556,7 +568,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 								"--hostname=0.0.0.0",
 								"--port=4096",
 							},
-							Env:       r.agentEnv(agt, envCfg, mountConfig),
+							Env:       r.agentEnv(agt, envCfg),
 							Resources: *containerResources,
 							Ports: []corev1.ContainerPort{
 								{
@@ -564,6 +576,16 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 									ContainerPort: 4096,
 									Protocol:      corev1.ProtocolTCP,
 								},
+							},
+							// OpenCode accepts connections shortly before it serves them and
+							// never answers those, so the Agent is ready only once it answers.
+							StartupProbe: &corev1.Probe{
+								ProbeHandler: corev1.ProbeHandler{HTTPGet: &corev1.HTTPGetAction{
+									Path: "/global/health",
+									Port: intstr.FromString("http"),
+								}},
+								PeriodSeconds:    1,
+								FailureThreshold: 300,
 							},
 							SecurityContext: &corev1.SecurityContext{
 								AllowPrivilegeEscalation: new(false),
@@ -589,6 +611,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 								"--addr=0.0.0.0:4097",
 								"--root=" + agentHomeDir,
 							},
+							Resources: *r.Config.TenantPods.Filesystem.DeepCopy(),
 							Ports: []corev1.ContainerPort{
 								{
 									Name:          filesystemContainerName,
@@ -623,13 +646,25 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 			},
 		},
 	}
+	pod := &deployment.Spec.Template.Spec
 	if agt.Spec.Browser.Enabled {
-		r.addBrowser(agt, &deployment.Spec.Template.Spec)
+		r.addBrowser(agt, pod)
+	}
+	// Kubernetes rejects container limits above the pod limit.
+	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
+		for i := range containers {
+			limits := containers[i].Resources.Limits
+			for name, podLimit := range podResources.Limits {
+				if limit, ok := limits[name]; ok && limit.Cmp(podLimit) > 0 {
+					limits[name] = podLimit
+				}
+			}
+		}
 	}
 	return deployment
 }
 
-func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, mountConfig bool) []corev1.EnvVar {
+func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig) []corev1.EnvVar {
 	proxy := r.proxyAddress(agt)
 	proxy = strings.TrimPrefix(proxy, "https://")
 	proxy = strings.TrimPrefix(proxy, "http://")
@@ -646,15 +681,10 @@ func (r *Reconciler) agentEnv(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, m
 		)
 	}
 	noProxy := r.agentNoProxyHosts(agt)
-	if mountConfig {
-		forced = append(
-			forced,
-			corev1.EnvVar{
-				Name:  "OPENCODE_CONFIG",
-				Value: opencodeConfigDir + "/" + opencodeConfigKey,
-			},
-		)
-	}
+	forced = append(forced, corev1.EnvVar{
+		Name:  "OPENCODE_CONFIG",
+		Value: opencodeConfigDir + "/" + opencodeConfigKey,
+	})
 	noProxyValue := strings.Join(noProxy, ",")
 	forced = append(
 		forced,

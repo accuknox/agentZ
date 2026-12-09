@@ -1,5 +1,6 @@
 {{- if .Values.enabled }}
 {{- $secretName := required "global.secretName is required" .Values.global.secretName }}
+{{- $controlPlane := .Values.global.controlPlane | default dict }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -30,7 +31,7 @@ spec:
       serviceAccountName: {{ include "observer.serviceAccountName" . }}
       enableServiceLinks: false
       terminationGracePeriodSeconds: {{ .Values.terminationGracePeriodSeconds }}
-      {{- with .Values.priorityClassName }}
+      {{- with .Values.priorityClassName | default $controlPlane.priorityClassName }}
       priorityClassName: {{ . }}
       {{- end }}
       securityContext:
@@ -98,7 +99,7 @@ spec:
             {{- toYaml .Values.containerSecurityContext | nindent 12 }}
           resources:
             {{- toYaml .Values.resources | nindent 12 }}
-      {{- with .Values.nodeSelector }}
+      {{- with .Values.nodeSelector | default $controlPlane.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -106,7 +107,7 @@ spec:
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.tolerations }}
+      {{- with .Values.tolerations | default $controlPlane.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}

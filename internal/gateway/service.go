@@ -915,11 +915,11 @@ func (s *Service) routes() http.Handler {
 	)
 
 	if s.cfg.DelegationNamespace != "" {
+		preflight := func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		}
 		r.Route("/api/inference/v1", func(r chi.Router) {
 			r.Use(s.delegationCORS)
-			preflight := func(w http.ResponseWriter, _ *http.Request) {
-				w.WriteHeader(http.StatusNoContent)
-			}
 			r.Get("/models", s.handleDelegatedRequest)
 			r.Options("/models", preflight)
 			r.Get("/catalog", s.GetDelegatedCatalog)
@@ -949,6 +949,16 @@ func (s *Service) routes() http.Handler {
 				s.delegationError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "Use the supported HTTP method for this endpoint.")
 			})
 		})
+		// Cohere v2 clients call /v2/rerank, which agentgateway parses as rerank.
+		rerank := r.With(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r = r.Clone(r.Context())
+				r.URL.Path = "/api/inference/v1" + string(inference.Rerank)
+				next.ServeHTTP(w, r)
+			})
+		}, s.delegationCORS)
+		rerank.Post("/api/inference/v2/rerank", s.handleDelegatedRequest)
+		rerank.Options("/api/inference/v2/rerank", preflight)
 		r.With(s.delegationCORS).HandleFunc("/api/mcp", s.handleDelegatedRequest)
 	}
 

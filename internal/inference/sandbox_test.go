@@ -36,7 +36,7 @@ func TestSandboxTargetCallerRoutes(t *testing.T) {
 		Models:  []string{"model"},
 		ExtAuth: true,
 	}
-	runtime := RenderSandboxTarget("organization", "shared", target, agents, agentgatewayv1alpha1.ExtAuth{})
+	runtime := RenderSandboxTarget("organization", "shared", target, agents, agentgatewayv1alpha1.ExtAuth{GRPC: &agentgatewayv1alpha1.AgentExtAuthGRPC{}})
 	if len(runtime.Route.Spec.Rules) != 2 {
 		t.Fatalf("route did not split agent matches at the rule limit: %d", len(runtime.Route.Spec.Rules))
 	}
@@ -60,12 +60,13 @@ func TestSandboxTargetCallerRoutes(t *testing.T) {
 }
 
 type sandboxModelCase struct {
-	name, path, body, requestModel string
-	allowed                        bool
+	name, path, contentType, body, requestModel string
+	allowed                                     bool
 }
 
 // TestSandboxTargetModelAllowlist evaluates the policy with agentgateway's
-// default, json and query semantics: missing values and errors select the fallback.
+// default, json and query semantics: only missing values select the fallback,
+// and any error denies.
 func TestSandboxTargetModelAllowlist(t *testing.T) {
 	target := SandboxTarget{Name: "provider", Backend: "provider", Path: SandboxProviderPath("shared", "provider"), Models: []string{"model"}}
 	agents := []api.Agent{{ObjectMeta: metav1.ObjectMeta{Namespace: "workspace", Name: "billy"}}}
@@ -83,7 +84,7 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 		cel.Function("default", cel.Overload("default_dyn", []*cel.Type{cel.DynType, cel.DynType}, cel.DynType,
 			cel.OverloadIsNonStrict(),
 			cel.BinaryBinding(func(value, fallback ref.Val) ref.Val {
-				if types.IsUnknownOrError(value) {
+				if err, ok := value.(*types.Err); ok && strings.HasPrefix(err.Error(), "no such key") {
 					return fallback
 				}
 				return value
@@ -120,7 +121,8 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	form := "--b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nmodel\r\n--b--\r\n"
+	const multipart = "multipart/form-data; boundary=b"
+	form := "--b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nother\r\n--b--\r\n"
 	cases := []sandboxModelCase{
 		{name: "JSON model", path: "/chat/completions", body: `{"model":"model"}`, allowed: true},
 		{name: "other JSON model", path: "/chat/completions", body: `{"model":"other"}`},
@@ -134,12 +136,14 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 		{name: "missing Realtime model", path: "/realtime"},
 		{name: "body cannot select a Realtime model", path: "/realtime", body: `{"model":"model"}`},
 		{name: "request model cannot select a Realtime model", path: "/realtime", requestModel: "model"},
-		{name: "form model", path: "/audio/transcriptions", body: form, requestModel: "model", allowed: true},
-		{name: "other form model", path: "/images/edits", body: form, requestModel: "other"},
-		{name: "JSON model on a form operation", path: "/images/variations", body: `{"model":"model"}`, requestModel: "model", allowed: true},
-		{name: "request model outside form operations", path: "/chat/completions", body: `{}`, requestModel: "model"},
-		{name: "form model outside form operations", path: "/images/generations", body: form, requestModel: "model"},
-		{name: "form model with another JSON model", path: "/audio/translations", body: `{"model":"other"}`, requestModel: "model"},
+		{name: "form left to admission", path: "/audio/transcriptions", contentType: multipart, body: form, allowed: true},
+		{name: "form with parameter spacing", path: "/images/edits", contentType: "multipart/form-data ; boundary=b", body: form, allowed: true},
+		{name: "form outside form operations", path: "/images/generations", contentType: multipart, body: form, requestModel: "model"},
+		{name: "form under another media type", path: "/images/variations", contentType: "multipart/form-datax; boundary=b", body: form, requestModel: "model"},
+		{name: "unlabelled form", path: "/audio/translations", body: form, requestModel: "model"},
+		{name: "JSON model on a form operation", path: "/images/variations", contentType: "application/json", body: `{"model":"model"}`, allowed: true},
+		{name: "other JSON model on a form operation", path: "/audio/translations", body: `{"model":"other"}`, requestModel: "model"},
+		{name: "request model outside path operations", path: "/chat/completions", body: `{}`, requestModel: "model"},
 		{name: "Gemini path model", path: "/v1beta/models/model:streamGenerateContent?alt=sse", body: `{"contents":[]}`, requestModel: "model", allowed: true},
 		{name: "other Gemini path model", path: "/v1beta/models/other:generateContent", body: `{"contents":[]}`, requestModel: "other"},
 		{name: "Vertex path model", path: "/projects/p/locations/l/publishers/anthropic/models/model:rawPredict", body: `{"messages":[]}`, requestModel: "model", allowed: true},
@@ -158,15 +162,20 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 			if test.requestModel != "" {
 				llm["requestModel"] = test.requestModel
 			}
+			headers := map[string]string{}
+			if test.contentType != "" {
+				headers["content-type"] = test.contentType
+			}
 			got, _, err := program.Eval(map[string]any{
 				"request": map[string]any{
-					"path": target.Path + path,
-					"uri":  "http://inference" + target.Path + test.path,
-					"body": test.body,
+					"path":    target.Path + path,
+					"uri":     "http://inference" + target.Path + test.path,
+					"headers": headers,
+					"body":    test.body,
 				},
 				"llm": llm,
 			})
-			if err != nil || got != types.Bool(test.allowed) {
+			if (err == nil && got == types.True) != test.allowed {
 				t.Fatalf("allowed = %v, %v; want %v", got, err, test.allowed)
 			}
 		})
@@ -182,8 +191,12 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 	if upload.ForwardBody == nil || upload.ForwardBody.MaxSize.Value.String() != "32Mi" || other.ForwardBody != nil {
 		t.Fatalf("form bodies are not forwarded to admission alone: %v, %v", upload.ForwardBody, other.ForwardBody)
 	}
-	upload.ForwardBody = nil
-	if !reflect.DeepEqual(upload, admission) || !reflect.DeepEqual(other, admission) {
+	want := map[string]string{"agentz.guardrail_revision": "1", FormModelsExtension: `["model"]`}
+	if !reflect.DeepEqual(upload.GRPC.ContextExtensions, want) {
+		t.Fatalf("form admission extensions = %v, want %v", upload.GRPC.ContextExtensions, want)
+	}
+	upload.ForwardBody, upload.GRPC = nil, admission.GRPC
+	if !reflect.DeepEqual(upload, admission) || !reflect.DeepEqual(other, admission) || len(admission.GRPC.ContextExtensions) != 1 {
 		t.Fatalf("admission changed: %v, %v", upload, other)
 	}
 }
@@ -239,7 +252,7 @@ func TestSandboxTargetForwardedPaths(t *testing.T) {
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
 			target := SandboxTarget{Name: "provider", Backend: "provider", Path: SandboxProviderPath("shared", "provider"), Models: []string{"model"}, VertexAI: test.vertex}
-			transform := RenderSandboxTarget("organization", "shared", target, agents, agentgatewayv1alpha1.ExtAuth{}).Policy.Spec.Traffic.Transformation.Request
+			transform := RenderSandboxTarget("organization", "shared", target, agents, agentgatewayv1alpha1.ExtAuth{GRPC: &agentgatewayv1alpha1.AgentExtAuthGRPC{}}).Policy.Spec.Traffic.Transformation.Request
 			if len(transform.Set) != 1 || transform.Set[0].Name != ":path" {
 				t.Fatalf("path rewrite = %v", transform.Set)
 			}

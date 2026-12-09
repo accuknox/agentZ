@@ -71,7 +71,6 @@ import {
   saveInferencePoolAction,
   type InferencePoolActionScope,
 } from "@/data/inference-pool.actions"
-import { isChatModel } from "@/data/schema"
 import { formatCompactNumber } from "@/lib/format"
 import type {
   InferenceModel,
@@ -679,15 +678,14 @@ function SortableMember({
                 disabled={!provider}
                 invalid={fieldState.invalid}
                 items={(provider?.models ?? []).map((model) => {
-                  const usable =
-                    isChatModel(model) &&
+                  const supportsText =
                     model.modalities.input.includes("text") &&
                     model.modalities.output.includes("text")
                   return {
                     value: model.id,
                     label: model.display_name,
-                    detail: usable ? model.id : `${model.id} · not a text chat model`,
-                    disabled: !usable,
+                    detail: supportsText ? model.id : `${model.id} · text is not supported`,
+                    disabled: !supportsText,
                   }
                 })}
                 onBlur={field.onBlur}

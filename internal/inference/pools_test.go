@@ -71,6 +71,8 @@ func TestResolvePoolContract(t *testing.T) {
 		Input:   &input,
 		Output:  4096,
 	}
+	// Endpoint metadata is descriptive and never decides pool eligibility.
+	secondary.Spec.Models[0].Endpoints = []agentzv1alpha1.InferenceModelEndpoint{"/embeddings"}
 
 	scheme := runtime.NewScheme()
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
@@ -181,10 +183,6 @@ func TestResolvePoolRejectsInvalidMembership(t *testing.T) {
 	t.Parallel()
 
 	provider := poolProvider("provider", agentzv1alpha1.InferenceProviderKindOpenAI)
-	embedder := *provider.Spec.Models[0].DeepCopy()
-	embedder.ID = "embedder"
-	embedder.Endpoints = []agentzv1alpha1.InferenceModelEndpoint{"/embeddings"}
-	provider.Spec.Models = append(provider.Spec.Models, embedder)
 	scheme := runtime.NewScheme()
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -282,15 +280,6 @@ func TestResolvePoolRejectsInvalidMembership(t *testing.T) {
 				Scope:    agentzv1alpha1.ResourceScopeOrganisation,
 				Provider: "provider",
 				Model:    "missing",
-			}},
-			field: "members.0.model",
-		},
-		{
-			name: "non-chat model",
-			members: []agentzv1alpha1.InferencePoolMember{{
-				Scope:    agentzv1alpha1.ResourceScopeOrganisation,
-				Provider: "provider",
-				Model:    "embedder",
 			}},
 			field: "members.0.model",
 		},

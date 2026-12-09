@@ -395,3 +395,67 @@ func TestMCPProbeCatalogRequiresCurrentResourceRevision(t *testing.T) {
 		})
 	}
 }
+
+type delegatedEndpointCase struct {
+	method, path, body, want string
+}
+
+func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	provider := &agentzv1alpha1.InferenceProvider{
+		ObjectMeta: metav1.ObjectMeta{Name: "selected", Namespace: "owner", UID: "original", Generation: 2},
+		Spec:       agentzv1alpha1.InferenceProviderSpec{Kind: agentzv1alpha1.InferenceProviderKindOpenAI},
+	}
+	service := &Service{
+		namespace: "owner",
+		kube:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider).Build(),
+	}
+	chat := `{"model":"model","messages":[]}`
+	responses := `{"model":"model","store":false,"input":"hello"}`
+	const endpoint, body = "inference endpoint is not delegated", "invalid delegated inference request"
+	cases := []delegatedEndpointCase{
+		{"POST", "/v1/chat/completions", chat, ""},
+		{"POST", "/v1/responses", responses, ""},
+		{"POST", "/v1/messages", chat, ""},
+		{"POST", "/v1/messages/count_tokens", chat, ""},
+		{"POST", "/v1/responses", chat, body},
+		{"POST", "/v1/chat/completions", `{"model":"other","messages":[]}`, body},
+		{"GET", "/v1/chat/completions", chat, endpoint},
+		{"POST", "/v1/embeddings", chat, endpoint},
+		{"POST", "/v1/realtime", chat, endpoint},
+		{"POST", "/v1/models", chat, endpoint},
+		{"POST", "/v1/completions", chat, endpoint},
+	}
+	for _, test := range cases {
+		t.Run(test.method+" "+test.path, func(t *testing.T) {
+			response, err := (&delegationServer{Service: service}).Check(t.Context(), &authv3.CheckRequest{
+				Attributes: &authv3.AttributeContext{
+					ContextExtensions: map[string]string{
+						"agentz.operation":  "inference",
+						"agentz.namespace":  "owner",
+						"agentz.name":       "selected",
+						"agentz.uid":        "original",
+						"agentz.generation": "2",
+						"agentz.target":     "model",
+					},
+					Request: &authv3.AttributeContext_Request{
+						Http: &authv3.AttributeContext_HttpRequest{Method: test.method, Path: test.path, Body: test.body},
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			status := response.GetStatus()
+			if test.want == "" && status.GetCode() != int32(codes.OK) {
+				t.Fatalf("status %v, want OK", status)
+			}
+			if test.want != "" && (status.GetCode() != int32(codes.PermissionDenied) || status.GetMessage() != test.want) {
+				t.Fatalf("status %v, want %q", status, test.want)
+			}
+		})
+	}
+}

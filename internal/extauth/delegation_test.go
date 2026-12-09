@@ -417,6 +417,15 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 		namespace: "owner",
 		kube:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider, anthropic).Build(),
 	}
+	// Bodies starting with the boundary are sent as multipart forms.
+	form := func(field string, values ...string) string {
+		var body strings.Builder
+		for _, value := range values {
+			body.WriteString("--b\r\nContent-Disposition: form-data; name=\"" + field + "\"\r\n\r\n" + value + "\r\n")
+		}
+		body.WriteString("--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\nRIFF\xff\r\n--b--\r\n")
+		return body.String()
+	}
 	chat := `{"model":"model","messages":[]}`
 	responses := `{"model":"model","store":false,"input":"hello"}`
 	const endpoint, body = "inference endpoint is not delegated", "invalid delegated inference request"
@@ -449,9 +458,22 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 		{"GET", "/v1/realtime?model=model", chat, body, "", ""},
 		{"GET", "/v1/realtime?model=model", "", endpoint, "anthropic", ""},
 		{"POST", "/v1/responses", responses, endpoint, "anthropic", ""},
+		{"POST", "/v1/audio/speech", `{"model":"model","input":"hello","voice":"alloy"}`, "", "", ""},
+		{"POST", "/v1/audio/transcriptions", form("model", "model"), "", "", ""},
+		{"POST", "/v1/audio/translations", form("model", "model"), "", "", ""},
+		{"POST", "/v1/images/edits", form("model", "model"), "", "", ""},
+		{"POST", "/v1/images/variations", form("model", "model"), "", "", ""},
+		{"POST", "/v1/audio/transcriptions", form("model", "other"), body, "", ""},
+		{"POST", "/v1/audio/transcriptions", form("model", "model", "other"), body, "", ""},
+		{"POST", "/v1/audio/transcriptions", strings.TrimSuffix(form("model", "model"), "--b--\r\n"), body, "", ""},
+		{"POST", "/v1/images/generations", form("model", "model"), body, "", ""},
 	}
 	for _, test := range cases {
 		t.Run(test.provider+" "+test.method+" "+test.path, func(t *testing.T) {
+			contentType := "application/json"
+			if strings.HasPrefix(test.body, "--b") {
+				contentType = "multipart/form-data; boundary=b"
+			}
 			response, err := (&delegationServer{Service: service}).Check(t.Context(), &authv3.CheckRequest{
 				Attributes: &authv3.AttributeContext{
 					ContextExtensions: map[string]string{
@@ -464,7 +486,12 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 						"agentz.model":      "upstream",
 					},
 					Request: &authv3.AttributeContext_Request{
-						Http: &authv3.AttributeContext_HttpRequest{Method: test.method, Path: test.path, Body: test.body},
+						Http: &authv3.AttributeContext_HttpRequest{
+							Method:  test.method,
+							Path:    test.path,
+							Headers: map[string]string{"content-type": contentType},
+							Body:    strings.ToValidUTF8(test.body, "\uFFFD"),
+						},
 					},
 				},
 			})

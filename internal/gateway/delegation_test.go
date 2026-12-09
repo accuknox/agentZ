@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"mime/multipart"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -1159,7 +1160,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 
 	t.Run("models and catalog advertise provider operations", func(t *testing.T) {
 		want := map[string]string{
-			"/api/inference/v1/models":  `{"object":"list","data":[{"id":"` + selection.Models[0].Id + `","object":"model","created":-62135596800,"owned_by":"selected","supported_endpoints":["/chat/completions","/responses","/messages","/messages/count_tokens","/realtime","/fim/completions","/completions","/responses/compact","/images/generations","/images/variations","/ocr"],"streaming_only":false}]}`,
+			"/api/inference/v1/models":  `{"object":"list","data":[{"id":"` + selection.Models[0].Id + `","object":"model","created":-62135596800,"owned_by":"selected","supported_endpoints":["/chat/completions","/responses","/messages","/messages/count_tokens","/realtime","/fim/completions","/completions","/responses/compact","/images/generations","/images/edits","/images/variations","/ocr","/audio/transcriptions","/audio/translations","/audio/speech"],"streaming_only":false}]}`,
 			"/api/inference/v1/catalog": `"api_compatibility":[{"api":"ChatCompletions","support":"native","warning":""},{"api":"Responses","support":"native","warning":""},{"api":"Messages","support":"translated","warning":"Conversion may omit provider-specific reasoning, media or tool fields. Use the native API for full fidelity."}]`,
 		}
 		for path, body := range want {
@@ -1227,6 +1228,86 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		service.handleDelegatedRequest(response, request)
 		if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), "private-credential") {
 			t.Fatalf("upstream refusal lost its status or leaked diagnostics: HTTP %d: %s", response.Code, response.Body)
+		}
+	})
+
+	t.Run("multipart uploads reach the owner byte for byte", func(t *testing.T) {
+		upload := func(model string, extra ...string) (string, []byte) {
+			var body bytes.Buffer
+			form := multipart.NewWriter(&body)
+			file, err := form.CreateFormFile("file", "speech.wav")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := file.Write([]byte("RIFF\x00\xff\xfe\r\n--x\r\n")); err != nil {
+				t.Fatal(err)
+			}
+			for _, model := range append([]string{model}, extra...) {
+				if err := form.WriteField("model", model); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := form.Close(); err != nil {
+				t.Fatal(err)
+			}
+			return form.FormDataContentType(), body.Bytes()
+		}
+		send := func(operation, contentType string, body []byte) *httptest.ResponseRecorder {
+			request := httptest.NewRequest(http.MethodPost, "/api/inference/v1"+operation, bytes.NewReader(body))
+			request.Header.Set("Authorization", "Bearer "+signed)
+			request.Header.Set("Content-Type", contentType)
+			response := httptest.NewRecorder()
+			service.handleDelegatedRequest(response, request)
+			return response
+		}
+		for _, operation := range []string{"/audio/transcriptions", "/audio/translations", "/images/edits", "/images/variations"} {
+			contentType, body := upload(selection.Models[0].Id)
+			upstream.request = nil
+			upstream.response = &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/json"}},
+				Body:       io.NopCloser(strings.NewReader(`{"text":"hello"}`)),
+			}
+			response := send(operation, contentType, body)
+			if response.Code != http.StatusOK || response.Body.String() != `{"text":"hello"}` {
+				t.Fatalf("%s returned %d: %s", operation, response.Code, response.Body)
+			}
+			if upstream.request.URL.Path != "/delegations/grant-1/models/0"+operation || upstream.request.Header.Get("Content-Type") != contentType {
+				t.Fatalf("%s forwarded to %s as %s", operation, upstream.request.URL.Path, upstream.request.Header.Get("Content-Type"))
+			}
+			if forwarded, err := io.ReadAll(upstream.request.Body); err != nil || !bytes.Equal(forwarded, body) {
+				t.Fatalf("%s upload changed: %q, %v", operation, forwarded, err)
+			}
+		}
+
+		refusals := map[int][]string{
+			http.StatusNotFound:   {"other"},
+			http.StatusBadRequest: {selection.Models[0].Id, "other"},
+		}
+		for status, models := range refusals {
+			contentType, body := upload(models[0], models[1:]...)
+			upstream.request = nil
+			response := send("/audio/transcriptions", contentType, body)
+			if response.Code != status || upstream.request != nil {
+				t.Fatalf("multipart models %q were not refused before routing: HTTP %d: %s", models, response.Code, response.Body)
+			}
+		}
+	})
+
+	t.Run("speech streams binary audio with its content type", func(t *testing.T) {
+		audio := []byte("ID3\x04\x00\xff\xfb\x90\x00binary")
+		upstream.response = &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"audio/mpeg"}},
+			Body:       io.NopCloser(bytes.NewReader(audio)),
+		}
+		body := fmt.Sprintf(`{"model":%q,"input":"hello","voice":"alloy"}`, selection.Models[0].Id)
+		request := httptest.NewRequest(http.MethodPost, "/api/inference/v1/audio/speech", strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+signed)
+		response := httptest.NewRecorder()
+		service.handleDelegatedRequest(response, request)
+		if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "audio/mpeg" || !bytes.Equal(response.Body.Bytes(), audio) {
+			t.Fatalf("speech returned %d as %s: %q", response.Code, response.Header().Get("Content-Type"), response.Body)
 		}
 	})
 

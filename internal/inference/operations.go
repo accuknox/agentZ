@@ -25,8 +25,12 @@ const (
 	Completions         Operation = "/completions"
 	ResponsesCompact    Operation = "/responses/compact"
 	ImageGenerations    Operation = "/images/generations"
+	ImageEdits          Operation = "/images/edits"
 	ImageVariations     Operation = "/images/variations"
 	OCR                 Operation = "/ocr"
+	AudioTranscriptions Operation = "/audio/transcriptions"
+	AudioTranslations   Operation = "/audio/translations"
+	AudioSpeech         Operation = "/audio/speech"
 )
 
 // routes is how agentgateway parses each operation behind a provider or Pool
@@ -44,16 +48,24 @@ var routes = map[Operation]agentgatewayv1alpha1.RouteType{
 	Completions:         agentgatewayv1alpha1.RouteTypeDetect,
 	ResponsesCompact:    agentgatewayv1alpha1.RouteTypeDetect,
 	ImageGenerations:    agentgatewayv1alpha1.RouteTypeDetect,
+	ImageEdits:          agentgatewayv1alpha1.RouteTypeDetect,
 	ImageVariations:     agentgatewayv1alpha1.RouteTypeDetect,
 	OCR:                 agentgatewayv1alpha1.RouteTypeDetect,
+	AudioTranscriptions: agentgatewayv1alpha1.RouteTypeDetect,
+	AudioTranslations:   agentgatewayv1alpha1.RouteTypeDetect,
+	AudioSpeech:         agentgatewayv1alpha1.RouteTypeDetect,
 }
 
 // DelegatedOperations are the operations AgentZ validates and forwards for
 // delegated callers, in the order clients see them.
 var DelegatedOperations = []Operation{
 	ChatCompletions, Responses, Messages, AnthropicTokenCount, Realtime,
-	FIMCompletions, Completions, ResponsesCompact, ImageGenerations, ImageVariations, OCR,
+	FIMCompletions, Completions, ResponsesCompact, ImageGenerations, ImageEdits, ImageVariations, OCR,
+	AudioTranscriptions, AudioTranslations, AudioSpeech,
 }
+
+// FormOperations accept multipart/form-data uploads as well as JSON.
+var FormOperations = []Operation{AudioTranscriptions, AudioTranslations, ImageEdits, ImageVariations}
 
 // Method is the HTTP method that opens the operation. Realtime is a WebSocket
 // upgrade.

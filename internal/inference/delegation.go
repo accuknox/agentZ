@@ -1,9 +1,13 @@
 package inference
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
 	"net/url"
 	"slices"
 	"strings"
@@ -85,7 +89,7 @@ type inferenceFile struct {
 
 // ValidateDelegated validates a delegated request for its operation. Only
 // Realtime reads its model from the query; it has no body.
-func ValidateDelegated(operation Operation, query url.Values, body []byte) (*DelegatedRequest, error) {
+func ValidateDelegated(operation Operation, query url.Values, contentType string, body []byte) (*DelegatedRequest, error) {
 	switch operation {
 	case Realtime:
 		models := query["model"]
@@ -97,7 +101,17 @@ func ValidateDelegated(operation Operation, query url.Values, body []byte) (*Del
 		return ValidateDelegatedRequest(body, operation)
 	case Messages, AnthropicTokenCount:
 		return ValidateDelegatedMessages(body, operation == AnthropicTokenCount)
-	case FIMCompletions, Completions, ImageGenerations, ImageVariations, OCR:
+	case FIMCompletions, Completions, ImageGenerations, ImageEdits, ImageVariations, OCR,
+		AudioTranscriptions, AudioTranslations, AudioSpeech:
+		if slices.Contains(FormOperations, operation) {
+			model, err := FormModel(contentType, body)
+			if err != nil {
+				return nil, err
+			}
+			if model != "" {
+				return &DelegatedRequest{Model: model, operation: operation}, nil
+			}
+		}
 		var input forwardedRequest
 		strictErrors, err := kjson.UnmarshalStrict(body, &input, kjson.DisallowDuplicateFields)
 		if err != nil || len(strictErrors) != 0 || input.Model == "" {
@@ -110,6 +124,57 @@ func ValidateDelegated(operation Operation, query url.Values, body []byte) (*Del
 	default:
 		return nil, fmt.Errorf("%s is not delegated", operation)
 	}
+}
+
+// FormModel returns the model field of a multipart/form-data body, and ""
+// for any other body. agentgateway reads the first model field while an
+// upstream may read the last, so a form must parse completely and name model
+// in exactly one part.
+func FormModel(contentType string, body []byte) (string, error) {
+	if contentType == "" {
+		return "", nil
+	}
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return "", errors.New("provide a valid Content-Type")
+	}
+	if mediaType != "multipart/form-data" {
+		return "", nil
+	}
+	invalid := errors.New("provide a valid multipart form with one model field")
+	if params["boundary"] == "" {
+		return "", invalid
+	}
+	// Raw parts keep transfer encodings opaque, as agentgateway does.
+	form := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+	var models []string
+	for {
+		part, err := form.NextRawPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil || len(part.Header.Values("Content-Disposition")) != 1 {
+			return "", invalid
+		}
+		_, disposition, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+		if err != nil {
+			return "", invalid
+		}
+		if disposition["name"] != "model" {
+			_, err = io.Copy(io.Discard, part)
+		} else {
+			var model []byte
+			model, err = io.ReadAll(part)
+			models = append(models, string(model))
+		}
+		if err != nil {
+			return "", invalid
+		}
+	}
+	if len(models) != 1 || models[0] == "" {
+		return "", invalid
+	}
+	return models[0], nil
 }
 
 // forwardedRequest holds what AgentZ enforces on a body agentgateway forwards

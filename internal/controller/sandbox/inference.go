@@ -186,25 +186,22 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 		targets = nil
 	}
 	for _, target := range targets {
-		runtime := inference.RenderSandboxTarget(sandbox.Namespace, sandbox.Name, target, agents)
-		bundle.Apply(runtime.Policy)
-		runtime.Policy.Spec.Traffic.ExtAuth = &agentgatewayv1alpha1.ExtAuthOrConditional{
-			ExtAuth: agentgatewayv1alpha1.ExtAuth{
-				PolicyBackendEndpoint: agentgatewayv1alpha1.PolicyBackendEndpoint{
-					BackendRef: &gwv1.BackendObjectReference{
-						Name: gwv1.ObjectName(mcp.ExtAuthServiceName),
-						Port: new(mcp.ExtAuthPort),
-					},
-				},
-				GRPC: &agentgatewayv1alpha1.AgentExtAuthGRPC{
-					ContextExtensions: map[string]string{
-						"agentz.guardrail_namespace": sandbox.Namespace,
-						"agentz.guardrail_sandbox":   sandbox.Name,
-						"agentz.guardrail_revision":  bundle.Revision,
-					},
+		runtime := inference.RenderSandboxTarget(sandbox.Namespace, sandbox.Name, target, agents, agentgatewayv1alpha1.ExtAuth{
+			PolicyBackendEndpoint: agentgatewayv1alpha1.PolicyBackendEndpoint{
+				BackendRef: &gwv1.BackendObjectReference{
+					Name: gwv1.ObjectName(mcp.ExtAuthServiceName),
+					Port: new(mcp.ExtAuthPort),
 				},
 			},
-		}
+			GRPC: &agentgatewayv1alpha1.AgentExtAuthGRPC{
+				ContextExtensions: map[string]string{
+					"agentz.guardrail_namespace": sandbox.Namespace,
+					"agentz.guardrail_sandbox":   sandbox.Name,
+					"agentz.guardrail_revision":  bundle.Revision,
+				},
+			},
+		})
+		bundle.Apply(runtime.Policy)
 
 		desired[runtime.Route.Name] = struct{}{}
 		if target.BackendNamespace != "" && target.BackendNamespace != sandbox.Namespace {

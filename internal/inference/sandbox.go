@@ -9,6 +9,7 @@ import (
 	"strings"
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -98,8 +99,9 @@ func AgentRoutePath(namespace, name, path string) string {
 	return "/agents/" + namespace + "/" + name + path
 }
 
-// RenderSandboxTarget creates a route and fail-closed logical model policy.
-func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, agents []api.Agent) SandboxTargetRuntime {
+// RenderSandboxTarget creates a route and fail-closed logical model policy
+// whose admission extAuth also receives form uploads.
+func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, agents []api.Agent, admission agentgatewayv1alpha1.ExtAuth) SandboxTargetRuntime {
 	name := SandboxProviderRuntimeName(sandboxName, target.Name)
 	pathType := gwv1.PathMatchPathPrefix
 	group := gwv1.Group("agentgateway.dev")
@@ -175,13 +177,25 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 	for _, model := range target.Models {
 		quoted = append(quoted, strconv.Quote(model))
 	}
+	forms := make([]string, len(FormOperations))
+	for i, operation := range FormOperations {
+		forms[i] = strconv.Quote(string(operation))
+	}
+	formRequest := fmt.Sprintf(`[%s].exists(form, request.path.endsWith(form))`, strings.Join(forms, ", "))
 	// Realtime carries its model in the query of a body-less WebSocket upgrade.
 	// Repeated query models are refused rather than resolved.
+	// llm.requestModel also reads multipart forms, but prefers a model in the
+	// path that a typed route ignores for the body's model. Form operation
+	// paths never carry one. It is a form's first model field, so admission
+	// rejects forms that an upstream could read another model from.
 	expression := agentgatewayv1alpha1.CELExpression(fmt.Sprintf(
-		`default(request.path.endsWith(%q) ? (size(request.uri.query("model")) == 1 ? request.uri.query("model")[0] : "") : json(request.body).model, "") in [%s]`,
-		Realtime,
-		strings.Join(quoted, ", "),
+		`default(request.path.endsWith(%[2]q) ? (size(request.uri.query("model")) == 1 ? request.uri.query("model")[0] : "") : json(request.body).model, "") in [%[1]s] || `+
+			`%[3]s && default(llm.requestModel, "") in [%[1]s]`,
+		strings.Join(quoted, ", "), Realtime, formRequest,
 	))
+	upload := admission
+	limit := resource.MustParse("32Mi")
+	upload.ForwardBody = &agentgatewayv1alpha1.ExtAuthBody{MaxSize: agentgatewayv1alpha1.ByteSize{Value: &limit}}
 	policy := &agentgatewayv1alpha1.AgentgatewayPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels},
 		Spec: agentgatewayv1alpha1.AgentgatewayPolicySpec{
@@ -197,6 +211,12 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 					Action: agentgatewayv1alpha1.AuthorizationPolicyActionRequire,
 					Policy: agentgatewayv1alpha1.AuthorizationPolicy{
 						MatchExpressions: []agentgatewayv1alpha1.CELExpression{expression},
+					},
+				},
+				ExtAuth: &agentgatewayv1alpha1.ExtAuthOrConditional{
+					Conditional: []agentgatewayv1alpha1.ExtAuthConditional{
+						{Condition: agentgatewayv1alpha1.CELExpression(formRequest), Policy: upload},
+						{Policy: admission},
 					},
 				},
 			},

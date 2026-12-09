@@ -5,6 +5,7 @@ import (
 	"context"
 	"io"
 	"maps"
+	"mime/multipart"
 	"net/http"
 	"net/url"
 	"reflect"
@@ -857,7 +858,8 @@ func TestBackendRoutes(t *testing.T) {
 	}
 	forwarded := maps.Clone(typed)
 	for _, suffix := range []string{
-		"/fim/completions", "/completions", "/responses/compact", "/images/generations", "/images/variations", "/ocr",
+		"/fim/completions", "/completions", "/responses/compact", "/images/generations", "/images/edits", "/images/variations",
+		"/ocr", "/audio/transcriptions", "/audio/translations", "/audio/speech",
 	} {
 		forwarded[suffix] = agentgatewayv1alpha1.RouteTypeDetect
 	}
@@ -959,7 +961,10 @@ func TestPinnedTargetsOverrideForwardedModel(t *testing.T) {
 func TestDelegatedProviderOperations(t *testing.T) {
 	t.Parallel()
 
-	forwarded := []string{"/fim/completions", "/completions", "/responses/compact", "/images/generations", "/images/variations", "/ocr"}
+	forwarded := []string{
+		"/fim/completions", "/completions", "/responses/compact", "/images/generations", "/images/edits", "/images/variations",
+		"/ocr", "/audio/transcriptions", "/audio/translations", "/audio/speech",
+	}
 	typed := []string{"/chat/completions", "/responses", "/messages", "/messages/count_tokens"}
 	full := slices.Concat(typed, forwarded)
 	realtime := slices.Concat(typed, []string{"/realtime"}, forwarded)
@@ -985,7 +990,7 @@ func TestDelegatedProviderOperations(t *testing.T) {
 			if Operation(endpoint) == Realtime {
 				query, payload = url.Values{"model": {"model"}}, nil
 			}
-			input, err := ValidateDelegated(Operation(endpoint), query, payload)
+			input, err := ValidateDelegated(Operation(endpoint), query, "application/json", payload)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1021,6 +1026,7 @@ func TestDelegatedForwardedRequests(t *testing.T) {
 		{"legacy completions", Completions, `{"model":"m","prompt":["a","b"],"suffix":"c"}`, true},
 		{"image generation", ImageGenerations, `{"model":"m","prompt":"a cat","n":1}`, true},
 		{"image variation", ImageVariations, `{"model":"m","image":"data:image/png;base64,AA=="}`, true},
+		{"speech", AudioSpeech, `{"model":"m","input":"hello","voice":"alloy"}`, true},
 		{"OCR document URL", OCR, `{"model":"m","document":{"type":"document_url","document_url":"https://example.com/a.pdf"}}`, true},
 		{"OCR stored file", OCR, `{"model":"m","document":{"type":"file","file_id":"private"}}`, false},
 		{"compaction without store", ResponsesCompact, `{"model":"m","input":[{"type":"message","role":"user","content":"hi"}]}`, true},
@@ -1033,7 +1039,73 @@ func TestDelegatedForwardedRequests(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			input, err := ValidateDelegated(test.operation, nil, []byte(test.body))
+			input, err := ValidateDelegated(test.operation, nil, "application/json", []byte(test.body))
+			if (err == nil) != test.allowed {
+				t.Fatalf("allowed %v, want %v: %v", err == nil, test.allowed, err)
+			}
+			if test.allowed && input.Model != "m" {
+				t.Fatalf("model %q, want m", input.Model)
+			}
+		})
+	}
+}
+
+func TestDelegatedFormRequests(t *testing.T) {
+	t.Parallel()
+
+	var upload bytes.Buffer
+	form := multipart.NewWriter(&upload)
+	file, err := form.CreateFormFile("file", "speech.wav")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := file.Write([]byte("RIFF\x00\xff\r\n--not-the-boundary\r\nname=\"model\"")); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.WriteField("model", "m"); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.WriteField("response_format", "verbose_json"); err != nil {
+		t.Fatal(err)
+	}
+	if err := form.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	field := func(name, value string) string {
+		return "--b\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + value + "\r\n"
+	}
+	model, image := field("model", "m"), field("image", "\x89PNG")
+	cases := []struct {
+		name        string
+		operation   Operation
+		contentType string
+		body        string
+		allowed     bool
+	}{
+		{"transcription upload", AudioTranscriptions, form.FormDataContentType(), upload.String(), true},
+		{"translation", AudioTranslations, "multipart/form-data; boundary=b", model + image + "--b--\r\n", true},
+		{"image edit", ImageEdits, "Multipart/Form-Data; boundary=b", image + model + "--b--\r\n", true},
+		{"image variation", ImageVariations, "multipart/form-data; boundary=b", model + image + "--b--\r\n", true},
+		{"missing model", AudioTranscriptions, "multipart/form-data; boundary=b", image + "--b--\r\n", false},
+		{"empty model", AudioTranscriptions, "multipart/form-data; boundary=b", field("model", "") + "--b--\r\n", false},
+		{"duplicate model", AudioTranscriptions, "multipart/form-data; boundary=b", model + field("model", "other") + "--b--\r\n", false},
+		{
+			"model outside form-data", AudioTranscriptions, "multipart/form-data; boundary=b",
+			model + "--b\r\nContent-Disposition: attachment; name=model\r\n\r\nother\r\n--b--\r\n", false,
+		},
+		{"truncated after model", AudioTranscriptions, "multipart/form-data; boundary=b", model + image, false},
+		{"missing boundary", AudioTranscriptions, "multipart/form-data", model + "--b--\r\n", false},
+		{"invalid content type", AudioTranscriptions, "multipart/form-data; boundary", model + "--b--\r\n", false},
+		{"other multipart", AudioTranscriptions, "multipart/mixed; boundary=b", model + "--b--\r\n", false},
+		{"form for a JSON operation", ImageGenerations, "multipart/form-data; boundary=b", model + "--b--\r\n", false},
+		{"form for speech", AudioSpeech, "multipart/form-data; boundary=b", model + "--b--\r\n", false},
+		{"JSON image edit", ImageEdits, "application/json", `{"model":"m","images":[{"image_url":"https://example.com/a.png"}]}`, true},
+		{"JSON without a content type", ImageVariations, "", `{"model":"m"}`, true},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			input, err := ValidateDelegated(test.operation, nil, test.contentType, []byte(test.body))
 			if (err == nil) != test.allowed {
 				t.Fatalf("allowed %v, want %v: %v", err == nil, test.allowed, err)
 			}

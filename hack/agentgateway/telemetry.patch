@@ -140,6 +140,252 @@ index ec987054f..04e1db40d 100644
  		if let Some(expr) = &cfg.replace {
  			match eval_headers(&r, expr, request) {
  				Ok(headers) => {
+diff --git a/crates/agentgateway/src/llm/mod.rs b/crates/agentgateway/src/llm/mod.rs
+index 8ffaecccd..4465bb22a 100644
+--- a/crates/agentgateway/src/llm/mod.rs
++++ b/crates/agentgateway/src/llm/mod.rs
+@@ -630,8 +630,7 @@ impl ChatTranslation {
+ 		match self.output {
+ 			ChatFormat::OpenAICompletions => match self.input {
+ 				InputFormat::Completions => {
+-					let mut resp = serde_json::from_slice::<types::completions::Response>(bytes)
+-						.map_err(logged_response_parsing(bytes))?;
++					let mut resp = types::completions::Response::parse(bytes)?;
+ 					if resp.model.is_empty() {
+ 						resp.model = ctx.model.to_string();
+ 					}
+@@ -2839,63 +2838,82 @@ impl AIProvider {
+ 			mut managed_body,
+ 		} = buffered;
+ 
+-		let (llm_resp, body) = if !parts.status.is_success() {
+-			let body = self.process_error(
+-				&req,
+-				parts.status,
+-				&bytes,
+-				model_catalog.map(|c| c.as_handle()),
+-			)?;
+-			(LLMResponse::default(), body)
+-		} else {
+-			let mut resp = self.translate_chat_or_detect_response(
+-				&req,
+-				&bytes,
+-				model_catalog.map(|c| c.as_handle()),
+-			)?;
+-			let prompt_guard_headers =
+-				response_prompt_guard_headers(&parts.headers, rate_limit.request_traceparent.as_ref());
+-
+-			// Apply response prompt guard
+-			if req.input_format.supports_prompt_guard()
+-				&& let Some(dr) = Policy::apply_response_prompt_guard(
+-					&client,
+-					resp.as_mut(),
+-					&prompt_guard_headers,
+-					&rate_limit.prompt_guard,
+-					req_snapshot.as_deref(),
+-					Some(&guardrail_log),
+-				)
+-				.await
+-				.map_err(|e| {
+-					warn!("failed to apply response prompt guard: {e}");
+-					AIError::PromptWebhookError
+-				})? {
+-				return Ok(dr.map(|replacement| {
+-					managed_body.replace_content(replacement.into_boxed().into());
+-					managed_body
+-				}));
+-			}
++		let translated = parts.status.is_success().then(|| {
++			self.translate_chat_or_detect_response(&req, &bytes, model_catalog.map(|c| c.as_handle()))
++		});
++		let (llm_resp, body) = match translated {
++			None => {
++				let body = self.process_error(
++					&req,
++					parts.status,
++					&bytes,
++					model_catalog.map(|c| c.as_handle()),
++				)?;
++				(LLMResponse::default(), body)
++			},
++			// A provider error envelope with a success status is still a provider failure.
++			Some(Err(AIError::ProviderResponse(kind, message))) => {
++				let body = self
++					.process_error(
++						&req,
++						parts.status,
++						&bytes,
++						model_catalog.map(|c| c.as_handle()),
++					)
++					.map_err(|_| AIError::ProviderResponse(kind.clone(), message.clone()))?;
++				let failure = LLMResponse {
++					error_type: Some(kind),
++					error: Some(message),
++					..Default::default()
++				};
++				(failure, body)
++			},
++			Some(resp) => {
++				let mut resp = resp?;
++				let prompt_guard_headers =
++					response_prompt_guard_headers(&parts.headers, rate_limit.request_traceparent.as_ref());
+ 
+-			let mut llm_resp = resp.to_llm_response(log_content);
+-			if matches!(self, AIProvider::Bedrock(_))
+-				&& let Some(tier) = parts
+-					.headers
+-					.get("x-amzn-bedrock-service-tier")
+-					.and_then(|value| value.to_str().ok())
+-			{
+-				llm_resp.service_tier = Some(strng::new(tier));
+-			}
+-			if matches!(self, AIProvider::Azure(_))
+-				&& let Some(model) = parts
+-					.headers
+-					.get("x-ms-served-model")
+-					.and_then(|value| value.to_str().ok())
+-			{
+-				llm_resp.served_model = Some(strng::new(model));
+-			}
+-			let body = resp.serialize().map_err(AIError::ResponseParsing)?;
+-			(llm_resp, Bytes::copy_from_slice(&body))
++				// Apply response prompt guard
++				if req.input_format.supports_prompt_guard()
++					&& let Some(dr) = Policy::apply_response_prompt_guard(
++						&client,
++						resp.as_mut(),
++						&prompt_guard_headers,
++						&rate_limit.prompt_guard,
++						req_snapshot.as_deref(),
++						Some(&guardrail_log),
++					)
++					.await
++					.map_err(|e| {
++						warn!("failed to apply response prompt guard: {e}");
++						AIError::PromptWebhookError
++					})? {
++					return Ok(dr.map(|replacement| {
++						managed_body.replace_content(replacement.into_boxed().into());
++						managed_body
++					}));
++				}
++
++				let mut llm_resp = resp.to_llm_response(log_content);
++				if matches!(self, AIProvider::Bedrock(_))
++					&& let Some(tier) = parts
++						.headers
++						.get("x-amzn-bedrock-service-tier")
++						.and_then(|value| value.to_str().ok())
++				{
++					llm_resp.service_tier = Some(strng::new(tier));
++				}
++				if matches!(self, AIProvider::Azure(_))
++					&& let Some(model) = parts
++						.headers
++						.get("x-ms-served-model")
++						.and_then(|value| value.to_str().ok())
++				{
++					llm_resp.served_model = Some(strng::new(model));
++				}
++				let body = resp.serialize().map_err(AIError::ResponseParsing)?;
++				(llm_resp, Bytes::copy_from_slice(&body))
++			},
+ 		};
+ 
+ 		parts.headers.remove(header::CONTENT_LENGTH);
+diff --git a/crates/agentgateway/src/llm/tests.rs b/crates/agentgateway/src/llm/tests.rs
+index fdcc015bf..76bc8faa4 100644
+--- a/crates/agentgateway/src/llm/tests.rs
++++ b/crates/agentgateway/src/llm/tests.rs
+@@ -2588,6 +2588,88 @@ async fn process_response_routes_streaming_error_to_buffered_path() {
+ 	);
+ }
+ 
++/// A success status does not make a provider error envelope a completion: the client receives the
++/// provider's error in its own format, and the error is recorded.
++#[rstest::rstest]
++#[case::completions(
++	custom::ProviderFormat::Completions,
++	InputFormat::Completions,
++	json!({"error": {"type": "overloaded_error", "message": "Overloaded"}}),
++	true,
++)]
++#[case::completions_to_messages(
++	custom::ProviderFormat::Completions,
++	InputFormat::Messages,
++	json!({"error": {"type": "overloaded_error", "message": "Overloaded"}}),
++	false,
++)]
++#[case::messages(
++	custom::ProviderFormat::Messages,
++	InputFormat::Messages,
++	json!({"type": "error", "error": {"type": "overloaded_error", "message": "Overloaded"}}),
++	true,
++)]
++#[case::responses(
++	custom::ProviderFormat::Responses,
++	InputFormat::Responses,
++	json!({"error": {"type": "overloaded_error", "message": "Overloaded"}}),
++	true,
++)]
++#[tokio::test]
++async fn success_status_error_envelope_is_a_provider_failure(
++	#[case] provider: custom::ProviderFormat,
++	#[case] input_format: InputFormat,
++	#[case] upstream_body: Value,
++	#[case] passthrough: bool,
++) {
++	use crate::proxy::httpproxy::PolicyClient;
++	use crate::test_helpers::proxymock::setup_proxy_test;
++
++	let provider = custom_provider(provider);
++	let mut req = llm_request_with_tokens(None);
++	req.input_format = input_format;
++	req.request_model = "gpt-4o".into();
++	req.streaming = false;
++	let upstream = ::http::Response::builder()
++		.header(::http::header::CONTENT_TYPE, "application/json")
++		.body(Body::from(upstream_body.to_string()))
++		.unwrap();
++	let logging = LLMLogging::default();
++	let log = logging.response.clone();
++
++	let response = provider
++		.process_response(
++			PolicyClient::new(setup_proxy_test("{}").unwrap().pi),
++			req,
++			LLMResponsePolicies::default(),
++			None,
++			logging,
++			None,
++			upstream,
++		)
++		.await
++		.unwrap();
++
++	assert_eq!(response.status(), ::http::StatusCode::OK);
++	let body: Value =
++		serde_json::from_slice(&response.into_body().collect().await.unwrap().to_bytes()).unwrap();
++	if passthrough {
++		assert_eq!(body, upstream_body);
++	}
++	assert_eq!(
++		body.pointer("/error/message"),
++		Some(&json!("Overloaded")),
++		"{body}"
++	);
++	assert!(body.get("choices").is_none(), "{body}");
++	let info = log.take().expect("response is logged");
++	assert_eq!(
++		info.response.error_type.as_deref(),
++		Some("overloaded_error")
++	);
++	assert_eq!(info.response.error.as_deref(), Some("Overloaded"));
++}
++
+ #[tokio::test]
+ async fn upstream_encoding_is_applied_after_messages_response_translation() {
+ 	use crate::proxy::httpproxy::PolicyClient;
 diff --git a/crates/agentgateway/src/mcp/mcp_tests.rs b/crates/agentgateway/src/mcp/mcp_tests.rs
 index b8b17f219..e65b57b41 100644
 --- a/crates/agentgateway/src/mcp/mcp_tests.rs
@@ -3128,10 +3374,30 @@ index 4c679603b..237a9a0c3 100644
    "output_tokens": 5,
    "total_tokens": 105,
 diff --git a/crates/llm/src/types/completions.rs b/crates/llm/src/types/completions.rs
-index 905e547b7..9e8020bfd 100644
+index 905e547b7..0661b93fc 100644
 --- a/crates/llm/src/types/completions.rs
 +++ b/crates/llm/src/types/completions.rs
-@@ -371,7 +371,20 @@ impl ResponseType for Response {
+@@ -294,6 +294,19 @@ impl Usage {
+ }
+ 
+ impl Response {
++	/// Parse a unary completion. Choices may be omitted, so a body without them that carries an
++	/// error is the provider's failure rather than an empty completion.
++	pub fn parse(bytes: &[u8]) -> Result<Self, AIError> {
++		let resp =
++			serde_json::from_slice::<Self>(bytes).map_err(crate::logged_response_parsing(bytes))?;
++		if resp.choices.is_empty()
++			&& let Some((kind, message)) = crate::response_error(&resp.rest)
++		{
++			return Err(AIError::ProviderResponse(kind, message));
++		}
++		Ok(resp)
++	}
++
+ 	pub fn response_id(&self) -> Option<Strng> {
+ 		self.rest.get("id").and_then(|v| v.as_str()).map(strng::new)
+ 	}
+@@ -371,7 +384,20 @@ impl ResponseType for Response {
  					self
  						.choices
  						.iter()
@@ -3153,7 +3419,7 @@ index 905e547b7..9e8020bfd 100644
  						.collect_vec(),
  				)
  			} else {
-@@ -381,6 +394,9 @@ impl ResponseType for Response {
+@@ -381,6 +407,9 @@ impl ResponseType for Response {
  			first_token: Default::default(),
  			last_token_at: Default::default(),
  			inter_chunk_latencies: Default::default(),

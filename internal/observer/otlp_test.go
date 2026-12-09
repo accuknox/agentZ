@@ -116,6 +116,7 @@ func appSpanFixture(payloadSize int) *tracepb.Span {
 		"agentz.resource_uid":       "provider-uid",
 		"agentz.target_id":          "model",
 		attrGenAIResponseModel:      "fixture-model",
+		"gen_ai.operation.name":     "embeddings",
 		"agw.ai.usage.cost.total":   "0.00125",
 		attrLLMInputMessages:        `{"messages":[{"role":"user","content":"` + strings.Repeat("x", payloadSize) + `"}]}`,
 		attrLLMOutputMessages:       `{"completion":["answer"],"tool_calls":[{"id":"call-1","name":"lookup","arguments":"{\"n\":9007199254740993}"}]}`,
@@ -152,6 +153,9 @@ func TestAppOperationContentAndUsage(t *testing.T) {
 	}
 	if !op.CostUsd.Valid || op.CostUsd.Float64 != 0.00125 || op.DurationNs != int64(time.Millisecond) {
 		t.Fatalf("cost or duration lost: %+v", op)
+	}
+	if op.SpanClass != spanClassLLM || op.OperationName != "embeddings" {
+		t.Fatalf("operation = %q %q, want the gateway's embeddings operation", op.SpanClass, op.OperationName)
 	}
 	if op.GrantID != "telemetry-test-grant" || op.ApiKeyID != "telemetry-test-key" {
 		t.Fatalf("delegation identity lost: grant=%q key=%q", op.GrantID, op.ApiKeyID)

@@ -278,7 +278,7 @@ func appOperationFromOTLPSpan(sp *tracepb.Span) (observerdb.InsertAppOperationPa
 	operation.ToolError = jsonValue(anyValue(attrs[attrToolError]))
 	switch operation.ResourceKind {
 	case "inference":
-		operation.SpanClass, operation.OperationName = spanClassLLM, operationChat
+		operation.SpanClass, operation.OperationName = spanClassLLM, attrs["gen_ai.operation.name"].GetStringValue()
 		usage := map[string]*pgtype.Int8{
 			attrGenAIInputTokens:            &operation.InputTokens,
 			attrGenAIOutputTokens:           &operation.OutputTokens,

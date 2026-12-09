@@ -124,6 +124,8 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 		{name: "other JSON model", path: "/chat/completions", body: `{"model":"other"}`},
 		{name: "missing JSON model", path: "/chat/completions", body: `{}`},
 		{name: "query model outside Realtime", path: "/chat/completions?model=model"},
+		{name: "embeddings model", path: "/embeddings", body: `{"model":"model","input":"a"}`, allowed: true},
+		{name: "other rerank model", path: "/v2/rerank", body: `{"model":"other","query":"q","documents":[]}`},
 		{name: "Realtime model", path: "/realtime?model=model", allowed: true},
 		{name: "other Realtime model", path: "/realtime?model=other"},
 		{name: "Realtime model choices", path: "/realtime?model=model&model=other"},

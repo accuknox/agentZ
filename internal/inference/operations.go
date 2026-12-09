@@ -21,6 +21,9 @@ const (
 	Messages            Operation = "/messages"
 	AnthropicTokenCount Operation = "/messages/count_tokens"
 	Embeddings          Operation = "/embeddings"
+	Rerank              Operation = "/rerank"
+	Decisions           Operation = "/decisions"
+	SystemOne           Operation = "/systemone"
 	Realtime            Operation = "/realtime"
 	Models              Operation = "/models"
 	FIMCompletions      Operation = "/fim/completions"
@@ -47,13 +50,17 @@ const (
 
 // routes is how agentgateway parses each operation behind a provider or Pool
 // backend. agentgateway matches the longest suffix, so FIM is never parsed as
-// chat or legacy completions. Detect forwards the body as-is.
+// chat or legacy completions, and Rerank serves both /v1 and /v2 rerank.
+// Detect forwards the body as-is.
 var routes = map[Operation]agentgatewayv1alpha1.RouteType{
 	ChatCompletions:     agentgatewayv1alpha1.RouteTypeCompletions,
 	Responses:           agentgatewayv1alpha1.RouteTypeResponses,
 	Messages:            agentgatewayv1alpha1.RouteTypeMessages,
 	AnthropicTokenCount: agentgatewayv1alpha1.RouteTypeAnthropicTokenCount,
 	Embeddings:          agentgatewayv1alpha1.RouteTypeEmbeddings,
+	Rerank:              agentgatewayv1alpha1.RouteTypeRerank,
+	Decisions:           agentgatewayv1alpha1.RouteTypeDecisions,
+	SystemOne:           agentgatewayv1alpha1.RouteTypeSystemOne,
 	Realtime:            agentgatewayv1alpha1.RouteTypeRealtime,
 	Models:              agentgatewayv1alpha1.RouteTypeModels,
 	FIMCompletions:      agentgatewayv1alpha1.RouteTypeDetect,
@@ -81,7 +88,7 @@ var routes = map[Operation]agentgatewayv1alpha1.RouteType{
 // DelegatedOperations are the operations AgentZ validates and forwards for
 // delegated callers at their own path, in the order clients see them.
 var DelegatedOperations = []Operation{
-	ChatCompletions, Responses, Messages, AnthropicTokenCount, Realtime,
+	ChatCompletions, Responses, Messages, AnthropicTokenCount, Embeddings, Rerank, Decisions, SystemOne, Realtime,
 	FIMCompletions, Completions, ResponsesCompact, ImageGenerations, ImageEdits, ImageVariations, OCR,
 	AudioTranscriptions, AudioTranslations, AudioSpeech,
 }
@@ -106,14 +113,15 @@ var ModelPathOperations = []Operation{
 }
 
 // ProviderOperations returns the delegated operations agentgateway serves for
-// a provider, natively or by translation. Routes alone do not establish
-// support: Responses cannot be translated to Anthropic Messages or Gemini, and
-// agentgateway declares Realtime only for OpenAI and for compatible providers
-// that declare it. Native Gemini routes serve Gemini models on Vertex; native
-// Vertex and Bedrock paths belong to their own provider's API. Other forwarded
-// operations are not gated by agentgateway, so every API-key provider allows
-// them and its upstream answers. Subscriptions keep only the operations their
-// tokens are issued for.
+// a provider, natively or by translation, as its supported_formats declares.
+// Routes alone do not establish support: Responses cannot be translated to
+// Anthropic Messages or Gemini, agentgateway declares Realtime only for OpenAI
+// and for compatible providers that declare it, and a provider with either
+// Decisions or SystemOne serves both by translation. Native Gemini routes
+// serve Gemini models on Vertex; native Vertex and Bedrock paths belong to
+// their own provider's API. Other forwarded operations are not gated by
+// agentgateway, so every API-key provider allows them and its upstream
+// answers. Subscriptions keep only the operations their tokens are issued for.
 func ProviderOperations(spec agentzv1alpha1.InferenceProviderSpec) []Operation {
 	var operations []Operation
 	switch spec.Kind {
@@ -124,20 +132,27 @@ func ProviderOperations(spec agentzv1alpha1.InferenceProviderSpec) []Operation {
 	case agentzv1alpha1.InferenceProviderKindAnthropic:
 		operations = []Operation{ChatCompletions, Messages, AnthropicTokenCount}
 	case agentzv1alpha1.InferenceProviderKindGemini:
-		operations = []Operation{ChatCompletions, GenerateContent, StreamGenerateContent, GeminiCountTokens}
+		operations = []Operation{
+			ChatCompletions, Embeddings, Decisions, SystemOne, GenerateContent, StreamGenerateContent, GeminiCountTokens,
+		}
 	case agentzv1alpha1.InferenceProviderKindVertexAI:
 		operations = []Operation{
-			ChatCompletions, GenerateContent, StreamGenerateContent, GeminiCountTokens, RawPredict, StreamRawPredict,
+			ChatCompletions, Embeddings, Rerank,
+			GenerateContent, StreamGenerateContent, GeminiCountTokens, RawPredict, StreamRawPredict,
 		}
 	case agentzv1alpha1.InferenceProviderKindBedrock:
 		operations = []Operation{
-			ChatCompletions, Responses, Messages, AnthropicTokenCount,
+			ChatCompletions, Responses, Messages, AnthropicTokenCount, Embeddings, Rerank,
 			BedrockInvoke, BedrockInvokeStream, BedrockConverse, BedrockConverseStream,
 		}
 	case agentzv1alpha1.InferenceProviderKindOpenAI:
-		operations = []Operation{ChatCompletions, Responses, Messages, AnthropicTokenCount, Realtime}
+		operations = []Operation{
+			ChatCompletions, Responses, Messages, AnthropicTokenCount, Embeddings, Rerank, Decisions, SystemOne, Realtime,
+		}
 	case agentzv1alpha1.InferenceProviderKindAzure:
-		operations = []Operation{ChatCompletions, Responses, Messages, AnthropicTokenCount}
+		operations = []Operation{
+			ChatCompletions, Responses, Messages, AnthropicTokenCount, Embeddings, Rerank, Decisions, SystemOne,
+		}
 	case agentzv1alpha1.InferenceProviderKindOpenAICompatible, agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
 		formats := Formats(spec)
 		for _, operation := range DelegatedOperations {
@@ -172,6 +187,9 @@ var customFormats = map[Operation][]agentgatewayv1alpha1.ProviderFormat{
 		agentgatewayv1alpha1.ProviderFormatCompletions,
 	},
 	Embeddings: {agentgatewayv1alpha1.ProviderFormatEmbeddings},
+	Rerank:     {agentgatewayv1alpha1.ProviderFormatRerank},
+	Decisions:  {agentgatewayv1alpha1.ProviderFormatDecisions, agentgatewayv1alpha1.ProviderFormatSystemOne},
+	SystemOne:  {agentgatewayv1alpha1.ProviderFormatSystemOne, agentgatewayv1alpha1.ProviderFormatDecisions},
 	Realtime:   {agentgatewayv1alpha1.ProviderFormatRealtime},
 }
 

@@ -984,6 +984,9 @@ func TestBackendRoutes(t *testing.T) {
 	typed := map[string]agentgatewayv1alpha1.RouteType{
 		"/chat/completions":      agentgatewayv1alpha1.RouteTypeCompletions,
 		"/embeddings":            agentgatewayv1alpha1.RouteTypeEmbeddings,
+		"/rerank":                agentgatewayv1alpha1.RouteTypeRerank,
+		"/decisions":             agentgatewayv1alpha1.RouteTypeDecisions,
+		"/systemone":             agentgatewayv1alpha1.RouteTypeSystemOne,
 		"/messages":              agentgatewayv1alpha1.RouteTypeMessages,
 		"/messages/count_tokens": agentgatewayv1alpha1.RouteTypeAnthropicTokenCount,
 		"/models":                agentgatewayv1alpha1.RouteTypeModels,
@@ -1109,16 +1112,19 @@ func TestDelegatedProviderOperations(t *testing.T) {
 		"/ocr", "/audio/transcriptions", "/audio/translations", "/audio/speech",
 	}
 	typed := []string{"/chat/completions", "/responses", "/messages", "/messages/count_tokens"}
+	decisions := []string{"/decisions", "/systemone"}
+	embeddings := []string{"/embeddings", "/rerank"}
 	full := slices.Concat(typed, forwarded)
-	realtime := slices.Concat(typed, []string{"/realtime"}, forwarded)
+	azure := slices.Concat(typed, embeddings, decisions, forwarded)
+	openAI := slices.Concat(typed, embeddings, decisions, []string{"/realtime"}, forwarded)
 	anthropic := append([]string{"/chat/completions", "/messages", "/messages/count_tokens"}, forwarded...)
 	geminiPaths := []string{":generateContent", ":streamGenerateContent", ":countTokens"}
 	vertexPaths := []string{":rawPredict", ":streamRawPredict"}
 	bedrockPaths := []string{"/invoke", "/invoke-with-response-stream", "/converse", "/converse-stream"}
-	gemini := slices.Concat(full[:1], geminiPaths, forwarded)
-	vertex := slices.Concat(full[:1], geminiPaths, vertexPaths, forwarded)
-	bedrock := slices.Concat(full[:4], bedrockPaths, forwarded)
-	endpoints := slices.Concat(realtime, geminiPaths, vertexPaths, bedrockPaths)
+	gemini := slices.Concat(full[:1], embeddings[:1], decisions, geminiPaths, forwarded)
+	vertex := slices.Concat(full[:1], embeddings, geminiPaths, vertexPaths, forwarded)
+	bedrock := slices.Concat(full[:4], embeddings, bedrockPaths, forwarded)
+	endpoints := slices.Concat(openAI, geminiPaths, vertexPaths, bedrockPaths)
 	kind := func(kind agentzv1alpha1.InferenceProviderKind) agentzv1alpha1.InferenceProviderSpec {
 		return agentzv1alpha1.InferenceProviderSpec{Kind: kind}
 	}
@@ -1144,8 +1150,8 @@ func TestDelegatedProviderOperations(t *testing.T) {
 		"Anthropic":               {kind(agentzv1alpha1.InferenceProviderKindAnthropic), anthropic},
 		"Gemini":                  {kind(agentzv1alpha1.InferenceProviderKindGemini), gemini},
 		"Vertex AI":               {kind(agentzv1alpha1.InferenceProviderKindVertexAI), vertex},
-		"OpenAI":                  {kind(agentzv1alpha1.InferenceProviderKindOpenAI), realtime},
-		"Azure":                   {kind(agentzv1alpha1.InferenceProviderKindAzure), full},
+		"OpenAI":                  {kind(agentzv1alpha1.InferenceProviderKindOpenAI), openAI},
+		"Azure":                   {kind(agentzv1alpha1.InferenceProviderKindAzure), azure},
 		"Bedrock":                 {kind(agentzv1alpha1.InferenceProviderKindBedrock), bedrock},
 		"Unknown":                 {kind("Unknown"), nil},
 		"OpenAI-compatible":       {declaring(openAICompatible), full},
@@ -1154,10 +1160,13 @@ func TestDelegatedProviderOperations(t *testing.T) {
 		"Messages":                {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatMessages), anthropic},
 		"Responses":               {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatResponses), slices.Concat(typed[1:], forwarded)},
 		"Messages and Responses":  {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatMessages, agentgatewayv1alpha1.ProviderFormatResponses), full},
-		"Embeddings":              {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatEmbeddings), slices.Concat(typed[3:], forwarded)},
-		"Completions, Embeddings": {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatCompletions, agentgatewayv1alpha1.ProviderFormatEmbeddings), full},
-		"Realtime":                {declaring(anthropicCompatible, agentgatewayv1alpha1.ProviderFormatRealtime), slices.Concat(typed[3:], realtime[4:])},
-		"Completions, Realtime":   {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatCompletions, agentgatewayv1alpha1.ProviderFormatRealtime), realtime},
+		"Embeddings":              {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatEmbeddings), slices.Concat(typed[3:], embeddings[:1], forwarded)},
+		"Completions, Embeddings": {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatCompletions, agentgatewayv1alpha1.ProviderFormatEmbeddings), slices.Concat(typed, embeddings[:1], forwarded)},
+		"Rerank":                  {declaring(anthropicCompatible, agentgatewayv1alpha1.ProviderFormatRerank), slices.Concat(typed[3:], embeddings[1:], forwarded)},
+		"Decisions":               {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatDecisions), slices.Concat(typed[3:], decisions, forwarded)},
+		"SystemOne":               {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatSystemOne), slices.Concat(typed[3:], decisions, forwarded)},
+		"Realtime":                {declaring(anthropicCompatible, agentgatewayv1alpha1.ProviderFormatRealtime), slices.Concat(typed[3:], []string{"/realtime"}, forwarded)},
+		"Completions, Realtime":   {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatCompletions, agentgatewayv1alpha1.ProviderFormatRealtime), slices.Concat(typed, []string{"/realtime"}, forwarded)},
 	}
 	body := []byte(`{"model":"model","store":false,"stream":true}`)
 	for name, test := range want {
@@ -1229,7 +1238,7 @@ func TestDelegatedModelPathRequests(t *testing.T) {
 	}
 }
 
-func TestDelegatedForwardedRequests(t *testing.T) {
+func TestDelegatedJSONRequests(t *testing.T) {
 	t.Parallel()
 
 	cases := []struct {
@@ -1248,6 +1257,12 @@ func TestDelegatedForwardedRequests(t *testing.T) {
 		{"compaction without store", ResponsesCompact, `{"model":"m","input":[{"type":"message","role":"user","content":"hi"}]}`, true},
 		{"compaction of a stored response", ResponsesCompact, `{"model":"m","previous_response_id":"resp-private"}`, false},
 		{"compaction of stored items", ResponsesCompact, `{"model":"m","input":[{"type":"item_reference","id":"msg-private"}]}`, false},
+		{"embeddings", Embeddings, `{"model":"m","input":["a","b"],"encoding_format":"base64","dimensions":8}`, true},
+		{"rerank", Rerank, `{"model":"m","query":"q","documents":["a",{"text":"b"}],"top_n":1}`, true},
+		{"decisions", Decisions, `{"model":"m","input":"evidence","questions":[{"type":"predicate","instructions":"true?"}]}`, true},
+		{"SystemOne", SystemOne, `{"model":"m","state":"evidence","questions":{"q":{"type":"noul","instructions":"true?"}}}`, true},
+		{"embeddings without a model", Embeddings, `{"input":"a"}`, false},
+		{"rerank with two models", Rerank, `{"model":"m","query":"q","documents":[],"model":"other"}`, false},
 		{"missing model", FIMCompletions, `{"prompt":"a"}`, false},
 		{"duplicate model", FIMCompletions, `{"model":"m","model":"other"}`, false},
 		{"case sensitive model", Completions, `{"model":"m","MODEL":"other"}`, true},

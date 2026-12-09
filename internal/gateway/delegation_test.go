@@ -1128,6 +1128,22 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		}
 	})
 
+	t.Run("models and catalog advertise provider operations", func(t *testing.T) {
+		want := map[string]string{
+			"/api/inference/v1/models":  `{"object":"list","data":[{"id":"` + selection.Models[0].Id + `","object":"model","created":-62135596800,"owned_by":"selected","supported_endpoints":["/chat/completions","/responses","/messages","/messages/count_tokens"],"streaming_only":false}]}`,
+			"/api/inference/v1/catalog": `"api_compatibility":[{"api":"ChatCompletions","support":"native","warning":""},{"api":"Responses","support":"native","warning":""},{"api":"Messages","support":"translated","warning":"Conversion may omit provider-specific reasoning, media or tool fields. Use the native API for full fidelity."}]`,
+		}
+		for path, body := range want {
+			request := httptest.NewRequest(http.MethodGet, path, nil)
+			request.Header.Set("Authorization", "Bearer "+signed)
+			response := httptest.NewRecorder()
+			service.handleDelegatedRequest(response, request)
+			if !strings.Contains(response.Body.String(), body) {
+				t.Fatalf("%s returned %d: %s", path, response.Code, response.Body.String())
+			}
+		}
+	})
+
 	t.Run("Claude subscription identities and tenant revocation", func(t *testing.T) {
 		provider.Spec.Kind = agentzv1alpha1.InferenceProviderKindClaudeSubscription
 		provider.Spec.OpenAI = nil

@@ -71,12 +71,12 @@ type delegatedMCPMessage struct {
 }
 
 type openAIModel struct {
-	ID                 string   `json:"id"`
-	Object             string   `json:"object"`
-	Created            int64    `json:"created"`
-	OwnedBy            string   `json:"owned_by"`
-	SupportedEndpoints []string `json:"supported_endpoints"`
-	StreamingOnly      bool     `json:"streaming_only"`
+	ID                 string                `json:"id"`
+	Object             string                `json:"object"`
+	Created            int64                 `json:"created"`
+	OwnedBy            string                `json:"owned_by"`
+	SupportedEndpoints []inference.Operation `json:"supported_endpoints"`
+	StreamingOnly      bool                  `json:"streaming_only"`
 }
 
 type openAIModels struct {
@@ -104,24 +104,27 @@ func (s *Service) GetDelegatedCatalog(w http.ResponseWriter, r *http.Request) {
 
 func delegatedModelCompatibility(kind agentzv1alpha1.InferenceProviderKind, model agentzv1alpha1.InferenceModel) []gatewayapi.DelegationAPICompatibility {
 	upstream := inference.ProviderAPI(kind, model)
-	endpoints := inference.DelegatedProviderEndpoints(kind)
+	operations := inference.ProviderOperations(kind)
 	openAI := kind == agentzv1alpha1.InferenceProviderKindOpenAI || kind == agentzv1alpha1.InferenceProviderKindAzure
 	providerConversion := kind == agentzv1alpha1.InferenceProviderKindGemini ||
 		kind == agentzv1alpha1.InferenceProviderKindVertexAI || kind == agentzv1alpha1.InferenceProviderKindBedrock
-	apis := []gatewayapi.InferenceModelAPI{
-		gatewayapi.ChatCompletions,
-		gatewayapi.Responses,
-		gatewayapi.Messages,
+	apis := []struct {
+		api       gatewayapi.InferenceModelAPI
+		operation inference.Operation
+	}{
+		{gatewayapi.ChatCompletions, inference.ChatCompletions},
+		{gatewayapi.Responses, inference.Responses},
+		{gatewayapi.Messages, inference.Messages},
 	}
-	paths := []string{"/chat/completions", "/responses", "/messages"}
 	result := make([]gatewayapi.DelegationAPICompatibility, 0, len(apis))
-	for i, api := range apis {
+	for _, entry := range apis {
+		api := entry.api
 		compatibility := gatewayapi.DelegationAPICompatibility{
 			Api:     api,
 			Support: gatewayapi.DelegationAPICompatibilitySupportUnsupported,
 			Warning: "AgentGateway does not support this direct conversion.",
 		}
-		if slices.Contains(endpoints, paths[i]) {
+		if slices.Contains(operations, entry.operation) {
 			compatibility.Support = gatewayapi.DelegationAPICompatibilitySupportTranslated
 			compatibility.Warning = "Conversion may omit provider-specific reasoning, media or tool fields. Use the native API for full fidelity."
 			if api == gatewayapi.Responses {
@@ -515,7 +518,7 @@ func configureClaudeSubscriptionRequest(req *httputil.ProxyRequest) {
 		"X-Stainless-Lang":        "js",
 		"X-Stainless-Timeout":     "600",
 	}
-	if strings.HasSuffix(req.In.URL.Path, "/count_tokens") {
+	if strings.HasSuffix(req.In.URL.Path, string(inference.AnthropicTokenCount)) {
 		delete(defaults, "X-Stainless-Timeout")
 		const tokenCounting = "token-counting-2024-11-01"
 		if !slices.Contains(betas, tokenCounting) {
@@ -592,8 +595,9 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 	}
 
 	mcpRequest := r.URL.Path == "/api/mcp"
-	messages := r.URL.Path == "/api/inference/v1/messages"
-	countTokens := r.URL.Path == "/api/inference/v1/messages/count_tokens"
+	operation := inference.Operation(strings.TrimPrefix(r.URL.Path, "/api/inference/v1"))
+	countTokens := operation == inference.AnthropicTokenCount
+	messages := operation == inference.Messages || countTokens
 	resourcePath, requiredScope := "/api/inference/v1", "inference:use"
 	if mcpRequest {
 		resourcePath, requiredScope = "/api/mcp", "mcp:use"
@@ -788,7 +792,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 				Object:             "model",
 				Created:            grant.CreatedAt.Time.Unix(),
 				OwnedBy:            model.Provider,
-				SupportedEndpoints: inference.DelegatedProviderEndpoints(provider.Spec.Kind),
+				SupportedEndpoints: inference.ProviderOperations(provider.Spec.Kind),
 				StreamingOnly:      provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex,
 			})
 		}
@@ -809,7 +813,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			limit = 4 << 20
 		}
 		weight := r.ContentLength
-		compressed := (messages || countTokens) && strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip")
+		compressed := messages && strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip")
 		if weight < 0 || compressed && weight <= limit {
 			weight = limit
 		}
@@ -861,15 +865,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 	initializingMCP := false
 	path := "/delegations/" + claims.GrantID + "/mcp"
 	if !mcpRequest {
-		responses := strings.HasSuffix(r.URL.Path, "/responses")
-		var input *inference.DelegatedRequest
-		var err error
-		switch r.URL.Path {
-		case "/api/inference/v1/messages", "/api/inference/v1/messages/count_tokens":
-			input, err = inference.ValidateDelegatedMessages(body, countTokens)
-		default:
-			input, err = inference.ValidateDelegatedRequest(body, responses)
-		}
+		input, err := inference.ValidateDelegated(operation, body)
 		if err != nil {
 			s.delegationError(w, r, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return
@@ -1138,7 +1134,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 						Code:    "upstream_error",
 					},
 				}
-				if messages || countTokens {
+				if messages {
 					failure.Type = "error"
 					failure.Error.Type = "api_error"
 				}
@@ -1345,9 +1341,11 @@ func (s *Service) delegationCORS(next http.Handler) http.Handler {
 				methods = []string{http.MethodGet, http.MethodPost, http.MethodDelete}
 			case "/api/inference/v1/models", "/api/inference/v1/catalog":
 				methods = []string{http.MethodGet}
-			case "/api/inference/v1/chat/completions", "/api/inference/v1/responses", "/api/inference/v1/messages", "/api/inference/v1/messages/count_tokens":
 			default:
-				methods = nil
+				operation := inference.Operation(strings.TrimPrefix(r.URL.Path, "/api/inference/v1"))
+				if !slices.Contains(inference.DelegatedOperations, operation) {
+					methods = nil
+				}
 			}
 			if !slices.Contains(methods, r.Header.Get("Access-Control-Request-Method")) {
 				s.delegationError(

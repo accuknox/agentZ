@@ -522,15 +522,7 @@ func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model stri
 	if target.Policies.AI == nil {
 		target.Policies.AI = &agentgatewayv1alpha1.BackendAI{}
 	}
-	target.Policies.AI.Routes = map[string]agentgatewayv1alpha1.RouteType{
-		"/chat/completions":      agentgatewayv1alpha1.RouteTypeCompletions,
-		"/embeddings":            agentgatewayv1alpha1.RouteTypeEmbeddings,
-		"/messages":              agentgatewayv1alpha1.RouteTypeMessages,
-		"/messages/count_tokens": agentgatewayv1alpha1.RouteTypeAnthropicTokenCount,
-		"/models":                agentgatewayv1alpha1.RouteTypeModels,
-		"/realtime":              agentgatewayv1alpha1.RouteTypeRealtime,
-		"/responses":             agentgatewayv1alpha1.RouteTypeResponses,
-	}
+	target.Policies.AI.Routes = BackendRoutes()
 	if auth.SecretRef != nil || auth.AWS != nil || auth.Azure != nil || auth.GCP != nil {
 		target.Policies.Auth = auth
 	}

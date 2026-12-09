@@ -5,8 +5,12 @@ import (
 	"context"
 	"io"
 	"net/http"
+	"reflect"
+	"slices"
+	"strings"
 	"testing"
 
+	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	"github.com/andybalholm/brotli"
 	"golang.org/x/oauth2"
 
@@ -825,5 +829,108 @@ func TestClaudeRefreshBounds(t *testing.T) {
 	client.Transport = oauthResponse{body: compressed.Bytes(), encoding: "br"}
 	if _, err := refreshSubscription(t.Context(), client, record); err == nil {
 		t.Fatal("unbounded decompressed OAuth response accepted")
+	}
+}
+
+func TestBackendRoutes(t *testing.T) {
+	t.Parallel()
+
+	want := map[string]agentgatewayv1alpha1.RouteType{
+		"/chat/completions":      agentgatewayv1alpha1.RouteTypeCompletions,
+		"/embeddings":            agentgatewayv1alpha1.RouteTypeEmbeddings,
+		"/messages":              agentgatewayv1alpha1.RouteTypeMessages,
+		"/messages/count_tokens": agentgatewayv1alpha1.RouteTypeAnthropicTokenCount,
+		"/models":                agentgatewayv1alpha1.RouteTypeModels,
+		"/realtime":              agentgatewayv1alpha1.RouteTypeRealtime,
+		"/responses":             agentgatewayv1alpha1.RouteTypeResponses,
+	}
+	kinds := []agentzv1alpha1.InferenceProviderKind{
+		agentzv1alpha1.InferenceProviderKindOpenAI,
+		agentzv1alpha1.InferenceProviderKindAnthropic,
+		agentzv1alpha1.InferenceProviderKindClaudeSubscription,
+		agentzv1alpha1.InferenceProviderKindOpenAICodex,
+		agentzv1alpha1.InferenceProviderKindGemini,
+		agentzv1alpha1.InferenceProviderKindVertexAI,
+		agentzv1alpha1.InferenceProviderKindBedrock,
+		agentzv1alpha1.InferenceProviderKindAzure,
+		agentzv1alpha1.InferenceProviderKindOpenAICompatible,
+		agentzv1alpha1.InferenceProviderKindAnthropicCompatible,
+	}
+	members := make([]ResolvedPoolMember, 0, len(kinds))
+	for _, kind := range kinds {
+		provider := poolProvider(string(kind), kind)
+		if kind == agentzv1alpha1.InferenceProviderKindAzure {
+			provider.Spec.Azure = &agentzv1alpha1.AzureProviderConfig{ResourceName: "resource"}
+		}
+		target, err := RenderProviderTarget(provider, "")
+		if err != nil {
+			t.Fatalf("%s: %v", kind, err)
+		}
+		if !reflect.DeepEqual(target.Policies.AI.Routes, want) {
+			t.Errorf("%s routes = %v, want %v", kind, target.Policies.AI.Routes, want)
+		}
+		members = append(members, ResolvedPoolMember{
+			Ref:      agentzv1alpha1.InferencePoolMember{Provider: provider.Name, Model: "model"},
+			Provider: provider,
+		})
+	}
+	pool := &agentzv1alpha1.InferencePool{ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "default"}}
+	backend, err := RenderPoolBackend(pool, PoolDefinition{Members: members})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(backend.Spec.Policies.AI.Routes, want) {
+		t.Errorf("pool routes = %v, want %v", backend.Spec.Policies.AI.Routes, want)
+	}
+}
+
+func TestDelegatedProviderOperations(t *testing.T) {
+	t.Parallel()
+
+	full := []string{"/chat/completions", "/responses", "/messages", "/messages/count_tokens"}
+	anthropic := []string{"/chat/completions", "/messages", "/messages/count_tokens"}
+	want := map[agentzv1alpha1.InferenceProviderKind][]string{
+		agentzv1alpha1.InferenceProviderKindClaudeSubscription:  {"/messages", "/messages/count_tokens"},
+		agentzv1alpha1.InferenceProviderKindOpenAICodex:         {"/responses"},
+		agentzv1alpha1.InferenceProviderKindAnthropic:           anthropic,
+		agentzv1alpha1.InferenceProviderKindAnthropicCompatible: anthropic,
+		agentzv1alpha1.InferenceProviderKindGemini:              {"/chat/completions"},
+		agentzv1alpha1.InferenceProviderKindVertexAI:            {"/chat/completions"},
+		agentzv1alpha1.InferenceProviderKindOpenAI:              full,
+		agentzv1alpha1.InferenceProviderKindOpenAICompatible:    full,
+		agentzv1alpha1.InferenceProviderKindAzure:               full,
+		agentzv1alpha1.InferenceProviderKindBedrock:             full,
+		"Unknown": nil,
+	}
+	openAI := []byte(`{"model":"model","store":false,"stream":true}`)
+	anthropicBody := []byte(`{"model":"model","stream":true}`)
+	requests := map[string]func() (*DelegatedRequest, error){
+		"/chat/completions":      func() (*DelegatedRequest, error) { return ValidateDelegatedRequest(openAI, false) },
+		"/responses":             func() (*DelegatedRequest, error) { return ValidateDelegatedRequest(openAI, true) },
+		"/messages":              func() (*DelegatedRequest, error) { return ValidateDelegatedMessages(anthropicBody, false) },
+		"/messages/count_tokens": func() (*DelegatedRequest, error) { return ValidateDelegatedMessages(anthropicBody, true) },
+	}
+	for kind, endpoints := range want {
+		for endpoint, request := range requests {
+			input, err := request()
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = input.ValidateProvider(kind)
+			allowed := slices.Contains(endpoints, endpoint)
+			if (err == nil) != allowed {
+				t.Errorf("%s %s allowed = %v, want %v", kind, endpoint, err == nil, allowed)
+			}
+			if err == nil {
+				continue
+			}
+			message := "this model has no supported inference endpoint"
+			if len(endpoints) > 0 {
+				message = "this model supports " + strings.Join(endpoints, ", ") + "; choose a supported endpoint"
+			}
+			if err.Error() != message {
+				t.Errorf("%s %s error = %q, want %q", kind, endpoint, err, message)
+			}
+		}
 	}
 }

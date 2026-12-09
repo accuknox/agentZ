@@ -914,18 +914,17 @@ func (s *Service) routes() http.Handler {
 	if s.cfg.DelegationNamespace != "" {
 		r.Route("/api/inference/v1", func(r chi.Router) {
 			r.Use(s.delegationCORS)
+			preflight := func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusNoContent)
+			}
 			r.Get("/models", s.handleDelegatedRequest)
+			r.Options("/models", preflight)
 			r.Get("/catalog", s.GetDelegatedCatalog)
-			r.Post("/chat/completions", s.handleDelegatedRequest)
-			r.Post("/responses", s.handleDelegatedRequest)
-			r.Post("/messages", s.handleDelegatedRequest)
-			r.Post("/messages/count_tokens", s.handleDelegatedRequest)
+			r.Options("/catalog", preflight)
 			r.Post("/traces", s.handleDelegatedRequest)
-			paths := []string{"/models", "/catalog", "/chat/completions", "/responses", "/messages", "/messages/count_tokens"}
-			for _, path := range paths {
-				r.Options(path, func(w http.ResponseWriter, _ *http.Request) {
-					w.WriteHeader(http.StatusNoContent)
-				})
+			for _, operation := range inference.DelegatedOperations {
+				r.Post(string(operation), s.handleDelegatedRequest)
+				r.Options(string(operation), preflight)
 			}
 			r.NotFound(func(w http.ResponseWriter, r *http.Request) {
 				s.delegationError(w, r, http.StatusNotFound, "not_found", "This inference endpoint is unavailable.")

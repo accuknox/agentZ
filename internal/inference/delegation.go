@@ -14,7 +14,7 @@ import (
 
 // DelegatedRequest contains validated inference input for a delegated model.
 type DelegatedRequest struct {
-	endpoint           string
+	operation          Operation
 	nativeTools        bool
 	Model              string               `json:"model"`
 	Stream             bool                 `json:"stream"`
@@ -29,36 +29,19 @@ type DelegatedRequest struct {
 	Messages           []inferenceInputItem `json:"messages"`
 }
 
-// DelegatedProviderEndpoints returns the client APIs that Agentgateway can
-// translate to the provider's configured format. Routes alone do not establish
-// support: Responses cannot be translated to Anthropic Messages or Gemini.
-func DelegatedProviderEndpoints(kind agentzv1alpha1.InferenceProviderKind) []string {
-	switch kind {
-	case agentzv1alpha1.InferenceProviderKindClaudeSubscription:
-		return []string{"/messages", "/messages/count_tokens"}
-	case agentzv1alpha1.InferenceProviderKindOpenAICodex:
-		return []string{"/responses"}
-	case agentzv1alpha1.InferenceProviderKindAnthropic, agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
-		return []string{"/chat/completions", "/messages", "/messages/count_tokens"}
-	case agentzv1alpha1.InferenceProviderKindGemini, agentzv1alpha1.InferenceProviderKindVertexAI:
-		return []string{"/chat/completions"}
-	case agentzv1alpha1.InferenceProviderKindOpenAI, agentzv1alpha1.InferenceProviderKindOpenAICompatible,
-		agentzv1alpha1.InferenceProviderKindAzure, agentzv1alpha1.InferenceProviderKindBedrock:
-		return []string{"/chat/completions", "/responses", "/messages", "/messages/count_tokens"}
-	default:
-		return nil
-	}
-}
-
 // ValidateProvider checks the selected provider before forwarding a validated
 // request to an upstream whose errors must remain private.
 func (input *DelegatedRequest) ValidateProvider(kind agentzv1alpha1.InferenceProviderKind) error {
-	endpoints := DelegatedProviderEndpoints(kind)
-	if len(endpoints) == 0 {
+	operations := ProviderOperations(kind)
+	if len(operations) == 0 {
 		return errors.New("this model has no supported inference endpoint")
 	}
-	if !slices.Contains(endpoints, input.endpoint) {
-		return fmt.Errorf("this model supports %s; choose a supported endpoint", strings.Join(endpoints, ", "))
+	if !slices.Contains(operations, input.operation) {
+		supported := make([]string, len(operations))
+		for i, operation := range operations {
+			supported[i] = string(operation)
+		}
+		return fmt.Errorf("this model supports %s; choose a supported endpoint", strings.Join(supported, ", "))
 	}
 	nativeResponses := kind == agentzv1alpha1.InferenceProviderKindOpenAI ||
 		kind == agentzv1alpha1.InferenceProviderKindAzure || kind == agentzv1alpha1.InferenceProviderKindOpenAICodex
@@ -99,13 +82,25 @@ type inferenceFile struct {
 	FileID string `json:"file_id"`
 }
 
+// ValidateDelegated validates a delegated request body for its operation.
+func ValidateDelegated(operation Operation, body []byte) (*DelegatedRequest, error) {
+	switch operation {
+	case ChatCompletions, Responses:
+		return ValidateDelegatedRequest(body, operation == Responses)
+	case Messages, AnthropicTokenCount:
+		return ValidateDelegatedMessages(body, operation == AnthropicTokenCount)
+	default:
+		return nil, fmt.Errorf("%s is not delegated", operation)
+	}
+}
+
 // ValidateDelegatedRequest validates the resource-bearing portions of the OpenAI
 // request. Case-sensitive decoding matches the upstream contract, while strict
 // duplicate detection prevents two parsers from authorizing different values.
 func ValidateDelegatedRequest(body []byte, responses bool) (*DelegatedRequest, error) {
-	input := DelegatedRequest{endpoint: "/chat/completions"}
+	input := DelegatedRequest{operation: ChatCompletions}
 	if responses {
-		input.endpoint = "/responses"
+		input.operation = Responses
 	}
 	strictErrors, err := kjson.UnmarshalStrict(body, &input, kjson.DisallowDuplicateFields)
 	if err != nil || len(strictErrors) != 0 || input.Model == "" {
@@ -300,9 +295,9 @@ func ValidateDelegatedMessages(body []byte, countTokens bool) (*DelegatedRequest
 			return nil, errors.New("use client-side tools; provider hosted tools are unavailable")
 		}
 	}
-	endpoint := "/messages"
+	operation := Messages
 	if countTokens {
-		endpoint += "/count_tokens"
+		operation = AnthropicTokenCount
 	}
-	return &DelegatedRequest{Model: input.Model, Stream: input.Stream, endpoint: endpoint}, nil
+	return &DelegatedRequest{Model: input.Model, Stream: input.Stream, operation: operation}, nil
 }

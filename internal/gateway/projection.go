@@ -193,7 +193,7 @@ func (s *Service) reconcileDelegations(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
-		err = s.projectDelegation(ctx, row, projected.AppName, projected.AgentKind, selection, resources)
+		err = s.projectDelegation(ctx, projected, selection, resources)
 		if err != nil {
 			slog.ErrorContext(ctx, "project delegation", slog.String("grant", row.ID), slog.Any("error", err))
 		}
@@ -230,7 +230,8 @@ func (s *Service) reconcileDelegations(ctx context.Context) error {
 	return s.queries.GatewayPruneDelegationTransactions(ctx)
 }
 
-func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.DelegationGrant, appName, agentKind string, selection gatewayapi.DelegationCatalog, resources *delegationResources) error {
+func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.GatewayListDelegationGrantsRow, selection gatewayapi.DelegationCatalog, resources *delegationResources) error {
+	grant := projected.DelegationGrant
 	var objects []ctrlclient.Object
 	ownerEgress := make(map[string][]networkpolicy.Target)
 	var aggregationEgress []ciliumapi.EgressRule
@@ -321,7 +322,7 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 		}
 		bundle.Apply(guardrailPolicy)
 		telemetry := delegationTelemetry(
-			grant, appName, agentKind, route, selected.WorkspaceId,
+			projected, route, selected.WorkspaceId,
 			"inference", selected.Provider, selected.Uid, selected.Id,
 		)
 		route.Annotations = map[string]string{
@@ -466,7 +467,7 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 			path := "/delegations/" + grant.ID + "/mcp/" + selected.Id
 			route := delegationRoute(selected.Namespace, mcp.GatewayName, innerName, path, gwv1.PathMatchExact)
 			objects = append(objects, inner, policy, route, delegationTelemetry(
-				grant, appName, agentKind, route, selected.WorkspaceId,
+				projected, route, selected.WorkspaceId,
 				"mcp", selected.Connection, selected.Uid, selected.Id,
 			))
 			host := mcp.GatewayName + "." + selected.Namespace + ".svc.cluster.local"
@@ -697,12 +698,14 @@ func delegationRoute(namespace, gateway, name, path string, matchType gwv1.PathM
 	}
 }
 
-func delegationTelemetry(grant gatewaydb.DelegationGrant, appName, agentKind string, route *gwv1.HTTPRoute, workspaceID, kind, resourceName, uid, targetID string) *agw.AgentgatewayPolicy {
+func delegationTelemetry(projected gatewaydb.GatewayListDelegationGrantsRow, route *gwv1.HTTPRoute, workspaceID, kind, resourceName, uid, targetID string) *agw.AgentgatewayPolicy {
+	grant := projected.DelegationGrant
 	identity := map[string]string{
 		"client_id":          grant.ClientID,
-		"app_name":           appName,
-		"agent_kind":         agentKind,
+		"app_name":           projected.AppName,
+		"agent_kind":         projected.AgentKind,
 		"grant_id":           grant.ID,
+		"api_key_id":         projected.ApiKeyID,
 		"user_id":            grant.UserID,
 		"organization_id":    grant.OrganizationID.String,
 		"workspace_id":       workspaceID,

@@ -2,7 +2,20 @@ import "server-only"
 
 import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
-import { and, arrayContained, asc, eq, gt, inArray, isNotNull, isNull, not, sql } from "drizzle-orm"
+import {
+  and,
+  arrayContained,
+  asc,
+  desc,
+  eq,
+  gt,
+  inArray,
+  isNotNull,
+  isNull,
+  not,
+  or,
+  sql,
+} from "drizzle-orm"
 import { z } from "zod"
 import { getDB, schema } from "@/db"
 import { getAuth, getAuthSession } from "@/lib/auth"
@@ -304,6 +317,155 @@ export async function revokeOAuthApplication(clientId: string, userId: string) {
   })
 }
 
+/** apiKeySecret returns a key to show once, with the hash and display prefix stored for it. */
+function apiKeySecret() {
+  const key = `azk_${randomBytes(32).toString("base64url")}`
+  return {
+    key,
+    hash: createHash("sha256").update(key).digest("base64url"),
+    start: key.slice(0, 12),
+  }
+}
+
+/** APIKey is an unrevoked key with its selection's model IDs and display labels. */
+export type APIKey = Awaited<ReturnType<typeof listAPIKeys>>[number]
+
+/** listAPIKeys reads unrevoked keys of one member or one organization's applications. Callers check authority. */
+export async function listAPIKeys(owner: { userId: string } | { organizationId: string }) {
+  const rows = await getDB()
+    .select({
+      id: schema.delegationAPIKeys.id,
+      start: schema.delegationAPIKeys.start,
+      createdAt: schema.delegationAPIKeys.createdAt,
+      expiresAt: schema.delegationAPIKeys.expiresAt,
+      lastUsedAt: schema.delegationAPIKeys.lastUsedAt,
+      application: schema.oauthClients.name,
+      owner: schema.users.name,
+      email: schema.users.email,
+      selection: schema.delegationGrants.selection,
+    })
+    .from(schema.delegationAPIKeys)
+    .innerJoin(
+      schema.delegationGrants,
+      eq(schema.delegationGrants.id, schema.delegationAPIKeys.grantId)
+    )
+    .innerJoin(
+      schema.oauthClients,
+      eq(schema.oauthClients.clientId, schema.delegationGrants.clientId)
+    )
+    .innerJoin(schema.users, eq(schema.users.id, schema.delegationGrants.userId))
+    .where(
+      and(
+        isNull(schema.delegationGrants.revokedAt),
+        "userId" in owner
+          ? eq(schema.delegationGrants.userId, owner.userId)
+          : eq(schema.oauthClients.referenceId, owner.organizationId)
+      )
+    )
+    .orderBy(desc(schema.delegationAPIKeys.createdAt))
+  const workspaceIds = [
+    ...new Set(rows.flatMap((row) => row.selection.models.map((model) => model.workspace_id))),
+  ]
+  const workspaces = new Map(
+    workspaceIds.length
+      ? (
+          await getDB()
+            .select({ id: schema.workspaces.id, name: schema.workspaces.name })
+            .from(schema.workspaces)
+            .where(inArray(schema.workspaces.id, workspaceIds))
+        ).map((workspace) => [workspace.id, workspace.name])
+      : []
+  )
+  return rows.map(({ selection, ...row }) => ({
+    ...row,
+    application: row.application ?? "Application",
+    createdAt: row.createdAt.toISOString(),
+    expiresAt: row.expiresAt?.toISOString() ?? null,
+    expired: row.expiresAt !== null && row.expiresAt <= new Date(),
+    lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
+    models: selection.models.map((model) => ({
+      id: model.id,
+      label: [
+        workspaces.get(model.workspace_id) ?? "Unknown workspace",
+        model.provider_display_name || model.provider,
+        model.model_display_name || model.model,
+      ].join(" / "),
+    })),
+  }))
+}
+
+/** revokeAPIKey ends a key for its owner or a superadmin of the application's organization. */
+export async function revokeAPIKey(id: string) {
+  const session = await getAuthSession()
+  if (!session) throw new Error("Sign in to manage API keys.")
+  const userId = session.session.user.id
+  const [key] = await getDB()
+    .select({
+      grantId: schema.delegationAPIKeys.grantId,
+      userId: schema.delegationGrants.userId,
+      organizationId: schema.oauthClients.referenceId,
+    })
+    .from(schema.delegationAPIKeys)
+    .innerJoin(
+      schema.delegationGrants,
+      eq(schema.delegationGrants.id, schema.delegationAPIKeys.grantId)
+    )
+    .innerJoin(
+      schema.oauthClients,
+      eq(schema.oauthClients.clientId, schema.delegationGrants.clientId)
+    )
+    .where(eq(schema.delegationAPIKeys.id, id))
+  const authorized =
+    key &&
+    (key.userId === userId ||
+      (key.organizationId !== null &&
+        (await isActiveSuperadmin(getDB(), key.organizationId, userId))))
+  if (!authorized) throw new Error("API key not found.")
+  await getDB()
+    .update(schema.delegationGrants)
+    .set({ revokedAt: new Date() })
+    .where(
+      and(eq(schema.delegationGrants.id, key.grantId), isNull(schema.delegationGrants.revokedAt))
+    )
+}
+
+/** rotateAPIKey replaces a live key's secret in place, so its grant, selection and lifetime carry over. */
+export async function rotateAPIKey(id: string) {
+  const session = await getAuthSession()
+  if (!session) throw new Error("Sign in to manage API keys.")
+  const secret = apiKeySecret()
+  const keys = schema.delegationAPIKeys
+  const [rotated] = await getDB()
+    .update(keys)
+    .set({
+      hash: secret.hash,
+      start: secret.start,
+      createdAt: sql`now()`,
+      expiresAt: sql`now() + (${keys.expiresAt} - ${keys.createdAt})`,
+    })
+    .where(
+      and(
+        eq(keys.id, id),
+        or(isNull(keys.expiresAt), gt(keys.expiresAt, sql`now()`)),
+        inArray(
+          keys.grantId,
+          getDB()
+            .select({ id: schema.delegationGrants.id })
+            .from(schema.delegationGrants)
+            .where(
+              and(
+                eq(schema.delegationGrants.userId, session.session.user.id),
+                isNull(schema.delegationGrants.revokedAt)
+              )
+            )
+        )
+      )
+    )
+    .returning({ id: keys.id })
+  if (!rotated) throw new Error("This API key is no longer available.")
+  return { key: secret.key }
+}
+
 /** approveDelegation records an immutable selection against one signed authorization request. */
 export async function approveDelegation(
   request: DelegationRequest,
@@ -395,7 +557,8 @@ export async function approveDelegation(
     }
     if (transaction.type === "api_key") {
       const id = randomUUID()
-      key = `azk_${randomBytes(32).toString("base64url")}`
+      const secret = apiKeySecret()
+      key = secret.key
       await tx.insert(schema.delegationGrants).values({
         id,
         clientId: transaction.clientId,
@@ -409,8 +572,8 @@ export async function approveDelegation(
       await tx.insert(schema.delegationAPIKeys).values({
         id: randomUUID(),
         grantId: id,
-        hash: createHash("sha256").update(key).digest("base64url"),
-        start: key.slice(0, 12),
+        hash: secret.hash,
+        start: secret.start,
         expiresAt: transaction.expiresAt,
       })
       return id

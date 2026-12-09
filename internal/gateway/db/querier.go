@@ -91,6 +91,9 @@ type Querier interface {
 	GatewayGetCodingThread(ctx context.Context, arg GatewayGetCodingThreadParams) (GatewayGetCodingThreadRow, error)
 	GatewayGetCodingWorktree(ctx context.Context, arg GatewayGetCodingWorktreeParams) (GatewayGetCodingWorktreeRow, error)
 	GatewayGetCopilotStudioIntegration(ctx context.Context, id string) (CopilotStudioIntegration, error)
+	// Use is recorded in the lookup's round trip, at most every five minutes per
+	// key, so busy keys do not write a row per request. Checking the target row
+	// lets concurrent requests skip the update once one of them has made it.
 	GatewayGetDelegationAPIKeyGrant(ctx context.Context, hash string) (GatewayGetDelegationAPIKeyGrantRow, error)
 	GatewayGetDelegationGrant(ctx context.Context, arg GatewayGetDelegationGrantParams) (DelegationGrant, error)
 	GatewayGetExternalAgent(ctx context.Context, clientID string) (ExternalAgent, error)

@@ -350,6 +350,10 @@ export type AppSpan = {
   cost_usd: number | null
   ingested_at: string
   grant_id: string
+  /**
+   * API key that authenticated the request, or empty for OAuth access.
+   */
+  api_key_id: string
   user_id: string
   resource_namespace: string
   resource_name: string

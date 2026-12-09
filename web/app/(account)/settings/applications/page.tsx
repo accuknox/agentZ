@@ -15,6 +15,8 @@ import {
 import { apiKeyGrantType } from "@/data/schema"
 import { getAuthSession } from "@/lib/auth"
 import { getDB, schema } from "@/db"
+import { listAPIKeys } from "@/data/delegations"
+import { APIKeys } from "./api-keys"
 import { ConnectedApplications, type ConnectedApplication } from "./connected-applications"
 
 export const metadata = { title: "Connected applications" }
@@ -86,35 +88,43 @@ async function ConnectedApplicationsContent() {
   const session = await getAuthSession()
   if (!session) return null
   const resourceOrganizations = alias(schema.organizations, "resource_organizations")
-  const rows = await getDB()
-    .select({
-      clientId: schema.oauthClients.clientId,
-      name: schema.oauthClients.name,
-      owner: schema.organizations.name,
-      organization: resourceOrganizations.name,
-      organizationId: schema.delegationGrants.organizationId,
-      scopes: schema.delegationGrants.scopes,
-      selection: schema.delegationGrants.selection,
-      createdAt: schema.delegationGrants.createdAt,
-    })
-    .from(schema.delegationGrants)
-    .innerJoin(
-      schema.oauthClients,
-      eq(schema.oauthClients.clientId, schema.delegationGrants.clientId)
-    )
-    .leftJoin(schema.organizations, eq(schema.organizations.id, schema.oauthClients.referenceId))
-    .leftJoin(
-      resourceOrganizations,
-      eq(resourceOrganizations.id, schema.delegationGrants.organizationId)
-    )
-    .where(
-      and(
-        eq(schema.delegationGrants.userId, session.session.user.id),
-        isNull(schema.delegationGrants.revokedAt),
-        isNotNull(schema.delegationGrants.approvedAt)
+  const [apiKeys, rows] = await Promise.all([
+    listAPIKeys({ userId: session.session.user.id }),
+    getDB()
+      .select({
+        clientId: schema.oauthClients.clientId,
+        name: schema.oauthClients.name,
+        owner: schema.organizations.name,
+        organization: resourceOrganizations.name,
+        organizationId: schema.delegationGrants.organizationId,
+        scopes: schema.delegationGrants.scopes,
+        selection: schema.delegationGrants.selection,
+        createdAt: schema.delegationGrants.createdAt,
+      })
+      .from(schema.delegationGrants)
+      .innerJoin(
+        schema.oauthClients,
+        eq(schema.oauthClients.clientId, schema.delegationGrants.clientId)
       )
-    )
-    .orderBy(desc(schema.delegationGrants.createdAt))
+      .leftJoin(schema.organizations, eq(schema.organizations.id, schema.oauthClients.referenceId))
+      .leftJoin(
+        resourceOrganizations,
+        eq(resourceOrganizations.id, schema.delegationGrants.organizationId)
+      )
+      .leftJoin(
+        schema.delegationAPIKeys,
+        eq(schema.delegationAPIKeys.grantId, schema.delegationGrants.id)
+      )
+      .where(
+        and(
+          eq(schema.delegationGrants.userId, session.session.user.id),
+          isNull(schema.delegationGrants.revokedAt),
+          isNotNull(schema.delegationGrants.approvedAt),
+          isNull(schema.delegationAPIKeys.id)
+        )
+      )
+      .orderBy(desc(schema.delegationGrants.createdAt)),
+  ])
   const grouped = new Map<string, ConnectedApplication>()
   for (const row of rows) {
     const current: ConnectedApplication = grouped.get(row.clientId) ?? {
@@ -169,9 +179,23 @@ async function ConnectedApplicationsContent() {
         .where(inArray(schema.workspaces.id, workspaceIds))
     : []
   return (
-    <ConnectedApplications
-      applications={[...grouped.values()]}
-      workspaces={Object.fromEntries(workspaces.map((workspace) => [workspace.id, workspace.name]))}
-    />
+    <>
+      {grouped.size || !apiKeys.length ? (
+        <ConnectedApplications
+          applications={[...grouped.values()]}
+          workspaces={Object.fromEntries(
+            workspaces.map((workspace) => [workspace.id, workspace.name])
+          )}
+        />
+      ) : null}
+      {apiKeys.length ? (
+        <section className="flex min-w-0 flex-col gap-3" aria-labelledby="api-keys">
+          <h2 id="api-keys" className="px-4 text-base font-semibold md:px-6">
+            API keys
+          </h2>
+          <APIKeys keys={apiKeys} view="member" />
+        </section>
+      ) : null}
+    </>
   )
 }

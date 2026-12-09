@@ -517,6 +517,7 @@ func appSpan(row gatewaydb.ObserverAppSpan) gatewayapi.AppSpan {
 		ToolName:          row.ToolName,
 		SessionId:         row.SessionID,
 		GrantId:           row.GrantID,
+		ApiKeyId:          row.ApiKeyID,
 		UserId:            row.UserID,
 		ResourceKind:      row.ResourceKind,
 		ResourceNamespace: row.ResourceNamespace,

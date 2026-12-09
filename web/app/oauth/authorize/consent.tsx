@@ -656,7 +656,7 @@ export function Consent({
   )
 }
 
-function APIKeyCreated({
+export function APIKeyCreated({
   created,
   models,
   onClose,

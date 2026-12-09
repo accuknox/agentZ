@@ -871,6 +871,7 @@ function spanListItem({
     kind: span.kind,
     statusCode: span.status_code,
     llmFinishReason,
+    apiKeyID: "api_key_id" in span ? span.api_key_id : "",
     hasError,
     error: span.error_message,
     spanType: spanType(span),

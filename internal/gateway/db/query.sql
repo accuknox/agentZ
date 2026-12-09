@@ -2996,11 +2996,21 @@ WHERE g.id = sqlc.arg(id) AND g.client_id = sqlc.arg(client_id)
   );
 
 -- name: GatewayGetDelegationAPIKeyGrant :one
-SELECT g.id, g.client_id, g.user_id, g.scopes
-FROM delegation_api_keys k
-JOIN delegation_grants g ON g.id = k.grant_id
-WHERE k.hash = sqlc.arg(hash) AND g.revoked_at IS NULL
-  AND (k.expires_at IS NULL OR k.expires_at > now());
+-- Use is recorded in the lookup's round trip, at most every five minutes per
+-- key, so busy keys do not write a row per request. Checking the target row
+-- lets concurrent requests skip the update once one of them has made it.
+WITH key AS (
+  SELECT k.id AS key_id, g.id, g.client_id, g.user_id, g.scopes
+  FROM delegation_api_keys k
+  JOIN delegation_grants g ON g.id = k.grant_id
+  WHERE k.hash = sqlc.arg(hash) AND g.revoked_at IS NULL
+    AND (k.expires_at IS NULL OR k.expires_at > now())
+), used AS (
+  UPDATE delegation_api_keys SET last_used_at = now()
+  WHERE id = (SELECT key_id FROM key)
+    AND (last_used_at IS NULL OR last_used_at < now() - interval '5 minutes')
+)
+SELECT id, client_id, user_id, scopes FROM key;
 
 -- name: GatewayGetExternalAgent :one
 SELECT * FROM external_agents WHERE client_id = sqlc.arg(client_id);
@@ -3014,9 +3024,10 @@ WHERE client_id = sqlc.arg(client_id) AND user_id = sqlc.arg(user_id)
 
 -- name: GatewayListDelegationGrants :many
 SELECT sqlc.embed(g), COALESCE(c.name, c.client_id)::text AS app_name,
- COALESCE(e.kind::text, '')::text AS agent_kind
+ COALESCE(e.kind::text, '')::text AS agent_kind, COALESCE(k.id, '')::text AS api_key_id
 FROM delegation_grants g
 JOIN oauth_clients c ON c.client_id = g.client_id AND c.disabled IS NOT TRUE AND g.scopes <@ c.scopes
+LEFT JOIN delegation_api_keys k ON k.grant_id = g.id
 LEFT JOIN external_agents e ON e.client_id = g.client_id
   AND e.organization_id = g.organization_id AND e.user_id = g.user_id
 WHERE g.approved_at IS NOT NULL AND g.revoked_at IS NULL

@@ -2324,7 +2324,7 @@ func (q *Queries) GatewayGetAppMCPGraph(ctx context.Context, arg GatewayGetAppMC
 }
 
 const gatewayGetAppOperations = `-- name: GatewayGetAppOperations :many
-SELECT span.id, span.organization_id, span.workspace_id, span.client_id, span.app_name, span.grant_id, span.user_id, span.resource_kind, span.resource_namespace, span.resource_name, span.resource_uid, span.target_id, span.trace_id, span.span_id, span.parent_span_id, span.start_time, span.end_time, span.duration_ns, span.name, span.span_class, span.operation_name, span.status_code, span.error_type, span.error_message, span.model, span.tool_name, span.session_id, span.input_tokens, span.output_tokens, span.reasoning_tokens, span.cached_input_tokens, span.cached_write_tokens, span.cost_usd, span.ingested_at, span.agent_kind, span.turn_id, span.tool_call_id, span.run_id, span.source_operation_id, span.result_id, span.visible, span.native,
+SELECT span.id, span.organization_id, span.workspace_id, span.client_id, span.app_name, span.grant_id, span.user_id, span.resource_kind, span.resource_namespace, span.resource_name, span.resource_uid, span.target_id, span.trace_id, span.span_id, span.parent_span_id, span.start_time, span.end_time, span.duration_ns, span.name, span.span_class, span.operation_name, span.status_code, span.error_type, span.error_message, span.model, span.tool_name, span.session_id, span.input_tokens, span.output_tokens, span.reasoning_tokens, span.cached_input_tokens, span.cached_write_tokens, span.cost_usd, span.ingested_at, span.agent_kind, span.turn_id, span.tool_call_id, span.run_id, span.source_operation_id, span.result_id, span.visible, span.native, span.api_key_id,
  CASE WHEN NOT $1::boolean OR span.id = $2::bigint
    THEN COALESCE(payload.input_messages, 'null'::jsonb) ELSE 'null'::jsonb END::jsonb AS input_messages,
  CASE WHEN $1::boolean AND span.resource_kind = 'inference' AND NOT span.native
@@ -2429,6 +2429,7 @@ func (q *Queries) GatewayGetAppOperations(ctx context.Context, arg GatewayGetApp
 			&i.ObserverAppSpan.ResultID,
 			&i.ObserverAppSpan.Visible,
 			&i.ObserverAppSpan.Native,
+			&i.ObserverAppSpan.ApiKeyID,
 			&i.InputMessages,
 			&i.OutputMessages,
 			&i.ToolArguments,
@@ -2912,11 +2913,18 @@ func (q *Queries) GatewayGetCopilotStudioIntegration(ctx context.Context, id str
 }
 
 const gatewayGetDelegationAPIKeyGrant = `-- name: GatewayGetDelegationAPIKeyGrant :one
-SELECT g.id, g.client_id, g.user_id, g.scopes
-FROM delegation_api_keys k
-JOIN delegation_grants g ON g.id = k.grant_id
-WHERE k.hash = $1 AND g.revoked_at IS NULL
-  AND (k.expires_at IS NULL OR k.expires_at > now())
+WITH key AS (
+  SELECT k.id AS key_id, g.id, g.client_id, g.user_id, g.scopes
+  FROM delegation_api_keys k
+  JOIN delegation_grants g ON g.id = k.grant_id
+  WHERE k.hash = $1 AND g.revoked_at IS NULL
+    AND (k.expires_at IS NULL OR k.expires_at > now())
+), used AS (
+  UPDATE delegation_api_keys SET last_used_at = now()
+  WHERE id = (SELECT key_id FROM key)
+    AND (last_used_at IS NULL OR last_used_at < now() - interval '5 minutes')
+)
+SELECT id, client_id, user_id, scopes FROM key
 `
 
 type GatewayGetDelegationAPIKeyGrantRow struct {
@@ -2926,6 +2934,9 @@ type GatewayGetDelegationAPIKeyGrantRow struct {
 	Scopes   []string `json:"scopes"`
 }
 
+// Use is recorded in the lookup's round trip, at most every five minutes per
+// key, so busy keys do not write a row per request. Checking the target row
+// lets concurrent requests skip the update once one of them has made it.
 func (q *Queries) GatewayGetDelegationAPIKeyGrant(ctx context.Context, hash string) (GatewayGetDelegationAPIKeyGrantRow, error) {
 	row := q.db.QueryRow(ctx, gatewayGetDelegationAPIKeyGrant, hash)
 	var i GatewayGetDelegationAPIKeyGrantRow
@@ -4479,7 +4490,7 @@ WITH roots AS MATERIALIZED (
  WHERE op.organization_id = $6 AND op.workspace_id = $7
    AND op.client_id = $8
 )
-SELECT span.id, span.organization_id, span.workspace_id, span.client_id, span.app_name, span.grant_id, span.user_id, span.resource_kind, span.resource_namespace, span.resource_name, span.resource_uid, span.target_id, span.trace_id, span.span_id, span.parent_span_id, span.start_time, span.end_time, span.duration_ns, span.name, span.span_class, span.operation_name, span.status_code, span.error_type, span.error_message, span.model, span.tool_name, span.session_id, span.input_tokens, span.output_tokens, span.reasoning_tokens, span.cached_input_tokens, span.cached_write_tokens, span.cost_usd, span.ingested_at, span.agent_kind, span.turn_id, span.tool_call_id, span.run_id, span.source_operation_id, span.result_id, span.visible, span.native FROM candidates JOIN observer_app_spans span ON span.id = candidates.id
+SELECT span.id, span.organization_id, span.workspace_id, span.client_id, span.app_name, span.grant_id, span.user_id, span.resource_kind, span.resource_namespace, span.resource_name, span.resource_uid, span.target_id, span.trace_id, span.span_id, span.parent_span_id, span.start_time, span.end_time, span.duration_ns, span.name, span.span_class, span.operation_name, span.status_code, span.error_type, span.error_message, span.model, span.tool_name, span.session_id, span.input_tokens, span.output_tokens, span.reasoning_tokens, span.cached_input_tokens, span.cached_write_tokens, span.cost_usd, span.ingested_at, span.agent_kind, span.turn_id, span.tool_call_id, span.run_id, span.source_operation_id, span.result_id, span.visible, span.native, span.api_key_id FROM candidates JOIN observer_app_spans span ON span.id = candidates.id
 WHERE span.visible AND (NOT $1::boolean
   OR (span.resource_kind <> 'turn', span.start_time, span.id)
     > ($2::boolean, $3::timestamptz, $4::bigint))
@@ -4564,6 +4575,7 @@ func (q *Queries) GatewayListAppSpans(ctx context.Context, arg GatewayListAppSpa
 			&i.ObserverAppSpan.ResultID,
 			&i.ObserverAppSpan.Visible,
 			&i.ObserverAppSpan.Native,
+			&i.ObserverAppSpan.ApiKeyID,
 		); err != nil {
 			return nil, err
 		}
@@ -5599,9 +5611,10 @@ func (q *Queries) GatewayListCopilotStudioIntegrations(ctx context.Context, arg 
 
 const gatewayListDelegationGrants = `-- name: GatewayListDelegationGrants :many
 SELECT g.id, g.client_id, g.user_id, g.organization_id, g.scopes, g.resources, g.selection, g.created_at, g.approved_at, g.revoked_at, COALESCE(c.name, c.client_id)::text AS app_name,
- COALESCE(e.kind::text, '')::text AS agent_kind
+ COALESCE(e.kind::text, '')::text AS agent_kind, COALESCE(k.id, '')::text AS api_key_id
 FROM delegation_grants g
 JOIN oauth_clients c ON c.client_id = g.client_id AND c.disabled IS NOT TRUE AND g.scopes <@ c.scopes
+LEFT JOIN delegation_api_keys k ON k.grant_id = g.id
 LEFT JOIN external_agents e ON e.client_id = g.client_id
   AND e.organization_id = g.organization_id AND e.user_id = g.user_id
 WHERE g.approved_at IS NOT NULL AND g.revoked_at IS NULL
@@ -5620,6 +5633,7 @@ type GatewayListDelegationGrantsRow struct {
 	DelegationGrant DelegationGrant `json:"delegation_grant"`
 	AppName         string          `json:"app_name"`
 	AgentKind       string          `json:"agent_kind"`
+	ApiKeyID        string          `json:"api_key_id"`
 }
 
 func (q *Queries) GatewayListDelegationGrants(ctx context.Context) ([]GatewayListDelegationGrantsRow, error) {
@@ -5644,6 +5658,7 @@ func (q *Queries) GatewayListDelegationGrants(ctx context.Context) ([]GatewayLis
 			&i.DelegationGrant.RevokedAt,
 			&i.AppName,
 			&i.AgentKind,
+			&i.ApiKeyID,
 		); err != nil {
 			return nil, err
 		}

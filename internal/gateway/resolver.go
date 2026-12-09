@@ -437,12 +437,7 @@ func (r *resolver) resolveAgent(_ context.Context, namespace, agentName string) 
 		return nil, err
 	}
 	if status, _ := agentStatus(agt); status != gatewayapi.IDLE {
-		return nil, &apiutil.APIError{
-			Status:      http.StatusConflict,
-			Code:        apiutil.AgentNotReadyCode,
-			Message:     "Agent is not ready",
-			AgentStatus: &status,
-		}
+		return nil, agentNotReadyError()
 	}
 	return &resolvedAgent{Target: r.agentTarget(agt), Agent: agt}, nil
 }
@@ -470,7 +465,11 @@ func agentTransport() *http.Transport {
 	return transport
 }
 
-// agentNotReady reports whether resolveAgent refused traffic to an Agent that
+func agentNotReadyError() *apiutil.APIError {
+	return apiutil.NewError(http.StatusConflict, apiutil.AgentNotReadyCode, "Agent is not ready", nil)
+}
+
+// agentNotReady reports whether the gateway refused traffic to an Agent that
 // is not ready. Background work skips such Agents and retries on its own cadence.
 func agentNotReady(err error) bool {
 	apiErr, ok := errors.AsType[*apiutil.APIError](err)

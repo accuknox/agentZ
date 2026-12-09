@@ -8,9 +8,12 @@ import (
 	"strings"
 	"testing"
 
+	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
+	rbacv1 "k8s.io/api/rbac/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -25,6 +28,34 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+const tenantName = "org-test"
+
+var tenantPods = resources.TenantPods{
+	Sinjector:  requirements("5m", "32Mi", "128Mi"),
+	NixJob:     requirements("100m", "256Mi", "2Gi"),
+	Filesystem: requirements("", "16Mi", "64Mi"),
+	Browser:    requirements("", "128Mi", "1Gi"),
+	Init:       requirements("", "8Mi", "48Mi"),
+}
+
+var tiers = resources.Tiers{
+	Free: tierSpec(2, "10m", "256Mi", "1Gi", "agentz-agent-free"),
+}
+
+// podSizingCase sizes an Agent pod from the free tier or a valid override.
+type podSizingCase struct {
+	override corev1.ResourceRequirements
+	browser  bool
+	pod      corev1.ResourceRequirements
+}
+
+// refusedPodCase reconciles a Deployment whose pod create the API server
+// refuses.
+type refusedPodCase struct {
+	deployment string
+	reconcile  func(*Reconciler, *agentzv1alpha1.Agent, agentzv1alpha1.TierSpec) error
+}
+
 func requirements(cpu, request, limit string) corev1.ResourceRequirements {
 	r := corev1.ResourceRequirements{
 		Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(request)},
@@ -34,14 +65,6 @@ func requirements(cpu, request, limit string) corev1.ResourceRequirements {
 		r.Requests[corev1.ResourceCPU] = resource.MustParse(cpu)
 	}
 	return r
-}
-
-var tenantPods = resources.TenantPods{
-	Sinjector:  requirements("5m", "32Mi", "128Mi"),
-	NixJob:     requirements("100m", "256Mi", "2Gi"),
-	Filesystem: requirements("", "16Mi", "64Mi"),
-	Browser:    requirements("", "128Mi", "1Gi"),
-	Init:       requirements("", "8Mi", "48Mi"),
 }
 
 func tierSpec(count int32, cpu, request, limit, priorityClass string) agentzv1alpha1.TierSpec {
@@ -56,195 +79,151 @@ func tierSpec(count int32, cpu, request, limit, priorityClass string) agentzv1al
 	}}
 }
 
-var tiers = resources.Tiers{
-	Free: tierSpec(2, "10m", "256Mi", "1Gi", "agentz-agent-free"),
-}
-
-const tenantName = "org-test"
-
-// podSizingCase sizes an Agent pod from the free tier or an override, and
-// caps the browser's memory limit at browserMax.
-type podSizingCase struct {
-	override   corev1.ResourceRequirements
-	pod        *corev1.ResourceRequirements
-	browserMax string
-}
-
-// refusedPodCase reconciles a Deployment whose pod create the API server
-// refuses.
-type refusedPodCase struct {
-	deployment string
-	reconcile  func(*Reconciler, *agentzv1alpha1.Agent, agentzv1alpha1.TierSpec) error
-}
-
-func newSizingReconciler(t *testing.T, tenant agentzv1alpha1.TenantSpec) (*Reconciler, client.Client) {
-	t.Helper()
-	scheme := runtime.NewScheme()
-	utilruntime.Must(corev1.AddToScheme(scheme))
-	utilruntime.Must(appsv1.AddToScheme(scheme))
-	utilruntime.Must(batchv1.AddToScheme(scheme))
-	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
-	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&agentzv1alpha1.Agent{}).WithObjects(
-		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-			Name: tenantName,
-			Labels: map[string]string{
-				agentzv1alpha1.TenantNameLabel:           tenantName,
-				agentzv1alpha1.TenantOrganizationIDLabel: tenantName,
-			},
-		}},
-		&agentzv1alpha1.Tenant{
-			ObjectMeta: metav1.ObjectMeta{Name: tenantName},
-			Spec:       tenant,
-		},
-	).Build()
-	return &Reconciler{
-		Client: c,
-		Scheme: scheme,
-		Config: RuntimeConfig{
-			AgentDefaultImage: "agent:test",
-			BrowserImage:      "browser:test",
-			ControllerImage:   "controller:test",
-			TenantPods:        tenantPods,
-			Tiers:             tiers,
-		},
-	}, c
-}
-
-func sizingAgent(spec agentzv1alpha1.AgentSpec) *agentzv1alpha1.Agent {
+func testAgent(spec agentzv1alpha1.AgentSpec) *agentzv1alpha1.Agent {
 	return &agentzv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: tenantName, UID: "agent-uid"},
 		Spec:       spec,
 	}
 }
 
-func podResources(cpu, request, limit string) *corev1.ResourceRequirements {
-	return &corev1.ResourceRequirements{
-		Requests: corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse(cpu),
-			corev1.ResourceMemory: resource.MustParse(request),
+// newTestReconciler seeds a Tenant's namespace and objs into a fake cluster.
+func newTestReconciler(t *testing.T, tenant agentzv1alpha1.TenantSpec, objs ...client.Object) *Reconciler {
+	t.Helper()
+	scheme := runtime.NewScheme()
+	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(appsv1.AddToScheme(scheme))
+	utilruntime.Must(batchv1.AddToScheme(scheme))
+	utilruntime.Must(rbacv1.AddToScheme(scheme))
+	utilruntime.Must(coordinationv1.AddToScheme(scheme))
+	utilruntime.Must(ciliumv2.AddToScheme(scheme))
+	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name: tenantName,
+		Labels: map[string]string{
+			agentzv1alpha1.TenantNameLabel:           tenantName,
+			agentzv1alpha1.TenantOrganizationIDLabel: tenantName,
 		},
-		Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse(limit)},
+	}}
+	tenantObj := &agentzv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: tenantName}, Spec: tenant}
+	c := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithStatusSubresource(&agentzv1alpha1.Agent{}).
+		WithIndex(&agentzv1alpha1.WorkflowRun{}, runningRunAgentIndex, runningRunAgent).
+		WithObjects(append(objs, namespace, tenantObj)...).
+		Build()
+	return &Reconciler{
+		Client:    c,
+		APIReader: c,
+		Scheme:    scheme,
+		Config: RuntimeConfig{
+			AgentDefaultImage: "agent:test",
+			BrowserImage:      "browser:test",
+			ControllerImage:   "controller:test",
+			TenantPods:        tenantPods,
+			Tiers:             tiers,
+			SkillStore: skill.Config{
+				Endpoint:        "https://s3.test",
+				Region:          "test",
+				Bucket:          "skills",
+				AccessKeyID:     "id",
+				SecretAccessKey: "secret",
+			},
+		},
 	}
 }
 
-func reconcileAgentPod(t *testing.T, r *Reconciler, c client.Client, agt *agentzv1alpha1.Agent) corev1.PodSpec {
+func freeTier(t *testing.T, r *Reconciler) agentzv1alpha1.TierSpec {
 	t.Helper()
-	tier, err := r.Config.Tiers.ForNamespace(t.Context(), c, agt.Namespace)
+	tier, err := r.Config.Tiers.ForNamespace(t.Context(), r.Client, tenantName)
 	if err != nil {
 		t.Fatal(err)
 	}
-	envCfg := sandboxConfig{Packages: []string{"git"}}
-	if err := r.reconcileDeployment(t.Context(), agt, tier, 1, "hash", envCfg); err != nil {
-		t.Fatal(err)
-	}
-	deployment := &appsv1.Deployment{}
-	if err := c.Get(t.Context(), client.ObjectKeyFromObject(agt), deployment); err != nil {
-		t.Fatal(err)
-	}
-	return deployment.Spec.Template.Spec
+	return tier
 }
 
-func TestAgentPodResourcesFollowTier(t *testing.T) {
+// TestAgentPodsKubernetesAccepts sizes Agent pods from their tier or a valid
+// override and checks them against Kubernetes's pod-level resource rules: the
+// pod's requests cover what its other containers request, and no container's
+// limit exceeds the pod's.
+func TestAgentPodsKubernetesAccepts(t *testing.T) {
 	t.Parallel()
 	cases := map[string]podSizingCase{
-		"tier": {pod: podResources("10m", "256Mi", "1Gi"), browserMax: "1Gi"},
+		"tier": {
+			browser: true,
+			pod:     requirements("10m", "256Mi", "1Gi"),
+		},
 		"override": {
-			override:   *podResources("500m", "800Mi", "800Mi"),
-			pod:        podResources("500m", "800Mi", "800Mi"),
-			browserMax: "800Mi",
+			override: requirements("500m", "800Mi", "800Mi"),
+			browser:  true,
+			pod:      requirements("500m", "800Mi", "800Mi"),
+		},
+		"smallest override": {
+			override: requirements("1m", "16Mi", "16Mi"),
+			pod:      requirements("1m", "16Mi", "16Mi"),
+		},
+		"smallest override with browser": {
+			override: requirements("1m", "144Mi", "144Mi"),
+			browser:  true,
+			pod:      requirements("1m", "144Mi", "144Mi"),
 		},
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r, c := newSizingReconciler(t, agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree})
-			pod := reconcileAgentPod(t, r, c, sizingAgent(agentzv1alpha1.AgentSpec{
+			if len(tc.override.Requests) > 0 {
+				errs := resources.ValidateRequirements(tc.override, nil)
+				errs = append(errs, tenantPods.ValidateAgentPodRequests(tc.override.Requests, tc.browser, nil)...)
+				if len(errs) > 0 {
+					t.Fatal(errs)
+				}
+			}
+			r := newTestReconciler(t, agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree})
+			agt := testAgent(agentzv1alpha1.AgentSpec{
 				Resources: tc.override,
-				Browser:   agentzv1alpha1.BrowserConfig{Enabled: true},
-			}))
-			if !equality.Semantic.DeepEqual(pod.Resources, tc.pod) {
+				Browser:   agentzv1alpha1.BrowserConfig{Enabled: tc.browser},
+			})
+			err := r.reconcileDeployment(t.Context(), agt, freeTier(t, r), 1, "hash", sandboxConfig{Packages: []string{"git"}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			dep := &appsv1.Deployment{}
+			if err := r.Get(t.Context(), client.ObjectKeyFromObject(agt), dep); err != nil {
+				t.Fatal(err)
+			}
+			pod := dep.Spec.Template.Spec
+			if !equality.Semantic.DeepEqual(*pod.Resources, tc.pod) {
 				t.Fatalf("pod resources = %+v, want %+v", pod.Resources, tc.pod)
 			}
-			browser := tenantPods.Browser.DeepCopy()
-			browser.Limits[corev1.ResourceMemory] = resource.MustParse(tc.browserMax)
-			want := map[string]corev1.ResourceRequirements{
-				"agent":                 {},
-				filesystemContainerName: tenantPods.Filesystem,
-				"browser":               *browser,
+
+			for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+				var running, initMax resource.Quantity
+				for _, container := range pod.Containers {
+					running.Add(container.Resources.Requests[name])
+				}
+				for _, container := range pod.InitContainers {
+					if request := container.Resources.Requests[name]; request.Cmp(initMax) > 0 {
+						initMax = request
+					}
+				}
+				request := pod.Resources.Requests[name]
+				if request.Cmp(running) < 0 || request.Cmp(initMax) < 0 {
+					t.Errorf("pod %s request %s, want at least %s and %s", name, request.String(), running.String(), initMax.String())
+				}
 			}
-			for _, container := range pod.Containers {
-				if !equality.Semantic.DeepEqual(container.Resources, want[container.Name]) {
-					t.Errorf("%s resources = %+v, want %+v", container.Name, container.Resources, want[container.Name])
+			podLimit := pod.Resources.Limits[corev1.ResourceMemory]
+			for _, container := range slices.Concat(pod.InitContainers, pod.Containers) {
+				if container.Name == "agent" {
+					if len(container.Resources.Requests)+len(container.Resources.Limits) > 0 {
+						t.Errorf("agent resources = %+v, want them on the pod", container.Resources)
+					}
+					continue
+				}
+				limit, ok := container.Resources.Limits[corev1.ResourceMemory]
+				if !ok || limit.Cmp(podLimit) > 0 {
+					t.Errorf("%s memory limit %s, want one within the pod's %s", container.Name, limit.String(), podLimit.String())
 				}
 			}
 		})
-	}
-}
-
-// TestAgentPodsKubernetesAccepts builds Agent pods whose sizing passes
-// validation and checks them against Kubernetes's pod-level resource rules:
-// the pod's requests cover what its other containers request, and no
-// container's limit exceeds the pod's.
-func TestAgentPodsKubernetesAccepts(t *testing.T) {
-	t.Parallel()
-	smallest := func(browser bool) corev1.ResourceRequirements {
-		requests := corev1.ResourceList{
-			corev1.ResourceCPU:    resource.MustParse("1m"),
-			corev1.ResourceMemory: resource.MustParse("16Mi"),
-		}
-		if browser {
-			requests[corev1.ResourceMemory] = resource.MustParse("144Mi")
-		}
-		limits := corev1.ResourceList{corev1.ResourceMemory: requests[corev1.ResourceMemory]}
-		return corev1.ResourceRequirements{Requests: requests, Limits: limits}
-	}
-	for _, browser := range []bool{false, true} {
-		overrides := map[string]corev1.ResourceRequirements{
-			"tier":              {},
-			"smallest override": smallest(browser),
-		}
-		for name, override := range overrides {
-			t.Run(fmt.Sprintf("%s, browser %t", name, browser), func(t *testing.T) {
-				t.Parallel()
-				errs := resources.ValidateRequirements(override, nil)
-				if len(override.Requests) > 0 && len(errs) > 0 {
-					t.Fatal(errs)
-				}
-				if errs := tenantPods.ValidateAgentPodRequests(override.Requests, browser, nil); len(errs) > 0 {
-					t.Fatal(errs)
-				}
-				r, c := newSizingReconciler(t, agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree})
-				pod := reconcileAgentPod(t, r, c, sizingAgent(agentzv1alpha1.AgentSpec{
-					Resources: override,
-					Browser:   agentzv1alpha1.BrowserConfig{Enabled: browser},
-				}))
-				for _, resourceName := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
-					var running, initMax resource.Quantity
-					for _, container := range pod.Containers {
-						running.Add(container.Resources.Requests[resourceName])
-					}
-					for _, container := range pod.InitContainers {
-						if request := container.Resources.Requests[resourceName]; request.Cmp(initMax) > 0 {
-							initMax = request
-						}
-					}
-					request, ok := pod.Resources.Requests[resourceName]
-					if ok && (request.Cmp(running) < 0 || request.Cmp(initMax) < 0) {
-						t.Errorf("pod %s request %s, want at least %s and %s",
-							resourceName, request.String(), running.String(), initMax.String())
-					}
-					podLimit, ok := pod.Resources.Limits[resourceName]
-					if !ok {
-						continue
-					}
-					for _, container := range slices.Concat(pod.InitContainers, pod.Containers) {
-						if limit, ok := container.Resources.Limits[resourceName]; ok && limit.Cmp(podLimit) > 0 {
-							t.Errorf("%s %s limit %s above the pod's %s", container.Name, resourceName, limit.String(), podLimit.String())
-						}
-					}
-				}
-			})
-		}
 	}
 }
 
@@ -272,8 +251,7 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			t.Parallel()
-			r, c := newSizingReconciler(t, agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree})
-			agt := sizingAgent(agentzv1alpha1.AgentSpec{})
+			agt := testAgent(agentzv1alpha1.AgentSpec{})
 			refused := &appsv1.Deployment{
 				ObjectMeta: metav1.ObjectMeta{Name: tc.deployment, Namespace: agt.Namespace},
 				Status: appsv1.DeploymentStatus{Conditions: []appsv1.DeploymentCondition{{
@@ -283,26 +261,16 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 					Message: refusal,
 				}}},
 			}
-			for _, obj := range []client.Object{agt, refused} {
-				if err := c.Create(t.Context(), obj); err != nil {
-					t.Fatal(err)
-				}
-			}
+			r := newTestReconciler(t, agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}, agt, refused)
 
-			tier, err := r.Config.Tiers.ForNamespace(t.Context(), c, agt.Namespace)
-			if err != nil {
-				t.Fatal(err)
-			}
-			err = tc.reconcile(r, agt, tier)
+			err := tc.reconcile(r, agt, freeTier(t, r))
 			if !errors.Is(err, errPodCreateFailed) {
 				t.Fatalf("reconcile error = %v, want %v", err, errPodCreateFailed)
 			}
-			err = r.setDegradedStatus(t.Context(), client.ObjectKeyFromObject(agt), agt.Generation, err)
-			if err != nil {
+			if err := r.setDegradedStatus(t.Context(), client.ObjectKeyFromObject(agt), agt.Generation, err); err != nil {
 				t.Fatal(err)
 			}
-
-			if err := c.Get(t.Context(), client.ObjectKeyFromObject(agt), agt); err != nil {
+			if err := r.Get(t.Context(), client.ObjectKeyFromObject(agt), agt); err != nil {
 				t.Fatal(err)
 			}
 			degraded := meta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeDegraded.String())

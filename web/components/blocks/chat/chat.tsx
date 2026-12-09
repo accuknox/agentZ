@@ -21,7 +21,6 @@ import {
   AgentStatusGlyph,
   useAgentReadiness,
   useAgentReadinessState,
-  useWakeWhenOpened,
 } from "@/components/agent-readiness"
 import { AgentStatusRow } from "./agent-wake"
 import { Separator } from "@/components/ui/separator"
@@ -700,14 +699,11 @@ export default function Chat({
   const showWork = useContext(ChatActivityContext)
   const followUpBehavior = useContext(ChatFollowUpContext)
   const reducedMotion = useReducedMotion()
-  const { readiness, hasLiveStatus, wake, wakePending } = useAgentReadiness(
-    agentName,
-    workspaceId,
-    agentStatus
-  )
-  // Agent calls wait until it is ready; the gateway still takes queued input.
+  const { readiness, wake, wakePending } = useAgentReadiness(agentName, workspaceId, {
+    initial: agentStatus,
+    wakeOnOpen: Boolean(sessionId),
+  })
   const live = readiness.kind === "idle"
-  useWakeWhenOpened(readiness, wake, Boolean(sessionId) && hasLiveStatus)
   const composerRef = useRef<PromptInputController | null>(null)
 
   const { browserContext, clearBrowserContext } = useFileWorkspace()
@@ -867,7 +863,6 @@ export default function Chat({
     messages,
     partsByMessage,
     permissionRequest,
-    previewing,
     previewPending,
     questionRequest,
     reconnectStream,
@@ -878,29 +873,29 @@ export default function Chat({
     streamError,
     textByPart,
     todos,
+    transcriptShown,
   } = useOpencodeChat(agentName, workspaceId, resolvedSessionID, authSession?.user.id, {
     live,
-    // The gateway confirms access, so a local preview can show while the Agent wakes.
-    previewAllowed: accessConfirmed,
+    accessConfirmed,
   })
-  // While the Agent can't confirm access itself, the gateway's fresh check gates any transcript.
-  const transcriptShown = (live || accessConfirmed) && (loaded || previewing)
-  // Hold the pane for the brief gateway and local reads that decide between
-  // a preview and the wake view, so neither flashes.
-  const deciding =
-    Boolean(sessionId) &&
-    !live &&
-    (readiness.kind === "unknown" ||
-      (!thread.isFetchedAfterMount && !thread.isError) ||
-      previewPending)
-  const waitingForAgent = Boolean(sessionId) && !live && !transcriptShown && !deciding
+  // The pane holds while the reads that choose between transcript and wake
+  // view settle, so neither flashes. Once woken here, the wake view stays
+  // until the conversation opens.
   const [wokeHere, setWokeHere] = useState(false)
-  if (waitingForAgent && !wokeHere) setWokeHere(true)
-  const opening = wokeHere && live && !transcriptShown && !sessionUnavailable && !loadError
-  const showWake = waitingForAgent || opening
-  const statusShown = sessionId
-    ? showWake || (transcriptShown && !live)
-    : !live && readiness.kind !== "unknown"
+  let pane: "transcript" | "hold" | "wake" = "transcript"
+  if (sessionId && !live) {
+    const settling =
+      readiness.kind === "unknown" ||
+      (!thread.isFetchedAfterMount && !thread.isError) ||
+      previewPending
+    if (settling) pane = "hold"
+    else if (!transcriptShown) pane = "wake"
+  } else if (live && wokeHere && !transcriptShown && !sessionUnavailable && !loadError) {
+    pane = "wake"
+  }
+  if (pane === "wake" && !wokeHere) setWokeHere(true)
+  const statusShown =
+    pane === "wake" || (!live && (sessionId ? transcriptShown : readiness.kind !== "unknown"))
 
   const questionTool = questionRequest?.tool
   const planApproval =
@@ -1120,17 +1115,11 @@ export default function Chat({
     return models[0]
   })()
   // A conversation loaded before its Agent slept can queue; anything else waits.
-  const sendWaiting =
-    !live && (readiness.kind === "failed" || !loaded || !session || !selectedModel)
+  const sendWaiting = !live && (readiness.kind === "failed" || !loaded || !selectedModel)
   const [nudge, setNudge] = useState(0)
   const wakePicked = useMutation({ ...wakeAgentMutation(), retry: 3 })
-  const lastIntentWake = useRef(0)
   const wakeOnIntent = () => {
-    // Typing wakes an asleep Agent; keystrokes before its status updates don't repeat it.
-    const now = Date.now()
-    if (readiness.kind !== "asleep" || now - lastIntentWake.current < 5_000) return
-    lastIntentWake.current = now
-    wake()
+    if (readiness.kind === "asleep") wake()
   }
   const selectedModelID = selectedModel?.id ?? ""
   const reasoningVariants = selectedModel?.variants ?? []
@@ -1332,13 +1321,14 @@ export default function Chat({
       toast.error("Send or clear your current draft before restoring this message")
       return
     }
-    const sent = item.content.model
-    const model =
-      sent &&
-      models.find((entry) => entry.modelID === sent.modelID && entry.providerID === sent.providerID)
+    const model = models.find(
+      (entry) =>
+        entry.modelID === item.content.model.modelID &&
+        entry.providerID === item.content.model.providerID
+    )
     if (model) {
       setModel(model.id)
-      setVariant(model, item.content.variant)
+      setVariant(item.content.model, item.content.variant)
       setReasoningLevel(item.content.variant ?? DEFAULT_REASONING_LEVEL)
     }
     if (coding && item.content.agent)
@@ -1473,8 +1463,8 @@ export default function Chat({
       setEditSaving(false)
     }
   }
-  const loadingSession = (live || coding) && isPending
-  const missingMode = coding && !modeAvailable
+  const loading = ((live || coding) && isPending) || modeHistoryPending
+  const modeMissing = coding && !modeAvailable
   const handleSubmit = async (
     message: PromptInputMessage,
     delivery: ChatInput["delivery"] = "steer"
@@ -1488,11 +1478,9 @@ export default function Chat({
       (blocked && delivery === "steer")
     )
       throw new Error("Chat is not ready to send")
-    if (loadingSession || modeHistoryPending || missingMode) {
+    if (loading || modeMissing) {
       const error = new Error(
-        isPending || modeHistoryPending
-          ? "Chat is still loading"
-          : "The selected chat mode is unavailable"
+        loading ? "Chat is still loading" : "The selected chat mode is unavailable"
       )
       toast.error(error.message)
       throw error
@@ -1539,7 +1527,6 @@ export default function Chat({
         toast.error("Message sent. The recovered copy could not be removed.")
       }
     }
-    if (!selectedModel) return
     pushRecent({
       modelID: selectedModel.modelID,
       providerID: selectedModel.providerID,
@@ -1775,8 +1762,7 @@ export default function Chat({
   const inputDisabled =
     lockedOut ||
     sessionUnavailable ||
-    showWake ||
-    deciding ||
+    pane !== "transcript" ||
     navigationPending ||
     (!sessionId && sendState === "submitted")
   const running =
@@ -1798,9 +1784,8 @@ export default function Chat({
   const submitDisabled =
     inputDisabled ||
     sendWaiting ||
-    loadingSession ||
-    modeHistoryPending ||
-    missingMode ||
+    loading ||
+    modeMissing ||
     isStopping ||
     revertPending ||
     !selectedModel ||
@@ -1831,7 +1816,7 @@ export default function Chat({
       nudge={nudge}
       retrying={wakePending}
       wake={wake}
-      showWakeButton={showWake}
+      showWakeButton={pane === "wake"}
     />
   ) : null
   const showHistorySkeleton =
@@ -1926,7 +1911,7 @@ export default function Chat({
       <div
         className={cn("relative min-h-0 flex-1", showStarter && "pointer-events-none opacity-0")}
       >
-        {!showWake && !deciding && !showStarter ? (
+        {pane === "transcript" && !showStarter ? (
           <div className="relative h-full" aria-busy={showHistorySkeleton}>
             {showHistorySkeleton ? (
               <div
@@ -2396,7 +2381,7 @@ export default function Chat({
                   className="col-span-full col-start-1 row-start-1 self-stretch px-0 py-0 text-[15px] leading-6 placeholder:text-muted-foreground/80"
                   disabled={inputDisabled}
                   placeholder={
-                    showWake ? `You can message ${agentName} once it's awake` : undefined
+                    pane === "wake" ? `You can message ${agentName} once it's awake` : undefined
                   }
                   // Autosize replays input after programmatic edits; only typing wakes.
                   onInput={(event) => {
@@ -2669,7 +2654,7 @@ export default function Chat({
 }
 
 function AgentNameStatus({ name, workspaceId }: { name: string; workspaceId: string }) {
-  const readiness = useAgentReadinessState(name, workspaceId, { observe: true })
+  const readiness = useAgentReadinessState(name, workspaceId)
   return <AgentStatusGlyph readiness={readiness} className="ml-auto" />
 }
 

@@ -4,8 +4,13 @@ import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 
 import { LoadingButton } from "@/components/interior/loading-button"
 import { useId, useLayoutEffect, useRef, useState } from "react"
-import { queryOptions, useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
-import { AgentStatusGlyph, WakeButton, useAgentReadinessState } from "@/components/agent-readiness"
+import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query"
+import {
+  AgentStatusGlyph,
+  WakeButton,
+  useAgentReadinessState,
+  useWakeAgent,
+} from "@/components/agent-readiness"
 import {
   Scale,
   CalendarClock,
@@ -33,7 +38,6 @@ import {
   listWorkflowEvaluationsOptions,
   getWorkflowEvaluationOptions,
   getWorkflowEvaluationQueryKey,
-  wakeAgentMutation,
 } from "@/lib/gateway/client/@tanstack/react-query.gen"
 import { zWorkflowEvaluationRequest } from "@/lib/gateway/client/zod.gen"
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
@@ -119,12 +123,8 @@ export function Evaluations({
   const sheetOpen = sheet !== undefined
   const retrying = sheet === "judge"
   // Its models come from the Agent, so opening the sheet wakes it.
-  const readiness = useAgentReadinessState(agentName, workspaceId, { observe: !sheetOpen })
-  const { mutate: wakeAgent, isPending: wakePending } = useMutation({
-    ...wakeAgentMutation(),
-    retry: 3,
-  })
-  const wake = () => wakeAgent({ headers, path: { agentName } })
+  const readiness = useAgentReadinessState(agentName, workspaceId, { watch: sheetOpen })
+  const { wake, pending: wakePending } = useWakeAgent(workspaceId, agentName)
   const openSheet = (mode: NonNullable<typeof sheet>) => {
     wake()
     setSheet(mode)

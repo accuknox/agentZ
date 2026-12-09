@@ -9,10 +9,6 @@ import { cn } from "@/lib/utils"
 const enter = [0.16, 1, 0.3, 1] as const
 const exit = [0.3, 0, 1, 1] as const
 
-/**
- * useElapsed counts seconds since a wake began. It ticks only while the page
- * is visible, every second at first and every five seconds after 90.
- */
 function useElapsed(since: number | undefined, active: boolean) {
   const [now, setNow] = useState(Date.now)
   const [start] = useState(Date.now)
@@ -38,20 +34,16 @@ function useElapsed(since: number | undefined, active: boolean) {
   return active ? seconds : 0
 }
 
-function formatElapsed(seconds: number) {
-  return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`
-}
-
 function presenceOf(readiness: AgentReadiness) {
   switch (readiness.kind) {
     case "starting":
     case "asleep":
-    case "idle":
       return readiness.kind
     case "waking":
       return readiness.stage === "STARTING" ? "starting" : "waking"
     case "failed":
       return "unwell"
+    case "idle":
     case "unknown":
       return "idle"
   }
@@ -142,7 +134,7 @@ export function AgentStatusRow({
       </span>
       {seconds >= 8 ? (
         <span className="shrink-0 text-xs text-muted-foreground/70 tabular-nums" aria-hidden="true">
-          {formatElapsed(seconds)}
+          {Math.floor(seconds / 60)}:{String(seconds % 60).padStart(2, "0")}
         </span>
       ) : null}
       {readiness.kind === "failed" || (readiness.kind === "asleep" && showWakeButton) ? (

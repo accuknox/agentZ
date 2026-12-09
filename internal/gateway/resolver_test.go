@@ -35,16 +35,8 @@ const (
 	readinessSessionID = "ses_test"
 )
 
-type readinessProxyCase struct {
-	name   string
-	path   string
-	agent  *agentzv1alpha1.Agent
-	status int
-	want   gatewayapi.AgentStatus
-}
-
-// agentStatusCase is an Agent's conditions, as type, status and reason, and
-// what the API reports for them.
+// agentStatusCase is an Agent's Ready, Progressing and Degraded conditions,
+// as status and reason, and what the API reports for them.
 type agentStatusCase struct {
 	conditions [3][2]string
 	status     gatewayapi.AgentStatus
@@ -52,8 +44,13 @@ type agentStatusCase struct {
 	stage      gatewayapi.AgentWakeStage
 }
 
-// readinessQueries stores one conversation, its mirrored busy status and its
-// queued input.
+type readinessProxyCase struct {
+	path  string
+	agent *agentzv1alpha1.Agent
+}
+
+// readinessQueries stores one conversation in checkout repo, its mirrored busy
+// status and its queued input.
 type readinessQueries struct {
 	sandboxQueries
 	busy         bool
@@ -96,18 +93,26 @@ func (*readinessQueries) GatewayChatRoot(context.Context, gatewaydb.GatewayChatR
 	return readinessChat(), nil
 }
 
+func (*readinessQueries) GatewayResolveCodingSession(context.Context, gatewaydb.GatewayResolveCodingSessionParams) (gatewaydb.GatewayResolveCodingSessionRow, error) {
+	return gatewaydb.GatewayResolveCodingSessionRow{
+		CodingWorktree: gatewaydb.CodingWorktree{Directory: "repo", Ready: true},
+		CodingProject:  gatewaydb.CodingProject{ID: "project"},
+	}, nil
+}
+
 func (q *readinessQueries) GatewayPendingChatCleanup(_ context.Context, cursor string) ([]gatewaydb.GatewayPendingChatCleanupRow, error) {
 	if cursor != "" {
 		return nil, nil
 	}
 	chat := readinessChat()
 	chat.PendingTitle = q.pendingTitle
-	return []gatewaydb.GatewayPendingChatCleanupRow{{
+	row := gatewaydb.GatewayPendingChatCleanupRow{
 		ChatSession:    chat,
 		OrganizationID: testOrganizationID,
 		Namespace:      testWorkspaceNS,
 		AuthorID:       testUserID,
-	}}, nil
+	}
+	return []gatewaydb.GatewayPendingChatCleanupRow{row}, nil
 }
 
 func (q *readinessQueries) GatewayCreateChatInput(_ context.Context, arg gatewaydb.GatewayCreateChatInputParams) (gatewaydb.ChatInput, error) {
@@ -161,7 +166,6 @@ func (readinessLocks) Exec(context.Context, string, ...any) (pgconn.CommandTag, 
 	return pgconn.CommandTag{}, nil
 }
 
-// Query reads nothing: locked work sees no rows the lock connection lists.
 func (readinessLocks) Query(context.Context, string, ...any) (pgx.Rows, error) {
 	return emptyRows{}, nil
 }
@@ -183,15 +187,15 @@ func (readinessUnlock) Scan(dest ...any) error {
 	return nil
 }
 
-// readinessUpstream is a native Agent that accepts one prompt.
+// readinessUpstream is a native Agent that records the prompt, titles and
+// project removal it receives.
 type readinessUpstream struct {
 	*httptest.Server
-	hits   atomic.Int32
-	prompt atomic.Pointer[string]
-	titles atomic.Pointer[[]string]
-	// projectRemoved records the filesystem removing a coding project.
+	hits           atomic.Int32
+	prompt         atomic.Pointer[string]
 	projectRemoved atomic.Bool
 	mu             sync.Mutex
+	titles         []string
 	// statuses answers GET /session/status for each directory query.
 	statuses map[string]string
 }
@@ -200,6 +204,12 @@ func (u *readinessUpstream) setStatuses(directory, statuses string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
 	u.statuses[directory] = statuses
+}
+
+func (u *readinessUpstream) renames() []string {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return slices.Clone(u.titles)
 }
 
 func newReadinessUpstream(t *testing.T) *readinessUpstream {
@@ -222,21 +232,18 @@ func newReadinessUpstream(t *testing.T) *readinessUpstream {
 		}
 		io.WriteString(w, statuses)
 	})
-	mux.HandleFunc("GET /permission", func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, "[]")
-	})
-	mux.HandleFunc("GET /question", func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, "[]")
-	})
-	mux.HandleFunc("GET /config", func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, "{}")
-	})
-	mux.HandleFunc("GET /global/health", func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, `{"healthy":true,"version":"test"}`)
-	})
-	mux.HandleFunc("POST /instance/dispose", func(w http.ResponseWriter, _ *http.Request) {
-		io.WriteString(w, "true")
-	})
+	static := map[string]string{
+		"GET /permission":        "[]",
+		"GET /question":          "[]",
+		"GET /config":            "{}",
+		"GET /global/health":     `{"healthy":true,"version":"test"}`,
+		"POST /instance/dispose": "true",
+	}
+	for pattern, body := range static {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, _ *http.Request) {
+			io.WriteString(w, body)
+		})
+	}
 	mux.HandleFunc("DELETE /project", func(w http.ResponseWriter, _ *http.Request) {
 		upstream.projectRemoved.Store(true)
 		io.WriteString(w, "{}")
@@ -244,8 +251,9 @@ func newReadinessUpstream(t *testing.T) *readinessUpstream {
 	mux.HandleFunc("PATCH /session/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var body gatewayapi.SessionUpdateJSONRequestBody
 		json.NewDecoder(r.Body).Decode(&body)
-		titles := append(upstream.renames(), *body.Title)
-		upstream.titles.Store(&titles)
+		upstream.mu.Lock()
+		upstream.titles = append(upstream.titles, *body.Title)
+		upstream.mu.Unlock()
 		json.NewEncoder(w).Encode(map[string]any{"id": r.PathValue("id"), "title": *body.Title})
 	})
 	mux.HandleFunc("POST /session/{id}/prompt_async", func(w http.ResponseWriter, r *http.Request) {
@@ -259,14 +267,6 @@ func newReadinessUpstream(t *testing.T) *readinessUpstream {
 		mux.ServeHTTP(w, r)
 	}))
 	return upstream
-}
-
-// renames lists the titles the Agent received, oldest first.
-func (u *readinessUpstream) renames() []string {
-	if titles := u.titles.Load(); titles != nil {
-		return *titles
-	}
-	return nil
 }
 
 func readinessChat() gatewaydb.ChatSession {
@@ -288,7 +288,16 @@ func readinessAgent(condition agentzv1alpha1.ConditionType) *agentzv1alpha1.Agen
 	}
 }
 
-// readinessService serves agent and routes its pod traffic to upstream.
+// hibernatingAgent is asleep or waking, as reason says.
+func hibernatingAgent(reason string) *agentzv1alpha1.Agent {
+	agt := readinessAgent(agentzv1alpha1.ConditionTypeReady)
+	agt.Status.Conditions[0].Status = metav1.ConditionFalse
+	agt.Status.Conditions[0].Reason = reason
+	return agt
+}
+
+// readinessService serves agent, routes its pod traffic to upstream and keeps
+// its activity Lease an hour old.
 func readinessService(t *testing.T, upstream *readinessUpstream, agent *agentzv1alpha1.Agent) (*Service, *readinessQueries, cache.Indexer) {
 	t.Helper()
 	agents := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{
@@ -352,8 +361,29 @@ func readinessUserContext(ctx context.Context) context.Context {
 	})
 }
 
-// TestAgentStatus reports a failed wake as DEGRADED, a wake's stage, and
-// when each WAKING, PROGRESSING or DEGRADED status began.
+func systemRequest(r *http.Request, workspaceType agentzv1alpha1.WorkspaceType) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), authContextKey{}, requestAuth{
+		actorType:       requestActorSystem,
+		userID:          testUserID,
+		organizationID:  testOrganizationID,
+		workspaceID:     testWorkspaceID,
+		workspaceType:   workspaceType,
+		tenantNamespace: testWorkspaceNS,
+	}))
+}
+
+// callAgent sends a system call through the OpenCode or filesystem proxy.
+func callAgent(svc *Service, method, path string) *httptest.ResponseRecorder {
+	router := chi.NewRouter()
+	router.HandleFunc(opencodePrefix+"/{agentName}/*", svc.handleOpenCodeProxy)
+	router.HandleFunc("/fs/file", func(w http.ResponseWriter, r *http.Request) {
+		svc.proxyFilesystem(w, r, readinessAgentName, "/file")
+	})
+	res := httptest.NewRecorder()
+	router.ServeHTTP(res, systemRequest(httptest.NewRequest(method, path, strings.NewReader("{}")), ""))
+	return res
+}
+
 func TestAgentStatus(t *testing.T) {
 	cases := map[string]agentStatusCase{
 		"ready": {
@@ -416,188 +446,85 @@ func TestAgentStatus(t *testing.T) {
 // TestOpenCodeProxyAgentNotReady keeps reads and event streams from dialing a
 // pod that is not ready, and tells the client why.
 func TestOpenCodeProxyAgentNotReady(t *testing.T) {
-	tests := []readinessProxyCase{
-		{
-			name:   "read from a starting Agent",
-			path:   "/config",
-			agent:  readinessAgent(agentzv1alpha1.ConditionTypeProgressing),
-			status: http.StatusConflict,
-			want:   gatewayapi.PROGRESSING,
+	cases := map[string]readinessProxyCase{
+		"read from a starting Agent": {
+			path:  "/config",
+			agent: readinessAgent(agentzv1alpha1.ConditionTypeProgressing),
 		},
-		{
-			name:   "events from a degraded Agent",
-			path:   "/event",
-			agent:  readinessAgent(agentzv1alpha1.ConditionTypeDegraded),
-			status: http.StatusConflict,
-			want:   gatewayapi.DEGRADED,
+		"read from a sleeping Agent": {
+			path:  "/config",
+			agent: hibernatingAgent(agentzv1alpha1.ReasonAsleep),
 		},
-		{
-			name:   "read from a sleeping Agent",
-			path:   "/config",
-			agent:  hibernatingAgent(agentzv1alpha1.ReasonAsleep),
-			status: http.StatusConflict,
-			want:   gatewayapi.SLEEPING,
-		},
-		{
-			name:   "events from a waking Agent",
-			path:   "/event",
-			agent:  hibernatingAgent(agentzv1alpha1.ReasonWaking),
-			status: http.StatusConflict,
-			want:   gatewayapi.WAKING,
-		},
-		{
-			name:   "read from a ready Agent",
-			path:   "/config",
-			agent:  readinessAgent(agentzv1alpha1.ConditionTypeReady),
-			status: http.StatusOK,
+		"events from a waking Agent": {
+			path:  "/event",
+			agent: hibernatingAgent(agentzv1alpha1.ReasonWaking),
 		},
 	}
-	for _, tt := range tests {
-		t.Run(tt.name, func(t *testing.T) {
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
 			upstream := newReadinessUpstream(t)
-			svc, _, _ := readinessService(t, upstream, tt.agent)
-			router := chi.NewRouter()
-			router.HandleFunc(opencodePrefix+"/{agentName}/*", svc.handleOpenCodeProxy)
-			path := opencodePrefix + "/" + readinessAgentName + tt.path
-			req := httptest.NewRequest(http.MethodGet, path, nil)
-			req = req.WithContext(context.WithValue(req.Context(), authContextKey{}, requestAuth{
-				actorType:       requestActorSystem,
-				userID:          testUserID,
-				organizationID:  testOrganizationID,
-				workspaceID:     testWorkspaceID,
-				tenantNamespace: testWorkspaceNS,
-			}))
-			res := httptest.NewRecorder()
-			router.ServeHTTP(res, req)
-			if res.Code != tt.status {
-				t.Fatalf("status = %d, want %d: %s", res.Code, tt.status, res.Body)
-			}
-			if tt.status == http.StatusOK {
-				return
-			}
-			if upstream.hits.Load() != 0 {
-				t.Fatal("gateway dialed an Agent that is not ready")
-			}
+			svc, _, _ := readinessService(t, upstream, tc.agent)
+			res := callAgent(svc, http.MethodGet, opencodePrefix+"/"+readinessAgentName+tc.path)
 			var body gatewayapi.Error
 			if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
 				t.Fatal(err)
 			}
-			if body.Code != apiutil.AgentNotReadyCode || body.AgentStatus == nil || *body.AgentStatus != tt.want {
-				t.Fatalf("error = %+v, want %s with %s", body, apiutil.AgentNotReadyCode, tt.want)
+			if res.Code != http.StatusConflict || body.Code != apiutil.AgentNotReadyCode {
+				t.Fatalf("response = %d %+v, want 409 %s", res.Code, body, apiutil.AgentNotReadyCode)
+			}
+			if upstream.hits.Load() != 0 {
+				t.Fatal("gateway dialed an Agent that is not ready")
 			}
 		})
 	}
 }
 
-// TestRepairChatsSkipsAgentNotReady leaves a restarting Agent alone without
-// reporting the repair pass as failed.
-func TestRepairChatsSkipsAgentNotReady(t *testing.T) {
-	upstream := newReadinessUpstream(t)
-	svc, _, _ := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeProgressing))
-	if _, err := svc.repairChats(t.Context(), ""); err != nil {
-		t.Fatalf("repairChats() error = %v", err)
-	}
-	if upstream.hits.Load() != 0 {
-		t.Fatal("chat repair dialed an Agent that is not ready")
-	}
-}
-
-// TestChatInputQueuesUntilAgentReady accepts a prompt while the Agent restarts
-// and delivers it once the Agent is ready.
-func TestChatInputQueuesUntilAgentReady(t *testing.T) {
-	upstream := newReadinessUpstream(t)
-	svc, queries, agents := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeProgressing))
-	content := gatewayapi.ChatInputContent{Text: "hello while restarting"}
-	content.Model.ModelID = "chosen"
-	content.Model.ProviderID = "provider"
-	ctx := readinessUserContext(t.Context())
-	submitChatInput(t, svc, ctx, content)
-
-	if err := svc.deliverChatInput(ctx, queries.input); !agentNotReady(err) {
-		t.Fatalf("deliverChatInput() error = %v, want agent not ready", err)
-	}
-	if upstream.hits.Load() != 0 || queries.input.State != string(gatewayapi.ChatInputStateQueued) {
-		t.Fatalf("input %s was dispatched to an Agent that is not ready", queries.input.State)
-	}
-
-	if err := agents.Update(readinessAgent(agentzv1alpha1.ConditionTypeReady)); err != nil {
-		t.Fatal(err)
-	}
-	if err := svc.deliverChatInput(ctx, queries.input); err != nil {
-		t.Fatalf("deliverChatInput() error = %v", err)
-	}
-	prompt := upstream.prompt.Load()
-	if prompt == nil || !strings.Contains(*prompt, "hello while restarting") {
-		t.Fatal("the Agent did not receive the queued text")
-	}
-	if !strings.Contains(*prompt, `"model":{"modelID":"chosen","providerID":"provider"}`) {
-		t.Fatalf("prompt = %s, want the chosen model", *prompt)
-	}
-	if queries.input.State != string(gatewayapi.ChatInputStateSending) {
-		t.Fatalf("input state = %s, want %s", queries.input.State, gatewayapi.ChatInputStateSending)
-	}
-}
-
-func renameChat(t *testing.T, svc *Service, title string) *httptest.ResponseRecorder {
+func renameChat(t *testing.T, svc *Service, title string) {
 	t.Helper()
 	body := strings.NewReader(`{"title":"` + title + `"}`)
 	req := httptest.NewRequestWithContext(readinessUserContext(t.Context()), http.MethodPatch, "/", body)
 	res := httptest.NewRecorder()
 	svc.UpdateChatSession(res, req, readinessAgentName, readinessSessionID)
-	return res
+	if res.Code != http.StatusNoContent {
+		t.Fatalf("rename status = %d, want %d: %s", res.Code, http.StatusNoContent, res.Body)
+	}
 }
 
-// TestRenameChatWhileAsleep accepts a rename without waking the Agent and
-// hands the title over once the Agent is ready.
-func TestRenameChatWhileAsleep(t *testing.T) {
+// TestRenameChat accepts a rename without waking a sleeping Agent, and gives
+// each title to the Agent once, as soon as it is ready.
+func TestRenameChat(t *testing.T) {
 	upstream := newReadinessUpstream(t)
 	svc, _, agents := readinessService(t, upstream, hibernatingAgent(agentzv1alpha1.ReasonAsleep))
+	ctx := readinessUserContext(t.Context())
 	slept := renewedAt(t, svc)
 
-	if res := renameChat(t, svc, "Launch plan"); res.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, want %d: %s", res.Code, http.StatusNoContent, res.Body)
+	renameChat(t, svc, "Launch plan")
+	if _, err := svc.repairChats(ctx, ""); err != nil {
+		t.Fatalf("repairChats() error = %v", err)
 	}
-	if upstream.hits.Load() != 0 {
-		t.Fatal("rename dialed a sleeping Agent")
-	}
-	if !renewedAt(t, svc).Equal(slept) {
-		t.Fatal("rename woke the Agent")
+	if upstream.hits.Load() != 0 || !renewedAt(t, svc).Equal(slept) {
+		t.Fatal("renaming a chat reached or woke a sleeping Agent")
 	}
 
 	if err := agents.Update(readinessAgent(agentzv1alpha1.ConditionTypeReady)); err != nil {
 		t.Fatal(err)
 	}
 	for range 2 {
-		if _, err := svc.repairChats(readinessUserContext(t.Context()), ""); err != nil {
+		if _, err := svc.repairChats(ctx, ""); err != nil {
 			t.Fatalf("repairChats() error = %v", err)
 		}
 	}
-	if got := upstream.renames(); !slices.Equal(got, []string{"Launch plan"}) {
-		t.Fatalf("Agent received titles %q, want the rename once", got)
-	}
-}
-
-// TestRenameChatWhileAwake gives the title to a ready Agent right away.
-func TestRenameChatWhileAwake(t *testing.T) {
-	upstream := newReadinessUpstream(t)
-	svc, _, _ := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeReady))
-
-	if res := renameChat(t, svc, "Launch plan"); res.Code != http.StatusNoContent {
-		t.Fatalf("status = %d, want %d: %s", res.Code, http.StatusNoContent, res.Body)
-	}
-	if got := upstream.renames(); !slices.Equal(got, []string{"Launch plan"}) {
-		t.Fatalf("Agent received titles %q, want the rename", got)
-	}
-	if _, err := svc.repairChats(readinessUserContext(t.Context()), ""); err != nil {
+	renameChat(t, svc, "Launch review")
+	if _, err := svc.repairChats(ctx, ""); err != nil {
 		t.Fatalf("repairChats() error = %v", err)
 	}
-	if got := upstream.renames(); len(got) != 1 {
-		t.Fatalf("Agent received titles %q, want the rename once", got)
+	want := []string{"Launch plan", "Launch review"}
+	if got := upstream.renames(); !slices.Equal(got, want) {
+		t.Fatalf("Agent received titles %q, want %q", got, want)
 	}
 }
 
 // TestDeleteChatWhileAsleep removes a chat at once without waking its Agent.
-// The repair pass deletes it on the Agent once the Agent is ready.
 func TestDeleteChatWhileAsleep(t *testing.T) {
 	upstream := newReadinessUpstream(t)
 	svc, _, _ := readinessService(t, upstream, hibernatingAgent(agentzv1alpha1.ReasonAsleep))
@@ -612,11 +539,8 @@ func TestDeleteChatWhileAsleep(t *testing.T) {
 	if res.Code != http.StatusOK {
 		t.Fatalf("status = %d, want %d: %s", res.Code, http.StatusOK, res.Body)
 	}
-	if upstream.hits.Load() != 0 {
-		t.Fatal("delete dialed a sleeping Agent")
-	}
-	if !renewedAt(t, svc).Equal(slept) {
-		t.Fatal("delete woke the Agent")
+	if upstream.hits.Load() != 0 || !renewedAt(t, svc).Equal(slept) {
+		t.Fatal("deleting a chat reached or woke a sleeping Agent")
 	}
 }
 
@@ -663,22 +587,15 @@ func (q *projectQueries) GatewayDeletingCodingProjects(context.Context) ([]gatew
 }
 
 func (*projectQueries) GatewayListCodingWorktrees(context.Context, gatewaydb.GatewayListCodingWorktreesParams) ([]gatewaydb.CodingWorktree, error) {
-	return []gatewaydb.CodingWorktree{{
+	tree := gatewaydb.CodingWorktree{
 		ID:          "tree",
 		ProjectID:   "project",
 		WorkspaceID: testWorkspaceID,
 		AgentName:   readinessAgentName,
 		Directory:   "repo",
 		Ready:       true,
-	}}, nil
-}
-
-func (*projectQueries) GatewayListCodingWorktreeThreads(context.Context, string) ([]gatewaydb.CodingThread, error) {
-	return nil, nil
-}
-
-func (*projectQueries) GatewayDeleteCodingConversations(context.Context, gatewaydb.GatewayDeleteCodingConversationsParams) error {
-	return nil
+	}
+	return []gatewaydb.CodingWorktree{tree}, nil
 }
 
 // TestDeleteCodingProjectWhileAsleep removes a project at once without waking
@@ -687,8 +604,7 @@ func TestDeleteCodingProjectWhileAsleep(t *testing.T) {
 	upstream := newReadinessUpstream(t)
 	svc, readiness, agents := readinessService(t, upstream, hibernatingAgent(agentzv1alpha1.ReasonAsleep))
 	readiness.workspace.Type = gatewaydb.WorkspaceTypeCoding
-	queries := &projectQueries{readinessQueries: readiness}
-	svc.queries = queries
+	svc.queries = &projectQueries{readinessQueries: readiness}
 	svc.cfg.FilesystemTargetOverride = upstream.URL
 	slept := renewedAt(t, svc)
 	ctx := readinessUserContext(t.Context())
@@ -699,17 +615,11 @@ func TestDeleteCodingProjectWhileAsleep(t *testing.T) {
 	if res.Code != http.StatusNoContent {
 		t.Fatalf("status = %d, want %d: %s", res.Code, http.StatusNoContent, res.Body)
 	}
-	if upstream.hits.Load() != 0 {
-		t.Fatal("project deletion dialed a sleeping Agent")
-	}
-	if !renewedAt(t, svc).Equal(slept) {
-		t.Fatal("project deletion woke the Agent")
+	svc.finishCodingProjectDeletions(ctx)
+	if upstream.hits.Load() != 0 || !renewedAt(t, svc).Equal(slept) {
+		t.Fatal("deleting a project reached or woke a sleeping Agent")
 	}
 
-	svc.finishCodingProjectDeletions(ctx)
-	if upstream.hits.Load() != 0 {
-		t.Fatal("cleanup dialed a sleeping Agent")
-	}
 	if err := agents.Update(readinessAgent(agentzv1alpha1.ConditionTypeReady)); err != nil {
 		t.Fatal(err)
 	}

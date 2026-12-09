@@ -373,9 +373,7 @@ func (s *Service) DeleteCodingProject(w http.ResponseWriter, r *http.Request, pr
 	}
 	for _, agent := range agents {
 		if agent.DeleteDisabledReason != nil {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict, "cleanup_failed", *agent.DeleteDisabledReason, nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "cleanup_failed", *agent.DeleteDisabledReason, nil))
 			return
 		}
 	}
@@ -391,7 +389,6 @@ func (s *Service) DeleteCodingProject(w http.ResponseWriter, r *http.Request, pr
 }
 
 // finishCodingProjectDeletions removes deleted projects from their Agents.
-// A sleeping Agent keeps the files until it wakes for something else.
 func (s *Service) finishCodingProjectDeletions(ctx context.Context) {
 	rows, err := s.queries.GatewayDeletingCodingProjects(ctx)
 	if err != nil {

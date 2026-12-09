@@ -50,25 +50,21 @@ const (
 	// AgentActivityLeaseLabel selects Agent activity Leases.
 	AgentActivityLeaseLabel = "agentz.accuknox.com/agent-activity"
 	// AgentActivityLeaseSuffix names the Agent-owned Lease whose renewTime
-	// records the Agent's last activity. Hibernation sleeps the Agent once
-	// renewTime is older than its tier's idle timeout.
+	// records the Agent's last activity. The Agent sleeps once renewTime is
+	// older than its tier's idle timeout.
 	AgentActivityLeaseSuffix = "-activity"
-	// AgentWakeRetryAnnotation on an Agent's activity Lease asks to retry the
-	// failed wake that AgentStatus.FailedWake identifies. Activity alone never
-	// retries a failed wake.
+	// AgentWakeRetryAnnotation on an activity Lease asks to retry the failed
+	// wake that AgentStatus.FailedWake identifies. Activity alone never does.
 	AgentWakeRetryAnnotation = "agentz.accuknox.com/wake-retry"
-	// AgentAsleepAnnotation on an Agent's activity Lease records that the
-	// Agent controller decided to stop the Agent. The gateway renews the Lease
-	// before it sends the Agent work, so a renewal that finds it sends none,
-	// though the gateway may still see the Agent ready. The controller removes
-	// it once the stopped pods are gone and the Agent starts again.
+	// AgentAsleepAnnotation on an activity Lease records that the controller
+	// is stopping the Agent. The gateway renews the Lease before sending work
+	// and sends none when it finds this, even if the Agent still looks ready.
 	AgentAsleepAnnotation = "agentz.accuknox.com/asleep"
 	// AgentActivityRenewInterval is the most often the gateway renews an
-	// Agent's activity Lease, so the Lease may trail the Agent's last user
-	// call by up to this long.
+	// activity Lease, so the Lease may trail the last user call by this long.
 	AgentActivityRenewInterval = time.Minute
-	// AgentQuotaExceededCause marks an Agent create denied because its Tenant
-	// already has as many Agents as its tier allows.
+	// AgentQuotaExceededCause marks an Agent create denied by its Tenant's
+	// tier Agent count.
 	AgentQuotaExceededCause metav1.CauseType = "AgentQuotaExceeded"
 
 	// ReasonConfigInvalid indicates the Agent spec cannot produce a runtime.
@@ -94,11 +90,9 @@ const (
 	ReasonWaking = "Waking"
 	// ReasonScheduling indicates a waking Agent's pod waits for a node.
 	ReasonScheduling = "Scheduling"
-	// ReasonLoading indicates a waking Agent's pod has a node and prepares
-	// its containers.
+	// ReasonLoading indicates a waking Agent's pod prepares its containers.
 	ReasonLoading = "Loading"
-	// ReasonStarting indicates a waking Agent's containers run but are not
-	// ready yet.
+	// ReasonStarting indicates a waking Agent's containers are not ready yet.
 	ReasonStarting = "Starting"
 	// ReasonWakeFailed indicates a waking Agent's pod cannot become ready
 	// without help.
@@ -263,7 +257,7 @@ func (s *AgentStatus) SetCondition(cond metav1.Condition) {
 }
 
 // FailedWake identifies the Agent's failed wake by when it failed, or returns
-// "" while its wake has not failed.
+// "" when no wake failed.
 func (s *AgentStatus) FailedWake() string {
 	degraded := apimeta.FindStatusCondition(s.Conditions, ConditionTypeDegraded.String())
 	if degraded == nil || degraded.Status != metav1.ConditionTrue || degraded.Reason != ReasonWakeFailed {

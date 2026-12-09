@@ -60,7 +60,7 @@ import (
 // Reconciler reconciles an Agent object.
 type Reconciler struct {
 	client.Client
-	// APIReader reads the few uncached objects, such as an Agent's pods.
+	// APIReader reads past the cache where a stale read is unsafe.
 	APIReader     client.Reader
 	Scheme        *runtime.Scheme
 	Config        RuntimeConfig
@@ -1035,7 +1035,7 @@ func (r *Reconciler) proxyAddress(agt *agentzv1alpha1.Agent) string {
 }
 
 // updateAgentStatus records the Agent's conditions and reports whether it is
-// waking, which needs polling because only its pods show the progress.
+// waking, which needs polling for the time limits on a wake.
 func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.NamespacedName, awake bool) (bool, error) {
 	var waking bool
 	err := retry.RetryOnConflict(

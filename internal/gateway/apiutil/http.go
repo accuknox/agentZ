@@ -27,7 +27,6 @@ type APIError struct {
 	Fields              []gatewayapi.FieldError
 	LockedWorkflows     []gatewayapi.WorkflowLockConflict
 	CurrentWorkflowLock *gatewayapi.WorkflowLock
-	AgentStatus         *gatewayapi.AgentStatus
 }
 
 // Error implements error.
@@ -89,7 +88,6 @@ func WriteError(w http.ResponseWriter, _ *http.Request, e *APIError) {
 		Code:                e.Code,
 		Message:             e.Message,
 		CurrentWorkflowLock: e.CurrentWorkflowLock,
-		AgentStatus:         e.AgentStatus,
 	}
 	if len(e.LockedWorkflows) > 0 {
 		body.LockedWorkflows = &e.LockedWorkflows

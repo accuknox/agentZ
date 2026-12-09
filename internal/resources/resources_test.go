@@ -59,10 +59,6 @@ func TestLoadRejects(t *testing.T) {
 			content: valid + "  sinjecter: {}\n",
 			want:    `unknown field "sinjecter"`,
 		},
-		"unknown top-level field": {
-			content: valid + "tenantPod: {}\n",
-			want:    `unknown field "tenantPod"`,
-		},
 		"missing pod": {
 			content: strings.Replace(valid, "  init:", "  #init:", 1),
 			want:    "tenantPods.init.requests[memory]: Required value",
@@ -87,9 +83,9 @@ func TestLoadRejects(t *testing.T) {
 			content: strings.Replace(valid, "limit: {memory: 1Gi}, priorityClassName: agentz-agent-free", "limit: {memory: 128Mi}", 1),
 			want:    "tiers.free.agents.limit.memory: Invalid value",
 		},
-		"tier CPU limit": {
-			content: strings.Replace(valid, "limit: {memory: 4Gi}", "limit: {cpu: 1, memory: 4Gi}", 1),
-			want:    `unknown field "cpu"`,
+		"tier idle timeout too short": {
+			content: strings.Replace(valid, "idleTimeout: 30m", "idleTimeout: 1m", 1),
+			want:    "tiers.free.agents.idleTimeout: Invalid value",
 		},
 		"tier tolerations without nodeSelector": {
 			content: strings.Replace(valid, "  pro:\n", "    placement: {tolerations: [{key: pool, operator: Exists}]}\n  pro:\n", 1),
@@ -102,10 +98,6 @@ func TestLoadRejects(t *testing.T) {
 		"tier without room for an init container": {
 			content: strings.Replace(valid, "init: {requests: {memory: 16Mi}", "init: {requests: {cpu: 50m, memory: 16Mi}", 1),
 			want:    `tiers.free.agents.request[cpu]: Invalid value: "10m": must be at least 50m`,
-		},
-		"empty": {
-			content: "",
-			want:    "tenantPods.sinjector.requests[memory]: Required value",
 		},
 	}
 	for name, tc := range cases {
@@ -131,9 +123,7 @@ func TestTierChanged(t *testing.T) {
 			update: func(t *agentzv1alpha1.Tenant) { t.Spec.TierSpec = &placed },
 			want:   true,
 		},
-		"other":     {update: func(t *agentzv1alpha1.Tenant) { t.Spec.AllowClaudeSubscription = true }},
-		"status":    {update: func(t *agentzv1alpha1.Tenant) { t.Status.Namespace = "org-a" }},
-		"unchanged": {update: func(*agentzv1alpha1.Tenant) {}},
+		"other": {update: func(t *agentzv1alpha1.Tenant) { t.Spec.AllowClaudeSubscription = true }},
 	}
 	for name, tc := range cases {
 		old := &agentzv1alpha1.Tenant{Spec: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}}

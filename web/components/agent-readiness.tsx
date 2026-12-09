@@ -110,47 +110,61 @@ function useWatchedAgent(agentName: string, workspaceId: string, enabled: boolea
   return agent
 }
 
-// Lists and pickers reuse their view's watch.
+// Lists and pickers reuse their view's watch unless asked to open one.
 export function useAgentReadinessState(
   agentName: string,
   workspaceId: string,
-  { initial, observe = false }: { initial?: AgentStatus; observe?: boolean } = {}
+  { initial, watch = false }: { initial?: AgentStatus; watch?: boolean } = {}
 ) {
-  const agent = useWatchedAgent(agentName, workspaceId, !observe)
+  const agent = useWatchedAgent(agentName, workspaceId, watch)
   return agentReadiness(agent ?? (initial && { status: initial }))
 }
 
-export function useAgentReadiness(agentName: string, workspaceId: string, initial?: AgentStatus) {
+export function useAgentReadiness(
+  agentName: string,
+  workspaceId: string,
+  { initial, wakeOnOpen }: { initial?: AgentStatus; wakeOnOpen: boolean }
+) {
   const agent = useWatchedAgent(agentName, workspaceId, true)
   const observed = agentReadiness(agent ?? (initial && { status: initial }))
-  // A requested wake reads as waking at once, until the Agent's status moves.
+  // A requested wake reads as waking until the Agent's status moves. One that
+  // never moves it must not hide Try again for good.
   const [requested, setRequested] = useState<{ from: AgentReadiness["kind"]; at: number }>()
   if (requested && observed.kind !== requested.from) setRequested(undefined)
   useEffect(() => {
     if (!requested) return
-    // A wake that never moves the status must not hide Try again for good.
     const timer = setTimeout(() => setRequested(undefined), 20_000)
     return () => clearTimeout(timer)
   }, [requested])
-  const mutationKey = ["wakeAgent", workspaceId, agentName]
-  const { mutate } = useMutation({
-    ...wakeAgentMutation(),
-    mutationKey,
-    retry: 3,
-    onError: () => setRequested(undefined),
-  })
+  const { wake: wakeAgent, pending: wakePending } = useWakeAgent(workspaceId, agentName, () =>
+    setRequested(undefined)
+  )
   const wake = useCallback(() => {
     setRequested({ from: observed.kind, at: Date.now() })
-    mutate({ headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName } })
-  }, [agentName, mutate, observed.kind, workspaceId])
+    wakeAgent()
+  }, [observed.kind, wakeAgent])
   const readiness: AgentReadiness =
     requested && (observed.kind === "asleep" || observed.kind === "failed")
       ? { kind: "waking", stage: undefined, since: requested.at }
       : observed
-  // The cache, not this observer, knows a wake is running: StrictMode's remount
-  // detaches an observer from a mutation it started while mounting.
-  const wakePending = useIsMutating({ mutationKey }) > 0
-  return { readiness, hasLiveStatus: agent !== undefined, wake, wakePending }
+  // Whether it opened asleep is read from the live status, never a stale initial one.
+  useWakeWhenOpened(readiness, wake, wakeOnOpen && agent !== undefined)
+  return { readiness, wake, wakePending }
+}
+
+/**
+ * useWakeAgent wakes an Agent, or retries its failed wake. Pending reads the
+ * cache, not this observer: StrictMode's remount detaches an observer from a
+ * mutation it started while mounting.
+ */
+export function useWakeAgent(workspaceId: string, agentName: string, onError?: () => void) {
+  const mutationKey = ["wakeAgent", workspaceId, agentName]
+  const { mutate } = useMutation({ ...wakeAgentMutation(), mutationKey, retry: 3, onError })
+  const wake = useCallback(
+    () => mutate({ headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName } }),
+    [agentName, mutate, workspaceId]
+  )
+  return { wake, pending: useIsMutating({ mutationKey }) > 0 }
 }
 
 /**
@@ -190,7 +204,7 @@ export function AgentIcon({
   const watch = useQuery({
     ...watchAgentsQueryOptions(workspaceId),
     enabled: false,
-    select: (agents) => agentIconState(agents.find((agent) => agent.name === name)),
+    select: (agents) => agents.find((agent) => agent.name === name) ?? null,
   })
   const snapshot = useQuery({
     ...listAgentsOptions({
@@ -199,32 +213,22 @@ export function AgentIcon({
     }),
     enabled: !watch.isFetching && !watch.data,
     staleTime: 60_000,
-    select: ({ agents }) => agentIconState(agents[0]),
+    select: ({ agents }) => agents[0] ?? null,
   })
-  const icon = watch.data ?? snapshot.data
-  if (!icon)
+  const agent = watch.data ?? snapshot.data
+  if (!agent)
     return <Bot aria-hidden="true" style={{ width: size, height: size }} className="shrink-0" />
-  return <AgentAvatar appearance={icon.appearance} asleep={icon.asleep} size={size} />
+  return (
+    <AgentAvatar appearance={agent.appearance} asleep={agent.status === "SLEEPING"} size={size} />
+  )
 }
 
-function agentIconState(agent: Agent | undefined) {
-  if (!agent) return null
-  return { appearance: agent.appearance, asleep: agent.status === "SLEEPING" }
-}
-
-export function agentStatusLabel(readiness: AgentReadiness): string | undefined {
-  switch (readiness.kind) {
-    case "asleep":
-      return "Sleeping"
-    case "waking":
-      return "Waking up"
-    case "starting":
-      return "Getting ready"
-    case "failed":
-      return "Couldn't wake"
-    default:
-      return undefined
-  }
+export const agentStatusLabels: Partial<Record<AgentReadiness["kind"], string>> = {
+  idle: "Idle",
+  asleep: "Sleeping",
+  waking: "Waking up",
+  starting: "Getting ready",
+  failed: "Couldn't wake",
 }
 
 export function AgentStatusGlyph({
@@ -234,11 +238,10 @@ export function AgentStatusGlyph({
   readiness: AgentReadiness
   className?: string
 }) {
-  const label = agentStatusLabel(readiness)
-  if (!label) return null
-  let glyph = <Moon aria-hidden="true" className="size-3" />
-  if (readiness.kind === "waking" || readiness.kind === "starting")
-    glyph = <Spinner aria-hidden="true" role="presentation" className="size-3" />
+  if (readiness.kind === "idle" || readiness.kind === "unknown") return null
+  const label = agentStatusLabels[readiness.kind]
+  let glyph = <Spinner aria-hidden="true" role="presentation" className="size-3" />
+  if (readiness.kind === "asleep") glyph = <Moon aria-hidden="true" className="size-3" />
   if (readiness.kind === "failed") glyph = <CircleAlert aria-hidden="true" className="size-3" />
   return (
     <span

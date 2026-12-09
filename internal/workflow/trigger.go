@@ -37,18 +37,17 @@ import (
 
 const pollInterval = 2 * time.Second
 
-// runSlack covers what a WorkflowRun's budgets do not: its controller noticing
-// a run out of time, and a trigger pod starting before it creates its run.
+// runSlack covers the controller noticing a run out of time, and a trigger pod
+// starting before it creates its run.
 const runSlack = 5 * time.Minute
 
-// runLifetime bounds how long a WorkflowRun stays live once created: its
-// timeout to find its Agent ready, its timeout to execute, and the slack for
-// its controller to record the end.
+// runLifetime bounds how long a WorkflowRun stays live: its timeout to find its
+// Agent ready, then its timeout to execute, plus slack to record the end.
 func runLifetime(timeoutSeconds int32) time.Duration {
 	return 2*time.Duration(timeoutSeconds)*time.Second + runSlack
 }
 
-// TriggerDeadline gives a trigger Job time to start before it waits for its run.
+// TriggerDeadline bounds a trigger Job: it starts, then waits for its run.
 func TriggerDeadline(timeoutSeconds int32) time.Duration {
 	return runLifetime(timeoutSeconds) + runSlack
 }
@@ -214,9 +213,8 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 }
 
 // activeScheduledRun names a live run of schedule other than next, or returns
-// "" when there is none or next already exists. A WorkflowRun can survive its
-// trigger Job, so the runs themselves decide, even after a trigger Job was lost
-// or timed out.
+// "" when there is none or next already exists. Runs can outlive their trigger
+// Job, so the runs decide rather than the Jobs.
 func activeScheduledRun(ctx context.Context, reader client.Reader, schedule *agentzv1alpha1.WorkflowSchedule, next *agentzv1alpha1.WorkflowRun) (string, error) {
 	runs := &agentzv1alpha1.WorkflowRunList{}
 	err := reader.List(ctx, runs, client.InNamespace(schedule.Namespace), client.MatchingLabels(next.Labels))

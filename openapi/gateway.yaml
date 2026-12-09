@@ -4545,8 +4545,6 @@ components:
     Error:
       additionalProperties: false
       properties:
-        agent_status:
-          $ref: '#/components/schemas/AgentStatus'
         code:
           minLength: 1
           type: string

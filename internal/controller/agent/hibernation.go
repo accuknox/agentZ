@@ -278,7 +278,10 @@ var stuckReasons = []string{
 // ready, so a sinjector pod that cannot become ready fails the wake too.
 func wakeProgress(pods, sinjectorPods []corev1.Pod, failed bool, now time.Time) (string, string) {
 	for _, pod := range sinjectorPods {
-		if podLeaving(&pod) || podReady(&pod) {
+		ready := slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
+			return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
+		})
+		if ready || podLeaving(&pod) {
 			continue
 		}
 		if cause := podFailure(&pod, now); cause != "" {
@@ -314,12 +317,6 @@ func wakeProgress(pods, sinjectorPods []corev1.Pod, failed bool, now time.Time) 
 
 func podLeaving(pod *corev1.Pod) bool {
 	return pod.DeletionTimestamp != nil || pod.Status.Phase == corev1.PodSucceeded || pod.Status.Phase == corev1.PodFailed
-}
-
-func podReady(pod *corev1.Pod) bool {
-	return slices.ContainsFunc(pod.Status.Conditions, func(c corev1.PodCondition) bool {
-		return c.Type == corev1.PodReady && c.Status == corev1.ConditionTrue
-	})
 }
 
 func podFailure(pod *corev1.Pod, now time.Time) string {

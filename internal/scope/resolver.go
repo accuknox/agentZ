@@ -111,8 +111,7 @@ func TenantNamespaces(ctx context.Context, c client.Reader, tenant string) ([]st
 }
 
 // TenantAgents returns every Agent in a Tenant's Organisation and Workspace
-// namespaces, including terminating Agents. One cluster-wide list serves any
-// number of Workspaces.
+// namespaces, including terminating Agents.
 func TenantAgents(ctx context.Context, c client.Reader, tenant string) ([]agentzv1alpha1.Agent, error) {
 	namespaces, err := TenantNamespaces(ctx, c, tenant)
 	if err != nil {

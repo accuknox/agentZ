@@ -39,7 +39,7 @@ export function CodingWorkspace({
 }) {
   const { data: actor } = authClient.useSession()
   const tree = thread.worktree
-  const readiness = useAgentReadinessState(tree.agent_name, workspaceId, { observe: true })
+  const readiness = useAgentReadinessState(tree.agent_name, workspaceId)
   const git = codingGitOptions(workspaceId, tree.id, actor?.user.id)
   const status = useQuery({
     ...git,

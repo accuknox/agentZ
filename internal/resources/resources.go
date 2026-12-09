@@ -132,8 +132,7 @@ func Load(path string) (Config, error) {
 }
 
 // minIdleTimeout outlasts the activity Lease's lag behind the last user call,
-// so an Agent never sleeps while a renewal is held back, and a renewal held
-// back never meets a sleeping Agent.
+// so an Agent never sleeps while a renewal is held back.
 const minIdleTimeout = 2 * agentzv1alpha1.AgentActivityRenewInterval
 
 // ValidateTierSpec checks a catalog entry or a custom tierSpec. Any of its
@@ -194,10 +193,9 @@ func ValidateRequirements(requirements corev1.ResourceRequirements, path *field.
 	return errs
 }
 
-// ValidateAgentPodRequests requires an Agent pod's own requests to cover what
-// its other containers request, as Kubernetes does: the filesystem, and the
-// browser if enabled, side by side, or any one init container before them. A
-// request the pod leaves out is not checked.
+// ValidateAgentPodRequests requires an Agent pod's requests to cover its
+// other containers as Kubernetes sums them: the filesystem plus the browser if
+// enabled, or the init container if larger. Omitted requests are not checked.
 func (p TenantPods) ValidateAgentPodRequests(requests corev1.ResourceList, browser bool, path *field.Path) field.ErrorList {
 	var errs field.ErrorList
 	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {

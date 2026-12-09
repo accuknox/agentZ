@@ -423,6 +423,8 @@ function applyHitlEvent(store: HitlStore, event: StreamEvent): HitlStore {
   }
 }
 
+class SessionUnavailableError extends Error {}
+
 export function sessionInfoQueryOptions(agentName: string, workspaceId: string, sessionID: string) {
   return queryOptions({
     queryFn: async ({ signal, client: queryClient, queryKey }): Promise<Session | null> => {
@@ -433,13 +435,12 @@ export function sessionInfoQueryOptions(agentName: string, workspaceId: string, 
       if (result.error || !result.data) {
         // The SDK omits the response when fetch fails before receiving HTTP.
         const status = result.response?.status
+        const message = opencodeErrorMessage(result.error, "Failed to load session")
         if (status === 401 || status === 403 || status === 404) {
           await removeSessionState(queryClient, agentName, workspaceId, sessionID)
+          throw new SessionUnavailableError(message)
         }
-        throw Object.assign(
-          new Error(opencodeErrorMessage(result.error, "Failed to load session")),
-          { status }
-        )
+        throw new Error(message)
       }
 
       // An event may have advanced metadata while this snapshot was in flight.
@@ -451,8 +452,7 @@ export function sessionInfoQueryOptions(agentName: string, workspaceId: string, 
     },
     queryKey: ["opencode", "sessionInfo", workspaceId, agentName, sessionID] as const,
     // A just-woken Agent can briefly miss a request; a denial or missing chat is final.
-    retry: (count, error: Error & { status?: number }) =>
-      count < 3 && ![401, 403, 404].includes(error.status ?? 0),
+    retry: (count, error) => count < 3 && !(error instanceof SessionUnavailableError),
     staleTime: 60_000,
   })
 }
@@ -717,15 +717,15 @@ function sessionStatusQueryOptions(agentName: string, workspaceId: string, direc
 
 /**
  * useOpencodeChat reads a conversation from its Agent. While the Agent isn't
- * live it makes no Agent calls, and shows the local preview only when the
- * gateway has confirmed access (previewAllowed).
+ * live it makes no Agent calls, and the gateway's fresh access check gates any
+ * transcript, including the local preview.
  */
 export function useOpencodeChat(
   agentName: string,
   workspaceId: string,
   sessionID: string | undefined,
   userID: string | undefined,
-  { live, previewAllowed }: { live: boolean; previewAllowed: boolean }
+  { live, accessConfirmed }: { live: boolean; accessConfirmed: boolean }
 ) {
   const queryClient = useQueryClient()
   const [liveStore, setLiveStore] = useState<{
@@ -786,7 +786,7 @@ export function useOpencodeChat(
   const historyReady =
     !openingHistory?.isInvalidated || history.dataUpdatedAt !== openingHistory.dataUpdatedAt
   // The preview bridges until the Agent confirms the conversation itself.
-  const previewing = previewAllowed && session.data === undefined && !session.error
+  const previewing = accessConfirmed && session.data === undefined && !session.error
   const previewRecords =
     !history.data && ((authorized && !openingSession?.isInvalidated) || previewing)
       ? preview.data
@@ -1282,7 +1282,7 @@ export function useOpencodeChat(
     setStreamEpoch((current) => current + 1)
   }, [])
   const loadEarlier = useCallback(async () => {
-    if (!sessionID || !live) return
+    if (!sessionID) return
 
     const result = await fetchNextHistoryPage({ cancelRefetch: false })
     const page = result.data?.pages.at(-1)
@@ -1296,7 +1296,7 @@ export function useOpencodeChat(
       ),
       version: baseStoreVersion,
     }))
-  }, [baseStore, baseStoreVersion, fetchNextHistoryPage, live, sessionID])
+  }, [baseStore, baseStoreVersion, fetchNextHistoryPage, sessionID])
 
   return {
     updateSession,
@@ -1316,10 +1316,12 @@ export function useOpencodeChat(
       (session.isPending || history.isPending || !sessionReady || !historyReady),
     loadEarlier,
     loaded: Boolean(history.data),
+    transcriptShown:
+      (previewing && Boolean(previewRecords?.length)) ||
+      (Boolean(history.data) && (live || accessConfirmed)),
     messages,
     partsByMessage,
     permissionRequest,
-    previewing: previewing && Boolean(previewRecords?.length),
     previewPending: Boolean(userID && sessionID && !history.data) && preview.isPending,
     questionRequest,
     reconnectStream,

@@ -6,7 +6,7 @@ import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 import { LoadingButton } from "@/components/interior/loading-button"
 import * as React from "react"
 import { useRouter } from "@bprogress/next/app"
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query"
+import { useQuery, useQueryClient } from "@tanstack/react-query"
 import { toast } from "sonner"
 import {
   Download,
@@ -24,6 +24,7 @@ import { usePathname, useSearchParams } from "next/navigation"
 import * as z from "zod"
 import {
   agentReadiness,
+  useWakeAgent,
   useWakeWhenOpened,
   watchAgentsQueryOptions,
   AgentStatusGlyph,
@@ -80,7 +81,6 @@ import {
   listAgentMutableSkillsOptions,
   listImmutableSkillSummariesOptions,
   listImmutableSkillVersionsOptions,
-  wakeAgentMutation,
 } from "@/lib/gateway/client/@tanstack/react-query.gen"
 import { SkillImportDialog } from "./skill-import-dialog"
 import { SkillTable } from "./skill-table"
@@ -180,23 +180,9 @@ function Skills({
   const selectedAgent = liveAgents.find((agent) => agent.name === agentName)
   const readiness = agentReadiness(selectedAgent)
   const ready = type === "immutable" || readiness.kind === "idle"
-  const { mutate: wakeAgent, isPending: wakePending } = useMutation({
-    ...wakeAgentMutation(),
-    retry: 3,
-  })
-  const wake = React.useCallback(
-    (name = agentName) => {
-      if (workspaceId)
-        wakeAgent({ headers: { "X-AgentZ-Workspace-ID": workspaceId }, path: { agentName: name } })
-    },
-    [agentName, wakeAgent, workspaceId]
-  )
+  const { wake, pending: wakePending } = useWakeAgent(workspaceId ?? "", agentName)
+  // Picking an Agent routes here with it named, so this also wakes a picked Agent.
   useWakeWhenOpened(readiness, wake, startType === "mutable" && requestedAgent !== undefined)
-  const wakePicked = (nextType: SkillKind, name: string) => {
-    if (nextType !== "mutable") return
-    const agent = liveAgents.find((agent) => agent.name === name)
-    if (agent?.status === "SLEEPING") wake(name)
-  }
   let waitingText = `Waking ${agentName}...`
   if (readiness.kind === "asleep")
     waitingText = `${agentName} is asleep. Its skills show once it's awake.`
@@ -212,7 +198,7 @@ function Skills({
       {readiness.kind === "asleep" || readiness.kind === "failed" ? (
         <WakeButton
           pending={wakePending}
-          onClick={() => wake()}
+          onClick={wake}
           agentName={readiness.kind === "asleep" ? agentName : undefined}
         />
       ) : null}
@@ -311,14 +297,12 @@ function Skills({
     setSelected(new Set())
     setType(nextType)
     setAgentName(nextAgentName)
-    wakePicked(nextType, nextAgentName)
     router.replace(routeFor(nextType, nextAgentName))
   }
 
   function chooseAgent(nextAgentName: string) {
     setSelected(new Set())
     setAgentName(nextAgentName)
-    wakePicked(type, nextAgentName)
     router.replace(routeFor(type, nextAgentName))
   }
 

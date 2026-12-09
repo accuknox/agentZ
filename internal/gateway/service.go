@@ -154,7 +154,7 @@ type Service struct {
 	openAPI             *openapi3.T
 	outboundHTTP        *http.Client
 	agentHTTP           *http.Client
-	wakes               agentWakes
+	wakes               sync.Map // types.NamespacedName to *agentWake
 }
 
 type statusRecorder struct {

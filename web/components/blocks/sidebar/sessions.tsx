@@ -84,7 +84,7 @@ import type { DeleteSessionFormState, ListAgentActionResponse, WorkspacePath } f
 import {
   AgentIcon,
   AgentStatusGlyph,
-  agentStatusLabel,
+  agentStatusLabels,
   useAgentReadinessState,
   watchAgentsQueryOptions,
 } from "@/components/agent-readiness"
@@ -2111,8 +2111,8 @@ function AgentBadge({
   name: string
   workspaceId: string
 }) {
-  const readiness = useAgentReadinessState(name, workspaceId, { initial: status, observe: true })
-  const label = agentStatusLabel(readiness) ?? (readiness.kind === "idle" ? "Idle" : undefined)
+  const readiness = useAgentReadinessState(name, workspaceId, { initial: status })
+  const label = agentStatusLabels[readiness.kind]
   if (readiness.kind === "waking" || readiness.kind === "starting" || readiness.kind === "failed")
     return <AgentStatusGlyph readiness={readiness} />
   return (
@@ -2548,7 +2548,7 @@ function SessionCardView({
                 title.dataset.overflow = String(overflow > 0)
               }
 
-              // Hover warms a ready Agent's chat; a sleeping one stays asleep and unasked.
+              // Prefetching must not wake a sleeping Agent.
               const agent = queryClient
                 .getQueryData(watchAgentsQueryOptions(workspaceId).queryKey)
                 ?.find((agent) => agent.name === session.agent_name)

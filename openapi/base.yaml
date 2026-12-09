@@ -8953,8 +8953,6 @@ components:
           items: {$ref: '#/components/schemas/WorkflowLockConflict'}
         details:
           $ref: '#/components/schemas/JSONValue'
-        agent_status:
-          $ref: '#/components/schemas/AgentStatus'
       required: [code, message]
 
     FieldError:

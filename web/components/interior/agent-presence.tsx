@@ -118,6 +118,7 @@ const greetingFrames = {
 } satisfies Record<string, Keyframe[]>
 
 function greet(target: HTMLElement) {
+  if (document.hidden || !targets.get(target)) return
   for (const [part, frames] of Object.entries(greetingFrames)) {
     const element = target.querySelector(`[data-part=${part}]`)
     if (!element) continue
@@ -190,7 +191,7 @@ function Mascot({
     const woke = resting.has(previousState.current) && state === "idle"
     previousState.current = state
 
-    const start = (justWoke = false) => {
+    const start = () => {
       const eyelid = target.querySelector("[data-part=eyelid]")
       const parts = [body, face, eyelid]
       const previous = target.getAnimations({ subtree: true })
@@ -412,12 +413,11 @@ function Mascot({
         animation.pause()
       }
       updateVisibility(target, targets.get(target) ?? false)
-      if (justWoke && targets.get(target) && !document.hidden) greet(target)
     }
-    start(woke)
-    const restart = () => start()
-    media.addEventListener("change", restart)
-    return () => media.removeEventListener("change", restart)
+    start()
+    if (woke && motionAllowed.current) greet(target)
+    media.addEventListener("change", start)
+    return () => media.removeEventListener("change", start)
   }, [animated, character, mascot, size, state])
 
   return (
@@ -431,9 +431,7 @@ function Mascot({
       aria-hidden="true"
       onPointerEnter={() => {
         const target = ref.current
-        if (!target || !motionAllowed.current || resting.has(state)) return
-        if (document.hidden || !targets.get(target)) return
-        greet(target)
+        if (target && motionAllowed.current && !resting.has(state)) greet(target)
       }}
     >
       <svg viewBox="0 0 124 128" focusable="false">
@@ -511,7 +509,6 @@ function Mascot({
   )
 }
 
-// Dazed is the face an Agent wears after it fails to wake: groggy and worried.
 function Dazed({
   mascot,
   eyes: [x, y, x2, y2],

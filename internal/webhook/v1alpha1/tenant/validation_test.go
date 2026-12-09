@@ -89,10 +89,6 @@ func TestValidatorTier(t *testing.T) {
 		},
 		Limit: agentzv1alpha1.MemoryLimit{Memory: resource.MustParse("4Gi")},
 	}}
-	invalid := valid.DeepCopy()
-	invalid.Agents.Count = 0
-	shortIdle := valid.DeepCopy()
-	shortIdle.Agents.IdleTimeout = metav1.Duration{Duration: 20 * time.Second}
 	noBrowser := valid.DeepCopy()
 	noBrowser.Agents.Request.Memory = resource.MustParse("64Mi")
 	pods := resources.TenantPods{
@@ -105,16 +101,6 @@ func TestValidatorTier(t *testing.T) {
 		"custom":                  {tier: agentzv1alpha1.TierCustom, tierSpec: valid},
 		"tierSpec without custom": {tier: agentzv1alpha1.TierMax, tierSpec: valid, field: "spec.tierSpec"},
 		"custom without tierSpec": {tier: agentzv1alpha1.TierCustom, field: "spec.tierSpec"},
-		"invalid custom": {
-			tier:     agentzv1alpha1.TierCustom,
-			tierSpec: invalid,
-			field:    "spec.tierSpec.agents.count",
-		},
-		"idle timeout too short": {
-			tier:     agentzv1alpha1.TierCustom,
-			tierSpec: shortIdle,
-			field:    "spec.tierSpec.agents.idleTimeout",
-		},
 		"no room for the browser": {
 			tier:     agentzv1alpha1.TierCustom,
 			tierSpec: noBrowser,

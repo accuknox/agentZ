@@ -60,13 +60,6 @@ import { dayjs, formatDurationMs, formatRecentTimestamp } from "@/lib/format"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import { readTraceRecording, readToolContent } from "@/lib/trace-recording"
 
-const chatSessionShelves = [
-  "pinned",
-  "active",
-  "snoozed",
-  "archived",
-] as const satisfies readonly ChatSessionShelf[]
-
 const maxChartPoints = 25
 const chartSourceLimit = 100
 
@@ -195,8 +188,9 @@ export async function listTraceSessionFilterAction(
   workspaceId: string
 ): Promise<TraceSessionFilterActionResponse> {
   const client = getGatewayServerClient(workspaceId)
+  const allShelves: ChatSessionShelf[] = ["pinned", "active", "snoozed", "archived"]
   const shelves = await Promise.all(
-    chatSessionShelves.map(async (shelf) => {
+    allShelves.map(async (shelf) => {
       const sessions: ChatSession[] = []
       let pageToken: string | undefined
       for (;;) {

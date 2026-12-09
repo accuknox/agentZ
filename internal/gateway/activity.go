@@ -25,40 +25,21 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// agentWakes remembers each Agent's last renewal so a busy user costs at most
-// one Lease write per AgentActivityRenewInterval.
-type agentWakes struct {
-	mu     sync.Mutex
-	agents map[types.NamespacedName]*agentWake
-}
-
 // agentWake serializes an Agent's renewals: a caller that arrives during a
-// write waits for it, and renews itself if that write failed.
+// write waits for its result, and renews itself if that write failed.
 type agentWake struct {
 	mu      sync.Mutex
 	renewed time.Time
 }
 
-// wakeAgent records a user-initiated call by renewing the Agent's activity
-// Lease, at most once per AgentActivityRenewInterval per Agent. Waking a
-// sleeping Agent is the same renewal: the Agent controller scales the Agent up
-// when the Lease moves.
-// Streams, polls, background work and Agent-originated calls never wake.
-// A caller that sends work to the Agent must have a successful renewal, since
-// its cached Agent status may still show Ready after scale-down begins.
+// wakeAgent renews the Agent's activity Lease for a user-initiated call, at
+// most once per AgentActivityRenewInterval. The Agent controller wakes a
+// sleeping Agent when the Lease moves. A caller that sends work needs this to
+// succeed: its cached Agent status may still show Ready after scale-down begins.
 func (s *Service) wakeAgent(ctx context.Context, namespace, agent string) error {
 	key := types.NamespacedName{Namespace: namespace, Name: agent}
-	s.wakes.mu.Lock()
-	wake := s.wakes.agents[key]
-	if wake == nil {
-		if s.wakes.agents == nil {
-			s.wakes.agents = map[types.NamespacedName]*agentWake{}
-		}
-		wake = &agentWake{}
-		s.wakes.agents[key] = wake
-	}
-	s.wakes.mu.Unlock()
-
+	value, _ := s.wakes.LoadOrStore(key, &agentWake{})
+	wake := value.(*agentWake)
 	wake.mu.Lock()
 	defer wake.mu.Unlock()
 	now := time.Now()
@@ -71,24 +52,15 @@ func (s *Service) wakeAgent(ctx context.Context, namespace, agent string) error 
 		return apiutil.NewError(http.StatusBadGateway, apiutil.AgentUnreachableCode, "Could not confirm Agent availability", err)
 	}
 	if asleep {
-		// Not remembering the renewal makes the next call look again.
-		status := gatewayapi.SLEEPING
-		return &apiutil.APIError{
-			Status:      http.StatusConflict,
-			Code:        apiutil.AgentNotReadyCode,
-			Message:     "Agent is not ready",
-			AgentStatus: &status,
-		}
+		return agentNotReadyError()
 	}
 	wake.renewed = now
 	return nil
 }
 
-// WakeAgent lets a client warm up an Agent before its user sends anything,
-// such as when a chat opens. On an Agent whose wake failed it is Try again:
-// it asks the Agent controller to retry that failure. The Agent is read from
-// the API server because this gateway's informer may not have seen the
-// failure the client is retrying.
+// WakeAgent warms up an Agent before its user sends anything, and asks the
+// Agent controller to retry a failed wake. The Agent is read from the API
+// server because the informer may not have seen the failure being retried.
 func (s *Service) WakeAgent(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
 	access, apiErr := s.resolveAgentAccess(r.Context(), agentName, authorization.OperationUseSharedAgent)
 	if apiErr != nil {
@@ -116,8 +88,8 @@ func (s *Service) WakeAgent(w http.ResponseWriter, r *http.Request, agentName ga
 }
 
 // renewActivity moves the Agent's activity Lease forward to now and, given a
-// failed wake, records the request to retry it. It reports whether the Agent
-// controller is stopping the Agent, as of this renewal.
+// failed wake, records a request to retry it. It reports whether the Agent
+// controller is stopping the Agent.
 func (s *Service) renewActivity(ctx context.Context, agent types.NamespacedName, now time.Time, failedWake string) (bool, error) {
 	leases := s.k8s.CoordinationV1().Leases(agent.Namespace)
 	asleep := false
@@ -152,8 +124,7 @@ func (s *Service) renewActivity(ctx context.Context, agent types.NamespacedName,
 }
 
 // ptyInput wakes the Agent for each WebSocket data frame a terminal client
-// sends. Control frames, such as a browser's automatic pongs, are not
-// activity, so an idle terminal tab lets its Agent sleep.
+// sends. Control frames, such as automatic pongs, let an idle terminal sleep.
 type ptyInput struct {
 	http.ResponseWriter
 	wake func() error
@@ -234,9 +205,8 @@ func frameHeader(h []byte) (int, uint64) {
 	return size, uint64(length)
 }
 
-// GetAgentActivity tells the Agent controller whether anything is in flight
-// for an Agent past its idle timeout, so it never sleeps mid-turn or with a
-// prompt waiting.
+// GetAgentActivity tells the Agent controller whether anything is in flight,
+// so an Agent never sleeps mid-turn or with a prompt waiting.
 func (s *Service) GetAgentActivity(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
 	auth, _ := requestAuthState(r.Context())
 	if auth.actorType != requestActorSystem {
@@ -257,12 +227,10 @@ func (s *Service) GetAgentActivity(w http.ResponseWriter, r *http.Request, agent
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.AgentActivity{InFlight: inFlight})
 }
 
-// agentInFlight reports a queued or sending prompt, or a turn the Agent itself
-// reports busy or retrying. A pending permission or question keeps its turn
-// busy. The Agent, not the mirrored session status, is the authority on turns:
-// the mirror marks every turn the gateway starts, but only sees one end while
-// someone reads it. An Agent that cannot answer is an error, so its controller
-// keeps it awake.
+// agentInFlight reports a queued or sending prompt, or a turn the Agent
+// reports not idle. The Agent is the authority on turns: the mirror marks
+// every turn the gateway starts busy but only sees it end while someone reads
+// it. An Agent that cannot answer is an error, so its controller keeps it awake.
 func (s *Service) agentInFlight(ctx context.Context, access resourceAccess, agent string, coding bool) (bool, error) {
 	activity, err := s.queries.GatewayAgentActivity(ctx, gatewaydb.GatewayAgentActivityParams{
 		WorkspaceID: access.workspaceID,
@@ -274,8 +242,8 @@ func (s *Service) agentInFlight(ctx context.Context, access resourceAccess, agen
 	if activity.PendingInputs {
 		return true, nil
 	}
-	// Coding turns run in checkouts; asking the Agent about a checkout would
-	// start an engine instance there, so only ask where the mirror shows work.
+	// Asking about a checkout starts an engine instance there, so only ask
+	// where the mirror shows work.
 	var directories []*string
 	if !coding {
 		directories = append(directories, nil)

@@ -209,9 +209,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 // timedOut reports why a live run is out of time, or "" while it has time
-// left. Execution is timed from the start, so waking the Agent doesn't eat
-// into it; until then the run gets the same budget, from creation, to find
-// its Agent ready.
+// left. A run gets its timeout once from creation to find its Agent ready and
+// again from its start to execute, so waking the Agent doesn't eat into it.
 func timedOut(run *agentzv1alpha1.WorkflowRun) string {
 	if run.Spec.TimeoutSeconds <= 0 || run.Status.Phase.Terminal() {
 		return ""
@@ -302,8 +301,8 @@ func (r *Reconciler) finalizeRun(ctx context.Context, run *agentzv1alpha1.Workfl
 	if run.Status.SessionID != "" {
 		agt := &agentzv1alpha1.Agent{}
 		err := r.Get(ctx, client.ObjectKey{Namespace: run.Namespace, Name: run.Spec.AgentName}, agt)
-		// A deleted Agent took its sessions with it. A sleeping one is woken by
-		// the abort below, so its session is still cleaned up.
+		// A deleted Agent took its sessions with it; a sleeping one is woken by
+		// the abort below.
 		if apierrors.IsNotFound(err) {
 			return r.removeFinalizer(ctx, run)
 		}
@@ -538,9 +537,9 @@ func (r *Reconciler) startRun(ctx context.Context, run *agentzv1alpha1.WorkflowR
 		return fmt.Errorf("create session: %w", err)
 	}
 	if createResp.JSON200 == nil {
-		// Service routing briefly lags a just-woken Agent turning Ready. Only a
-		// call that never reached the Agent is retried: once OpenCode has made
-		// the session, as before a failure to record it, a retry makes another.
+		// Retry only calls that never reached the Agent, such as while routing
+		// lags a just-woken Agent: a retry after OpenCode made the session would
+		// make another.
 		var failure gatewayapi.Error
 		_ = json.Unmarshal(createResp.Body, &failure)
 		status := createResp.StatusCode()

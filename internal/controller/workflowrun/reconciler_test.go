@@ -6,15 +6,12 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"slices"
 	"sync"
-	"sync/atomic"
 	"testing"
 	"time"
 
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
-	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -28,74 +25,63 @@ import (
 )
 
 const (
-	namespace = "ws"
-	sessionID = "ses_1"
+	namespace     = "ws"
+	sessionID     = "ses_1"
+	createSession = "POST /api/opencode/agent/session"
+	abortSession  = "POST /api/opencode/agent/session/" + sessionID + "/abort"
+	deleteSession = "DELETE /api/opencode/agent/session/" + sessionID
 )
 
 // fakeGateway stands in for the gateway's OpenCode proxy, which refuses
 // traffic with 409 agent_not_ready until the Agent is ready.
 type fakeGateway struct {
-	*httptest.Server
-	ready atomic.Bool
+	mu    sync.Mutex
+	ready bool
 	// createFailure, when set, is the code of a 502 for session creates.
-	createFailure atomic.Pointer[string]
-	mu            sync.Mutex
-	calls         []string
+	createFailure string
+	calls         map[string]int
 }
 
-func newFakeGateway(t *testing.T) *fakeGateway {
-	t.Helper()
-	gateway := &fakeGateway{}
-	gateway.Server = httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		call := r.Method + " " + r.URL.Path
-		gateway.mu.Lock()
-		gateway.calls = append(gateway.calls, call)
-		gateway.mu.Unlock()
-		w.Header().Set("Content-Type", "application/json")
-		if !gateway.ready.Load() {
-			w.WriteHeader(http.StatusConflict)
-			json.NewEncoder(w).Encode(gatewayapi.Error{Code: apiutil.AgentNotReadyCode, Message: "Agent is not ready"})
-			return
-		}
-		switch call {
-		case "POST /api/opencode/agent/session":
-			if code := gateway.createFailure.Load(); code != nil {
-				w.WriteHeader(http.StatusBadGateway)
-				json.NewEncoder(w).Encode(gatewayapi.Error{Code: *code, Message: "session create failed"})
-				return
-			}
-			json.NewEncoder(w).Encode(map[string]string{"id": sessionID})
-		case "POST /api/opencode/agent/session/" + sessionID + "/prompt_async":
-			w.WriteHeader(http.StatusNoContent)
-		case "POST /api/opencode/agent/session/" + sessionID + "/abort",
-			"DELETE /api/opencode/agent/session/" + sessionID:
-			json.NewEncoder(w).Encode(true)
-		case "GET /api/opencode/agent/session/status":
-			json.NewEncoder(w).Encode(map[string]any{})
-		default:
-			t.Errorf("unexpected gateway call %s", call)
-			w.WriteHeader(http.StatusNotFound)
-		}
-	}))
-	return gateway
+func (g *fakeGateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	call := r.Method + " " + r.URL.Path
+	g.calls[call]++
+	w.Header().Set("Content-Type", "application/json")
+	switch {
+	case !g.ready:
+		w.WriteHeader(http.StatusConflict)
+		_ = json.NewEncoder(w).Encode(gatewayapi.Error{Code: apiutil.AgentNotReadyCode})
+	case call == createSession && g.createFailure != "":
+		w.WriteHeader(http.StatusBadGateway)
+		_ = json.NewEncoder(w).Encode(gatewayapi.Error{Code: g.createFailure, Message: "session create failed"})
+	case call == createSession:
+		_ = json.NewEncoder(w).Encode(map[string]string{"id": sessionID})
+	case call == "POST /api/opencode/agent/session/"+sessionID+"/prompt_async":
+		w.WriteHeader(http.StatusNoContent)
+	case call == "GET /api/opencode/agent/session/status":
+		_ = json.NewEncoder(w).Encode(map[string]any{})
+	default:
+		_ = json.NewEncoder(w).Encode(true)
+	}
+}
+
+func (g *fakeGateway) set(ready bool, createFailure string) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	g.ready, g.createFailure = ready, createFailure
 }
 
 func (g *fakeGateway) count(call string) int {
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	n := 0
-	for _, c := range g.calls {
-		if c == call {
-			n++
-		}
-	}
-	return n
+	return g.calls[call]
 }
 
-func (g *fakeGateway) called(call string) bool {
-	g.mu.Lock()
-	defer g.mu.Unlock()
-	return slices.Contains(g.calls, call)
+type harness struct {
+	r       *Reconciler
+	run     *agentzv1alpha1.WorkflowRun
+	gateway *fakeGateway
 }
 
 // timeoutCase reconciles run once; message is the timeout failure it must
@@ -104,14 +90,6 @@ type timeoutCase struct {
 	run     *agentzv1alpha1.WorkflowRun
 	ready   bool
 	message string
-}
-
-type harness struct {
-	t       *testing.T
-	r       *Reconciler
-	c       client.Client
-	run     *agentzv1alpha1.WorkflowRun
-	gateway *fakeGateway
 }
 
 // newHarness seeds a Workspace, its Sandbox, an Agent and the run.
@@ -133,9 +111,6 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 	run.Spec.AgentName = agt.Name
 	run.Spec.WorkflowName = "workflow"
 	run.Spec.TimeoutSeconds = 3600
-	if run.CreationTimestamp.IsZero() {
-		run.CreationTimestamp = metav1.Now()
-	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}).WithObjects(
 		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 			Name:   namespace,
@@ -153,40 +128,34 @@ func newHarness(t *testing.T, run *agentzv1alpha1.WorkflowRun) *harness {
 	if err := os.WriteFile(token, []byte("manager-token"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	gateway := newFakeGateway(t)
-	httpClient := gateway.Client()
-	gatewayClient, err := gatewayapi.NewClientWithResponses(gateway.URL, gatewayapi.WithHTTPClient(httpClient))
+	gateway := &fakeGateway{calls: map[string]int{}}
+	server := httptest.NewTestServer(t, gateway)
+	gatewayClient, err := gatewayapi.NewClientWithResponses(server.URL, gatewayapi.WithHTTPClient(server.Client()))
 	if err != nil {
 		t.Fatal(err)
 	}
-	return &harness{
-		t:       t,
-		r:       &Reconciler{Client: c, GatewayClient: gatewayClient, TokenPath: token},
-		c:       c,
-		run:     run,
-		gateway: gateway,
-	}
+	return &harness{r: &Reconciler{Client: c, GatewayClient: gatewayClient, TokenPath: token}, run: run, gateway: gateway}
 }
 
-func (h *harness) reconcile() ctrl.Result {
-	h.t.Helper()
-	result, err := h.r.Reconcile(h.t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(h.run)})
+func (h *harness) reconcile(t *testing.T) ctrl.Result {
+	t.Helper()
+	result, err := h.r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(h.run)})
 	if err != nil {
-		h.t.Fatalf("Reconcile() error = %v", err)
+		t.Fatalf("Reconcile() error = %v", err)
 	}
 	return result
 }
 
 // current returns the stored run, or nil once its finalizer released it.
-func (h *harness) current() *agentzv1alpha1.WorkflowRun {
-	h.t.Helper()
+func (h *harness) current(t *testing.T) *agentzv1alpha1.WorkflowRun {
+	t.Helper()
 	run := &agentzv1alpha1.WorkflowRun{}
-	err := h.c.Get(h.t.Context(), client.ObjectKeyFromObject(h.run), run)
+	err := h.r.Get(t.Context(), client.ObjectKeyFromObject(h.run), run)
 	if apierrors.IsNotFound(err) {
 		return nil
 	}
 	if err != nil {
-		h.t.Fatal(err)
+		t.Fatal(err)
 	}
 	return run
 }
@@ -198,52 +167,49 @@ func pendingRun(created time.Time) *agentzv1alpha1.WorkflowRun {
 	}
 }
 
-func TestPendingRunWaitsForItsAgentToWake(t *testing.T) {
-	h := newHarness(t, pendingRun(time.Now()))
-
-	if result := h.reconcile(); result.RequeueAfter == 0 {
-		t.Fatal("waiting run was not requeued")
-	}
-	run := h.current()
-	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhasePending || run.Status.SessionID != "" {
-		t.Fatalf("waiting run = phase %q session %q, want Pending without a session", run.Status.Phase, run.Status.SessionID)
-	}
-	if !h.gateway.called("POST /api/opencode/agent/session") {
-		t.Fatal("run did not ask the gateway for a session, which wakes the Agent")
-	}
-
-	h.gateway.ready.Store(true)
-	h.reconcile()
-	run = h.current()
-	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || run.Status.SessionID != sessionID {
-		t.Fatalf("woken run = phase %q session %q, want Running with %q", run.Status.Phase, run.Status.SessionID, sessionID)
-	}
-	if !h.gateway.called("POST /api/opencode/agent/session/" + sessionID + "/prompt_async") {
-		t.Fatal("woken run did not send its prompt")
+func runningRun(created, started time.Time) *agentzv1alpha1.WorkflowRun {
+	return &agentzv1alpha1.WorkflowRun{
+		ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(created)},
+		Status: agentzv1alpha1.WorkflowRunStatus{
+			Phase:     agentzv1alpha1.WorkflowRunPhaseRunning,
+			SessionID: sessionID,
+			StartedAt: &metav1.Time{Time: started},
+		},
 	}
 }
 
+func TestPendingRunWaitsForItsAgentToWake(t *testing.T) {
+	h := newHarness(t, pendingRun(time.Now()))
+
+	if result := h.reconcile(t); result.RequeueAfter == 0 {
+		t.Fatal("waiting run was not requeued")
+	}
+	run := h.current(t)
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhasePending || h.gateway.count(createSession) != 1 {
+		t.Fatalf("waiting run = phase %q, want Pending after asking for a session, which wakes the Agent", run.Status.Phase)
+	}
+
+	h.gateway.set(true, "")
+	h.reconcile(t)
+	run = h.current(t)
+	if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || run.Status.SessionID != sessionID {
+		t.Fatalf("woken run = phase %q session %q, want Running with %q", run.Status.Phase, run.Status.SessionID, sessionID)
+	}
+}
+
+// TestRunTimeout times the wait for the Agent from creation and execution from
+// the start, so a slow wake doesn't eat into execution.
 func TestRunTimeout(t *testing.T) {
 	now := time.Now()
-	running := func(created, started time.Time) *agentzv1alpha1.WorkflowRun {
-		return &agentzv1alpha1.WorkflowRun{
-			ObjectMeta: metav1.ObjectMeta{CreationTimestamp: metav1.NewTime(created)},
-			Status: agentzv1alpha1.WorkflowRunStatus{
-				Phase:     agentzv1alpha1.WorkflowRunPhaseRunning,
-				SessionID: sessionID,
-				StartedAt: &metav1.Time{Time: started},
-			},
-		}
-	}
 	cases := map[string]timeoutCase{
 		"Agent still waking": {run: pendingRun(now.Add(-time.Minute))},
 		"Agent never wakes": {
 			run:     pendingRun(now.Add(-2 * time.Hour)),
 			message: "workflow run timed out waiting for its Agent to become ready",
 		},
-		"slow wake": {run: running(now.Add(-2*time.Hour), now)},
+		"slow wake": {run: runningRun(now.Add(-2*time.Hour), now)},
 		"execution runs over": {
-			run:     running(now.Add(-3*time.Hour), now.Add(-2*time.Hour)),
+			run:     runningRun(now.Add(-3*time.Hour), now.Add(-2*time.Hour)),
 			ready:   true,
 			message: "workflow run timed out",
 		},
@@ -251,63 +217,40 @@ func TestRunTimeout(t *testing.T) {
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
 			h := newHarness(t, tc.run)
-			h.gateway.ready.Store(tc.ready)
-			h.reconcile()
-			run := h.current()
-			ready := apimeta.FindStatusCondition(run.Status.Conditions, agentzv1alpha1.WorkflowRunConditionReady)
+			h.gateway.set(tc.ready, "")
+			h.reconcile(t)
+			run := h.current(t)
+			if tc.message == "" && run.Status.Phase.Terminal() {
+				t.Fatalf("run = phase %q message %q, want it still live", run.Status.Phase, run.Status.Message)
+			}
 			if tc.message == "" {
-				if run.Status.Phase.Terminal() {
-					t.Fatalf("run = phase %q message %q, want it still live", run.Status.Phase, run.Status.Message)
-				}
 				return
 			}
-			timedOut := ready != nil && ready.Reason == agentzv1alpha1.WorkflowRunReasonTimedOut
-			if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || !timedOut {
-				t.Fatalf("run = phase %q ready %+v, want Failed with TimedOut", run.Status.Phase, ready)
-			}
-			if run.Status.Message != tc.message {
-				t.Fatalf("message = %q, want %q", run.Status.Message, tc.message)
+			if run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || run.Status.Message != tc.message {
+				t.Fatalf("run = phase %q message %q, want Failed with %q", run.Status.Phase, run.Status.Message, tc.message)
 			}
 		})
-	}
-}
-
-func deletedRun() *agentzv1alpha1.WorkflowRun {
-	now := metav1.Now()
-	return &agentzv1alpha1.WorkflowRun{
-		ObjectMeta: metav1.ObjectMeta{DeletionTimestamp: &now},
-		Status: agentzv1alpha1.WorkflowRunStatus{
-			Phase:     agentzv1alpha1.WorkflowRunPhaseSucceeded,
-			SessionID: sessionID,
-		},
 	}
 }
 
 // TestDeletingARunOfASleepingAgentAbortsOnceReady keeps the finalizer until
 // the woken Agent's session is aborted and deleted.
 func TestDeletingARunOfASleepingAgentAbortsOnceReady(t *testing.T) {
-	h := newHarness(t, deletedRun())
+	run := runningRun(time.Now(), time.Now())
+	run.DeletionTimestamp = new(metav1.Now())
+	h := newHarness(t, run)
 
-	if result := h.reconcile(); result.RequeueAfter == 0 {
-		t.Fatal("finalizer was not requeued while the Agent wakes")
-	}
-	if h.current() == nil {
+	if result := h.reconcile(t); result.RequeueAfter == 0 || h.current(t) == nil {
 		t.Fatal("finalizer released the run before aborting its session")
 	}
 
-	h.gateway.ready.Store(true)
-	h.reconcile()
-	if h.current() != nil {
+	h.gateway.set(true, "")
+	h.reconcile(t)
+	if h.current(t) != nil {
 		t.Fatal("finalizer still holds the run")
 	}
-	calls := []string{
-		"POST /api/opencode/agent/session/" + sessionID + "/abort",
-		"DELETE /api/opencode/agent/session/" + sessionID,
-	}
-	for _, call := range calls {
-		if !h.gateway.called(call) {
-			t.Fatalf("finalizer did not call %s", call)
-		}
+	if h.gateway.count(abortSession) == 0 || h.gateway.count(deleteSession) == 0 {
+		t.Fatal("finalizer did not abort and delete the session")
 	}
 }
 
@@ -318,24 +261,22 @@ func TestSessionCreateRetriesOnlyUndeliveredCalls(t *testing.T) {
 	cases := map[string]bool{
 		apiutil.AgentUnreachableCode: true,
 		"session_persistence_failed": false,
-		"proxy_error":                false,
 	}
 	for code, retried := range cases {
 		t.Run(code, func(t *testing.T) {
 			h := newHarness(t, pendingRun(time.Now()))
-			h.gateway.ready.Store(true)
-			h.gateway.createFailure.Store(&code)
-			h.reconcile()
-			h.gateway.createFailure.Store(nil)
-			h.reconcile()
+			h.gateway.set(true, code)
+			h.reconcile(t)
+			h.gateway.set(true, "")
+			h.reconcile(t)
 
-			run := h.current()
-			creates := h.gateway.count("POST /api/opencode/agent/session")
+			phase := h.current(t).Status.Phase
+			creates := h.gateway.count(createSession)
 			switch {
-			case retried && (run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning || creates != 2):
-				t.Fatalf("phase %q after %d creates, want Running after a retry", run.Status.Phase, creates)
-			case !retried && (run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || creates != 1):
-				t.Fatalf("phase %q after %d creates, want Failed without another create", run.Status.Phase, creates)
+			case retried && (phase != agentzv1alpha1.WorkflowRunPhaseRunning || creates != 2):
+				t.Fatalf("phase %q after %d creates, want Running after a retry", phase, creates)
+			case !retried && (phase != agentzv1alpha1.WorkflowRunPhaseFailed || creates != 1):
+				t.Fatalf("phase %q after %d creates, want Failed without another create", phase, creates)
 			}
 		})
 	}

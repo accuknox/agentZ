@@ -101,9 +101,9 @@ func ValidateDelegated(path ModelPath, query url.Values, contentType string, bod
 		}
 		return &DelegatedRequest{operation: Realtime, Model: models[0]}, nil
 	case ChatCompletions, Responses, ResponsesCompact:
-		return ValidateDelegatedRequest(body, operation)
+		return validateDelegatedRequest(body, operation)
 	case Messages, AnthropicTokenCount:
-		return ValidateDelegatedMessages(body, operation == AnthropicTokenCount)
+		return validateDelegatedMessages(body, operation == AnthropicTokenCount)
 	case Embeddings, Rerank, Decisions, SystemOne, FIMCompletions, Completions,
 		ImageGenerations, ImageEdits, ImageVariations, OCR, AudioTranscriptions, AudioTranslations, AudioSpeech:
 		if slices.Contains(FormOperations, operation) {
@@ -267,10 +267,10 @@ type jsonRequest struct {
 	} `json:"document"`
 }
 
-// ValidateDelegatedRequest validates the resource-bearing portions of the OpenAI
+// validateDelegatedRequest validates the resource-bearing portions of the OpenAI
 // request. Case-sensitive decoding matches the upstream contract, while strict
 // duplicate detection prevents two parsers from authorizing different values.
-func ValidateDelegatedRequest(body []byte, operation Operation) (*DelegatedRequest, error) {
+func validateDelegatedRequest(body []byte, operation Operation) (*DelegatedRequest, error) {
 	input := DelegatedRequest{operation: operation}
 	responses := operation != ChatCompletions
 	strictErrors, err := kjson.UnmarshalStrict(body, &input, kjson.DisallowDuplicateFields)
@@ -408,9 +408,9 @@ type anthropicSource struct {
 	Content json.RawMessage `json:"content"`
 }
 
-// ValidateDelegatedMessages admits inline Anthropic input and tools. A model
+// validateDelegatedMessages admits inline Anthropic input and tools. A model
 // grant never authorizes provider files, containers or hosted MCP.
-func ValidateDelegatedMessages(body []byte, countTokens bool) (*DelegatedRequest, error) {
+func validateDelegatedMessages(body []byte, countTokens bool) (*DelegatedRequest, error) {
 	var input anthropicRequest
 	strictErrors, err := kjson.UnmarshalStrict(body, &input, kjson.DisallowDuplicateFields)
 	if err != nil || len(strictErrors) != 0 || input.Model == "" {

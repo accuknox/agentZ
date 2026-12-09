@@ -528,11 +528,11 @@ type delegationInferenceCase struct {
 func TestDelegatedAnthropicRequiresChatCompletions(t *testing.T) {
 	t.Parallel()
 	body := []byte(`{"model":"selected","store":false,"stream":true,"instructions":"Play chess"}`)
-	responses, err := ValidateDelegatedRequest(body, Responses)
+	responses, err := validateDelegatedRequest(body, Responses)
 	if err != nil {
 		t.Fatal(err)
 	}
-	chat, err := ValidateDelegatedRequest(body, ChatCompletions)
+	chat, err := validateDelegatedRequest(body, ChatCompletions)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -589,7 +589,7 @@ func TestDelegatedCodexRequiresResponsesStreaming(t *testing.T) {
 			if test.responses {
 				operation = Responses
 			}
-			input, err := ValidateDelegatedRequest([]byte(test.body), operation)
+			input, err := validateDelegatedRequest([]byte(test.body), operation)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -759,7 +759,7 @@ func TestDelegatedInferenceRejectsProviderResourceBypasses(t *testing.T) {
 			if test.responses {
 				operation = Responses
 			}
-			input, err := ValidateDelegatedRequest([]byte(test.body), operation)
+			input, err := validateDelegatedRequest([]byte(test.body), operation)
 			if (err == nil) != test.allowed {
 				t.Fatalf("allowed %v, want %v: %v", err == nil, test.allowed, err)
 			}
@@ -847,7 +847,7 @@ func TestDelegatedMessagesRejectsProviderResourceBypasses(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			input, err := ValidateDelegatedMessages([]byte(test.body), false)
+			input, err := validateDelegatedMessages([]byte(test.body), false)
 			if (err == nil) != test.allowed {
 				t.Fatalf("allowed %v, want %v: %v", err == nil, test.allowed, err)
 			}
@@ -863,7 +863,7 @@ func TestDelegatedResponsesClientTools(t *testing.T) {
 	body := []byte(
 		`{"model":"selected","store":false,"stream":true,"instructions":"Code","tools":[{"type":"namespace","name":"local","tools":[{"type":"custom","name":"patch"},{"type":"function","name":"read"}]}]}`,
 	)
-	input, err := ValidateDelegatedRequest(body, Responses)
+	input, err := validateDelegatedRequest(body, Responses)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -874,7 +874,7 @@ func TestDelegatedResponsesClientTools(t *testing.T) {
 	if err == nil {
 		t.Fatal("accepted custom tools for Responses to Chat conversion")
 	}
-	if _, err := ValidateDelegatedRequest(body, ChatCompletions); err == nil {
+	if _, err := validateDelegatedRequest(body, ChatCompletions); err == nil {
 		t.Fatal("accepted Responses tools in Chat Completions")
 	}
 
@@ -885,7 +885,7 @@ func TestDelegatedResponsesClientTools(t *testing.T) {
 	}
 	for name, body := range searches {
 		t.Run(name, func(t *testing.T) {
-			input, err := ValidateDelegatedRequest([]byte(body), Responses)
+			input, err := validateDelegatedRequest([]byte(body), Responses)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -905,18 +905,18 @@ func TestDelegatedResponsesClientTools(t *testing.T) {
 		`{"model":"selected","store":false,"tools":[{"type":"tool_search"},{"type":"namespace","name":"agentz","tools":[{"type":"mcp","server_url":"https://example.com"}]}]}`,
 	}
 	for _, body := range forbidden {
-		if _, err := ValidateDelegatedRequest([]byte(body), Responses); err == nil {
+		if _, err := validateDelegatedRequest([]byte(body), Responses); err == nil {
 			t.Fatal("accepted invalid discovery or provider account tools")
 		}
 	}
 	hosted := []byte(`{"model":"selected","store":false,"tools":[{"type":"namespace","name":"local","tools":[{"type":"file_search"}]}]}`)
-	if _, err := ValidateDelegatedRequest(hosted, Responses); err == nil {
+	if _, err := validateDelegatedRequest(hosted, Responses); err == nil {
 		t.Fatal("accepted hosted tools hidden inside a namespace")
 	}
 	file := []byte(
 		`{"model":"selected","store":false,"input":[{"type":"custom_tool_call_output","output":[{"type":"input_file","file_id":"private"}]}]}`,
 	)
-	if _, err := ValidateDelegatedRequest(file, Responses); err == nil {
+	if _, err := validateDelegatedRequest(file, Responses); err == nil {
 		t.Fatal("accepted a stored file in custom tool output")
 	}
 }

@@ -109,6 +109,7 @@ import {
   zInferenceModelModalities,
   zInferenceModelModality,
   zInferenceProviderFormat,
+  zInferenceProviderFormats,
   zInferenceProviderWriteDiscriminatorWritable,
 } from "@/lib/gateway/client/zod.gen"
 import { inferenceModelInput } from "@/data/schema"
@@ -125,6 +126,7 @@ const blankModel: InferenceModel = {
 
 const capabilities = zInferenceModelCapabilities.keyof().options
 const providerFormats = zInferenceProviderFormat.shape.type.options
+const maxProviderFormats = z.toJSONSchema(zInferenceProviderFormats).maxItems ?? Infinity
 const limitFields = zInferenceModelLimits.keyof().options
 const modalityFields = zInferenceModelModalities.keyof().options
 
@@ -273,21 +275,7 @@ const compatibleProviderConfigSchema = z.object({
       error: "Provider path prefix must start with / and cannot include a query or fragment",
     })
     .optional(),
-  formats: z
-    .array(
-      z.object({
-        type: z.enum(providerFormats, { error: "Choose a supported format" }),
-        path: z
-          .string({ error: "Format path must be text" })
-          .max(1024, { error: "Format path must be at most 1,024 characters" })
-          .regex(/^\//, { error: "Format path must start with /" })
-          .optional(),
-      }),
-      { error: "Formats must be a list" }
-    )
-    .min(1, { error: "Select at least one format" })
-    .max(6, { error: "Select no more than 6 formats" })
-    .optional(),
+  formats: zInferenceProviderFormats.optional(),
   auth_mode: z.enum(["None", "APIKey"], {
     error: "Choose API-key authentication or no authentication",
   }),
@@ -1659,6 +1647,9 @@ export function ProviderSheet({
                                           <label className="flex h-8 cursor-pointer items-center gap-2 text-sm">
                                             <Checkbox
                                               checked={selected !== undefined}
+                                              disabled={
+                                                !selected && formats.length >= maxProviderFormats
+                                              }
                                               onCheckedChange={(checked) =>
                                                 field.onChange(
                                                   checked === true

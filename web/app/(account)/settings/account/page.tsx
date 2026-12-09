@@ -43,7 +43,10 @@ const signInMethods: Record<string, { label: string; icon: ReactNode }> = {
   google: { label: "Google", icon: <Google className="size-5 shrink-0" /> },
 }
 
-const listAccounts = cache(async () => getAuth().api.listUserAccounts({ headers: await headers() }))
+const listAccounts = cache(async () => {
+  const requestHeaders = await headers()
+  return getAuth().api.listUserAccounts({ headers: requestHeaders })
+})
 
 type Props = PageProps<"/settings/account">
 

@@ -452,12 +452,11 @@ type configHashInput struct {
 }
 
 type skillsJobHashInput struct {
-	S3Endpoint string                `json:"s3Endpoint"`
-	Region     string                `json:"region"`
-	Bucket     string                `json:"bucket"`
-	Skills     []skill.ManifestSkill `json:"skills"`
-	// Placement is omitted when empty so Tenants without one keep their hash.
-	Placement agentzv1alpha1.Placement `json:"placement,omitzero"`
+	S3Endpoint string                   `json:"s3Endpoint"`
+	Region     string                   `json:"region"`
+	Bucket     string                   `json:"bucket"`
+	Skills     []skill.ManifestSkill    `json:"skills"`
+	Placement  agentzv1alpha1.Placement `json:"placement"`
 }
 
 func configHash(opencodeCfg []byte, instructionFiles []opencodeInstructionFile, env []corev1.EnvVar, envCfg sandboxConfig, tools []agentzv1alpha1.AgentTool) string {

@@ -220,7 +220,6 @@ func (r *Reconciler) reconcileCronJob(ctx context.Context, schedule *agentzv1alp
 				},
 			},
 		}
-		cronJob.Spec.JobTemplate.Spec.ActiveDeadlineSeconds = nil
 		podLabels := scheduleLabels(schedule)
 		podLabels[scheduleRunnerLabel] = schedule.Name
 		cronJob.Spec.JobTemplate.Spec.Template.Labels = podLabels

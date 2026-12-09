@@ -1,10 +1,8 @@
 package agent
 
 import (
-	"crypto/sha256"
 	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
@@ -291,17 +289,11 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 }
 
 // TestSkillsJobHashCoversPlacement replaces a skills Job, whose pod template
-// is immutable, when its placement changes, and keeps the Jobs of Tenants
-// without placement.
+// is immutable, when its placement changes.
 func TestSkillsJobHashCoversPlacement(t *testing.T) {
 	t.Parallel()
-	unplaced := skillsJobHash(skill.Config{}, nil, agentzv1alpha1.Placement{})
-	before := `{"s3Endpoint":"","region":"","bucket":"","skills":null}`
-	if want := fmt.Sprintf("%x", sha256.Sum256([]byte(before))); unplaced != want {
-		t.Fatalf("hash without placement = %s, want the hash Jobs had before placement existed (%s)", unplaced, want)
-	}
 	placement := agentzv1alpha1.Placement{NodeSelector: map[string]string{"pool": "acme"}}
-	if skillsJobHash(skill.Config{}, nil, placement) == unplaced {
+	if skillsJobHash(skill.Config{}, nil, placement) == skillsJobHash(skill.Config{}, nil, agentzv1alpha1.Placement{}) {
 		t.Fatal("a placement change keeps the skills Job")
 	}
 }

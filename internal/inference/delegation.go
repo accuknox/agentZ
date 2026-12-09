@@ -104,8 +104,8 @@ func ValidateDelegated(path ModelPath, query url.Values, contentType string, bod
 		return ValidateDelegatedRequest(body, operation)
 	case Messages, AnthropicTokenCount:
 		return ValidateDelegatedMessages(body, operation == AnthropicTokenCount)
-	case FIMCompletions, Completions, ImageGenerations, ImageEdits, ImageVariations, OCR,
-		AudioTranscriptions, AudioTranslations, AudioSpeech:
+	case Embeddings, Rerank, Decisions, SystemOne, FIMCompletions, Completions,
+		ImageGenerations, ImageEdits, ImageVariations, OCR, AudioTranscriptions, AudioTranslations, AudioSpeech:
 		if slices.Contains(FormOperations, operation) {
 			model, err := FormModel(contentType, body)
 			if err != nil {
@@ -115,7 +115,7 @@ func ValidateDelegated(path ModelPath, query url.Values, contentType string, bod
 				return &DelegatedRequest{Model: model, operation: operation}, nil
 			}
 		}
-		var input forwardedRequest
+		var input jsonRequest
 		strictErrors, err := kjson.UnmarshalStrict(body, &input, kjson.DisallowDuplicateFields)
 		if err != nil || len(strictErrors) != 0 || input.Model == "" {
 			return nil, errors.New("provide a valid JSON request with a model and no duplicate fields")
@@ -255,9 +255,10 @@ func validateNativeFields(body []byte) error {
 	return nil
 }
 
-// forwardedRequest holds what AgentZ enforces on a body agentgateway forwards
-// as-is: the model, and no reference to the owner's stored OCR documents.
-type forwardedRequest struct {
+// jsonRequest holds what AgentZ enforces on a body that names its model and
+// carries its content inline: the model, and no reference to the owner's
+// stored OCR documents.
+type jsonRequest struct {
 	Model    string `json:"model"`
 	Stream   bool   `json:"stream"`
 	Document struct {

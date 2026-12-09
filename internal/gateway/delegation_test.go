@@ -1161,7 +1161,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 
 	t.Run("models and catalog advertise provider operations", func(t *testing.T) {
 		want := map[string]string{
-			"/api/inference/v1/models":  `{"object":"list","data":[{"id":"` + selection.Models[0].Id + `","object":"model","created":-62135596800,"owned_by":"selected","supported_endpoints":["/chat/completions","/responses","/messages","/messages/count_tokens","/realtime","/fim/completions","/completions","/responses/compact","/images/generations","/images/edits","/images/variations","/ocr","/audio/transcriptions","/audio/translations","/audio/speech"],"streaming_only":false,"preferred_endpoints":["/chat/completions","/responses","/messages"]}]}`,
+			"/api/inference/v1/models":  `{"object":"list","data":[{"id":"` + selection.Models[0].Id + `","object":"model","created":-62135596800,"owned_by":"selected","supported_endpoints":["/chat/completions","/responses","/messages","/messages/count_tokens","/embeddings","/rerank","/decisions","/systemone","/realtime","/fim/completions","/completions","/responses/compact","/images/generations","/images/edits","/images/variations","/ocr","/audio/transcriptions","/audio/translations","/audio/speech"],"streaming_only":false,"preferred_endpoints":["/chat/completions","/responses","/messages"]}]}`,
 			"/api/inference/v1/catalog": `"api_compatibility":[{"api":"ChatCompletions","support":"native","warning":""},{"api":"Responses","support":"native","warning":""},{"api":"Messages","support":"translated","warning":"Conversion may omit provider-specific reasoning, media or tool fields. Use the native API for full fidelity."}]`,
 		}
 		for path, body := range want {
@@ -1185,7 +1185,8 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		for endpoints, want := range map[string]string{
 			"/images/generations /responses": `,"streaming_only":false,"preferred_endpoints":["/responses","/images/generations"]}`,
 			"/audio/speech":                  `,"streaming_only":false,"preferred_endpoints":["/audio/speech"]}`,
-			"/rerank":                        `,"streaming_only":false}`,
+			"/rerank":                        `,"streaming_only":false,"preferred_endpoints":["/rerank"]}`,
+			"/images/edits /audio/transcriptions /embeddings": `,"streaming_only":false,"preferred_endpoints":["/embeddings","/images/edits","/audio/transcriptions"]}`,
 		} {
 			provider.Spec.Models[0].Endpoints = nil
 			for endpoint := range strings.FieldsSeq(endpoints) {
@@ -1204,8 +1205,12 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		}
 	})
 
-	t.Run("forwarded operations reach the owner unchanged", func(t *testing.T) {
+	t.Run("typed and forwarded operations reach the owner unchanged", func(t *testing.T) {
 		operations := map[string]string{
+			"/embeddings":         `"input":["a","b"],"encoding_format":"float"`,
+			"/rerank":             `"query":"q","documents":["a",{"text":"b"}],"top_n":1`,
+			"/decisions":          `"input":"evidence","questions":[{"type":"predicate","instructions":"true?"}]`,
+			"/systemone":          `"state":"evidence","questions":{"q":{"type":"noul","instructions":"true?"}}`,
 			"/fim/completions":    `"prompt":"def f(","suffix":"return 1"`,
 			"/completions":        `"prompt":"a","suffix":"b"`,
 			"/responses/compact":  `"input":"hello"`,
@@ -1702,6 +1707,15 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		service.handleDelegatedRequest(response, request)
 		if response.Code != http.StatusBadRequest || upstream.request != nil {
 			t.Fatalf("undeclared Responses returned %d: %s", response.Code, response.Body.String())
+		}
+		body = fmt.Sprintf(`{"model":%q,"input":"hello"}`, selection.Models[0].Id)
+		request = httptest.NewRequest(http.MethodPost, "/api/inference/v1/embeddings", strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+signed)
+		response = httptest.NewRecorder()
+		service.handleDelegatedRequest(response, request)
+		if response.Code != http.StatusBadRequest || upstream.request != nil ||
+			!strings.Contains(response.Body.String(), "this model supports /chat/completions, /messages, /messages/count_tokens, /fim/completions") {
+			t.Fatalf("undeclared embeddings returned %d: %s", response.Code, response.Body.String())
 		}
 	})
 

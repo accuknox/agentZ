@@ -2357,6 +2357,17 @@ export type InferenceModelApi = "ChatCompletions" | "Responses" | "Messages"
 
 export type InferenceModelModality = "text" | "audio" | "image" | "video" | "pdf"
 
+export type InferenceModelEndpoint =
+  | "/chat/completions"
+  | "/responses"
+  | "/messages"
+  | "/embeddings"
+  | "/rerank"
+  | "/images/generations"
+  | "/images/edits"
+  | "/audio/speech"
+  | "/audio/transcriptions"
+
 export type InferenceModelCapabilities = {
   attachment: boolean
   reasoning: boolean
@@ -2372,7 +2383,7 @@ export type InferenceModelModalities = {
 export type InferenceModelLimits = {
   context: number
   input?: number
-  output: number
+  output?: number
 }
 
 export type InferenceModel = {
@@ -2381,6 +2392,7 @@ export type InferenceModel = {
   capabilities: InferenceModelCapabilities
   modalities: InferenceModelModalities
   limits: InferenceModelLimits
+  endpoints?: Array<InferenceModelEndpoint>
   api?: InferenceModelApi
   catalog_provider?: string
 }

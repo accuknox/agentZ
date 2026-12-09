@@ -168,6 +168,9 @@ func ResolvePool(ctx context.Context, reader client.Reader, pool *agentzv1alpha1
 				},
 			)
 		}
+		if !ChatModel(*model) {
+			issues = append(issues, Issue{Field: field + ".model", Message: "model must be a chat model"})
+		}
 		sum := sha256.Sum256([]byte(ref.Provider + "\x00" + ref.Model))
 		section := fmt.Sprintf("p%d-%s-%s", i+1, ref.Provider, hex.EncodeToString(sum[:5]))
 		resolved = append(

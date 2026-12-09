@@ -317,6 +317,29 @@ spec:
                       maxLength: 128
                       minLength: 1
                       type: string
+                    endpoints:
+                      description: |-
+                        Endpoints lists the client endpoints the model serves, with agentgateway
+                        catalog semantics: a model without endpoints is a chat model. The list is
+                        descriptive and never enforced.
+                      items:
+                        description: |-
+                          InferenceModelEndpoint is a client endpoint path named by agentgateway's
+                          model catalog.
+                        enum:
+                        - /chat/completions
+                        - /responses
+                        - /messages
+                        - /embeddings
+                        - /rerank
+                        - /images/generations
+                        - /images/edits
+                        - /audio/speech
+                        - /audio/transcriptions
+                        type: string
+                      maxItems: 9
+                      type: array
+                      x-kubernetes-list-type: set
                     id:
                       description: ID is the exact upstream model or deployment identifier.
                       maxLength: 512
@@ -341,14 +364,14 @@ spec:
                           minimum: 1
                           type: integer
                         output:
-                          description: Output is the maximum output-token count.
+                          description: Output is the maximum output-token count, required
+                            for chat models.
                           format: int32
                           maximum: 2147483647
                           minimum: 1
                           type: integer
                       required:
                       - context
-                      - output
                       type: object
                     modalities:
                       description: Modalities lists the model's supported media.
@@ -370,7 +393,8 @@ spec:
                           type: array
                           x-kubernetes-list-type: set
                         output:
-                          description: Output lists supported output media.
+                          description: Output lists supported output media, required
+                            for chat models.
                           items:
                             description: InferenceModelModality describes input and
                               output media understood by OpenCode.
@@ -387,7 +411,6 @@ spec:
                           x-kubernetes-list-type: set
                       required:
                       - input
-                      - output
                       type: object
                   required:
                   - capabilities
@@ -400,7 +423,7 @@ spec:
                   - message: maximum input tokens cannot exceed context tokens
                     rule: '!has(self.limits.input) || self.limits.input <= self.limits.context'
                   - message: maximum output tokens cannot exceed context tokens
-                    rule: self.limits.output <= self.limits.context
+                    rule: '!has(self.limits.output) || self.limits.output <= self.limits.context'
                 maxItems: 500
                 minItems: 1
                 type: array

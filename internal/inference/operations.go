@@ -148,6 +148,29 @@ func ProviderOperations(kind agentzv1alpha1.InferenceProviderKind) []Operation {
 	return operations
 }
 
+// chatOperations are the operations a chat model serves.
+var chatOperations = []Operation{ChatCompletions, Responses, Messages}
+
+// ChatModel reports whether model serves chat. Following agentgateway's
+// catalog, a model without endpoints is a chat model.
+func ChatModel(model agentzv1alpha1.InferenceModel) bool {
+	return len(model.Endpoints) == 0 || slices.ContainsFunc(model.Endpoints, func(endpoint agentzv1alpha1.InferenceModelEndpoint) bool {
+		return slices.Contains(chatOperations, Operation(endpoint))
+	})
+}
+
+// PreferredEndpoints returns the operations a model's provider allows among
+// the model's endpoints, or among chat operations when it lists none. Like
+// agentgateway's preferred_endpoints it is a hint that nothing enforces.
+func PreferredEndpoints(kind agentzv1alpha1.InferenceProviderKind, model agentzv1alpha1.InferenceModel) []Operation {
+	return slices.DeleteFunc(ProviderOperations(kind), func(operation Operation) bool {
+		if len(model.Endpoints) == 0 {
+			return !slices.Contains(chatOperations, operation)
+		}
+		return !slices.Contains(model.Endpoints, agentzv1alpha1.InferenceModelEndpoint(operation))
+	})
+}
+
 // BackendRoutes returns a new route map for one provider or Pool backend that
 // allows operations. Typed routes always render so agentgateway rejects an
 // unsupported conversion instead of parsing an unmatched suffix as chat.

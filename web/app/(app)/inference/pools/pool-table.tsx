@@ -585,7 +585,7 @@ function PoolViewSheet({
                   />
                   <DetailRow
                     label="Maximum output"
-                    value={formatCompactNumber(query.data.pool.contract.limits.output)}
+                    value={formatCompactNumber(query.data.pool.contract.limits.output ?? null)}
                   />
                   <DetailRow
                     label="Capabilities"

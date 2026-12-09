@@ -883,6 +883,7 @@ export type {
   InferenceModel,
   InferenceModelApi,
   InferenceModelCapabilities,
+  InferenceModelEndpoint,
   InferenceModelLimits,
   InferenceModelModalities,
   InferenceModelModality,

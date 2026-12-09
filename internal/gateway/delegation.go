@@ -78,6 +78,7 @@ type openAIModel struct {
 	OwnedBy            string                `json:"owned_by"`
 	SupportedEndpoints []inference.Operation `json:"supported_endpoints"`
 	StreamingOnly      bool                  `json:"streaming_only"`
+	PreferredEndpoints []inference.Operation `json:"preferred_endpoints,omitempty"`
 }
 
 type openAIModels struct {
@@ -790,16 +791,19 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		models := openAIModels{Object: "list", Data: []openAIModel{}}
-		for _, model := range selection.Models {
-			key := ctrlclient.ObjectKey{Namespace: model.Namespace, Name: model.Provider}
-			provider := resources.providers[key]
+		for _, selected := range selection.Models {
+			provider := resources.providers[ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: selected.Provider}]
+			model := provider.Spec.Models[slices.IndexFunc(provider.Spec.Models, func(current agentzv1alpha1.InferenceModel) bool {
+				return current.ID == selected.Model
+			})]
 			models.Data = append(models.Data, openAIModel{
-				ID:                 model.Id,
+				ID:                 selected.Id,
 				Object:             "model",
 				Created:            grant.CreatedAt.Time.Unix(),
-				OwnedBy:            model.Provider,
+				OwnedBy:            selected.Provider,
 				SupportedEndpoints: inference.ProviderOperations(provider.Spec.Kind),
 				StreamingOnly:      provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex,
+				PreferredEndpoints: inference.PreferredEndpoints(provider.Spec.Kind, model),
 			})
 		}
 		apiutil.WriteJSON(w, http.StatusOK, models)

@@ -232,14 +232,14 @@ spec:
                         minimum: 1
                         type: integer
                       output:
-                        description: Output is the maximum output-token count.
+                        description: Output is the maximum output-token count, required
+                          for chat models.
                         format: int32
                         maximum: 2147483647
                         minimum: 1
                         type: integer
                     required:
                     - context
-                    - output
                     type: object
                   modalities:
                     description: Modalities contains media supported by every member.
@@ -261,7 +261,8 @@ spec:
                         type: array
                         x-kubernetes-list-type: set
                       output:
-                        description: Output lists supported output media.
+                        description: Output lists supported output media, required
+                          for chat models.
                         items:
                           description: InferenceModelModality describes input and
                             output media understood by OpenCode.
@@ -278,7 +279,6 @@ spec:
                         x-kubernetes-list-type: set
                     required:
                     - input
-                    - output
                     type: object
                 required:
                 - api

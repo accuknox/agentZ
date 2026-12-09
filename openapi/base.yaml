@@ -11726,6 +11726,20 @@ components:
       type: string
       enum: [text, audio, image, video, pdf]
 
+    InferenceModelEndpoint:
+      type: string
+      enum: [/chat/completions, /responses, /messages, /embeddings, /rerank, /images/generations, /images/edits, /audio/speech, /audio/transcriptions]
+      x-enum-varnames:
+      - EndpointChatCompletions
+      - EndpointResponses
+      - EndpointMessages
+      - EndpointEmbeddings
+      - EndpointRerank
+      - EndpointImageGenerations
+      - EndpointImageEdits
+      - EndpointAudioSpeech
+      - EndpointAudioTranscriptions
+
     InferenceModelCapabilities:
       type: object
       additionalProperties: false
@@ -11747,7 +11761,6 @@ components:
           items: {$ref: '#/components/schemas/InferenceModelModality'}
         output:
           type: array
-          minItems: 1
           uniqueItems: true
           items: {$ref: '#/components/schemas/InferenceModelModality'}
       required: [input, output]
@@ -11758,8 +11771,8 @@ components:
       properties:
         context: {type: integer, format: int32, minimum: 1, maximum: 2147483647}
         input: {type: integer, format: int32, minimum: 1, maximum: 2147483647}
-        output: {type: integer, format: int32, minimum: 1, maximum: 2147483647}
-      required: [context, output]
+        output: {type: integer, format: int32, minimum: 1, maximum: 2147483647, x-go-type-skip-optional-pointer: true}
+      required: [context]
 
     InferenceModel:
       type: object
@@ -11770,6 +11783,12 @@ components:
         capabilities: {$ref: '#/components/schemas/InferenceModelCapabilities'}
         modalities: {$ref: '#/components/schemas/InferenceModelModalities'}
         limits: {$ref: '#/components/schemas/InferenceModelLimits'}
+        endpoints:
+          type: array
+          maxItems: 9
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/InferenceModelEndpoint'}
+          x-go-type-skip-optional-pointer: true
         api: {$ref: '#/components/schemas/InferenceModelAPI'}
         catalog_provider: {type: string, minLength: 1, maxLength: 128}
       required: [id, display_name, capabilities, modalities, limits]

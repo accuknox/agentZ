@@ -71,6 +71,7 @@ import {
   saveInferencePoolAction,
   type InferencePoolActionScope,
 } from "@/data/inference-pool.actions"
+import { isChatModel } from "@/data/schema"
 import { formatCompactNumber } from "@/lib/format"
 import type {
   InferenceModel,
@@ -245,7 +246,7 @@ export function PoolSheet({
       limits: {
         context: Math.min(...models.map((model) => model.limits.context)),
         input: Math.min(...models.map((model) => model.limits.input ?? model.limits.context)),
-        output: Math.min(...models.map((model) => model.limits.output)),
+        output: Math.min(...models.flatMap((model) => model.limits.output ?? [])),
       },
     }
   }
@@ -513,7 +514,7 @@ export function PoolSheet({
                   />
                   <ContractDetail
                     label="Token limits"
-                    value={`${formatCompactNumber(contract.limits.context)} context · ${formatCompactNumber(contract.limits.input ?? contract.limits.context)} input · ${formatCompactNumber(contract.limits.output)} output`}
+                    value={`${formatCompactNumber(contract.limits.context)} context · ${formatCompactNumber(contract.limits.input ?? contract.limits.context)} input · ${formatCompactNumber(contract.limits.output ?? null)} output`}
                   />
                 </div>
               ) : (
@@ -678,14 +679,15 @@ function SortableMember({
                 disabled={!provider}
                 invalid={fieldState.invalid}
                 items={(provider?.models ?? []).map((model) => {
-                  const supportsText =
+                  const usable =
+                    isChatModel(model) &&
                     model.modalities.input.includes("text") &&
                     model.modalities.output.includes("text")
                   return {
                     value: model.id,
                     label: model.display_name,
-                    detail: supportsText ? model.id : `${model.id} · text is not supported`,
-                    disabled: !supportsText,
+                    detail: usable ? model.id : `${model.id} · not a text chat model`,
+                    disabled: !usable,
                   }
                 })}
                 onBlur={field.onBlur}

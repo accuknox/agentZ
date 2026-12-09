@@ -542,7 +542,8 @@ func ValidateProvider(spec agentzv1alpha1.InferenceProviderSpec) []Issue {
 				},
 			)
 		}
-		if len(model.Modalities.Input) == 0 || len(model.Modalities.Output) == 0 {
+		chat := ChatModel(model)
+		if len(model.Modalities.Input) == 0 || chat && len(model.Modalities.Output) == 0 {
 			issues = append(
 				issues,
 				Issue{
@@ -551,7 +552,7 @@ func ValidateProvider(spec agentzv1alpha1.InferenceProviderSpec) []Issue {
 				},
 			)
 		}
-		if model.Limits.Context < 1 || model.Limits.Output < 1 {
+		if model.Limits.Context < 1 || model.Limits.Output < 0 || chat && model.Limits.Output == 0 {
 			issues = append(
 				issues,
 				Issue{

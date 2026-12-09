@@ -138,7 +138,6 @@ export const oauthApplicationInput = z
     type: z.enum(["confidential", "browser", "native", "api_key"]),
     loginMethods: z
       .array(z.enum(["authorization_code", "device_code"]))
-      .min(1, "Select at least one login method.")
       .default(["authorization_code"]),
     redirectUris: z
       .array(
@@ -198,6 +197,12 @@ export const oauthApplicationInput = z
         })
       return
     }
+    if (!input.loginMethods.length)
+      ctx.addIssue({
+        code: "custom",
+        path: ["loginMethods"],
+        message: "Select at least one login method.",
+      })
     if (input.type !== "native" && input.loginMethods.includes("device_code"))
       ctx.addIssue({
         code: "custom",

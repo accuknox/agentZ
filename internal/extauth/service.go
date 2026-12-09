@@ -873,11 +873,13 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 	operation := extensions["agentz.operation"]
 	if operation == "inference" {
 		path, _, _ := strings.Cut(httpRequest.GetPath(), "?")
-		responses := strings.HasSuffix(path, "/responses")
-		messages := strings.HasSuffix(path, "/messages") || strings.HasSuffix(path, "/messages/count_tokens")
-		unsupportedEndpoint := httpRequest.GetMethod() != "POST" ||
-			(!responses && !messages && !strings.HasSuffix(path, "/chat/completions"))
-		if unsupportedEndpoint {
+		var endpoint inference.Operation
+		for _, operation := range inference.DelegatedOperations {
+			if strings.HasSuffix(path, string(operation)) && len(operation) > len(endpoint) {
+				endpoint = operation
+			}
+		}
+		if httpRequest.GetMethod() != "POST" || endpoint == "" {
 			return denyDecision(
 				codes.PermissionDenied, typev3.StatusCode_Forbidden,
 				"inference endpoint is not delegated", "delegation_endpoint", slog.LevelWarn,
@@ -887,14 +889,7 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 		if len(body) == 0 {
 			body = []byte(httpRequest.GetBody())
 		}
-		var input *inference.DelegatedRequest
-		var err error
-		switch {
-		case messages:
-			input, err = inference.ValidateDelegatedMessages(body, strings.HasSuffix(path, "/count_tokens"))
-		default:
-			input, err = inference.ValidateDelegatedRequest(body, responses)
-		}
+		input, err := inference.ValidateDelegated(endpoint, body)
 		if err != nil || input.Model != extensions["agentz.target"] {
 			return denyDecision(
 				codes.PermissionDenied, typev3.StatusCode_Forbidden,

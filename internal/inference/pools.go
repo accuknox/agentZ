@@ -362,17 +362,7 @@ func RenderPoolBackend(pool *agentzv1alpha1.InferencePool, definition PoolDefini
 		Spec: agentgatewayv1alpha1.AgentgatewayBackendSpec{
 			AI: &agentgatewayv1alpha1.AIBackend{PriorityGroups: groups},
 			Policies: &agentgatewayv1alpha1.BackendFull{
-				AI: &agentgatewayv1alpha1.BackendAI{
-					Routes: map[string]agentgatewayv1alpha1.RouteType{
-						"/chat/completions":      agentgatewayv1alpha1.RouteTypeCompletions,
-						"/embeddings":            agentgatewayv1alpha1.RouteTypeEmbeddings,
-						"/messages":              agentgatewayv1alpha1.RouteTypeMessages,
-						"/messages/count_tokens": agentgatewayv1alpha1.RouteTypeAnthropicTokenCount,
-						"/models":                agentgatewayv1alpha1.RouteTypeModels,
-						"/realtime":              agentgatewayv1alpha1.RouteTypeRealtime,
-						"/responses":             agentgatewayv1alpha1.RouteTypeResponses,
-					},
-				},
+				AI: &agentgatewayv1alpha1.BackendAI{Routes: BackendRoutes()},
 			},
 		},
 	}, nil

@@ -6,6 +6,7 @@ import (
 	"fmt"
 
 	"log/slog"
+	"slices"
 	"sync/atomic"
 	"time"
 
@@ -137,6 +138,21 @@ func (s *sink) run(ctx context.Context) {
 				b, tail = b.split(b.count() / 2)
 				pending = append(pending, tail)
 				continue
+			}
+			// A payload PostgreSQL cannot store, such as JSON with NUL, must not
+			// cost the operation its identity and usage. Retry it once without.
+			if len(bad.apps) == 1 {
+				app := &bad.apps[0]
+				payloads := []*[]byte{&app.InputMessages, &app.OutputMessages, &app.ToolArguments, &app.ToolResult, &app.ToolError}
+				if slices.ContainsFunc(payloads, func(payload *[]byte) bool { return hasPayloadValue(*payload) }) {
+					for _, payload := range payloads {
+						*payload = []byte(null)
+					}
+					slog.WarnContext(attempt, "drop unstorable app operation payloads", "sqlstate", pg.Code,
+						"trace_id", fmt.Sprintf("%x", app.TraceID), "span_id", fmt.Sprintf("%x", app.SpanID))
+					pending = append(pending, bad)
+					continue
+				}
 			}
 			discarded++
 			atomic.AddUint64(&s.stats.discarded, 1)

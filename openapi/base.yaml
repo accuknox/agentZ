@@ -11804,6 +11804,23 @@ components:
           maxLength: 1024
       required: [name, value]
 
+    InferenceProviderFormat:
+      type: object
+      additionalProperties: false
+      description: An AgentGateway custom provider format and its optional upstream path.
+      x-go-type: agentgatewayv1alpha1.ProviderFormatConfig
+      x-go-type-import: {path: github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway, name: agentgatewayv1alpha1}
+      properties:
+        type: {type: string, enum: [Completions, Messages, Responses, Embeddings, AnthropicTokenCount, Realtime, Rerank, Decisions, SystemOne]}
+        path: {type: string, minLength: 1, maxLength: 1024, pattern: '^/'}
+      required: [type]
+
+    InferenceProviderFormats:
+      type: array
+      minItems: 1
+      maxItems: 6
+      items: {$ref: '#/components/schemas/InferenceProviderFormat'}
+
     OpenAIProviderConfig:
       type: object
       additionalProperties: false
@@ -11856,6 +11873,7 @@ components:
         base_url: {type: string, format: uri, maxLength: 2048}
         path: {type: string, maxLength: 1024, pattern: '^/[^?#]*$'}
         path_prefix: {type: string, maxLength: 1024, pattern: '^/[^?#]*$'}
+        formats: {$ref: '#/components/schemas/InferenceProviderFormats'}
         auth_mode: {type: string, enum: [None, APIKey]}
         auth_header: {type: string, minLength: 1, maxLength: 128, pattern: "^[a-z0-9!#$%&'*+.^_|~-]+$"}
         auth_prefix:
@@ -12416,6 +12434,7 @@ components:
         auth_header: {type: string, maxLength: 128}
         auth_prefix: {type: string, maxLength: 128}
         documentation_url: {type: string, format: uri, maxLength: 2048}
+        formats: {$ref: '#/components/schemas/InferenceProviderFormats'}
       required: [provider_id, name, provider_kind]
 
     InferenceProviderCatalog:

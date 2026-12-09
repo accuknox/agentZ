@@ -1503,6 +1503,9 @@ func (s *Service) ListInferenceProviderCatalog(w http.ResponseWriter, r *http.Re
 		if entry.Doc != "" {
 			provider.DocumentationUrl = &entry.Doc
 		}
+		if entry.Formats != nil {
+			provider.Formats = &entry.Formats
+		}
 		providers = append(providers, provider)
 	}
 	apiutil.WriteJSON(
@@ -1868,6 +1871,9 @@ func providerFromInput(namespace, name string, input providerInput) *agentzv1alp
 		if value.PathPrefix != nil {
 			cfg.PathPrefix = *value.PathPrefix
 		}
+		if value.Formats != nil {
+			cfg.Formats = *value.Formats
+		}
 		if value.AuthHeader != nil {
 			cfg.AuthHeader = *value.AuthHeader
 		}
@@ -2049,9 +2055,11 @@ func providerToAPI(provider *agentzv1alpha1.InferenceProvider, usage int, access
 		if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindAnthropicCompatible {
 			value = provider.Spec.AnthropicCompatible
 		}
+		formats := inference.Formats(provider.Spec)
 		config := gatewayapi.CompatibleProviderConfig{
 			BaseUrl:  value.BaseURL,
 			AuthMode: gatewayapi.CompatibleProviderConfigAuthMode(value.AuthMode),
+			Formats:  &formats,
 		}
 		if value.Path != "" {
 			config.Path = &value.Path

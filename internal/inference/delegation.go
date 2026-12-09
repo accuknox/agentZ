@@ -36,8 +36,9 @@ type DelegatedRequest struct {
 
 // ValidateProvider checks the selected provider before forwarding a validated
 // request to an upstream whose errors must remain private.
-func (input *DelegatedRequest) ValidateProvider(kind agentzv1alpha1.InferenceProviderKind) error {
-	operations := ProviderOperations(kind)
+func (input *DelegatedRequest) ValidateProvider(spec agentzv1alpha1.InferenceProviderSpec) error {
+	kind := spec.Kind
+	operations := ProviderOperations(spec)
 	if len(operations) == 0 {
 		return errors.New("this model has no supported inference endpoint")
 	}

@@ -16,7 +16,10 @@ limitations under the License.
 
 package v1alpha1
 
-import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+import (
+	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
 
 const (
 	// InferenceProviderFinalizer protects credentials and referenced providers.
@@ -369,6 +372,16 @@ type CompatibleProviderConfig struct {
 	// +kubebuilder:validation:MaxLength=1024
 	// +optional
 	PathPrefix string `json:"pathPrefix,omitempty"`
+
+	// Formats lists the provider-native API formats the endpoint serves. When
+	// unset, OpenAI-compatible endpoints serve Completions and
+	// Anthropic-compatible endpoints serve Messages and AnthropicTokenCount.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=6
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Formats []agentgatewayv1alpha1.ProviderFormatConfig `json:"formats,omitempty"`
 
 	// AuthMode selects API-key or unauthenticated access.
 	AuthMode CompatibleProviderAuthMode `json:"authMode"`

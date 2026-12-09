@@ -21,6 +21,7 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 	"google.golang.org/grpc/codes"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -422,9 +423,20 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 	bedrock := provider.DeepCopy()
 	bedrock.Name = "bedrock"
 	bedrock.Spec.Kind = agentzv1alpha1.InferenceProviderKindBedrock
+	messagesOnly := provider.DeepCopy()
+	messagesOnly.Name = "messages-only"
+	messagesOnly.Spec = agentzv1alpha1.InferenceProviderSpec{
+		Kind: agentzv1alpha1.InferenceProviderKindOpenAICompatible,
+		OpenAICompatible: &agentzv1alpha1.CompatibleProviderConfig{
+			Formats: []agentgatewayv1alpha1.ProviderFormatConfig{{Type: agentgatewayv1alpha1.ProviderFormatMessages}},
+		},
+	}
+	realtime := messagesOnly.DeepCopy()
+	realtime.Name = "realtime"
+	realtime.Spec.OpenAICompatible.Formats = []agentgatewayv1alpha1.ProviderFormatConfig{{Type: agentgatewayv1alpha1.ProviderFormatRealtime}}
 	service := &Service{
 		namespace: "owner",
-		kube:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider, anthropic, gemini, vertex, bedrock).Build(),
+		kube:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider, anthropic, gemini, vertex, bedrock, messagesOnly, realtime).Build(),
 	}
 	// Bodies starting with the boundary are sent as multipart forms.
 	form := func(field string, values ...string) string {
@@ -438,6 +450,7 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 	chat := `{"model":"model","messages":[]}`
 	responses := `{"model":"model","store":false,"input":"hello"}`
 	const endpoint, body = "inference endpoint is not delegated", "invalid delegated inference request"
+	const unserved = "inference endpoint is not served by the provider"
 	cases := []delegatedEndpointCase{
 		{"POST", "/v1/chat/completions", chat, "", "", ""},
 		{"POST", "/v1/responses", responses, "", "", ""},
@@ -465,8 +478,8 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 		{"GET", "/v1/realtime?model=model&model=model", "", body, "", ""},
 		{"GET", "/v1/realtime", "", body, "", ""},
 		{"GET", "/v1/realtime?model=model", chat, body, "", ""},
-		{"GET", "/v1/realtime?model=model", "", endpoint, "anthropic", ""},
-		{"POST", "/v1/responses", responses, endpoint, "anthropic", ""},
+		{"GET", "/v1/realtime?model=model", "", unserved, "anthropic", ""},
+		{"POST", "/v1/responses", responses, unserved, "anthropic", ""},
 		{"POST", "/v1/audio/speech", `{"model":"model","input":"hello","voice":"alloy"}`, "", "", ""},
 		{"POST", "/v1/audio/transcriptions", form("model", "model"), "", "", ""},
 		{"POST", "/v1/audio/translations", form("model", "model"), "", "", ""},
@@ -484,11 +497,18 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 		{"POST", "/model/other/invoke", `{"messages":[]}`, body, "bedrock", ""},
 		{"POST", "/v1/models/model:generateContent", `{"cachedContent":"cachedContents/private"}`, body, "gemini", ""},
 		{"POST", "/model/model/converse", `{"messages":[{"content":[{"image":{"source":{"s3Location":{}}}}]}]}`, body, "bedrock", ""},
-		{"POST", "/model/model/converse", `{"messages":[]}`, endpoint, "gemini", ""},
-		{"POST", "/v1/models/model:generateContent", `{"contents":[]}`, endpoint, "", ""},
+		{"POST", "/model/model/converse", `{"messages":[]}`, unserved, "gemini", ""},
+		{"POST", "/v1/models/model:generateContent", `{"contents":[]}`, unserved, "", ""},
 		{"POST", "/v1/models/:generateContent", `{"contents":[]}`, endpoint, "gemini", ""},
 		{"POST", "/v1/models/model:embedContent", `{"contents":[]}`, endpoint, "gemini", ""},
 		{"GET", "/model/model/converse", `{"messages":[]}`, endpoint, "bedrock", ""},
+		{"POST", "/v1/chat/completions", chat, "", "messages-only", ""},
+		{"POST", "/v1/messages", chat, "", "messages-only", ""},
+		{"POST", "/v1/responses", responses, unserved, "messages-only", ""},
+		{"GET", "/v1/realtime?model=model", "", unserved, "messages-only", ""},
+		{"POST", "/v1/fim/completions", `{"model":"model","prompt":"a"}`, "", "messages-only", ""},
+		{"GET", "/v1/realtime?model=model", "", "", "realtime", "upstream"},
+		{"POST", "/v1/chat/completions", chat, unserved, "realtime", ""},
 	}
 	for _, test := range cases {
 		t.Run(test.provider+" "+test.method+" "+test.path, func(t *testing.T) {

@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -379,6 +380,14 @@ func ValidateProvider(spec agentzv1alpha1.InferenceProviderSpec) []Issue {
 					Message: "must be an absolute path without query or fragment",
 				},
 			)
+		}
+		for i, format := range cfg.Formats {
+			declared := slices.ContainsFunc(cfg.Formats[:i], func(other agentgatewayv1alpha1.ProviderFormatConfig) bool {
+				return other.Type == format.Type
+			})
+			if declared {
+				issues = append(issues, Issue{Field: fmt.Sprintf("%s.formats.%d.type", field, i), Message: "format must be unique"})
+			}
 		}
 		if cfg.AuthMode == agentzv1alpha1.CompatibleProviderAuthModeAPIKey && cfg.AuthHeader == "" {
 			issues = append(

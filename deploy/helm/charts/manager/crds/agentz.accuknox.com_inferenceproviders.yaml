@@ -99,6 +99,46 @@ spec:
                     format: uri
                     maxLength: 2048
                     type: string
+                  formats:
+                    description: |-
+                      Formats lists the provider-native API formats the endpoint serves. When
+                      unset, OpenAI-compatible endpoints serve Completions and
+                      Anthropic-compatible endpoints serve Messages and AnthropicTokenCount.
+                    items:
+                      description: Provider-native LLM API format settings.
+                      properties:
+                        path:
+                          description: |-
+                            Default upstream path override for this format.
+                            If unset, agentgateway uses the default path for the format.
+                          maxLength: 1024
+                          minLength: 1
+                          type: string
+                        type:
+                          description: Provider-native API format.
+                          enum:
+                          - AnthropicTokenCount
+                          - Completions
+                          - Decisions
+                          - Embeddings
+                          - Messages
+                          - Realtime
+                          - Rerank
+                          - Responses
+                          - SystemOne
+                          type: string
+                      required:
+                      - type
+                      type: object
+                      x-kubernetes-validations:
+                      - message: path must start with /
+                        rule: '!has(self.path) || self.path.startsWith(''/'')'
+                    maxItems: 6
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - type
+                    x-kubernetes-list-type: map
                   headers:
                     description: Headers contains non-secret upstream headers.
                     items:
@@ -471,6 +511,46 @@ spec:
                     format: uri
                     maxLength: 2048
                     type: string
+                  formats:
+                    description: |-
+                      Formats lists the provider-native API formats the endpoint serves. When
+                      unset, OpenAI-compatible endpoints serve Completions and
+                      Anthropic-compatible endpoints serve Messages and AnthropicTokenCount.
+                    items:
+                      description: Provider-native LLM API format settings.
+                      properties:
+                        path:
+                          description: |-
+                            Default upstream path override for this format.
+                            If unset, agentgateway uses the default path for the format.
+                          maxLength: 1024
+                          minLength: 1
+                          type: string
+                        type:
+                          description: Provider-native API format.
+                          enum:
+                          - AnthropicTokenCount
+                          - Completions
+                          - Decisions
+                          - Embeddings
+                          - Messages
+                          - Realtime
+                          - Rerank
+                          - Responses
+                          - SystemOne
+                          type: string
+                      required:
+                      - type
+                      type: object
+                      x-kubernetes-validations:
+                      - message: path must start with /
+                        rule: '!has(self.path) || self.path.startsWith(''/'')'
+                    maxItems: 6
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - type
+                    x-kubernetes-list-type: map
                   headers:
                     description: Headers contains non-secret upstream headers.
                     items:

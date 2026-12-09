@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
+
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -107,6 +109,7 @@ type CatalogEntry struct {
 	AuthHeader      string
 	AuthPrefix      string
 	Doc             string
+	Formats         []agentgatewayv1alpha1.ProviderFormatConfig
 }
 
 // NewCatalog creates a bounded Models.dev catalog client. A nil client uses a
@@ -143,6 +146,11 @@ var selectableCatalog = func() []CatalogEntry {
 	slices.SortStableFunc(entries[len(custom):], func(a, b CatalogEntry) int {
 		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})
+	for i := range entries {
+		if entries[i].Formats == nil {
+			entries[i].Formats = defaultFormats[entries[i].Kind]
+		}
+	}
 	return entries
 }()
 

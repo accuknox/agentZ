@@ -922,8 +922,11 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 		if err == nil && changed {
 			err = errors.New("provider changed; waiting for its delegated route")
 		}
-		if err == nil && input.ValidateProvider(provider.Spec.Kind) != nil {
-			return endpointDenied, nil
+		if err == nil && input.ValidateProvider(provider.Spec) != nil {
+			return denyDecision(
+				codes.PermissionDenied, typev3.StatusCode_Forbidden,
+				"inference endpoint is not served by the provider", "delegation_endpoint", slog.LevelWarn,
+			).response, nil
 		}
 		if err == nil {
 			injection, err = s.inferenceCredentials(ctx, provider)

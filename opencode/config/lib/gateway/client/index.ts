@@ -908,6 +908,8 @@ export type {
   InferenceProviderCatalog,
   InferenceProviderCatalogEntry,
   InferenceProviderCondition,
+  InferenceProviderFormat,
+  InferenceProviderFormats,
   InferenceProviderHeader,
   InferenceProviderKind,
   InferenceProviderName,

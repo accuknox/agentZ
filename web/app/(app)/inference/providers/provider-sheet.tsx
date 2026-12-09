@@ -108,6 +108,7 @@ import {
   zInferenceModelLimits,
   zInferenceModelModalities,
   zInferenceModelModality,
+  zInferenceProviderFormat,
   zInferenceProviderWriteDiscriminatorWritable,
 } from "@/lib/gateway/client/zod.gen"
 import { inferenceModelInput } from "@/data/schema"
@@ -123,6 +124,7 @@ const blankModel: InferenceModel = {
 }
 
 const capabilities = zInferenceModelCapabilities.keyof().options
+const providerFormats = zInferenceProviderFormat.shape.type.options
 const limitFields = zInferenceModelLimits.keyof().options
 const modalityFields = zInferenceModelModalities.keyof().options
 
@@ -271,6 +273,21 @@ const compatibleProviderConfigSchema = z.object({
       error: "Provider path prefix must start with / and cannot include a query or fragment",
     })
     .optional(),
+  formats: z
+    .array(
+      z.object({
+        type: z.enum(providerFormats, { error: "Choose a supported format" }),
+        path: z
+          .string({ error: "Format path must be text" })
+          .max(1024, { error: "Format path must be at most 1,024 characters" })
+          .regex(/^\//, { error: "Format path must start with /" })
+          .optional(),
+      }),
+      { error: "Formats must be a list" }
+    )
+    .min(1, { error: "Select at least one format" })
+    .max(6, { error: "Select no more than 6 formats" })
+    .optional(),
   auth_mode: z.enum(["None", "APIKey"], {
     error: "Choose API-key authentication or no authentication",
   }),
@@ -349,6 +366,7 @@ const providerServerErrorFields = new Map<
   ["openai_compatible.base_url", "openai_compatible.base_url"],
   ["openai_compatible.path", "openai_compatible.path"],
   ["openai_compatible.path_prefix", "openai_compatible.path_prefix"],
+  ["openai_compatible.formats", "openai_compatible.formats"],
   ["openai_compatible.auth_mode", "openai_compatible.auth_mode"],
   ["openai_compatible.auth_header", "openai_compatible.auth_header"],
   ["openai_compatible.auth_prefix", "openai_compatible.auth_prefix"],
@@ -359,6 +377,7 @@ const providerServerErrorFields = new Map<
   ["anthropic_compatible.base_url", "anthropic_compatible.base_url"],
   ["anthropic_compatible.path", "anthropic_compatible.path"],
   ["anthropic_compatible.path_prefix", "anthropic_compatible.path_prefix"],
+  ["anthropic_compatible.formats", "anthropic_compatible.formats"],
   ["anthropic_compatible.auth_mode", "anthropic_compatible.auth_mode"],
   ["anthropic_compatible.auth_header", "anthropic_compatible.auth_header"],
   ["anthropic_compatible.auth_prefix", "anthropic_compatible.auth_prefix"],
@@ -1258,6 +1277,7 @@ export function ProviderSheet({
                                           kind: "OpenAICompatible",
                                           openai_compatible: {
                                             base_url: entry.base_url ?? "",
+                                            formats: entry.formats,
                                             auth_mode: "APIKey",
                                             auth_header: entry.auth_header ?? "authorization",
                                             auth_prefix: entry.auth_prefix,
@@ -1270,6 +1290,7 @@ export function ProviderSheet({
                                           kind: "AnthropicCompatible",
                                           anthropic_compatible: {
                                             base_url: entry.base_url ?? "",
+                                            formats: entry.formats,
                                             auth_mode: "APIKey",
                                             auth_header: entry.auth_header ?? "x-api-key",
                                             auth_prefix: entry.auth_prefix,
@@ -1609,6 +1630,90 @@ export function ProviderSheet({
                     </AccordionTrigger>
                     <AccordionContent className="px-4 pt-1 pb-4 [&>div]:h-auto">
                       <FieldGroup>
+                        {isCompatibleKind && (
+                          <Controller
+                            control={form.control}
+                            name={`${compatibleField}.formats`}
+                            render={({ field }) => {
+                              const formats = field.value ?? []
+                              return (
+                                <Field>
+                                  <FieldLabel>Formats</FieldLabel>
+                                  <FieldDescription>
+                                    API formats the endpoint serves. A path replaces the default
+                                    upstream path for its format.
+                                  </FieldDescription>
+                                  <div className="space-y-2">
+                                    {providerFormats.map((type) => {
+                                      const index = formats.findIndex(
+                                        (format) => format.type === type
+                                      )
+                                      const selected = formats[index]
+                                      const path =
+                                        `${compatibleField}.formats.${index}.path` as const
+                                      return (
+                                        <div
+                                          key={type}
+                                          className="grid grid-cols-[11rem_minmax(0,1fr)] items-center gap-2"
+                                        >
+                                          <label className="flex h-8 cursor-pointer items-center gap-2 text-sm">
+                                            <Checkbox
+                                              checked={selected !== undefined}
+                                              onCheckedChange={(checked) =>
+                                                field.onChange(
+                                                  checked === true
+                                                    ? [...formats, { type }]
+                                                    : formats.filter(
+                                                        (format) => format.type !== type
+                                                      )
+                                                )
+                                              }
+                                            />
+                                            {type}
+                                          </label>
+                                          {selected && (
+                                            <>
+                                              <Input
+                                                aria-label={`${type} path`}
+                                                placeholder="Default path"
+                                                spellCheck={false}
+                                                value={selected.path ?? ""}
+                                                aria-invalid={
+                                                  getFieldState(path, formState).invalid
+                                                }
+                                                onChange={(event) =>
+                                                  field.onChange(
+                                                    formats.map((format) =>
+                                                      format.type === type
+                                                        ? {
+                                                            type,
+                                                            path: event.target.value || undefined,
+                                                          }
+                                                        : format
+                                                    )
+                                                  )
+                                                }
+                                              />
+                                              <FieldError
+                                                className="col-span-full"
+                                                errors={[getFieldState(path, formState).error]}
+                                              />
+                                            </>
+                                          )}
+                                        </div>
+                                      )
+                                    })}
+                                  </div>
+                                  <FieldError
+                                    errors={[
+                                      getFieldState(`${compatibleField}.formats`, formState).error,
+                                    ]}
+                                  />
+                                </Field>
+                              )
+                            }}
+                          />
+                        )}
                         {kind === "OpenAI" && (
                           <Field>
                             <FieldLabel>Base URL override</FieldLabel>

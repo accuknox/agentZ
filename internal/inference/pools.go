@@ -311,7 +311,7 @@ func RenderPoolBackend(pool *agentzv1alpha1.InferencePool, definition PoolDefini
 	var operations []Operation
 	for i, member := range definition.Members {
 		provider := member.Provider
-		memberOperations := ProviderOperations(provider.Spec.Kind)
+		memberOperations := ProviderOperations(provider.Spec)
 		if i == 0 {
 			operations = memberOperations
 		}

@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -233,6 +234,12 @@ type delegationCORSCase struct {
 	method  string
 	headers string
 	want    int
+}
+
+type delegationRealtimeCase struct {
+	name, query      string
+	upgrade, revoked bool
+	want             int
 }
 
 type delegationMCPSessionStep struct {
@@ -1131,7 +1138,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 
 	t.Run("models and catalog advertise provider operations", func(t *testing.T) {
 		want := map[string]string{
-			"/api/inference/v1/models":  `{"object":"list","data":[{"id":"` + selection.Models[0].Id + `","object":"model","created":-62135596800,"owned_by":"selected","supported_endpoints":["/chat/completions","/responses","/messages","/messages/count_tokens","/fim/completions","/completions","/responses/compact","/images/generations","/images/variations","/ocr"],"streaming_only":false}]}`,
+			"/api/inference/v1/models":  `{"object":"list","data":[{"id":"` + selection.Models[0].Id + `","object":"model","created":-62135596800,"owned_by":"selected","supported_endpoints":["/chat/completions","/responses","/messages","/messages/count_tokens","/realtime","/fim/completions","/completions","/responses/compact","/images/generations","/images/variations","/ocr"],"streaming_only":false}]}`,
 			"/api/inference/v1/catalog": `"api_compatibility":[{"api":"ChatCompletions","support":"native","warning":""},{"api":"Responses","support":"native","warning":""},{"api":"Messages","support":"translated","warning":"Conversion may omit provider-specific reasoning, media or tool fields. Use the native API for full fidelity."}]`,
 		}
 		for path, body := range want {
@@ -1239,6 +1246,100 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		rest, err := io.ReadAll(reader)
 		if err != nil || !strings.Contains(string(rest), "data: [DONE]") {
 			t.Fatalf("stream did not complete: %q, %v", rest, err)
+		}
+	})
+
+	t.Run("Realtime upgrades through the private gateway", func(t *testing.T) {
+		const key = "azk_realtime"
+		queries.apiKeys = map[string]gatewaydb.GatewayGetDelegationAPIKeyGrantRow{
+			delegationAPIKeyHash(key): {ID: "grant-1", ClientID: "client-1", UserID: testUserID, Scopes: []string{"inference:use"}},
+		}
+		forwarded := make(chan *http.Request, 1)
+		private := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			forwarded <- r
+			conn, buffer, err := http.NewResponseController(w).Hijack()
+			if err != nil {
+				t.Error(err)
+				return
+			}
+			defer conn.Close()
+			_, _ = buffer.WriteString("HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n")
+			_ = buffer.Flush()
+			_, _ = io.Copy(conn, buffer)
+		}))
+		defer private.Close()
+		target := service.delegationTarget
+		defer func() { service.delegationTarget = target }()
+		service.delegationTarget, err = url.Parse(private.URL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		service.delegationUpgrades = private.Client().Transport
+		gateway := httptest.NewServer(http.HandlerFunc(service.handleDelegatedRequest))
+		defer gateway.Close()
+
+		model := url.Values{"model": {selection.Models[0].Id}}.Encode()
+		conn, err := net.Dial("tcp", gateway.Listener.Addr().String())
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer conn.Close()
+		handshake := "GET /api/inference/v1/realtime?" + model + " HTTP/1.1\r\nHost: agentz.example\r\n" +
+			"Authorization: Bearer " + key + "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
+			"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
+			"Sec-WebSocket-Protocol: realtime, openai-insecure-api-key." + key + ", openai-beta.realtime-v1\r\n" +
+			"OpenAI-Beta: realtime=v1\r\n\r\n"
+		if _, err := io.WriteString(conn, handshake); err != nil {
+			t.Fatal(err)
+		}
+		reader := bufio.NewReader(conn)
+		switched, err := http.ReadResponse(reader, nil)
+		if err != nil || switched.StatusCode != http.StatusSwitchingProtocols {
+			t.Fatalf("realtime upgrade: %v, %v", switched, err)
+		}
+		upgrade := <-forwarded
+		if upgrade.URL.Path != "/delegations/grant-1/models/0/realtime" || upgrade.URL.RawQuery != model {
+			t.Fatalf("realtime used another route: %s", upgrade.URL)
+		}
+		if upgrade.Header.Get("Upgrade") != "websocket" || upgrade.Header.Get("OpenAI-Beta") != "realtime=v1" {
+			t.Fatalf("realtime protocol headers were lost: %v", upgrade.Header)
+		}
+		if got := upgrade.Header.Get("Sec-WebSocket-Protocol"); got != "realtime, openai-beta.realtime-v1" {
+			t.Fatalf("realtime subprotocols = %q", got)
+		}
+		if strings.Contains(fmt.Sprint(upgrade.Header), key) {
+			t.Fatal("the API key reached the delegated gateway")
+		}
+		if _, err := io.WriteString(conn, "frame"); err != nil {
+			t.Fatal(err)
+		}
+		echo := make([]byte, len("frame"))
+		if _, err := io.ReadFull(reader, echo); err != nil || string(echo) != "frame" {
+			t.Fatalf("realtime frames did not round trip: %q, %v", echo, err)
+		}
+
+		refusals := []delegationRealtimeCase{
+			{name: "plain GET", query: model, want: http.StatusBadRequest},
+			{name: "unknown model", query: "model=other", upgrade: true, want: http.StatusNotFound},
+			{name: "two models", query: model + "&" + model, upgrade: true, want: http.StatusBadRequest},
+			{name: "revoked grant", query: model, upgrade: true, revoked: true, want: http.StatusForbidden},
+		}
+		for _, refusal := range refusals {
+			t.Run(refusal.name, func(t *testing.T) {
+				queries.revoked = refusal.revoked
+				defer func() { queries.revoked = false }()
+				request := httptest.NewRequest(http.MethodGet, "/api/inference/v1/realtime?"+refusal.query, nil)
+				request.Header.Set("Authorization", "Bearer "+key)
+				if refusal.upgrade {
+					request.Header.Set("Connection", "Upgrade")
+					request.Header.Set("Upgrade", "websocket")
+				}
+				response := httptest.NewRecorder()
+				service.handleDelegatedRequest(response, request)
+				if response.Code != refusal.want || len(forwarded) != 0 {
+					t.Fatalf("HTTP %d, want %d: %s", response.Code, refusal.want, response.Body)
+				}
+			})
 		}
 	})
 

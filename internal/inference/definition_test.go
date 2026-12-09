@@ -6,6 +6,7 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/url"
 	"reflect"
 	"slices"
 	"strings"
@@ -959,7 +960,9 @@ func TestDelegatedProviderOperations(t *testing.T) {
 	t.Parallel()
 
 	forwarded := []string{"/fim/completions", "/completions", "/responses/compact", "/images/generations", "/images/variations", "/ocr"}
-	full := append([]string{"/chat/completions", "/responses", "/messages", "/messages/count_tokens"}, forwarded...)
+	typed := []string{"/chat/completions", "/responses", "/messages", "/messages/count_tokens"}
+	full := slices.Concat(typed, forwarded)
+	realtime := slices.Concat(typed, []string{"/realtime"}, forwarded)
 	anthropic := append([]string{"/chat/completions", "/messages", "/messages/count_tokens"}, forwarded...)
 	google := append([]string{"/chat/completions"}, forwarded...)
 	want := map[agentzv1alpha1.InferenceProviderKind][]string{
@@ -969,7 +972,7 @@ func TestDelegatedProviderOperations(t *testing.T) {
 		agentzv1alpha1.InferenceProviderKindAnthropicCompatible: anthropic,
 		agentzv1alpha1.InferenceProviderKindGemini:              google,
 		agentzv1alpha1.InferenceProviderKindVertexAI:            google,
-		agentzv1alpha1.InferenceProviderKindOpenAI:              full,
+		agentzv1alpha1.InferenceProviderKindOpenAI:              realtime,
 		agentzv1alpha1.InferenceProviderKindOpenAICompatible:    full,
 		agentzv1alpha1.InferenceProviderKindAzure:               full,
 		agentzv1alpha1.InferenceProviderKindBedrock:             full,
@@ -977,8 +980,12 @@ func TestDelegatedProviderOperations(t *testing.T) {
 	}
 	body := []byte(`{"model":"model","store":false,"stream":true}`)
 	for kind, endpoints := range want {
-		for _, endpoint := range full {
-			input, err := ValidateDelegated(Operation(endpoint), body)
+		for _, endpoint := range realtime {
+			query, payload := url.Values(nil), body
+			if Operation(endpoint) == Realtime {
+				query, payload = url.Values{"model": {"model"}}, nil
+			}
+			input, err := ValidateDelegated(Operation(endpoint), query, payload)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -1026,7 +1033,7 @@ func TestDelegatedForwardedRequests(t *testing.T) {
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			input, err := ValidateDelegated(test.operation, []byte(test.body))
+			input, err := ValidateDelegated(test.operation, nil, []byte(test.body))
 			if (err == nil) != test.allowed {
 				t.Fatalf("allowed %v, want %v: %v", err == nil, test.allowed, err)
 			}

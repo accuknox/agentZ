@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -82,9 +83,16 @@ type inferenceFile struct {
 	FileID string `json:"file_id"`
 }
 
-// ValidateDelegated validates a delegated request body for its operation.
-func ValidateDelegated(operation Operation, body []byte) (*DelegatedRequest, error) {
+// ValidateDelegated validates a delegated request for its operation. Only
+// Realtime reads its model from the query; it has no body.
+func ValidateDelegated(operation Operation, query url.Values, body []byte) (*DelegatedRequest, error) {
 	switch operation {
+	case Realtime:
+		models := query["model"]
+		if len(models) != 1 || models[0] == "" || len(body) != 0 {
+			return nil, errors.New("provide one model query parameter and no request body")
+		}
+		return &DelegatedRequest{operation: Realtime, Model: models[0]}, nil
 	case ChatCompletions, Responses, ResponsesCompact:
 		return ValidateDelegatedRequest(body, operation)
 	case Messages, AnthropicTokenCount:

@@ -123,6 +123,7 @@ type Service struct {
 	delegationRequests  chan struct{}
 	delegationBodies    *semaphore.Weighted
 	delegationTransport http.RoundTripper
+	delegationUpgrades  http.RoundTripper
 	delegationTarget    *url.URL
 	ctx                 context.Context
 	resolver            *resolver
@@ -477,6 +478,8 @@ func Serve(ctx context.Context, cfg Config) error {
 	if cfg.DelegationNamespace != "" {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.Proxy = nil
+		// Go's HTTP/2 client cannot carry WebSocket upgrades.
+		svc.delegationUpgrades = transport.Clone()
 		transport.Protocols = new(http.Protocols)
 		transport.Protocols.SetUnencryptedHTTP2(true)
 		defer transport.CloseIdleConnections()
@@ -923,7 +926,7 @@ func (s *Service) routes() http.Handler {
 			r.Options("/catalog", preflight)
 			r.Post("/traces", s.handleDelegatedRequest)
 			for _, operation := range inference.DelegatedOperations {
-				r.Post(string(operation), s.handleDelegatedRequest)
+				r.Method(operation.Method(), string(operation), http.HandlerFunc(s.handleDelegatedRequest))
 				r.Options(string(operation), preflight)
 			}
 			r.NotFound(func(w http.ResponseWriter, r *http.Request) {

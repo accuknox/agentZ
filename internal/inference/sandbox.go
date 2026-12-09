@@ -175,8 +175,11 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 	for _, model := range target.Models {
 		quoted = append(quoted, strconv.Quote(model))
 	}
+	// Realtime carries its model in the query of a body-less WebSocket upgrade.
+	// Repeated query models are refused rather than resolved.
 	expression := agentgatewayv1alpha1.CELExpression(fmt.Sprintf(
-		`default(json(request.body).model, "") in [%s]`,
+		`default(request.path.endsWith(%q) ? (size(request.uri.query("model")) == 1 ? request.uri.query("model")[0] : "") : json(request.body).model, "") in [%s]`,
+		Realtime,
 		strings.Join(quoted, ", "),
 	))
 	policy := &agentgatewayv1alpha1.AgentgatewayPolicy{

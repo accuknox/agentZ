@@ -1,6 +1,7 @@
 package inference
 
 import (
+	"net/http"
 	"slices"
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
@@ -50,16 +51,25 @@ var routes = map[Operation]agentgatewayv1alpha1.RouteType{
 // DelegatedOperations are the operations AgentZ validates and forwards for
 // delegated callers, in the order clients see them.
 var DelegatedOperations = []Operation{
-	ChatCompletions, Responses, Messages, AnthropicTokenCount,
+	ChatCompletions, Responses, Messages, AnthropicTokenCount, Realtime,
 	FIMCompletions, Completions, ResponsesCompact, ImageGenerations, ImageVariations, OCR,
+}
+
+// Method is the HTTP method that opens the operation. Realtime is a WebSocket
+// upgrade.
+func (operation Operation) Method() string {
+	if operation == Realtime {
+		return http.MethodGet
+	}
+	return http.MethodPost
 }
 
 // ProviderOperations returns the delegated operations agentgateway serves for
 // a provider kind, natively or by translation. Routes alone do not establish
-// support: Responses cannot be translated to Anthropic Messages or Gemini.
-// Forwarded operations are not gated by agentgateway, so every API-key provider
-// allows them and its upstream answers. Subscriptions keep only the operations
-// their tokens are issued for.
+// support: Responses cannot be translated to Anthropic Messages or Gemini, and
+// agentgateway declares Realtime only for OpenAI. Forwarded operations are not
+// gated by agentgateway, so every API-key provider allows them and its upstream
+// answers. Subscriptions keep only the operations their tokens are issued for.
 func ProviderOperations(kind agentzv1alpha1.InferenceProviderKind) []Operation {
 	var operations []Operation
 	switch kind {
@@ -71,8 +81,10 @@ func ProviderOperations(kind agentzv1alpha1.InferenceProviderKind) []Operation {
 		operations = []Operation{ChatCompletions, Messages, AnthropicTokenCount}
 	case agentzv1alpha1.InferenceProviderKindGemini, agentzv1alpha1.InferenceProviderKindVertexAI:
 		operations = []Operation{ChatCompletions}
-	case agentzv1alpha1.InferenceProviderKindOpenAI, agentzv1alpha1.InferenceProviderKindOpenAICompatible,
-		agentzv1alpha1.InferenceProviderKindAzure, agentzv1alpha1.InferenceProviderKindBedrock:
+	case agentzv1alpha1.InferenceProviderKindOpenAI:
+		operations = []Operation{ChatCompletions, Responses, Messages, AnthropicTokenCount, Realtime}
+	case agentzv1alpha1.InferenceProviderKindOpenAICompatible, agentzv1alpha1.InferenceProviderKindAzure,
+		agentzv1alpha1.InferenceProviderKindBedrock:
 		operations = []Operation{ChatCompletions, Responses, Messages, AnthropicTokenCount}
 	default:
 		return nil

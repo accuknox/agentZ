@@ -208,8 +208,7 @@ func (r *Reconciler) reconcileCronJob(ctx context.Context, schedule *agentzv1alp
 				},
 			}},
 		}
-		deadline := workflow.TriggerDeadline(schedule.Spec.TimeoutSeconds)
-		cronJob.Spec.JobTemplate.Spec.ActiveDeadlineSeconds = new(int64(deadline.Seconds()))
+		cronJob.Spec.JobTemplate.Spec.ActiveDeadlineSeconds = nil
 		podLabels := scheduleLabels(schedule)
 		podLabels[scheduleRunnerLabel] = schedule.Name
 		cronJob.Spec.JobTemplate.Spec.Template.Labels = podLabels

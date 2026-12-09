@@ -1,5 +1,5 @@
-# The default overlay's namePrefix turns these into agentz-agent-paid and
-# agentz-agent-free, the names resources.yaml uses.
+# The default overlay's namePrefix turns these into agentz-agent-paid,
+# agentz-agent-free and agentz-step, the names resources.yaml uses.
 apiVersion: scheduling.k8s.io/v1
 kind: PriorityClass
 metadata:
@@ -12,4 +12,11 @@ kind: PriorityClass
 metadata:
   name: agent-free
 value: -4
+preemptionPolicy: Never
+---
+apiVersion: scheduling.k8s.io/v1
+kind: PriorityClass
+metadata:
+  name: step
+value: -6
 preemptionPolicy: Never

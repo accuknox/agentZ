@@ -45,8 +45,5 @@ func (d *Defaulter) Default(_ context.Context, tenant *agentzv1alpha1.Tenant) er
 	if tenant.Spec.DashboardQuota == nil {
 		tenant.Spec.DashboardQuota = d.quotas.DashboardQuota.DeepCopy()
 	}
-	if tenant.Spec.StepQuota == nil {
-		tenant.Spec.StepQuota = d.quotas.StepQuota.DeepCopy()
-	}
 	return nil
 }

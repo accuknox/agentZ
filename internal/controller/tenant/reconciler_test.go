@@ -16,7 +16,6 @@ import (
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
-	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
@@ -111,28 +110,26 @@ func TestStepQueuesMeterTenantQuota(t *testing.T) {
 	utilruntime.Must(kueue.AddToScheme(scheme))
 	tenant := &agentzv1alpha1.Tenant{
 		ObjectMeta: metav1.ObjectMeta{Name: "org-a", UID: "tenant-uid"},
-		Spec: agentzv1alpha1.TenantSpec{
-			StepQuota: &agentzv1alpha1.StepQuota{
-				Resources: agentzv1alpha1.ComputeResources{
-					CPU:    resource.MustParse("1"),
-					Memory: resource.MustParse("1Gi"),
-				},
-				SubAgentSessions: 1,
-				ScriptPods:       1,
-			},
+	}
+	quota := agentzv1alpha1.StepQuota{
+		Resources: agentzv1alpha1.ComputeResources{
+			CPU:    resource.MustParse("1"),
+			Memory: resource.MustParse("1Gi"),
 		},
+		SubAgentSessions: 1,
+		ScriptPods:       1,
 	}
 	existing := agentzv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "reviewer", Namespace: "ws-1", UID: "reviewer-uid"},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant).Build()
 	r := &Reconciler{Client: c, Scheme: scheme}
-	err := r.reconcileStepQueues(t.Context(), tenant, []agentzv1alpha1.Agent{existing})
+	err := r.reconcileStepQueues(t.Context(), tenant, quota, []agentzv1alpha1.Agent{existing})
 	if err != nil {
 		t.Fatalf("first reconcileStepQueues() error = %v", err)
 	}
 
-	tenant.Spec.StepQuota = &agentzv1alpha1.StepQuota{
+	quota = agentzv1alpha1.StepQuota{
 		Resources: agentzv1alpha1.ComputeResources{
 			CPU:    resource.MustParse("4"),
 			Memory: resource.MustParse("8Gi"),
@@ -143,7 +140,7 @@ func TestStepQueuesMeterTenantQuota(t *testing.T) {
 	added := agentzv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "writer", Namespace: "ws-2", UID: "writer-uid"},
 	}
-	err = r.reconcileStepQueues(t.Context(), tenant, []agentzv1alpha1.Agent{existing, added})
+	err = r.reconcileStepQueues(t.Context(), tenant, quota, []agentzv1alpha1.Agent{existing, added})
 	if err != nil {
 		t.Fatalf("second reconcileStepQueues() error = %v", err)
 	}
@@ -229,44 +226,6 @@ func TestStepQueuesMeterTenantQuota(t *testing.T) {
 			t.Fatalf("LocalQueue %s clusterQueue = %q, want org-a", key, local.Spec.ClusterQueue)
 		}
 		assertControlledBy(t, local, "Agent", agent.UID)
-	}
-}
-
-// TestUnsetStepQuotaTakesDefault gives existing Tenants the manager's default
-// StepQuota.
-func TestUnsetStepQuotaTakesDefault(t *testing.T) {
-	t.Parallel()
-
-	scheme := runtime.NewScheme()
-	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
-	defaults := agentzv1alpha1.StepQuota{
-		Resources: agentzv1alpha1.ComputeResources{
-			CPU:    resource.MustParse("2"),
-			Memory: resource.MustParse("4Gi"),
-		},
-		SubAgentSessions: 2,
-		ScriptPods:       4,
-	}
-	tenant := &agentzv1alpha1.Tenant{
-		ObjectMeta: metav1.ObjectMeta{Name: "org-a"},
-		Spec: agentzv1alpha1.TenantSpec{
-			DashboardQuota: &agentzv1alpha1.DashboardQuota{DashboardsPerAgent: 1},
-		},
-	}
-	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(tenant).Build()
-	r := &Reconciler{Client: c, Scheme: scheme, DefaultStepQuota: defaults}
-
-	_, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: client.ObjectKeyFromObject(tenant)})
-	if err != nil {
-		t.Fatalf("Reconcile() error = %v", err)
-	}
-
-	got := &agentzv1alpha1.Tenant{}
-	if err := c.Get(t.Context(), client.ObjectKeyFromObject(tenant), got); err != nil {
-		t.Fatalf("get Tenant: %v", err)
-	}
-	if got.Spec.StepQuota == nil || !equality.Semantic.DeepEqual(*got.Spec.StepQuota, defaults) {
-		t.Fatalf("stepQuota = %+v, want %+v", got.Spec.StepQuota, defaults)
 	}
 }
 

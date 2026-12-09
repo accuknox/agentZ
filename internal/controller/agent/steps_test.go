@@ -8,6 +8,8 @@ import (
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	corev1 "k8s.io/api/core/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
@@ -25,8 +27,9 @@ type stepTemplateCase struct {
 
 // TestStepTemplates runs every step kind on the Agent's environment, as
 // non-root, and without the Agent's credentials or claim. Each step is metered
-// on its kind's flavor. Its pod deadline bounds start-up, but queue time never
-// consumes it. Sub-agents load the sandbox's skills as inputs.
+// on its kind's flavor, sized, prioritised and placed by the Tenant's tier. Its
+// pod deadline bounds start-up, but queue time never consumes it. Sub-agents
+// load the sandbox's skills as inputs.
 func TestStepTemplates(t *testing.T) {
 	t.Parallel()
 	scheme := runtime.NewScheme()
@@ -38,7 +41,22 @@ func TestStepTemplates(t *testing.T) {
 		Spec:       agentzv1alpha1.AgentSpec{Image: "agent:test"},
 	}
 	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agt).Build()
-	r := &Reconciler{Client: c, Scheme: scheme}
+	r := &Reconciler{Client: c, Scheme: scheme, Config: RuntimeConfig{TenantPods: tenantPods}}
+	placed := corev1.Toleration{Key: "pool", Operator: corev1.TolerationOpEqual, Value: "acme", Effect: corev1.TaintEffectNoSchedule}
+	tier := agentzv1alpha1.TierSpec{
+		Steps: agentzv1alpha1.StepTier{
+			Request: agentzv1alpha1.ComputeResources{
+				CPU:    resource.MustParse("500m"),
+				Memory: resource.MustParse("512Mi"),
+			},
+			Limit:             agentzv1alpha1.MemoryLimit{Memory: resource.MustParse("2Gi")},
+			PriorityClassName: "agentz-step",
+		},
+		Placement: agentzv1alpha1.Placement{
+			NodeSelector: map[string]string{"pool": "acme"},
+			Tolerations:  []corev1.Toleration{placed},
+		},
+	}
 	envCfg := sandboxConfig{
 		Model: "pool/fast",
 		Providers: map[string]*opencodeProviderFile{
@@ -47,7 +65,7 @@ func TestStepTemplates(t *testing.T) {
 		},
 		Skills: []skill.ManifestSkill{{Namespace: "org-acme", Name: "pdf", Version: 3}},
 	}
-	if err := r.reconcileSteps(t.Context(), agt, envCfg, testEnvironment); err != nil {
+	if err := r.reconcileSteps(t.Context(), agt, tier, envCfg, testEnvironment); err != nil {
 		t.Fatal(err)
 	}
 	key := client.ObjectKey{Namespace: "ws-1", Name: "helper-worker"}
@@ -119,8 +137,21 @@ func TestStepTemplates(t *testing.T) {
 			Value:    string(tc.kind),
 			Effect:   corev1.TaintEffectNoSchedule,
 		}
-		if !slices.Equal(tmpl.Tolerations, []corev1.Toleration{toleration}) {
+		if !slices.Equal(tmpl.Tolerations, []corev1.Toleration{toleration, placed}) {
 			t.Fatalf("%s tolerations = %v", tc.kind, tmpl.Tolerations)
+		}
+		if tmpl.PriorityClassName != "agentz-step" || !reflect.DeepEqual(tmpl.NodeSelector, map[string]string{"pool": "acme"}) {
+			t.Fatalf("%s priority class = %q, node selector = %v", tc.kind, tmpl.PriorityClassName, tmpl.NodeSelector)
+		}
+		sized := corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{
+				corev1.ResourceCPU:    resource.MustParse("500m"),
+				corev1.ResourceMemory: resource.MustParse("512Mi"),
+			},
+			Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("2Gi")},
+		}
+		if !equality.Semantic.DeepEqual(main.Resources, sized) {
+			t.Fatalf("%s resources = %v, want %v", tc.kind, main.Resources, sized)
 		}
 		if len(tmpl.InitContainers) != 1 {
 			t.Fatalf("%s init containers = %d, want only outputs-init", tc.kind, len(tmpl.InitContainers))
@@ -130,6 +161,9 @@ func TestStepTemplates(t *testing.T) {
 			"/bin/sh",
 			"-c",
 			"touch " + tc.files + " && chmod 0666 " + tc.files + " && chmod +t /agentz/outputs",
+		}
+		if !equality.Semantic.DeepEqual(init.Resources, tenantPods.Init) {
+			t.Fatalf("%s outputs-init resources = %v, want %v", tc.kind, init.Resources, tenantPods.Init)
 		}
 		asRoot := *init.SecurityContext.RunAsUser == 0
 		if !slices.Equal(init.Command, want) || !asRoot || !slices.ContainsFunc(init.VolumeMounts, environment) {

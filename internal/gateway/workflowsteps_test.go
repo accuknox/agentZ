@@ -89,7 +89,13 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 				Metadata: wfv1.Metadata{Labels: map[string]string{
 					agentzv1alpha1.StepKindTaintKey: string(agentzv1alpha1.StepKindScript),
 				}},
-				Script: &wfv1.ScriptTemplate{Container: corev1.Container{Image: "agent:v2"}},
+				Script: &wfv1.ScriptTemplate{Container: corev1.Container{
+					Image: "agent:v2",
+					Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+						corev1.ResourceCPU:    resource.MustParse("250m"),
+						corev1.ResourceMemory: resource.MustParse("256Mi"),
+					}},
+				}},
 			},
 			{
 				Name: string(agentzv1alpha1.StepKindSubagent),

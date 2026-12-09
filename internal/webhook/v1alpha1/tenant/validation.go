@@ -88,17 +88,6 @@ func validateTenant(oldObj, newObj *agentzv1alpha1.Tenant, pods resources.Tenant
 	}
 	issues = append(issues, validateTier(newObj.Spec, pods)...)
 	issues = append(issues, validateDashboardQuota(oldObj, newObj)...)
-	if quota := newObj.Spec.StepQuota; quota != nil {
-		path := field.NewPath("spec", "stepQuota", "resources")
-		if quota.Resources.CPU.Sign() < 0 {
-			value := quota.Resources.CPU.String()
-			issues = append(issues, field.Invalid(path.Child("cpu"), value, "must not be negative"))
-		}
-		if quota.Resources.Memory.Sign() < 0 {
-			value := quota.Resources.Memory.String()
-			issues = append(issues, field.Invalid(path.Child("memory"), value, "must not be negative"))
-		}
-	}
 
 	if len(issues) == 0 {
 		return nil

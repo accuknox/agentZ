@@ -26,7 +26,6 @@ import (
 // WebhookConfig configures Tenant defaulting behavior.
 type WebhookConfig struct {
 	DashboardQuota agentzv1alpha1.DashboardQuota
-	StepQuota      agentzv1alpha1.StepQuota
 	TenantPods     resources.TenantPods
 }
 

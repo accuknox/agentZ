@@ -112,15 +112,10 @@ type TenantSpec struct {
 	// limits for Agents in this Tenant.
 	// +optional
 	DashboardQuota *DashboardQuota `json:"dashboardQuota,omitempty"`
-
-	// StepQuota is the pool Kueue admits workflow step pods against. Steps
-	// queue when the pool is exhausted and are never preempted.
-	// +optional
-	StepQuota *StepQuota `json:"stepQuota,omitempty"`
 }
 
-// StepQuota limits workflow step pods running at once across the
-// Organisation.
+// StepQuota is the pool Kueue admits workflow step pods against. Steps queue
+// when the pool is exhausted and are never preempted.
 type StepQuota struct {
 	// Resources is the aggregate CPU and memory requested by running steps.
 	Resources ComputeResources `json:"resources"`
@@ -229,10 +224,12 @@ const (
 	TierCustom Tier = "custom"
 )
 
-// TierSpec decides how many Agents a Tenant may have, how big each one is and
-// where they run.
+// TierSpec decides how many Agents a Tenant may have, how big each one is, how
+// many workflow steps run at once and where they all run.
 type TierSpec struct {
 	Agents AgentTier `json:"agents"`
+
+	Steps StepTier `json:"steps"`
 
 	// Placement pins every pod the Tenant owns to matching nodes, with no
 	// fallback to other nodes.
@@ -260,6 +257,21 @@ type AgentTier struct {
 	// means always on.
 	// +optional
 	IdleTimeout metav1.Duration `json:"idleTimeout,omitzero"`
+}
+
+// StepTier pools and sizes a Tenant's workflow step pods.
+type StepTier struct {
+	Quota StepQuota `json:"quota"`
+
+	// Request is each step pod's CPU and memory request.
+	Request ComputeResources `json:"request"`
+
+	// Limit is each step pod's memory limit. Steps get no CPU limit.
+	Limit MemoryLimit `json:"limit"`
+
+	// PriorityClassName is set on step pods. Empty leaves it unset.
+	// +optional
+	PriorityClassName string `json:"priorityClassName,omitempty"`
 }
 
 // ComputeResources is a CPU and memory allocation.

@@ -15,10 +15,13 @@ const valid = `
 tiers:
   free:
     agents: {count: 2, request: {cpu: 10m, memory: 256Mi}, limit: {memory: 1Gi}, priorityClassName: agentz-agent-free, idleTimeout: 30m}
+    steps: {quota: {resources: {cpu: "1", memory: 2Gi}, subAgentSessions: 1, scriptPods: 2}, request: {cpu: 250m, memory: 256Mi}, limit: {memory: 1Gi}, priorityClassName: agentz-step}
   pro:
     agents: {count: 10, request: {cpu: 25m, memory: 512Mi}, limit: {memory: 2Gi}, priorityClassName: agentz-agent-paid, idleTimeout: 2h}
+    steps: {quota: {resources: {cpu: "4", memory: 8Gi}, subAgentSessions: 4, scriptPods: 8}, request: {cpu: 500m, memory: 512Mi}, limit: {memory: 2Gi}, priorityClassName: agentz-step}
   max:
     agents: {count: 25, request: {cpu: 100m, memory: 1Gi}, limit: {memory: 4Gi}, priorityClassName: agentz-agent-paid}
+    steps: {quota: {resources: {cpu: "16", memory: 32Gi}, subAgentSessions: 16, scriptPods: 32}, request: {cpu: "1", memory: 1Gi}, limit: {memory: 4Gi}, priorityClassName: agentz-step}
 tenantPods:
   sinjector: {requests: {cpu: 5m, memory: 32Mi}, limits: {memory: 128Mi}}
   extauth: {requests: {cpu: 5m, memory: 32Mi}, limits: {memory: 128Mi}}
@@ -72,7 +75,7 @@ func TestLoadRejects(t *testing.T) {
 			want:    "tenantPods.browser.limits[cpu]: Forbidden",
 		},
 		"missing tier": {
-			content: strings.Replace(valid, "  max:\n", "  max: {}\n  #", 1),
+			content: valid[:strings.Index(valid, "  max:")] + "  max: {}\n" + valid[strings.Index(valid, "tenantPods:"):],
 			want:    "tiers.max.agents.count: Invalid value: 0: must be at least 1",
 		},
 		"tier without CPU request": {
@@ -86,6 +89,22 @@ func TestLoadRejects(t *testing.T) {
 		"tier idle timeout too short": {
 			content: strings.Replace(valid, "idleTimeout: 30m", "idleTimeout: 1m", 1),
 			want:    "tiers.free.agents.idleTimeout: Invalid value",
+		},
+		"step without CPU request": {
+			content: strings.Replace(valid, "request: {cpu: 500m, memory: 512Mi}", "request: {memory: 512Mi}", 1),
+			want:    "tiers.pro.steps.request.cpu: Invalid value",
+		},
+		"step limit below request": {
+			content: strings.Replace(valid, "request: {cpu: 250m, memory: 256Mi}, limit: {memory: 1Gi}", "request: {cpu: 250m, memory: 256Mi}, limit: {memory: 128Mi}", 1),
+			want:    "tiers.free.steps.limit.memory: Invalid value",
+		},
+		"negative step pods": {
+			content: strings.Replace(valid, "scriptPods: 2", "scriptPods: -1", 1),
+			want:    "tiers.free.steps.quota.scriptPods: Invalid value: -1: must not be negative",
+		},
+		"step request beyond the quota": {
+			content: strings.Replace(valid, `resources: {cpu: "1", memory: 2Gi}`, `resources: {cpu: 100m, memory: 2Gi}`, 1),
+			want:    `tiers.free.steps.request.cpu: Invalid value: "250m": must not exceed the step quota of 100m`,
 		},
 		"tier tolerations without nodeSelector": {
 			content: strings.Replace(valid, "  pro:\n", "    placement: {tolerations: [{key: pool, operator: Exists}]}\n  pro:\n", 1),

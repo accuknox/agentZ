@@ -19,7 +19,6 @@ package main
 import (
 	"context"
 	"crypto/tls"
-	"errors"
 	"fmt"
 	"log/slog"
 	"math"
@@ -168,10 +167,6 @@ var (
 	tenantDashboardQuotaResponseBytes             string
 	tenantDashboardQuotaPointsPerSeries           int32
 	tenantDashboardQuotaTimeout                   time.Duration
-	tenantStepQuotaCPU                            string
-	tenantStepQuotaMemory                         string
-	tenantStepQuotaSubAgentSessions               int32
-	tenantStepQuotaScriptPods                     int32
 	watchNamespace                                string
 	enableWebhooks                                bool
 	workflowRunOrphanRetention                    time.Duration
@@ -729,30 +724,6 @@ var managerCmd = &cli.Command{
 			Destination: &tenantDashboardQuotaTimeout,
 		},
 		&cli.StringFlag{
-			Name:        "tenant-step-quota-cpu",
-			Usage:       "Default aggregate CPU of running workflow steps for new Tenants",
-			Value:       "2",
-			Destination: &tenantStepQuotaCPU,
-		},
-		&cli.StringFlag{
-			Name:        "tenant-step-quota-memory",
-			Usage:       "Default aggregate memory of running workflow steps for new Tenants",
-			Value:       "4Gi",
-			Destination: &tenantStepQuotaMemory,
-		},
-		&cli.Int32Flag{
-			Name:        "tenant-step-quota-subagent-sessions",
-			Usage:       "Default maximum running sub-agent steps for new Tenants",
-			Value:       2,
-			Destination: &tenantStepQuotaSubAgentSessions,
-		},
-		&cli.Int32Flag{
-			Name:        "tenant-step-quota-script-pods",
-			Usage:       "Default maximum running script steps for new Tenants",
-			Value:       4,
-			Destination: &tenantStepQuotaScriptPods,
-		},
-		&cli.StringFlag{
 			Name:        "watch-namespace",
 			Usage:       "Namespace(s) to watch and manage. Use commas for multiple.",
 			Destination: &watchNamespace,
@@ -1022,23 +993,6 @@ var managerCmd = &cli.Command{
 		if err != nil {
 			return fmt.Errorf("parse Tenant dashboard response bytes: %w", err)
 		}
-		stepQuotaCPU, err := resource.ParseQuantity(tenantStepQuotaCPU)
-		if err != nil {
-			return fmt.Errorf("parse Tenant step CPU quota: %w", err)
-		}
-		stepQuotaMemory, err := resource.ParseQuantity(tenantStepQuotaMemory)
-		if err != nil {
-			return fmt.Errorf("parse Tenant step memory quota: %w", err)
-		}
-		defStepQuota := agentzv1alpha1.StepQuota{
-			Resources:        agentzv1alpha1.ComputeResources{CPU: stepQuotaCPU, Memory: stepQuotaMemory},
-			SubAgentSessions: tenantStepQuotaSubAgentSessions,
-			ScriptPods:       tenantStepQuotaScriptPods,
-		}
-		negativePods := defStepQuota.SubAgentSessions < 0 || defStepQuota.ScriptPods < 0
-		if stepQuotaCPU.Sign() < 0 || stepQuotaMemory.Sign() < 0 || negativePods {
-			return errors.New("tenant step quotas must not be negative")
-		}
 		defDashboardQuota := agentzv1alpha1.DashboardQuota{
 			DashboardsPerAgent:  tenantDashboardQuotaDashboardsPerAgent,
 			WidgetsPerDashboard: tenantDashboardQuotaWidgetsPerDashboard,
@@ -1274,7 +1228,6 @@ var managerCmd = &cli.Command{
 			}
 			err := tenantwebhook.RegisterWithManager(mgr, tenantwebhook.WebhookConfig{
 				DashboardQuota: defDashboardQuota,
-				StepQuota:      defStepQuota,
 				TenantPods:     resourcesConfig.TenantPods,
 			})
 			if err != nil {
@@ -1370,7 +1323,6 @@ var managerCmd = &cli.Command{
 			GatewayServiceAccountName:      gatewayServiceAccountName,
 			GatewayServiceAccountNamespace: gatewayServiceAccountNamespace,
 			DefaultDashboardQuota:          defDashboardQuota,
-			DefaultStepQuota:               defStepQuota,
 			Tiers:                          resourcesConfig.Tiers,
 		}
 		if err := tenantReconciler.SetupWithManager(mgr); err != nil {

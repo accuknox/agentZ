@@ -224,24 +224,6 @@
             }
           }
         },
-        "tenantStepQuota": {
-          "type": "object",
-          "additionalProperties": false,
-          "required": ["resources", "subAgentSessions", "scriptPods"],
-          "properties": {
-            "resources": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": ["cpu", "memory"],
-              "properties": {
-                "cpu": { "type": "string", "minLength": 1 },
-                "memory": { "type": "string", "minLength": 1 }
-              }
-            },
-            "subAgentSessions": { "type": "integer", "minimum": 0 },
-            "scriptPods": { "type": "integer", "minimum": 0 }
-          }
-        },
         "watchNamespace": { "type": "string" },
         "enableWebhooks": { "type": "boolean" }
       }

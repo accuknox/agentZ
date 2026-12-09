@@ -26,7 +26,6 @@ import (
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	corev1 "k8s.io/api/core/v1"
-	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
 	ctrl "sigs.k8s.io/controller-runtime"
@@ -50,12 +49,12 @@ const (
 // the WorkflowTemplate that this Agent's WorkflowRun step batches reference.
 // The template mounts environment, the one the Agent runs on. The gateway
 // runs each batch on its run's environment instead.
-func (r *Reconciler) reconcileSteps(ctx context.Context, agt *agentzv1alpha1.Agent, envCfg sandboxConfig, environment string) error {
+func (r *Reconciler) reconcileSteps(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, envCfg sandboxConfig, environment string) error {
 	err := r.reconcileServiceAccount(ctx, agt, agt.Name+agentzv1alpha1.StepWorkerSuffix, resourceLabels(agt))
 	if err != nil {
 		return err
 	}
-	desired := r.buildStepTemplate(agt, envCfg, environment)
+	desired := r.buildStepTemplate(agt, tier, envCfg, environment)
 	current := &wfv1.WorkflowTemplate{}
 	current.Name = desired.Name
 	current.Namespace = desired.Namespace
@@ -73,10 +72,10 @@ func (r *Reconciler) reconcileSteps(ctx context.Context, agt *agentzv1alpha1.Age
 // buildStepTemplate runs steps on the Agent's image, environment and
 // sinjector egress, without any of its credentials. Steps are scripts, or
 // sub-agents that run OpenCode headless with the Agent's configuration and the
-// sandbox's models and skills. Steps mount no claim, so they run on any
-// node. The gateway's compiled Workflow supplies pod identity and quota
-// labels.
-func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandboxConfig, environment string) *wfv1.WorkflowTemplate {
+// sandbox's models and skills. Steps mount no claim, so they run on any node
+// of the Tenant's placement. The tier sizes and prioritises them. The
+// gateway's compiled Workflow supplies pod identity and quota labels.
+func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, envCfg sandboxConfig, environment string) *wfv1.WorkflowTemplate {
 	image := cmp.Or(agt.Spec.Image, r.Config.AgentDefaultImage)
 	param := func(name string) string { return "{{inputs.parameters." + name + "}}" }
 
@@ -154,6 +153,7 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 			Image:           image,
 			ImagePullPolicy: agt.Spec.ImagePullPolicy,
 			Command:         []string{"/bin/sh", "-c", touch},
+			Resources:       *r.Config.TenantPods.Init.DeepCopy(),
 			SecurityContext: &corev1.SecurityContext{
 				AllowPrivilegeEscalation: new(false),
 				RunAsUser:                new(int64(0)),
@@ -168,10 +168,10 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 		script.WorkingDir = agentHomeDir
 		script.Resources = corev1.ResourceRequirements{
 			Requests: corev1.ResourceList{
-				corev1.ResourceCPU:    resource.MustParse(agentzv1alpha1.StepCPURequest),
-				corev1.ResourceMemory: resource.MustParse(agentzv1alpha1.StepMemoryRequest),
+				corev1.ResourceCPU:    tier.Steps.Request.CPU,
+				corev1.ResourceMemory: tier.Steps.Request.Memory,
 			},
-			Limits: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("1Gi")},
+			Limits: corev1.ResourceList{corev1.ResourceMemory: tier.Steps.Limit.Memory},
 		}
 		script.SecurityContext = &corev1.SecurityContext{
 			AllowPrivilegeEscalation: new(false),
@@ -193,12 +193,14 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, envCfg sandbox
 				},
 			},
 			// Kueue meters each kind's pods against its flavor's pod count.
-			Tolerations: []corev1.Toleration{{
+			Tolerations: append([]corev1.Toleration{{
 				Key:      agentzv1alpha1.StepKindTaintKey,
 				Operator: corev1.TolerationOpEqual,
 				Value:    string(kind),
 				Effect:   corev1.TaintEffectNoSchedule,
-			}},
+			}}, tier.Placement.Tolerations...),
+			NodeSelector:      tier.Placement.NodeSelector,
+			PriorityClassName: tier.Steps.PriorityClassName,
 			// A template timeout or Workflow deadline would count queue time.
 			ActiveDeadlineSeconds: &deadline,
 			// Non-root is enforced per container because Argo's executor image runs as root.

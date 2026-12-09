@@ -393,15 +393,6 @@ manager:
         responseBytes: 2Mi
         pointsPerSeries: 500
         timeout: 5s
-    # Pool Kueue admits workflow step pods against. Each new Tenant CR gets a
-    # copy. Helm upgrades do not change existing Tenant quotas.
-    tenantStepQuota:
-      resources:
-        cpu: "2"
-        memory: 4Gi
-      subAgentSessions: 2
-      scriptPods: 4
-
     # Namespace or comma-separated namespaces watched by the manager.
     watchNamespace: ""
 

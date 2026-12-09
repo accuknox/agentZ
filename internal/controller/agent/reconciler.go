@@ -235,7 +235,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	}
 
 	if environment != "" && envCfg.WorkspaceType != agentzv1alpha1.WorkspaceTypeCoding {
-		if err := r.reconcileSteps(ctx, agt, envCfg, environment); err != nil {
+		if err := r.reconcileSteps(ctx, agt, tier, envCfg, environment); err != nil {
 			return degraded("reconcile steps", err)
 		}
 	}

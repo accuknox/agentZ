@@ -389,6 +389,10 @@ func testTemplates() *wfv1.WorkflowTemplate {
 						Container: corev1.Container{
 							Image:   "agent:v2",
 							Command: []string{"{{inputs.parameters.interpreter}}"},
+							Resources: corev1.ResourceRequirements{Requests: corev1.ResourceList{
+								corev1.ResourceCPU:    resource.MustParse("300m"),
+								corev1.ResourceMemory: resource.MustParse("512Mi"),
+							}},
 						},
 					},
 				},
@@ -1167,14 +1171,14 @@ func TestOverQuota(t *testing.T) {
 		return &kueue.ClusterQueue{Spec: kueue.ClusterQueueSpec{ResourceGroups: groups}}
 	}
 	b := batch(script("a", "collect"))
-	if got := OverQuota(b, queue("4", 2)); got != "" {
+	if got := OverQuota(b, testTemplates(), queue("4", 2)); got != "" {
 		t.Fatalf("a fitting step is over quota: %s", got)
 	}
-	got := OverQuota(b, queue("100m", 2))
-	if got != "script steps need 250m cpu each, but this Organisation's whole step quota allows 100m. Ask an administrator to raise it" {
+	got := OverQuota(b, testTemplates(), queue("250m", 2))
+	if got != "script steps need 300m cpu each, but this Organisation's whole step quota allows 250m. Ask an administrator to raise it" {
 		t.Fatalf("too little cpu = %q", got)
 	}
-	if got := OverQuota(b, queue("4", 0)); !strings.Contains(got, "need 1 pods each") {
+	if got := OverQuota(b, testTemplates(), queue("4", 0)); !strings.Contains(got, "need 1 pods each") {
 		t.Fatalf("no script pods = %q", got)
 	}
 }

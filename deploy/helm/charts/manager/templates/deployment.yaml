@@ -161,10 +161,6 @@ spec:
             - --tenant-dashboard-quota-response-bytes={{ .Values.config.tenantDashboardQuota.query.responseBytes }}
             - --tenant-dashboard-quota-points-per-series={{ int64 .Values.config.tenantDashboardQuota.query.pointsPerSeries }}
             - --tenant-dashboard-quota-timeout={{ .Values.config.tenantDashboardQuota.query.timeout }}
-            - --tenant-step-quota-cpu={{ .Values.config.tenantStepQuota.resources.cpu }}
-            - --tenant-step-quota-memory={{ .Values.config.tenantStepQuota.resources.memory }}
-            - --tenant-step-quota-subagent-sessions={{ int64 .Values.config.tenantStepQuota.subAgentSessions }}
-            - --tenant-step-quota-script-pods={{ int64 .Values.config.tenantStepQuota.scriptPods }}
             {{- if .Values.config.leaderElect }}
             - --leader-elect
             {{- end }}

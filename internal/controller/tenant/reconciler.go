@@ -75,7 +75,6 @@ type Reconciler struct {
 	GatewayServiceAccountName      string
 	GatewayServiceAccountNamespace string
 	DefaultDashboardQuota          agentzv1alpha1.DashboardQuota
-	DefaultStepQuota               agentzv1alpha1.StepQuota
 	Tiers                          resources.Tiers
 }
 
@@ -101,14 +100,9 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{}, fmt.Errorf("get tenant: %w", err)
 	}
-	if tenant.Spec.DashboardQuota == nil || tenant.Spec.StepQuota == nil {
+	if tenant.Spec.DashboardQuota == nil {
 		base := tenant.DeepCopy()
-		if tenant.Spec.DashboardQuota == nil {
-			tenant.Spec.DashboardQuota = r.DefaultDashboardQuota.DeepCopy()
-		}
-		if tenant.Spec.StepQuota == nil {
-			tenant.Spec.StepQuota = r.DefaultStepQuota.DeepCopy()
-		}
+		tenant.Spec.DashboardQuota = r.DefaultDashboardQuota.DeepCopy()
 		if err := r.Patch(ctx, &tenant, client.MergeFrom(base)); err != nil {
 			return ctrl.Result{}, fmt.Errorf("migrate Tenant dashboard quota: %w", err)
 		}
@@ -241,7 +235,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 
 	// Step queues come last and never degrade the Tenant. A Kueue outage
 	// must only delay steps, not block Workspaces or Agents.
-	if err := r.reconcileStepQueues(ctx, &tenant, agents); err != nil {
+	if err := r.reconcileStepQueues(ctx, &tenant, tier.Steps.Quota, agents); err != nil {
 		return ctrl.Result{}, err
 	}
 	return ctrl.Result{}, nil
@@ -524,11 +518,11 @@ func (r *Reconciler) reconcileGatewayAccess(ctx context.Context, tenant *agentzv
 	return nil
 }
 
-// reconcileStepQueues meters workflow step pods against the Tenant's
-// StepQuota. CPU and memory form one pool shared by every step kind, so they
-// live on an untainted flavor. Each kind's pod count lives on its own flavor,
-// which Kueue assigns only to pods tolerating that kind's taint.
-func (r *Reconciler) reconcileStepQueues(ctx context.Context, tenant *agentzv1alpha1.Tenant, agents []agentzv1alpha1.Agent) error {
+// reconcileStepQueues meters workflow step pods against quota. CPU and memory
+// form one pool shared by every step kind, so they live on an untainted
+// flavor. Each kind's pod count lives on its own flavor, which Kueue assigns
+// only to pods tolerating that kind's taint.
+func (r *Reconciler) reconcileStepQueues(ctx context.Context, tenant *agentzv1alpha1.Tenant, quota agentzv1alpha1.StepQuota, agents []agentzv1alpha1.Agent) error {
 	reconcileFlavor := func(name string, taints []corev1.Taint) error {
 		flavor := &kueue.ResourceFlavor{ObjectMeta: metav1.ObjectMeta{Name: name}}
 		_, err := controllerutil.CreateOrPatch(ctx, r.Client, flavor, func() error {
@@ -546,7 +540,6 @@ func (r *Reconciler) reconcileStepQueues(ctx context.Context, tenant *agentzv1al
 	if err := reconcileFlavor(agentzv1alpha1.StepComputeFlavor, nil); err != nil {
 		return err
 	}
-	quota := tenant.Spec.StepQuota
 	kindPods := map[agentzv1alpha1.StepKind]int32{
 		agentzv1alpha1.StepKindSubagent: quota.SubAgentSessions,
 		agentzv1alpha1.StepKindScript:   quota.ScriptPods,

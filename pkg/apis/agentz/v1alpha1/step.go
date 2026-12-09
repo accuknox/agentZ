@@ -104,11 +104,6 @@ const (
 	// timeout that exited within the grace period.
 	StepTimedOutExitCode = 124
 
-	// StepCPURequest and StepMemoryRequest are what a step's main container
-	// requests from its Tenant's quota.
-	StepCPURequest    = "250m"
-	StepMemoryRequest = "256Mi"
-
 	// StepLabel names the step on its pod.
 	StepLabel = "agentz.accuknox.com/step"
 	// StepNodeAnnotation names the workflow node on a step pod. Node names

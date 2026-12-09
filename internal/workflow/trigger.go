@@ -46,21 +46,6 @@ const RunUnsuccessfulExitCode = 3
 // ErrRunUnsuccessful reports a scheduled run that finished without succeeding.
 var ErrRunUnsuccessful = errors.New("workflow run did not succeed")
 
-// runSlack covers the controller noticing a run out of time, and a trigger pod
-// starting before it creates its run.
-const runSlack = 5 * time.Minute
-
-// runLifetime bounds how long a WorkflowRun stays live: its timeout to find its
-// Agent ready, then its timeout to execute, plus slack to record the end.
-func runLifetime(timeoutSeconds int32) time.Duration {
-	return 2*time.Duration(timeoutSeconds)*time.Second + runSlack
-}
-
-// TriggerDeadline bounds a trigger Job: it starts, then waits for its run.
-func TriggerDeadline(timeoutSeconds int32) time.Duration {
-	return runLifetime(timeoutSeconds) + runSlack
-}
-
 // Config defines one CronJob-triggered WorkflowRun request.
 type Config struct {
 	Namespace      string
@@ -138,10 +123,9 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 	}
 	slog.InfoContext(ctx, "created workflow run", "namespace", run.Namespace, "schedule", cfg.ScheduleName, "workflowRun", run.Name)
 
-	waitCtx, cancel := context.WithTimeout(ctx, runLifetime(cfg.TimeoutSeconds))
-	defer cancel()
-
-	run, err = waitForRun(waitCtx, k8sClient, client.ObjectKeyFromObject(run))
+	// No deadline of our own: the run's timeout pauses while its steps queue,
+	// so only the run knows when it is over.
+	run, err = waitForRun(ctx, k8sClient, client.ObjectKeyFromObject(run))
 	if err != nil {
 		return fmt.Errorf("wait for workflow run: %w", err)
 	}
@@ -175,12 +159,18 @@ func activeScheduledRun(ctx context.Context, reader client.Reader, schedule *age
 		if run.Name == next.Name {
 			return "", nil
 		}
-		settled := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseUnknown && run.Status.CompletedAt != nil
-		if !run.Status.Phase.Terminal() && !settled {
+		if !ended(run) {
 			previous = run.Name
 		}
 	}
 	return previous, nil
+}
+
+// ended reports whether run is over: in a terminal phase, or settled without
+// one.
+func ended(run *agentzv1alpha1.WorkflowRun) bool {
+	settled := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseUnknown && run.Status.CompletedAt != nil
+	return run.Status.Phase.Terminal() || settled
 }
 
 func waitForRun(ctx context.Context, k8sClient client.Client, key types.NamespacedName) (*agentzv1alpha1.WorkflowRun, error) {
@@ -190,10 +180,14 @@ func waitForRun(ctx context.Context, k8sClient client.Client, key types.Namespac
 	for {
 		run := &agentzv1alpha1.WorkflowRun{}
 		err := k8sClient.Get(ctx, key, run)
-		if err != nil && !apierrors.IsNotFound(err) {
+		// Retrying would recreate a run someone deleted.
+		if apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("%w: %s was deleted", ErrRunUnsuccessful, key)
+		}
+		if err != nil {
 			return nil, fmt.Errorf("get workflow run: %w", err)
 		}
-		if err == nil && run.Status.Phase.Terminal() {
+		if ended(run) {
 			return run, nil
 		}
 

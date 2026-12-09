@@ -113,7 +113,7 @@ func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName 
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-	if reason := steps.OverQuota(batch, queue); reason != "" {
+	if reason := steps.OverQuota(batch, stepTemplates, queue); reason != "" {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "exceeds_quota", reason, nil))
 		return
 	}

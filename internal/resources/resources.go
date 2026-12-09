@@ -25,6 +25,7 @@ import (
 
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
+	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/event"
@@ -163,6 +164,33 @@ func ValidateTierSpec(spec agentzv1alpha1.TierSpec, pods TenantPods, path *field
 	if idle := spec.Agents.IdleTimeout.Duration; idle != 0 && idle < minIdleTimeout {
 		message := "must be empty or at least " + minIdleTimeout.String()
 		errs = append(errs, field.Invalid(agents.Child("idleTimeout"), idle.String(), message))
+	}
+	steps := path.Child("steps")
+	stepRequest, pool := spec.Steps.Request, spec.Steps.Quota.Resources
+	// A step requesting more than the whole pool is never admitted. Requests
+	// are positive, so this also rejects an empty or negative pool.
+	fits := func(name string, request, pool resource.Quantity) {
+		requestPath := steps.Child("request", name)
+		switch {
+		case request.Sign() <= 0:
+			errs = append(errs, field.Invalid(requestPath, request.String(), "must be positive"))
+		case request.Cmp(pool) > 0:
+			errs = append(errs, field.Invalid(requestPath, request.String(), "must not exceed the step quota of "+pool.String()))
+		}
+	}
+	fits("cpu", stepRequest.CPU, pool.CPU)
+	fits("memory", stepRequest.Memory, pool.Memory)
+	stepLimit := spec.Steps.Limit.Memory
+	if stepLimit.Sign() <= 0 || stepLimit.Cmp(stepRequest.Memory) < 0 {
+		message := "must be positive and at least the memory request"
+		errs = append(errs, field.Invalid(steps.Child("limit", "memory"), stepLimit.String(), message))
+	}
+	quota := steps.Child("quota")
+	if sessions := spec.Steps.Quota.SubAgentSessions; sessions < 0 {
+		errs = append(errs, field.Invalid(quota.Child("subAgentSessions"), sessions, "must not be negative"))
+	}
+	if pods := spec.Steps.Quota.ScriptPods; pods < 0 {
+		errs = append(errs, field.Invalid(quota.Child("scriptPods"), pods, "must not be negative"))
 	}
 	if len(spec.Placement.Tolerations) > 0 && len(spec.Placement.NodeSelector) == 0 {
 		errs = append(errs, field.Required(path.Child("placement", "nodeSelector"), "tolerations alone let pods land on shared nodes"))

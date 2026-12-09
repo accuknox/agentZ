@@ -588,15 +588,12 @@ func stepID(wf *wfv1.Workflow, task string) string {
 }
 
 // OverQuota explains why Kueue could never admit a step of the batch, because
-// it requests more than the Organisation's whole quota. It is empty when every
-// step fits.
-func OverQuota(batch Batch, queue *kueue.ClusterQueue) string {
-	requests := corev1.ResourceList{
-		corev1.ResourceCPU:    resource.MustParse(agentzv1alpha1.StepCPURequest),
-		corev1.ResourceMemory: resource.MustParse(agentzv1alpha1.StepMemoryRequest),
-		corev1.ResourcePods:   resource.MustParse("1"),
-	}
+// its kind's template in kinds requests more than the Organisation's whole
+// quota. It is empty when every step fits.
+func OverQuota(batch Batch, kinds *wfv1.WorkflowTemplate, queue *kueue.ClusterQueue) string {
 	for _, step := range batch.Steps {
+		requests := corev1.ResourceList{corev1.ResourcePods: resource.MustParse("1")}
+		maps.Copy(requests, kinds.GetTemplateByName(string(step.Kind)).Script.Resources.Requests)
 		flavors := []kueue.ResourceFlavorReference{
 			agentzv1alpha1.StepComputeFlavor,
 			kueue.ResourceFlavorReference(agentzv1alpha1.StepFlavorPrefix + string(step.Kind)),

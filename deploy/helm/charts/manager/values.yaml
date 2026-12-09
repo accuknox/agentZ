@@ -36,8 +36,9 @@ serviceAccount:
 rbac:
   create: true
 
-# agentPriorityClasses creates agentz-agent-paid and agentz-agent-free, which
-# the default tiers name. Disable it to point tiers at your own classes.
+# agentPriorityClasses creates agentz-agent-paid, agentz-agent-free and
+# agentz-step, which the default tiers name. Disable it to point tiers at your
+# own classes.
 agentPriorityClasses:
   create: true
 
@@ -234,6 +235,14 @@ config:
         limit: {memory: 1Gi}
         priorityClassName: agentz-agent-free
         idleTimeout: 30m
+      steps:
+        quota:
+          resources: {cpu: "1", memory: 2Gi}
+          subAgentSessions: 1
+          scriptPods: 2
+        request: {cpu: 250m, memory: 256Mi}
+        limit: {memory: 1Gi}
+        priorityClassName: agentz-step
     pro:
       agents:
         count: 10
@@ -241,12 +250,28 @@ config:
         limit: {memory: 2Gi}
         priorityClassName: agentz-agent-paid
         idleTimeout: 2h
+      steps:
+        quota:
+          resources: {cpu: "4", memory: 8Gi}
+          subAgentSessions: 4
+          scriptPods: 8
+        request: {cpu: 500m, memory: 512Mi}
+        limit: {memory: 2Gi}
+        priorityClassName: agentz-step
     max:
       agents:
         count: 25
         request: {cpu: 100m, memory: 1Gi}
         limit: {memory: 4Gi}
         priorityClassName: agentz-agent-paid
+      steps:
+        quota:
+          resources: {cpu: "16", memory: 32Gi}
+          subAgentSessions: 16
+          scriptPods: 32
+        request: {cpu: "1", memory: 1Gi}
+        limit: {memory: 4Gi}
+        priorityClassName: agentz-step
   # tenantPods sizes every pod and container a Tenant owns besides the Agent
   # container. Containers inside the Agent pod (filesystem, browser and init)
   # share the Agent's pod-level resources and are capped at its memory limit.
@@ -295,14 +320,6 @@ config:
       responseBytes: 2Mi
       pointsPerSeries: 500
       timeout: 5s
-  # tenantStepQuota is the pool Kueue admits workflow step pods against. Each
-  # new Tenant gets a copy.
-  tenantStepQuota:
-    resources:
-      cpu: "2"
-      memory: 4Gi
-    subAgentSessions: 2
-    scriptPods: 4
   # watchNamespace accepts one namespace or a comma-separated list.
   watchNamespace: ""
   enableWebhooks: true

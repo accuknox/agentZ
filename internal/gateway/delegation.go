@@ -5,6 +5,7 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -40,6 +41,9 @@ import (
 )
 
 var errDelegationLookup = errors.New("delegation lookup failed")
+
+// delegationAPIKeyPrefix tells API keys apart from OAuth access tokens, which are JWTs.
+const delegationAPIKeyPrefix = "azk_"
 
 // Empty grants have no upstream routes or MCP session state. The SDK still
 // handles initialization, empty discovery, and rejected execution requests.
@@ -596,6 +600,31 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 	}
 
 	audience := strings.TrimRight(s.cfg.ExternalJWTIssuer, "/") + resourcePath
+	claims := authorization.DelegationClaims{}
+	deny := func(err error, unavailable bool) {
+		var networkError net.Error
+		unavailable = unavailable || errors.Is(err, errDelegationLookup) || errors.As(err, &networkError)
+		unavailable = unavailable || errors.Is(err, context.DeadlineExceeded)
+		unavailable = unavailable || apierrors.IsServiceUnavailable(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err)
+		status, code, message := http.StatusForbidden, "access_denied", "This authorization is no longer available."
+		if unavailable {
+			status, code, message = http.StatusServiceUnavailable, "service_unavailable", "Authorization is temporarily unavailable."
+		}
+		slog.WarnContext(
+			r.Context(),
+			"delegated request denied",
+			slog.String("grant", claims.GrantID),
+			slog.Any("error", err),
+		)
+		s.delegationError(w, r, status, code, message)
+	}
+	isAPIKey := func(credential string) bool { return strings.HasPrefix(credential, delegationAPIKeyPrefix) }
+	for _, values := range r.URL.Query() {
+		if slices.ContainsFunc(values, isAPIKey) {
+			s.delegationError(w, r, http.StatusUnauthorized, "invalid_token", "Send the API key in a request header, never in the URL.")
+			return
+		}
+	}
 	bearer, err := jwtrequest.BearerExtractor{}.ExtractToken(r)
 	secondary := r.Header.Values("X-AgentZ-Authorization")
 	if len(secondary) == 0 && len(r.Header.Values("Authorization")) != 1 {
@@ -610,8 +639,36 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	claims := authorization.DelegationClaims{}
-	if err == nil {
+	// Anthropic and Gemini SDKs send keys in their own headers. Other values
+	// there are provider placeholders that OAuth clients already send.
+	keys := slices.DeleteFunc(
+		slices.Concat(r.Header.Values("X-Api-Key"), r.Header.Values("X-Goog-Api-Key")),
+		func(value string) bool { return !isAPIKey(value) },
+	)
+	if len(keys) != 0 {
+		bearer, err = keys[0], nil
+		if len(keys) != 1 || len(r.Header.Values("Authorization")) != 0 || len(secondary) != 0 {
+			err = errors.New("provide one credential")
+		}
+	}
+	apiKey := err == nil && isAPIKey(bearer)
+	if _, browser := r.Header["Origin"]; apiKey && browser {
+		s.delegationError(w, r, http.StatusForbidden, "access_denied", "API keys cannot be used from a browser.")
+		return
+	}
+	switch {
+	case apiKey:
+		hash := sha256.Sum256([]byte(bearer))
+		var grant gatewaydb.GatewayGetDelegationAPIKeyGrantRow
+		grant, err = s.queries.GatewayGetDelegationAPIKeyGrant(r.Context(), base64.RawURLEncoding.EncodeToString(hash[:]))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			deny(err, true)
+			return
+		}
+		// A key stands in for an offline access token of its grant.
+		claims.Subject, claims.ClientID, claims.GrantID = grant.UserID, grant.ClientID, grant.ID
+		claims.Scope = strings.Join(grant.Scopes, " ")
+	case err == nil:
 		claims, err = authorization.VerifyDelegationToken(
 			bearer,
 			s.cfg.ExternalJWTIssuer,
@@ -627,13 +684,11 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 				strings.TrimRight(s.cfg.ExternalJWTIssuer, "/")+"/.well-known/oauth-protected-resource"+resourcePath,
 			),
 		)
-		s.delegationError(
-			w,
-			r,
-			http.StatusUnauthorized,
-			"invalid_token",
-			"A valid AgentZ access token is required.",
-		)
+		message := "A valid AgentZ access token is required."
+		if apiKey {
+			message = "The API key is invalid, expired or revoked."
+		}
+		s.delegationError(w, r, http.StatusUnauthorized, "invalid_token", message)
 		return
 	}
 
@@ -651,23 +706,6 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			"The required scope was not granted.",
 		)
 		return
-	}
-	deny := func(err error, unavailable bool) {
-		var networkError net.Error
-		unavailable = unavailable || errors.Is(err, errDelegationLookup) || errors.As(err, &networkError)
-		unavailable = unavailable || errors.Is(err, context.DeadlineExceeded)
-		unavailable = unavailable || apierrors.IsServiceUnavailable(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err)
-		status, code, message := http.StatusForbidden, "access_denied", "This authorization is no longer available."
-		if unavailable {
-			status, code, message = http.StatusServiceUnavailable, "service_unavailable", "Authorization is temporarily unavailable."
-		}
-		slog.WarnContext(
-			r.Context(),
-			"delegated request denied",
-			slog.String("grant", claims.GrantID),
-			slog.Any("error", err),
-		)
-		s.delegationError(w, r, status, code, message)
 	}
 	if claims.SessionID != "" && !slices.Contains(claimedScopes, "offline_access") {
 		active, err := s.queries.GatewayCheckDelegationSession(r.Context(), gatewaydb.GatewayCheckDelegationSessionParams{
@@ -1050,6 +1088,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			req.Out.Header.Del("ChatGPT-Account-Id")
 			req.Out.Header.Del("Api-Key")
 			req.Out.Header.Del("X-Api-Key")
+			req.Out.Header.Del("X-Goog-Api-Key")
 			for key := range req.Out.Header {
 				name := strings.ToLower(key)
 				if strings.HasPrefix(name, "x-agentz-") || strings.HasPrefix(name, "x-sandbox-") {

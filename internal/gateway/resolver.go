@@ -2,15 +2,22 @@ package gateway
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"net"
+	"net/http"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/tools/cache"
 	ctrl "sigs.k8s.io/controller-runtime"
 
+	"github.com/accuknox/agentz/internal/gateway/apiutil"
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 	clientset "github.com/accuknox/agentz/pkg/controller/clientset/versioned"
 	informers "github.com/accuknox/agentz/pkg/controller/informers/externalversions"
@@ -309,21 +316,59 @@ func (r *resolver) broadcastMCPConnectionEvent(typ mcpConnectionWatchEventType, 
 	broadcast(r.mcpWatchers, evt)
 }
 
-func (r *resolver) resolveAgent(_ context.Context, namespace, agentName string) (*resolvedAgent, error) {
-	agentName = strings.TrimSpace(agentName)
-	if agentName == "" {
-		return nil, fmt.Errorf("agent name is required")
-	}
-	namespace = strings.TrimSpace(namespace)
-	if namespace == "" {
-		return nil, fmt.Errorf("agent namespace is required")
-	}
-
-	agt, err := r.agents.Agents(namespace).Get(agentName)
+// getAgent reads an Agent's configuration. Traffic to its pod must use resolveAgent.
+func (r *resolver) getAgent(namespace, name string) (*agentzv1alpha1.Agent, error) {
+	agt, err := r.agents.Agents(namespace).Get(name)
 	if err != nil {
 		return nil, errAgentNotFound
 	}
-	return &resolvedAgent{Target: r.agentTarget(agt), Agent: agt.DeepCopy()}, nil
+	return agt.DeepCopy(), nil
+}
+
+// resolveAgent is the single gate for gateway traffic to an Agent pod.
+func (r *resolver) resolveAgent(_ context.Context, namespace, agentName string) (*resolvedAgent, error) {
+	agt, err := r.getAgent(namespace, agentName)
+	if err != nil {
+		return nil, err
+	}
+	if status, _ := agentStatus(agt); status != gatewayapi.IDLE {
+		return nil, agentNotReadyError()
+	}
+	return &resolvedAgent{Target: r.agentTarget(agt), Agent: agt}, nil
+}
+
+// agentTransport carries traffic to Agent pods. An Agent's Service starts
+// routing to a new pod a moment after the pod turns ready and refuses
+// connections until then. A refused dial sent nothing, so it is retried
+// briefly for any request.
+func agentTransport() *http.Transport {
+	transport := http.DefaultTransport.(*http.Transport).Clone()
+	dial := transport.DialContext
+	transport.DialContext = func(ctx context.Context, network, addr string) (net.Conn, error) {
+		for wait := 50 * time.Millisecond; ; wait *= 2 {
+			conn, err := dial(ctx, network, addr)
+			if !errors.Is(err, syscall.ECONNREFUSED) || wait > time.Second {
+				return conn, err
+			}
+			select {
+			case <-ctx.Done():
+				return nil, err
+			case <-time.After(wait):
+			}
+		}
+	}
+	return transport
+}
+
+func agentNotReadyError() *apiutil.APIError {
+	return apiutil.NewError(http.StatusConflict, apiutil.AgentNotReadyCode, "Agent is not ready", nil)
+}
+
+// agentNotReady reports whether the gateway refused traffic to an Agent that
+// is not ready. Background work skips such Agents and retries on its own cadence.
+func agentNotReady(err error) bool {
+	apiErr, ok := errors.AsType[*apiutil.APIError](err)
+	return ok && apiErr.Code == apiutil.AgentNotReadyCode
 }
 
 func (r *resolver) agentTarget(agt *agentzv1alpha1.Agent) string {
@@ -393,55 +438,55 @@ func mcpConnectionFromInformerObject(obj any) *agentzv1alpha1.MCPConnection {
 	return nil
 }
 
-type agentPhase int
-
-const (
-	agentPhaseReady agentPhase = iota + 1
-	agentPhaseProgressing
-	agentPhaseDegraded
-	agentPhaseNotFound
-)
-
-type agentStatusView struct {
-	Name      string
-	Namespace string
-	Phase     agentPhase
-	Reason    string
-	Message   string
+// agentStatus reports an Agent's API status and the message explaining it.
+func agentStatus(agt *agentzv1alpha1.Agent) (gatewayapi.AgentStatus, string) {
+	conditions := agt.Status.Conditions
+	ready := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeReady.String())
+	degraded := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeDegraded.String())
+	switch {
+	case ready != nil && ready.Status == metav1.ConditionTrue:
+		return gatewayapi.IDLE, ready.Message
+	case ready != nil && ready.Reason == agentzv1alpha1.ReasonAsleep:
+		return gatewayapi.SLEEPING, ready.Message
+	case degraded != nil && degraded.Status == metav1.ConditionTrue:
+		return gatewayapi.DEGRADED, degraded.Message
+	case ready != nil && ready.Reason == agentzv1alpha1.ReasonWaking:
+		return gatewayapi.WAKING, ready.Message
+	}
+	progressing := apimeta.FindStatusCondition(conditions, agentzv1alpha1.ConditionTypeProgressing.String())
+	if progressing != nil {
+		return gatewayapi.PROGRESSING, progressing.Message
+	}
+	return gatewayapi.PROGRESSING, "Agent status is unknown"
 }
 
-func statusFromAgent(agt *agentzv1alpha1.Agent) *agentStatusView {
-	view := &agentStatusView{
-		Name:      agt.Name,
-		Namespace: agt.Namespace,
-		Phase:     agentPhaseProgressing,
-		Reason:    "Unknown",
-		Message:   "Agent status is unknown",
-	}
+var wakeStages = map[string]gatewayapi.AgentWakeStage{
+	agentzv1alpha1.ReasonScheduling: gatewayapi.AgentWakeStageSCHEDULING,
+	agentzv1alpha1.ReasonLoading:    gatewayapi.AgentWakeStageLOADING,
+	agentzv1alpha1.ReasonStarting:   gatewayapi.AgentWakeStageSTARTING,
+}
 
-	cond := apimeta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeReady.String())
-	if cond != nil && cond.Status == "True" {
-		view.Phase = agentPhaseReady
-		view.Reason = cond.Reason
-		view.Message = cond.Message
-		return view
+// agentStatusDetail reports when an Agent's WAKING, PROGRESSING or DEGRADED
+// status began, and how far a waking Agent has come.
+func agentStatusDetail(agt *agentzv1alpha1.Agent, status gatewayapi.AgentStatus) (*time.Time, *gatewayapi.AgentWakeStage) {
+	conditionType := agentzv1alpha1.ConditionTypeProgressing
+	switch status {
+	case gatewayapi.DEGRADED:
+		conditionType = agentzv1alpha1.ConditionTypeDegraded
+	case gatewayapi.WAKING, gatewayapi.PROGRESSING:
+	default:
+		return nil, nil
 	}
-
-	cond = apimeta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeDegraded.String())
-	if cond != nil && cond.Status == "True" {
-		view.Phase = agentPhaseDegraded
-		view.Reason = cond.Reason
-		view.Message = cond.Message
-		return view
+	condition := apimeta.FindStatusCondition(agt.Status.Conditions, conditionType.String())
+	if condition == nil || condition.Status != metav1.ConditionTrue {
+		return nil, nil
 	}
-
-	cond = apimeta.FindStatusCondition(agt.Status.Conditions, agentzv1alpha1.ConditionTypeProgressing.String())
-	if cond != nil {
-		view.Phase = agentPhaseProgressing
-		view.Reason = cond.Reason
-		view.Message = cond.Message
+	since := condition.LastTransitionTime.Time
+	stage, ok := wakeStages[condition.Reason]
+	if status != gatewayapi.WAKING || !ok {
+		return &since, nil
 	}
-	return view
+	return &since, &stage
 }
 
 // watch registers a watcher. Its cancel function is a no-op once broadcast or

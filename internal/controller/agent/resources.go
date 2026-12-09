@@ -30,6 +30,7 @@ import (
 
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
+	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/intstr"
@@ -172,7 +173,7 @@ func (r *Reconciler) reconcileOpenCodeSecret(ctx context.Context, agt *agentzv1a
 // a new environment builds, or after its build fails, the Deployment keeps the
 // environment it already runs. It returns the environment the Agent runs on,
 // or "" when there is none yet.
-func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, hash string, envCfg sandboxConfig, replicas int32) (string, error) {
+func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hash string, envCfg sandboxConfig) (string, error) {
 	current := &appsv1.Deployment{}
 	err := r.Get(ctx, client.ObjectKeyFromObject(agt), current)
 	if err != nil && !apierr.IsNotFound(err) {
@@ -191,7 +192,7 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha
 		return "", nil
 	}
 
-	desired := r.buildDeployment(agt, hash, envCfg, environment, replicas)
+	desired := r.buildDeployment(agt, tier, replicas, hash, envCfg, environment)
 	if err := ctrl.SetControllerReference(agt, desired, r.Scheme); err != nil {
 		return "", fmt.Errorf("set controller reference: %w", err)
 	}
@@ -215,7 +216,7 @@ func (r *Reconciler) reconcileDeployment(ctx context.Context, agt *agentzv1alpha
 	if err := r.Patch(ctx, current, patch); err != nil {
 		return "", fmt.Errorf("patch deployment: %w", err)
 	}
-	return environment, nil
+	return environment, podCreateFailure(current)
 }
 
 func (r *Reconciler) buildService(agt *agentzv1alpha1.Agent) *corev1.Service {
@@ -256,7 +257,7 @@ func (r *Reconciler) buildService(agt *agentzv1alpha1.Agent) *corev1.Service {
 	return service
 }
 
-func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, envCfg sandboxConfig, environment string, replicas int32) *appsv1.Deployment {
+func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec, replicas int32, hash string, envCfg sandboxConfig, environment string) *appsv1.Deployment {
 	image := cmp.Or(agt.Spec.Image, r.Config.AgentDefaultImage)
 	labels := resourceLabels(agt)
 	podLabels := make(map[string]string, len(labels))
@@ -358,6 +359,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 		Image:           image,
 		ImagePullPolicy: agt.Spec.ImagePullPolicy,
 		Command:         []string{"mkdir", "-p", claimRootMount + "/" + homeSubPath},
+		Resources:       *r.Config.TenantPods.Init.DeepCopy(),
 		SecurityContext: &corev1.SecurityContext{
 			AllowPrivilegeEscalation: new(false),
 			RunAsUser:                new(agentRuntimeUID),
@@ -373,24 +375,31 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 		},
 	}}
 
-	containerResources := agt.Spec.Resources.DeepCopy()
 	podResources := &corev1.ResourceRequirements{
-		Limits:   corev1.ResourceList{},
-		Requests: corev1.ResourceList{},
+		Requests: corev1.ResourceList{
+			corev1.ResourceCPU:    tier.Agents.Request.CPU,
+			corev1.ResourceMemory: tier.Agents.Request.Memory,
+		},
+		Limits: corev1.ResourceList{corev1.ResourceMemory: tier.Agents.Limit.Memory},
 	}
-	names := []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory}
-	for _, name := range names {
-		if quantity, ok := containerResources.Limits[name]; ok {
-			podResources.Limits[name] = quantity
-			delete(containerResources.Limits, name)
+	containerResources := agt.Spec.Resources.DeepCopy()
+	// An admin override replaces the tier verbatim. The webhook guarantees it
+	// has a memory request and limit.
+	if !apiequality.Semantic.DeepEqual(agt.Spec.Resources, corev1.ResourceRequirements{}) {
+		podResources = &corev1.ResourceRequirements{
+			Requests: corev1.ResourceList{},
+			Limits:   corev1.ResourceList{},
 		}
-		if quantity, ok := containerResources.Requests[name]; ok {
-			podResources.Requests[name] = quantity
-			delete(containerResources.Requests, name)
+		for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+			if quantity, ok := containerResources.Requests[name]; ok {
+				podResources.Requests[name] = quantity
+				delete(containerResources.Requests, name)
+			}
+			if quantity, ok := containerResources.Limits[name]; ok {
+				podResources.Limits[name] = quantity
+				delete(containerResources.Limits, name)
+			}
 		}
-	}
-	if len(podResources.Limits) == 0 && len(podResources.Requests) == 0 {
-		podResources = nil
 	}
 
 	deployment := &appsv1.Deployment{
@@ -417,6 +426,9 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 					ServiceAccountName:           agt.Name,
 					AutomountServiceAccountToken: new(false),
 					ImagePullSecrets:             r.Config.ImagePullSecrets,
+					PriorityClassName:            tier.Agents.PriorityClassName,
+					NodeSelector:                 tier.Placement.NodeSelector,
+					Tolerations:                  tier.Placement.Tolerations,
 					Resources:                    podResources,
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot:        new(true),
@@ -488,6 +500,7 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 								"--addr=0.0.0.0:4097",
 								"--root=" + agentHomeDir,
 							},
+							Resources: *r.Config.TenantPods.Filesystem.DeepCopy(),
 							Ports: []corev1.ContainerPort{
 								{
 									Name:          filesystemContainerName,
@@ -519,8 +532,20 @@ func (r *Reconciler) buildDeployment(agt *agentzv1alpha1.Agent, hash string, env
 			},
 		},
 	}
+	pod := &deployment.Spec.Template.Spec
 	if agt.Spec.Browser.Enabled {
-		r.addBrowser(agt, &deployment.Spec.Template.Spec)
+		r.addBrowser(agt, pod)
+	}
+	// Kubernetes rejects container limits above the pod limit.
+	for _, containers := range [][]corev1.Container{pod.InitContainers, pod.Containers} {
+		for i := range containers {
+			limits := containers[i].Resources.Limits
+			for name, podLimit := range podResources.Limits {
+				if limit, ok := limits[name]; ok && limit.Cmp(podLimit) > 0 {
+					limits[name] = podLimit
+				}
+			}
+		}
 	}
 	return deployment
 }

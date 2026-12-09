@@ -22,9 +22,9 @@ import (
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/accuknox/agentz/internal/agentquota"
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
@@ -418,30 +418,6 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 	}
 
 	agt := s.agentFromCreateRequest(req, ns, access.owner, name)
-	tenant, err := tenantObject(r.Context())
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	if tenant.Spec.AgentQuota != nil {
-		agt.Spec.Resources = agentquota.Resources(tenant.Spec.AgentQuota.Defaults)
-		agents, err := agentquota.Agents(r.Context(), s.k8sClient, tenant.Name)
-		if err != nil {
-			apiutil.WriteInternalError(w, r, fmt.Errorf("measure Agent quota: %w", err))
-			return
-		}
-		exceeded := agentquota.Measure(agents).Add(agt.Spec.Resources).Exceeded(*tenant.Spec.AgentQuota)
-		if exceeded.Count || exceeded.CPU || exceeded.Memory {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"quota_exceeded",
-				"Tenant Agent quota exceeded",
-				errors.New("agent allocation exceeds tenant quota"),
-			))
-			return
-		}
-	}
-
 	row, err := q.GatewayCreateAgent(r.Context(), gatewaydb.GatewayCreateAgentParams{TenantNamespace: ns, AgentName: name})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("create agent", err))
@@ -687,10 +663,8 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 	// SQL settings can commit after the Kubernetes informer event.
 	s.resolver.broadcastAgentEvent(agentWatchEventChanged, updated)
 
-	status := gatewayapi.PROGRESSING
-	if view := statusFromAgent(updated); view != nil {
-		status = statusFromView(view)
-	}
+	status, _ := agentStatus(updated)
+	since, stage := agentStatusDetail(updated, status)
 	actors, err := s.resourceActors(r.Context(), updated.Spec.CreatedByUserID, updated.Spec.LastModifiedByUserID)
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
@@ -711,6 +685,8 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 			ModifiedAt:       row.UpdatedAt,
 			LastActivity:     row.UpdatedAt,
 			Status:           status,
+			StatusSince:      since,
+			WakeStage:        stage,
 			Skills:           resourceReferencesFromCRD(updated.Spec.Skills),
 			CreatedBy:        actors[updated.Spec.CreatedByUserID],
 			LastModifiedBy:   actors[updated.Spec.LastModifiedByUserID],
@@ -1574,6 +1550,8 @@ func (s *Service) WatchAgents(w http.ResponseWriter, r *http.Request) {
 				prevItem.CreatedAt.Equal(item.CreatedAt) &&
 				prevItem.ModifiedAt.Equal(item.ModifiedAt) &&
 				prevItem.Status == item.Status &&
+				ptr.Deref(prevItem.StatusSince, time.Time{}).Equal(ptr.Deref(item.StatusSince, time.Time{})) &&
+				ptr.Deref(prevItem.WakeStage, "") == ptr.Deref(item.WakeStage, "") &&
 				prevItem.Capabilities == item.Capabilities &&
 				prevItem.CreatedBy.Id == item.CreatedBy.Id &&
 				prevItem.LastModifiedBy.Id == item.LastModifiedBy.Id &&
@@ -2293,15 +2271,12 @@ func (s *Service) listAgentItems(ctx context.Context, q gatewaydb.GatewayListAge
 	agents := make(map[string]*agentzv1alpha1.Agent, len(rows))
 	userIDs := make([]string, 0, len(rows)*2)
 	for _, row := range rows {
-		resolved, resolveErr := s.resolver.resolveAgent(ctx, q.TenantNamespace, row.AgentName)
-		if resolveErr != nil && !errors.Is(resolveErr, errAgentNotFound) {
-			return nil, "", resolveErr
+		agt, err := s.resolver.getAgent(q.TenantNamespace, row.AgentName)
+		if err != nil {
+			return nil, "", fmt.Errorf("resolve agent %q: %w", row.AgentName, err)
 		}
-		if resolved == nil || resolved.Agent == nil {
-			return nil, "", fmt.Errorf("resolve agent %q: %w", row.AgentName, errAgentNotFound)
-		}
-		agents[row.AgentName] = resolved.Agent
-		userIDs = append(userIDs, resolved.Agent.Spec.CreatedByUserID, resolved.Agent.Spec.LastModifiedByUserID)
+		agents[row.AgentName] = agt
+		userIDs = append(userIDs, agt.Spec.CreatedByUserID, agt.Spec.LastModifiedByUserID)
 	}
 	actors, err := s.resourceActors(ctx, userIDs...)
 	if err != nil {
@@ -2311,6 +2286,8 @@ func (s *Service) listAgentItems(ctx context.Context, q gatewaydb.GatewayListAge
 	items := make([]gatewayapi.Agent, 0, len(rows))
 	for _, row := range rows {
 		agt := agents[row.AgentName]
+		status, _ := agentStatus(agt)
+		since, stage := agentStatusDetail(agt, status)
 		items = append(
 			items,
 			gatewayapi.Agent{
@@ -2325,7 +2302,9 @@ func (s *Service) listAgentItems(ctx context.Context, q gatewaydb.GatewayListAge
 				LastActivity:     row.UpdatedAt,
 				CreatedAt:        row.CreatedAt,
 				ModifiedAt:       row.UpdatedAt,
-				Status:           statusFromView(statusFromAgent(agt)),
+				Status:           status,
+				StatusSince:      since,
+				WakeStage:        stage,
 				Skills:           resourceReferencesFromCRD(agt.Spec.Skills),
 				CreatedBy:        actors[agt.Spec.CreatedByUserID],
 				LastModifiedBy:   actors[agt.Spec.LastModifiedByUserID],
@@ -2538,21 +2517,6 @@ func applyOpencodeRequest(spec *agentzv1alpha1.AgentSpec, cfg *gatewayapi.AgentO
 	}
 }
 
-func statusFromView(view *agentStatusView) gatewayapi.AgentStatus {
-	switch view.Phase {
-	case agentPhaseReady:
-		return gatewayapi.IDLE
-	case agentPhaseProgressing:
-		return gatewayapi.PROGRESSING
-	case agentPhaseDegraded:
-		return gatewayapi.DEGRADED
-	case agentPhaseNotFound:
-		return gatewayapi.UNSPECIFIED
-	default:
-		return gatewayapi.UNSPECIFIED
-	}
-}
-
 // ListAgentModelCatalog exposes branding for models available through the agent,
 // without requiring permission to list or administer their providers.
 func (s *Service) ListAgentModelCatalog(w http.ResponseWriter, r *http.Request, agentName string) {
@@ -2561,12 +2525,12 @@ func (s *Service) ListAgentModelCatalog(w http.ResponseWriter, r *http.Request, 
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	resolved, err := s.resolver.resolveAgent(r.Context(), access.namespace, agentName)
+	agt, err := s.resolver.getAgent(access.namespace, agentName)
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-	ref := resolved.Agent.Spec.SandboxRef
+	ref := agt.Spec.SandboxRef
 	namespace, err := scope.SelectedNamespace(r.Context(), s.k8sClient, access.namespace, scope.Selection{
 		Scope: ref.Scope,
 		Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
@@ -2825,9 +2789,8 @@ func (s *Service) agentTools(w http.ResponseWriter, r *http.Request, name, toolN
 }
 
 func agentToolsResponse(agt *agentzv1alpha1.Agent) gatewayapi.AgentTools {
-	view := statusFromAgent(agt)
+	status, message := agentStatus(agt)
 	applied := agt.Status.ObservedGeneration == agt.Generation
-	status := statusFromView(view)
 	if !applied && status != gatewayapi.DEGRADED {
 		status = gatewayapi.PROGRESSING
 	}
@@ -2835,11 +2798,12 @@ func agentToolsResponse(agt *agentzv1alpha1.Agent) gatewayapi.AgentTools {
 	if tools == nil {
 		tools = []agentzv1alpha1.AgentTool{}
 	}
+	// A sleeping Agent's Deployment already carries the tools for its next start.
 	return gatewayapi.AgentTools{
 		Tools:           tools,
 		ResourceVersion: agt.ResourceVersion,
-		Applied:         applied && status == gatewayapi.IDLE,
+		Applied:         status == gatewayapi.IDLE || status == gatewayapi.SLEEPING,
 		Status:          status,
-		Message:         view.Message,
+		Message:         message,
 	}
 }

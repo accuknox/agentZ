@@ -55,6 +55,9 @@ spec:
       automountServiceAccountToken: false
       enableServiceLinks: false
       terminationGracePeriodSeconds: 20
+      {{- with .Values.migrations.priorityClassName | default .Values.global.controlPlane.priorityClassName }}
+      priorityClassName: {{ . }}
+      {{- end }}
       securityContext:
         runAsNonRoot: true
         seccompProfile:
@@ -94,7 +97,7 @@ spec:
             {{- toYaml .Values.gateway.containerSecurityContext | nindent 12 }}
           resources:
             {{- toYaml .Values.migrations.resources | nindent 12 }}
-      {{- with .Values.migrations.nodeSelector }}
+      {{- with .Values.migrations.nodeSelector | default .Values.global.controlPlane.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}
       {{- end }}
@@ -102,7 +105,7 @@ spec:
       affinity:
         {{- toYaml . | nindent 8 }}
       {{- end }}
-      {{- with .Values.migrations.tolerations }}
+      {{- with .Values.migrations.tolerations | default .Values.global.controlPlane.tolerations }}
       tolerations:
         {{- toYaml . | nindent 8 }}
       {{- end }}

@@ -175,6 +175,8 @@ type Service struct {
 	outboundHTTP        *http.Client
 	openCodePasswordsMu sync.Mutex
 	openCodePasswords   map[string]openCodeCredential
+	agentHTTP           *http.Client
+	wakes               sync.Map // types.NamespacedName to *agentWake
 }
 
 type statusRecorder struct {
@@ -519,6 +521,7 @@ func Serve(ctx context.Context, cfg Config) error {
 		catalog:            inference.NewCatalog(nil),
 		openAPI:            openAPISpec,
 		outboundHTTP:       &http.Client{Timeout: 10 * time.Second},
+		agentHTTP:          &http.Client{Timeout: 10 * time.Second, Transport: agentTransport()},
 	}
 	if err := svc.recoverWorkspaceProvisioning(ctx); err != nil {
 		return err

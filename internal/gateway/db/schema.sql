@@ -31,6 +31,7 @@ CREATE TABLE chat_sessions (
   session_id TEXT NOT NULL,
   parent_session_id TEXT,
   title TEXT NOT NULL,
+  pending_title TEXT,
   archived_at TIMESTAMPTZ,
   snoozed_until TIMESTAMPTZ,
   resumed_at TIMESTAMPTZ,

@@ -8,6 +8,7 @@ import (
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -49,8 +50,10 @@ func newEnvironmentTest(t *testing.T, sandboxStatus agentzv1alpha1.SandboxStatus
 	utilruntime.Must(appsv1.AddToScheme(scheme))
 	utilruntime.Must(batchv1.AddToScheme(scheme))
 	utilruntime.Must(rbacv1.AddToScheme(scheme))
+	utilruntime.Must(coordinationv1.AddToScheme(scheme))
 	utilruntime.Must(ciliumv2.AddToScheme(scheme))
 	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
+	organization := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, "org")
 	agt := &agentzv1alpha1.Agent{
 		ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: testNamespace, UID: "agent-uid"},
 		Spec: agentzv1alpha1.AgentSpec{
@@ -70,13 +73,20 @@ func newEnvironmentTest(t *testing.T, sandboxStatus agentzv1alpha1.SandboxStatus
 			agt,
 			sandbox,
 			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-				Name:   testNamespace,
-				Labels: map[string]string{agentzv1alpha1.WorkspaceNameLabel: testNamespace},
+				Name: testNamespace,
+				Labels: map[string]string{
+					agentzv1alpha1.WorkspaceNameLabel:        testNamespace,
+					agentzv1alpha1.TenantOrganizationIDLabel: organization,
+				},
 			}},
 			&agentzv1alpha1.Workspace{
 				ObjectMeta: metav1.ObjectMeta{Name: testNamespace},
-				Spec:       agentzv1alpha1.WorkspaceSpec{Type: agentzv1alpha1.WorkspaceTypeCoding},
+				Spec: agentzv1alpha1.WorkspaceSpec{
+					Type:           agentzv1alpha1.WorkspaceTypeCoding,
+					OrganizationID: "org",
+				},
 			},
+			&agentzv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: organization}},
 			&appsv1.Deployment{
 				ObjectMeta: metav1.ObjectMeta{Name: sinjectorName(agt), Namespace: testNamespace},
 				Status:     appsv1.DeploymentStatus{ReadyReplicas: 1},
@@ -84,12 +94,15 @@ func newEnvironmentTest(t *testing.T, sandboxStatus agentzv1alpha1.SandboxStatus
 		).
 		Build()
 	r := &Reconciler{
-		Client: c,
-		Scheme: scheme,
-		Bao:    noopBao{},
+		Client:    c,
+		APIReader: c,
+		Scheme:    scheme,
+		Bao:       noopBao{},
 		Config: RuntimeConfig{
 			AgentDefaultImage: "agent:base",
 			ControllerImage:   "agentz:test",
+			TenantPods:        tenantPods,
+			Tiers:             tiers,
 			SkillStore: skill.Config{
 				Endpoint:        "http://s3.test:9000",
 				Region:          "us-east-1",

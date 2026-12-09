@@ -16,6 +16,15 @@
             "delegationEnabled": { "type": "boolean" },
             "copilotStudioEnabled": { "type": "boolean" }
           }
+        },
+        "controlPlane": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "nodeSelector": { "type": "object", "additionalProperties": { "type": "string" } },
+            "tolerations": { "type": "array", "items": { "type": "object" } },
+            "priorityClassName": { "type": "string" }
+          }
         }
       }
     },
@@ -28,7 +37,8 @@
         "resources": { "type": "object" },
         "nodeSelector": { "type": "object", "additionalProperties": { "type": "string" } },
         "tolerations": { "type": "array", "items": { "type": "object" } },
-        "affinity": { "type": "object" }
+        "affinity": { "type": "object" },
+        "priorityClassName": { "type": "string" }
       }
     },
     "manager": { "type": "object" },

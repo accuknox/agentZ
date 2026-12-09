@@ -948,6 +948,7 @@ type ChatSession struct {
 	SessionID          string             `json:"session_id"`
 	ParentSessionID    pgtype.Text        `json:"parent_session_id"`
 	Title              string             `json:"title"`
+	PendingTitle       pgtype.Text        `json:"pending_title"`
 	ArchivedAt         pgtype.Timestamptz `json:"archived_at"`
 	SnoozedUntil       pgtype.Timestamptz `json:"snoozed_until"`
 	ResumedAt          pgtype.Timestamptz `json:"resumed_at"`

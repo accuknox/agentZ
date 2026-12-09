@@ -24,12 +24,14 @@ import (
 	"reflect"
 	"slices"
 	"strings"
+	"sync"
 	"time"
 
 	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
 	apierr "k8s.io/apimachinery/pkg/api/errors"
@@ -40,13 +42,16 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/builder"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/sandboxutil"
 	"github.com/accuknox/agentz/internal/scope"
 	skillpkg "github.com/accuknox/agentz/internal/skill"
@@ -56,9 +61,16 @@ import (
 // Reconciler reconciles an Agent object.
 type Reconciler struct {
 	client.Client
-	Scheme *runtime.Scheme
-	Config RuntimeConfig
-	Bao    OpenBaoProvisioner
+	// APIReader reads past the cache where a stale read is unsafe.
+	APIReader     client.Reader
+	Scheme        *runtime.Scheme
+	Config        RuntimeConfig
+	Bao           OpenBaoProvisioner
+	GatewayClient *gatewayapi.ClientWithResponses
+	TokenPath     string
+
+	// provisioned holds the last successful OpenBao write for each sinjector.
+	provisioned sync.Map
 }
 
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=get;list;watch;patch;update
@@ -69,6 +81,7 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=inferenceproviders;inferencepools,verbs=get;list;watch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=skills,verbs=get;list;watch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workspaces,verbs=get;list;watch
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=tenants,verbs=get;list;watch
 // +kubebuilder:rbac:groups=apps,resources=deployments,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=apps,resources=deployments/status,verbs=get
 // +kubebuilder:rbac:groups=batch,resources=jobs,verbs=get;list;watch;create;update;patch;delete
@@ -80,6 +93,9 @@ type Reconciler struct {
 // +kubebuilder:rbac:groups=cilium.io,resources=ciliumnetworkpolicies,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=rbac.authorization.k8s.io,resources=roles;rolebindings,verbs=get;list;watch;create;update;patch;delete
 // +kubebuilder:rbac:groups=argoproj.io,resources=workflowtemplates,verbs=get;list;watch;create;update;patch;delete
+// +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;list;watch;create;update
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list;watch
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowruns,verbs=get;list;watch
 
 // Reconcile moves the cluster state toward the desired Agent state.
 func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Result, error) {
@@ -112,6 +128,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	envCfg, err := r.resolveSandbox(ctx, agt)
 	if err != nil {
 		return degraded("resolve sandbox", err)
+	}
+	tier, err := r.Config.Tiers.ForNamespace(ctx, r.Client, agt.Namespace)
+	if err != nil {
+		return degraded("resolve tier", err)
 	}
 	opencodeCfg, instructionFiles, err := renderOpencodeConfig(agt, envCfg)
 	if err != nil {
@@ -150,21 +170,41 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 	}
 
-	if err := r.reconcileSinjector(ctx, agt, envCfg.AllowedHosts); err != nil {
+	replicas, requeueAfter, err := r.reconcileActivity(ctx, agt, tier.Agents.IdleTimeout.Duration)
+	if err != nil {
+		return degraded("reconcile activity", err)
+	}
+	awake := replicas > 0
+	if awake {
+		retried, err := r.wakeRetried(ctx, agt)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if retried {
+			replicas, requeueAfter = 0, wakePoll
+		}
+	}
+
+	if err := r.reconcileSinjector(ctx, agt, tier, replicas, envCfg.AllowedHosts); err != nil {
 		return degraded("reconcile sinjector", err)
 	}
-	ready, err := r.sinjectorReady(ctx, agt)
-	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("check sinjector readiness: %w", err)
-	}
-	if !ready {
-		return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+	if replicas > 0 {
+		ready, err := r.sinjectorReady(ctx, agt)
+		if err != nil {
+			return degraded("check sinjector readiness", err)
+		}
+		if !ready {
+			if _, err := r.updateAgentStatus(ctx, req.NamespacedName, nil, awake); err != nil {
+				return ctrl.Result{}, fmt.Errorf("update agent status: %w", err)
+			}
+			return ctrl.Result{RequeueAfter: 2 * time.Second}, nil
+		}
 	}
 
 	if err := r.reconcileEgressPolicy(ctx, agt, envCfg); err != nil {
 		return degraded("reconcile egress policy", err)
 	}
-	skills, err := r.reconcileSkillsJob(ctx, agt, envCfg.Skills)
+	skills, err := r.reconcileSkillsJob(ctx, agt, envCfg.Skills, tier.Placement)
 	if err != nil {
 		return degraded("reconcile skills job", err)
 	}
@@ -172,11 +212,24 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	hash := configHash(opencodeCfg, instructionFiles, agt.Spec.Env, envCfg, agt.Spec.Tools)
 	// The sync Job writes into the Agent's ReadWriteOnce claim. Scaling to
 	// zero frees the claim and keeps the template's environment.
-	replicas := int32(1)
 	if skills != nil {
 		replicas = 0
 	}
-	environment, err := r.reconcileDeployment(ctx, agt, hash, envCfg, replicas)
+	if replicas > 0 {
+		stopping, err := r.agentStopping(ctx, agt)
+		if err != nil {
+			return ctrl.Result{}, err
+		}
+		if stopping {
+			replicas, requeueAfter = 0, wakePoll
+		}
+	}
+	if replicas > 0 {
+		if err := r.markAwake(ctx, agt); err != nil {
+			return ctrl.Result{}, err
+		}
+	}
+	environment, err := r.reconcileDeployment(ctx, agt, tier, replicas, hash, envCfg)
 	if err != nil {
 		return degraded("reconcile deployment", err)
 	}
@@ -198,20 +251,33 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			blocked.failed = ready.Reason == agentzv1alpha1.SandboxReasonEnvironmentBuildFailed
 		}
 	}
-	if err := r.updateAgentStatus(ctx, req.NamespacedName, blocked); err != nil {
+	waking, err := r.updateAgentStatus(ctx, req.NamespacedName, blocked, awake)
+	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("update agent status: %w", err)
 	}
-	return ctrl.Result{}, nil
+	if waking && (requeueAfter == 0 || requeueAfter > wakePoll) {
+		requeueAfter = wakePoll
+	}
+	return ctrl.Result{RequeueAfter: requeueAfter}, nil
 }
 
 // SetupWithManager sets up the controller with the Manager.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
+	err := mgr.GetFieldIndexer().IndexField(context.Background(), &agentzv1alpha1.WorkflowRun{}, runningRunAgentIndex, runningRunAgent)
+	if err != nil {
+		return fmt.Errorf("index running workflow runs: %w", err)
+	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&agentzv1alpha1.Agent{}).
 		Watches(&agentzv1alpha1.Sandbox{}, handler.EnqueueRequestsFromMapFunc(r.agentsForSandbox)).
 		Watches(&agentzv1alpha1.InferenceProvider{}, handler.EnqueueRequestsFromMapFunc(r.agentsForInferenceProvider)).
 		Watches(&agentzv1alpha1.InferencePool{}, handler.EnqueueRequestsFromMapFunc(r.agentsForInferencePool)).
 		Watches(&agentzv1alpha1.Skill{}, handler.EnqueueRequestsFromMapFunc(r.agentsForSkill)).
+		Watches(
+			&agentzv1alpha1.Tenant{},
+			handler.EnqueueRequestsFromMapFunc(r.agentsForTenant),
+			builder.WithPredicates(resources.TierChanged),
+		).
 		Owns(&appsv1.Deployment{}).
 		Owns(&batchv1.Job{}).
 		Owns(&corev1.Service{}).
@@ -222,6 +288,8 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 		Owns(&rbacv1.RoleBinding{}).
 		Owns(&ciliumv2.CiliumNetworkPolicy{}).
 		Owns(&wfv1.WorkflowTemplate{}).
+		Watches(&coordinationv1.Lease{}, handler.EnqueueRequestsFromMapFunc(r.agentForWake)).
+		Watches(&corev1.Pod{}, handler.EnqueueRequestsFromMapFunc(agentForPod)).
 		Named("agent").
 		Complete(r)
 }
@@ -778,6 +846,19 @@ func (r *Reconciler) agentsForSkill(ctx context.Context, obj client.Object) []re
 	return requests
 }
 
+func (r *Reconciler) agentsForTenant(ctx context.Context, obj client.Object) []reconcile.Request {
+	agents, err := scope.TenantAgents(ctx, r.Client, obj.GetName())
+	if err != nil {
+		slog.ErrorContext(ctx, "list Agents for Tenant", slog.String("tenant", obj.GetName()), slog.Any("err", err))
+		return nil
+	}
+	requests := make([]reconcile.Request, 0, len(agents))
+	for i := range agents {
+		requests = append(requests, reconcile.Request{NamespacedName: client.ObjectKeyFromObject(&agents[i])})
+	}
+	return requests
+}
+
 func (r *Reconciler) reconcilePVCs(ctx context.Context, agt *agentzv1alpha1.Agent) error {
 	nixSize := agt.Spec.NixStoreSize
 	if nixSize.IsZero() {
@@ -818,8 +899,12 @@ type blocker struct {
 	failed  bool
 }
 
-func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.NamespacedName, blocked *blocker) error {
-	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+// updateAgentStatus records the Agent's conditions and reports whether it is
+// waking, which needs polling for the time limits on a wake.
+func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.NamespacedName, blocked *blocker, awake bool) (bool, error) {
+	var waking bool
+	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		waking = false
 		agt := &agentzv1alpha1.Agent{}
 		err := r.Get(ctx, key, agt)
 		if err != nil {
@@ -858,6 +943,9 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 		ready, degraded := agentzv1alpha1.ConditionTypeReady, agentzv1alpha1.ConditionTypeDegraded
 		progressing := agentzv1alpha1.ConditionTypeProgressing
 		yes, no := metav1.ConditionTrue, metav1.ConditionFalse
+		// Only a wake from sleep reads as Waking; rollouts keep their own reasons.
+		lastReady := apimeta.FindStatusCondition(agt.Status.Conditions, ready.String())
+		wasAsleep := lastReady != nil && (lastReady.Reason == agentzv1alpha1.ReasonAsleep || lastReady.Reason == agentzv1alpha1.ReasonWaking)
 		switch {
 		case blocked != nil:
 			moving, failing := yes, no
@@ -867,6 +955,11 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 			set(ready, no, blocked.reason, blocked.message)
 			set(progressing, moving, blocked.reason, blocked.message)
 			set(degraded, failing, blocked.reason, blocked.message)
+		case !awake:
+			const message = "Agent is asleep after its idle timeout"
+			set(ready, no, agentzv1alpha1.ReasonAsleep, message)
+			set(progressing, no, agentzv1alpha1.ReasonAsleep, message)
+			set(degraded, no, agentzv1alpha1.ReasonAsleep, "Agent is asleep")
 		case dep.Name == "":
 			set(progressing, yes, agentzv1alpha1.ReasonDeploymentCreating, "Waiting for deployment to be created")
 			set(ready, no, agentzv1alpha1.ReasonDeploymentNotReady, "Deployment has not been created yet")
@@ -875,6 +968,31 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 			set(ready, yes, agentzv1alpha1.ReasonDeploymentReady, "Agent deployment is ready")
 			set(progressing, no, agentzv1alpha1.ReasonDeploymentReady, "Agent deployment is ready")
 			set(degraded, no, agentzv1alpha1.ReasonDeploymentReady, "Agent deployment is healthy")
+		case wasAsleep:
+			pods := &corev1.PodList{}
+			err := r.List(ctx, pods, client.InNamespace(agt.Namespace), client.MatchingLabels(selectorLabels(agt)))
+			if err != nil {
+				return fmt.Errorf("list agent pods: %w", err)
+			}
+			sinjectorPods := &corev1.PodList{}
+			err = r.List(ctx, sinjectorPods, client.InNamespace(agt.Namespace), client.MatchingLabels(sinjectorSelectorLabels(agt)))
+			if err != nil {
+				return fmt.Errorf("list sinjector pods: %w", err)
+			}
+			failed := agt.Status.FailedWake() != ""
+			progress, cause := wakeProgress(pods.Items, sinjectorPods.Items, failed, time.Now())
+			waking = progress != agentzv1alpha1.ReasonWakeFailed
+			message, progressState, degradedState := "Agent is waking up", yes, no
+			if !waking {
+				message, progressState, degradedState = "Agent could not wake up", no, yes
+				if !failed {
+					slog.WarnContext(ctx, "Agent wake failed",
+						slog.String("namespace", agt.Namespace), slog.String("agent", agt.Name), slog.String("cause", cause))
+				}
+			}
+			set(ready, no, agentzv1alpha1.ReasonWaking, message)
+			set(progressing, progressState, progress, message)
+			set(degraded, degradedState, progress, message)
 		default:
 			set(ready, no, agentzv1alpha1.ReasonDeploymentNotReady, "Waiting for agent pods to become ready")
 			set(progressing, yes, agentzv1alpha1.ReasonDeploymentUpdating, "Waiting for deployment rollout")
@@ -887,6 +1005,7 @@ func (r *Reconciler) updateAgentStatus(ctx context.Context, key types.Namespaced
 		agt.Status = *status
 		return r.Status().Patch(ctx, agt, patch)
 	})
+	return waking, err
 }
 
 func (r *Reconciler) setDegradedStatus(ctx context.Context, key types.NamespacedName, gen int64, recErr error) error {
@@ -899,18 +1018,23 @@ func (r *Reconciler) setDegradedStatus(ctx context.Context, key types.Namespaced
 
 		status := agt.Status.DeepCopy()
 		status.ObservedGeneration = gen
-		set := func(t agentzv1alpha1.ConditionType, s metav1.ConditionStatus, message string) {
+		degradedReason := agentzv1alpha1.ReasonReconcileFailed
+		if errors.Is(recErr, errPodCreateFailed) {
+			degradedReason = agentzv1alpha1.ReasonPodCreateFailed
+		}
+		set := func(t agentzv1alpha1.ConditionType, s metav1.ConditionStatus, reason, message string) {
 			status.SetCondition(metav1.Condition{
 				Type:               t.String(),
 				Status:             s,
-				Reason:             agentzv1alpha1.ReasonReconcileFailed,
+				Reason:             reason,
 				Message:            message,
 				ObservedGeneration: gen,
 			})
 		}
-		set(agentzv1alpha1.ConditionTypeReady, metav1.ConditionFalse, "Agent reconcile failed")
-		set(agentzv1alpha1.ConditionTypeProgressing, metav1.ConditionFalse, "Agent reconcile failed")
-		set(agentzv1alpha1.ConditionTypeDegraded, metav1.ConditionTrue, recErr.Error())
+		failed := agentzv1alpha1.ReasonReconcileFailed
+		set(agentzv1alpha1.ConditionTypeReady, metav1.ConditionFalse, failed, "Agent reconcile failed")
+		set(agentzv1alpha1.ConditionTypeProgressing, metav1.ConditionFalse, failed, "Agent reconcile failed")
+		set(agentzv1alpha1.ConditionTypeDegraded, metav1.ConditionTrue, degradedReason, recErr.Error())
 		if reflect.DeepEqual(agt.Status, *status) {
 			return nil
 		}

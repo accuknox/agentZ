@@ -17,6 +17,8 @@ limitations under the License.
 package v1alpha1
 
 import (
+	"time"
+
 	corev1 "k8s.io/api/core/v1"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	"k8s.io/apimachinery/pkg/api/resource"
@@ -45,6 +47,25 @@ const (
 	AgentNameMCPConnection = "mcp-connection"
 	// AgentSkillsJobLabel selects immutable skill sync Jobs and their Pods.
 	AgentSkillsJobLabel = "agentz.accuknox.com/agent-skills-job"
+	// AgentActivityLeaseLabel selects Agent activity Leases.
+	AgentActivityLeaseLabel = "agentz.accuknox.com/agent-activity"
+	// AgentActivityLeaseSuffix names the Agent-owned Lease whose renewTime
+	// records the Agent's last activity. The Agent sleeps once renewTime is
+	// older than its tier's idle timeout.
+	AgentActivityLeaseSuffix = "-activity"
+	// AgentWakeRetryAnnotation on an activity Lease asks to retry the failed
+	// wake that AgentStatus.FailedWake identifies. Activity alone never does.
+	AgentWakeRetryAnnotation = "agentz.accuknox.com/wake-retry"
+	// AgentAsleepAnnotation on an activity Lease records that the controller
+	// is stopping the Agent. The gateway renews the Lease before sending work
+	// and sends none when it finds this, even if the Agent still looks ready.
+	AgentAsleepAnnotation = "agentz.accuknox.com/asleep"
+	// AgentActivityRenewInterval is the most often the gateway renews an
+	// activity Lease, so the Lease may trail the last user call by this long.
+	AgentActivityRenewInterval = time.Minute
+	// AgentQuotaExceededCause marks an Agent create denied by its Tenant's
+	// tier Agent count.
+	AgentQuotaExceededCause metav1.CauseType = "AgentQuotaExceeded"
 
 	// ReasonEnvironmentNotReady indicates the Sandbox has no environment the Agent can run on yet.
 	ReasonEnvironmentNotReady = "EnvironmentNotReady"
@@ -60,6 +81,23 @@ const (
 	ReasonDeploymentReady = "DeploymentReady"
 	// ReasonDeploymentNotReady indicates the deployment is not ready yet.
 	ReasonDeploymentNotReady = "DeploymentNotReady"
+	// ReasonAsleep indicates hibernation scaled the idle Agent to zero.
+	ReasonAsleep = "Asleep"
+	// ReasonWaking indicates a sleeping Agent was woken and its pods are not
+	// ready yet. The Progressing reason tells how far the wake has come.
+	ReasonWaking = "Waking"
+	// ReasonScheduling indicates a waking Agent's pod waits for a node.
+	ReasonScheduling = "Scheduling"
+	// ReasonLoading indicates a waking Agent's pod prepares its containers.
+	ReasonLoading = "Loading"
+	// ReasonStarting indicates a waking Agent's containers are not ready yet.
+	ReasonStarting = "Starting"
+	// ReasonWakeFailed indicates a waking Agent's pod cannot become ready
+	// without help.
+	ReasonWakeFailed = "WakeFailed"
+	// ReasonPodCreateFailed indicates the API server refuses an Agent or
+	// sinjector pod, for example because its PriorityClass is missing.
+	ReasonPodCreateFailed = "PodCreateFailed"
 	// ReasonReconcileFailed indicates an unexpected reconcile failure.
 	ReasonReconcileFailed = "ReconcileFailed"
 )
@@ -223,6 +261,16 @@ type AgentStatus struct {
 // SetCondition adds or updates a condition in the status.
 func (s *AgentStatus) SetCondition(cond metav1.Condition) {
 	apimeta.SetStatusCondition(&s.Conditions, cond)
+}
+
+// FailedWake identifies the Agent's failed wake by when it failed, or returns
+// "" when no wake failed.
+func (s *AgentStatus) FailedWake() string {
+	degraded := apimeta.FindStatusCondition(s.Conditions, ConditionTypeDegraded.String())
+	if degraded == nil || degraded.Status != metav1.ConditionTrue || degraded.Reason != ReasonWakeFailed {
+		return ""
+	}
+	return degraded.LastTransitionTime.UTC().Format(time.RFC3339)
 }
 
 // +genclient

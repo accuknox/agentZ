@@ -24,10 +24,8 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	"k8s.io/apimachinery/pkg/api/resource"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
-	"github.com/accuknox/agentz/internal/agentquota"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -36,15 +34,13 @@ import (
 // Defaulter sets default values for Agent resources.
 //
 // +kubebuilder:object:generate=false
-type Defaulter struct {
-	reader client.Reader
-}
+type Defaulter struct{}
 
 var _ admission.Defaulter[*agentzv1alpha1.Agent] = &Defaulter{}
 
 // NewDefaulter builds an Agent defaulter.
-func NewDefaulter(reader client.Reader) *Defaulter {
-	return &Defaulter{reader: reader}
+func NewDefaulter() *Defaulter {
+	return &Defaulter{}
 }
 
 // Default applies defaults to an Agent resource.
@@ -68,21 +64,6 @@ func (d *Defaulter) Default(ctx context.Context, agt *agentzv1alpha1.Agent) erro
 	}
 	if agt.Spec.NixStoreSize.IsZero() {
 		agt.Spec.NixStoreSize = resource.MustParse("5Gi")
-	}
-
-	resourcesSpecified := len(agt.Spec.Resources.Requests) > 0 ||
-		len(agt.Spec.Resources.Limits) > 0 ||
-		len(agt.Spec.Resources.Claims) > 0
-	if request.Operation != admissionv1.Create || resourcesSpecified {
-		return nil
-	}
-
-	tenant, err := agentquota.TenantForNamespace(ctx, d.reader, agt.Namespace)
-	if err != nil {
-		return err
-	}
-	if tenant.Spec.AgentQuota != nil {
-		agt.Spec.Resources = agentquota.Resources(tenant.Spec.AgentQuota.Defaults)
 	}
 	return nil
 }

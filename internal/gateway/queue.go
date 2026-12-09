@@ -24,9 +24,11 @@ import (
 	inputworkflow "github.com/accuknox/agentz/internal/workflow"
 )
 
-// chatInputAccess resolves the target on every admission, including worker
-// admissions after the author's browser and bearer token have gone away.
-func (s *Service) chatInputAccess(ctx context.Context, agent, session string) (resourceAccess, string, string, error) {
+// chatAccess authorizes a conversation from stored state alone, so admission
+// works whether or not the Agent is reachable. It runs on every admission,
+// including worker admissions after the author's browser and bearer token have
+// gone away. A Coding conversation also yields its checkout and project.
+func (s *Service) chatAccess(ctx context.Context, agent, session string) (access resourceAccess, directory, project string, err error) {
 	access, apiErr := s.resolveAgentAccess(ctx, agent, authorization.OperationUseSharedAgent)
 	if apiErr != nil {
 		return access, "", "", apiErr
@@ -41,20 +43,34 @@ func (s *Service) chatInputAccess(ctx context.Context, agent, session string) (r
 	if err != nil {
 		return access, "", "", err
 	}
-	if workspace.Type == gatewaydb.WorkspaceTypeCoding {
-		row, err := s.resolveCodingSession(ctx, access, agent, session)
-		if err != nil {
-			return access, "", "", err
-		}
-		project, tree := row.CodingProject, row.CodingWorktree
-		if project.Deleting || tree.Deleting || !tree.Ready {
-			return access, "", "", errors.New("checkout is unavailable")
-		}
-		return access, "/home/agentz/" + tree.Directory, project.ID, nil
+	if workspace.Type != gatewaydb.WorkspaceTypeCoding {
+		return access, "", "", nil
 	}
-	client, err := s.agentClient(ctx, access.namespace, agent, s.outboundHTTP)
+	row, err := s.resolveCodingSession(ctx, access, agent, session)
 	if err != nil {
 		return access, "", "", err
+	}
+	tree := row.CodingWorktree
+	if row.CodingProject.Deleting || tree.Deleting || !tree.Ready {
+		return access, "", "", errors.New("checkout is unavailable")
+	}
+	return access, "/home/agentz/" + tree.Directory, row.CodingProject.ID, nil
+}
+
+// reachChatAgent is chatAccess for callers that dispatch to the Agent. It
+// refuses an Agent that is not ready, whatever the conversation's kind, and
+// asks the Agent for a native session's directory.
+func (s *Service) reachChatAgent(ctx context.Context, agent, session string) (access resourceAccess, directory, project string, err error) {
+	access, directory, project, err = s.chatAccess(ctx, agent, session)
+	if err != nil {
+		return access, "", "", err
+	}
+	client, err := s.agentClient(ctx, access.namespace, agent, s.agentHTTP)
+	if err != nil {
+		return access, "", "", err
+	}
+	if directory != "" {
+		return access, directory, project, nil
 	}
 	result, err := client.SessionGetWithResponse(ctx, agent, session)
 	if err != nil {
@@ -144,7 +160,7 @@ func chatInputView(row gatewaydb.ChatInput) (gatewayapi.ChatInput, error) {
 
 // ListChatInputs returns the shared queue and only the caller's recovered drafts.
 func (s *Service) ListChatInputs(w http.ResponseWriter, r *http.Request, agent string, session string) {
-	access, _, _, err := s.chatInputAccess(r.Context(), agent, session)
+	access, _, _, err := s.chatAccess(r.Context(), agent, session)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get chat", err))
 		return
@@ -204,11 +220,12 @@ func (s *Service) SubmitChatInput(w http.ResponseWriter, r *http.Request, agent 
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_input", err.Error(), err))
 		return
 	}
-	access, directory, project, err := s.chatInputAccess(r.Context(), agent, session)
+	access, directory, project, err := s.chatAccess(r.Context(), agent, session)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get chat", err))
 		return
 	}
+	s.wakeAgent(r.Context(), access.namespace, agent)
 	release, err := s.lockChatInputs(r.Context(), access.workspaceID, agent, session, project)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("submit message", err))
@@ -217,6 +234,9 @@ func (s *Service) SubmitChatInput(w http.ResponseWriter, r *http.Request, agent 
 	defer release()
 	// Deletion can commit while admission waits for the lock.
 	root, _, err := s.authorizeChat(r.Context(), access, agent, session)
+	if err == nil && root.SessionID == "" {
+		err = pgx.ErrNoRows
+	}
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("submit message", err))
 		return
@@ -273,11 +293,12 @@ func (s *Service) UpdateChatInput(w http.ResponseWriter, r *http.Request, agent 
 		apiutil.WriteError(w, r, mapGatewayStoreError("get message", pgx.ErrNoRows))
 		return
 	}
-	access, _, project, err := s.chatInputAccess(r.Context(), agent, session)
+	access, _, project, err := s.chatAccess(r.Context(), agent, session)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get chat", err))
 		return
 	}
+	s.wakeAgent(r.Context(), access.namespace, agent)
 	release, err := s.lockChatInputs(r.Context(), access.workspaceID, agent, session, project)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("update message", err))
@@ -357,7 +378,7 @@ func (s *Service) UpdateChatInput(w http.ResponseWriter, r *http.Request, agent 
 // stopOpenCodeSession bars dispatch while cancelling through the native API.
 func (s *Service) stopOpenCodeSession(w http.ResponseWriter, r *http.Request, route *opencodeRouteMatch, agent string) {
 	session := route.Params["sessionID"]
-	access, directory, _, err := s.chatInputAccess(r.Context(), agent, session)
+	access, directory, _, err := s.reachChatAgent(r.Context(), agent, session)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get chat", err))
 		return
@@ -412,7 +433,7 @@ func (s *Service) settleChatStop(ctx context.Context, access resourceAccess, age
 			return false, err
 		}
 	}
-	client, err := s.agentClient(ctx, access.namespace, agent, s.outboundHTTP)
+	client, err := s.agentClient(ctx, access.namespace, agent, s.agentHTTP)
 	if err != nil {
 		return false, err
 	}
@@ -590,7 +611,7 @@ func (s *Service) runChatInputs(ctx context.Context) {
 			wg.Go(func() {
 				defer func() { <-slots }()
 				err := s.deliverChatInput(ctx, row)
-				if err != nil && ctx.Err() == nil {
+				if err != nil && ctx.Err() == nil && !agentNotReady(err) {
 					slog.ErrorContext(ctx, "deliver chat input", "input", row.ID, "error", err)
 				}
 			})
@@ -628,7 +649,14 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 		workspaceID:    row.WorkspaceID,
 		organizationID: row.OrganizationID,
 	})
-	access, directory, project, err := s.chatInputAccess(ctx, row.AgentName, row.SessionID)
+	access, directory, project, err := s.reachChatAgent(ctx, row.AgentName, row.SessionID)
+	if (err == nil || agentNotReady(err)) && row.State == string(gatewayapi.ChatInputStateQueued) {
+		// A waiting prompt is user activity; this retries a wake its admission
+		// lost, and keeps the prompt from an Agent that is stopping.
+		if wakeErr := s.wakeAgent(ctx, access.namespace, row.AgentName); wakeErr != nil {
+			err = wakeErr
+		}
+	}
 	if err != nil {
 		if row.Origin != gatewaydb.ChatInputOriginUser {
 			return err
@@ -708,7 +736,7 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 		_, err := s.settleChatStop(ctx, access, row.AgentName, row.SessionID, directory)
 		return err
 	}
-	client, err := s.agentClient(ctx, access.namespace, row.AgentName, s.outboundHTTP)
+	client, err := s.agentClient(ctx, access.namespace, row.AgentName, s.agentHTTP)
 	if err != nil {
 		return err
 	}
@@ -812,6 +840,14 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 	// Match OpenCode's ascending id prefix, but allocate at admission, since a
 	// follow-up may have waited while later steers were submitted.
 	row.MessageID = inputworkflow.MessageID(time.Now(), rand.Text()[:14])
+	err = s.queries.GatewayMarkChatSessionBusy(ctx, gatewaydb.GatewayMarkChatSessionBusyParams{
+		WorkspaceID: row.WorkspaceID,
+		AgentName:   row.AgentName,
+		SessionID:   row.SessionID,
+	})
+	if err != nil {
+		return err
+	}
 	row.State = string(gatewayapi.ChatInputStateSending)
 	row, err = s.saveChatInput(ctx, row)
 	if err != nil {

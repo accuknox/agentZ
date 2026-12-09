@@ -47,10 +47,11 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
-	"github.com/accuknox/agentz/internal/agentquota"
 	"github.com/accuknox/agentz/internal/controller/gatewayrbac"
 	"github.com/accuknox/agentz/internal/controller/sinjectorca"
 	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/resources"
+	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -73,9 +74,9 @@ type Reconciler struct {
 	ManagerServiceAccountNamespace string
 	GatewayServiceAccountName      string
 	GatewayServiceAccountNamespace string
-	DefaultAgentQuota              agentzv1alpha1.AgentQuota
 	DefaultDashboardQuota          agentzv1alpha1.DashboardQuota
 	DefaultStepQuota               agentzv1alpha1.StepQuota
+	Tiers                          resources.Tiers
 }
 
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=tenants,verbs=get;list;watch;update;patch
@@ -100,12 +101,8 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		}
 		return ctrl.Result{}, fmt.Errorf("get tenant: %w", err)
 	}
-	if tenant.Spec.AgentQuota == nil || tenant.Spec.DashboardQuota == nil || tenant.Spec.StepQuota == nil {
+	if tenant.Spec.DashboardQuota == nil || tenant.Spec.StepQuota == nil {
 		base := tenant.DeepCopy()
-		if tenant.Spec.AgentQuota == nil {
-			tenant.Spec.AgentQuota = r.DefaultAgentQuota.DeepCopy()
-			tenant.Spec.AgentQuota.Defaults.QoSClass = corev1.PodQOSBestEffort
-		}
 		if tenant.Spec.DashboardQuota == nil {
 			tenant.Spec.DashboardQuota = r.DefaultDashboardQuota.DeepCopy()
 		}
@@ -113,7 +110,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			tenant.Spec.StepQuota = r.DefaultStepQuota.DeepCopy()
 		}
 		if err := r.Patch(ctx, &tenant, client.MergeFrom(base)); err != nil {
-			return ctrl.Result{}, fmt.Errorf("migrate Tenant quotas: %w", err)
+			return ctrl.Result{}, fmt.Errorf("migrate Tenant dashboard quota: %w", err)
 		}
 		return ctrl.Result{RequeueAfter: time.Millisecond}, nil
 	}
@@ -197,18 +194,26 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		log.Error(err, "tenant gateway RBAC reconcile failed", "tenant", tenant.Name)
 		return r.failTenant(ctx, &tenant, "Organisation scoped access could not be reconciled", err)
 	}
-	agents, err := agentquota.Agents(ctx, r.directClient(), tenant.Name)
+	tier, err := r.Tiers.For(&tenant)
 	if err != nil {
-		return ctrl.Result{}, fmt.Errorf("measure Tenant Agent quota: %w", err)
+		return r.failTenant(ctx, &tenant, "Organisation tier is invalid", err)
 	}
-	usage := agentquota.Measure(agents)
-	exceeded := usage.Exceeded(*tenant.Spec.AgentQuota)
+	agents, err := scope.TenantAgents(ctx, r.directClient(), tenant.Name)
+	if err != nil {
+		return ctrl.Result{}, fmt.Errorf("count Tenant Agents: %w", err)
+	}
+	limit, allocated := tier.Agents.Count, int32(len(agents))
 
 	err = r.updateStatus(ctx, tenant.Name, func(current *agentzv1alpha1.Tenant) {
 		current.Status.Namespace = nsName
 		current.Status.ObservedGeneration = current.Generation
-		quotaStatus := usage.Status(*tenant.Spec.AgentQuota)
-		current.Status.AgentQuota = &quotaStatus
+		current.Status.AgentQuota = &agentzv1alpha1.AgentQuotaStatus{
+			Count: agentzv1alpha1.QuotaCount{
+				Limit:     limit,
+				Allocated: allocated,
+				Available: max(limit-allocated, 0),
+			},
+		}
 		current.Status.DashboardQuota = &agentzv1alpha1.DashboardQuotaStatus{
 			Limits: *tenant.Spec.DashboardQuota.DeepCopy(),
 		}
@@ -219,15 +224,10 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			Message:            "Agent allocations are within Tenant quota",
 			ObservedGeneration: current.Generation,
 		}
-		switch {
-		case exceeded.Count:
+		if allocated > limit {
 			quotaCondition.Status = metav1.ConditionFalse
 			quotaCondition.Reason = agentzv1alpha1.TenantReasonAgentCountExceeded
 			quotaCondition.Message = "Agent count exceeds Tenant quota"
-		case exceeded.CPU || exceeded.Memory:
-			quotaCondition.Status = metav1.ConditionFalse
-			quotaCondition.Reason = agentzv1alpha1.TenantReasonComputeQuotaExceeded
-			quotaCondition.Message = "Agent resource requests exceed Tenant quota"
 		}
 		current.Status.SetCondition(quotaCondition)
 		reason, message := agentzv1alpha1.TenantReasonNamespaceReady, "tenant namespace is ready"

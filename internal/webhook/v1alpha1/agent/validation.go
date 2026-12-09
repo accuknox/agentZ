@@ -18,19 +18,20 @@ package agent
 
 import (
 	"context"
+	"errors"
 	"fmt"
-	"slices"
 	"strings"
 	"unicode/utf8"
 
 	corev1 "k8s.io/api/core/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation/field"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
-	"github.com/accuknox/agentz/internal/agentquota"
+	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/scope"
 	"github.com/accuknox/agentz/internal/skill"
 	"github.com/accuknox/agentz/internal/tool"
@@ -44,24 +45,48 @@ import (
 // +kubebuilder:object:generate=false
 type Validator struct {
 	reader client.Reader
+	tiers  resources.Tiers
+	pods   resources.TenantPods
 }
 
 var _ admission.Validator[*agentzv1alpha1.Agent] = &Validator{}
 
 // NewValidator builds an Agent validator.
-func NewValidator(reader client.Reader) *Validator {
-	return &Validator{reader: reader}
+func NewValidator(reader client.Reader, tiers resources.Tiers, pods resources.TenantPods) *Validator {
+	return &Validator{reader: reader, tiers: tiers, pods: pods}
 }
 
-// ValidateCreate validates Agent creation.
+// ValidateCreate validates Agent creation and enforces the Tenant's Agent
+// count. A denial over the count is Forbidden, like a ResourceQuota denial,
+// and carries AgentQuotaExceededCause.
 func (v *Validator) ValidateCreate(ctx context.Context, agt *agentzv1alpha1.Agent) (admission.Warnings, error) {
-	allErrs := v.validateAgent(ctx, agt)
-	allErrs = append(allErrs, v.validateQuota(ctx, nil, agt)...)
-	if len(allErrs) == 0 {
-		return nil, nil
+	if allErrs := v.validateAgent(ctx, agt); len(allErrs) > 0 {
+		return nil, apierrors.NewInvalid(agt.GroupVersionKind().GroupKind(), agt.Name, allErrs)
 	}
 
-	return nil, apierrors.NewInvalid(agt.GroupVersionKind().GroupKind(), agt.Name, allErrs)
+	tenantName, err := scope.Namespace(ctx, v.reader, agt.Namespace, agentzv1alpha1.ResourceScopeOrganisation)
+	if err != nil {
+		return nil, fmt.Errorf("resolve Agent Tenant: %w", err)
+	}
+	var tenant agentzv1alpha1.Tenant
+	if err := v.reader.Get(ctx, client.ObjectKey{Name: tenantName}, &tenant); err != nil {
+		return nil, fmt.Errorf("get Tenant: %w", err)
+	}
+	tier, err := v.tiers.For(&tenant)
+	if err != nil {
+		return nil, err
+	}
+	agents, err := scope.TenantAgents(ctx, v.reader, tenantName)
+	if err != nil {
+		return nil, err
+	}
+	if len(agents) < int(tier.Agents.Count) {
+		return nil, nil
+	}
+	reason := fmt.Sprintf("The organisation's %s tier allows %d Agents", tenant.Spec.Tier, tier.Agents.Count)
+	denied := apierrors.NewForbidden(agentzv1alpha1.Resource("agents"), agt.Name, errors.New(reason))
+	denied.ErrStatus.Details.Causes = []metav1.StatusCause{{Type: agentzv1alpha1.AgentQuotaExceededCause, Message: reason}}
+	return nil, denied
 }
 
 // ValidateUpdate validates Agent updates.
@@ -71,7 +96,6 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldAgt, newAgt *agentzv1
 		return nil, nil
 	}
 	allErrs := v.validateAgent(ctx, newAgt)
-	allErrs = append(allErrs, v.validateQuota(ctx, oldAgt, newAgt)...)
 	// Kubernetes supports expanding PVCs but cannot shrink their capacity.
 	if oldAgt.Spec.NixStoreSize.Cmp(newAgt.Spec.NixStoreSize) > 0 {
 		path := field.NewPath("spec").Child("nixStoreSize")
@@ -93,6 +117,12 @@ func (v *Validator) validateAgent(ctx context.Context, agt *agentzv1alpha1.Agent
 	var allErrs field.ErrorList
 	specPath := field.NewPath("spec")
 	allErrs = append(allErrs, tool.Validate(agt.Spec.Tools, specPath.Child("tools"))...)
+	if !apiequality.Semantic.DeepEqual(agt.Spec.Resources, corev1.ResourceRequirements{}) {
+		path := specPath.Child("resources")
+		allErrs = append(allErrs, resources.ValidateRequirements(agt.Spec.Resources, path)...)
+		requests := agt.Spec.Resources.Requests
+		allErrs = append(allErrs, v.pods.ValidateAgentPodRequests(requests, agt.Spec.Browser.Enabled, path.Child("requests"))...)
+	}
 
 	if agt.Spec.Memory.Enabled {
 		var workspace agentzv1alpha1.Workspace
@@ -153,48 +183,4 @@ func (v *Validator) validateAgent(ctx context.Context, agt *agentzv1alpha1.Agent
 		allErrs = append(allErrs, skill.ValidateReferences(ctx, v.reader, agt.Namespace, agt.Spec.Skills)...)
 	}
 	return allErrs
-}
-
-func (v *Validator) validateQuota(ctx context.Context, oldAgt, newAgt *agentzv1alpha1.Agent) field.ErrorList {
-	if v.reader == nil {
-		return nil
-	}
-	tenant, err := agentquota.TenantForNamespace(ctx, v.reader, newAgt.Namespace)
-	if err != nil {
-		return field.ErrorList{field.InternalError(field.NewPath("spec").Child("resources"), err)}
-	}
-	if tenant.Spec.AgentQuota == nil {
-		return nil
-	}
-	agents, err := agentquota.Agents(ctx, v.reader, tenant.Name)
-	if err != nil {
-		return field.ErrorList{field.InternalError(field.NewPath("spec").Child("resources"), err)}
-	}
-	if oldAgt != nil {
-		agents = slices.DeleteFunc(agents, func(agt agentzv1alpha1.Agent) bool {
-			return agt.Namespace == oldAgt.Namespace && agt.Name == oldAgt.Name
-		})
-	}
-
-	usage := agentquota.Measure(agents)
-	prospective := usage.Add(newAgt.Spec.Resources)
-	exceeded := prospective.Exceeded(*tenant.Spec.AgentQuota)
-	if oldAgt != nil {
-		current := usage.Add(oldAgt.Spec.Resources)
-		exceeded.Count = false
-		exceeded.CPU = exceeded.CPU && prospective.Resources.CPU.Cmp(current.Resources.CPU) > 0
-		exceeded.Memory = exceeded.Memory && prospective.Resources.Memory.Cmp(current.Resources.Memory) > 0
-	}
-	path := field.NewPath("spec").Child("resources")
-	issues := field.ErrorList{}
-	if exceeded.Count {
-		issues = append(issues, field.Forbidden(path, "Tenant Agent count quota exceeded"))
-	}
-	if exceeded.CPU {
-		issues = append(issues, field.Forbidden(path.Child("requests").Key(string(corev1.ResourceCPU)), "Tenant CPU quota exceeded"))
-	}
-	if exceeded.Memory {
-		issues = append(issues, field.Forbidden(path.Child("requests").Key(string(corev1.ResourceMemory)), "Tenant memory quota exceeded"))
-	}
-	return issues
 }

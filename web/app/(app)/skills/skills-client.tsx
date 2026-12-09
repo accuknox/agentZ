@@ -22,7 +22,14 @@ import {
 } from "lucide-react"
 import { usePathname, useSearchParams } from "next/navigation"
 import * as z from "zod"
-import { watchAgentsQueryOptions } from "@/components/agent-readiness"
+import {
+  agentReadiness,
+  useWakeAgent,
+  useWakeWhenOpened,
+  watchAgentsQueryOptions,
+  AgentStatusGlyph,
+  WakeButton,
+} from "@/components/agent-readiness"
 import {
   AdministrationPageHeader,
   AdministrationState,
@@ -171,7 +178,32 @@ function Skills({
       ? (searchParams.get("page_token") ?? "")
       : ""
   const selectedAgent = liveAgents.find((agent) => agent.name === agentName)
-  const ready = type === "immutable" || selectedAgent?.status === "IDLE"
+  const readiness = agentReadiness(selectedAgent)
+  const ready = type === "immutable" || readiness.kind === "idle"
+  const { wake, pending: wakePending } = useWakeAgent(workspaceId ?? "", agentName)
+  // Picking an Agent routes here with it named, so this also wakes a picked Agent.
+  useWakeWhenOpened(readiness, wake, startType === "mutable" && requestedAgent !== undefined)
+  let waitingText = `Waking ${agentName}...`
+  if (readiness.kind === "asleep")
+    waitingText = `${agentName} is asleep. Its skills show once it's awake.`
+  if (readiness.kind === "failed") waitingText = `${agentName} couldn't wake up.`
+  const waiting = (
+    <span className="flex flex-col items-center gap-3">
+      <span className="flex items-center gap-2">
+        <span aria-hidden="true">
+          <AgentStatusGlyph readiness={readiness} />
+        </span>
+        {waitingText}
+      </span>
+      {readiness.kind === "asleep" || readiness.kind === "failed" ? (
+        <WakeButton
+          pending={wakePending}
+          onClick={wake}
+          agentName={readiness.kind === "asleep" ? agentName : undefined}
+        />
+      ) : null}
+    </span>
+  )
   const mutableOptions = listAgentMutableSkillsOptions({
     headers: scopeHeaders,
     path: { agentName },
@@ -455,6 +487,7 @@ function Skills({
         <SkillTable
           data={skills}
           disabled={!ready}
+          waiting={waiting}
           error={query.error}
           exporting={exporting}
           hasNextPage={query.data?.hasNextPage ?? false}

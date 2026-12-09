@@ -15,6 +15,12 @@ delegationOnly:
   # Resolve the controller hostname locally when the dev cluster's DNS proxy is unavailable.
   xdsServiceIP: ""
 
+# Sizes the shared delegations proxy that agentgateway creates.
+delegationProxy:
+  resources:
+    requests: {cpu: 5m, memory: 32Mi}
+    limits: {memory: 256Mi}
+
 nameOverride: ""
 fullnameOverride: ""
 

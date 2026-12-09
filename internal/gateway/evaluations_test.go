@@ -469,7 +469,7 @@ func TestEvaluationTranscriptFollowsSubagents(t *testing.T) {
 				t.Fatal(err)
 			}
 			service := proxyTestService(t, target.Host, "agent-uid")
-			service.outboundHTTP = agent.Client()
+			service.agentHTTP = agent.Client()
 			execution := gatewayapi.EvaluationExecution{SessionId: new("ses_run")}
 
 			err = service.collectEvaluationTranscript(t.Context(), testWorkspaceNS, "coder", &execution)
@@ -608,7 +608,7 @@ func evaluationGateway(t *testing.T, handler http.Handler) stepsGateway {
 		t.Fatal(err)
 	}
 	g.svc.resolver = proxy.resolver
-	g.svc.outboundHTTP = agent.Client()
+	g.svc.agentHTTP = agent.Client()
 	return g
 }
 

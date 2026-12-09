@@ -232,6 +232,10 @@ func proxyTestService(t *testing.T, target, controller string) *Service {
 			Namespace: testWorkspaceNS,
 			UID:       "agent-uid",
 		},
+		Status: agentzv1alpha1.AgentStatus{Conditions: []metav1.Condition{{
+			Type:   agentzv1alpha1.ConditionTypeReady.String(),
+			Status: metav1.ConditionTrue,
+		}}},
 	}
 	secret := &corev1.Secret{
 		ObjectMeta: metav1.ObjectMeta{
@@ -255,6 +259,7 @@ func proxyTestService(t *testing.T, target, controller string) *Service {
 		k8sClient: fake.NewClientBuilder().WithScheme(scheme).WithObjects(secret).Build(),
 		resolver:  &resolver{targetOverride: target, agents: listersv1alpha1.NewAgentLister(agents)},
 		queries:   &chatQueries{},
+		agentHTTP: &http.Client{Transport: agentTransport()},
 	}
 }
 

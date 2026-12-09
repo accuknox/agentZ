@@ -10,6 +10,7 @@ import (
 	"io"
 	"log/slog"
 	"maps"
+	"net"
 	"net/http"
 	"net/http/httputil"
 	"net/url"
@@ -227,7 +228,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 			apiutil.WriteError(w, r, mapGatewayStoreError("submit input", err))
 			return
 		}
-		root, eligible, guardErr := s.authorizeChat(r.Context(), access, agentName, sessionID)
+		root, _, guardErr := s.authorizeChat(r.Context(), access, agentName, sessionID)
 		if guardErr != nil {
 			release()
 			apiutil.WriteError(w, r, mapGatewayStoreError("get conversation", guardErr))
@@ -241,7 +242,8 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
-		if route.ID == "session.remove" && eligible && root.SessionID == sessionID {
+		// Any root session, a workflow run's too, is deleted without its Agent.
+		if route.ID == "session.remove" && root.SessionID == sessionID && !root.ParentSessionID.Valid {
 			_, err := s.queries.GatewayMarkChatDeleting(r.Context(), gatewaydb.GatewayMarkChatDeletingParams{
 				WorkspaceID: access.workspaceID,
 				AgentName:   agentName,
@@ -258,7 +260,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 				SessionID:   sessionID,
 			})
 			release()
-			if err := s.cleanChat(r.Context(), access, root); err != nil {
+			if err := s.cleanChat(r.Context(), access, root); err != nil && !agentNotReady(err) {
 				// The tombstone already accepted deletion. The cleanup worker retries it.
 				slog.ErrorContext(r.Context(), "defer conversation cleanup", "session", sessionID, "error", err)
 			}
@@ -307,16 +309,44 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		defer release()
 	}
 
+	ptyConnect := route.ID == "pty.connect"
+	if r.Method != http.MethodGet || ptyConnect {
+		if err := s.wakeAgent(r.Context(), access.namespace, agentName); err != nil {
+			apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
+			return
+		}
+	}
 	target, err := s.openCodeTarget(r.Context(), access.namespace, agentName)
-	if errors.Is(err, errAgentNotFound) {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", err))
+	if err != nil {
+		// A ready Agent whose credential is not yet readable is still starting.
+		if _, ok := errors.AsType[*apiutil.APIError](err); !ok && !errors.Is(err, errAgentNotFound) {
+			err = apiutil.NewError(http.StatusServiceUnavailable, "agent_unavailable", "The agent is starting. Retry shortly", err)
+		}
+		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
 		return
 	}
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusServiceUnavailable, "agent_unavailable", "The agent is starting. Retry shortly", err,
-		))
-		return
+	if route.ID == "session.get" {
+		// A rename made while the Agent slept reaches it before the session is read.
+		err := s.syncChatTitle(r.Context(), access, agentName, route.Params["sessionID"])
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			slog.WarnContext(r.Context(), "rename chat on Agent", "session", route.Params["sessionID"], "error", err)
+		}
+	}
+	if input {
+		err := s.queries.GatewayMarkChatSessionBusy(r.Context(), gatewaydb.GatewayMarkChatSessionBusyParams{
+			WorkspaceID: access.workspaceID,
+			AgentName:   agentName,
+			SessionID:   sessionID,
+		})
+		if err != nil {
+			apiutil.WriteInternalError(w, r, err)
+			return
+		}
+	}
+	if ptyConnect {
+		ctx := r.Context()
+		wake := func() error { return s.wakeAgent(ctx, access.namespace, agentName) }
+		w = ptyInput{ResponseWriter: w, wake: wake}
 	}
 
 	if route.ID == "event.subscribe" {
@@ -335,6 +365,7 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	proxy := &httputil.ReverseProxy{
+		Transport: s.agentHTTP.Transport,
 		Rewrite: func(preq *httputil.ProxyRequest) {
 			preq.Out.URL.Scheme = target.Scheme
 			preq.Out.URL.Host = target.Host
@@ -374,6 +405,12 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 
+			if dialErr, ok := errors.AsType[*net.OpError](proxyErr); ok && dialErr.Op == "dial" {
+				apiutil.WriteError(rw, req, apiutil.NewError(
+					http.StatusBadGateway, apiutil.AgentUnreachableCode, "Agent is not reachable", proxyErr,
+				))
+				return
+			}
 			apiutil.WriteError(rw, req, apiutil.NewError(http.StatusBadGateway, "proxy_error", "request failed", proxyErr))
 		},
 	}
@@ -406,7 +443,7 @@ func (s *Service) streamOpenCodeEvents(w http.ResponseWriter, r *http.Request, t
 		return
 	}
 	req.Header.Set("Accept", "text/event-stream")
-	client := *s.outboundHTTP
+	client := *s.agentHTTP
 	client.Timeout = 0
 	resp, err := client.Do(req)
 	if err != nil {
@@ -533,7 +570,7 @@ func (s *Service) refreshOpenCodeStatus(ctx context.Context, target *url.URL, wo
 		return err
 	}
 	defer release()
-	client, err := s.openCodeClient(target, agentName, s.outboundHTTP)
+	client, err := s.openCodeClient(target, agentName, s.agentHTTP)
 	if err != nil {
 		return err
 	}
@@ -801,7 +838,9 @@ func (s *Service) openCodeModifyResponse(ctx context.Context, route *opencodeRou
 		if err := s.recordOpenCodePrompt(ctx, route, auth, workspaceID, agentName); err != nil {
 			return err
 		}
-		if route.Method == http.MethodPost {
+		// An input's turn can still read idle here, which would undo the busy
+		// mark its admission made.
+		if route.Method == http.MethodPost && !openCodeInput(route.ID) {
 			return s.refreshOpenCodeStatus(ctx, &target, workspaceID, agentName)
 		}
 		return nil
@@ -841,7 +880,7 @@ func (s *Service) refreshOpenCodeSession(ctx context.Context, target *url.URL, w
 		return err
 	}
 	defer release()
-	client, err := s.openCodeClient(target, agentName, s.outboundHTTP)
+	client, err := s.openCodeClient(target, agentName, s.agentHTTP)
 	if err != nil {
 		return err
 	}

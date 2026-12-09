@@ -6,6 +6,12 @@ import { LoadingButton } from "@/components/interior/loading-button"
 import { useId, useLayoutEffect, useRef, useState } from "react"
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
+  AgentStatusGlyph,
+  WakeButton,
+  useAgentReadinessState,
+  useWakeAgent,
+} from "@/components/agent-readiness"
+import {
   Scale,
   CalendarClock,
   CircleAlert,
@@ -110,14 +116,23 @@ export function Evaluations({
   const [selected, setSelected] = useState<string>()
   const [pickerOpen, setPickerOpen] = useState(false)
   const [hint, setHint] = useState<string>()
-  const [creating, setCreating] = useState(false)
-  const [retrying, setRetrying] = useState(false)
+  const [sheet, setSheet] = useState<"create" | "judge">()
   const [deleting, setDeleting] = useState<string>()
   const [actionPending, setActionPending] = useState(false)
   const [actionError, setActionError] = useState<string>()
   const headers = { "X-AgentZ-Workspace-ID": workspaceId }
+  const agentName = workflow.agent_name
+  const sheetOpen = sheet !== undefined
+  const retrying = sheet === "judge"
+  // Its models come from the Agent, so opening the sheet wakes it.
+  const readiness = useAgentReadinessState(agentName, workspaceId, { watch: sheetOpen })
+  const { wake, pending: wakePending } = useWakeAgent(workspaceId, agentName)
+  const openSheet = (mode: NonNullable<typeof sheet>) => {
+    wake()
+    setSheet(mode)
+  }
   const branding = useQuery({
-    ...listAgentModelCatalogOptions({ headers, path: { agentName: workflow.agent_name } }),
+    ...listAgentModelCatalogOptions({ headers, path: { agentName } }),
     staleTime: 60_000,
   })
   const providerBrands = Object.fromEntries(
@@ -126,7 +141,7 @@ export function Evaluations({
       item.providers,
     ])
   )
-  const path = { agentName: workflow.agent_name, workflowName: workflow.workflow_name }
+  const path = { agentName, workflowName: workflow.workflow_name }
   const historyOptions = listWorkflowEvaluationsOptions({ headers, path })
   const history = useQuery({
     ...historyOptions,
@@ -152,11 +167,11 @@ export function Evaluations({
   const evaluation = detail.data
   const catalog = useQuery(
     queryOptions({
-      queryKey: ["evaluation-models", workspaceId, workflow.agent_name],
-      enabled: creating || retrying,
+      queryKey: ["evaluation-models", workspaceId, agentName],
+      enabled: sheetOpen && readiness.kind === "idle",
       staleTime: 60_000,
       queryFn: async () => {
-        const client = await createAgentOpencodeClient(workflow.agent_name, workspaceId)
+        const client = await createAgentOpencodeClient(agentName, workspaceId)
         const [models, providers] = await Promise.all([client.model.list(), client.provider.list()])
         const names = new Map(providers.data.map((provider) => [provider.id, provider.name]))
         return models.data
@@ -323,7 +338,7 @@ export function Evaluations({
     )
   }
   let sheetBody
-  if (catalog.isPending) {
+  if (catalog.isPending || readiness.kind !== "idle") {
     sheetBody = (
       <div
         role="status"
@@ -406,8 +421,7 @@ export function Evaluations({
         workspaceId={workspaceId}
         retry={retrying ? evaluation : undefined}
         onComplete={async (result) => {
-          setCreating(false)
-          setRetrying(false)
+          setSheet(undefined)
           await refresh(result)
         }}
       />
@@ -440,13 +454,13 @@ export function Evaluations({
               size="sm"
               variant="outline"
               disabled={!evaluation}
-              onClick={() => setRetrying(true)}
+              onClick={() => openSheet("judge")}
             >
               <RefreshCw />
               Judge again
             </Button>
           ) : null}
-          <Button size="sm" onClick={() => setCreating(true)}>
+          <Button size="sm" onClick={() => openSheet("create")}>
             <Plus />
             New evaluation
           </Button>
@@ -517,12 +531,9 @@ export function Evaluations({
         </DialogContent>
       </Dialog>
       <Sheet
-        open={creating || retrying}
+        open={sheetOpen}
         onOpenChange={(open) => {
-          if (!open) {
-            setCreating(false)
-            setRetrying(false)
-          }
+          if (!open) setSheet(undefined)
         }}
       >
         <SheetContent className="flex w-full flex-col sm:max-w-xl">
@@ -530,6 +541,21 @@ export function Evaluations({
             <SheetTitle>{retrying ? "Judge again" : "New evaluation"}</SheetTitle>
             <SheetDescription>{workflow.title}</SheetDescription>
           </SheetHeader>
+          {readiness.kind !== "idle" && readiness.kind !== "unknown" ? (
+            <p role="status" className="flex items-center gap-2 px-4 text-sm text-muted-foreground">
+              <span aria-hidden="true">
+                <AgentStatusGlyph readiness={readiness} />
+              </span>
+              {readiness.kind === "failed" ? (
+                <>
+                  {agentName} couldn&apos;t wake up.
+                  <WakeButton pending={wakePending} onClick={wake} />
+                </>
+              ) : (
+                `Models load when ${agentName} is awake.`
+              )}
+            </p>
+          ) : null}
           {sheetBody}
         </SheetContent>
       </Sheet>

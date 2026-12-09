@@ -46,6 +46,21 @@ const RunUnsuccessfulExitCode = 3
 // ErrRunUnsuccessful reports a scheduled run that finished without succeeding.
 var ErrRunUnsuccessful = errors.New("workflow run did not succeed")
 
+// runSlack covers the controller noticing a run out of time, and a trigger pod
+// starting before it creates its run.
+const runSlack = 5 * time.Minute
+
+// runLifetime bounds how long a WorkflowRun stays live: its timeout to find its
+// Agent ready, then its timeout to execute, plus slack to record the end.
+func runLifetime(timeoutSeconds int32) time.Duration {
+	return 2*time.Duration(timeoutSeconds)*time.Second + runSlack
+}
+
+// TriggerDeadline bounds a trigger Job: it starts, then waits for its run.
+func TriggerDeadline(timeoutSeconds int32) time.Duration {
+	return runLifetime(timeoutSeconds) + runSlack
+}
+
 // Config defines one CronJob-triggered WorkflowRun request.
 type Config struct {
 	Namespace      string
@@ -99,6 +114,15 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 	run.Spec.Inputs = apiextensionsv1.JSON{Raw: rawInputs}
 	run.Spec.TimeoutSeconds = cfg.TimeoutSeconds
 
+	previous, err := activeScheduledRun(ctx, k8sClient, schedule, run)
+	if err != nil {
+		return err
+	}
+	if previous != "" {
+		slog.InfoContext(ctx, "skipping schedule tick while a workflow run is active", "schedule", schedule.Name, "workflowRun", previous)
+		return nil
+	}
+
 	err = k8sClient.Create(ctx, run)
 	if apierrors.IsAlreadyExists(err) {
 		err = k8sClient.Get(ctx, client.ObjectKeyFromObject(run), run)
@@ -114,7 +138,7 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 	}
 	slog.InfoContext(ctx, "created workflow run", "namespace", run.Namespace, "schedule", cfg.ScheduleName, "workflowRun", run.Name)
 
-	waitCtx, cancel := context.WithTimeout(ctx, time.Duration(cfg.TimeoutSeconds+300)*time.Second)
+	waitCtx, cancel := context.WithTimeout(ctx, runLifetime(cfg.TimeoutSeconds))
 	defer cancel()
 
 	run, err = waitForRun(waitCtx, k8sClient, client.ObjectKeyFromObject(run))
@@ -131,6 +155,32 @@ func RunSchedule(ctx context.Context, cfg Config) error {
 		msg = "workflow run failed"
 	}
 	return fmt.Errorf("%w: %s %s: %s: %s", ErrRunUnsuccessful, run.Namespace, run.Name, run.Status.Phase, msg)
+}
+
+// activeScheduledRun names a live run of schedule other than next, or returns
+// "" when there is none or next already exists. Runs can outlive their trigger
+// Job, so the runs decide rather than the Jobs.
+func activeScheduledRun(ctx context.Context, reader client.Reader, schedule *agentzv1alpha1.WorkflowSchedule, next *agentzv1alpha1.WorkflowRun) (string, error) {
+	runs := &agentzv1alpha1.WorkflowRunList{}
+	err := reader.List(ctx, runs, client.InNamespace(schedule.Namespace), client.MatchingLabels(next.Labels))
+	if err != nil {
+		return "", fmt.Errorf("list scheduled workflow runs: %w", err)
+	}
+	previous := ""
+	for i := range runs.Items {
+		run := &runs.Items[i]
+		if !metav1.IsControlledBy(run, schedule) {
+			continue
+		}
+		if run.Name == next.Name {
+			return "", nil
+		}
+		settled := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseUnknown && run.Status.CompletedAt != nil
+		if !run.Status.Phase.Terminal() && !settled {
+			previous = run.Name
+		}
+	}
+	return previous, nil
 }
 
 func waitForRun(ctx context.Context, k8sClient client.Client, key types.NamespacedName) (*agentzv1alpha1.WorkflowRun, error) {

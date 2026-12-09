@@ -949,7 +949,7 @@ function ToolUpload({
             type="submit"
           >
             {existing ? <Pencil aria-hidden="true" /> : <Wrench aria-hidden="true" />}
-            {existing ? "Save changes" : "Create tool"}
+            {pending ? "Saving..." : existing ? "Save changes" : "Create tool"}
           </LoadingButton>
         </SheetFooter>
         {/* Nesting keeps discard clicks from dismissing the editor. */}

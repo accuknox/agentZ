@@ -34,12 +34,12 @@ import (
 
 // reconcileSkillsJob syncs the Agent's immutable skills into its claim. It
 // returns what keeps the Agent from running until the sync completes.
-func (r *Reconciler) reconcileSkillsJob(ctx context.Context, agt *agentzv1alpha1.Agent, skills []skill.ManifestSkill) (*blocker, error) {
+func (r *Reconciler) reconcileSkillsJob(ctx context.Context, agt *agentzv1alpha1.Agent, skills []skill.ManifestSkill, placement agentzv1alpha1.Placement) (*blocker, error) {
 	syncing := &blocker{
 		reason:  agentzv1alpha1.ReasonSkillsSyncing,
 		message: "Waiting for immutable skills to sync",
 	}
-	desired := r.buildSkillsJob(agt, skills)
+	desired := r.buildSkillsJob(agt, skills, placement)
 	if err := ctrl.SetControllerReference(agt, desired, r.Scheme); err != nil {
 		return nil, fmt.Errorf("set controller reference: %w", err)
 	}
@@ -86,14 +86,14 @@ func (r *Reconciler) reconcileSkillsJob(ctx context.Context, agt *agentzv1alpha1
 
 // buildSkillsJob runs the manager's own image, which ships the agentz CLI and
 // needs no environment.
-func (r *Reconciler) buildSkillsJob(agt *agentzv1alpha1.Agent, skills []skill.ManifestSkill) *batchv1.Job {
+func (r *Reconciler) buildSkillsJob(agt *agentzv1alpha1.Agent, skills []skill.ManifestSkill, placement agentzv1alpha1.Placement) *batchv1.Job {
 	labels := skillsJobLabels(agt)
 	return &batchv1.Job{
 		ObjectMeta: metav1.ObjectMeta{
 			Name:        agt.Name + skillsJobNameSuffix,
 			Namespace:   agt.Namespace,
 			Labels:      labels,
-			Annotations: map[string]string{skillsJobHashAnnotation: skillsJobHash(r.Config.SkillStore, skills)},
+			Annotations: map[string]string{skillsJobHashAnnotation: skillsJobHash(r.Config.SkillStore, skills, placement)},
 		},
 		Spec: batchv1.JobSpec{
 			BackoffLimit: new(int32(1)),
@@ -103,6 +103,8 @@ func (r *Reconciler) buildSkillsJob(agt *agentzv1alpha1.Agent, skills []skill.Ma
 					ServiceAccountName:           agt.Name,
 					AutomountServiceAccountToken: new(false),
 					RestartPolicy:                corev1.RestartPolicyNever,
+					NodeSelector:                 placement.NodeSelector,
+					Tolerations:                  placement.Tolerations,
 					SecurityContext: &corev1.PodSecurityContext{
 						RunAsNonRoot: new(true),
 						FSGroup:      new(agentRuntimeGID),
@@ -143,6 +145,7 @@ func (r *Reconciler) buildSkillsJob(agt *agentzv1alpha1.Agent, skills []skill.Ma
 							"sync-immutable",
 							"--target-dir=" + claimRootMount + "/" + immutableSkillsSubPath,
 						},
+						Resources: *r.Config.TenantPods.SkillsJob.DeepCopy(),
 						SecurityContext: &corev1.SecurityContext{
 							AllowPrivilegeEscalation: new(false),
 							ReadOnlyRootFilesystem:   new(true),

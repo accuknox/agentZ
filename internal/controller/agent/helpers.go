@@ -20,15 +20,18 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"maps"
 	"slices"
 	"strings"
 
+	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/skill"
 	"github.com/accuknox/agentz/internal/tool"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -83,6 +86,24 @@ const (
 	opencodeConfigHome    = "/etc/agentz/xdg"
 )
 
+var errPodCreateFailed = errors.New("cannot create pods")
+
+// podCreateFailure reports the ReplicaFailure dep has observed. A missing or
+// rejected PriorityClass surfaces only here, as a pod create the API server
+// refuses.
+func podCreateFailure(dep *appsv1.Deployment) error {
+	if dep.Status.ObservedGeneration != dep.Generation {
+		return nil
+	}
+	for _, c := range dep.Status.Conditions {
+		if c.Type == appsv1.DeploymentReplicaFailure && c.Status == corev1.ConditionTrue {
+			class := dep.Spec.Template.Spec.PriorityClassName
+			return fmt.Errorf("%w: deployment %s, priorityClassName %q: %s", errPodCreateFailed, dep.Name, class, c.Message)
+		}
+	}
+	return nil
+}
+
 // RuntimeConfig configures controller-side launch defaults.
 type RuntimeConfig struct {
 	BrowserImage                     string
@@ -103,15 +124,24 @@ type RuntimeConfig struct {
 	SinjectorOpenBaoK8sAuthTokenPath string
 	GatewayTokenAudience             string
 	SkillStore                       skill.Config
+	TenantPods                       resources.TenantPods
+	Tiers                            resources.Tiers
 	// ImagePullSecrets reference the Workspace's registry pull Secret copy.
 	ImagePullSecrets []corev1.LocalObjectReference
 }
 
+const (
+	agentPodName     = "agentz-agent"
+	agentLabel       = "agentz.accuknox.com/agent"
+	sinjectorPodName = "agentz-sinjector"
+	sinjectorLabel   = "agentz.accuknox.com/sinjector"
+)
+
 func selectorLabels(agt *agentzv1alpha1.Agent) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":      "agentz-agent",
+		"app.kubernetes.io/name":      agentPodName,
 		"app.kubernetes.io/instance":  agt.Name,
-		"agentz.accuknox.com/agent":   agt.Name,
+		agentLabel:                    agt.Name,
 		"agentz.accuknox.com/managed": "true",
 	}
 }
@@ -128,10 +158,10 @@ func skillsJobLabels(agt *agentzv1alpha1.Agent) map[string]string {
 
 func sinjectorSelectorLabels(agt *agentzv1alpha1.Agent) map[string]string {
 	return map[string]string{
-		"app.kubernetes.io/name":        "agentz-sinjector",
-		"app.kubernetes.io/instance":    agt.Name,
-		"agentz.accuknox.com/sinjector": agt.Name,
-		"agentz.accuknox.com/managed":   "true",
+		"app.kubernetes.io/name":      sinjectorPodName,
+		"app.kubernetes.io/instance":  agt.Name,
+		sinjectorLabel:                agt.Name,
+		"agentz.accuknox.com/managed": "true",
 	}
 }
 
@@ -426,6 +456,8 @@ type skillsJobHashInput struct {
 	Region     string                `json:"region"`
 	Bucket     string                `json:"bucket"`
 	Skills     []skill.ManifestSkill `json:"skills"`
+	// Placement is omitted when empty so Tenants without one keep their hash.
+	Placement agentzv1alpha1.Placement `json:"placement,omitzero"`
 }
 
 func configHash(opencodeCfg []byte, instructionFiles []opencodeInstructionFile, env []corev1.EnvVar, envCfg sandboxConfig, tools []agentzv1alpha1.AgentTool) string {
@@ -449,12 +481,13 @@ func configHash(opencodeCfg []byte, instructionFiles []opencodeInstructionFile, 
 	return fmt.Sprintf("%x", sha256.Sum256(hashInput))
 }
 
-func skillsJobHash(store skill.Config, skills []skill.ManifestSkill) string {
+func skillsJobHash(store skill.Config, skills []skill.ManifestSkill, placement agentzv1alpha1.Placement) string {
 	hashInput, _ := json.Marshal(skillsJobHashInput{
 		S3Endpoint: store.Endpoint,
 		Region:     store.Region,
 		Bucket:     store.Bucket,
 		Skills:     skills,
+		Placement:  placement,
 	})
 	return fmt.Sprintf("%x", sha256.Sum256(hashInput))
 }

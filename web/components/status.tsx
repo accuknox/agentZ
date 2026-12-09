@@ -118,9 +118,11 @@ export const statuses = {
   },
   agent: {
     UNSPECIFIED: { status: "pending", label: "Unknown" },
-    PROGRESSING: { status: "running", label: "Progressing" },
+    PROGRESSING: { status: "running", label: "Getting ready" },
     IDLE: { status: "succeeded", label: "Idle" },
-    DEGRADED: { status: "failed", label: "Degraded" },
+    SLEEPING: { status: "pending", label: "Sleeping" },
+    WAKING: { status: "running", label: "Waking up" },
+    DEGRADED: { status: "failed", label: "Couldn't wake" },
     DELETED: { status: "canceled", label: "Deleted" },
   } satisfies Record<AgentStatus, StatusEntry>,
   workspace: {

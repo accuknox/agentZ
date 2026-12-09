@@ -24,6 +24,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 	kueue "sigs.k8s.io/kueue/apis/kueue/v1beta2"
 
+	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -59,7 +60,13 @@ type v2Agent struct {
 
 	transcripts map[string]string
 	reads       int
+
+	// asleep refuses every call the way the gateway refuses traffic to an
+	// Agent that is not ready.
+	asleep bool
 }
+
+var notReadyBody, _ = json.Marshal(gatewayapi.Error{Code: apiutil.AgentNotReadyCode})
 
 func (a *v2Agent) transcript(sessionID string) (*gatewayapi.SessionMessageListResp, error) {
 	a.reads++
@@ -81,6 +88,9 @@ func (a *v2Agent) transcript(sessionID string) (*gatewayapi.SessionMessageListRe
 }
 
 func (a *v2Agent) CreateAgentDirectoryWithResponse(_ context.Context, _ gatewayapi.AgentNamePath, body gatewayapi.CreateAgentDirectoryJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.CreateAgentDirectoryResp, error) {
+	if a.asleep {
+		return &gatewayapi.CreateAgentDirectoryResp{HTTPResponse: reply(http.StatusConflict), Body: notReadyBody}, nil
+	}
 	switch parent := path.Dir(body.Path); {
 	case a.files[body.Path]:
 		return &gatewayapi.CreateAgentDirectoryResp{HTTPResponse: reply(http.StatusConflict)}, nil
@@ -106,6 +116,9 @@ func (a *v2Agent) DeleteAgentEntryWithResponse(_ context.Context, _ gatewayapi.A
 func reply(status int) *http.Response { return &http.Response{StatusCode: status} }
 
 func (a *v2Agent) SessionCreateWithResponse(_ context.Context, _ string, body gatewayapi.SessionCreateJSONRequestBody, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionCreateResp, error) {
+	if a.asleep {
+		return &gatewayapi.SessionCreateResp{HTTPResponse: reply(http.StatusConflict), Body: notReadyBody}, nil
+	}
 	if a.createStatus != 0 {
 		return &gatewayapi.SessionCreateResp{HTTPResponse: reply(a.createStatus)}, nil
 	}
@@ -183,6 +196,12 @@ func (a *v2Agent) SessionMessageGetWithResponse(_ context.Context, _ string, _ g
 }
 
 func (a *v2Agent) SessionInterruptWithResponse(_ context.Context, _ string, sessionID gatewayapi.OpencodeSessionID, _ *gatewayapi.SessionInterruptParams, _ ...gatewayapi.RequestEditorFn) (*gatewayapi.SessionInterruptResp, error) {
+	if a.asleep {
+		return &gatewayapi.SessionInterruptResp{
+			HTTPResponse: reply(http.StatusConflict),
+			JSON409:      &gatewayapi.Conflict{Code: apiutil.AgentNotReadyCode},
+		}, nil
+	}
 	a.interrupted = append(a.interrupted, sessionID)
 	a.active[sessionID] = false
 	return &gatewayapi.SessionInterruptResp{
@@ -695,6 +714,69 @@ func TestUnreachableAgentTimesOutPendingRun(t *testing.T) {
 	failed := err == nil && run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed
 	if !failed || ready.Reason != agentzv1alpha1.WorkflowRunReasonTimedOut {
 		t.Fatalf("status = %+v, err = %v", run.Status, err)
+	}
+}
+
+// TestPendingRunWaitsForItsAgentToWake keeps asking a sleeping Agent for a
+// session, which wakes it, and starts once it is ready.
+func TestPendingRunWaitsForItsAgentToWake(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{
+		ObjectMeta: metav1.ObjectMeta{Name: "run"},
+		Spec:       agentzv1alpha1.WorkflowRunSpec{TimeoutSeconds: 60},
+	})
+	h.agent.asleep = true
+	for range 3 {
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	run, err := h.reconcile()
+	if err != nil || run.Status.Phase != agentzv1alpha1.WorkflowRunPhasePending {
+		t.Fatalf("phase = %q, err = %v, want Pending while the Agent wakes", run.Status.Phase, err)
+	}
+	run.CreationTimestamp = metav1.NewTime(time.Now().Add(-time.Hour))
+	if err := h.r.Update(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	run, err = h.reconcile()
+	if err != nil || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || run.Status.Message != "workflow run timed out before it started" {
+		t.Fatalf("status = %+v, err = %v, want a timeout before the start", run.Status, err)
+	}
+
+	h = newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	h.agent.asleep = true
+	for range 3 {
+		if _, err := h.reconcile(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.agent.asleep = false
+	run, err = h.reconcile()
+	if err != nil || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseRunning {
+		t.Fatalf("phase = %q, err = %v, want Running once the Agent is ready", run.Status.Phase, err)
+	}
+}
+
+// TestDeletingARunOfASleepingAgentAbortsOnceReady keeps the finalizer until
+// the woken Agent's session is interrupted and removed.
+func TestDeletingARunOfASleepingAgentAbortsOnceReady(t *testing.T) {
+	t.Parallel()
+	h := newHarness(t, &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Name: "run"}})
+	run := h.start()
+	h.agent.asleep = true
+	if err := h.r.Delete(t.Context(), run); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := h.reconcile(); err != nil {
+		t.Fatalf("finalizer released the run or failed: %v", err)
+	}
+	h.agent.asleep = false
+	if _, err := h.reconcile(); err == nil {
+		t.Fatal("finalizer still holds the run")
+	}
+	if len(h.agent.interrupted) != 1 || len(h.agent.removed) != 1 {
+		t.Fatalf("interrupted %v, removed %v", h.agent.interrupted, h.agent.removed)
 	}
 }
 

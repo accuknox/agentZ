@@ -4,7 +4,6 @@ import * as React from "react"
 import { type ColumnDef, type SortingState, useTable } from "@tanstack/react-table"
 import { Download, MoreHorizontal, Pencil, Trash2, CircleAlert } from "lucide-react"
 import { useServerSorting, useTokenPagination } from "@/lib/use-token-pagination"
-import { AgentGettingReady } from "@/components/agent-readiness"
 import {
   AdminDataGrid,
   type AdminColumnLayout,
@@ -51,6 +50,7 @@ const layout = {
 export function SkillTable({
   data,
   disabled,
+  waiting,
   error,
   exporting,
   hasNextPage,
@@ -69,6 +69,7 @@ export function SkillTable({
 }: {
   data: Skill[]
   disabled: boolean
+  waiting?: React.ReactNode
   error: { message: string } | null
   exporting: boolean
   hasNextPage: boolean
@@ -158,7 +159,12 @@ export function SkillTable({
   }
 
   const emptyState = disabled ? (
-    <AgentGettingReady className="flex justify-center py-8 text-sm text-muted-foreground" />
+    <div
+      role="status"
+      className="flex justify-center py-8 text-center text-sm text-muted-foreground"
+    >
+      {waiting}
+    </div>
   ) : error ? (
     <Alert variant="destructive" className="py-8">
       <CircleAlert aria-hidden="true" />

@@ -240,9 +240,9 @@ export function Projects({
     .join(" ")
   let confirmReason = projectBlocker
   if (projectQuery.isError) {
-    confirmReason = "Could not check agent availability. Close and reopen this dialog to retry."
+    confirmReason = "Could not check your access. Close and reopen this dialog to retry."
   }
-  if (projectQuery.isPending) confirmReason = "Checking agent availability."
+  if (projectQuery.isPending) confirmReason = "Checking your access."
   if (dialog === "rename") {
     confirmReason = undefined
   }
@@ -256,7 +256,7 @@ export function Projects({
         disabled={Boolean(confirmReason)}
         variant="destructive"
       >
-        {detail?.project.deleting ? "Hold to retry project deletion" : "Hold to delete project"}
+        Hold to delete project
       </HoldToConfirm>
     ) : (
       <LoadingButton

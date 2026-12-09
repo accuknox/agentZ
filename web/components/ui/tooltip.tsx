@@ -56,12 +56,13 @@ function TooltipContent({
 }
 
 type DisabledReasonProps = {
-  reason: string
+  reason: string | undefined
   children: React.ReactElement
 }
 
 function DisabledReason({ reason, children }: DisabledReasonProps) {
   const descriptionId = React.useId()
+  if (!reason) return children
 
   return (
     <Tooltip>

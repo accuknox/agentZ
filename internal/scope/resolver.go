@@ -91,3 +91,34 @@ func SelectedNamespace(ctx context.Context, c client.Reader, current string, sel
 	}
 	return ns, nil
 }
+
+// TenantNamespaces returns the names of a Tenant's Organisation and Workspace
+// namespaces.
+func TenantNamespaces(ctx context.Context, c client.Reader, tenant string) ([]string, error) {
+	var namespaces corev1.NamespaceList
+	err := c.List(ctx, &namespaces, client.MatchingLabels{agentzv1alpha1.TenantOrganizationIDLabel: tenant})
+	if err != nil {
+		return nil, fmt.Errorf("list Tenant namespaces: %w", err)
+	}
+	names := make([]string, 0, len(namespaces.Items))
+	for i := range namespaces.Items {
+		names = append(names, namespaces.Items[i].Name)
+	}
+	return names, nil
+}
+
+// TenantAgents returns every Agent in a Tenant's Organisation and Workspace
+// namespaces, including terminating Agents.
+func TenantAgents(ctx context.Context, c client.Reader, tenant string) ([]agentzv1alpha1.Agent, error) {
+	namespaces, err := TenantNamespaces(ctx, c, tenant)
+	if err != nil {
+		return nil, err
+	}
+	var list agentzv1alpha1.AgentList
+	if err := c.List(ctx, &list); err != nil {
+		return nil, fmt.Errorf("list Agents: %w", err)
+	}
+	return slices.DeleteFunc(list.Items, func(agt agentzv1alpha1.Agent) bool {
+		return !slices.Contains(namespaces, agt.Namespace)
+	}), nil
+}

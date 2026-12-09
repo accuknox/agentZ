@@ -250,7 +250,6 @@ func TestUnsetStepQuotaTakesDefault(t *testing.T) {
 	tenant := &agentzv1alpha1.Tenant{
 		ObjectMeta: metav1.ObjectMeta{Name: "org-a"},
 		Spec: agentzv1alpha1.TenantSpec{
-			AgentQuota:     &agentzv1alpha1.AgentQuota{Count: 1},
 			DashboardQuota: &agentzv1alpha1.DashboardQuota{DashboardsPerAgent: 1},
 		},
 	}

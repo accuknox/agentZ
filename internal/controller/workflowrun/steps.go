@@ -46,23 +46,31 @@ func (r *Reconciler) trackQueue(ctx context.Context, run *agentzv1alpha1.Workflo
 	})
 }
 
-// timedOut reports whether the run has run, or waited to start, longer than
-// its timeout, not counting time every outstanding step spent queued.
-func timedOut(run *agentzv1alpha1.WorkflowRun) bool {
-	if run.Spec.TimeoutSeconds <= 0 {
-		return false
+// timedOut reports why a live run is out of time, or "" while it has time
+// left. A run gets its timeout once from creation to start, which covers
+// waking its Agent, and again from its start to execute, not counting time
+// every outstanding step spent queued.
+func timedOut(run *agentzv1alpha1.WorkflowRun) string {
+	if run.Spec.TimeoutSeconds <= 0 || run.Status.Phase.Terminal() {
+		return ""
 	}
+	timeout := time.Duration(run.Spec.TimeoutSeconds) * time.Second
 	status := &run.Status
-	start := run.CreationTimestamp
-	if status.StartedAt != nil {
-		start = *status.StartedAt
-	}
 	now := time.Now()
+	if status.StartedAt == nil {
+		if now.Sub(run.CreationTimestamp.Time) > timeout {
+			return "workflow run timed out before it started"
+		}
+		return ""
+	}
 	queued := status.Queued.Duration
 	if status.QueuedSince != nil {
 		queued += now.Sub(status.QueuedSince.Time)
 	}
-	return now.Sub(start.Time)-queued > time.Duration(run.Spec.TimeoutSeconds)*time.Second
+	if now.Sub(status.StartedAt.Time)-queued > timeout {
+		return "workflow run timed out"
+	}
+	return ""
 }
 
 // notify delivers each finished step's result into the run's session once,

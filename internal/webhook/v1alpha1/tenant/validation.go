@@ -20,15 +20,13 @@ import (
 	"context"
 	"fmt"
 
-	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/apimachinery/pkg/api/resource"
 	"k8s.io/apimachinery/pkg/runtime/schema"
 	"k8s.io/apimachinery/pkg/util/validation/field"
-	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
-	"github.com/accuknox/agentz/internal/agentquota"
+	"github.com/accuknox/agentz/internal/resources"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -36,7 +34,7 @@ import (
 
 // Validator validates Tenant resources.
 type Validator struct {
-	reader client.Reader
+	pods resources.TenantPods
 }
 
 type dashboardQuotaCount struct {
@@ -59,13 +57,13 @@ var _ admission.Validator[*agentzv1alpha1.Tenant] = &Validator{}
 var tenantGroupKind = schema.GroupKind{Group: agentzv1alpha1.SchemeGroupVersion.Group, Kind: "Tenant"}
 
 // ValidateCreate validates Tenant creation.
-func (v *Validator) ValidateCreate(ctx context.Context, obj *agentzv1alpha1.Tenant) (admission.Warnings, error) {
-	return nil, v.validateTenant(ctx, nil, obj)
+func (v *Validator) ValidateCreate(_ context.Context, obj *agentzv1alpha1.Tenant) (admission.Warnings, error) {
+	return nil, validateTenant(nil, obj, v.pods)
 }
 
 // ValidateUpdate validates Tenant updates.
-func (v *Validator) ValidateUpdate(ctx context.Context, oldObj, newObj *agentzv1alpha1.Tenant) (admission.Warnings, error) {
-	return nil, v.validateTenant(ctx, oldObj, newObj)
+func (v *Validator) ValidateUpdate(_ context.Context, oldObj, newObj *agentzv1alpha1.Tenant) (admission.Warnings, error) {
+	return nil, validateTenant(oldObj, newObj, v.pods)
 }
 
 // ValidateDelete validates Tenant deletion.
@@ -73,7 +71,7 @@ func (v *Validator) ValidateDelete(_ context.Context, _ *agentzv1alpha1.Tenant) 
 	return nil, nil
 }
 
-func (v *Validator) validateTenant(ctx context.Context, oldObj, newObj *agentzv1alpha1.Tenant) error {
+func validateTenant(oldObj, newObj *agentzv1alpha1.Tenant, pods resources.TenantPods) error {
 	issues := field.ErrorList{}
 	if oldObj == nil {
 		expectedName := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, newObj.Spec.OrganizationID)
@@ -88,7 +86,7 @@ func (v *Validator) validateTenant(ctx context.Context, oldObj, newObj *agentzv1
 	if oldObj != nil && oldObj.Spec.OrganizationID != newObj.Spec.OrganizationID {
 		issues = append(issues, field.Forbidden(field.NewPath("spec").Child("organizationID"), "is immutable"))
 	}
-	issues = append(issues, v.validateAgentQuota(ctx, oldObj, newObj)...)
+	issues = append(issues, validateTier(newObj.Spec, pods)...)
 	issues = append(issues, validateDashboardQuota(oldObj, newObj)...)
 	if quota := newObj.Spec.StepQuota; quota != nil {
 		path := field.NewPath("spec", "stepQuota", "resources")
@@ -267,86 +265,15 @@ func validateDashboardQuota(oldObj, newObj *agentzv1alpha1.Tenant) field.ErrorLi
 	return issues
 }
 
-func (v *Validator) validateAgentQuota(ctx context.Context, oldObj, newObj *agentzv1alpha1.Tenant) field.ErrorList {
-	path := field.NewPath("spec").Child("agentQuota")
-	if newObj.Spec.AgentQuota == nil {
-		if oldObj != nil && oldObj.Spec.AgentQuota != nil {
-			return field.ErrorList{field.Forbidden(path, "cannot be removed")}
-		}
-		return nil
+func validateTier(spec agentzv1alpha1.TenantSpec, pods resources.TenantPods) field.ErrorList {
+	path := field.NewPath("spec").Child("tierSpec")
+	switch {
+	case spec.Tier != agentzv1alpha1.TierCustom && spec.TierSpec != nil:
+		return field.ErrorList{field.Forbidden(path, "allowed only when tier is custom")}
+	case spec.Tier == agentzv1alpha1.TierCustom && spec.TierSpec == nil:
+		return field.ErrorList{field.Required(path, "required when tier is custom")}
+	case spec.TierSpec != nil:
+		return resources.ValidateTierSpec(*spec.TierSpec, pods, path)
 	}
-
-	quota := newObj.Spec.AgentQuota
-	resourcesPath, defaultsPath := path.Child("resources"), path.Child("defaults", "resources")
-	issues := field.ErrorList{}
-	if quota.Count < 1 {
-		issues = append(issues, field.Invalid(path.Child("count"), quota.Count, "must be at least 1"))
-	}
-	if quota.Resources.CPU.Sign() <= 0 {
-		issues = append(issues, field.Invalid(resourcesPath.Child("cpu"), quota.Resources.CPU.String(), "must be positive"))
-	}
-	if quota.Resources.Memory.Sign() <= 0 {
-		issues = append(issues, field.Invalid(resourcesPath.Child("memory"), quota.Resources.Memory.String(), "must be positive"))
-	}
-	if quota.Defaults.Resources.CPU.Sign() <= 0 {
-		issues = append(issues, field.Invalid(defaultsPath.Child("cpu"), quota.Defaults.Resources.CPU.String(), "must be positive"))
-	}
-	if quota.Defaults.Resources.Memory.Sign() <= 0 {
-		issues = append(issues, field.Invalid(defaultsPath.Child("memory"), quota.Defaults.Resources.Memory.String(), "must be positive"))
-	}
-	if quota.Defaults.Resources.CPU.Cmp(quota.Resources.CPU) > 0 {
-		issues = append(issues, field.Invalid(
-			defaultsPath.Child("cpu"),
-			quota.Defaults.Resources.CPU.String(),
-			"must not exceed the Tenant CPU quota",
-		))
-	}
-	if quota.Defaults.Resources.Memory.Cmp(quota.Resources.Memory) > 0 {
-		issues = append(issues, field.Invalid(
-			defaultsPath.Child("memory"),
-			quota.Defaults.Resources.Memory.String(),
-			"must not exceed the Tenant memory quota",
-		))
-	}
-	switch quota.Defaults.QoSClass {
-	case corev1.PodQOSGuaranteed, corev1.PodQOSBurstable, corev1.PodQOSBestEffort:
-	default:
-		issues = append(issues, field.NotSupported(
-			path.Child("defaults").Child("qosClass"),
-			quota.Defaults.QoSClass,
-			[]string{
-				string(corev1.PodQOSGuaranteed),
-				string(corev1.PodQOSBurstable),
-				string(corev1.PodQOSBestEffort),
-			},
-		))
-	}
-	if oldObj == nil || oldObj.Spec.AgentQuota == nil {
-		return issues
-	}
-	oldQuota := oldObj.Spec.AgentQuota
-	if quota.Count < oldQuota.Count {
-		issues = append(issues, field.Forbidden(path.Child("count"), "cannot decrease"))
-	}
-	if v.reader == nil {
-		return issues
-	}
-	cpuReduced := quota.Resources.CPU.Cmp(oldQuota.Resources.CPU) < 0
-	memoryReduced := quota.Resources.Memory.Cmp(oldQuota.Resources.Memory) < 0
-	if !cpuReduced && !memoryReduced {
-		return issues
-	}
-
-	agents, err := agentquota.Agents(ctx, v.reader, newObj.Name)
-	if err != nil {
-		return append(issues, field.InternalError(resourcesPath, err))
-	}
-	exceeded := agentquota.Measure(agents).Exceeded(*quota)
-	if cpuReduced && exceeded.CPU {
-		issues = append(issues, field.Forbidden(resourcesPath.Child("cpu"), "cannot be less than allocated Agent CPU requests"))
-	}
-	if memoryReduced && exceeded.Memory {
-		issues = append(issues, field.Forbidden(resourcesPath.Child("memory"), "cannot be less than allocated Agent memory requests"))
-	}
-	return issues
+	return nil
 }

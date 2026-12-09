@@ -18,6 +18,7 @@ package sandbox
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -38,6 +39,7 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -59,6 +61,7 @@ import (
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/sandboxutil"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -73,6 +76,8 @@ type Reconciler struct {
 	InferenceMaxBufferSize *agentgatewayv1alpha1.ByteSize
 	GuardrailStoreName     string
 	Environments           *environment.Environments
+	ProxyResources         corev1.ResourceRequirements
+	Tiers                  resources.Tiers
 }
 
 const (
@@ -1282,52 +1287,63 @@ func gatewayNetworkPolicySpec(namespace, gatewayName string, traceBackend TraceB
 }
 
 func (r *Reconciler) ensureAgentgatewayParameters(ctx context.Context, namespace, name string) error {
-	client := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayParameters(namespace)
-
-	obj, err := client.Get(ctx, name, metav1.GetOptions{})
-	if err != nil && !apierrors.IsNotFound(err) {
-		return fmt.Errorf("get agentgateway parameters: %w", err)
+	tier, err := r.Tiers.ForNamespace(ctx, r.Client, namespace)
+	if err != nil {
+		return err
 	}
-	if apierrors.IsNotFound(err) {
-		obj = &agentgatewayv1alpha1.AgentgatewayParameters{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      name,
-				Namespace: namespace,
-			},
-		}
+	deployment, err := ProxyDeployment(tier.Placement)
+	if err != nil {
+		return err
 	}
-
-	desiredService := &agentgatewayv1alpha1.KubernetesResourceOverlay{
+	parameters := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayParameters(namespace)
+	service := &agentgatewayv1alpha1.KubernetesResourceOverlay{
 		Spec: &apiextensionsv1.JSON{Raw: []byte(`{"type":"ClusterIP"}`)},
 	}
-
-	if obj.CreationTimestamp.IsZero() {
-		obj.Spec.Service = desiredService
-		if _, err := client.Create(ctx, obj, metav1.CreateOptions{}); err != nil {
-			return fmt.Errorf("create agentgateway parameters: %w", err)
-		}
-		return nil
-	}
-
-	if reflect.DeepEqual(obj.Spec.Service, desiredService) {
-		return nil
-	}
-
 	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
-		current, err := client.Get(ctx, name, metav1.GetOptions{})
-		if err != nil {
-			return fmt.Errorf("get agentgateway parameters for update: %w", err)
+		current, err := parameters.Get(ctx, name, metav1.GetOptions{})
+		missing := apierrors.IsNotFound(err)
+		if err != nil && !missing {
+			return fmt.Errorf("get agentgateway parameters: %w", err)
 		}
-		if reflect.DeepEqual(current.Spec.Service, desiredService) {
-			return nil
+		if missing {
+			current = &agentgatewayv1alpha1.AgentgatewayParameters{
+				ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace},
+			}
 		}
-		current.Spec.Service = desiredService
-		_, err = client.Update(ctx, current, metav1.UpdateOptions{})
+		desired := current.DeepCopy()
+		desired.Spec.Service = service
+		desired.Spec.Resources = r.ProxyResources.DeepCopy()
+		desired.Spec.Deployment = deployment
+		switch {
+		case missing:
+			_, err = parameters.Create(ctx, desired, metav1.CreateOptions{})
+		case !equality.Semantic.DeepEqual(current.Spec, desired.Spec):
+			_, err = parameters.Update(ctx, desired, metav1.UpdateOptions{})
+		}
 		if err != nil {
-			return fmt.Errorf("update agentgateway parameters: %w", err)
+			return fmt.Errorf("write agentgateway parameters: %w", err)
 		}
 		return nil
 	})
+}
+
+// ProxyDeployment is the AgentgatewayParameters Deployment overlay that pins
+// a proxy to the nodes placement selects, or nil when placement is empty.
+// Marshalling through maps sorts keys the way the API server stores the
+// overlay, so an unchanged overlay compares equal.
+func ProxyDeployment(placement agentzv1alpha1.Placement) (*agentgatewayv1alpha1.KubernetesResourceOverlay, error) {
+	podSpec, err := runtime.DefaultUnstructuredConverter.ToUnstructured(&placement)
+	if err != nil {
+		return nil, fmt.Errorf("convert placement: %w", err)
+	}
+	if len(podSpec) == 0 {
+		return nil, nil
+	}
+	raw, err := json.Marshal(map[string]any{"template": map[string]any{"spec": podSpec}})
+	if err != nil {
+		return nil, fmt.Errorf("marshal proxy deployment overlay: %w", err)
+	}
+	return &agentgatewayv1alpha1.KubernetesResourceOverlay{Spec: &apiextensionsv1.JSON{Raw: raw}}, nil
 }
 
 func (r *Reconciler) deleteAgentgatewayParameters(ctx context.Context, namespace, name string) error {

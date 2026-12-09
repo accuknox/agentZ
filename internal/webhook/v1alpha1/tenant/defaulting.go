@@ -40,11 +40,8 @@ func NewDefaulter(quotas WebhookConfig) *Defaulter {
 	return &Defaulter{quotas: quotas}
 }
 
-// Default applies the configured quota when a Tenant omits it.
+// Default applies the configured dashboard quota when a Tenant omits it.
 func (d *Defaulter) Default(_ context.Context, tenant *agentzv1alpha1.Tenant) error {
-	if tenant.Spec.AgentQuota == nil {
-		tenant.Spec.AgentQuota = d.quotas.AgentQuota.DeepCopy()
-	}
 	if tenant.Spec.DashboardQuota == nil {
 		tenant.Spec.DashboardQuota = d.quotas.DashboardQuota.DeepCopy()
 	}

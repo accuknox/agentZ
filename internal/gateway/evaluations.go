@@ -47,6 +47,7 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
+	s.wakeAgent(r.Context(), access.namespace, agentName)
 	definition, err := workflow.Get(r.Context(), s.db, access.namespace, agentName, workflowName)
 	if err != nil {
 		apiutil.WriteError(w, r, workflow.MapGetError(err))
@@ -175,11 +176,11 @@ func (s *Service) CreateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 }
 
 func (s *Service) validateEvaluationModels(ctx context.Context, namespace, agentName string, models []gatewayapi.EvaluationModel, judge gatewayapi.EvaluationModel) ([]gatewayapi.FieldError, error) {
-	resolved, err := s.resolver.resolveAgent(ctx, namespace, agentName)
+	agt, err := s.resolver.getAgent(namespace, agentName)
 	if err != nil {
 		return nil, err
 	}
-	ref := resolved.Agent.Spec.SandboxRef
+	ref := agt.Spec.SandboxRef
 	ns, err := scope.SelectedNamespace(ctx, s.k8sClient, namespace, scope.Selection{
 		Scope: ref.Scope,
 		Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
@@ -200,7 +201,7 @@ func (s *Service) validateEvaluationModels(ctx context.Context, namespace, agent
 	})
 	if variants {
 		const unavailable = "Could not load the agent's model variants. Try again"
-		upstream, err := s.agentClient(ctx, namespace, agentName, s.outboundHTTP)
+		upstream, err := s.agentClient(ctx, namespace, agentName, s.agentHTTP)
 		if err != nil {
 			return nil, apiutil.NewError(http.StatusServiceUnavailable, "model_catalog_unavailable", unavailable, err)
 		}
@@ -811,7 +812,7 @@ func (s *Service) deleteEvaluation(ctx context.Context, job workflowdb.WorkflowR
 	if len(runs.Items) > 0 {
 		return nil
 	}
-	upstream, err := s.agentClient(ctx, job.TenantNamespace, job.AgentName, s.outboundHTTP)
+	upstream, err := s.agentClient(ctx, job.TenantNamespace, job.AgentName, s.agentHTTP)
 	if err != nil {
 		return err
 	}
@@ -930,7 +931,7 @@ func (s *Service) finishedSteps(ctx context.Context, run *agentzv1alpha1.Workflo
 }
 
 func (s *Service) collectEvaluationTranscript(ctx context.Context, namespace, agent string, execution *gatewayapi.EvaluationExecution) error {
-	httpClient := *s.outboundHTTP
+	httpClient := *s.agentHTTP
 	httpClient.Timeout = 30 * time.Second
 	upstream, err := s.agentClient(ctx, namespace, agent, &httpClient)
 	if err != nil {
@@ -1068,7 +1069,7 @@ type evaluationJudgePrompt struct {
 }
 
 func (s *Service) judgeEvaluation(ctx context.Context, namespace string, evaluation *gatewayapi.WorkflowEvaluation, execution *gatewayapi.EvaluationExecution) error {
-	httpClient := *s.outboundHTTP
+	httpClient := *s.agentHTTP
 	httpClient.Timeout = 110 * time.Second
 	agent := evaluation.Workflow.AgentName
 	upstream, err := s.agentClient(ctx, namespace, agent, &httpClient)

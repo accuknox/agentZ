@@ -33,6 +33,11 @@
         "xdsServiceIP": { "type": "string" }
       }
     },
+    "delegationProxy": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": { "resources": { "type": "object" } }
+    },
     "nameOverride": { "type": "string" },
     "fullnameOverride": { "type": "string" },
     "replicaCount": { "type": "integer", "minimum": 1 },

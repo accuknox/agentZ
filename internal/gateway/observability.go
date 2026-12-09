@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
-	"github.com/jackc/pgx/v5/pgtype"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -144,13 +143,12 @@ func (s *Service) ListTraceSessions(w http.ResponseWriter, r *http.Request, agen
 	rows, err := s.queries.GatewayListTraceSessions(r.Context(), gatewaydb.GatewayListTraceSessionsParams{
 		TenantNamespace: ns,
 		AgentName:       agentName,
-		SessionID:       pgtype.Text{String: sessionID, Valid: true},
+		SessionID:       sessionID,
 		StartedAfter:    startedAfter,
 		StartedBefore:   startedBefore,
 		CursorSet:       cursorSet,
 		CursorStartedAt: cursor.StartedAt,
 		CursorTraceID:   cursorTraceID,
-		CursorSessionID: cursor.SessionID,
 		PageSize:        int32(limit + 1),
 	})
 	if err != nil {
@@ -164,9 +162,8 @@ func (s *Service) ListTraceSessions(w http.ResponseWriter, r *http.Request, agen
 		if i == limit {
 			last := rows[limit-1]
 			next = encodeCursorPageToken(traceSessionPageCursor{
-				StartedAt: last.StartedAt,
+				StartedAt: last.SessionStartedAt,
 				TraceID:   hex.EncodeToString(last.TraceID),
-				SessionID: last.SessionID,
 			})
 			break
 		}

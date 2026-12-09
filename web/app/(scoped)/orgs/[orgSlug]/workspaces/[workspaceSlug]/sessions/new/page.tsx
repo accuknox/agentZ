@@ -18,7 +18,7 @@ import {
   getChatSessionPreference,
 } from "@/lib/gateway/client"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
-import { AgentUnavailable, RequestError } from "@/components/request-error"
+import { RequestError } from "@/components/request-error"
 
 export const metadata: Metadata = {
   title: { absolute: "New chat | AgentZ" },
@@ -93,12 +93,6 @@ export default async function NewChatPage({
       </ChatFrame>
     )
   }
-  if (selected.status === "DEGRADED")
-    return (
-      <ChatFrame>
-        <AgentUnavailable agent={selected} workspaceId={scope.workspace.id} />
-      </ChatFrame>
-    )
   const firstName =
     authSession?.user.name?.trim().split(/\s+/, 1)[0] ||
     authSession?.user.email.split("@")[0]?.trim() ||

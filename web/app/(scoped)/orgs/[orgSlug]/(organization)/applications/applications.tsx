@@ -83,6 +83,8 @@ import {
   SelectItem,
   SelectGroup,
 } from "@/components/ui/select"
+import type { APIKey } from "@/data/delegations"
+import { APIKeys } from "@/app/(account)/settings/applications/api-keys"
 import { changeApplicationAction, delegationSettingAction, saveApplicationAction } from "./actions"
 
 const scopes = [
@@ -166,10 +168,12 @@ export function Applications({
   organizationId,
   clients,
   delegationEnabled,
+  apiKeys,
 }: {
   organizationId: string
   clients: Application[]
   delegationEnabled: boolean
+  apiKeys: APIKey[]
 }) {
   "use no memo"
 
@@ -447,6 +451,23 @@ export function Applications({
             }
           />
         </section>
+        {clients.some((client) => applicationType(client) === "api_key") ? (
+          <section className="flex min-w-0 flex-col gap-5" aria-labelledby="issued-api-keys">
+            <div className="flex flex-col gap-1">
+              <h2 id="issued-api-keys" className="text-base font-semibold">
+                API keys
+              </h2>
+              <p className="max-w-lg text-sm text-muted-foreground">
+                Keys members created for API key applications. Revoking a key stops it immediately.
+              </p>
+            </div>
+            <APIKeys
+              keys={apiKeys}
+              view="superadmin"
+              className={apiKeys.length ? "-mx-4 md:-mx-6" : undefined}
+            />
+          </section>
+        ) : null}
       </div>
       {editor !== undefined ? (
         <ApplicationEditor

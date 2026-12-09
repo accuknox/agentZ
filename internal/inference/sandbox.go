@@ -175,8 +175,11 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 	for _, model := range target.Models {
 		quoted = append(quoted, strconv.Quote(model))
 	}
+	// agentgateway reads the request model from a native path, a multipart form
+	// or the JSON body, in that order. A path suffix the backend does not route
+	// is parsed as chat, which reads the body, so any body model must pass too.
 	expression := agentgatewayv1alpha1.CELExpression(fmt.Sprintf(
-		`default(json(request.body).model, "") in [%s]`,
+		`llm.requestModel in [%[1]s] && default(json(request.body).model, llm.requestModel) in [%[1]s]`,
 		strings.Join(quoted, ", "),
 	))
 	policy := &agentgatewayv1alpha1.AgentgatewayPolicy{

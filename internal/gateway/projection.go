@@ -301,6 +301,13 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 			fmt.Sprintf("/delegations/%s/models/%d", grant.ID, index),
 			gwv1.PathMatchPathPrefix,
 		)
+		if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindBedrock {
+			// Bedrock runtime paths have no API version.
+			native := *route.Spec.Rules[0].DeepCopy()
+			*native.Matches[0].Path.Value += "/model"
+			native.Filters[0].URLRewrite.Path.ReplacePrefixMatch = new("/model")
+			route.Spec.Rules = append(route.Spec.Rules, native)
+		}
 		guardrailPolicy := &agw.AgentgatewayPolicy{
 			TypeMeta: metav1.TypeMeta{
 				APIVersion: agw.GroupVersion.String(),

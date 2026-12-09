@@ -438,6 +438,17 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 		{"POST", "/v1/responses/compact", `{"model":"model","previous_response_id":"resp-private"}`, body},
 		{"POST", "/v1/chat/completions", `{"model":"model","prompt":{"id":"stored"}}`, body},
 		{"GET", "/v1/fim/completions", chat, endpoint},
+		{"POST", "/v1/models/model:streamGenerateContent", `{"contents":[{"parts":[{"text":"hi"}]}]}`, ""},
+		{"POST", "/v1/models/mo%64el:countTokens", `{"contents":[]}`, ""},
+		{"POST", "/v1/projects/p/locations/l/publishers/anthropic/models/model:rawPredict", `{"messages":[]}`, ""},
+		{"POST", "/model/model/converse-stream", `{"messages":[]}`, ""},
+		{"POST", "/v1/models/other:generateContent", `{"contents":[]}`, body},
+		{"POST", "/model/other/invoke", `{"messages":[]}`, body},
+		{"POST", "/v1/models/model:generateContent", `{"cachedContent":"cachedContents/private"}`, body},
+		{"POST", "/model/model/converse", `{"messages":[{"content":[{"image":{"source":{"s3Location":{}}}}]}]}`, body},
+		{"POST", "/v1/models/:generateContent", `{"contents":[]}`, endpoint},
+		{"POST", "/v1/models/model:embedContent", `{"contents":[]}`, endpoint},
+		{"GET", "/model/model/converse", `{"messages":[]}`, endpoint},
 	}
 	for _, test := range cases {
 		t.Run(test.method+" "+test.path, func(t *testing.T) {

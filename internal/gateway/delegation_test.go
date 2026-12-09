@@ -23,6 +23,7 @@ import (
 	"time"
 
 	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
+	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
@@ -1242,6 +1243,200 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		}
 	})
 
+	t.Run("models addressed in the path", func(t *testing.T) {
+		const key = "azk_native-path"
+		queries.apiKeys = map[string]gatewaydb.GatewayGetDelegationAPIKeyGrantRow{
+			delegationAPIKeyHash(key): {ID: "grant-1", ClientID: "client-1", UserID: testUserID, Scopes: []string{"inference:use"}},
+		}
+		configure := func(kind agentzv1alpha1.InferenceProviderKind) {
+			provider.Spec = agentzv1alpha1.InferenceProviderSpec{Kind: kind, Models: provider.Spec.Models}
+			switch kind {
+			case agentzv1alpha1.InferenceProviderKindGemini:
+				provider.Spec.Gemini = &agentzv1alpha1.GeminiProviderConfig{}
+			case agentzv1alpha1.InferenceProviderKindVertexAI:
+				provider.Spec.VertexAI = &agentzv1alpha1.VertexAIProviderConfig{Project: "owner-project", Region: "us-east5"}
+			case agentzv1alpha1.InferenceProviderKindBedrock:
+				provider.Spec.Bedrock = &agentzv1alpha1.BedrockProviderConfig{Region: "us-east-1"}
+			default:
+				provider.Spec.OpenAI = &agentzv1alpha1.OpenAIProviderConfig{}
+			}
+			if err := service.k8sClient.Update(t.Context(), provider); err != nil {
+				t.Fatal(err)
+			}
+		}
+		defer configure(agentzv1alpha1.InferenceProviderKindOpenAI)
+		id := selection.Models[0].Id
+		gemini := `{"contents":[{"role":"user","parts":[{"text":"hi"}]}]}`
+		bedrock := `{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`
+		cases := []struct {
+			name      string
+			kind      agentzv1alpha1.InferenceProviderKind
+			target    string
+			body      string
+			status    int
+			forwarded string
+		}{
+			{
+				"Gemini SDK stream", agentzv1alpha1.InferenceProviderKindGemini,
+				"/v1beta/models/" + id + ":streamGenerateContent?alt=sse&key=placeholder", gemini,
+				http.StatusOK, "/models/" + id + ":streamGenerateContent?alt=sse",
+			},
+			{
+				"encoded Gemini model", agentzv1alpha1.InferenceProviderKindGemini,
+				"/models/" + url.PathEscape(id) + ":countTokens", gemini,
+				http.StatusOK, "/models/" + id + ":countTokens",
+			},
+			{
+				"Gemini on Vertex", agentzv1alpha1.InferenceProviderKindVertexAI,
+				"/v1beta1/projects/caller/locations/global/publishers/google/models/" + id + ":generateContent", gemini,
+				http.StatusOK, "/projects/owner-project/locations/us-east5/publishers/google/models/" + id + ":generateContent",
+			},
+			{
+				"Vertex prediction in the owner's project", agentzv1alpha1.InferenceProviderKindVertexAI,
+				"/projects/caller-project/locations/europe-west1/publishers/anthropic/models/" + id + ":streamRawPredict",
+				`{"anthropic_version":"vertex-2023-10-16","max_tokens":8,"stream":true,"messages":[]}`,
+				http.StatusOK, "/projects/owner-project/locations/us-east5/publishers/anthropic/models/" + id + ":streamRawPredict",
+			},
+			{
+				"boto3 encoded model", agentzv1alpha1.InferenceProviderKindBedrock,
+				"/model/" + url.PathEscape(id) + "/converse", bedrock,
+				http.StatusOK, "/model/" + id + "/converse",
+			},
+			{
+				"unselected path model", agentzv1alpha1.InferenceProviderKindGemini,
+				"/v1beta/models/" + testWorkspaceID + "/original/other:generateContent", gemini,
+				http.StatusNotFound, "",
+			},
+			{
+				"owner's stored file", agentzv1alpha1.InferenceProviderKindGemini,
+				"/v1beta/models/" + id + ":generateContent", `{"contents":[{"parts":[{"fileData":{"fileUri":"gs://owner/private"}}]}]}`,
+				http.StatusBadRequest, "",
+			},
+			{
+				"owner's bucket", agentzv1alpha1.InferenceProviderKindBedrock,
+				"/model/" + id + "/invoke", `{"messages":[{"content":[{"image":{"source":{"s3Location":{"uri":"s3://owner"}}}}]}]}`,
+				http.StatusBadRequest, "",
+			},
+			{
+				"Gemini route on OpenAI", agentzv1alpha1.InferenceProviderKindOpenAI,
+				"/v1beta/models/" + id + ":generateContent", gemini,
+				http.StatusBadRequest, "",
+			},
+			{
+				"Bedrock path on Vertex", agentzv1alpha1.InferenceProviderKindVertexAI,
+				"/model/" + id + "/converse", bedrock,
+				http.StatusBadRequest, "",
+			},
+			{
+				"Vertex path on Gemini", agentzv1alpha1.InferenceProviderKindGemini,
+				"/projects/p/locations/l/publishers/google/models/" + id + ":rawPredict", gemini,
+				http.StatusBadRequest, "",
+			},
+		}
+		for _, test := range cases {
+			t.Run(test.name, func(t *testing.T) {
+				configure(test.kind)
+				upstream.request = nil
+				upstream.response = &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {"application/json"}},
+					Body:       io.NopCloser(strings.NewReader(`{"candidates":[]}`)),
+				}
+				request := httptest.NewRequest(http.MethodPost, "/api/inference/v1"+test.target, strings.NewReader(test.body))
+				request.Header.Set("X-Goog-Api-Key", key)
+				response := httptest.NewRecorder()
+				service.handleDelegatedRequest(response, request)
+				if response.Code != test.status {
+					t.Fatalf("HTTP %d, want %d: %s", response.Code, test.status, response.Body)
+				}
+				if test.forwarded == "" {
+					if upstream.request != nil {
+						t.Fatalf("forwarded a refused request to %s", upstream.request.URL)
+					}
+					return
+				}
+				if got := upstream.request.URL.RequestURI(); got != "/delegations/grant-1/models/0"+test.forwarded {
+					t.Fatalf("forwarded to %s, want %s", got, test.forwarded)
+				}
+				if upstream.request.Header.Get("X-Goog-Api-Key") != "" {
+					t.Fatal("the API key reached the delegated gateway")
+				}
+				if forwarded, err := io.ReadAll(upstream.request.Body); err != nil || string(forwarded) != test.body {
+					t.Fatalf("body changed: %s, %v", forwarded, err)
+				}
+			})
+		}
+
+		t.Run("router admits only model paths", func(t *testing.T) {
+			configure(agentzv1alpha1.InferenceProviderKindBedrock)
+			spec, err := gatewayapi.GetSwagger()
+			if err != nil {
+				t.Fatal(err)
+			}
+			service.openAPI = spec
+			service.delegationRequests = make(chan struct{}, 1)
+			router := service.routes()
+			upstream.request = nil
+			upstream.response = &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader("{}"))}
+			request := httptest.NewRequest(http.MethodPost, "/api/inference/v1/model/"+url.PathEscape(id)+"/invoke", strings.NewReader(bedrock))
+			request.Header.Set("Authorization", "Bearer "+key)
+			response := httptest.NewRecorder()
+			router.ServeHTTP(response, request)
+			if response.Code != http.StatusOK || upstream.request.URL.Path != "/delegations/grant-1/models/0/model/"+id+"/invoke" {
+				t.Fatalf("routed model path returned %d: %s", response.Code, response.Body)
+			}
+			for _, path := range []string{"/api/inference/v1/unknown/thing", "/api/inference/v1/models/:generateContent"} {
+				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(bedrock))
+				response := httptest.NewRecorder()
+				router.ServeHTTP(response, request)
+				if response.Code != http.StatusNotFound {
+					t.Fatalf("%s returned %d before authentication, want 404", path, response.Code)
+				}
+			}
+		})
+
+		t.Run("Bedrock event streams arrive incrementally", func(t *testing.T) {
+			configure(agentzv1alpha1.InferenceProviderKindBedrock)
+			events, writer := io.Pipe()
+			upstream.response = &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{"Content-Type": {"application/vnd.amazon.eventstream"}},
+				Body:       events,
+			}
+			server := httptest.NewServer(http.HandlerFunc(service.handleDelegatedRequest))
+			defer server.Close()
+			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+			defer cancel()
+			target := server.URL + "/api/inference/v1/model/" + url.PathEscape(id) + "/converse-stream"
+			request, err := http.NewRequestWithContext(ctx, http.MethodPost, target, strings.NewReader(bedrock))
+			if err != nil {
+				t.Fatal(err)
+			}
+			request.Header.Set("Authorization", "Bearer "+key)
+			frame := []byte{0, 0, 0, 16, 0, 0, 0, 0, 0xde, 0xad, 0xbe, 0xef, 0, 0, 0, 0}
+			go func() { _, _ = writer.Write(frame) }()
+			response, err := server.Client().Do(request)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer response.Body.Close()
+			if response.Header.Get("Content-Type") != "application/vnd.amazon.eventstream" {
+				t.Fatalf("event stream type lost: %q", response.Header.Get("Content-Type"))
+			}
+			first := make([]byte, len(frame))
+			if _, err := io.ReadFull(response.Body, first); err != nil || !bytes.Equal(first, frame) {
+				t.Fatalf("first frame was not delivered before the stream ended: %x, %v", first, err)
+			}
+			go func() {
+				_, _ = writer.Write(frame)
+				_ = writer.Close()
+			}()
+			if rest, err := io.ReadAll(response.Body); err != nil || !bytes.Equal(rest, frame) {
+				t.Fatalf("stream did not complete byte for byte: %x, %v", rest, err)
+			}
+		})
+	})
+
 	t.Run("Claude subscription identities and tenant revocation", func(t *testing.T) {
 		provider.Spec.Kind = agentzv1alpha1.InferenceProviderKindClaudeSubscription
 		provider.Spec.OpenAI = nil
@@ -1440,6 +1635,41 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 	if response.Code != http.StatusServiceUnavailable || upstream.request != nil {
 		t.Fatal("inference was forwarded before the private route was ready")
 	}
+
+	t.Run("Bedrock owner route drops the API version", func(t *testing.T) {
+		provider.Spec.Kind = agentzv1alpha1.InferenceProviderKindBedrock
+		provider.Spec.OpenAI = nil
+		provider.Spec.Bedrock = &agentzv1alpha1.BedrockProviderConfig{Region: "us-east-1"}
+		if err := service.k8sClient.Update(t.Context(), provider); err != nil {
+			t.Fatal(err)
+		}
+		if err := ciliumv2.AddToScheme(service.k8sClient.Scheme()); err != nil {
+			t.Fatal(err)
+		}
+		resources, err := service.resolveDelegation(t.Context(), queries.grant, selection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := service.projectDelegation(t.Context(), queries.grant, "app", "", selection, resources); err != nil {
+			t.Fatal(err)
+		}
+		route := &gwv1.HTTPRoute{}
+		key := ctrlclient.ObjectKey{Namespace: namespace, Name: "d-grant-1-model-0"}
+		if err := service.k8sClient.Get(t.Context(), key, route); err != nil {
+			t.Fatal(err)
+		}
+		rewrites := map[string]string{}
+		for _, rule := range route.Spec.Rules {
+			rewrites[*rule.Matches[0].Path.Value] = *rule.Filters[0].URLRewrite.Path.ReplacePrefixMatch
+		}
+		want := map[string]string{
+			"/delegations/grant-1/models/0":       "/v1",
+			"/delegations/grant-1/models/0/model": "/model",
+		}
+		if !maps.Equal(rewrites, want) {
+			t.Fatalf("owner rewrites = %v, want %v", rewrites, want)
+		}
+	})
 }
 
 func TestDelegationCORSMethodsHeadersAndMissingOrigins(t *testing.T) {
@@ -1521,6 +1751,14 @@ func TestDelegationCORSMethodsHeadersAndMissingOrigins(t *testing.T) {
 			origins: []string{"https://app.example"},
 			method:  "POST",
 			want:    http.StatusForbidden,
+		},
+		{
+			name:    "Gemini SDK model path",
+			path:    "/api/inference/v1/v1beta/models/workspace/provider/model:streamGenerateContent",
+			origins: []string{"https://app.example"},
+			method:  "POST",
+			headers: "x-goog-api-key",
+			want:    http.StatusNoContent,
 		},
 		{
 			name:    "unknown route",

@@ -49,3 +49,13 @@ func TestSandboxTargetCallerRoutes(t *testing.T) {
 		t.Fatalf("lost caller matches: %d of %d", count, len(agents))
 	}
 }
+
+func TestSandboxTargetAllowlistsEveryModelCarrier(t *testing.T) {
+	target := SandboxTarget{Name: "provider", Backend: "provider", Models: []string{"a", "b"}}
+	runtime := RenderSandboxTarget("workspace", "sandbox", target, nil)
+	expressions := runtime.Policy.Spec.Traffic.Authorization.Policy.MatchExpressions
+	want := `llm.requestModel in ["a", "b"] && default(json(request.body).model, llm.requestModel) in ["a", "b"]`
+	if len(expressions) != 1 || string(expressions[0]) != want {
+		t.Fatalf("allowlist = %v, want path, form and body models checked", expressions)
+	}
+}

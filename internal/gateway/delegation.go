@@ -596,6 +596,10 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 
 	mcpRequest := r.URL.Path == "/api/mcp"
 	operation := inference.Operation(strings.TrimPrefix(r.URL.Path, "/api/inference/v1"))
+	native, addressed := inference.ParseModelPath(string(operation))
+	if addressed {
+		operation = native.Operation
+	}
 	countTokens := operation == inference.AnthropicTokenCount
 	messages := operation == inference.Messages || countTokens
 	resourcePath, requiredScope := "/api/inference/v1", "inference:use"
@@ -864,11 +868,15 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 	claudeSubscription := false
 	initializingMCP := false
 	path := "/delegations/" + claims.GrantID + "/mcp"
+	query := ""
 	if !mcpRequest {
 		input, err := inference.ValidateDelegated(operation, body)
 		if err != nil {
 			s.delegationError(w, r, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return
+		}
+		if addressed {
+			input.Model = native.Model
 		}
 		index := slices.IndexFunc(selection.Models, func(selected gatewayapi.DelegationModel) bool {
 			return selected.Id == input.Model
@@ -936,7 +944,15 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			)
 			return
 		}
-		path = fmt.Sprintf("/delegations/%s/models/%d%s", claims.GrantID, index, strings.TrimPrefix(r.URL.Path, resourcePath))
+		suffix := strings.TrimPrefix(r.URL.Path, resourcePath)
+		if addressed {
+			suffix = native.Path(provider)
+		}
+		path = fmt.Sprintf("/delegations/%s/models/%d%s", claims.GrantID, index, suffix)
+		// Gemini streams SSE only when asked; otherwise it streams a JSON array.
+		if operation == inference.StreamGenerateContent && r.URL.Query().Get("alt") == "sse" {
+			query = "alt=sse"
+		}
 	}
 	if mcpRequest {
 		if r.Method != http.MethodPost {
@@ -1068,7 +1084,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		Transport: s.delegationTransport,
 		Rewrite: func(req *httputil.ProxyRequest) {
 			req.SetURL(s.delegationTarget)
-			req.Out.URL.RawQuery = ""
+			req.Out.URL.RawQuery = query
 			req.Out.URL.Path = path
 			req.Out.URL.RawPath = ""
 			// Let the transport negotiate and decode compression before inspecting errors.
@@ -1343,7 +1359,8 @@ func (s *Service) delegationCORS(next http.Handler) http.Handler {
 				methods = []string{http.MethodGet}
 			default:
 				operation := inference.Operation(strings.TrimPrefix(r.URL.Path, "/api/inference/v1"))
-				if !slices.Contains(inference.DelegatedOperations, operation) {
+				_, addressed := inference.ParseModelPath(string(operation))
+				if !addressed && !slices.Contains(inference.DelegatedOperations, operation) {
 					methods = nil
 				}
 			}

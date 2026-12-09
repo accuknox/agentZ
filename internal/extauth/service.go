@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -873,13 +874,15 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 	operation := extensions["agentz.operation"]
 	if operation == "inference" {
 		path, _, _ := strings.Cut(httpRequest.GetPath(), "?")
-		var endpoint inference.Operation
+		decoded, err := url.PathUnescape(path)
+		native, addressed := inference.ParseModelPath(decoded)
+		endpoint := native.Operation
 		for _, operation := range inference.DelegatedOperations {
-			if strings.HasSuffix(path, string(operation)) && len(operation) > len(endpoint) {
+			if !addressed && strings.HasSuffix(path, string(operation)) && len(operation) > len(endpoint) {
 				endpoint = operation
 			}
 		}
-		if httpRequest.GetMethod() != "POST" || endpoint == "" {
+		if err != nil || httpRequest.GetMethod() != "POST" || endpoint == "" {
 			return denyDecision(
 				codes.PermissionDenied, typev3.StatusCode_Forbidden,
 				"inference endpoint is not delegated", "delegation_endpoint", slog.LevelWarn,
@@ -890,6 +893,9 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 			body = []byte(httpRequest.GetBody())
 		}
 		input, err := inference.ValidateDelegated(endpoint, body)
+		if err == nil && addressed {
+			input.Model = native.Model
+		}
 		if err != nil || input.Model != extensions["agentz.target"] {
 			return denyDecision(
 				codes.PermissionDenied, typev3.StatusCode_Forbidden,

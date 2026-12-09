@@ -853,21 +853,30 @@ func TestBackendRoutes(t *testing.T) {
 		"/models":                agentgatewayv1alpha1.RouteTypeModels,
 		"/realtime":              agentgatewayv1alpha1.RouteTypeRealtime,
 		"/responses":             agentgatewayv1alpha1.RouteTypeResponses,
+		":generateContent":       agentgatewayv1alpha1.RouteTypeGenerateContent,
+		":streamGenerateContent": agentgatewayv1alpha1.RouteTypeGenerateContent,
+		":countTokens":           agentgatewayv1alpha1.RouteTypeGeminiCountTokens,
 	}
-	forwarded := maps.Clone(typed)
-	for _, suffix := range []string{
+	detect := func(routes map[string]agentgatewayv1alpha1.RouteType, suffixes ...string) map[string]agentgatewayv1alpha1.RouteType {
+		routes = maps.Clone(routes)
+		for _, suffix := range suffixes {
+			routes[suffix] = agentgatewayv1alpha1.RouteTypeDetect
+		}
+		return routes
+	}
+	forwarded := detect(typed,
 		"/fim/completions", "/completions", "/responses/compact", "/images/generations", "/images/variations", "/ocr",
-	} {
-		forwarded[suffix] = agentgatewayv1alpha1.RouteTypeDetect
-	}
+	)
+	vertex := detect(forwarded, ":rawPredict", ":streamRawPredict")
+	bedrock := detect(forwarded, "/invoke", "/invoke-with-response-stream", "/converse", "/converse-stream")
 	want := map[agentzv1alpha1.InferenceProviderKind]map[string]agentgatewayv1alpha1.RouteType{
 		agentzv1alpha1.InferenceProviderKindOpenAI:              forwarded,
 		agentzv1alpha1.InferenceProviderKindAnthropic:           forwarded,
 		agentzv1alpha1.InferenceProviderKindClaudeSubscription:  typed,
 		agentzv1alpha1.InferenceProviderKindOpenAICodex:         typed,
 		agentzv1alpha1.InferenceProviderKindGemini:              forwarded,
-		agentzv1alpha1.InferenceProviderKindVertexAI:            forwarded,
-		agentzv1alpha1.InferenceProviderKindBedrock:             forwarded,
+		agentzv1alpha1.InferenceProviderKindVertexAI:            vertex,
+		agentzv1alpha1.InferenceProviderKindBedrock:             bedrock,
 		agentzv1alpha1.InferenceProviderKindAzure:               forwarded,
 		agentzv1alpha1.InferenceProviderKindOpenAICompatible:    forwarded,
 		agentzv1alpha1.InferenceProviderKindAnthropicCompatible: forwarded,
@@ -961,29 +970,35 @@ func TestDelegatedProviderOperations(t *testing.T) {
 	forwarded := []string{"/fim/completions", "/completions", "/responses/compact", "/images/generations", "/images/variations", "/ocr"}
 	full := append([]string{"/chat/completions", "/responses", "/messages", "/messages/count_tokens"}, forwarded...)
 	anthropic := append([]string{"/chat/completions", "/messages", "/messages/count_tokens"}, forwarded...)
-	google := append([]string{"/chat/completions"}, forwarded...)
+	geminiPaths := []string{":generateContent", ":streamGenerateContent", ":countTokens"}
+	vertexPaths := []string{":rawPredict", ":streamRawPredict"}
+	bedrockPaths := []string{"/invoke", "/invoke-with-response-stream", "/converse", "/converse-stream"}
+	gemini := slices.Concat(full[:1], geminiPaths, forwarded)
+	vertex := slices.Concat(full[:1], geminiPaths, vertexPaths, forwarded)
+	bedrock := slices.Concat(full[:4], bedrockPaths, forwarded)
+	endpoints := slices.Concat(full, geminiPaths, vertexPaths, bedrockPaths)
 	want := map[agentzv1alpha1.InferenceProviderKind][]string{
 		agentzv1alpha1.InferenceProviderKindClaudeSubscription:  {"/messages", "/messages/count_tokens"},
 		agentzv1alpha1.InferenceProviderKindOpenAICodex:         {"/responses"},
 		agentzv1alpha1.InferenceProviderKindAnthropic:           anthropic,
 		agentzv1alpha1.InferenceProviderKindAnthropicCompatible: anthropic,
-		agentzv1alpha1.InferenceProviderKindGemini:              google,
-		agentzv1alpha1.InferenceProviderKindVertexAI:            google,
+		agentzv1alpha1.InferenceProviderKindGemini:              gemini,
+		agentzv1alpha1.InferenceProviderKindVertexAI:            vertex,
 		agentzv1alpha1.InferenceProviderKindOpenAI:              full,
 		agentzv1alpha1.InferenceProviderKindOpenAICompatible:    full,
 		agentzv1alpha1.InferenceProviderKindAzure:               full,
-		agentzv1alpha1.InferenceProviderKindBedrock:             full,
+		agentzv1alpha1.InferenceProviderKindBedrock:             bedrock,
 		"Unknown": nil,
 	}
 	body := []byte(`{"model":"model","store":false,"stream":true}`)
-	for kind, endpoints := range want {
-		for _, endpoint := range full {
+	for kind, supported := range want {
+		for _, endpoint := range endpoints {
 			input, err := ValidateDelegated(Operation(endpoint), body)
 			if err != nil {
 				t.Fatal(err)
 			}
 			err = input.ValidateProvider(kind)
-			allowed := slices.Contains(endpoints, endpoint)
+			allowed := slices.Contains(supported, endpoint)
 			if (err == nil) != allowed {
 				t.Errorf("%s %s allowed = %v, want %v", kind, endpoint, err == nil, allowed)
 			}
@@ -991,13 +1006,49 @@ func TestDelegatedProviderOperations(t *testing.T) {
 				continue
 			}
 			message := "this model has no supported inference endpoint"
-			if len(endpoints) > 0 {
-				message = "this model supports " + strings.Join(endpoints, ", ") + "; choose a supported endpoint"
+			if len(supported) > 0 {
+				message = "this model supports " + strings.Join(supported, ", ") + "; choose a supported endpoint"
 			}
 			if err.Error() != message {
 				t.Errorf("%s %s error = %q, want %q", kind, endpoint, err, message)
 			}
 		}
+	}
+}
+
+func TestDelegatedModelPathRequests(t *testing.T) {
+	t.Parallel()
+
+	cases := []struct {
+		name      string
+		operation Operation
+		body      string
+		allowed   bool
+	}{
+		{"Gemini generation", StreamGenerateContent, `{"contents":[{"role":"user","parts":[{"text":"hi"},{"inlineData":{"mimeType":"image/png","data":"AA=="}}]}],"generationConfig":{"maxOutputTokens":8}}`, true},
+		{"Gemini client tools", GenerateContent, `{"contents":[{"parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f"}]},{"function_declarations":[]}]}`, true},
+		{"Gemini hosted search", GenerateContent, `{"contents":[],"tools":[{"googleSearch":{}}]}`, false},
+		{"Gemini owner RAG", StreamGenerateContent, `{"contents":[],"tools":[{"retrieval":{"vertexRagStore":{}}}]}`, false},
+		{"Gemini uploaded file", GenerateContent, `{"contents":[{"parts":[{"file_data":{"file_uri":"gs://owner/private"}}]}]}`, false},
+		{"Gemini cached content", GeminiCountTokens, `{"generateContentRequest":{"cachedContent":"cachedContents/private"}}`, false},
+		{"Gemini token count", GeminiCountTokens, `{"contents":[{"parts":[{"text":"hi"}]}]}`, true},
+		{"Vertex Anthropic prediction", StreamRawPredict, `{"anthropic_version":"vertex-2023-10-16","max_tokens":8,"stream":true,"messages":[{"role":"user","content":"hi"}]}`, true},
+		{"Vertex Codestral FIM", RawPredict, `{"model":"codestral-2501","prompt":"def f(","suffix":"return 1"}`, true},
+		{"Bedrock conversation", BedrockConverseStream, `{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`, true},
+		{"Bedrock bucket", BedrockConverse, `{"messages":[{"role":"user","content":[{"document":{"source":{"s3Location":{"uri":"s3://owner/private"}}}}]}]}`, false},
+		{"Bedrock invocation", BedrockInvoke, `{"anthropic_version":"bedrock-2023-05-31","max_tokens":8,"messages":[]}`, true},
+		{"nested duplicate", BedrockInvokeStream, `{"messages":[{"role":"user","role":"assistant"}]}`, false},
+		{"array body", GenerateContent, `[{"contents":[]}]`, false},
+		{"trailing value", GenerateContent, `{"contents":[]}{"cachedContent":"private"}`, false},
+		{"not JSON", BedrockInvoke, `{"messages":`, false},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			_, err := ValidateDelegated(test.operation, []byte(test.body))
+			if (err == nil) != test.allowed {
+				t.Fatalf("allowed %v, want %v: %v", err == nil, test.allowed, err)
+			}
+		})
 	}
 }
 

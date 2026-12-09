@@ -9,7 +9,8 @@ import type {
   OAuthRefreshToken,
   SchemaClient,
 } from "@better-auth/oauth-provider"
-import { agentZOAuthProvider } from "./delegation"
+import { apiKeyGrantType } from "@/data/schema"
+import { agentZDeviceAuthorization, agentZOAuthProvider } from "./delegation"
 
 test("revocation binds tokens to their client before invalidating a refresh family", async () => {
   const cases = [
@@ -138,4 +139,61 @@ test("revocation binds tokens to their client before invalidating a refresh fami
     if (scenario.ownRevocation && !scenario.revokedB)
       assert.ok(db.oauthRefreshToken.find((row) => row.clientId === "B")?.revoked, scenario.name)
   }
+})
+
+test("API key applications are rejected by every OAuth flow", async () => {
+  const issuer = "https://issuer.example"
+  const auth = betterAuth({
+    baseURL: issuer,
+    secret: "isolated-test-secret-never-use-in-production",
+    database: memoryAdapter({
+      oauthResource: [],
+      oauthClient: [
+        {
+          id: "client-key",
+          clientId: "key",
+          tokenEndpointAuthMethod: "none",
+          scopes: ["inference:use"],
+          grantTypes: [apiKeyGrantType],
+          responseTypes: [],
+          redirectUris: [],
+          disabled: false,
+        } satisfies SchemaClient<string[]> & { id: string },
+      ],
+      oauthRefreshToken: [],
+      oauthAccessToken: [],
+      deviceCode: [],
+      verification: [],
+    }),
+    plugins: [jwt(), agentZOAuthProvider(issuer), agentZDeviceAuthorization()],
+  })
+  const authorize = await auth.handler(
+    new Request(
+      `${issuer}/api/auth/oauth2/authorize?${new URLSearchParams({
+        response_type: "code",
+        client_id: "key",
+        redirect_uri: "https://app.example/callback",
+        scope: "inference:use",
+        code_challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
+        code_challenge_method: "S256",
+      })}`
+    )
+  )
+  assert.match(authorize.headers.get("location") ?? "", /error=unauthorized_client/)
+  // Codes and refresh tokens come only from the authorization and device flows.
+  const token = await auth.handler(
+    new Request(`${issuer}/api/auth/oauth2/token`, {
+      method: "POST",
+      body: new URLSearchParams({ client_id: "key", grant_type: apiKeyGrantType }),
+    })
+  )
+  assert.equal((await token.json()).error, "unsupported_grant_type")
+  const device = await auth.handler(
+    new Request(`${issuer}/api/auth/device/code`, {
+      method: "POST",
+      body: new URLSearchParams({ client_id: "key", scope: "inference:use" }),
+    })
+  )
+  assert.equal(device.status, 400)
+  assert.equal((await device.json()).error, "unauthorized_client")
 })

@@ -2995,6 +2995,13 @@ WHERE g.id = sqlc.arg(id) AND g.client_id = sqlc.arg(client_id)
     )
   );
 
+-- name: GatewayGetDelegationAPIKeyGrant :one
+SELECT g.id, g.client_id, g.user_id, g.scopes
+FROM delegation_api_keys k
+JOIN delegation_grants g ON g.id = k.grant_id
+WHERE k.hash = sqlc.arg(hash) AND g.revoked_at IS NULL
+  AND (k.expires_at IS NULL OR k.expires_at > now());
+
 -- name: GatewayGetExternalAgent :one
 SELECT * FROM external_agents WHERE client_id = sqlc.arg(client_id);
 

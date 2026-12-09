@@ -1,7 +1,18 @@
 import { Suspense } from "react"
-import { and, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm"
+import Link from "next/link"
+import { KeyRound } from "lucide-react"
+import { and, arrayContains, asc, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core"
 import { AdministrationLoadingState, AdministrationPageHeader } from "@/components/administration"
+import { Button } from "@/components/ui/button"
+import {
+  DropdownMenu,
+  DropdownMenuContent,
+  DropdownMenuGroup,
+  DropdownMenuItem,
+  DropdownMenuTrigger,
+} from "@/components/ui/dropdown-menu"
+import { apiKeyGrantType } from "@/data/schema"
 import { getAuthSession } from "@/lib/auth"
 import { getDB, schema } from "@/db"
 import { ConnectedApplications, type ConnectedApplication } from "./connected-applications"
@@ -11,11 +22,63 @@ export const metadata = { title: "Connected applications" }
 export default function ConnectedApplicationsPage() {
   return (
     <main className="flex min-w-0 flex-1 flex-col gap-6">
-      <AdministrationPageHeader title="Connected applications" />
+      <AdministrationPageHeader
+        title="Connected applications"
+        actions={
+          <Suspense>
+            <CreateAPIKey />
+          </Suspense>
+        }
+      />
       <Suspense fallback={<AdministrationLoadingState />}>
         <ConnectedApplicationsContent />
       </Suspense>
     </main>
+  )
+}
+
+async function CreateAPIKey() {
+  const session = await getAuthSession()
+  if (!session) return null
+  const applications = await getDB()
+    .select({ clientId: schema.oauthClients.clientId, name: schema.oauthClients.name })
+    .from(schema.oauthClients)
+    .innerJoin(
+      schema.members,
+      and(
+        eq(schema.members.organizationId, schema.oauthClients.referenceId),
+        eq(schema.members.userId, session.session.user.id),
+        isNull(schema.members.disabledAt)
+      )
+    )
+    .where(
+      and(
+        arrayContains(schema.oauthClients.grantTypes, [apiKeyGrantType]),
+        eq(schema.oauthClients.disabled, false)
+      )
+    )
+    .orderBy(asc(schema.oauthClients.name))
+  if (!applications.length) return null
+  return (
+    <DropdownMenu>
+      <DropdownMenuTrigger asChild>
+        <Button variant="outline">
+          <KeyRound aria-hidden="true" data-icon="inline-start" />
+          Create API key
+        </Button>
+      </DropdownMenuTrigger>
+      <DropdownMenuContent align="end">
+        <DropdownMenuGroup>
+          {applications.map((application) => (
+            <DropdownMenuItem key={application.clientId} asChild>
+              <Link href={`/oauth/authorize?api_key=${encodeURIComponent(application.clientId)}`}>
+                {application.name}
+              </Link>
+            </DropdownMenuItem>
+          ))}
+        </DropdownMenuGroup>
+      </DropdownMenuContent>
+    </DropdownMenu>
   )
 }
 

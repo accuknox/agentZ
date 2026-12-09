@@ -100,6 +100,19 @@ export const delegationTransactions = pgTable(
   (table) => [index("delegation_transactions_user_client_idx").on(table.userId, table.clientId)]
 )
 
+export const delegationAPIKeys = pgTable("delegation_api_keys", {
+  id: text("id").primaryKey(),
+  grantId: text("grant_id")
+    .notNull()
+    .unique()
+    .references(() => delegationGrants.id, { onDelete: "cascade" }),
+  hash: text("hash").notNull().unique(),
+  start: text("start").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+})
+
 export const delegationMCPSessions = pgTable("delegation_mcp_sessions", {
   id: text("id").primaryKey(),
   grantId: text("grant_id")

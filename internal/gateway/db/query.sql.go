@@ -2911,6 +2911,33 @@ func (q *Queries) GatewayGetCopilotStudioIntegration(ctx context.Context, id str
 	return i, err
 }
 
+const gatewayGetDelegationAPIKeyGrant = `-- name: GatewayGetDelegationAPIKeyGrant :one
+SELECT g.id, g.client_id, g.user_id, g.scopes
+FROM delegation_api_keys k
+JOIN delegation_grants g ON g.id = k.grant_id
+WHERE k.hash = $1 AND g.revoked_at IS NULL
+  AND (k.expires_at IS NULL OR k.expires_at > now())
+`
+
+type GatewayGetDelegationAPIKeyGrantRow struct {
+	ID       string   `json:"id"`
+	ClientID string   `json:"client_id"`
+	UserID   string   `json:"user_id"`
+	Scopes   []string `json:"scopes"`
+}
+
+func (q *Queries) GatewayGetDelegationAPIKeyGrant(ctx context.Context, hash string) (GatewayGetDelegationAPIKeyGrantRow, error) {
+	row := q.db.QueryRow(ctx, gatewayGetDelegationAPIKeyGrant, hash)
+	var i GatewayGetDelegationAPIKeyGrantRow
+	err := row.Scan(
+		&i.ID,
+		&i.ClientID,
+		&i.UserID,
+		&i.Scopes,
+	)
+	return i, err
+}
+
 const gatewayGetDelegationGrant = `-- name: GatewayGetDelegationGrant :one
 SELECT g.id, g.client_id, g.user_id, g.organization_id, g.scopes, g.resources, g.selection, g.created_at, g.approved_at, g.revoked_at
 FROM delegation_grants g

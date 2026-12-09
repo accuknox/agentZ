@@ -1,6 +1,6 @@
 import "server-only"
 
-import { randomUUID } from "node:crypto"
+import { createHash, randomBytes, randomUUID } from "node:crypto"
 import { isDeepStrictEqual } from "node:util"
 import { and, arrayContained, asc, eq, gt, inArray, isNotNull, isNull, not, sql } from "drizzle-orm"
 import { z } from "zod"
@@ -15,6 +15,8 @@ import {
 } from "@/lib/delegation"
 import { DEVICE_CODE_GRANT_TYPE } from "@better-auth/oauth-provider"
 import {
+  apiKeyGrantType,
+  applicationType,
   delegationModelCompatibility,
   delegationRequiresModel,
   oauthApplicationInput,
@@ -32,13 +34,16 @@ export async function saveOAuthApplication(
   if (!session || !(await isActiveSuperadmin(getDB(), organizationId, session.session.user.id)))
     throw new Error("Only an organization superadmin can manage applications.")
   await activateOrganization(organizationId)
-  const grantTypes = [
-    "refresh_token",
-    ...data.loginMethods.map((method) =>
-      method === "device_code" ? DEVICE_CODE_GRANT_TYPE : method
-    ),
-  ]
-  const responseTypes: "code"[] = data.loginMethods.includes("authorization_code") ? ["code"] : []
+  const grantTypes =
+    data.type === "api_key"
+      ? [apiKeyGrantType]
+      : [
+          "refresh_token",
+          ...data.loginMethods.map((method) =>
+            method === "device_code" ? DEVICE_CODE_GRANT_TYPE : method
+          ),
+        ]
+  const responseTypes: "code"[] = grantTypes.includes("authorization_code") ? ["code"] : []
   const auth = getAuth()
   let savedClientId: string
   let secret: string | undefined
@@ -53,27 +58,36 @@ export async function saveOAuthApplication(
         )
       )
     if (!client) throw new Error("Application not found.")
-    let registeredType = "confidential"
-    if (client.tokenEndpointAuthMethod === "none") {
-      registeredType = client.applicationType === "native" ? "native" : "browser"
-    }
-    if (registeredType !== data.type)
+    if (applicationType(client) !== data.type)
       throw new Error("Create a new application to change its client type.")
-    await auth.api.adminUpdateOAuthClient({
-      headers: session.requestHeaders,
-      body: {
-        client_id: clientId,
-        update: {
-          client_name: data.name,
-          redirect_uris: data.redirectUris.length ? data.redirectUris : undefined,
-          scope: data.scopes.join(" "),
-          grant_types: grantTypes,
-          response_types: responseTypes,
-          skip_consent: false,
+    if (data.type !== "api_key")
+      await auth.api.adminUpdateOAuthClient({
+        headers: session.requestHeaders,
+        body: {
+          client_id: clientId,
+          update: {
+            client_name: data.name,
+            redirect_uris: data.redirectUris.length ? data.redirectUris : undefined,
+            scope: data.scopes.join(" "),
+            grant_types: grantTypes,
+            response_types: responseTypes,
+            skip_consent: false,
+          },
         },
-      },
-    })
+      })
     savedClientId = clientId
+  } else if (data.type === "api_key") {
+    // Better Auth registers OAuth clients only. This one has no protocol metadata or secret.
+    savedClientId = randomUUID()
+    await getDB().insert(schema.oauthClients).values({
+      id: randomUUID(),
+      clientId: savedClientId,
+      referenceId: organizationId,
+      redirectUris: [],
+      tokenEndpointAuthMethod: "none",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    })
   } else {
     const client = await auth.api.adminCreateOAuthClient({
       headers: session.requestHeaders,
@@ -317,12 +331,14 @@ export async function approveDelegation(
     !selection.models.length &&
     delegationRequiresModel(agent?.kind, request.type, transaction.scopes)
   )
-    throw new Error("Choose at least one model to connect Claude Code.")
+    throw new Error("Choose at least one model.")
   if (!inference && !mcp && organizationId)
     throw new Error("Identity access does not require an organization.")
   if (!selection.models.length && !selection.mcp.length) organizationId = null
   if ((selection.models.length || selection.mcp.length) && !organizationId)
     throw new Error("Select an organization.")
+  if (transaction.type === "api_key" && organizationId !== transaction.organizationId)
+    throw new Error("Select models from the application's organization.")
   if (organizationId)
     selection = await checkDelegationSelection(organizationId, selection, user, "consent")
   for (const model of selection.models) {
@@ -351,6 +367,7 @@ export async function approveDelegation(
       )
     })
   }
+  let key: string | undefined
   const grantId = await getDB().transaction(async (tx) => {
     const [client] = await tx
       .select()
@@ -375,6 +392,28 @@ export async function approveDelegation(
         )
         .for("update")
       if (!setting) throw new Error("This organization no longer allows resource delegation.")
+    }
+    if (transaction.type === "api_key") {
+      const id = randomUUID()
+      key = `azk_${randomBytes(32).toString("base64url")}`
+      await tx.insert(schema.delegationGrants).values({
+        id,
+        clientId: transaction.clientId,
+        userId: user.id,
+        organizationId,
+        scopes: transaction.scopes,
+        resources: transaction.resources,
+        selection,
+        approvedAt: new Date(),
+      })
+      await tx.insert(schema.delegationAPIKeys).values({
+        id: randomUUID(),
+        grantId: id,
+        hash: createHash("sha256").update(key).digest("base64url"),
+        start: key.slice(0, 12),
+        expiresAt: transaction.expiresAt,
+      })
+      return id
     }
     let grantId: string | null = null
     if (transaction.type === "authorization_code") {
@@ -467,7 +506,7 @@ export async function approveDelegation(
       .where(eq(schema.delegationTransactions.id, transaction.id))
     return id
   })
-  return { grantId }
+  return { grantId, key }
 }
 
 /** denyDeviceDelegation rejects only a pending device owned by the signed-in account. */
@@ -481,6 +520,7 @@ export async function denyDeviceDelegation(
     session.session.user.id,
     session.session.session.id
   )
+  if (device.type !== "device_code") throw new Error("Use a device request.")
   const denied = await getDB()
     .update(schema.deviceCodes)
     .set({ status: "denied" })

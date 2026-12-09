@@ -17,6 +17,7 @@ import {
 } from "@/lib/gateway/client/zod.gen"
 import type { DelegationModel, LensApp } from "@/lib/gateway/client"
 import type { DelegationRequest } from "@/lib/delegation"
+import type { oauthClients } from "@/db/auth-schema"
 
 export const delegationScopes = [
   "openid",
@@ -27,22 +28,38 @@ export const delegationScopes = [
   "mcp:use",
 ]
 
+/** apiKeyGrantType is the only grant of API key applications, so every OAuth flow rejects them. */
+export const apiKeyGrantType = "urn:agentz:params:oauth:grant-type:api-key"
+
+/** applicationType reads the client type an application was registered with. */
+export function applicationType(
+  client: Pick<
+    typeof oauthClients.$inferSelect,
+    "tokenEndpointAuthMethod" | "applicationType" | "grantTypes"
+  >
+) {
+  if (client.grantTypes?.includes(apiKeyGrantType)) return "api_key"
+  if (client.tokenEndpointAuthMethod !== "none") return "confidential"
+  return client.applicationType === "native" ? "native" : "browser"
+}
+
 export const externalAgentInput = z.object({
   name: z.string().trim().min(1, "Enter an agent name.").max(100, "Use 100 characters or fewer."),
   kind: zLensApp.shape.agent_kind.unwrap(),
 })
 
-/** Indicates when the gateway must supply Claude Code with a managed model. */
+/** Indicates when a grant is useless without a model: API keys, and Claude Code's managed model. */
 export function delegationRequiresModel(
   kind: LensApp["agent_kind"],
   login: DelegationRequest["type"],
   scopes: readonly string[]
 ) {
   return (
-    kind === "claude" &&
-    login === "device_code" &&
-    scopes.includes("inference:use") &&
-    !scopes.includes("mcp:use")
+    login === "api_key" ||
+    (kind === "claude" &&
+      login === "device_code" &&
+      scopes.includes("inference:use") &&
+      !scopes.includes("mcp:use"))
   )
 }
 
@@ -80,7 +97,7 @@ export const oauthApplicationInput = z
       .trim()
       .min(1, "Enter an application name.")
       .max(100, "Use 100 characters or fewer."),
-    type: z.enum(["confidential", "browser", "native"]),
+    type: z.enum(["confidential", "browser", "native", "api_key"]),
     loginMethods: z
       .array(z.enum(["authorization_code", "device_code"]))
       .min(1, "Select at least one login method.")
@@ -130,6 +147,19 @@ export const oauthApplicationInput = z
       .min(1, "Select at least one scope."),
   })
   .superRefine((input, ctx) => {
+    if (input.type === "api_key") {
+      if (
+        input.redirectUris.length ||
+        input.authorizedOrigins.length ||
+        input.scopes.join(" ") !== "inference:use"
+      )
+        ctx.addIssue({
+          code: "custom",
+          path: ["type"],
+          message: "API key applications use inference only, without callbacks or origins.",
+        })
+      return
+    }
     if (input.type !== "native" && input.loginMethods.includes("device_code"))
       ctx.addIssue({
         code: "custom",

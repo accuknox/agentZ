@@ -8,9 +8,11 @@ import (
 	"crypto/elliptic"
 	"crypto/rand"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"io"
+	"maps"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -48,6 +50,24 @@ type delegationQueries struct {
 	mcpSession     string
 	permissionsErr error
 	externalAgent  *gatewaydb.ExternalAgent
+	apiKeys        map[string]gatewaydb.GatewayGetDelegationAPIKeyGrantRow
+}
+
+// GatewayGetDelegationAPIKeyGrant resolves unexpired fixture keys by their stored hash.
+func (q *delegationQueries) GatewayGetDelegationAPIKeyGrant(_ context.Context, hash string) (gatewaydb.GatewayGetDelegationAPIKeyGrantRow, error) {
+	if q.err != nil {
+		return gatewaydb.GatewayGetDelegationAPIKeyGrantRow{}, q.err
+	}
+	grant, ok := q.apiKeys[hash]
+	if !ok {
+		return grant, pgx.ErrNoRows
+	}
+	return grant, nil
+}
+
+func delegationAPIKeyHash(key string) string {
+	sum := sha256.Sum256([]byte(key))
+	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
 // GatewayGetExternalAgentGuardrails reports no optional agent policies for delegation fixtures.
@@ -460,6 +480,141 @@ func TestDelegatedAccessRequiresLiveGrantAndAccessToken(t *testing.T) {
 				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.Error.Message == "" {
 					t.Fatalf("missing OpenAI error: %s", response.Body.String())
 				}
+			}
+		})
+	}
+}
+
+func TestDelegatedAccessAcceptsAPIKeysOnlyFromHeaders(t *testing.T) {
+	signingKey, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	issuer := "https://agentz.example"
+	const key = "azk_live-key"
+	queries := &delegationQueries{
+		grant: gatewaydb.DelegationGrant{
+			ID:        "grant-1",
+			ClientID:  "api-key-client",
+			UserID:    testUserID,
+			Scopes:    []string{"inference:use"},
+			Resources: []string{issuer + "/api/inference/v1"},
+			Selection: []byte(`{"models":[],"mcp":[]}`),
+		},
+		apiKeys: map[string]gatewaydb.GatewayGetDelegationAPIKeyGrantRow{
+			delegationAPIKeyHash(key): {
+				ID:       "grant-1",
+				ClientID: "api-key-client",
+				UserID:   testUserID,
+				Scopes:   []string{"inference:use"},
+			},
+		},
+	}
+	service := sandboxTestService(t, queries)
+	service.cfg.ExternalJWTIssuer = issuer
+	service.delegationRequests = make(chan struct{}, 64)
+	service.externalJWTKeyfunc = func(*jwt.Token) (any, error) { return &signingKey.PublicKey, nil }
+	token := jwt.NewWithClaims(jwt.SigningMethodES256, authorization.DelegationClaims{
+		RegisteredClaims: jwt.RegisteredClaims{
+			Issuer:    issuer,
+			Subject:   testUserID,
+			Audience:  jwt.ClaimStrings{issuer + "/api/inference/v1"},
+			ExpiresAt: jwt.NewNumericDate(time.Now().Add(time.Minute)),
+			IssuedAt:  jwt.NewNumericDate(time.Now()),
+		},
+		ClientID: "api-key-client",
+		GrantID:  "grant-1",
+		Scope:    "inference:use",
+	})
+	token.Header["typ"] = "at+jwt"
+	signed, err := token.SignedString(signingKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	cases := []struct {
+		name    string
+		path    string
+		headers http.Header
+		mutate  func()
+		want    int
+	}{
+		{name: "OpenAI bearer", headers: http.Header{"Authorization": {"Bearer " + key}}, want: http.StatusOK},
+		{name: "Anthropic header", headers: http.Header{"X-Api-Key": {key}}, want: http.StatusOK},
+		{name: "Gemini header", headers: http.Header{"X-Goog-Api-Key": {key}}, want: http.StatusOK},
+		{
+			name:    "OAuth ignores unrelated provider headers",
+			headers: http.Header{"Authorization": {"Bearer " + signed}, "X-Api-Key": {"provider-placeholder"}},
+			want:    http.StatusOK,
+		},
+		{name: "query parameter", path: "?key=" + key, want: http.StatusUnauthorized},
+		{
+			name:    "query parameter beside a header",
+			path:    "?api_key=" + key,
+			headers: http.Header{"X-Api-Key": {key}},
+			want:    http.StatusUnauthorized,
+		},
+		{
+			name:    "query parameter beside an access token",
+			path:    "?key=" + key,
+			headers: http.Header{"Authorization": {"Bearer " + signed}},
+			want:    http.StatusUnauthorized,
+		},
+		{
+			name:    "browser origin",
+			headers: http.Header{"X-Api-Key": {key}, "Origin": {"https://app.example"}},
+			want:    http.StatusForbidden,
+		},
+		{
+			name:    "empty browser origin",
+			headers: http.Header{"Authorization": {"Bearer " + key}, "Origin": {""}},
+			want:    http.StatusForbidden,
+		},
+		{
+			name:    "key beside an access token",
+			headers: http.Header{"Authorization": {"Bearer " + signed}, "X-Api-Key": {key}},
+			want:    http.StatusUnauthorized,
+		},
+		{
+			name:    "two key headers",
+			headers: http.Header{"X-Api-Key": {key}, "X-Goog-Api-Key": {key}},
+			want:    http.StatusUnauthorized,
+		},
+		{name: "unknown or expired key", headers: http.Header{"X-Api-Key": {"azk_other"}}, want: http.StatusUnauthorized},
+		{
+			name:    "lookup outage",
+			headers: http.Header{"X-Api-Key": {key}},
+			mutate:  func() { queries.err = io.ErrUnexpectedEOF },
+			want:    http.StatusServiceUnavailable,
+		},
+		{
+			name:    "live grant check",
+			headers: http.Header{"X-Api-Key": {key}},
+			mutate:  func() { queries.revoked = true },
+			want:    http.StatusForbidden,
+		},
+		{
+			name:    "MCP is outside the key's scope",
+			path:    "/api/mcp",
+			headers: http.Header{"X-Api-Key": {key}},
+			want:    http.StatusForbidden,
+		},
+	}
+	for _, test := range cases {
+		t.Run(test.name, func(t *testing.T) {
+			queries.err, queries.revoked = nil, false
+			if test.mutate != nil {
+				test.mutate()
+			}
+			path := "/api/inference/v1/models" + test.path
+			if strings.HasPrefix(test.path, "/") {
+				path = test.path
+			}
+			request := httptest.NewRequest(http.MethodGet, path, nil)
+			maps.Copy(request.Header, test.headers)
+			response := httptest.NewRecorder()
+			service.handleDelegatedRequest(response, request)
+			if response.Code != test.want {
+				t.Fatalf("status %d, want %d: %s", response.Code, test.want, response.Body.String())
 			}
 		})
 	}
@@ -935,6 +1090,43 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 	if response.Header().Get("X-Agentgateway-Guardrail-Error") != "" {
 		t.Fatal("private runtime marker leaked")
 	}
+
+	t.Run("API key reuses the delegated route", func(t *testing.T) {
+		const key = "azk_private-route"
+		queries.apiKeys = map[string]gatewaydb.GatewayGetDelegationAPIKeyGrantRow{
+			delegationAPIKeyHash(key): {ID: "grant-1", ClientID: "client-1", UserID: testUserID, Scopes: []string{"inference:use"}},
+		}
+		upstream.request = nil
+		upstream.response = &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{},
+			Body:       io.NopCloser(strings.NewReader(`{"choices":[]}`)),
+		}
+		request := httptest.NewRequest(http.MethodPost, "/api/inference/v1/chat/completions", strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+key)
+		request.Header.Set("X-Goog-Api-Key", "provider-placeholder")
+		response := httptest.NewRecorder()
+		service.handleDelegatedRequest(response, request)
+		if response.Code != http.StatusOK || upstream.request == nil {
+			t.Fatalf("key inference returned %d: %s", response.Code, response.Body.String())
+		}
+		if upstream.request.URL.Path != "/delegations/grant-1/models/0/chat/completions" {
+			t.Fatalf("key inference used another route: %s", upstream.request.URL.Path)
+		}
+		for _, header := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key"} {
+			if upstream.request.Header.Get(header) != "" {
+				t.Fatalf("%s reached the delegated gateway", header)
+			}
+		}
+		request = httptest.NewRequest(http.MethodGet, "/api/inference/v1/models", nil)
+		request.Header.Set("X-Api-Key", key)
+		response = httptest.NewRecorder()
+		service.handleDelegatedRequest(response, request)
+		var models openAIModels
+		if err := json.Unmarshal(response.Body.Bytes(), &models); err != nil || len(models.Data) != 1 || models.Data[0].ID != selection.Models[0].Id {
+			t.Fatalf("key models listed %d: %s", response.Code, response.Body.String())
+		}
+	})
 
 	t.Run("Claude subscription identities and tenant revocation", func(t *testing.T) {
 		provider.Spec.Kind = agentzv1alpha1.InferenceProviderKindClaudeSubscription

@@ -90,17 +90,7 @@ export async function saveOAuthApplication(
       })
     savedClientId = clientId
   } else if (data.type === "api_key") {
-    // Better Auth registers OAuth clients only. This one has no protocol metadata or secret.
     savedClientId = randomUUID()
-    await getDB().insert(schema.oauthClients).values({
-      id: randomUUID(),
-      clientId: savedClientId,
-      referenceId: organizationId,
-      redirectUris: [],
-      tokenEndpointAuthMethod: "none",
-      createdAt: new Date(),
-      updatedAt: new Date(),
-    })
   } else {
     const client = await auth.api.adminCreateOAuthClient({
       headers: session.requestHeaders,
@@ -122,19 +112,31 @@ export async function saveOAuthApplication(
   try {
     await getDB().transaction(async (tx) => {
       // Keep validated metadata and origins from the same save under the client lock.
-      await tx
-        .update(schema.oauthClients)
-        .set({
-          referenceId: organizationId,
-          userId: null,
-          name: data.name,
-          redirectUris: data.redirectUris,
-          scopes: data.scopes,
-          grantTypes,
-          responseTypes,
-          skipConsent: false,
+      const metadata = {
+        referenceId: organizationId,
+        userId: null,
+        name: data.name,
+        redirectUris: data.redirectUris,
+        scopes: data.scopes,
+        grantTypes,
+        responseTypes,
+        skipConsent: false,
+      }
+      // Better Auth registers OAuth clients only. An API key client has no protocol metadata or secret.
+      if (data.type === "api_key" && !clientId)
+        await tx.insert(schema.oauthClients).values({
+          ...metadata,
+          id: randomUUID(),
+          clientId: savedClientId,
+          tokenEndpointAuthMethod: "none",
+          createdAt: new Date(),
+          updatedAt: new Date(),
         })
-        .where(eq(schema.oauthClients.clientId, savedClientId))
+      else
+        await tx
+          .update(schema.oauthClients)
+          .set(metadata)
+          .where(eq(schema.oauthClients.clientId, savedClientId))
       await tx
         .delete(schema.oauthClientOrigins)
         .where(eq(schema.oauthClientOrigins.clientId, savedClientId))
@@ -156,7 +158,7 @@ export async function saveOAuthApplication(
         )
     })
   } catch (error) {
-    if (!clientId)
+    if (!clientId && data.type !== "api_key")
       await auth.api.deleteOAuthClient({
         headers: session.requestHeaders,
         body: { client_id: savedClientId },
@@ -429,8 +431,12 @@ export async function revokeAPIKey(id: string) {
     )
 }
 
-/** rotateAPIKey replaces a live key's secret in place, so its grant, selection and lifetime carry over. */
-export async function rotateAPIKey(id: string) {
+/**
+ * rotateAPIKey replaces a live key's secret in place, so its grant, selection and lifetime carry
+ * over. It replaces only the secret whose display prefix the caller saw, so a retried or
+ * concurrent rotation cannot invalidate the replacement another response shows.
+ */
+export async function rotateAPIKey(id: string, start: string) {
   const session = await getAuthSession()
   if (!session) throw new Error("Sign in to manage API keys.")
   const secret = apiKeySecret()
@@ -446,6 +452,7 @@ export async function rotateAPIKey(id: string) {
     .where(
       and(
         eq(keys.id, id),
+        eq(keys.start, start),
         or(isNull(keys.expiresAt), gt(keys.expiresAt, sql`now()`)),
         inArray(
           keys.grantId,
@@ -462,7 +469,7 @@ export async function rotateAPIKey(id: string) {
       )
     )
     .returning({ id: keys.id })
-  if (!rotated) throw new Error("This API key is no longer available.")
+  if (!rotated) throw new Error("This API key changed or is no longer available.")
   return { key: secret.key }
 }
 

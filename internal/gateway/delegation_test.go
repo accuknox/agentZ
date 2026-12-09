@@ -1335,8 +1335,15 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			service.handleDelegatedRequest(response, request)
 			return response
 		}
-		for _, operation := range []string{"/audio/transcriptions", "/audio/translations", "/images/edits", "/images/variations"} {
+		mediaTypes := map[string]string{
+			"/audio/transcriptions": "multipart/form-data",
+			"/audio/translations":   "Multipart/Form-Data",
+			"/images/edits":         "multipart/form-data",
+			"/images/variations":    "MULTIPART/FORM-DATA",
+		}
+		for operation, mediaType := range mediaTypes {
 			contentType, body := upload(selection.Models[0].Id)
+			contentType = strings.Replace(contentType, "multipart/form-data", mediaType, 1)
 			upstream.request = nil
 			upstream.response = &http.Response{
 				StatusCode: http.StatusOK,

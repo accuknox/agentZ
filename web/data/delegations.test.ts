@@ -1,7 +1,48 @@
+/// <reference types="bun-types/test" />
 import assert from "node:assert/strict"
+import { createHash } from "node:crypto"
 import { test } from "node:test"
+import { PGlite } from "@electric-sql/pglite"
+import { mock } from "bun:test"
+import { eq, type SQL } from "drizzle-orm"
+import { drizzle } from "drizzle-orm/pglite"
+import { migrate } from "drizzle-orm/pglite/migrator"
 import type { z } from "zod"
+import * as schema from "@/db/schema"
+import type { DelegationModel } from "@/lib/gateway/client"
 import { apiKeyGrantType, applicationType, oauthApplicationInput } from "./schema"
+
+// The data layer runs against the real schema in an in-process PostgreSQL.
+// Only the request session, the gateway, and Next.js server boundaries are faked.
+const db = drizzle(new PGlite(), { schema })
+await migrate(db, { migrationsFolder: `${import.meta.dirname}/../db/migrations` })
+let signedIn = { id: "", name: "" }
+const organizationId = "organization"
+mock.module("server-only", () => ({}))
+mock.module("@/db", () => ({ getDB: () => db, schema }))
+mock.module("@/lib/env", () => ({ getEnv: () => ({ BETTER_AUTH_URL: "https://agentz.example" }) }))
+mock.module("@/lib/auth", () => ({
+  getAuth: () => ({}),
+  getAuthSession: async () => ({
+    requestHeaders: new Headers(),
+    session: { user: signedIn, session: { id: "session", activeOrganizationId: organizationId } },
+  }),
+}))
+mock.module("@/lib/gateway/auth", () => ({ getGatewayAuthToken: async () => "token" }))
+process.env.INTERNAL_GATEWAY_BASE_URL = "http://gateway.example"
+const model = {
+  id: "model",
+  workspace_id: "workspace",
+  namespace: "workspace",
+  provider: "provider",
+  provider_display_name: "Provider",
+  uid: "uid",
+  model: "gpt",
+  model_display_name: "GPT",
+} satisfies DelegationModel
+globalThis.fetch = async () => Response.json({ models: [model], mcp: [] })
+const { approveDelegation, listAPIKeys, revokeAPIKey, rotateAPIKey, saveOAuthApplication } =
+  await import("./delegations")
 
 const browser = {
   name: "Browser",
@@ -91,6 +132,14 @@ test("only browser clients register origins, with one to ten entries", () => {
   )
 })
 
+test("OAuth applications need a login method", () => {
+  const result = oauthApplicationInput.safeParse({ ...browser, loginMethods: [] })
+  assert.deepEqual(
+    result.error?.issues.map((issue) => issue.path.join(".")),
+    ["loginMethods"]
+  )
+})
+
 test("browser callbacks reject insecure hosts and ambiguous URLs", () => {
   for (const uri of [
     "invalid URL",
@@ -128,6 +177,8 @@ test("API key applications register no callbacks, origins, or scopes beyond infe
     scopes: ["inference:use"],
   } satisfies z.input<typeof oauthApplicationInput>
   assert.equal(oauthApplicationInput.safeParse(apiKey).success, true)
+  // A saved API key application has no OAuth grants, so editing it submits no login methods.
+  assert.equal(oauthApplicationInput.safeParse({ ...apiKey, loginMethods: [] }).success, true)
   for (const invalid of [
     { redirectUris: ["https://app.example/callback"] },
     { authorizedOrigins: ["https://app.example"] },
@@ -148,4 +199,150 @@ test("API key applications register no callbacks, origins, or scopes beyond infe
     }),
     "api_key"
   )
+})
+
+test("API key lifecycle stores only hashes and honors each owner's authority", async () => {
+  const owner = { id: "owner", name: "Owner" }
+  const superadmin = { id: "superadmin", name: "Superadmin" }
+  const other = { id: "other", name: "Other" }
+  await db
+    .insert(schema.users)
+    .values(
+      [owner, superadmin, other].map((user) => ({ ...user, email: `${user.id}@agentz.example` }))
+    )
+  await db.insert(schema.organizations).values({
+    id: organizationId,
+    name: "Organization",
+    slug: "organization",
+    createdAt: new Date(),
+  })
+  await db.insert(schema.members).values(
+    [owner, superadmin, other].map((user) => ({
+      id: user.id,
+      organizationId,
+      userId: user.id,
+      createdAt: new Date(),
+    }))
+  )
+  await db
+    .insert(schema.organizationRoles)
+    .values({ id: "superadmin", organizationId, role: "superadmin", permission: "{}" })
+  await db.insert(schema.roleScopes).values({
+    roleId: "superadmin",
+    organizationId,
+    displayName: "Superadmin",
+    systemRole: "superadmin",
+    immutable: true,
+  })
+  await db
+    .insert(schema.memberRoles)
+    .values({ memberId: superadmin.id, roleId: "superadmin", organizationId })
+  await db.insert(schema.organizationDelegation).values({ organizationId, enabled: true })
+
+  signedIn = superadmin
+  const application = {
+    name: "Continue",
+    type: "api_key",
+    redirectUris: [],
+    authorizedOrigins: [],
+    scopes: ["inference:use"],
+  } satisfies z.input<typeof oauthApplicationInput>
+  const { clientId } = await saveOAuthApplication(organizationId, application)
+  const [client] = await db
+    .select()
+    .from(schema.oauthClients)
+    .where(eq(schema.oauthClients.clientId, clientId))
+  assert.ok(client)
+  assert.equal(applicationType(client), "api_key")
+  assert.deepEqual(
+    [client.name, client.scopes, client.grantTypes, client.responseTypes],
+    ["Continue", ["inference:use"], [apiKeyGrantType], []]
+  )
+  await saveOAuthApplication(
+    organizationId,
+    { ...application, name: "Renamed", loginMethods: [] },
+    clientId
+  )
+  const [renamed] = await db
+    .select({ name: schema.oauthClients.name })
+    .from(schema.oauthClients)
+    .where(eq(schema.oauthClients.clientId, clientId))
+  assert.ok(renamed)
+  assert.equal(renamed.name, "Renamed")
+
+  signedIn = owner
+  const hash = (key: string) => createHash("sha256").update(key).digest("base64url")
+  const stored = async (where: SQL) => {
+    const [row] = await db.select().from(schema.delegationAPIKeys).where(where)
+    assert.ok(row)
+    return row
+  }
+  const lifetime = (row: { createdAt: Date; expiresAt: Date | null }) =>
+    row.expiresAt && row.expiresAt.getTime() - row.createdAt.getTime()
+  const issue = async (expiresInDays: "30" | "90" | "365" | "never") => {
+    const { key } = await approveDelegation(
+      { type: "api_key", clientId, expiresInDays },
+      organizationId,
+      { models: [model], mcp: [] }
+    )
+    assert.ok(key)
+    assert.match(key, /^azk_/)
+    const row = await stored(eq(schema.delegationAPIKeys.hash, hash(key)))
+    assert.ok(!JSON.stringify(row).includes(key))
+    assert.equal(row.start, key.slice(0, 12))
+    return row
+  }
+  const monthly = await issue("30")
+  const quarterly = await issue("90")
+  const yearly = await issue("365")
+  const lasting = await issue("never")
+  for (const [row, days] of [
+    [monthly, 30],
+    [quarterly, 90],
+    [yearly, 365],
+  ] as const)
+    assert.ok(Math.abs((lifetime(row) ?? 0) - days * 86_400_000) < 60_000)
+  assert.equal(lifetime(lasting), null)
+  const ids = (keys: { id: string }[]) => keys.map((key) => key.id).sort()
+  const listed = await listAPIKeys({ userId: owner.id })
+  assert.deepEqual(ids(listed), ids([monthly, quarterly, yearly, lasting]))
+  assert.deepEqual(listed[0]?.models, [
+    { id: "model", label: "Unknown workspace / Provider / GPT" },
+  ])
+  assert.deepEqual(ids(await listAPIKeys({ organizationId })), ids(listed))
+  assert.deepEqual(await listAPIKeys({ userId: other.id }), [])
+
+  const current = () => stored(eq(schema.delegationAPIKeys.id, monthly.id))
+  for (const user of [superadmin, other]) {
+    signedIn = user
+    await assert.rejects(rotateAPIKey(monthly.id, monthly.start), /no longer available/)
+  }
+  signedIn = owner
+  const rotations = await Promise.allSettled([
+    rotateAPIKey(monthly.id, monthly.start),
+    rotateAPIKey(monthly.id, monthly.start),
+  ])
+  const rotated = rotations.flatMap((result) =>
+    result.status === "fulfilled" ? [result.value.key] : []
+  )
+  const after = await current()
+  assert.deepEqual(rotated.map(hash), [after.hash], "a stale rotation must not replace the key")
+  assert.equal(lifetime(after), lifetime(monthly))
+  await assert.rejects(rotateAPIKey(monthly.id, monthly.start), /changed/)
+  assert.equal((await current()).hash, after.hash)
+
+  await db
+    .update(schema.delegationAPIKeys)
+    .set({ expiresAt: new Date(Date.now() - 1000) })
+    .where(eq(schema.delegationAPIKeys.id, quarterly.id))
+  await assert.rejects(rotateAPIKey(quarterly.id, quarterly.start), /no longer available/)
+
+  signedIn = other
+  await assert.rejects(revokeAPIKey(monthly.id), /not found/)
+  signedIn = superadmin
+  await revokeAPIKey(monthly.id)
+  signedIn = owner
+  await revokeAPIKey(lasting.id)
+  assert.deepEqual(ids(await listAPIKeys({ userId: owner.id })), ids([quarterly, yearly]))
+  await assert.rejects(rotateAPIKey(monthly.id, after.start), /no longer available/)
 })

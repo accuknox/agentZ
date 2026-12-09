@@ -416,6 +416,7 @@ func TestDelegationTracingOmitsFormUploads(t *testing.T) {
 		"":                                celtypes.String(`{"model":"m"}`),
 		"application/json":                celtypes.String(`{"model":"m"}`),
 		"multipart/form-data; boundary=b": celtypes.NullValue,
+		"Multipart/Form-Data; boundary=b": celtypes.NullValue,
 	}
 	for contentType, want := range cases {
 		headers := map[string]string{}

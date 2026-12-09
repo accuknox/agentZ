@@ -229,7 +229,7 @@ export function APIKeys({
               onClick={() =>
                 startTransition(async () => {
                   if (rotating) {
-                    const result = await rotateAPIKeyAction(rotating.id)
+                    const result = await rotateAPIKeyAction(rotating.id, rotating.start)
                     if ("error" in result) {
                       toast.error(result.error)
                       return

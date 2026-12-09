@@ -329,7 +329,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationTracing(ctx context.Contex
 			// Form uploads are binary files of up to 32 MiB, not messages.
 			agw.AttributeAdd{
 				Name:       "llm.input_messages",
-				Expression: `default(request.headers["content-type"], "").startsWith("multipart/") ? null : string(request.body)`,
+				Expression: `default(request.headers["content-type"], "").matches("(?i)^multipart/") ? null : string(request.body)`,
 			},
 			agw.AttributeAdd{
 				Name:       "gen_ai.request.model",

@@ -74,9 +74,14 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 		ContextExtensions: map[string]string{"agentz.guardrail_revision": "1"},
 	}}
 	traffic := RenderSandboxTarget("organization", "shared", target, agents, admission).Policy.Spec.Traffic
-	expressions := traffic.Authorization.Policy.MatchExpressions
-	if len(expressions) != 1 {
+	if expressions := traffic.Authorization.Policy.MatchExpressions; len(expressions) != 1 {
 		t.Fatalf("allowlist = %v", expressions)
+	}
+	// The largest selection the API admits still fits agentgateway's
+	// 16,384-character CELExpression limit by splitting the allowlist.
+	largest := SandboxTarget{Name: "provider", Backend: "provider", Path: target.Path, Models: []string{"model"}}
+	for i := range 499 {
+		largest.Models = append(largest.Models, fmt.Sprintf("%s%03d", strings.Repeat(string(rune('a'+i%26)), 509), i))
 	}
 	env, err := cel.NewEnv(
 		cel.Variable("request", cel.MapType(cel.StringType, cel.DynType)),
@@ -113,14 +118,6 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	ast, issues := env.Compile(string(expressions[0]))
-	if issues.Err() != nil {
-		t.Fatal(issues.Err())
-	}
-	program, err := env.Program(ast)
-	if err != nil {
-		t.Fatal(err)
-	}
 	const multipart = "multipart/form-data; boundary=b"
 	form := "--b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nother\r\n--b--\r\n"
 	cases := []sandboxModelCase{
@@ -138,6 +135,7 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 		{name: "request model cannot select a Realtime model", path: "/realtime", requestModel: "model"},
 		{name: "form left to admission", path: "/audio/transcriptions", contentType: multipart, body: form, allowed: true},
 		{name: "form with parameter spacing", path: "/images/edits", contentType: "multipart/form-data ; boundary=b", body: form, allowed: true},
+		{name: "form under a mixed-case media type", path: "/audio/transcriptions", contentType: "Multipart/Form-Data; boundary=b", body: form, allowed: true},
 		{name: "form outside form operations", path: "/images/generations", contentType: multipart, body: form, requestModel: "model"},
 		{name: "form under another media type", path: "/images/variations", contentType: "multipart/form-datax; boundary=b", body: form, requestModel: "model"},
 		{name: "unlabelled form", path: "/audio/translations", body: form, requestModel: "model"},
@@ -155,30 +153,53 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 		{name: "path model outside native operations", path: "/models/model/chat/completions", body: `{}`, requestModel: "model"},
 		{name: "path model cannot select a Realtime model", path: "/realtime?model=other", requestModel: "model"},
 	}
-	for _, test := range cases {
-		t.Run(test.name, func(t *testing.T) {
-			path, _, _ := strings.Cut(test.path, "?")
-			llm := map[string]any{}
-			if test.requestModel != "" {
-				llm["requestModel"] = test.requestModel
+	for name, target := range map[string]SandboxTarget{"one model": target, "largest selection": largest} {
+		expressions := RenderSandboxTarget("organization", "shared", target, agents, admission).Policy.Spec.Traffic.Authorization.Policy.MatchExpressions
+		if len(expressions) > 256 {
+			t.Fatalf("%s: %d expressions", name, len(expressions))
+		}
+		programs := make([]cel.Program, len(expressions))
+		for i, expression := range expressions {
+			if len(expression) > 16384 {
+				t.Fatalf("%s: expression %d has %d characters", name, i, len(expression))
 			}
-			headers := map[string]string{}
-			if test.contentType != "" {
-				headers["content-type"] = test.contentType
+			ast, issues := env.Compile(string(expression))
+			if issues.Err() != nil {
+				t.Fatal(issues.Err())
 			}
-			got, _, err := program.Eval(map[string]any{
-				"request": map[string]any{
-					"path":    target.Path + path,
-					"uri":     "http://inference" + target.Path + test.path,
-					"headers": headers,
-					"body":    test.body,
-				},
-				"llm": llm,
+			if programs[i], err = env.Program(ast); err != nil {
+				t.Fatal(err)
+			}
+		}
+		for _, test := range cases {
+			t.Run(name+"/"+test.name, func(t *testing.T) {
+				path, _, _ := strings.Cut(test.path, "?")
+				llm := map[string]any{}
+				if test.requestModel != "" {
+					llm["requestModel"] = test.requestModel
+				}
+				headers := map[string]string{}
+				if test.contentType != "" {
+					headers["content-type"] = test.contentType
+				}
+				allowed := true
+				for _, program := range programs {
+					got, _, err := program.Eval(map[string]any{
+						"request": map[string]any{
+							"path":    target.Path + path,
+							"uri":     "http://inference" + target.Path + test.path,
+							"headers": headers,
+							"body":    test.body,
+						},
+						"llm": llm,
+					})
+					allowed = allowed && err == nil && got == types.True
+				}
+				if allowed != test.allowed {
+					t.Fatalf("allowed = %v; want %v", allowed, test.allowed)
+				}
 			})
-			if (err == nil && got == types.True) != test.allowed {
-				t.Fatalf("allowed = %v, %v; want %v", got, err, test.allowed)
-			}
-		})
+		}
 	}
 
 	// Admission checks every form that the allowlist reads a model from.

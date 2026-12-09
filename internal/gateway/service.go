@@ -1042,6 +1042,15 @@ func openAPIRequestFields(err error) []gatewayapi.FieldError {
 		field = requestErr.Parameter.Name
 	}
 	if schemaErr, ok := errors.AsType[*openapi3.SchemaError](requestErr); ok {
+		// A discriminated oneOf validates only its selected schema, whose
+		// error names the offending field.
+		for schemaErr.SchemaField == "oneOf" && schemaErr.Schema.Discriminator != nil {
+			selected, ok := errors.AsType[*openapi3.SchemaError](schemaErr.Origin)
+			if !ok {
+				break
+			}
+			schemaErr = selected
+		}
 		path := schemaErr.JSONPointer()
 		if len(path) > 0 {
 			field = strings.Join(path, ".")

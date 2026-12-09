@@ -183,10 +183,6 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 	if len(rule.Matches) > 0 {
 		route.Spec.Rules = append(route.Spec.Rules, rule)
 	}
-	quoted := make([]string, 0, len(target.Models))
-	for _, model := range target.Models {
-		quoted = append(quoted, strconv.Quote(model))
-	}
 	suffixes := func(operations ...Operation) string {
 		quoted := make([]string, len(operations))
 		for i, operation := range operations {
@@ -202,15 +198,41 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 	// Admission parses forms and checks their one model, since json() fails on
 	// a form and default() keeps that error. Go's MIME parser reads every
 	// Content-Type this pattern matches as a form, or rejects it.
-	expression := agentgatewayv1alpha1.CELExpression(fmt.Sprintf(
-		`request.path.endsWith(%[2]q) ? `+
-			`default(size(request.uri.query("model")) == 1 ? request.uri.query("model")[0] : "", "") in [%[1]s] : `+
-			`%[3]s ? `+
-			`default(llm.requestModel, "") in [%[1]s] && default(json(request.body).model, llm.requestModel) in [%[1]s] : `+
-			`%[4]s && default(request.headers["content-type"], "").matches(%[5]q) || `+
-			`default(json(request.body).model, "") in [%[1]s]`,
-		strings.Join(quoted, ", "), Realtime, suffixes(ModelPathOperations...), formRequest, `^multipart/form-data\s*(;|$)`,
-	))
+	candidates := fmt.Sprintf(
+		`(request.path.endsWith(%q) ? [default(size(request.uri.query("model")) == 1 ? request.uri.query("model")[0] : "", "")] : `+
+			`%s ? [default(llm.requestModel, ""), default(json(request.body).model, llm.requestModel)] : `+
+			`%s && default(request.headers["content-type"], "").matches(%q) ? [] : `+
+			`[default(json(request.body).model, "")])`,
+		Realtime, suffixes(ModelPathOperations...), formRequest, `^multipart/form-data\s*(;|$)`,
+	)
+	// A CELExpression holds at most 16,384 characters, fewer than the largest
+	// allowlist. Each Require expression checks the candidates that sort into
+	// its contiguous range of the sorted allowlist, so together they check
+	// every candidate against the whole allowlist exactly once.
+	models := slices.Compact(slices.Sorted(slices.Values(target.Models)))
+	quoted := make([]string, len(models))
+	for i, model := range models {
+		quoted[i] = strconv.Quote(model)
+	}
+	allowed := func(start, end int) agentgatewayv1alpha1.CELExpression {
+		var bounds string
+		if start > 0 {
+			bounds += "model < " + quoted[start] + " || "
+		}
+		if end < len(models) {
+			bounds += "model >= " + quoted[end] + " || "
+		}
+		return agentgatewayv1alpha1.CELExpression(fmt.Sprintf(
+			`%s.all(model, %smodel in [%s])`, candidates, bounds, strings.Join(quoted[start:end], ", "),
+		))
+	}
+	var expressions []agentgatewayv1alpha1.CELExpression
+	for start, end := 0, 1; start < len(models); end++ {
+		if end == len(models) || len(allowed(start, end+1)) > 16384 {
+			expressions = append(expressions, allowed(start, end))
+			start = end
+		}
+	}
 	// agentgateway forwards Detect paths as-is, so a canonical forwarded path
 	// is rewritten to what a delegated caller forwards: the operation below the
 	// provider's API version, or the native model path. Other paths keep the
@@ -243,8 +265,8 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 		path = fmt.Sprintf(`request.path.matches(%s) ? request.path.regexReplace(%s, %s) : %s`, pattern, pattern, replacement, path)
 	}
 	upload, grpc := admission, *admission.GRPC
-	models, _ := json.Marshal(target.Models)
-	grpc.ContextExtensions = map[string]string{FormModelsExtension: string(models)}
+	formModels, _ := json.Marshal(target.Models)
+	grpc.ContextExtensions = map[string]string{FormModelsExtension: string(formModels)}
 	maps.Copy(grpc.ContextExtensions, admission.GRPC.ContextExtensions)
 	limit := resource.MustParse("32Mi")
 	upload.GRPC, upload.ForwardBody = &grpc, &agentgatewayv1alpha1.ExtAuthBody{MaxSize: agentgatewayv1alpha1.ByteSize{Value: &limit}}
@@ -262,7 +284,7 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 				Authorization: &agentgatewayv1alpha1.Authorization{
 					Action: agentgatewayv1alpha1.AuthorizationPolicyActionRequire,
 					Policy: agentgatewayv1alpha1.AuthorizationPolicy{
-						MatchExpressions: []agentgatewayv1alpha1.CELExpression{expression},
+						MatchExpressions: expressions,
 					},
 				},
 				ExtAuth: &agentgatewayv1alpha1.ExtAuthOrConditional{

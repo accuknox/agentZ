@@ -103,6 +103,7 @@
     "zod": "^4.6.6"
   },
   "devDependencies": {
+    "@electric-sql/pglite": "^0.6.3",
     "@hey-api/openapi-ts": "0.97.3",
     "@tailwindcss/postcss": "^4.3.1",
     "@tanstack/eslint-plugin-query": "^5.101.1",
@@ -112,6 +113,7 @@
     "@types/react-dom": "^19.2.3",
     "auth": "1.7.7",
     "babel-plugin-react-compiler": "1.0.0",
+    "bun-types": "^1.4.5",
     "drizzle-kit": "^0.31.10",
     "eslint": "^9.39.4",
     "eslint-config-next": "16.2.9",

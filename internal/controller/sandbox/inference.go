@@ -136,6 +136,7 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 				Models:           models[providerKey],
 				Labels:           map[string]string{inference.ProviderLabel: provider.Name},
 				ExtAuth:          kind == agentzv1alpha1.InferenceProviderKindOpenAICodex,
+				VertexAI:         provider.Spec.VertexAI,
 			},
 		)
 	}
@@ -667,6 +668,8 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 
 func (r *Reconciler) inferenceTracing(namespace string) *agentgatewayv1alpha1.Tracing {
 	randomSampling := agentgatewayv1alpha1.CELExpression("true")
+	// Requests a policy rejects before the route rewrites them keep their path.
+	callerPath := fmt.Sprintf("default(metadata.%s, request.path)", inference.RequestPathMetadata)
 	return &agentgatewayv1alpha1.Tracing{
 		PolicyBackendEndpoint: agentgatewayv1alpha1.PolicyBackendEndpoint{
 			BackendRef: r.TraceBackend.BackendRef(inferenceTraceBackendName),
@@ -695,15 +698,15 @@ func (r *Reconciler) inferenceTracing(namespace string) *agentgatewayv1alpha1.Tr
 				},
 				{
 					Name:       "agentz.tenant_namespace",
-					Expression: `request.path.split("/")[2]`,
+					Expression: agentgatewayv1alpha1.CELExpression(callerPath + `.split("/")[2]`),
 				},
 				{
 					Name:       "agentz.sandbox_name",
-					Expression: `request.path.split("/")[5]`,
+					Expression: agentgatewayv1alpha1.CELExpression(callerPath + `.split("/")[5]`),
 				},
 				{
 					Name:       "agentz.agent_name",
-					Expression: `request.path.split("/")[3]`,
+					Expression: agentgatewayv1alpha1.CELExpression(callerPath + `.split("/")[3]`),
 				},
 				{
 					Name:       "gen_ai.request.model",

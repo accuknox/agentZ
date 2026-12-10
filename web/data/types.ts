@@ -31,7 +31,7 @@ export type ListAgentActionResponse<TAgent = Agent> =
 
 export type LensSubject =
   | { kind: "agent"; name: string; sessionId?: string }
-  | { kind: "app"; clientID: string; name: string }
+  | { kind: "app"; clientID: string; name: string; userID?: string }
   | {
       kind: "external-agent"
       clientID: string

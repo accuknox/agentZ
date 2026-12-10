@@ -145,7 +145,10 @@ export function GuardrailEventDetail({
     section,
   })
   if (captured?.source?.agent_name) traceQuery.set("agent_name", captured.source.agent_name)
-  else if (captured?.source?.client_id) traceQuery.set("app_client_id", captured.source.client_id)
+  else if (captured?.source?.client_id) {
+    traceQuery.set("app_client_id", captured.source.client_id)
+    traceQuery.set("user_id", captured.source.user_id)
+  }
   if (captured?.source?.session_id) traceQuery.set("session_id", captured.source.session_id)
   const related = new URLSearchParams({ trace_id: event.trace_id })
   for (const name of ["from", "to"]) {

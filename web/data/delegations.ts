@@ -234,6 +234,41 @@ export async function changeOAuthApplication(
   return {}
 }
 
+/** getApplicationGuardrails limits policy assignments to superadmins of the application's organization. */
+export async function getApplicationGuardrails(organizationId: string, clientId: string) {
+  const session = await getAuthSession()
+  if (!session || !(await isActiveSuperadmin(getDB(), organizationId, session.session.user.id)))
+    return
+  const [application] = await getDB()
+    .select({
+      policies: schema.applicationGuardrails.policies,
+      updatedAt: schema.applicationGuardrails.updatedAt,
+    })
+    .from(schema.oauthClients)
+    .leftJoin(
+      schema.externalAgents,
+      eq(schema.externalAgents.clientId, schema.oauthClients.clientId)
+    )
+    .leftJoin(
+      schema.applicationGuardrails,
+      eq(schema.applicationGuardrails.clientId, schema.oauthClients.clientId)
+    )
+    .where(
+      and(
+        eq(schema.oauthClients.clientId, clientId),
+        eq(schema.oauthClients.referenceId, organizationId),
+        isNull(schema.externalAgents.clientId)
+      )
+    )
+  if (!application) return
+  await activateOrganization(organizationId)
+  return {
+    userId: session.session.user.id,
+    assignment: { policies: application.policies ?? [] },
+    updatedAt: application.updatedAt?.toISOString(),
+  }
+}
+
 /** setOrganizationDelegation turns off resource grants permanently until fresh consent. */
 export async function setOrganizationDelegation(organizationId: string, enabled: boolean) {
   const session = await getAuthSession()

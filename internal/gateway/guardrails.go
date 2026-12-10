@@ -549,7 +549,7 @@ func (s *Service) serveGuardrailPolicies(w http.ResponseWriter, r *http.Request,
 				}
 			}
 		}
-		assignments, err := s.queries.GatewayListOrganizationExternalAgentGuardrails(r.Context(), access.claims.OrganizationID)
+		assignments, err := s.queries.GatewayListOrganizationClientGuardrails(r.Context(), access.claims.OrganizationID)
 		if err != nil {
 			apiutil.WriteInternalError(w, r, err)
 			return
@@ -567,7 +567,7 @@ func (s *Service) serveGuardrailPolicies(w http.ResponseWriter, r *http.Request,
 					apiutil.WriteError(w, r, apiutil.NewError(
 						http.StatusConflict,
 						"resource_in_use",
-						"policy is assigned to an external agent",
+						"policy is assigned to an external agent or application",
 						errBadRequest,
 					))
 					return
@@ -858,9 +858,9 @@ func (s *Service) GetEffectiveGuardrails(w http.ResponseWriter, r *http.Request,
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.GuardrailEffective{Revision: bundle.Revision, Checks: checks})
 }
 
-// resolveExternalAgentGuardrails reads additions only for registered external agents.
-func (s *Service) resolveExternalAgentGuardrails(ctx context.Context, organizationID, workspaceID, clientID string) (api.GuardrailAssignment, error) {
-	policies, err := s.queries.GatewayGetExternalAgentGuardrails(ctx, gatewaydb.GatewayGetExternalAgentGuardrailsParams{
+// resolveClientGuardrails reads additions for registered external agents and applications.
+func (s *Service) resolveClientGuardrails(ctx context.Context, organizationID, workspaceID, clientID string) (api.GuardrailAssignment, error) {
+	policies, err := s.queries.GatewayGetClientGuardrails(ctx, gatewaydb.GatewayGetClientGuardrailsParams{
 		OrganizationID: organizationID,
 		WorkspaceID:    workspaceID,
 		ClientID:       clientID,
@@ -947,13 +947,17 @@ func (s *Service) validateGuardrailChange(ctx context.Context, access resourceAc
 			return fmt.Errorf("sandbox %q: %w", sandbox.Name, err)
 		}
 	}
-	assignments, err := s.queries.GatewayListOrganizationExternalAgentGuardrails(ctx, access.claims.OrganizationID)
+	assignments, err := s.queries.GatewayListOrganizationClientGuardrails(ctx, access.claims.OrganizationID)
 	if err != nil {
 		return err
 	}
 	for _, selected := range assignments {
 		assignment := api.GuardrailAssignment{Policies: selected.Policies}
-		namespace := api.ScopeNamespace(api.ResourceScopeWorkspace, selected.WorkspaceID)
+		// Applications have no Workspace and take only organization policies.
+		namespace := org
+		if selected.WorkspaceID != "" {
+			namespace = api.ScopeNamespace(api.ResourceScopeWorkspace, selected.WorkspaceID)
+		}
 		affected := mandatory
 		for _, ref := range assignment.Policies {
 			source := org
@@ -969,7 +973,7 @@ func (s *Service) validateGuardrailChange(ctx context.Context, access resourceAc
 		}
 		err := guardrails.ValidateConfiguration(ctx, s.k8sClient, namespace, tenant.Spec.Guardrails, assignment, policy)
 		if err != nil {
-			return fmt.Errorf("external agent assignment: %w", err)
+			return fmt.Errorf("external agent or application assignment: %w", err)
 		}
 	}
 	return nil

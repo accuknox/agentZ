@@ -3951,6 +3951,7 @@ export const zGuardrailTraceSource = z.object({
   workspace_id: z.string(),
   agent_name: z.string(),
   client_id: z.string(),
+  user_id: z.string(),
   session_id: z.string(),
   trace_id: zTraceId,
   span_id: zSpanId,
@@ -4876,6 +4877,11 @@ export const zSpanIdQuery = zSpanId
 export const zSessionIdQuery = z.string().min(1)
 
 /**
+ * Optional member whose use of a shared app to include.
+ */
+export const zAppUserIdQuery = z.string().min(1)
+
+/**
  * Inclusive lower bound for trace start time.
  */
 export const zStartedAfterQuery = z.iso.datetime({ offset: true })
@@ -5036,6 +5042,7 @@ export const zListAppTracesQuery = z.object({
   started_after: z.iso.datetime({ offset: true }).optional(),
   started_before: z.iso.datetime({ offset: true }).optional(),
   session_id: z.string().min(1).optional(),
+  user_id: z.string().min(1).optional(),
 })
 
 /**
@@ -5051,6 +5058,7 @@ export const zGetAppTraceChartQuery = z.object({
   started_after: z.iso.datetime({ offset: true }).optional(),
   started_before: z.iso.datetime({ offset: true }).optional(),
   session_id: z.string().min(1).optional(),
+  user_id: z.string().min(1).optional(),
 })
 
 /**
@@ -5094,6 +5102,7 @@ export const zGetAppMcpGraphQuery = z.object({
   from: z.iso.date(),
   to: z.iso.date(),
   session_id: z.string().min(1).optional(),
+  user_id: z.string().min(1).optional(),
 })
 
 /**

@@ -62,6 +62,11 @@ sql:
           import: github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1
           type: ResourceReference
           slice: true
+      - column: application_guardrails.policies
+        go_type:
+          import: github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1
+          type: ResourceReference
+          slice: true
 - engine: postgresql
   queries: internal/gateway/workflow/db/query.sql
   schema:

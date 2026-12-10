@@ -255,6 +255,7 @@ export type {
   AppTrace,
   AppTraceChartPoint,
   AppTraceChartResponse,
+  AppUserIdQuery,
   AssistantMessage,
   AzureInferenceProviderRead,
   AzureInferenceProviderWrite,

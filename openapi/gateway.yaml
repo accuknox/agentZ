@@ -51,6 +51,14 @@ components:
       schema:
         minLength: 1
         type: string
+    AppUserIDQuery:
+      description: Optional member whose use of a shared app to include.
+      in: query
+      name: user_id
+      required: false
+      schema:
+        minLength: 1
+        type: string
     ChatSessionActiveAgentQuery:
       description: Agent name from the active session route.
       in: query
@@ -5860,12 +5868,15 @@ components:
           $ref: '#/components/schemas/SpanID'
         trace_id:
           $ref: '#/components/schemas/TraceID'
+        user_id:
+          type: string
         workspace_id:
           type: string
       required:
       - workspace_id
       - agent_name
       - client_id
+      - user_id
       - session_id
       - trace_id
       - span_id
@@ -33089,6 +33100,7 @@ paths:
       - $ref: '#/components/parameters/FromDateQuery'
       - $ref: '#/components/parameters/ToDateQuery'
       - $ref: '#/components/parameters/SessionIDQuery'
+      - $ref: '#/components/parameters/AppUserIDQuery'
       responses:
         "200":
           content:
@@ -33198,6 +33210,7 @@ paths:
       - $ref: '#/components/parameters/StartedAfterQuery'
       - $ref: '#/components/parameters/StartedBeforeQuery'
       - $ref: '#/components/parameters/SessionIDQuery'
+      - $ref: '#/components/parameters/AppUserIDQuery'
       responses:
         "200":
           content:
@@ -33277,6 +33290,7 @@ paths:
       - $ref: '#/components/parameters/StartedAfterQuery'
       - $ref: '#/components/parameters/StartedBeforeQuery'
       - $ref: '#/components/parameters/SessionIDQuery'
+      - $ref: '#/components/parameters/AppUserIDQuery'
       responses:
         "200":
           content:

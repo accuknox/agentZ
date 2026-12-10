@@ -55,6 +55,8 @@ import {
   SheetFooter,
 } from "@/components/ui/sheet"
 import { Checkbox } from "@/components/ui/checkbox"
+import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
+import { GuardrailsPanel } from "@/components/guardrails/guardrails-panel"
 import { type ColumnDef, getCoreRowModel, useReactTable } from "@tanstack/react-table"
 import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -669,6 +671,242 @@ function ApplicationEditor({
     onSaved(result.secret ? { clientId: result.clientId, secret: result.secret } : undefined)
     toast.success("Application saved")
   })
+  const settings = (
+    <form className="flex min-h-0 flex-1 flex-col" onSubmit={save} noValidate>
+      <div className="min-h-0 flex-1 overflow-y-auto p-4">
+        <FieldGroup>
+          <Controller
+            name="name"
+            control={form.control}
+            render={({ field, fieldState }) => (
+              <Field data-invalid={fieldState.invalid}>
+                <FieldLabel htmlFor="application-name" required>
+                  Name
+                </FieldLabel>
+                <Input
+                  {...field}
+                  id="application-name"
+                  required
+                  maxLength={100}
+                  disabled={pending}
+                  aria-invalid={fieldState.invalid}
+                  aria-describedby={fieldState.invalid ? "application-name-error" : undefined}
+                />
+                <FieldError id="application-name-error" errors={[fieldState.error]} />
+              </Field>
+            )}
+          />
+          <Controller
+            name="type"
+            control={form.control}
+            render={({ field, fieldState }) => (
+              <Field data-disabled={!!client || pending} data-invalid={fieldState.invalid}>
+                <FieldLabel htmlFor="application-type" required>
+                  Client type
+                </FieldLabel>
+                <Select
+                  name={field.name}
+                  value={field.value}
+                  disabled={!!client || pending}
+                  onValueChange={(value) => {
+                    field.onChange(value)
+                    if (value !== "native") form.setValue("loginMethods", ["authorization_code"])
+                  }}
+                >
+                  <SelectTrigger
+                    ref={field.ref}
+                    onBlur={field.onBlur}
+                    id="application-type"
+                    className="w-full"
+                    aria-required="true"
+                    aria-invalid={fieldState.invalid}
+                    aria-describedby="application-type-description application-type-error"
+                  >
+                    <SelectValue>{clientTypes[type].label}</SelectValue>
+                  </SelectTrigger>
+                  <SelectContent position="popper" className="w-(--radix-select-trigger-width)">
+                    <SelectGroup>
+                      {Object.entries(clientTypes).map(([value, option]) => (
+                        <SelectItem key={value} value={value} textValue={option.label}>
+                          <span className="flex flex-col gap-1 py-1">
+                            <span>{option.label}</span>
+                            <span className="text-xs text-muted-foreground">
+                              {option.description}
+                            </span>
+                          </span>
+                        </SelectItem>
+                      ))}
+                    </SelectGroup>
+                  </SelectContent>
+                </Select>
+                <FieldDescription id="application-type-description">
+                  {clientTypes[type].description}
+                </FieldDescription>
+                <FieldError id="application-type-error" errors={[fieldState.error]} />
+              </Field>
+            )}
+          />
+          {type === "native" ? (
+            <Controller
+              name="loginMethods"
+              control={form.control}
+              render={({ field, fieldState }) => (
+                <Field data-invalid={fieldState.invalid}>
+                  <FieldLabel htmlFor="application-login-methods" required>
+                    Login methods
+                  </FieldLabel>
+                  <MultiSelectDropdown
+                    id="application-login-methods"
+                    disabled={pending}
+                    options={[
+                      {
+                        value: "authorization_code",
+                        label: "Browser login with PKCE",
+                        icon: Monitor,
+                      },
+                      { value: "device_code", label: "Device authorization", icon: Smartphone },
+                    ]}
+                    value={field.value ?? []}
+                    onValueChangeAction={field.onChange}
+                  />
+                  <FieldDescription>
+                    Claude uses device authorization. Codex uses browser login with PKCE. Public
+                    clients have no secret.
+                  </FieldDescription>
+                  <FieldError errors={[fieldState.error]} />
+                </Field>
+              )}
+            />
+          ) : null}
+          {type !== "api_key" && (
+            <Controller
+              name="redirectUris"
+              control={form.control}
+              render={({ field, fieldState }) => (
+                <Field data-invalid={fieldState.invalid}>
+                  <FieldLabel
+                    htmlFor="application-redirects"
+                    required={loginMethods?.includes("authorization_code")}
+                  >
+                    Callback URLs
+                  </FieldLabel>
+                  <Textarea
+                    {...field}
+                    id="application-redirects"
+                    required={loginMethods?.includes("authorization_code")}
+                    disabled={pending}
+                    aria-invalid={fieldState.invalid}
+                    aria-describedby="application-redirects-description application-redirects-error"
+                    placeholder="https://app.example.com/auth/agentz/callback"
+                  />
+                  <FieldDescription id="application-redirects-description">
+                    One URL per line. Web clients need HTTPS on a public hostname.
+                    {type === "browser" && " Browser callbacks must match the exact port and path."}
+                    {type === "browser" &&
+                      process.env.NODE_ENV === "development" &&
+                      " In development, browser clients may also use HTTP on localhost, 127.0.0.1, or [::1]."}
+                    {type === "native" &&
+                      " Native clients can use HTTP loopback URLs or a reverse-domain URI scheme. Device-only applications need no callback URL."}
+                  </FieldDescription>
+                  <FieldError id="application-redirects-error" errors={[fieldState.error]} />
+                </Field>
+              )}
+            />
+          )}
+          {type === "browser" && (
+            <Controller
+              name="authorizedOrigins"
+              control={form.control}
+              render={({ field, fieldState }) => (
+                <Field data-invalid={fieldState.invalid}>
+                  <FieldLabel htmlFor="application-origins" required>
+                    Authorized JavaScript origins
+                  </FieldLabel>
+                  <Textarea
+                    {...field}
+                    id="application-origins"
+                    required
+                    disabled={pending}
+                    aria-invalid={fieldState.invalid}
+                    aria-describedby="application-origins-description application-origins-error"
+                    placeholder={"https://app.example.com\nhttp://localhost:5173"}
+                  />
+                  <FieldDescription id="application-origins-description">
+                    One origin per line, up to 10. Include the scheme and port, without a path.
+                    HTTPS is required except for HTTP localhost, 127.0.0.1, or [::1]. These origins
+                    may call OAuth, MCP, and inference APIs from a browser.
+                  </FieldDescription>
+                  <FieldError id="application-origins-error" errors={[fieldState.error]} />
+                </Field>
+              )}
+            />
+          )}
+          {type !== "api_key" && (
+            <Controller
+              name="scopes"
+              control={form.control}
+              render={({ field, fieldState }) => (
+                <FieldSet
+                  disabled={pending}
+                  data-invalid={fieldState.invalid}
+                  aria-describedby="application-scopes-error"
+                >
+                  <FieldLegend variant="label">
+                    Allowed scopes <RequiredIndicator />
+                  </FieldLegend>
+                  <FieldGroup data-slot="checkbox-group">
+                    {scopes.map((scope, index) => (
+                      <Field key={scope.value} orientation="horizontal">
+                        <Checkbox
+                          id={`application-scope-${scope.value}`}
+                          ref={index === 0 ? field.ref : undefined}
+                          onBlur={field.onBlur}
+                          checked={field.value.includes(scope.value)}
+                          disabled={pending}
+                          aria-invalid={fieldState.invalid}
+                          aria-describedby={`application-scope-${scope.value}-description application-scopes-error`}
+                          onCheckedChange={(checked) =>
+                            field.onChange(
+                              checked === true
+                                ? [...field.value, scope.value]
+                                : field.value.filter((value) => value !== scope.value)
+                            )
+                          }
+                        />
+                        <FieldContent>
+                          <FieldLabel htmlFor={`application-scope-${scope.value}`}>
+                            {scope.label}{" "}
+                            <code className="text-xs font-normal text-muted-foreground">
+                              {scope.value}
+                            </code>
+                          </FieldLabel>
+                          <FieldDescription id={`application-scope-${scope.value}-description`}>
+                            {scope.description}
+                          </FieldDescription>
+                        </FieldContent>
+                      </Field>
+                    ))}
+                  </FieldGroup>
+                  <FieldError id="application-scopes-error" errors={[fieldState.error]} />
+                </FieldSet>
+              )}
+            />
+          )}
+          {error && !pending ? (
+            <Alert variant="destructive">
+              <CircleAlert aria-hidden="true" />
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          ) : null}
+        </FieldGroup>
+      </div>
+      <SheetFooter className="shrink-0 flex-row justify-end border-t">
+        <Button type="submit" disabled={pending}>
+          {pending ? "Saving..." : "Save application"}
+        </Button>
+      </SheetFooter>
+    </form>
+  )
   return (
     <Sheet
       open
@@ -683,242 +921,24 @@ function ApplicationEditor({
             Configure callback URLs, browser origins, and the scopes this application may request.
           </SheetDescription>
         </SheetHeader>
-        <form className="flex min-h-0 flex-1 flex-col" onSubmit={save} noValidate>
-          <div className="min-h-0 flex-1 overflow-y-auto p-4">
-            <FieldGroup>
-              <Controller
-                name="name"
-                control={form.control}
-                render={({ field, fieldState }) => (
-                  <Field data-invalid={fieldState.invalid}>
-                    <FieldLabel htmlFor="application-name" required>
-                      Name
-                    </FieldLabel>
-                    <Input
-                      {...field}
-                      id="application-name"
-                      required
-                      maxLength={100}
-                      disabled={pending}
-                      aria-invalid={fieldState.invalid}
-                      aria-describedby={fieldState.invalid ? "application-name-error" : undefined}
-                    />
-                    <FieldError id="application-name-error" errors={[fieldState.error]} />
-                  </Field>
-                )}
+        {client ? (
+          <Tabs defaultValue="settings" className="min-h-0 flex-1 gap-4">
+            <TabsList className="mx-4 w-auto shrink-0">
+              <TabsTrigger value="settings">Settings</TabsTrigger>
+              <TabsTrigger value="guardrails">Guardrails</TabsTrigger>
+            </TabsList>
+            <TabsContent value="settings" className="flex min-h-0 flex-col">
+              {settings}
+            </TabsContent>
+            <TabsContent value="guardrails" className="overflow-y-auto overscroll-contain">
+              <GuardrailsPanel
+                subject={{ kind: "application", organizationId, clientId: client.clientId }}
               />
-              <Controller
-                name="type"
-                control={form.control}
-                render={({ field, fieldState }) => (
-                  <Field data-disabled={!!client || pending} data-invalid={fieldState.invalid}>
-                    <FieldLabel htmlFor="application-type" required>
-                      Client type
-                    </FieldLabel>
-                    <Select
-                      name={field.name}
-                      value={field.value}
-                      disabled={!!client || pending}
-                      onValueChange={(value) => {
-                        field.onChange(value)
-                        if (value !== "native")
-                          form.setValue("loginMethods", ["authorization_code"])
-                      }}
-                    >
-                      <SelectTrigger
-                        ref={field.ref}
-                        onBlur={field.onBlur}
-                        id="application-type"
-                        className="w-full"
-                        aria-required="true"
-                        aria-invalid={fieldState.invalid}
-                        aria-describedby="application-type-description application-type-error"
-                      >
-                        <SelectValue>{clientTypes[type].label}</SelectValue>
-                      </SelectTrigger>
-                      <SelectContent position="popper" className="w-(--radix-select-trigger-width)">
-                        <SelectGroup>
-                          {Object.entries(clientTypes).map(([value, option]) => (
-                            <SelectItem key={value} value={value} textValue={option.label}>
-                              <span className="flex flex-col gap-1 py-1">
-                                <span>{option.label}</span>
-                                <span className="text-xs text-muted-foreground">
-                                  {option.description}
-                                </span>
-                              </span>
-                            </SelectItem>
-                          ))}
-                        </SelectGroup>
-                      </SelectContent>
-                    </Select>
-                    <FieldDescription id="application-type-description">
-                      {clientTypes[type].description}
-                    </FieldDescription>
-                    <FieldError id="application-type-error" errors={[fieldState.error]} />
-                  </Field>
-                )}
-              />
-              {type === "native" ? (
-                <Controller
-                  name="loginMethods"
-                  control={form.control}
-                  render={({ field, fieldState }) => (
-                    <Field data-invalid={fieldState.invalid}>
-                      <FieldLabel htmlFor="application-login-methods" required>
-                        Login methods
-                      </FieldLabel>
-                      <MultiSelectDropdown
-                        id="application-login-methods"
-                        disabled={pending}
-                        options={[
-                          {
-                            value: "authorization_code",
-                            label: "Browser login with PKCE",
-                            icon: Monitor,
-                          },
-                          { value: "device_code", label: "Device authorization", icon: Smartphone },
-                        ]}
-                        value={field.value ?? []}
-                        onValueChangeAction={field.onChange}
-                      />
-                      <FieldDescription>
-                        Claude uses device authorization. Codex uses browser login with PKCE. Public
-                        clients have no secret.
-                      </FieldDescription>
-                      <FieldError errors={[fieldState.error]} />
-                    </Field>
-                  )}
-                />
-              ) : null}
-              {type !== "api_key" && (
-                <Controller
-                  name="redirectUris"
-                  control={form.control}
-                  render={({ field, fieldState }) => (
-                    <Field data-invalid={fieldState.invalid}>
-                      <FieldLabel
-                        htmlFor="application-redirects"
-                        required={loginMethods?.includes("authorization_code")}
-                      >
-                        Callback URLs
-                      </FieldLabel>
-                      <Textarea
-                        {...field}
-                        id="application-redirects"
-                        required={loginMethods?.includes("authorization_code")}
-                        disabled={pending}
-                        aria-invalid={fieldState.invalid}
-                        aria-describedby="application-redirects-description application-redirects-error"
-                        placeholder="https://app.example.com/auth/agentz/callback"
-                      />
-                      <FieldDescription id="application-redirects-description">
-                        One URL per line. Web clients need HTTPS on a public hostname.
-                        {type === "browser" &&
-                          " Browser callbacks must match the exact port and path."}
-                        {type === "browser" &&
-                          process.env.NODE_ENV === "development" &&
-                          " In development, browser clients may also use HTTP on localhost, 127.0.0.1, or [::1]."}
-                        {type === "native" &&
-                          " Native clients can use HTTP loopback URLs or a reverse-domain URI scheme. Device-only applications need no callback URL."}
-                      </FieldDescription>
-                      <FieldError id="application-redirects-error" errors={[fieldState.error]} />
-                    </Field>
-                  )}
-                />
-              )}
-              {type === "browser" && (
-                <Controller
-                  name="authorizedOrigins"
-                  control={form.control}
-                  render={({ field, fieldState }) => (
-                    <Field data-invalid={fieldState.invalid}>
-                      <FieldLabel htmlFor="application-origins" required>
-                        Authorized JavaScript origins
-                      </FieldLabel>
-                      <Textarea
-                        {...field}
-                        id="application-origins"
-                        required
-                        disabled={pending}
-                        aria-invalid={fieldState.invalid}
-                        aria-describedby="application-origins-description application-origins-error"
-                        placeholder={"https://app.example.com\nhttp://localhost:5173"}
-                      />
-                      <FieldDescription id="application-origins-description">
-                        One origin per line, up to 10. Include the scheme and port, without a path.
-                        HTTPS is required except for HTTP localhost, 127.0.0.1, or [::1]. These
-                        origins may call OAuth, MCP, and inference APIs from a browser.
-                      </FieldDescription>
-                      <FieldError id="application-origins-error" errors={[fieldState.error]} />
-                    </Field>
-                  )}
-                />
-              )}
-              {type !== "api_key" && (
-                <Controller
-                  name="scopes"
-                  control={form.control}
-                  render={({ field, fieldState }) => (
-                    <FieldSet
-                      disabled={pending}
-                      data-invalid={fieldState.invalid}
-                      aria-describedby="application-scopes-error"
-                    >
-                      <FieldLegend variant="label">
-                        Allowed scopes <RequiredIndicator />
-                      </FieldLegend>
-                      <FieldGroup data-slot="checkbox-group">
-                        {scopes.map((scope, index) => (
-                          <Field key={scope.value} orientation="horizontal">
-                            <Checkbox
-                              id={`application-scope-${scope.value}`}
-                              ref={index === 0 ? field.ref : undefined}
-                              onBlur={field.onBlur}
-                              checked={field.value.includes(scope.value)}
-                              disabled={pending}
-                              aria-invalid={fieldState.invalid}
-                              aria-describedby={`application-scope-${scope.value}-description application-scopes-error`}
-                              onCheckedChange={(checked) =>
-                                field.onChange(
-                                  checked === true
-                                    ? [...field.value, scope.value]
-                                    : field.value.filter((value) => value !== scope.value)
-                                )
-                              }
-                            />
-                            <FieldContent>
-                              <FieldLabel htmlFor={`application-scope-${scope.value}`}>
-                                {scope.label}{" "}
-                                <code className="text-xs font-normal text-muted-foreground">
-                                  {scope.value}
-                                </code>
-                              </FieldLabel>
-                              <FieldDescription id={`application-scope-${scope.value}-description`}>
-                                {scope.description}
-                              </FieldDescription>
-                            </FieldContent>
-                          </Field>
-                        ))}
-                      </FieldGroup>
-                      <FieldError id="application-scopes-error" errors={[fieldState.error]} />
-                    </FieldSet>
-                  )}
-                />
-              )}
-              {error && !pending ? (
-                <Alert variant="destructive">
-                  <CircleAlert aria-hidden="true" />
-                  <AlertDescription>{error}</AlertDescription>
-                </Alert>
-              ) : null}
-            </FieldGroup>
-          </div>
-          <SheetFooter className="shrink-0 flex-row justify-end border-t">
-            <Button type="submit" disabled={pending}>
-              {pending ? "Saving..." : "Save application"}
-            </Button>
-          </SheetFooter>
-        </form>
+            </TabsContent>
+          </Tabs>
+        ) : (
+          settings
+        )}
       </SheetContent>
     </Sheet>
   )

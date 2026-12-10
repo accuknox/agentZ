@@ -3593,6 +3593,7 @@ export type GuardrailTraceSource = {
   workspace_id: string
   agent_name: string
   client_id: string
+  user_id: string
   session_id: string
   trace_id: TraceId
   span_id: SpanId
@@ -4448,6 +4449,11 @@ export type SpanIdQuery = SpanId
 export type SessionIdQuery = string
 
 /**
+ * Optional member whose use of a shared app to include.
+ */
+export type AppUserIdQuery = string
+
+/**
  * Inclusive lower bound for trace start time.
  */
 export type StartedAfterQuery = string
@@ -4818,6 +4824,10 @@ export type ListAppTracesData = {
      * Optional root session ID.
      */
     session_id?: string
+    /**
+     * Optional member whose use of a shared app to include.
+     */
+    user_id?: string
   }
   url: "/api/lens/apps/{clientID}/traces"
 }
@@ -4871,6 +4881,10 @@ export type GetAppTraceChartData = {
      * Optional root session ID.
      */
     session_id?: string
+    /**
+     * Optional member whose use of a shared app to include.
+     */
+    user_id?: string
   }
   url: "/api/lens/apps/{clientID}/traces/chart"
 }
@@ -5019,6 +5033,10 @@ export type GetAppMcpGraphData = {
      * Optional root session ID.
      */
     session_id?: string
+    /**
+     * Optional member whose use of a shared app to include.
+     */
+    user_id?: string
   }
   url: "/api/lens/apps/{clientID}/mcp/graph"
 }

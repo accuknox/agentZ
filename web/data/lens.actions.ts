@@ -100,6 +100,7 @@ export async function listTracesAction(
       query: {
         ...query,
         session_id: subject.kind === "external-agent" ? subject.sessionId : undefined,
+        user_id: subject.kind === "app" ? subject.userID : undefined,
       },
       client,
     })
@@ -139,6 +140,7 @@ export async function getTraceChartAction(
       query: {
         ...query,
         session_id: subject.kind === "external-agent" ? subject.sessionId : undefined,
+        user_id: subject.kind === "app" ? subject.userID : undefined,
       },
       client,
     })
@@ -363,6 +365,7 @@ export async function getMcpGraphAction(
           query: {
             ...dates,
             session_id: subject.kind === "external-agent" ? subject.sessionId : undefined,
+            user_id: subject.kind === "app" ? subject.userID : undefined,
           },
           client,
         })

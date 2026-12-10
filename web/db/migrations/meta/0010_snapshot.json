@@ -1,5 +1,5 @@
 {
-  "id": "c2bb13e7-acf0-443a-9827-a14c802c025a",
+  "id": "2ad7f290-bb9e-44a0-9c54-66efca7de516",
   "prevId": "9b4696a3-a25c-477a-b0bf-954c1853e293",
   "version": "7",
   "dialect": "postgresql",
@@ -609,6 +609,49 @@
           "value": "(\"api_key_targets\".\"target_type\" = 'agent' AND \"api_key_targets\".\"workflow_name\" = '') OR\n        (\"api_key_targets\".\"target_type\" = 'workflow' AND \"api_key_targets\".\"workflow_name\" <> '')"
         }
       },
+      "isRLSEnabled": false
+    },
+    "public.application_guardrails": {
+      "name": "application_guardrails",
+      "schema": "",
+      "columns": {
+        "client_id": {
+          "name": "client_id",
+          "type": "text",
+          "primaryKey": true,
+          "notNull": true
+        },
+        "policies": {
+          "name": "policies",
+          "type": "jsonb",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "'[]'::jsonb"
+        },
+        "updated_at": {
+          "name": "updated_at",
+          "type": "timestamp with time zone",
+          "primaryKey": false,
+          "notNull": true,
+          "default": "now()"
+        }
+      },
+      "indexes": {},
+      "foreignKeys": {
+        "application_guardrails_client_id_oauth_clients_client_id_fk": {
+          "name": "application_guardrails_client_id_oauth_clients_client_id_fk",
+          "tableFrom": "application_guardrails",
+          "tableTo": "oauth_clients",
+          "columnsFrom": ["client_id"],
+          "columnsTo": ["client_id"],
+          "onDelete": "cascade",
+          "onUpdate": "no action"
+        }
+      },
+      "compositePrimaryKeys": {},
+      "uniqueConstraints": {},
+      "policies": {},
+      "checkConstraints": {},
       "isRLSEnabled": false
     },
     "public.cleanup_jobs": {

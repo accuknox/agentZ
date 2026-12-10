@@ -3951,6 +3951,7 @@ export const zGuardrailTraceSource = z.object({
   workspace_id: z.string(),
   agent_name: z.string(),
   client_id: z.string(),
+  user_id: z.string(),
   session_id: z.string(),
   trace_id: zTraceId,
   span_id: zSpanId,
@@ -4874,6 +4875,11 @@ export const zSpanIdQuery = zSpanId
  * Optional root session ID.
  */
 export const zSessionIdQuery = z.string().min(1)
+
+/**
+ * Optional member whose use of a shared app to include.
+ */
+export const zAppUserIdQuery = z.string().min(1)
 
 /**
  * Inclusive lower bound for trace start time.

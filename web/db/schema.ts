@@ -378,6 +378,15 @@ export const guardrailClientAccess = pgTable(
   ]
 )
 
+// Applications belong to one organization, so only its policies may apply in every Workspace.
+export const applicationGuardrails = pgTable("application_guardrails", {
+  clientId: text("client_id")
+    .primaryKey()
+    .references(() => oauthClients.clientId, { onDelete: "cascade" }),
+  policies: jsonb("policies").$type<ResourceReference[]>().default([]).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+})
+
 // Projects are personal records. Agent authorization never grants project ownership.
 export const codingProjects = pgTable(
   "coding_projects",

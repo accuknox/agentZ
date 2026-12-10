@@ -402,6 +402,7 @@ func (s *Service) guardrailTraceSource(ctx context.Context, access resourceAcces
 		WorkspaceId: source.WorkspaceID,
 		AgentName:   source.AgentName,
 		ClientId:    source.ClientID,
+		UserId:      source.UserID,
 		SessionId:   source.SessionID,
 		TraceId:     hex.EncodeToString(source.TraceID),
 		SpanId:      hex.EncodeToString(source.SpanID),

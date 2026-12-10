@@ -55,7 +55,7 @@ export type ResolvedPageSelection = {
   workflowRuns: WorkflowRunSummary[]
   workflow?: Workflow
   workflowRun?: WorkflowRunDetail
-  defaultAppClientID?: string
+  defaultApp?: LensApp
   sessionNextPageToken?: string
   sessions?: TraceSessionFilterItem[]
   error?: Error
@@ -220,12 +220,15 @@ async function resolveSelection(
   }
   if (appsResult?.error) return { ...state, error: appsResult.error }
   state.apps = appsResult?.data.apps ?? []
-  state.defaultAppClientID = history.find(
-    ([key, route, saved]) =>
-      key === scope &&
-      route === page &&
-      state.apps.some((app) => app.client_id === saved.app_client_id && !app.agent_kind)
-  )?.[2].app_client_id
+  state.defaultApp = history
+    .filter(([key, route]) => key === scope && route === page)
+    .map(([, , saved]) =>
+      state.apps.find(
+        (app) =>
+          !app.agent_kind && app.client_id === saved.app_client_id && app.user?.id === saved.user_id
+      )
+    )
+    .find((app) => app !== undefined)
   if (agentsResult.error && (!isLens || search.agent_name || state.apps.length === 0)) {
     return { ...state, error: agentsResult.error }
   }
@@ -270,12 +273,21 @@ async function resolveSelection(
     }
   }
   const app =
-    state.apps.find((app) => app.client_id === requested.app_client_id) ??
-    (state.agents.length === 0 ? state.apps[0] : undefined)
+    state.apps.find(
+      (app) =>
+        app.client_id === requested.app_client_id &&
+        (!requested.user_id || app.user?.id === requested.user_id)
+    ) ?? (state.agents.length === 0 ? state.apps[0] : undefined)
   if (app) {
     state.selected.app_client_id = app.client_id
+    state.selected.user_id = app.user?.id
     if (!app.agent_kind) {
-      state.subject = { kind: "app", clientID: app.client_id, name: app.name }
+      state.subject = {
+        kind: "app",
+        clientID: app.client_id,
+        name: app.name,
+        userID: app.user?.id,
+      }
       return state
     }
     state.subject = {

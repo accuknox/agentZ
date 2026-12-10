@@ -75,8 +75,8 @@ func delegationAPIKeyHash(key string) string {
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// GatewayGetExternalAgentGuardrails reports no optional agent policies for delegation fixtures.
-func (q *delegationQueries) GatewayGetExternalAgentGuardrails(context.Context, gatewaydb.GatewayGetExternalAgentGuardrailsParams) ([]agentzv1alpha1.ResourceReference, error) {
+// GatewayGetClientGuardrails reports no optional client policies for delegation fixtures.
+func (q *delegationQueries) GatewayGetClientGuardrails(context.Context, gatewaydb.GatewayGetClientGuardrailsParams) ([]agentzv1alpha1.ResourceReference, error) {
 	return nil, pgx.ErrNoRows
 }
 

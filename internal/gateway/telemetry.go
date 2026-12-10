@@ -25,6 +25,7 @@ type appPageScope struct {
 	WorkspaceID    string    `json:"workspace_id"`
 	ClientID       string    `json:"client_id"`
 	SessionID      string    `json:"session_id,omitempty"`
+	UserID         string    `json:"user_id,omitempty"`
 	TraceID        string    `json:"trace_id,omitempty"`
 	Kind           string    `json:"kind"`
 	After          time.Time `json:"after"`
@@ -233,11 +234,16 @@ func (s *Service) ListAppTraces(w http.ResponseWriter, r *http.Request, clientID
 	if params.SessionId != nil {
 		sessionID = *params.SessionId
 	}
+	userID := ""
+	if params.UserId != nil {
+		userID = *params.UserId
+	}
 	scope := appPageScope{
 		OrganizationID: req.claims.OrganizationID,
 		WorkspaceID:    req.workspaceID,
 		ClientID:       clientID,
 		SessionID:      sessionID,
+		UserID:         userID,
 		Kind:           "traces",
 		After:          after,
 		Before:         before,
@@ -251,6 +257,7 @@ func (s *Service) ListAppTraces(w http.ResponseWriter, r *http.Request, clientID
 		WorkspaceID:     req.workspaceID,
 		ClientID:        clientID,
 		SessionID:       sessionID,
+		UserID:          userID,
 		StartedAfter:    after,
 		StartedBefore:   before,
 		PageSize:        int32(limit + 1),
@@ -331,11 +338,16 @@ func (s *Service) GetAppTraceChart(w http.ResponseWriter, r *http.Request, clien
 	if params.SessionId != nil {
 		sessionID = *params.SessionId
 	}
+	userID := ""
+	if params.UserId != nil {
+		userID = *params.UserId
+	}
 	rows, err := s.queries.GatewayGetAppTraceChart(r.Context(), gatewaydb.GatewayGetAppTraceChartParams{
 		OrganizationID: req.claims.OrganizationID,
 		WorkspaceID:    req.workspaceID,
 		ClientID:       clientID,
 		SessionID:      sessionID,
+		UserID:         userID,
 		StartedAfter:   after,
 		StartedBefore:  before,
 	})
@@ -584,11 +596,16 @@ func (s *Service) GetAppMCPGraph(w http.ResponseWriter, r *http.Request, clientI
 	if params.SessionId != nil {
 		sessionID = *params.SessionId
 	}
+	userID := ""
+	if params.UserId != nil {
+		userID = *params.UserId
+	}
 	rows, err := s.queries.GatewayGetAppMCPGraph(r.Context(), gatewaydb.GatewayGetAppMCPGraphParams{
 		OrganizationID:  req.claims.OrganizationID,
 		WorkspaceID:     req.workspaceID,
 		ClientID:        clientID,
 		SessionID:       sessionID,
+		UserID:          userID,
 		StartTimeAfter:  after,
 		StartTimeBefore: before,
 	})

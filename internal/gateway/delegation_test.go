@@ -76,8 +76,8 @@ func delegationAPIKeyHash(key string) string {
 }
 
 // GatewayGetClientGuardrails reports no optional client policies for delegation fixtures.
-func (q *delegationQueries) GatewayGetClientGuardrails(context.Context, gatewaydb.GatewayGetClientGuardrailsParams) ([]agentzv1alpha1.ResourceReference, error) {
-	return nil, pgx.ErrNoRows
+func (q *delegationQueries) GatewayGetClientGuardrails(context.Context, gatewaydb.GatewayGetClientGuardrailsParams) (gatewaydb.GatewayGetClientGuardrailsRow, error) {
+	return gatewaydb.GatewayGetClientGuardrailsRow{}, pgx.ErrNoRows
 }
 
 // GatewayGetExternalAgent returns the configured external agent fixture.

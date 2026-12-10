@@ -96,12 +96,7 @@ func (s *Service) delegationReady(ctx context.Context, grant gatewaydb.Delegatio
 		if workspaceID == "" {
 			return errors.New("guardrail workspace context is missing")
 		}
-		assignment, err := s.resolveClientGuardrails(ctx, grant.OrganizationID.String, workspaceID, grant.ClientID)
-		if err != nil {
-			return err
-		}
-		contextNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspaceID)
-		bundle, err := guardrails.Resolve(ctx, s.k8sClient, contextNamespace, assignment)
+		bundle, err := s.resolveClientGuardrails(ctx, grant.OrganizationID.String, workspaceID, grant.ClientID)
 		if err != nil {
 			return err
 		}
@@ -239,12 +234,7 @@ func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.Gat
 		key := ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: selected.Provider}
 		provider := resources.providers[key]
 
-		assignment, err := s.resolveClientGuardrails(ctx, grant.OrganizationID.String, selected.WorkspaceId, grant.ClientID)
-		if err != nil {
-			return err
-		}
-		contextNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, selected.WorkspaceId)
-		bundle, err := guardrails.Resolve(ctx, s.k8sClient, contextNamespace, assignment)
+		bundle, err := s.resolveClientGuardrails(ctx, grant.OrganizationID.String, selected.WorkspaceId, grant.ClientID)
 		if err != nil {
 			return err
 		}

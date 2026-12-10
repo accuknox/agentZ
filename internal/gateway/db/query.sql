@@ -99,7 +99,7 @@ WHERE event.id = sqlc.arg(id)
   AND event.expires_at > now() AND request.expires_at > now();
 
 -- name: GatewayGetClientGuardrails :one
-SELECT access.policies FROM guardrail_client_access access
+SELECT access.workspace_id, access.policies FROM guardrail_client_access access
 JOIN external_agents agent ON agent.client_id = access.client_id
   AND agent.organization_id = access.organization_id
   AND agent.workspace_id = access.workspace_id
@@ -107,7 +107,7 @@ WHERE access.organization_id = sqlc.arg(organization_id)
   AND access.workspace_id = sqlc.arg(workspace_id)
   AND access.client_id = sqlc.arg(client_id)
 UNION ALL
-SELECT app.policies FROM application_guardrails app
+SELECT '', app.policies FROM application_guardrails app
 JOIN oauth_clients client ON client.client_id = app.client_id
 WHERE client.reference_id = sqlc.arg(organization_id) AND app.client_id = sqlc.arg(client_id);
 

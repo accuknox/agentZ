@@ -2816,7 +2816,7 @@ func (q *Queries) GatewayGetChatSessionState(ctx context.Context, arg GatewayGet
 }
 
 const gatewayGetClientGuardrails = `-- name: GatewayGetClientGuardrails :one
-SELECT access.policies FROM guardrail_client_access access
+SELECT access.workspace_id, access.policies FROM guardrail_client_access access
 JOIN external_agents agent ON agent.client_id = access.client_id
   AND agent.organization_id = access.organization_id
   AND agent.workspace_id = access.workspace_id
@@ -2824,7 +2824,7 @@ WHERE access.organization_id = $1
   AND access.workspace_id = $2
   AND access.client_id = $3
 UNION ALL
-SELECT app.policies FROM application_guardrails app
+SELECT '', app.policies FROM application_guardrails app
 JOIN oauth_clients client ON client.client_id = app.client_id
 WHERE client.reference_id = $1 AND app.client_id = $3
 `
@@ -2835,11 +2835,16 @@ type GatewayGetClientGuardrailsParams struct {
 	ClientID       string `json:"client_id"`
 }
 
-func (q *Queries) GatewayGetClientGuardrails(ctx context.Context, arg GatewayGetClientGuardrailsParams) ([]v1alpha1.ResourceReference, error) {
+type GatewayGetClientGuardrailsRow struct {
+	WorkspaceID string                       `json:"workspace_id"`
+	Policies    []v1alpha1.ResourceReference `json:"policies"`
+}
+
+func (q *Queries) GatewayGetClientGuardrails(ctx context.Context, arg GatewayGetClientGuardrailsParams) (GatewayGetClientGuardrailsRow, error) {
 	row := q.db.QueryRow(ctx, gatewayGetClientGuardrails, arg.OrganizationID, arg.WorkspaceID, arg.ClientID)
-	var policies []v1alpha1.ResourceReference
-	err := row.Scan(&policies)
-	return policies, err
+	var i GatewayGetClientGuardrailsRow
+	err := row.Scan(&i.WorkspaceID, &i.Policies)
+	return i, err
 }
 
 const gatewayGetCodingOperation = `-- name: GatewayGetCodingOperation :one

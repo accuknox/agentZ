@@ -489,7 +489,7 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 		ClientID:       clientID,
 	})
 	if selectErr == nil {
-		assignment.Policies = selected
+		assignment.Policies = selected.Policies
 	}
 	if selectErr != nil && !errors.Is(selectErr, pgx.ErrNoRows) {
 		apiutil.WriteInternalError(w, r, selectErr)

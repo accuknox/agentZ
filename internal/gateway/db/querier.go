@@ -8,7 +8,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -90,7 +89,7 @@ type Querier interface {
 	GatewayGetChatSession(ctx context.Context, arg GatewayGetChatSessionParams) (ChatSession, error)
 	GatewayGetChatSessionGroup(ctx context.Context, arg GatewayGetChatSessionGroupParams) (GatewayGetChatSessionGroupRow, error)
 	GatewayGetChatSessionState(ctx context.Context, arg GatewayGetChatSessionStateParams) (GatewayGetChatSessionStateRow, error)
-	GatewayGetClientGuardrails(ctx context.Context, arg GatewayGetClientGuardrailsParams) ([]v1alpha1.ResourceReference, error)
+	GatewayGetClientGuardrails(ctx context.Context, arg GatewayGetClientGuardrailsParams) (GatewayGetClientGuardrailsRow, error)
 	GatewayGetCodingOperation(ctx context.Context, arg GatewayGetCodingOperationParams) (CodingOperation, error)
 	GatewayGetCodingProject(ctx context.Context, arg GatewayGetCodingProjectParams) (CodingProject, error)
 	GatewayGetCodingThread(ctx context.Context, arg GatewayGetCodingThreadParams) (GatewayGetCodingThreadRow, error)

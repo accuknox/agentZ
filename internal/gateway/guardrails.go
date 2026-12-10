@@ -858,20 +858,24 @@ func (s *Service) GetEffectiveGuardrails(w http.ResponseWriter, r *http.Request,
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.GuardrailEffective{Revision: bundle.Revision, Checks: checks})
 }
 
-// resolveClientGuardrails reads additions for registered external agents and applications.
-func (s *Service) resolveClientGuardrails(ctx context.Context, organizationID, workspaceID, clientID string) (api.GuardrailAssignment, error) {
-	policies, err := s.queries.GatewayGetClientGuardrails(ctx, gatewaydb.GatewayGetClientGuardrailsParams{
+// resolveClientGuardrails resolves the baseline plus a registered external agent's or
+// application's additions for one Workspace.
+func (s *Service) resolveClientGuardrails(ctx context.Context, organizationID, workspaceID, clientID string) (*guardrails.Bundle, error) {
+	row, err := s.queries.GatewayGetClientGuardrails(ctx, gatewaydb.GatewayGetClientGuardrailsParams{
 		OrganizationID: organizationID,
 		WorkspaceID:    workspaceID,
 		ClientID:       clientID,
 	})
-	if errors.Is(err, pgx.ErrNoRows) {
-		return api.GuardrailAssignment{}, nil
+	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+		return nil, err
 	}
-	if err != nil {
-		return api.GuardrailAssignment{}, err
+	namespace := api.ScopeNamespace(api.ResourceScopeWorkspace, workspaceID)
+	// A superadmin assigns an application's organization policies for every
+	// Workspace, so they resolve without each Workspace selecting them.
+	if err == nil && row.WorkspaceID == "" {
+		namespace = api.ScopeNamespace(api.ResourceScopeOrganisation, organizationID)
 	}
-	return api.GuardrailAssignment{Policies: policies}, nil
+	return guardrails.Resolve(ctx, s.k8sClient, namespace, api.GuardrailAssignment{Policies: row.Policies})
 }
 
 // recordGuardrailMutation records the persistence result without storing policy content or credentials.

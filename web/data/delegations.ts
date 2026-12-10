@@ -576,13 +576,23 @@ export async function approveDelegation(
         selection,
         approvedAt: new Date(),
       })
-      await tx.insert(schema.delegationAPIKeys).values({
-        id: randomUUID(),
-        grantId: id,
-        hash: secret.hash,
-        start: secret.start,
-        expiresAt: transaction.expiresAt,
-      })
+      // The secret is shown once, so a retry cannot return it again. It
+      // must not leave a second live key either.
+      const [issued] = await tx
+        .insert(schema.delegationAPIKeys)
+        .values({
+          id: transaction.id,
+          grantId: id,
+          hash: secret.hash,
+          start: secret.start,
+          expiresAt: transaction.expiresAt,
+        })
+        .onConflictDoNothing({ target: schema.delegationAPIKeys.id })
+        .returning({ id: schema.delegationAPIKeys.id })
+      if (!issued)
+        throw new Error(
+          "This API key was already created and its secret shown once. Revoke it if you did not save it, then create another."
+        )
       return id
     }
     let grantId: string | null = null

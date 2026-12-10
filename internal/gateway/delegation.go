@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httputil"
@@ -94,6 +95,34 @@ type inferenceErrorDetail struct {
 	Guardrail *gatewayapi.GuardrailContext `json:"guardrail,omitempty"`
 }
 
+// providerFailureLimit bounds how much of a unary success body is read to
+// recognize a provider error envelope.
+const providerFailureLimit = 64 << 10
+
+// providerFailure tells a provider error envelope, in the client's chat,
+// Messages or Responses format, from a result. A failed Responses object is
+// a result that the client reads like any other.
+type providerFailure struct {
+	Object  string            `json:"object"`
+	Choices []json.RawMessage `json:"choices"`
+	Message *string           `json:"message"`
+	Error   *providerFailure  `json:"error"`
+}
+
+// replayedBody returns the part of a response body already read before the
+// rest, and closes the original body.
+type replayedBody struct {
+	io.Reader
+	io.Closer
+}
+
+// delegatedChatAPI is a chat API whose compatibility the catalog reports, and
+// the operation that serves it.
+type delegatedChatAPI struct {
+	api       gatewayapi.InferenceModelAPI
+	operation inference.Operation
+}
+
 type inferenceError struct {
 	Type  string               `json:"type,omitempty"`
 	Error inferenceErrorDetail `json:"error"`
@@ -111,13 +140,10 @@ func delegatedModelCompatibility(spec agentzv1alpha1.InferenceProviderSpec, mode
 	openAI := kind == agentzv1alpha1.InferenceProviderKindOpenAI || kind == agentzv1alpha1.InferenceProviderKindAzure
 	providerConversion := kind == agentzv1alpha1.InferenceProviderKindGemini ||
 		kind == agentzv1alpha1.InferenceProviderKindVertexAI || kind == agentzv1alpha1.InferenceProviderKindBedrock
-	apis := []struct {
-		api       gatewayapi.InferenceModelAPI
-		operation inference.Operation
-	}{
-		{gatewayapi.ChatCompletions, inference.ChatCompletions},
-		{gatewayapi.Responses, inference.Responses},
-		{gatewayapi.Messages, inference.Messages},
+	apis := []delegatedChatAPI{
+		{api: gatewayapi.ChatCompletions, operation: inference.ChatCompletions},
+		{api: gatewayapi.Responses, operation: inference.Responses},
+		{api: gatewayapi.Messages, operation: inference.Messages},
 	}
 	result := make([]gatewayapi.DelegationAPICompatibility, 0, len(apis))
 	for _, entry := range apis {
@@ -652,14 +678,21 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	// Anthropic and Gemini SDKs send keys in their own headers. Other values
-	// there are provider placeholders that OAuth clients already send.
+	// there are provider placeholders that OAuth clients already send. Some
+	// clients repeat one key in several headers; every carrier must hold it.
 	keys := slices.DeleteFunc(
 		slices.Concat(r.Header.Values("X-Api-Key"), r.Header.Values("X-Goog-Api-Key")),
 		func(value string) bool { return !isAPIKey(value) },
 	)
 	if len(keys) != 0 {
+		if len(r.Header.Values("Authorization")) != 0 || len(secondary) != 0 {
+			if err != nil {
+				bearer = ""
+			}
+			keys = append(keys, bearer)
+		}
 		bearer, err = keys[0], nil
-		if len(keys) != 1 || len(r.Header.Values("Authorization")) != 0 || len(secondary) != 0 {
+		if slices.ContainsFunc(keys, func(key string) bool { return key != keys[0] }) {
 			err = errors.New("provide one credential")
 		}
 	}
@@ -1148,7 +1181,29 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			response.Header.Set("Cache-Control", "no-store, no-transform")
 			gatewayGuardrail := !mcpRequest && response.Header.Get("X-Agentgateway-Guardrail-Error") == "true"
 			response.Header.Del("X-Agentgateway-Guardrail-Error")
-			if response.StatusCode >= http.StatusMultipleChoices {
+			failed := response.StatusCode >= http.StatusMultipleChoices
+			chat := operation == inference.ChatCompletions || operation == inference.Responses || operation == inference.Messages
+			mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+			if !failed && chat && mediaType == "application/json" {
+				// agentgateway forwards a unary provider error envelope with its
+				// success status. Envelopes are small; larger results pass unread.
+				head, err := io.ReadAll(io.LimitReader(response.Body, providerFailureLimit+1))
+				if err != nil {
+					return err
+				}
+				response.Body = replayedBody{
+					Reader: io.MultiReader(bytes.NewReader(head), response.Body),
+					Closer: response.Body,
+				}
+				if len(head) <= providerFailureLimit {
+					// agentgateway serializes every unary result it forwards as JSON.
+					var result providerFailure
+					err := json.Unmarshal(head, &result)
+					envelope := result.Message != nil || result.Error != nil && result.Error.Message != nil
+					failed = err != nil || envelope && len(result.Choices) == 0 && result.Object != "response"
+				}
+			}
+			if failed {
 				var policyError *gatewayapi.GuardrailError
 				if gatewayGuardrail {
 					var rejection gatewayapi.GuardrailRejection
@@ -1165,7 +1220,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 				// Providers may include their API key or account details in errors.
 				// Preserve the HTTP status while keeping credential-bearing diagnostics private.
 				// Resource clients must not follow upstream redirects with their bearer.
-				if response.StatusCode < http.StatusBadRequest {
+				if response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest {
 					response.StatusCode = http.StatusBadGateway
 				}
 				retryAfter := response.Header.Get("Retry-After")
@@ -1290,7 +1345,7 @@ func anthropicErrorType(status int) string {
 	case 529:
 		return "overloaded_error"
 	default:
-		if status >= http.StatusInternalServerError {
+		if status >= http.StatusInternalServerError || status < http.StatusMultipleChoices {
 			return "api_error"
 		}
 		return "invalid_request_error"

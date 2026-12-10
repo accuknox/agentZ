@@ -253,7 +253,11 @@ func (s *jsonbStore) insertBatch(_ context.Context, b batch) error {
 	for i, op := range b.apps {
 		for _, payload := range [][]byte{op.InputMessages, op.OutputMessages, op.ToolArguments, op.ToolResult, op.ToolError} {
 			if bytes.Contains(payload, []byte(`\u0000`)) {
-				return &recordError{error: &pgconn.PgError{Code: "22P05"}, index: i, stage: "app operation"}
+				return &recordError{
+					error: &pgconn.PgError{Code: "22P05"},
+					index: i,
+					stage: "app operation",
+				}
 			}
 		}
 	}
@@ -265,7 +269,9 @@ func TestSinkKeepsOperationsWithUnstorablePayloads(t *testing.T) {
 	upload := appSpanFixture(0)
 	for _, attribute := range upload.Attributes {
 		if attribute.Key == attrLLMInputMessages {
-			attribute.Value.Value = &commonpb.AnyValue_StringValue{StringValue: "--b\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\nRIFF\x00\x00\r\n--b--\r\n"}
+			attribute.Value.Value = &commonpb.AnyValue_StringValue{
+				StringValue: "--b\r\nContent-Disposition: form-data; name=\"file\"\r\n\r\nRIFF\x00\x00\r\n--b--\r\n",
+			}
 		}
 	}
 	events := make(chan event, 2)
@@ -278,7 +284,12 @@ func TestSinkKeepsOperationsWithUnstorablePayloads(t *testing.T) {
 	}
 	close(events)
 	store := &jsonbStore{}
-	s := &sink{store: store, stats: &stats{}, cfg: Config{BatchSize: 2, FlushInterval: time.Millisecond}, events: events}
+	s := &sink{
+		store:  store,
+		stats:  &stats{},
+		cfg:    Config{BatchSize: 2, FlushInterval: time.Millisecond},
+		events: events,
+	}
 	s.run(t.Context())
 	if len(store.stored) != 2 || s.stats.discarded != 0 {
 		t.Fatalf("stored %d operations, discarded %d", len(store.stored), s.stats.discarded)

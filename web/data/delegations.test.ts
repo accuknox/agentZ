@@ -1,6 +1,6 @@
 /// <reference types="bun-types/test" />
 import assert from "node:assert/strict"
-import { createHash } from "node:crypto"
+import { createHash, randomUUID } from "node:crypto"
 import { test } from "node:test"
 import { PGlite } from "@electric-sql/pglite"
 import { mock } from "bun:test"
@@ -281,7 +281,7 @@ test("API key lifecycle stores only hashes and honors each owner's authority", a
     row.expiresAt && row.expiresAt.getTime() - row.createdAt.getTime()
   const issue = async (expiresInDays: "30" | "90" | "365" | "never") => {
     const { key } = await approveDelegation(
-      { type: "api_key", clientId, expiresInDays },
+      { type: "api_key", clientId, expiresInDays, requestId: randomUUID() },
       organizationId,
       { models: [model], mcp: [] }
     )
@@ -304,6 +304,36 @@ test("API key lifecycle stores only hashes and honors each owner's authority", a
     assert.ok(Math.abs((lifetime(row) ?? 0) - days * 86_400_000) < 60_000)
   assert.equal(lifetime(lasting), null)
   const ids = (keys: { id: string }[]) => keys.map((key) => key.id).sort()
+
+  // A retry after a lost response must not leave a second live key. The first
+  // secret cannot be shown again, so the retry is refused.
+  const retried = {
+    type: "api_key",
+    clientId,
+    expiresInDays: "30",
+    requestId: randomUUID(),
+  } as const
+  const grants = async () =>
+    (
+      await db
+        .select()
+        .from(schema.delegationGrants)
+        .where(eq(schema.delegationGrants.clientId, clientId))
+    ).length
+  const before = await grants()
+  const attempts = await Promise.allSettled([
+    approveDelegation(retried, organizationId, { models: [model], mcp: [] }),
+    approveDelegation(retried, organizationId, { models: [model], mcp: [] }),
+  ])
+  assert.deepEqual(attempts.map((attempt) => attempt.status).sort(), ["fulfilled", "rejected"])
+  await assert.rejects(
+    approveDelegation(retried, organizationId, { models: [model], mcp: [] }),
+    /already created/
+  )
+  assert.equal(await grants(), before + 1)
+  const reissued = await stored(eq(schema.delegationAPIKeys.id, retried.requestId))
+  await revokeAPIKey(reissued.id)
+
   const listed = await listAPIKeys({ userId: owner.id })
   assert.deepEqual(ids(listed), ids([monthly, quarterly, yearly, lasting]))
   assert.deepEqual(listed[0]?.models, [

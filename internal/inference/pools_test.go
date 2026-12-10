@@ -7,6 +7,7 @@ import (
 	"testing"
 	"time"
 
+	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	"github.com/google/cel-go/cel"
 	"github.com/google/cel-go/common/types"
 	corev1 "k8s.io/api/core/v1"
@@ -22,6 +23,12 @@ type resolvePoolInvalidMembershipCase struct {
 	name    string
 	members []agentzv1alpha1.InferencePoolMember
 	field   string
+}
+
+type poolOperationCase struct {
+	members []*agentzv1alpha1.InferenceProvider
+	path    string
+	allowed bool
 }
 
 type poolHealthCase struct {
@@ -433,6 +440,81 @@ func TestRenderPoolBackend(t *testing.T) {
 	for i, group := range backend.Spec.AI.PriorityGroups {
 		if group.Providers[0].Policies.Health != nil {
 			t.Fatalf("group %d rendered health with failover disabled", i)
+		}
+	}
+}
+
+func TestPoolBackendRefusesOperationsOutsideItsMembers(t *testing.T) {
+	t.Parallel()
+
+	openAI := poolProvider("openai", agentzv1alpha1.InferenceProviderKindOpenAI)
+	anthropic := poolProvider("anthropic", agentzv1alpha1.InferenceProviderKindAnthropic)
+	codex := poolProvider("codex", agentzv1alpha1.InferenceProviderKindOpenAICodex)
+	mixed := []*agentzv1alpha1.InferenceProvider{openAI, anthropic}
+	subscription := []*agentzv1alpha1.InferenceProvider{openAI, codex}
+	prefix := "/agents/workspace/agent/sandboxes/sandbox/pools/pool/v1"
+	cases := []poolOperationCase{
+		{members: mixed, path: prefix + "/chat/completions", allowed: true},
+		{members: mixed, path: prefix + "/messages", allowed: true},
+		{members: mixed, path: prefix + "/messages/count_tokens", allowed: true},
+		{members: mixed, path: prefix + "/fim/completions", allowed: true},
+		{members: mixed, path: prefix + "/completions", allowed: true},
+		{members: mixed, path: prefix + "/models", allowed: true},
+		{members: mixed, path: prefix + "/embeddings"},
+		{
+			members: mixed,
+			path:    "/agents/workspace/agent/sandboxes/sandbox/pools/pool/v2/rerank",
+		},
+		{members: mixed, path: prefix + "/responses"},
+		{members: mixed, path: prefix + "/realtime"},
+		{members: mixed, path: prefix + "/models/gemini:generateContent"},
+		{members: subscription, path: prefix + "/responses", allowed: true},
+		{members: subscription, path: prefix + "/chat/completions"},
+		{members: subscription, path: prefix + "/completions"},
+		{members: subscription, path: prefix + "/fim/completions"},
+		{members: subscription, path: prefix + "/responses/compact"},
+	}
+	env, err := cel.NewEnv(cel.Variable("request", cel.DynType))
+	if err != nil {
+		t.Fatal(err)
+	}
+	pool := &agentzv1alpha1.InferencePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "default"},
+	}
+	for _, test := range cases {
+		var definition PoolDefinition
+		for _, provider := range test.members {
+			definition.Members = append(definition.Members, ResolvedPoolMember{
+				Ref:      agentzv1alpha1.InferencePoolMember{Provider: provider.Name, Model: "model"},
+				Provider: provider,
+			})
+		}
+		backend, err := RenderPoolBackend(pool, definition)
+		if err != nil {
+			t.Fatal(err)
+		}
+		authorization := backend.Spec.Policies.Authorization
+		if authorization == nil || authorization.Action != agentgatewayv1alpha1.AuthorizationPolicyActionRequire {
+			t.Fatalf("pool authorization = %#v, want required operations", authorization)
+		}
+		allowed := true
+		for _, expression := range authorization.Policy.MatchExpressions {
+			ast, issues := env.Compile(string(expression))
+			if issues.Err() != nil {
+				t.Fatal(issues.Err())
+			}
+			program, err := env.Program(ast)
+			if err != nil {
+				t.Fatal(err)
+			}
+			result, _, err := program.Eval(map[string]any{"request": map[string]any{"path": test.path}})
+			if err != nil {
+				t.Fatal(err)
+			}
+			allowed = allowed && result == types.True
+		}
+		if allowed != test.allowed {
+			t.Errorf("%s/%s %s allowed = %v, want %v", test.members[0].Name, test.members[1].Name, test.path, allowed, test.allowed)
 		}
 	}
 }

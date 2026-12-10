@@ -133,9 +133,7 @@ func ValidateDelegated(path ModelPath, query url.Values, contentType string, bod
 		if operation != GenerateContent && operation != StreamGenerateContent {
 			return &input, nil
 		}
-		var generation struct {
-			Tools []map[string]json.RawMessage `json:"tools"`
-		}
+		var generation generateContentRequest
 		if err := json.Unmarshal(body, &generation); err != nil {
 			return nil, errors.New("provide a valid JSON request")
 		}
@@ -259,12 +257,21 @@ func validateNativeFields(body []byte) error {
 // carries its content inline: the model, and no reference to the owner's
 // stored OCR documents.
 type jsonRequest struct {
-	Model    string `json:"model"`
-	Stream   bool   `json:"stream"`
-	Document struct {
-		Type   string `json:"type"`
-		FileID string `json:"file_id"`
-	} `json:"document"`
+	Model    string       `json:"model"`
+	Stream   bool         `json:"stream"`
+	Document jsonDocument `json:"document"`
+}
+
+// jsonDocument is the document of an OCR request.
+type jsonDocument struct {
+	Type   string `json:"type"`
+	FileID string `json:"file_id"`
+}
+
+// generateContentRequest holds the tools of a native Gemini generation, the
+// only part of its body AgentZ restricts beyond native fields.
+type generateContentRequest struct {
+	Tools []map[string]json.RawMessage `json:"tools"`
 }
 
 // validateDelegatedRequest validates the resource-bearing portions of the OpenAI

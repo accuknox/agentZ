@@ -372,14 +372,22 @@ func TestDelegationTracingOmitsFormUploads(t *testing.T) {
 		}
 	}
 	r := &ExtAuthRuntimeReconciler{
-		Client:       fake.NewClientBuilder().WithScheme(scheme).Build(),
-		TraceBackend: sandboxcontroller.TraceBackend{Mode: sandboxcontroller.TraceBackendModeStatic, Host: "192.0.2.10", Port: 4317},
+		Client: fake.NewClientBuilder().WithScheme(scheme).Build(),
+		TraceBackend: sandboxcontroller.TraceBackend{
+			Mode: sandboxcontroller.TraceBackendModeStatic,
+			Host: "192.0.2.10",
+			Port: 4317,
+		},
 	}
-	if err := r.reconcileDelegationTracing(t.Context(), "tenant", inference.GatewayName, true, nil); err != nil {
+	err := r.reconcileDelegationTracing(t.Context(), "tenant", inference.GatewayName, true, nil)
+	if err != nil {
 		t.Fatal(err)
 	}
 	policy := &agw.AgentgatewayPolicy{}
-	key := client.ObjectKey{Namespace: "tenant", Name: inference.GatewayName + "-delegation-tracing"}
+	key := client.ObjectKey{
+		Namespace: "tenant",
+		Name:      inference.GatewayName + "-delegation-tracing",
+	}
 	if err := r.Get(t.Context(), key, policy); err != nil {
 		t.Fatal(err)
 	}
@@ -393,7 +401,8 @@ func TestDelegationTracingOmitsFormUploads(t *testing.T) {
 		cel.Function("default", cel.Overload("default_dyn", []*cel.Type{cel.DynType, cel.DynType}, cel.DynType,
 			cel.OverloadIsNonStrict(),
 			cel.BinaryBinding(func(value, fallback ref.Val) ref.Val {
-				if err, ok := value.(*celtypes.Err); ok && strings.HasPrefix(err.Error(), "no such key") {
+				err, ok := value.(*celtypes.Err)
+				if ok && strings.HasPrefix(err.Error(), "no such key") {
 					return fallback
 				}
 				return value

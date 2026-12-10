@@ -296,6 +296,8 @@ const consentRequest = z.discriminatedUnion("type", [
     type: z.literal("api_key"),
     clientId: z.string().min(1),
     expiresInDays: z.enum(["30", "90", "365", "never"]),
+    // Identifies one issuance, so a retried approval cannot issue a second key.
+    requestId: z.uuid(),
   }),
 ])
 
@@ -326,6 +328,7 @@ export async function delegationRequest(
     if (!client?.organizationId) throw new Error("This application is unavailable.")
     return {
       type: request.type,
+      id: request.requestId,
       clientId: client.clientId,
       organizationId: client.organizationId,
       scopes: ["inference:use"],

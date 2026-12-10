@@ -28,7 +28,9 @@ func TestSandboxAdmissionChecksFormModels(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	sandbox := &agentzv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: "debug", Namespace: "workspace"}}
+	sandbox := &agentzv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "debug", Namespace: "workspace"},
+	}
 	organization := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, "organization")
 	workspace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "workspace", Labels: map[string]string{
 		agentzv1alpha1.WorkspaceNameLabel:        "workspace",
@@ -51,13 +53,43 @@ func TestSandboxAdmissionChecksFormModels(t *testing.T) {
 	file := "--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\nRIFF�\r\n"
 	other := "--b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nforbidden\r\n"
 	cases := []admissionCase{
-		{"allowed model", form, model + file + "--b--\r\n", true, codes.OK},
-		{"other model", form, file + other + "--b--\r\n", true, codes.PermissionDenied},
-		{"duplicate model", form, model + file + other + "--b--\r\n", true, codes.InvalidArgument},
-		{"truncated", form, model + file, true, codes.InvalidArgument},
-		{"empty", form, "", true, codes.InvalidArgument},
-		{"JSON left to the allowlist", "application/json", `{"model":"forbidden"}`, true, codes.OK},
-		{"not an upload", form, "", false, codes.OK},
+		{
+			name:        "allowed model",
+			contentType: form,
+			body:        model + file + "--b--\r\n",
+			upload:      true,
+			want:        codes.OK,
+		},
+		{
+			name:        "other model",
+			contentType: form,
+			body:        file + other + "--b--\r\n",
+			upload:      true,
+			want:        codes.PermissionDenied,
+		},
+		{
+			name:        "duplicate model",
+			contentType: form,
+			body:        model + file + other + "--b--\r\n",
+			upload:      true,
+			want:        codes.InvalidArgument,
+		},
+		{
+			name:        "truncated",
+			contentType: form,
+			body:        model + file,
+			upload:      true,
+			want:        codes.InvalidArgument,
+		},
+		{name: "empty", contentType: form, upload: true, want: codes.InvalidArgument},
+		{
+			name:        "JSON left to the allowlist",
+			contentType: "application/json",
+			body:        `{"model":"forbidden"}`,
+			upload:      true,
+			want:        codes.OK,
+		},
+		{name: "not an upload", contentType: form, want: codes.OK},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {

@@ -198,11 +198,15 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 	// Admission parses forms and checks their one model, since json() fails on
 	// a form and default() keeps that error. Go's MIME parser reads every
 	// Content-Type this pattern matches as a form, or rejects it.
-	candidates := fmt.Sprintf(
-		`(request.path.endsWith(%q) ? [default(size(request.uri.query("model")) == 1 ? request.uri.query("model")[0] : "", "")] : `+
-			`%s ? [default(llm.requestModel, ""), default(json(request.body).model, llm.requestModel)] : `+
-			`%s && default(request.headers["content-type"], "").matches(%q) ? [] : `+
-			`[default(json(request.body).model, "")])`,
+	candidates := fmt.Sprintf(`(
+  request.path.endsWith(%q)
+    ? [default(size(request.uri.query("model")) == 1 ? request.uri.query("model")[0] : "", "")]
+  : %s
+    ? [default(llm.requestModel, ""), default(json(request.body).model, llm.requestModel)]
+  : %s && default(request.headers["content-type"], "").matches(%q)
+    ? []
+  : [default(json(request.body).model, "")]
+)`,
 		Realtime, suffixes(ModelPathOperations...), formRequest, `(?i)^multipart/form-data\s*(;|$)`,
 	)
 	// A CELExpression holds at most 16,384 characters, fewer than the largest
@@ -269,7 +273,10 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 	grpc.ContextExtensions = map[string]string{FormModelsExtension: string(formModels)}
 	maps.Copy(grpc.ContextExtensions, admission.GRPC.ContextExtensions)
 	limit := resource.MustParse("32Mi")
-	upload.GRPC, upload.ForwardBody = &grpc, &agentgatewayv1alpha1.ExtAuthBody{MaxSize: agentgatewayv1alpha1.ByteSize{Value: &limit}}
+	upload.GRPC = &grpc
+	upload.ForwardBody = &agentgatewayv1alpha1.ExtAuthBody{
+		MaxSize: agentgatewayv1alpha1.ByteSize{Value: &limit},
+	}
 	policy := &agentgatewayv1alpha1.AgentgatewayPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels},
 		Spec: agentgatewayv1alpha1.AgentgatewayPolicySpec{

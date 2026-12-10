@@ -180,15 +180,20 @@ func TestValidatorValidateCreateRejectsNonChatDefaultModels(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: ns},
 		Spec: agentzv1alpha1.SandboxSpec{
 			Inference: agentzv1alpha1.SandboxInference{
-				Models:       []agentzv1alpha1.InferenceModelRef{ref("chat"), embedding},
-				DefaultModel: embedding,
-				SmallModel:   &embedding,
+				Models:          []agentzv1alpha1.InferenceModelRef{ref("chat"), embedding},
+				DefaultModel:    embedding,
+				SmallModel:      &embedding,
+				AttachmentModel: &embedding,
 			},
 		},
 	}
 
 	_, err := NewValidator(client).ValidateCreate(context.Background(), sandbox)
-	for _, path := range []string{"spec.inference.defaultModel", "spec.inference.smallModel"} {
+	for _, path := range []string{
+		"spec.inference.defaultModel",
+		"spec.inference.smallModel",
+		"spec.inference.attachmentModel",
+	} {
 		if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), path+": Invalid value") {
 			t.Fatalf("ValidateCreate() = %v, want %s rejected", err, path)
 		}
@@ -196,6 +201,7 @@ func TestValidatorValidateCreateRejectsNonChatDefaultModels(t *testing.T) {
 
 	sandbox.Spec.Inference.DefaultModel = ref("chat")
 	sandbox.Spec.Inference.SmallModel = nil
+	sandbox.Spec.Inference.AttachmentModel = nil
 	if _, err := NewValidator(client).ValidateCreate(context.Background(), sandbox); err != nil {
 		t.Fatalf("ValidateCreate() error = %v, want approved embeddings allowed", err)
 	}

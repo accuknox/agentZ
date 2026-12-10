@@ -299,6 +299,9 @@ func (v *Validator) validateInference(ctx context.Context, sandbox *agentzv1alph
 			if small := sandbox.Spec.Inference.SmallModel; small != nil && selected == *small {
 				fields = append(fields, field.Invalid(path.Child("smallModel"), selected, "must be a chat model"))
 			}
+			if attachment := sandbox.Spec.Inference.AttachmentModel; attachment != nil && selected == *attachment {
+				fields = append(fields, field.Invalid(path.Child("attachmentModel"), selected, "must be a chat model"))
+			}
 		}
 	}
 	return fields

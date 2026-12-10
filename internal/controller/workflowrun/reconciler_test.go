@@ -740,7 +740,8 @@ func TestPendingRunWaitsForItsAgentToWake(t *testing.T) {
 		t.Fatal(err)
 	}
 	run, err = h.reconcile()
-	if err != nil || run.Status.Phase != agentzv1alpha1.WorkflowRunPhaseFailed || run.Status.Message != "workflow run timed out before it started" {
+	timedOut := run.Status.Phase == agentzv1alpha1.WorkflowRunPhaseFailed && run.Status.Message == "workflow run timed out before it started"
+	if err != nil || !timedOut {
 		t.Fatalf("status = %+v, err = %v, want a timeout before the start", run.Status, err)
 	}
 

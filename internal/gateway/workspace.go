@@ -55,13 +55,10 @@ func (s *Service) ListWorkspaces(w http.ResponseWriter, r *http.Request, params 
 	if !ok {
 		return
 	}
-	effective, err := authorization.New(s.queries).Resolve(
-		r.Context(),
-		authorization.Subject{
-			UserID:         claims.UserID,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	effective, err := authorization.New(s.queries).Resolve(r.Context(), authorization.Subject{
+		UserID:         claims.UserID,
+		OrganizationID: claims.OrganizationID,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("resolve workspace authority: %w", err))
 		return
@@ -84,16 +81,12 @@ func (s *Service) ListWorkspaces(w http.ResponseWriter, r *http.Request, params 
 		workspaces = append(workspaces, workspaceView(row.Workspace, row.WorkspaceAdminCount, row.CanAdminister, capabilities))
 	}
 
-	apiutil.WriteJSON(
-		w,
-		http.StatusOK,
-		gatewayapi.ListWorkspacesResponse{
-			CanCreate:            effective.CanAdminister(organizationScope),
-			CanEnterOrganization: effective.HasAccess(organizationScope),
-			NextPageToken:        next,
-			Workspaces:           workspaces,
-		},
-	)
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListWorkspacesResponse{
+		CanCreate:            effective.CanAdminister(organizationScope),
+		CanEnterOrganization: effective.HasAccess(organizationScope),
+		NextPageToken:        next,
+		Workspaces:           workspaces,
+	})
 }
 
 // ListWorkspaceMemberCandidates handles GET /api/workspace/member-candidate.
@@ -104,13 +97,10 @@ func (s *Service) ListWorkspaceMemberCandidates(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	allowed, err := s.queries.GatewayIsActiveSuperadmin(
-		r.Context(),
-		gatewaydb.GatewayIsActiveSuperadminParams{
-			UserID:         claims.UserID,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	allowed, err := s.queries.GatewayIsActiveSuperadmin(r.Context(), gatewaydb.GatewayIsActiveSuperadminParams{
+		UserID:         claims.UserID,
+		OrganizationID: claims.OrganizationID,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("authorize workspace member list: %w", err))
 		return
@@ -125,13 +115,10 @@ func (s *Service) ListWorkspaceMemberCandidates(w http.ResponseWriter, r *http.R
 		return
 	}
 
-	rows, err := s.queries.GatewayListWorkspaceAdminCandidates(
-		r.Context(),
-		gatewaydb.GatewayListWorkspaceAdminCandidatesParams{
-			OrganizationID: claims.OrganizationID,
-			ActorUserID:    claims.UserID,
-		},
-	)
+	rows, err := s.queries.GatewayListWorkspaceAdminCandidates(r.Context(), gatewaydb.GatewayListWorkspaceAdminCandidatesParams{
+		OrganizationID: claims.OrganizationID,
+		ActorUserID:    claims.UserID,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("list workspace admin candidates: %w", err))
 		return
@@ -201,33 +188,26 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, mapGatewayStoreError("create workspace", err))
 		return
 	}
-	allowed, err := q.GatewayIsActiveSuperadmin(
-		r.Context(),
-		gatewaydb.GatewayIsActiveSuperadminParams{
-			UserID:         claims.UserID,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	allowed, err := q.GatewayIsActiveSuperadmin(r.Context(), gatewaydb.GatewayIsActiveSuperadminParams{
+		UserID:         claims.UserID,
+		OrganizationID: claims.OrganizationID,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("authorize workspace create: %w", err))
 		return
 	}
 	if !allowed {
-		err = createWorkspaceEventTrail(
-			r.Context(),
-			q,
-			workspaceEventTrail{
-				organizationID: claims.OrganizationID,
-				workspaceID:    id,
-				actorType:      gatewaydb.EventTrailActorUser,
-				actorID:        claims.UserID,
-				action:         "workspace.create",
-				result:         gatewaydb.EventTrailResultDenied,
-				after: []gatewayapi.EventTrailField{
-					{Field: gatewayapi.EventTrailFieldName, Value: req.Name},
-				},
+		err = createWorkspaceEventTrail(r.Context(), q, workspaceEventTrail{
+			organizationID: claims.OrganizationID,
+			workspaceID:    id,
+			actorType:      gatewaydb.EventTrailActorUser,
+			actorID:        claims.UserID,
+			action:         "workspace.create",
+			result:         gatewaydb.EventTrailResultDenied,
+			after: []gatewayapi.EventTrailField{
+				{Field: gatewayapi.EventTrailFieldName, Value: req.Name},
 			},
-		)
+		})
 		if err != nil {
 			apiutil.WriteInternalError(w, r, err)
 			return
@@ -258,18 +238,14 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if len(fields) > 0 {
-		err = createWorkspaceEventTrail(
-			r.Context(),
-			q,
-			workspaceEventTrail{
-				organizationID: claims.OrganizationID,
-				workspaceID:    id,
-				actorType:      gatewaydb.EventTrailActorUser,
-				actorID:        claims.UserID,
-				action:         "workspace.create",
-				result:         gatewaydb.EventTrailResultFailed,
-			},
-		)
+		err = createWorkspaceEventTrail(r.Context(), q, workspaceEventTrail{
+			organizationID: claims.OrganizationID,
+			workspaceID:    id,
+			actorType:      gatewaydb.EventTrailActorUser,
+			actorID:        claims.UserID,
+			action:         "workspace.create",
+			result:         gatewaydb.EventTrailResultFailed,
+		})
 		if err != nil {
 			apiutil.WriteInternalError(w, r, err)
 			return
@@ -288,17 +264,14 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	err = q.GatewayCreateWorkspace(
-		r.Context(),
-		gatewaydb.GatewayCreateWorkspaceParams{
-			ID:             id,
-			Type:           workspaceType,
-			OrganizationID: claims.OrganizationID,
-			Name:           req.Name,
-			Slug:           workspaceSlug,
-			Namespace:      namespace,
-		},
-	)
+	err = q.GatewayCreateWorkspace(r.Context(), gatewaydb.GatewayCreateWorkspaceParams{
+		ID:             id,
+		Type:           workspaceType,
+		OrganizationID: claims.OrganizationID,
+		Name:           req.Name,
+		Slug:           workspaceSlug,
+		Namespace:      namespace,
+	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("create workspace", err))
 		return
@@ -308,47 +281,37 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-	role, err := q.GatewayCreateWorkspaceAdminRole(
-		r.Context(),
-		gatewaydb.GatewayCreateWorkspaceAdminRoleParams{
-			WorkspaceID:    id,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	role, err := q.GatewayCreateWorkspaceAdminRole(r.Context(), gatewaydb.GatewayCreateWorkspaceAdminRoleParams{
+		WorkspaceID:    id,
+		OrganizationID: claims.OrganizationID,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("create Workspace Admin role: %w", err))
 		return
 	}
-	assigned, err := q.GatewayAssignWorkspaceAdmins(
-		r.Context(),
-		gatewaydb.GatewayAssignWorkspaceAdminsParams{
-			RoleID:         role.RoleID,
-			MemberIds:      req.AdminMemberIds,
-			OrganizationID: claims.OrganizationID,
-			WorkspaceID:    pgtype.Text{String: id, Valid: true},
-		},
-	)
+	assigned, err := q.GatewayAssignWorkspaceAdmins(r.Context(), gatewaydb.GatewayAssignWorkspaceAdminsParams{
+		RoleID:         role.RoleID,
+		MemberIds:      req.AdminMemberIds,
+		OrganizationID: claims.OrganizationID,
+		WorkspaceID:    pgtype.Text{String: id, Valid: true},
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("assign Workspace Admins: %w", err))
 		return
 	}
 	if assigned != int64(len(req.AdminMemberIds)) {
 		_ = tx.Rollback(r.Context())
-		err = createWorkspaceEventTrail(
-			r.Context(),
-			s.queries,
-			workspaceEventTrail{
-				organizationID: claims.OrganizationID,
-				workspaceID:    id,
-				actorType:      gatewaydb.EventTrailActorUser,
-				actorID:        claims.UserID,
-				action:         "workspace.create",
-				result:         gatewaydb.EventTrailResultDenied,
-				after: []gatewayapi.EventTrailField{
-					{Field: gatewayapi.EventTrailFieldName, Value: req.Name},
-				},
+		err = createWorkspaceEventTrail(r.Context(), s.queries, workspaceEventTrail{
+			organizationID: claims.OrganizationID,
+			workspaceID:    id,
+			actorType:      gatewaydb.EventTrailActorUser,
+			actorID:        claims.UserID,
+			action:         "workspace.create",
+			result:         gatewaydb.EventTrailResultDenied,
+			after: []gatewayapi.EventTrailField{
+				{Field: gatewayapi.EventTrailFieldName, Value: req.Name},
 			},
-		)
+		})
 		if err != nil {
 			apiutil.WriteInternalError(w, r, err)
 			return
@@ -365,13 +328,10 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		))
 		return
 	}
-	projected, err := q.GatewayProjectMemberRoleTransports(
-		r.Context(),
-		gatewaydb.GatewayProjectMemberRoleTransportsParams{
-			MemberIds:      req.AdminMemberIds,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	projected, err := q.GatewayProjectMemberRoleTransports(r.Context(), gatewaydb.GatewayProjectMemberRoleTransportsParams{
+		MemberIds:      req.AdminMemberIds,
+		OrganizationID: claims.OrganizationID,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("project Workspace Admin roles: %w", err))
 		return
@@ -380,24 +340,20 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteInternalError(w, r, errors.New("projected Workspace Admin count changed"))
 		return
 	}
-	err = createWorkspaceEventTrail(
-		r.Context(),
-		q,
-		workspaceEventTrail{
-			organizationID: claims.OrganizationID,
-			workspaceID:    id,
-			actorType:      gatewaydb.EventTrailActorUser,
-			actorID:        claims.UserID,
-			action:         "workspace.create",
-			result:         gatewaydb.EventTrailResultSucceeded,
-			after: []gatewayapi.EventTrailField{
-				{Field: gatewayapi.EventTrailFieldName, Value: req.Name},
-				{Field: gatewayapi.EventTrailFieldSlug, Value: workspaceSlug},
-				{Field: gatewayapi.EventTrailFieldProvisioningAttempt, Value: "1"},
-				{Field: gatewayapi.EventTrailFieldState, Value: "provisioning"},
-			},
+	err = createWorkspaceEventTrail(r.Context(), q, workspaceEventTrail{
+		organizationID: claims.OrganizationID,
+		workspaceID:    id,
+		actorType:      gatewaydb.EventTrailActorUser,
+		actorID:        claims.UserID,
+		action:         "workspace.create",
+		result:         gatewaydb.EventTrailResultSucceeded,
+		after: []gatewayapi.EventTrailField{
+			{Field: gatewayapi.EventTrailFieldName, Value: req.Name},
+			{Field: gatewayapi.EventTrailFieldSlug, Value: workspaceSlug},
+			{Field: gatewayapi.EventTrailFieldProvisioningAttempt, Value: "1"},
+			{Field: gatewayapi.EventTrailFieldState, Value: "provisioning"},
 		},
-	)
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
@@ -407,13 +363,10 @@ func (s *Service) CreateWorkspace(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	row, err := s.queries.GatewayGetWorkspace(
-		r.Context(),
-		gatewaydb.GatewayGetWorkspaceParams{
-			ID:             id,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	row, err := s.queries.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
+		ID:             id,
+		OrganizationID: claims.OrganizationID,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("read created workspace: %w", err))
 		return
@@ -536,14 +489,11 @@ func (s *Service) ResolveWorkspaceSlug(w http.ResponseWriter, r *http.Request, w
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	resolved, err := s.queries.GatewayResolveWorkspaceSlug(
-		r.Context(),
-		gatewaydb.GatewayResolveWorkspaceSlugParams{
-			OrganizationID: claims.OrganizationID,
-			Slug:           workspaceSlug,
-			UserID:         claims.UserID,
-		},
-	)
+	resolved, err := s.queries.GatewayResolveWorkspaceSlug(r.Context(), gatewaydb.GatewayResolveWorkspaceSlugParams{
+		OrganizationID: claims.OrganizationID,
+		Slug:           workspaceSlug,
+		UserID:         claims.UserID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		apiutil.WriteError(w, r, workspaceNotFound(workspaceSlug))
 		return
@@ -590,37 +540,27 @@ func (s *Service) RetryWorkspace(w http.ResponseWriter, r *http.Request, workspa
 		apiutil.WriteError(w, r, mapGatewayStoreError("retry workspace", err))
 		return
 	}
-	allowed, err := q.GatewayIsActiveSuperadmin(
-		r.Context(),
-		gatewaydb.GatewayIsActiveSuperadminParams{
-			UserID:         claims.UserID,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	allowed, err := q.GatewayIsActiveSuperadmin(r.Context(), gatewaydb.GatewayIsActiveSuperadminParams{
+		UserID:         claims.UserID,
+		OrganizationID: claims.OrganizationID,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("authorize workspace retry: %w", err))
 		return
 	}
-	current, getErr := q.GatewayGetWorkspace(
-		r.Context(),
-		gatewaydb.GatewayGetWorkspaceParams{
-			ID:             workspaceID,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	current, getErr := q.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
+		ID:             workspaceID,
+		OrganizationID: claims.OrganizationID,
+	})
 	if !allowed || getErr != nil || current.State != gatewaydb.WorkspaceStateFailed {
-		err = createWorkspaceEventTrail(
-			r.Context(),
-			q,
-			workspaceEventTrail{
-				organizationID: claims.OrganizationID,
-				workspaceID:    workspaceID,
-				actorType:      gatewaydb.EventTrailActorUser,
-				actorID:        claims.UserID,
-				action:         "workspace.retry",
-				result:         gatewaydb.EventTrailResultDenied,
-			},
-		)
+		err = createWorkspaceEventTrail(r.Context(), q, workspaceEventTrail{
+			organizationID: claims.OrganizationID,
+			workspaceID:    workspaceID,
+			actorType:      gatewaydb.EventTrailActorUser,
+			actorID:        claims.UserID,
+			action:         "workspace.retry",
+			result:         gatewaydb.EventTrailResultDenied,
+		})
 		if err != nil {
 			apiutil.WriteInternalError(w, r, err)
 			return
@@ -653,14 +593,11 @@ func (s *Service) RetryWorkspace(w http.ResponseWriter, r *http.Request, workspa
 	}
 
 	updatedAt := pgtype.Timestamptz{Time: time.Now(), Valid: true}
-	changed, err := q.GatewayRetryWorkspaceProvisioning(
-		r.Context(),
-		gatewaydb.GatewayRetryWorkspaceProvisioningParams{
-			UpdatedAt:      updatedAt,
-			ID:             workspaceID,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	changed, err := q.GatewayRetryWorkspaceProvisioning(r.Context(), gatewaydb.GatewayRetryWorkspaceProvisioningParams{
+		UpdatedAt:      updatedAt,
+		ID:             workspaceID,
+		OrganizationID: claims.OrganizationID,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("retry workspace provisioning: %w", err))
 		return
@@ -674,32 +611,28 @@ func (s *Service) RetryWorkspace(w http.ResponseWriter, r *http.Request, workspa
 		))
 		return
 	}
-	err = createWorkspaceEventTrail(
-		r.Context(),
-		q,
-		workspaceEventTrail{
-			organizationID: claims.OrganizationID,
-			workspaceID:    workspaceID,
-			actorType:      gatewaydb.EventTrailActorUser,
-			actorID:        claims.UserID,
-			action:         "workspace.retry",
-			result:         gatewaydb.EventTrailResultSucceeded,
-			before: []gatewayapi.EventTrailField{
-				{
-					Field: gatewayapi.EventTrailFieldProvisioningAttempt,
-					Value: strconv.FormatInt(current.ProvisioningAttempt, 10),
-				},
-				{Field: gatewayapi.EventTrailFieldState, Value: "failed"},
+	err = createWorkspaceEventTrail(r.Context(), q, workspaceEventTrail{
+		organizationID: claims.OrganizationID,
+		workspaceID:    workspaceID,
+		actorType:      gatewaydb.EventTrailActorUser,
+		actorID:        claims.UserID,
+		action:         "workspace.retry",
+		result:         gatewaydb.EventTrailResultSucceeded,
+		before: []gatewayapi.EventTrailField{
+			{
+				Field: gatewayapi.EventTrailFieldProvisioningAttempt,
+				Value: strconv.FormatInt(current.ProvisioningAttempt, 10),
 			},
-			after: []gatewayapi.EventTrailField{
-				{
-					Field: gatewayapi.EventTrailFieldProvisioningAttempt,
-					Value: strconv.FormatInt(current.ProvisioningAttempt+1, 10),
-				},
-				{Field: gatewayapi.EventTrailFieldState, Value: "provisioning"},
-			},
+			{Field: gatewayapi.EventTrailFieldState, Value: "failed"},
 		},
-	)
+		after: []gatewayapi.EventTrailField{
+			{
+				Field: gatewayapi.EventTrailFieldProvisioningAttempt,
+				Value: strconv.FormatInt(current.ProvisioningAttempt+1, 10),
+			},
+			{Field: gatewayapi.EventTrailFieldState, Value: "provisioning"},
+		},
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
@@ -708,13 +641,10 @@ func (s *Service) RetryWorkspace(w http.ResponseWriter, r *http.Request, workspa
 		apiutil.WriteInternalError(w, r, fmt.Errorf("commit workspace retry: %w", err))
 		return
 	}
-	current, err = s.queries.GatewayGetWorkspace(
-		r.Context(),
-		gatewaydb.GatewayGetWorkspaceParams{
-			ID:             workspaceID,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	current, err = s.queries.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
+		ID:             workspaceID,
+		OrganizationID: claims.OrganizationID,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("read retried workspace: %w", err))
 		return
@@ -800,24 +730,18 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 		apiutil.WriteError(w, r, mapGatewayStoreError("update workspace lifecycle", err))
 		return
 	}
-	previous, previousErr := q.GatewayGetWorkspace(
-		r.Context(),
-		gatewaydb.GatewayGetWorkspaceParams{
-			ID:             workspaceID,
-			OrganizationID: tenant.Spec.OrganizationID,
-		},
-	)
-	changed, err := q.GatewayTransitionWorkspaceProvisioning(
-		r.Context(),
-		gatewaydb.GatewayTransitionWorkspaceProvisioningParams{
-			State:               state,
-			FailureReason:       reason,
-			UpdatedAt:           pgtype.Timestamptz{Time: time.Now(), Valid: true},
-			ID:                  workspaceID,
-			OrganizationID:      tenant.Spec.OrganizationID,
-			ProvisioningAttempt: req.ProvisioningAttempt,
-		},
-	)
+	previous, previousErr := q.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
+		ID:             workspaceID,
+		OrganizationID: tenant.Spec.OrganizationID,
+	})
+	changed, err := q.GatewayTransitionWorkspaceProvisioning(r.Context(), gatewaydb.GatewayTransitionWorkspaceProvisioningParams{
+		State:               state,
+		FailureReason:       reason,
+		UpdatedAt:           pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		ID:                  workspaceID,
+		OrganizationID:      tenant.Spec.OrganizationID,
+		ProvisioningAttempt: req.ProvisioningAttempt,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("transition workspace lifecycle: %w", err))
 		return
@@ -839,31 +763,27 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 			w.WriteHeader(http.StatusNoContent)
 			return
 		}
-		err = createWorkspaceEventTrail(
-			r.Context(),
-			q,
-			workspaceEventTrail{
-				organizationID: tenant.Spec.OrganizationID,
-				workspaceID:    workspaceID,
-				actorType:      gatewaydb.EventTrailActorSystem,
-				action:         "workspace.lifecycle",
-				result:         gatewaydb.EventTrailResultDenied,
-				before: []gatewayapi.EventTrailField{
-					{
-						Field: gatewayapi.EventTrailFieldProvisioningAttempt,
-						Value: strconv.FormatInt(req.ProvisioningAttempt, 10),
-					},
-					{Field: gatewayapi.EventTrailFieldState, Value: string(previous.State)},
+		err = createWorkspaceEventTrail(r.Context(), q, workspaceEventTrail{
+			organizationID: tenant.Spec.OrganizationID,
+			workspaceID:    workspaceID,
+			actorType:      gatewaydb.EventTrailActorSystem,
+			action:         "workspace.lifecycle",
+			result:         gatewaydb.EventTrailResultDenied,
+			before: []gatewayapi.EventTrailField{
+				{
+					Field: gatewayapi.EventTrailFieldProvisioningAttempt,
+					Value: strconv.FormatInt(req.ProvisioningAttempt, 10),
 				},
-				after: []gatewayapi.EventTrailField{
-					{
-						Field: gatewayapi.EventTrailFieldProvisioningAttempt,
-						Value: strconv.FormatInt(req.ProvisioningAttempt, 10),
-					},
-					{Field: gatewayapi.EventTrailFieldState, Value: string(state)},
-				},
+				{Field: gatewayapi.EventTrailFieldState, Value: string(previous.State)},
 			},
-		)
+			after: []gatewayapi.EventTrailField{
+				{
+					Field: gatewayapi.EventTrailFieldProvisioningAttempt,
+					Value: strconv.FormatInt(req.ProvisioningAttempt, 10),
+				},
+				{Field: gatewayapi.EventTrailFieldState, Value: string(state)},
+			},
+		})
 		if err != nil {
 			apiutil.WriteInternalError(w, r, err)
 			return
@@ -884,31 +804,27 @@ func (s *Service) UpdateWorkspaceLifecycle(w http.ResponseWriter, r *http.Reques
 		apiutil.WriteInternalError(w, r, fmt.Errorf("read previous workspace lifecycle: %w", previousErr))
 		return
 	}
-	err = createWorkspaceEventTrail(
-		r.Context(),
-		q,
-		workspaceEventTrail{
-			organizationID: tenant.Spec.OrganizationID,
-			workspaceID:    workspaceID,
-			actorType:      gatewaydb.EventTrailActorSystem,
-			action:         "workspace." + string(state),
-			result:         gatewaydb.EventTrailResultSucceeded,
-			before: []gatewayapi.EventTrailField{
-				{
-					Field: gatewayapi.EventTrailFieldProvisioningAttempt,
-					Value: strconv.FormatInt(req.ProvisioningAttempt, 10),
-				},
-				{Field: gatewayapi.EventTrailFieldState, Value: string(previous.State)},
+	err = createWorkspaceEventTrail(r.Context(), q, workspaceEventTrail{
+		organizationID: tenant.Spec.OrganizationID,
+		workspaceID:    workspaceID,
+		actorType:      gatewaydb.EventTrailActorSystem,
+		action:         "workspace." + string(state),
+		result:         gatewaydb.EventTrailResultSucceeded,
+		before: []gatewayapi.EventTrailField{
+			{
+				Field: gatewayapi.EventTrailFieldProvisioningAttempt,
+				Value: strconv.FormatInt(req.ProvisioningAttempt, 10),
 			},
-			after: []gatewayapi.EventTrailField{
-				{
-					Field: gatewayapi.EventTrailFieldProvisioningAttempt,
-					Value: strconv.FormatInt(req.ProvisioningAttempt, 10),
-				},
-				{Field: gatewayapi.EventTrailFieldState, Value: string(state)},
-			},
+			{Field: gatewayapi.EventTrailFieldState, Value: string(previous.State)},
 		},
-	)
+		after: []gatewayapi.EventTrailField{
+			{
+				Field: gatewayapi.EventTrailFieldProvisioningAttempt,
+				Value: strconv.FormatInt(req.ProvisioningAttempt, 10),
+			},
+			{Field: gatewayapi.EventTrailFieldState, Value: string(state)},
+		},
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
@@ -951,17 +867,14 @@ func (s *Service) workspaceAccess(ctx context.Context, claims gatewayClaims) ([]
 }
 
 func (s *Service) workspaceAccessPage(ctx context.Context, claims gatewayClaims, cursor workspacePageCursor, cursorSet bool, limit int) ([]gatewaydb.GatewayListAccessibleWorkspacesRow, error) {
-	rows, err := s.queries.GatewayListAccessibleWorkspaces(
-		ctx,
-		gatewaydb.GatewayListAccessibleWorkspacesParams{
-			OrganizationID: claims.OrganizationID,
-			CursorSet:      cursorSet,
-			CursorName:     cursor.Name,
-			CursorID:       cursor.ID,
-			PageSize:       int32(limit),
-			UserID:         claims.UserID,
-		},
-	)
+	rows, err := s.queries.GatewayListAccessibleWorkspaces(ctx, gatewaydb.GatewayListAccessibleWorkspacesParams{
+		OrganizationID: claims.OrganizationID,
+		CursorSet:      cursorSet,
+		CursorName:     cursor.Name,
+		CursorID:       cursor.ID,
+		PageSize:       int32(limit),
+		UserID:         claims.UserID,
+	})
 	if err != nil {
 		return nil, fmt.Errorf("list accessible workspaces: %w", err)
 	}
@@ -1025,13 +938,10 @@ func (s *Service) requireWorkspaceFeatures(next http.Handler) http.Handler {
 		}
 		// SQL is authoritative while the controller reconciles the Workspace.
 		// A stale Kubernetes projection must not relax coding project privacy.
-		workspace, err := s.queries.GatewayGetWorkspace(
-			r.Context(),
-			gatewaydb.GatewayGetWorkspaceParams{
-				ID:             workspaceID,
-				OrganizationID: organizationID,
-			},
-		)
+		workspace, err := s.queries.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
+			ID:             workspaceID,
+			OrganizationID: organizationID,
+		})
 		if err != nil {
 			apiutil.WriteError(w, r, mapGatewayStoreError("get workspace", err))
 			return
@@ -1142,46 +1052,39 @@ func (s *Service) failWorkspaceProvisioning(ctx context.Context, row gatewaydb.W
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := gatewaydb.New(tx)
-	changed, err := q.GatewayTransitionWorkspaceProvisioning(
-		ctx,
-		gatewaydb.GatewayTransitionWorkspaceProvisioningParams{
-			State:               gatewaydb.WorkspaceStateFailed,
-			FailureReason:       pgtype.Text{String: reason, Valid: true},
-			UpdatedAt:           pgtype.Timestamptz{Time: time.Now(), Valid: true},
-			ID:                  row.ID,
-			OrganizationID:      row.OrganizationID,
-			ProvisioningAttempt: row.ProvisioningAttempt,
-		},
-	)
+	changed, err := q.GatewayTransitionWorkspaceProvisioning(ctx, gatewaydb.GatewayTransitionWorkspaceProvisioningParams{
+		State:               gatewaydb.WorkspaceStateFailed,
+		FailureReason:       pgtype.Text{String: reason, Valid: true},
+		UpdatedAt:           pgtype.Timestamptz{Time: time.Now(), Valid: true},
+		ID:                  row.ID,
+		OrganizationID:      row.OrganizationID,
+		ProvisioningAttempt: row.ProvisioningAttempt,
+	})
 	if err != nil {
 		return gatewaydb.Workspace{}, fmt.Errorf("fail workspace provisioning: %w", err)
 	}
 	if changed == 1 {
-		err = createWorkspaceEventTrail(
-			ctx,
-			q,
-			workspaceEventTrail{
-				organizationID: row.OrganizationID,
-				workspaceID:    row.ID,
-				actorType:      gatewaydb.EventTrailActorSystem,
-				action:         "workspace.failed",
-				result:         gatewaydb.EventTrailResultFailed,
-				before: []gatewayapi.EventTrailField{
-					{
-						Field: gatewayapi.EventTrailFieldProvisioningAttempt,
-						Value: strconv.FormatInt(row.ProvisioningAttempt, 10),
-					},
-					{Field: gatewayapi.EventTrailFieldState, Value: "provisioning"},
+		err = createWorkspaceEventTrail(ctx, q, workspaceEventTrail{
+			organizationID: row.OrganizationID,
+			workspaceID:    row.ID,
+			actorType:      gatewaydb.EventTrailActorSystem,
+			action:         "workspace.failed",
+			result:         gatewaydb.EventTrailResultFailed,
+			before: []gatewayapi.EventTrailField{
+				{
+					Field: gatewayapi.EventTrailFieldProvisioningAttempt,
+					Value: strconv.FormatInt(row.ProvisioningAttempt, 10),
 				},
-				after: []gatewayapi.EventTrailField{
-					{
-						Field: gatewayapi.EventTrailFieldProvisioningAttempt,
-						Value: strconv.FormatInt(row.ProvisioningAttempt, 10),
-					},
-					{Field: gatewayapi.EventTrailFieldState, Value: "failed"},
-				},
+				{Field: gatewayapi.EventTrailFieldState, Value: "provisioning"},
 			},
-		)
+			after: []gatewayapi.EventTrailField{
+				{
+					Field: gatewayapi.EventTrailFieldProvisioningAttempt,
+					Value: strconv.FormatInt(row.ProvisioningAttempt, 10),
+				},
+				{Field: gatewayapi.EventTrailFieldState, Value: "failed"},
+			},
+		})
 		if err != nil {
 			return gatewaydb.Workspace{}, err
 		}
@@ -1189,13 +1092,10 @@ func (s *Service) failWorkspaceProvisioning(ctx context.Context, row gatewaydb.W
 	if err := tx.Commit(ctx); err != nil {
 		return gatewaydb.Workspace{}, fmt.Errorf("commit failed workspace provisioning: %w", err)
 	}
-	current, err := s.queries.GatewayGetWorkspace(
-		ctx,
-		gatewaydb.GatewayGetWorkspaceParams{
-			ID:             row.ID,
-			OrganizationID: row.OrganizationID,
-		},
-	)
+	current, err := s.queries.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{
+		ID:             row.ID,
+		OrganizationID: row.OrganizationID,
+	})
 	if err != nil {
 		return gatewaydb.Workspace{}, fmt.Errorf("read failed workspace provisioning: %w", err)
 	}

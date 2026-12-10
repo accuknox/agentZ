@@ -1,7 +1,5 @@
 "use client"
 
-import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
-
 import * as React from "react"
 import { toast } from "sonner"
 import type { Route } from "next"
@@ -22,6 +20,7 @@ import {
   type LucideIcon,
 } from "lucide-react"
 import { RunElapsed } from "@/components/blocks/workflow/run-elapsed"
+import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
 import {
   getWorkflowRun,
   type ListWorkflowRunsData,
@@ -447,17 +446,17 @@ function DeleteRunDialog({
 }) {
   const router = useRouter()
   const [state, formAction, pending] = React.useActionState(
-    deleteWorkflowRunAction.bind(null, agentName, workflowName),
+    async (previous: DeleteWorkflowRunActionState, formData: FormData) => {
+      const result = await deleteWorkflowRunAction(agentName, workflowName, previous, formData)
+      if (!result.success) return result
+      toast.success("Workflow run deleted")
+      setOpen(false)
+      if (leavesPageEmpty) goPrevious()
+      else router.refresh()
+      return result
+    },
     { success: false, error: undefined }
   )
-
-  React.useEffect(() => {
-    if (pending || !state.success) return
-    toast.success("Workflow run deleted")
-    setOpen(false)
-    if (leavesPageEmpty) goPrevious()
-    else router.refresh()
-  }, [goPrevious, leavesPageEmpty, pending, router, setOpen, state.success])
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>

@@ -201,8 +201,8 @@ func ValidateTierSpec(spec agentzv1alpha1.TierSpec, pods TenantPods, path *field
 	if sessions := spec.Steps.Quota.SubAgentSessions; sessions < 0 {
 		errs = append(errs, field.Invalid(quota.Child("subAgentSessions"), sessions, "must not be negative"))
 	}
-	if pods := spec.Steps.Quota.ScriptPods; pods < 0 {
-		errs = append(errs, field.Invalid(quota.Child("scriptPods"), pods, "must not be negative"))
+	if scripts := spec.Steps.Quota.ScriptPods; scripts < 0 {
+		errs = append(errs, field.Invalid(quota.Child("scriptPods"), scripts, "must not be negative"))
 	}
 	if len(spec.Placement.Tolerations) > 0 && len(spec.Placement.NodeSelector) == 0 {
 		errs = append(errs, field.Required(path.Child("placement", "nodeSelector"), "tolerations alone let pods land on shared nodes"))

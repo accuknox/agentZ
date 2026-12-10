@@ -159,15 +159,12 @@ func (s *Service) tenantView(ctx context.Context, claims gatewayClaims, tenant *
 	conditions := make([]gatewayapi.TenantCondition, 0, len(tenant.Status.Conditions))
 	var ready, degraded bool
 	for _, cond := range tenant.Status.Conditions {
-		conditions = append(
-			conditions,
-			gatewayapi.TenantCondition{
-				Message: cond.Message,
-				Reason:  cond.Reason,
-				Status:  gatewayapi.TenantConditionStatus(cond.Status),
-				Type:    cond.Type,
-			},
-		)
+		conditions = append(conditions, gatewayapi.TenantCondition{
+			Message: cond.Message,
+			Reason:  cond.Reason,
+			Status:  gatewayapi.TenantConditionStatus(cond.Status),
+			Type:    cond.Type,
+		})
 		if cond.Type == agentzv1alpha1.TenantConditionReady && cond.Status == metav1.ConditionTrue {
 			ready = true
 		}
@@ -366,16 +363,13 @@ func (s *Service) syncTenantAgentRows(ctx context.Context, namespace string) err
 		live[list.Items[i].Name] = struct{}{}
 	}
 
-	rows, err := s.queries.GatewayListAgents(
-		ctx,
-		gatewaydb.GatewayListAgentsParams{
-			TenantNamespace: namespace,
-			SortBy:          "name",
-			SortDesc:        false,
-			PageSize:        1 << 30,
-			PageOffset:      0,
-		},
-	)
+	rows, err := s.queries.GatewayListAgents(ctx, gatewaydb.GatewayListAgentsParams{
+		TenantNamespace: namespace,
+		SortBy:          "name",
+		SortDesc:        false,
+		PageSize:        1 << 30,
+		PageOffset:      0,
+	})
 	if err != nil {
 		return fmt.Errorf("list tenant agent rows: %w", err)
 	}
@@ -384,13 +378,10 @@ func (s *Service) syncTenantAgentRows(ctx context.Context, namespace string) err
 		if _, ok := live[rows[i].AgentName]; ok {
 			continue
 		}
-		_, err := s.queries.GatewayDeleteAgent(
-			ctx,
-			gatewaydb.GatewayDeleteAgentParams{
-				TenantNamespace: namespace,
-				AgentName:       rows[i].AgentName,
-			},
-		)
+		_, err := s.queries.GatewayDeleteAgent(ctx, gatewaydb.GatewayDeleteAgentParams{
+			TenantNamespace: namespace,
+			AgentName:       rows[i].AgentName,
+		})
 		if err != nil {
 			return fmt.Errorf("delete stale agent row %q: %w", rows[i].AgentName, err)
 		}
@@ -427,13 +418,10 @@ func (s *Service) resolveRequestAuth(r *http.Request) (requestAuth, error) {
 
 	claims, err := s.parseGatewayClaims(token)
 	if err == nil {
-		effective, resolveErr := authorization.New(s.queries).Resolve(
-			r.Context(),
-			authorization.Subject{
-				UserID:         claims.UserID,
-				OrganizationID: claims.OrganizationID,
-			},
-		)
+		effective, resolveErr := authorization.New(s.queries).Resolve(r.Context(), authorization.Subject{
+			UserID:         claims.UserID,
+			OrganizationID: claims.OrganizationID,
+		})
 		if resolveErr != nil {
 			return requestAuth{}, apiutil.NewError(
 				http.StatusInternalServerError,

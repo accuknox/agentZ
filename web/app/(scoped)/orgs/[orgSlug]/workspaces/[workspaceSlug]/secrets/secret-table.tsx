@@ -40,16 +40,8 @@ const watchSecretsQueryOptions = (
     >({
       initialValue: secrets,
       reducer: (rows, event) => {
-        const byKey = new Map(rows.map((row) => [row.key, row]))
-
-        for (const secret of event.items) {
-          if (!byKey.has(secret.key)) {
-            continue
-          }
-          byKey.set(secret.key, secret)
-        }
-
-        return rows.map((row) => byKey.get(row.key) ?? row)
+        const updates = new Map(event.items.map((secret) => [secret.key, secret]))
+        return rows.map((row) => updates.get(row.key) ?? row)
       },
       refetchMode: "reset",
       streamFn: async ({ signal }) => {

@@ -342,13 +342,11 @@ func (r *Reconciler) updateStatus(ctx context.Context, pool *agentzv1alpha1.Infe
 		var readyMembers int
 		for _, member := range definition.Members {
 			ready := member.Provider.Status.State == agentzv1alpha1.InferenceProviderStateReady
-			reason := "ProviderNotReady"
-			message := "provider is not ready"
-			if ready {
-				reason = "ProviderReady"
-				message = "provider is ready"
-			}
+			reason := "ProviderReady"
+			message := "provider is ready"
 			if !ready {
+				reason = "ProviderNotReady"
+				message = "provider is not ready"
 				for _, condition := range member.Provider.Status.Conditions {
 					if condition.Type == string(agentzv1alpha1.InferenceProviderConditionReady) {
 						reason = condition.Reason

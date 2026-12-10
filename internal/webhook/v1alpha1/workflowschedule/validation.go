@@ -62,6 +62,7 @@ func (v *Validator) ValidateDelete(_ context.Context, _ *agentzv1alpha1.Workflow
 
 func (v *Validator) validateSchedule(ctx context.Context, schedule *agentzv1alpha1.WorkflowSchedule) error {
 	var fields field.ErrorList
+	gk := schedule.GroupVersionKind().GroupKind()
 	specPath := field.NewPath("spec")
 	if err := workflow.ValidateCronSchedule(schedule.Spec.Schedule); err != nil {
 		fields = append(fields, field.Invalid(specPath.Child("schedule"), schedule.Spec.Schedule, err.Error()))
@@ -70,12 +71,15 @@ func (v *Validator) validateSchedule(ctx context.Context, schedule *agentzv1alph
 		fields = append(fields, field.Invalid(specPath.Child("timeZone"), schedule.Spec.TimeZone, err.Error()))
 	}
 	if len(fields) > 0 {
-		return apierrors.NewInvalid(schedule.GroupVersionKind().GroupKind(), schedule.Name, fields)
+		return apierrors.NewInvalid(gk, schedule.Name, fields)
 	}
-	return workflow.ValidateInputs(
-		ctx, v.gatewayClient, v.tokenPath, schedule.Namespace,
-		schedule.GroupVersionKind().GroupKind(), schedule.Name,
-		schedule.Spec.AgentName, schedule.Spec.WorkflowName,
-		schedule.Spec.Inputs.Raw, specPath.Child("inputs"),
+	inputsPath := specPath.Child("inputs")
+	definition, err := workflow.Load(
+		ctx, v.gatewayClient, v.tokenPath, schedule.Namespace, gk, schedule.Name,
+		schedule.Spec.AgentName, schedule.Spec.WorkflowName, inputsPath,
 	)
+	if err != nil {
+		return err
+	}
+	return workflow.ValidateWorkflowInputs(definition, gk, schedule.Name, schedule.Spec.Inputs.Raw, inputsPath)
 }

@@ -354,13 +354,9 @@ func TestReconcileInferenceGatewayExtAuthEgress(t *testing.T) {
 				t.Fatalf("inference CiliumNetworkPolicy ingress = %v, want the Agent's sub-agent workers admitted", policy.Spec.Ingress)
 			}
 			want := networkpolicy.ServiceEgress(organizationNamespace, mcp.ExtAuthServiceName, mcp.ExtAuthPort)[0]
-			var hasExtAuth bool
-			for _, rule := range policy.Spec.Egress {
-				if !reflect.DeepEqual(rule.ToServices, want.ToServices) {
-					continue
-				}
-				hasExtAuth = true
-			}
+			hasExtAuth := slices.ContainsFunc(policy.Spec.Egress, func(rule ciliumapi.EgressRule) bool {
+				return reflect.DeepEqual(rule.ToServices, want.ToServices)
+			})
 			if hasExtAuth != tt.wantExtAuth {
 				t.Fatalf("inference CiliumNetworkPolicy extAuth egress = %t, want %t", hasExtAuth, tt.wantExtAuth)
 			}

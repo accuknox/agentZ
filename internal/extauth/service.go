@@ -430,15 +430,7 @@ func (s *Service) Check(ctx context.Context, req *authv3.CheckRequest) (*authv3.
 		slog.Bool("refresh_succeeded", attrs.refreshSucceeded),
 	}
 
-	switch decision.level {
-	case slog.LevelError:
-		slog.LogAttrs(ctx, slog.LevelError, "ext auth request completed", logAttrs...)
-	case slog.LevelWarn:
-		slog.LogAttrs(ctx, slog.LevelWarn, "ext auth request completed", logAttrs...)
-	default:
-		slog.LogAttrs(ctx, slog.LevelInfo, "ext auth request completed", logAttrs...)
-	}
-
+	slog.LogAttrs(ctx, decision.level, "ext auth request completed", logAttrs...)
 	return decision.response, nil
 }
 

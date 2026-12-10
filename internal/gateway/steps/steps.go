@@ -256,13 +256,14 @@ func runningNode(run *agentzv1alpha1.WorkflowRun) (string, error) {
 			running = append(running, node.Name)
 		}
 	}
+	const mark = "Mark the node you are executing Running with set_workflowrun_status first"
 	switch len(running) {
 	case 1:
 		return running[0], nil
 	case 0:
-		return "", errors.New("no node of the run is Running. Mark the node you are executing Running with set_workflowrun_status first")
+		return "", errors.New("no node of the run is Running. " + mark)
 	}
-	return "", fmt.Errorf("nodes %s are all Running. Mark the node you are executing Running with set_workflowrun_status first", strings.Join(running, ", "))
+	return "", fmt.Errorf("nodes %s are all Running. %s", strings.Join(running, ", "), mark)
 }
 
 // readSibling completes input j of step i, which reads a file of another step

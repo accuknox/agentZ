@@ -55,10 +55,7 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-const (
-	agentLabelKey                  = "agentz.accuknox.com/agent"
-	workflowScheduleRunnerLabelKey = "agentz.accuknox.com/workflow-schedule-runner"
-)
+const workflowScheduleRunnerLabelKey = "agentz.accuknox.com/workflow-schedule-runner"
 
 var errTenantIdentityConflict = errors.New("tenant infrastructure identity conflicts")
 
@@ -247,7 +244,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&agentzv1alpha1.Tenant{}, builder.WithPredicates(tenantChangePredicate())).
 		Owns(&corev1.Namespace{}).
-		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&ciliumv2.CiliumNetworkPolicy{}).
 		Owns(&cmapi.Certificate{}).
 		Owns(&rbacv1.ClusterRole{}).
@@ -378,7 +374,7 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, tenant *agent
 					Key:      workflowScheduleRunnerLabelKey,
 					Operator: slimv1.LabelSelectorOpDoesNotExist,
 				},
-				{Key: agentLabelKey, Operator: slimv1.LabelSelectorOpDoesNotExist},
+				{Key: agentzv1alpha1.AgentLabel, Operator: slimv1.LabelSelectorOpDoesNotExist},
 			},
 		},
 	)

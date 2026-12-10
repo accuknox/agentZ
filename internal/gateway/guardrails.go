@@ -649,16 +649,18 @@ func guardrailPolicyView(item api.GuardrailPolicy, scope gatewayapi.ResourceScop
 	if state == "" || item.Status.ObservedGeneration != item.Generation {
 		state = "Pending"
 	}
+	mandatory := scope == gatewayapi.ResourceScopeOrganisation && slices.Contains(settings.MandatoryPolicies, item.Name)
+	canModify := owned && access.effective.Allows(permissionScope, authorization.OperationUpdateGuardrailPolicy)
+	canDelete := owned && access.effective.Allows(permissionScope, authorization.OperationDeleteGuardrailPolicy)
 	return gatewayapi.GuardrailPolicy{
 		Name:        item.Name,
 		DisplayName: item.Spec.DisplayName,
 		Description: item.Spec.Description,
 		Checks:      item.Spec.Checks,
 		Scope:       scope,
-		Mandatory: scope == gatewayapi.ResourceScopeOrganisation &&
-			slices.Contains(settings.MandatoryPolicies, item.Name),
-		CanModify: owned && access.effective.Allows(permissionScope, authorization.OperationUpdateGuardrailPolicy),
-		CanDelete: owned && access.effective.Allows(permissionScope, authorization.OperationDeleteGuardrailPolicy),
+		Mandatory:   mandatory,
+		CanModify:   canModify,
+		CanDelete:   canDelete,
 		Status: gatewayapi.GuardrailStatus{
 			State:              gatewayapi.GuardrailStatusState(state),
 			Revision:           item.Status.Revision,

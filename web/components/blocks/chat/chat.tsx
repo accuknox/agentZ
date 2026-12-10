@@ -65,13 +65,7 @@ import {
 } from "@/components/blocks/chat/use-opencode-chat"
 import { ChatQueue } from "./queue"
 import { useOpencodeSend, type CreateSession } from "@/components/blocks/chat/use-opencode-send"
-import {
-  type PermissionDecision,
-  PermissionDock,
-  QuestionDock,
-  RevertDock,
-  TodoDock,
-} from "@/components/blocks/chat/docks"
+import { PermissionDock, QuestionDock, RevertDock, TodoDock } from "@/components/blocks/chat/docks"
 import { NewItemsPill } from "@/components/interior/new-items-pill"
 import {
   projectTimeline,
@@ -110,7 +104,12 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog"
-import type { SessionFormReplyInput, SessionInfo, SessionMessageInfo } from "@opencode/client"
+import type {
+  PermissionReply,
+  SessionFormReplyInput,
+  SessionInfo,
+  SessionMessageInfo,
+} from "@opencode/client"
 import {
   queryOptions,
   skipToken,
@@ -1117,7 +1116,7 @@ export default function Chat({
   })
 
   const { isPending: isPermissionPending, mutateAsync: replyPermission } = useMutation({
-    mutationFn: async (decision: PermissionDecision) => {
+    mutationFn: async (decision: PermissionReply) => {
       if (!permissionRequest) throw new Error("No permission request is active")
       const client = await createAgentOpencodeClient(agentName, workspaceId)
       await client.permission
@@ -1868,19 +1867,7 @@ export default function Chat({
                       onRestore={restoreMutation.mutate}
                       pending={revertPending}
                       restoringId={restoringId}
-                      summary={
-                        session?.revert?.files && {
-                          additions: session.revert.files.reduce(
-                            (total, file) => total + file.additions,
-                            0
-                          ),
-                          deletions: session.revert.files.reduce(
-                            (total, file) => total + file.deletions,
-                            0
-                          ),
-                          files: session.revert.files.length,
-                        }
-                      }
+                      files={session?.revert?.files}
                       waitingFor={live ? undefined : agentName}
                     />
                     {todos.length > 0 ? <TodoDock todos={todos} /> : null}

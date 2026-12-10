@@ -115,7 +115,9 @@ func newStepsGateway(t *testing.T, caller requestAuth, objects ...ctrlclient.Obj
 		Name:   testWorkspaceNS,
 		Labels: map[string]string{agentzv1alpha1.TenantOrganizationIDLabel: testOrgNamespace},
 	}}
-	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(append(objects, run, template, namespace)...).
+	k8s := fake.NewClientBuilder().
+		WithScheme(scheme).
+		WithObjects(append(objects, run, template, namespace)...).
 		WithStatusSubresource(&agentzv1alpha1.WorkflowRun{}).
 		WithIndex(&kueue.Workload{}, workflowrun.WorkloadByBatchIndex, workflowrun.WorkloadBatch).
 		Build()
@@ -268,11 +270,7 @@ func TestSubmitStepsAnswersALateRetry(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("submit = %d %s", code, first)
 	}
-	run := &agentzv1alpha1.WorkflowRun{}
-	err := g.k8s.Get(ctx, ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run)
-	if err != nil {
-		t.Fatal(err)
-	}
+	run := g.run(t)
 	run.Status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded
 	if err := g.k8s.Status().Update(ctx, run); err != nil {
 		t.Fatal(err)
@@ -299,11 +297,7 @@ func TestSubmitStepsAnswersALateRetry(t *testing.T) {
 func TestSubmitStepsAnswersAConcurrentRetryAfterDefaultsChange(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
-	run := &agentzv1alpha1.WorkflowRun{}
-	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run)
-	if err != nil {
-		t.Fatal(err)
-	}
+	run := g.run(t)
 	run.Status.Nodes = []agentzv1alpha1.WorkflowRunNodeStatus{
 		{Name: "collect", Phase: agentzv1alpha1.WorkflowRunNodePhaseRunning},
 	}
@@ -361,14 +355,70 @@ func TestSubmitStepsRejects(t *testing.T) {
 	}
 	rawPodField := strings.Replace(threeSteps, `"timeout_seconds":30}]`, `"timeout_seconds":30,"image":"evil"}]`, 1)
 	tests := []submitRejection{
-		{"a user", user, quota("4"), threeSteps, http.StatusForbidden, "only the run's Agent"},
-		{"another Agent", otherAgent, quota("4"), threeSteps, http.StatusForbidden, "only the run's Agent"},
-		{"an unknown node", helperAgent, quota("4"), strings.Replace(threeSteps, `"report"`, `"deploy"`, 1), http.StatusBadRequest, `steps.2.node_name`},
-		{"a raw pod field", helperAgent, quota("4"), rawPodField, http.StatusBadRequest, "image"},
-		{"no LocalQueue", helperAgent, nil, threeSteps, http.StatusConflict, "no quota configured"},
-		{"no ClusterQueue", helperAgent, []ctrlclient.Object{helperQueue()}, threeSteps, http.StatusConflict, "no quota configured"},
-		{"a step larger than the whole quota", helperAgent, quota("200m"), threeSteps, http.StatusConflict, "exceeds_quota"},
-		{"the Agent's worker", worker, quota("4"), threeSteps, http.StatusForbidden, "only the run's Agent"},
+		{
+			name:    "a user",
+			caller:  user,
+			objects: quota("4"),
+			body:    threeSteps,
+			code:    http.StatusForbidden,
+			error:   "only the run's Agent",
+		},
+		{
+			name:    "another Agent",
+			caller:  otherAgent,
+			objects: quota("4"),
+			body:    threeSteps,
+			code:    http.StatusForbidden,
+			error:   "only the run's Agent",
+		},
+		{
+			name:    "an unknown node",
+			caller:  helperAgent,
+			objects: quota("4"),
+			body:    strings.Replace(threeSteps, `"report"`, `"deploy"`, 1),
+			code:    http.StatusBadRequest,
+			error:   `steps.2.node_name`,
+		},
+		{
+			name:    "a raw pod field",
+			caller:  helperAgent,
+			objects: quota("4"),
+			body:    rawPodField,
+			code:    http.StatusBadRequest,
+			error:   "image",
+		},
+		{
+			name:    "no LocalQueue",
+			caller:  helperAgent,
+			objects: nil,
+			body:    threeSteps,
+			code:    http.StatusConflict,
+			error:   "no quota configured",
+		},
+		{
+			name:    "no ClusterQueue",
+			caller:  helperAgent,
+			objects: []ctrlclient.Object{helperQueue()},
+			body:    threeSteps,
+			code:    http.StatusConflict,
+			error:   "no quota configured",
+		},
+		{
+			name:    "a step larger than the whole quota",
+			caller:  helperAgent,
+			objects: quota("200m"),
+			body:    threeSteps,
+			code:    http.StatusConflict,
+			error:   "exceeds_quota",
+		},
+		{
+			name:    "the Agent's worker",
+			caller:  worker,
+			objects: quota("4"),
+			body:    threeSteps,
+			code:    http.StatusForbidden,
+			error:   "only the run's Agent",
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -401,11 +451,7 @@ func TestOrchestrationNeedsTheRunSession(t *testing.T) {
 // submit submits threeSteps and moves their Argo nodes to phases.
 func (g stepsGateway) submit(t *testing.T, phases map[string]wfv1.NodePhase) string {
 	t.Helper()
-	code, body := g.do(t, http.MethodPost, "batches", threeSteps)
-	var submitted gatewayapi.SubmitStepsResponse
-	if err := json.Unmarshal([]byte(body), &submitted); code != http.StatusOK || err != nil {
-		t.Fatalf("submit = %d %s", code, body)
-	}
+	submitted := g.post(t, threeSteps)
 	wf := &wfv1.Workflow{}
 	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: submitted.BatchId}, wf)
 	if err != nil {
@@ -422,14 +468,15 @@ func (g stepsGateway) submit(t *testing.T, phases map[string]wfv1.NodePhase) str
 	return submitted.BatchId
 }
 
-func (g stepsGateway) deliveries(t *testing.T) []agentzv1alpha1.StepDelivery {
+// run reads the run triage-1.
+func (g stepsGateway) run(t *testing.T) *agentzv1alpha1.WorkflowRun {
 	t.Helper()
 	run := &agentzv1alpha1.WorkflowRun{}
 	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return run.Status.Deliveries
+	return run
 }
 
 // TestReceiveStepsClaimsFinishedSteps returns finished steps inline unless a
@@ -479,7 +526,7 @@ func TestReceiveStepsClaimsFinishedSteps(t *testing.T) {
 		},
 		{Step: batch + ".a", State: agentzv1alpha1.StepDeliveryInline},
 	}
-	if got := g.deliveries(t); !slices.Equal(got, want) {
+	if got := g.run(t).Status.Deliveries; !slices.Equal(got, want) {
 		t.Fatalf("ledger = %v, want %v", got, want)
 	}
 
@@ -488,7 +535,7 @@ func TestReceiveStepsClaimsFinishedSteps(t *testing.T) {
 	if code != http.StatusOK || again != res {
 		t.Fatalf("receive again = %d %s, want %s", code, again, res)
 	}
-	if got := g.deliveries(t); !slices.Equal(got, want) {
+	if got := g.run(t).Status.Deliveries; !slices.Equal(got, want) {
 		t.Fatalf("ledger after retry = %v", got)
 	}
 }
@@ -839,12 +886,7 @@ func TestWatchWorkflowRun(t *testing.T) {
 	if err := g.k8s.Update(t.Context(), wf); err != nil {
 		t.Fatal(err)
 	}
-	run := &agentzv1alpha1.WorkflowRun{}
-	err = g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run)
-	if err != nil {
-		t.Fatal(err)
-	}
-	g.svc.resolver.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, run)
+	g.svc.resolver.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, g.run(t))
 
 	second := next()
 	if second.Run != nil || len(second.Batches) != 0 || len(second.Steps) != 1 {
@@ -894,11 +936,7 @@ func (g stepsGateway) watch(t *testing.T) func() gatewayapi.WatchWorkflowRunEven
 // finish ends the run ago, before its orchestrator tokens are recorded.
 func (g stepsGateway) finish(t *testing.T, ago time.Duration) *agentzv1alpha1.WorkflowRun {
 	t.Helper()
-	run := &agentzv1alpha1.WorkflowRun{}
-	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run)
-	if err != nil {
-		t.Fatal(err)
-	}
+	run := g.run(t)
 	run.Status.Phase = agentzv1alpha1.WorkflowRunPhaseSucceeded
 	run.Status.CompletedAt = new(metav1.NewTime(time.Now().Add(-ago)))
 	if err := g.k8s.Status().Update(t.Context(), run); err != nil {

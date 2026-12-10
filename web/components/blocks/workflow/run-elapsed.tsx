@@ -55,13 +55,10 @@ export function RunElapsed({
   const now = useNow(running)
 
   let seconds = duration_seconds
-  if (seconds === undefined && started_at !== undefined) {
-    if (completed_at !== undefined) {
-      seconds = elapsedSeconds(Date.parse(completed_at) - Date.parse(started_at))
-    } else if (running && now > 0) {
-      seconds = elapsedSeconds(now - Date.parse(started_at))
-    }
-  }
+  if (seconds === undefined && started_at !== undefined && completed_at !== undefined)
+    seconds = elapsedSeconds(Date.parse(completed_at) - Date.parse(started_at))
+  if (seconds === undefined && running && now > 0)
+    seconds = elapsedSeconds(now - Date.parse(started_at))
 
   if (seconds !== undefined) {
     return (

@@ -59,14 +59,10 @@ func (s *Service) ListWorkspaceInheritedResources(w http.ResponseWriter, r *http
 		}
 		return cmp.Compare(a.Name, b.Name)
 	})
-	apiutil.WriteJSON(
-		w,
-		http.StatusOK,
-		gatewayapi.ListWorkspaceInheritedResourcesResponse{
-			ResourceType: resourceType,
-			Resources:    resources,
-		},
-	)
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListWorkspaceInheritedResourcesResponse{
+		ResourceType: resourceType,
+		Resources:    resources,
+	})
 }
 
 // ReplaceWorkspaceInheritedResources handles PUT
@@ -182,14 +178,10 @@ func (s *Service) ReplaceWorkspaceInheritedResources(w http.ResponseWriter, r *h
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-	apiutil.WriteJSON(
-		w,
-		http.StatusOK,
-		gatewayapi.ListWorkspaceInheritedResourcesResponse{
-			ResourceType: resourceType,
-			Resources:    resources,
-		},
-	)
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListWorkspaceInheritedResourcesResponse{
+		ResourceType: resourceType,
+		Resources:    resources,
+	})
 }
 
 func (s *Service) authorizeWorkspaceInheritance(w http.ResponseWriter, r *http.Request, workspaceID, action string) (gatewayClaims, gatewaydb.Workspace, bool) {
@@ -198,38 +190,28 @@ func (s *Service) authorizeWorkspaceInheritance(w http.ResponseWriter, r *http.R
 		apiutil.WriteError(w, r, apiErr)
 		return gatewayClaims{}, gatewaydb.Workspace{}, false
 	}
-	allowed, err := s.queries.GatewayIsActiveSuperadmin(
-		r.Context(),
-		gatewaydb.GatewayIsActiveSuperadminParams{
-			UserID:         claims.UserID,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	allowed, err := s.queries.GatewayIsActiveSuperadmin(r.Context(), gatewaydb.GatewayIsActiveSuperadminParams{
+		UserID:         claims.UserID,
+		OrganizationID: claims.OrganizationID,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("authorize Workspace inheritance: %w", err))
 		return gatewayClaims{}, gatewaydb.Workspace{}, false
 	}
-	workspace, getErr := s.queries.GatewayGetWorkspace(
-		r.Context(),
-		gatewaydb.GatewayGetWorkspaceParams{
-			ID:             workspaceID,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	workspace, getErr := s.queries.GatewayGetWorkspace(r.Context(), gatewaydb.GatewayGetWorkspaceParams{
+		ID:             workspaceID,
+		OrganizationID: claims.OrganizationID,
+	})
 	if !allowed || getErr != nil {
 		if action == "modify" {
-			_ = createWorkspaceEventTrail(
-				r.Context(),
-				s.queries,
-				workspaceEventTrail{
-					organizationID: claims.OrganizationID,
-					workspaceID:    workspaceID,
-					actorType:      gatewaydb.EventTrailActorUser,
-					actorID:        claims.UserID,
-					action:         "workspace.inheritance.modify",
-					result:         gatewaydb.EventTrailResultDenied,
-				},
-			)
+			_ = createWorkspaceEventTrail(r.Context(), s.queries, workspaceEventTrail{
+				organizationID: claims.OrganizationID,
+				workspaceID:    workspaceID,
+				actorType:      gatewaydb.EventTrailActorUser,
+				actorID:        claims.UserID,
+				action:         "workspace.inheritance.modify",
+				result:         gatewaydb.EventTrailResultDenied,
+			})
 		}
 		if !allowed {
 			apiutil.WriteError(w, r, apiutil.NewError(
@@ -251,13 +233,10 @@ func (s *Service) authorizeWorkspaceInheritance(w http.ResponseWriter, r *http.R
 }
 
 func (s *Service) workspaceResourceSelection(ctx context.Context, workspaceID, organizationID string) (agentzv1alpha1.SelectedOrganizationResources, error) {
-	rows, err := s.queries.GatewayListWorkspaceInheritedResources(
-		ctx,
-		gatewaydb.GatewayListWorkspaceInheritedResourcesParams{
-			WorkspaceID:    workspaceID,
-			OrganizationID: organizationID,
-		},
-	)
+	rows, err := s.queries.GatewayListWorkspaceInheritedResources(ctx, gatewaydb.GatewayListWorkspaceInheritedResourcesParams{
+		WorkspaceID:    workspaceID,
+		OrganizationID: organizationID,
+	})
 	if err != nil {
 		return agentzv1alpha1.SelectedOrganizationResources{}, fmt.Errorf("list Workspace inheritance: %w", err)
 	}
@@ -341,13 +320,10 @@ func (s *Service) persistWorkspaceResourceSelection(ctx context.Context, claims 
 	}
 	defer func() { _ = tx.Rollback(ctx) }()
 	q := gatewaydb.New(tx)
-	_, err = q.GatewayLockActiveWorkspace(
-		ctx,
-		gatewaydb.GatewayLockActiveWorkspaceParams{
-			ID:             workspaceID,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	_, err = q.GatewayLockActiveWorkspace(ctx, gatewaydb.GatewayLockActiveWorkspaceParams{
+		ID:             workspaceID,
+		OrganizationID: claims.OrganizationID,
+	})
 	if err != nil {
 		return fmt.Errorf("lock Workspace inheritance: %w", err)
 	}
@@ -355,43 +331,33 @@ func (s *Service) persistWorkspaceResourceSelection(ctx context.Context, claims 
 	if !mapped {
 		return fmt.Errorf("unknown inherited resource type %q", resourceType)
 	}
-	_, err = q.GatewayDeleteWorkspaceInheritedResources(
-		ctx,
-		gatewaydb.GatewayDeleteWorkspaceInheritedResourcesParams{
+	_, err = q.GatewayDeleteWorkspaceInheritedResources(ctx, gatewaydb.GatewayDeleteWorkspaceInheritedResourcesParams{
+		WorkspaceID:    workspaceID,
+		OrganizationID: claims.OrganizationID,
+		Resource:       resource,
+	})
+	if err == nil {
+		_, err = q.GatewayInsertWorkspaceInheritedResources(ctx, gatewaydb.GatewayInsertWorkspaceInheritedResourcesParams{
 			WorkspaceID:    workspaceID,
 			OrganizationID: claims.OrganizationID,
 			Resource:       resource,
-		},
-	)
-	if err == nil {
-		_, err = q.GatewayInsertWorkspaceInheritedResources(
-			ctx,
-			gatewaydb.GatewayInsertWorkspaceInheritedResourcesParams{
-				WorkspaceID:    workspaceID,
-				OrganizationID: claims.OrganizationID,
-				Resource:       resource,
-				ResourceNames:  names,
-			},
-		)
+			ResourceNames:  names,
+		})
 	}
 	if err != nil {
 		return fmt.Errorf("replace Workspace inheritance: %w", err)
 	}
-	err = createWorkspaceEventTrail(
-		ctx,
-		q,
-		workspaceEventTrail{
-			organizationID: claims.OrganizationID,
-			workspaceID:    workspaceID,
-			actorType:      gatewaydb.EventTrailActorUser,
-			actorID:        claims.UserID,
-			action:         "workspace.inheritance.modify",
-			result:         gatewaydb.EventTrailResultSucceeded,
-			after: []gatewayapi.EventTrailField{
-				{Field: gatewayapi.EventTrailFieldName, Value: string(resourceType)},
-			},
+	err = createWorkspaceEventTrail(ctx, q, workspaceEventTrail{
+		organizationID: claims.OrganizationID,
+		workspaceID:    workspaceID,
+		actorType:      gatewaydb.EventTrailActorUser,
+		actorID:        claims.UserID,
+		action:         "workspace.inheritance.modify",
+		result:         gatewaydb.EventTrailResultSucceeded,
+		after: []gatewayapi.EventTrailField{
+			{Field: gatewayapi.EventTrailFieldName, Value: string(resourceType)},
 		},
-	)
+	})
 	if err != nil {
 		return err
 	}
@@ -402,21 +368,17 @@ func (s *Service) persistWorkspaceResourceSelection(ctx context.Context, claims 
 }
 
 func (s *Service) recordWorkspaceInheritanceFailure(r *http.Request, claims gatewayClaims, workspaceID string, resourceType gatewayapi.InheritedResourceType) {
-	err := createWorkspaceEventTrail(
-		context.WithoutCancel(r.Context()),
-		s.queries,
-		workspaceEventTrail{
-			organizationID: claims.OrganizationID,
-			workspaceID:    workspaceID,
-			actorType:      gatewaydb.EventTrailActorUser,
-			actorID:        claims.UserID,
-			action:         "workspace.inheritance.modify",
-			result:         gatewaydb.EventTrailResultFailed,
-			after: []gatewayapi.EventTrailField{
-				{Field: gatewayapi.EventTrailFieldName, Value: string(resourceType)},
-			},
+	err := createWorkspaceEventTrail(context.WithoutCancel(r.Context()), s.queries, workspaceEventTrail{
+		organizationID: claims.OrganizationID,
+		workspaceID:    workspaceID,
+		actorType:      gatewaydb.EventTrailActorUser,
+		actorID:        claims.UserID,
+		action:         "workspace.inheritance.modify",
+		result:         gatewaydb.EventTrailResultFailed,
+		after: []gatewayapi.EventTrailField{
+			{Field: gatewayapi.EventTrailFieldName, Value: string(resourceType)},
 		},
-	)
+	})
 	if err != nil {
 		slog.ErrorContext(r.Context(), "event trail failed Workspace inheritance mutation", slog.Any("err", err))
 	}
@@ -455,23 +417,17 @@ func (s *Service) validateOrganizationResourceSelection(ctx context.Context, org
 		seen := map[string]struct{}{}
 		for i, name := range selected.Names(item.kind) {
 			if strings.TrimSpace(name) == "" {
-				fields = append(
-					fields,
-					gatewayapi.FieldError{
-						Field:   fmt.Sprintf("%s[%d]", item.field, i),
-						Message: "must not be blank",
-					},
-				)
+				fields = append(fields, gatewayapi.FieldError{
+					Field:   fmt.Sprintf("%s[%d]", item.field, i),
+					Message: "must not be blank",
+				})
 				continue
 			}
 			if _, duplicate := seen[name]; duplicate {
-				fields = append(
-					fields,
-					gatewayapi.FieldError{
-						Field:   fmt.Sprintf("%s[%d]", item.field, i),
-						Message: "must be unique",
-					},
-				)
+				fields = append(fields, gatewayapi.FieldError{
+					Field:   fmt.Sprintf("%s[%d]", item.field, i),
+					Message: "must be unique",
+				})
 				continue
 			}
 			seen[name] = struct{}{}
@@ -495,13 +451,10 @@ func (s *Service) validateOrganizationResourceSelection(ctx context.Context, org
 				return nil, fmt.Errorf("validate selected Organisation resource: %w", err)
 			}
 			if err != nil {
-				fields = append(
-					fields,
-					gatewayapi.FieldError{
-						Field:   fmt.Sprintf("%s[%d]", item.field, i),
-						Message: "was not found",
-					},
-				)
+				fields = append(fields, gatewayapi.FieldError{
+					Field:   fmt.Sprintf("%s[%d]", item.field, i),
+					Message: "was not found",
+				})
 			}
 		}
 	}
@@ -537,15 +490,12 @@ func insertWorkspaceResourceSelection(ctx context.Context, q gatewaydb.Querier, 
 	}
 	for _, item := range kinds {
 		names := selected.Names(item.kind)
-		inserted, err := q.GatewayInsertWorkspaceInheritedResources(
-			ctx,
-			gatewaydb.GatewayInsertWorkspaceInheritedResourcesParams{
-				WorkspaceID:    workspaceID,
-				OrganizationID: organizationID,
-				Resource:       item.resource,
-				ResourceNames:  names,
-			},
-		)
+		inserted, err := q.GatewayInsertWorkspaceInheritedResources(ctx, gatewaydb.GatewayInsertWorkspaceInheritedResourcesParams{
+			WorkspaceID:    workspaceID,
+			OrganizationID: organizationID,
+			Resource:       item.resource,
+			ResourceNames:  names,
+		})
 		if err != nil {
 			return fmt.Errorf("insert Workspace inherited %s: %w", item.resource, err)
 		}

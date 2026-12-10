@@ -47,7 +47,13 @@ const (
 	opencodeUser                   = "opencode"
 )
 
-var opencodeRouteMatcher = newOpenCodeRouteMatcher()
+var opencodeRouteMatcher = func() chi.Routes {
+	r := chi.NewRouter()
+	for _, route := range opencodeRoutes {
+		r.MethodFunc(route.Method, route.Path, func(http.ResponseWriter, *http.Request) {})
+	}
+	return r
+}()
 
 var opencodeRouteIndex = func() map[opencodeRouteKey]opencodeRoute {
 	routes := make(map[opencodeRouteKey]opencodeRoute, len(opencodeRoutes))
@@ -354,11 +360,14 @@ func (s *Service) handleOpenCodeProxy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	path, rawPath, err := openCodeUpstreamPath(r.URL, agentName)
-	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "route not found", err))
+	// The matched route pattern puts /api after the agent prefix.
+	prefix := opencodePrefix + "/" + agentName
+	path, ok := strings.CutPrefix(r.URL.Path, prefix)
+	if !ok {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "route not found", nil))
 		return
 	}
+	rawPath := strings.TrimPrefix(r.URL.EscapedPath(), prefix)
 
 	if err := attributeOpenCodePrompt(r, route, auth); err != nil {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "bad_request", "invalid OpenCode prompt", err))
@@ -999,14 +1008,12 @@ func replaceOpenCodeResponse(resp *http.Response, value any) error {
 }
 
 func decodeOpenCodeResponse[T any](resp *http.Response) (T, error) {
-	const responseLimit = opencodeProxyBodyLimitBytes
-
 	var value T
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, responseLimit+1))
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, opencodeProxyBodyLimitBytes+1))
 	if err != nil {
 		return value, fmt.Errorf("read response: %w", err)
 	}
-	if len(raw) > responseLimit {
+	if len(raw) > opencodeProxyBodyLimitBytes {
 		return value, errors.New("response exceeds catalog limit")
 	}
 	if err := resp.Body.Close(); err != nil {
@@ -1014,10 +1021,8 @@ func decodeOpenCodeResponse[T any](resp *http.Response) (T, error) {
 	}
 	resp.Body = io.NopCloser(bytes.NewReader(raw))
 	resp.ContentLength = int64(len(raw))
-	if err := json.Unmarshal(raw, &value); err != nil {
-		return value, err
-	}
-	return value, nil
+	err = json.Unmarshal(raw, &value)
+	return value, err
 }
 
 // stripOpenCodeCORSHeaders removes upstream CORS headers so the gateway writes
@@ -1031,15 +1036,7 @@ func stripOpenCodeCORSHeaders(resp *http.Response) {
 	resp.Header.Del("Access-Control-Max-Age")
 }
 
-func newOpenCodeRouteMatcher() chi.Routes {
-	r := chi.NewRouter()
-	for _, route := range opencodeRoutes {
-		r.MethodFunc(route.Method, route.Path, func(http.ResponseWriter, *http.Request) {})
-	}
-	return r
-}
-
-func matchOpenCodeRoute(method string, path string) (*opencodeRouteMatch, bool) {
+func matchOpenCodeRoute(method, path string) (*opencodeRouteMatch, bool) {
 	rctx := chi.NewRouteContext()
 	if opencodeRouteMatcher.Match(rctx, method, path) {
 		params := make(map[string]string, len(rctx.URLParams.Keys))
@@ -1156,33 +1153,6 @@ func (s *Service) openCodeClient(target *url.URL, agentName string, httpClient *
 	return gatewayapi.NewClientWithResponses(
 		target.String(), gatewayapi.WithHTTPClient(&client), gatewayapi.WithRequestEditorFn(stripPrefix),
 	)
-}
-
-func openCodeUpstreamPath(u *url.URL, agentName string) (string, string, error) {
-	prefix := opencodePrefix + "/" + agentName
-	path := u.Path
-	if !strings.HasPrefix(path, prefix) {
-		return "", "", fmt.Errorf("path %q does not match prefix %q", path, prefix)
-	}
-
-	out := strings.TrimPrefix(path, prefix)
-	if out == "" {
-		out = "/"
-	}
-	if !strings.HasPrefix(out, "/") {
-		out = "/" + out
-	}
-
-	rawPath := u.EscapedPath()
-	rawPath = strings.TrimPrefix(rawPath, prefix)
-	if rawPath == "" {
-		rawPath = "/"
-	}
-	if !strings.HasPrefix(rawPath, "/") {
-		rawPath = "/" + rawPath
-	}
-
-	return out, rawPath, nil
 }
 
 // ptyWebsocketAuth carries a browser bearer in the WebSocket handshake rather

@@ -521,10 +521,10 @@ func setReadyCondition(conditions *[]metav1.Condition, conditionType string, rea
 // SetupWithManager registers provider and owned-resource watches.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	if r.Config.StoreName == "" {
-		return fmt.Errorf("inference provider secret store name is required")
+		return errors.New("inference provider secret store name is required")
 	}
 	if r.Config.RefreshInterval <= 0 {
-		return fmt.Errorf("inference provider secret refresh interval is required")
+		return errors.New("inference provider secret refresh interval is required")
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&agentzv1alpha1.InferenceProvider{}).

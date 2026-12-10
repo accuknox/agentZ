@@ -331,9 +331,6 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 		Providers:               map[string]*opencodeProviderFile{},
 		OpenAICodexProviderIDs:  []string{},
 		OpenAICodexPoolIDs:      []string{},
-		InferenceURL:            "",
-		MCPURL:                  "",
-		SandboxNamespace:        "",
 		MCPConsentPermissionIDs: []string{},
 		MCPRefs:                 []mcpRefConfig{},
 		Skills:                  []skillpkg.ManifestSkill{},
@@ -815,16 +812,11 @@ func (r *Reconciler) agentsForSkill(ctx context.Context, obj client.Object) []re
 				err = r.Get(ctx, sandboxKey, sandbox)
 				if err == nil {
 					for _, ref := range sandbox.Spec.Skills {
-						skillNamespace, err := scope.SelectedNamespace(
-							ctx,
-							r.Client,
-							sandbox.Namespace,
-							scope.Selection{
-								Scope: ref.Scope,
-								Kind:  agentzv1alpha1.OrganizationResourceKindSkill,
-								Name:  ref.Name,
-							},
-						)
+						skillNamespace, err := scope.SelectedNamespace(ctx, r.Client, sandbox.Namespace, scope.Selection{
+							Scope: ref.Scope,
+							Kind:  agentzv1alpha1.OrganizationResourceKindSkill,
+							Name:  ref.Name,
+						})
 						if err == nil && skillNamespace == skill.Namespace && ref.Name == skill.Name {
 							referenced = true
 							break

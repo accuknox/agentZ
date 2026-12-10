@@ -180,17 +180,14 @@ func ResolvePool(ctx context.Context, reader client.Reader, pool *agentzv1alpha1
 	}
 	contract.Limits.Input = &input
 	warnings := []agentzv1alpha1.InferencePoolWarning{}
-	for _, member := range resolved[1:] {
-		if member.Protocol == first.Protocol {
-			continue
-		}
+	mixed := slices.ContainsFunc(resolved[1:], func(member ResolvedPoolMember) bool {
+		return member.Protocol != first.Protocol
+	})
+	if mixed {
 		warnings = append(warnings, agentzv1alpha1.InferencePoolWarning{
-			Code: agentzv1alpha1.InferencePoolWarningMixedProtocols,
-			Message: "cross-family fallback may lose provider-specific fields, " +
-				"reasoning controls, structured-output details, " +
-				"and Anthropic cache annotations",
+			Code:    agentzv1alpha1.InferencePoolWarningMixedProtocols,
+			Message: "cross-family fallback may lose provider-specific fields, reasoning controls, structured-output details, and Anthropic cache annotations",
 		})
-		break
 	}
 	return PoolDefinition{
 		Contract: contract,

@@ -597,8 +597,7 @@ func (s *Service) runChatInputs(ctx context.Context) {
 		for _, row := range rows {
 			cursor = row.WorkspaceID + "/" + row.AgentName + "/" + row.SessionID
 			state := gatewayapi.ChatInputState(row.State)
-			unsent := row.Origin == gatewaydb.ChatInputOriginUser && state == gatewayapi.ChatInputStateFailed &&
-				row.MessageID == ""
+			unsent := row.Origin == gatewaydb.ChatInputOriginUser && state == gatewayapi.ChatInputStateFailed && row.MessageID == ""
 			if unsent {
 				continue
 			}
@@ -714,8 +713,7 @@ func (s *Service) deliverChatInput(ctx context.Context, row gatewaydb.ChatInput)
 	if row.Origin != gatewaydb.ChatInputOriginUser && finished {
 		return s.completeBackgroundInput(ctx, access, row)
 	}
-	state := gatewayapi.ChatInputState(row.State)
-	switch state {
+	switch gatewayapi.ChatInputState(row.State) {
 	case gatewayapi.ChatInputStateQueued, gatewayapi.ChatInputStateSending:
 	case gatewayapi.ChatInputStateFailed:
 		if row.MessageID == "" {

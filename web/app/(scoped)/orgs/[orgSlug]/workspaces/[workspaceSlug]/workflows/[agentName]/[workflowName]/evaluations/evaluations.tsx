@@ -1,9 +1,8 @@
 "use client"
 
 import { HoldToConfirm } from "@/components/interior/hold-to-confirm"
-
 import { LoadingButton } from "@/components/interior/loading-button"
-import { useId, useLayoutEffect, useRef, useState } from "react"
+import { useId, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { queryOptions, useQuery, useQueryClient } from "@tanstack/react-query"
 import {
   AgentStatusGlyph,
@@ -29,6 +28,7 @@ import {
   type JsonValue,
   type Workflow,
   type WorkflowEvaluation,
+  type WorkflowEvaluationState,
   type WorkflowEvaluationSummary,
   type FieldError as APIFieldError,
 } from "@/lib/gateway/client"
@@ -40,11 +40,14 @@ import {
 } from "@/lib/gateway/client/@tanstack/react-query.gen"
 import { createAgentOpencodeClient } from "@/lib/opencode/client"
 import {
-  buildWorkflowInputObjectSchema,
   runTimeoutSchema,
-  workflowInputDefaultValues,
   workflowScheduleArbitraryJSONSchema,
 } from "@/data/workflow-schedule.schema"
+import {
+  setWorkflowInputErrors,
+  useWorkflowInputsForm,
+  WorkflowInputsFields,
+} from "@/components/blocks/workflow/workflow-inputs-form"
 import {
   Dialog,
   DialogContent,
@@ -56,7 +59,6 @@ import {
 import { Button } from "@/components/ui/button"
 import { Status, statuses } from "@/components/status"
 import { Field, FieldLabel, FieldError, FieldDescription, FieldGroup } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
 import { TimeoutField } from "@/components/blocks/workflow/timeout-field"
 import { SliderDetents } from "@/components/interior/slider-detents"
 import { Textarea } from "@/components/ui/textarea"
@@ -83,10 +85,12 @@ import { Alert, AlertDescription } from "@/components/ui/alert"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import { dayjs } from "@/lib/format"
-
 import { ProviderIcons } from "@/app/(app)/inference/providers/provider-shared"
 import { AdministrationState } from "@/components/administration"
 import { Results, ResultsSkeleton } from "./results"
+
+const unfinished: WorkflowEvaluationState[] = ["queued", "running", "cancelling"]
+const formFields = ["models", "judge", "concurrency", "timeout_seconds"]
 
 export function EvaluationsSkeleton() {
   return (
@@ -135,34 +139,28 @@ export function Evaluations({
     ...listAgentModelCatalogOptions({ headers, path: { agentName } }),
     staleTime: 60_000,
   })
-  const providerBrands = Object.fromEntries(
-    (branding.data ?? []).map((item) => [
+  const brandsByModel = new Map(
+    branding.data?.map((item) => [
       JSON.stringify([item.provider_id, item.model_id]),
       item.providers,
     ])
   )
+  const brands = (model: EvaluationModel) =>
+    brandsByModel.get(JSON.stringify([model.provider_id, model.model_id])) ?? []
   const path = { agentName, workflowName: workflow.workflow_name }
   const historyOptions = listWorkflowEvaluationsOptions({ headers, path })
   const history = useQuery({
     ...historyOptions,
     refetchInterval: (query) =>
-      query.state.data?.some((item) => ["queued", "running", "cancelling"].includes(item.state))
-        ? 5000
-        : false,
+      query.state.data?.some((item) => unfinished.includes(item.state)) ? 5000 : false,
   })
-  const id = history.data?.find((item) => item.id === selected)?.id ?? history.data?.[0]?.id
-  const selectedEvaluation = history.data?.find((item) => item.id === id)
-  const detailOptions = getWorkflowEvaluationOptions({
-    headers,
-    path: { ...path, evaluationId: id ?? "" },
-  })
+  const selectedEvaluation = history.data?.find((item) => item.id === selected) ?? history.data?.[0]
+  const id = selectedEvaluation?.id
   const detail = useQuery({
-    ...detailOptions,
+    ...getWorkflowEvaluationOptions({ headers, path: { ...path, evaluationId: id ?? "" } }),
     enabled: !!id,
     refetchInterval: (query) =>
-      query.state.data && ["queued", "running", "cancelling"].includes(query.state.data.state)
-        ? 2000
-        : false,
+      query.state.data && unfinished.includes(query.state.data.state) ? 2000 : false,
   })
   const evaluation = detail.data
   const catalog = useQuery(
@@ -198,16 +196,6 @@ export function Evaluations({
       },
     })
   )
-
-  async function refresh(result: WorkflowEvaluation) {
-    setSelected(result.id)
-    queryClient.setQueryData(
-      getWorkflowEvaluationOptions({ headers, path: { ...path, evaluationId: result.id } })
-        .queryKey,
-      result
-    )
-    await queryClient.invalidateQueries({ queryKey: historyOptions.queryKey })
-  }
 
   async function remove() {
     if (!deleting) return
@@ -325,7 +313,7 @@ export function Evaluations({
         key={evaluation.id}
         evaluation={evaluation}
         workspaceId={workspaceId}
-        providerBrands={providerBrands}
+        brands={brands}
       />
     )
   } else if (!history.error && !detail.error) {
@@ -371,22 +359,10 @@ export function Evaluations({
                   <FieldLabel>Run timeout (seconds)</FieldLabel>
                   <Skeleton className="h-8 w-full" />
                 </Field>
-                {workflow.arbitrary_json ? (
-                  <Field>
-                    <FieldLabel>Inputs</FieldLabel>
-                    <Skeleton className="h-36 w-full" />
-                  </Field>
-                ) : (
-                  Object.entries(workflow.inputs ?? {}).map(([name, input]) => (
-                    <Field key={name}>
-                      <FieldLabel required={input.required}>{name}</FieldLabel>
-                      <Skeleton className="h-8 w-full" />
-                      {input.description ? (
-                        <FieldDescription>{input.description}</FieldDescription>
-                      ) : null}
-                    </Field>
-                  ))
-                )}
+                <Field>
+                  <FieldLabel>Inputs</FieldLabel>
+                  <Skeleton className="h-18 w-full rounded-lg" />
+                </Field>
               </>
             )}
           </FieldGroup>
@@ -417,12 +393,17 @@ export function Evaluations({
         key={retrying ? `judge-${id}` : "new"}
         workflow={workflow}
         models={catalog.data}
-        providerBrands={providerBrands}
+        brands={brands}
         workspaceId={workspaceId}
         retry={retrying ? evaluation : undefined}
         onComplete={async (result) => {
           setSheet(undefined)
-          await refresh(result)
+          setSelected(result.id)
+          queryClient.setQueryData(
+            getWorkflowEvaluationQueryKey({ headers, path: { ...path, evaluationId: result.id } }),
+            result
+          )
+          await queryClient.invalidateQueries({ queryKey: historyOptions.queryKey })
         }}
       />
     )
@@ -621,80 +602,72 @@ function EvaluationForm({
   workflow,
   models,
   workspaceId,
-  providerBrands,
+  brands,
   retry,
   onComplete,
 }: {
   workflow: Workflow
   models: { model: EvaluationModel; key: string; group: string }[]
   workspaceId: string
-  providerBrands: Record<string, string[]>
+  brands: (model: EvaluationModel) => string[]
   retry?: WorkflowEvaluation
   onComplete: (result: WorkflowEvaluation) => Promise<void>
 }) {
+  const contract = useMemo(
+    () => ({ inputs: workflow.inputs ?? {}, arbitrary_json: workflow.arbitrary_json }),
+    [workflow.inputs, workflow.arbitrary_json]
+  )
+  const inputsForm = useWorkflowInputsForm(contract)
   const [selection, setSelection] = useState<string[]>([])
   const [concurrency, setConcurrency] = useState(1)
   const timeout = useRef<HTMLInputElement>(null)
-  const [judgeKey, setJudgeKey] = useState(
-    () =>
-      models.find(
-        (item) =>
-          retry &&
-          item.model.provider_id === retry.request.judge.provider_id &&
-          item.model.model_id === retry.request.judge.model_id &&
-          item.model.variant === retry.request.judge.variant
-      )?.key ?? ""
-  )
-  const [inputs, setInputs] = useState(() => workflowInputDefaultValues(workflow.inputs ?? {}))
-  const [json, setJSON] = useState("{}")
+  const [judgeKey, setJudgeKey] = useState(() => {
+    const judge = retry?.request.judge
+    if (!judge) return ""
+    const match = models.find(
+      ({ model }) =>
+        model.provider_id === judge.provider_id &&
+        model.model_id === judge.model_id &&
+        model.variant === judge.variant
+    )
+    return match?.key ?? ""
+  })
   const [instructions, setInstructions] = useState(retry?.request.judge_instructions ?? "")
   const [errors, setErrors] = useState<APIFieldError[]>([])
   const [failure, setFailure] = useState<string>()
   const [pending, setPending] = useState(false)
   const request = useRef<{ id: string; body: string }>(undefined)
   const busy = useRef(false)
+  const errorsFor = (field: string) => errors.filter((error) => error.field === field)
+  const clearErrors = (field: string) =>
+    setErrors((current) => current.filter((error) => error.field !== field))
 
   async function submit(event: React.FormEvent<HTMLFormElement>) {
     event.preventDefault()
     if (busy.current) return
-    const form = event.currentTarget
-    const issues: APIFieldError[] = []
-    const timeoutSeconds = runTimeoutSchema.safeParse(timeout.current?.valueAsNumber)
-    if (!retry && !timeoutSeconds.success)
-      issues.push(
-        ...timeoutSeconds.error.issues.map(({ message }) => ({ field: "timeout_seconds", message }))
-      )
-    const judge = models.find((item) => item.key === judgeKey)?.model
-    const chosen = models.filter((item) => selection.includes(item.key)).map((item) => item.model)
-    if (!judge) issues.push({ field: "judge", message: "Select a judge" })
-    if (!retry && (!chosen.length || chosen.length > 8))
-      issues.push({ field: "models", message: "Select 1–8 models" })
-    const parsed = workflow.arbitrary_json
-      ? workflowScheduleArbitraryJSONSchema.safeParse(json)
-      : buildWorkflowInputObjectSchema(workflow.inputs ?? {})
-          .transform((values) => {
-            const defined: Record<string, JsonValue> = {}
-            for (const [name, value] of Object.entries(values)) {
-              if (value !== undefined) defined[name] = value
-            }
-            return defined
-          })
-          .safeParse(inputs)
-    if (!retry && !parsed.success)
-      for (const issue of parsed.error.issues)
-        issues.push({
-          field: `inputs${issue.path.length ? `.${issue.path.join(".")}` : ""}`,
-          message: issue.message,
-        })
-    setErrors(issues)
-    setFailure(undefined)
-    if (issues.length || !judge || (!retry && !parsed.success)) {
-      requestAnimationFrame(() => form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus())
-      return
-    }
     busy.current = true
-    setPending(true)
+    const form = event.currentTarget
+    const focusInvalid = () =>
+      requestAnimationFrame(() => form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus())
     try {
+      const judge = models.find((item) => item.key === judgeKey)?.model
+      const chosen = models.filter((item) => selection.includes(item.key)).map((item) => item.model)
+      const timeoutSeconds = runTimeoutSchema.safeParse(timeout.current?.valueAsNumber)
+      const issues: APIFieldError[] = []
+      if (!judge) issues.push({ field: "judge", message: "Select a judge" })
+      if (!retry && (!chosen.length || chosen.length > 8))
+        issues.push({ field: "models", message: "Select 1–8 models" })
+      if (!retry && !timeoutSeconds.success)
+        for (const { message } of timeoutSeconds.error.issues)
+          issues.push({ field: "timeout_seconds", message })
+      const inputsValid = retry ? true : await inputsForm.trigger()
+      setErrors(issues)
+      setFailure(undefined)
+      if (!judge || issues.length || !inputsValid) {
+        focusInvalid()
+        return
+      }
+      setPending(true)
       const headers = { "X-AgentZ-Workspace-ID": workspaceId }
       const path = { agentName: workflow.agent_name, workflowName: workflow.workflow_name }
       if (retry) {
@@ -710,9 +683,16 @@ function EvaluationForm({
         await onComplete(data)
         return
       }
-      if (!parsed.success || !timeoutSeconds.success) return
+      if (!timeoutSeconds.success) return
+      const values = inputsForm.getValues()
+      const typed: Record<string, JsonValue> = {}
+      for (const [name, value] of Object.entries(values.inputs)) {
+        if (value !== undefined && value !== "") typed[name] = value
+      }
       const body = {
-        inputs: parsed.data ?? null,
+        inputs: workflow.arbitrary_json
+          ? (workflowScheduleArbitraryJSONSchema.decode(values.arbitrary_json) ?? null)
+          : typed,
         models: chosen,
         judge,
         judge_instructions: instructions,
@@ -729,22 +709,17 @@ function EvaluationForm({
         body: { ...body, id: request.current.id },
       })
       if (error) {
-        setErrors(error.errors ?? [])
-        const fields = ["models", "judge", "concurrency", "timeout_seconds"]
-        if (workflow.arbitrary_json) fields.push("inputs")
-        else fields.push(...Object.keys(workflow.inputs ?? {}).map((name) => `inputs.${name}`))
-        const generalErrors = error.errors?.filter((issue) => !fields.includes(issue.field)) ?? []
-        if (!error.errors?.length || generalErrors.length) {
+        const rest = setWorkflowInputErrors(inputsForm.setError, contract, error.errors ?? [])
+        setErrors(rest)
+        const general = rest.filter((issue) => !formFields.includes(issue.field))
+        if (!error.errors?.length || general.length) {
           setFailure(
-            [
-              error.message,
-              ...generalErrors.map((issue) => `${issue.field}: ${issue.message}`),
-            ].join("\n")
+            [error.message, ...general.map((issue) => `${issue.field}: ${issue.message}`)].join(
+              "\n"
+            )
           )
         }
-        requestAnimationFrame(() =>
-          form.querySelector<HTMLElement>('[aria-invalid="true"]')?.focus()
-        )
+        focusInvalid()
         return
       }
       await onComplete(data)
@@ -760,8 +735,8 @@ function EvaluationForm({
     <form onSubmit={submit} noValidate className="flex min-h-0 flex-1 flex-col">
       <SheetBody>
         <FieldGroup>
-          {!retry ? (
-            <Field data-invalid={errors.some((error) => error.field === "models")}>
+          {retry ? null : (
+            <Field data-invalid={errorsFor("models").length > 0}>
               <FieldLabel htmlFor="evaluation-models" required>
                 Models
               </FieldLabel>
@@ -773,33 +748,23 @@ function EvaluationForm({
                   label: item.model.label,
                   group: item.group,
                   iconElement: (
-                    <ProviderIcons
-                      className="size-4 shrink-0"
-                      providers={
-                        providerBrands[
-                          JSON.stringify([item.model.provider_id, item.model.model_id])
-                        ] ?? []
-                      }
-                    />
+                    <ProviderIcons className="size-4 shrink-0" providers={brands(item.model)} />
                   ),
                   disabled: selection.length >= 8 && !selection.includes(item.key),
                 }))}
                 value={selection}
                 onValueChangeAction={(value) => {
                   setSelection(value)
-                  setErrors((errors) => errors.filter((error) => error.field !== "models"))
+                  clearErrors("models")
                 }}
-                invalid={errors.some((error) => error.field === "models")}
+                invalid={errorsFor("models").length > 0}
                 placeholder="Select models"
                 aria-describedby="evaluation-models-error"
               />
-              <FieldError
-                errors={errors.filter((error) => error.field === "models")}
-                id="evaluation-models-error"
-              />
+              <FieldError errors={errorsFor("models")} id="evaluation-models-error" />
             </Field>
-          ) : null}
-          <Field data-invalid={errors.some((error) => error.field === "judge")}>
+          )}
+          <Field data-invalid={errorsFor("judge").length > 0}>
             <FieldLabel htmlFor="evaluation-judge" required>
               <Scale className="size-4 text-muted-foreground" />
               Judge
@@ -808,14 +773,14 @@ function EvaluationForm({
               value={judgeKey}
               onValueChange={(value) => {
                 setJudgeKey(value)
-                setErrors((errors) => errors.filter((error) => error.field !== "judge"))
+                clearErrors("judge")
               }}
             >
               <SelectTrigger
                 id="evaluation-judge"
                 aria-required="true"
                 className="w-full"
-                aria-invalid={errors.some((error) => error.field === "judge")}
+                aria-invalid={errorsFor("judge").length > 0}
                 aria-describedby="evaluation-judge-error"
               >
                 <SelectValue placeholder="Select a judge" />
@@ -830,11 +795,7 @@ function EvaluationForm({
                         <SelectItem value={item.key} key={item.key}>
                           <ProviderIcons
                             className="size-4 shrink-0"
-                            providers={
-                              providerBrands[
-                                JSON.stringify([item.model.provider_id, item.model.model_id])
-                              ] ?? []
-                            }
+                            providers={brands(item.model)}
                           />
                           {item.model.label}
                         </SelectItem>
@@ -845,14 +806,11 @@ function EvaluationForm({
               </SelectContent>
             </Select>
             <FieldDescription>Use your strongest model.</FieldDescription>
-            <FieldError
-              errors={errors.filter((error) => error.field === "judge")}
-              id="evaluation-judge-error"
-            />
+            <FieldError errors={errorsFor("judge")} id="evaluation-judge-error" />
           </Field>
-          {!retry ? (
+          {retry ? null : (
             <>
-              <Field data-invalid={errors.some((error) => error.field === "concurrency")}>
+              <Field data-invalid={errorsFor("concurrency").length > 0}>
                 <div className="flex items-center justify-between gap-2">
                   <FieldLabel
                     id="evaluation-concurrency-label"
@@ -876,11 +834,11 @@ function EvaluationForm({
                   value={concurrency}
                   onValueChange={(value) => {
                     setConcurrency(value)
-                    setErrors((errors) => errors.filter((error) => error.field !== "concurrency"))
+                    clearErrors("concurrency")
                   }}
-                  aria-invalid={errors.some((error) => error.field === "concurrency")}
+                  aria-invalid={errorsFor("concurrency").length > 0}
                 />
-                <FieldError errors={errors.filter((error) => error.field === "concurrency")} />
+                <FieldError errors={errorsFor("concurrency")} />
                 {concurrency > 1 ? (
                   <Alert variant="warning">
                     <CircleAlert />
@@ -894,115 +852,12 @@ function EvaluationForm({
                 ref={timeout}
                 id="evaluation-timeout"
                 defaultValue={900}
-                onChange={() =>
-                  setErrors((errors) => errors.filter((error) => error.field !== "timeout_seconds"))
-                }
-                errors={errors.filter((error) => error.field === "timeout_seconds")}
+                onChange={() => clearErrors("timeout_seconds")}
+                errors={errorsFor("timeout_seconds")}
               />
+              <WorkflowInputsFields control={inputsForm.control} contract={contract} />
             </>
-          ) : null}
-          {!retry && workflow.arbitrary_json ? (
-            <Field data-invalid={errors.some((error) => error.field === "inputs")}>
-              <FieldLabel htmlFor="evaluation-inputs">Inputs</FieldLabel>
-              <Textarea
-                id="evaluation-inputs"
-                value={json}
-                onChange={(event) => {
-                  setJSON(event.target.value)
-                  setErrors((errors) => errors.filter((error) => error.field !== "inputs"))
-                }}
-                rows={6}
-                aria-invalid={errors.some((error) => error.field === "inputs")}
-                aria-describedby="evaluation-inputs-error"
-              />
-              <FieldError
-                errors={errors.filter((error) => error.field === "inputs")}
-                id="evaluation-inputs-error"
-              />
-            </Field>
-          ) : null}
-          {!retry && !workflow.arbitrary_json
-            ? Object.entries(workflow.inputs ?? {}).map(([name, input]) => {
-                const fieldErrors = errors.filter((error) => error.field === `inputs.${name}`)
-                const options = input.enum ?? (input.type === "boolean" ? [true, false] : undefined)
-                return (
-                  <Field key={name} data-invalid={!!fieldErrors.length}>
-                    <FieldLabel htmlFor={`evaluation-${name}`} required={input.required}>
-                      {name}
-                    </FieldLabel>
-                    {options ? (
-                      <Select
-                        value={
-                          inputs[name] === undefined ? "__unset__" : JSON.stringify(inputs[name])
-                        }
-                        onValueChange={(value) => {
-                          setErrors((current) =>
-                            current.filter((error) => error.field !== `inputs.${name}`)
-                          )
-                          setInputs((previous) => ({
-                            ...previous,
-                            [name]: options.find((option) => JSON.stringify(option) === value),
-                          }))
-                        }}
-                      >
-                        <SelectTrigger
-                          id={`evaluation-${name}`}
-                          className="w-full"
-                          aria-invalid={!!fieldErrors.length}
-                          aria-required={input.required}
-                        >
-                          <SelectValue placeholder="Select a value" />
-                        </SelectTrigger>
-                        <SelectContent>
-                          <SelectGroup>
-                            <SelectItem value="__unset__">
-                              {input.required ? "Select a value" : "Unset"}
-                            </SelectItem>
-                            {options.map((option) => (
-                              <SelectItem
-                                key={JSON.stringify(option)}
-                                value={JSON.stringify(option)}
-                              >
-                                {option.toString()}
-                              </SelectItem>
-                            ))}
-                          </SelectGroup>
-                        </SelectContent>
-                      </Select>
-                    ) : (
-                      <Input
-                        id={`evaluation-${name}`}
-                        type={
-                          input.type === "integer" || input.type === "number" ? "number" : "text"
-                        }
-                        step={input.type === "integer" ? 1 : "any"}
-                        value={inputs[name]?.toString() ?? ""}
-                        aria-invalid={!!fieldErrors.length}
-                        onChange={(event) => {
-                          const value = event.target.value
-                          setErrors((errors) =>
-                            errors.filter((error) => error.field !== `inputs.${name}`)
-                          )
-                          setInputs((previous) => ({
-                            ...previous,
-                            [name]:
-                              value === ""
-                                ? undefined
-                                : input.type === "integer" || input.type === "number"
-                                  ? event.target.valueAsNumber
-                                  : value,
-                          }))
-                        }}
-                      />
-                    )}
-                    <FieldError errors={fieldErrors} />
-                    {input.description ? (
-                      <FieldDescription>{input.description}</FieldDescription>
-                    ) : null}
-                  </Field>
-                )
-              })
-            : null}
+          )}
           <Field>
             <FieldLabel htmlFor="evaluation-judge-instructions">
               Additional judge instructions

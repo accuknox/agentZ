@@ -26,6 +26,7 @@ const agentGatewayExtAuthTimeout = 2 * time.Second
 // TestCheckAnswersRetryablyWhileKubernetesIsUnresponsive decides before
 // AgentGateway gives up, so a slow dependency surfaces as a retryable 503.
 func TestCheckAnswersRetryablyWhileKubernetesIsUnresponsive(t *testing.T) {
+	t.Parallel()
 	scheme := runtime.NewScheme()
 	if err := corev1.AddToScheme(scheme); err != nil {
 		t.Fatal(err)
@@ -90,6 +91,7 @@ func TestCheckAnswersRetryablyWhileKubernetesIsUnresponsive(t *testing.T) {
 	}
 	for name, attributes := range requests {
 		t.Run(name, func(t *testing.T) {
+			t.Parallel()
 			ctx, cancel := context.WithTimeout(t.Context(), agentGatewayExtAuthTimeout)
 			defer cancel()
 			response, err := service.Check(ctx, &authv3.CheckRequest{Attributes: attributes})

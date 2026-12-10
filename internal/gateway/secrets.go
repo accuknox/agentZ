@@ -42,29 +42,13 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, agtName gate
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	ns, err := tenantNamespace(r.Context())
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
 	tenant, err := tenantObject(r.Context())
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-
-	name, ok := validAgentName(w, r, agtName, "agentName")
+	ns, name, ok := s.secretAgent(w, r, agtName)
 	if !ok {
-		return
-	}
-
-	exists, err := s.queries.GatewayAgentExists(r.Context(), gatewaydb.GatewayAgentExistsParams{TenantNamespace: ns, AgentName: name})
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	if !exists {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", errAgentNotFound))
 		return
 	}
 
@@ -116,14 +100,10 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, agtName gate
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-	apiutil.WriteJSON(
-		w,
-		http.StatusCreated,
-		gatewayapi.PutSecretsResponse{
-			Secret:  s.secretListItem(*secret, actors),
-			Warning: warning,
-		},
-	)
+	apiutil.WriteJSON(w, http.StatusCreated, gatewayapi.PutSecretsResponse{
+		Secret:  s.secretListItem(*secret, actors),
+		Warning: warning,
+	})
 }
 
 func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName, userID string, secretHosts []string) (*gatewayapi.SecretWarning, *apiutil.APIError) {
@@ -208,6 +188,30 @@ func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName, use
 	return nil, nil
 }
 
+// secretAgent resolves the caller's tenant namespace and an existing Agent
+// whose secrets a request addresses, writing the error response otherwise.
+func (s *Service) secretAgent(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) (string, string, bool) {
+	ns, err := tenantNamespace(r.Context())
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return "", "", false
+	}
+	name, ok := validAgentName(w, r, agentName, "agentName")
+	if !ok {
+		return "", "", false
+	}
+	exists, err := s.queries.GatewayAgentExists(r.Context(), gatewaydb.GatewayAgentExistsParams{TenantNamespace: ns, AgentName: name})
+	if err != nil {
+		apiutil.WriteInternalError(w, r, err)
+		return "", "", false
+	}
+	if !exists {
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", errAgentNotFound))
+		return "", "", false
+	}
+	return ns, name, true
+}
+
 // DeleteSecret handles POST /api/secret/{agentName}/delete.
 func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
 	claims, apiErr := externalWorkspaceClaims(r.Context())
@@ -215,24 +219,8 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, agentName
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	ns, err := tenantNamespace(r.Context())
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-
-	name, ok := validAgentName(w, r, agentName, "agentName")
+	ns, name, ok := s.secretAgent(w, r, agentName)
 	if !ok {
-		return
-	}
-
-	exists, err := s.queries.GatewayAgentExists(r.Context(), gatewaydb.GatewayAgentExistsParams{TenantNamespace: ns, AgentName: name})
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	if !exists {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", errAgentNotFound))
 		return
 	}
 
@@ -298,28 +286,12 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, agentName
 
 // ListSecrets handles GET /api/secret/{agentName}.
 func (s *Service) ListSecrets(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, params gatewayapi.ListSecretsParams) {
-	ns, err := tenantNamespace(r.Context())
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-
-	name, ok := validAgentName(w, r, agentName, "agentName")
+	ns, name, ok := s.secretAgent(w, r, agentName)
 	if !ok {
 		return
 	}
 	limit, ok := validLimit(w, r, params.Limit)
 	if !ok {
-		return
-	}
-
-	exists, err := s.queries.GatewayAgentExists(r.Context(), gatewaydb.GatewayAgentExistsParams{TenantNamespace: ns, AgentName: name})
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	if !exists {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", errAgentNotFound))
 		return
 	}
 
@@ -377,24 +349,8 @@ func (s *Service) ListSecrets(w http.ResponseWriter, r *http.Request, agentName 
 //
 //nolint:gocyclo
 func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
-	ns, err := tenantNamespace(r.Context())
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-
-	name, ok := validAgentName(w, r, agentName, "agentName")
+	ns, name, ok := s.secretAgent(w, r, agentName)
 	if !ok {
-		return
-	}
-
-	exists, err := s.queries.GatewayAgentExists(r.Context(), gatewaydb.GatewayAgentExistsParams{TenantNamespace: ns, AgentName: name})
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	if !exists {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", errAgentNotFound))
 		return
 	}
 

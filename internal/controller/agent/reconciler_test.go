@@ -1,118 +1,52 @@
 package agent
 
 import (
-	"context"
 	"slices"
 	"testing"
 
-	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
-	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
-	rbacv1 "k8s.io/api/rbac/v1"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
-	"github.com/accuknox/agentz/internal/skill"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 const (
-	testNamespace    = "ws-1"
 	testEnvironment  = "registry.test/agentz/environments@sha256:aaaa"
 	otherEnvironment = "registry.test/agentz/environments@sha256:bbbb"
 )
-
-type noopBao struct{}
-
-func (noopBao) ProvisionSinjector(context.Context, RuntimeConfig, SinjectorOpenBaoOptions) error {
-	return nil
-}
-
-func (noopBao) CleanupSinjector(context.Context, RuntimeConfig, SinjectorOpenBaoOptions) error {
-	return nil
-}
 
 // newEnvironmentTest returns a reconciler for an Agent on a Sandbox whose
 // environment status is sandboxStatus, with a ready sinjector.
 func newEnvironmentTest(t *testing.T, sandboxStatus agentzv1alpha1.SandboxStatus) (*Reconciler, client.Client) {
 	t.Helper()
-	scheme := runtime.NewScheme()
-	utilruntime.Must(corev1.AddToScheme(scheme))
-	utilruntime.Must(appsv1.AddToScheme(scheme))
-	utilruntime.Must(batchv1.AddToScheme(scheme))
-	utilruntime.Must(rbacv1.AddToScheme(scheme))
-	utilruntime.Must(coordinationv1.AddToScheme(scheme))
-	utilruntime.Must(ciliumv2.AddToScheme(scheme))
-	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
-	organization := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, "org")
-	agt := &agentzv1alpha1.Agent{
-		ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: testNamespace, UID: "agent-uid"},
-		Spec: agentzv1alpha1.AgentSpec{
-			SandboxRef: agentzv1alpha1.ResourceReference{
-				Scope: agentzv1alpha1.ResourceScopeWorkspace,
-				Name:  "python",
-			},
+	agt := testAgent(agentzv1alpha1.AgentSpec{SandboxRef: agentzv1alpha1.ResourceReference{
+		Scope: agentzv1alpha1.ResourceScopeOrganisation,
+		Name:  "python",
+	}})
+	r := newTestReconciler(t, agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree},
+		agt,
+		&agentzv1alpha1.Sandbox{
+			ObjectMeta: metav1.ObjectMeta{Name: "python", Namespace: tenantName},
+			Status:     sandboxStatus,
 		},
-	}
-	sandbox := &agentzv1alpha1.Sandbox{
-		ObjectMeta: metav1.ObjectMeta{Name: "python", Namespace: testNamespace},
-		Status:     sandboxStatus,
-	}
-	c := fake.NewClientBuilder().WithScheme(scheme).
-		WithStatusSubresource(&agentzv1alpha1.Agent{}, &agentzv1alpha1.Sandbox{}, &batchv1.Job{}, &appsv1.Deployment{}).
-		WithObjects(
-			agt,
-			sandbox,
-			&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
-				Name: testNamespace,
-				Labels: map[string]string{
-					agentzv1alpha1.WorkspaceNameLabel:        testNamespace,
-					agentzv1alpha1.TenantOrganizationIDLabel: organization,
-				},
-			}},
-			&agentzv1alpha1.Workspace{
-				ObjectMeta: metav1.ObjectMeta{Name: testNamespace},
-				Spec: agentzv1alpha1.WorkspaceSpec{
-					Type:           agentzv1alpha1.WorkspaceTypeCoding,
-					OrganizationID: "org",
-				},
-			},
-			&agentzv1alpha1.Tenant{ObjectMeta: metav1.ObjectMeta{Name: organization}},
-			&appsv1.Deployment{
-				ObjectMeta: metav1.ObjectMeta{Name: sinjectorName(agt), Namespace: testNamespace},
-				Status:     appsv1.DeploymentStatus{ReadyReplicas: 1},
-			},
-		).
-		Build()
-	r := &Reconciler{
-		Client:    c,
-		APIReader: c,
-		Scheme:    scheme,
-		Bao:       noopBao{},
-		Config: RuntimeConfig{
-			AgentDefaultImage: "agent:base",
-			ControllerImage:   "agentz:test",
-			TenantPods:        tenantPods,
-			Tiers:             tiers,
-			SkillStore: skill.Config{
-				Endpoint:        "http://s3.test:9000",
-				Region:          "us-east-1",
-				Bucket:          "agentz",
-				AccessKeyID:     "id",
-				SecretAccessKey: "secret",
-			},
+		&agentzv1alpha1.Workspace{
+			ObjectMeta: metav1.ObjectMeta{Name: tenantName},
+			Spec:       agentzv1alpha1.WorkspaceSpec{Type: agentzv1alpha1.WorkspaceTypeCoding},
 		},
-	}
-	return r, c
+		&appsv1.Deployment{
+			ObjectMeta: metav1.ObjectMeta{Name: sinjectorName(agt), Namespace: tenantName},
+			Status:     appsv1.DeploymentStatus{ReadyReplicas: 1},
+		},
+	)
+	r.Bao = &fakeBao{}
+	return r, r.Client
 }
 
 func environmentStatus(reason, message, image string) agentzv1alpha1.SandboxStatus {
@@ -133,7 +67,7 @@ func environmentStatus(reason, message, image string) agentzv1alpha1.SandboxStat
 
 func reconcileAgent(t *testing.T, r *Reconciler) {
 	t.Helper()
-	key := client.ObjectKey{Namespace: testNamespace, Name: "helper"}
+	key := client.ObjectKey{Namespace: tenantName, Name: "agent"}
 	if _, err := r.Reconcile(t.Context(), ctrl.Request{NamespacedName: key}); err != nil {
 		t.Fatal(err)
 	}
@@ -145,7 +79,7 @@ func startAgent(t *testing.T, r *Reconciler, c client.Client) *appsv1.Deployment
 	t.Helper()
 	reconcileAgent(t, r)
 	job := &batchv1.Job{}
-	err := c.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "helper-skills"}, job)
+	err := c.Get(t.Context(), client.ObjectKey{Namespace: tenantName, Name: "agent" + skillsJobNameSuffix}, job)
 	if err != nil {
 		t.Fatalf("skills job: %v", err)
 	}
@@ -166,7 +100,7 @@ func startAgent(t *testing.T, r *Reconciler, c client.Client) *appsv1.Deployment
 func agentDeployment(t *testing.T, c client.Client) *appsv1.Deployment {
 	t.Helper()
 	deployment := &appsv1.Deployment{}
-	err := c.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "helper"}, deployment)
+	err := c.Get(t.Context(), client.ObjectKey{Namespace: tenantName, Name: "agent"}, deployment)
 	if err != nil {
 		t.Fatalf("agent deployment: %v", err)
 	}
@@ -176,12 +110,12 @@ func agentDeployment(t *testing.T, c client.Client) *appsv1.Deployment {
 func setSandboxStatus(t *testing.T, c client.Client, status agentzv1alpha1.SandboxStatus) {
 	t.Helper()
 	sandbox := &agentzv1alpha1.Sandbox{}
-	err := c.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "python"}, sandbox)
+	err := c.Get(t.Context(), client.ObjectKey{Namespace: tenantName, Name: "python"}, sandbox)
 	if err != nil {
 		t.Fatal(err)
 	}
 	sandbox.Status = status
-	if err := c.Status().Update(t.Context(), sandbox); err != nil {
+	if err := c.Update(t.Context(), sandbox); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -240,7 +174,7 @@ func TestAgentRunsOnReadyEnvironment(t *testing.T) {
 	if got := mountedEnvironment(t, deployment); got != testEnvironment {
 		t.Fatalf("environment = %s, want %s", got, testEnvironment)
 	}
-	if image := deployment.Spec.Template.Spec.Containers[0].Image; image != "agent:base" {
+	if image := deployment.Spec.Template.Spec.Containers[0].Image; image != "agent:test" {
 		t.Fatalf("image = %s, want the platform base image for an empty spec.image", image)
 	}
 }
@@ -269,7 +203,7 @@ func TestAgentKeepsEnvironmentWhileBuildingOrFailed(t *testing.T) {
 	}
 
 	agt := &agentzv1alpha1.Agent{}
-	err := c.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "helper"}, agt)
+	err := c.Get(t.Context(), client.ObjectKey{Namespace: tenantName, Name: "agent"}, agt)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,12 +233,12 @@ func TestAgentWithoutEnvironmentReportsSandboxError(t *testing.T) {
 	r, c := newEnvironmentTest(t, failed)
 
 	reconcileAgent(t, r)
-	err := c.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "helper"}, &appsv1.Deployment{})
+	err := c.Get(t.Context(), client.ObjectKey{Namespace: tenantName, Name: "agent"}, &appsv1.Deployment{})
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("get deployment = %v, want none without an environment", err)
 	}
 	agt := &agentzv1alpha1.Agent{}
-	err = c.Get(t.Context(), client.ObjectKey{Namespace: testNamespace, Name: "helper"}, agt)
+	err = c.Get(t.Context(), client.ObjectKey{Namespace: tenantName, Name: "agent"}, agt)
 	if err != nil {
 		t.Fatal(err)
 	}

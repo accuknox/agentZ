@@ -16,7 +16,13 @@ import { DisabledReason } from "@/components/ui/tooltip"
 import { FieldSet, FieldLegend } from "@/components/ui/field"
 import { Collapsible, CollapsibleContent, CollapsibleTrigger } from "@/components/ui/collapsible"
 import { Textarea } from "@/components/ui/textarea"
-import type { FormInfo, PermissionRequest, SessionFormReplyInput } from "@opencode/client"
+import type {
+  FileDiffInfo,
+  FormInfo,
+  PermissionReply,
+  PermissionRequest,
+  SessionFormReplyInput,
+} from "@opencode/client"
 import type { Todo } from "@/components/blocks/transcript/timeline"
 import { useQueryClient } from "@tanstack/react-query"
 import { useCallback, useEffect, useId, useMemo, useRef, useState } from "react"
@@ -392,19 +398,17 @@ const permissions: Record<string, { title: string; description: string }> = {
   },
 }
 
-export type PermissionDecision = "always" | "once" | "reject"
-
 export function PermissionDock({
   onDecide,
   pending,
   request,
 }: {
-  onDecide: (reply: PermissionDecision) => void
+  onDecide: (reply: PermissionReply) => void
   pending: boolean
   request: PermissionRequest
 }) {
   const decide = useCallback(
-    (reply: PermissionDecision) => {
+    (reply: PermissionReply) => {
       if (pending) return
       onDecide(reply)
     },
@@ -474,21 +478,22 @@ export function RevertDock({
   onRestore,
   pending,
   restoringId,
-  summary,
+  files = [],
   waitingFor,
 }: {
   items: { id: string; text: string }[]
   onRestore: (id: string) => void
   pending: boolean
   restoringId?: string
-  summary?: { additions: number; deletions: number; files: number }
+  files?: FileDiffInfo[]
   waitingFor?: string
 }) {
   const [open, setOpen] = useState(false)
   if (items.length === 0) return null
 
   const preview = items[0]?.text
-  const hasDiff = summary !== undefined && summary.files > 0
+  const additions = files.reduce((total, file) => total + file.additions, 0)
+  const deletions = files.reduce((total, file) => total + file.deletions, 0)
 
   return (
     <div className="mx-auto w-full px-4 pb-1 @xl/chat:w-4/5 @xl/chat:px-0">
@@ -510,15 +515,13 @@ export function RevertDock({
             {preview || "[attachment]"}
           </span>
         ) : null}
-        {hasDiff ? (
+        {files.length > 0 ? (
           <span className="ml-auto shrink-0 font-mono text-xs text-muted-foreground">
-            {summary.files} {summary.files === 1 ? "file" : "files"}
-            {summary.additions > 0 ? (
-              <span className="text-emerald-600 dark:text-emerald-400"> +{summary.additions}</span>
+            {files.length} {files.length === 1 ? "file" : "files"}
+            {additions > 0 ? (
+              <span className="text-emerald-600 dark:text-emerald-400"> +{additions}</span>
             ) : null}
-            {summary.deletions > 0 ? (
-              <span className="text-destructive"> −{summary.deletions}</span>
-            ) : null}
+            {deletions > 0 ? <span className="text-destructive"> −{deletions}</span> : null}
           </span>
         ) : null}
       </button>

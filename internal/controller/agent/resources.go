@@ -43,20 +43,6 @@ import (
 )
 
 func (r *Reconciler) reconcileConfigMap(ctx context.Context, agt *agentzv1alpha1.Agent, opencodeCfg string, instructionFiles []opencodeInstructionFile, skills []skill.ManifestSkill) error {
-	if opencodeCfg == "" {
-		current := &corev1.ConfigMap{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      agt.Name,
-				Namespace: agt.Namespace,
-			},
-		}
-		err := r.Delete(ctx, current)
-		if err != nil && !apierr.IsNotFound(err) {
-			return fmt.Errorf("delete configmap: %w", err)
-		}
-		return nil
-	}
-
 	current := &corev1.ConfigMap{}
 	current.Name = agt.Name
 	current.Namespace = agt.Namespace
@@ -68,14 +54,11 @@ func (r *Reconciler) reconcileConfigMap(ctx context.Context, agt *agentzv1alpha1
 		for _, item := range instructionFiles {
 			current.Data[path.Base(item.Path)] = item.Content
 		}
-		raw, err := json.MarshalIndent(
-			skill.Manifest{
-				Namespace: agt.Namespace,
-				Skills:    skills,
-			},
-			"",
-			"  ",
-		)
+		manifest := skill.Manifest{
+			Namespace: agt.Namespace,
+			Skills:    skills,
+		}
+		raw, err := json.MarshalIndent(manifest, "", "  ")
 		if err != nil {
 			return fmt.Errorf("marshal immutable skills manifest: %w", err)
 		}

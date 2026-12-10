@@ -8,10 +8,10 @@ import type {
   SessionMessageSynthetic,
   SessionMessageUser,
   SessionStructuredError,
-} from "@opencode/client"
+  GuardrailContext,
+} from "@/lib/gateway/client"
 import { projectTimeline, subAgentState } from "./timeline"
 import { describeMessageError } from "@/lib/opencode/errors"
-import type { GuardrailContext } from "@/lib/gateway/client"
 
 const actor = { version: 1, type: "user", id: "user-a", name: "Ada" }
 const user: SessionMessageUser = {

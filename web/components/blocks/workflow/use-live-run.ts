@@ -93,7 +93,12 @@ function liveRunOptions(
       }
       return { ...read(), reconnecting: false }
     },
-    initialData: fresh,
+    initialData: (): LiveRun => ({
+      state: createRunState(initialRun, initialSteps),
+      entering: new Set(),
+      changed: new Set(),
+      reconnecting: false,
+    }),
     enabled: (query) => !settled(query.state.data!.state),
     gcTime: 0,
     // Every new view resumes the shared stream. One already open is reused.
@@ -103,14 +108,6 @@ function liveRunOptions(
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
   })
-  function fresh(): LiveRun {
-    return {
-      state: createRunState(initialRun, initialSteps),
-      entering: new Set(),
-      changed: new Set(),
-      reconnecting: false,
-    }
-  }
 }
 
 /** useLiveRun follows the run's stream while it or any step can change, committing once per frame. */

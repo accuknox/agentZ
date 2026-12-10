@@ -85,11 +85,11 @@ export function RunNow({
     if (!state.error) return
     const rest: GatewayFieldError[] = []
     for (const err of setWorkflowInputErrors(setError, contract, state.error.errors ?? [])) {
-      if (err.field === "timeout_seconds") {
-        setRunError("timeout_seconds", { type: "server", message: err.message })
-      } else {
+      if (err.field !== "timeout_seconds") {
         rest.push(err)
+        continue
       }
+      setRunError("timeout_seconds", { type: "server", message: err.message })
     }
     if (!state.error.errors?.length || rest.length) {
       setError("root", {

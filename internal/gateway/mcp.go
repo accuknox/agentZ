@@ -56,23 +56,20 @@ func (s *Service) resolveMCPAccess(ctx context.Context, workspaceID, name string
 			resourceForbidden(fmt.Errorf("MCP Connection operation %q is unmapped", operation))
 	}
 
-	return s.resolveResourceAccess(
-		ctx,
-		resourceAccessRequest{
-			resource:        "MCP Connection",
-			workspaceID:     workspaceID,
-			operation:       operation,
-			creatorFallback: creatorFallback,
-			isCreator: func(ctx context.Context, namespace, userID string) (bool, error) {
-				conn := &agentzv1alpha1.MCPConnection{}
-				err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: name, Namespace: namespace}, conn)
-				if err != nil {
-					return false, err
-				}
-				return conn.Spec.CreatedByUserID == userID, nil
-			},
+	return s.resolveResourceAccess(ctx, resourceAccessRequest{
+		resource:        "MCP Connection",
+		workspaceID:     workspaceID,
+		operation:       operation,
+		creatorFallback: creatorFallback,
+		isCreator: func(ctx context.Context, namespace, userID string) (bool, error) {
+			conn := &agentzv1alpha1.MCPConnection{}
+			err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: name, Namespace: namespace}, conn)
+			if err != nil {
+				return false, err
+			}
+			return conn.Spec.CreatedByUserID == userID, nil
 		},
-	)
+	})
 }
 
 func (s *Service) createMCPEventTrail(ctx context.Context, access resourceAccess, name string, result gatewaydb.EventTrailResult) error {
@@ -633,16 +630,11 @@ func (s *Service) GetMCPConnection(w http.ResponseWriter, r *http.Request, name 
 		return
 	}
 	resourceScope := agentzv1alpha1.ResourceScope(params.Scope)
-	ns, err := scope.SelectedNamespace(
-		r.Context(),
-		s.k8sClient,
-		access.namespace,
-		scope.Selection{
-			Scope: resourceScope,
-			Kind:  agentzv1alpha1.OrganizationResourceKindMCPConnection,
-			Name:  name,
-		},
-	)
+	ns, err := scope.SelectedNamespace(r.Context(), s.k8sClient, access.namespace, scope.Selection{
+		Scope: resourceScope,
+		Kind:  agentzv1alpha1.OrganizationResourceKindMCPConnection,
+		Name:  name,
+	})
 	if err != nil {
 		apiutil.WriteError(w, r, &apiutil.APIError{
 			Status:  http.StatusNotFound,
@@ -1188,16 +1180,10 @@ func (s *Service) putMCPConnectionCredentials(ctx context.Context, spec agentzv1
 		if req.Bearer == nil && req.Oauth == nil {
 			return nil
 		}
-		return apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			gatewayapi.FieldError{
-				Field:   "credentials",
-				Message: "credentials require an auth mode",
-			},
-		)
+		return apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, gatewayapi.FieldError{
+			Field:   "credentials",
+			Message: "credentials require an auth mode",
+		})
 	}
 
 	now := time.Now().UTC()
@@ -1293,16 +1279,10 @@ func (s *Service) putMCPConnectionCredentials(ctx context.Context, spec agentzv1
 		}
 		return nil
 	default:
-		return apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			gatewayapi.FieldError{
-				Field:   "credentials",
-				Message: "exactly one credential payload must be set",
-			},
-		)
+		return apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, gatewayapi.FieldError{
+			Field:   "credentials",
+			Message: "exactly one credential payload must be set",
+		})
 	}
 }
 

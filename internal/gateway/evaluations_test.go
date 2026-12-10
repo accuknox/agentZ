@@ -348,7 +348,7 @@ func TestEvaluationDeletion(t *testing.T) {
 			ObjectMeta: metav1.ObjectMeta{
 				Namespace:  "test",
 				Name:       name,
-				Labels:     map[string]string{"agentz.accuknox.com/evaluation": id},
+				Labels:     map[string]string{agentzv1alpha1.WorkflowRunLabelEvaluation: id},
 				Finalizers: []string{"test/session-cleanup"},
 			},
 			Spec: agentzv1alpha1.WorkflowRunSpec{AgentName: "agent", WorkflowName: "workflow"},
@@ -415,6 +415,7 @@ type evaluationAgent struct {
 	reads           atomic.Int32
 }
 
+// ServeHTTP answers the native session routes the transcript collector reads.
 func (a *evaluationAgent) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "application/json")
 	switch r.URL.Path {
@@ -510,10 +511,7 @@ type stepReadinessCase struct {
 // TestEvaluationWaitsForSteps reads a finished run's transcript only once
 // every step has finished: a canceled step reports its tokens late.
 func TestEvaluationWaitsForSteps(t *testing.T) {
-	unfinished := map[string]wfv1.NodePhase{
-		"a": wfv1.NodeSucceeded,
-		"b": wfv1.NodeRunning,
-	}
+	unfinished := map[string]wfv1.NodePhase{"a": wfv1.NodeSucceeded, "b": wfv1.NodeRunning}
 	finished := map[string]wfv1.NodePhase{
 		"a": wfv1.NodeSucceeded,
 		"b": wfv1.NodeSucceeded,
@@ -620,6 +618,8 @@ type stepTokensCase struct {
 	stepTokens   *float64
 }
 
+// TestEvaluationCountsStepTokens charges every step attempt without inventing
+// session usage the runtime did not report.
 func TestEvaluationCountsStepTokens(t *testing.T) {
 	tokens := func(n int64) gatewayapi.RunStep { return gatewayapi.RunStep{Tokens: &n} }
 	tests := []stepTokensCase{

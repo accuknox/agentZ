@@ -132,7 +132,6 @@ type RuntimeConfig struct {
 
 const (
 	agentPodName     = "agentz-agent"
-	agentLabel       = "agentz.accuknox.com/agent"
 	sinjectorPodName = "agentz-sinjector"
 	sinjectorLabel   = "agentz.accuknox.com/sinjector"
 )
@@ -141,7 +140,7 @@ func selectorLabels(agt *agentzv1alpha1.Agent) map[string]string {
 	return map[string]string{
 		"app.kubernetes.io/name":      agentPodName,
 		"app.kubernetes.io/instance":  agt.Name,
-		agentLabel:                    agt.Name,
+		agentzv1alpha1.AgentLabel:     agt.Name,
 		"agentz.accuknox.com/managed": "true",
 	}
 }

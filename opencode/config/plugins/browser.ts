@@ -398,19 +398,14 @@ export default {
             )
             const tabId = input.tabId ?? status.tabs.find((tab) => tab.ownedByCaller)?.id
             if (!tabId) throw new Error("No browser tab is open")
-            const allowed = [home]
+            let allowed = [home]
             if (process.env.AGENTZ_WORKSPACE_TYPE === "coding") {
               const root = roots.get(context.sessionID)
               if (!root) throw new Error("Browser session could not be resolved")
               const checkout = relative(homePath, root.directory)
               if (!checkout || checkout === ".." || checkout.startsWith(`..${sep}`))
                 throw new Error("Session checkout must be under the agent home")
-              allowed.splice(
-                0,
-                1,
-                join(home, checkout),
-                join(home, ".agentz", "attachments", root.id)
-              )
+              allowed = [join(home, checkout), join(home, ".agentz", "attachments", root.id)]
             }
             const form = new FormData()
             let total = 0

@@ -303,24 +303,15 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&agentzv1alpha1.Sandbox{}).
 		Watches(&agentzv1alpha1.GuardrailPolicy{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForGuardrailChange)).
-		Watches(
-			&agentzv1alpha1.GuardrailConnection{},
-			handler.EnqueueRequestsFromMapFunc(r.sandboxesForGuardrailChange),
-		).
+		Watches(&agentzv1alpha1.GuardrailConnection{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForGuardrailChange)).
 		Watches(&agentzv1alpha1.Tenant{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForGuardrailChange)).
 		Watches(&agentzv1alpha1.Agent{}, handler.EnqueueRequestsFromMapFunc(r.sandboxForAgent)).
 		Watches(&agentzv1alpha1.MCPConnection{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForMCPConnection)).
-		Watches(
-			&agentzv1alpha1.InferenceProvider{},
-			handler.EnqueueRequestsFromMapFunc(r.sandboxesForInferenceProvider),
-		).
+		Watches(&agentzv1alpha1.InferenceProvider{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForInferenceProvider)).
 		Watches(&agentzv1alpha1.InferencePool{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForInferencePool)).
 		Watches(&gwv1.Gateway{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForInferenceGateway)).
 		Owns(&gwv1.HTTPRoute{}).
-		Watches(
-			&agentgatewayv1alpha1.AgentgatewayPolicy{},
-			handler.EnqueueRequestsFromMapFunc(r.sandboxesForInferencePolicy),
-		).
+		Watches(&agentgatewayv1alpha1.AgentgatewayPolicy{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForInferencePolicy)).
 		Watches(&batchv1.Job{}, handler.EnqueueRequestsFromMapFunc(r.sandboxesForEnvironmentBuild)).
 		// A newly Ready architecture needs a build for every environment.
 		WatchesRawSource(source.Kind(
@@ -568,12 +559,12 @@ func (r *Reconciler) reconcileGateway(ctx context.Context, namespace string) err
 	if err != nil {
 		return err
 	}
-	grants := &gwv1.HTTPRouteList{}
-	err = r.List(ctx, grants, client.InNamespace(namespace), client.HasLabels{authorization.DelegationLabel})
+	routes := &gwv1.HTTPRouteList{}
+	err = r.List(ctx, routes, client.InNamespace(namespace), client.HasLabels{authorization.DelegationLabel})
 	if err != nil {
 		return err
 	}
-	delegated := slices.ContainsFunc(grants.Items, func(route gwv1.HTTPRoute) bool {
+	delegated := slices.ContainsFunc(routes.Items, func(route gwv1.HTTPRoute) bool {
 		for _, parent := range route.Spec.ParentRefs {
 			if parent.Name == gwv1.ObjectName(mcp.GatewayName) {
 				return true
@@ -615,11 +606,7 @@ func (r *Reconciler) reconcileGateway(ctx context.Context, namespace string) err
 			return fmt.Errorf("delete namespace gateway: %w", err)
 		}
 
-		err := r.deleteAgentgatewayParameters(ctx, namespace, mcp.AgentgatewayParametersName)
-		if err != nil {
-			return err
-		}
-		return nil
+		return r.deleteAgentgatewayParameters(ctx, namespace, mcp.AgentgatewayParametersName)
 	}
 
 	gw := &gwv1.Gateway{}
@@ -723,11 +710,9 @@ func (r *Reconciler) reconcileBackend(ctx context.Context, sandbox *agentzv1alph
 			toolNames[tool.Name] = struct{}{}
 		}
 		for _, tool := range ref.Tools {
-			toolName := tool.Name
-			if _, ok := toolNames[toolName]; ok {
-				continue
+			if _, ok := toolNames[tool.Name]; !ok {
+				return fmt.Errorf("sandbox %q mcp connection %q enables unknown tool %q", sandbox.Name, name, tool.Name)
 			}
-			return fmt.Errorf("sandbox %q mcp connection %q enables unknown tool %q", sandbox.Name, name, toolName)
 		}
 	}
 

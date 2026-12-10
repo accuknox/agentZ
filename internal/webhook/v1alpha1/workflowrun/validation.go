@@ -41,27 +41,24 @@ var _ admission.Validator[*agentzv1alpha1.WorkflowRun] = &Validator{}
 
 // ValidateCreate validates WorkflowRun creation.
 func (v *Validator) ValidateCreate(_ context.Context, run *agentzv1alpha1.WorkflowRun) (admission.Warnings, error) {
+	gk := run.GroupVersionKind().GroupKind()
 	if run.Spec.ScheduleRef != nil && run.Spec.ScheduleRef.Name == "" {
-		return nil, apierrors.NewInvalid(run.GroupVersionKind().GroupKind(), run.Name, field.ErrorList{
-			field.Invalid(field.NewPath("spec", "scheduleRef", "name"), run.Spec.ScheduleRef.Name, "must not be empty"),
-		})
+		path := field.NewPath("spec", "scheduleRef", "name")
+		fields := field.ErrorList{field.Invalid(path, run.Spec.ScheduleRef.Name, "must not be empty")}
+		return nil, apierrors.NewInvalid(gk, run.Name, fields)
 	}
+	definitionPath := field.NewPath("spec", "definition")
 	if run.Spec.Definition == nil {
-		return nil, apierrors.NewInvalid(run.GroupVersionKind().GroupKind(), run.Name, field.ErrorList{
-			field.Required(field.NewPath("spec", "definition"), "frozen workflow is required"),
-		})
+		fields := field.ErrorList{field.Required(definitionPath, "frozen workflow is required")}
+		return nil, apierrors.NewInvalid(gk, run.Name, fields)
 	}
 	var definition gatewayapi.Workflow
 	err := json.Unmarshal(run.Spec.Definition.Raw, &definition)
 	if err != nil {
-		return nil, apierrors.NewInvalid(run.GroupVersionKind().GroupKind(), run.Name, field.ErrorList{
-			field.Invalid(field.NewPath("spec", "definition"), nil, "invalid frozen workflow: "+err.Error()),
-		})
+		fields := field.ErrorList{field.Invalid(definitionPath, nil, "invalid frozen workflow: "+err.Error())}
+		return nil, apierrors.NewInvalid(gk, run.Name, fields)
 	}
-	return nil, workflow.ValidateWorkflowInputs(
-		&definition, run.GroupVersionKind().GroupKind(), run.Name,
-		run.Spec.Inputs.Raw, field.NewPath("spec", "inputs"),
-	)
+	return nil, workflow.ValidateWorkflowInputs(&definition, gk, run.Name, run.Spec.Inputs.Raw, field.NewPath("spec", "inputs"))
 }
 
 // ValidateUpdate validates WorkflowRun updates.

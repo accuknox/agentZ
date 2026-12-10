@@ -591,17 +591,8 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 	// Evaluation deadlines and caller disconnects must not erase the decision.
 	recordCtx, cancelRecording := context.WithTimeout(context.WithoutCancel(r.Context()), 200*time.Millisecond)
 	defer cancelRecording()
-	err = s.storeCopilotStudioObservation(
-		recordCtx,
-		integration,
-		registered,
-		input,
-		messages,
-		result,
-		decision,
-		r.Header.Get("x-ms-correlation-id"),
-		body,
-	)
+	correlation := r.Header.Get("x-ms-correlation-id")
+	err = s.storeCopilotStudioObservation(recordCtx, integration, registered, input, messages, result, decision, correlation, body)
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return

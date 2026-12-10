@@ -1033,20 +1033,21 @@ const providerNotFound = "The model provider has no endpoint or model at its con
 // failureMessage explains why a session execution did not succeed, or
 // returns "" when it succeeded or has not run.
 func failureMessage(outcome *gatewayapi.OpencodeSessionMessageIdle) string {
-	switch {
-	case outcome == nil || outcome.Outcome == gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded:
+	if outcome == nil || outcome.Outcome == gatewayapi.OpencodeSessionMessageIdleOutcomeSucceeded {
 		return ""
-	case outcome.Error == nil:
+	}
+	failure := outcome.Error
+	if failure == nil {
 		return "workflow session was interrupted"
-	case strings.HasPrefix(outcome.Error.Type, "provider.") &&
-		outcome.Error.Status != nil &&
-		*outcome.Error.Status == http.StatusNotFound:
+	}
+	notFound := failure.Status != nil && *failure.Status == http.StatusNotFound
+	if notFound && strings.HasPrefix(failure.Type, "provider.") {
 		return providerNotFound
 	}
-	if reason, ok := providerFailures[outcome.Error.Type]; ok {
+	if reason, ok := providerFailures[failure.Type]; ok {
 		return reason
 	}
-	return outcome.Error.Message
+	return failure.Message
 }
 
 // settledFailure explains a running session that already failed, or returns

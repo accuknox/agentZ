@@ -1053,7 +1053,7 @@ func (s *Service) listenForChatSessionNotifications(ctx context.Context) error {
 }
 
 // UpdateChatSession persists shelf changes without changing provider history.
-func (s *Service) UpdateChatSession(w http.ResponseWriter, r *http.Request, agent string, session string) {
+func (s *Service) UpdateChatSession(w http.ResponseWriter, r *http.Request, agent, session string) {
 	access, apiErr := s.resolveAgentAccess(r.Context(), agent, authorization.OperationUseSharedAgent)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -1178,7 +1178,7 @@ func (s *Service) runChatSessionExpiry(ctx context.Context) {
 }
 
 // GetChatSessionState reads shared state without relying on sidebar filters.
-func (s *Service) GetChatSessionState(w http.ResponseWriter, r *http.Request, agent string, session string) {
+func (s *Service) GetChatSessionState(w http.ResponseWriter, r *http.Request, agent, session string) {
 	access, apiErr := s.resolveAgentAccess(r.Context(), agent, authorization.OperationUseSharedAgent)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -1225,7 +1225,7 @@ func (s *Service) GetChatSessionState(w http.ResponseWriter, r *http.Request, ag
 
 // renameChatSession shows a new title at once, so a sleeping Agent never holds
 // up a rename. The Agent receives it now or, once ready, from the repair pass.
-func (s *Service) renameChatSession(w http.ResponseWriter, r *http.Request, access resourceAccess, agent string, session string, body gatewayapi.UpdateChatSessionRequest) {
+func (s *Service) renameChatSession(w http.ResponseWriter, r *http.Request, access resourceAccess, agent, session string, body gatewayapi.UpdateChatSessionRequest) {
 	title := strings.TrimSpace(*body.Title)
 	alone := body.Pinned == nil && body.Locked == nil && body.Shelf == nil &&
 		body.SnoozedUntil == nil && body.ExpectedVersion == nil
@@ -1308,7 +1308,7 @@ func (s *Service) syncChatTitle(ctx context.Context, access resourceAccess, agen
 	})
 }
 
-func (s *Service) setChatSessionState(w http.ResponseWriter, r *http.Request, access resourceAccess, agent string, session string, body gatewayapi.UpdateChatSessionRequest) {
+func (s *Service) setChatSessionState(w http.ResponseWriter, r *http.Request, access resourceAccess, agent, session string, body gatewayapi.UpdateChatSessionRequest) {
 	if body.ExpectedVersion == nil || body.Shelf != nil || body.SnoozedUntil != nil {
 		apiutil.WriteError(w, r, apiutil.NewError(
 			http.StatusBadRequest, "invalid_request",
@@ -1336,12 +1336,7 @@ func (s *Service) setChatSessionState(w http.ResponseWriter, r *http.Request, ac
 	}
 	if auth.workspaceType == agentzv1alpha1.WorkspaceTypeCoding {
 		if body.Locked != nil {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_request",
-				"Coding threads do not support locking",
-				nil,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Coding threads do not support locking", nil))
 			return
 		}
 		if _, err := s.resolveCodingSession(r.Context(), access, agent, session); err != nil {

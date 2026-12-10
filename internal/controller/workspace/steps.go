@@ -39,7 +39,7 @@ import (
 // only. The identity may report task results and nothing else.
 func (r *Reconciler) reconcileStepExecutor(ctx context.Context, workspace *agentzv1alpha1.Workspace, labels map[string]string) error {
 	name := agentzv1alpha1.StepExecutorServiceAccount
-	reconcile := func(obj client.Object, objectName string, mutate func()) error {
+	apply := func(obj client.Object, objectName string, mutate func()) error {
 		obj.SetName(objectName)
 		obj.SetNamespace(workspace.Name)
 		_, err := controllerutil.CreateOrPatch(ctx, r.Direct, obj, func() error {
@@ -53,12 +53,12 @@ func (r *Reconciler) reconcileStepExecutor(ctx context.Context, workspace *agent
 		return nil
 	}
 
-	if err := reconcile(&corev1.ServiceAccount{}, name, func() {}); err != nil {
+	if err := apply(&corev1.ServiceAccount{}, name, func() {}); err != nil {
 		return err
 	}
 	token := &corev1.Secret{}
 	// Argo looks the Secret up by this name.
-	err := reconcile(token, name+".service-account-token", func() {
+	err := apply(token, name+".service-account-token", func() {
 		token.Type = corev1.SecretTypeServiceAccountToken
 		metav1.SetMetaDataAnnotation(&token.ObjectMeta, corev1.ServiceAccountNameKey, name)
 	})
@@ -66,7 +66,7 @@ func (r *Reconciler) reconcileStepExecutor(ctx context.Context, workspace *agent
 		return err
 	}
 	role := &rbacv1.Role{}
-	err = reconcile(role, name, func() {
+	err = apply(role, name, func() {
 		role.Rules = []rbacv1.PolicyRule{{
 			APIGroups: []string{"argoproj.io"},
 			Resources: []string{"workflowtaskresults"},
@@ -77,7 +77,7 @@ func (r *Reconciler) reconcileStepExecutor(ctx context.Context, workspace *agent
 		return err
 	}
 	binding := &rbacv1.RoleBinding{}
-	return reconcile(binding, name, func() {
+	return apply(binding, name, func() {
 		binding.RoleRef = rbacv1.RoleRef{APIGroup: rbacv1.GroupName, Kind: "Role", Name: name}
 		binding.Subjects = []rbacv1.Subject{{Kind: rbacv1.ServiceAccountKind, Name: name, Namespace: workspace.Name}}
 	})

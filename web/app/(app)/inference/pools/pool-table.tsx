@@ -88,12 +88,9 @@ const layout = {
   actions: { minWidth: 64, width: 64 },
 } satisfies Record<string, AdminColumnLayout>
 
-const watchPoolsQueryOptions = (
-  poolIDs: string[],
-  pools: InferencePool[],
-  scope: InferencePoolActionScope
-) =>
-  queryOptions({
+const watchPoolsQueryOptions = (pools: InferencePool[], scope: InferencePoolActionScope) => {
+  const poolIDs = pools.map((pool) => pool.id)
+  return queryOptions({
     queryKey: ["watchInferencePools", scope.workspaceId, poolIDs] as const,
     enabled: poolIDs.length > 0,
     placeholderData: pools,
@@ -125,6 +122,7 @@ const watchPoolsQueryOptions = (
     retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 10_000),
     staleTime: Infinity,
   })
+}
 
 /** Without a page, the grid holds its loading layout. */
 export function InferencePoolTable({
@@ -147,8 +145,7 @@ export function InferencePoolTable({
   const [editing, setEditing] = React.useState<InferencePool>()
   const pools = page?.pools ?? []
   const providers = page?.providers ?? []
-  const poolIDs = pools.map((pool) => pool.id)
-  const watched = useQuery(watchPoolsQueryOptions(poolIDs, pools, scope)).data ?? pools
+  const watched = useQuery(watchPoolsQueryOptions(pools, scope)).data ?? pools
   const providerByID = React.useMemo(
     () => new Map(page?.providers.map((provider) => [provider.id, provider])),
     [page?.providers]

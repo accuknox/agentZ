@@ -90,7 +90,7 @@ export type StepCall = z.infer<typeof zStep>
 export type Run = Awaited<ReturnType<typeof runRequest>>
 
 const quote = (value: string) => JSON.stringify(value)
-const finished: Record<StepStatus, boolean> = {
+const terminal: Record<StepStatus, boolean> = {
   Queued: false,
   Running: false,
   Succeeded: true,
@@ -98,8 +98,7 @@ const finished: Record<StepStatus, boolean> = {
   Canceled: true,
 }
 
-const isFinished = (step: RunStep) => finished[step.status]
-const done = (step: RunStep | undefined) => step !== undefined && isFinished(step)
+const finished = (step: RunStep | undefined) => step !== undefined && terminal[step.status]
 
 /**
  * A run's steps by name. A name's attempts are the steps retry_of links, and
@@ -109,12 +108,11 @@ export function index({ batches, steps }: GetStepsResponse) {
   const byId = new Map(steps.map((step) => [step.id, step]))
   const attempts = new Map<string, number>()
   const attemptOf = (step: RunStep): number => {
-    let n = attempts.get(step.id)
-    if (n === undefined) {
-      const prev = step.retry_of === undefined ? undefined : byId.get(step.retry_of)
-      n = prev?.name === step.name ? attemptOf(prev) + 1 : 1
-      attempts.set(step.id, n)
-    }
+    const known = attempts.get(step.id)
+    if (known !== undefined) return known
+    const prev = step.retry_of === undefined ? undefined : byId.get(step.retry_of)
+    const n = prev?.name === step.name ? attemptOf(prev) + 1 : 1
+    attempts.set(step.id, n)
     return n
   }
   const latest = new Map<string, RunStep>()
@@ -127,7 +125,7 @@ export function index({ batches, steps }: GetStepsResponse) {
   return { batches, byId, latest, attemptOf }
 }
 
-export type RunIndex = ReturnType<typeof index>
+type RunIndex = ReturnType<typeof index>
 
 export async function readSteps(run: Run) {
   const result = await getSteps({ ...run, throwOnError: false })
@@ -146,7 +144,7 @@ function knownSteps(run: RunIndex) {
   return `Steps in this run: ${known.slice(0, 20).join(", ")}${more}`
 }
 
-/** The latest attempts of names, or an Error naming the unknown ones. */
+/** The latest attempts of names. Throws naming the unknown ones. */
 export function latestOf(run: RunIndex, names: string[]) {
   const unknown = names.filter((name) => !run.latest.has(name))
   if (unknown.length > 0) {
@@ -317,7 +315,7 @@ function parse(
   let state: Entry["state"] = "new"
   if (prev && !call.retry) {
     state = "same"
-  } else if (prev && !isFinished(prev)) {
+  } else if (prev && !finished(prev)) {
     state = "existing"
   }
   const entry: Entry = {
@@ -549,7 +547,7 @@ export function batchKey(steps: StepDefinition[]) {
   return "rs-" + createHash("sha256").update(canonical).digest("hex")
 }
 
-function seconds(step: RunStep) {
+function duration(step: RunStep) {
   if (step.started_at === undefined) return undefined
   const end = step.completed_at === undefined ? Date.now() : Date.parse(step.completed_at)
   return `${Math.max(0, Math.round((end - Date.parse(step.started_at)) / 1000))}s`
@@ -564,8 +562,8 @@ export function renderSteps(
 ) {
   const render = (step: RunStep) => {
     const exit =
-      step.exit_code === undefined || !isFinished(step) ? undefined : `exit ${step.exit_code}`
-    const facts = [exit, seconds(step)].filter(Boolean)
+      step.exit_code === undefined || !finished(step) ? undefined : `exit ${step.exit_code}`
+    const facts = [exit, duration(step)].filter(Boolean)
     const reason = [
       step.reason,
       step.queue_position === undefined ? undefined : `queue position ${step.queue_position}`,
@@ -589,11 +587,11 @@ export function renderSteps(
 
 /** Whether a wait for steps is over: one finished for any, every one for all. */
 export function waitOver(steps: (RunStep | undefined)[], until: Until) {
-  return until === "any" ? steps.some(done) : steps.every(done)
+  return until === "any" ? steps.some(finished) : steps.every(finished)
 }
 
 export function waitSummary(steps: (RunStep | undefined)[], names: string[], until: Until) {
-  const running = names.filter((_, i) => !done(steps[i]))
+  const running = names.filter((_, i) => !finished(steps[i]))
   if (running.length === 0) {
     return `All ${names.length} finished.`
   }
@@ -602,6 +600,11 @@ export function waitSummary(steps: (RunStep | undefined)[], names: string[], unt
     return summary
   }
   return `${summary} Do not wait for them again: start any other work you have, then end your turn. A <step-results> message wakes you when they finish.`
+}
+
+interface Target {
+  id: string
+  name: string
 }
 
 /**
@@ -626,11 +629,6 @@ export async function waitFor(run: Run, targets: Target[], until: Until, timeout
     until
   )
   return { ...(await receive(run, ids)), summary, run: current }
-}
-
-interface Target {
-  id: string
-  name: string
 }
 
 /** A step the gateway accepted but does not show yet. */

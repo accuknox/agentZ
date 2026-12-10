@@ -45,19 +45,12 @@ export function opencodeErrorMessage(error: unknown, fallback: string): string {
 
 const unexpectedStatus = z.object({ status: z.number() })
 
-// OpenCode clients only report the status of undeclared responses, such as a
-// gateway denial.
-export function opencodeStatus(error: unknown): number | undefined {
-  return error instanceof ClientError
-    ? unexpectedStatus.safeParse(error.cause).data?.status
-    : undefined
-}
-
 // Declared OpenCode errors (bad request, unauthorized, not found) and a
 // gateway denial mean the caller cannot read the session. Anything else is
-// transient.
+// transient. OpenCode clients only report the status of undeclared responses.
 export function opencodeUnavailable(error: unknown): boolean {
-  if (error instanceof ClientError) return opencodeStatus(error) === 403
+  if (error instanceof ClientError)
+    return unexpectedStatus.safeParse(error.cause).data?.status === 403
   return error instanceof Error
 }
 

@@ -53,7 +53,8 @@ export function SandboxTable({
   "use no memo"
 
   const router = useRouter()
-  const building = page?.sandboxes.some((sandbox) => sandbox.environment.state === "building")
+  const sandboxes = page?.sandboxes ?? []
+  const building = sandboxes.some((sandbox) => sandbox.environment.state === "building")
   React.useEffect(() => {
     if (!building) return
     const interval = window.setInterval(() => router.refresh(), 5000)
@@ -76,7 +77,7 @@ export function SandboxTable({
     [basePath, deleteSandboxAction, showOrganization]
   )
   const table = useTable({
-    data: page?.sandboxes ?? [],
+    data: sandboxes,
     columns,
     features: adminTableFeatures,
     manualSorting: true,
@@ -102,7 +103,7 @@ export function SandboxTable({
           ? (`${basePath}/update/${encodeURIComponent(sandbox.name)}` as Route)
           : undefined
       }
-      rows={page?.sandboxes ?? []}
+      rows={sandboxes}
       table={table}
     />
   )

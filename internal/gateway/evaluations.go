@@ -23,6 +23,7 @@ import (
 	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -278,7 +279,7 @@ func (s *Service) ListWorkflowEvaluations(w http.ResponseWriter, r *http.Request
 		}
 		results = append(results, result)
 	}
-	apiutil.WriteJSON(w, 200, results)
+	apiutil.WriteJSON(w, http.StatusOK, results)
 }
 
 // GetWorkflowEvaluation returns results, with native evidence on request.
@@ -288,13 +289,9 @@ func (s *Service) GetWorkflowEvaluation(w http.ResponseWriter, r *http.Request, 
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	transcriptRun := ""
-	if params.TranscriptRun != nil {
-		transcriptRun = *params.TranscriptRun
-	}
 	row, err := workflowdb.New(s.db).RunEvaluationView(r.Context(), workflowdb.RunEvaluationViewParams{
 		ID:              id,
-		TranscriptRun:   transcriptRun,
+		TranscriptRun:   ptr.Deref(params.TranscriptRun, ""),
 		TenantNamespace: access.namespace,
 		AgentName:       agentName,
 		WorkflowName:    workflowName,
@@ -312,7 +309,7 @@ func (s *Service) GetWorkflowEvaluation(w http.ResponseWriter, r *http.Request, 
 	if row.CancelRequested && result.State != gatewayapi.WorkflowEvaluationStateCancelled {
 		result.State = gatewayapi.WorkflowEvaluationStateCancelling
 	}
-	apiutil.WriteJSON(w, 200, result)
+	apiutil.WriteJSON(w, http.StatusOK, result)
 }
 
 // DeleteWorkflowEvaluation hides the evaluation while its worker removes owned resources.
@@ -429,7 +426,7 @@ func (s *Service) UpdateWorkflowEvaluation(w http.ResponseWriter, r *http.Reques
 		result.Executions[i].Transcript = nil
 		result.Executions[i].Run = nil
 	}
-	apiutil.WriteJSON(w, 200, result)
+	apiutil.WriteJSON(w, http.StatusOK, result)
 }
 
 func (s *Service) runEvaluations(ctx context.Context, cleanup bool) {
@@ -531,6 +528,13 @@ func (s *Service) advanceEvaluation(ctx context.Context, job workflowdb.Workflow
 	if job.CancelRequested {
 		return s.cancelEvaluation(ctx, job, result)
 	}
+	effective, err := authorization.New(s.queries).Resolve(ctx, authorization.Subject{
+		UserID:         job.OwnerID,
+		OrganizationID: job.OrganizationID,
+	})
+	if err != nil {
+		return err
+	}
 	access := resourceAccess{
 		claims: gatewayClaims{
 			UserID:         job.OwnerID,
@@ -539,15 +543,8 @@ func (s *Service) advanceEvaluation(ctx context.Context, job workflowdb.Workflow
 		},
 		workspaceID: job.WorkspaceID,
 		operation:   authorization.OperationUseSharedAgent,
+		effective:   effective,
 	}
-	effective, err := authorization.New(s.queries).Resolve(ctx, authorization.Subject{
-		UserID:         job.OwnerID,
-		OrganizationID: job.OrganizationID,
-	})
-	if err != nil {
-		return err
-	}
-	access.effective = effective
 	allowed, err := s.agentOperationAllowed(ctx, access, job.AgentName, authorization.OperationUseSharedAgent)
 	if err != nil {
 		return err
@@ -955,6 +952,8 @@ func (s *Service) collectEvaluationTranscript(ctx context.Context, namespace, ag
 		return fmt.Errorf("subagent sessions %v are gone", run.Missing)
 	}
 	transcript := []gatewayapi.EvaluationTranscriptSession{}
+	// Workflow bookkeeping is not work the model chose to do.
+	bookkeeping := []string{"get_workflow", "set_workflowrun_status", "report_progress"}
 	var calls int
 	for _, item := range run.Sessions {
 		if _, running := active.JSON200.Data[item.ID]; running {
@@ -1014,8 +1013,6 @@ func (s *Service) collectEvaluationTranscript(ctx context.Context, namespace, ag
 				if state != "completed" && state != "error" {
 					return fmt.Errorf("tool %s is incomplete", tool.Id)
 				}
-				// Workflow bookkeeping is not work the model chose to do.
-				bookkeeping := []string{"get_workflow", "set_workflowrun_status", "report_progress"}
 				if !slices.Contains(bookkeeping, tool.Name) {
 					calls++
 				}

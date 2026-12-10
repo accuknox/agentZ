@@ -76,10 +76,8 @@ func validateTenant(oldObj, newObj *agentzv1alpha1.Tenant, pods resources.Tenant
 	if oldObj == nil {
 		expectedName := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, newObj.Spec.OrganizationID)
 		if newObj.Name != expectedName {
-			issues = append(
-				issues,
-				field.Invalid(field.NewPath("metadata").Child("name"), newObj.Name, fmt.Sprintf("must equal %q", expectedName)),
-			)
+			path := field.NewPath("metadata", "name")
+			issues = append(issues, field.Invalid(path, newObj.Name, fmt.Sprintf("must equal %q", expectedName)))
 		}
 	}
 

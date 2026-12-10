@@ -13,7 +13,11 @@ import {
   Play,
   ScanSearch,
 } from "lucide-react"
-import type { WorkflowEvaluation, EvaluationEvidenceReference } from "@/lib/gateway/client"
+import type {
+  EvaluationEvidenceReference,
+  EvaluationModel,
+  WorkflowEvaluation,
+} from "@/lib/gateway/client"
 import { Progress } from "@/components/interior/progress-bar"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Badge } from "@/components/ui/badge"
@@ -198,17 +202,17 @@ function ChartsSkeleton() {
 export function Results({
   evaluation,
   workspaceId,
-  providerBrands,
+  brands,
 }: {
   evaluation: WorkflowEvaluation
   workspaceId: string
-  providerBrands: Record<string, string[]>
+  brands: (model: EvaluationModel) => string[]
 }) {
   const [selected, setSelected] = useState<string>()
   const [tab, setTab] = useState("judgment")
   const [reference, setReference] = useState<EvaluationEvidenceReference>()
   const execution = evaluation.executions.find((item) => item.run_name === selected)
-  const evidenceReady = execution && !["queued", "running"].includes(execution.state)
+  const evidenceReady = !!execution && !["queued", "running"].includes(execution.state)
   const evidence = useQuery({
     ...getWorkflowEvaluationOptions({
       headers: { "X-AgentZ-Workspace-ID": workspaceId },
@@ -219,7 +223,7 @@ export function Results({
       },
       query: { transcript_run: selected },
     }),
-    enabled: !!evidenceReady && tab === "transcript",
+    enabled: evidenceReady && tab === "transcript",
   })
   const recordedExecution = evidence.data?.executions.find((item) => item.run_name === selected)
   const rows = evaluation.executions
@@ -271,14 +275,7 @@ export function Results({
           Judge
           <ProviderIcons
             className="size-4 shrink-0 text-foreground"
-            providers={
-              providerBrands[
-                JSON.stringify([
-                  evaluation.request.judge.provider_id,
-                  evaluation.request.judge.model_id,
-                ])
-              ] ?? []
-            }
+            providers={brands(evaluation.request.judge)}
           />
           <span className="text-foreground">{evaluation.request.judge.label}</span>
         </span>
@@ -495,14 +492,7 @@ export function Results({
               >
                 <TableCell>
                   <span className="flex items-center gap-2 font-medium">
-                    <ProviderIcons
-                      className="size-4 shrink-0"
-                      providers={
-                        providerBrands[
-                          JSON.stringify([row.model.provider_id, row.model.model_id])
-                        ] ?? []
-                      }
-                    />
+                    <ProviderIcons className="size-4 shrink-0" providers={brands(row.model)} />
                     <span className="truncate">{row.model.label}</span>
                   </span>
                 </TableCell>
@@ -547,14 +537,7 @@ export function Results({
             title={
               <span className="flex items-center gap-2">
                 {execution ? (
-                  <ProviderIcons
-                    className="size-4 shrink-0"
-                    providers={
-                      providerBrands[
-                        JSON.stringify([execution.model.provider_id, execution.model.model_id])
-                      ] ?? []
-                    }
-                  />
+                  <ProviderIcons className="size-4 shrink-0" providers={brands(execution.model)} />
                 ) : null}
                 {execution?.model.label}
               </span>
@@ -625,15 +608,15 @@ export function Results({
                               <li key={index} className="leading-relaxed wrap-break-word">
                                 {item}
                                 {execution.judgment?.references
-                                  ?.filter((item) => item.evidence_index === index)
-                                  .map((item) => (
+                                  ?.filter((citation) => citation.evidence_index === index)
+                                  .map((citation) => (
                                     <Button
-                                      key={`${item.session_id}:${item.message_id}:${item.part_id ?? ""}`}
+                                      key={`${citation.session_id}:${citation.message_id}:${citation.part_id ?? ""}`}
                                       variant="link"
                                       size="sm"
                                       className="ml-1 h-auto p-0 text-xs"
                                       onClick={() => {
-                                        setReference(item)
+                                        setReference(citation)
                                         setTab("transcript")
                                       }}
                                     >

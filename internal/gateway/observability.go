@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/jackc/pgx/v5"
+	"k8s.io/utils/ptr"
 
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
@@ -225,7 +226,7 @@ func (s *Service) ListSpans(w http.ResponseWriter, r *http.Request, agentName ga
 		return
 	}
 
-	recording := params.IncludeRecording != nil && *params.IncludeRecording
+	recording := ptr.Deref(params.IncludeRecording, false)
 	rows, err := s.queries.GatewayListSpans(r.Context(), gatewaydb.GatewayListSpansParams{
 		IncludeRecording: recording,
 		TenantNamespace:  ns,

@@ -265,9 +265,7 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 			provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindAzure ||
 			provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex
 		if stateless {
-			target.Policies.AI.FinalTransformations = []agw.FieldTransformation{
-				{Field: "store", Expression: `false`},
-			}
+			target.Policies.AI.FinalTransformations = []agw.FieldTransformation{{Field: "store", Expression: `false`}}
 		}
 		name := fmt.Sprintf("d-%s-model-%d", grant.ID, index)
 		ownerEgress[selected.Namespace] = append(ownerEgress[selected.Namespace], networkpolicy.Target{
@@ -527,11 +525,7 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 							ciliumapi.NewESFromLabels(
 								ciliumlabels.NewLabel("gateway.networking.k8s.io/gateway-name", "delegations", ciliumlabels.LabelSourceK8s),
 								ciliumlabels.NewLabel("io.cilium.k8s.policy.serviceaccount", "delegations", ciliumlabels.LabelSourceK8s),
-								ciliumlabels.NewLabel(
-									"io.kubernetes.pod.namespace",
-									s.cfg.DelegationNamespace,
-									ciliumlabels.LabelSourceK8s,
-								),
+								ciliumlabels.NewLabel("io.kubernetes.pod.namespace", s.cfg.DelegationNamespace, ciliumlabels.LabelSourceK8s),
 							),
 						},
 					},
@@ -774,12 +768,7 @@ func (s *Service) projectCopilotStudioRuntime(ctx context.Context) error {
 			messages[subject.ID] = ""
 		}
 		namespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, subject.WorkspaceID)
-		bundle, resolveErr := guardrails.Resolve(
-			ctx,
-			s.k8sClient,
-			namespace,
-			agentzv1alpha1.GuardrailAssignment{Policies: subject.Policies},
-		)
+		bundle, resolveErr := guardrails.Resolve(ctx, s.k8sClient, namespace, agentzv1alpha1.GuardrailAssignment{Policies: subject.Policies})
 		if resolveErr == nil {
 			resolveErr = copilotStudioPolicyCompatibility(bundle)
 		}

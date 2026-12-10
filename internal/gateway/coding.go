@@ -536,11 +536,8 @@ func (s *Service) deleteCodingProject(ctx context.Context, access resourceAccess
 					return fmt.Errorf("stop checkout %s on %s: %w", tree.Branch, agent, err)
 				}
 			}
-			_, err = s.codingFilesystem(
-				ctx, access.namespace,
-				gatewaydb.CodingWorktree{AgentName: agent}, project, false,
-				gatewayapi.CodingGitRequest{Operation: gatewayapi.CodingGitRemove},
-			)
+			remove := gatewayapi.CodingGitRequest{Operation: gatewayapi.CodingGitRemove}
+			_, err = s.codingFilesystem(ctx, access.namespace, gatewaydb.CodingWorktree{AgentName: agent}, project, false, remove)
 			if err != nil {
 				return fmt.Errorf("delete project files on %s: %w", agent, err)
 			}
@@ -664,22 +661,20 @@ func (s *Service) PrepareCodingCheckout(w http.ResponseWriter, r *http.Request) 
 		ID:          treeID,
 		WorkspaceID: access.workspaceID,
 	})
-	if err != nil && !errors.Is(err, pgx.ErrNoRows) {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	if err == nil {
+	switch {
+	case err == nil:
 		tree = existing.CodingWorktree
 		if tree.ProjectID != project.ID || tree.AgentName != req.AgentName {
 			apiutil.WriteError(w, r, mapGatewayStoreError("get checkout", pgx.ErrNoRows))
 			return
 		}
-	}
-	if errors.Is(err, pgx.ErrNoRows) {
-		if req.WorktreeId != nil {
-			apiutil.WriteError(w, r, mapGatewayStoreError("get checkout", pgx.ErrNoRows))
-			return
-		}
+	case !errors.Is(err, pgx.ErrNoRows):
+		apiutil.WriteInternalError(w, r, err)
+		return
+	case req.WorktreeId != nil:
+		apiutil.WriteError(w, r, mapGatewayStoreError("get checkout", pgx.ErrNoRows))
+		return
+	default:
 		id := req.Id
 		directory, branch := root+"/worktrees/"+id, "chore/"+id
 		if req.MainCheckout != nil && *req.MainCheckout {
@@ -739,18 +734,12 @@ func (s *Service) PrepareCodingCheckout(w http.ResponseWriter, r *http.Request) 
 				return
 			}
 		}
-		result, err := s.codingFilesystem(
-			r.Context(),
-			access.namespace,
-			tree,
-			project,
-			true,
-			gatewayapi.CodingGitRequest{
-				Operation: gatewayapi.CodingGitStatus,
-				Bundle:    &bundle,
-				Ref:       req.BaseRef,
-			},
-		)
+		status := gatewayapi.CodingGitRequest{
+			Operation: gatewayapi.CodingGitStatus,
+			Bundle:    &bundle,
+			Ref:       req.BaseRef,
+		}
+		result, err := s.codingFilesystem(r.Context(), access.namespace, tree, project, true, status)
 		if err != nil {
 			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "checkout_failed", err.Error(), err))
 			return

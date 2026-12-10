@@ -1,6 +1,7 @@
 package gateway
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -72,13 +73,10 @@ func (s *Service) resolveAgentAccess(ctx context.Context, name string, operation
 	access.organizationID = claims.OrganizationID
 	access.workspaceID = claims.WorkspaceID
 
-	effective, err := authorization.New(s.queries).Resolve(
-		ctx,
-		authorization.Subject{
-			UserID:         claims.UserID,
-			OrganizationID: claims.OrganizationID,
-		},
-	)
+	effective, err := authorization.New(s.queries).Resolve(ctx, authorization.Subject{
+		UserID:         claims.UserID,
+		OrganizationID: claims.OrganizationID,
+	})
 	if err != nil {
 		return access, apiutil.NewError(
 			http.StatusInternalServerError,
@@ -197,14 +195,11 @@ func (s *Service) agentOperationAllowed(ctx context.Context, access resourceAcce
 }
 
 func (s *Service) isAgentOwner(ctx context.Context, claims gatewayClaims, name string) (bool, error) {
-	row, err := s.queries.GatewayGetAgentOwner(
-		ctx,
-		gatewaydb.GatewayGetAgentOwnerParams{
-			OrganizationID: claims.OrganizationID,
-			WorkspaceID:    claims.WorkspaceID,
-			AgentName:      name,
-		},
-	)
+	row, err := s.queries.GatewayGetAgentOwner(ctx, gatewaydb.GatewayGetAgentOwnerParams{
+		OrganizationID: claims.OrganizationID,
+		WorkspaceID:    claims.WorkspaceID,
+		AgentName:      name,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return false, nil
 	}
@@ -261,14 +256,10 @@ func (s *Service) ListAgents(w http.ResponseWriter, r *http.Request, params gate
 	}
 	agentNames = usableAgentNames(agentNames, capabilities)
 	if len(agentNames) == 0 {
-		apiutil.WriteJSON(
-			w,
-			http.StatusOK,
-			gatewayapi.ListAgentsResponse{
-				Agents:        []gatewayapi.Agent{},
-				NextPageToken: "",
-			},
-		)
+		apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListAgentsResponse{
+			Agents:        []gatewayapi.Agent{},
+			NextPageToken: "",
+		})
 		return
 	}
 	sortBy := gatewayapi.ListAgentsParamsSortByResourceSortCreatedAt
@@ -367,13 +358,10 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, mapGatewayStoreError("lock Agent quota", err))
 		return
 	}
-	_, err = q.GatewayLockActiveWorkspace(
-		r.Context(),
-		gatewaydb.GatewayLockActiveWorkspaceParams{
-			ID:             access.workspaceID,
-			OrganizationID: access.claims.OrganizationID,
-		},
-	)
+	_, err = q.GatewayLockActiveWorkspace(r.Context(), gatewaydb.GatewayLockActiveWorkspaceParams{
+		ID:             access.workspaceID,
+		OrganizationID: access.claims.OrganizationID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		apiutil.WriteError(w, r, resourceForbidden(errors.New("agent creation requires an active Workspace")))
 		return
@@ -382,13 +370,10 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("lock Agent Workspace: %w", err))
 		return
 	}
-	_, err = q.GatewayLockActiveOrganizationMember(
-		r.Context(),
-		gatewaydb.GatewayLockActiveOrganizationMemberParams{
-			UserID:         access.claims.UserID,
-			OrganizationID: access.claims.OrganizationID,
-		},
-	)
+	_, err = q.GatewayLockActiveOrganizationMember(r.Context(), gatewaydb.GatewayLockActiveOrganizationMemberParams{
+		UserID:         access.claims.UserID,
+		OrganizationID: access.claims.OrganizationID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		apiutil.WriteError(w, r, resourceForbidden(errors.New("agent creation requires active membership")))
 		return
@@ -397,13 +382,10 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("lock Agent creator membership: %w", err))
 		return
 	}
-	effective, err := authorization.New(q).Resolve(
-		r.Context(),
-		authorization.Subject{
-			UserID:         access.claims.UserID,
-			OrganizationID: access.claims.OrganizationID,
-		},
-	)
+	effective, err := authorization.New(q).Resolve(r.Context(), authorization.Subject{
+		UserID:         access.claims.UserID,
+		OrganizationID: access.claims.OrganizationID,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("recheck Agent creation authority: %w", err))
 		return
@@ -424,16 +406,13 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	_, err = q.GatewayCreateAgentOwner(
-		r.Context(),
-		gatewaydb.GatewayCreateAgentOwnerParams{
-			AgentName:      name,
-			CreatorUserID:  access.claims.UserID,
-			OwnerUserID:    access.claims.UserID,
-			WorkspaceID:    access.workspaceID,
-			OrganizationID: access.claims.OrganizationID,
-		},
-	)
+	_, err = q.GatewayCreateAgentOwner(r.Context(), gatewaydb.GatewayCreateAgentOwnerParams{
+		AgentName:      name,
+		CreatorUserID:  access.claims.UserID,
+		OwnerUserID:    access.claims.UserID,
+		WorkspaceID:    access.workspaceID,
+		OrganizationID: access.claims.OrganizationID,
+	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("create agent owner", err))
 		return
@@ -448,19 +427,15 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteError(w, r, mapKubeHTTPError("create agent", err))
 		return
 	}
-	err = createAgentEventTrail(
-		r.Context(),
-		q,
-		agentEvent{
-			access: access,
-			name:   name,
-			action: "agent.create",
-			after: []gatewayapi.EventTrailField{
-				{Field: gatewayapi.EventTrailFieldName, Value: name},
-				{Field: gatewayapi.EventTrailFieldUserID, Value: access.claims.UserID},
-			},
+	err = createAgentEventTrail(r.Context(), q, agentEvent{
+		access: access,
+		name:   name,
+		action: "agent.create",
+		after: []gatewayapi.EventTrailField{
+			{Field: gatewayapi.EventTrailFieldName, Value: name},
+			{Field: gatewayapi.EventTrailFieldUserID, Value: access.claims.UserID},
 		},
-	)
+	})
 	if err != nil {
 		deleteErr := s.resolver.client.AgentzV1alpha1().Agents(ns).Delete(r.Context(), name, metav1.DeleteOptions{})
 		if deleteErr != nil && !apierrors.IsNotFound(deleteErr) {
@@ -484,26 +459,22 @@ func (s *Service) CreateAgent(w http.ResponseWriter, r *http.Request) {
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-	apiutil.WriteJSON(
-		w,
-		http.StatusCreated,
-		gatewayapi.Agent{
-			Appearance:       agt.Spec.Appearance,
-			Name:             row.AgentName,
-			Sandbox:          req.Sandbox,
-			Opencode:         &gatewayapi.AgentOpencodeConfig{Instruction: &agt.Spec.Instruction},
-			AutoArchiveHours: agt.Spec.AutoArchiveHours,
-			Browser:          gatewayapi.AgentBrowserConfig{Enabled: agt.Spec.Browser.Enabled},
-			Memory:           gatewayapi.AgentMemoryConfig{Enabled: agt.Spec.Memory.Enabled},
-			Skills:           skills,
-			CreatedAt:        row.CreatedAt,
-			ModifiedAt:       row.UpdatedAt,
-			LastActivity:     row.UpdatedAt,
-			Status:           gatewayapi.PROGRESSING,
-			CreatedBy:        actors[agt.Spec.CreatedByUserID],
-			LastModifiedBy:   actors[agt.Spec.LastModifiedByUserID],
-		},
-	)
+	apiutil.WriteJSON(w, http.StatusCreated, gatewayapi.Agent{
+		Appearance:       agt.Spec.Appearance,
+		Name:             row.AgentName,
+		Sandbox:          req.Sandbox,
+		Opencode:         &gatewayapi.AgentOpencodeConfig{Instruction: &agt.Spec.Instruction},
+		AutoArchiveHours: agt.Spec.AutoArchiveHours,
+		Browser:          gatewayapi.AgentBrowserConfig{Enabled: agt.Spec.Browser.Enabled},
+		Memory:           gatewayapi.AgentMemoryConfig{Enabled: agt.Spec.Memory.Enabled},
+		Skills:           skills,
+		CreatedAt:        row.CreatedAt,
+		ModifiedAt:       row.UpdatedAt,
+		LastActivity:     row.UpdatedAt,
+		Status:           gatewayapi.PROGRESSING,
+		CreatedBy:        actors[agt.Spec.CreatedByUserID],
+		LastModifiedBy:   actors[agt.Spec.LastModifiedByUserID],
+	})
 }
 
 // UpdateAgent handles PUT /api/agent/{agentName}.
@@ -617,14 +588,11 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 	defer tx.Rollback(r.Context())
 
 	q := gatewaydb.New(tx)
-	row, err = q.GatewayTouchAgent(
-		r.Context(),
-		gatewaydb.GatewayTouchAgentParams{
-			TenantNamespace: ns,
-			AgentName:       name,
-			UpdatedAt:       time.Now().UTC(),
-		},
-	)
+	row, err = q.GatewayTouchAgent(r.Context(), gatewaydb.GatewayTouchAgentParams{
+		TenantNamespace: ns,
+		AgentName:       name,
+		UpdatedAt:       time.Now().UTC(),
+	})
 	if err != nil {
 		s.rollbackAgentUpdate(r.Context(), ns, before)
 		apiutil.WriteError(w, r, mapGatewayStoreError("update agent", err))
@@ -639,17 +607,13 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 		}
 	}
 
-	err = createAgentEventTrail(
-		r.Context(),
-		q,
-		agentEvent{
-			access: access,
-			name:   name,
-			action: "agent.modify",
-			before: agentConfigurationEventTrailFields(name, before),
-			after:  agentConfigurationEventTrailFields(name, updated),
-		},
-	)
+	err = createAgentEventTrail(r.Context(), q, agentEvent{
+		access: access,
+		name:   name,
+		action: "agent.modify",
+		before: agentConfigurationEventTrailFields(name, before),
+		after:  agentConfigurationEventTrailFields(name, updated),
+	})
 	if err != nil {
 		s.rollbackAgentUpdate(r.Context(), ns, before)
 		apiutil.WriteInternalError(w, r, err)
@@ -670,28 +634,24 @@ func (s *Service) UpdateAgent(w http.ResponseWriter, r *http.Request, agentName 
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
-	apiutil.WriteJSON(
-		w,
-		http.StatusOK,
-		gatewayapi.Agent{
-			Appearance:       updated.Spec.Appearance,
-			Name:             row.AgentName,
-			Sandbox:          resourceReferenceFromCRD(updated.Spec.SandboxRef),
-			Opencode:         &gatewayapi.AgentOpencodeConfig{Instruction: &updated.Spec.Instruction},
-			AutoArchiveHours: updated.Spec.AutoArchiveHours,
-			Browser:          gatewayapi.AgentBrowserConfig{Enabled: updated.Spec.Browser.Enabled},
-			Memory:           gatewayapi.AgentMemoryConfig{Enabled: updated.Spec.Memory.Enabled},
-			CreatedAt:        row.CreatedAt,
-			ModifiedAt:       row.UpdatedAt,
-			LastActivity:     row.UpdatedAt,
-			Status:           status,
-			StatusSince:      since,
-			WakeStage:        stage,
-			Skills:           resourceReferencesFromCRD(updated.Spec.Skills),
-			CreatedBy:        actors[updated.Spec.CreatedByUserID],
-			LastModifiedBy:   actors[updated.Spec.LastModifiedByUserID],
-		},
-	)
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.Agent{
+		Appearance:       updated.Spec.Appearance,
+		Name:             row.AgentName,
+		Sandbox:          resourceReferenceFromCRD(updated.Spec.SandboxRef),
+		Opencode:         &gatewayapi.AgentOpencodeConfig{Instruction: &updated.Spec.Instruction},
+		AutoArchiveHours: updated.Spec.AutoArchiveHours,
+		Browser:          gatewayapi.AgentBrowserConfig{Enabled: updated.Spec.Browser.Enabled},
+		Memory:           gatewayapi.AgentMemoryConfig{Enabled: updated.Spec.Memory.Enabled},
+		CreatedAt:        row.CreatedAt,
+		ModifiedAt:       row.UpdatedAt,
+		LastActivity:     row.UpdatedAt,
+		Status:           status,
+		StatusSince:      since,
+		WakeStage:        stage,
+		Skills:           resourceReferencesFromCRD(updated.Spec.Skills),
+		CreatedBy:        actors[updated.Spec.CreatedByUserID],
+		LastModifiedBy:   actors[updated.Spec.LastModifiedByUserID],
+	})
 }
 
 func (s *Service) rollbackAgentUpdate(ctx context.Context, namespace string, before *agentzv1alpha1.Agent) {
@@ -763,14 +723,11 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
 		return
 	}
-	owner, err := q.GatewayLockAgentOwner(
-		r.Context(),
-		gatewaydb.GatewayLockAgentOwnerParams{
-			OrganizationID: access.claims.OrganizationID,
-			WorkspaceID:    access.workspaceID,
-			AgentName:      agentName,
-		},
-	)
+	owner, err := q.GatewayLockAgentOwner(r.Context(), gatewaydb.GatewayLockAgentOwnerParams{
+		OrganizationID: access.claims.OrganizationID,
+		WorkspaceID:    access.workspaceID,
+		AgentName:      agentName,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		apiutil.WriteError(w, r, agentNotFound(agentName))
 		return
@@ -794,14 +751,11 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 		return
 	}
 
-	ownerRows, err := q.GatewayDeleteAgentOwner(
-		r.Context(),
-		gatewaydb.GatewayDeleteAgentOwnerParams{
-			OrganizationID: access.claims.OrganizationID,
-			WorkspaceID:    access.workspaceID,
-			AgentName:      agentName,
-		},
-	)
+	ownerRows, err := q.GatewayDeleteAgentOwner(r.Context(), gatewaydb.GatewayDeleteAgentOwnerParams{
+		OrganizationID: access.claims.OrganizationID,
+		WorkspaceID:    access.workspaceID,
+		AgentName:      agentName,
+	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("delete agent owner", err))
 		return
@@ -811,13 +765,10 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 		return
 	}
 
-	rows, err := q.GatewayDeleteAgent(
-		r.Context(),
-		gatewaydb.GatewayDeleteAgentParams{
-			TenantNamespace: ns,
-			AgentName:       agentName,
-		},
-	)
+	rows, err := q.GatewayDeleteAgent(r.Context(), gatewaydb.GatewayDeleteAgentParams{
+		TenantNamespace: ns,
+		AgentName:       agentName,
+	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("delete agent", err))
 		return
@@ -826,41 +777,31 @@ func (s *Service) DeleteAgent(w http.ResponseWriter, r *http.Request, agentName 
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", errAgentNotFound))
 		return
 	}
-	err = q.GatewayDeleteAgentChatSessions(
-		r.Context(),
-		gatewaydb.GatewayDeleteAgentChatSessionsParams{
-			WorkspaceID: access.workspaceID,
-			AgentName:   agentName,
-		},
-	)
+	err = q.GatewayDeleteAgentChatSessions(r.Context(), gatewaydb.GatewayDeleteAgentChatSessionsParams{
+		WorkspaceID: access.workspaceID,
+		AgentName:   agentName,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("delete Agent chat sessions: %w", err))
 		return
 	}
-	err = q.GatewayClearAgentChatPreferences(
-		r.Context(),
-		gatewaydb.GatewayClearAgentChatPreferencesParams{
-			WorkspaceID: access.workspaceID,
-			AgentName:   agentName,
-		},
-	)
+	err = q.GatewayClearAgentChatPreferences(r.Context(), gatewaydb.GatewayClearAgentChatPreferencesParams{
+		WorkspaceID: access.workspaceID,
+		AgentName:   agentName,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("clear Agent chat preferences: %w", err))
 		return
 	}
-	err = createAgentEventTrail(
-		r.Context(),
-		q,
-		agentEvent{
-			access: access,
-			name:   agentName,
-			action: "agent.delete",
-			before: []gatewayapi.EventTrailField{
-				{Field: gatewayapi.EventTrailFieldName, Value: agentName},
-				{Field: gatewayapi.EventTrailFieldUserID, Value: owner.OwnerUserID},
-			},
+	err = createAgentEventTrail(r.Context(), q, agentEvent{
+		access: access,
+		name:   agentName,
+		action: "agent.delete",
+		before: []gatewayapi.EventTrailField{
+			{Field: gatewayapi.EventTrailFieldName, Value: agentName},
+			{Field: gatewayapi.EventTrailFieldUserID, Value: owner.OwnerUserID},
 		},
-	)
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
@@ -880,14 +821,11 @@ func (s *Service) GetAgentOwner(w http.ResponseWriter, r *http.Request, agentNam
 		return
 	}
 
-	row, err := s.queries.GatewayGetAgentOwner(
-		r.Context(),
-		gatewaydb.GatewayGetAgentOwnerParams{
-			OrganizationID: access.claims.OrganizationID,
-			WorkspaceID:    access.workspaceID,
-			AgentName:      agentName,
-		},
-	)
+	row, err := s.queries.GatewayGetAgentOwner(r.Context(), gatewaydb.GatewayGetAgentOwnerParams{
+		OrganizationID: access.claims.OrganizationID,
+		WorkspaceID:    access.workspaceID,
+		AgentName:      agentName,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		apiutil.WriteError(w, r, agentNotFound(agentName))
 		return
@@ -943,13 +881,10 @@ func (s *Service) TransferAgentOwner(w http.ResponseWriter, r *http.Request, age
 	defer tx.Rollback(r.Context())
 
 	q := gatewaydb.New(tx)
-	_, err = q.GatewayLockActiveWorkspace(
-		r.Context(),
-		gatewaydb.GatewayLockActiveWorkspaceParams{
-			ID:             access.workspaceID,
-			OrganizationID: access.claims.OrganizationID,
-		},
-	)
+	_, err = q.GatewayLockActiveWorkspace(r.Context(), gatewaydb.GatewayLockActiveWorkspaceParams{
+		ID:             access.workspaceID,
+		OrganizationID: access.claims.OrganizationID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		apiutil.WriteError(w, r, resourceForbidden(errors.New("agent ownership transfer requires an active Workspace")))
 		return
@@ -958,13 +893,10 @@ func (s *Service) TransferAgentOwner(w http.ResponseWriter, r *http.Request, age
 		apiutil.WriteInternalError(w, r, fmt.Errorf("lock Agent Workspace: %w", err))
 		return
 	}
-	_, err = q.GatewayLockActiveOrganizationMember(
-		r.Context(),
-		gatewaydb.GatewayLockActiveOrganizationMemberParams{
-			UserID:         req.OwnerUserId,
-			OrganizationID: access.claims.OrganizationID,
-		},
-	)
+	_, err = q.GatewayLockActiveOrganizationMember(r.Context(), gatewaydb.GatewayLockActiveOrganizationMemberParams{
+		UserID:         req.OwnerUserId,
+		OrganizationID: access.claims.OrganizationID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		apiutil.WriteError(w, r, resourceForbidden(errors.New("new owner requires active membership")))
 		return
@@ -974,13 +906,10 @@ func (s *Service) TransferAgentOwner(w http.ResponseWriter, r *http.Request, age
 		return
 	}
 
-	effective, err := authorization.New(q).Resolve(
-		r.Context(),
-		authorization.Subject{
-			UserID:         req.OwnerUserId,
-			OrganizationID: access.claims.OrganizationID,
-		},
-	)
+	effective, err := authorization.New(q).Resolve(r.Context(), authorization.Subject{
+		UserID:         req.OwnerUserId,
+		OrganizationID: access.claims.OrganizationID,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("resolve new Agent owner permissions: %w", err))
 		return
@@ -993,14 +922,11 @@ func (s *Service) TransferAgentOwner(w http.ResponseWriter, r *http.Request, age
 		return
 	}
 
-	previous, err := q.GatewayLockAgentOwner(
-		r.Context(),
-		gatewaydb.GatewayLockAgentOwnerParams{
-			OrganizationID: access.claims.OrganizationID,
-			WorkspaceID:    access.workspaceID,
-			AgentName:      agentName,
-		},
-	)
+	previous, err := q.GatewayLockAgentOwner(r.Context(), gatewaydb.GatewayLockAgentOwnerParams{
+		OrganizationID: access.claims.OrganizationID,
+		WorkspaceID:    access.workspaceID,
+		AgentName:      agentName,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		apiutil.WriteError(w, r, agentNotFound(agentName))
 		return
@@ -1014,16 +940,13 @@ func (s *Service) TransferAgentOwner(w http.ResponseWriter, r *http.Request, age
 		return
 	}
 
-	row, err := q.GatewayTransferAgentOwner(
-		r.Context(),
-		gatewaydb.GatewayTransferAgentOwnerParams{
-			UpdatedAt:      pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true},
-			WorkspaceID:    access.workspaceID,
-			AgentName:      agentName,
-			OrganizationID: access.claims.OrganizationID,
-			OwnerUserID:    req.OwnerUserId,
-		},
-	)
+	row, err := q.GatewayTransferAgentOwner(r.Context(), gatewaydb.GatewayTransferAgentOwnerParams{
+		UpdatedAt:      pgtype.Timestamptz{Time: time.Now().UTC(), Valid: true},
+		WorkspaceID:    access.workspaceID,
+		AgentName:      agentName,
+		OrganizationID: access.claims.OrganizationID,
+		OwnerUserID:    req.OwnerUserId,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		apiutil.WriteError(w, r, agentNotFound(agentName))
 		return
@@ -1032,23 +955,19 @@ func (s *Service) TransferAgentOwner(w http.ResponseWriter, r *http.Request, age
 		apiutil.WriteInternalError(w, r, fmt.Errorf("transfer Agent owner: %w", err))
 		return
 	}
-	err = createAgentEventTrail(
-		r.Context(),
-		q,
-		agentEvent{
-			access: access,
-			name:   agentName,
-			action: "agent.owner.transfer",
-			before: []gatewayapi.EventTrailField{
-				{Field: gatewayapi.EventTrailFieldName, Value: agentName},
-				{Field: gatewayapi.EventTrailFieldUserID, Value: previous.OwnerUserID},
-			},
-			after: []gatewayapi.EventTrailField{
-				{Field: gatewayapi.EventTrailFieldName, Value: agentName},
-				{Field: gatewayapi.EventTrailFieldUserID, Value: row.OwnerUserID},
-			},
+	err = createAgentEventTrail(r.Context(), q, agentEvent{
+		access: access,
+		name:   agentName,
+		action: "agent.owner.transfer",
+		before: []gatewayapi.EventTrailField{
+			{Field: gatewayapi.EventTrailFieldName, Value: agentName},
+			{Field: gatewayapi.EventTrailFieldUserID, Value: previous.OwnerUserID},
 		},
-	)
+		after: []gatewayapi.EventTrailField{
+			{Field: gatewayapi.EventTrailFieldName, Value: agentName},
+			{Field: gatewayapi.EventTrailFieldUserID, Value: row.OwnerUserID},
+		},
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
@@ -1093,17 +1012,14 @@ func (s *Service) ListAgentShares(w http.ResponseWriter, r *http.Request, agentN
 	if !ok {
 		return
 	}
-	shares, next, err := s.agentShares(
-		r.Context(),
-		agentShareQuery{
-			access:    access,
-			agentName: agentName,
-			manageAll: authority == agentShareAll,
-			cursor:    cursor,
-			cursorSet: cursorSet,
-			limit:     limit,
-		},
-	)
+	shares, next, err := s.agentShares(r.Context(), agentShareQuery{
+		access:    access,
+		agentName: agentName,
+		manageAll: authority == agentShareAll,
+		cursor:    cursor,
+		cursorSet: cursorSet,
+		limit:     limit,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
@@ -1127,27 +1043,21 @@ func (s *Service) ListAgentAccessTargets(w http.ResponseWriter, r *http.Request,
 		apiutil.WriteError(w, r, resourceForbidden(errors.New("agent access management authority is missing")))
 		return
 	}
-	owner, err := s.queries.GatewayGetAgentOwner(
-		r.Context(),
-		gatewaydb.GatewayGetAgentOwnerParams{
-			OrganizationID: access.claims.OrganizationID,
-			WorkspaceID:    access.workspaceID,
-			AgentName:      agentName,
-		},
-	)
+	owner, err := s.queries.GatewayGetAgentOwner(r.Context(), gatewaydb.GatewayGetAgentOwnerParams{
+		OrganizationID: access.claims.OrganizationID,
+		WorkspaceID:    access.workspaceID,
+		AgentName:      agentName,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("resolve Agent Share exclusions: %w", err))
 		return
 	}
 
 	workspaceID := pgtype.Text{String: access.workspaceID, Valid: true}
-	rows, err := s.queries.GatewayListAgentAccessTargets(
-		r.Context(),
-		gatewaydb.GatewayListAgentAccessTargetsParams{
-			WorkspaceID:    workspaceID,
-			OrganizationID: access.claims.OrganizationID,
-		},
-	)
+	rows, err := s.queries.GatewayListAgentAccessTargets(r.Context(), gatewaydb.GatewayListAgentAccessTargetsParams{
+		WorkspaceID:    workspaceID,
+		OrganizationID: access.claims.OrganizationID,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("list Agent Share targets: %w", err))
 		return
@@ -1225,16 +1135,7 @@ func (s *Service) ListAgentAccessTargets(w http.ResponseWriter, r *http.Request,
 		targets = append(targets, target)
 	}
 	slices.SortFunc(targets, func(a, b gatewayapi.AgentAccessTarget) int {
-		if a.Kind < b.Kind {
-			return -1
-		}
-		if a.Kind > b.Kind {
-			return 1
-		}
-		if label := strings.Compare(a.Label, b.Label); label != 0 {
-			return label
-		}
-		return strings.Compare(a.Id, b.Id)
+		return cmp.Or(cmp.Compare(a.Kind, b.Kind), strings.Compare(a.Label, b.Label), strings.Compare(a.Id, b.Id))
 	})
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListAgentAccessTargetsResponse{Targets: targets})
 }
@@ -1274,13 +1175,10 @@ func (s *Service) UpsertAgentShare(w http.ResponseWriter, r *http.Request, agent
 		return
 	}
 	if targetTeam.Valid {
-		exists, err := s.queries.GatewayTeamExists(
-			r.Context(),
-			gatewaydb.GatewayTeamExistsParams{
-				TeamID:         targetTeam.String,
-				OrganizationID: access.claims.OrganizationID,
-			},
-		)
+		exists, err := s.queries.GatewayTeamExists(r.Context(), gatewaydb.GatewayTeamExistsParams{
+			TeamID:         targetTeam.String,
+			OrganizationID: access.claims.OrganizationID,
+		})
 		if err != nil {
 			apiutil.WriteInternalError(w, r, fmt.Errorf("resolve Agent Share Team: %w", err))
 			return
@@ -1291,16 +1189,13 @@ func (s *Service) UpsertAgentShare(w http.ResponseWriter, r *http.Request, agent
 			return
 		}
 	}
-	eligible, err := s.recipientCanUseAgent(
-		r.Context(),
-		agentShareRecipient{
-			organizationID: access.claims.OrganizationID,
-			workspaceID:    access.workspaceID,
-			user:           targetUser,
-			team:           targetTeam,
-			capabilities:   caps,
-		},
-	)
+	eligible, err := s.recipientCanUseAgent(r.Context(), agentShareRecipient{
+		organizationID: access.claims.OrganizationID,
+		workspaceID:    access.workspaceID,
+		user:           targetUser,
+		team:           targetTeam,
+		capabilities:   caps,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
@@ -1315,16 +1210,13 @@ func (s *Service) UpsertAgentShare(w http.ResponseWriter, r *http.Request, agent
 		return
 	}
 
-	row, err := s.createAgentShare(
-		r.Context(),
-		agentShareMutation{
-			access:       access,
-			agentName:    agentName,
-			targetUser:   targetUser,
-			targetTeam:   targetTeam,
-			capabilities: caps,
-		},
-	)
+	row, err := s.createAgentShare(r.Context(), agentShareMutation{
+		access:       access,
+		agentName:    agentName,
+		targetUser:   targetUser,
+		targetTeam:   targetTeam,
+		capabilities: caps,
+	})
 	if err != nil {
 		if errors.Is(err, errAgentShareOwnerTarget) {
 			apiutil.WriteError(w, r, apiutil.NewError(
@@ -1360,13 +1252,18 @@ func (s *Service) DeleteAgentShare(w http.ResponseWriter, r *http.Request, agent
 		return
 	}
 
-	share, err := s.agentShareByID(r.Context(), access, agentName, shareID)
+	share, err := s.queries.GatewayGetAgentShare(r.Context(), gatewaydb.GatewayGetAgentShareParams{
+		OrganizationID: access.claims.OrganizationID,
+		WorkspaceID:    access.workspaceID,
+		AgentName:      agentName,
+		ID:             shareID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		apiutil.WriteError(w, r, agentShareNotFound(shareID))
 		return
 	}
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteInternalError(w, r, fmt.Errorf("get Agent Share: %w", err))
 		return
 	}
 	authority, err := s.resolveAgentShareAuthority(r.Context(), access, agentName)
@@ -1389,14 +1286,11 @@ func (s *Service) DeleteAgentShare(w http.ResponseWriter, r *http.Request, agent
 	defer tx.Rollback(r.Context())
 
 	q := gatewaydb.New(tx)
-	rows, err := q.GatewayDeleteAgentShare(
-		r.Context(),
-		gatewaydb.GatewayDeleteAgentShareParams{
-			ID:             shareID,
-			OrganizationID: access.claims.OrganizationID,
-			WorkspaceID:    access.workspaceID,
-		},
-	)
+	rows, err := q.GatewayDeleteAgentShare(r.Context(), gatewaydb.GatewayDeleteAgentShareParams{
+		ID:             shareID,
+		OrganizationID: access.claims.OrganizationID,
+		WorkspaceID:    access.workspaceID,
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, fmt.Errorf("delete Agent Share: %w", err))
 		return
@@ -1405,17 +1299,13 @@ func (s *Service) DeleteAgentShare(w http.ResponseWriter, r *http.Request, agent
 		apiutil.WriteError(w, r, agentShareNotFound(shareID))
 		return
 	}
-	err = createAgentEventTrail(
-		r.Context(),
-		q,
-		agentEvent{
-			access: access,
-			name:   agentName,
-			action: "agent.share.delete",
-			before: agentShareEventTrailFields(agentName, share),
-			after:  []gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldName, Value: agentName}},
-		},
-	)
+	err = createAgentEventTrail(r.Context(), q, agentEvent{
+		access: access,
+		name:   agentName,
+		action: "agent.share.delete",
+		before: agentShareEventTrailFields(agentName, share),
+		after:  []gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldName, Value: agentName}},
+	})
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
@@ -1611,15 +1501,12 @@ func (s *Service) agentCapabilityProjections(ctx context.Context, access resourc
 		OrganizationID: access.claims.OrganizationID,
 		WorkspaceID:    access.workspaceID,
 	}
-	rows, err := s.queries.GatewayListAgentRelationships(
-		ctx,
-		gatewaydb.GatewayListAgentRelationshipsParams{
-			UserID:         pgtype.Text{String: access.claims.UserID, Valid: true},
-			OrganizationID: access.claims.OrganizationID,
-			WorkspaceID:    access.workspaceID,
-			AgentName:      pgtype.Text{String: agentName, Valid: agentName != ""},
-		},
-	)
+	rows, err := s.queries.GatewayListAgentRelationships(ctx, gatewaydb.GatewayListAgentRelationshipsParams{
+		UserID:         pgtype.Text{String: access.claims.UserID, Valid: true},
+		OrganizationID: access.claims.OrganizationID,
+		WorkspaceID:    access.workspaceID,
+		AgentName:      pgtype.Text{String: agentName, Valid: agentName != ""},
+	})
 	if err != nil {
 		return nil, fmt.Errorf("list Agent authorization relationships: %w", err)
 	}
@@ -1693,23 +1580,17 @@ type agentShareRecipient struct {
 
 func (s *Service) recipientCanUseAgent(ctx context.Context, recipient agentShareRecipient) (bool, error) {
 	if recipient.user.Valid {
-		active, err := s.queries.GatewayIsActiveOrganizationMember(
-			ctx,
-			gatewaydb.GatewayIsActiveOrganizationMemberParams{
-				UserID:         recipient.user.String,
-				OrganizationID: recipient.organizationID,
-			},
-		)
+		active, err := s.queries.GatewayIsActiveOrganizationMember(ctx, gatewaydb.GatewayIsActiveOrganizationMemberParams{
+			UserID:         recipient.user.String,
+			OrganizationID: recipient.organizationID,
+		})
 		if err != nil || !active {
 			return false, err
 		}
-		effective, err := authorization.New(s.queries).Resolve(
-			ctx,
-			authorization.Subject{
-				UserID:         recipient.user.String,
-				OrganizationID: recipient.organizationID,
-			},
-		)
+		effective, err := authorization.New(s.queries).Resolve(ctx, authorization.Subject{
+			UserID:         recipient.user.String,
+			OrganizationID: recipient.organizationID,
+		})
 		if err != nil {
 			return false, fmt.Errorf("resolve Agent Share recipient access: %w", err)
 		}
@@ -1720,14 +1601,11 @@ func (s *Service) recipientCanUseAgent(ctx context.Context, recipient agentShare
 		return effective.CanReceiveAgentShare(scope, recipient.capabilities)
 	}
 
-	granted, err := s.queries.GatewayListTeamAgentShareCapabilities(
-		ctx,
-		gatewaydb.GatewayListTeamAgentShareCapabilitiesParams{
-			OrganizationID: recipient.organizationID,
-			WorkspaceID:    pgtype.Text{String: recipient.workspaceID, Valid: true},
-			TeamID:         recipient.team.String,
-		},
-	)
+	granted, err := s.queries.GatewayListTeamAgentShareCapabilities(ctx, gatewaydb.GatewayListTeamAgentShareCapabilitiesParams{
+		OrganizationID: recipient.organizationID,
+		WorkspaceID:    pgtype.Text{String: recipient.workspaceID, Valid: true},
+		TeamID:         recipient.team.String,
+	})
 	if err != nil {
 		return false, fmt.Errorf("resolve Team Agent Share capabilities: %w", err)
 	}
@@ -1773,22 +1651,16 @@ func validateAgentShareTarget(req gatewayapi.UpsertAgentShareRequest, actorUserI
 		targetTeam.Valid = targetTeam.String != ""
 	}
 	if targetUser.Valid == targetTeam.Valid {
-		fields = append(
-			fields,
-			gatewayapi.FieldError{
-				Field:   "target",
-				Message: "provide exactly one of target_user_id or target_team_id",
-			},
-		)
+		fields = append(fields, gatewayapi.FieldError{
+			Field:   "target",
+			Message: "provide exactly one of target_user_id or target_team_id",
+		})
 	}
 	if targetUser.Valid && targetUser.String == actorUserID {
-		fields = append(
-			fields,
-			gatewayapi.FieldError{
-				Field:   "target_user_id",
-				Message: "you cannot share an Agent with yourself",
-			},
-		)
+		fields = append(fields, gatewayapi.FieldError{
+			Field:   "target_user_id",
+			Message: "you cannot share an Agent with yourself",
+		})
 	}
 	return targetUser, targetTeam, fields
 }
@@ -1876,13 +1748,10 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 	defer tx.Rollback(ctx)
 
 	q := gatewaydb.New(tx)
-	_, err = q.GatewayLockActiveWorkspace(
-		ctx,
-		gatewaydb.GatewayLockActiveWorkspaceParams{
-			ID:             access.workspaceID,
-			OrganizationID: access.claims.OrganizationID,
-		},
-	)
+	_, err = q.GatewayLockActiveWorkspace(ctx, gatewaydb.GatewayLockActiveWorkspaceParams{
+		ID:             access.workspaceID,
+		OrganizationID: access.claims.OrganizationID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return gatewayapi.AgentShare{}, errAgentShareAuthorityRevoked
 	}
@@ -1890,13 +1759,10 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 		return gatewayapi.AgentShare{}, fmt.Errorf("lock Agent Share Workspace: %w", err)
 	}
 	if targetTeam.Valid {
-		_, err = q.GatewayLockTeam(
-			ctx,
-			gatewaydb.GatewayLockTeamParams{
-				TeamID:         targetTeam.String,
-				OrganizationID: access.claims.OrganizationID,
-			},
-		)
+		_, err = q.GatewayLockTeam(ctx, gatewaydb.GatewayLockTeamParams{
+			TeamID:         targetTeam.String,
+			OrganizationID: access.claims.OrganizationID,
+		})
 		if errors.Is(err, pgx.ErrNoRows) {
 			return gatewayapi.AgentShare{}, errAgentShareAuthorityRevoked
 		}
@@ -1904,27 +1770,21 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 			return gatewayapi.AgentShare{}, fmt.Errorf("lock Agent Share Team: %w", err)
 		}
 	}
-	_, err = q.GatewayLockActiveOrganizationMember(
-		ctx,
-		gatewaydb.GatewayLockActiveOrganizationMemberParams{
-			UserID:         access.claims.UserID,
-			OrganizationID: access.claims.OrganizationID,
-		},
-	)
+	_, err = q.GatewayLockActiveOrganizationMember(ctx, gatewaydb.GatewayLockActiveOrganizationMemberParams{
+		UserID:         access.claims.UserID,
+		OrganizationID: access.claims.OrganizationID,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return gatewayapi.AgentShare{}, errAgentShareAuthorityRevoked
 	}
 	if err != nil {
 		return gatewayapi.AgentShare{}, fmt.Errorf("lock Agent Share actor: %w", err)
 	}
-	owner, err := q.GatewayLockAgentOwner(
-		ctx,
-		gatewaydb.GatewayLockAgentOwnerParams{
-			OrganizationID: access.claims.OrganizationID,
-			WorkspaceID:    access.workspaceID,
-			AgentName:      agentName,
-		},
-	)
+	owner, err := q.GatewayLockAgentOwner(ctx, gatewaydb.GatewayLockAgentOwnerParams{
+		OrganizationID: access.claims.OrganizationID,
+		WorkspaceID:    access.workspaceID,
+		AgentName:      agentName,
+	})
 	if errors.Is(err, pgx.ErrNoRows) {
 		return gatewayapi.AgentShare{}, errAgentShareAuthorityRevoked
 	}
@@ -1934,24 +1794,18 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 	if targetUser.Valid && targetUser.String == owner.OwnerUserID {
 		return gatewayapi.AgentShare{}, errAgentShareOwnerTarget
 	}
-	shares, err := q.GatewayLockAgentShares(
-		ctx,
-		gatewaydb.GatewayLockAgentSharesParams{
-			OrganizationID: access.claims.OrganizationID,
-			WorkspaceID:    access.workspaceID,
-			AgentName:      agentName,
-		},
-	)
+	shares, err := q.GatewayLockAgentShares(ctx, gatewaydb.GatewayLockAgentSharesParams{
+		OrganizationID: access.claims.OrganizationID,
+		WorkspaceID:    access.workspaceID,
+		AgentName:      agentName,
+	})
 	if err != nil {
 		return gatewayapi.AgentShare{}, fmt.Errorf("lock Agent Shares: %w", err)
 	}
-	effective, err := authorization.New(q).Resolve(
-		ctx,
-		authorization.Subject{
-			UserID:         access.claims.UserID,
-			OrganizationID: access.claims.OrganizationID,
-		},
-	)
+	effective, err := authorization.New(q).Resolve(ctx, authorization.Subject{
+		UserID:         access.claims.UserID,
+		OrganizationID: access.claims.OrganizationID,
+	})
 	if err != nil {
 		return gatewayapi.AgentShare{}, fmt.Errorf("recheck Agent Share authority: %w", err)
 	}
@@ -1959,15 +1813,12 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 		OrganizationID: access.claims.OrganizationID,
 		WorkspaceID:    access.workspaceID,
 	}
-	relationships, err := q.GatewayListAgentRelationships(
-		ctx,
-		gatewaydb.GatewayListAgentRelationshipsParams{
-			UserID:         pgtype.Text{String: access.claims.UserID, Valid: true},
-			OrganizationID: access.claims.OrganizationID,
-			WorkspaceID:    access.workspaceID,
-			AgentName:      pgtype.Text{String: agentName, Valid: true},
-		},
-	)
+	relationships, err := q.GatewayListAgentRelationships(ctx, gatewaydb.GatewayListAgentRelationshipsParams{
+		UserID:         pgtype.Text{String: access.claims.UserID, Valid: true},
+		OrganizationID: access.claims.OrganizationID,
+		WorkspaceID:    access.workspaceID,
+		AgentName:      pgtype.Text{String: agentName, Valid: true},
+	})
 	if err != nil {
 		return gatewayapi.AgentShare{}, fmt.Errorf("recheck Agent Share relationships: %w", err)
 	}
@@ -2004,18 +1855,15 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 		}
 	}
 
-	row, err := q.GatewayCreateAgentShare(
-		ctx,
-		gatewaydb.GatewayCreateAgentShareParams{
-			ID:             "agent-share-" + uuid.NewString(),
-			CreatedBy:      access.claims.UserID,
-			TargetUserID:   targetUser,
-			TargetTeamID:   targetTeam,
-			OrganizationID: access.claims.OrganizationID,
-			WorkspaceID:    access.workspaceID,
-			AgentName:      agentName,
-		},
-	)
+	row, err := q.GatewayCreateAgentShare(ctx, gatewaydb.GatewayCreateAgentShareParams{
+		ID:             "agent-share-" + uuid.NewString(),
+		CreatedBy:      access.claims.UserID,
+		TargetUserID:   targetUser,
+		TargetTeamID:   targetTeam,
+		OrganizationID: access.claims.OrganizationID,
+		WorkspaceID:    access.workspaceID,
+		AgentName:      agentName,
+	})
 	if err != nil {
 		return gatewayapi.AgentShare{}, fmt.Errorf("create Agent Share: %w", err)
 	}
@@ -2030,16 +1878,12 @@ func (s *Service) createAgentShare(ctx context.Context, request agentShareMutati
 			return gatewayapi.AgentShare{}, fmt.Errorf("add Agent Share grant: %w", err)
 		}
 	}
-	err = createAgentEventTrail(
-		ctx,
-		q,
-		agentEvent{
-			access: access,
-			name:   agentName,
-			action: "agent.share.upsert",
-			after:  agentShareEventTrailFields(agentName, row),
-		},
-	)
+	err = createAgentEventTrail(ctx, q, agentEvent{
+		access: access,
+		name:   agentName,
+		action: "agent.share.upsert",
+		after:  agentShareEventTrailFields(agentName, row),
+	})
 	if err != nil {
 		return gatewayapi.AgentShare{}, err
 	}
@@ -2059,20 +1903,17 @@ type agentShareQuery struct {
 }
 
 func (s *Service) agentShares(ctx context.Context, query agentShareQuery) ([]gatewayapi.AgentShare, string, error) {
-	rows, err := s.queries.GatewayListAgentShares(
-		ctx,
-		gatewaydb.GatewayListAgentSharesParams{
-			OrganizationID:  query.access.claims.OrganizationID,
-			WorkspaceID:     query.access.workspaceID,
-			AgentName:       query.agentName,
-			ManageAll:       query.manageAll,
-			UserID:          query.access.claims.UserID,
-			CursorSet:       query.cursorSet,
-			CursorCreatedAt: pgtype.Timestamptz{Time: query.cursor.CreatedAt, Valid: query.cursorSet},
-			CursorID:        query.cursor.ID,
-			PageSize:        int32(query.limit + 1),
-		},
-	)
+	rows, err := s.queries.GatewayListAgentShares(ctx, gatewaydb.GatewayListAgentSharesParams{
+		OrganizationID:  query.access.claims.OrganizationID,
+		WorkspaceID:     query.access.workspaceID,
+		AgentName:       query.agentName,
+		ManageAll:       query.manageAll,
+		UserID:          query.access.claims.UserID,
+		CursorSet:       query.cursorSet,
+		CursorCreatedAt: pgtype.Timestamptz{Time: query.cursor.CreatedAt, Valid: query.cursorSet},
+		CursorID:        query.cursor.ID,
+		PageSize:        int32(query.limit + 1),
+	})
 	if err != nil {
 		return nil, "", fmt.Errorf("list Agent Shares: %w", err)
 	}
@@ -2093,31 +1934,12 @@ func (s *Service) agentShares(ctx context.Context, query agentShareQuery) ([]gat
 	return out, next, nil
 }
 
-func (s *Service) agentShareByID(ctx context.Context, access resourceAccess, agentName string, shareID string) (gatewaydb.AgentShare, error) {
-	row, err := s.queries.GatewayGetAgentShare(
-		ctx,
-		gatewaydb.GatewayGetAgentShareParams{
-			OrganizationID: access.claims.OrganizationID,
-			WorkspaceID:    access.workspaceID,
-			AgentName:      agentName,
-			ID:             shareID,
-		},
-	)
-	if err != nil {
-		return gatewaydb.AgentShare{}, fmt.Errorf("get Agent Share: %w", err)
-	}
-	return row, nil
-}
-
 func (s *Service) agentShareResponse(ctx context.Context, access resourceAccess, row gatewaydb.AgentShare) (gatewayapi.AgentShare, error) {
-	grants, err := s.queries.GatewayListAgentShareGrants(
-		ctx,
-		gatewaydb.GatewayListAgentShareGrantsParams{
-			ShareID:        row.ID,
-			OrganizationID: access.claims.OrganizationID,
-			WorkspaceID:    access.workspaceID,
-		},
-	)
+	grants, err := s.queries.GatewayListAgentShareGrants(ctx, gatewaydb.GatewayListAgentShareGrantsParams{
+		ShareID:        row.ID,
+		OrganizationID: access.claims.OrganizationID,
+		WorkspaceID:    access.workspaceID,
+	})
 	if err != nil {
 		return gatewayapi.AgentShare{}, fmt.Errorf("list Agent Share grants: %w", err)
 	}
@@ -2217,22 +2039,16 @@ func agentConfigurationEventTrailFields(agentName string, agent *agentzv1alpha1.
 func agentShareEventTrailFields(agentName string, share gatewaydb.AgentShare) []gatewayapi.EventTrailField {
 	fields := []gatewayapi.EventTrailField{{Field: gatewayapi.EventTrailFieldName, Value: agentName}}
 	if share.TargetUserID.Valid {
-		fields = append(
-			fields,
-			gatewayapi.EventTrailField{
-				Field: gatewayapi.EventTrailFieldUserID,
-				Value: share.TargetUserID.String,
-			},
-		)
+		fields = append(fields, gatewayapi.EventTrailField{
+			Field: gatewayapi.EventTrailFieldUserID,
+			Value: share.TargetUserID.String,
+		})
 	}
 	if share.TargetTeamID.Valid {
-		fields = append(
-			fields,
-			gatewayapi.EventTrailField{
-				Field: gatewayapi.EventTrailFieldName,
-				Value: "team:" + share.TargetTeamID.String,
-			},
-		)
+		fields = append(fields, gatewayapi.EventTrailField{
+			Field: gatewayapi.EventTrailFieldName,
+			Value: "team:" + share.TargetTeamID.String,
+		})
 	}
 	return fields
 }
@@ -2288,28 +2104,25 @@ func (s *Service) listAgentItems(ctx context.Context, q gatewaydb.GatewayListAge
 		agt := agents[row.AgentName]
 		status, _ := agentStatus(agt)
 		since, stage := agentStatusDetail(agt, status)
-		items = append(
-			items,
-			gatewayapi.Agent{
-				Appearance:       agt.Spec.Appearance,
-				Name:             row.AgentName,
-				Sandbox:          resourceReferenceFromCRD(agt.Spec.SandboxRef),
-				Opencode:         &gatewayapi.AgentOpencodeConfig{Instruction: &agt.Spec.Instruction},
-				Capabilities:     caps[row.AgentName],
-				AutoArchiveHours: agt.Spec.AutoArchiveHours,
-				Browser:          gatewayapi.AgentBrowserConfig{Enabled: agt.Spec.Browser.Enabled},
-				Memory:           gatewayapi.AgentMemoryConfig{Enabled: agt.Spec.Memory.Enabled},
-				LastActivity:     row.UpdatedAt,
-				CreatedAt:        row.CreatedAt,
-				ModifiedAt:       row.UpdatedAt,
-				Status:           status,
-				StatusSince:      since,
-				WakeStage:        stage,
-				Skills:           resourceReferencesFromCRD(agt.Spec.Skills),
-				CreatedBy:        actors[agt.Spec.CreatedByUserID],
-				LastModifiedBy:   actors[agt.Spec.LastModifiedByUserID],
-			},
-		)
+		items = append(items, gatewayapi.Agent{
+			Appearance:       agt.Spec.Appearance,
+			Name:             row.AgentName,
+			Sandbox:          resourceReferenceFromCRD(agt.Spec.SandboxRef),
+			Opencode:         &gatewayapi.AgentOpencodeConfig{Instruction: &agt.Spec.Instruction},
+			Capabilities:     caps[row.AgentName],
+			AutoArchiveHours: agt.Spec.AutoArchiveHours,
+			Browser:          gatewayapi.AgentBrowserConfig{Enabled: agt.Spec.Browser.Enabled},
+			Memory:           gatewayapi.AgentMemoryConfig{Enabled: agt.Spec.Memory.Enabled},
+			LastActivity:     row.UpdatedAt,
+			CreatedAt:        row.CreatedAt,
+			ModifiedAt:       row.UpdatedAt,
+			Status:           status,
+			StatusSince:      since,
+			WakeStage:        stage,
+			Skills:           resourceReferencesFromCRD(agt.Spec.Skills),
+			CreatedBy:        actors[agt.Spec.CreatedByUserID],
+			LastModifiedBy:   actors[agt.Spec.LastModifiedByUserID],
+		})
 	}
 	return items, next, nil
 }
@@ -2341,13 +2154,10 @@ func validateAgentSandboxField(fields []gatewayapi.FieldError, ref gatewayapi.Re
 		return append(fields, gatewayapi.FieldError{Field: "sandbox", Message: "required"})
 	}
 	if len(name) > 32 {
-		fields = append(
-			fields,
-			gatewayapi.FieldError{
-				Field:   "sandbox",
-				Message: "must be at most 32 characters",
-			},
-		)
+		fields = append(fields, gatewayapi.FieldError{
+			Field:   "sandbox",
+			Message: "must be at most 32 characters",
+		})
 	}
 	if errs := validation.IsDNS1123Label(name); len(errs) > 0 {
 		fields = append(fields, gatewayapi.FieldError{Field: "sandbox", Message: "must be a valid DNS label"})
@@ -2361,16 +2171,11 @@ func (s *Service) validateAgentSandbox(ctx context.Context, namespace string, re
 		return fields, nil
 	}
 
-	resourceNamespace, err := scope.SelectedNamespace(
-		ctx,
-		s.k8sClient,
-		namespace,
-		scope.Selection{
-			Scope: agentzv1alpha1.ResourceScope(ref.Scope),
-			Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
-			Name:  ref.Name,
-		},
-	)
+	resourceNamespace, err := scope.SelectedNamespace(ctx, s.k8sClient, namespace, scope.Selection{
+		Scope: agentzv1alpha1.ResourceScope(ref.Scope),
+		Kind:  agentzv1alpha1.OrganizationResourceKindSandbox,
+		Name:  ref.Name,
+	})
 	if err != nil {
 		return []gatewayapi.FieldError{{
 			Field:   "sandbox.scope",
@@ -2400,12 +2205,10 @@ func (s *Service) agentFromCreateRequest(req gatewayapi.CreateAgentRequest, name
 			Kind:       "Agent",
 		},
 		ObjectMeta: metav1.ObjectMeta{
-			Name:      name,
-			Namespace: namespace,
-			Labels:    map[string]string{labelManagedBy: "agentz-agent-gateway"},
-			OwnerReferences: []metav1.OwnerReference{
-				owner,
-			},
+			Name:            name,
+			Namespace:       namespace,
+			Labels:          map[string]string{labelManagedBy: "agentz-agent-gateway"},
+			OwnerReferences: []metav1.OwnerReference{owner},
 		},
 		Spec: agentzv1alpha1.AgentSpec{
 			Appearance: req.Appearance,
@@ -2482,13 +2285,10 @@ func resourceReferencesFromCRD(refs []agentzv1alpha1.ResourceReference) []gatewa
 func resourceReferencesToCRD(refs []gatewayapi.ResourceReference) []agentzv1alpha1.ResourceReference {
 	out := make([]agentzv1alpha1.ResourceReference, 0, len(refs))
 	for _, ref := range refs {
-		out = append(
-			out,
-			agentzv1alpha1.ResourceReference{
-				Scope: agentzv1alpha1.ResourceScope(ref.Scope),
-				Name:  ref.Name,
-			},
-		)
+		out = append(out, agentzv1alpha1.ResourceReference{
+			Scope: agentzv1alpha1.ResourceScope(ref.Scope),
+			Name:  ref.Name,
+		})
 	}
 	return out
 }

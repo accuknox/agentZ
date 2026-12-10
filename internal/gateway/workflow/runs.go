@@ -357,13 +357,8 @@ func ListWebhookTriggers(ctx context.Context, k8sClient ctrlclient.Client, ns, a
 		)
 	})
 
-	start := min(offset, len(items))
-	end := min(start+limit, len(items))
-	nextOffset := 0
-	if end < len(items) {
-		nextOffset = end
-	}
-	return items[start:end], nextOffset, nil
+	page, next := paginate(items, limit, offset)
+	return page, next, nil
 }
 
 // ListRuns lists one page of a workflow's runs, newest first.
@@ -397,13 +392,18 @@ func ListRuns(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfN
 	}
 	slices.SortFunc(runs, newestFirst)
 
-	start := min(offset, len(runs))
-	end := min(start+limit, len(runs))
-	nextOffset := 0
-	if end < len(runs) {
-		nextOffset = end
+	page, next := paginate(runs, limit, offset)
+	return page, next, nil
+}
+
+// paginate returns one page of items and the offset of the next, 0 on the last.
+func paginate[T any](items []T, limit, offset int) ([]T, int) {
+	start := min(offset, len(items))
+	end := min(start+limit, len(items))
+	if end == len(items) {
+		return items[start:end], 0
 	}
-	return runs[start:end], nextOffset, nil
+	return items[start:end], end
 }
 
 // Key names a workflow across agents.
@@ -449,10 +449,7 @@ func delivered(delivery *agentzv1alpha1.WorkflowDelivery, destinations map[strin
 
 // newestFirst orders runs by creation, newest first, then by name.
 func newestFirst(a, b *agentzv1alpha1.WorkflowRun) int {
-	if order := b.CreationTimestamp.Compare(a.CreationTimestamp.Time); order != 0 {
-		return order
-	}
-	return strings.Compare(a.Name, b.Name)
+	return cmp.Or(b.CreationTimestamp.Compare(a.CreationTimestamp.Time), strings.Compare(a.Name, b.Name))
 }
 
 // DeleteRun deletes one workflow run and waits until it is gone.
@@ -531,24 +528,25 @@ func RunDetail(run *agentzv1alpha1.WorkflowRun, stages Stages) gatewayapi.Workfl
 	}
 	_ = inputs.UnmarshalJSON(raw)
 
+	summary := RunSummary(run, stages)
 	detail := gatewayapi.WorkflowRunDetail{
-		Name:           run.Name,
-		AgentName:      run.Spec.AgentName,
-		WorkflowName:   run.Spec.WorkflowName,
-		TriggerType:    workflowRunTriggerType(run),
-		StageCounts:    stageCounts(run, stages),
-		Inputs:         &inputs,
-		TimeoutSeconds: run.Spec.TimeoutSeconds,
-		Status:         workflowRunStatus(run.Status.Phase),
-		Reason:         workflowRunReason(run),
-		Message:        workflowRunMessage(run),
-		CreatedAt:      run.CreationTimestamp.Time,
-	}
-	if run.Spec.ScheduleRef != nil {
-		detail.ScheduleName = &run.Spec.ScheduleRef.Name
-	}
-	if keyID := run.Annotations[agentzv1alpha1.WorkflowRunAnnotationWebhookAPIKeyID]; keyID != "" {
-		detail.WebhookApiKeyId = &keyID
+		Name:            summary.Name,
+		AgentName:       run.Spec.AgentName,
+		WorkflowName:    summary.WorkflowName,
+		TriggerType:     summary.TriggerType,
+		StageCounts:     summary.StageCounts,
+		Inputs:          &inputs,
+		TimeoutSeconds:  summary.TimeoutSeconds,
+		Status:          summary.Status,
+		Reason:          summary.Reason,
+		Message:         summary.Message,
+		ScheduleName:    summary.ScheduleName,
+		WebhookApiKeyId: summary.WebhookApiKeyId,
+		CreatedAt:       summary.CreatedAt,
+		StartedAt:       summary.StartedAt,
+		CompletedAt:     summary.CompletedAt,
+		DurationSeconds: summary.DurationSeconds,
+		NodeStatuses:    make([]gatewayapi.WorkflowRunNodeStatus, 0, len(run.Status.Nodes)),
 	}
 	if run.Status.SessionID != "" {
 		detail.SessionId = &run.Status.SessionID
@@ -562,17 +560,6 @@ func RunDetail(run *agentzv1alpha1.WorkflowRun, stages Stages) gatewayapi.Workfl
 	if run.Status.CanceledBy != "" {
 		detail.CanceledBy = &gatewayapi.ResourceActor{Id: run.Status.CanceledBy}
 	}
-	if run.Status.StartedAt != nil {
-		detail.StartedAt = &run.Status.StartedAt.Time
-	}
-	if run.Status.CompletedAt != nil {
-		detail.CompletedAt = &run.Status.CompletedAt.Time
-	}
-	if run.Status.StartedAt != nil && run.Status.CompletedAt != nil {
-		durationSeconds := int64(math.Ceil(run.Status.CompletedAt.Time.Sub(run.Status.StartedAt.Time).Seconds()))
-		detail.DurationSeconds = &durationSeconds
-	}
-	detail.NodeStatuses = make([]gatewayapi.WorkflowRunNodeStatus, 0, len(run.Status.Nodes))
 	for _, node := range run.Status.Nodes {
 		item := gatewayapi.WorkflowRunNodeStatus{
 			Name:    node.Name,

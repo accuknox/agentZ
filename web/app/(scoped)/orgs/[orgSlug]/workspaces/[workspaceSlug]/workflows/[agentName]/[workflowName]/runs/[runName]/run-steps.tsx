@@ -98,9 +98,7 @@ export function stageStatus(stage: StageView) {
 
 function stageDuration({ status }: StageView) {
   return status?.started_at && status.completed_at
-    ? formatDurationSeconds(
-        elapsedSeconds(Date.parse(status.completed_at) - Date.parse(status.started_at))
-      )
+    ? duration(Date.parse(status.completed_at) - Date.parse(status.started_at))
     : undefined
 }
 

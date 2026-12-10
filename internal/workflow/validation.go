@@ -39,15 +39,6 @@ func ValidateTimeZone(name string) error {
 	return nil
 }
 
-// ValidateInputs loads one workflow definition and validates runtime inputs.
-func ValidateInputs(ctx context.Context, c *gatewayapi.ClientWithResponses, tknPath, ns string, gk schema.GroupKind, name, agtName, wfName string, raw []byte, path *field.Path) error {
-	definition, err := Load(ctx, c, tknPath, ns, gk, name, agtName, wfName, path)
-	if err != nil {
-		return err
-	}
-	return ValidateWorkflowInputs(definition, gk, name, raw, path)
-}
-
 // Load reads one tenant's saved workflow definition through the gateway,
 // reporting failures as admission errors on path.
 func Load(ctx context.Context, c *gatewayapi.ClientWithResponses, tknPath, ns string, gk schema.GroupKind, name, agtName, wfName string, path *field.Path) (*gatewayapi.Workflow, error) {

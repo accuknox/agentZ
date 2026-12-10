@@ -192,10 +192,8 @@ func (s *Service) AdoptCodingWorktree(w http.ResponseWriter, r *http.Request, pr
 	}
 	root := path.Join("Projects", base64.RawURLEncoding.EncodeToString([]byte(project.OwnerID)), "github", project.ID)
 	tree := gatewaydb.CodingWorktree{AgentName: input.AgentName, Directory: root + "/repo"}
-	result, err := s.codingFilesystem(
-		r.Context(), access.namespace, tree, project, false,
-		gatewayapi.CodingGitRequest{Operation: gatewayapi.CodingGitDiscover},
-	)
+	discover := gatewayapi.CodingGitRequest{Operation: gatewayapi.CodingGitDiscover}
+	result, err := s.codingFilesystem(r.Context(), access.namespace, tree, project, false, discover)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "discovery_failed", err.Error(), err))
 		return
@@ -379,10 +377,8 @@ func (s *Service) loadCodingSnapshot(ctx context.Context, access resourceAccess,
 			return errors.New("checkout is unavailable")
 		}
 		tree = row.CodingWorktree
-		current, err := s.codingFilesystem(
-			ctx, access.namespace, tree, project, false,
-			gatewayapi.CodingGitRequest{Operation: gatewayapi.CodingGitStatus},
-		)
+		status := gatewayapi.CodingGitRequest{Operation: gatewayapi.CodingGitStatus}
+		current, err := s.codingFilesystem(ctx, access.namespace, tree, project, false, status)
 		if err != nil {
 			return err
 		}
@@ -415,10 +411,7 @@ func (s *Service) loadCodingSnapshot(ctx context.Context, access resourceAccess,
 		if err != nil {
 			return err
 		}
-		checked, err := s.codingFilesystem(
-			ctx, access.namespace, tree, project, false,
-			gatewayapi.CodingGitRequest{Operation: gatewayapi.CodingGitStatus},
-		)
+		checked, err := s.codingFilesystem(ctx, access.namespace, tree, project, false, status)
 		if err != nil {
 			return err
 		}
@@ -456,10 +449,8 @@ func (s *Service) loadCodingSnapshot(ctx context.Context, access resourceAccess,
 		}
 	}
 	if ready {
-		current, err := s.codingFilesystem(
-			ctx, access.namespace, tree, project, false,
-			gatewayapi.CodingGitRequest{Operation: gatewayapi.CodingGitDiscover},
-		)
+		discover := gatewayapi.CodingGitRequest{Operation: gatewayapi.CodingGitDiscover}
+		current, err := s.codingFilesystem(ctx, access.namespace, tree, project, false, discover)
 		if err != nil {
 			return err
 		}
@@ -551,17 +542,10 @@ func (s *Service) loadCodingSnapshot(ctx context.Context, access resourceAccess,
 			var bundle []byte
 			bundle, remoteErr = repo.fetchBundle(ctx)
 			if remoteErr == nil {
-				_, remoteErr = s.codingFilesystem(
-					ctx,
-					access.namespace,
-					tree,
-					project,
-					false,
-					gatewayapi.CodingGitRequest{
-						Operation: gatewayapi.CodingGitImport,
-						Bundle:    &bundle,
-					},
-				)
+				_, remoteErr = s.codingFilesystem(ctx, access.namespace, tree, project, false, gatewayapi.CodingGitRequest{
+					Operation: gatewayapi.CodingGitImport,
+					Bundle:    &bundle,
+				})
 			}
 		}
 		if remoteErr == nil {

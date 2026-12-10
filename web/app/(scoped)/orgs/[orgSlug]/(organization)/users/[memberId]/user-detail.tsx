@@ -329,14 +329,14 @@ const tabs = {
   ),
 } satisfies Record<Tab, (props: TabProps) => ReactNode | Promise<ReactNode>>
 
-/** Loading rows for a table whose `folded` column shows a second line while others are hidden. */
-function skeletonRows<T extends Record<string, string>>(columns: T, folded: keyof T, fold: string) {
+/** Loading rows for a table whose first column shows a second line while others are hidden. */
+function skeletonRows(columns: Record<string, string>) {
   return Array.from({ length: 3 }, (_, index) => (
     <TableRow aria-hidden key={index}>
-      {Object.entries(columns).map(([column, className]) => (
+      {Object.entries(columns).map(([column, className], columnIndex) => (
         <TableCell className={className} key={column}>
           <Skeleton className="inline-block h-4 w-3/4 max-w-40 align-middle" />
-          {column === folded ? <Skeleton className={`mt-2 h-3 w-1/2 max-w-32 ${fold}`} /> : null}
+          {columnIndex === 0 ? <Skeleton className="mt-2 h-3 w-1/2 max-w-32 @lg:hidden" /> : null}
         </TableCell>
       ))}
     </TableRow>
@@ -386,13 +386,7 @@ const skeletons = {
       </div>
     </div>
   ),
-  agents: (
-    <AgentsTable label="Loading owned Agents">
-      {skeletonRows(agentColumns, "agent", "@lg:hidden")}
-    </AgentsTable>
-  ),
-  keys: (
-    <KeysTable label="Loading API keys">{skeletonRows(keyColumns, "key", "@lg:hidden")}</KeysTable>
-  ),
+  agents: <AgentsTable label="Loading owned Agents">{skeletonRows(agentColumns)}</AgentsTable>,
+  keys: <KeysTable label="Loading API keys">{skeletonRows(keyColumns)}</KeysTable>,
   activity: <ActivityTable label="Loading activity" />,
 } satisfies Record<Tab, ReactNode>

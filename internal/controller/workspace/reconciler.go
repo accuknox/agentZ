@@ -302,7 +302,6 @@ func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&agentzv1alpha1.Workspace{}, builder.WithPredicates(predicate.GenerationChangedPredicate{})).
 		Owns(&corev1.Namespace{}).
-		Owns(&corev1.PersistentVolumeClaim{}).
 		Owns(&ciliumv2.CiliumNetworkPolicy{}).
 		Owns(&cmapi.Certificate{}).
 		Owns(&rbacv1.Role{}).
@@ -463,7 +462,7 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 					Key:      agentzv1alpha1.AgentSkillsJobLabel,
 					Operator: slimv1.LabelSelectorOpDoesNotExist,
 				},
-				{Key: "agentz.accuknox.com/agent", Operator: slimv1.LabelSelectorOpDoesNotExist},
+				{Key: agentzv1alpha1.AgentLabel, Operator: slimv1.LabelSelectorOpDoesNotExist},
 			},
 		},
 	)
@@ -536,22 +535,6 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 		},
 	}
 	agentRule := networkpolicy.AgentIngress(isolation.Spec, r.GatewayServiceAccountNamespace, r.GatewayServiceAccountName)
-	stepRule := &ciliumpolicyapi.Rule{
-		Description: "Let Argo's executor in WorkflowRun step pods reach the Kubernetes API.",
-		EndpointSelector: ciliumpolicyapi.NewESFromK8sLabelSelector(
-			ciliumlabels.LabelSourceK8sKeyPrefix,
-			&slimv1.LabelSelector{
-				MatchLabels: map[string]string{
-					agentzv1alpha1.ArgoInstanceIDLabel: agentzv1alpha1.ArgoInstanceID,
-				},
-				MatchExpressions: []slimv1.LabelSelectorRequirement{{
-					Key:      agentzv1alpha1.WorkflowRunUIDLabel,
-					Operator: slimv1.LabelSelectorOpExists,
-				}},
-			},
-		),
-		Egress: []ciliumpolicyapi.EgressRule{networkpolicy.KubeAPIServerEgress()},
-	}
 	policies := []*ciliumv2.CiliumNetworkPolicy{
 		// Install Agent ingress before the existing policy stops selecting Agents.
 		{
@@ -571,6 +554,22 @@ func (r *Reconciler) reconcileIsolationPolicy(ctx context.Context, workspace *ag
 		},
 	}
 	if workspace.Spec.Type != agentzv1alpha1.WorkspaceTypeCoding {
+		stepRule := &ciliumpolicyapi.Rule{
+			Description: "Let Argo's executor in WorkflowRun step pods reach the Kubernetes API.",
+			EndpointSelector: ciliumpolicyapi.NewESFromK8sLabelSelector(
+				ciliumlabels.LabelSourceK8sKeyPrefix,
+				&slimv1.LabelSelector{
+					MatchLabels: map[string]string{
+						agentzv1alpha1.ArgoInstanceIDLabel: agentzv1alpha1.ArgoInstanceID,
+					},
+					MatchExpressions: []slimv1.LabelSelectorRequirement{{
+						Key:      agentzv1alpha1.WorkflowRunUIDLabel,
+						Operator: slimv1.LabelSelectorOpExists,
+					}},
+				},
+			),
+			Egress: []ciliumpolicyapi.EgressRule{networkpolicy.KubeAPIServerEgress()},
+		}
 		policies = append(policies, &ciliumv2.CiliumNetworkPolicy{
 			ObjectMeta: metav1.ObjectMeta{
 				Name:      agentzv1alpha1.StepPolicyName,

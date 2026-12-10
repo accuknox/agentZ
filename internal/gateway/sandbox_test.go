@@ -166,8 +166,7 @@ func TestGeneratedSandboxListSelectsAuthorizedNamespace(t *testing.T) {
 			if len(body.Sandboxes) != 1 || body.Sandboxes[0].Name != tt.wantSandbox {
 				t.Fatalf("sandboxes = %#v, want only %q", body.Sandboxes, tt.wantSandbox)
 			}
-		},
-		)
+		})
 	}
 }
 

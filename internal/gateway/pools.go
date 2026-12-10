@@ -89,14 +89,10 @@ func (s *Service) ListInferencePools(w http.ResponseWriter, r *http.Request, par
 	if end < len(items) {
 		next = encodeOffsetToken(end)
 	}
-	apiutil.WriteJSON(
-		w,
-		http.StatusOK,
-		gatewayapi.ListInferencePoolsResponse{
-			Pools:         items[start:end],
-			NextPageToken: next,
-		},
-	)
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListInferencePoolsResponse{
+		Pools:         items[start:end],
+		NextPageToken: next,
+	})
 }
 
 // WatchInferencePools handles POST /api/inference/pool/watch.
@@ -300,12 +296,7 @@ func (s *Service) GetInferencePool(w http.ResponseWriter, r *http.Request, poolN
 
 // UpdateInferencePool handles PUT /api/inference/pool/{poolName}.
 func (s *Service) UpdateInferencePool(w http.ResponseWriter, r *http.Request, poolName gatewayapi.InferencePoolNamePath, params gatewayapi.UpdateInferencePoolParams) {
-	access, apiErr := s.resolveInferencePoolAccess(
-		r.Context(),
-		params.XAgentZWorkspaceID,
-		poolName,
-		authorization.OperationUpdateInferencePool,
-	)
+	access, apiErr := s.resolveInferencePoolAccess(r.Context(), params.XAgentZWorkspaceID, poolName, authorization.OperationUpdateInferencePool)
 	if apiErr != nil {
 		if access.claims.OrganizationID != "" {
 			trailErr := s.createInferencePoolEventTrail(r.Context(), access, poolName, access.failureResult())
@@ -386,12 +377,7 @@ func (s *Service) UpdateInferencePool(w http.ResponseWriter, r *http.Request, po
 
 // DeleteInferencePool handles DELETE /api/inference/pool/{poolName}.
 func (s *Service) DeleteInferencePool(w http.ResponseWriter, r *http.Request, poolName gatewayapi.InferencePoolNamePath, params gatewayapi.DeleteInferencePoolParams) {
-	access, apiErr := s.resolveInferencePoolAccess(
-		r.Context(),
-		params.XAgentZWorkspaceID,
-		poolName,
-		authorization.OperationDeleteInferencePool,
-	)
+	access, apiErr := s.resolveInferencePoolAccess(r.Context(), params.XAgentZWorkspaceID, poolName, authorization.OperationDeleteInferencePool)
 	if apiErr != nil {
 		if access.claims.OrganizationID != "" {
 			trailErr := s.createInferencePoolEventTrail(r.Context(), access, poolName, access.failureResult())
@@ -490,14 +476,11 @@ func (s *Service) poolAndUsage(w http.ResponseWriter, r *http.Request, access re
 func poolFromAPI(namespace, name string, input gatewayapi.InferencePoolWrite) *agentzv1alpha1.InferencePool {
 	members := make([]agentzv1alpha1.InferencePoolMember, 0, len(input.Members))
 	for _, member := range input.Members {
-		members = append(
-			members,
-			agentzv1alpha1.InferencePoolMember{
-				Scope:    agentzv1alpha1.ResourceScope(member.Scope),
-				Provider: member.Provider,
-				Model:    member.Model,
-			},
-		)
+		members = append(members, agentzv1alpha1.InferencePoolMember{
+			Scope:    agentzv1alpha1.ResourceScope(member.Scope),
+			Provider: member.Provider,
+			Model:    member.Model,
+		})
 	}
 	return &agentzv1alpha1.InferencePool{
 		TypeMeta: metav1.TypeMeta{
@@ -528,13 +511,10 @@ func validateInferencePoolDependencies(access resourceAccess, pool *agentzv1alph
 		if allowed {
 			continue
 		}
-		issues = append(
-			issues,
-			inference.Issue{
-				Field:   fmt.Sprintf("members.%d", i),
-				Message: "effective Inference Provider read permission is required in the referenced scope",
-			},
-		)
+		issues = append(issues, inference.Issue{
+			Field:   fmt.Sprintf("members.%d", i),
+			Message: "effective Inference Provider read permission is required in the referenced scope",
+		})
 	}
 	return issues
 }
@@ -546,51 +526,39 @@ func poolToAPI(pool *agentzv1alpha1.InferencePool, usage int, access resourceAcc
 	}
 	members := make([]gatewayapi.InferencePoolMember, 0, len(pool.Spec.Members))
 	for _, member := range pool.Spec.Members {
-		members = append(
-			members,
-			gatewayapi.InferencePoolMember{
-				Scope:    gatewayapi.ResourceScope(member.Scope),
-				Provider: member.Provider,
-				Model:    member.Model,
-			},
-		)
+		members = append(members, gatewayapi.InferencePoolMember{
+			Scope:    gatewayapi.ResourceScope(member.Scope),
+			Provider: member.Provider,
+			Model:    member.Model,
+		})
 	}
 	conditions := make([]gatewayapi.InferenceProviderCondition, 0, len(pool.Status.Conditions))
 	for _, condition := range pool.Status.Conditions {
-		conditions = append(
-			conditions,
-			gatewayapi.InferenceProviderCondition{
-				Type:    condition.Type,
-				Status:  gatewayapi.InferenceProviderConditionStatus(condition.Status),
-				Reason:  condition.Reason,
-				Message: condition.Message,
-			},
-		)
+		conditions = append(conditions, gatewayapi.InferenceProviderCondition{
+			Type:    condition.Type,
+			Status:  gatewayapi.InferenceProviderConditionStatus(condition.Status),
+			Reason:  condition.Reason,
+			Message: condition.Message,
+		})
 	}
 	warnings := make([]gatewayapi.InferencePoolWarning, 0, len(pool.Status.Warnings))
 	for _, warning := range pool.Status.Warnings {
-		warnings = append(
-			warnings,
-			gatewayapi.InferencePoolWarning{
-				Code:    gatewayapi.InferencePoolWarningCode(warning.Code),
-				Message: warning.Message,
-			},
-		)
+		warnings = append(warnings, gatewayapi.InferencePoolWarning{
+			Code:    gatewayapi.InferencePoolWarningCode(warning.Code),
+			Message: warning.Message,
+		})
 	}
 	statuses := make([]gatewayapi.InferencePoolMemberStatus, 0, len(pool.Status.Members))
 	for _, member := range pool.Status.Members {
-		statuses = append(
-			statuses,
-			gatewayapi.InferencePoolMemberStatus{
-				Scope:    gatewayapi.ResourceScope(member.Scope),
-				Provider: member.Provider,
-				Model:    member.Model,
-				Protocol: gatewayapi.InferenceProtocol(member.Protocol),
-				Ready:    member.Ready,
-				Reason:   member.Reason,
-				Message:  member.Message,
-			},
-		)
+		statuses = append(statuses, gatewayapi.InferencePoolMemberStatus{
+			Scope:    gatewayapi.ResourceScope(member.Scope),
+			Provider: member.Provider,
+			Model:    member.Model,
+			Protocol: gatewayapi.InferenceProtocol(member.Protocol),
+			Ready:    member.Ready,
+			Reason:   member.Reason,
+			Message:  member.Message,
+		})
 	}
 	updatedAt := pool.CreationTimestamp.Time
 	if raw := pool.Annotations[poolUpdatedAtAnnotation]; raw != "" {

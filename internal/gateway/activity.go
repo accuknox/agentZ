@@ -130,10 +130,12 @@ type ptyInput struct {
 	wake func() error
 }
 
+// Unwrap exposes the underlying writer to http.ResponseController.
 func (w ptyInput) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
+// Hijack takes over the connection and watches the frames the client sends.
 func (w ptyInput) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err != nil {
@@ -150,6 +152,7 @@ type ptyFrames struct {
 	payload uint64
 }
 
+// Read wakes the Agent once per client data frame header it reads.
 func (c *ptyFrames) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	for b := p[:n]; len(b) > 0; {

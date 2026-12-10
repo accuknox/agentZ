@@ -31,7 +31,7 @@ function extractedText(text: string, offset: number) {
 const input = z.object({
   path: z.string().describe("Absolute file path under the agent home directory"),
   question: z.string().min(1).describe("What to understand from the file"),
-  offset: z.int().min(1).optional().describe("One-based text line to start from"),
+  offset: z.int().min(1).default(1).describe("One-based text line to start from"),
   pages: z
     .array(z.int().min(1))
     .max(20)
@@ -53,7 +53,7 @@ export default {
         )
       }
       const separator = visualModel.indexOf("/")
-      const session = await ctx.session.create({
+      const { id: sessionID } = await ctx.session.create({
         title: "File analysis",
         model: {
           providerID: visualModel.slice(0, separator),
@@ -61,7 +61,6 @@ export default {
         },
         permissions: [{ action: "*", resource: "*", effect: "deny" }],
       })
-      const sessionID = session.id
       try {
         await ctx.session.prompt({
           sessionID,
@@ -119,7 +118,7 @@ export default {
               ocr: false,
             })
             const { value } = await document.to("text")
-            return { metadata, content: extractedText(value, args.offset ?? 1) }
+            return { metadata, content: extractedText(value, args.offset) }
           }
 
           if (extension === ".xls") {
@@ -131,7 +130,7 @@ export default {
               const sheet = workbook.Sheets[name]
               return `# ${name}\n\n${spreadsheet.sheet_to_csv(sheet)}`
             }).join("\n\n")
-            return { metadata, content: extractedText(text, args.offset ?? 1) }
+            return { metadata, content: extractedText(text, args.offset) }
           }
 
           if (extension === ".pdf") {
@@ -149,7 +148,7 @@ export default {
               },
             })
             if (pdf.images.length === 0) {
-              return { metadata, content: extractedText(pdf.text, args.offset ?? 1) }
+              return { metadata, content: extractedText(pdf.text, args.offset) }
             }
             return {
               metadata,

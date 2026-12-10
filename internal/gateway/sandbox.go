@@ -14,6 +14,7 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/util/validation"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -25,12 +26,6 @@ import (
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
-
-type sandboxEventTrail struct {
-	access resourceAccess
-	name   string
-	result gatewaydb.EventTrailResult
-}
 
 func (s *Service) resolveSandboxAccess(ctx context.Context, workspaceID, sandboxName string, operation authorization.Operation) (resourceAccess, *apiutil.APIError) {
 	creatorFallback := authorization.Operation("")
@@ -45,59 +40,64 @@ func (s *Service) resolveSandboxAccess(ctx context.Context, workspaceID, sandbox
 			return sandbox.Spec.CreatedByUserID == userID, err
 		}
 	}
-	access, apiErr := s.resolveResourceAccess(ctx, resourceAccessRequest{
+	return s.resolveResourceAccess(ctx, resourceAccessRequest{
 		resource:        "Sandbox",
 		workspaceID:     workspaceID,
 		operation:       operation,
 		creatorFallback: creatorFallback,
 		isCreator:       isCreator,
 	})
-	return access, apiErr
 }
 
-func (s *Service) createSandboxEventTrail(ctx context.Context, eventTrail sandboxEventTrail) error {
-	return s.createResourceEventTrail(
-		ctx, eventTrail.access, gatewaydb.EventTrailTargetSandbox, eventTrail.name, "sandbox",
-		sandboxOperationAction(eventTrail.access.operation), eventTrail.result,
-	)
-}
-
-func sandboxOperationAction(operation authorization.Operation) string {
-	switch operation {
+func (s *Service) createSandboxEventTrail(ctx context.Context, access resourceAccess, name string, result gatewaydb.EventTrailResult) error {
+	action := "unmapped"
+	switch access.operation {
 	case authorization.OperationCreateSandbox:
-		return "create"
+		action = "create"
 	case authorization.OperationUpdateSandbox:
-		return "modify"
+		action = "modify"
 	case authorization.OperationDeleteSandbox:
-		return "delete"
-	default:
-		return "unmapped"
+		action = "delete"
 	}
+	return s.createResourceEventTrail(ctx, access, gatewaydb.EventTrailTargetSandbox, name, "sandbox", action, result)
+}
+
+// rejectSandbox records a refused Sandbox mutation before writing apiErr. A
+// refusal the event trail cannot record becomes an internal error, and a
+// request without bearer claims has no organisation to record it under.
+func (s *Service) rejectSandbox(w http.ResponseWriter, r *http.Request, access resourceAccess, name string, result gatewaydb.EventTrailResult, apiErr *apiutil.APIError) {
+	if access.claims.OrganizationID == "" {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	err := s.createSandboxEventTrail(r.Context(), access, name, result)
+	if err != nil {
+		apiutil.WriteInternalError(w, r, errors.Join(apiErr.Cause, err))
+		return
+	}
+	apiutil.WriteError(w, r, apiErr)
+}
+
+func invalidSandboxRequest(fields ...gatewayapi.FieldError) *apiutil.APIError {
+	return apiutil.NewError(http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...)
+}
+
+func internalSandboxError(err error) *apiutil.APIError {
+	return apiutil.NewError(http.StatusInternalServerError, "internal_error", "request failed", err)
 }
 
 // ListSandboxes handles GET /api/sandbox.
 func (s *Service) ListSandboxes(w http.ResponseWriter, r *http.Request, params gatewayapi.ListSandboxesParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
 	access, apiErr := s.resolveSandboxAccess(r.Context(), workspaceID, "", authorization.OperationListSandboxes)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-
-	limit := 50
-	if params.Limit != nil {
-		limit = int(*params.Limit)
-	}
-	if limit < 1 || limit > 200 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "limit must be between 1 and 200", errBadRequest,
-		))
+	limit, ok := validLimit(w, r, params.Limit)
+	if !ok {
 		return
 	}
-
 	offset, ok := decodeOffsetPageToken(w, r, params.PageToken)
 	if !ok {
 		return
@@ -154,14 +154,11 @@ func (s *Service) ListSandboxes(w http.ResponseWriter, r *http.Request, params g
 
 	start := min(offset, len(items))
 	end := min(start+limit, len(items))
-
-	page := items[start:end]
 	var next string
 	if end < len(items) {
 		next = encodeOffsetToken(end)
 	}
-
-	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListSandboxesResponse{Sandboxes: page, NextPageToken: next})
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListSandboxesResponse{Sandboxes: items[start:end], NextPageToken: next})
 }
 
 func (s *Service) listInheritedSandboxes(ctx context.Context, access resourceAccess, refs map[string]bool) ([]gatewayapi.Sandbox, error) {
@@ -213,161 +210,41 @@ func (s *Service) CreateSandbox(w http.ResponseWriter, r *http.Request, params g
 		return
 	}
 
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
 	name, fields := validateCreateSandboxRequest(req, workspaceID != "")
 	access, apiErr := s.resolveSandboxAccess(r.Context(), workspaceID, "", authorization.OperationCreateSandbox)
 	if apiErr != nil {
-		if access.claims.OrganizationID != "" {
-			err := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{access: access, name: name, result: access.failureResult()})
-			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
-				return
-			}
-		}
-		apiutil.WriteError(w, r, apiErr)
+		s.rejectSandbox(w, r, access, name, access.failureResult(), apiErr)
 		return
 	}
+	failed := gatewaydb.EventTrailResultFailed
 	if len(fields) > 0 {
-		event := sandboxEventTrail{
-			access: access,
-			name:   name,
-			result: gatewaydb.EventTrailResultFailed,
-		}
-		if err := s.createSandboxEventTrail(r.Context(), event); err != nil {
-			apiutil.WriteInternalError(w, r, err)
-			return
-		}
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
-		))
+		s.rejectSandbox(w, r, access, name, failed, invalidSandboxRequest(fields...))
 		return
 	}
-	var rawSkills []gatewayapi.ResourceReference
-	if req.Skills != nil {
-		rawSkills = *req.Skills
-	}
-	skills, skillFields, err := s.validateSkillRefs(r.Context(), access.namespace, rawSkills)
-	fields = append(fields, skillFields...)
+	skills, fields, err := s.validateSkillRefs(r.Context(), access.namespace, ptr.Deref(req.Skills, nil))
 	if err != nil {
-		eventTrailErr := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{
-			access: access,
-			name:   name,
-			result: gatewaydb.EventTrailResultFailed,
-		})
-
-		if eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
-			return
-		}
-		apiutil.WriteInternalError(w, r, err)
+		s.rejectSandbox(w, r, access, name, failed, internalSandboxError(err))
 		return
 	}
 	if len(fields) > 0 {
-		event := sandboxEventTrail{
-			access: access,
-			name:   name,
-			result: gatewaydb.EventTrailResultFailed,
-		}
-		if err := s.createSandboxEventTrail(r.Context(), event); err != nil {
-			apiutil.WriteInternalError(w, r, err)
-			return
-		}
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
-		))
+		s.rejectSandbox(w, r, access, name, failed, invalidSandboxRequest(fields...))
 		return
 	}
-
-	packages := []string{}
-	if req.Packages != nil {
-		packages = *req.Packages
+	allowedHosts, apiErr := sandboxAllowedHosts(ptr.Deref(req.AllowedHosts, nil))
+	if apiErr != nil {
+		s.rejectSandbox(w, r, access, name, failed, apiErr)
+		return
 	}
-
-	var rawAllowedHosts []string
-	if req.AllowedHosts != nil {
-		rawAllowedHosts = *req.AllowedHosts
-	}
-	allowedHosts := make([]string, 0, len(rawAllowedHosts))
-	seenHosts := make(map[string]struct{}, len(rawAllowedHosts))
-	for i, entry := range rawAllowedHosts {
-		host, err := sandboxutil.ParseHost(entry)
-		if err != nil {
-			eventTrailErr := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{
-				access: access,
-				name:   name,
-				result: gatewaydb.EventTrailResultFailed,
-			})
-
-			if eventTrailErr != nil {
-				apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
-				return
-			}
-			writeAllowedHostsError(w, r, fmt.Errorf("allowedHosts[%d]: %w", i, err))
-			return
-		}
-		if _, ok := seenHosts[host.Value]; ok {
-			continue
-		}
-		seenHosts[host.Value] = struct{}{}
-		allowedHosts = append(allowedHosts, host.Value)
-	}
-
-	var rawMCPConnectionRefs []gatewayapi.MCPConnectionRef
-	if req.McpConnectionRefs != nil {
-		rawMCPConnectionRefs = *req.McpConnectionRefs
-	}
-	mcpConnectionRefs := make([]agentzv1alpha1.MCPConnectionRef, 0, len(rawMCPConnectionRefs))
-	for _, ref := range rawMCPConnectionRefs {
-		name := ref.Name
-		if name == "" {
-			continue
-		}
-		tools := make([]agentzv1alpha1.SandboxMCPTool, 0, len(ref.Tools))
-		for _, rawTool := range ref.Tools {
-			toolName := rawTool.Name
-			if toolName == "" {
-				continue
-			}
-			tools = append(tools, agentzv1alpha1.SandboxMCPTool{
-				Name:           toolName,
-				RequireConsent: rawTool.RequireConsent,
-			})
-		}
-		mcpConnectionRefs = append(mcpConnectionRefs, agentzv1alpha1.MCPConnectionRef{
-			ResourceReference: agentzv1alpha1.ResourceReference{
-				Scope: agentzv1alpha1.ResourceScope(ref.Scope),
-				Name:  name,
-			},
-			Tools: tools,
-		})
-	}
+	mcpConnectionRefs := sandboxMCPConnectionRefs(ptr.Deref(req.McpConnectionRefs, nil))
 	fields = s.validateSandboxMCPConnections(r.Context(), access.namespace, mcpConnectionRefs)
 	if len(fields) > 0 {
-		event := sandboxEventTrail{
-			access: access,
-			name:   name,
-			result: gatewaydb.EventTrailResultFailed,
-		}
-		if err := s.createSandboxEventTrail(r.Context(), event); err != nil {
-			apiutil.WriteInternalError(w, r, err)
-			return
-		}
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
-		))
+		s.rejectSandbox(w, r, access, name, failed, invalidSandboxRequest(fields...))
 		return
 	}
 	access, apiErr = s.resolveSandboxAccess(r.Context(), workspaceID, "", authorization.OperationCreateSandbox)
 	if apiErr != nil {
-		err := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{access: access, name: name, result: access.failureResult()})
-		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
-			return
-		}
-		apiutil.WriteError(w, r, apiErr)
+		s.rejectSandbox(w, r, access, name, access.failureResult(), apiErr)
 		return
 	}
 
@@ -386,7 +263,7 @@ func (s *Service) CreateSandbox(w http.ResponseWriter, r *http.Request, params g
 				CreatedByUserID:      access.claims.UserID,
 				LastModifiedByUserID: access.claims.UserID,
 			},
-			Packages:          packages,
+			Packages:          ptr.Deref(req.Packages, []string{}),
 			AllowedHosts:      allowedHosts,
 			MCPConnectionRefs: mcpConnectionRefs,
 			Skills:            resourceReferencesToCRD(skills),
@@ -396,57 +273,22 @@ func (s *Service) CreateSandbox(w http.ResponseWriter, r *http.Request, params g
 	if req.Guardrails != nil {
 		sandbox.Spec.Guardrails = *req.Guardrails
 	}
-	dependencyFields, err := s.validateSandboxDependencies(r.Context(), access, sandbox)
+	fields, err = s.validateSandboxDependencies(r.Context(), access, sandbox)
 	if err != nil {
-		eventTrailErr := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{
-			access: access,
-			name:   name,
-			result: gatewaydb.EventTrailResultFailed,
-		})
-
-		if eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
-			return
-		}
-		apiutil.WriteInternalError(w, r, err)
+		s.rejectSandbox(w, r, access, name, failed, internalSandboxError(err))
 		return
 	}
-	if len(dependencyFields) > 0 {
-		event := sandboxEventTrail{
-			access: access,
-			name:   name,
-			result: gatewaydb.EventTrailResultFailed,
-		}
-		if err := s.createSandboxEventTrail(r.Context(), event); err != nil {
-			apiutil.WriteInternalError(w, r, err)
-			return
-		}
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, dependencyFields...,
-		))
+	if len(fields) > 0 {
+		s.rejectSandbox(w, r, access, name, failed, invalidSandboxRequest(fields...))
 		return
 	}
 
 	if err := s.k8sClient.Create(r.Context(), sandbox); err != nil {
-		eventTrailErr := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{
-			access: access,
-			name:   name,
-			result: gatewaydb.EventTrailResultFailed,
-		})
-
-		if eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
-			return
-		}
-		apiutil.WriteError(w, r, mapKubeHTTPError("create sandbox", err))
+		s.rejectSandbox(w, r, access, name, failed, mapKubeHTTPError("create sandbox", err))
 		return
 	}
-	event := sandboxEventTrail{
-		access: access,
-		name:   name,
-		result: gatewaydb.EventTrailResultSucceeded,
-	}
-	if err := s.createSandboxEventTrail(r.Context(), event); err != nil {
+	err = s.createSandboxEventTrail(r.Context(), access, name, gatewaydb.EventTrailResultSucceeded)
+	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
@@ -463,111 +305,52 @@ func (s *Service) CreateSandbox(w http.ResponseWriter, r *http.Request, params g
 func (s *Service) DeleteSandbox(w http.ResponseWriter, r *http.Request, sandboxName gatewayapi.SandboxName, params gatewayapi.DeleteSandboxParams) {
 	name := strings.TrimSpace(sandboxName)
 	if name == "" {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request",
-			"request validation failed", errBadRequest,
-			gatewayapi.FieldError{Field: "name", Message: "required"},
-		))
+		apiutil.WriteError(w, r, invalidSandboxRequest(gatewayapi.FieldError{Field: "name", Message: "required"}))
 		return
 	}
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
 	access, apiErr := s.resolveSandboxAccess(r.Context(), workspaceID, name, authorization.OperationDeleteSandbox)
 	if apiErr != nil {
-		if access.claims.OrganizationID != "" {
-			err := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{access: access, name: name, result: access.failureResult()})
-			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
-				return
-			}
-		}
-		apiutil.WriteError(w, r, apiErr)
+		s.rejectSandbox(w, r, access, name, access.failureResult(), apiErr)
 		return
 	}
+	failed := gatewaydb.EventTrailResultFailed
 	conflict, err := s.selectedOrganizationResourceConflict(r.Context(), access, agentzv1alpha1.OrganizationResourceKindSandbox, name)
-	if err != nil || conflict != nil {
-		eventTrailErr := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{
-			access: access,
-			name:   name,
-			result: gatewaydb.EventTrailResultFailed,
-		})
-
-		if err != nil || eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
-			return
-		}
-		apiutil.WriteError(w, r, conflict)
+	if err != nil {
+		s.rejectSandbox(w, r, access, name, failed, internalSandboxError(err))
+		return
+	}
+	if conflict != nil {
+		s.rejectSandbox(w, r, access, name, failed, conflict)
 		return
 	}
 
-	sandbox := &agentzv1alpha1.Sandbox{}
-	sandbox.Name = name
-	sandbox.Namespace = access.namespace
 	// Scope resolution needs Namespace and Workspace reads outside the usage cache.
 	agentNames, err := sandboxutil.ReferencingAgentNames(r.Context(), s.k8sClient, access.namespace, name)
 	if err != nil {
-		eventTrailErr := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{
-			access: access,
-			name:   name,
-			result: gatewaydb.EventTrailResultFailed,
-		})
-
-		if eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
-			return
-		}
-		apiutil.WriteInternalError(w, r, fmt.Errorf("check sandbox references: %w", err))
+		s.rejectSandbox(w, r, access, name, failed, internalSandboxError(fmt.Errorf("check sandbox references: %w", err)))
 		return
 	}
 	if len(agentNames) > 0 {
-		event := sandboxEventTrail{
-			access: access,
-			name:   name,
-			result: gatewaydb.EventTrailResultFailed,
-		}
-		if err := s.createSandboxEventTrail(r.Context(), event); err != nil {
-			apiutil.WriteInternalError(w, r, err)
-			return
-		}
-		apiutil.WriteError(w, r, apiutil.NewError(
+		referenced := apiutil.NewError(
 			http.StatusConflict, "sandbox_referenced", "sandbox is referenced by agent "+agentNames[0], errBadRequest,
-		))
+		)
+		s.rejectSandbox(w, r, access, name, failed, referenced)
 		return
 	}
 	access, apiErr = s.resolveSandboxAccess(r.Context(), workspaceID, name, authorization.OperationDeleteSandbox)
 	if apiErr != nil {
-		err := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{access: access, name: name, result: access.failureResult()})
-		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
-			return
-		}
-		apiutil.WriteError(w, r, apiErr)
+		s.rejectSandbox(w, r, access, name, access.failureResult(), apiErr)
 		return
 	}
-	sandbox.Namespace = access.namespace
 
+	sandbox := &agentzv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: access.namespace}}
 	if err := s.k8sClient.Delete(r.Context(), sandbox); err != nil {
-		eventTrailErr := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{
-			access: access,
-			name:   name,
-			result: gatewaydb.EventTrailResultFailed,
-		})
-
-		if eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
-			return
-		}
-		apiutil.WriteError(w, r, mapKubeHTTPError("delete sandbox", err))
+		s.rejectSandbox(w, r, access, name, failed, mapKubeHTTPError("delete sandbox", err))
 		return
 	}
-	event := sandboxEventTrail{
-		access: access,
-		name:   name,
-		result: gatewaydb.EventTrailResultSucceeded,
-	}
-	if err := s.createSandboxEventTrail(r.Context(), event); err != nil {
+	err = s.createSandboxEventTrail(r.Context(), access, name, gatewaydb.EventTrailResultSucceeded)
+	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
@@ -582,180 +365,67 @@ func (s *Service) UpdateSandbox(w http.ResponseWriter, r *http.Request, sandboxN
 		return
 	}
 
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
 	name := strings.TrimSpace(sandboxName)
 	access, apiErr := s.resolveSandboxAccess(r.Context(), workspaceID, name, authorization.OperationUpdateSandbox)
 	if apiErr != nil {
-		if access.claims.OrganizationID != "" {
-			err := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{access: access, name: name, result: access.failureResult()})
-			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
-				return
-			}
-		}
-		apiutil.WriteError(w, r, apiErr)
+		s.rejectSandbox(w, r, access, name, access.failureResult(), apiErr)
 		return
 	}
+	failed := gatewaydb.EventTrailResultFailed
 	fields := validateUpdateSandboxRequest(req, workspaceID != "")
 	if len(fields) > 0 {
-		event := sandboxEventTrail{
-			access: access,
-			name:   name,
-			result: gatewaydb.EventTrailResultFailed,
-		}
-		if err := s.createSandboxEventTrail(r.Context(), event); err != nil {
-			apiutil.WriteInternalError(w, r, err)
-			return
-		}
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
-		))
+		s.rejectSandbox(w, r, access, name, failed, invalidSandboxRequest(fields...))
 		return
 	}
-	allowedHosts := make([]string, 0, len(req.AllowedHosts))
-	seenHosts := make(map[string]struct{}, len(req.AllowedHosts))
-	for i, entry := range req.AllowedHosts {
-		host, err := sandboxutil.ParseHost(entry)
-		if err != nil {
-			eventTrailErr := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{
-				access: access,
-				name:   name,
-				result: gatewaydb.EventTrailResultFailed,
-			})
-
-			if eventTrailErr != nil {
-				apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
-				return
-			}
-			writeAllowedHostsError(w, r, fmt.Errorf("allowedHosts[%d]: %w", i, err))
-			return
-		}
-		if _, ok := seenHosts[host.Value]; ok {
-			continue
-		}
-		seenHosts[host.Value] = struct{}{}
-		allowedHosts = append(allowedHosts, host.Value)
+	allowedHosts, apiErr := sandboxAllowedHosts(req.AllowedHosts)
+	if apiErr != nil {
+		s.rejectSandbox(w, r, access, name, failed, apiErr)
+		return
 	}
-	mcpConnectionRefs := make([]agentzv1alpha1.MCPConnectionRef, 0, len(req.McpConnectionRefs))
-	for _, ref := range req.McpConnectionRefs {
-		name := ref.Name
-		if name == "" {
-			continue
-		}
-		tools := make([]agentzv1alpha1.SandboxMCPTool, 0, len(ref.Tools))
-		for _, rawTool := range ref.Tools {
-			toolName := rawTool.Name
-			if toolName == "" {
-				continue
-			}
-			tools = append(tools, agentzv1alpha1.SandboxMCPTool{
-				Name:           toolName,
-				RequireConsent: rawTool.RequireConsent,
-			})
-		}
-		mcpConnectionRefs = append(mcpConnectionRefs, agentzv1alpha1.MCPConnectionRef{
-			ResourceReference: agentzv1alpha1.ResourceReference{
-				Scope: agentzv1alpha1.ResourceScope(ref.Scope),
-				Name:  name,
-			},
-			Tools: tools,
-		})
-	}
-	packages := req.Packages
-	skills, skillFields, err := s.validateSkillRefs(r.Context(), access.namespace, req.Skills)
+	mcpConnectionRefs := sandboxMCPConnectionRefs(req.McpConnectionRefs)
+	skills, fields, err := s.validateSkillRefs(r.Context(), access.namespace, req.Skills)
 	if err != nil {
-		eventTrailErr := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{
-			access: access,
-			name:   name,
-			result: gatewaydb.EventTrailResultFailed,
-		})
-
-		if eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
-			return
-		}
-		apiutil.WriteInternalError(w, r, err)
+		s.rejectSandbox(w, r, access, name, failed, internalSandboxError(err))
 		return
 	}
-	fields = append(fields, skillFields...)
 	fields = append(fields, s.validateSandboxMCPConnections(r.Context(), access.namespace, mcpConnectionRefs)...)
 	if len(fields) > 0 {
-		event := sandboxEventTrail{
-			access: access,
-			name:   name,
-			result: gatewaydb.EventTrailResultFailed,
-		}
-		if err := s.createSandboxEventTrail(r.Context(), event); err != nil {
-			apiutil.WriteInternalError(w, r, err)
-			return
-		}
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, fields...,
-		))
+		s.rejectSandbox(w, r, access, name, failed, invalidSandboxRequest(fields...))
 		return
 	}
 	access, apiErr = s.resolveSandboxAccess(r.Context(), workspaceID, name, authorization.OperationUpdateSandbox)
 	if apiErr != nil {
-		err := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{access: access, name: name, result: access.failureResult()})
-		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
-			return
-		}
-		apiutil.WriteError(w, r, apiErr)
+		s.rejectSandbox(w, r, access, name, access.failureResult(), apiErr)
 		return
 	}
-	desiredInference := sandboxInferenceFromAPI(req.Inference)
-	dependencies := &agentzv1alpha1.Sandbox{
-		ObjectMeta: metav1.ObjectMeta{Namespace: access.namespace},
-		Spec: agentzv1alpha1.SandboxSpec{
-			MCPConnectionRefs: mcpConnectionRefs,
-			Skills:            resourceReferencesToCRD(skills),
-			Inference:         desiredInference,
-		},
-	}
-	if req.Guardrails != nil {
-		dependencies.Spec.Guardrails = *req.Guardrails
-	}
-	if req.Guardrails == nil {
+	assignment := req.Guardrails
+	if assignment == nil {
 		current := &agentzv1alpha1.Sandbox{}
 		key := ctrlclient.ObjectKey{Name: name, Namespace: access.namespace}
 		if err := s.k8sClient.Get(r.Context(), key, current); err != nil {
 			apiutil.WriteError(w, r, mapKubeHTTPError("get sandbox", err))
 			return
 		}
-		dependencies.Spec.Guardrails = current.Spec.Guardrails
+		assignment = &current.Spec.Guardrails
 	}
-	dependencyFields, err := s.validateSandboxDependencies(r.Context(), access, dependencies)
+	inference := sandboxInferenceFromAPI(req.Inference)
+	dependencies := &agentzv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Namespace: access.namespace},
+		Spec: agentzv1alpha1.SandboxSpec{
+			Guardrails:        *assignment,
+			MCPConnectionRefs: mcpConnectionRefs,
+			Skills:            resourceReferencesToCRD(skills),
+			Inference:         inference,
+		},
+	}
+	fields, err = s.validateSandboxDependencies(r.Context(), access, dependencies)
 	if err != nil {
-		eventTrailErr := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{
-			access: access,
-			name:   name,
-			result: gatewaydb.EventTrailResultFailed,
-		})
-
-		if eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
-			return
-		}
-		apiutil.WriteInternalError(w, r, err)
+		s.rejectSandbox(w, r, access, name, failed, internalSandboxError(err))
 		return
 	}
-	if len(dependencyFields) > 0 {
-		event := sandboxEventTrail{
-			access: access,
-			name:   name,
-			result: gatewaydb.EventTrailResultFailed,
-		}
-		if err := s.createSandboxEventTrail(r.Context(), event); err != nil {
-			apiutil.WriteInternalError(w, r, err)
-			return
-		}
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest, dependencyFields...,
-		))
+	if len(fields) > 0 {
+		s.rejectSandbox(w, r, access, name, failed, invalidSandboxRequest(fields...))
 		return
 	}
 
@@ -763,63 +433,37 @@ func (s *Service) UpdateSandbox(w http.ResponseWriter, r *http.Request, sandboxN
 	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		sandbox := &agentzv1alpha1.Sandbox{}
 		key := ctrlclient.ObjectKey{Name: name, Namespace: access.namespace}
-		if getErr := s.k8sClient.Get(r.Context(), key, sandbox); getErr != nil {
-			return getErr
+		if err := s.k8sClient.Get(r.Context(), key, sandbox); err != nil {
+			return err
 		}
-
-		sandbox.Spec.Packages = packages
+		sandbox.Spec.Packages = req.Packages
 		sandbox.Spec.AllowedHosts = allowedHosts
 		sandbox.Spec.MCPConnectionRefs = mcpConnectionRefs
 		sandbox.Spec.Skills = resourceReferencesToCRD(skills)
-		sandbox.Spec.Inference = desiredInference
+		sandbox.Spec.Inference = inference
 		if req.Guardrails != nil {
 			sandbox.Spec.Guardrails = *req.Guardrails
 		}
 		sandbox.Spec.LastModifiedByUserID = access.claims.UserID
-
-		if updateErr := s.k8sClient.Update(r.Context(), sandbox); updateErr != nil {
-			return updateErr
+		if err := s.k8sClient.Update(r.Context(), sandbox); err != nil {
+			return err
 		}
 		updated = sandbox
 		return nil
 	})
 	if err != nil {
-		eventTrailErr := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{
-			access: access,
-			name:   name,
-			result: gatewaydb.EventTrailResultFailed,
-		})
-
-		if eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
-			return
-		}
-		apiutil.WriteError(w, r, mapKubeHTTPError("update sandbox", err))
+		s.rejectSandbox(w, r, access, name, failed, mapKubeHTTPError("update sandbox", err))
 		return
 	}
 
 	// Scope resolution needs Namespace and Workspace reads outside the usage cache.
 	agentNames, err := sandboxutil.ReferencingAgentNames(r.Context(), s.k8sClient, access.namespace, updated.Name)
 	if err != nil {
-		eventTrailErr := s.createSandboxEventTrail(r.Context(), sandboxEventTrail{
-			access: access,
-			name:   name,
-			result: gatewaydb.EventTrailResultFailed,
-		})
-
-		if eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
-			return
-		}
-		apiutil.WriteInternalError(w, r, fmt.Errorf("check sandbox references: %w", err))
+		s.rejectSandbox(w, r, access, name, failed, internalSandboxError(fmt.Errorf("check sandbox references: %w", err)))
 		return
 	}
-	event := sandboxEventTrail{
-		access: access,
-		name:   name,
-		result: gatewaydb.EventTrailResultSucceeded,
-	}
-	if err := s.createSandboxEventTrail(r.Context(), event); err != nil {
+	err = s.createSandboxEventTrail(r.Context(), access, name, gatewaydb.EventTrailResultSucceeded)
+	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
 	}
@@ -831,6 +475,43 @@ func (s *Service) UpdateSandbox(w http.ResponseWriter, r *http.Request, sandboxN
 	apiutil.WriteJSON(w, http.StatusOK, sandboxFromCRD(*updated, len(agentNames) > 0, access, actors))
 }
 
+// sandboxAllowedHosts canonicalises egress hosts and drops duplicates.
+func sandboxAllowedHosts(entries []string) ([]string, *apiutil.APIError) {
+	hosts := make([]string, 0, len(entries))
+	seen := make(map[string]struct{}, len(entries))
+	for i, entry := range entries {
+		host, err := sandboxutil.ParseHost(entry)
+		if err != nil {
+			message := fmt.Sprintf("allowedHosts[%d]: %v", i, err)
+			return nil, invalidSandboxRequest(gatewayapi.FieldError{Field: "allowed_hosts", Message: message})
+		}
+		if _, ok := seen[host.Value]; ok {
+			continue
+		}
+		seen[host.Value] = struct{}{}
+		hosts = append(hosts, host.Value)
+	}
+	return hosts, nil
+}
+
+func sandboxMCPConnectionRefs(refs []gatewayapi.MCPConnectionRef) []agentzv1alpha1.MCPConnectionRef {
+	out := make([]agentzv1alpha1.MCPConnectionRef, 0, len(refs))
+	for _, ref := range refs {
+		tools := make([]agentzv1alpha1.SandboxMCPTool, 0, len(ref.Tools))
+		for _, tool := range ref.Tools {
+			tools = append(tools, agentzv1alpha1.SandboxMCPTool{Name: tool.Name, RequireConsent: tool.RequireConsent})
+		}
+		out = append(out, agentzv1alpha1.MCPConnectionRef{
+			ResourceReference: agentzv1alpha1.ResourceReference{
+				Scope: agentzv1alpha1.ResourceScope(ref.Scope),
+				Name:  ref.Name,
+			},
+			Tools: tools,
+		})
+	}
+	return out
+}
+
 func sandboxFromCRD(sb agentzv1alpha1.Sandbox, referenced bool, access resourceAccess, actors map[string]gatewayapi.ResourceActor) gatewayapi.Sandbox {
 	packages := []string{}
 	if sb.Spec.Packages != nil {
@@ -840,23 +521,17 @@ func sandboxFromCRD(sb agentzv1alpha1.Sandbox, referenced bool, access resourceA
 	if sb.Spec.AllowedHosts != nil {
 		allowedHosts = sb.Spec.AllowedHosts
 	}
-	mcpConnectionRefs := []gatewayapi.MCPConnectionRef{}
-	if sb.Spec.MCPConnectionRefs != nil {
-		mcpConnectionRefs = make([]gatewayapi.MCPConnectionRef, 0, len(sb.Spec.MCPConnectionRefs))
-		for _, ref := range sb.Spec.MCPConnectionRefs {
-			tools := make([]gatewayapi.MCPConnectionToolRef, 0, len(ref.Tools))
-			for _, tool := range ref.Tools {
-				tools = append(tools, gatewayapi.MCPConnectionToolRef{
-					Name:           tool.Name,
-					RequireConsent: tool.RequireConsent,
-				})
-			}
-			mcpConnectionRefs = append(mcpConnectionRefs, gatewayapi.MCPConnectionRef{
-				Scope: gatewayapi.ResourceScope(ref.Scope),
-				Name:  ref.Name,
-				Tools: tools,
-			})
+	mcpConnectionRefs := make([]gatewayapi.MCPConnectionRef, 0, len(sb.Spec.MCPConnectionRefs))
+	for _, ref := range sb.Spec.MCPConnectionRefs {
+		tools := make([]gatewayapi.MCPConnectionToolRef, 0, len(ref.Tools))
+		for _, tool := range ref.Tools {
+			tools = append(tools, gatewayapi.MCPConnectionToolRef{Name: tool.Name, RequireConsent: tool.RequireConsent})
 		}
+		mcpConnectionRefs = append(mcpConnectionRefs, gatewayapi.MCPConnectionRef{
+			Scope: gatewayapi.ResourceScope(ref.Scope),
+			Name:  ref.Name,
+			Tools: tools,
+		})
 	}
 	out := gatewayapi.Sandbox{
 		Scope:             resourceScope(access.workspaceID),
@@ -898,69 +573,49 @@ func sandboxFromCRD(sb agentzv1alpha1.Sandbox, referenced bool, access resourceA
 }
 
 func sandboxInferenceFromAPI(value gatewayapi.SandboxInference) agentzv1alpha1.SandboxInference {
-	models := make([]agentzv1alpha1.InferenceModelRef, 0, len(value.Models))
-	for _, model := range value.Models {
-		models = append(models, agentzv1alpha1.InferenceModelRef{
+	ref := func(model gatewayapi.SandboxInferenceModelRef) agentzv1alpha1.InferenceModelRef {
+		return agentzv1alpha1.InferenceModelRef{
 			Scope:    agentzv1alpha1.ResourceScope(model.Scope),
 			Provider: model.Provider,
 			Model:    model.Model,
-		})
+		}
 	}
 	out := agentzv1alpha1.SandboxInference{
-		Models: models,
-		DefaultModel: agentzv1alpha1.InferenceModelRef{
-			Scope:    agentzv1alpha1.ResourceScope(value.DefaultModel.Scope),
-			Provider: value.DefaultModel.Provider,
-			Model:    value.DefaultModel.Model,
-		},
+		Models:       make([]agentzv1alpha1.InferenceModelRef, 0, len(value.Models)),
+		DefaultModel: ref(value.DefaultModel),
+	}
+	for _, model := range value.Models {
+		out.Models = append(out.Models, ref(model))
 	}
 	if value.SmallModel != nil {
-		out.SmallModel = &agentzv1alpha1.InferenceModelRef{
-			Scope:    agentzv1alpha1.ResourceScope(value.SmallModel.Scope),
-			Provider: value.SmallModel.Provider,
-			Model:    value.SmallModel.Model,
-		}
+		out.SmallModel = new(ref(*value.SmallModel))
 	}
 	if value.AttachmentModel != nil {
-		out.AttachmentModel = &agentzv1alpha1.InferenceModelRef{
-			Scope:    agentzv1alpha1.ResourceScope(value.AttachmentModel.Scope),
-			Provider: value.AttachmentModel.Provider,
-			Model:    value.AttachmentModel.Model,
-		}
+		out.AttachmentModel = new(ref(*value.AttachmentModel))
 	}
 	return out
 }
 
 func sandboxInferenceToAPI(value agentzv1alpha1.SandboxInference) gatewayapi.SandboxInference {
-	models := make([]gatewayapi.SandboxInferenceModelRef, 0, len(value.Models))
-	for _, model := range value.Models {
-		models = append(models, gatewayapi.SandboxInferenceModelRef{
+	ref := func(model agentzv1alpha1.InferenceModelRef) gatewayapi.SandboxInferenceModelRef {
+		return gatewayapi.SandboxInferenceModelRef{
 			Scope:    gatewayapi.ResourceScope(model.Scope),
 			Provider: model.Provider,
 			Model:    model.Model,
-		})
+		}
 	}
 	out := gatewayapi.SandboxInference{
-		Models: models,
-		DefaultModel: gatewayapi.SandboxInferenceModelRef{
-			Scope:    gatewayapi.ResourceScope(value.DefaultModel.Scope),
-			Provider: value.DefaultModel.Provider,
-			Model:    value.DefaultModel.Model,
-		},
+		Models:       make([]gatewayapi.SandboxInferenceModelRef, 0, len(value.Models)),
+		DefaultModel: ref(value.DefaultModel),
+	}
+	for _, model := range value.Models {
+		out.Models = append(out.Models, ref(model))
 	}
 	if value.SmallModel != nil {
-		out.SmallModel = &gatewayapi.SandboxInferenceModelRef{
-			Scope:    gatewayapi.ResourceScope(value.SmallModel.Scope),
-			Provider: value.SmallModel.Provider,
-			Model:    value.SmallModel.Model,
-		}
+		out.SmallModel = new(ref(*value.SmallModel))
 	}
 	if value.AttachmentModel != nil {
-		out.AttachmentModel = &gatewayapi.SandboxInferenceModelRef{
-			Scope:    gatewayapi.ResourceScope(value.AttachmentModel.Scope),
-			Provider: value.AttachmentModel.Provider,
-			Model:    value.AttachmentModel.Model,
-		}
+		out.AttachmentModel = new(ref(*value.AttachmentModel))
 	}
 	return out
 }
@@ -1038,7 +693,6 @@ func validateMCPConnectionRefList(refs []gatewayapi.MCPConnectionRef, workspace 
 	fields := []gatewayapi.FieldError{}
 	seen := map[gatewayapi.ResourceReference]int{}
 	for i, ref := range refs {
-		name := ref.Name
 		if !workspace && ref.Scope != gatewayapi.ResourceScopeOrganisation {
 			fields = append(fields, gatewayapi.FieldError{
 				Field:   fmt.Sprintf("mcp_connection_refs[%d].scope", i),
@@ -1046,18 +700,18 @@ func validateMCPConnectionRefList(refs []gatewayapi.MCPConnectionRef, workspace 
 			})
 			continue
 		}
-		if name == "" {
+		if ref.Name == "" {
 			fields = append(fields, gatewayapi.FieldError{
 				Field:   fmt.Sprintf("mcp_connection_refs[%d].name", i),
 				Message: "must not be empty",
 			})
 			continue
 		}
-		key := gatewayapi.ResourceReference{Scope: ref.Scope, Name: name}
+		key := gatewayapi.ResourceReference{Scope: ref.Scope, Name: ref.Name}
 		if first, ok := seen[key]; ok {
 			fields = append(fields, gatewayapi.FieldError{
 				Field:   fmt.Sprintf("mcp_connection_refs[%d].name", i),
-				Message: fmt.Sprintf("duplicate value %q first seen at index %d", name, first),
+				Message: fmt.Sprintf("duplicate value %q first seen at index %d", ref.Name, first),
 			})
 			continue
 		}
@@ -1073,22 +727,21 @@ func validateMCPConnectionRefList(refs []gatewayapi.MCPConnectionRef, workspace 
 
 		seenTools := map[string]int{}
 		for toolIndex, tool := range ref.Tools {
-			toolName := tool.Name
-			if toolName == "" {
+			if tool.Name == "" {
 				fields = append(fields, gatewayapi.FieldError{
 					Field:   fmt.Sprintf("mcp_connection_refs[%d].tools[%d].name", i, toolIndex),
 					Message: "must not be empty",
 				})
 				continue
 			}
-			if firstToolIndex, ok := seenTools[toolName]; ok {
+			if firstToolIndex, ok := seenTools[tool.Name]; ok {
 				fields = append(fields, gatewayapi.FieldError{
 					Field:   fmt.Sprintf("mcp_connection_refs[%d].tools[%d].name", i, toolIndex),
-					Message: fmt.Sprintf("duplicate value %q first seen at index %d", toolName, firstToolIndex),
+					Message: fmt.Sprintf("duplicate value %q first seen at index %d", tool.Name, firstToolIndex),
 				})
 				continue
 			}
-			seenTools[toolName] = toolIndex
+			seenTools[tool.Name] = toolIndex
 		}
 	}
 	return fields
@@ -1143,13 +796,12 @@ func (s *Service) validateSandboxMCPConnections(ctx context.Context, current str
 			toolNames[toolName] = struct{}{}
 		}
 		for toolIndex, tool := range ref.Tools {
-			toolName := tool.Name
-			if _, ok := toolNames[toolName]; ok {
+			if _, ok := toolNames[tool.Name]; ok {
 				continue
 			}
 			fields = append(fields, gatewayapi.FieldError{
 				Field:   fmt.Sprintf("mcp_connection_refs[%d].tools[%d].name", i, toolIndex),
-				Message: fmt.Sprintf("tool %q is not exposed by mcp connection %q", toolName, ref.Name),
+				Message: fmt.Sprintf("tool %q is not exposed by mcp connection %q", tool.Name, ref.Name),
 			})
 		}
 	}
@@ -1278,13 +930,9 @@ func (s *Service) validateSandboxDependencies(ctx context.Context, access resour
 			})
 			continue
 		}
-		var modelFound bool
-		for _, model := range provider.Spec.Models {
-			if model.ID == ref.Model {
-				modelFound = true
-				break
-			}
-		}
+		modelFound := slices.ContainsFunc(provider.Spec.Models, func(model agentzv1alpha1.InferenceModel) bool {
+			return model.ID == ref.Model
+		})
 		if !modelFound {
 			fields = append(fields, gatewayapi.FieldError{
 				Field:   fmt.Sprintf("inference.models[%d].model", i),
@@ -1293,11 +941,4 @@ func (s *Service) validateSandboxDependencies(ctx context.Context, access resour
 		}
 	}
 	return fields, nil
-}
-
-func writeAllowedHostsError(w http.ResponseWriter, r *http.Request, err error) {
-	apiutil.WriteError(w, r, apiutil.NewError(
-		http.StatusBadRequest, "invalid_request", "request validation failed", errBadRequest,
-		gatewayapi.FieldError{Field: "allowed_hosts", Message: err.Error()},
-	))
 }

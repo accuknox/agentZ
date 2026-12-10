@@ -386,7 +386,7 @@ func (s *Service) CreateInferenceProviderOAuthTicket(w http.ResponseWriter, r *h
 
 // ReauthenticateInferenceProviderOAuthTicket binds subscription sign-in to an existing provider.
 func (s *Service) ReauthenticateInferenceProviderOAuthTicket(w http.ResponseWriter, r *http.Request, providerName gatewayapi.InferenceProviderNamePath, params gatewayapi.ReauthenticateInferenceProviderOAuthTicketParams) {
-	workspaceID := ""
+	var workspaceID string
 	if params.XAgentZWorkspaceID != nil {
 		workspaceID = *params.XAgentZWorkspaceID
 	}
@@ -572,7 +572,6 @@ func (s *Service) createInferenceOAuthTicket(w http.ResponseWriter, r *http.Requ
 		eventTrailErr := s.createInferenceProviderEventTrail(
 			r.Context(), access, id, gatewaydb.EventTrailResultFailed, "create_oauth_ticket",
 		)
-
 		if eventTrailErr != nil {
 			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
 			return
@@ -589,7 +588,6 @@ func (s *Service) createInferenceOAuthTicket(w http.ResponseWriter, r *http.Requ
 		eventTrailErr := s.createInferenceProviderEventTrail(
 			r.Context(), access, id, gatewaydb.EventTrailResultFailed, "create_oauth_ticket",
 		)
-
 		if eventTrailErr != nil {
 			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
 			return
@@ -727,7 +725,6 @@ func (s *Service) CreateInferenceProvider(w http.ResponseWriter, r *http.Request
 			}
 		}
 		eventTrailErr := s.createInferenceProviderEventTrail(r.Context(), access, name, gatewaydb.EventTrailResultFailed, "create")
-
 		if eventTrailErr != nil {
 			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
 			return
@@ -1036,12 +1033,10 @@ func (s *Service) UpdateInferenceProvider(w http.ResponseWriter, r *http.Request
 		eventTrailErr := s.createInferenceProviderEventTrail(
 			r.Context(), access, providerName, gatewaydb.EventTrailResultFailed, eventAction,
 		)
-
 		if eventTrailErr != nil {
 			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
 			return
 		}
-
 		apiutil.WriteError(w, r, mapKubeHTTPError("update inference provider", err))
 		return
 	}
@@ -1133,7 +1128,6 @@ func (s *Service) DeleteInferenceProvider(w http.ResponseWriter, r *http.Request
 	persistenceEventTrailed = true
 	if err := s.k8sClient.Delete(r.Context(), provider); err != nil {
 		eventTrailErr := s.createInferenceProviderEventTrail(r.Context(), access, providerName, gatewaydb.EventTrailResultFailed, "delete")
-
 		if eventTrailErr != nil {
 			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
 			return
@@ -1322,8 +1316,10 @@ func providerInputFromWrite(req gatewayapi.InferenceProviderWriteDiscriminator) 
 				Message: "openai configuration does not match provider kind",
 			}
 		}
-		input.DisplayName, input.CatalogProvider = value.DisplayName, value.CatalogProvider
-		input.Kind, input.Models = gatewayapi.InferenceProviderKindOpenAI, value.Models
+		input.DisplayName = value.DisplayName
+		input.CatalogProvider = value.CatalogProvider
+		input.Kind = gatewayapi.InferenceProviderKindOpenAI
+		input.Models = value.Models
 		input.OpenAI = &value.Openai
 		if value.Credentials.ApiKey != nil {
 			input.Credentials.APIKey = *value.Credentials.ApiKey
@@ -1376,8 +1372,10 @@ func providerInputFromWrite(req gatewayapi.InferenceProviderWriteDiscriminator) 
 				Message: "gemini configuration does not match provider kind",
 			}
 		}
-		input.DisplayName, input.CatalogProvider = value.DisplayName, value.CatalogProvider
-		input.Kind, input.Models = gatewayapi.InferenceProviderKindGemini, value.Models
+		input.DisplayName = value.DisplayName
+		input.CatalogProvider = value.CatalogProvider
+		input.Kind = gatewayapi.InferenceProviderKindGemini
+		input.Models = value.Models
 		input.Gemini = &value.Gemini
 		if value.Credentials.ApiKey != nil {
 			input.Credentials.APIKey = *value.Credentials.ApiKey
@@ -1406,8 +1404,10 @@ func providerInputFromWrite(req gatewayapi.InferenceProviderWriteDiscriminator) 
 				Message: "bedrock configuration does not match provider kind",
 			}
 		}
-		input.DisplayName, input.CatalogProvider = value.DisplayName, value.CatalogProvider
-		input.Kind, input.Models = gatewayapi.InferenceProviderKindBedrock, value.Models
+		input.DisplayName = value.DisplayName
+		input.CatalogProvider = value.CatalogProvider
+		input.Kind = gatewayapi.InferenceProviderKindBedrock
+		input.Models = value.Models
 		input.Bedrock = &value.Bedrock
 		if value.Credentials.AccessKey != nil {
 			input.Credentials.AccessKey = *value.Credentials.AccessKey
@@ -1429,8 +1429,10 @@ func providerInputFromWrite(req gatewayapi.InferenceProviderWriteDiscriminator) 
 				Message: "azure configuration does not match provider kind",
 			}
 		}
-		input.DisplayName, input.CatalogProvider = value.DisplayName, value.CatalogProvider
-		input.Kind, input.Models = gatewayapi.InferenceProviderKindAzure, value.Models
+		input.DisplayName = value.DisplayName
+		input.CatalogProvider = value.CatalogProvider
+		input.Kind = gatewayapi.InferenceProviderKindAzure
+		input.Models = value.Models
 		input.Azure = &value.Azure
 		if value.Credentials.ApiKey != nil {
 			input.Credentials.APIKey = *value.Credentials.ApiKey
@@ -1807,41 +1809,27 @@ func (s *Service) consumeInferenceOAuthTicket(ctx context.Context, namespace, ra
 			return inference.SubscriptionRecord{}, "", &inference.InputError{Field: "kind", Message: err.Error()}
 		}
 	}
+	invalid := &inference.InputError{Field: "oauth_ticket", Message: "ticket is invalid or expired"}
 	id, secret, ok := strings.Cut(strings.TrimSpace(raw), ".")
 	if !ok {
-		return inference.SubscriptionRecord{}, "", &inference.InputError{
-			Field:   "oauth_ticket",
-			Message: "ticket is invalid or expired",
-		}
+		return inference.SubscriptionRecord{}, "", invalid
 	}
 	idBytes, err := base64.RawURLEncoding.DecodeString(id)
 	if err != nil || len(idBytes) != 18 {
-		return inference.SubscriptionRecord{}, "", &inference.InputError{
-			Field:   "oauth_ticket",
-			Message: "ticket is invalid or expired",
-		}
+		return inference.SubscriptionRecord{}, "", invalid
 	}
 	secretBytes, err := base64.RawURLEncoding.DecodeString(secret)
 	if err != nil || len(secretBytes) != 32 {
-		return inference.SubscriptionRecord{}, "", &inference.InputError{
-			Field:   "oauth_ticket",
-			Message: "ticket is invalid or expired",
-		}
+		return inference.SubscriptionRecord{}, "", invalid
 	}
 	auth, ok := requestAuthState(ctx)
 	if !ok || auth.claims == nil {
-		return inference.SubscriptionRecord{}, "", &inference.InputError{
-			Field:   "oauth_ticket",
-			Message: "ticket is invalid or expired",
-		}
+		return inference.SubscriptionRecord{}, "", invalid
 	}
 	path := namespace + "/" + oauthTicketPathDir + "/" + id
 	secretRecord, err := s.baoKV.Get(ctx, path)
 	if errors.Is(err, baoapi.ErrSecretNotFound) {
-		return inference.SubscriptionRecord{}, "", &inference.InputError{
-			Field:   "oauth_ticket",
-			Message: "ticket is invalid or expired",
-		}
+		return inference.SubscriptionRecord{}, "", invalid
 	}
 	if err != nil {
 		return inference.SubscriptionRecord{}, "", fmt.Errorf("read inference oauth ticket: %w", err)
@@ -1851,18 +1839,12 @@ func (s *Service) consumeInferenceOAuthTicket(ctx context.Context, namespace, ra
 	}
 	ticket, err := decodeInferenceOAuthTicket(secretRecord.Data)
 	if err != nil {
-		return inference.SubscriptionRecord{}, "", &inference.InputError{
-			Field:   "oauth_ticket",
-			Message: "ticket is invalid or expired",
-		}
+		return inference.SubscriptionRecord{}, "", invalid
 	}
 	digest := sha256.Sum256(secretBytes)
 	wantDigest, err := base64.RawURLEncoding.DecodeString(ticket.SecretHash)
 	if err != nil {
-		return inference.SubscriptionRecord{}, "", &inference.InputError{
-			Field:   "oauth_ticket",
-			Message: "ticket is invalid or expired",
-		}
+		return inference.SubscriptionRecord{}, "", invalid
 	}
 	secretMismatch := subtle.ConstantTimeCompare(digest[:], wantDigest) != 1
 	expired := time.Now().UTC().After(ticket.ExpiresAt)
@@ -1871,10 +1853,7 @@ func (s *Service) consumeInferenceOAuthTicket(ctx context.Context, namespace, ra
 	targetMismatch := ticket.ProviderName != "" &&
 		(ticket.ProviderName != provider.Name || ticket.ResourceVersion != provider.ResourceVersion)
 	if secretMismatch || expired || identityMismatch || kindMismatch || targetMismatch {
-		return inference.SubscriptionRecord{}, "", &inference.InputError{
-			Field:   "oauth_ticket",
-			Message: "ticket is invalid or expired",
-		}
+		return inference.SubscriptionRecord{}, "", invalid
 	}
 	for _, selected := range provider.Spec.Models {
 		modelAvailable := slices.ContainsFunc(ticket.Models, func(available agentzv1alpha1.InferenceModel) bool {

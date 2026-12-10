@@ -214,7 +214,8 @@ func (e *Environments) resolve(ctx context.Context, hash string, build func(name
 				covered[d.Platform.Architecture] = true
 			}
 		}
-		if !slices.ContainsFunc(arches, func(arch string) bool { return !covered[arch] }) {
+		missing := slices.ContainsFunc(arches, func(arch string) bool { return !covered[arch] })
+		if !missing {
 			digest, err := index.Digest()
 			if err != nil {
 				return env, fmt.Errorf("digest %s: %w", tag, err)

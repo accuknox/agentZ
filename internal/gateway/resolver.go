@@ -127,13 +127,13 @@ func newResolver(ctx context.Context, targetOverride string) (*resolver, error) 
 	}
 	_, err = agentInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
-			r.broadcastAgentEvent(agentWatchEventChanged, agentFromInformerObject(obj))
+			r.broadcastAgentEvent(agentWatchEventChanged, informerObject[agentzv1alpha1.Agent](obj))
 		},
 		UpdateFunc: func(_, newObj any) {
-			r.broadcastAgentEvent(agentWatchEventChanged, agentFromInformerObject(newObj))
+			r.broadcastAgentEvent(agentWatchEventChanged, informerObject[agentzv1alpha1.Agent](newObj))
 		},
 		DeleteFunc: func(obj any) {
-			r.broadcastAgentEvent(agentWatchEventDeleted, agentFromInformerObject(obj))
+			r.broadcastAgentEvent(agentWatchEventDeleted, informerObject[agentzv1alpha1.Agent](obj))
 		},
 	})
 	if err != nil {
@@ -142,13 +142,13 @@ func newResolver(ctx context.Context, targetOverride string) (*resolver, error) 
 	}
 	_, err = workflowRunInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
-			r.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, workflowRunFromInformerObject(obj))
+			r.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, informerObject[agentzv1alpha1.WorkflowRun](obj))
 		},
 		UpdateFunc: func(_, newObj any) {
-			r.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, workflowRunFromInformerObject(newObj))
+			r.broadcastWorkflowRunEvent(workflowRunWatchEventChanged, informerObject[agentzv1alpha1.WorkflowRun](newObj))
 		},
 		DeleteFunc: func(obj any) {
-			r.broadcastWorkflowRunEvent(workflowRunWatchEventDeleted, workflowRunFromInformerObject(obj))
+			r.broadcastWorkflowRunEvent(workflowRunWatchEventDeleted, informerObject[agentzv1alpha1.WorkflowRun](obj))
 		},
 	})
 	if err != nil {
@@ -187,13 +187,13 @@ func newResolver(ctx context.Context, targetOverride string) (*resolver, error) 
 	}
 	_, err = secretInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
-			r.broadcastSecretEvent(secretWatchEventChanged, secretFromInformerObject(obj))
+			r.broadcastSecretEvent(secretWatchEventChanged, informerObject[agentzv1alpha1.Secret](obj))
 		},
 		UpdateFunc: func(_, newObj any) {
-			r.broadcastSecretEvent(secretWatchEventChanged, secretFromInformerObject(newObj))
+			r.broadcastSecretEvent(secretWatchEventChanged, informerObject[agentzv1alpha1.Secret](newObj))
 		},
 		DeleteFunc: func(obj any) {
-			r.broadcastSecretEvent(secretWatchEventDeleted, secretFromInformerObject(obj))
+			r.broadcastSecretEvent(secretWatchEventDeleted, informerObject[agentzv1alpha1.Secret](obj))
 		},
 	})
 	if err != nil {
@@ -202,13 +202,13 @@ func newResolver(ctx context.Context, targetOverride string) (*resolver, error) 
 	}
 	_, err = mcpInformer.Informer().AddEventHandler(cache.ResourceEventHandlerFuncs{
 		AddFunc: func(obj any) {
-			r.broadcastMCPConnectionEvent(mcpConnectionWatchEventChanged, mcpConnectionFromInformerObject(obj))
+			r.broadcastMCPConnectionEvent(mcpConnectionWatchEventChanged, informerObject[agentzv1alpha1.MCPConnection](obj))
 		},
 		UpdateFunc: func(_, newObj any) {
-			r.broadcastMCPConnectionEvent(mcpConnectionWatchEventChanged, mcpConnectionFromInformerObject(newObj))
+			r.broadcastMCPConnectionEvent(mcpConnectionWatchEventChanged, informerObject[agentzv1alpha1.MCPConnection](newObj))
 		},
 		DeleteFunc: func(obj any) {
-			r.broadcastMCPConnectionEvent(mcpConnectionWatchEventDeleted, mcpConnectionFromInformerObject(obj))
+			r.broadcastMCPConnectionEvent(mcpConnectionWatchEventDeleted, informerObject[agentzv1alpha1.MCPConnection](obj))
 		},
 	})
 	if err != nil {
@@ -276,44 +276,28 @@ func (r *resolver) broadcastAgentEvent(typ agentWatchEventType, agt *agentzv1alp
 	if agt == nil {
 		return
 	}
-	evt := agentWatchEvent{Type: typ, Agent: agt.DeepCopy()}
-
-	r.watchMu.Lock()
-	defer r.watchMu.Unlock()
-	broadcast(r.agentWatchers, evt)
+	broadcast(&r.watchMu, r.agentWatchers, agentWatchEvent{Type: typ, Agent: agt.DeepCopy()})
 }
 
 func (r *resolver) broadcastWorkflowRunEvent(typ workflowRunWatchEventType, run *agentzv1alpha1.WorkflowRun) {
 	if run == nil {
 		return
 	}
-	evt := workflowRunWatchEvent{Type: typ, Run: run.DeepCopy()}
-
-	r.watchMu.Lock()
-	defer r.watchMu.Unlock()
-	broadcast(r.runWatchers, evt)
+	broadcast(&r.watchMu, r.runWatchers, workflowRunWatchEvent{Type: typ, Run: run.DeepCopy()})
 }
 
 func (r *resolver) broadcastSecretEvent(typ secretWatchEventType, secret *agentzv1alpha1.Secret) {
 	if secret == nil {
 		return
 	}
-	evt := secretWatchEvent{Type: typ, Secret: secret.DeepCopy()}
-
-	r.watchMu.Lock()
-	defer r.watchMu.Unlock()
-	broadcast(r.secretWatchers, evt)
+	broadcast(&r.watchMu, r.secretWatchers, secretWatchEvent{Type: typ, Secret: secret.DeepCopy()})
 }
 
 func (r *resolver) broadcastMCPConnectionEvent(typ mcpConnectionWatchEventType, conn *agentzv1alpha1.MCPConnection) {
 	if conn == nil {
 		return
 	}
-	evt := mcpConnectionWatchEvent{Type: typ, Connection: conn.DeepCopy()}
-
-	r.watchMu.Lock()
-	defer r.watchMu.Unlock()
-	broadcast(r.mcpWatchers, evt)
+	broadcast(&r.watchMu, r.mcpWatchers, mcpConnectionWatchEvent{Type: typ, Connection: conn.DeepCopy()})
 }
 
 // getAgent reads an Agent's configuration. Traffic to its pod must use resolveAgent.
@@ -380,62 +364,6 @@ func (r *resolver) agentTarget(agt *agentzv1alpha1.Agent) string {
 		svcName = agt.Name
 	}
 	return fmt.Sprintf("%s.%s.svc.cluster.local:%d", svcName, agt.Namespace, 4096)
-}
-
-func agentFromInformerObject(obj any) *agentzv1alpha1.Agent {
-	switch item := obj.(type) {
-	case *agentzv1alpha1.Agent:
-		return item
-	case cache.DeletedFinalStateUnknown:
-		if agt, ok := item.Obj.(*agentzv1alpha1.Agent); ok {
-			return agt
-		}
-	default:
-		return nil
-	}
-	return nil
-}
-
-func workflowRunFromInformerObject(obj any) *agentzv1alpha1.WorkflowRun {
-	switch item := obj.(type) {
-	case *agentzv1alpha1.WorkflowRun:
-		return item
-	case cache.DeletedFinalStateUnknown:
-		if run, ok := item.Obj.(*agentzv1alpha1.WorkflowRun); ok {
-			return run
-		}
-	default:
-		return nil
-	}
-	return nil
-}
-
-func secretFromInformerObject(obj any) *agentzv1alpha1.Secret {
-	switch item := obj.(type) {
-	case *agentzv1alpha1.Secret:
-		return item
-	case cache.DeletedFinalStateUnknown:
-		if secret, ok := item.Obj.(*agentzv1alpha1.Secret); ok {
-			return secret
-		}
-	default:
-		return nil
-	}
-	return nil
-}
-
-func mcpConnectionFromInformerObject(obj any) *agentzv1alpha1.MCPConnection {
-	switch item := obj.(type) {
-	case *agentzv1alpha1.MCPConnection:
-		return item
-	case cache.DeletedFinalStateUnknown:
-		if conn, ok := item.Obj.(*agentzv1alpha1.MCPConnection); ok {
-			return conn
-		}
-	default:
-		return nil
-	}
-	return nil
 }
 
 // agentStatus reports an Agent's API status and the message explaining it.
@@ -516,8 +444,10 @@ func unwatchAll[E any](watchers map[chan E]struct{}) {
 
 // broadcast hands evt to every watcher. A watcher that cannot keep up loses
 // its channel rather than an event. Its stream ends, and the client resyncs
-// from a fresh snapshot when it reconnects. Callers hold watchMu.
-func broadcast[E any](watchers map[chan E]struct{}, evt E) {
+// from a fresh snapshot when it reconnects.
+func broadcast[E any](mu *sync.Mutex, watchers map[chan E]struct{}, evt E) {
+	mu.Lock()
+	defer mu.Unlock()
 	for ch := range watchers {
 		select {
 		case ch <- evt:
@@ -526,4 +456,14 @@ func broadcast[E any](watchers map[chan E]struct{}, evt E) {
 			close(ch)
 		}
 	}
+}
+
+// informerObject unwraps an informer event's object, including the tombstone
+// of a missed deletion. It is nil for any other type.
+func informerObject[T any](obj any) *T {
+	if tombstone, ok := obj.(cache.DeletedFinalStateUnknown); ok {
+		obj = tombstone.Obj
+	}
+	item, _ := obj.(*T)
+	return item
 }

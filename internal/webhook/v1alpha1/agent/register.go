@@ -33,6 +33,6 @@ type WebhookConfig struct {
 func RegisterWithManager(mgr ctrl.Manager, cfg WebhookConfig) error {
 	return ctrl.NewWebhookManagedBy(mgr, &agentzv1alpha1.Agent{}).
 		WithValidator(NewValidator(mgr.GetAPIReader(), cfg.Tiers, cfg.TenantPods)).
-		WithDefaulter(NewDefaulter()).
+		WithDefaulter(&Defaulter{}).
 		Complete()
 }

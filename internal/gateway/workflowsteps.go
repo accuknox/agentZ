@@ -229,6 +229,14 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 	defer refresh.Stop()
 
 	sent := map[string]string{}
+	changed := func(key string, item any) bool {
+		raw, _ := json.Marshal(item)
+		if sent[key] == string(raw) {
+			return false
+		}
+		sent[key] = string(raw)
+		return true
+	}
 	live := true
 	write := func() error {
 		run, err := s.getWorkflowRun(ctx, run.Namespace, agentName, workflowName, runName)
@@ -248,14 +256,6 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 		event := gatewayapi.WatchWorkflowRunEvent{
 			Batches: []gatewayapi.RunBatch{},
 			Steps:   []gatewayapi.RunStep{},
-		}
-		changed := func(key string, item any) bool {
-			raw, _ := json.Marshal(item)
-			if sent[key] == string(raw) {
-				return false
-			}
-			sent[key] = string(raw)
-			return true
 		}
 		details := []gatewayapi.WorkflowRunDetail{workflow.RunDetail(run, stages)}
 		if err := s.resolveCanceledBy(ctx, details); err != nil {

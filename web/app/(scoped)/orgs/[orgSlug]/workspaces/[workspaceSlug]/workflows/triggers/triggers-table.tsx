@@ -52,6 +52,7 @@ import { RelativeDateTime } from "@/components/ui/table"
 import { Status, statuses } from "@/components/status"
 import { describeCron } from "@/lib/cron"
 import { cn } from "@/lib/utils"
+import type { DeleteWorkflowScheduleFormState } from "@/data/types"
 import type {
   TriggerWorkflowRunActionState,
   triggerWorkflowRunAction,
@@ -479,16 +480,16 @@ function DeleteScheduleDialog({
   setOpen: React.Dispatch<React.SetStateAction<boolean>>
 }) {
   const [state, action, pending] = React.useActionState(
-    deleteWorkflowScheduleAction.bind(null, agentName),
+    async (state: DeleteWorkflowScheduleFormState, formData: FormData) => {
+      const result = await deleteWorkflowScheduleAction(agentName, state, formData)
+      if (result.success) {
+        toast.success("Schedule deleted")
+        setOpen(false)
+      }
+      return result
+    },
     {}
   )
-
-  React.useEffect(() => {
-    if (state.success) {
-      toast.success("Schedule deleted")
-      setOpen(false)
-    }
-  }, [setOpen, state.success])
 
   return (
     <Dialog open={open} onOpenChange={setOpen}>

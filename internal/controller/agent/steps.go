@@ -105,7 +105,7 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, tier agentzv1a
 
 	labels := resourceLabels(agt)
 	labels[agentzv1alpha1.ArgoInstanceIDLabel] = agentzv1alpha1.ArgoInstanceID
-	inputs := func(names ...string) []wfv1.Parameter {
+	parameters := func(names ...string) []wfv1.Parameter {
 		names = append(
 			[]string{
 				agentzv1alpha1.StepParamName,
@@ -256,10 +256,10 @@ func (r *Reconciler) buildStepTemplate(agt *agentzv1alpha1.Agent, tier agentzv1a
 		}
 	}
 	scriptInputs := wfv1.Inputs{
-		Parameters: inputs(agentzv1alpha1.StepParamInterpreter, agentzv1alpha1.StepParamSource),
+		Parameters: parameters(agentzv1alpha1.StepParamInterpreter, agentzv1alpha1.StepParamSource),
 	}
 	subagentInputs := wfv1.Inputs{
-		Parameters: append(inputs(agentzv1alpha1.StepParamPrompt), model),
+		Parameters: append(parameters(agentzv1alpha1.StepParamPrompt), model),
 		Artifacts:  skills,
 	}
 	subagentMounts := append(slices.Clone(mounts), corev1.VolumeMount{

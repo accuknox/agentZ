@@ -1,8 +1,9 @@
 package workflow
 
 import (
-	"context"
 	"errors"
+	"maps"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -73,7 +74,7 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 	}
 	list := func(params gatewayapi.ListWorkflowRunsParams) []gatewayapi.WorkflowRunSummary {
 		t.Helper()
-		runs, _, err := ListRuns(context.Background(), k8s, "tenant", "agent", "triage", params, 50, 0, nil)
+		runs, _, err := ListRuns(t.Context(), k8s, "tenant", "agent", "triage", params, 50, 0, nil)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -95,13 +96,8 @@ func TestListRunsCoversEveryTrigger(t *testing.T) {
 		"triage-hook:Webhook",
 		"nightly-1:Schedule",
 	}
-	if len(got) != len(want) {
+	if !slices.Equal(got, want) {
 		t.Fatalf("runs = %v, want %v", got, want)
-	}
-	for i := range want {
-		if got[i] != want[i] {
-			t.Fatalf("runs = %v, want %v", got, want)
-		}
 	}
 
 	if hook := all[2]; hook.WebhookApiKeyId == nil || *hook.WebhookApiKeyId != "key-1" {
@@ -163,7 +159,7 @@ func TestLatestRunsPicksNewestVisibleRunPerWorkflow(t *testing.T) {
 		run("hidden-agent", "c", "triage", 0, nil),
 	).Build()
 
-	runs, err := LatestRuns(context.Background(), k8s, "tenant", map[string]map[string]int64{
+	runs, err := LatestRuns(t.Context(), k8s, "tenant", map[string]map[string]int64{
 		"a": {"chat": 2},
 		"b": {},
 	}, nil)
@@ -179,13 +175,8 @@ func TestLatestRunsPicksNewestVisibleRunPerWorkflow(t *testing.T) {
 		{AgentName: "a", WorkflowName: "report"}: "report-chat",
 		{AgentName: "b", WorkflowName: "triage"}: "same-name-b",
 	}
-	if len(got) != len(want) {
+	if !maps.Equal(got, want) {
 		t.Fatalf("latest runs = %v, want %v", got, want)
-	}
-	for key, name := range want {
-		if got[key] != name {
-			t.Fatalf("latest runs = %v, want %v", got, want)
-		}
 	}
 }
 
@@ -214,7 +205,7 @@ func TestCancelRun(t *testing.T) {
 			run("done", agentzv1alpha1.WorkflowRunPhaseSucceeded),
 		).
 		Build()
-	ctx := context.Background()
+	ctx := t.Context()
 
 	for range 2 {
 		if err := CancelRun(ctx, k8s, "tenant", "active", "ada", "Canceled by Ada"); err != nil {
@@ -267,7 +258,7 @@ func TestPatchRunNodeStatusSkipped(t *testing.T) {
 		Status: agentzv1alpha1.WorkflowRunStatus{Phase: agentzv1alpha1.WorkflowRunPhaseRunning},
 	}
 	k8s := fake.NewClientBuilder().WithScheme(scheme).WithStatusSubresource(run).WithObjects(run).Build()
-	ctx := context.Background()
+	ctx := t.Context()
 	patch := func(node string, phase gatewayapi.WorkflowRunNodePatchPhase) error {
 		return PatchRunNodeStatus(ctx, nil, k8s, "tenant", "agent", "triage", "triage-1", node,
 			gatewayapi.PatchWorkflowRunNodeStatusRequest{Phase: phase}, "")
@@ -387,7 +378,7 @@ func TestNextRunsPicksSoonestActiveVisibleSchedulePerWorkflow(t *testing.T) {
 		schedule("gone-chat", "report", "* * * * *", false, &agentzv1alpha1.WorkflowDelivery{SessionID: "gone", Generation: 1}),
 	).Build()
 
-	next, err := NextRuns(context.Background(), k8s, "tenant", map[string]map[string]int64{"a": {}})
+	next, err := NextRuns(t.Context(), k8s, "tenant", map[string]map[string]int64{"a": {}})
 	if err != nil {
 		t.Fatal(err)
 	}

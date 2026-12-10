@@ -18,12 +18,15 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { BarChart3, ScatterChart as ScatterIcon, Gauge, ScanSearch } from "lucide-react"
 import type { WorkflowEvaluation } from "@/lib/gateway/client"
 import { formatCompactNumber, formatDurationSeconds } from "@/lib/format"
+import { cn } from "@/lib/utils"
 
 const resources = [
-  { key: "tokens", label: "Tokens" },
-  { key: "tool_calls", label: "Tool calls" },
-  { key: "duration_seconds", label: "Duration" },
+  { key: "tokens", label: "Tokens", format: formatCompactNumber },
+  { key: "tool_calls", label: "Tool calls", format: formatCompactNumber },
+  { key: "duration_seconds", label: "Duration", format: formatDurationSeconds },
 ] as const
+const panel =
+  "min-w-0 overflow-hidden rounded-lg border bg-card shadow-[0_1px_2px_color-mix(in_oklab,var(--foreground)_5%,transparent)]"
 const axis = {
   axisLine: false,
   tickLine: false,
@@ -40,13 +43,12 @@ export function Charts({
 }) {
   const [resourceKey, setResourceKey] = useState("tokens")
   const resource = resources.find((item) => item.key === resourceKey) ?? resources[0]
-  const rows = executions.map((item, index) => ({
+  const rows = executions.map((item) => ({
     run_name: item.run_name,
     name: item.model.label,
     tokens: item.tokens,
     tool_calls: item.tool_calls,
     duration_seconds: item.duration_seconds,
-    color: `var(${chartColorProperty(index)})`,
     score: item.score === undefined ? undefined : Math.round(item.score * 10) / 10,
     correctness: item.judgment ? item.judgment.correctness * 25 : undefined,
     efficiency: item.judgment ? item.judgment.efficiency * 25 : undefined,
@@ -55,17 +57,18 @@ export function Charts({
         ? undefined
         : Math.round(item.measured_efficiency * 1000) / 10,
   }))
-  const modelRows = rows.map((row) => ({ ...row, fill: row.color }))
+  // Recharts lets a row's fill override the series color, so only charts colored by model get one.
+  const modelRows = rows.map((row, index) => ({
+    ...row,
+    fill: `var(${chartColorProperty(index)})`,
+  }))
   const ranked = modelRows
     .filter((row) => row.score !== undefined)
     .toSorted((a, b) => (b.score ?? 0) - (a.score ?? 0))
   const usage = ranked.filter((row) => row[resource.key] !== undefined)
   return (
     <div className="grid min-w-0 grid-cols-1 gap-2 bg-muted/30 p-2 xl:grid-cols-2">
-      <section
-        className="min-w-0 overflow-hidden rounded-lg border bg-card shadow-[0_1px_2px_color-mix(in_oklab,var(--foreground)_5%,transparent)]"
-        aria-label="Score ranking"
-      >
+      <section className={panel} aria-label="Score ranking">
         <header className="flex h-12 items-center gap-2.5 border-b bg-gradient-to-r from-card to-muted/20 px-3.5">
           <BarChart3 className="size-4 text-muted-foreground" />
           <h2 className="text-sm font-semibold">Score</h2>
@@ -111,10 +114,7 @@ export function Charts({
           </div>
         )}
       </section>
-      <section
-        className="min-w-0 overflow-hidden rounded-lg border bg-card shadow-[0_1px_2px_color-mix(in_oklab,var(--foreground)_5%,transparent)]"
-        aria-label="Score and resource tradeoffs"
-      >
+      <section className={panel} aria-label="Score and resource tradeoffs">
         <Tabs value={resourceKey} onValueChange={setResourceKey} className="gap-0">
           <div className="flex h-12 items-center justify-between gap-2 border-b bg-gradient-to-r from-card to-muted/20 px-3.5">
             <h2 className="flex items-center gap-2 text-sm font-semibold">
@@ -144,11 +144,7 @@ export function Charts({
                     type="number"
                     dataKey={resource.key}
                     name={resource.label}
-                    tickFormatter={
-                      resource.key === "duration_seconds"
-                        ? formatDurationSeconds
-                        : formatCompactNumber
-                    }
+                    tickFormatter={resource.format}
                   />
                   <YAxis
                     {...axis}
@@ -180,7 +176,7 @@ export function Charts({
           </TabsContent>
         </Tabs>
       </section>
-      <section className="min-w-0 overflow-hidden rounded-lg border bg-card shadow-[0_1px_2px_color-mix(in_oklab,var(--foreground)_5%,transparent)] xl:col-span-2">
+      <section className={cn(panel, "xl:col-span-2")}>
         <Tabs defaultValue="scores" className="gap-0">
           <header className="flex h-12 items-center justify-between gap-2 border-b bg-gradient-to-r from-card to-muted/20 px-3.5">
             <h2 className="flex items-center gap-2 text-sm font-semibold">
@@ -261,15 +257,7 @@ export function Charts({
                     >
                       <CartesianGrid vertical={false} strokeDasharray="3 5" />
                       <XAxis {...axis} dataKey="name" />
-                      <YAxis
-                        {...axis}
-                        width="auto"
-                        tickFormatter={
-                          resource.key === "duration_seconds"
-                            ? formatDurationSeconds
-                            : formatCompactNumber
-                        }
-                      />
+                      <YAxis {...axis} width="auto" tickFormatter={resource.format} />
                       <ChartTooltip isAnimationActive={false} />
                       <Bar
                         dataKey={resource.key}

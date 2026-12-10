@@ -885,9 +885,10 @@ func applyOAPICodegenFixups(doc map[string]any) error {
 	if !ok {
 		return fmt.Errorf("upstream spec has no paths")
 	}
-	for _, item := range paths {
-		for _, method := range pathMethods(item.(map[string]any)) {
-			parameters, _ := item.(map[string]any)[method].(map[string]any)["parameters"].([]any)
+	for _, itemAny := range paths {
+		item := itemAny.(map[string]any)
+		for _, method := range pathMethods(item) {
+			parameters, _ := item[method].(map[string]any)["parameters"].([]any)
 			for _, value := range parameters {
 				parameter := value.(map[string]any)
 				if parameter["name"] == "location" && parameter["in"] == "query" {

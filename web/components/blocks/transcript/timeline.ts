@@ -47,7 +47,7 @@ export const toolKinds: Record<
     action: ToolAction
     verb: Record<ToolCall["status"], string>
     noun: string
-    field: string
+    field?: string
     body?: string
   }
 > = {
@@ -66,7 +66,7 @@ export const toolKinds: Record<
   },
   edit: { action: "edit", verb: changing, noun: "file", field: "path" },
   write: { action: "edit", verb: changing, noun: "file", field: "path" },
-  patch: { action: "edit", verb: changing, noun: "patch", field: "patchText" },
+  patch: { action: "edit", verb: changing, noun: "patch" },
   grep: { action: "search", verb: searching, noun: "pattern", field: "pattern" },
   glob: { action: "search", verb: searching, noun: "pattern", field: "pattern" },
   websearch: { action: "search", verb: searching, noun: "query", field: "query" },
@@ -180,7 +180,7 @@ function describeTool({ name, state }: SessionMessageAssistantTool, key: string)
   }
   if (state.status === "streaming") return { ...call, input: state.input }
   const kind = toolKinds[name]
-  const target = kind && name !== "patch" ? toolText.safeParse(state.input[kind.field]) : undefined
+  const target = kind?.field ? toolText.safeParse(state.input[kind.field]) : undefined
   const title = toolText.safeParse(state.metadata?.title)
   const body = kind?.body ? toolText.safeParse(state.input[kind.body]) : undefined
   const session = name === "subagent" ? toolText.safeParse(state.metadata?.sessionID) : undefined

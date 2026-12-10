@@ -168,7 +168,7 @@ const arbitraryJSONTextSchema = z
     "Input must be valid JSON"
   )
 
-export function buildWorkflowInputObjectSchema(inputSchema: WorkflowInputs) {
+function buildWorkflowInputObjectSchema(inputSchema: WorkflowInputs) {
   return workflowScheduleInputsSchema.superRefine((values, ctx) => {
     for (const name of Object.keys(values)) {
       if (name in inputSchema) {

@@ -232,7 +232,6 @@ var cmd = &cli.Command{
 		&cli.BoolFlag{
 			Name:  "log-with-source",
 			Usage: "Include source file and line number in log messages",
-			Value: false,
 		},
 	},
 	Commands: []*cli.Command{
@@ -281,7 +280,6 @@ var managerCmd = &cli.Command{
 		},
 		&cli.BoolFlag{
 			Name:        "leader-elect",
-			Value:       false,
 			Destination: &enableLeaderElection,
 		},
 		&cli.BoolFlag{Name: "metrics-secure", Value: true, Destination: &secureMetrics},
@@ -307,7 +305,7 @@ var managerCmd = &cli.Command{
 			Value:       "tls.key",
 			Destination: &metricsCertKey,
 		},
-		&cli.BoolFlag{Name: "enable-http2", Value: false, Destination: &enableHTTP2},
+		&cli.BoolFlag{Name: "enable-http2", Destination: &enableHTTP2},
 		&cli.DurationFlag{
 			Name:        "workflowrun-orphan-retention",
 			Usage:       "Age limit for orphan terminal WorkflowRuns. 0 disables pruning",
@@ -1181,19 +1179,12 @@ var managerCmd = &cli.Command{
 		}
 
 		if enableWebhooks {
-			err = agentwebhook.RegisterWithManager(
-				mgr,
-				agentwebhook.WebhookConfig{
-					Tiers:      resourcesConfig.Tiers,
-					TenantPods: resourcesConfig.TenantPods,
-				},
-			)
+			err = agentwebhook.RegisterWithManager(mgr, agentwebhook.WebhookConfig{
+				Tiers:      resourcesConfig.Tiers,
+				TenantPods: resourcesConfig.TenantPods,
+			})
 			if err != nil {
-				setupLog.ErrorContext(ctx,
-					"failed to create webhook",
-					"error", err,
-					"webhook", "Agent",
-				)
+				setupLog.ErrorContext(ctx, "failed to create webhook", "error", err, "webhook", "Agent")
 				os.Exit(1)
 			}
 			if err := sandboxwebhook.RegisterWithManager(mgr); err != nil {

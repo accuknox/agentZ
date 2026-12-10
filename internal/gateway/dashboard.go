@@ -455,14 +455,11 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 		return
 	}
 
-	replay, replayErr := queries.DashboardGetPublishReplay(
-		r.Context(),
-		dashboarddb.DashboardGetPublishReplayParams{
-			TenantNamespace: auth.tenantNamespace,
-			AgentName:       agentName,
-			IdempotencyKey:  params.IdempotencyKey,
-		},
-	)
+	replay, replayErr := queries.DashboardGetPublishReplay(r.Context(), dashboarddb.DashboardGetPublishReplayParams{
+		TenantNamespace: auth.tenantNamespace,
+		AgentName:       agentName,
+		IdempotencyKey:  params.IdempotencyKey,
+	})
 	if replayErr == nil {
 		if !bytes.Equal(replay.RequestHash, hash[:]) {
 			apiutil.WriteError(w, r, apiutil.NewError(
@@ -517,21 +514,18 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 	}
 
 	minute := receivedAt.Truncate(time.Minute)
-	_, err = queries.DashboardReservePublishWindow(
-		r.Context(),
-		dashboarddb.DashboardReservePublishWindowParams{
-			TenantNamespace: auth.tenantNamespace,
-			AgentName:       agentName,
-			WindowKind:      "minute",
-			WindowStart:     minute,
-			Calls:           1,
-			Records:         0,
-			Bytes:           0,
-			MaxCalls:        int64(quota.Publish.RequestsPerMinutePerAgent),
-			MaxRecords:      math.MaxInt64,
-			MaxBytes:        math.MaxInt64,
-		},
-	)
+	_, err = queries.DashboardReservePublishWindow(r.Context(), dashboarddb.DashboardReservePublishWindowParams{
+		TenantNamespace: auth.tenantNamespace,
+		AgentName:       agentName,
+		WindowKind:      "minute",
+		WindowStart:     minute,
+		Calls:           1,
+		Records:         0,
+		Bytes:           0,
+		MaxCalls:        int64(quota.Publish.RequestsPerMinutePerAgent),
+		MaxRecords:      math.MaxInt64,
+		MaxBytes:        math.MaxInt64,
+	})
 	if err != nil {
 		writeDashboardQuotaError(w, r, &dashboardQuotaLimitError{
 			field:      "spec.dashboardQuota.publish.requestsPerMinutePerAgent",
@@ -548,21 +542,18 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 		temporalRecords = int64(len(req.Records))
 	}
 	day := receivedAt.Truncate(24 * time.Hour)
-	_, err = queries.DashboardReservePublishWindow(
-		r.Context(),
-		dashboarddb.DashboardReservePublishWindowParams{
-			TenantNamespace: auth.tenantNamespace,
-			AgentName:       agentName,
-			WindowKind:      "day",
-			WindowStart:     day,
-			Calls:           0,
-			Records:         0,
-			Bytes:           acceptedBytes,
-			MaxCalls:        math.MaxInt64,
-			MaxRecords:      math.MaxInt64,
-			MaxBytes:        quota.Publish.AcceptedBytesPerDay.Value(),
-		},
-	)
+	_, err = queries.DashboardReservePublishWindow(r.Context(), dashboarddb.DashboardReservePublishWindowParams{
+		TenantNamespace: auth.tenantNamespace,
+		AgentName:       agentName,
+		WindowKind:      "day",
+		WindowStart:     day,
+		Calls:           0,
+		Records:         0,
+		Bytes:           acceptedBytes,
+		MaxCalls:        math.MaxInt64,
+		MaxRecords:      math.MaxInt64,
+		MaxBytes:        quota.Publish.AcceptedBytesPerDay.Value(),
+	})
 	if err != nil {
 		writeDashboardQuotaError(w, r, &dashboardQuotaLimitError{
 			field:      "spec.dashboardQuota.publish.acceptedBytesPerDay",
@@ -574,21 +565,18 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 		})
 		return
 	}
-	_, err = queries.DashboardReservePublishWindow(
-		r.Context(),
-		dashboarddb.DashboardReservePublishWindowParams{
-			TenantNamespace: auth.tenantNamespace,
-			AgentName:       agentName,
-			WindowKind:      "day",
-			WindowStart:     day,
-			Calls:           0,
-			Records:         temporalRecords,
-			Bytes:           0,
-			MaxCalls:        math.MaxInt64,
-			MaxRecords:      quota.Publish.TemporalRecordsPerDay,
-			MaxBytes:        math.MaxInt64,
-		},
-	)
+	_, err = queries.DashboardReservePublishWindow(r.Context(), dashboarddb.DashboardReservePublishWindowParams{
+		TenantNamespace: auth.tenantNamespace,
+		AgentName:       agentName,
+		WindowKind:      "day",
+		WindowStart:     day,
+		Calls:           0,
+		Records:         temporalRecords,
+		Bytes:           0,
+		MaxCalls:        math.MaxInt64,
+		MaxRecords:      quota.Publish.TemporalRecordsPerDay,
+		MaxBytes:        math.MaxInt64,
+	})
 	if err != nil {
 		writeDashboardQuotaError(w, r, &dashboardQuotaLimitError{
 			field:      "spec.dashboardQuota.publish.temporalRecordsPerDay",
@@ -603,15 +591,12 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 
 	switch definition.Mode {
 	case gatewayapi.Temporal:
-		_, err = queries.DashboardReserveTemporalUsage(
-			r.Context(),
-			dashboarddb.DashboardReserveTemporalUsageParams{
-				TenantNamespace: auth.tenantNamespace,
-				Records:         int64(len(req.Records)),
-				Bytes:           acceptedBytes,
-				MaxRecords:      quota.Publish.RetainedTemporalRecords,
-			},
-		)
+		_, err = queries.DashboardReserveTemporalUsage(r.Context(), dashboarddb.DashboardReserveTemporalUsageParams{
+			TenantNamespace: auth.tenantNamespace,
+			Records:         int64(len(req.Records)),
+			Bytes:           acceptedBytes,
+			MaxRecords:      quota.Publish.RetainedTemporalRecords,
+		})
 		if err != nil {
 			writeDashboardQuotaError(w, r, &dashboardQuotaLimitError{
 				field:     "spec.dashboardQuota.publish.retainedTemporalRecords",
@@ -622,14 +607,11 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 			})
 			return
 		}
-		inserted, err := queries.DashboardInsertTemporalRecords(
-			r.Context(),
-			dashboarddb.DashboardInsertTemporalRecordsParams{
-				TenantNamespace: auth.tenantNamespace,
-				WidgetRevision:  widget.Revision,
-				Records:         storedJSON,
-			},
-		)
+		inserted, err := queries.DashboardInsertTemporalRecords(r.Context(), dashboarddb.DashboardInsertTemporalRecordsParams{
+			TenantNamespace: auth.tenantNamespace,
+			WidgetRevision:  widget.Revision,
+			Records:         storedJSON,
+		})
 		if err != nil || inserted != int64(len(stored)) {
 			if err == nil {
 				err = fmt.Errorf("inserted %d of %d records", inserted, len(stored))
@@ -646,15 +628,12 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 			apiutil.WriteError(w, r, mapDashboardStoreError("read latest dashboard usage", err))
 			return
 		}
-		_, err = queries.DashboardReserveLatestUsage(
-			r.Context(),
-			dashboarddb.DashboardReserveLatestUsageParams{
-				TenantNamespace: auth.tenantNamespace,
-				AgentName:       agentName,
-				DeltaBytes:      acceptedBytes - oldBytes,
-				MaxBytes:        quota.Publish.LatestBytesPerAgent.Value(),
-			},
-		)
+		_, err = queries.DashboardReserveLatestUsage(r.Context(), dashboarddb.DashboardReserveLatestUsageParams{
+			TenantNamespace: auth.tenantNamespace,
+			AgentName:       agentName,
+			DeltaBytes:      acceptedBytes - oldBytes,
+			MaxBytes:        quota.Publish.LatestBytesPerAgent.Value(),
+		})
 		if err != nil {
 			writeDashboardQuotaError(w, r, &dashboardQuotaLimitError{
 				field:     "spec.dashboardQuota.publish.latestBytesPerAgent",
@@ -665,15 +644,12 @@ func (s *Service) PublishDashboardData(w http.ResponseWriter, r *http.Request, a
 			})
 			return
 		}
-		err = queries.DashboardReplaceLatestRecords(
-			r.Context(),
-			dashboarddb.DashboardReplaceLatestRecordsParams{
-				TenantNamespace: auth.tenantNamespace,
-				WidgetRevision:  widget.Revision,
-				ReceivedAt:      receivedAt,
-				Records:         storedJSON,
-			},
-		)
+		err = queries.DashboardReplaceLatestRecords(r.Context(), dashboarddb.DashboardReplaceLatestRecordsParams{
+			TenantNamespace: auth.tenantNamespace,
+			WidgetRevision:  widget.Revision,
+			ReceivedAt:      receivedAt,
+			Records:         storedJSON,
+		})
 		if err != nil {
 			apiutil.WriteError(w, r, mapDashboardStoreError("replace latest dashboard data", err))
 			return
@@ -758,13 +734,10 @@ func (s *Service) runDashboardRetention(ctx context.Context) {
 		var deletedRecords, deletedBytes int64
 		for time.Now().Before(deadline) {
 			batchCtx, cancel := context.WithDeadline(ctx, deadline)
-			removed, err := s.dashboards.DashboardDeleteExpired(
-				batchCtx,
-				dashboarddb.DashboardDeleteExpiredParams{
-					Cutoff:    now.Add(-dashboardRetention),
-					BatchSize: 1000,
-				},
-			)
+			removed, err := s.dashboards.DashboardDeleteExpired(batchCtx, dashboarddb.DashboardDeleteExpiredParams{
+				Cutoff:    now.Add(-dashboardRetention),
+				BatchSize: 1000,
+			})
 			cancel()
 			if err != nil {
 				if ctx.Err() == nil {
@@ -854,13 +827,10 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 		apiutil.WriteError(w, r, mapDashboardStoreError("get dashboard", err))
 		return
 	}
-	allWidgets, err := s.dashboards.DashboardListWidgets(
-		r.Context(),
-		dashboarddb.DashboardListWidgetsParams{
-			TenantNamespace: auth.tenantNamespace,
-			DashboardID:     stored.ID,
-		},
-	)
+	allWidgets, err := s.dashboards.DashboardListWidgets(r.Context(), dashboarddb.DashboardListWidgetsParams{
+		TenantNamespace: auth.tenantNamespace,
+		DashboardID:     stored.ID,
+	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapDashboardStoreError("list dashboard widgets", err))
 		return
@@ -934,15 +904,12 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 			SankeyNodes:  []gatewayapi.DashboardSankeyNode{},
 			SankeyLinks:  []gatewayapi.DashboardSankeyLink{},
 		}
-		invalid, err := queries.DashboardCountInvalidRecords(
-			ctx,
-			dashboarddb.DashboardCountInvalidRecordsParams{
-				TenantNamespace: auth.tenantNamespace,
-				WidgetRevision:  widget.Revision,
-				FromTime:        req.From,
-				ToTime:          req.To,
-			},
-		)
+		invalid, err := queries.DashboardCountInvalidRecords(ctx, dashboarddb.DashboardCountInvalidRecordsParams{
+			TenantNamespace: auth.tenantNamespace,
+			WidgetRevision:  widget.Revision,
+			FromTime:        req.From,
+			ToTime:          req.To,
+		})
 		if err != nil {
 			apiutil.WriteError(w, r, mapDashboardStoreError("validate dashboard records", err))
 			return
@@ -957,16 +924,13 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 		switch definition.Kind {
 		case gatewayapi.Line, gatewayapi.Area, gatewayapi.Step:
 			bucketSeconds := dashboardBucketSeconds(req.To.Sub(req.From), maxPoints)
-			rows, queryErr := queries.DashboardBucketTimeSeries(
-				ctx,
-				dashboarddb.DashboardBucketTimeSeriesParams{
-					TenantNamespace: auth.tenantNamespace,
-					WidgetRevision:  widget.Revision,
-					BucketSeconds:   bucketSeconds,
-					FromTime:        req.From,
-					ToTime:          req.To,
-				},
-			)
+			rows, queryErr := queries.DashboardBucketTimeSeries(ctx, dashboarddb.DashboardBucketTimeSeriesParams{
+				TenantNamespace: auth.tenantNamespace,
+				WidgetRevision:  widget.Revision,
+				BucketSeconds:   bucketSeconds,
+				FromTime:        req.From,
+				ToTime:          req.To,
+			})
 			if queryErr != nil {
 				result.Status = gatewayapi.InvalidData
 				result.Error = dashboardDataError(1)
@@ -997,16 +961,13 @@ func (s *Service) QueryDashboard(w http.ResponseWriter, r *http.Request, agentNa
 			if definition.Kind == gatewayapi.Pie {
 				categoryLimit = 4
 			}
-			rows, queryErr := queries.DashboardAggregateCategories(
-				ctx,
-				dashboarddb.DashboardAggregateCategoriesParams{
-					TenantNamespace: auth.tenantNamespace,
-					WidgetRevision:  widget.Revision,
-					FromTime:        req.From,
-					ToTime:          req.To,
-					MaxCategories:   categoryLimit,
-				},
-			)
+			rows, queryErr := queries.DashboardAggregateCategories(ctx, dashboarddb.DashboardAggregateCategoriesParams{
+				TenantNamespace: auth.tenantNamespace,
+				WidgetRevision:  widget.Revision,
+				FromTime:        req.From,
+				ToTime:          req.To,
+				MaxCategories:   categoryLimit,
+			})
 			if queryErr != nil {
 				result.Status = gatewayapi.InvalidData
 				result.Error = dashboardDataError(1)
@@ -1351,15 +1312,12 @@ func (s *Service) ListDashboardTableRows(w http.ResponseWriter, r *http.Request,
 
 	ctx, cancel := context.WithTimeout(r.Context(), quota.Query.Timeout.Duration)
 	defer cancel()
-	invalid, err := s.dashboards.DashboardCountInvalidRecords(
-		ctx,
-		dashboarddb.DashboardCountInvalidRecordsParams{
-			TenantNamespace: auth.tenantNamespace,
-			WidgetRevision:  widget.Revision,
-			FromTime:        from,
-			ToTime:          to,
-		},
-	)
+	invalid, err := s.dashboards.DashboardCountInvalidRecords(ctx, dashboarddb.DashboardCountInvalidRecordsParams{
+		TenantNamespace: auth.tenantNamespace,
+		WidgetRevision:  widget.Revision,
+		FromTime:        from,
+		ToTime:          to,
+	})
 	if err != nil {
 		apiutil.WriteError(w, r, mapDashboardStoreError("validate dashboard table", err))
 		return
@@ -1525,19 +1483,16 @@ func (s *Service) reserveDashboardCells(ctx context.Context, auth requestAuth, q
 		return nil
 	}
 	now := time.Now().UTC()
-	_, err := s.dashboards.DashboardReserveQueryWindow(
-		ctx,
-		dashboarddb.DashboardReserveQueryWindowParams{
-			TenantNamespace: auth.tenantNamespace,
-			SubjectID:       "*",
-			WindowKind:      "hour",
-			WindowStart:     now.Truncate(time.Hour),
-			Calls:           0,
-			Cells:           cells,
-			MaxCalls:        math.MaxInt64,
-			MaxCells:        quota.Query.ReturnedCellsPerHour,
-		},
-	)
+	_, err := s.dashboards.DashboardReserveQueryWindow(ctx, dashboarddb.DashboardReserveQueryWindowParams{
+		TenantNamespace: auth.tenantNamespace,
+		SubjectID:       "*",
+		WindowKind:      "hour",
+		WindowStart:     now.Truncate(time.Hour),
+		Calls:           0,
+		Cells:           cells,
+		MaxCalls:        math.MaxInt64,
+		MaxCells:        quota.Query.ReturnedCellsPerHour,
+	})
 	if err == nil {
 		return nil
 	}

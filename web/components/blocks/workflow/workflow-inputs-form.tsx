@@ -56,7 +56,7 @@ export function useWorkflowInputsForm(contract: WorkflowInputContract) {
   return useForm<WorkflowInputFormValues>({
     resolver,
     mode: "onBlur",
-    defaultValues: { inputs: {}, arbitrary_json: "" },
+    defaultValues: workflowInputFormDefaults(contract),
   })
 }
 

@@ -442,10 +442,7 @@ func (s *Service) checkSkillDeletion(ctx context.Context, access resourceAccess,
 	if err != nil || conflict != nil {
 		return conflict, err
 	}
-	refs, err := skill.ReferencingConsumers(ctx, s.k8sClient, ctrlclient.ObjectKey{
-		Namespace: access.namespace,
-		Name:      name,
-	})
+	refs, err := skill.ReferencingConsumers(ctx, s.k8sClient, ctrlclient.ObjectKey{Namespace: access.namespace, Name: name})
 	if err != nil || len(refs) == 0 {
 		return nil, err
 	}
@@ -689,20 +686,14 @@ func validateSkillSpec(namespace, name, description string, version int64, stora
 	if version < 1 {
 		fields = append(fields, gatewayapi.FieldError{Field: "version", Message: "must be at least 1"})
 	}
-	fields = append(fields, validateSkillStoragePath("storage_path", namespace, name, version, storagePath)...)
-	return fields
-}
-
-func validateSkillStoragePath(field, namespace, name string, version int64, storagePath string) []gatewayapi.FieldError {
 	bucket, _, err := skill.ParseStoragePath(storagePath)
 	if err != nil {
-		return []gatewayapi.FieldError{{Field: field, Message: err.Error()}}
+		return append(fields, gatewayapi.FieldError{Field: "storage_path", Message: err.Error()})
 	}
-	expected := (skill.Config{Bucket: bucket}).StoragePath(namespace, name, version)
-	if storagePath != expected {
-		return []gatewayapi.FieldError{{Field: field, Message: "must match the skill namespace, name, and version"}}
+	if storagePath != (skill.Config{Bucket: bucket}).StoragePath(namespace, name, version) {
+		fields = append(fields, gatewayapi.FieldError{Field: "storage_path", Message: "must match the skill namespace, name, and version"})
 	}
-	return nil
+	return fields
 }
 
 func validateSkillDescription(description string) []gatewayapi.FieldError {
@@ -711,13 +702,10 @@ func validateSkillDescription(description string) []gatewayapi.FieldError {
 		fields = append(fields, gatewayapi.FieldError{Field: "description", Message: "required"})
 	}
 	if len(description) > 1024 {
-		fields = append(
-			fields,
-			gatewayapi.FieldError{
-				Field:   "description",
-				Message: "must be at most 1024 characters",
-			},
-		)
+		fields = append(fields, gatewayapi.FieldError{
+			Field:   "description",
+			Message: "must be at most 1024 characters",
+		})
 	}
 	return fields
 }
@@ -734,13 +722,10 @@ func (s *Service) validateSkillRefs(ctx context.Context, namespace string, refs 
 			continue
 		}
 		if first, ok := seen[ref]; ok {
-			fields = append(
-				fields,
-				gatewayapi.FieldError{
-					Field:   fmt.Sprintf("skills[%d]", i),
-					Message: fmt.Sprintf("duplicate value %q first seen at index %d", name, first),
-				},
-			)
+			fields = append(fields, gatewayapi.FieldError{
+				Field:   fmt.Sprintf("skills[%d]", i),
+				Message: fmt.Sprintf("duplicate value %q first seen at index %d", name, first),
+			})
 			continue
 		}
 		seen[ref] = i
@@ -749,24 +734,16 @@ func (s *Service) validateSkillRefs(ctx context.Context, namespace string, refs 
 		if len(itemFields) > 0 {
 			continue
 		}
-		ns, err := scope.SelectedNamespace(
-			ctx,
-			s.k8sClient,
-			namespace,
-			scope.Selection{
-				Scope: agentzv1alpha1.ResourceScope(ref.Scope),
-				Kind:  agentzv1alpha1.OrganizationResourceKindSkill,
-				Name:  name,
-			},
-		)
+		ns, err := scope.SelectedNamespace(ctx, s.k8sClient, namespace, scope.Selection{
+			Scope: agentzv1alpha1.ResourceScope(ref.Scope),
+			Kind:  agentzv1alpha1.OrganizationResourceKindSkill,
+			Name:  name,
+		})
 		if err != nil {
-			fields = append(
-				fields,
-				gatewayapi.FieldError{
-					Field:   fmt.Sprintf("skills[%d].scope", i),
-					Message: "scope is not available from the selected Sandbox scope",
-				},
-			)
+			fields = append(fields, gatewayapi.FieldError{
+				Field:   fmt.Sprintf("skills[%d].scope", i),
+				Message: "scope is not available from the selected Sandbox scope",
+			})
 			continue
 		}
 		skill := &agentzv1alpha1.Skill{}
@@ -779,13 +756,10 @@ func (s *Service) validateSkillRefs(ctx context.Context, namespace string, refs 
 			return nil, nil, fmt.Errorf("get skill %q: %w", name, err)
 		}
 		if !skill.DeletionTimestamp.IsZero() {
-			fields = append(
-				fields,
-				gatewayapi.FieldError{
-					Field:   field,
-					Message: fmt.Sprintf("skill %q is being deleted", name),
-				},
-			)
+			fields = append(fields, gatewayapi.FieldError{
+				Field:   field,
+				Message: fmt.Sprintf("skill %q is being deleted", name),
+			})
 			continue
 		}
 		out = append(out, ref)
@@ -842,13 +816,10 @@ func (s *Service) PreviewMutableSkillImport(w http.ResponseWriter, r *http.Reque
 		if agents == nil {
 			agents = []gatewayapi.AgentName{}
 		}
-		items = append(
-			items,
-			gatewayapi.MutableSkillImportPreviewItem{
-				Name:           tree.Name,
-				ConflictAgents: agents,
-			},
-		)
+		items = append(items, gatewayapi.MutableSkillImportPreviewItem{
+			Name:           tree.Name,
+			ConflictAgents: agents,
+		})
 	}
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.MutableSkillImportPreviewResponse{Skills: items})
 }
@@ -972,13 +943,10 @@ func (s *Service) PreviewImmutableSkillImport(w http.ResponseWriter, r *http.Req
 	items := make([]gatewayapi.ImmutableSkillImportPreviewItem, 0, len(bundle.Skills))
 	for _, tree := range bundle.Skills {
 		_, conflict := immutableNames[tree.Name]
-		items = append(
-			items,
-			gatewayapi.ImmutableSkillImportPreviewItem{
-				Name:     tree.Name,
-				Conflict: conflict,
-			},
-		)
+		items = append(items, gatewayapi.ImmutableSkillImportPreviewItem{
+			Name:     tree.Name,
+			Conflict: conflict,
+		})
 	}
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ImmutableSkillImportPreviewResponse{Skills: items})
 }
@@ -1054,13 +1022,10 @@ func (s *Service) ImportImmutableSkills(w http.ResponseWriter, r *http.Request, 
 	}
 	refs := make([]agentzv1alpha1.ResourceReference, 0, len(bundle.Skills))
 	for _, tree := range bundle.Skills {
-		refs = append(
-			refs,
-			agentzv1alpha1.ResourceReference{
-				Scope: agentzv1alpha1.ResourceScopeWorkspace,
-				Name:  tree.Name,
-			},
-		)
+		refs = append(refs, agentzv1alpha1.ResourceReference{
+			Scope: agentzv1alpha1.ResourceScopeWorkspace,
+			Name:  tree.Name,
+		})
 	}
 	results := make([]gatewayapi.SkillImportAgentResult, len(agents))
 	for i, agent := range agents {
@@ -1292,14 +1257,10 @@ func (s *Service) rollbackImmutableImport(ctx context.Context, namespace string,
 			}
 			uid := item.UID
 			resourceVersion := item.ResourceVersion
-			err = s.k8sClient.Delete(
-				ctx,
-				item,
-				ctrlclient.Preconditions{
-					UID:             &uid,
-					ResourceVersion: &resourceVersion,
-				},
-			)
+			err = s.k8sClient.Delete(ctx, item, ctrlclient.Preconditions{
+				UID:             &uid,
+				ResourceVersion: &resourceVersion,
+			})
 			if apierrors.IsNotFound(err) {
 				err = nil
 			}
@@ -1791,24 +1752,21 @@ func (s *Service) ListImmutableSkillSummaries(w http.ResponseWriter, r *http.Req
 			access.effective.Allows(authorizationScope, authorization.OperationCreateSkill)
 		canModify := access.effective.Allows(authorizationScope, authorization.OperationUpdateSkill)
 		canDelete := access.effective.Allows(authorizationScope, authorization.OperationDeleteSkill)
-		items = append(
-			items,
-			gatewayapi.ImmutableSkillSummary{
-				Name:           item.Name,
-				Scope:          gatewayapi.ResourceScope(localScope),
-				CreatedBy:      actors[item.Spec.CreatedByUserID],
-				LastModifiedBy: actors[item.Spec.LastModifiedByUserID],
-				CanModify:      canModify || creator,
-				CanDelete:      canDelete || creator,
-				Description:    item.Spec.Description,
-				Version:        item.Spec.Version,
-				Agents:         references.Agents,
-				Sandboxes:      references.Sandboxes,
-				FileCount:      summary.FileCount,
-				SizeBytes:      summary.SizeBytes,
-				ModifiedAt:     summary.Modified,
-			},
-		)
+		items = append(items, gatewayapi.ImmutableSkillSummary{
+			Name:           item.Name,
+			Scope:          gatewayapi.ResourceScope(localScope),
+			CreatedBy:      actors[item.Spec.CreatedByUserID],
+			LastModifiedBy: actors[item.Spec.LastModifiedByUserID],
+			CanModify:      canModify || creator,
+			CanDelete:      canDelete || creator,
+			Description:    item.Spec.Description,
+			Version:        item.Spec.Version,
+			Agents:         references.Agents,
+			Sandboxes:      references.Sandboxes,
+			FileCount:      summary.FileCount,
+			SizeBytes:      summary.SizeBytes,
+			ModifiedAt:     summary.Modified,
+		})
 	}
 	if access.workspaceID != "" {
 		selected, err := s.selectedOrganizationResourceNames(
@@ -1868,24 +1826,21 @@ func (s *Service) ListImmutableSkillSummaries(w http.ResponseWriter, r *http.Req
 			if references.Sandboxes == nil {
 				references.Sandboxes = []gatewayapi.SandboxName{}
 			}
-			items = append(
-				items,
-				gatewayapi.ImmutableSkillSummary{
-					Name:           item.Name,
-					Scope:          gatewayapi.ResourceScopeOrganisation,
-					CreatedBy:      actors[item.Spec.CreatedByUserID],
-					LastModifiedBy: actors[item.Spec.LastModifiedByUserID],
-					CanModify:      false,
-					CanDelete:      false,
-					Description:    item.Spec.Description,
-					Version:        item.Spec.Version,
-					Agents:         references.Agents,
-					Sandboxes:      references.Sandboxes,
-					FileCount:      summary.FileCount,
-					SizeBytes:      summary.SizeBytes,
-					ModifiedAt:     summary.Modified,
-				},
-			)
+			items = append(items, gatewayapi.ImmutableSkillSummary{
+				Name:           item.Name,
+				Scope:          gatewayapi.ResourceScopeOrganisation,
+				CreatedBy:      actors[item.Spec.CreatedByUserID],
+				LastModifiedBy: actors[item.Spec.LastModifiedByUserID],
+				CanModify:      false,
+				CanDelete:      false,
+				Description:    item.Spec.Description,
+				Version:        item.Spec.Version,
+				Agents:         references.Agents,
+				Sandboxes:      references.Sandboxes,
+				FileCount:      summary.FileCount,
+				SizeBytes:      summary.SizeBytes,
+				ModifiedAt:     summary.Modified,
+			})
 		}
 	}
 	descending := params.SortOrder != nil &&
@@ -1932,14 +1887,10 @@ func (s *Service) ListImmutableSkillSummaries(w http.ResponseWriter, r *http.Req
 	if end < len(items) {
 		next = encodeOffsetToken(end)
 	}
-	apiutil.WriteJSON(
-		w,
-		http.StatusOK,
-		gatewayapi.ListImmutableSkillSummariesResponse{
-			Skills:        items[start:end],
-			NextPageToken: next,
-		},
-	)
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListImmutableSkillSummariesResponse{
+		Skills:        items[start:end],
+		NextPageToken: next,
+	})
 }
 
 // ExportImmutableSkills handles POST /api/skill/export.
@@ -1981,16 +1932,11 @@ func (s *Service) ExportImmutableSkills(w http.ResponseWriter, r *http.Request, 
 			return
 		}
 		names[name] = struct{}{}
-		ns, err := scope.SelectedNamespace(
-			r.Context(),
-			s.k8sClient,
-			access.namespace,
-			scope.Selection{
-				Scope: agentzv1alpha1.ResourceScope(ref.Scope),
-				Kind:  agentzv1alpha1.OrganizationResourceKindSkill,
-				Name:  name,
-			},
-		)
+		ns, err := scope.SelectedNamespace(r.Context(), s.k8sClient, access.namespace, scope.Selection{
+			Scope: agentzv1alpha1.ResourceScope(ref.Scope),
+			Kind:  agentzv1alpha1.OrganizationResourceKindSkill,
+			Name:  name,
+		})
 		if err != nil {
 			apiutil.WriteError(w, r, resourceForbidden(err))
 			return
@@ -2006,14 +1952,11 @@ func (s *Service) ExportImmutableSkills(w http.ResponseWriter, r *http.Request, 
 			apiutil.WriteInternalError(w, r, fmt.Errorf("inspect immutable skill export: %w", err))
 			return
 		}
-		selections = append(
-			selections,
-			skill.VersionSelection{
-				Namespace: ns,
-				Name:      name,
-				Version:   item.Spec.Version,
-			},
-		)
+		selections = append(selections, skill.VersionSelection{
+			Namespace: ns,
+			Name:      name,
+			Version:   item.Spec.Version,
+		})
 	}
 	w.Header().Set("Content-Type", "application/zip")
 	w.Header().Set("Content-Disposition", `attachment; filename="skills.zip"`)

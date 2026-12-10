@@ -138,7 +138,7 @@ func (r *MCPConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Reques
 
 	requiresExtAuth := conn.Spec.Auth != nil
 	if requiresExtAuth && !extAuth.ready {
-		err = fmt.Errorf("ext auth runtime is not ready")
+		err = errors.New("ext auth runtime is not ready")
 		statusErr := r.updateStatus(ctx, mcpConnectionStatusUpdate{
 			connection:  conn,
 			state:       agentzv1alpha1.MCPConnectionStateDegraded,

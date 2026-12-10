@@ -51,12 +51,7 @@ func (s *Service) CreateWorkflow(w http.ResponseWriter, r *http.Request, agtName
 	}
 
 	var req gatewayapi.CreateWorkflowRequest
-	if err := apiutil.DecodeJSONBody(r, &req, false); err != nil {
-		if apiErr, ok := errors.AsType[*apiutil.APIError](err); ok {
-			apiutil.WriteError(w, r, apiErr)
-			return
-		}
-		apiutil.WriteInternalError(w, r, err)
+	if !decodeJSONBody(w, r, &req, false) {
 		return
 	}
 
@@ -148,12 +143,7 @@ func (s *Service) DeleteWorkflows(w http.ResponseWriter, r *http.Request, agtNam
 	}
 
 	var req gatewayapi.DeleteWorkflowsRequest
-	if err := apiutil.DecodeJSONBody(r, &req, false); err != nil {
-		if apiErr, ok := errors.AsType[*apiutil.APIError](err); ok {
-			apiutil.WriteError(w, r, apiErr)
-			return
-		}
-		apiutil.WriteInternalError(w, r, err)
+	if !decodeJSONBody(w, r, &req, false) {
 		return
 	}
 

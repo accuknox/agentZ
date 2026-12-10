@@ -220,7 +220,7 @@ func TestResolve(t *testing.T) {
 			t.Parallel()
 			_, got := resolve(t, tt.batch, nodes, nil, testTemplates())
 			if !slices.Equal(got, tt.want) {
-				t.Fatalf("resolve(t, ) = %#v, want %#v", got, tt.want)
+				t.Fatalf("errors = %#v, want %#v", got, tt.want)
 			}
 		})
 	}
@@ -288,7 +288,7 @@ func TestResolveSubagent(t *testing.T) {
 		Message: "the Agent cannot run subagent steps yet. Retry shortly",
 	}}
 	if !slices.Equal(errs, missing) {
-		t.Fatalf("missing template: resolve(t, ) = %#v, want %#v", errs, missing)
+		t.Fatalf("missing template: errors = %#v, want %#v", errs, missing)
 	}
 
 	earlier := *compile(batch(withFiles(
@@ -649,7 +649,7 @@ func TestResolveRejectsInputs(t *testing.T) {
 			)
 			want := []gatewayapi.FieldError{{Field: "steps.1.inputs.0.from", Message: tt.want}}
 			if !slices.Equal(errs, want) {
-				t.Fatalf("resolve(t, ) = %#v, want %#v", errs, want)
+				t.Fatalf("errors = %#v, want %#v", errs, want)
 			}
 		})
 	}

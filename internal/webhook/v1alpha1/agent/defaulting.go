@@ -38,11 +38,6 @@ type Defaulter struct{}
 
 var _ admission.Defaulter[*agentzv1alpha1.Agent] = &Defaulter{}
 
-// NewDefaulter builds an Agent defaulter.
-func NewDefaulter() *Defaulter {
-	return &Defaulter{}
-}
-
 // Default applies defaults to an Agent resource.
 func (d *Defaulter) Default(ctx context.Context, agt *agentzv1alpha1.Agent) error {
 	request, err := admission.RequestFromContext(ctx)

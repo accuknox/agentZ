@@ -166,7 +166,7 @@ func TestResolvePoolRejectsUnsupportedAPIConversion(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ResolvePool() error = %v", err)
 	}
-	message := "These models cannot be used together. " + "Choose a different model combination."
+	message := "These models cannot be used together. Choose a different model combination."
 	validIssue := len(issues) == 1 && issues[0].Field == "members.1.model"
 	if !validIssue || issues[0].Message != message {
 		t.Fatalf("ResolvePool() issues = %#v, want unsupported members issue", issues)

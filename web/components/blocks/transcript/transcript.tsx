@@ -179,18 +179,18 @@ export function TranscriptRow({
           }
         >
           {row.entries.map((entry) => {
-            const [part] = entry.type === "work" ? entry.parts : []
-            if (agent && part?.type === "tool" && part.session)
-              return (
-                <SubAgent
-                  key={entry.key}
-                  call={part}
-                  session={part.session}
-                  agent={agent}
-                  scope={`${scope}:${row.key}`}
-                />
-              )
-            if (entry.type === "work")
+            if (entry.type === "work") {
+              const [part] = entry.parts
+              if (agent && part?.type === "tool" && part.session)
+                return (
+                  <SubAgent
+                    key={entry.key}
+                    call={part}
+                    session={part.session}
+                    agent={agent}
+                    scope={`${scope}:${row.key}`}
+                  />
+                )
               return (
                 <WorkGroup
                   key={entry.key}
@@ -201,6 +201,7 @@ export function TranscriptRow({
                   onAgentFileOpen={agent?.openFile}
                 />
               )
+            }
             const marked = isSelected(entry.key, selected)
             const mark = {
               "data-selected": marked || undefined,

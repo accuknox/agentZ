@@ -250,13 +250,8 @@ func ListSchedules(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName
 		return cmp.Compare(a.Name, b.Name)
 	})
 
-	start := min(offset, len(items))
-	end := min(start+limit, len(items))
-	nextOffset := 0
-	if end < len(items) {
-		nextOffset = end
-	}
-	return items[start:end], nextOffset, nil
+	page, next := paginate(items, limit, offset)
+	return page, next, nil
 }
 
 // NextRuns returns when each workflow's soonest active schedule fires next, for the agents in destinations.
@@ -374,6 +369,7 @@ func scheduleViewFromCRD(schedule *agentzv1alpha1.WorkflowSchedule) (gatewayapi.
 		Inputs:         &inputs,
 		TimeoutSeconds: schedule.Spec.TimeoutSeconds,
 		Suspend:        schedule.Spec.Suspend,
+		NextRunAt:      nextRun(schedule),
 		CreatedAt:      schedule.CreationTimestamp.Time,
 	}
 	if schedule.Spec.Delivery != nil {
@@ -388,7 +384,6 @@ func scheduleViewFromCRD(schedule *agentzv1alpha1.WorkflowSchedule) (gatewayapi.
 	if schedule.Spec.FailedRunsHistoryLimit != nil {
 		view.FailedRunsHistoryLimit = *schedule.Spec.FailedRunsHistoryLimit
 	}
-	view.NextRunAt = nextRun(schedule)
 	return view, nil
 }
 

@@ -148,7 +148,6 @@ export function ScheduleSheet({
   const form = useForm<WorkflowScheduleFormValues>({
     resolver: scheduleResolver,
     mode: "onBlur",
-    defaultValues: createDefaults,
     values: initialValues,
   })
   const workflowName = useWatch({ control: form.control, name: "workflow_name" })

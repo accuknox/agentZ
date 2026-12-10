@@ -13,6 +13,7 @@ import (
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	apimeta "k8s.io/apimachinery/pkg/api/meta"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -46,10 +47,7 @@ func (s *Service) PatchWorkflowRunStatus(w http.ResponseWriter, r *http.Request,
 		return
 	}
 
-	var message string
-	if req.Message != nil {
-		message = strings.TrimSpace(*req.Message)
-	}
+	message := strings.TrimSpace(ptr.Deref(req.Message, ""))
 
 	access, apiErr := s.resolveAgentAccess(r.Context(), agentName, authorization.OperationUseSharedAgent)
 	if apiErr != nil {
@@ -103,10 +101,7 @@ func (s *Service) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Requ
 		return
 	}
 
-	var message string
-	if req.Message != nil {
-		message = strings.TrimSpace(*req.Message)
-	}
+	message := strings.TrimSpace(ptr.Deref(req.Message, ""))
 
 	if req.Phase == gatewayapi.WorkflowRunNodePatchPhaseSucceeded {
 		status, err := s.stepStatus(r.Context(), run)
@@ -121,10 +116,7 @@ func (s *Service) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Requ
 			}
 		}
 		if len(unfinished) > 0 {
-			reason := fmt.Sprintf(
-				"node %q has unfinished steps %s. Wait for them before marking it Succeeded",
-				nodeName, strings.Join(unfinished, ", "),
-			)
+			reason := fmt.Sprintf("node %q has unfinished steps %s. Wait for them before marking it Succeeded", nodeName, strings.Join(unfinished, ", "))
 			apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "conflict", reason, nil))
 			return
 		}
@@ -153,7 +145,7 @@ func (s *Service) PatchWorkflowRunNodeStatus(w http.ResponseWriter, r *http.Requ
 }
 
 // InvokeWorkflowWebhook handles POST /api/workflow/{agentName}/{workflowName}/webhook.
-func (s *Service) InvokeWorkflowWebhook(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, params gatewayapi.InvokeWorkflowWebhookParams) {
+func (s *Service) InvokeWorkflowWebhook(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, params gatewayapi.InvokeWorkflowWebhookParams) {
 	var req gatewayapi.InvokeWorkflowWebhookJSONRequestBody
 	if !decodeJSONBody(w, r, &req, true) {
 		return
@@ -169,17 +161,17 @@ func (s *Service) InvokeWorkflowWebhook(w http.ResponseWriter, r *http.Request, 
 	if params.IdempotencyKey != nil {
 		key = auth.apiKeyID + "\n" + *params.IdempotencyKey
 	}
-	s.startDirectRun(w, r, agtName, workflowName, &req, params.TimeoutSeconds, auth.apiKeyID, key)
+	s.startDirectRun(w, r, agentName, workflowName, &req, params.TimeoutSeconds, auth.apiKeyID, key)
 }
 
 // StartWorkflowRun handles POST /api/workflow/{agentName}/{workflowName}/run.
-func (s *Service) StartWorkflowRun(w http.ResponseWriter, r *http.Request, agtName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, params gatewayapi.StartWorkflowRunParams) {
+func (s *Service) StartWorkflowRun(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, params gatewayapi.StartWorkflowRunParams) {
 	var req gatewayapi.StartWorkflowRunRequest
 	if !decodeJSONBody(w, r, &req, false) {
 		return
 	}
 	auth, _ := requestAuthState(r.Context())
-	s.startDirectRun(w, r, agtName, workflowName, req.Inputs, req.TimeoutSeconds, "", auth.actorID+"\n"+params.IdempotencyKey)
+	s.startDirectRun(w, r, agentName, workflowName, req.Inputs, req.TimeoutSeconds, "", auth.actorID+"\n"+params.IdempotencyKey)
 }
 
 func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentName, workflowName string, inputs *gatewayapi.JSONValue, timeout *int32, apiKeyID, key string) {
@@ -187,11 +179,6 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
 		return
-	}
-
-	timeoutSeconds := defaultRunTimeoutSeconds
-	if timeout != nil {
-		timeoutSeconds = *timeout
 	}
 
 	rawInputs, err := json.Marshal(inputs)
@@ -216,6 +203,7 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 		return
 	}
 
+	timeoutSeconds := ptr.Deref(timeout, defaultRunTimeoutSeconds)
 	resp, err := workflow.CreateDirectRun(r.Context(), s.k8sClient, ns, agentName, workflowName, rawInputs, timeoutSeconds, apiKeyID, key)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("start workflow run", err))
@@ -233,20 +221,14 @@ func (s *Service) ListWorkflowWebhookTriggers(w http.ResponseWriter, r *http.Req
 		return
 	}
 
-	limit := 50
-	if params.Limit != nil {
-		limit = int(*params.Limit)
-	}
+	limit := int(ptr.Deref(params.Limit, 50))
 
 	offset, ok := decodeOffsetPageToken(w, r, params.PageToken)
 	if !ok {
 		return
 	}
 
-	var workflowName string
-	if params.WorkflowName != nil {
-		workflowName = *params.WorkflowName
-	}
+	workflowName := ptr.Deref(params.WorkflowName, "")
 	items, nextOffset, err := workflow.ListWebhookTriggers(r.Context(), s.k8sClient, ns, agentName, workflowName, limit, offset)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("list workflow webhook triggers", err))
@@ -275,10 +257,7 @@ func (s *Service) ListWorkflowRuns(w http.ResponseWriter, r *http.Request, agent
 		return
 	}
 
-	limit := 50
-	if params.Limit != nil {
-		limit = int(*params.Limit)
-	}
+	limit := int(ptr.Deref(params.Limit, 50))
 
 	offset, ok := decodeOffsetPageToken(w, r, params.PageToken)
 	if !ok {
@@ -327,10 +306,8 @@ func (s *Service) WatchWorkflowRuns(w http.ResponseWriter, r *http.Request, agen
 	}
 
 	runFilter := map[string]struct{}{}
-	if req.RunNames != nil {
-		for _, runName := range *req.RunNames {
-			runFilter[runName] = struct{}{}
-		}
+	for _, runName := range ptr.Deref(req.RunNames, nil) {
+		runFilter[runName] = struct{}{}
 	}
 
 	flusher, ok := w.(http.Flusher)

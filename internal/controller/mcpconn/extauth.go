@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"context"
 	_ "embed"
+	"errors"
 	"fmt"
 	"log/slog"
 	"maps"
@@ -203,7 +204,7 @@ func (r *ExtAuthRuntimeReconciler) Reconcile(ctx context.Context, req ctrl.Reque
 		return ctrl.Result{}, r.deleteExtAuthRuntime(ctx, ns.Name)
 	}
 	if r.ControllerImage == "" {
-		return ctrl.Result{}, fmt.Errorf("controller image is required for ext auth runtime")
+		return ctrl.Result{}, errors.New("controller image is required for ext auth runtime")
 	}
 	ownerRefs := []metav1.OwnerReference{*metav1.NewControllerRef(ns, corev1.SchemeGroupVersion.WithKind("Namespace"))}
 
@@ -268,7 +269,7 @@ func (r *ExtAuthRuntimeReconciler) workspaceAccess(ctx context.Context, ns *core
 	}
 	organizationID := ns.Annotations[agentzv1alpha1.TenantOrganizationIDAnnotation]
 	if organizationID == "" {
-		return nil, fmt.Errorf("tenant namespace has no organization identity")
+		return nil, errors.New("tenant namespace has no organization identity")
 	}
 	providers := &agentzv1alpha1.InferenceProviderList{}
 	if err := r.List(ctx, providers, client.InNamespace(ns.Name)); err != nil {

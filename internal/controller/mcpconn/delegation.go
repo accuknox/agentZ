@@ -122,7 +122,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Contex
 			return err
 		}
 		if !needed {
-			err := r.removeDelegation(ctx, namespace, desired, gateway, consumed, missing)
+			err := r.removeDelegation(ctx, namespace, gateway, desired.Spec.Infrastructure.ParametersRef.Name, consumed, missing)
 			if err != nil {
 				return err
 			}
@@ -200,9 +200,8 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationRuntime(ctx context.Contex
 
 // removeDelegation drops the delegation listener from a Gateway that no
 // delegated route needs and restores the parameters it overrode.
-func (r *ExtAuthRuntimeReconciler) removeDelegation(ctx context.Context, namespace *corev1.Namespace, desired, gateway *gwv1.Gateway, consumed, missing bool) error {
+func (r *ExtAuthRuntimeReconciler) removeDelegation(ctx context.Context, namespace *corev1.Namespace, gateway *gwv1.Gateway, parametersName string, consumed, missing bool) error {
 	ns := namespace.Name
-	parametersName := desired.Spec.Infrastructure.ParametersRef.Name
 	// Sandbox reconciliation creates Gateways before their routes.
 	// Only delete a Gateway adopted by the delegation controller.
 	if !consumed && metav1.IsControlledBy(gateway, namespace) {

@@ -52,7 +52,8 @@ func TestReadExecution(t *testing.T) {
 	t.Parallel()
 	child := fmt.Sprintf(subagentCall, "ses_child")
 	calls := child + "," + fmt.Sprintf(subagentCall, "ses_resumed")
-	first := `[{"type":"user","id":"msg_1","text":"go","time":{"created":1000}},` + fmt.Sprintf(assistant, "msg_2", 1100, 2000, 9, calls) + "]"
+	prompt := `{"type":"user","id":"msg_1","text":"go","time":{"created":1000}}`
+	first := "[" + prompt + "," + fmt.Sprintf(assistant, "msg_2", 1100, 2000, 9, calls) + "]"
 	second := "[" + fmt.Sprintf(assistant, "msg_3", 4600, 5000, 4, child) + "]"
 	started := fmt.Sprintf(subagentCall, "ses_earlier")
 	earlier := fmt.Sprintf(assistant, "msg_5", 500, 900, 100, started)

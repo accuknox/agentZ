@@ -111,7 +111,7 @@ func (r *Reconciler) buildEgressPolicySpec(agt *agentzv1alpha1.Agent, envCfg san
 
 	return &ciliumapi.Rule{
 		EndpointSelector: ciliumapi.NewESFromLabels(
-			ciliumlabels.NewLabel("agentz.accuknox.com/agent", agt.Name, ciliumlabels.LabelSourceK8s),
+			ciliumlabels.NewLabel(agentzv1alpha1.AgentLabel, agt.Name, ciliumlabels.LabelSourceK8s),
 		),
 		Egress: egress,
 	}, nil

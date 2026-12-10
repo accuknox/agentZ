@@ -30,20 +30,20 @@ import (
 //
 // +kubebuilder:object:generate=false
 type Defaulter struct {
-	quotas WebhookConfig
+	dashboardQuota agentzv1alpha1.DashboardQuota
 }
 
 var _ admission.Defaulter[*agentzv1alpha1.Tenant] = &Defaulter{}
 
 // NewDefaulter builds a Tenant defaulter.
-func NewDefaulter(quotas WebhookConfig) *Defaulter {
-	return &Defaulter{quotas: quotas}
+func NewDefaulter(dashboardQuota agentzv1alpha1.DashboardQuota) *Defaulter {
+	return &Defaulter{dashboardQuota: dashboardQuota}
 }
 
 // Default applies the configured dashboard quota when a Tenant omits it.
 func (d *Defaulter) Default(_ context.Context, tenant *agentzv1alpha1.Tenant) error {
 	if tenant.Spec.DashboardQuota == nil {
-		tenant.Spec.DashboardQuota = d.quotas.DashboardQuota.DeepCopy()
+		tenant.Spec.DashboardQuota = d.dashboardQuota.DeepCopy()
 	}
 	return nil
 }

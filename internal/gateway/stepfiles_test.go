@@ -112,10 +112,6 @@ func podToken(pod *corev1.Pod, uid types.UID) authenticationv1.TokenReviewStatus
 	}
 }
 
-func output(name string, typ gatewayapi.StepOutputType) gatewayapi.StepOutput {
-	return gatewayapi.StepOutput{Name: name, Type: typ}
-}
-
 func fileStep(name string, inputs []gatewayapi.StepInput, outputs ...gatewayapi.StepOutput) gatewayapi.StepDefinition {
 	step := gatewayapi.StepDefinition{
 		Name:           &name,
@@ -144,19 +140,15 @@ type artifactCase struct {
 func TestStepArtifactAuthorizesThePod(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperAgent)
-	run := &agentzv1alpha1.WorkflowRun{}
-	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run)
-	if err != nil {
-		t.Fatal(err)
-	}
-	report := fileStep("x", nil, output("report", gatewayapi.StepOutputTypeFile))
+	run := g.run(t)
+	report := fileStep("x", nil, gatewayapi.StepOutput{Name: "report", Type: gatewayapi.StepOutputTypeFile})
 	gather := batchOf(t, g, run, "gather", true, nil, report)
 	x := gather.Name + ".x"
 	inputs := []gatewayapi.StepInput{{
 		Name: "report",
 		From: gatewayapi.ArtifactRef{StepId: &x, Output: new("report")},
 	}}
-	summarize := fileStep("a", inputs, output("summary", gatewayapi.StepOutputTypeFile))
+	summarize := fileStep("a", inputs, gatewayapi.StepOutput{Name: "summary", Type: gatewayapi.StepOutputTypeFile})
 	use := batchOf(t, g, run, "use", false, []wfv1.Workflow{*gather}, summarize)
 	a := stepPod(t, g, use, "a")
 
@@ -170,7 +162,7 @@ func TestStepArtifactAuthorizesThePod(t *testing.T) {
 	if err := g.k8s.Create(t.Context(), other); err != nil {
 		t.Fatal(err)
 	}
-	secret := fileStep("z", nil, output("secret", gatewayapi.StepOutputTypeFile))
+	secret := fileStep("z", nil, gatewayapi.StepOutput{Name: "secret", Type: gatewayapi.StepOutputTypeFile})
 	foreign := batchOf(t, g, other, "gather", true, nil, secret)
 	z := stepPod(t, g, foreign, "z")
 
@@ -345,12 +337,8 @@ type orchestratorArtifactCase struct {
 func TestOrchestratorArtifacts(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperAgent)
-	run := &agentzv1alpha1.WorkflowRun{}
-	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run)
-	if err != nil {
-		t.Fatal(err)
-	}
-	tree := fileStep("x", nil, output("tree", gatewayapi.StepOutputTypeDirectory))
+	run := g.run(t)
+	tree := fileStep("x", nil, gatewayapi.StepOutput{Name: "tree", Type: gatewayapi.StepOutputTypeDirectory})
 	gather := batchOf(t, g, run, "gather", false, nil, tree)
 	other := run.DeepCopy()
 	other.ObjectMeta = metav1.ObjectMeta{
@@ -361,7 +349,7 @@ func TestOrchestratorArtifacts(t *testing.T) {
 	if err := g.k8s.Create(t.Context(), other); err != nil {
 		t.Fatal(err)
 	}
-	secret := fileStep("z", nil, output("secret", gatewayapi.StepOutputTypeFile))
+	secret := fileStep("z", nil, gatewayapi.StepOutput{Name: "secret", Type: gatewayapi.StepOutputTypeFile})
 	foreign := batchOf(t, g, other, "gather", true, nil, secret)
 
 	tests := []orchestratorArtifactCase{
@@ -441,12 +429,12 @@ func TestOrchestratorArtifacts(t *testing.T) {
 		})
 	}
 
-	other2 := newStepsGateway(t, requestAuth{
+	otherAgent := newStepsGateway(t, requestAuth{
 		actorType:       requestActorSystem,
 		actorName:       "other",
 		tenantNamespace: testWorkspaceNS,
 	})
-	code, body := other2.do(t, http.MethodPost, "artifacts/upload", `{"name":"data","size":1}`)
+	code, body := otherAgent.do(t, http.MethodPost, "artifacts/upload", `{"name":"data","size":1}`)
 	if code != http.StatusForbidden {
 		t.Fatalf("another Agent = %d %s", code, body)
 	}
@@ -619,15 +607,11 @@ type downloadCase struct {
 func TestRunFileDownload(t *testing.T) {
 	t.Parallel()
 	g := newStepsGateway(t, helperUser)
-	run := &agentzv1alpha1.WorkflowRun{}
-	err := g.k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: testWorkspaceNS, Name: "triage-1"}, run)
-	if err != nil {
-		t.Fatal(err)
-	}
+	run := g.run(t)
 	outputs := []gatewayapi.StepOutput{
-		output("report", gatewayapi.StepOutputTypeFile),
-		output("tree", gatewayapi.StepOutputTypeDirectory),
-		output("missing", gatewayapi.StepOutputTypeFile),
+		gatewayapi.StepOutput{Name: "report", Type: gatewayapi.StepOutputTypeFile},
+		gatewayapi.StepOutput{Name: "tree", Type: gatewayapi.StepOutputTypeDirectory},
+		gatewayapi.StepOutput{Name: "missing", Type: gatewayapi.StepOutputTypeFile},
 	}
 	gather := batchOf(t, g, run, "gather", true, nil, fileStep("x", nil, outputs...))
 	stored := memblob.OpenBucket(nil)

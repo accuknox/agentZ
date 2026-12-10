@@ -21,11 +21,16 @@ import { McpViewSheet } from "./mcp-view-sheet"
 import { useServerSorting } from "@/lib/use-token-pagination"
 
 const watchMcpConnectionsQueryOptions = (
-  connectionNames: string[],
   mcpConnections: McpConnectionSummary[],
   workspaceId?: string
-) =>
-  queryOptions({
+) => {
+  const scope = workspaceId ? "Workspace" : "Organisation"
+  const connectionNames = mcpConnections
+    .filter((connection) => connection.scope === scope)
+    .map((connection) => connection.name)
+  const reference = (connection: McpConnectionSummary) =>
+    JSON.stringify([connection.scope, connection.name])
+  return queryOptions({
     queryKey: ["watchMcpConnections", workspaceId, connectionNames] as const,
     enabled: connectionNames.length > 0,
     placeholderData: mcpConnections,
@@ -36,27 +41,17 @@ const watchMcpConnectionsQueryOptions = (
     >({
       initialValue: mcpConnections,
       reducer: (rows, event) => {
-        const byReference = new Map(rows.map((row) => [JSON.stringify([row.scope, row.name]), row]))
-
-        for (const connection of event.mcp_connections) {
-          const reference = JSON.stringify([connection.scope, connection.name])
-          if (!byReference.has(reference)) {
-            continue
-          }
-          byReference.set(reference, connection)
-        }
-
-        return rows.map((row) => byReference.get(JSON.stringify([row.scope, row.name])) ?? row)
+        const updates = new Map(
+          event.mcp_connections.map((connection) => [reference(connection), connection])
+        )
+        return rows.map((row) => updates.get(reference(row)) ?? row)
       },
       refetchMode: "reset",
       streamFn: async ({ signal }) => {
         const result = await watchMcpConnections({
           baseUrl: await getGatewayBaseURL(),
           body: {
-            connections: connectionNames.map((name) => ({
-              name,
-              scope: workspaceId ? "Workspace" : "Organisation",
-            })),
+            connections: connectionNames.map((name) => ({ name, scope })),
           },
           signal,
           headers: workspaceId ? { "X-AgentZ-Workspace-ID": workspaceId } : undefined,
@@ -71,6 +66,7 @@ const watchMcpConnectionsQueryOptions = (
     retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 10_000),
     staleTime: Infinity,
   })
+}
 
 /** Without a page, the grid holds its loading layout. */
 export function McpTable({
@@ -104,12 +100,7 @@ export function McpTable({
 
   const [viewConnection, setViewConnection] = React.useState<McpConnectionSummary>()
   const mcpConnections = page?.mcpConnections ?? []
-  const connectionNames = mcpConnections
-    .filter((connection) => connection.scope === (workspaceId ? "Workspace" : "Organisation"))
-    .map((connection) => connection.name)
-  const query = useQuery(
-    watchMcpConnectionsQueryOptions(connectionNames, mcpConnections, workspaceId)
-  )
+  const query = useQuery(watchMcpConnectionsQueryOptions(mcpConnections, workspaceId))
   const rows = query.data ?? mcpConnections
   const columns = React.useMemo(
     () =>

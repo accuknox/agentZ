@@ -3598,6 +3598,10 @@ export type GuardrailTraceSource = {
   trace_id: TraceId
   span_id: SpanId
   operation_id: number
+  /**
+   * Whether Lens lists the operation's trace.
+   */
+  listed: boolean
 }
 
 export type ListGuardrailEventsResponse = {

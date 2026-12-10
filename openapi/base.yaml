@@ -13859,7 +13859,8 @@ components:
         trace_id: {$ref: '#/components/schemas/TraceID'}
         span_id: {$ref: '#/components/schemas/SpanID'}
         operation_id: {type: integer, format: int64}
-      required: [workspace_id, agent_name, client_id, user_id, session_id, trace_id, span_id, operation_id]
+        listed: {type: boolean, description: Whether Lens lists the operation's trace.}
+      required: [workspace_id, agent_name, client_id, user_id, session_id, trace_id, span_id, operation_id, listed]
     ListGuardrailEventsResponse:
       type: object
       additionalProperties: false

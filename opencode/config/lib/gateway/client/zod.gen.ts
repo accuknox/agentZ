@@ -3963,6 +3963,7 @@ export const zGuardrailTraceSource = z.object({
     .max(BigInt("9223372036854775807"), {
       error: "Invalid value: Expected int64 to be <= 9223372036854775807",
     }),
+  listed: z.boolean(),
 })
 
 export const zGuardrailEvent = z.object({

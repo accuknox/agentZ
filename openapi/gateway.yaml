@@ -5859,6 +5859,9 @@ components:
           type: string
         client_id:
           type: string
+        listed:
+          description: Whether Lens lists the operation's trace.
+          type: boolean
         operation_id:
           format: int64
           type: integer
@@ -5881,6 +5884,7 @@ components:
       - trace_id
       - span_id
       - operation_id
+      - listed
       type: object
     ImmutableSkillImportPreviewItem:
       additionalProperties: false

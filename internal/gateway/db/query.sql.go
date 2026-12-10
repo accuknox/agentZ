@@ -2018,7 +2018,7 @@ WITH event AS (
 ), candidates AS (
   SELECT w.id AS workspace_id, w.namespace, w.type::text AS workspace_type,
     sp.agent_name, ''::text AS client_id, ''::text AS user_id, sp.session_id,
-    sp.trace_id, sp.span_id, sp.id AS operation_id,
+    sp.trace_id, sp.span_id, sp.id AS operation_id, true AS listed,
     CASE WHEN sp.trace_id = event.trace_id AND sp.span_id = event.span_id THEN 0 ELSE 1 END AS priority
   FROM event
   JOIN workspaces w ON w.organization_id = event.organization_id
@@ -2035,6 +2035,8 @@ WITH event AS (
   SELECT w.id, w.namespace, w.type::text,
     ''::text, op.client_id, op.user_id, op.session_id,
     coalesce(run.trace_id, op.trace_id), op.span_id, op.id,
+    -- Lens records unparented Copilot gateway calls only through native telemetry.
+    op.run_id IS NOT NULL OR op.native OR op.agent_kind NOT IN ('github-copilot-cli', 'github-copilot-desktop'),
     CASE WHEN op.trace_id = event.trace_id AND op.span_id = event.span_id THEN 0 ELSE 1 END
   FROM event
   JOIN workspaces w ON w.organization_id = event.organization_id
@@ -2050,7 +2052,7 @@ WITH event AS (
         AND event.occurred_at <= op.end_time))
   LEFT JOIN observer_app_operations run ON run.id = op.run_id
 )
-SELECT workspace_id, namespace, workspace_type, agent_name, client_id, user_id, session_id, trace_id, span_id, operation_id, priority FROM candidates
+SELECT workspace_id, namespace, workspace_type, agent_name, client_id, user_id, session_id, trace_id, span_id, operation_id, listed, priority FROM candidates
 WHERE priority = (SELECT min(priority) FROM candidates)
 ORDER BY operation_id
 LIMIT 2
@@ -2072,6 +2074,7 @@ type GatewayFindGuardrailTraceSourceRow struct {
 	TraceID       []byte `json:"trace_id"`
 	SpanID        []byte `json:"span_id"`
 	OperationID   int64  `json:"operation_id"`
+	Listed        bool   `json:"listed"`
 	Priority      int32  `json:"priority"`
 }
 
@@ -2095,6 +2098,7 @@ func (q *Queries) GatewayFindGuardrailTraceSource(ctx context.Context, arg Gatew
 			&i.TraceID,
 			&i.SpanID,
 			&i.OperationID,
+			&i.Listed,
 			&i.Priority,
 		); err != nil {
 			return nil, err

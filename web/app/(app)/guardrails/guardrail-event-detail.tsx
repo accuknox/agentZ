@@ -343,7 +343,7 @@ export function GuardrailEventDetail({
             <ContentIcon aria-hidden className="size-4 text-muted-foreground" />
             {contentHeading}
           </h3>
-          {captured?.source && workspacePath ? (
+          {captured?.source?.listed && workspacePath ? (
             <Link
               className="inline-flex items-center gap-1 text-sm text-primary underline-offset-4 hover:underline"
               href={{

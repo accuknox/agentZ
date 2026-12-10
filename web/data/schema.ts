@@ -103,7 +103,7 @@ const chatEndpoints: readonly InferenceModelEndpoint[] = [
 ]
 
 /** isChatModel follows agentgateway's catalog: a model without endpoints is a chat model. */
-function isChatModel(model: Pick<InferenceModel, "endpoints">) {
+export function isChatModel(model: Pick<InferenceModel, "endpoints">) {
   return (
     !model.endpoints?.length || model.endpoints.some((endpoint) => chatEndpoints.includes(endpoint))
   )

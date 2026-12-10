@@ -32,6 +32,12 @@ type validateProviderCase struct {
 	valid bool
 }
 
+type providerOperationsCase struct {
+	name       string
+	spec       agentzv1alpha1.InferenceProviderSpec
+	operations []Operation
+}
+
 func TestValidateProvider(t *testing.T) {
 	t.Parallel()
 
@@ -1107,24 +1113,12 @@ func TestPinnedTargetsOverrideForwardedModel(t *testing.T) {
 func TestDelegatedProviderOperations(t *testing.T) {
 	t.Parallel()
 
-	forwarded := []string{
-		"/fim/completions", "/completions", "/responses/compact", "/images/generations", "/images/edits", "/images/variations",
-		"/ocr", "/audio/transcriptions", "/audio/translations", "/audio/speech",
+	forwarded := []Operation{
+		FIMCompletions, Completions, ResponsesCompact, ImageGenerations, ImageEdits, ImageVariations,
+		OCR, AudioTranscriptions, AudioTranslations, AudioSpeech,
 	}
-	typed := []string{"/chat/completions", "/responses", "/messages", "/messages/count_tokens"}
-	decisions := []string{"/decisions", "/systemone"}
-	embeddings := []string{"/embeddings", "/rerank"}
-	full := slices.Concat(typed, forwarded)
-	azure := slices.Concat(typed, embeddings, decisions, forwarded)
-	openAI := slices.Concat(typed, embeddings, decisions, []string{"/realtime"}, forwarded)
-	anthropic := append([]string{"/chat/completions", "/messages", "/messages/count_tokens"}, forwarded...)
-	geminiPaths := []string{":generateContent", ":streamGenerateContent", ":countTokens"}
-	vertexPaths := []string{":rawPredict", ":streamRawPredict"}
-	bedrockPaths := []string{"/invoke", "/invoke-with-response-stream", "/converse", "/converse-stream"}
-	gemini := slices.Concat(full[:1], embeddings[:1], decisions, geminiPaths, forwarded)
-	vertex := slices.Concat(full[:1], embeddings, geminiPaths, vertexPaths, forwarded)
-	bedrock := slices.Concat(full[:4], embeddings, bedrockPaths, forwarded)
-	endpoints := slices.Concat(openAI, geminiPaths, vertexPaths, bedrockPaths)
+	chat := []Operation{ChatCompletions, Responses, Messages, AnthropicTokenCount}
+	anthropic := []Operation{ChatCompletions, Messages, AnthropicTokenCount}
 	kind := func(kind agentzv1alpha1.InferenceProviderKind) agentzv1alpha1.InferenceProviderSpec {
 		return agentzv1alpha1.InferenceProviderSpec{Kind: kind}
 	}
@@ -1141,49 +1135,161 @@ func TestDelegatedProviderOperations(t *testing.T) {
 	}
 	openAICompatible := agentzv1alpha1.InferenceProviderKindOpenAICompatible
 	anthropicCompatible := agentzv1alpha1.InferenceProviderKindAnthropicCompatible
-	want := map[string]struct {
-		spec      agentzv1alpha1.InferenceProviderSpec
-		endpoints []string
-	}{
-		"Claude subscription":     {kind(agentzv1alpha1.InferenceProviderKindClaudeSubscription), []string{"/messages", "/messages/count_tokens"}},
-		"Codex":                   {kind(agentzv1alpha1.InferenceProviderKindOpenAICodex), []string{"/responses"}},
-		"Anthropic":               {kind(agentzv1alpha1.InferenceProviderKindAnthropic), anthropic},
-		"Gemini":                  {kind(agentzv1alpha1.InferenceProviderKindGemini), gemini},
-		"Vertex AI":               {kind(agentzv1alpha1.InferenceProviderKindVertexAI), vertex},
-		"OpenAI":                  {kind(agentzv1alpha1.InferenceProviderKindOpenAI), openAI},
-		"Azure":                   {kind(agentzv1alpha1.InferenceProviderKindAzure), azure},
-		"Bedrock":                 {kind(agentzv1alpha1.InferenceProviderKindBedrock), bedrock},
-		"Unknown":                 {kind("Unknown"), nil},
-		"OpenAI-compatible":       {declaring(openAICompatible), full},
-		"Anthropic-compatible":    {declaring(anthropicCompatible), anthropic},
-		"Completions":             {declaring(anthropicCompatible, agentgatewayv1alpha1.ProviderFormatCompletions), full},
-		"Messages":                {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatMessages), anthropic},
-		"Responses":               {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatResponses), slices.Concat(typed[1:], forwarded)},
-		"Messages and Responses":  {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatMessages, agentgatewayv1alpha1.ProviderFormatResponses), full},
-		"Embeddings":              {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatEmbeddings), slices.Concat(typed[3:], embeddings[:1], forwarded)},
-		"Completions, Embeddings": {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatCompletions, agentgatewayv1alpha1.ProviderFormatEmbeddings), slices.Concat(typed, embeddings[:1], forwarded)},
-		"Rerank":                  {declaring(anthropicCompatible, agentgatewayv1alpha1.ProviderFormatRerank), slices.Concat(typed[3:], embeddings[1:], forwarded)},
-		"Decisions":               {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatDecisions), slices.Concat(typed[3:], decisions, forwarded)},
-		"SystemOne":               {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatSystemOne), slices.Concat(typed[3:], decisions, forwarded)},
-		"Realtime":                {declaring(anthropicCompatible, agentgatewayv1alpha1.ProviderFormatRealtime), slices.Concat(typed[3:], []string{"/realtime"}, forwarded)},
-		"Completions, Realtime":   {declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatCompletions, agentgatewayv1alpha1.ProviderFormatRealtime), slices.Concat(typed, []string{"/realtime"}, forwarded)},
+	cases := []providerOperationsCase{
+		{
+			name:       "Claude subscription",
+			spec:       kind(agentzv1alpha1.InferenceProviderKindClaudeSubscription),
+			operations: []Operation{Messages, AnthropicTokenCount},
+		},
+		{
+			name:       "Codex",
+			spec:       kind(agentzv1alpha1.InferenceProviderKindOpenAICodex),
+			operations: []Operation{Responses},
+		},
+		{
+			name:       "Anthropic",
+			spec:       kind(agentzv1alpha1.InferenceProviderKindAnthropic),
+			operations: slices.Concat(anthropic, forwarded),
+		},
+		{
+			name: "Gemini",
+			spec: kind(agentzv1alpha1.InferenceProviderKindGemini),
+			operations: slices.Concat(
+				chat,
+				[]Operation{Embeddings, Decisions, SystemOne, GenerateContent, StreamGenerateContent, GeminiCountTokens},
+				forwarded,
+			),
+		},
+		{
+			name: "Vertex AI",
+			spec: kind(agentzv1alpha1.InferenceProviderKindVertexAI),
+			operations: slices.Concat(
+				chat,
+				[]Operation{Embeddings, Rerank, GenerateContent, StreamGenerateContent, GeminiCountTokens, RawPredict, StreamRawPredict},
+				forwarded,
+			),
+		},
+		{
+			name:       "OpenAI",
+			spec:       kind(agentzv1alpha1.InferenceProviderKindOpenAI),
+			operations: slices.Concat(chat, []Operation{Embeddings, Rerank, Decisions, SystemOne, Realtime}, forwarded),
+		},
+		{
+			name:       "Azure",
+			spec:       kind(agentzv1alpha1.InferenceProviderKindAzure),
+			operations: slices.Concat(chat, []Operation{Embeddings, Rerank, Decisions, SystemOne}, forwarded),
+		},
+		{
+			name: "Bedrock",
+			spec: kind(agentzv1alpha1.InferenceProviderKindBedrock),
+			operations: slices.Concat(
+				chat,
+				[]Operation{Embeddings, Rerank, BedrockInvoke, BedrockInvokeStream, BedrockConverse, BedrockConverseStream},
+				forwarded,
+			),
+		},
+		{
+			name: "Unknown",
+			spec: kind("Unknown"),
+		},
+		{
+			name:       "OpenAI-compatible",
+			spec:       declaring(openAICompatible),
+			operations: slices.Concat(chat, forwarded),
+		},
+		{
+			name:       "Anthropic-compatible",
+			spec:       declaring(anthropicCompatible),
+			operations: slices.Concat(anthropic, forwarded),
+		},
+		{
+			name:       "Completions",
+			spec:       declaring(anthropicCompatible, agentgatewayv1alpha1.ProviderFormatCompletions),
+			operations: slices.Concat(chat, forwarded),
+		},
+		{
+			name:       "Messages",
+			spec:       declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatMessages),
+			operations: slices.Concat(anthropic, forwarded),
+		},
+		{
+			name:       "Responses",
+			spec:       declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatResponses),
+			operations: slices.Concat([]Operation{Responses, Messages, AnthropicTokenCount}, forwarded),
+		},
+		{
+			name: "Messages and Responses",
+			spec: declaring(
+				openAICompatible,
+				agentgatewayv1alpha1.ProviderFormatMessages,
+				agentgatewayv1alpha1.ProviderFormatResponses,
+			),
+			operations: slices.Concat(chat, forwarded),
+		},
+		{
+			name:       "Embeddings",
+			spec:       declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatEmbeddings),
+			operations: slices.Concat([]Operation{AnthropicTokenCount, Embeddings}, forwarded),
+		},
+		{
+			name: "Completions, Embeddings",
+			spec: declaring(
+				openAICompatible,
+				agentgatewayv1alpha1.ProviderFormatCompletions,
+				agentgatewayv1alpha1.ProviderFormatEmbeddings,
+			),
+			operations: slices.Concat(chat, []Operation{Embeddings}, forwarded),
+		},
+		{
+			name:       "Rerank",
+			spec:       declaring(anthropicCompatible, agentgatewayv1alpha1.ProviderFormatRerank),
+			operations: slices.Concat([]Operation{AnthropicTokenCount, Rerank}, forwarded),
+		},
+		{
+			name:       "Decisions",
+			spec:       declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatDecisions),
+			operations: slices.Concat([]Operation{AnthropicTokenCount, Decisions, SystemOne}, forwarded),
+		},
+		{
+			name:       "SystemOne",
+			spec:       declaring(openAICompatible, agentgatewayv1alpha1.ProviderFormatSystemOne),
+			operations: slices.Concat([]Operation{AnthropicTokenCount, Decisions, SystemOne}, forwarded),
+		},
+		{
+			name:       "Realtime",
+			spec:       declaring(anthropicCompatible, agentgatewayv1alpha1.ProviderFormatRealtime),
+			operations: slices.Concat([]Operation{AnthropicTokenCount, Realtime}, forwarded),
+		},
+		{
+			name: "Completions, Realtime",
+			spec: declaring(
+				openAICompatible,
+				agentgatewayv1alpha1.ProviderFormatCompletions,
+				agentgatewayv1alpha1.ProviderFormatRealtime,
+			),
+			operations: slices.Concat(chat, []Operation{Realtime}, forwarded),
+		},
 	}
 	body := []byte(`{"model":"model","store":false,"stream":true}`)
-	for name, test := range want {
-		supported := test.endpoints
-		for _, endpoint := range endpoints {
+	every := slices.Concat(DelegatedOperations, ModelPathOperations)
+	for _, test := range cases {
+		supported := make([]string, len(test.operations))
+		for i, operation := range test.operations {
+			supported[i] = string(operation)
+		}
+		for _, operation := range every {
 			query, payload := url.Values(nil), body
-			if Operation(endpoint) == Realtime {
+			if operation == Realtime {
 				query, payload = url.Values{"model": {"model"}}, nil
 			}
-			input, err := ValidateDelegated(ModelPath{Operation: Operation(endpoint)}, query, "application/json", payload)
+			input, err := ValidateDelegated(ModelPath{Operation: operation}, query, "application/json", payload)
 			if err != nil {
 				t.Fatal(err)
 			}
 			err = input.ValidateProvider(test.spec)
-			allowed := slices.Contains(supported, endpoint)
+			allowed := slices.Contains(test.operations, operation)
 			if (err == nil) != allowed {
-				t.Errorf("%s %s allowed = %v, want %v", name, endpoint, err == nil, allowed)
+				t.Errorf("%s %s allowed = %v, want %v", test.name, operation, err == nil, allowed)
 			}
 			if err == nil {
 				continue
@@ -1193,7 +1299,7 @@ func TestDelegatedProviderOperations(t *testing.T) {
 				message = "this model supports " + strings.Join(supported, ", ") + "; choose a supported endpoint"
 			}
 			if err.Error() != message {
-				t.Errorf("%s %s error = %q, want %q", name, endpoint, err, message)
+				t.Errorf("%s %s error = %q, want %q", test.name, operation, err, message)
 			}
 		}
 	}

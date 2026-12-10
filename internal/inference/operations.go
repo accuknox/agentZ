@@ -112,12 +112,16 @@ var ModelPathOperations = []Operation{
 	BedrockInvoke, BedrockInvokeStream, BedrockConverse, BedrockConverseStream,
 }
 
-// ProviderOperations returns the delegated operations agentgateway serves for
-// a provider, natively or by translation, as its supported_formats declares.
-// Routes alone do not establish support: Responses cannot be translated to
-// Anthropic Messages or Gemini, agentgateway declares Realtime only for OpenAI
-// and for compatible providers that declare it, and a provider with either
-// Decisions or SystemOne serves both by translation. Native Gemini routes
+// ProviderOperations returns the delegated operations agentgateway v1.8.1
+// serves for a provider, natively or by translation, as its supported_formats
+// and CHAT_TRANSLATIONS declare. Where agentgateway decides by model, as for
+// Vertex Claude, Gemini and other publishers or Bedrock's endpoints, an
+// operation that some model of the provider serves is allowed, and
+// agentgateway refuses the model it cannot convert. Responses cannot be
+// translated to Anthropic Messages, agentgateway declares Realtime only for
+// OpenAI and for compatible providers that declare it, a provider with either
+// Decisions or SystemOne serves both, and agentgateway estimates Anthropic
+// token counts for providers without a native count. Native Gemini routes
 // serve Gemini models on Vertex; native Vertex and Bedrock paths belong to
 // their own provider's API. Other forwarded operations are not gated by
 // agentgateway, so every API-key provider allows them and its upstream
@@ -133,11 +137,12 @@ func ProviderOperations(spec agentzv1alpha1.InferenceProviderSpec) []Operation {
 		operations = []Operation{ChatCompletions, Messages, AnthropicTokenCount}
 	case agentzv1alpha1.InferenceProviderKindGemini:
 		operations = []Operation{
-			ChatCompletions, Embeddings, Decisions, SystemOne, GenerateContent, StreamGenerateContent, GeminiCountTokens,
+			ChatCompletions, Responses, Messages, AnthropicTokenCount, Embeddings, Decisions, SystemOne,
+			GenerateContent, StreamGenerateContent, GeminiCountTokens,
 		}
 	case agentzv1alpha1.InferenceProviderKindVertexAI:
 		operations = []Operation{
-			ChatCompletions, Embeddings, Rerank,
+			ChatCompletions, Responses, Messages, AnthropicTokenCount, Embeddings, Rerank,
 			GenerateContent, StreamGenerateContent, GeminiCountTokens, RawPredict, StreamRawPredict,
 		}
 	case agentzv1alpha1.InferenceProviderKindBedrock:

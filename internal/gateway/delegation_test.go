@@ -1765,6 +1765,23 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			})
 		}
 
+		t.Run("Google providers advertise translated chat formats", func(t *testing.T) {
+			want := map[agentzv1alpha1.InferenceProviderKind]string{
+				agentzv1alpha1.InferenceProviderKindGemini:   `"supported_endpoints":["/chat/completions","/responses","/messages","/messages/count_tokens","/embeddings","/decisions","/systemone",":generateContent",":streamGenerateContent",":countTokens","/fim/completions"`,
+				agentzv1alpha1.InferenceProviderKindVertexAI: `"supported_endpoints":["/chat/completions","/responses","/messages","/messages/count_tokens","/embeddings","/rerank",":generateContent",":streamGenerateContent",":countTokens",":rawPredict",":streamRawPredict","/fim/completions"`,
+			}
+			for kind, endpoints := range want {
+				configure(kind)
+				request := httptest.NewRequest(http.MethodGet, "/api/inference/v1/models", nil)
+				request.Header.Set("X-Goog-Api-Key", key)
+				response := httptest.NewRecorder()
+				service.handleDelegatedRequest(response, request)
+				if !strings.Contains(response.Body.String(), endpoints) {
+					t.Fatalf("%s models returned %d: %s", kind, response.Code, response.Body)
+				}
+			}
+		})
+
 		t.Run("router admits only model paths", func(t *testing.T) {
 			configure(agentzv1alpha1.InferenceProviderKindBedrock)
 			spec, err := gatewayapi.GetSwagger()

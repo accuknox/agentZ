@@ -255,6 +255,7 @@ async function Traces({
             : undefined
         }
         error={result.error}
+        range={params.range}
         workspaceId={workspaceId}
       />
     )
@@ -287,6 +288,7 @@ async function Traces({
       data={result.data}
       subject={subject}
       error={result.error}
+      range={params.range}
       workspaceId={workspaceId}
     />
   )

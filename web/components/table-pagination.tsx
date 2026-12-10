@@ -36,11 +36,13 @@ export function TokenTablePagination({
   nextPageToken,
   pageTokenKey = "page_token",
   tokenStackKey = "token_stack",
+  pinned,
 }: {
   hasNextPage: boolean
   nextPageToken: string
   pageTokenKey?: string
   tokenStackKey?: string
+  pinned?: Record<string, string>
 }) {
   const pagination = useTokenPagination({ pageTokenKey, tokenStackKey })
 
@@ -48,7 +50,7 @@ export function TokenTablePagination({
     <TablePagination
       canGoNext={hasNextPage}
       canGoPrevious={pagination.canGoPrevious}
-      goNext={() => pagination.goNext(nextPageToken)}
+      goNext={() => pagination.goNext(nextPageToken, pinned)}
       goPrevious={pagination.goPrevious}
       pending={pagination.pending}
     />

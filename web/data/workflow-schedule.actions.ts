@@ -1,7 +1,5 @@
 "use server"
 
-import type { Route } from "next"
-import { redirect } from "next/navigation"
 import { updateTag } from "next/cache"
 import * as z from "zod"
 import {
@@ -78,7 +76,8 @@ export async function createWorkflowScheduleFormAction(
     return { error: result.error }
   }
 
-  finishWorkflowScheduleMutation(scope, agentName)
+  updateTag(workflowsTag)
+  updateTag(agentWorkflowsTag(agentName))
   return { success: true }
 }
 
@@ -142,7 +141,8 @@ export async function updateWorkflowScheduleFormAction(
     return { error: result.error }
   }
 
-  finishWorkflowScheduleMutation(scope, agentName)
+  updateTag(workflowsTag)
+  updateTag(agentWorkflowsTag(agentName))
   return { success: true }
 }
 
@@ -217,7 +217,8 @@ export async function deleteWorkflowScheduleFormAction(
     return { error: result.error }
   }
 
-  finishWorkflowScheduleMutation(scope, agentName)
+  updateTag(workflowsTag)
+  updateTag(agentWorkflowsTag(agentName))
   return { success: true }
 }
 
@@ -291,14 +292,6 @@ async function parseScheduleForm(
     data: parsed.data,
     inputs: workflowScheduleInputsToJSON(parsed.data.inputs),
   } satisfies ParsedScheduleForm
-}
-
-function finishWorkflowScheduleMutation(scope: WorkflowActionScope, agentName: string): never {
-  updateTag(workflowsTag)
-  updateTag(agentWorkflowsTag(agentName))
-  redirect(
-    `${scope.basePath}/workflows/triggers?agent_name=${encodeURIComponent(agentName)}&type=schedule` as Route
-  )
 }
 
 function invalidFormState(message: string, issues: z.ZodIssue[]) {

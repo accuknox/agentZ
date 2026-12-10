@@ -28,6 +28,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/webhook/admission"
 
+	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/sandboxutil"
 	"github.com/accuknox/agentz/internal/scope"
 	"github.com/accuknox/agentz/internal/skill"
@@ -272,21 +273,32 @@ func (v *Validator) validateInference(ctx context.Context, sandbox *agentzv1alph
 			fields = append(fields, field.Forbidden(path.Child("models"), "Claude subscriptions are only available to external Claude agents"))
 			continue
 		}
-		enabled := make(map[string]struct{}, len(provider.Spec.Models))
+		enabled := make(map[string]agentzv1alpha1.InferenceModel, len(provider.Spec.Models))
 		for _, model := range provider.Spec.Models {
-			enabled[model.ID] = struct{}{}
+			enabled[model.ID] = model
 		}
 		for _, modelID := range modelIDs {
-			if _, exists := enabled[modelID]; exists {
+			model, exists := enabled[modelID]
+			if !exists {
+				fields = append(
+					fields,
+					field.NotFound(
+						path.Child("models"),
+						ref.Name+"/"+modelID,
+					),
+				)
 				continue
 			}
-			fields = append(
-				fields,
-				field.NotFound(
-					path.Child("models"),
-					ref.Name+"/"+modelID,
-				),
-			)
+			if inference.ChatModel(model) {
+				continue
+			}
+			selected := agentzv1alpha1.InferenceModelRef{Scope: ref.Scope, Provider: ref.Name, Model: modelID}
+			if selected == sandbox.Spec.Inference.DefaultModel {
+				fields = append(fields, field.Invalid(path.Child("defaultModel"), selected, "must be a chat model"))
+			}
+			if small := sandbox.Spec.Inference.SmallModel; small != nil && selected == *small {
+				fields = append(fields, field.Invalid(path.Child("smallModel"), selected, "must be a chat model"))
+			}
 		}
 	}
 	return fields

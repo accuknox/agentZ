@@ -39,7 +39,14 @@ import {
   SelectItem,
   SelectGroup,
 } from "@/components/ui/select"
-import { delegationModelCompatibility, delegationRequiresModel } from "@/data/schema"
+import {
+  apiKeyExpiries,
+  apiKeyModel,
+  delegationModelCompatibility,
+  delegationRequiresModel,
+  type APIKeyModel,
+} from "@/data/schema"
+import { APIKeyCreated } from "@/app/(account)/settings/applications/api-keys"
 import type { DelegationCatalog, LensApp } from "@/lib/gateway/client"
 import type { DelegationRequest } from "@/lib/delegation"
 import { approveConsentAction, delegationWorkspaceAction, denyDeviceConsentAction } from "./actions"
@@ -103,6 +110,8 @@ export function Consent({
   const needsModel =
     !selection.models.length && delegationRequiresModel(client.agent, request.type, scopes)
   const [error, setError] = useState<string>()
+  const [expiresInDays, setExpiresInDays] = useState<(typeof apiKeyExpiries)[number]>("90")
+  const [created, setCreated] = useState<{ key: string; models: APIKeyModel[] }>()
   const [pending, startTransition] = useTransition()
   const [loadError, setLoadError] = useState<string>()
   const [loading, startLoading] = useTransition()
@@ -178,11 +187,13 @@ export function Consent({
         </div>
         <div className="flex flex-col gap-3">
           <h1 className="text-3xl font-semibold tracking-tight">
-            Authorize <span className="wrap-anywhere text-primary">{client.name}</span>
+            {request.type === "api_key" ? "Create an API key for" : "Authorize"}{" "}
+            <span className="wrap-anywhere text-primary">{client.name}</span>
           </h1>
           <p className="text-sm text-pretty text-muted-foreground">
-            {client.owner ? `An app from the ${client.owner} organization` : "This app"} wants
-            access to your account.
+            {request.type === "api_key"
+              ? "The key can use only the models you choose, while you keep access to them."
+              : `${client.owner ? `An app from the ${client.owner} organization` : "This app"} wants access to your account.`}
           </p>
         </div>
       </header>
@@ -467,6 +478,31 @@ export function Consent({
               })}
             </>
           )}
+          {request.type === "api_key" ? (
+            <Field>
+              <FieldLabel htmlFor="api-key-expiry">Expires after</FieldLabel>
+              <Select
+                value={expiresInDays}
+                disabled={pending}
+                onValueChange={(value) =>
+                  setExpiresInDays(apiKeyExpiries.find((expiry) => expiry === value) ?? "90")
+                }
+              >
+                <SelectTrigger id="api-key-expiry" className="w-full sm:w-48">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    {apiKeyExpiries.map((expiry) => (
+                      <SelectItem key={expiry} value={expiry}>
+                        {expiry === "never" ? "Never" : `${expiry} days`}
+                      </SelectItem>
+                    ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </Field>
+          ) : null}
           {selectedSummary.some(([count]) => count > 0) ? (
             <p role="status" className="text-sm text-muted-foreground">
               {selectedSummary
@@ -497,9 +533,7 @@ export function Consent({
         </Alert>
       ) : null}
       {needsModel ? (
-        <p className="text-sm text-muted-foreground">
-          Choose at least one model to connect Claude Code.
-        </p>
+        <p className="text-sm text-muted-foreground">Choose at least one model.</p>
       ) : null}
       <div className="grid grid-cols-2 gap-3 sm:gap-4">
         <Button
@@ -509,6 +543,10 @@ export function Consent({
           onClick={() =>
             startTransition(async () => {
               try {
+                if (request.type === "api_key") {
+                  window.location.assign("/settings/applications")
+                  return
+                }
                 if (request.type === "device_code") {
                   const result = await denyDeviceConsentAction(request)
                   if ("error" in result) {
@@ -545,12 +583,26 @@ export function Consent({
               setError(undefined)
               try {
                 const result = await approveConsentAction(
-                  request,
+                  request.type === "api_key" ? { ...request, expiresInDays } : request,
                   resourceAccess ? organizationId || null : null,
                   selection
                 )
                 if ("error" in result) {
                   setError(result.error)
+                  return
+                }
+                if (request.type === "api_key") {
+                  if (result.key)
+                    setCreated({
+                      key: result.key,
+                      models: selection.models.map((model) =>
+                        apiKeyModel(
+                          model,
+                          workspaces.find((workspace) => workspace.id === model.workspace_id)
+                            ?.name ?? "Workspace"
+                        )
+                      ),
+                    })
                   return
                 }
                 if (request.type === "device_code") {
@@ -575,19 +627,27 @@ export function Consent({
             })
           }
         >
-          {pending ? "Connecting..." : "Authorize"}
+          {request.type === "api_key" && (pending ? "Creating..." : "Create API key")}
+          {request.type !== "api_key" && (pending ? "Connecting..." : "Authorize")}
         </Button>
       </div>
-      <p className="text-center text-sm leading-relaxed text-muted-foreground">
-        {request.type === "device_code"
-          ? "Return to your device after authorization."
-          : "You will be redirected to"}
-        {request.type === "authorization_code" ? (
-          <strong className="block font-bold wrap-anywhere text-foreground">
-            {client.callback || "your application"}
-          </strong>
-        ) : null}
-      </p>
+      {request.type === "api_key" ? (
+        <APIKeyCreated
+          created={created}
+          onClose={() => window.location.assign("/settings/applications")}
+        />
+      ) : (
+        <p className="text-center text-sm leading-relaxed text-muted-foreground">
+          {request.type === "device_code"
+            ? "Return to your device after authorization."
+            : "You will be redirected to"}
+          {request.type === "authorization_code" ? (
+            <strong className="block font-bold wrap-anywhere text-foreground">
+              {client.callback || "your application"}
+            </strong>
+          ) : null}
+        </p>
+      )}
     </div>
   )
 }

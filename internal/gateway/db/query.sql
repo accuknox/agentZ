@@ -98,14 +98,18 @@ WHERE event.id = sqlc.arg(id)
   AND (sqlc.arg(workspace_id)::text = '' OR event.workspace_id = sqlc.arg(workspace_id))
   AND event.expires_at > now() AND request.expires_at > now();
 
--- name: GatewayGetExternalAgentGuardrails :one
-SELECT access.policies FROM guardrail_client_access access
+-- name: GatewayGetClientGuardrails :one
+SELECT access.workspace_id, access.policies FROM guardrail_client_access access
 JOIN external_agents agent ON agent.client_id = access.client_id
   AND agent.organization_id = access.organization_id
   AND agent.workspace_id = access.workspace_id
 WHERE access.organization_id = sqlc.arg(organization_id)
   AND access.workspace_id = sqlc.arg(workspace_id)
-  AND access.client_id = sqlc.arg(client_id);
+  AND access.client_id = sqlc.arg(client_id)
+UNION ALL
+SELECT '', app.policies FROM application_guardrails app
+JOIN oauth_clients client ON client.client_id = app.client_id
+WHERE client.reference_id = sqlc.arg(organization_id) AND app.client_id = sqlc.arg(client_id);
 
 -- name: GatewayListExternalAgentGuardrails :many
 SELECT access.client_id, access.policies FROM guardrail_client_access access
@@ -121,7 +125,7 @@ WHERE integration.organization_id = sqlc.arg(organization_id)
   AND integration.workspace_id = sqlc.arg(workspace_id)
 ORDER BY client_id;
 
--- name: GatewayListOrganizationExternalAgentGuardrails :many
+-- name: GatewayListOrganizationClientGuardrails :many
 SELECT access.workspace_id, access.policies FROM guardrail_client_access access
 JOIN external_agents agent ON agent.client_id = access.client_id
   AND agent.organization_id = access.organization_id
@@ -137,6 +141,10 @@ JOIN workspaces ON workspaces.id = integration.workspace_id
   AND workspaces.organization_id = integration.organization_id
 WHERE integration.organization_id = sqlc.arg(organization_id)
   AND workspaces.deleted_at IS NULL
+UNION ALL
+SELECT '', app.policies FROM application_guardrails app
+JOIN oauth_clients client ON client.client_id = app.client_id
+WHERE client.reference_id = sqlc.arg(organization_id)
 ORDER BY workspace_id;
 
 -- name: GatewayGetAPIKeyByHash :one
@@ -3049,6 +3057,23 @@ WHERE g.id = sqlc.arg(id) AND g.client_id = sqlc.arg(client_id)
     )
   );
 
+-- name: GatewayGetDelegationAPIKeyGrant :one
+-- Use is recorded in the lookup's round trip, at most every five minutes per
+-- key, so busy keys do not write a row per request. Checking the target row
+-- lets concurrent requests skip the update once one of them has made it.
+WITH key AS (
+  SELECT k.id AS key_id, g.id, g.client_id, g.user_id, g.scopes
+  FROM delegation_api_keys k
+  JOIN delegation_grants g ON g.id = k.grant_id
+  WHERE k.hash = sqlc.arg(hash) AND g.revoked_at IS NULL
+    AND (k.expires_at IS NULL OR k.expires_at > now())
+), used AS (
+  UPDATE delegation_api_keys SET last_used_at = now()
+  WHERE id = (SELECT key_id FROM key)
+    AND (last_used_at IS NULL OR last_used_at < now() - interval '5 minutes')
+)
+SELECT id, client_id, user_id, scopes FROM key;
+
 -- name: GatewayGetExternalAgent :one
 SELECT * FROM external_agents WHERE client_id = sqlc.arg(client_id);
 
@@ -3061,9 +3086,10 @@ WHERE client_id = sqlc.arg(client_id) AND user_id = sqlc.arg(user_id)
 
 -- name: GatewayListDelegationGrants :many
 SELECT sqlc.embed(g), COALESCE(c.name, c.client_id)::text AS app_name,
- COALESCE(e.kind::text, '')::text AS agent_kind
+ COALESCE(e.kind::text, '')::text AS agent_kind, COALESCE(k.id, '')::text AS api_key_id
 FROM delegation_grants g
 JOIN oauth_clients c ON c.client_id = g.client_id AND c.disabled IS NOT TRUE AND g.scopes <@ c.scopes
+LEFT JOIN delegation_api_keys k ON k.grant_id = g.id
 LEFT JOIN external_agents e ON e.client_id = g.client_id
   AND e.organization_id = g.organization_id AND e.user_id = g.user_id
 WHERE g.approved_at IS NOT NULL AND g.revoked_at IS NULL
@@ -3118,12 +3144,12 @@ WHERE id = sqlc.arg(id) AND user_id = sqlc.arg(user_id)
 
 -- name: GatewayListLensApps :many
 WITH subjects AS (
- SELECT op.client_id, op.app_name AS name, op.agent_kind, MAX(op.start_time) AS last_seen
+ SELECT op.client_id, op.app_name AS name, op.agent_kind, op.user_id, MAX(op.start_time) AS last_seen
  FROM observer_app_operations op
  WHERE op.organization_id = sqlc.arg(organization_id) AND op.workspace_id = sqlc.arg(workspace_id)
- GROUP BY op.client_id, op.app_name, op.agent_kind
+ GROUP BY op.client_id, op.app_name, op.agent_kind, op.user_id
  UNION ALL
- SELECT g.client_id, COALESCE(c.name, c.client_id)::text, COALESCE(e.kind::text, ''), now()
+ SELECT g.client_id, COALESCE(c.name, c.client_id)::text, COALESCE(e.kind::text, ''), g.user_id, now()
  FROM delegation_grants g JOIN oauth_clients c ON c.client_id = g.client_id
  LEFT JOIN external_agents e ON e.client_id = g.client_id AND e.organization_id = g.organization_id
    AND e.workspace_id = sqlc.arg(workspace_id)
@@ -3134,23 +3160,30 @@ WITH subjects AS (
     WHERE selected->>'workspace_id' = sqlc.arg(workspace_id)
    )
  UNION ALL
- SELECT e.client_id, COALESCE(c.name, e.client_id)::text, e.kind::text, now()
+ SELECT e.client_id, COALESCE(c.name, e.client_id)::text, e.kind::text, e.user_id, now()
  FROM external_agents e LEFT JOIN oauth_clients c ON c.client_id = e.client_id
  WHERE e.organization_id = sqlc.arg(organization_id) AND e.workspace_id = sqlc.arg(workspace_id)
 ), latest AS (
  SELECT DISTINCT ON (client_id) client_id, name FROM subjects ORDER BY client_id, last_seen DESC, name
 ), kinds AS (
  SELECT client_id, MAX(NULLIF(agent_kind, ''))::text AS agent_kind FROM subjects GROUP BY client_id
+), sources AS (
+ -- Members share an app, so each member's use is its own source. An
+ -- external agent is its owner's, and only while registered here.
+ SELECT DISTINCT subjects.client_id, subjects.user_id FROM subjects
+ JOIN kinds ON kinds.client_id = subjects.client_id WHERE kinds.agent_kind IS NULL
+ UNION ALL
+ SELECT owner.client_id, owner.user_id FROM external_agents owner
+ WHERE owner.organization_id = sqlc.arg(organization_id) AND owner.workspace_id = sqlc.arg(workspace_id)
 )
 SELECT latest.client_id, COALESCE(c.name, latest.name)::text AS name, COALESCE(kinds.agent_kind, '')::text AS agent_kind,
- COALESCE(owner.user_id, '')::text AS user_id, COALESCE(u.name, '')::text AS user_name,
+ source.user_id::text AS user_id, COALESCE(u.name, '')::text AS user_name,
  COALESCE(u.email, '')::text AS user_email, u.image AS user_image
-FROM latest JOIN kinds ON kinds.client_id = latest.client_id LEFT JOIN oauth_clients c ON c.client_id = latest.client_id
-LEFT JOIN external_agents owner ON owner.client_id = latest.client_id
- AND owner.organization_id = sqlc.arg(organization_id) AND owner.workspace_id = sqlc.arg(workspace_id)
-LEFT JOIN users u ON u.id = owner.user_id
-WHERE kinds.agent_kind IS NULL OR owner.client_id IS NOT NULL
-ORDER BY COALESCE(c.name, latest.name), latest.client_id;
+FROM latest JOIN kinds ON kinds.client_id = latest.client_id
+JOIN sources source ON source.client_id = latest.client_id
+LEFT JOIN oauth_clients c ON c.client_id = latest.client_id
+LEFT JOIN users u ON u.id = source.user_id
+ORDER BY COALESCE(c.name, latest.name), latest.client_id, u.name, source.user_id;
 
 -- name: GatewayLensAppExists :one
 SELECT EXISTS (
@@ -3235,6 +3268,7 @@ WITH identities AS (
  WHERE op.organization_id = sqlc.arg(organization_id) AND op.workspace_id = sqlc.arg(workspace_id)
    AND op.client_id = sqlc.arg(client_id) AND op.resource_kind = 'turn' AND op.run_id IS NULL
    AND (sqlc.arg(session_id)::text = '' OR op.session_id = sqlc.arg(session_id))
+   AND (sqlc.arg(user_id)::text = '' OR op.user_id = sqlc.arg(user_id))
    AND op.start_time >= sqlc.arg(started_after)::timestamptz AND op.start_time <= sqlc.arg(started_before)::timestamptz
  UNION ALL
  SELECT NULL::bigint AS root_id, op.trace_id, MIN(op.start_time)::timestamptz AS started_at
@@ -3242,6 +3276,7 @@ WITH identities AS (
  WHERE op.organization_id = sqlc.arg(organization_id) AND op.workspace_id = sqlc.arg(workspace_id)
    AND op.client_id = sqlc.arg(client_id) AND op.run_id IS NULL AND op.resource_kind IN ('inference', 'mcp')
    AND (op.agent_kind NOT IN ('github-copilot-cli', 'github-copilot-desktop') OR op.native)
+   AND (sqlc.arg(user_id)::text = '' OR op.user_id = sqlc.arg(user_id))
    AND op.start_time >= sqlc.arg(started_after)::timestamptz AND op.start_time <= sqlc.arg(started_before)::timestamptz
  GROUP BY op.trace_id
  -- Limit aggregation to the selected range without moving a trace's true start.
@@ -3310,6 +3345,7 @@ WITH identities AS (
  WHERE op.organization_id = sqlc.arg(organization_id) AND op.workspace_id = sqlc.arg(workspace_id)
    AND op.client_id = sqlc.arg(client_id) AND op.resource_kind = 'turn' AND op.run_id IS NULL
    AND (sqlc.arg(session_id)::text = '' OR op.session_id = sqlc.arg(session_id))
+   AND (sqlc.arg(user_id)::text = '' OR op.user_id = sqlc.arg(user_id))
    AND op.start_time >= sqlc.arg(started_after)::timestamptz AND op.start_time <= sqlc.arg(started_before)::timestamptz
  UNION ALL
  SELECT NULL::bigint AS root_id, op.trace_id, MIN(op.start_time)::timestamptz AS started_at
@@ -3317,6 +3353,7 @@ WITH identities AS (
  WHERE op.organization_id = sqlc.arg(organization_id) AND op.workspace_id = sqlc.arg(workspace_id)
    AND op.client_id = sqlc.arg(client_id) AND op.run_id IS NULL AND op.resource_kind IN ('inference', 'mcp')
    AND (op.agent_kind NOT IN ('github-copilot-cli', 'github-copilot-desktop') OR op.native)
+   AND (sqlc.arg(user_id)::text = '' OR op.user_id = sqlc.arg(user_id))
    AND op.start_time >= sqlc.arg(started_after)::timestamptz AND op.start_time <= sqlc.arg(started_before)::timestamptz
  GROUP BY op.trace_id
  -- Limit aggregation to the selected range without moving a trace's true start.
@@ -3393,12 +3430,14 @@ WITH selected AS (
  WHERE op.organization_id = sqlc.arg(organization_id) AND op.workspace_id = sqlc.arg(workspace_id)
    AND op.visible AND op.client_id = sqlc.arg(client_id) AND (op.resource_kind = 'mcp' OR (op.agent_kind = 'microsoft-copilot-studio' AND op.resource_kind = 'tool' AND op.operation_name IN ('allow_tool', 'block_tool')))
    AND op.start_time >= sqlc.arg(start_time_after) AND op.start_time < sqlc.arg(start_time_before)
+   AND (sqlc.arg(user_id)::text = '' OR op.user_id = sqlc.arg(user_id))
    AND sqlc.arg(session_id)::text = ''
  UNION ALL
  SELECT op.resource_uid, op.resource_name, op.resource_namespace, op.tool_name, op.duration_ns, op.status_code, op.start_time, op.agent_kind, op.operation_name FROM observer_app_spans op
  WHERE op.organization_id = sqlc.arg(organization_id) AND op.workspace_id = sqlc.arg(workspace_id)
    AND op.visible AND op.client_id = sqlc.arg(client_id) AND (op.resource_kind = 'mcp' OR (op.agent_kind = 'microsoft-copilot-studio' AND op.resource_kind = 'tool' AND op.operation_name IN ('allow_tool', 'block_tool')))
    AND op.start_time >= sqlc.arg(start_time_after) AND op.start_time < sqlc.arg(start_time_before)
+   AND (sqlc.arg(user_id)::text = '' OR op.user_id = sqlc.arg(user_id))
    AND sqlc.arg(session_id)::text <> '' AND op.session_id = sqlc.arg(session_id)
  UNION ALL
  SELECT op.resource_uid, op.resource_name, op.resource_namespace, op.tool_name, op.duration_ns, op.status_code, op.start_time, op.agent_kind, op.operation_name FROM observer_app_operations run JOIN observer_app_spans op ON op.run_id = run.id
@@ -3408,6 +3447,7 @@ WITH selected AS (
    AND op.organization_id = sqlc.arg(organization_id) AND op.workspace_id = sqlc.arg(workspace_id)
    AND op.visible AND op.client_id = sqlc.arg(client_id) AND (op.resource_kind = 'mcp' OR (op.agent_kind = 'microsoft-copilot-studio' AND op.resource_kind = 'tool' AND op.operation_name IN ('allow_tool', 'block_tool'))) AND op.session_id = ''
    AND op.start_time >= sqlc.arg(start_time_after) AND op.start_time < sqlc.arg(start_time_before)
+   AND (sqlc.arg(user_id)::text = '' OR op.user_id = sqlc.arg(user_id))
 )
 SELECT op.resource_uid, op.resource_name, op.resource_namespace, op.tool_name,
  COALESCE(AVG(op.duration_ns::double precision / 1000000) FILTER (WHERE op.agent_kind <> 'microsoft-copilot-studio'), 0)::double precision AS avg_latency_ms,
@@ -3428,8 +3468,8 @@ WITH event AS (
     AND ev.expires_at > now()
 ), candidates AS (
   SELECT w.id AS workspace_id, w.namespace, w.type::text AS workspace_type,
-    sp.agent_name, ''::text AS client_id, sp.session_id,
-    sp.trace_id, sp.span_id, sp.id AS operation_id,
+    sp.agent_name, ''::text AS client_id, ''::text AS user_id, sp.session_id,
+    sp.trace_id, sp.span_id, sp.id AS operation_id, true AS listed,
     CASE WHEN sp.trace_id = event.trace_id AND sp.span_id = event.span_id THEN 0 ELSE 1 END AS priority
   FROM event
   JOIN workspaces w ON w.organization_id = event.organization_id
@@ -3444,8 +3484,10 @@ WITH event AS (
         AND event.occurred_at <= sp.end_time))
   UNION ALL
   SELECT w.id, w.namespace, w.type::text,
-    ''::text, op.client_id, op.session_id,
+    ''::text, op.client_id, op.user_id, op.session_id,
     coalesce(run.trace_id, op.trace_id), op.span_id, op.id,
+    -- Lens records unparented Copilot gateway calls only through native telemetry.
+    op.run_id IS NOT NULL OR op.native OR op.agent_kind NOT IN ('github-copilot-cli', 'github-copilot-desktop'),
     CASE WHEN op.trace_id = event.trace_id AND op.span_id = event.span_id THEN 0 ELSE 1 END
   FROM event
   JOIN workspaces w ON w.organization_id = event.organization_id

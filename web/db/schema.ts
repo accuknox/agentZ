@@ -100,6 +100,19 @@ export const delegationTransactions = pgTable(
   (table) => [index("delegation_transactions_user_client_idx").on(table.userId, table.clientId)]
 )
 
+export const delegationAPIKeys = pgTable("delegation_api_keys", {
+  id: text("id").primaryKey(),
+  grantId: text("grant_id")
+    .notNull()
+    .unique()
+    .references(() => delegationGrants.id, { onDelete: "cascade" }),
+  hash: text("hash").notNull().unique(),
+  start: text("start").notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true }).defaultNow().notNull(),
+  expiresAt: timestamp("expires_at", { withTimezone: true }),
+  lastUsedAt: timestamp("last_used_at", { withTimezone: true }),
+})
+
 export const delegationMCPSessions = pgTable("delegation_mcp_sessions", {
   id: text("id").primaryKey(),
   grantId: text("grant_id")
@@ -364,6 +377,15 @@ export const guardrailClientAccess = pgTable(
     }).onDelete("cascade"),
   ]
 )
+
+// Applications belong to one organization, so only its policies may apply in every Workspace.
+export const applicationGuardrails = pgTable("application_guardrails", {
+  clientId: text("client_id")
+    .primaryKey()
+    .references(() => oauthClients.clientId, { onDelete: "cascade" }),
+  policies: jsonb("policies").$type<ResourceReference[]>().default([]).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true }).defaultNow().notNull(),
+})
 
 // Projects are personal records. Agent authorization never grants project ownership.
 export const codingProjects = pgTable(

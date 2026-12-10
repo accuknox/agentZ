@@ -13,6 +13,8 @@ import (
 	"sync"
 	"time"
 
+	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
+
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -44,6 +46,7 @@ type catalogProvider struct {
 
 type catalogModel struct {
 	ID          string                                  `json:"id"`
+	Type        string                                  `json:"type"`
 	Name        string                                  `json:"name"`
 	Attachment  bool                                    `json:"attachment"`
 	Reasoning   bool                                    `json:"reasoning"`
@@ -52,6 +55,19 @@ type catalogModel struct {
 	Modalities  agentzv1alpha1.InferenceModelModalities `json:"modalities"`
 	Limit       agentzv1alpha1.InferenceModelLimits     `json:"limit"`
 	Provider    *catalogModelProvider                   `json:"provider"`
+}
+
+// catalogTypeEndpoints maps a Models.dev model type to the endpoints serving
+// it, as agentgateway's catalog importer does. Chat models have no type or the
+// chat type; models of other types serve endpoints AgentZ cannot describe.
+var catalogTypeEndpoints = map[string][]agentzv1alpha1.InferenceModelEndpoint{
+	"":              nil,
+	"chat":          nil,
+	"embedding":     {"/embeddings"},
+	"reranking":     {"/rerank"},
+	"image":         {"/images/generations", "/images/edits"},
+	"speech":        {"/audio/speech"},
+	"transcription": {"/audio/transcriptions"},
 }
 
 type catalogModelProvider struct {
@@ -93,6 +109,7 @@ type CatalogEntry struct {
 	AuthHeader      string
 	AuthPrefix      string
 	Doc             string
+	Formats         []agentgatewayv1alpha1.ProviderFormatConfig
 }
 
 // NewCatalog creates a bounded Models.dev catalog client. A nil client uses a
@@ -129,6 +146,11 @@ var selectableCatalog = func() []CatalogEntry {
 	slices.SortStableFunc(entries[len(custom):], func(a, b CatalogEntry) int {
 		return cmp.Compare(strings.ToLower(a.Name), strings.ToLower(b.Name))
 	})
+	for i := range entries {
+		if entries[i].Formats == nil {
+			entries[i].Formats = defaultFormats[entries[i].Kind]
+		}
+	}
 	return entries
 }()
 
@@ -372,11 +394,17 @@ func modelsFromCatalog(provider catalogProvider, providerID string, providerKind
 		if id == "" {
 			id = key
 		}
+		endpoints, known := catalogTypeEndpoints[model.Type]
+		chat := endpoints == nil
+		if !chat {
+			// Non-chat output limits are not tokens: Models.dev reports embedding dimensions there.
+			model.Limit.Output = 0
+		}
 		missingIdentity := id == "" || strings.TrimSpace(model.Name) == ""
 		missingModalities := len(model.Modalities.Input) == 0 ||
-			len(model.Modalities.Output) == 0
-		invalidLimits := model.Limit.Context < 1 || model.Limit.Output < 1
-		if missingIdentity || missingModalities || invalidLimits {
+			chat && len(model.Modalities.Output) == 0
+		invalidLimits := model.Limit.Context < 1 || chat && model.Limit.Output < 1
+		if !known || missingIdentity || missingModalities || invalidLimits {
 			continue
 		}
 		value := agentzv1alpha1.InferenceModel{
@@ -392,8 +420,9 @@ func modelsFromCatalog(provider catalogProvider, providerID string, providerKind
 				Input:  slices.Clone(model.Modalities.Input),
 				Output: slices.Clone(model.Modalities.Output),
 			},
-			Limits:  model.Limit,
-			Catalog: &agentzv1alpha1.InferenceModelCatalog{Provider: providerID},
+			Limits:    model.Limit,
+			Endpoints: slices.Clone(endpoints),
+			Catalog:   &agentzv1alpha1.InferenceModelCatalog{Provider: providerID},
 		}
 		if providerKind == agentzv1alpha1.InferenceProviderKindOpenAICodex {
 			api := agentzv1alpha1.InferenceModelAPIResponses

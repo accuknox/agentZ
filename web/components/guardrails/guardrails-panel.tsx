@@ -5,9 +5,11 @@ import { queryOptions, useQuery } from "@tanstack/react-query"
 import { toast } from "sonner"
 import { Save, CircleAlert } from "lucide-react"
 import { authClient } from "@/lib/auth-client"
-import type { GuardrailAssignment } from "@/lib/gateway/client"
+import type { GuardrailAssignment, GuardrailPolicy, GuardrailSettings } from "@/lib/gateway/client"
 import {
+  loadApplicationGuardrailsAction,
   loadExternalAgentGuardrailsAction,
+  saveApplicationGuardrailsAction,
   saveExternalAgentGuardrailsAction,
 } from "@/data/guardrail.actions"
 import { SubjectGuardrails } from "@/components/guardrails/subject-guardrails"
@@ -16,26 +18,37 @@ import { LoadingButton } from "@/components/interior/loading-button"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Separator } from "@/components/ui/separator"
 
-type ExternalAgentGuardrailData = NonNullable<
-  Awaited<ReturnType<typeof loadExternalAgentGuardrailsAction>>["data"]
->
+type GuardrailSubject =
+  | { kind: "external-agent"; orgSlug: string; workspaceSlug: string; clientId: string }
+  | { kind: "application"; organizationId: string; clientId: string }
 
-type ExternalAgentGuardrailsPanelProps = {
-  orgSlug: string
-  workspaceSlug: string
-  clientId: string
+type GuardrailData = {
+  assignment: GuardrailAssignment
+  updatedAt?: string
+  policies: GuardrailPolicy[]
+  settings: GuardrailSettings
 }
 
-export function ExternalAgentGuardrailsPanel(props: ExternalAgentGuardrailsPanelProps) {
-  const { orgSlug, workspaceSlug, clientId } = props
+type GuardrailsPanelProps = { subject: GuardrailSubject }
+
+/** GuardrailsPanel edits the policies an external agent or application adds to the baseline. */
+export function GuardrailsPanel(props: GuardrailsPanelProps) {
+  const { subject } = props
 
   const { data: actor } = authClient.useSession()
   const query = useQuery(
     queryOptions({
-      queryKey: ["externalAgentGuardrails", actor?.user.id, orgSlug, workspaceSlug, clientId],
+      queryKey: ["guardrails", actor?.user.id, subject],
       enabled: actor?.user.id !== undefined,
       queryFn: async () => {
-        const result = await loadExternalAgentGuardrailsAction(orgSlug, workspaceSlug, clientId)
+        const result =
+          subject.kind === "application"
+            ? await loadApplicationGuardrailsAction(subject.organizationId, subject.clientId)
+            : await loadExternalAgentGuardrailsAction(
+                subject.orgSlug,
+                subject.workspaceSlug,
+                subject.clientId
+              )
         if (result.error || !result.data)
           throw new Error(result.error ?? "Could not load guardrails.")
         return result.data
@@ -64,22 +77,22 @@ export function ExternalAgentGuardrailsPanel(props: ExternalAgentGuardrailsPanel
       </div>
     )
   return (
-    <ExternalAgentGuardrailsForm
+    <GuardrailsForm
       {...props}
       data={query.data}
-      key={`${clientId}/${query.data.updatedAt ?? "new"}`}
+      key={`${subject.clientId}/${query.data.updatedAt ?? "new"}`}
       onSaved={() => void query.refetch()}
     />
   )
 }
 
-type ExternalAgentGuardrailsFormProps = ExternalAgentGuardrailsPanelProps & {
-  data: ExternalAgentGuardrailData
+type GuardrailsFormProps = GuardrailsPanelProps & {
+  data: GuardrailData
   onSaved: () => void
 }
 
-function ExternalAgentGuardrailsForm(props: ExternalAgentGuardrailsFormProps) {
-  const { data, orgSlug, workspaceSlug, clientId, onSaved } = props
+function GuardrailsForm(props: GuardrailsFormProps) {
+  const { data, subject, onSaved } = props
 
   const [assignment, setAssignment] = useState<GuardrailAssignment>(data.assignment)
   const [error, setError] = useState("")
@@ -99,12 +112,19 @@ function ExternalAgentGuardrailsForm(props: ExternalAgentGuardrailsFormProps) {
         if (missingPolicy || missingRequiredPolicy) return
         setError("")
         startTransition(async () => {
-          const result = await saveExternalAgentGuardrailsAction(
-            orgSlug,
-            workspaceSlug,
-            clientId,
-            assignment
-          )
+          const result =
+            subject.kind === "application"
+              ? await saveApplicationGuardrailsAction(
+                  subject.organizationId,
+                  subject.clientId,
+                  assignment
+                )
+              : await saveExternalAgentGuardrailsAction(
+                  subject.orgSlug,
+                  subject.workspaceSlug,
+                  subject.clientId,
+                  assignment
+                )
           if (result.error) {
             setError(result.error)
             return

@@ -65,6 +65,12 @@ CREATE TABLE "api_key_targets" (
         ("api_key_targets"."target_type" = 'workflow' AND "api_key_targets"."workflow_name" <> ''))
 );
 
+CREATE TABLE "application_guardrails" (
+	"client_id" text PRIMARY KEY NOT NULL,
+	"policies" jsonb DEFAULT '[]'::jsonb NOT NULL,
+	"updated_at" timestamp with time zone DEFAULT now() NOT NULL
+);
+
 CREATE TABLE "cleanup_jobs" (
 	"id" text PRIMARY KEY NOT NULL,
 	"organization_id" text NOT NULL,
@@ -159,6 +165,18 @@ CREATE TABLE "copilot_studio_integrations" (
 	"runtime_error" text DEFAULT '' NOT NULL,
 	CONSTRAINT "copilot_studio_integrations_tenant_id_application_id_environment_id_unique" UNIQUE("tenant_id","application_id","environment_id"),
 	CONSTRAINT "copilot_studio_failure_mode" CHECK ("copilot_studio_integrations"."failure_mode" in ('open', 'closed'))
+);
+
+CREATE TABLE "delegation_api_keys" (
+	"id" text PRIMARY KEY NOT NULL,
+	"grant_id" text NOT NULL,
+	"hash" text NOT NULL,
+	"start" text NOT NULL,
+	"created_at" timestamp with time zone DEFAULT now() NOT NULL,
+	"expires_at" timestamp with time zone,
+	"last_used_at" timestamp with time zone,
+	CONSTRAINT "delegation_api_keys_grant_id_unique" UNIQUE("grant_id"),
+	CONSTRAINT "delegation_api_keys_hash_unique" UNIQUE("hash")
 );
 
 CREATE TABLE "delegation_grants" (
@@ -755,6 +773,7 @@ ALTER TABLE "api_key_scopes" ADD CONSTRAINT "api_key_scopes_workspace_id_workspa
 ALTER TABLE "api_key_scopes" ADD CONSTRAINT "api_key_scopes_creator_user_id_users_id_fk" FOREIGN KEY ("creator_user_id") REFERENCES "public"."users"("id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "api_key_scopes" ADD CONSTRAINT "api_key_scopes_workspace_organization_fk" FOREIGN KEY ("workspace_id","organization_id") REFERENCES "public"."workspaces"("id","organization_id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "api_key_targets" ADD CONSTRAINT "api_key_targets_api_key_id_api_key_scopes_api_key_id_fk" FOREIGN KEY ("api_key_id") REFERENCES "public"."api_key_scopes"("api_key_id") ON DELETE cascade ON UPDATE no action;
+ALTER TABLE "application_guardrails" ADD CONSTRAINT "application_guardrails_client_id_oauth_clients_client_id_fk" FOREIGN KEY ("client_id") REFERENCES "public"."oauth_clients"("client_id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "cleanup_jobs" ADD CONSTRAINT "cleanup_jobs_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "cleanup_jobs" ADD CONSTRAINT "cleanup_jobs_workspace_organization_fk" FOREIGN KEY ("workspace_id","organization_id") REFERENCES "public"."workspaces"("id","organization_id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "coding_projects" ADD CONSTRAINT "coding_projects_workspace_id_workspaces_id_fk" FOREIGN KEY ("workspace_id") REFERENCES "public"."workspaces"("id") ON DELETE restrict ON UPDATE no action;
@@ -766,6 +785,7 @@ ALTER TABLE "copilot_studio_agents" ADD CONSTRAINT "copilot_studio_agents_client
 ALTER TABLE "copilot_studio_integrations" ADD CONSTRAINT "copilot_studio_integrations_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "copilot_studio_integrations" ADD CONSTRAINT "copilot_studio_integrations_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE restrict ON UPDATE no action;
 ALTER TABLE "copilot_studio_integrations" ADD CONSTRAINT "copilot_studio_integrations_workspace_id_organization_id_workspaces_id_organization_id_fk" FOREIGN KEY ("workspace_id","organization_id") REFERENCES "public"."workspaces"("id","organization_id") ON DELETE restrict ON UPDATE no action;
+ALTER TABLE "delegation_api_keys" ADD CONSTRAINT "delegation_api_keys_grant_id_delegation_grants_id_fk" FOREIGN KEY ("grant_id") REFERENCES "public"."delegation_grants"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "delegation_grants" ADD CONSTRAINT "delegation_grants_client_id_oauth_clients_client_id_fk" FOREIGN KEY ("client_id") REFERENCES "public"."oauth_clients"("client_id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "delegation_grants" ADD CONSTRAINT "delegation_grants_user_id_users_id_fk" FOREIGN KEY ("user_id") REFERENCES "public"."users"("id") ON DELETE cascade ON UPDATE no action;
 ALTER TABLE "delegation_grants" ADD CONSTRAINT "delegation_grants_organization_id_organizations_id_fk" FOREIGN KEY ("organization_id") REFERENCES "public"."organizations"("id") ON DELETE cascade ON UPDATE no action;

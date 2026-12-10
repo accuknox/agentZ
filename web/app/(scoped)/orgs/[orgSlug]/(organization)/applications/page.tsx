@@ -2,6 +2,7 @@ import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { and, asc, eq, isNull } from "drizzle-orm"
 import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
+import { listAPIKeys } from "@/data/delegations"
 import { resolveOrganizationSlug } from "@/data/organizations"
 import { getDB, schema } from "@/db"
 import { Applications } from "./applications"
@@ -21,7 +22,7 @@ async function ApplicationsContent({ params }: PageProps<"/orgs/[orgSlug]/applic
   const result = await resolveOrganizationSlug(orgSlug)
   if (result.kind !== "ready") return null
   if (!result.organization.superadmin) return <AdministrationState kind="forbidden" />
-  const [clients, [setting], origins] = await Promise.all([
+  const [clients, [setting], origins, apiKeys] = await Promise.all([
     getDB()
       .select({
         clientId: schema.oauthClients.clientId,
@@ -61,6 +62,7 @@ async function ApplicationsContent({ params }: PageProps<"/orgs/[orgSlug]/applic
       )
       .where(eq(schema.oauthClients.referenceId, result.organization.id))
       .orderBy(asc(schema.oauthClientOrigins.origin)),
+    listAPIKeys({ organizationId: result.organization.id }),
   ])
   return (
     <>
@@ -74,6 +76,7 @@ async function ApplicationsContent({ params }: PageProps<"/orgs/[orgSlug]/applic
             .map((entry) => entry.origin),
         }))}
         delegationEnabled={setting?.enabled ?? false}
+        apiKeys={apiKeys}
       />
     </>
   )

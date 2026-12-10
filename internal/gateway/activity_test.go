@@ -318,11 +318,9 @@ func (c frameConn) Read(p []byte) (int, error) {
 }
 
 func clientFrame(opcode byte, payload []byte) []byte {
-	frame := []byte{0x80 | opcode}
-	if len(payload) < 126 {
-		frame = append(frame, 0x80|byte(len(payload)))
-	} else {
-		frame = append(frame, 0x80|126, byte(len(payload)>>8), byte(len(payload)))
+	frame := []byte{0x80 | opcode, 0x80 | byte(len(payload))}
+	if len(payload) >= 126 {
+		frame = []byte{0x80 | opcode, 0x80 | 126, byte(len(payload) >> 8), byte(len(payload))}
 	}
 	frame = append(frame, 1, 2, 3, 4)
 	return append(frame, payload...)

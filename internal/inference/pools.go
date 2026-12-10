@@ -5,7 +5,9 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"maps"
 	"slices"
+	"strings"
 	"time"
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
@@ -305,8 +307,16 @@ func ProviderProtocol(kind agentzv1alpha1.InferenceProviderKind, model agentzv1a
 // member. Passive eviction changes only subsequent request selection.
 func RenderPoolBackend(pool *agentzv1alpha1.InferencePool, definition PoolDefinition) (*agentgatewayv1alpha1.AgentgatewayBackend, error) {
 	groups := make([]agentgatewayv1alpha1.PriorityGroup, 0, len(definition.Members))
+	var operations []Operation
 	for i, member := range definition.Members {
 		provider := member.Provider
+		memberOperations := ProviderOperations(provider.Spec)
+		if i == 0 {
+			operations = memberOperations
+		}
+		operations = slices.DeleteFunc(operations, func(operation Operation) bool {
+			return !slices.Contains(memberOperations, operation)
+		})
 		if member.Ref.Scope == agentzv1alpha1.ResourceScopeOrganisation {
 			provider = member.Provider.DeepCopy()
 			provider.Name = PoolProviderSecretName(pool.Name, member.Provider.Name)
@@ -349,6 +359,32 @@ func RenderPoolBackend(pool *agentzv1alpha1.InferencePool, definition PoolDefini
 			},
 		)
 	}
+	// Each member parses typed routes itself, so a member could serve an
+	// operation another member cannot. Refuse operations outside the
+	// intersection before member selection, matching agentgateway's longest
+	// route suffix so an allowed longer route is never refused.
+	backendPolicies := &agentgatewayv1alpha1.BackendFull{
+		AI: &agentgatewayv1alpha1.BackendAI{Routes: BackendRoutes(operations)},
+	}
+	var refusals []agentgatewayv1alpha1.CELExpression
+	for _, operation := range slices.Sorted(maps.Keys(routes)) {
+		if operation == Models || slices.Contains(operations, operation) {
+			continue
+		}
+		refusal := fmt.Sprintf("!request.path.endsWith(%q)", operation)
+		for _, longer := range operations {
+			if strings.HasSuffix(string(longer), string(operation)) {
+				refusal += fmt.Sprintf(" || request.path.endsWith(%q)", longer)
+			}
+		}
+		refusals = append(refusals, agentgatewayv1alpha1.CELExpression(refusal))
+	}
+	if len(refusals) > 0 {
+		backendPolicies.Authorization = &agentgatewayv1alpha1.Authorization{
+			Action: agentgatewayv1alpha1.AuthorizationPolicyActionRequire,
+			Policy: agentgatewayv1alpha1.AuthorizationPolicy{MatchExpressions: refusals},
+		}
+	}
 	return &agentgatewayv1alpha1.AgentgatewayBackend{
 		TypeMeta: metav1.TypeMeta{
 			APIVersion: agentgatewayv1alpha1.GroupVersion.String(),
@@ -360,20 +396,8 @@ func RenderPoolBackend(pool *agentzv1alpha1.InferencePool, definition PoolDefini
 			Labels:    map[string]string{PoolLabel: pool.Name},
 		},
 		Spec: agentgatewayv1alpha1.AgentgatewayBackendSpec{
-			AI: &agentgatewayv1alpha1.AIBackend{PriorityGroups: groups},
-			Policies: &agentgatewayv1alpha1.BackendFull{
-				AI: &agentgatewayv1alpha1.BackendAI{
-					Routes: map[string]agentgatewayv1alpha1.RouteType{
-						"/chat/completions":      agentgatewayv1alpha1.RouteTypeCompletions,
-						"/embeddings":            agentgatewayv1alpha1.RouteTypeEmbeddings,
-						"/messages":              agentgatewayv1alpha1.RouteTypeMessages,
-						"/messages/count_tokens": agentgatewayv1alpha1.RouteTypeAnthropicTokenCount,
-						"/models":                agentgatewayv1alpha1.RouteTypeModels,
-						"/realtime":              agentgatewayv1alpha1.RouteTypeRealtime,
-						"/responses":             agentgatewayv1alpha1.RouteTypeResponses,
-					},
-				},
-			},
+			AI:       &agentgatewayv1alpha1.AIBackend{PriorityGroups: groups},
+			Policies: backendPolicies,
 		},
 	}, nil
 }

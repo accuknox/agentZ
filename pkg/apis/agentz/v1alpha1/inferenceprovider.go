@@ -16,7 +16,10 @@ limitations under the License.
 
 package v1alpha1
 
-import metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+import (
+	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+)
 
 const (
 	// InferenceProviderFinalizer protects credentials and referenced providers.
@@ -113,10 +116,15 @@ const (
 	InferenceModelModalityPDF InferenceModelModality = "pdf"
 )
 
+// InferenceModelEndpoint is a client endpoint path named by agentgateway's
+// model catalog.
+// +kubebuilder:validation:Enum=/chat/completions;/responses;/messages;/embeddings;/rerank;/images/generations;/images/edits;/audio/speech;/audio/transcriptions
+type InferenceModelEndpoint string
+
 // InferenceModel describes one immutable upstream model identifier and its
 // saved OpenCode metadata.
 // +kubebuilder:validation:XValidation:rule="!has(self.limits.input) || self.limits.input <= self.limits.context",message="maximum input tokens cannot exceed context tokens"
-// +kubebuilder:validation:XValidation:rule="self.limits.output <= self.limits.context",message="maximum output tokens cannot exceed context tokens"
+// +kubebuilder:validation:XValidation:rule="!has(self.limits.output) || self.limits.output <= self.limits.context",message="maximum output tokens cannot exceed context tokens"
 type InferenceModel struct {
 	// ID is the exact upstream model or deployment identifier.
 	// +kubebuilder:validation:MinLength=1
@@ -137,6 +145,14 @@ type InferenceModel struct {
 
 	// Limits records the model's token limits.
 	Limits InferenceModelLimits `json:"limits"`
+
+	// Endpoints lists the client endpoints the model serves, with agentgateway
+	// catalog semantics: a model without endpoints is a chat model. The list is
+	// descriptive and never enforced.
+	// +kubebuilder:validation:MaxItems=9
+	// +listType=set
+	// +optional
+	Endpoints []InferenceModelEndpoint `json:"endpoints,omitempty"`
 
 	// API records the subscription provider API selected during discovery.
 	// +optional
@@ -167,11 +183,12 @@ type InferenceModelModalities struct {
 	// +listType=set
 	Input []InferenceModelModality `json:"input"`
 
-	// Output lists supported output media.
+	// Output lists supported output media, required for chat models.
 	// +kubebuilder:validation:MinItems=1
 	// +kubebuilder:validation:MaxItems=5
 	// +listType=set
-	Output []InferenceModelModality `json:"output"`
+	// +optional
+	Output []InferenceModelModality `json:"output,omitempty"`
 }
 
 // InferenceModelLimits records positive token limits used by OpenCode.
@@ -187,10 +204,11 @@ type InferenceModelLimits struct {
 	// +optional
 	Input *int32 `json:"input,omitempty"`
 
-	// Output is the maximum output-token count.
+	// Output is the maximum output-token count, required for chat models.
 	// +kubebuilder:validation:Minimum=1
 	// +kubebuilder:validation:Maximum=2147483647
-	Output int32 `json:"output"`
+	// +optional
+	Output int32 `json:"output,omitempty"`
 }
 
 // InferenceModelCatalog identifies the advisory catalog entry copied on save.
@@ -354,6 +372,16 @@ type CompatibleProviderConfig struct {
 	// +kubebuilder:validation:MaxLength=1024
 	// +optional
 	PathPrefix string `json:"pathPrefix,omitempty"`
+
+	// Formats lists the provider-native API formats the endpoint serves. When
+	// unset, OpenAI-compatible endpoints serve Completions and
+	// Anthropic-compatible endpoints serve Messages and AnthropicTokenCount.
+	// +kubebuilder:validation:MinItems=1
+	// +kubebuilder:validation:MaxItems=6
+	// +listType=map
+	// +listMapKey=type
+	// +optional
+	Formats []agentgatewayv1alpha1.ProviderFormatConfig `json:"formats,omitempty"`
 
 	// AuthMode selects API-key or unauthenticated access.
 	AuthMode CompatibleProviderAuthMode `json:"authMode"`

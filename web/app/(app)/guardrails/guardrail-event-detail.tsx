@@ -145,7 +145,10 @@ export function GuardrailEventDetail({
     section,
   })
   if (captured?.source?.agent_name) traceQuery.set("agent_name", captured.source.agent_name)
-  else if (captured?.source?.client_id) traceQuery.set("app_client_id", captured.source.client_id)
+  else if (captured?.source?.client_id) {
+    traceQuery.set("app_client_id", captured.source.client_id)
+    traceQuery.set("user_id", captured.source.user_id)
+  }
   if (captured?.source?.session_id) traceQuery.set("session_id", captured.source.session_id)
   const related = new URLSearchParams({ trace_id: event.trace_id })
   for (const name of ["from", "to"]) {
@@ -340,7 +343,7 @@ export function GuardrailEventDetail({
             <ContentIcon aria-hidden className="size-4 text-muted-foreground" />
             {contentHeading}
           </h3>
-          {captured?.source && workspacePath ? (
+          {captured?.source?.listed && workspacePath ? (
             <Link
               className="inline-flex items-center gap-1 text-sm text-primary underline-offset-4 hover:underline"
               href={{

@@ -233,6 +233,7 @@ paths:
       - $ref: '#/components/parameters/StartedAfterQuery'
       - $ref: '#/components/parameters/StartedBeforeQuery'
       - $ref: '#/components/parameters/SessionIDQuery'
+      - $ref: '#/components/parameters/AppUserIDQuery'
       security:
       - GatewayBearer:
         - observability.read
@@ -268,6 +269,7 @@ paths:
       - $ref: '#/components/parameters/StartedAfterQuery'
       - $ref: '#/components/parameters/StartedBeforeQuery'
       - $ref: '#/components/parameters/SessionIDQuery'
+      - $ref: '#/components/parameters/AppUserIDQuery'
       security:
       - GatewayBearer:
         - observability.read
@@ -384,6 +386,7 @@ paths:
       - $ref: '#/components/parameters/FromDateQuery'
       - $ref: '#/components/parameters/ToDateQuery'
       - $ref: '#/components/parameters/SessionIDQuery'
+      - $ref: '#/components/parameters/AppUserIDQuery'
       security:
       - GatewayBearer:
         - observability.read
@@ -6060,6 +6063,14 @@ components:
       schema:
         type: string
         minLength: 1
+    AppUserIDQuery:
+      name: user_id
+      in: query
+      required: false
+      description: Optional member whose use of a shared app to include.
+      schema:
+        type: string
+        minLength: 1
 
     StartedAfterQuery:
       name: started_after
@@ -7000,6 +7011,9 @@ components:
           format: date-time
         grant_id:
           type: string
+        api_key_id:
+          type: string
+          description: API key that authenticated the request, or empty for OAuth access.
         user_id:
           type: string
         resource_namespace:
@@ -7042,6 +7056,7 @@ components:
       - cost_usd
       - ingested_at
       - grant_id
+      - api_key_id
       - user_id
       - resource_namespace
       - resource_name
@@ -11798,6 +11813,20 @@ components:
       type: string
       enum: [text, audio, image, video, pdf]
 
+    InferenceModelEndpoint:
+      type: string
+      enum: [/chat/completions, /responses, /messages, /embeddings, /rerank, /images/generations, /images/edits, /audio/speech, /audio/transcriptions]
+      x-enum-varnames:
+      - EndpointChatCompletions
+      - EndpointResponses
+      - EndpointMessages
+      - EndpointEmbeddings
+      - EndpointRerank
+      - EndpointImageGenerations
+      - EndpointImageEdits
+      - EndpointAudioSpeech
+      - EndpointAudioTranscriptions
+
     InferenceModelCapabilities:
       type: object
       additionalProperties: false
@@ -11819,7 +11848,6 @@ components:
           items: {$ref: '#/components/schemas/InferenceModelModality'}
         output:
           type: array
-          minItems: 1
           uniqueItems: true
           items: {$ref: '#/components/schemas/InferenceModelModality'}
       required: [input, output]
@@ -11830,8 +11858,8 @@ components:
       properties:
         context: {type: integer, format: int32, minimum: 1, maximum: 2147483647}
         input: {type: integer, format: int32, minimum: 1, maximum: 2147483647}
-        output: {type: integer, format: int32, minimum: 1, maximum: 2147483647}
-      required: [context, output]
+        output: {type: integer, format: int32, minimum: 1, maximum: 2147483647, x-go-type-skip-optional-pointer: true}
+      required: [context]
 
     InferenceModel:
       type: object
@@ -11842,6 +11870,12 @@ components:
         capabilities: {$ref: '#/components/schemas/InferenceModelCapabilities'}
         modalities: {$ref: '#/components/schemas/InferenceModelModalities'}
         limits: {$ref: '#/components/schemas/InferenceModelLimits'}
+        endpoints:
+          type: array
+          maxItems: 9
+          uniqueItems: true
+          items: {$ref: '#/components/schemas/InferenceModelEndpoint'}
+          x-go-type-skip-optional-pointer: true
         api: {$ref: '#/components/schemas/InferenceModelAPI'}
         catalog_provider: {type: string, minLength: 1, maxLength: 128}
       required: [id, display_name, capabilities, modalities, limits]
@@ -11856,6 +11890,23 @@ components:
           minLength: 1
           maxLength: 1024
       required: [name, value]
+
+    InferenceProviderFormat:
+      type: object
+      additionalProperties: false
+      description: An AgentGateway custom provider format and its optional upstream path.
+      x-go-type: agentgatewayv1alpha1.ProviderFormatConfig
+      x-go-type-import: {path: github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway, name: agentgatewayv1alpha1}
+      properties:
+        type: {type: string, enum: [Completions, Messages, Responses, Embeddings, AnthropicTokenCount, Realtime, Rerank, Decisions, SystemOne]}
+        path: {type: string, minLength: 1, maxLength: 1024, pattern: '^/'}
+      required: [type]
+
+    InferenceProviderFormats:
+      type: array
+      minItems: 1
+      maxItems: 6
+      items: {$ref: '#/components/schemas/InferenceProviderFormat'}
 
     OpenAIProviderConfig:
       type: object
@@ -11909,6 +11960,7 @@ components:
         base_url: {type: string, format: uri, maxLength: 2048}
         path: {type: string, maxLength: 1024, pattern: '^/[^?#]*$'}
         path_prefix: {type: string, maxLength: 1024, pattern: '^/[^?#]*$'}
+        formats: {$ref: '#/components/schemas/InferenceProviderFormats'}
         auth_mode: {type: string, enum: [None, APIKey]}
         auth_header: {type: string, minLength: 1, maxLength: 128, pattern: "^[a-z0-9!#$%&'*+.^_|~-]+$"}
         auth_prefix:
@@ -12469,6 +12521,7 @@ components:
         auth_header: {type: string, maxLength: 128}
         auth_prefix: {type: string, maxLength: 128}
         documentation_url: {type: string, format: uri, maxLength: 2048}
+        formats: {$ref: '#/components/schemas/InferenceProviderFormats'}
       required: [provider_id, name, provider_kind]
 
     InferenceProviderCatalog:
@@ -13801,11 +13854,13 @@ components:
         workspace_id: {type: string}
         agent_name: {type: string}
         client_id: {type: string}
+        user_id: {type: string}
         session_id: {type: string}
         trace_id: {$ref: '#/components/schemas/TraceID'}
         span_id: {$ref: '#/components/schemas/SpanID'}
         operation_id: {type: integer, format: int64}
-      required: [workspace_id, agent_name, client_id, session_id, trace_id, span_id, operation_id]
+        listed: {type: boolean, description: Whether Lens lists the operation's trace.}
+      required: [workspace_id, agent_name, client_id, user_id, session_id, trace_id, span_id, operation_id, listed]
     ListGuardrailEventsResponse:
       type: object
       additionalProperties: false

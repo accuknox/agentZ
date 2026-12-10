@@ -25,6 +25,10 @@ import (
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	agentgatewayfake "github.com/agentgateway/agentgateway/controller/pkg/client/clientset/versioned/fake"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
+	"github.com/google/cel-go/cel"
+	"github.com/google/cel-go/common/types"
+	"github.com/google/cel-go/common/types/ref"
+	"github.com/google/cel-go/ext"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
 	"k8s.io/apimachinery/pkg/api/equality"
@@ -468,6 +472,64 @@ func TestReconcileDeletionFindsOrganisationSandboxAgentAcrossWorkspaces(t *testi
 	}
 	if !ctrlutil.ContainsFinalizer(current, mcp.SandboxFinalizer) {
 		t.Fatal("Reconcile() removed the finalizer from a referenced Sandbox")
+	}
+}
+
+// TestInferenceTracingCallerIdentity evaluates trace identity where the route
+// rewrote a forwarded path and where a policy denied the request first.
+func TestInferenceTracingCallerIdentity(t *testing.T) {
+	env, err := cel.NewEnv(
+		cel.Variable("request", cel.MapType(cel.StringType, cel.DynType)),
+		cel.Variable("metadata", cel.MapType(cel.StringType, cel.DynType)),
+		ext.Strings(),
+		cel.Function("default", cel.Overload("default_dyn", []*cel.Type{cel.DynType, cel.DynType}, cel.DynType,
+			cel.OverloadIsNonStrict(),
+			cel.BinaryBinding(func(value, fallback ref.Val) ref.Val {
+				if types.IsUnknownOrError(value) {
+					return fallback
+				}
+				return value
+			}),
+		)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := inference.AgentRoutePath("workspace", "billy", inference.SandboxProviderPath("shared", "provider")) + "/completions"
+	attributes := map[agentgatewayv1alpha1.ShortString]agentgatewayv1alpha1.CELExpression{}
+	for _, attribute := range (&Reconciler{}).inferenceTracing("workspace").Attributes.Add {
+		attributes[attribute.Name] = attribute.Expression
+	}
+	activations := map[string]map[string]any{
+		"forwarded": {
+			"request":  map[string]any{"path": "/v1/completions"},
+			"metadata": map[string]any{inference.RequestPathMetadata: original},
+		},
+		"denied": {
+			"request":  map[string]any{"path": original},
+			"metadata": map[string]any{},
+		},
+	}
+	identity := map[agentgatewayv1alpha1.ShortString]string{
+		"agentz.tenant_namespace": "workspace",
+		"agentz.agent_name":       "billy",
+		"agentz.sandbox_name":     "shared",
+	}
+	for name, activation := range activations {
+		for attribute, want := range identity {
+			ast, issues := env.Compile(string(attributes[attribute]))
+			if issues.Err() != nil {
+				t.Fatal(issues.Err())
+			}
+			program, err := env.Program(ast)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _, err := program.Eval(activation)
+			if err != nil || got != types.String(want) {
+				t.Fatalf("%s %s = %v, %v; want %s", name, attribute, got, err, want)
+			}
+		}
 	}
 }
 

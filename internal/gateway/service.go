@@ -123,6 +123,7 @@ type Service struct {
 	delegationRequests  chan struct{}
 	delegationBodies    *semaphore.Weighted
 	delegationTransport http.RoundTripper
+	delegationUpgrades  http.RoundTripper
 	delegationTarget    *url.URL
 	ctx                 context.Context
 	resolver            *resolver
@@ -480,6 +481,8 @@ func Serve(ctx context.Context, cfg Config) error {
 	if cfg.DelegationNamespace != "" {
 		transport := http.DefaultTransport.(*http.Transport).Clone()
 		transport.Proxy = nil
+		// Go's HTTP/2 client cannot carry WebSocket upgrades.
+		svc.delegationUpgrades = transport.Clone()
 		transport.Protocols = new(http.Protocols)
 		transport.Protocols.SetUnencryptedHTTP2(true)
 		defer transport.CloseIdleConnections()
@@ -915,28 +918,51 @@ func (s *Service) routes() http.Handler {
 	)
 
 	if s.cfg.DelegationNamespace != "" {
+		preflight := func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		}
 		r.Route("/api/inference/v1", func(r chi.Router) {
 			r.Use(s.delegationCORS)
 			r.Get("/models", s.handleDelegatedRequest)
+			r.Options("/models", preflight)
 			r.Get("/catalog", s.GetDelegatedCatalog)
-			r.Post("/chat/completions", s.handleDelegatedRequest)
-			r.Post("/responses", s.handleDelegatedRequest)
-			r.Post("/messages", s.handleDelegatedRequest)
-			r.Post("/messages/count_tokens", s.handleDelegatedRequest)
+			r.Options("/catalog", preflight)
 			r.Post("/traces", s.handleDelegatedRequest)
-			paths := []string{"/models", "/catalog", "/chat/completions", "/responses", "/messages", "/messages/count_tokens"}
-			for _, path := range paths {
-				r.Options(path, func(w http.ResponseWriter, _ *http.Request) {
-					w.WriteHeader(http.StatusNoContent)
-				})
+			for _, operation := range inference.DelegatedOperations {
+				r.Method(operation.Method(), string(operation), http.HandlerFunc(s.handleDelegatedRequest))
+				r.Options(string(operation), preflight)
 			}
-			r.NotFound(func(w http.ResponseWriter, r *http.Request) {
+			notFound := func(w http.ResponseWriter, r *http.Request) {
 				s.delegationError(w, r, http.StatusNotFound, "not_found", "This inference endpoint is unavailable.")
-			})
+			}
+			// Native Gemini, Vertex and Bedrock paths carry their model.
+			modelPath := func(next http.HandlerFunc) http.HandlerFunc {
+				return func(w http.ResponseWriter, r *http.Request) {
+					_, ok := inference.ParseModelPath(strings.TrimPrefix(r.URL.Path, "/api/inference/v1"))
+					if !ok {
+						notFound(w, r)
+						return
+					}
+					next(w, r)
+				}
+			}
+			r.Post("/*", modelPath(s.handleDelegatedRequest))
+			r.Options("/*", modelPath(preflight))
+			r.NotFound(notFound)
 			r.MethodNotAllowed(func(w http.ResponseWriter, r *http.Request) {
 				s.delegationError(w, r, http.StatusMethodNotAllowed, "method_not_allowed", "Use the supported HTTP method for this endpoint.")
 			})
 		})
+		// Cohere v2 clients call /v2/rerank, which agentgateway parses as rerank.
+		rerank := r.With(func(next http.Handler) http.Handler {
+			return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				r = r.Clone(r.Context())
+				r.URL.Path = "/api/inference/v1" + string(inference.Rerank)
+				next.ServeHTTP(w, r)
+			})
+		}, s.delegationCORS)
+		rerank.Post("/api/inference/v2/rerank", s.handleDelegatedRequest)
+		rerank.Options("/api/inference/v2/rerank", preflight)
 		r.With(s.delegationCORS).HandleFunc("/api/mcp", s.handleDelegatedRequest)
 	}
 
@@ -1020,6 +1046,15 @@ func openAPIRequestFields(err error) []gatewayapi.FieldError {
 		field = requestErr.Parameter.Name
 	}
 	if schemaErr, ok := errors.AsType[*openapi3.SchemaError](requestErr); ok {
+		// A discriminated oneOf validates only its selected schema, whose
+		// error names the offending field.
+		for schemaErr.SchemaField == "oneOf" && schemaErr.Schema.Discriminator != nil {
+			selected, ok := errors.AsType[*openapi3.SchemaError](schemaErr.Origin)
+			if !ok {
+				break
+			}
+			schemaErr = selected
+		}
 		path := schemaErr.JSONPointer()
 		if len(path) > 0 {
 			field = strings.Join(path, ".")

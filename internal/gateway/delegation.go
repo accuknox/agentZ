@@ -5,14 +5,17 @@ import (
 	"compress/gzip"
 	"context"
 	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"log/slog"
+	"mime"
 	"net"
 	"net/http"
 	"net/http/httputil"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
@@ -67,12 +70,13 @@ type delegatedMCPMessage struct {
 }
 
 type openAIModel struct {
-	ID                 string   `json:"id"`
-	Object             string   `json:"object"`
-	Created            int64    `json:"created"`
-	OwnedBy            string   `json:"owned_by"`
-	SupportedEndpoints []string `json:"supported_endpoints"`
-	StreamingOnly      bool     `json:"streaming_only"`
+	ID                 string                `json:"id"`
+	Object             string                `json:"object"`
+	Created            int64                 `json:"created"`
+	OwnedBy            string                `json:"owned_by"`
+	SupportedEndpoints []inference.Operation `json:"supported_endpoints"`
+	StreamingOnly      bool                  `json:"streaming_only"`
+	PreferredEndpoints []inference.Operation `json:"preferred_endpoints,omitempty"`
 }
 
 type openAIModels struct {
@@ -88,6 +92,27 @@ type inferenceErrorDetail struct {
 	Guardrail *gatewayapi.GuardrailContext `json:"guardrail,omitempty"`
 }
 
+// providerFailureLimit bounds how much of a unary success body is read to
+// recognize a provider error envelope.
+const providerFailureLimit = 64 << 10
+
+// providerFailure tells a provider error envelope, in the client's chat,
+// Messages or Responses format, from a result. A failed Responses object is
+// a result that the client reads like any other.
+type providerFailure struct {
+	Object  string            `json:"object"`
+	Choices []json.RawMessage `json:"choices"`
+	Message *string           `json:"message"`
+	Error   *providerFailure  `json:"error"`
+}
+
+// replayedBody returns the part of a response body already read before the
+// rest, and closes the original body.
+type replayedBody struct {
+	io.Reader
+	io.Closer
+}
+
 type inferenceError struct {
 	Type  string               `json:"type,omitempty"`
 	Error inferenceErrorDetail `json:"error"`
@@ -98,9 +123,10 @@ func (s *Service) GetDelegatedCatalog(w http.ResponseWriter, r *http.Request) {
 	s.handleDelegatedRequest(w, r)
 }
 
-func delegatedModelCompatibility(kind agentzv1alpha1.InferenceProviderKind, model agentzv1alpha1.InferenceModel) []gatewayapi.DelegationAPICompatibility {
+func delegatedModelCompatibility(spec agentzv1alpha1.InferenceProviderSpec, model agentzv1alpha1.InferenceModel) []gatewayapi.DelegationAPICompatibility {
+	kind := spec.Kind
 	upstream := inference.ProviderAPI(kind, model)
-	endpoints := inference.DelegatedProviderEndpoints(kind)
+	operations := inference.ProviderOperations(spec)
 	openAI := kind == agentzv1alpha1.InferenceProviderKindOpenAI || kind == agentzv1alpha1.InferenceProviderKindAzure
 	providerConversion := kind == agentzv1alpha1.InferenceProviderKindGemini ||
 		kind == agentzv1alpha1.InferenceProviderKindVertexAI || kind == agentzv1alpha1.InferenceProviderKindBedrock
@@ -109,15 +135,19 @@ func delegatedModelCompatibility(kind agentzv1alpha1.InferenceProviderKind, mode
 		gatewayapi.Responses,
 		gatewayapi.Messages,
 	}
-	paths := []string{"/chat/completions", "/responses", "/messages"}
+	served := map[gatewayapi.InferenceModelAPI]inference.Operation{
+		gatewayapi.ChatCompletions: inference.ChatCompletions,
+		gatewayapi.Responses:       inference.Responses,
+		gatewayapi.Messages:        inference.Messages,
+	}
 	result := make([]gatewayapi.DelegationAPICompatibility, 0, len(apis))
-	for i, api := range apis {
+	for _, api := range apis {
 		compatibility := gatewayapi.DelegationAPICompatibility{
 			Api:     api,
 			Support: gatewayapi.DelegationAPICompatibilitySupportUnsupported,
 			Warning: "AgentGateway does not support this direct conversion.",
 		}
-		if slices.Contains(endpoints, paths[i]) {
+		if slices.Contains(operations, served[api]) {
 			compatibility.Support = gatewayapi.DelegationAPICompatibilitySupportTranslated
 			compatibility.Warning = "Conversion may omit provider-specific reasoning, media or tool fields. Use the native API for full fidelity."
 			if api == gatewayapi.Responses {
@@ -229,7 +259,7 @@ func (s *Service) delegationCatalog(ctx context.Context, userID, organizationID,
 					if err != nil || target.Policies.TLS == nil || target.Policies.TLS.InsecureSkipVerify != nil {
 						continue
 					}
-					compatibility := delegatedModelCompatibility(provider.Spec.Kind, model)
+					compatibility := delegatedModelCompatibility(provider.Spec, model)
 					metadata := modelsToAPI([]agentzv1alpha1.InferenceModel{model})[0]
 					catalog.Models = append(catalog.Models, gatewayapi.DelegationModel{
 						Id:                  workspaceID + "/" + string(provider.UID) + "/" + model.ID,
@@ -511,7 +541,7 @@ func configureClaudeSubscriptionRequest(req *httputil.ProxyRequest) {
 		"X-Stainless-Lang":        "js",
 		"X-Stainless-Timeout":     "600",
 	}
-	if strings.HasSuffix(req.In.URL.Path, "/count_tokens") {
+	if strings.HasSuffix(req.In.URL.Path, string(inference.AnthropicTokenCount)) {
 		delete(defaults, "X-Stainless-Timeout")
 		const tokenCounting = "token-counting-2024-11-01"
 		if !slices.Contains(betas, tokenCounting) {
@@ -588,14 +618,46 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 	}
 
 	mcpRequest := r.URL.Path == "/api/mcp"
-	messages := r.URL.Path == "/api/inference/v1/messages"
-	countTokens := r.URL.Path == "/api/inference/v1/messages/count_tokens"
+	suffix := strings.TrimPrefix(r.URL.Path, "/api/inference/v1")
+	endpoint, addressed := inference.ParseModelPath(suffix)
+	if !addressed {
+		endpoint.Operation = inference.Operation(suffix)
+	}
+	operation := endpoint.Operation
+	countTokens := operation == inference.AnthropicTokenCount
+	messages := operation == inference.Messages || countTokens
 	resourcePath, requiredScope := "/api/inference/v1", "inference:use"
 	if mcpRequest {
 		resourcePath, requiredScope = "/api/mcp", "mcp:use"
 	}
 
 	audience := strings.TrimRight(s.cfg.ExternalJWTIssuer, "/") + resourcePath
+	claims := authorization.DelegationClaims{}
+	deny := func(err error, unavailable bool) {
+		var networkError net.Error
+		unavailable = unavailable || errors.Is(err, errDelegationLookup) || errors.As(err, &networkError)
+		unavailable = unavailable || errors.Is(err, context.DeadlineExceeded)
+		unavailable = unavailable || apierrors.IsServiceUnavailable(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err)
+		status, code, message := http.StatusForbidden, "access_denied", "This authorization is no longer available."
+		if unavailable {
+			status, code, message = http.StatusServiceUnavailable, "service_unavailable", "Authorization is temporarily unavailable."
+		}
+		slog.WarnContext(
+			r.Context(),
+			"delegated request denied",
+			slog.String("grant", claims.GrantID),
+			slog.Any("error", err),
+		)
+		s.delegationError(w, r, status, code, message)
+	}
+	// The prefix tells API keys apart from OAuth access tokens, which are JWTs.
+	isAPIKey := func(credential string) bool { return strings.HasPrefix(credential, "azk_") }
+	for _, values := range r.URL.Query() {
+		if slices.ContainsFunc(values, isAPIKey) {
+			s.delegationError(w, r, http.StatusUnauthorized, "invalid_token", "Send the API key in a request header, never in the URL.")
+			return
+		}
+	}
 	bearer, err := jwtrequest.BearerExtractor{}.ExtractToken(r)
 	secondary := r.Header.Values("X-AgentZ-Authorization")
 	if len(secondary) == 0 && len(r.Header.Values("Authorization")) != 1 {
@@ -610,8 +672,43 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			}
 		}
 	}
-	claims := authorization.DelegationClaims{}
-	if err == nil {
+	// Anthropic and Gemini SDKs send keys in their own headers. Other values
+	// there are provider placeholders that OAuth clients already send. Some
+	// clients repeat one key in several headers; every carrier must hold it.
+	keys := slices.DeleteFunc(
+		slices.Concat(r.Header.Values("X-Api-Key"), r.Header.Values("X-Goog-Api-Key")),
+		func(value string) bool { return !isAPIKey(value) },
+	)
+	if len(keys) != 0 {
+		if len(r.Header.Values("Authorization")) != 0 || len(secondary) != 0 {
+			if err != nil {
+				bearer = ""
+			}
+			keys = append(keys, bearer)
+		}
+		bearer, err = keys[0], nil
+		if slices.ContainsFunc(keys, func(key string) bool { return key != keys[0] }) {
+			err = errors.New("provide one credential")
+		}
+	}
+	apiKey := err == nil && isAPIKey(bearer)
+	if _, browser := r.Header["Origin"]; apiKey && browser {
+		s.delegationError(w, r, http.StatusForbidden, "access_denied", "API keys cannot be used from a browser.")
+		return
+	}
+	switch {
+	case apiKey:
+		hash := sha256.Sum256([]byte(bearer))
+		var grant gatewaydb.GatewayGetDelegationAPIKeyGrantRow
+		grant, err = s.queries.GatewayGetDelegationAPIKeyGrant(r.Context(), base64.RawURLEncoding.EncodeToString(hash[:]))
+		if err != nil && !errors.Is(err, pgx.ErrNoRows) {
+			deny(err, true)
+			return
+		}
+		// A key stands in for an offline access token of its grant.
+		claims.Subject, claims.ClientID, claims.GrantID = grant.UserID, grant.ClientID, grant.ID
+		claims.Scope = strings.Join(grant.Scopes, " ")
+	case err == nil:
 		claims, err = authorization.VerifyDelegationToken(
 			bearer,
 			s.cfg.ExternalJWTIssuer,
@@ -627,13 +724,11 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 				strings.TrimRight(s.cfg.ExternalJWTIssuer, "/")+"/.well-known/oauth-protected-resource"+resourcePath,
 			),
 		)
-		s.delegationError(
-			w,
-			r,
-			http.StatusUnauthorized,
-			"invalid_token",
-			"A valid AgentZ access token is required.",
-		)
+		message := "A valid AgentZ access token is required."
+		if apiKey {
+			message = "The API key is invalid, expired or revoked."
+		}
+		s.delegationError(w, r, http.StatusUnauthorized, "invalid_token", message)
 		return
 	}
 
@@ -651,23 +746,6 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			"The required scope was not granted.",
 		)
 		return
-	}
-	deny := func(err error, unavailable bool) {
-		var networkError net.Error
-		unavailable = unavailable || errors.Is(err, errDelegationLookup) || errors.As(err, &networkError)
-		unavailable = unavailable || errors.Is(err, context.DeadlineExceeded)
-		unavailable = unavailable || apierrors.IsServiceUnavailable(err) || apierrors.IsTimeout(err) || apierrors.IsServerTimeout(err)
-		status, code, message := http.StatusForbidden, "access_denied", "This authorization is no longer available."
-		if unavailable {
-			status, code, message = http.StatusServiceUnavailable, "service_unavailable", "Authorization is temporarily unavailable."
-		}
-		slog.WarnContext(
-			r.Context(),
-			"delegated request denied",
-			slog.String("grant", claims.GrantID),
-			slog.Any("error", err),
-		)
-		s.delegationError(w, r, status, code, message)
 	}
 	if claims.SessionID != "" && !slices.Contains(claimedScopes, "offline_access") {
 		active, err := s.queries.GatewayCheckDelegationSession(r.Context(), gatewaydb.GatewayCheckDelegationSessionParams{
@@ -729,7 +807,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 				provider := resources.providers[ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: selected.Provider}]
 				for _, model := range provider.Spec.Models {
 					if model.ID == selected.Model {
-						compatibility := delegatedModelCompatibility(provider.Spec.Kind, model)
+						compatibility := delegatedModelCompatibility(provider.Spec, model)
 						selected.ApiCompatibility = &compatibility
 						metadata := modelsToAPI([]agentzv1alpha1.InferenceModel{model})[0]
 						selected.ModelInfo = &metadata
@@ -742,16 +820,20 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			return
 		}
 		models := openAIModels{Object: "list", Data: []openAIModel{}}
-		for _, model := range selection.Models {
-			key := ctrlclient.ObjectKey{Namespace: model.Namespace, Name: model.Provider}
-			provider := resources.providers[key]
+		for _, selected := range selection.Models {
+			provider := resources.providers[ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: selected.Provider}]
+			index := slices.IndexFunc(provider.Spec.Models, func(model agentzv1alpha1.InferenceModel) bool {
+				return model.ID == selected.Model
+			})
+			model := provider.Spec.Models[index]
 			models.Data = append(models.Data, openAIModel{
-				ID:                 model.Id,
+				ID:                 selected.Id,
 				Object:             "model",
 				Created:            grant.CreatedAt.Time.Unix(),
-				OwnedBy:            model.Provider,
-				SupportedEndpoints: inference.DelegatedProviderEndpoints(provider.Spec.Kind),
+				OwnedBy:            selected.Provider,
+				SupportedEndpoints: inference.ProviderOperations(provider.Spec),
 				StreamingOnly:      provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex,
+				PreferredEndpoints: inference.PreferredEndpoints(provider.Spec, model),
 			})
 		}
 		apiutil.WriteJSON(w, http.StatusOK, models)
@@ -771,7 +853,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			limit = 4 << 20
 		}
 		weight := r.ContentLength
-		compressed := (messages || countTokens) && strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip")
+		compressed := messages && strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip")
 		if weight < 0 || compressed && weight <= limit {
 			weight = limit
 		}
@@ -822,16 +904,16 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 	claudeSubscription := false
 	initializingMCP := false
 	path := "/delegations/" + claims.GrantID + "/mcp"
+	query := ""
+	transport := s.delegationTransport
 	if !mcpRequest {
-		responses := strings.HasSuffix(r.URL.Path, "/responses")
-		var input *inference.DelegatedRequest
-		var err error
-		switch r.URL.Path {
-		case "/api/inference/v1/messages", "/api/inference/v1/messages/count_tokens":
-			input, err = inference.ValidateDelegatedMessages(body, countTokens)
-		default:
-			input, err = inference.ValidateDelegatedRequest(body, responses)
+		upgrade := r.ContentLength == 0 && strings.EqualFold(r.Header.Get("Upgrade"), "websocket") &&
+			httpguts.HeaderValuesContainsToken(r.Header["Connection"], "Upgrade")
+		if operation == inference.Realtime && !upgrade {
+			s.delegationError(w, r, http.StatusBadRequest, "invalid_request_error", "Open Realtime with a WebSocket upgrade and no body.")
+			return
 		}
+		input, err := inference.ValidateDelegated(endpoint, r.URL.Query(), r.Header.Get("Content-Type"), body)
 		if err != nil {
 			s.delegationError(w, r, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return
@@ -864,7 +946,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		key := ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: selected.Provider}
 		provider := resources.providers[key]
 		claudeSubscription = provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription
-		err = input.ValidateProvider(provider.Spec.Kind)
+		err = input.ValidateProvider(provider.Spec)
 		if err != nil {
 			s.delegationError(w, r, http.StatusBadRequest, "invalid_request_error", err.Error())
 			return
@@ -902,7 +984,18 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			)
 			return
 		}
-		path = fmt.Sprintf("/delegations/%s/models/%d%s", claims.GrantID, index, strings.TrimPrefix(r.URL.Path, resourcePath))
+		if addressed {
+			suffix = endpoint.Path(provider)
+		}
+		path = fmt.Sprintf("/delegations/%s/models/%d%s", claims.GrantID, index, suffix)
+		if operation == inference.Realtime {
+			query = url.Values{"model": {input.Model}}.Encode()
+			transport = s.delegationUpgrades
+		}
+		// Gemini streams SSE only when asked; otherwise it streams a JSON array.
+		if operation == inference.StreamGenerateContent && r.URL.Query().Get("alt") == "sse" {
+			query = "alt=sse"
+		}
 	}
 	if mcpRequest {
 		if r.Method != http.MethodPost {
@@ -1031,10 +1124,10 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 	cancelAdmission()
 	defer cancel()
 	proxy := &httputil.ReverseProxy{
-		Transport: s.delegationTransport,
+		Transport: transport,
 		Rewrite: func(req *httputil.ProxyRequest) {
 			req.SetURL(s.delegationTarget)
-			req.Out.URL.RawQuery = ""
+			req.Out.URL.RawQuery = query
 			req.Out.URL.Path = path
 			req.Out.URL.RawPath = ""
 			// Let the transport negotiate and decode compression before inspecting errors.
@@ -1050,6 +1143,21 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			req.Out.Header.Del("ChatGPT-Account-Id")
 			req.Out.Header.Del("Api-Key")
 			req.Out.Header.Del("X-Api-Key")
+			req.Out.Header.Del("X-Goog-Api-Key")
+			// OpenAI Realtime clients may also carry their key as a subprotocol.
+			var protocols []string
+			for _, value := range req.Out.Header.Values("Sec-WebSocket-Protocol") {
+				for protocol := range strings.SplitSeq(value, ",") {
+					protocol = strings.TrimSpace(protocol)
+					if !strings.HasPrefix(protocol, "openai-insecure-api-key.") {
+						protocols = append(protocols, protocol)
+					}
+				}
+			}
+			req.Out.Header.Del("Sec-WebSocket-Protocol")
+			if len(protocols) != 0 {
+				req.Out.Header.Set("Sec-WebSocket-Protocol", strings.Join(protocols, ", "))
+			}
 			for key := range req.Out.Header {
 				name := strings.ToLower(key)
 				if strings.HasPrefix(name, "x-agentz-") || strings.HasPrefix(name, "x-sandbox-") {
@@ -1069,7 +1177,29 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 			response.Header.Set("Cache-Control", "no-store, no-transform")
 			gatewayGuardrail := !mcpRequest && response.Header.Get("X-Agentgateway-Guardrail-Error") == "true"
 			response.Header.Del("X-Agentgateway-Guardrail-Error")
-			if response.StatusCode >= http.StatusMultipleChoices {
+			failed := response.StatusCode >= http.StatusMultipleChoices
+			chat := operation == inference.ChatCompletions || operation == inference.Responses || operation == inference.Messages
+			mediaType, _, _ := mime.ParseMediaType(response.Header.Get("Content-Type"))
+			if !failed && chat && mediaType == "application/json" {
+				// agentgateway forwards a unary provider error envelope with its
+				// success status. Envelopes are small; larger results pass unread.
+				head, err := io.ReadAll(io.LimitReader(response.Body, providerFailureLimit+1))
+				if err != nil {
+					return err
+				}
+				response.Body = replayedBody{
+					Reader: io.MultiReader(bytes.NewReader(head), response.Body),
+					Closer: response.Body,
+				}
+				if len(head) <= providerFailureLimit {
+					// agentgateway serializes every unary result it forwards as JSON.
+					var result providerFailure
+					err := json.Unmarshal(head, &result)
+					envelope := result.Message != nil || result.Error != nil && result.Error.Message != nil
+					failed = err != nil || envelope && len(result.Choices) == 0 && result.Object != "response"
+				}
+			}
+			if failed {
 				var policyError *gatewayapi.GuardrailError
 				if gatewayGuardrail {
 					var rejection gatewayapi.GuardrailRejection
@@ -1086,7 +1216,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 				// Providers may include their API key or account details in errors.
 				// Preserve the HTTP status while keeping credential-bearing diagnostics private.
 				// Resource clients must not follow upstream redirects with their bearer.
-				if response.StatusCode < http.StatusBadRequest {
+				if response.StatusCode >= http.StatusMultipleChoices && response.StatusCode < http.StatusBadRequest {
 					response.StatusCode = http.StatusBadGateway
 				}
 				retryAfter := response.Header.Get("Retry-After")
@@ -1099,7 +1229,7 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 						Code:    "upstream_error",
 					},
 				}
-				if messages || countTokens {
+				if messages {
 					failure.Type = "error"
 					failure.Error.Type = "api_error"
 				}
@@ -1211,7 +1341,7 @@ func anthropicErrorType(status int) string {
 	case 529:
 		return "overloaded_error"
 	default:
-		if status >= http.StatusInternalServerError {
+		if status >= http.StatusInternalServerError || status < http.StatusMultipleChoices {
 			return "api_error"
 		}
 		return "invalid_request_error"
@@ -1300,15 +1430,20 @@ func (s *Service) delegationCORS(next http.Handler) http.Handler {
 			"MCP-Session-Id, MCP-Protocol-Version, WWW-Authenticate, Retry-After, X-Request-Id",
 		)
 		if r.Method == http.MethodOptions {
-			methods := []string{http.MethodPost}
+			var methods []string
 			switch r.URL.Path {
 			case "/api/mcp":
 				methods = []string{http.MethodGet, http.MethodPost, http.MethodDelete}
 			case "/api/inference/v1/models", "/api/inference/v1/catalog":
 				methods = []string{http.MethodGet}
-			case "/api/inference/v1/chat/completions", "/api/inference/v1/responses", "/api/inference/v1/messages", "/api/inference/v1/messages/count_tokens":
 			default:
-				methods = nil
+				operation := inference.Operation(strings.TrimPrefix(r.URL.Path, "/api/inference/v1"))
+				if slices.Contains(inference.DelegatedOperations, operation) {
+					methods = []string{operation.Method()}
+				}
+				if _, addressed := inference.ParseModelPath(string(operation)); addressed {
+					methods = []string{http.MethodPost}
+				}
 			}
 			if !slices.Contains(methods, r.Header.Get("Access-Control-Request-Method")) {
 				s.delegationError(

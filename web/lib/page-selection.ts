@@ -22,6 +22,7 @@ export type SelectionPage = (typeof selectionPages)[number]
 const selectionSchema = z.object({
   agent_name: z.string().optional(),
   app_client_id: z.string().optional(),
+  user_id: z.string().optional(),
   workflow_name: z.string().optional(),
   type: z.string().optional(),
   schedule_name: z.string().optional(),
@@ -87,7 +88,7 @@ export function selectionGroups(page: SelectionPage, selection: PageSelection): 
       return [["agent_name"], ["workflow_name"], ["run_name"]]
     case "lens/traces":
     case "lens/mcp":
-      return [["agent_name", "app_client_id"], ["session_id"]]
+      return [["agent_name", "app_client_id", "user_id"], ["session_id"]]
     default:
       return [["agent_name"]]
   }

@@ -1,9 +1,14 @@
 package inference
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"mime"
+	"mime/multipart"
+	"net/url"
 	"slices"
 	"strings"
 
@@ -14,7 +19,7 @@ import (
 
 // DelegatedRequest contains validated inference input for a delegated model.
 type DelegatedRequest struct {
-	endpoint           string
+	operation          Operation
 	nativeTools        bool
 	Model              string               `json:"model"`
 	Stream             bool                 `json:"stream"`
@@ -29,36 +34,20 @@ type DelegatedRequest struct {
 	Messages           []inferenceInputItem `json:"messages"`
 }
 
-// DelegatedProviderEndpoints returns the client APIs that Agentgateway can
-// translate to the provider's configured format. Routes alone do not establish
-// support: Responses cannot be translated to Anthropic Messages or Gemini.
-func DelegatedProviderEndpoints(kind agentzv1alpha1.InferenceProviderKind) []string {
-	switch kind {
-	case agentzv1alpha1.InferenceProviderKindClaudeSubscription:
-		return []string{"/messages", "/messages/count_tokens"}
-	case agentzv1alpha1.InferenceProviderKindOpenAICodex:
-		return []string{"/responses"}
-	case agentzv1alpha1.InferenceProviderKindAnthropic, agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
-		return []string{"/chat/completions", "/messages", "/messages/count_tokens"}
-	case agentzv1alpha1.InferenceProviderKindGemini, agentzv1alpha1.InferenceProviderKindVertexAI:
-		return []string{"/chat/completions"}
-	case agentzv1alpha1.InferenceProviderKindOpenAI, agentzv1alpha1.InferenceProviderKindOpenAICompatible,
-		agentzv1alpha1.InferenceProviderKindAzure, agentzv1alpha1.InferenceProviderKindBedrock:
-		return []string{"/chat/completions", "/responses", "/messages", "/messages/count_tokens"}
-	default:
-		return nil
-	}
-}
-
 // ValidateProvider checks the selected provider before forwarding a validated
 // request to an upstream whose errors must remain private.
-func (input *DelegatedRequest) ValidateProvider(kind agentzv1alpha1.InferenceProviderKind) error {
-	endpoints := DelegatedProviderEndpoints(kind)
-	if len(endpoints) == 0 {
+func (input *DelegatedRequest) ValidateProvider(spec agentzv1alpha1.InferenceProviderSpec) error {
+	kind := spec.Kind
+	operations := ProviderOperations(spec)
+	if len(operations) == 0 {
 		return errors.New("this model has no supported inference endpoint")
 	}
-	if !slices.Contains(endpoints, input.endpoint) {
-		return fmt.Errorf("this model supports %s; choose a supported endpoint", strings.Join(endpoints, ", "))
+	if !slices.Contains(operations, input.operation) {
+		supported := make([]string, len(operations))
+		for i, operation := range operations {
+			supported[i] = string(operation)
+		}
+		return fmt.Errorf("this model supports %s; choose a supported endpoint", strings.Join(supported, ", "))
 	}
 	nativeResponses := kind == agentzv1alpha1.InferenceProviderKindOpenAI ||
 		kind == agentzv1alpha1.InferenceProviderKindAzure || kind == agentzv1alpha1.InferenceProviderKindOpenAICodex
@@ -99,19 +88,206 @@ type inferenceFile struct {
 	FileID string `json:"file_id"`
 }
 
-// ValidateDelegatedRequest validates the resource-bearing portions of the OpenAI
+// ValidateDelegated validates a delegated request for the operation of its
+// path. Native paths carry their model, and Realtime reads it from the query;
+// it has no body.
+func ValidateDelegated(path ModelPath, query url.Values, contentType string, body []byte) (*DelegatedRequest, error) {
+	operation := path.Operation
+	switch operation {
+	case Realtime:
+		models := query["model"]
+		if len(models) != 1 || models[0] == "" || len(body) != 0 {
+			return nil, errors.New("provide one model query parameter and no request body")
+		}
+		return &DelegatedRequest{operation: Realtime, Model: models[0]}, nil
+	case ChatCompletions, Responses, ResponsesCompact:
+		return validateDelegatedRequest(body, operation)
+	case Messages, AnthropicTokenCount:
+		return validateDelegatedMessages(body, operation)
+	case Embeddings, Rerank, Decisions, SystemOne, FIMCompletions, Completions,
+		ImageGenerations, ImageEdits, ImageVariations, OCR, AudioTranscriptions, AudioTranslations, AudioSpeech:
+		if slices.Contains(FormOperations, operation) {
+			model, err := FormModel(contentType, body)
+			if err != nil {
+				return nil, err
+			}
+			if model != "" {
+				return &DelegatedRequest{Model: model, operation: operation}, nil
+			}
+		}
+		var input jsonRequest
+		strictErrors, err := kjson.UnmarshalStrict(body, &input, kjson.DisallowDuplicateFields)
+		if err != nil || len(strictErrors) != 0 || input.Model == "" {
+			return nil, errors.New("provide a valid JSON request with a model and no duplicate fields")
+		}
+		if input.Document.Type == "file" || input.Document.FileID != "" {
+			return nil, errors.New("stored provider files are unavailable; provide inline content or a URL")
+		}
+		return &DelegatedRequest{Model: input.Model, Stream: input.Stream, operation: operation}, nil
+	case GenerateContent, StreamGenerateContent, GeminiCountTokens, RawPredict, StreamRawPredict,
+		BedrockInvoke, BedrockInvokeStream, BedrockConverse, BedrockConverseStream:
+		if err := validateNativeFields(body); err != nil {
+			return nil, err
+		}
+		input := DelegatedRequest{Model: path.Model, operation: operation}
+		if operation != GenerateContent && operation != StreamGenerateContent {
+			return &input, nil
+		}
+		var generation generateContentRequest
+		if err := json.Unmarshal(body, &generation); err != nil {
+			return nil, errors.New("provide a valid JSON request")
+		}
+		for _, tool := range generation.Tools {
+			for name := range tool {
+				if name != "functionDeclarations" && name != "function_declarations" {
+					return nil, errors.New("use client-side function tools; provider hosted tools are unavailable")
+				}
+			}
+		}
+		return &input, nil
+	default:
+		return nil, fmt.Errorf("%s is not delegated", operation)
+	}
+}
+
+// FormModel returns the model field of a multipart/form-data body, and ""
+// for any other body. agentgateway reads the first model field while an
+// upstream may read the last, so a form must parse completely and name model
+// in exactly one part.
+func FormModel(contentType string, body []byte) (string, error) {
+	if contentType == "" {
+		return "", nil
+	}
+	mediaType, params, err := mime.ParseMediaType(contentType)
+	if err != nil {
+		return "", errors.New("provide a valid Content-Type")
+	}
+	if mediaType != "multipart/form-data" {
+		return "", nil
+	}
+	invalid := errors.New("provide a valid multipart form with one model field")
+	if params["boundary"] == "" {
+		return "", invalid
+	}
+	// Raw parts keep transfer encodings opaque, as agentgateway does.
+	form := multipart.NewReader(bytes.NewReader(body), params["boundary"])
+	var models []string
+	for {
+		part, err := form.NextRawPart()
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil || len(part.Header.Values("Content-Disposition")) != 1 {
+			return "", invalid
+		}
+		_, disposition, err := mime.ParseMediaType(part.Header.Get("Content-Disposition"))
+		if err != nil {
+			return "", invalid
+		}
+		if disposition["name"] != "model" {
+			if _, err := io.Copy(io.Discard, part); err != nil {
+				return "", invalid
+			}
+			continue
+		}
+		model, err := io.ReadAll(part)
+		if err != nil {
+			return "", invalid
+		}
+		models = append(models, string(model))
+	}
+	if len(models) != 1 || models[0] == "" {
+		return "", invalid
+	}
+	return models[0], nil
+}
+
+// nativeStoredFields reference the owner's cached content, uploaded files or
+// buckets in native Gemini, Vertex and Bedrock bodies, which agentgateway
+// forwards with unknown fields. Google accepts both JSON spellings.
+var nativeStoredFields = []string{"cachedContent", "cached_content", "fileData", "file_data", "s3Location"}
+
+// validateNativeFields walks a native body once: one JSON object with no
+// duplicate fields, so AgentZ and the provider read the same request, and no
+// stored provider resources at any depth.
+func validateNativeFields(body []byte) error {
+	invalid := errors.New("provide a valid JSON request with no duplicate fields")
+	decoder := json.NewDecoder(bytes.NewReader(body))
+	if token, err := decoder.Token(); err != nil || token != json.Delim('{') {
+		return invalid
+	}
+	// The keys of each open object; arrays are nil.
+	open := []map[string]bool{{}}
+	key := true
+	for len(open) > 0 {
+		token, err := decoder.Token()
+		if err != nil {
+			return invalid
+		}
+		switch token {
+		case json.Delim('{'):
+			open, key = append(open, map[string]bool{}), true
+			continue
+		case json.Delim('['):
+			open, key = append(open, nil), false
+			continue
+		case json.Delim('}'), json.Delim(']'):
+			open = open[:len(open)-1]
+		default:
+			if name, ok := token.(string); ok && key {
+				keys := open[len(open)-1]
+				if keys[name] {
+					return invalid
+				}
+				if slices.Contains(nativeStoredFields, name) {
+					return errors.New("stored provider files are unavailable; provide inline content")
+				}
+				keys[name], key = true, false
+				continue
+			}
+		}
+		key = len(open) > 0 && open[len(open)-1] != nil
+	}
+	if _, err := decoder.Token(); !errors.Is(err, io.EOF) {
+		return invalid
+	}
+	return nil
+}
+
+// jsonRequest holds what AgentZ enforces on a body that names its model and
+// carries its content inline: the model, and no reference to the owner's
+// stored OCR documents.
+type jsonRequest struct {
+	Model    string       `json:"model"`
+	Stream   bool         `json:"stream"`
+	Document jsonDocument `json:"document"`
+}
+
+// jsonDocument is the document of an OCR request.
+type jsonDocument struct {
+	Type   string `json:"type"`
+	FileID string `json:"file_id"`
+}
+
+// generateContentRequest holds the tools of a native Gemini generation, the
+// only part of its body AgentZ restricts beyond native fields.
+type generateContentRequest struct {
+	Tools []map[string]json.RawMessage `json:"tools"`
+}
+
+// validateDelegatedRequest validates the resource-bearing portions of the OpenAI
 // request. Case-sensitive decoding matches the upstream contract, while strict
 // duplicate detection prevents two parsers from authorizing different values.
-func ValidateDelegatedRequest(body []byte, responses bool) (*DelegatedRequest, error) {
-	input := DelegatedRequest{endpoint: "/chat/completions"}
-	if responses {
-		input.endpoint = "/responses"
-	}
+func validateDelegatedRequest(body []byte, operation Operation) (*DelegatedRequest, error) {
+	input := DelegatedRequest{operation: operation}
+	responses := operation != ChatCompletions
 	strictErrors, err := kjson.UnmarshalStrict(body, &input, kjson.DisallowDuplicateFields)
 	if err != nil || len(strictErrors) != 0 || input.Model == "" {
 		return nil, errors.New("provide a valid inference request with a model and no duplicate fields")
 	}
-	storedResponse := responses && (input.Store == nil || input.Background || input.PreviousResponseID != "")
+	// Responses default to store:true; compaction returns its result unstored.
+	defaultStore := input.Store == nil && operation == Responses
+	storedResponse := responses && (defaultStore || input.Background || input.PreviousResponseID != "")
 	conversation := len(input.Conversation) != 0 && string(input.Conversation) != "null"
 	if input.Store != nil && *input.Store || storedResponse || responses && conversation {
 		return nil, errors.New("use store:false and explicit conversation input; stored and background responses are unavailable")
@@ -240,9 +416,9 @@ type anthropicSource struct {
 	Content json.RawMessage `json:"content"`
 }
 
-// ValidateDelegatedMessages admits inline Anthropic input and tools. A model
+// validateDelegatedMessages admits inline Anthropic input and tools. A model
 // grant never authorizes provider files, containers or hosted MCP.
-func ValidateDelegatedMessages(body []byte, countTokens bool) (*DelegatedRequest, error) {
+func validateDelegatedMessages(body []byte, operation Operation) (*DelegatedRequest, error) {
 	var input anthropicRequest
 	strictErrors, err := kjson.UnmarshalStrict(body, &input, kjson.DisallowDuplicateFields)
 	if err != nil || len(strictErrors) != 0 || input.Model == "" {
@@ -300,9 +476,5 @@ func ValidateDelegatedMessages(body []byte, countTokens bool) (*DelegatedRequest
 			return nil, errors.New("use client-side tools; provider hosted tools are unavailable")
 		}
 	}
-	endpoint := "/messages"
-	if countTokens {
-		endpoint += "/count_tokens"
-	}
-	return &DelegatedRequest{Model: input.Model, Stream: input.Stream, endpoint: endpoint}, nil
+	return &DelegatedRequest{Model: input.Model, Stream: input.Stream, operation: operation}, nil
 }

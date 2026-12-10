@@ -51,6 +51,14 @@ components:
       schema:
         minLength: 1
         type: string
+    AppUserIDQuery:
+      description: Optional member whose use of a shared app to include.
+      in: query
+      name: user_id
+      required: false
+      schema:
+        minLength: 1
+        type: string
     ChatSessionActiveAgentQuery:
       description: Agent name from the active session route.
       in: query
@@ -1184,6 +1192,9 @@ components:
     AppSpan:
       additionalProperties: false
       properties:
+        api_key_id:
+          description: API key that authenticated the request, or empty for OAuth access.
+          type: string
         cached_input_tokens:
           format: int64
           minimum: 0
@@ -1302,6 +1313,7 @@ components:
       - cost_usd
       - ingested_at
       - grant_id
+      - api_key_id
       - user_id
       - resource_namespace
       - resource_name
@@ -3198,6 +3210,8 @@ components:
           format: uri
           maxLength: 2048
           type: string
+        formats:
+          $ref: '#/components/schemas/InferenceProviderFormats'
         headers:
           items:
             $ref: '#/components/schemas/InferenceProviderHeader'
@@ -5845,6 +5859,9 @@ components:
           type: string
         client_id:
           type: string
+        listed:
+          description: Whether Lens lists the operation's trace.
+          type: boolean
         operation_id:
           format: int64
           type: integer
@@ -5854,16 +5871,20 @@ components:
           $ref: '#/components/schemas/SpanID'
         trace_id:
           $ref: '#/components/schemas/TraceID'
+        user_id:
+          type: string
         workspace_id:
           type: string
       required:
       - workspace_id
       - agent_name
       - client_id
+      - user_id
       - session_id
       - trace_id
       - span_id
       - operation_id
+      - listed
       type: object
     ImmutableSkillImportPreviewItem:
       additionalProperties: false
@@ -5941,6 +5962,13 @@ components:
           maxLength: 128
           minLength: 1
           type: string
+        endpoints:
+          items:
+            $ref: '#/components/schemas/InferenceModelEndpoint'
+          maxItems: 9
+          type: array
+          uniqueItems: true
+          x-go-type-skip-optional-pointer: true
         id:
           maxLength: 512
           minLength: 1
@@ -5979,6 +6007,28 @@ components:
       - temperature
       - tool_call
       type: object
+    InferenceModelEndpoint:
+      enum:
+      - /chat/completions
+      - /responses
+      - /messages
+      - /embeddings
+      - /rerank
+      - /images/generations
+      - /images/edits
+      - /audio/speech
+      - /audio/transcriptions
+      type: string
+      x-enum-varnames:
+      - EndpointChatCompletions
+      - EndpointResponses
+      - EndpointMessages
+      - EndpointEmbeddings
+      - EndpointRerank
+      - EndpointImageGenerations
+      - EndpointImageEdits
+      - EndpointAudioSpeech
+      - EndpointAudioTranscriptions
     InferenceModelLimits:
       additionalProperties: false
       properties:
@@ -5997,9 +6047,9 @@ components:
           maximum: 2147483647
           minimum: 1
           type: integer
+          x-go-type-skip-optional-pointer: true
       required:
       - context
-      - output
       type: object
     InferenceModelModalities:
       additionalProperties: false
@@ -6013,7 +6063,6 @@ components:
         output:
           items:
             $ref: '#/components/schemas/InferenceModelModality'
-          minItems: 1
           type: array
           uniqueItems: true
       required:
@@ -6395,6 +6444,8 @@ components:
           format: uri
           maxLength: 2048
           type: string
+        formats:
+          $ref: '#/components/schemas/InferenceProviderFormats'
         name:
           maxLength: 128
           minLength: 1
@@ -6431,6 +6482,40 @@ components:
       - reason
       - message
       type: object
+    InferenceProviderFormat:
+      additionalProperties: false
+      description: An AgentGateway custom provider format and its optional upstream path.
+      properties:
+        path:
+          maxLength: 1024
+          minLength: 1
+          pattern: ^/
+          type: string
+        type:
+          enum:
+          - Completions
+          - Messages
+          - Responses
+          - Embeddings
+          - AnthropicTokenCount
+          - Realtime
+          - Rerank
+          - Decisions
+          - SystemOne
+          type: string
+      required:
+      - type
+      type: object
+      x-go-type: agentgatewayv1alpha1.ProviderFormatConfig
+      x-go-type-import:
+        name: agentgatewayv1alpha1
+        path: github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway
+    InferenceProviderFormats:
+      items:
+        $ref: '#/components/schemas/InferenceProviderFormat'
+      maxItems: 6
+      minItems: 1
+      type: array
     InferenceProviderHeader:
       additionalProperties: false
       properties:
@@ -33019,6 +33104,7 @@ paths:
       - $ref: '#/components/parameters/FromDateQuery'
       - $ref: '#/components/parameters/ToDateQuery'
       - $ref: '#/components/parameters/SessionIDQuery'
+      - $ref: '#/components/parameters/AppUserIDQuery'
       responses:
         "200":
           content:
@@ -33128,6 +33214,7 @@ paths:
       - $ref: '#/components/parameters/StartedAfterQuery'
       - $ref: '#/components/parameters/StartedBeforeQuery'
       - $ref: '#/components/parameters/SessionIDQuery'
+      - $ref: '#/components/parameters/AppUserIDQuery'
       responses:
         "200":
           content:
@@ -33207,6 +33294,7 @@ paths:
       - $ref: '#/components/parameters/StartedAfterQuery'
       - $ref: '#/components/parameters/StartedBeforeQuery'
       - $ref: '#/components/parameters/SessionIDQuery'
+      - $ref: '#/components/parameters/AppUserIDQuery'
       responses:
         "200":
           content:

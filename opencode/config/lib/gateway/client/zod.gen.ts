@@ -491,6 +491,7 @@ export const zAppSpan = z.object({
   cost_usd: z.number().gte(0).nullable(),
   ingested_at: z.iso.datetime({ offset: true }),
   grant_id: z.string(),
+  api_key_id: z.string(),
   user_id: z.string(),
   resource_namespace: z.string(),
   resource_name: z.string(),
@@ -2524,6 +2525,18 @@ export const zDelegationApiCompatibility = z.object({
 
 export const zInferenceModelModality = z.enum(["text", "audio", "image", "video", "pdf"])
 
+export const zInferenceModelEndpoint = z.enum([
+  "/chat/completions",
+  "/responses",
+  "/messages",
+  "/embeddings",
+  "/rerank",
+  "/images/generations",
+  "/images/edits",
+  "/audio/speech",
+  "/audio/transcriptions",
+])
+
 export const zInferenceModelCapabilities = z.object({
   attachment: z.boolean(),
   reasoning: z.boolean(),
@@ -2533,13 +2546,13 @@ export const zInferenceModelCapabilities = z.object({
 
 export const zInferenceModelModalities = z.object({
   input: z.array(zInferenceModelModality).min(1),
-  output: z.array(zInferenceModelModality).min(1),
+  output: z.array(zInferenceModelModality),
 })
 
 export const zInferenceModelLimits = z.object({
   context: z.int().gte(1).lte(2147483647),
   input: z.int().gte(1).lte(2147483647).optional(),
-  output: z.int().gte(1).lte(2147483647),
+  output: z.int().gte(1).lte(2147483647).optional(),
 })
 
 export const zInferenceModel = z.object({
@@ -2548,6 +2561,7 @@ export const zInferenceModel = z.object({
   capabilities: zInferenceModelCapabilities,
   modalities: zInferenceModelModalities,
   limits: zInferenceModelLimits,
+  endpoints: z.array(zInferenceModelEndpoint).max(9).optional(),
   api: zInferenceModelApi.optional(),
   catalog_provider: z.string().min(1).max(128).optional(),
 })
@@ -2579,6 +2593,26 @@ export const zInferenceProviderHeader = z.object({
     .regex(/^[a-z0-9!#$%&'*+.^_|~-]+$/),
   value: z.string().min(1).max(1024),
 })
+
+/**
+ * An AgentGateway custom provider format and its optional upstream path.
+ */
+export const zInferenceProviderFormat = z.object({
+  type: z.enum([
+    "Completions",
+    "Messages",
+    "Responses",
+    "Embeddings",
+    "AnthropicTokenCount",
+    "Realtime",
+    "Rerank",
+    "Decisions",
+    "SystemOne",
+  ]),
+  path: z.string().min(1).max(1024).regex(/^\//).optional(),
+})
+
+export const zInferenceProviderFormats = z.array(zInferenceProviderFormat).min(1).max(6)
 
 export const zOpenAiProviderConfig = z.object({
   base_url: z.url().max(2048).optional(),
@@ -2626,6 +2660,7 @@ export const zCompatibleProviderConfig = z.object({
     .max(1024)
     .regex(/^\/[^?#]*$/)
     .optional(),
+  formats: zInferenceProviderFormats.optional(),
   auth_mode: z.enum(["None", "APIKey"]),
   auth_header: z
     .string()
@@ -2978,6 +3013,7 @@ export const zInferenceProviderCatalogEntry = z.object({
   auth_header: z.string().max(128).optional(),
   auth_prefix: z.string().max(128).optional(),
   documentation_url: z.url().max(2048).optional(),
+  formats: zInferenceProviderFormats.optional(),
 })
 
 export const zInferenceProviderCatalog = z.object({
@@ -3915,6 +3951,7 @@ export const zGuardrailTraceSource = z.object({
   workspace_id: z.string(),
   agent_name: z.string(),
   client_id: z.string(),
+  user_id: z.string(),
   session_id: z.string(),
   trace_id: zTraceId,
   span_id: zSpanId,
@@ -3926,6 +3963,7 @@ export const zGuardrailTraceSource = z.object({
     .max(BigInt("9223372036854775807"), {
       error: "Invalid value: Expected int64 to be <= 9223372036854775807",
     }),
+  listed: z.boolean(),
 })
 
 export const zGuardrailEvent = z.object({
@@ -4840,6 +4878,11 @@ export const zSpanIdQuery = zSpanId
 export const zSessionIdQuery = z.string().min(1)
 
 /**
+ * Optional member whose use of a shared app to include.
+ */
+export const zAppUserIdQuery = z.string().min(1)
+
+/**
  * Inclusive lower bound for trace start time.
  */
 export const zStartedAfterQuery = z.iso.datetime({ offset: true })
@@ -5000,6 +5043,7 @@ export const zListAppTracesQuery = z.object({
   started_after: z.iso.datetime({ offset: true }).optional(),
   started_before: z.iso.datetime({ offset: true }).optional(),
   session_id: z.string().min(1).optional(),
+  user_id: z.string().min(1).optional(),
 })
 
 /**
@@ -5015,6 +5059,7 @@ export const zGetAppTraceChartQuery = z.object({
   started_after: z.iso.datetime({ offset: true }).optional(),
   started_before: z.iso.datetime({ offset: true }).optional(),
   session_id: z.string().min(1).optional(),
+  user_id: z.string().min(1).optional(),
 })
 
 /**
@@ -5058,6 +5103,7 @@ export const zGetAppMcpGraphQuery = z.object({
   from: z.iso.date(),
   to: z.iso.date(),
   session_id: z.string().min(1).optional(),
+  user_id: z.string().min(1).optional(),
 })
 
 /**

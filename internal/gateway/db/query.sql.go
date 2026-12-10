@@ -2017,8 +2017,8 @@ WITH event AS (
     AND ev.expires_at > now()
 ), candidates AS (
   SELECT w.id AS workspace_id, w.namespace, w.type::text AS workspace_type,
-    sp.agent_name, ''::text AS client_id, sp.session_id,
-    sp.trace_id, sp.span_id, sp.id AS operation_id,
+    sp.agent_name, ''::text AS client_id, ''::text AS user_id, sp.session_id,
+    sp.trace_id, sp.span_id, sp.id AS operation_id, true AS listed,
     CASE WHEN sp.trace_id = event.trace_id AND sp.span_id = event.span_id THEN 0 ELSE 1 END AS priority
   FROM event
   JOIN workspaces w ON w.organization_id = event.organization_id
@@ -2033,8 +2033,10 @@ WITH event AS (
         AND event.occurred_at <= sp.end_time))
   UNION ALL
   SELECT w.id, w.namespace, w.type::text,
-    ''::text, op.client_id, op.session_id,
+    ''::text, op.client_id, op.user_id, op.session_id,
     coalesce(run.trace_id, op.trace_id), op.span_id, op.id,
+    -- Lens records unparented Copilot gateway calls only through native telemetry.
+    op.run_id IS NOT NULL OR op.native OR op.agent_kind NOT IN ('github-copilot-cli', 'github-copilot-desktop'),
     CASE WHEN op.trace_id = event.trace_id AND op.span_id = event.span_id THEN 0 ELSE 1 END
   FROM event
   JOIN workspaces w ON w.organization_id = event.organization_id
@@ -2050,7 +2052,7 @@ WITH event AS (
         AND event.occurred_at <= op.end_time))
   LEFT JOIN observer_app_operations run ON run.id = op.run_id
 )
-SELECT workspace_id, namespace, workspace_type, agent_name, client_id, session_id, trace_id, span_id, operation_id, priority FROM candidates
+SELECT workspace_id, namespace, workspace_type, agent_name, client_id, user_id, session_id, trace_id, span_id, operation_id, listed, priority FROM candidates
 WHERE priority = (SELECT min(priority) FROM candidates)
 ORDER BY operation_id
 LIMIT 2
@@ -2067,10 +2069,12 @@ type GatewayFindGuardrailTraceSourceRow struct {
 	WorkspaceType string `json:"workspace_type"`
 	AgentName     string `json:"agent_name"`
 	ClientID      string `json:"client_id"`
+	UserID        string `json:"user_id"`
 	SessionID     string `json:"session_id"`
 	TraceID       []byte `json:"trace_id"`
 	SpanID        []byte `json:"span_id"`
 	OperationID   int64  `json:"operation_id"`
+	Listed        bool   `json:"listed"`
 	Priority      int32  `json:"priority"`
 }
 
@@ -2089,10 +2093,12 @@ func (q *Queries) GatewayFindGuardrailTraceSource(ctx context.Context, arg Gatew
 			&i.WorkspaceType,
 			&i.AgentName,
 			&i.ClientID,
+			&i.UserID,
 			&i.SessionID,
 			&i.TraceID,
 			&i.SpanID,
 			&i.OperationID,
+			&i.Listed,
 			&i.Priority,
 		); err != nil {
 			return nil, err
@@ -2316,21 +2322,24 @@ WITH selected AS (
  WHERE op.organization_id = $1 AND op.workspace_id = $2
    AND op.visible AND op.client_id = $3 AND (op.resource_kind = 'mcp' OR (op.agent_kind = 'microsoft-copilot-studio' AND op.resource_kind = 'tool' AND op.operation_name IN ('allow_tool', 'block_tool')))
    AND op.start_time >= $4 AND op.start_time < $5
-   AND $6::text = ''
+   AND ($6::text = '' OR op.user_id = $6)
+   AND $7::text = ''
  UNION ALL
  SELECT op.resource_uid, op.resource_name, op.resource_namespace, op.tool_name, op.duration_ns, op.status_code, op.start_time, op.agent_kind, op.operation_name FROM observer_app_spans op
  WHERE op.organization_id = $1 AND op.workspace_id = $2
    AND op.visible AND op.client_id = $3 AND (op.resource_kind = 'mcp' OR (op.agent_kind = 'microsoft-copilot-studio' AND op.resource_kind = 'tool' AND op.operation_name IN ('allow_tool', 'block_tool')))
    AND op.start_time >= $4 AND op.start_time < $5
-   AND $6::text <> '' AND op.session_id = $6
+   AND ($6::text = '' OR op.user_id = $6)
+   AND $7::text <> '' AND op.session_id = $7
  UNION ALL
  SELECT op.resource_uid, op.resource_name, op.resource_namespace, op.tool_name, op.duration_ns, op.status_code, op.start_time, op.agent_kind, op.operation_name FROM observer_app_operations run JOIN observer_app_spans op ON op.run_id = run.id
  WHERE run.organization_id = $1 AND run.workspace_id = $2
    AND run.client_id = $3 AND run.resource_kind = 'turn'
-   AND run.session_id = $6 AND $6::text <> ''
+   AND run.session_id = $7 AND $7::text <> ''
    AND op.organization_id = $1 AND op.workspace_id = $2
    AND op.visible AND op.client_id = $3 AND (op.resource_kind = 'mcp' OR (op.agent_kind = 'microsoft-copilot-studio' AND op.resource_kind = 'tool' AND op.operation_name IN ('allow_tool', 'block_tool'))) AND op.session_id = ''
    AND op.start_time >= $4 AND op.start_time < $5
+   AND ($6::text = '' OR op.user_id = $6)
 )
 SELECT op.resource_uid, op.resource_name, op.resource_namespace, op.tool_name,
  COALESCE(AVG(op.duration_ns::double precision / 1000000) FILTER (WHERE op.agent_kind <> 'microsoft-copilot-studio'), 0)::double precision AS avg_latency_ms,
@@ -2350,6 +2359,7 @@ type GatewayGetAppMCPGraphParams struct {
 	ClientID        string    `json:"client_id"`
 	StartTimeAfter  time.Time `json:"start_time_after"`
 	StartTimeBefore time.Time `json:"start_time_before"`
+	UserID          string    `json:"user_id"`
 	SessionID       string    `json:"session_id"`
 }
 
@@ -2373,6 +2383,7 @@ func (q *Queries) GatewayGetAppMCPGraph(ctx context.Context, arg GatewayGetAppMC
 		arg.ClientID,
 		arg.StartTimeAfter,
 		arg.StartTimeBefore,
+		arg.UserID,
 		arg.SessionID,
 	)
 	if err != nil {
@@ -2405,7 +2416,7 @@ func (q *Queries) GatewayGetAppMCPGraph(ctx context.Context, arg GatewayGetAppMC
 }
 
 const gatewayGetAppOperations = `-- name: GatewayGetAppOperations :many
-SELECT span.id, span.organization_id, span.workspace_id, span.client_id, span.app_name, span.grant_id, span.user_id, span.resource_kind, span.resource_namespace, span.resource_name, span.resource_uid, span.target_id, span.trace_id, span.span_id, span.parent_span_id, span.start_time, span.end_time, span.duration_ns, span.name, span.span_class, span.operation_name, span.status_code, span.error_type, span.error_message, span.model, span.tool_name, span.session_id, span.input_tokens, span.output_tokens, span.reasoning_tokens, span.cached_input_tokens, span.cached_write_tokens, span.cost_usd, span.ingested_at, span.agent_kind, span.turn_id, span.tool_call_id, span.run_id, span.source_operation_id, span.result_id, span.visible, span.native,
+SELECT span.id, span.organization_id, span.workspace_id, span.client_id, span.app_name, span.grant_id, span.user_id, span.resource_kind, span.resource_namespace, span.resource_name, span.resource_uid, span.target_id, span.trace_id, span.span_id, span.parent_span_id, span.start_time, span.end_time, span.duration_ns, span.name, span.span_class, span.operation_name, span.status_code, span.error_type, span.error_message, span.model, span.tool_name, span.session_id, span.input_tokens, span.output_tokens, span.reasoning_tokens, span.cached_input_tokens, span.cached_write_tokens, span.cost_usd, span.ingested_at, span.agent_kind, span.turn_id, span.tool_call_id, span.run_id, span.source_operation_id, span.result_id, span.visible, span.native, span.api_key_id,
  CASE WHEN NOT $1::boolean OR span.id = $2::bigint
    THEN COALESCE(payload.input_messages, 'null'::jsonb) ELSE 'null'::jsonb END::jsonb AS input_messages,
  CASE WHEN $1::boolean AND span.resource_kind = 'inference' AND NOT span.native
@@ -2510,6 +2521,7 @@ func (q *Queries) GatewayGetAppOperations(ctx context.Context, arg GatewayGetApp
 			&i.ObserverAppSpan.ResultID,
 			&i.ObserverAppSpan.Visible,
 			&i.ObserverAppSpan.Native,
+			&i.ObserverAppSpan.ApiKeyID,
 			&i.InputMessages,
 			&i.OutputMessages,
 			&i.ToolArguments,
@@ -2533,14 +2545,16 @@ WITH identities AS (
  WHERE op.organization_id = $1 AND op.workspace_id = $2
    AND op.client_id = $3 AND op.resource_kind = 'turn' AND op.run_id IS NULL
    AND ($4::text = '' OR op.session_id = $4)
-   AND op.start_time >= $5::timestamptz AND op.start_time <= $6::timestamptz
+   AND ($5::text = '' OR op.user_id = $5)
+   AND op.start_time >= $6::timestamptz AND op.start_time <= $7::timestamptz
  UNION ALL
  SELECT NULL::bigint AS root_id, op.trace_id, MIN(op.start_time)::timestamptz AS started_at
  FROM observer_app_operations op
  WHERE op.organization_id = $1 AND op.workspace_id = $2
    AND op.client_id = $3 AND op.run_id IS NULL AND op.resource_kind IN ('inference', 'mcp')
    AND (op.agent_kind NOT IN ('github-copilot-cli', 'github-copilot-desktop') OR op.native)
-   AND op.start_time >= $5::timestamptz AND op.start_time <= $6::timestamptz
+   AND ($5::text = '' OR op.user_id = $5)
+   AND op.start_time >= $6::timestamptz AND op.start_time <= $7::timestamptz
  GROUP BY op.trace_id
  -- Limit aggregation to the selected range without moving a trace's true start.
  HAVING NOT EXISTS (
@@ -2549,7 +2563,7 @@ WITH identities AS (
      AND earlier.client_id = $3 AND earlier.trace_id = op.trace_id
      AND earlier.run_id IS NULL AND earlier.resource_kind IN ('inference', 'mcp')
      AND (earlier.agent_kind NOT IN ('github-copilot-cli', 'github-copilot-desktop') OR earlier.native)
-     AND earlier.start_time < $5::timestamptz
+     AND earlier.start_time < $6::timestamptz
  ) AND ($4::text = '' OR EXISTS (
    SELECT 1 FROM observer_app_operations session
    WHERE session.organization_id = $1 AND session.workspace_id = $2
@@ -2568,6 +2582,7 @@ type GatewayGetAppTraceChartParams struct {
 	WorkspaceID    string    `json:"workspace_id"`
 	ClientID       string    `json:"client_id"`
 	SessionID      string    `json:"session_id"`
+	UserID         string    `json:"user_id"`
 	StartedAfter   time.Time `json:"started_after"`
 	StartedBefore  time.Time `json:"started_before"`
 }
@@ -2583,6 +2598,7 @@ func (q *Queries) GatewayGetAppTraceChart(ctx context.Context, arg GatewayGetApp
 		arg.WorkspaceID,
 		arg.ClientID,
 		arg.SessionID,
+		arg.UserID,
 		arg.StartedAfter,
 		arg.StartedBefore,
 	)
@@ -2803,6 +2819,38 @@ func (q *Queries) GatewayGetChatSessionState(ctx context.Context, arg GatewayGet
 	return i, err
 }
 
+const gatewayGetClientGuardrails = `-- name: GatewayGetClientGuardrails :one
+SELECT access.workspace_id, access.policies FROM guardrail_client_access access
+JOIN external_agents agent ON agent.client_id = access.client_id
+  AND agent.organization_id = access.organization_id
+  AND agent.workspace_id = access.workspace_id
+WHERE access.organization_id = $1
+  AND access.workspace_id = $2
+  AND access.client_id = $3
+UNION ALL
+SELECT '', app.policies FROM application_guardrails app
+JOIN oauth_clients client ON client.client_id = app.client_id
+WHERE client.reference_id = $1 AND app.client_id = $3
+`
+
+type GatewayGetClientGuardrailsParams struct {
+	OrganizationID string `json:"organization_id"`
+	WorkspaceID    string `json:"workspace_id"`
+	ClientID       string `json:"client_id"`
+}
+
+type GatewayGetClientGuardrailsRow struct {
+	WorkspaceID string                       `json:"workspace_id"`
+	Policies    []v1alpha1.ResourceReference `json:"policies"`
+}
+
+func (q *Queries) GatewayGetClientGuardrails(ctx context.Context, arg GatewayGetClientGuardrailsParams) (GatewayGetClientGuardrailsRow, error) {
+	row := q.db.QueryRow(ctx, gatewayGetClientGuardrails, arg.OrganizationID, arg.WorkspaceID, arg.ClientID)
+	var i GatewayGetClientGuardrailsRow
+	err := row.Scan(&i.WorkspaceID, &i.Policies)
+	return i, err
+}
+
 const gatewayGetCodingOperation = `-- name: GatewayGetCodingOperation :one
 SELECT id, workspace_id, organization_id, owner_id, project_id, worktree_id, request, result, lease_token, lease_until, created_at FROM coding_operations WHERE id = $1 AND workspace_id = $2 AND owner_id = $3
 `
@@ -2995,6 +3043,43 @@ func (q *Queries) GatewayGetCopilotStudioIntegration(ctx context.Context, id str
 	return i, err
 }
 
+const gatewayGetDelegationAPIKeyGrant = `-- name: GatewayGetDelegationAPIKeyGrant :one
+WITH key AS (
+  SELECT k.id AS key_id, g.id, g.client_id, g.user_id, g.scopes
+  FROM delegation_api_keys k
+  JOIN delegation_grants g ON g.id = k.grant_id
+  WHERE k.hash = $1 AND g.revoked_at IS NULL
+    AND (k.expires_at IS NULL OR k.expires_at > now())
+), used AS (
+  UPDATE delegation_api_keys SET last_used_at = now()
+  WHERE id = (SELECT key_id FROM key)
+    AND (last_used_at IS NULL OR last_used_at < now() - interval '5 minutes')
+)
+SELECT id, client_id, user_id, scopes FROM key
+`
+
+type GatewayGetDelegationAPIKeyGrantRow struct {
+	ID       string   `json:"id"`
+	ClientID string   `json:"client_id"`
+	UserID   string   `json:"user_id"`
+	Scopes   []string `json:"scopes"`
+}
+
+// Use is recorded in the lookup's round trip, at most every five minutes per
+// key, so busy keys do not write a row per request. Checking the target row
+// lets concurrent requests skip the update once one of them has made it.
+func (q *Queries) GatewayGetDelegationAPIKeyGrant(ctx context.Context, hash string) (GatewayGetDelegationAPIKeyGrantRow, error) {
+	row := q.db.QueryRow(ctx, gatewayGetDelegationAPIKeyGrant, hash)
+	var i GatewayGetDelegationAPIKeyGrantRow
+	err := row.Scan(
+		&i.ID,
+		&i.ClientID,
+		&i.UserID,
+		&i.Scopes,
+	)
+	return i, err
+}
+
 const gatewayGetDelegationGrant = `-- name: GatewayGetDelegationGrant :one
 SELECT g.id, g.client_id, g.user_id, g.organization_id, g.scopes, g.resources, g.selection, g.created_at, g.approved_at, g.revoked_at
 FROM delegation_grants g
@@ -3069,29 +3154,6 @@ func (q *Queries) GatewayGetExternalAgent(ctx context.Context, clientID string) 
 		&i.CreatedAt,
 	)
 	return i, err
-}
-
-const gatewayGetExternalAgentGuardrails = `-- name: GatewayGetExternalAgentGuardrails :one
-SELECT access.policies FROM guardrail_client_access access
-JOIN external_agents agent ON agent.client_id = access.client_id
-  AND agent.organization_id = access.organization_id
-  AND agent.workspace_id = access.workspace_id
-WHERE access.organization_id = $1
-  AND access.workspace_id = $2
-  AND access.client_id = $3
-`
-
-type GatewayGetExternalAgentGuardrailsParams struct {
-	OrganizationID string `json:"organization_id"`
-	WorkspaceID    string `json:"workspace_id"`
-	ClientID       string `json:"client_id"`
-}
-
-func (q *Queries) GatewayGetExternalAgentGuardrails(ctx context.Context, arg GatewayGetExternalAgentGuardrailsParams) ([]v1alpha1.ResourceReference, error) {
-	row := q.db.QueryRow(ctx, gatewayGetExternalAgentGuardrails, arg.OrganizationID, arg.WorkspaceID, arg.ClientID)
-	var policies []v1alpha1.ResourceReference
-	err := row.Scan(&policies)
-	return policies, err
 }
 
 const gatewayGetGuardrailEvent = `-- name: GatewayGetGuardrailEvent :one
@@ -4547,7 +4609,7 @@ WITH roots AS MATERIALIZED (
  WHERE op.organization_id = $6 AND op.workspace_id = $7
    AND op.client_id = $8
 )
-SELECT span.id, span.organization_id, span.workspace_id, span.client_id, span.app_name, span.grant_id, span.user_id, span.resource_kind, span.resource_namespace, span.resource_name, span.resource_uid, span.target_id, span.trace_id, span.span_id, span.parent_span_id, span.start_time, span.end_time, span.duration_ns, span.name, span.span_class, span.operation_name, span.status_code, span.error_type, span.error_message, span.model, span.tool_name, span.session_id, span.input_tokens, span.output_tokens, span.reasoning_tokens, span.cached_input_tokens, span.cached_write_tokens, span.cost_usd, span.ingested_at, span.agent_kind, span.turn_id, span.tool_call_id, span.run_id, span.source_operation_id, span.result_id, span.visible, span.native FROM candidates JOIN observer_app_spans span ON span.id = candidates.id
+SELECT span.id, span.organization_id, span.workspace_id, span.client_id, span.app_name, span.grant_id, span.user_id, span.resource_kind, span.resource_namespace, span.resource_name, span.resource_uid, span.target_id, span.trace_id, span.span_id, span.parent_span_id, span.start_time, span.end_time, span.duration_ns, span.name, span.span_class, span.operation_name, span.status_code, span.error_type, span.error_message, span.model, span.tool_name, span.session_id, span.input_tokens, span.output_tokens, span.reasoning_tokens, span.cached_input_tokens, span.cached_write_tokens, span.cost_usd, span.ingested_at, span.agent_kind, span.turn_id, span.tool_call_id, span.run_id, span.source_operation_id, span.result_id, span.visible, span.native, span.api_key_id FROM candidates JOIN observer_app_spans span ON span.id = candidates.id
 WHERE span.visible AND (NOT $1::boolean
   OR (span.resource_kind <> 'turn', span.start_time, span.id)
     > ($2::boolean, $3::timestamptz, $4::bigint))
@@ -4632,6 +4694,7 @@ func (q *Queries) GatewayListAppSpans(ctx context.Context, arg GatewayListAppSpa
 			&i.ObserverAppSpan.ResultID,
 			&i.ObserverAppSpan.Visible,
 			&i.ObserverAppSpan.Native,
+			&i.ObserverAppSpan.ApiKeyID,
 		); err != nil {
 			return nil, err
 		}
@@ -4650,14 +4713,16 @@ WITH identities AS (
  WHERE op.organization_id = $1 AND op.workspace_id = $2
    AND op.client_id = $3 AND op.resource_kind = 'turn' AND op.run_id IS NULL
    AND ($4::text = '' OR op.session_id = $4)
-   AND op.start_time >= $5::timestamptz AND op.start_time <= $6::timestamptz
+   AND ($5::text = '' OR op.user_id = $5)
+   AND op.start_time >= $6::timestamptz AND op.start_time <= $7::timestamptz
  UNION ALL
  SELECT NULL::bigint AS root_id, op.trace_id, MIN(op.start_time)::timestamptz AS started_at
  FROM observer_app_operations op
  WHERE op.organization_id = $1 AND op.workspace_id = $2
    AND op.client_id = $3 AND op.run_id IS NULL AND op.resource_kind IN ('inference', 'mcp')
    AND (op.agent_kind NOT IN ('github-copilot-cli', 'github-copilot-desktop') OR op.native)
-   AND op.start_time >= $5::timestamptz AND op.start_time <= $6::timestamptz
+   AND ($5::text = '' OR op.user_id = $5)
+   AND op.start_time >= $6::timestamptz AND op.start_time <= $7::timestamptz
  GROUP BY op.trace_id
  -- Limit aggregation to the selected range without moving a trace's true start.
  HAVING NOT EXISTS (
@@ -4666,7 +4731,7 @@ WITH identities AS (
      AND earlier.client_id = $3 AND earlier.trace_id = op.trace_id
      AND earlier.run_id IS NULL AND earlier.resource_kind IN ('inference', 'mcp')
      AND (earlier.agent_kind NOT IN ('github-copilot-cli', 'github-copilot-desktop') OR earlier.native)
-     AND earlier.start_time < $5::timestamptz
+     AND earlier.start_time < $6::timestamptz
  ) AND ($4::text = '' OR EXISTS (
    SELECT 1 FROM observer_app_operations session
    WHERE session.organization_id = $1 AND session.workspace_id = $2
@@ -4677,9 +4742,9 @@ WITH identities AS (
  ))
 ), candidates AS MATERIALIZED (
  SELECT root_id, trace_id, started_at FROM identities
- WHERE NOT $7::boolean
-   OR (started_at, trace_id) < ($8::timestamptz, $9::bytea)
- ORDER BY started_at DESC, trace_id DESC LIMIT $10
+ WHERE NOT $8::boolean
+   OR (started_at, trace_id) < ($9::timestamptz, $10::bytea)
+ ORDER BY started_at DESC, trace_id DESC LIMIT $11
 ), members AS MATERIALIZED (
  SELECT candidate.trace_id AS logical_trace_id, candidate.started_at, op.id
  FROM candidates candidate JOIN observer_app_operations op
@@ -4724,6 +4789,7 @@ type GatewayListAppTracesParams struct {
 	WorkspaceID     string    `json:"workspace_id"`
 	ClientID        string    `json:"client_id"`
 	SessionID       string    `json:"session_id"`
+	UserID          string    `json:"user_id"`
 	StartedAfter    time.Time `json:"started_after"`
 	StartedBefore   time.Time `json:"started_before"`
 	CursorSet       bool      `json:"cursor_set"`
@@ -4763,6 +4829,7 @@ func (q *Queries) GatewayListAppTraces(ctx context.Context, arg GatewayListAppTr
 		arg.WorkspaceID,
 		arg.ClientID,
 		arg.SessionID,
+		arg.UserID,
 		arg.StartedAfter,
 		arg.StartedBefore,
 		arg.CursorSet,
@@ -5667,9 +5734,10 @@ func (q *Queries) GatewayListCopilotStudioIntegrations(ctx context.Context, arg 
 
 const gatewayListDelegationGrants = `-- name: GatewayListDelegationGrants :many
 SELECT g.id, g.client_id, g.user_id, g.organization_id, g.scopes, g.resources, g.selection, g.created_at, g.approved_at, g.revoked_at, COALESCE(c.name, c.client_id)::text AS app_name,
- COALESCE(e.kind::text, '')::text AS agent_kind
+ COALESCE(e.kind::text, '')::text AS agent_kind, COALESCE(k.id, '')::text AS api_key_id
 FROM delegation_grants g
 JOIN oauth_clients c ON c.client_id = g.client_id AND c.disabled IS NOT TRUE AND g.scopes <@ c.scopes
+LEFT JOIN delegation_api_keys k ON k.grant_id = g.id
 LEFT JOIN external_agents e ON e.client_id = g.client_id
   AND e.organization_id = g.organization_id AND e.user_id = g.user_id
 WHERE g.approved_at IS NOT NULL AND g.revoked_at IS NULL
@@ -5688,6 +5756,7 @@ type GatewayListDelegationGrantsRow struct {
 	DelegationGrant DelegationGrant `json:"delegation_grant"`
 	AppName         string          `json:"app_name"`
 	AgentKind       string          `json:"agent_kind"`
+	ApiKeyID        string          `json:"api_key_id"`
 }
 
 func (q *Queries) GatewayListDelegationGrants(ctx context.Context) ([]GatewayListDelegationGrantsRow, error) {
@@ -5712,6 +5781,7 @@ func (q *Queries) GatewayListDelegationGrants(ctx context.Context) ([]GatewayLis
 			&i.DelegationGrant.RevokedAt,
 			&i.AppName,
 			&i.AgentKind,
+			&i.ApiKeyID,
 		); err != nil {
 			return nil, err
 		}
@@ -6570,12 +6640,12 @@ func (q *Queries) GatewayListGuardrailEvents(ctx context.Context, arg GatewayLis
 
 const gatewayListLensApps = `-- name: GatewayListLensApps :many
 WITH subjects AS (
- SELECT op.client_id, op.app_name AS name, op.agent_kind, MAX(op.start_time) AS last_seen
+ SELECT op.client_id, op.app_name AS name, op.agent_kind, op.user_id, MAX(op.start_time) AS last_seen
  FROM observer_app_operations op
  WHERE op.organization_id = $1 AND op.workspace_id = $2
- GROUP BY op.client_id, op.app_name, op.agent_kind
+ GROUP BY op.client_id, op.app_name, op.agent_kind, op.user_id
  UNION ALL
- SELECT g.client_id, COALESCE(c.name, c.client_id)::text, COALESCE(e.kind::text, ''), now()
+ SELECT g.client_id, COALESCE(c.name, c.client_id)::text, COALESCE(e.kind::text, ''), g.user_id, now()
  FROM delegation_grants g JOIN oauth_clients c ON c.client_id = g.client_id
  LEFT JOIN external_agents e ON e.client_id = g.client_id AND e.organization_id = g.organization_id
    AND e.workspace_id = $2
@@ -6586,23 +6656,30 @@ WITH subjects AS (
     WHERE selected->>'workspace_id' = $2
    )
  UNION ALL
- SELECT e.client_id, COALESCE(c.name, e.client_id)::text, e.kind::text, now()
+ SELECT e.client_id, COALESCE(c.name, e.client_id)::text, e.kind::text, e.user_id, now()
  FROM external_agents e LEFT JOIN oauth_clients c ON c.client_id = e.client_id
  WHERE e.organization_id = $1 AND e.workspace_id = $2
 ), latest AS (
  SELECT DISTINCT ON (client_id) client_id, name FROM subjects ORDER BY client_id, last_seen DESC, name
 ), kinds AS (
  SELECT client_id, MAX(NULLIF(agent_kind, ''))::text AS agent_kind FROM subjects GROUP BY client_id
+), sources AS (
+ -- Members share an app, so each member's use is its own source. An
+ -- external agent is its owner's, and only while registered here.
+ SELECT DISTINCT subjects.client_id, subjects.user_id FROM subjects
+ JOIN kinds ON kinds.client_id = subjects.client_id WHERE kinds.agent_kind IS NULL
+ UNION ALL
+ SELECT owner.client_id, owner.user_id FROM external_agents owner
+ WHERE owner.organization_id = $1 AND owner.workspace_id = $2
 )
 SELECT latest.client_id, COALESCE(c.name, latest.name)::text AS name, COALESCE(kinds.agent_kind, '')::text AS agent_kind,
- COALESCE(owner.user_id, '')::text AS user_id, COALESCE(u.name, '')::text AS user_name,
+ source.user_id::text AS user_id, COALESCE(u.name, '')::text AS user_name,
  COALESCE(u.email, '')::text AS user_email, u.image AS user_image
-FROM latest JOIN kinds ON kinds.client_id = latest.client_id LEFT JOIN oauth_clients c ON c.client_id = latest.client_id
-LEFT JOIN external_agents owner ON owner.client_id = latest.client_id
- AND owner.organization_id = $1 AND owner.workspace_id = $2
-LEFT JOIN users u ON u.id = owner.user_id
-WHERE kinds.agent_kind IS NULL OR owner.client_id IS NOT NULL
-ORDER BY COALESCE(c.name, latest.name), latest.client_id
+FROM latest JOIN kinds ON kinds.client_id = latest.client_id
+JOIN sources source ON source.client_id = latest.client_id
+LEFT JOIN oauth_clients c ON c.client_id = latest.client_id
+LEFT JOIN users u ON u.id = source.user_id
+ORDER BY COALESCE(c.name, latest.name), latest.client_id, u.name, source.user_id
 `
 
 type GatewayListLensAppsParams struct {
@@ -6845,7 +6922,7 @@ func (q *Queries) GatewayListNetworkEventsAggregated(ctx context.Context, arg Ga
 	return items, nil
 }
 
-const gatewayListOrganizationExternalAgentGuardrails = `-- name: GatewayListOrganizationExternalAgentGuardrails :many
+const gatewayListOrganizationClientGuardrails = `-- name: GatewayListOrganizationClientGuardrails :many
 SELECT access.workspace_id, access.policies FROM guardrail_client_access access
 JOIN external_agents agent ON agent.client_id = access.client_id
   AND agent.organization_id = access.organization_id
@@ -6861,23 +6938,27 @@ JOIN workspaces ON workspaces.id = integration.workspace_id
   AND workspaces.organization_id = integration.organization_id
 WHERE integration.organization_id = $1
   AND workspaces.deleted_at IS NULL
+UNION ALL
+SELECT '', app.policies FROM application_guardrails app
+JOIN oauth_clients client ON client.client_id = app.client_id
+WHERE client.reference_id = $1
 ORDER BY workspace_id
 `
 
-type GatewayListOrganizationExternalAgentGuardrailsRow struct {
+type GatewayListOrganizationClientGuardrailsRow struct {
 	WorkspaceID string                       `json:"workspace_id"`
 	Policies    []v1alpha1.ResourceReference `json:"policies"`
 }
 
-func (q *Queries) GatewayListOrganizationExternalAgentGuardrails(ctx context.Context, organizationID string) ([]GatewayListOrganizationExternalAgentGuardrailsRow, error) {
-	rows, err := q.db.Query(ctx, gatewayListOrganizationExternalAgentGuardrails, organizationID)
+func (q *Queries) GatewayListOrganizationClientGuardrails(ctx context.Context, organizationID string) ([]GatewayListOrganizationClientGuardrailsRow, error) {
+	rows, err := q.db.Query(ctx, gatewayListOrganizationClientGuardrails, organizationID)
 	if err != nil {
 		return nil, err
 	}
 	defer rows.Close()
-	items := []GatewayListOrganizationExternalAgentGuardrailsRow{}
+	items := []GatewayListOrganizationClientGuardrailsRow{}
 	for rows.Next() {
-		var i GatewayListOrganizationExternalAgentGuardrailsRow
+		var i GatewayListOrganizationClientGuardrailsRow
 		if err := rows.Scan(&i.WorkspaceID, &i.Policies); err != nil {
 			return nil, err
 		}

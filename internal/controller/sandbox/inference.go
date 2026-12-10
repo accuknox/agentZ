@@ -136,6 +136,7 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 				Models:           models[providerKey],
 				Labels:           map[string]string{inference.ProviderLabel: provider.Name},
 				ExtAuth:          kind == agentzv1alpha1.InferenceProviderKindOpenAICodex,
+				VertexAI:         provider.Spec.VertexAI,
 			},
 		)
 	}
@@ -186,25 +187,22 @@ func (r *Reconciler) reconcileInference(ctx context.Context, sandbox *agentzv1al
 		targets = nil
 	}
 	for _, target := range targets {
-		runtime := inference.RenderSandboxTarget(sandbox.Namespace, sandbox.Name, target, agents)
-		bundle.Apply(runtime.Policy)
-		runtime.Policy.Spec.Traffic.ExtAuth = &agentgatewayv1alpha1.ExtAuthOrConditional{
-			ExtAuth: agentgatewayv1alpha1.ExtAuth{
-				PolicyBackendEndpoint: agentgatewayv1alpha1.PolicyBackendEndpoint{
-					BackendRef: &gwv1.BackendObjectReference{
-						Name: gwv1.ObjectName(mcp.ExtAuthServiceName),
-						Port: new(mcp.ExtAuthPort),
-					},
-				},
-				GRPC: &agentgatewayv1alpha1.AgentExtAuthGRPC{
-					ContextExtensions: map[string]string{
-						"agentz.guardrail_namespace": sandbox.Namespace,
-						"agentz.guardrail_sandbox":   sandbox.Name,
-						"agentz.guardrail_revision":  bundle.Revision,
-					},
+		runtime := inference.RenderSandboxTarget(sandbox.Namespace, sandbox.Name, target, agents, agentgatewayv1alpha1.ExtAuth{
+			PolicyBackendEndpoint: agentgatewayv1alpha1.PolicyBackendEndpoint{
+				BackendRef: &gwv1.BackendObjectReference{
+					Name: gwv1.ObjectName(mcp.ExtAuthServiceName),
+					Port: new(mcp.ExtAuthPort),
 				},
 			},
-		}
+			GRPC: &agentgatewayv1alpha1.AgentExtAuthGRPC{
+				ContextExtensions: map[string]string{
+					"agentz.guardrail_namespace": sandbox.Namespace,
+					"agentz.guardrail_sandbox":   sandbox.Name,
+					"agentz.guardrail_revision":  bundle.Revision,
+				},
+			},
+		})
+		bundle.Apply(runtime.Policy)
 
 		desired[runtime.Route.Name] = struct{}{}
 		if target.BackendNamespace != "" && target.BackendNamespace != sandbox.Namespace {
@@ -670,6 +668,8 @@ func (r *Reconciler) reconcileInferenceGateway(ctx context.Context, namespace st
 
 func (r *Reconciler) inferenceTracing(namespace string) *agentgatewayv1alpha1.Tracing {
 	randomSampling := agentgatewayv1alpha1.CELExpression("true")
+	// Requests a policy rejects before the route rewrites them keep their path.
+	callerPath := fmt.Sprintf("default(metadata.%s, request.path)", inference.RequestPathMetadata)
 	return &agentgatewayv1alpha1.Tracing{
 		PolicyBackendEndpoint: agentgatewayv1alpha1.PolicyBackendEndpoint{
 			BackendRef: r.TraceBackend.BackendRef(inferenceTraceBackendName),
@@ -698,15 +698,15 @@ func (r *Reconciler) inferenceTracing(namespace string) *agentgatewayv1alpha1.Tr
 				},
 				{
 					Name:       "agentz.tenant_namespace",
-					Expression: `request.path.split("/")[2]`,
+					Expression: agentgatewayv1alpha1.CELExpression(callerPath + `.split("/")[2]`),
 				},
 				{
 					Name:       "agentz.sandbox_name",
-					Expression: `request.path.split("/")[5]`,
+					Expression: agentgatewayv1alpha1.CELExpression(callerPath + `.split("/")[5]`),
 				},
 				{
 					Name:       "agentz.agent_name",
-					Expression: `request.path.split("/")[3]`,
+					Expression: agentgatewayv1alpha1.CELExpression(callerPath + `.split("/")[3]`),
 				},
 				{
 					Name:       "gen_ai.request.model",

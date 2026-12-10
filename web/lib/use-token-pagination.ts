@@ -65,8 +65,13 @@ export function useTokenPagination(config: TokenPaginationConfig) {
   const currentPageToken = searchParams.get(config.pageTokenKey)
   const canGoPrevious = stack.length > 0 || currentPageToken !== null
 
-  function replace(values: { pageToken?: string; tokenStack?: string[] }) {
+  function replace(values: {
+    pageToken?: string
+    tokenStack?: string[]
+    pinned?: Record<string, string>
+  }) {
     const params = new URLSearchParams(searchParams)
+    for (const [key, value] of Object.entries(values.pinned ?? {})) params.set(key, value)
     if (values.pageToken) {
       params.set(config.pageTokenKey, values.pageToken)
     } else {
@@ -92,10 +97,12 @@ export function useTokenPagination(config: TokenPaginationConfig) {
       const nextStack = stack.slice(0, -1)
       replace({ pageToken: stack.at(-1), tokenStack: nextStack })
     },
-    goNext(nextPageToken: string) {
+    /** pinned holds query values the token was issued for, such as a rolling default range. */
+    goNext(nextPageToken: string, pinned?: Record<string, string>) {
       replace({
         pageToken: nextPageToken,
         tokenStack: currentPageToken ? [...stack, currentPageToken] : stack,
+        pinned,
       })
     },
   }

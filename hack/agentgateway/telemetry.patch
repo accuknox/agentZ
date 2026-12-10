@@ -1,8 +1,8 @@
 diff --git a/crates/agentgateway/src/cel/mod.rs b/crates/agentgateway/src/cel/mod.rs
-index 396c93f..a0a64c5 100644
+index 9ade74c83..06d5103b8 100644
 --- a/crates/agentgateway/src/cel/mod.rs
 +++ b/crates/agentgateway/src/cel/mod.rs
-@@ -252,6 +252,21 @@ impl ContextBuilder {
+@@ -147,6 +147,21 @@ impl ContextBuilder {
  			req.body_mut().record(limit);
  		}
  	}
@@ -24,7 +24,7 @@ index 396c93f..a0a64c5 100644
  	pub async fn maybe_buffer_response_body(&self, resp: &mut crate::http::Response) {
  		if self.before_log_has(Attributes::ResponseBody) {
  			resp.body_mut().require_inspection();
-@@ -266,6 +281,10 @@ impl ContextBuilder {
+@@ -161,6 +176,10 @@ impl ContextBuilder {
  		}
  	}
  
@@ -36,10 +36,10 @@ index 396c93f..a0a64c5 100644
  		self.any_has(Attributes::Llm)
  	}
 diff --git a/crates/agentgateway/src/cel/types.rs b/crates/agentgateway/src/cel/types.rs
-index 2df3906..6d5f31f 100644
+index 357cc1163..365a28e43 100644
 --- a/crates/agentgateway/src/cel/types.rs
 +++ b/crates/agentgateway/src/cel/types.rs
-@@ -1475,6 +1475,10 @@ impl GuardrailInfo {
+@@ -1585,6 +1585,10 @@ impl DynamicType for LLMView<'_> {
  #[apply(schema!)]
  #[derive(cel::DynamicType)]
  pub struct LLMContext {
@@ -49,8 +49,8 @@ index 2df3906..6d5f31f 100644
 +	pub error: Option<String>,
  	/// Whether the LLM response is streamed. If it is streamed some fields may be inconsistent based on when accessed during the response flow.
  	pub streaming: bool,
- 	/// The model requested for the LLM request. This may differ from the actual model used.
-@@ -1611,6 +1615,8 @@ impl LLMContext {
+ 	/// The model requested for the LLM request. Before LLM processing, this is extracted from
+@@ -1742,6 +1746,8 @@ impl LLMContext {
  
  		let resp = value.response;
  		let mut base = LLMContext {
@@ -59,7 +59,7 @@ index 2df3906..6d5f31f 100644
  			provider_input_tokens: resp.input_tokens,
  			output_tokens: resp.output_tokens,
  			output_image_tokens: resp.output_image_tokens,
-@@ -1733,6 +1739,8 @@ impl From<llm::LLMRequest> for LLMContext {
+@@ -1876,6 +1882,8 @@ impl From<llm::LLMRequest> for LLMContext {
  			completion: None,
  			tool_calls: None,
  			reasoning_tokens: None,
@@ -68,7 +68,7 @@ index 2df3906..6d5f31f 100644
  			input_image_tokens: None,
  			input_text_tokens: None,
  			input_audio_tokens: None,
-@@ -2450,6 +2458,8 @@ pub fn full_example_executor() -> ExecutorSerde {
+@@ -2617,6 +2625,8 @@ pub fn full_example_executor() -> ExecutorSerde {
  			output_text_tokens: Some(20),
  			output_audio_tokens: Some(3),
  			reasoning_tokens: Some(30),
@@ -76,9 +76,9 @@ index 2df3906..6d5f31f 100644
 +			error: None,
  			total_tokens: Some(150),
  			provider_total_tokens: Some(150),
- 			service_tier: Some("default".into()),
+ 			service_tier: Some(llm::catalog::PricingTier::Standard),
 diff --git a/crates/agentgateway/src/http/transformation_cel.rs b/crates/agentgateway/src/http/transformation_cel.rs
-index 2e8ffdc..a21e042 100644
+index ec987054f..04e1db40d 100644
 --- a/crates/agentgateway/src/http/transformation_cel.rs
 +++ b/crates/agentgateway/src/http/transformation_cel.rs
 @@ -147,6 +147,12 @@ fn json_to_header_value(v: &serde_json::Value) -> Option<HeaderValue> {
@@ -127,27 +127,181 @@ index 2e8ffdc..a21e042 100644
  		if let Some(expr) = &cfg.replace {
  			match eval_headers(&r, expr, request) {
  				Ok(headers) => {
+diff --git a/crates/agentgateway/src/llm/mod.rs b/crates/agentgateway/src/llm/mod.rs
+index 8ffaecccd..4465bb22a 100644
+--- a/crates/agentgateway/src/llm/mod.rs
++++ b/crates/agentgateway/src/llm/mod.rs
+@@ -630,8 +630,7 @@ impl ChatTranslation {
+ 		match self.output {
+ 			ChatFormat::OpenAICompletions => match self.input {
+ 				InputFormat::Completions => {
+-					let mut resp = serde_json::from_slice::<types::completions::Response>(bytes)
+-						.map_err(logged_response_parsing(bytes))?;
++					let mut resp = types::completions::Response::parse(bytes)?;
+ 					if resp.model.is_empty() {
+ 						resp.model = ctx.model.to_string();
+ 					}
+@@ -2839,63 +2838,82 @@ impl AIProvider {
+ 			mut managed_body,
+ 		} = buffered;
+ 
+-		let (llm_resp, body) = if !parts.status.is_success() {
+-			let body = self.process_error(
+-				&req,
+-				parts.status,
+-				&bytes,
+-				model_catalog.map(|c| c.as_handle()),
+-			)?;
+-			(LLMResponse::default(), body)
+-		} else {
+-			let mut resp = self.translate_chat_or_detect_response(
+-				&req,
+-				&bytes,
+-				model_catalog.map(|c| c.as_handle()),
+-			)?;
+-			let prompt_guard_headers =
+-				response_prompt_guard_headers(&parts.headers, rate_limit.request_traceparent.as_ref());
+-
+-			// Apply response prompt guard
+-			if req.input_format.supports_prompt_guard()
+-				&& let Some(dr) = Policy::apply_response_prompt_guard(
+-					&client,
+-					resp.as_mut(),
+-					&prompt_guard_headers,
+-					&rate_limit.prompt_guard,
+-					req_snapshot.as_deref(),
+-					Some(&guardrail_log),
+-				)
+-				.await
+-				.map_err(|e| {
+-					warn!("failed to apply response prompt guard: {e}");
+-					AIError::PromptWebhookError
+-				})? {
+-				return Ok(dr.map(|replacement| {
+-					managed_body.replace_content(replacement.into_boxed().into());
+-					managed_body
+-				}));
+-			}
++		let translated = parts.status.is_success().then(|| {
++			self.translate_chat_or_detect_response(&req, &bytes, model_catalog.map(|c| c.as_handle()))
++		});
++		let (llm_resp, body) = match translated {
++			None => {
++				let body = self.process_error(
++					&req,
++					parts.status,
++					&bytes,
++					model_catalog.map(|c| c.as_handle()),
++				)?;
++				(LLMResponse::default(), body)
++			},
++			// A provider error envelope with a success status is still a provider failure.
++			Some(Err(AIError::ProviderResponse(kind, message))) => {
++				let body = self
++					.process_error(
++						&req,
++						parts.status,
++						&bytes,
++						model_catalog.map(|c| c.as_handle()),
++					)
++					.map_err(|_| AIError::ProviderResponse(kind.clone(), message.clone()))?;
++				let failure = LLMResponse {
++					error_type: Some(kind),
++					error: Some(message),
++					..Default::default()
++				};
++				(failure, body)
++			},
++			Some(resp) => {
++				let mut resp = resp?;
++				let prompt_guard_headers =
++					response_prompt_guard_headers(&parts.headers, rate_limit.request_traceparent.as_ref());
+ 
+-			let mut llm_resp = resp.to_llm_response(log_content);
+-			if matches!(self, AIProvider::Bedrock(_))
+-				&& let Some(tier) = parts
+-					.headers
+-					.get("x-amzn-bedrock-service-tier")
+-					.and_then(|value| value.to_str().ok())
+-			{
+-				llm_resp.service_tier = Some(strng::new(tier));
+-			}
+-			if matches!(self, AIProvider::Azure(_))
+-				&& let Some(model) = parts
+-					.headers
+-					.get("x-ms-served-model")
+-					.and_then(|value| value.to_str().ok())
+-			{
+-				llm_resp.served_model = Some(strng::new(model));
+-			}
+-			let body = resp.serialize().map_err(AIError::ResponseParsing)?;
+-			(llm_resp, Bytes::copy_from_slice(&body))
++				// Apply response prompt guard
++				if req.input_format.supports_prompt_guard()
++					&& let Some(dr) = Policy::apply_response_prompt_guard(
++						&client,
++						resp.as_mut(),
++						&prompt_guard_headers,
++						&rate_limit.prompt_guard,
++						req_snapshot.as_deref(),
++						Some(&guardrail_log),
++					)
++					.await
++					.map_err(|e| {
++						warn!("failed to apply response prompt guard: {e}");
++						AIError::PromptWebhookError
++					})? {
++					return Ok(dr.map(|replacement| {
++						managed_body.replace_content(replacement.into_boxed().into());
++						managed_body
++					}));
++				}
++
++				let mut llm_resp = resp.to_llm_response(log_content);
++				if matches!(self, AIProvider::Bedrock(_))
++					&& let Some(tier) = parts
++						.headers
++						.get("x-amzn-bedrock-service-tier")
++						.and_then(|value| value.to_str().ok())
++				{
++					llm_resp.service_tier = Some(strng::new(tier));
++				}
++				if matches!(self, AIProvider::Azure(_))
++					&& let Some(model) = parts
++						.headers
++						.get("x-ms-served-model")
++						.and_then(|value| value.to_str().ok())
++				{
++					llm_resp.served_model = Some(strng::new(model));
++				}
++				let body = resp.serialize().map_err(AIError::ResponseParsing)?;
++				(llm_resp, Bytes::copy_from_slice(&body))
++			},
+ 		};
+ 
+ 		parts.headers.remove(header::CONTENT_LENGTH);
 diff --git a/crates/agentgateway/src/mcp/mod.rs b/crates/agentgateway/src/mcp/mod.rs
-index c5927f8..4a43e76 100644
+index b83aa3757..21b720b82 100644
 --- a/crates/agentgateway/src/mcp/mod.rs
 +++ b/crates/agentgateway/src/mcp/mod.rs
-@@ -24,11 +24,11 @@ pub use rbac::{McpAuthorization, McpAuthorizationSet, ResourceId, ResourceType};
- use rmcp::model::{
- 	CallToolRequestMethod, CallToolResult, CancelTaskMethod, CompleteRequestMethod, ConstString,
- 	ContentBlock, DiscoverRequestMethod, ErrorCode, ErrorData, GetPromptRequestMethod, GetTaskMethod,
--	InitializeResultMethod, JsonRpcError, ListPromptsRequestMethod,
-+	InitializeResultMethod, JsonRpcError, JsonRpcResponse, ListPromptsRequestMethod,
- 	ListResourceTemplatesRequestMethod, ListResourcesRequestMethod, ListToolsRequestMethod,
--	PingRequestMethod, ProtocolVersion, ReadResourceRequestMethod, RequestId, SetLevelRequestMethod,
--	SubscribeRequestMethod, SubscriptionsListenRequestMethod, UnsubscribeRequestMethod,
--	UpdateTaskMethod,
-+	PingRequestMethod, ProtocolVersion, ReadResourceRequestMethod, RequestId, ServerJsonRpcMessage,
-+	ServerResult, SetLevelRequestMethod, SubscribeRequestMethod, SubscriptionsListenRequestMethod,
-+	UnsubscribeRequestMethod, UpdateTaskMethod,
+@@ -26,12 +26,13 @@ use rmcp::model::{
+ 	CallToolRequestMethod, CallToolResult, CancelTaskMethod, CancelledNotificationMethod,
+ 	CompleteRequestMethod, ConstString, ContentBlock, DiscoverRequestMethod, ErrorCode, ErrorData,
+ 	GetPromptRequestMethod, GetSkillRequestMethod, GetTaskMethod, InitializeResultMethod,
+-	InitializedNotificationMethod, JsonRpcError, ListPromptsRequestMethod,
++	InitializedNotificationMethod, JsonRpcError, JsonRpcResponse, ListPromptsRequestMethod,
+ 	ListResourceTemplatesRequestMethod, ListResourcesRequestMethod, ListSkillsRequestMethod,
+ 	ListToolsRequestMethod, PingRequestMethod, ProgressNotificationMethod, ProtocolVersion,
+ 	ReadResourceDirectoryRequestMethod, ReadResourceRequestMethod, RequestId,
+-	RootsListChangedNotificationMethod, SetLevelRequestMethod, SubscribeRequestMethod,
+-	SubscriptionsListenRequestMethod, UnsubscribeRequestMethod, UpdateTaskMethod,
++	RootsListChangedNotificationMethod, ServerJsonRpcMessage, ServerResult, SetLevelRequestMethod,
++	SubscribeRequestMethod, SubscriptionsListenRequestMethod, UnsubscribeRequestMethod,
++	UpdateTaskMethod,
  };
  pub use router::App;
  use thiserror::Error;
-@@ -198,25 +198,36 @@ pub enum Error {
+@@ -234,21 +235,20 @@ pub enum Error {
  	NoBackends,
  }
  
@@ -176,6 +330,9 @@ index c5927f8..4a43e76 100644
  }
  
  impl Error {
+@@ -297,6 +297,18 @@ impl Error {
+ 	}
+ 
  	pub fn jsonrpc_error_body(&self) -> Option<String> {
 +		let message = self.jsonrpc_error_message()?;
 +		match message {
@@ -192,7 +349,7 @@ index c5927f8..4a43e76 100644
  		match self {
  			Error::RateLimited {
  				request_id,
-@@ -233,7 +244,7 @@ impl Error {
+@@ -313,7 +325,7 @@ impl Error {
  						status.reset_seconds, status.limit, status.remaining
  					);
  				}
@@ -201,7 +358,7 @@ index c5927f8..4a43e76 100644
  			},
  			// internal error sure looks like a protocol error so making the decision to bubble it back up
  			Error::McpGuardrails {
-@@ -242,7 +253,11 @@ impl Error {
+@@ -322,7 +334,11 @@ impl Error {
  				was_tool_call: true,
  				downstream_modern,
  			} if rej.code != ErrorCode::INTERNAL_ERROR => {
@@ -214,7 +371,7 @@ index c5927f8..4a43e76 100644
  			},
  			_ => {},
  		}
-@@ -312,12 +327,11 @@ impl Error {
+@@ -397,12 +413,11 @@ impl Error {
  			},
  		};
  
@@ -230,10 +387,10 @@ index c5927f8..4a43e76 100644
  }
  
 diff --git a/crates/agentgateway/src/parse/websocket.rs b/crates/agentgateway/src/parse/websocket.rs
-index 904c2f4..242ef52 100644
+index 98c9ef6d6..5b6e281e2 100644
 --- a/crates/agentgateway/src/parse/websocket.rs
 +++ b/crates/agentgateway/src/parse/websocket.rs
-@@ -77,6 +77,9 @@ impl<IO> Parser<IO> {
+@@ -70,6 +70,9 @@ impl<IO> Parser<IO> {
  						first_token: None,
  						last_token_at: None,
  						inter_chunk_latencies: TokenGapSummary::default(),
@@ -242,8 +399,8 @@ index 904c2f4..242ef52 100644
 +						stream_complete: false,
  						count_tokens: None,
  						pages: None,
- 						reasoning_tokens: None,
-@@ -562,6 +565,9 @@ pub async fn guarded_realtime_proxy<C, S>(
+ 						audio_seconds: None,
+@@ -558,6 +561,9 @@ pub async fn guarded_realtime_proxy<C, S>(
  												first_token: None,
  												last_token_at: None,
  												inter_chunk_latencies: TokenGapSummary::default(),
@@ -252,20 +409,18 @@ index 904c2f4..242ef52 100644
 +												stream_complete: false,
  												count_tokens: None,
  												pages: None,
- 												reasoning_tokens: None,
+ 												audio_seconds: None,
 diff --git a/crates/agentgateway/src/proxy/httpproxy.rs b/crates/agentgateway/src/proxy/httpproxy.rs
-index 13de18a..73d6f8f 100644
+index 978dabf89..1d2851f1c 100644
 --- a/crates/agentgateway/src/proxy/httpproxy.rs
 +++ b/crates/agentgateway/src/proxy/httpproxy.rs
-@@ -1075,6 +1075,24 @@ impl HTTPProxy {
+@@ -1113,6 +1113,22 @@ impl HTTPProxy {
  		)
  		.await;
  		let route_retry = mcp::maybe_convert_mcp_error(route_retry, request_protocol, &mut req).await;
-+		if route_retry.as_ref().is_err_and(|error| match error {
-+			ProxyResponse::Error(_) => true,
-+			ProxyResponse::DirectResponse(response) => {
-+				response.status().is_client_error() || response.status().is_server_error()
-+			},
++		if route_retry.as_ref().is_err_and(|error| {
++			let status = error.http_status();
++			status.is_client_error() || status.is_server_error()
 +		}) {
 +			log
 +				.cel
@@ -282,14 +437,14 @@ index 13de18a..73d6f8f 100644
  		let route_retry = route_retry.snapshot_on_err(log, &mut req)?;
  		dtrace::snapshot!(Request, "route policies", &req);
  		// With no explicit retry policy, Substrate only retries stale actor assignments.
-@@ -3744,6 +3762,19 @@ pub(crate) fn resolve_response(
+@@ -3893,6 +3909,19 @@ pub(crate) fn resolve_response(
  	log: &mut RequestLog,
  	is_grpc_request: bool,
  ) -> (Response, ProxyResponseReason) {
-+	if let Err(ProxyResponse::Error(ProxyError::MCP(error))) = &result {
++	if let Err(ProxyError::MCP(error)) = &result {
 +		log
 +			.mcp_status
-+			.non_atomic_mutate(|mcp| match error.jsonrpc_error_message() {
++			.mutate_or_default(|mcp| match error.jsonrpc_error_message() {
 +				Some(rmcp::model::ServerJsonRpcMessage::Error(error)) => mcp.capture_error(&error.error),
 +				Some(rmcp::model::ServerJsonRpcMessage::Response(response)) => {
 +					if let rmcp::model::ServerResult::CallToolResult(result) = response.result {
@@ -303,10 +458,10 @@ index 13de18a..73d6f8f 100644
  		Ok(_) => ProxyResponseReason::Upstream,
  		Err(failure) => failure.as_reason(),
 diff --git a/crates/agentgateway/src/proxy/mod.rs b/crates/agentgateway/src/proxy/mod.rs
-index 77acc38..4b664e9 100644
+index 851601907..cebd5ccb4 100644
 --- a/crates/agentgateway/src/proxy/mod.rs
 +++ b/crates/agentgateway/src/proxy/mod.rs
-@@ -317,6 +317,7 @@ fn classify_ai_request(error: &llm::AIError) -> AIErrorClassification {
+@@ -367,6 +367,7 @@ fn classify_ai_request(error: &llm::AIError) -> AIErrorClassification {
  		},
  		llm::AIError::RequestMarshal(_)
  		| llm::AIError::ResponseParsing(_)
@@ -314,7 +469,7 @@ index 77acc38..4b664e9 100644
  		| llm::AIError::IncompleteResponse
  		| llm::AIError::InvalidResponse(_)
  		| llm::AIError::ResponseMarshal(_)
-@@ -334,6 +335,7 @@ fn classify_ai_request(error: &llm::AIError) -> AIErrorClassification {
+@@ -384,6 +385,7 @@ fn classify_ai_request(error: &llm::AIError) -> AIErrorClassification {
  fn classify_ai_response(error: &llm::AIError) -> AIErrorClassification {
  	match error {
  		llm::AIError::ResponseParsing(_)
@@ -323,10 +478,10 @@ index 77acc38..4b664e9 100644
  		| llm::AIError::InvalidResponse(_)
  		| llm::AIError::ResponseTooLarge
 diff --git a/crates/agentgateway/src/store/policy.rs b/crates/agentgateway/src/store/policy.rs
-index 10f2f00..0290406 100644
+index 6f8250e17..622243195 100644
 --- a/crates/agentgateway/src/store/policy.rs
 +++ b/crates/agentgateway/src/store/policy.rs
-@@ -395,6 +395,9 @@ impl<T> Default for ResponsePolicy<T> {
+@@ -421,6 +421,9 @@ impl<T> Default for ResponsePolicy<T> {
  }
  
  impl<T> ResponsePolicy<T> {
@@ -337,10 +492,10 @@ index 10f2f00..0290406 100644
  		Self { inner }
  	}
 diff --git a/crates/agentgateway/src/telemetry/log.rs b/crates/agentgateway/src/telemetry/log.rs
-index 8120a95..a10462b 100644
+index 30c856be8..44953efdd 100644
 --- a/crates/agentgateway/src/telemetry/log.rs
 +++ b/crates/agentgateway/src/telemetry/log.rs
-@@ -1991,6 +1991,20 @@ impl Drop for DropOnLog {
+@@ -2254,6 +2254,20 @@ impl Drop for DropOnLog {
  					guardrails_json.as_ref().map(json_value_to_value_bag),
  				),
  				("retry.attempt", log.retry_attempt.display()),
@@ -362,10 +517,10 @@ index 8120a95..a10462b 100644
  				("reason", reason.display()),
  				("duration", Some(dur.as_str().into())),
 diff --git a/crates/agentgateway/src/telemetry/trc.rs b/crates/agentgateway/src/telemetry/trc.rs
-index 5b974c1..6c0138b 100644
+index 9b34451af..170ecdc1a 100644
 --- a/crates/agentgateway/src/telemetry/trc.rs
 +++ b/crates/agentgateway/src/telemetry/trc.rs
-@@ -336,6 +336,12 @@ impl Tracer {
+@@ -338,6 +338,12 @@ impl Tracer {
  }
  
  fn request_span_status(request: &RequestLog, attributes: &mut Vec<KeyValue>) -> Status {
@@ -379,18 +534,18 @@ index 5b974c1..6c0138b 100644
  		(
  			request
 diff --git a/crates/llm/src/conversion/bedrock.rs b/crates/llm/src/conversion/bedrock.rs
-index 2895b0a..cd470f4 100644
+index 9f9127c48..98191b165 100644
 --- a/crates/llm/src/conversion/bedrock.rs
 +++ b/crates/llm/src/conversion/bedrock.rs
-@@ -1196,6 +1196,7 @@ pub mod from_completions {
+@@ -1251,6 +1251,7 @@ pub mod from_completions {
  		let passthrough = json::convert::<_, types::completions::Response>(&openai)
  			.map_err(AIError::ResponseParsing)?;
- 		Ok(Box::new(super::super::ResponseWithProviderUsage {
+ 		Ok(Box::new(super::super::ProviderResponse {
 +			failure: None,
  			response: passthrough,
- 			provider_usage,
- 		}))
-@@ -1251,8 +1252,40 @@ pub mod from_completions {
+ 			usage: provider_usage,
+ 			id: None,
+@@ -1308,8 +1309,40 @@ pub mod from_completions {
  		let mut finish_reason = None;
  		let model = model.to_string();
  		let message_id = message_id.to_string();
@@ -398,7 +553,7 @@ index 2895b0a..cd470f4 100644
 -			let res = bedrock::ConverseStreamOutput::deserialize(f).ok()?;
 +		let body = parse::aws_sse::transform(b, buffer_limit, move |event| {
 +			let f = match event {
-+				parse::aws_sse::StreamEvent::Item(item) => item,
++				parse::transform::TransformEvent::Item(item) => item,
 +				other => {
 +					log.update(|r| {
 +						if let Some(c) = completion.take() {
@@ -407,11 +562,11 @@ index 2895b0a..cd470f4 100644
 +						if r.response.output_messages.is_none() {
 +							r.response.output_messages = logged_tool_calls.take_output_messages(None);
 +						}
-+						if matches!(other, parse::aws_sse::StreamEvent::Eof) {
++						if matches!(other, parse::transform::TransformEvent::Eof) {
 +							r.response.stream_complete = true;
 +						}
 +					});
-+					if matches!(other, parse::aws_sse::StreamEvent::Error) && !log.is_terminal() {
++					if matches!(other, parse::transform::TransformEvent::Error) && !log.is_terminal() {
 +						log.fail("stream_error", "stream interrupted before terminal event");
 +					}
 +					return None;
@@ -433,22 +588,25 @@ index 2895b0a..cd470f4 100644
  			let mk = |choices: Vec<completions::ChatChoiceStream>, usage: Option<completions::Usage>| {
  				Some(completions::StreamResponse {
  					id: message_id.to_string(),
-@@ -2015,6 +2048,7 @@ pub mod from_messages {
+@@ -2231,6 +2264,7 @@ pub mod from_messages {
  		let passthrough =
  			json::convert::<_, types::messages::Response>(&openai).map_err(AIError::ResponseParsing)?;
- 		Ok(Box::new(super::super::ResponseWithProviderUsage {
+ 		Ok(Box::new(super::super::ProviderResponse {
 +			failure: None,
  			response: passthrough,
- 			provider_usage,
- 		}))
-@@ -2061,10 +2095,37 @@ pub mod from_messages {
- 		let mut tool_calls =
+ 			usage: provider_usage,
+ 			id: None,
+@@ -2283,13 +2317,40 @@ pub mod from_messages {
  			crate::conversion::messages::StreamingToolCalls::new(log_content.tool_calls);
  		let model = model.to_string();
+ 		let mut failed = false;
 -		parse::aws_sse::transform_multi(b, buffer_limit, move |aws_event| {
 +		parse::aws_sse::transform_multi(b, buffer_limit, move |notification| {
+ 			if failed {
+ 				return vec![];
+ 			}
 +			let aws_event = match notification {
-+				parse::aws_sse::StreamEvent::Item(item) => item,
++				parse::transform::TransformEvent::Item(item) => item,
 +				other => {
 +					log.update(|r| {
 +						if let Some(c) = completion.take() {
@@ -457,11 +615,11 @@ index 2895b0a..cd470f4 100644
 +						if r.response.output_messages.is_none() {
 +							r.response.output_messages = tool_calls.take_output_messages(None);
 +						}
-+						if matches!(other, parse::aws_sse::StreamEvent::Eof) {
++						if matches!(other, parse::transform::TransformEvent::Eof) {
 +							r.response.stream_complete = true;
 +						}
 +					});
-+					if matches!(other, parse::aws_sse::StreamEvent::Error) && !log.is_terminal() {
++					if matches!(other, parse::transform::TransformEvent::Error) && !log.is_terminal() {
 +						log.fail("stream_error", "stream interrupted before terminal event");
 +					}
 +					return Vec::new();
@@ -480,32 +638,43 @@ index 2895b0a..cd470f4 100644
  					tracing::error!(error = %e, "failed to deserialize bedrock stream event");
  					return vec![(
  						"error",
-@@ -3152,6 +3213,7 @@ pub mod from_responses {
+@@ -2420,6 +2481,10 @@ pub mod from_messages {
+ 									redacted_bytes += data.len();
+ 									if redacted_bytes > buffer_limit {
+ 										tracing::error!("bedrock redacted reasoning exceeded buffer limit");
++										log.fail(
++											"stream_error",
++											"bedrock redacted reasoning exceeded buffer limit",
++										);
+ 										failed = true;
+ 										redacted_blocks.clear();
+ 										return vec![(
+@@ -3405,6 +3470,7 @@ pub mod from_responses {
  		let passthrough =
  			json::convert::<_, types::responses::Response>(&typed).map_err(AIError::ResponseParsing)?;
- 		Ok(Box::new(super::super::ResponseWithProviderUsage {
+ 		Ok(Box::new(super::super::ProviderResponse {
 +			failure: None,
  			response: passthrough,
- 			provider_usage,
- 		}))
-@@ -3221,7 +3283,24 @@ pub mod from_responses {
+ 			usage: provider_usage,
+ 			id: None,
+@@ -3479,7 +3545,24 @@ pub mod from_responses {
  			})
  		};
  
 -		parse::aws_sse::transform_multi(b, buffer_limit, move |aws_event| {
 +		parse::aws_sse::transform_multi(b, buffer_limit, move |notification| {
 +			let aws_event = match notification {
-+				parse::aws_sse::StreamEvent::Item(item) => item,
++				parse::transform::TransformEvent::Item(item) => item,
 +				other => {
 +					log.update(|r| {
 +						if log_content.completion {
 +							r.response.completion = Some(vec![text.clone()]);
 +						}
-+						if matches!(other, parse::aws_sse::StreamEvent::Eof) {
++						if matches!(other, parse::transform::TransformEvent::Eof) {
 +							r.response.stream_complete = true;
 +						}
 +					});
-+					if matches!(other, parse::aws_sse::StreamEvent::Error) && !log.is_terminal() {
++					if matches!(other, parse::transform::TransformEvent::Error) && !log.is_terminal() {
 +						log.fail("stream_error", "stream interrupted before terminal event");
 +					}
 +					return Vec::new();
@@ -514,7 +683,7 @@ index 2895b0a..cd470f4 100644
  			tracing::debug!("Raw AWS event - headers: {:?}", aws_event.headers());
  			if let Ok(body_str) = std::str::from_utf8(aws_event.payload()) {
  				tracing::debug!("AWS event body: {}", body_str);
-@@ -3230,6 +3309,12 @@ pub mod from_responses {
+@@ -3488,6 +3571,12 @@ pub mod from_responses {
  			let event = match bedrock::ConverseStreamOutput::deserialize(aws_event) {
  				Ok(e) => e,
  				Err(e) => {
@@ -528,7 +697,7 @@ index 2895b0a..cd470f4 100644
  					sequence_number += 1;
  					return vec![(
 diff --git a/crates/llm/src/conversion/completions.rs b/crates/llm/src/conversion/completions.rs
-index c9ce063..9bae031 100644
+index 4372a98d3..3a24efb44 100644
 --- a/crates/llm/src/conversion/completions.rs
 +++ b/crates/llm/src/conversion/completions.rs
 @@ -5,10 +5,19 @@ use agent_http::Body;
@@ -552,15 +721,15 @@ index c9ce063..9bae031 100644
  #[cfg(test)]
  #[path = "completions_tests.rs"]
  mod tests;
-@@ -125,6 +134,7 @@ pub mod from_messages {
- 		});
+@@ -103,6 +112,7 @@ pub mod from_messages {
+ 		let finish_reasons = resp.finish_reasons();
  		let anthropic = translate_response_internal(resp)?;
- 		Ok(Box::new(super::super::ResponseWithProviderUsage {
+ 		Ok(Box::new(super::super::ProviderResponse {
 +			failure: None,
  			response: anthropic,
- 			provider_usage,
- 		}))
-@@ -574,17 +584,38 @@ pub mod from_messages {
+ 			usage: provider_usage,
+ 			id,
+@@ -562,17 +572,38 @@ pub mod from_messages {
  			}
  		}
  
@@ -601,7 +770,7 @@ index c9ce063..9bae031 100644
  					flush_message_end(&mut state, &mut events, &log, true, log_content.tool_calls);
  					return events;
  				},
-@@ -595,7 +626,22 @@ pub mod from_messages {
+@@ -583,7 +614,22 @@ pub mod from_messages {
  					);
  					return events;
  				},
@@ -625,7 +794,7 @@ index c9ce063..9bae031 100644
  					if !state.sent_message_start {
  						state.sent_message_start = true;
  						push_event(
-@@ -662,6 +708,14 @@ pub mod from_messages {
+@@ -631,6 +677,14 @@ pub mod from_messages {
  							state.thinking_signature = Some(signature.to_string());
  						}
  						if let Some(content) = choice.delta.content.as_deref().filter(|s| !s.is_empty()) {
@@ -640,15 +809,15 @@ index c9ce063..9bae031 100644
  							let index = open_text_block(&mut state, &mut events);
  							maybe_set_first_token(&mut state, &log);
  							push_event(
-@@ -733,6 +787,7 @@ pub mod from_messages {
- 						}
- 
- 						if let Some(finish_reason) = &choice.finish_reason {
+@@ -710,6 +764,7 @@ pub mod from_messages {
+ 										.set_finish_reason(choice.index as usize, reason.clone())
+ 								});
+ 							}
 +							log.update(|r| r.response.stream_complete = true);
  							let mut stop_reason = match finish_reason {
  								completions::FinishReason::Stop => messages::StopReason::EndTurn,
  								completions::FinishReason::Length => messages::StopReason::MaxTokens,
-@@ -1349,131 +1404,183 @@ pub fn passthrough_stream(
+@@ -1346,144 +1401,196 @@ pub fn passthrough_stream(
  		arguments: String,
  	}
  
@@ -730,18 +899,16 @@ index c9ce063..9bae031 100644
 -						{
 -							finish_reason = crate::types::serialize_str(reason);
 -						}
--						if let Some(c) = completion.as_mut()
--							&& let Some(delta) = f.choices.first().and_then(|c| c.delta.content.as_deref())
--						{
--							c.push_str(delta);
--						}
--						if let Some(pending) = pending_tool_calls.as_mut()
--							&& let Some(deltas) = f.choices.first().and_then(|c| c.delta.tool_calls.as_ref())
--						{
--							for chunk in deltas {
--								let entry = pending.entry(chunk.index).or_default();
--								if let Some(id) = &chunk.id {
--									entry.id = Some(id.clone());
+-						for choice in &f.choices {
+-							if let Some(reason) = choice
+-								.finish_reason
+-								.as_ref()
+-								.and_then(crate::types::serialize_str)
+-							{
+-								log.update(|r| {
+-									r.response
+-										.set_finish_reason(choice.index as usize, reason.clone())
+-								});
 +		parse::sse::json_passthrough::<CapturedStreamEvent>(b, buffer_limit, move |f| {
 +			if terminal {
 +				return;
@@ -780,6 +947,18 @@ index c9ce063..9bae031 100644
 +					return;
 +				},
 +			};
++			for choice in &f.choices {
++				if let Some(reason) = choice
++					.finish_reason
++					.as_ref()
++					.and_then(crate::types::serialize_str)
++				{
++					log.update(|r| {
++						r.response
++							.set_finish_reason(choice.index as usize, reason.clone())
++					});
++				}
++			}
 +			if log_content.completion || log_content.tool_calls {
 +				for choice in &f.choices {
 +					let captured = choices
@@ -805,7 +984,20 @@ index c9ce063..9bae031 100644
 +							let entry = captured.pending_tool_calls.entry(chunk.index).or_default();
 +							if let Some(id) = &chunk.id {
 +								entry.id = Some(id.clone());
-+							}
+ 							}
+-						}
+-						if let Some(c) = completion.as_mut()
+-							&& let Some(delta) = f.choices.first().and_then(|c| c.delta.content.as_deref())
+-						{
+-							c.push_str(delta);
+-						}
+-						if let Some(pending) = pending_tool_calls.as_mut()
+-							&& let Some(deltas) = f.choices.first().and_then(|c| c.delta.tool_calls.as_ref())
+-						{
+-							for chunk in deltas {
+-								let entry = pending.entry(chunk.index).or_default();
+-								if let Some(id) = &chunk.id {
+-									entry.id = Some(id.clone());
 +							if let Some(function) = &chunk.function {
 +								if let Some(name) = &function.name {
 +									entry.name = Some(name.clone());
@@ -837,6 +1029,7 @@ index c9ce063..9bae031 100644
 -							seen_provider = true;
 -							log.update(|r| {
 -								r.response.provider_model = Some(strng::new(&f.model));
+-								r.response.response_id = Some(strng::new(&f.id));
 -								r.response.service_tier = f.service_tier.as_deref().map(Into::into);
 -							});
 -						}
@@ -847,7 +1040,7 @@ index c9ce063..9bae031 100644
 -									.prompt_tokens_details
 -									.as_ref()
 -									.and_then(|d| d.audio_tokens);
--								r.response.output_tokens = Some(u.completion_tokens as u64);
+-								r.response.output_tokens = Some(u.output_tokens() as u64);
 -								r.response.output_audio_tokens = u
 -									.completion_tokens_details
 -									.as_ref()
@@ -910,6 +1103,7 @@ index c9ce063..9bae031 100644
 +				seen_provider = true;
 +				log.update(|r| {
 +					r.response.provider_model = Some(strng::new(&f.model));
++					r.response.response_id = Some(strng::new(&f.id));
 +					r.response.service_tier = f.service_tier.as_deref().map(Into::into);
 +				});
 +			}
@@ -920,7 +1114,7 @@ index c9ce063..9bae031 100644
 +						.prompt_tokens_details
 +						.as_ref()
 +						.and_then(|d| d.audio_tokens);
-+					r.response.output_tokens = Some(u.completion_tokens as u64);
++					r.response.output_tokens = Some(u.output_tokens() as u64);
 +					r.response.output_audio_tokens = u
 +						.completion_tokens_details
 +						.as_ref()
@@ -947,7 +1141,7 @@ index c9ce063..9bae031 100644
  	})
  }
 diff --git a/crates/llm/src/conversion/messages.rs b/crates/llm/src/conversion/messages.rs
-index 76685f5..f45f1c5 100644
+index 87874285a..32fd0ec47 100644
 --- a/crates/llm/src/conversion/messages.rs
 +++ b/crates/llm/src/conversion/messages.rs
 @@ -5,6 +5,7 @@ use agent_core::strng::{self, Strng};
@@ -957,26 +1151,26 @@ index 76685f5..f45f1c5 100644
 +use crate::parse::sse::SseJsonEvent;
  use crate::types::completions::typed as completions;
  use crate::types::messages::typed as messages;
- use crate::{AIError, StreamingUsageGuard, parse};
-@@ -539,6 +540,7 @@ pub mod from_completions {
+ use crate::{AIError, StreamingUsageGuard, parse, types};
+@@ -907,6 +908,7 @@ pub mod from_completions {
  		let passthrough = json::convert::<_, types::completions::Response>(&openai)
  			.map_err(AIError::ResponseParsing)?;
- 		Ok(Box::new(super::super::ResponseWithProviderUsage {
+ 		Ok(Box::new(super::super::ProviderResponse {
 +			failure: None,
  			response: passthrough,
- 			provider_usage,
- 		}))
-@@ -727,6 +729,7 @@ pub mod from_completions {
+ 			usage: provider_usage,
+ 			id,
+@@ -1101,6 +1103,7 @@ pub mod from_completions {
  		let mut tool_calls = super::StreamingToolCalls::new(log_content.tool_calls);
  
  		// https://docs.anthropic.com/en/docs/build-with-claude/streaming
 +		let mut terminal = false;
  		let body = parse::sse::json_transform::<
  			messages::MessagesStreamEvent,
- 			completions::StreamResponse,
-@@ -747,8 +750,23 @@ pub mod from_completions {
- 					usage,
- 				})
+ 			completions::ChatStreamEvent,
+@@ -1123,8 +1126,23 @@ pub mod from_completions {
+ 					},
+ 				))
  			};
 -			// ignore errors... what else can we do?
 -			let f = f.ok()?;
@@ -1000,7 +1194,7 @@ index 76685f5..f45f1c5 100644
  
  			// Extract info we need
  			match f {
-@@ -986,7 +1004,9 @@ pub mod from_completions {
+@@ -1319,7 +1337,9 @@ pub mod from_completions {
  					}
  				},
  				messages::MessagesStreamEvent::MessageStop => {
@@ -1010,24 +1204,29 @@ index 76685f5..f45f1c5 100644
  						if let Some(completion) = completion.take() {
  							r.response.completion = Some(vec![completion]);
  						}
-@@ -998,6 +1018,14 @@ pub mod from_completions {
+@@ -1331,14 +1351,14 @@ pub mod from_completions {
  				},
  				messages::MessagesStreamEvent::Ping => None,
  				messages::MessagesStreamEvent::Error { error } => {
 +					terminal = true;
-+					log.update(|r| {
+ 					log.update(|r| {
+-						if let Some(completion) = completion.take() {
+-							r.response.completion = Some(vec![completion]);
+-						}
+-						if r.response.output_messages.is_none() {
+-							r.response.output_messages = tool_calls.take_output_messages(None);
 +						if let Some(c) = completion.take() {
 +							r.response.completion = Some(vec![c]);
-+						}
+ 						}
 +						r.response.output_messages = tool_calls.take_output_messages(None);
-+					});
+ 					});
 +					log.fail(error.r#type.clone(), error.message.clone());
- 					tracing::warn!(
- 						"Messages stream error during completions translation: {}",
- 						error.message
-@@ -1113,20 +1141,36 @@ pub fn passthrough_stream(
- 	let mut completion = log_content.completion.then(String::new);
+ 					// Send the error instead of ending the stream as a success.
+ 					Some(completions::ChatStreamEvent::Error(stream_error(error)))
+ 				},
+@@ -1453,20 +1473,36 @@ pub fn passthrough_stream(
  	let mut tool_calls = StreamingToolCalls::new(log_content.tool_calls);
+ 	let mut usage_acc = crate::types::messages::AccountingUsage::default();
  	// https://platform.claude.com/docs/en/build-with-claude/streaming
 +	let mut terminal = false;
  	parse::sse::json_passthrough::<messages::MessagesStreamEvent>(b, buffer_limit, move |f| {
@@ -1075,7 +1274,7 @@ index 76685f5..f45f1c5 100644
  			return;
  		};
  
-@@ -1206,7 +1250,12 @@ pub fn passthrough_stream(
+@@ -1538,7 +1574,12 @@ pub fn passthrough_stream(
  				});
  			},
  			messages::MessagesStreamEvent::MessageStop => {
@@ -1089,21 +1288,21 @@ index 76685f5..f45f1c5 100644
  						r.response.output_messages = tool_calls.take_output_messages(None);
  					}
 diff --git a/crates/llm/src/conversion/mod.rs b/crates/llm/src/conversion/mod.rs
-index 613fb71..dbc6d76 100644
+index d239c5c4b..820af7633 100644
 --- a/crates/llm/src/conversion/mod.rs
 +++ b/crates/llm/src/conversion/mod.rs
-@@ -19,6 +19,7 @@ struct ProviderUsage {
- struct ResponseWithProviderUsage<T> {
- 	response: T,
- 	provider_usage: Option<ProviderUsage>,
+@@ -73,6 +73,7 @@ struct ProviderResponse<T> {
+ 	usage: Option<ProviderUsage>,
+ 	id: Option<Strng>,
+ 	finish_reasons: Option<Vec<Strng>>,
 +	failure: Option<(String, String)>,
  }
  
- impl<T: crate::types::ResponseType> crate::types::ResponseType for ResponseWithProviderUsage<T> {
-@@ -29,6 +30,10 @@ impl<T: crate::types::ResponseType> crate::types::ResponseType for ResponseWithP
- 			response.total_tokens = Some(usage.total_tokens);
- 			response.reasoning_tokens = usage.reasoning_tokens.or(response.reasoning_tokens);
+ impl<T: crate::types::ResponseType> crate::types::ResponseType for ProviderResponse<T> {
+@@ -92,6 +93,10 @@ impl<T: crate::types::ResponseType> crate::types::ResponseType for ProviderRespo
  		}
+ 		response.response_id = self.id.clone();
+ 		response.finish_reasons = self.finish_reasons.clone();
 +		if let Some((kind, message)) = &self.failure {
 +			response.error_type = Some(kind.clone());
 +			response.error = Some(message.clone());
@@ -1112,10 +1311,10 @@ index 613fb71..dbc6d76 100644
  	}
  
 diff --git a/crates/llm/src/conversion/openai_compat.rs b/crates/llm/src/conversion/openai_compat.rs
-index 7daf173..861abec 100644
+index 79337b455..eb6d07cf3 100644
 --- a/crates/llm/src/conversion/openai_compat.rs
 +++ b/crates/llm/src/conversion/openai_compat.rs
-@@ -496,6 +496,7 @@ pub mod to_responses {
+@@ -517,6 +517,7 @@ pub mod to_responses {
  	use types::completions::typed as completions;
  	use types::responses::typed as responses;
  
@@ -1123,7 +1322,15 @@ index 7daf173..861abec 100644
  	use crate::parse::sse::SseJsonEvent;
  	use crate::types::ResponseType;
  	use crate::{AIError, StreamingUsageGuard, json, logged_response_parsing, parse, types};
-@@ -650,6 +651,8 @@ pub mod to_responses {
+@@ -541,6 +542,7 @@ pub mod to_responses {
+ 		let passthrough =
+ 			json::convert::<_, types::responses::Response>(&typed).map_err(AIError::ResponseParsing)?;
+ 		Ok(Box::new(super::super::ProviderResponse {
++			failure: None,
+ 			response: passthrough,
+ 			usage: None,
+ 			id,
+@@ -703,6 +705,8 @@ pub mod to_responses {
  		let mut sent_created = false;
  		let mut sent_content_part = false;
  		let mut flushed = false;
@@ -1132,7 +1339,7 @@ index 7daf173..861abec 100644
  
  		let mut sequence_number: u64 = 0;
  		let response_id = format!("resp_{:016x}", rand::rng().random::<u64>());
-@@ -666,14 +669,80 @@ pub mod to_responses {
+@@ -724,14 +728,80 @@ pub mod to_responses {
  		let mut pending_stop_reason: Option<completions::FinishReason> = None;
  		let mut pending_usage: Option<completions::Usage> = None;
  
@@ -1216,7 +1423,7 @@ index 7daf173..861abec 100644
  						// Fall through to namespace restoration for the terminal events too.
  						if !flushed {
 diff --git a/crates/llm/src/conversion/responses.rs b/crates/llm/src/conversion/responses.rs
-index 24540d8..0f87884 100644
+index 329b9f803..120985596 100644
 --- a/crates/llm/src/conversion/responses.rs
 +++ b/crates/llm/src/conversion/responses.rs
 @@ -5,6 +5,7 @@ use agent_core::strng::{self, Strng};
@@ -1227,13 +1434,14 @@ index 24540d8..0f87884 100644
  use crate::types::detect;
  use crate::{OutputMessage, OutputMessagePart, StreamingUsageGuard, parse, types};
  
-@@ -25,108 +26,284 @@ pub fn passthrough_stream(
+@@ -25,124 +26,289 @@ pub fn passthrough_stream(
  	mut log: StreamingUsageGuard,
  	log_content: crate::LogContentFields,
  ) -> Body {
 +	fn record_response(log: &StreamingUsageGuard, response: &types::responses::typed::Response) {
 +		log.update(|r| {
 +			r.response.provider_model = Some(strng::new(&response.model));
++			r.response.response_id = Some(strng::new(&response.id));
 +			r.response.service_tier = response
 +				.service_tier
 +				.as_ref()
@@ -1247,6 +1455,12 @@ index 24540d8..0f87884 100644
 +					.input_tokens_details
 +					.cache_write_tokens
 +					.map(|n| n as u64);
++				r.response.cache_creation_12h_input_tokens = usage
++					.input_tokens_details
++					.cache_write_tokens_details
++					.as_ref()
++					.and_then(|d| d.ttl_12h_tokens)
++					.map(|t| t as u64);
 +				r.response.reasoning_tokens = Some(usage.output_tokens_details.reasoning_tokens as u64);
 +			}
 +		});
@@ -1360,6 +1574,7 @@ index 24540d8..0f87884 100644
 -			types::responses::typed::ResponseStreamEvent::ResponseCreated(created) => {
 -				log.update(|r| {
 -					r.response.provider_model = Some(strng::new(&created.response.model));
+-					r.response.response_id = Some(strng::new(&created.response.id));
 -					r.response.service_tier = created
 -						.response
 -						.service_tier
@@ -1374,13 +1589,16 @@ index 24540d8..0f87884 100644
 -							.input_tokens_details
 -							.cache_write_tokens
 -							.map(|tokens| tokens as u64);
+-						r.response.cache_creation_12h_input_tokens = usage
+-							.input_tokens_details
+-							.cache_write_tokens_details
+-							.as_ref()
+-							.and_then(|d| d.ttl_12h_tokens)
+-							.map(|t| t as u64);
 -						r.response.reasoning_tokens = Some(usage.output_tokens_details.reasoning_tokens as u64);
 -					}
 -				});
-+		let (response, failure) = match event {
-+			types::responses::typed::ResponseStreamEvent::ResponseCompleted(event) => {
-+				(event.response, None)
- 			},
+-			},
 -			types::responses::typed::ResponseStreamEvent::ResponseOutputTextDelta(ref delta) => {
 -				let now = Instant::now();
 -				if !saw_token {
@@ -1396,6 +1614,16 @@ index 24540d8..0f87884 100644
 -				if let Some(c) = completion.as_mut() {
 -					c.push_str(&delta.delta);
 -				}
++		let (response, failure) = match event {
++			types::responses::typed::ResponseStreamEvent::ResponseCompleted(event) => {
++				(event.response, None)
+ 			},
+-			types::responses::typed::ResponseStreamEvent::ResponseOutputItemDone(done) => {
+-				if let Some(tool_calls) = tool_calls.as_mut()
+-					&& let Some(part) = types::responses::output_item_tool_call_part(&done.item)
+-				{
+-					tool_calls.insert(done.output_index, part);
+-				}
 +			types::responses::typed::ResponseStreamEvent::ResponseFailed(event) => {
 +				let message = event
 +					.response
@@ -1405,12 +1633,8 @@ index 24540d8..0f87884 100644
 +					.unwrap_or_else(|| "provider response failed".to_owned());
 +				(event.response, Some(("provider_error".to_owned(), message)))
  			},
--			types::responses::typed::ResponseStreamEvent::ResponseOutputItemDone(done) => {
--				if let Some(tool_calls) = tool_calls.as_mut()
--					&& let Some(part) = types::responses::output_item_tool_call_part(&done.item)
--				{
--					tool_calls.insert(done.output_index, part);
--				}
+-			types::responses::typed::ResponseStreamEvent::ResponseIncomplete(e) => {
+-				record_provider_response(&log, &e.response);
 +			types::responses::typed::ResponseStreamEvent::ResponseIncomplete(event) => {
 +				let failure = event
 +					.response
@@ -1419,7 +1643,25 @@ index 24540d8..0f87884 100644
 +					.map(|error| ("provider_error".to_owned(), error.message.clone()));
 +				(event.response, failure)
  			},
+-			types::responses::typed::ResponseStreamEvent::ResponseFailed(e) => {
+-				record_provider_response(&log, &e.response);
++			types::responses::typed::ResponseStreamEvent::ResponseError(event) => {
++				terminal = true;
++				flush_capture(
++					&log,
++					&mut completion,
++					&mut tool_calls,
++					&mut pending_tool_calls,
++					None,
++				);
++				log.fail(
++					event.code.unwrap_or_else(|| "provider_error".to_owned()),
++					event.message,
++				);
++				return;
+ 			},
 -			types::responses::typed::ResponseStreamEvent::ResponseCompleted(completed) => {
+-				record_provider_response(&log, &completed.response);
 -				let finish_reason = types::serialize_str(&completed.response.status);
 -				log.update(|r| {
 -					r.response.provider_model = Some(strng::new(&completed.response.model));
@@ -1437,6 +1679,12 @@ index 24540d8..0f87884 100644
 -							.input_tokens_details
 -							.cache_write_tokens
 -							.map(|tokens| tokens as u64);
+-						r.response.cache_creation_12h_input_tokens = usage
+-							.input_tokens_details
+-							.cache_write_tokens_details
+-							.as_ref()
+-							.and_then(|d| d.ttl_12h_tokens)
+-							.map(|t| t as u64);
 -						r.response.reasoning_tokens = Some(usage.output_tokens_details.reasoning_tokens as u64);
 -					}
 -					if let Some(c) = completion.take() {
@@ -1444,21 +1692,6 @@ index 24540d8..0f87884 100644
 -					}
 -					r.response.output_messages = take_output_messages(&mut tool_calls, finish_reason.clone());
 -				});
-+			types::responses::typed::ResponseStreamEvent::ResponseError(event) => {
-+				terminal = true;
-+				flush_capture(
-+					&log,
-+					&mut completion,
-+					&mut tool_calls,
-+					&mut pending_tool_calls,
-+					None,
-+				);
-+				log.fail(
-+					event.code.unwrap_or_else(|| "provider_error".to_owned()),
-+					event.message,
-+				);
-+				return;
-+			},
 +			other => {
 +				match other {
 +					types::responses::typed::ResponseStreamEvent::ResponseCreated(event) => {
@@ -1571,6 +1804,7 @@ index 24540d8..0f87884 100644
 +		};
 +		terminal = true;
 +		record_response(&log, &response);
++		record_provider_response(&log, &response);
 +		let finish_reason = failure
 +			.is_none()
 +			.then(|| types::serialize_str(&response.status))
@@ -1592,19 +1826,15 @@ index 24540d8..0f87884 100644
  		}
  	})
  }
--
- fn take_output_messages(
- 	tool_calls: &mut Option<BTreeMap<u32, OutputMessagePart>>,
- 	finish_reason: Option<Strng>,
-@@ -738,6 +915,7 @@ pub mod from_messages {
- 		});
- 		let anthropic = translate_response_internal(resp)?;
- 		Ok(Box::new(super::super::ResponseWithProviderUsage {
+@@ -227,6 +393,7 @@ pub mod from_messages {
+ 		let mut dropped = ir::Drops::logged("responses reply fields not sent to messages");
+ 		let reply = ir::responses::reply::parse(resp, &mut dropped)?;
+ 		Ok(Box::new(super::super::ProviderResponse {
 +			failure: None,
- 			response: anthropic,
- 			provider_usage,
- 		}))
-@@ -1248,6 +1426,7 @@ pub mod from_messages {
+ 			response: ir::messages::reply::render(reply),
+ 			usage: provider_usage,
+ 			id,
+@@ -605,6 +772,7 @@ pub mod from_messages {
  		}
  
  		let mut state = StreamState::default();
@@ -1612,7 +1842,7 @@ index 24540d8..0f87884 100644
  		let mut completion = log_content.completion.then(String::new);
  		let mut tool_calls = log_content.tool_calls.then(BTreeMap::new);
  
-@@ -1261,7 +1440,19 @@ pub mod from_messages {
+@@ -618,7 +786,19 @@ pub mod from_messages {
  				return events;
  			}
  			match evt {
@@ -1633,23 +1863,23 @@ index 24540d8..0f87884 100644
  				SseJsonEvent::Done => {
  					flush_message_end(
  						&mut state,
-@@ -1485,6 +1676,7 @@ pub mod from_messages {
+@@ -838,6 +1018,7 @@ pub mod from_messages {
  						},
  					},
  					responses::ResponseStreamEvent::ResponseCompleted(completed) => {
 +						log.update(|r| r.response.stream_complete = true);
  						record_response_metadata(&mut state, &log, &completed.response);
+ 						super::record_provider_response(&log, &completed.response);
  						state.pending_stop_reason = Some(if state.saw_tool_call {
- 							messages::StopReason::ToolUse
-@@ -1503,6 +1695,7 @@ pub mod from_messages {
+@@ -857,6 +1038,7 @@ pub mod from_messages {
  						);
  					},
  					responses::ResponseStreamEvent::ResponseIncomplete(incomplete) => {
 +						log.update(|r| r.response.stream_complete = true);
  						record_response_metadata(&mut state, &log, &incomplete.response);
+ 						super::record_provider_response(&log, &incomplete.response);
  						state.pending_stop_reason = incomplete
- 							.response
-@@ -1519,6 +1712,16 @@ pub mod from_messages {
+@@ -878,6 +1060,16 @@ pub mod from_messages {
  						);
  					},
  					responses::ResponseStreamEvent::ResponseFailed(failed) => {
@@ -1664,9 +1894,9 @@ index 24540d8..0f87884 100644
 +								.to_string(),
 +						));
  						record_response_metadata(&mut state, &log, &failed.response);
+ 						super::record_provider_response(&log, &failed.response);
  						tracing::warn!(
- 							"Responses stream failed during messages translation; emitting error event"
-@@ -1548,6 +1751,13 @@ pub mod from_messages {
+@@ -908,6 +1100,13 @@ pub mod from_messages {
  						);
  					},
  					responses::ResponseStreamEvent::ResponseError(error) => {
@@ -1680,7 +1910,7 @@ index 24540d8..0f87884 100644
  						tracing::warn!(
  							"Responses stream error during messages translation: {}",
  							error.message
-@@ -1578,6 +1788,9 @@ pub mod from_messages {
+@@ -940,6 +1139,9 @@ pub mod from_messages {
  					r.response.output_messages = super::take_output_messages(&mut tool_calls, None);
  				});
  			}
@@ -1691,7 +1921,7 @@ index 24540d8..0f87884 100644
  		})
  	}
 diff --git a/crates/llm/src/conversion/vertex_gemini.rs b/crates/llm/src/conversion/vertex_gemini.rs
-index ca54e0a..08c7014 100644
+index 22fd1d5f4..b48c6c376 100644
 --- a/crates/llm/src/conversion/vertex_gemini.rs
 +++ b/crates/llm/src/conversion/vertex_gemini.rs
 @@ -2,6 +2,7 @@ use agent_core::prelude::Strng;
@@ -1732,20 +1962,15 @@ index ca54e0a..08c7014 100644
  		if !saw_token {
  			saw_token = true;
  			log.update(|r| r.response.first_token = Some(Instant::now()));
-@@ -1142,7 +1157,11 @@ pub mod to_completions {
- 		let typed = build_response(&resp);
- 		let inner =
- 			json::convert::<_, types::completions::Response>(&typed).map_err(AIError::ResponseParsing)?;
--		Ok(Box::new(inner))
-+		Ok(Box::new(super::super::ResponseWithProviderUsage {
-+			response: inner,
-+			provider_usage: None,
+@@ -1214,6 +1229,7 @@ pub mod to_completions {
+ 			usage: None,
+ 			id: resp.response_id.as_deref().map(strng::new),
+ 			finish_reasons: resp.finish_reasons(),
 +			failure: crate::response_error(&resp.rest),
-+		}))
+ 		}))
  	}
  
- 	#[derive(Default)]
-@@ -1513,14 +1532,46 @@ pub mod to_completions {
+@@ -1574,14 +1590,46 @@ pub mod to_completions {
  			let chunk = match ev {
  				parse::sse::SseJsonEvent::Data(Ok(c)) => c,
  				parse::sse::SseJsonEvent::Data(Err(e)) => {
@@ -1797,10 +2022,10 @@ index ca54e0a..08c7014 100644
  			if !saw_token {
  				saw_token = true;
 diff --git a/crates/llm/src/lib.rs b/crates/llm/src/lib.rs
-index 275de62..90c419a 100644
+index 57454bde1..5d08a3bfc 100644
 --- a/crates/llm/src/lib.rs
 +++ b/crates/llm/src/lib.rs
-@@ -366,6 +366,12 @@ impl LLMInfo {
+@@ -454,6 +454,12 @@ impl LLMInfo {
  
  #[derive(Debug, Clone, Default, serde::Serialize)]
  pub struct LLMResponse {
@@ -1813,7 +2038,7 @@ index 275de62..90c419a 100644
  	/// Provider-reported input tokens. Whether this includes cache tokens is described by the
  	/// corresponding request's [`CacheTokenConvention`].
  	#[serde(skip_serializing_if = "Option::is_none")]
-@@ -494,9 +500,30 @@ impl StreamingUsageGuard {
+@@ -633,9 +639,30 @@ impl StreamingUsageGuard {
  	}
  
  	pub fn update(&self, mut f: impl FnMut(&mut LLMInfo)) {
@@ -1845,8 +2070,8 @@ index 275de62..90c419a 100644
  	pub fn report_usage(&mut self) {
  		self.reporter.report_usage();
  	}
-@@ -520,6 +547,25 @@ pub use types::{
- 	SimpleChatCompletionMessage, ToolCall,
+@@ -659,6 +686,25 @@ pub use types::{
+ 	ResponseType, SimpleChatCompletionMessage, ToolCall,
  };
  
 +pub(crate) fn response_error(value: &serde_json::Value) -> Option<(String, String)> {
@@ -1871,7 +2096,7 @@ index 275de62..90c419a 100644
  pub fn logged_response_parsing(bytes: &[u8]) -> impl FnOnce(serde_json::Error) -> AIError + '_ {
  	|e| {
  		const LOGGED_BODY_LIMIT: usize = 1024;
-@@ -529,12 +575,22 @@ pub fn logged_response_parsing(bytes: &[u8]) -> impl FnOnce(serde_json::Error) -
+@@ -668,12 +714,22 @@ pub fn logged_response_parsing(bytes: &[u8]) -> impl FnOnce(serde_json::Error) -
  			body = %String::from_utf8_lossy(body),
  			"failed to parse response"
  		);
@@ -1895,64 +2120,41 @@ index 275de62..90c419a 100644
  	MissingField(Strng),
  	#[error("model not found")]
 diff --git a/crates/llm/src/parse/aws_sse.rs b/crates/llm/src/parse/aws_sse.rs
-index c2f878b..25b33bf 100644
+index c2f878be6..b4eff867d 100644
 --- a/crates/llm/src/parse/aws_sse.rs
 +++ b/crates/llm/src/parse/aws_sse.rs
-@@ -135,37 +135,83 @@ impl Decoder for EventStreamCodec {
+@@ -6,6 +6,7 @@ use futures_util::StreamExt;
+ use serde::Serialize;
+ use tokio_util::codec::{BytesCodec, Decoder};
+ 
++use super::Finalizer;
+ use super::transform::{TransformEvent, parser as transform_parser};
+ 
+ /// Error type for EventStream decoding.
+@@ -135,37 +136,40 @@ impl Decoder for EventStreamCodec {
  	}
  }
  
 -pub fn transform<O: Serialize>(
-+pub enum StreamEvent {
-+	Item(Message),
-+	Eof,
-+	Error,
-+}
-+
-+struct Finalizer<O, F: FnMut(StreamEvent) -> O> {
-+	callback: F,
-+	done: bool,
-+	marker: std::marker::PhantomData<fn() -> O>,
-+}
-+
-+impl<O, F: FnMut(StreamEvent) -> O> Drop for Finalizer<O, F> {
-+	fn drop(&mut self) {
-+		if !self.done {
-+			(self.callback)(StreamEvent::Error);
-+		}
-+	}
-+}
-+
 +pub fn transform<O: Serialize + 'static>(
  	b: Body,
  	buffer_limit: usize,
 -	mut f: impl FnMut(Message) -> Option<O> + Send + 'static,
-+	f: impl FnMut(StreamEvent) -> Option<O> + Send + 'static,
++	f: impl FnMut(TransformEvent<Message>) -> Option<O> + Send + 'static,
  ) -> Body {
  	let decoder = EventStreamCodec::with_max_size(buffer_limit);
  	let encoder = BytesCodec::new();
-+	let mut finalizer = Finalizer {
-+		callback: f,
-+		done: false,
-+		marker: std::marker::PhantomData,
-+	};
++	let mut finalizer = Finalizer::new(f, || TransformEvent::Error);
  
  	transform_parser(b, decoder, encoder, move |event| {
 -		let TransformEvent::Item(o) = event else {
 -			return None;
-+		let event = match event {
-+			TransformEvent::Item(item) => StreamEvent::Item(item),
-+			TransformEvent::Eof => {
-+				finalizer.done = true;
-+				StreamEvent::Eof
-+			},
-+			TransformEvent::Error => {
-+				finalizer.done = true;
-+				StreamEvent::Error
-+			},
- 		};
+-		};
 -		let transformed = f(o)?;
-+		let transformed = (finalizer.callback)(event)?;
++		let transformed = match event {
++			TransformEvent::Item(_) => finalizer.call(event),
++			_ => finalizer.finish(event),
++		}?;
  		let json_bytes = serde_json::to_vec(&transformed).ok()?;
  		Some(crate::parse::encode_sse_event("", Bytes::from(json_bytes)))
  	})
@@ -1963,37 +2165,85 @@ index c2f878b..25b33bf 100644
  	b: Body,
  	buffer_limit: usize,
 -	mut f: impl FnMut(Message) -> Vec<(&'static str, O)> + Send + 'static,
-+	f: impl FnMut(StreamEvent) -> Vec<(&'static str, O)> + Send + 'static,
++	f: impl FnMut(TransformEvent<Message>) -> Vec<(&'static str, O)> + Send + 'static,
  ) -> Body {
  	let decoder = EventStreamCodec::with_max_size(buffer_limit);
  	let encoder = BytesCodec::new();
-+	let mut finalizer = Finalizer {
-+		callback: f,
-+		done: false,
-+		marker: std::marker::PhantomData,
-+	};
++	let mut finalizer = Finalizer::new(f, || TransformEvent::Error);
  
  	transform_parser(b, decoder, encoder, move |event| {
 -		let TransformEvent::Item(msg) = event else {
 -			return Vec::new();
-+		let event = match event {
-+			TransformEvent::Item(item) => StreamEvent::Item(item),
-+			TransformEvent::Eof => {
-+				finalizer.done = true;
-+				StreamEvent::Eof
-+			},
-+			TransformEvent::Error => {
-+				finalizer.done = true;
-+				StreamEvent::Error
-+			},
++		let events = match event {
++			TransformEvent::Item(_) => finalizer.call(event),
++			_ => finalizer.finish(event),
  		};
 -		f(msg)
-+		(finalizer.callback)(event)
++		events
  			.into_iter()
  			.filter_map(|(event_name, event)| {
  				serde_json::to_vec(&event)
+@@ -320,7 +324,10 @@ mod tests {
+ 		let decoded_clone = decoded.clone();
+ 		// `buffer_limit` far above the real ~48-byte frame, but below the multi-gigabyte
+ 		// length the old guard computed from the 0xFF payload bytes.
+-		let out = transform(body, 1024, move |msg: Message| {
++		let out = transform(body, 1024, move |event: TransformEvent<Message>| {
++			let TransformEvent::Item(msg) = event else {
++				return None;
++			};
+ 			decoded_clone.lock().unwrap().push(msg.payload().to_vec());
+ 			Some(msg.payload().len())
+ 		});
+diff --git a/crates/llm/src/parse/mod.rs b/crates/llm/src/parse/mod.rs
+index 30bb758ce..129910355 100644
+--- a/crates/llm/src/parse/mod.rs
++++ b/crates/llm/src/parse/mod.rs
+@@ -23,6 +23,42 @@ pub fn encode_sse_event(event_name: &str, data: Bytes) -> Bytes {
+ 	out.freeze()
+ }
+ 
++/// Delivers `interrupted` to the callback when a stream is dropped before a terminal event.
++pub(crate) struct Finalizer<E, R, F: FnMut(E) -> R> {
++	callback: F,
++	done: bool,
++	interrupted: fn() -> E,
++	result: std::marker::PhantomData<fn() -> R>,
++}
++
++impl<E, R, F: FnMut(E) -> R> Finalizer<E, R, F> {
++	pub(crate) fn new(callback: F, interrupted: fn() -> E) -> Self {
++		Self {
++			callback,
++			done: false,
++			interrupted,
++			result: std::marker::PhantomData,
++		}
++	}
++
++	pub(crate) fn call(&mut self, event: E) -> R {
++		(self.callback)(event)
++	}
++
++	pub(crate) fn finish(&mut self, event: E) -> R {
++		self.done = true;
++		(self.callback)(event)
++	}
++}
++
++impl<E, R, F: FnMut(E) -> R> Drop for Finalizer<E, R, F> {
++	fn drop(&mut self) {
++		if !self.done {
++			(self.callback)((self.interrupted)());
++		}
++	}
++}
++
+ #[cfg(test)]
+ #[path = "parse_tests.rs"]
+ mod tests;
 diff --git a/crates/llm/src/parse/passthrough.rs b/crates/llm/src/parse/passthrough.rs
-index 12d15bb..498415c 100644
+index 12d15bb68..498415c03 100644
 --- a/crates/llm/src/parse/passthrough.rs
 +++ b/crates/llm/src/parse/passthrough.rs
 @@ -18,11 +18,16 @@ pin_project! {
@@ -2047,19 +2297,20 @@ index 12d15bb..498415c 100644
  		}
  	}
 diff --git a/crates/llm/src/parse/sse.rs b/crates/llm/src/parse/sse.rs
-index e762205..b810a11 100644
+index 2f4cc8f0a..28637010c 100644
 --- a/crates/llm/src/parse/sse.rs
 +++ b/crates/llm/src/parse/sse.rs
-@@ -7,7 +7,7 @@ use serde::de::DeserializeOwned;
- use tokio_sse_codec::{Event, Frame, SseDecoder};
- use tokio_util::codec::BytesCodec;
+@@ -6,7 +6,8 @@ use serde::Serialize;
+ use serde::de::DeserializeOwned;
+ use tokio_util::codec::{BytesCodec, Decoder};
  
 -use super::passthrough::parser as passthrough_parser;
++use super::Finalizer;
 +use super::passthrough::{PassthroughEvent, parser as passthrough_parser};
+ use super::sse_decoder::{SseDecoder, SseError, SseFrame};
  use super::transform::{TransformEvent, parser as transform_parser};
  
- /// Append an OpenAI `[DONE]` event after a body closes successfully.
-@@ -33,27 +33,43 @@ pub fn append_done_on_success(body: Body) -> Body {
+@@ -33,13 +34,19 @@ pub fn append_done_on_success(body: Body) -> Body {
  	})
  }
  
@@ -2070,117 +2321,60 @@ index e762205..b810a11 100644
 -	mut f: impl FnMut(Option<anyhow::Result<F>>) + Send + 'static,
 +	f: impl FnMut(SseJsonEvent<F>) + Send + 'static,
  ) -> Body {
- 	let decoder = SseDecoder::<Bytes>::with_max_size(buffer_limit);
- 
--	passthrough_parser(b, decoder, move |o| {
-+	let mut finalizer = MultiFinalizer {
-+		callback: f,
-+		done: false,
-+		marker: std::marker::PhantomData,
-+	};
-+	passthrough_parser(b, decoder, move |event| {
-+		let o = match event {
-+			PassthroughEvent::Item(o) => o,
-+			PassthroughEvent::Eof => {
-+				if !finalizer.done {
-+					finalizer.done = true;
-+					(finalizer.callback)(SseJsonEvent::Eof);
-+				}
-+				return;
-+			},
-+		};
- 		let Some(data) = unwrap_sse_data(o) else {
- 			return;
- 		};
- 		if data.as_ref() == b"[DONE]" {
--			f(None);
-+			finalizer.done = true;
-+			(finalizer.callback)(SseJsonEvent::Done);
- 			return;
- 		}
- 		let obj = serde_json::from_slice::<F>(&data);
--		f(Some(obj.map_err(anyhow::Error::from)))
-+		(finalizer.callback)(SseJsonEvent::Data(obj.map_err(anyhow::Error::from)))
+-	passthrough_parser(b, SseDecoder::new(buffer_limit), move |frame| {
+-		f(passthrough_json(frame));
++	let mut finalizer = Finalizer::new(f, || SseJsonEvent::Error);
++	passthrough_parser(b, SseDecoder::new(buffer_limit), move |event| match event {
++		PassthroughEvent::Item(frame) => match passthrough_json(frame) {
++			Some(data) => finalizer.call(SseJsonEvent::Data(data)),
++			None => finalizer.finish(SseJsonEvent::Done),
++		},
++		PassthroughEvent::Eof if !finalizer.done => finalizer.finish(SseJsonEvent::Eof),
++		PassthroughEvent::Eof => {},
  	})
  }
  
--pub fn permissive_json_passthrough<F: DeserializeOwned>(
-+pub fn permissive_json_passthrough<F: DeserializeOwned + 'static>(
- 	b: Body,
- 	buffer_limit: usize,
- 	mut f: impl FnMut(Option<anyhow::Result<F>>) + Send + 'static,
-@@ -73,20 +89,41 @@ pub fn permissive_json_passthrough<F: DeserializeOwned>(
- 	})
+@@ -55,20 +62,23 @@ pub fn permissive_json_passthrough<F: DeserializeOwned>(
+ 	)
  }
  
 -pub fn json_transform<I: DeserializeOwned, O: Serialize>(
-+struct TransformFinalizer<I, O, F: FnMut(anyhow::Result<I>) -> Option<O>> {
-+	callback: F,
-+	done: bool,
-+	marker: std::marker::PhantomData<fn(I) -> O>,
-+}
-+impl<I, O, F: FnMut(anyhow::Result<I>) -> Option<O>> Drop for TransformFinalizer<I, O, F> {
-+	fn drop(&mut self) {
-+		if !self.done {
-+			(self.callback)(Err(anyhow::anyhow!(
-+				"stream interrupted before terminal event"
-+			)));
-+		}
-+	}
-+}
-+
 +pub fn json_transform<I: DeserializeOwned + 'static, O: Serialize + 'static>(
  	b: Body,
  	buffer_limit: usize,
 -	mut f: impl FnMut(anyhow::Result<I>) -> Option<O> + Send + 'static,
 +	f: impl FnMut(anyhow::Result<I>) -> Option<O> + Send + 'static,
  ) -> Body {
- 	let decoder = SseDecoder::<Bytes>::with_max_size(buffer_limit);
+ 	let decoder = WholeEvents(SseDecoder::new(buffer_limit));
  	let encoder = BytesCodec::new();
  
-+	let mut finalizer = TransformFinalizer {
-+		callback: f,
-+		done: false,
-+		marker: std::marker::PhantomData,
-+	};
++	let mut finalizer = Finalizer::new(f, || {
++		Err(anyhow::anyhow!("stream interrupted before terminal event"))
++	});
  	transform_parser(b, decoder, encoder, move |event| {
  		let data = match event {
- 			TransformEvent::Item(frame) => unwrap_sse_data(frame)?,
+ 			TransformEvent::Item(data) => data,
  			TransformEvent::Eof => return None,
  			TransformEvent::Error => {
 -				let transformed = f(Err(anyhow::anyhow!("upstream SSE stream failed")))?;
-+				finalizer.done = true;
-+				let transformed = (finalizer.callback)(Err(anyhow::anyhow!("upstream SSE stream failed")))?;
++				let transformed = finalizer.finish(Err(anyhow::anyhow!("upstream SSE stream failed")))?;
  				let json_bytes = serde_json::to_vec(&transformed).ok()?;
  				return Some(crate::parse::encode_sse_event("", Bytes::from(json_bytes)));
  			},
-@@ -99,7 +136,7 @@ pub fn json_transform<I: DeserializeOwned, O: Serialize>(
+@@ -81,7 +91,7 @@ pub fn json_transform<I: DeserializeOwned, O: Serialize>(
  			));
  		}
  		let obj = serde_json::from_slice::<I>(&data);
 -		let transformed = f(obj.map_err(anyhow::Error::from))?;
-+		let transformed = (finalizer.callback)(obj.map_err(anyhow::Error::from))?;
++		let transformed = finalizer.call(obj.map_err(anyhow::Error::from))?;
  		let json_bytes = serde_json::to_vec(&transformed).ok()?;
  		Some(crate::parse::encode_sse_event("", Bytes::from(json_bytes)))
  	})
-@@ -112,10 +149,23 @@ pub enum SseJsonEvent<I> {
+@@ -115,10 +125,10 @@ pub enum SseJsonEvent<I> {
  	Error,
  }
  
 -pub fn json_transform_multi<I: DeserializeOwned, O: Serialize, It>(
-+struct MultiFinalizer<I, It, F: FnMut(SseJsonEvent<I>) -> It> {
-+	callback: F,
-+	done: bool,
-+	marker: std::marker::PhantomData<fn(I) -> It>,
-+}
-+impl<I, It, F: FnMut(SseJsonEvent<I>) -> It> Drop for MultiFinalizer<I, It, F> {
-+	fn drop(&mut self) {
-+		if !self.done {
-+			(self.callback)(SseJsonEvent::Error);
-+		}
-+	}
-+}
-+
 +pub fn json_transform_multi<I: DeserializeOwned + 'static, O: Serialize, It: 'static>(
  	b: Body,
  	buffer_limit: usize,
@@ -2189,56 +2383,75 @@ index e762205..b810a11 100644
  ) -> Body
  where
  	It: IntoIterator<Item = (&'static str, O)>,
-@@ -124,6 +174,11 @@ where
- 	let decoder = SseDecoder::<Bytes>::with_max_size(buffer_limit);
+@@ -127,6 +137,7 @@ where
+ 	let decoder = WholeEvents(SseDecoder::new(buffer_limit));
  	let encoder = BytesCodec::new();
  
-+	let mut finalizer = MultiFinalizer {
-+		callback: f,
-+		done: false,
-+		marker: std::marker::PhantomData,
-+	};
++	let mut finalizer = Finalizer::new(f, || SseJsonEvent::Error);
  	transform_parser(b, decoder, encoder, move |event| {
  		let event = match event {
  			TransformEvent::Eof => SseJsonEvent::Eof,
-@@ -140,7 +195,13 @@ where
+@@ -140,7 +151,12 @@ where
  				}
  			},
  		};
 -		f(event)
-+		if matches!(
-+			event,
-+			SseJsonEvent::Eof | SseJsonEvent::Error | SseJsonEvent::Done
-+		) {
-+			finalizer.done = true;
-+		}
-+		(finalizer.callback)(event)
++		let events = if matches!(event, SseJsonEvent::Data(_)) {
++			finalizer.call(event)
++		} else {
++			finalizer.finish(event)
++		};
++		events
  			.into_iter()
  			.filter_map(|(event_name, item)| {
  				let json_bytes = serde_json::to_vec(&item).ok()?;
 diff --git a/crates/llm/src/types/completions.rs b/crates/llm/src/types/completions.rs
-index 688234f..4ec471c 100644
+index 905e547b7..0661b93fc 100644
 --- a/crates/llm/src/types/completions.rs
 +++ b/crates/llm/src/types/completions.rs
-@@ -216,7 +216,16 @@ impl ResponseType for Response {
+@@ -294,6 +294,19 @@ impl Usage {
+ }
+ 
+ impl Response {
++	/// Parse a unary completion. Choices may be omitted, so a body without them that carries an
++	/// error is the provider's failure rather than an empty completion.
++	pub fn parse(bytes: &[u8]) -> Result<Self, AIError> {
++		let resp =
++			serde_json::from_slice::<Self>(bytes).map_err(crate::logged_response_parsing(bytes))?;
++		if resp.choices.is_empty()
++			&& let Some((kind, message)) = crate::response_error(&resp.rest)
++		{
++			return Err(AIError::ProviderResponse(kind, message));
++		}
++		Ok(resp)
++	}
++
+ 	pub fn response_id(&self) -> Option<Strng> {
+ 		self.rest.get("id").and_then(|v| v.as_str()).map(strng::new)
+ 	}
+@@ -371,7 +384,20 @@ impl ResponseType for Response {
  					self
  						.choices
  						.iter()
--						.flat_map(|c| c.message.content.clone())
+-						.flat_map(|c| c.message.content.as_ref().map(ResponseContent::text))
 +						.filter_map(|c| {
-+							let content = c.message.content.as_deref();
++							let content = c.message.content.as_ref().map(ResponseContent::text);
 +							let refusal = c
 +								.message
 +								.rest
 +								.get("refusal")
 +								.and_then(serde_json::Value::as_str);
-+							(content.is_some() || refusal.is_some())
-+								.then(|| content.into_iter().chain(refusal).collect::<String>())
++							(content.is_some() || refusal.is_some()).then(|| {
++								content
++									.into_iter()
++									.chain(refusal.map(str::to_owned))
++									.collect()
++							})
 +						})
  						.collect_vec(),
  				)
  			} else {
-@@ -226,6 +235,9 @@ impl ResponseType for Response {
+@@ -381,6 +407,9 @@ impl ResponseType for Response {
  			first_token: Default::default(),
  			last_token_at: Default::default(),
  			inter_chunk_latencies: Default::default(),
@@ -2249,10 +2462,10 @@ index 688234f..4ec471c 100644
  	}
  
 diff --git a/crates/llm/src/types/detect.rs b/crates/llm/src/types/detect.rs
-index 285e633..dbba40f 100644
+index 1817da943..780220beb 100644
 --- a/crates/llm/src/types/detect.rs
 +++ b/crates/llm/src/types/detect.rs
-@@ -628,6 +628,9 @@ impl ResponseType for Response {
+@@ -754,6 +754,9 @@ impl ResponseType for Response {
  			first_token: None,
  			last_token_at: None,
  			inter_chunk_latencies: crate::TokenGapSummary::default(),
@@ -2263,10 +2476,10 @@ index 285e633..dbba40f 100644
  	}
  
 diff --git a/crates/llm/src/types/gemini.rs b/crates/llm/src/types/gemini.rs
-index d530234..caa1d5a 100644
+index 069420315..12bd75ea3 100644
 --- a/crates/llm/src/types/gemini.rs
 +++ b/crates/llm/src/types/gemini.rs
-@@ -541,9 +541,12 @@ pub struct Response(pub vg::GenerateContentResponse);
+@@ -609,9 +609,12 @@ pub struct Response(pub vg::GenerateContentResponse);
  
  impl ResponseType for Response {
  	fn to_llm_response(&self, log_content: crate::LogContentFields) -> LLMResponse {
@@ -2280,10 +2493,10 @@ index d530234..caa1d5a 100644
  			output_tokens: counts.map(|c| c.1),
  			total_tokens: counts.map(|c| c.2),
 diff --git a/crates/llm/src/types/messages.rs b/crates/llm/src/types/messages.rs
-index 7d14f70..5fda00b 100644
+index a49feb6fb..b0c18cbd0 100644
 --- a/crates/llm/src/types/messages.rs
 +++ b/crates/llm/src/types/messages.rs
-@@ -605,6 +605,9 @@ impl ResponseType for Response {
+@@ -990,6 +990,9 @@ impl ResponseType for Response {
  			first_token: Default::default(),
  			last_token_at: Default::default(),
  			inter_chunk_latencies: Default::default(),
@@ -2293,7 +2506,7 @@ index 7d14f70..5fda00b 100644
  		}
  	}
  
-@@ -1385,6 +1388,9 @@ pub mod typed {
+@@ -1894,6 +1897,9 @@ pub mod typed {
  				first_token: Default::default(),
  				last_token_at: Default::default(),
  				inter_chunk_latencies: Default::default(),
@@ -2304,10 +2517,10 @@ index 7d14f70..5fda00b 100644
  		}
  
 diff --git a/crates/llm/src/types/responses.rs b/crates/llm/src/types/responses.rs
-index cddb31a..4c14126 100644
+index 907e73bac..39eb62fe4 100644
 --- a/crates/llm/src/types/responses.rs
 +++ b/crates/llm/src/types/responses.rs
-@@ -810,6 +810,14 @@ impl ResponseType for Response {
+@@ -1280,6 +1280,14 @@ impl ResponseType for Response {
  			None
  		};
  
@@ -2320,9 +2533,9 @@ index cddb31a..4c14126 100644
 +			})
 +		});
  		LLMResponse {
- 			input_tokens: self.usage.as_ref().map(|u| u.input_tokens),
- 			input_image_tokens: None,
-@@ -857,7 +865,7 @@ impl ResponseType for Response {
+ 			cache_creation_1h_input_tokens: None,
+ 			cache_creation_12h_input_tokens: self.usage.as_ref().and_then(|u| {
+@@ -1339,7 +1347,7 @@ impl ResponseType for Response {
  						.flat_map(|msg| {
  							msg.content.iter().filter_map(|c| match c {
  								Content::OutputText(t) => Some(t.text.clone()),
@@ -2331,7 +2544,7 @@ index cddb31a..4c14126 100644
  							})
  						})
  						.collect(),
-@@ -869,6 +877,9 @@ impl ResponseType for Response {
+@@ -1351,6 +1359,9 @@ impl ResponseType for Response {
  			first_token: Default::default(),
  			last_token_at: Default::default(),
  			inter_chunk_latencies: Default::default(),

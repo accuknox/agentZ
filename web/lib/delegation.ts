@@ -15,7 +15,7 @@ import {
   type OAuthRefreshToken,
 } from "@better-auth/oauth-provider"
 import { z } from "zod"
-import { delegationScopes } from "@/data/schema"
+import { apiKeyExpiries, apiKeyGrantType, delegationScopes } from "@/data/schema"
 import { getDB, schema } from "@/db"
 import { getEnv } from "@/lib/env"
 import { getDelegationCatalog, getWorkspace, type DelegationCatalog } from "@/lib/gateway/client"
@@ -292,18 +292,53 @@ async function delegationTransaction(oauthQuery: string, userId: string, session
 const consentRequest = z.discriminatedUnion("type", [
   z.object({ type: z.literal("authorization_code"), oauthQuery: z.string().min(1) }),
   z.object({ type: z.literal("device_code"), userCode: z.string().min(1).max(191) }),
+  z.object({
+    type: z.literal("api_key"),
+    clientId: z.string().min(1),
+    expiresInDays: z.enum(apiKeyExpiries),
+    // Identifies one issuance, so a retried approval cannot issue a second key.
+    requestId: z.uuid(),
+  }),
 ])
 
-/** DelegationRequest identifies a server-owned consent request by its native protocol. */
+/** DelegationRequest identifies a server-owned consent request by its native protocol, or an API key to issue. */
 export type DelegationRequest = z.infer<typeof consentRequest>
 
-/** delegationRequest checks consent ownership before reading either OAuth flow. */
+/** delegationRequest checks consent ownership before reading either OAuth flow or an API key application. */
 export async function delegationRequest(
   request: DelegationRequest,
   userId: string,
   sessionId: string
 ) {
   request = consentRequest.parse(request)
+  if (request.type === "api_key") {
+    const [client] = await getDB()
+      .select({
+        clientId: schema.oauthClients.clientId,
+        organizationId: schema.oauthClients.referenceId,
+      })
+      .from(schema.oauthClients)
+      .where(
+        and(
+          eq(schema.oauthClients.clientId, request.clientId),
+          arrayContains(schema.oauthClients.grantTypes, [apiKeyGrantType]),
+          eq(schema.oauthClients.disabled, false)
+        )
+      )
+    if (!client?.organizationId) throw new Error("This application is unavailable.")
+    return {
+      type: request.type,
+      id: request.requestId,
+      clientId: client.clientId,
+      organizationId: client.organizationId,
+      scopes: ["inference:use"],
+      resources: [`${getEnv().BETTER_AUTH_URL}/api/inference/v1`],
+      expiresAt:
+        request.expiresInDays === "never"
+          ? null
+          : new Date(Date.now() + Number(request.expiresInDays) * 24 * 60 * 60 * 1000),
+    }
+  }
   if (request.type === "authorization_code") {
     const transaction = await delegationTransaction(request.oauthQuery, userId, sessionId)
     if (!transaction)

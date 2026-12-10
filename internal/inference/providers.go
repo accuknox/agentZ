@@ -2,7 +2,11 @@
 
 package inference
 
-import agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
+import (
+	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
+
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
+)
 
 const catalogCommit = "012c2f57f976489d88bd4598a056b4bdcdd428ee"
 
@@ -196,6 +200,10 @@ var catalogEntries = []CatalogEntry{
 		AuthHeader:      "authorization",
 		AuthPrefix:      "Bearer ",
 		Doc:             "https://docs.baseten.co/inference/model-apis/overview",
+		Formats: []agentgatewayv1alpha1.ProviderFormatConfig{
+			{Type: agentgatewayv1alpha1.ProviderFormatCompletions},
+			{Type: agentgatewayv1alpha1.ProviderFormatMessages},
+		},
 	},
 	{
 		ProviderID:      "berget",
@@ -216,6 +224,9 @@ var catalogEntries = []CatalogEntry{
 		AuthHeader:      "authorization",
 		AuthPrefix:      "Bearer ",
 		Doc:             "https://inference-docs.cerebras.ai/models/overview",
+		Formats: []agentgatewayv1alpha1.ProviderFormatConfig{
+			{Type: agentgatewayv1alpha1.ProviderFormatCompletions},
+		},
 	},
 	{
 		ProviderID:      "chutes",
@@ -286,6 +297,11 @@ var catalogEntries = []CatalogEntry{
 		AuthHeader:      "authorization",
 		AuthPrefix:      "Bearer ",
 		Doc:             "https://docs.cohere.com/docs/models",
+		Formats: []agentgatewayv1alpha1.ProviderFormatConfig{
+			{Type: agentgatewayv1alpha1.ProviderFormatCompletions, Path: "/compatibility/v1/chat/completions"},
+			{Type: agentgatewayv1alpha1.ProviderFormatEmbeddings, Path: "/compatibility/v1/embeddings"},
+			{Type: agentgatewayv1alpha1.ProviderFormatRerank, Path: "/v2/rerank"},
+		},
 	},
 	{
 		ProviderID:      "cortecs",
@@ -356,6 +372,11 @@ var catalogEntries = []CatalogEntry{
 		AuthHeader:      "authorization",
 		AuthPrefix:      "Bearer ",
 		Doc:             "https://deepinfra.com/models",
+		Formats: []agentgatewayv1alpha1.ProviderFormatConfig{
+			{Type: agentgatewayv1alpha1.ProviderFormatCompletions},
+			{Type: agentgatewayv1alpha1.ProviderFormatMessages, Path: "/anthropic/v1/messages"},
+			{Type: agentgatewayv1alpha1.ProviderFormatEmbeddings},
+		},
 	},
 	{
 		ProviderID:      "deepseek",
@@ -366,6 +387,11 @@ var catalogEntries = []CatalogEntry{
 		AuthHeader:      "authorization",
 		AuthPrefix:      "Bearer ",
 		Doc:             "https://api-docs.deepseek.com/quick_start/pricing",
+		Formats: []agentgatewayv1alpha1.ProviderFormatConfig{
+			{Type: agentgatewayv1alpha1.ProviderFormatCompletions},
+			{Type: agentgatewayv1alpha1.ProviderFormatMessages, Path: "/anthropic/v1/messages"},
+			{Type: agentgatewayv1alpha1.ProviderFormatResponses},
+		},
 	},
 	{
 		ProviderID:      "digitalocean",
@@ -406,6 +432,13 @@ var catalogEntries = []CatalogEntry{
 		AuthHeader:      "authorization",
 		AuthPrefix:      "Bearer ",
 		Doc:             "https://fireworks.ai/docs/",
+		Formats: []agentgatewayv1alpha1.ProviderFormatConfig{
+			{Type: agentgatewayv1alpha1.ProviderFormatCompletions},
+			{Type: agentgatewayv1alpha1.ProviderFormatMessages},
+			{Type: agentgatewayv1alpha1.ProviderFormatResponses},
+			{Type: agentgatewayv1alpha1.ProviderFormatEmbeddings},
+			{Type: agentgatewayv1alpha1.ProviderFormatRerank},
+		},
 	},
 	{
 		ProviderID:      "freemodel",
@@ -486,6 +519,10 @@ var catalogEntries = []CatalogEntry{
 		AuthHeader:      "authorization",
 		AuthPrefix:      "Bearer ",
 		Doc:             "https://console.groq.com/docs/models",
+		Formats: []agentgatewayv1alpha1.ProviderFormatConfig{
+			{Type: agentgatewayv1alpha1.ProviderFormatCompletions},
+			{Type: agentgatewayv1alpha1.ProviderFormatResponses},
+		},
 	},
 	{
 		ProviderID:      "hpc-ai",
@@ -516,6 +553,10 @@ var catalogEntries = []CatalogEntry{
 		AuthHeader:      "authorization",
 		AuthPrefix:      "Bearer ",
 		Doc:             "https://huggingface.co/docs/inference-providers",
+		Formats: []agentgatewayv1alpha1.ProviderFormatConfig{
+			{Type: agentgatewayv1alpha1.ProviderFormatCompletions},
+			{Type: agentgatewayv1alpha1.ProviderFormatResponses},
+		},
 	},
 	{
 		ProviderID:      "io-net",
@@ -716,6 +757,11 @@ var catalogEntries = []CatalogEntry{
 		AuthHeader:      "authorization",
 		AuthPrefix:      "Bearer ",
 		Doc:             "https://dev.meta.ai/docs",
+		Formats: []agentgatewayv1alpha1.ProviderFormatConfig{
+			{Type: agentgatewayv1alpha1.ProviderFormatCompletions},
+			{Type: agentgatewayv1alpha1.ProviderFormatMessages},
+			{Type: agentgatewayv1alpha1.ProviderFormatResponses},
+		},
 	},
 	{
 		ProviderID:      "minimax",
@@ -766,6 +812,10 @@ var catalogEntries = []CatalogEntry{
 		AuthHeader:      "authorization",
 		AuthPrefix:      "Bearer ",
 		Doc:             "https://docs.mistral.ai/getting-started/models/",
+		Formats: []agentgatewayv1alpha1.ProviderFormatConfig{
+			{Type: agentgatewayv1alpha1.ProviderFormatCompletions},
+			{Type: agentgatewayv1alpha1.ProviderFormatEmbeddings},
+		},
 	},
 	{
 		ProviderID:      "mixlayer",
@@ -866,6 +916,10 @@ var catalogEntries = []CatalogEntry{
 		AuthHeader:      "authorization",
 		AuthPrefix:      "Bearer ",
 		Doc:             "https://docs.tokenfactory.nebius.com/",
+		Formats: []agentgatewayv1alpha1.ProviderFormatConfig{
+			{Type: agentgatewayv1alpha1.ProviderFormatCompletions},
+			{Type: agentgatewayv1alpha1.ProviderFormatEmbeddings},
+		},
 	},
 	{
 		ProviderID:      "neon",
@@ -1016,6 +1070,13 @@ var catalogEntries = []CatalogEntry{
 		AuthHeader:      "authorization",
 		AuthPrefix:      "Bearer ",
 		Doc:             "https://openrouter.ai/models",
+		Formats: []agentgatewayv1alpha1.ProviderFormatConfig{
+			{Type: agentgatewayv1alpha1.ProviderFormatCompletions},
+			{Type: agentgatewayv1alpha1.ProviderFormatMessages},
+			{Type: agentgatewayv1alpha1.ProviderFormatResponses},
+			{Type: agentgatewayv1alpha1.ProviderFormatEmbeddings},
+			{Type: agentgatewayv1alpha1.ProviderFormatRerank},
+		},
 	},
 	{
 		ProviderID:      "orcarouter",
@@ -1046,6 +1107,9 @@ var catalogEntries = []CatalogEntry{
 		AuthHeader:      "authorization",
 		AuthPrefix:      "Bearer ",
 		Doc:             "https://docs.perplexity.ai/docs/agent-api/models",
+		Formats: []agentgatewayv1alpha1.ProviderFormatConfig{
+			{Type: agentgatewayv1alpha1.ProviderFormatResponses},
+		},
 	},
 	{
 		ProviderID:      "pioneer",
@@ -1296,6 +1360,11 @@ var catalogEntries = []CatalogEntry{
 		AuthHeader:      "authorization",
 		AuthPrefix:      "Bearer ",
 		Doc:             "https://docs.together.ai/docs/serverless-models",
+		Formats: []agentgatewayv1alpha1.ProviderFormatConfig{
+			{Type: agentgatewayv1alpha1.ProviderFormatCompletions},
+			{Type: agentgatewayv1alpha1.ProviderFormatEmbeddings},
+			{Type: agentgatewayv1alpha1.ProviderFormatRerank},
+		},
 	},
 	{
 		ProviderID:      "trustedrouter",
@@ -1426,6 +1495,9 @@ var catalogEntries = []CatalogEntry{
 		AuthHeader:      "authorization",
 		AuthPrefix:      "Bearer ",
 		Doc:             "https://docs.wandb.ai/guides/integrations/inference/",
+		Formats: []agentgatewayv1alpha1.ProviderFormatConfig{
+			{Type: agentgatewayv1alpha1.ProviderFormatCompletions},
+		},
 	},
 	{
 		ProviderID:      "xiaomi",
@@ -1626,6 +1698,11 @@ var catalogEntries = []CatalogEntry{
 		AuthHeader:      "authorization",
 		AuthPrefix:      "Bearer ",
 		Doc:             "https://docs.x.ai/docs/models",
+		Formats: []agentgatewayv1alpha1.ProviderFormatConfig{
+			{Type: agentgatewayv1alpha1.ProviderFormatCompletions},
+			{Type: agentgatewayv1alpha1.ProviderFormatResponses},
+			{Type: agentgatewayv1alpha1.ProviderFormatRealtime},
+		},
 	},
 }
 

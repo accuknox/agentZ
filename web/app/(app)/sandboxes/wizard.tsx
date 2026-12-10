@@ -92,7 +92,7 @@ import type { CreateSandboxFormState } from "@/data/types"
 import { refreshInferenceProvidersAction } from "@/data/inference-provider.actions"
 import { refreshInferencePoolsAction } from "@/data/inference-pool.actions"
 import * as z from "zod"
-import { sandboxAllowedHostSchema, sandboxNameSchema } from "@/data/schema"
+import { isChatModel, sandboxAllowedHostSchema, sandboxNameSchema } from "@/data/schema"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
 import {
   getMcpConnection,
@@ -180,9 +180,13 @@ type SandboxWizardData = {
   packages?: string[]
   mcps?: SelectedMcpConnectionRef[]
   skills?: ResourceReference[]
-  inference?: SandboxInference
+  inference?: InferenceDraft
   allowedHosts?: AllowedHostsDraft
 }
+
+// Only chat models can be the default, so a selection of non-chat models has none yet.
+type InferenceDraft =
+  SandboxInference | (Omit<SandboxInference, "default_model"> & { default_model?: undefined })
 
 type AllowedHostsDraft = AllowedHostsStepValues & {
   draft: string
@@ -237,11 +241,11 @@ type AllowedHostsStepProps = {
 type ModelsStepProps = {
   inferenceProviders: InferenceProvider[]
   inferencePools: InferencePool[]
-  inference?: SandboxInference
+  inference?: InferenceDraft
   providersHref: UrlObject
   scope: SandboxActionScope
   onAdvanceAction: () => void
-  onChangeAction: (inference?: SandboxInference) => void
+  onChangeAction: (inference?: InferenceDraft) => void
   onNext: () => void
   onPrev: () => void
 }
@@ -1294,7 +1298,7 @@ function ModelsStep({
     selectedCountByProvider.set(provider, (selectedCountByProvider.get(provider) ?? 0) + 1)
   }
 
-  const defaultRefKey = inference
+  const defaultRefKey = inference?.default_model
     ? JSON.stringify([
         inference.default_model.scope,
         inference.default_model.provider,
@@ -1327,14 +1331,20 @@ function ModelsStep({
         .map((provider) => JSON.stringify([provider.scope, provider.id]))
     : providers.slice(0, 1).map((provider) => JSON.stringify([provider.scope, provider.id]))
 
+  // Pools and refs missing from the catalog are offered as chat models.
+  function chatModel(ref: SandboxInferenceModelRef) {
+    const model = providersByReference
+      .get(JSON.stringify([ref.scope, ref.provider]))
+      ?.models.find((item) => item.id === ref.model)
+    return !model || isChatModel(model)
+  }
+
   function toggleModel(ref: SandboxInferenceModelRef, checked: boolean) {
     const key = JSON.stringify([ref.scope, ref.provider, ref.model])
     if (checked) {
-      onChangeAction(
-        inference
-          ? { ...inference, models: [...selected, ref] }
-          : { models: [ref], default_model: ref }
-      )
+      const models = [...selected, ref]
+      const default_model = inference?.default_model ?? (chatModel(ref) ? ref : undefined)
+      onChangeAction(default_model ? { ...inference, models, default_model } : { models })
       setInvalidSubmit(false)
       return
     }
@@ -1346,19 +1356,23 @@ function ModelsStep({
     const models = selected.filter(
       (item) => JSON.stringify([item.scope, item.provider, item.model]) !== key
     )
-    const [first] = models
-    if (!first) {
+    if (models.length === 0) {
       onChangeAction(undefined)
       return
     }
 
-    onChangeAction({
-      ...inference,
-      models,
-      default_model: defaultRefKey === key ? first : inference.default_model,
-      small_model: smallKey === key ? undefined : inference.small_model,
-      attachment_model: attachmentKey === key ? undefined : inference.attachment_model,
-    })
+    const default_model = defaultRefKey === key ? models.find(chatModel) : inference.default_model
+    onChangeAction(
+      default_model
+        ? {
+            ...inference,
+            models,
+            default_model,
+            small_model: smallKey === key ? undefined : inference.small_model,
+            attachment_model: attachmentKey === key ? undefined : inference.attachment_model,
+          }
+        : { models }
+    )
   }
 
   function setOptionalModel(field: "small_model" | "attachment_model", value: string) {
@@ -1377,7 +1391,7 @@ function ModelsStep({
 
   // One options feed both selects; display names fall back to raw IDs when a
   // provider or model no longer exists in the catalog (e.g. stale edit draft).
-  const modelOptions = selected.map((ref) => {
+  const modelOptions = selected.filter(chatModel).map((ref) => {
     const key = JSON.stringify([ref.scope, ref.provider, ref.model])
     const provider = providersByReference.get(JSON.stringify([ref.scope, ref.provider]))
     const model = provider?.models.find((item) => item.id === ref.model)
@@ -1392,7 +1406,7 @@ function ModelsStep({
       </SelectItem>
     )
   })
-  const attachmentModelOptions = selected.flatMap((ref) => {
+  const attachmentModelOptions = selected.filter(chatModel).flatMap((ref) => {
     const provider = providersByReference.get(JSON.stringify([ref.scope, ref.provider]))
     const model = provider?.models.find((item) => item.id === ref.model)
     const pool = ref.provider === "agentz-pools" ? poolsById.get(ref.model) : undefined
@@ -1419,7 +1433,7 @@ function ModelsStep({
       className="flex min-h-full w-full min-w-0 flex-col gap-5"
       onSubmit={(event) => {
         event.preventDefault()
-        if (!inference) {
+        if (!inference?.default_model) {
           setInvalidSubmit(true)
           return
         }
@@ -1751,7 +1765,7 @@ function ModelsStep({
                       }
                       onChangeAction({ ...inference, default_model: model })
                     }}
-                    disabled={selected.length === 0}
+                    disabled={modelOptions.length === 0}
                   >
                     <SelectTrigger
                       className="w-full"
@@ -1792,7 +1806,7 @@ function ModelsStep({
                   <Select
                     value={smallKey ?? "none"}
                     onValueChange={(value) => setOptionalModel("small_model", value)}
-                    disabled={selected.length === 0}
+                    disabled={modelOptions.length === 0}
                   >
                     <SelectTrigger className="w-full" aria-label="Small model">
                       <SelectValue placeholder="Not set" />
@@ -1808,8 +1822,8 @@ function ModelsStep({
                     Optional lightweight model for background tasks.
                   </FieldDescription>
                 </Field>
-                {invalidSubmit && !inference ? (
-                  <FieldError errors={[{ message: "Select at least one model to continue." }]} />
+                {invalidSubmit && !inference?.default_model ? (
+                  <FieldError errors={[{ message: "Select a chat model to continue." }]} />
                 ) : null}
               </div>
             </div>
@@ -2242,7 +2256,7 @@ export function SandboxWizard({
           packages: stepper.metadata.get<string[]>("packages") ?? undefined,
           mcps: stepper.metadata.get<SelectedMcpConnectionRef[]>("mcps") ?? undefined,
           skills: stepper.metadata.get<ResourceReference[]>("skills") ?? undefined,
-          inference: stepper.metadata.get<SandboxInference>("models") ?? undefined,
+          inference: stepper.metadata.get<InferenceDraft>("models") ?? undefined,
           allowedHosts: stepper.metadata.get<AllowedHostsDraft>("allowedHosts") ?? undefined,
         }
         const currentIndex = stepper.state.current.index
@@ -2306,7 +2320,7 @@ export function SandboxWizard({
               // The allowed-hosts step renders and submits the inference
               // draft, so skipping ahead without one crashes the form.
               if (step.id === "allowedHosts") {
-                return Boolean(data.inference)
+                return Boolean(data.inference?.default_model)
               }
               return true
             }}
@@ -2431,7 +2445,7 @@ export function SandboxWizard({
                 </form>
               ),
               allowedHosts: () =>
-                data.identity && data.inference ? (
+                data.identity && data.inference?.default_model ? (
                   <AllowedHostsStep
                     guardrails={data.guardrails ?? initialGuardrails}
                     identity={data.identity}

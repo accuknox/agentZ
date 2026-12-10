@@ -350,6 +350,10 @@ export type AppSpan = {
   cost_usd: number | null
   ingested_at: string
   grant_id: string
+  /**
+   * API key that authenticated the request, or empty for OAuth access.
+   */
+  api_key_id: string
   user_id: string
   resource_namespace: string
   resource_name: string
@@ -2373,6 +2377,17 @@ export type InferenceModelApi = "ChatCompletions" | "Responses" | "Messages"
 
 export type InferenceModelModality = "text" | "audio" | "image" | "video" | "pdf"
 
+export type InferenceModelEndpoint =
+  | "/chat/completions"
+  | "/responses"
+  | "/messages"
+  | "/embeddings"
+  | "/rerank"
+  | "/images/generations"
+  | "/images/edits"
+  | "/audio/speech"
+  | "/audio/transcriptions"
+
 export type InferenceModelCapabilities = {
   attachment: boolean
   reasoning: boolean
@@ -2388,7 +2403,7 @@ export type InferenceModelModalities = {
 export type InferenceModelLimits = {
   context: number
   input?: number
-  output: number
+  output?: number
 }
 
 export type InferenceModel = {
@@ -2397,6 +2412,7 @@ export type InferenceModel = {
   capabilities: InferenceModelCapabilities
   modalities: InferenceModelModalities
   limits: InferenceModelLimits
+  endpoints?: Array<InferenceModelEndpoint>
   api?: InferenceModelApi
   catalog_provider?: string
 }
@@ -2405,6 +2421,25 @@ export type InferenceProviderHeader = {
   name: string
   value: string
 }
+
+/**
+ * An AgentGateway custom provider format and its optional upstream path.
+ */
+export type InferenceProviderFormat = {
+  type:
+    | "Completions"
+    | "Messages"
+    | "Responses"
+    | "Embeddings"
+    | "AnthropicTokenCount"
+    | "Realtime"
+    | "Rerank"
+    | "Decisions"
+    | "SystemOne"
+  path?: string
+}
+
+export type InferenceProviderFormats = Array<InferenceProviderFormat>
 
 export type OpenAiProviderConfig = {
   base_url?: string
@@ -2440,6 +2475,7 @@ export type CompatibleProviderConfig = {
   base_url: string
   path?: string
   path_prefix?: string
+  formats?: InferenceProviderFormats
   auth_mode: "None" | "APIKey"
   auth_header?: string
   auth_prefix?: string
@@ -2829,6 +2865,7 @@ export type InferenceProviderCatalogEntry = {
   auth_header?: string
   auth_prefix?: string
   documentation_url?: string
+  formats?: InferenceProviderFormats
 }
 
 export type InferenceProviderCatalog = {
@@ -3556,10 +3593,15 @@ export type GuardrailTraceSource = {
   workspace_id: string
   agent_name: string
   client_id: string
+  user_id: string
   session_id: string
   trace_id: TraceId
   span_id: SpanId
   operation_id: number
+  /**
+   * Whether Lens lists the operation's trace.
+   */
+  listed: boolean
 }
 
 export type ListGuardrailEventsResponse = {
@@ -4411,6 +4453,11 @@ export type SpanIdQuery = SpanId
 export type SessionIdQuery = string
 
 /**
+ * Optional member whose use of a shared app to include.
+ */
+export type AppUserIdQuery = string
+
+/**
  * Inclusive lower bound for trace start time.
  */
 export type StartedAfterQuery = string
@@ -4781,6 +4828,10 @@ export type ListAppTracesData = {
      * Optional root session ID.
      */
     session_id?: string
+    /**
+     * Optional member whose use of a shared app to include.
+     */
+    user_id?: string
   }
   url: "/api/lens/apps/{clientID}/traces"
 }
@@ -4834,6 +4885,10 @@ export type GetAppTraceChartData = {
      * Optional root session ID.
      */
     session_id?: string
+    /**
+     * Optional member whose use of a shared app to include.
+     */
+    user_id?: string
   }
   url: "/api/lens/apps/{clientID}/traces/chart"
 }
@@ -4982,6 +5037,10 @@ export type GetAppMcpGraphData = {
      * Optional root session ID.
      */
     session_id?: string
+    /**
+     * Optional member whose use of a shared app to include.
+     */
+    user_id?: string
   }
   url: "/api/lens/apps/{clientID}/mcp/graph"
 }

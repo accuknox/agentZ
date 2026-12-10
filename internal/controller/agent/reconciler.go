@@ -544,6 +544,21 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 			if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
 				return sandboxConfig{}, errors.New("claude subscriptions are only available to external Claude agents")
 			}
+		}
+		var selected *agentzv1alpha1.InferenceModel
+		for i := range provider.Spec.Models {
+			if provider.Spec.Models[i].ID == modelRef.Model {
+				selected = &provider.Spec.Models[i]
+				break
+			}
+		}
+		if selected == nil {
+			return sandboxConfig{}, fmt.Errorf("inference provider %q does not enable model %q", modelRef.Provider, modelRef.Model)
+		}
+		if !inference.ChatModel(*selected) {
+			continue
+		}
+		if cfg.Providers[modelRef.Provider] == nil {
 			path := inference.SandboxProviderPath(sandbox.Name, modelRef.Provider)
 			path = inference.AgentRoutePath(agt.Namespace, agt.Name, path)
 			npm := "@ai-sdk/openai-compatible"
@@ -567,20 +582,6 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 					BaseURL: "http://" + inference.GatewayName + "." + sandboxNamespace + ".svc.cluster.local" + path,
 				},
 			}
-		}
-		var selected *agentzv1alpha1.InferenceModel
-		for i := range provider.Spec.Models {
-			if provider.Spec.Models[i].ID == modelRef.Model {
-				selected = &provider.Spec.Models[i]
-				break
-			}
-		}
-		if selected == nil {
-			return sandboxConfig{}, fmt.Errorf(
-				"inference provider %q does not enable model %q",
-				modelRef.Provider,
-				modelRef.Model,
-			)
 		}
 		var options *opencodeModelOptionsFile
 		// Responses reasoning is opaque unless summaries are explicitly requested.

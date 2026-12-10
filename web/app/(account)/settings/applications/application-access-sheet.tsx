@@ -36,10 +36,12 @@ const permissions: Record<string, string> = {
 export function ApplicationAccessSheet({
   application,
   workspaces,
+  identity,
   onClose,
 }: {
   application: ConnectedApplication
   workspaces: Record<string, string>
+  identity?: ReactNode
   onClose: () => void
 }) {
   return (
@@ -56,7 +58,11 @@ export function ApplicationAccessSheet({
             Application permissions and resource access
           </SheetDescription>
         </SheetHeader>
-        <ApplicationAccessDetails application={application} workspaces={workspaces} />
+        <ApplicationAccessDetails
+          application={application}
+          workspaces={workspaces}
+          identity={identity}
+        />
       </SheetContent>
     </Sheet>
   )

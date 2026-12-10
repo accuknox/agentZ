@@ -24,15 +24,17 @@ import { selectionURL } from "@/lib/page-selection"
 import type { Agent, LensApp } from "@/lib/gateway/client"
 import {
   ExternalAgentOptions,
-  ExternalAppOptions,
   LensSourceIcon,
+  MemberAppOptions,
+  memberAppValue,
 } from "@/components/lens-source-options"
 
 type LensFiltersProps = {
   agents: Agent[]
   apps?: LensApp[]
   selectedAppClientID?: string
-  defaultAppClientID?: string
+  selectedUserID?: string
+  defaultApp?: LensApp
   from: string
   selectedAgentName?: string
   selectedSessionId?: string
@@ -46,7 +48,8 @@ export function LensFilters({
   agents,
   apps: appOptions,
   selectedAppClientID,
-  defaultAppClientID,
+  selectedUserID,
+  defaultApp,
   from,
   selectedAgentName,
   selectedSessionId,
@@ -62,7 +65,10 @@ export function LensFilters({
   const [pending, startTransition] = React.useTransition()
   const apps = appOptions ?? []
   const ordinaryApps = apps.filter((app) => !app.agent_kind)
-  const selectedApp = apps.find((app) => app.client_id === selectedAppClientID)
+  const selectedApp = apps.find(
+    (app) =>
+      app.client_id === selectedAppClientID && (app.agent_kind || app.user?.id === selectedUserID)
+  )
   let selectedSubject = ordinaryApps.length > 0 ? "external-apps" : ""
   if (selectedAgentName) selectedSubject = `agent:${selectedAgentName}`
   if (selectedApp?.agent_kind) selectedSubject = `external-agent:${selectedApp.client_id}`
@@ -80,6 +86,7 @@ export function LensFilters({
       {
         agent_name: selectedAgentName,
         app_client_id: selectedAppClientID,
+        user_id: selectedUserID,
         session_id: selectedSessionId,
       },
       true
@@ -99,9 +106,8 @@ export function LensFilters({
           value={selectedSubject}
           onValueChange={(value) => {
             if (value === "external-apps") {
-              const app =
-                ordinaryApps.find((app) => app.client_id === defaultAppClientID) ?? ordinaryApps[0]
-              if (app) select({ app_client_id: app.client_id })
+              const app = defaultApp ?? ordinaryApps[0]
+              if (app) select({ app_client_id: app.client_id, user_id: app.user?.id })
               return
             }
             const agent = agents.find((agent) => `agent:${agent.name}` === value)
@@ -142,8 +148,11 @@ export function LensFilters({
         </Select>
         {selectedSubject === "external-apps" ? (
           <Select
-            value={selectedAppClientID ?? ""}
-            onValueChange={(app_client_id) => select({ app_client_id })}
+            value={selectedApp ? memberAppValue(selectedApp) : ""}
+            onValueChange={(value) => {
+              const app = ordinaryApps.find((app) => memberAppValue(app) === value)
+              if (app) select({ app_client_id: app.client_id, user_id: app.user?.id })
+            }}
             disabled={ordinaryApps.length === 0 || disabled}
           >
             <SelectTrigger
@@ -153,7 +162,7 @@ export function LensFilters({
               <SelectValue placeholder="External app" className="truncate" />
             </SelectTrigger>
             <SelectContent position="popper">
-              <ExternalAppOptions apps={ordinaryApps} />
+              <MemberAppOptions apps={ordinaryApps} />
             </SelectContent>
           </Select>
         ) : sessions ? (

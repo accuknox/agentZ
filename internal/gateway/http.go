@@ -11,6 +11,7 @@ import (
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 func decodeJSONBody(w http.ResponseWriter, r *http.Request, dst any, allowEmpty bool) bool {
@@ -31,6 +32,9 @@ func mapGatewayStoreError(action string, err error) *apiutil.APIError {
 	var apiErr *apiutil.APIError
 	if errors.As(err, &apiErr) {
 		return apiErr
+	}
+	if errors.Is(err, errAgentNotFound) {
+		return apiutil.NewError(http.StatusNotFound, "not_found", "agent not found", err)
 	}
 	if errors.Is(err, pgx.ErrNoRows) || apierrors.IsNotFound(err) {
 		return apiutil.NewError(http.StatusNotFound, "not_found", "session not found", err)
@@ -78,6 +82,9 @@ func mapKubeHTTPError(action string, err error) *apiutil.APIError {
 	}
 	if apierrors.IsNotFound(err) {
 		return apiutil.NewError(http.StatusNotFound, "not_found", action+" not found", err)
+	}
+	if cause, ok := apierrors.StatusCause(err, agentzv1alpha1.AgentQuotaExceededCause); ok {
+		return apiutil.NewError(http.StatusConflict, "quota_exceeded", cause.Message, err)
 	}
 	if apierrors.IsInvalid(err) || apierrors.IsBadRequest(err) {
 		statusErr, ok := err.(apierrors.APIStatus)

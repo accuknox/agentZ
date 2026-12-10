@@ -15,6 +15,9 @@ import (
 type Querier interface {
 	GatewayAddAgentShareGrant(ctx context.Context, arg GatewayAddAgentShareGrantParams) (int64, error)
 	GatewayAdoptCodingWorktree(ctx context.Context, arg GatewayAdoptCodingWorktreeParams) (CodingWorktree, error)
+	// Busy checkouts are where a Coding Agent may run turns; the caller confirms
+	// them against the Agent, since a mirrored status goes stale without a reader.
+	GatewayAgentActivity(ctx context.Context, arg GatewayAgentActivityParams) (GatewayAgentActivityRow, error)
 	GatewayAgentExists(ctx context.Context, arg GatewayAgentExistsParams) (bool, error)
 	GatewayAssignWorkspaceAdmins(ctx context.Context, arg GatewayAssignWorkspaceAdminsParams) (int64, error)
 	GatewayBeginCodingProjectDeletion(ctx context.Context, id string) error
@@ -65,6 +68,7 @@ type Querier interface {
 	GatewayDeleteSessionTraces(ctx context.Context, arg GatewayDeleteSessionTracesParams) (int64, error)
 	GatewayDeleteWorkspaceAgents(ctx context.Context, tenantNamespace string) (int64, error)
 	GatewayDeleteWorkspaceInheritedResources(ctx context.Context, arg GatewayDeleteWorkspaceInheritedResourcesParams) (int64, error)
+	GatewayDeletingCodingProjects(ctx context.Context) ([]GatewayDeletingCodingProjectsRow, error)
 	GatewayDeletingCodingWorktree(ctx context.Context, arg GatewayDeletingCodingWorktreeParams) error
 	GatewayEnqueueWorkflowSession(ctx context.Context, arg GatewayEnqueueWorkflowSessionParams) error
 	// The aggregate forces execution of the notification CTE.
@@ -159,6 +163,9 @@ type Querier interface {
 	GatewayListProvisioningWorkspaces(ctx context.Context) ([]Workspace, error)
 	GatewayListSpans(ctx context.Context, arg GatewayListSpansParams) ([]GatewayListSpansRow, error)
 	GatewayListTeamAgentShareCapabilities(ctx context.Context, arg GatewayListTeamAgentShareCapabilitiesParams) ([]PermissionAction, error)
+	// A conversation's trace includes its subagents, whose spans join the
+	// parent's trace under their own session IDs. Pages follow the session's own
+	// start, which is the trace's start unless the session is a subagent.
 	GatewayListTraceSessions(ctx context.Context, arg GatewayListTraceSessionsParams) ([]GatewayListTraceSessionsRow, error)
 	GatewayListUsersByID(ctx context.Context, userIds []string) ([]GatewayListUsersByIDRow, error)
 	GatewayListWorkspaceAdminCandidates(ctx context.Context, arg GatewayListWorkspaceAdminCandidatesParams) ([]GatewayListWorkspaceAdminCandidatesRow, error)
@@ -179,6 +186,9 @@ type Querier interface {
 	GatewayLockResource(ctx context.Context, arg GatewayLockResourceParams) error
 	GatewayLockTeam(ctx context.Context, arg GatewayLockTeamParams) (string, error)
 	GatewayMarkChatDeleting(ctx context.Context, arg GatewayMarkChatDeletingParams) (GatewayMarkChatDeletingRow, error)
+	// A turn the gateway starts shows in the mirror without a status reader, so
+	// GatewayAgentActivity always names its checkout.
+	GatewayMarkChatSessionBusy(ctx context.Context, arg GatewayMarkChatSessionBusyParams) error
 	GatewayNotifyChatInputs(ctx context.Context, arg GatewayNotifyChatInputsParams) error
 	GatewayNotifyChatSessionPolicy(ctx context.Context) error
 	GatewayNotifyCoding(ctx context.Context, arg GatewayNotifyCodingParams) error
@@ -194,6 +204,7 @@ type Querier interface {
 	GatewayRecoverChatInputs(ctx context.Context, arg GatewayRecoverChatInputsParams) error
 	GatewayRefreshCodingConnection(ctx context.Context, arg GatewayRefreshCodingConnectionParams) error
 	GatewayRegisterCopilotStudioAgent(ctx context.Context, arg GatewayRegisterCopilotStudioAgentParams) (GatewayRegisterCopilotStudioAgentRow, error)
+	GatewayRenameChatSession(ctx context.Context, arg GatewayRenameChatSessionParams) (int64, error)
 	GatewayRenameCodingProject(ctx context.Context, arg GatewayRenameCodingProjectParams) (int64, error)
 	GatewayResolveCodingSession(ctx context.Context, arg GatewayResolveCodingSessionParams) (GatewayResolveCodingSessionRow, error)
 	GatewayResolvePermissions(ctx context.Context, arg GatewayResolvePermissionsParams) ([]GatewayResolvePermissionsRow, error)
@@ -209,6 +220,7 @@ type Querier interface {
 	GatewaySearchGroupedChatSessions(ctx context.Context, arg GatewaySearchGroupedChatSessionsParams) ([]GatewaySearchGroupedChatSessionsRow, error)
 	GatewaySeedCodingSnapshots(ctx context.Context) error
 	GatewaySetChatSessionState(ctx context.Context, arg GatewaySetChatSessionStateParams) (interface{}, error)
+	GatewaySettleChatTitle(ctx context.Context, arg GatewaySettleChatTitleParams) error
 	GatewayStopChatInputs(ctx context.Context, arg GatewayStopChatInputsParams) error
 	GatewaySyncAgentChatSessionStatuses(ctx context.Context, arg GatewaySyncAgentChatSessionStatusesParams) error
 	GatewayTeamExists(ctx context.Context, arg GatewayTeamExistsParams) (bool, error)

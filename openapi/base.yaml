@@ -526,7 +526,9 @@ paths:
       tags: [coding]
       responses:
         '204':
-          description: Project, conversations, and all managed checkout files deleted.
+          description: >
+            Project deleted. Its conversations and checkout files leave each Agent
+            once that Agent is ready, so a sleeping Agent never holds up deletion.
         default:
           description: Request failed.
           content:
@@ -864,8 +866,9 @@ paths:
         '500': {$ref: '#/components/responses/InternalError'}
     patch:
       operationId: updateChatSession
-      summary: Update a thread shelf, shared pin, or lock.
+      summary: Rename a thread, or update its shelf, shared pin, or lock.
       description: >
+        A rename stands alone. It applies at once, even while the Agent sleeps, and reaches the Agent once it is ready.
         Active sessions can be snoozed or archived. Snoozed sessions can be woken
         or archived. Archived sessions must be unarchived before snoozing.
         Pinned or locked threads cannot be archived or snoozed and are excluded from automatic archival.
@@ -2140,6 +2143,46 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/agent/{agentName}/activity:
+    get:
+      operationId: getAgentActivity
+      summary: Report whether anything is in flight for an Agent.
+      description: Internal to the Agent controller, which keeps an Agent awake while this reports work.
+      tags: [agents]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      responses:
+        '200':
+          description: Agent activity.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AgentActivity'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/agent/{agentName}/wake:
+    post:
+      operationId: wakeAgent
+      summary: Wake a sleeping Agent.
+      description: Renews the Agent's activity Lease, at most once a minute, so a sleeping Agent starts and an awake one stays up.
+      tags: [agents]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      responses:
+        '204':
+          description: Agent activity renewed.
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -7198,12 +7241,14 @@ components:
         expected_version: {type: integer, format: int64, minimum: 0}
         shelf: {$ref: '#/components/schemas/ChatSessionShelf'}
         snoozed_until: {type: string, format: date-time}
+        title: {type: string, minLength: 1, maxLength: 200}
 
     ChatSessionState:
       type: object
       additionalProperties: false
-      required: [pinned, locked, version, is_participant]
+      required: [title, pinned, locked, version, is_participant]
       properties:
+        title: {type: string}
         pinned: {type: boolean}
         locked: {type: boolean}
         version: {type: integer, format: int64}
@@ -9119,6 +9164,12 @@ components:
             $ref: '#/components/schemas/ResourceReference'
         status:
           $ref: '#/components/schemas/AgentStatus'
+        status_since:
+          type: string
+          format: date-time
+          description: When the current WAKING, PROGRESSING or DEGRADED status began. Omitted for other statuses and when unknown.
+        wake_stage:
+          $ref: '#/components/schemas/AgentWakeStage'
         capabilities:
           $ref: '#/components/schemas/AgentCapabilities'
       required:
@@ -9269,6 +9320,15 @@ components:
       - write_secrets
       - delete_secrets
 
+    AgentActivity:
+      type: object
+      additionalProperties: false
+      properties:
+        in_flight:
+          type: boolean
+          description: A turn is running or retrying, or a prompt is queued or sending.
+      required:
+      - in_flight
     AgentOwner:
       type: object
       additionalProperties: false
@@ -9698,6 +9758,22 @@ components:
       - DEGRADED
       - DELETED
       - IDLE
+      - SLEEPING
+      - WAKING
+
+    AgentWakeStage:
+      type: string
+      description: >-
+        How far a WAKING Agent has come: waiting for a machine, loading the Agent onto it, or starting
+        it. Present only while the status is WAKING.
+      enum:
+      - SCHEDULING
+      - LOADING
+      - STARTING
+      x-enum-varnames:
+      - AgentWakeStageSCHEDULING
+      - AgentWakeStageLOADING
+      - AgentWakeStageSTARTING
 
     CreateAgentRequest:
       type: object

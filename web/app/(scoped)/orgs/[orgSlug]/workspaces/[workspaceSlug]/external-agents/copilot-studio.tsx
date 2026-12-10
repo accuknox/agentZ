@@ -78,7 +78,7 @@ export function CopilotStudio({
     return (
       <Alert>
         <Spinner aria-hidden="true" />
-        <AlertDescription>Checking Copilot Studio availability…</AlertDescription>
+        <AlertDescription>Checking Copilot Studio availability...</AlertDescription>
       </Alert>
     )
   if (query.isPending)

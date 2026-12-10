@@ -1,0 +1,551 @@
+package gateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"testing/iotest"
+	"time"
+
+	"github.com/google/uuid"
+	coordinationv1 "k8s.io/api/coordination/v1"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/runtime"
+	"k8s.io/apimachinery/pkg/types"
+	k8sfake "k8s.io/client-go/kubernetes/fake"
+	k8stesting "k8s.io/client-go/testing"
+
+	"github.com/accuknox/agentz/internal/gateway/apiutil"
+	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
+	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
+)
+
+var activityLeaseName = readinessAgentName + agentzv1alpha1.AgentActivityLeaseSuffix
+
+type activityCall struct {
+	method string
+	path   string
+	wake   bool
+}
+
+type activityCase struct {
+	agent         *agentzv1alpha1.Agent
+	actor         requestActorType
+	workspaceType agentzv1alpha1.WorkspaceType
+	activity      gatewaydb.GatewayAgentActivityRow
+	statuses      map[string]string
+	status        int
+	inFlight      bool
+	dialed        bool
+}
+
+// queuedPromptCase is an Agent that cannot take a prompt yet; stopping means
+// the Agent controller marked it asleep while it still shows ready.
+type queuedPromptCase struct {
+	agent     *agentzv1alpha1.Agent
+	workspace gatewaydb.WorkspaceType
+	stopping  bool
+}
+
+// activityQueries reports the Agent's stored activity.
+type activityQueries struct {
+	*readinessQueries
+	activity gatewaydb.GatewayAgentActivityRow
+}
+
+func (q *activityQueries) GatewayAgentActivity(context.Context, gatewaydb.GatewayAgentActivityParams) (gatewaydb.GatewayAgentActivityRow, error) {
+	return q.activity, nil
+}
+
+func activityLease(t *testing.T, svc *Service) *coordinationv1.Lease {
+	t.Helper()
+	lease, err := svc.k8s.CoordinationV1().Leases(testWorkspaceNS).Get(t.Context(), activityLeaseName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return lease
+}
+
+func updateLease(t *testing.T, svc *Service, update func(*coordinationv1.Lease)) {
+	t.Helper()
+	lease := activityLease(t, svc)
+	update(lease)
+	_, err := svc.k8s.CoordinationV1().Leases(testWorkspaceNS).Update(t.Context(), lease, metav1.UpdateOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+}
+
+func renew(t *testing.T, svc *Service, at time.Time) {
+	t.Helper()
+	updateLease(t, svc, func(lease *coordinationv1.Lease) {
+		lease.Spec.RenewTime = &metav1.MicroTime{Time: at}
+	})
+}
+
+// markAsleep sets or clears the Agent controller's mark that it is stopping
+// the Agent.
+func markAsleep(t *testing.T, svc *Service, asleep bool) {
+	t.Helper()
+	updateLease(t, svc, func(lease *coordinationv1.Lease) {
+		delete(lease.Annotations, agentzv1alpha1.AgentAsleepAnnotation)
+		if asleep {
+			metav1.SetMetaDataAnnotation(&lease.ObjectMeta, agentzv1alpha1.AgentAsleepAnnotation, "true")
+		}
+	})
+}
+
+func renewedAt(t *testing.T, svc *Service) time.Time {
+	t.Helper()
+	return activityLease(t, svc).Spec.RenewTime.Time
+}
+
+func woken(t *testing.T, svc *Service) bool {
+	t.Helper()
+	return time.Since(renewedAt(t, svc)) < time.Minute
+}
+
+func leaseUpdates(svc *Service) int {
+	updates := 0
+	for _, action := range svc.k8s.(*k8sfake.Clientset).Actions() {
+		if action.Matches("update", "leases") {
+			updates++
+		}
+	}
+	return updates
+}
+
+func failNextLeaseUpdate(svc *Service) {
+	failed := false
+	svc.k8s.(*k8sfake.Clientset).PrependReactor("update", "leases", func(k8stesting.Action) (bool, runtime.Object, error) {
+		if failed {
+			return false, nil, nil
+		}
+		failed = true
+		return true, nil, errors.New("API server unavailable")
+	})
+}
+
+func wakeEndpoint(t *testing.T, svc *Service) *httptest.ResponseRecorder {
+	req := httptest.NewRequestWithContext(readinessUserContext(t.Context()), http.MethodPost, "/", nil)
+	res := httptest.NewRecorder()
+	svc.WakeAgent(res, req, readinessAgentName)
+	return res
+}
+
+// TestUserCallsWakeAgent renews a sleeping Agent's Lease from user mutations
+// while they still get 409, and leaves it alone for reads and streams.
+func TestUserCallsWakeAgent(t *testing.T) {
+	opencode := opencodePrefix + "/" + readinessAgentName
+	calls := map[string]activityCall{
+		"OpenCode mutation": {method: http.MethodPatch, path: opencode + "/config", wake: true},
+		"terminal connect":  {method: http.MethodGet, path: opencode + "/pty/pty_1/connect", wake: true},
+		"OpenCode read":     {method: http.MethodGet, path: opencode + "/config"},
+		"event stream":      {method: http.MethodGet, path: opencode + "/event"},
+		"filesystem write":  {method: http.MethodPut, path: "/fs/file", wake: true},
+		"filesystem read":   {method: http.MethodGet, path: "/fs/file"},
+	}
+	for name, call := range calls {
+		t.Run(name, func(t *testing.T) {
+			upstream := newReadinessUpstream(t)
+			svc, _, _ := readinessService(t, upstream, hibernatingAgent(agentzv1alpha1.ReasonAsleep))
+			res := callAgent(svc, call.method, call.path)
+			if res.Code != http.StatusConflict {
+				t.Fatalf("status = %d, want %d: %s", res.Code, http.StatusConflict, res.Body)
+			}
+			if woken(t, svc) != call.wake {
+				t.Fatalf("renewed the Lease = %t, want %t", !call.wake, call.wake)
+			}
+			if upstream.hits.Load() != 0 {
+				t.Fatal("gateway dialed a sleeping Agent")
+			}
+		})
+	}
+}
+
+// TestWakeAgentEndpoint wakes an Agent for whoever may use it.
+func TestWakeAgentEndpoint(t *testing.T) {
+	for _, allowed := range []bool{true, false} {
+		svc, queries, _ := readinessService(t, newReadinessUpstream(t), hibernatingAgent(agentzv1alpha1.ReasonAsleep))
+		status := http.StatusNoContent
+		if !allowed {
+			queries.permissions = nil
+			status = http.StatusForbidden
+		}
+		if res := wakeEndpoint(t, svc); res.Code != status {
+			t.Fatalf("status = %d, want %d: %s", res.Code, status, res.Body)
+		}
+		if woken(t, svc) != allowed {
+			t.Fatalf("renewed the Lease = %t, want %t", !allowed, allowed)
+		}
+	}
+}
+
+// TestTryAgainAfterFailedWake records a request to retry the failed wake the
+// API server reports, even before the informer has seen it, and records it
+// once however often it is repeated.
+func TestTryAgainAfterFailedWake(t *testing.T) {
+	svc, _, _ := readinessService(t, newReadinessUpstream(t), hibernatingAgent(agentzv1alpha1.ReasonWaking))
+	wake := func() {
+		t.Helper()
+		if res := wakeEndpoint(t, svc); res.Code != http.StatusNoContent {
+			t.Fatalf("status = %d, want %d: %s", res.Code, http.StatusNoContent, res.Body)
+		}
+	}
+	retry := func() string {
+		t.Helper()
+		return activityLease(t, svc).Annotations[agentzv1alpha1.AgentWakeRetryAnnotation]
+	}
+
+	wake()
+	if retry() != "" {
+		t.Fatal("a wake request on a waking Agent asked to retry")
+	}
+
+	agt := &agentzv1alpha1.Agent{}
+	key := types.NamespacedName{Namespace: testWorkspaceNS, Name: readinessAgentName}
+	if err := svc.k8sClient.Get(t.Context(), key, agt); err != nil {
+		t.Fatal(err)
+	}
+	agt.Status.SetCondition(metav1.Condition{
+		Type:   agentzv1alpha1.ConditionTypeDegraded.String(),
+		Status: metav1.ConditionTrue,
+		Reason: agentzv1alpha1.ReasonWakeFailed,
+	})
+	if err := svc.k8sClient.Update(t.Context(), agt); err != nil {
+		t.Fatal(err)
+	}
+	renew(t, svc, time.Now().Add(-time.Hour))
+	before := leaseUpdates(svc)
+	wake()
+	wake()
+	if got, want := retry(), agt.Status.FailedWake(); got != want {
+		t.Fatalf("retry = %q, want %q", got, want)
+	}
+	if !woken(t, svc) {
+		t.Fatal("trying again did not renew the Lease")
+	}
+	if updates := leaseUpdates(svc) - before; updates != 1 {
+		t.Fatalf("Lease updates = %d, want 1 for a repeated Try again", updates)
+	}
+}
+
+// TestWakeRenewsOnceAMinuteAndOnlyForward bounds Lease writes for busy users.
+func TestWakeRenewsOnceAMinuteAndOnlyForward(t *testing.T) {
+	svc, _, _ := readinessService(t, newReadinessUpstream(t), hibernatingAgent(agentzv1alpha1.ReasonAsleep))
+	wakeAgent := func() {
+		t.Helper()
+		if err := svc.wakeAgent(t.Context(), testWorkspaceNS, readinessAgentName); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	wakeAgent()
+	wakeAgent()
+	if leaseUpdates(svc) != 1 {
+		t.Fatalf("Lease updates = %d, want 1 within a minute", leaseUpdates(svc))
+	}
+
+	value, _ := svc.wakes.Load(types.NamespacedName{Namespace: testWorkspaceNS, Name: readinessAgentName})
+	wake := value.(*agentWake)
+	wake.renewed = wake.renewed.Add(-time.Minute)
+	wakeAgent()
+	if leaseUpdates(svc) != 2 {
+		t.Fatalf("Lease updates = %d, want 2 after a minute", leaseUpdates(svc))
+	}
+
+	ahead := time.Now().Add(time.Hour)
+	renew(t, svc, ahead)
+	wake.renewed = wake.renewed.Add(-time.Minute)
+	wakeAgent()
+	if !renewedAt(t, svc).Equal(ahead) {
+		t.Fatal("moved the Lease backward")
+	}
+}
+
+// TestStoppingAgentGetsNoWork refuses work the gateway admits after the Agent
+// controller decided to stop the Agent, though the gateway still sees it
+// ready. A failed renewal is not remembered, so the next call renews.
+func TestStoppingAgentGetsNoWork(t *testing.T) {
+	upstream := newReadinessUpstream(t)
+	svc, _, _ := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeReady))
+	call := func() *httptest.ResponseRecorder {
+		return callAgent(svc, http.MethodPatch, opencodePrefix+"/"+readinessAgentName+"/config")
+	}
+	markAsleep(t, svc, true)
+	failNextLeaseUpdate(svc)
+
+	res := call()
+	if res.Code != http.StatusBadGateway || !strings.Contains(res.Body.String(), apiutil.AgentUnreachableCode) {
+		t.Fatalf("failed renewal returned %d: %s", res.Code, res.Body)
+	}
+	for range 2 {
+		res := call()
+		if res.Code != http.StatusConflict || !strings.Contains(res.Body.String(), apiutil.AgentNotReadyCode) {
+			t.Fatalf("status = %d, want %d %s: %s", res.Code, http.StatusConflict, apiutil.AgentNotReadyCode, res.Body)
+		}
+	}
+	if upstream.hits.Load() != 0 {
+		t.Fatal("gateway sent work to an Agent that is stopping")
+	}
+	if !woken(t, svc) {
+		t.Fatal("the refused call did not wake the Agent")
+	}
+
+	markAsleep(t, svc, false)
+	call()
+	if upstream.hits.Load() == 0 {
+		t.Fatal("gateway kept refusing work once the Agent was back")
+	}
+}
+
+// frameConn replays client bytes.
+type frameConn struct {
+	net.Conn
+	r io.Reader
+}
+
+func (c frameConn) Read(p []byte) (int, error) {
+	return c.r.Read(p)
+}
+
+func clientFrame(opcode byte, payload []byte) []byte {
+	frame := []byte{0x80 | opcode}
+	if len(payload) < 126 {
+		frame = append(frame, 0x80|byte(len(payload)))
+	} else {
+		frame = append(frame, 0x80|126, byte(len(payload)>>8), byte(len(payload)))
+	}
+	frame = append(frame, 1, 2, 3, 4)
+	return append(frame, payload...)
+}
+
+// TestTerminalInputWakesAgent counts typed input, not the browser's pongs, and
+// holds input back from an Agent that cannot be woken.
+func TestTerminalInputWakesAgent(t *testing.T) {
+	frames := [][]byte{
+		clientFrame(0x1, []byte("ls\n")),
+		clientFrame(0xA, nil),
+		clientFrame(0x2, bytes.Repeat([]byte{0x81}, 300)),
+		clientFrame(0x9, []byte("ping")),
+	}
+	stream := bytes.Join(frames, nil)
+	whole := func(r io.Reader) io.Reader { return r }
+	for _, reader := range []func(io.Reader) io.Reader{whole, iotest.OneByteReader} {
+		wakes := 0
+		wake := func() error {
+			wakes++
+			return nil
+		}
+		conn := &ptyFrames{Conn: frameConn{r: reader(bytes.NewReader(stream))}, wake: wake}
+		forwarded, err := io.ReadAll(conn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(forwarded, stream) || wakes != 2 {
+			t.Fatalf("forwarded %d of %d bytes with %d wakes, want all with 2", len(forwarded), len(stream), wakes)
+		}
+	}
+
+	wakeErr := errors.New("Agent is unavailable")
+	conn := &ptyFrames{
+		Conn: frameConn{r: bytes.NewReader(frames[0])},
+		wake: func() error { return wakeErr },
+	}
+	forwarded, err := io.ReadAll(conn)
+	if len(forwarded) != 0 || !errors.Is(err, wakeErr) {
+		t.Fatalf("read = %q, %v, want no input and %v", forwarded, err, wakeErr)
+	}
+}
+
+// TestAgentActivity reports queued prompts and turns the Agent says are
+// running, and fails rather than guessing when the Agent cannot answer.
+func TestAgentActivity(t *testing.T) {
+	ready := readinessAgent(agentzv1alpha1.ConditionTypeReady)
+	busy := `{"ses_test":{"type":"retry","attempt":1,"message":"rate limited","next":1}}`
+	cases := map[string]activityCase{
+		"queued prompt": {
+			agent:    hibernatingAgent(agentzv1alpha1.ReasonAsleep),
+			activity: gatewaydb.GatewayAgentActivityRow{PendingInputs: true},
+			status:   http.StatusOK,
+			inFlight: true,
+		},
+		"busy turn": {
+			agent:    ready,
+			statuses: map[string]string{"": busy},
+			status:   http.StatusOK,
+			inFlight: true,
+			dialed:   true,
+		},
+		"idle turn": {
+			agent:    ready,
+			statuses: map[string]string{"": `{"ses_test":{"type":"idle"}}`},
+			status:   http.StatusOK,
+			dialed:   true,
+		},
+		"busy checkout": {
+			agent:         ready,
+			workspaceType: agentzv1alpha1.WorkspaceTypeCoding,
+			activity:      gatewaydb.GatewayAgentActivityRow{BusyCheckouts: []string{"repo"}},
+			statuses:      map[string]string{"/home/agentz/repo": busy},
+			status:        http.StatusOK,
+			inFlight:      true,
+			dialed:        true,
+		},
+		"idle coding Agent": {
+			agent:         ready,
+			workspaceType: agentzv1alpha1.WorkspaceTypeCoding,
+			status:        http.StatusOK,
+		},
+		"Agent that cannot answer": {
+			agent:  readinessAgent(agentzv1alpha1.ConditionTypeProgressing),
+			status: http.StatusConflict,
+		},
+		"user": {
+			agent:  ready,
+			actor:  requestActorUser,
+			status: http.StatusForbidden,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			upstream := newReadinessUpstream(t)
+			for directory, statuses := range tc.statuses {
+				upstream.setStatuses(directory, statuses)
+			}
+			svc, queries, _ := readinessService(t, upstream, tc.agent)
+			svc.queries = &activityQueries{readinessQueries: queries, activity: tc.activity}
+			req := systemRequest(httptest.NewRequest(http.MethodGet, "/", nil), tc.workspaceType)
+			if tc.actor != "" {
+				auth, _ := requestAuthState(req.Context())
+				auth.actorType = tc.actor
+				req = req.WithContext(context.WithValue(req.Context(), authContextKey{}, auth))
+			}
+			res := httptest.NewRecorder()
+			svc.GetAgentActivity(res, req, readinessAgentName)
+			if res.Code != tc.status {
+				t.Fatalf("status = %d, want %d: %s", res.Code, tc.status, res.Body)
+			}
+			if (upstream.hits.Load() != 0) != tc.dialed {
+				t.Fatalf("dialed the Agent = %t, want %t", !tc.dialed, tc.dialed)
+			}
+			if tc.status != http.StatusOK {
+				return
+			}
+			var body gatewayapi.AgentActivity
+			if err := json.NewDecoder(res.Body).Decode(&body); err != nil {
+				t.Fatal(err)
+			}
+			if body.InFlight != tc.inFlight {
+				t.Fatalf("in flight = %t, want %t", body.InFlight, tc.inFlight)
+			}
+		})
+	}
+}
+
+// TestQueuedPromptWaitsForAgent queues a prompt without reaching the Agent,
+// wakes it, keeps the prompt until the Agent is ready, then delivers it and
+// marks the turn busy for GetAgentActivity. The queue worker retries a wake
+// that admission lost.
+func TestQueuedPromptWaitsForAgent(t *testing.T) {
+	cases := map[string]queuedPromptCase{
+		"sleeping": {
+			agent: hibernatingAgent(agentzv1alpha1.ReasonAsleep),
+		},
+		"sleeping in a Coding workspace": {
+			agent:     hibernatingAgent(agentzv1alpha1.ReasonAsleep),
+			workspace: gatewaydb.WorkspaceTypeCoding,
+		},
+		"restarting": {
+			agent: readinessAgent(agentzv1alpha1.ConditionTypeProgressing),
+		},
+		"stopping": {
+			agent:    readinessAgent(agentzv1alpha1.ConditionTypeReady),
+			stopping: true,
+		},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			upstream := newReadinessUpstream(t)
+			svc, queries, agents := readinessService(t, upstream, tc.agent)
+			if tc.workspace != "" {
+				queries.workspace.Type = tc.workspace
+			}
+			markAsleep(t, svc, tc.stopping)
+			ctx := readinessUserContext(t.Context())
+
+			body, err := json.Marshal(gatewayapi.ChatInputRequest{
+				Id:       uuid.New(),
+				Delivery: gatewayapi.ChatInputRequestDelivery(gatewayapi.ChatInputDeliverySteer),
+				Content:  gatewayapi.ChatInputContent{Text: "hello"},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequestWithContext(ctx, http.MethodPost, "/", bytes.NewReader(body))
+			res := httptest.NewRecorder()
+			svc.SubmitChatInput(res, req, readinessAgentName, readinessSessionID)
+			if res.Code != http.StatusAccepted {
+				t.Fatalf("submit status = %d, want %d: %s", res.Code, http.StatusAccepted, res.Body)
+			}
+			if upstream.hits.Load() != 0 || !woken(t, svc) {
+				t.Fatal("admission reached the Agent or did not wake it")
+			}
+
+			svc.wakes.Clear()
+			renew(t, svc, time.Now().Add(-time.Hour))
+			if err := svc.deliverChatInput(ctx, queries.input); !agentNotReady(err) {
+				t.Fatalf("deliverChatInput() error = %v, want agent not ready", err)
+			}
+			if upstream.prompt.Load() != nil || queries.input.State != string(gatewayapi.ChatInputStateQueued) {
+				t.Fatalf("input %s reached an Agent that is not ready", queries.input.State)
+			}
+			if !woken(t, svc) {
+				t.Fatal("the queue worker did not wake the Agent for a waiting prompt")
+			}
+
+			if err := agents.Update(readinessAgent(agentzv1alpha1.ConditionTypeReady)); err != nil {
+				t.Fatal(err)
+			}
+			markAsleep(t, svc, false)
+			if err := svc.deliverChatInput(ctx, queries.input); err != nil {
+				t.Fatalf("deliverChatInput() error = %v", err)
+			}
+			prompt := upstream.prompt.Load()
+			if prompt == nil || !strings.Contains(*prompt, "hello") {
+				t.Fatal("the Agent did not receive the queued text")
+			}
+			if !queries.busy {
+				t.Fatal("delivery did not mark the turn busy, so the Agent could sleep mid-turn")
+			}
+		})
+	}
+}
+
+type failedAgentTransport struct{ err error }
+
+func (transport failedAgentTransport) RoundTrip(*http.Request) (*http.Response, error) {
+	return nil, transport.err
+}
+
+func TestOnlyUndeliveredAgentRequestsAreSafeToRetry(t *testing.T) {
+	upstream := &readinessUpstream{Server: &httptest.Server{URL: "http://agent.test"}}
+	svc, _, _ := readinessService(t, upstream, readinessAgent(agentzv1alpha1.ConditionTypeReady))
+	codes := map[string]string{"dial": apiutil.AgentUnreachableCode, "read": "proxy_error"}
+	for op, code := range codes {
+		err := &net.OpError{Op: op, Err: errors.New("connection failed")}
+		svc.agentHTTP = &http.Client{Transport: failedAgentTransport{err: err}}
+		res := callAgent(svc, http.MethodPatch, opencodePrefix+"/"+readinessAgentName+"/config")
+		if res.Code != http.StatusBadGateway || !strings.Contains(res.Body.String(), code) {
+			t.Errorf("%s returned %d %s, want 502 %s", op, res.Code, res.Body, code)
+		}
+	}
+}

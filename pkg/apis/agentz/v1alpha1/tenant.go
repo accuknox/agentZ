@@ -48,9 +48,6 @@ const (
 	TenantReasonWithinQuota = "WithinQuota"
 	// TenantReasonAgentCountExceeded indicates more Agents exist than allowed.
 	TenantReasonAgentCountExceeded = "AgentCountExceeded"
-	// TenantReasonComputeQuotaExceeded indicates Agent requests exceed the
-	// Tenant CPU or memory quota.
-	TenantReasonComputeQuotaExceeded = "ComputeQuotaExceeded"
 )
 
 const (
@@ -90,11 +87,16 @@ type TenantSpec struct {
 	// +kubebuilder:validation:XValidation:rule="self == oldSelf",message="organizationID is immutable"
 	OrganizationID string `json:"organizationID"`
 
-	// AgentQuota limits aggregate Agent allocations across every Workspace in
-	// this Organisation. Defaults are copied to new Agents and never change
-	// existing Agent resources.
+	// Tier selects the free, pro or max entry of the manager's tier catalog,
+	// or custom to use TierSpec.
+	// +kubebuilder:default=free
 	// +optional
-	AgentQuota *AgentQuota `json:"agentQuota,omitempty"`
+	Tier Tier `json:"tier,omitempty"`
+
+	// TierSpec defines the custom tier. It is required when Tier is custom and
+	// rejected otherwise.
+	// +optional
+	TierSpec *TierSpec `json:"tierSpec,omitempty"`
 
 	// DashboardQuota configures dashboard definition, ingestion, and query
 	// limits for Agents in this Tenant.
@@ -182,6 +184,54 @@ type DashboardQuotaStatus struct {
 	Limits DashboardQuota `json:"limits"`
 }
 
+// Tier names a Tenant's plan.
+// +kubebuilder:validation:Enum=free;pro;max;custom
+type Tier string
+
+const (
+	// TierFree is the catalog's free tier, and the default.
+	TierFree Tier = "free"
+	// TierPro is the catalog's pro tier.
+	TierPro Tier = "pro"
+	// TierMax is the catalog's max tier.
+	TierMax Tier = "max"
+	// TierCustom uses the Tenant's own TierSpec.
+	TierCustom Tier = "custom"
+)
+
+// TierSpec decides how many Agents a Tenant may have, how big each one is and
+// where they run.
+type TierSpec struct {
+	Agents AgentTier `json:"agents"`
+
+	// Placement pins every pod the Tenant owns to matching nodes, with no
+	// fallback to other nodes.
+	// +optional
+	Placement Placement `json:"placement,omitzero"`
+}
+
+// AgentTier counts and sizes a Tenant's Agents.
+type AgentTier struct {
+	// Count is the maximum number of Agents across the Organisation.
+	// +kubebuilder:validation:Minimum=1
+	Count int32 `json:"count"`
+
+	// Request is each Agent pod's CPU and memory request.
+	Request ComputeResources `json:"request"`
+
+	// Limit is each Agent pod's memory limit. Agents get no CPU limit.
+	Limit MemoryLimit `json:"limit"`
+
+	// PriorityClassName is set on Agent pods. Empty leaves it unset.
+	// +optional
+	PriorityClassName string `json:"priorityClassName,omitempty"`
+
+	// IdleTimeout is how long an idle Agent stays awake, at least 2m. Empty
+	// means always on.
+	// +optional
+	IdleTimeout metav1.Duration `json:"idleTimeout,omitzero"`
+}
+
 // ComputeResources is a CPU and memory allocation.
 type ComputeResources struct {
 	// CPU is measured in Kubernetes CPU units.
@@ -191,28 +241,18 @@ type ComputeResources struct {
 	Memory resource.Quantity `json:"memory"`
 }
 
-// AgentDefaults defines the resources copied to a new Agent.
-type AgentDefaults struct {
-	// Resources is the default whole-Pod CPU and memory allocation.
-	Resources ComputeResources `json:"resources"`
-
-	// QoSClass determines how Resources are written to a new Agent.
-	// +kubebuilder:validation:Enum=Guaranteed;Burstable;BestEffort
-	QoSClass corev1.PodQOSClass `json:"qosClass"`
+// MemoryLimit is a memory limit.
+type MemoryLimit struct {
+	Memory resource.Quantity `json:"memory"`
 }
 
-// AgentQuota limits Agent count and effective CPU and memory requests.
-// +kubebuilder:validation:XValidation:rule="self.count >= oldSelf.count",message="count cannot decrease"
-type AgentQuota struct {
-	// Count is the maximum number of Agents across the Organisation.
-	// +kubebuilder:validation:Minimum=1
-	Count int32 `json:"count"`
+// Placement selects the nodes a Tenant's pods run on.
+type Placement struct {
+	// +optional
+	NodeSelector map[string]string `json:"nodeSelector,omitempty"`
 
-	// Resources is the Organisation-wide effective request budget.
-	Resources ComputeResources `json:"resources"`
-
-	// Defaults is copied to Agents created without explicit resources.
-	Defaults AgentDefaults `json:"defaults"`
+	// +optional
+	Tolerations []corev1.Toleration `json:"tolerations,omitempty"`
 }
 
 // QuotaCount reports Agent count consumption.
@@ -222,17 +262,9 @@ type QuotaCount struct {
 	Available int32 `json:"available"`
 }
 
-// QuotaResources reports CPU and memory consumption.
-type QuotaResources struct {
-	Limit     ComputeResources `json:"limit"`
-	Allocated ComputeResources `json:"allocated"`
-	Available ComputeResources `json:"available"`
-}
-
 // AgentQuotaStatus reports current Organisation-wide Agent consumption.
 type AgentQuotaStatus struct {
-	Count     QuotaCount     `json:"count"`
-	Resources QuotaResources `json:"resources"`
+	Count QuotaCount `json:"count"`
 }
 
 // TenantStatus defines the observed state of Tenant.
@@ -274,8 +306,7 @@ func (s *TenantStatus) SetCondition(cond metav1.Condition) {
 // +kubebuilder:printcolumn:name="Namespace",type=string,JSONPath=`.status.namespace`,description="Tenant namespace"
 // +kubebuilder:printcolumn:name="Agents",type=integer,JSONPath=`.status.agentQuota.count.allocated`,description="Allocated Agents"
 // +kubebuilder:printcolumn:name="Agent Limit",type=integer,JSONPath=`.status.agentQuota.count.limit`,description="Agent count limit"
-// +kubebuilder:printcolumn:name="CPU Available",type=string,JSONPath=`.status.agentQuota.resources.available.cpu`,description="Available Agent CPU"
-// +kubebuilder:printcolumn:name="Memory Available",type=string,JSONPath=`.status.agentQuota.resources.available.memory`,description="Available Agent memory"
+// +kubebuilder:printcolumn:name="Tier",type=string,JSONPath=`.spec.tier`,description="Tenant tier"
 // +kubebuilder:printcolumn:name="Age",type=date,JSONPath=`.metadata.creationTimestamp`,description="Age of the Tenant"
 
 // Tenant is the Schema for the tenants API.

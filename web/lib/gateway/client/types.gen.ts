@@ -458,9 +458,11 @@ export type UpdateChatSessionRequest = {
   expected_version?: number
   shelf?: ChatSessionShelf
   snoozed_until?: string
+  title?: string
 }
 
 export type ChatSessionState = {
+  title: string
   pinned: boolean
   locked: boolean
   version: number
@@ -1297,6 +1299,11 @@ export type Agent = {
   modified_at: string
   skills: Array<ResourceReference>
   status: AgentStatus
+  /**
+   * When the current WAKING, PROGRESSING or DEGRADED status began. Omitted for other statuses and when unknown.
+   */
+  status_since?: string
+  wake_stage?: AgentWakeStage
   capabilities: AgentCapabilities
 }
 
@@ -1347,6 +1354,13 @@ export type AgentCapabilities = {
   read_secrets: boolean
   write_secrets: boolean
   delete_secrets: boolean
+}
+
+export type AgentActivity = {
+  /**
+   * A turn is running or retrying, or a prompt is queued or sending.
+   */
+  in_flight: boolean
 }
 
 export type AgentOwner = {
@@ -1514,7 +1528,13 @@ export type UpdateSkillRequest = {
   version: number
 }
 
-export type AgentStatus = "UNSPECIFIED" | "PROGRESSING" | "DEGRADED" | "DELETED" | "IDLE"
+export type AgentStatus =
+  "UNSPECIFIED" | "PROGRESSING" | "DEGRADED" | "DELETED" | "IDLE" | "SLEEPING" | "WAKING"
+
+/**
+ * How far a WAKING Agent has come: waiting for a machine, loading the Agent onto it, or starting it. Present only while the status is WAKING.
+ */
+export type AgentWakeStage = "SCHEDULING" | "LOADING" | "STARTING"
 
 export type CreateAgentRequest = {
   /**
@@ -5185,7 +5205,8 @@ export type DeleteCodingProjectError = DeleteCodingProjectErrors[keyof DeleteCod
 
 export type DeleteCodingProjectResponses = {
   /**
-   * Project, conversations, and all managed checkout files deleted.
+   * Project deleted. Its conversations and checkout files leave each Agent once that Agent is ready, so a sleeping Agent never holds up deletion.
+   *
    */
   204: void
 }
@@ -7844,6 +7865,84 @@ export type DeleteAgentShareResponses = {
 }
 
 export type DeleteAgentShareResponse = DeleteAgentShareResponses[keyof DeleteAgentShareResponses]
+
+export type GetAgentActivityData = {
+  body?: never
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+  }
+  query?: never
+  url: "/api/agent/{agentName}/activity"
+}
+
+export type GetAgentActivityErrors = {
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Requested resource was not found. For tenant-gated APIs this can also mean the current tenant is not initialized and the error code is `tenant_not_found`.
+   *
+   */
+  404: Error
+  /**
+   * Request conflicts with current state. For tenant-gated APIs this can also mean the current tenant is still bootstrapping and the error code is `tenant_not_ready`.
+   *
+   */
+  409: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type GetAgentActivityError = GetAgentActivityErrors[keyof GetAgentActivityErrors]
+
+export type GetAgentActivityResponses = {
+  /**
+   * Agent activity.
+   */
+  200: AgentActivity
+}
+
+export type GetAgentActivityResponse = GetAgentActivityResponses[keyof GetAgentActivityResponses]
+
+export type WakeAgentData = {
+  body?: never
+  path: {
+    /**
+     * Agent name.
+     */
+    agentName: AgentName
+  }
+  query?: never
+  url: "/api/agent/{agentName}/wake"
+}
+
+export type WakeAgentErrors = {
+  /**
+   * The authenticated principal lacks authority for this operation.
+   */
+  403: Error
+  /**
+   * Unexpected server error.
+   */
+  500: Error
+}
+
+export type WakeAgentError = WakeAgentErrors[keyof WakeAgentErrors]
+
+export type WakeAgentResponses = {
+  /**
+   * Agent activity renewed.
+   */
+  204: void
+}
+
+export type WakeAgentResponse = WakeAgentResponses[keyof WakeAgentResponses]
 
 export type ListAgentAccessTargetsData = {
   body?: never

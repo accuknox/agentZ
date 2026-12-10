@@ -56,6 +56,7 @@ import {
   exportAgentMutableSkills,
   exportExternalAgentTraces,
   exportImmutableSkills,
+  getAgentActivity,
   getAgentOwner,
   getAgentTool,
   getAppMcpGraph,
@@ -195,6 +196,7 @@ import {
   updateWorkspaceLifecycle,
   uploadBrowserFile,
   upsertAgentShare,
+  wakeAgent,
   writeAgentFile,
   writeAgentFileRaw,
 } from "../sdk.gen"
@@ -339,6 +341,9 @@ import type {
   ExportImmutableSkillsData,
   ExportImmutableSkillsError,
   ExportImmutableSkillsResponse,
+  GetAgentActivityData,
+  GetAgentActivityError,
+  GetAgentActivityResponse,
   GetAgentOwnerData,
   GetAgentOwnerError,
   GetAgentOwnerResponse,
@@ -752,6 +757,9 @@ import type {
   UpsertAgentShareData,
   UpsertAgentShareError,
   UpsertAgentShareResponse,
+  WakeAgentData,
+  WakeAgentError,
+  WakeAgentResponse,
   WriteAgentFileData,
   WriteAgentFileError,
   WriteAgentFileRawData,
@@ -1712,9 +1720,9 @@ export const getChatSessionStateOptions = (options: Options<GetChatSessionStateD
   })
 
 /**
- * Update a thread shelf, shared pin, or lock.
+ * Rename a thread, or update its shelf, shared pin, or lock.
  *
- * Active sessions can be snoozed or archived. Snoozed sessions can be woken or archived. Archived sessions must be unarchived before snoozing. Pinned or locked threads cannot be archived or snoozed and are excluded from automatic archival. Existing archived or snoozed threads can still be restored. Repeating an identical permitted update succeeds without changing activity times. Pin and lock updates require expected_version and cannot be combined with shelf changes. Pins are shared across authorized users. Locking independently pins a thread for its participants. Removing a shared pin while locked unpins the thread only for non-participants. Locked threads cannot be deleted, and only existing participants can submit new messages or unlock them. Coding threads support shared pins only.
+ * A rename stands alone. It applies at once, even while the Agent sleeps, and reaches the Agent once it is ready. Active sessions can be snoozed or archived. Snoozed sessions can be woken or archived. Archived sessions must be unarchived before snoozing. Pinned or locked threads cannot be archived or snoozed and are excluded from automatic archival. Existing archived or snoozed threads can still be restored. Repeating an identical permitted update succeeds without changing activity times. Pin and lock updates require expected_version and cannot be combined with shelf changes. Pins are shared across authorized users. Locking independently pins a thread for its participants. Removing a shared pin while locked unpins the thread only for non-participants. Locked threads cannot be deleted, and only existing participants can submit new messages or unlock them. Coding threads support shared pins only.
  *
  */
 export const updateChatSessionMutation = (
@@ -2814,6 +2822,58 @@ export const deleteAgentShareMutation = (
   > = {
     mutationFn: async (fnOptions) => {
       const { data } = await deleteAgentShare({
+        ...options,
+        ...fnOptions,
+        throwOnError: true,
+      })
+      return data
+    },
+  }
+  return mutationOptions
+}
+
+export const getAgentActivityQueryKey = (options: Options<GetAgentActivityData>) =>
+  createQueryKey("getAgentActivity", options)
+
+/**
+ * Report whether anything is in flight for an Agent.
+ *
+ * Internal to the Agent controller, which keeps an Agent awake while this reports work.
+ */
+export const getAgentActivityOptions = (options: Options<GetAgentActivityData>) =>
+  queryOptions<
+    GetAgentActivityResponse,
+    GetAgentActivityError,
+    GetAgentActivityResponse,
+    ReturnType<typeof getAgentActivityQueryKey>
+  >({
+    queryFn: async ({ queryKey, signal }) => {
+      const { data } = await getAgentActivity({
+        ...options,
+        ...queryKey[0],
+        signal,
+        throwOnError: true,
+      })
+      return data
+    },
+    queryKey: getAgentActivityQueryKey(options),
+  })
+
+/**
+ * Wake a sleeping Agent.
+ *
+ * Renews the Agent's activity Lease, at most once a minute, so a sleeping Agent starts and an awake one stays up.
+ */
+export const wakeAgentMutation = (
+  options?: Partial<Options<WakeAgentData>>
+): UseMutationOptions<WakeAgentResponse, WakeAgentError, Options<WakeAgentData>> => {
+  const mutationOptions: UseMutationOptions<
+    WakeAgentResponse,
+    WakeAgentError,
+    Options<WakeAgentData>
+  > = {
+    mutationFn: async (fnOptions) => {
+      const { data } = await wakeAgent({
         ...options,
         ...fnOptions,
         throwOnError: true,

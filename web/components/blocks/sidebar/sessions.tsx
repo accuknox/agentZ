@@ -75,7 +75,6 @@ import { toast } from "sonner"
 import { Projects, ProjectPicker, type ProjectActions } from "@/components/blocks/coding/projects"
 import { authClient } from "@/lib/auth-client"
 import { codingGitOptions, codingThreadOptions } from "@/lib/coding/review"
-import { createAgentOpencodeClient } from "@/lib/opencode/client"
 import { sessionDrafts, useSessionDrafts, type SessionDraft } from "@/components/blocks/chat/drafts"
 
 import { chatSessionWatchOptions, threadStateOptions } from "@/components/blocks/chat/thread"
@@ -84,7 +83,9 @@ import { deleteAgentSessionAction } from "@/data/opencode.actions"
 import type { DeleteSessionFormState, ListAgentActionResponse, WorkspacePath } from "@/data/types"
 import {
   AgentIcon,
-  agentIsGettingReady,
+  AgentStatusGlyph,
+  agentStatusLabels,
+  useAgentReadinessState,
   watchAgentsQueryOptions,
 } from "@/components/agent-readiness"
 import { AgentAvatar } from "@/components/interior/agent-presence"
@@ -142,7 +143,6 @@ import {
   SelectValue,
 } from "@/components/ui/select"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { Spinner } from "@/components/ui/spinner"
 import { Input } from "@/components/ui/input"
 import { Skeleton } from "@/components/ui/skeleton"
 import { SidebarMenuSub, SidebarMenuSubItem, useSidebar } from "@/components/ui/sidebar"
@@ -2111,18 +2111,16 @@ function AgentBadge({
   name: string
   workspaceId: string
 }) {
-  if (status && agentIsGettingReady(status)) {
-    return (
-      <span className={status === "DEGRADED" ? "shrink-0 text-destructive" : "shrink-0"}>
-        <Spinner aria-label="Getting ready" className="size-3" />
-      </span>
-    )
-  }
+  const readiness = useAgentReadinessState(name, workspaceId, { initial: status })
+  const label = agentStatusLabels[readiness.kind]
+  if (readiness.kind === "waking" || readiness.kind === "starting" || readiness.kind === "failed")
+    return <AgentStatusGlyph readiness={readiness} />
   return (
     <span
-      aria-label={status === "IDLE" ? "Idle" : "Unavailable"}
-      className={cn("shrink-0", status !== "IDLE" && "opacity-50")}
-      role="status"
+      aria-label={label}
+      title={label}
+      className={cn("shrink-0", readiness.kind !== "idle" && "opacity-60")}
+      role="img"
     >
       <AgentIcon name={name} workspaceId={workspaceId} />
     </span>
@@ -2334,16 +2332,7 @@ function SessionCardView({
   const renameRequested = useRef(false)
   const [snoozeTimes, setSnoozeTimes] = useState<{ label: string; at: Date }[]>([])
   const edit = useMutation({
-    mutationFn: async (change: UpdateChatSessionRequest | { title: string }) => {
-      if ("title" in change) {
-        const client = await createAgentOpencodeClient(session.agent_name, workspaceId)
-        const result = await client.session.update({
-          sessionID: session.session_id,
-          title: change.title,
-        })
-        if (result.error) throw new Error("Could not rename chat. Try again.")
-        return
-      }
+    mutationFn: async (change: UpdateChatSessionRequest) => {
       const result = await updateChatSession({
         baseUrl: await getGatewayBaseURL(),
         headers: { "X-AgentZ-Workspace-ID": workspaceId },
@@ -2360,11 +2349,12 @@ function SessionCardView({
       // SSE may already have populated the destination before this acknowledgement.
       if ("shelf" in change && !pinned)
         await removeChatSessionFromCache(queryClient, workspaceId, session, change.shelf)
-      if ("title" in change)
-        void queryClient.invalidateQueries({
-          queryKey: sessionInfoQueryOptions(session.agent_name, workspaceId, session.session_id)
-            .queryKey,
-        })
+      const { title } = change
+      if (title)
+        queryClient.setQueryData(
+          sessionInfoQueryOptions(session.agent_name, workspaceId, session.session_id).queryKey,
+          (info) => info && { ...info, title }
+        )
     },
     onError: (error) => toast.error(error.message),
     onSettled: (_, _error, change) => {
@@ -2388,9 +2378,11 @@ function SessionCardView({
             )
           : undefined,
       ])
-      return stateChange ? refresh : undefined
+      // The new title stays on screen until the list shows it.
+      return stateChange || change.title ? refresh : undefined
     },
   })
+  const shownTitle = (edit.isPending && edit.variables.title) || session.title
   const { setOpenMobile } = useSidebar()
   const openSession = (event: MouseEvent<HTMLAnchorElement>) => {
     setOpenMobile(false)
@@ -2456,8 +2448,8 @@ function SessionCardView({
     />
   ) : (
     <span className="min-w-0 overflow-hidden">
-      <span data-session-title className="session-title block truncate" title={session.title}>
-        {session.title}
+      <span data-session-title className="session-title block truncate" title={shownTitle}>
+        {shownTitle}
       </span>
     </span>
   )
@@ -2556,6 +2548,11 @@ function SessionCardView({
                 title.dataset.overflow = String(overflow > 0)
               }
 
+              // Prefetching must not wake a sleeping Agent.
+              const agent = queryClient
+                .getQueryData(watchAgentsQueryOptions(workspaceId).queryKey)
+                ?.find((agent) => agent.name === session.agent_name)
+              if (agent?.status !== "IDLE") return
               void queryClient
                 .fetchQuery(
                   sessionInfoQueryOptions(session.agent_name, workspaceId, session.session_id)

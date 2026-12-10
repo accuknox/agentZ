@@ -845,7 +845,7 @@ func (s *Service) enqueueWorkflowSession(ctx context.Context, access resourceAcc
 		return nil
 	}
 	if run.Status.SessionID != "" {
-		client, err := s.agentClient(ctx, access.namespace, run.Spec.AgentName, s.outboundHTTP)
+		client, err := s.agentClient(ctx, access.namespace, run.Spec.AgentName, s.agentHTTP)
 		if err != nil {
 			return err
 		}

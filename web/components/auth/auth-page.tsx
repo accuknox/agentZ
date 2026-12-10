@@ -43,7 +43,7 @@ export function AuthPage({ children }: { children: ReactNode }) {
                   <Skeleton className="h-4 w-full" />
                   <Skeleton className="h-10 w-full" />
                   <Skeleton className="h-10 w-full" />
-                  <span className="sr-only">Loading sign-in options…</span>
+                  <span className="sr-only">Loading sign-in options...</span>
                 </div>
               }
             >

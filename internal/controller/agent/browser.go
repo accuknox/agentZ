@@ -106,6 +106,7 @@ func (r *Reconciler) addBrowser(agt *agentzv1alpha1.Agent, pod *corev1.PodSpec) 
 		Image:           r.Config.BrowserImage,
 		ImagePullPolicy: corev1.PullIfNotPresent,
 		Command:         []string{"node", "-e", "require('node:fs').mkdirSync('/pvc/browser', {recursive:true,mode:448})"},
+		Resources:       *r.Config.TenantPods.Init.DeepCopy(),
 		SecurityContext: &corev1.SecurityContext{
 			RunAsNonRoot:             new(true),
 			RunAsUser:                new(agentRuntimeUID),
@@ -151,7 +152,8 @@ func (r *Reconciler) addBrowser(agt *agentzv1alpha1.Agent, pod *corev1.PodSpec) 
 				Value: agt.Name + "." + agt.Namespace + ".svc.cluster.local",
 			},
 		},
-		Ports: []corev1.ContainerPort{{Name: "browser", ContainerPort: agentzv1alpha1.BrowserPort}},
+		Ports:     []corev1.ContainerPort{{Name: "browser", ContainerPort: agentzv1alpha1.BrowserPort}},
+		Resources: *r.Config.TenantPods.Browser.DeepCopy(),
 		SecurityContext: &corev1.SecurityContext{
 			RunAsNonRoot:             new(true),
 			RunAsUser:                new(agentRuntimeUID),

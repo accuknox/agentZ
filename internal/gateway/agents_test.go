@@ -1,12 +1,18 @@
 package gateway
 
 import (
+	"encoding/json"
+	"errors"
+	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"testing"
 
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
+	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -167,4 +173,27 @@ func TestAgentModelCatalog(t *testing.T) {
 		}
 	})
 
+}
+
+func TestCreateAgentQuotaDenial(t *testing.T) {
+	t.Parallel()
+	const reason = "The organisation's free tier allows 2 Agents"
+	denied := apierrors.NewForbidden(agentzv1alpha1.Resource("agents"), "third", errors.New(reason))
+	denied.ErrStatus.Details.Causes = []metav1.StatusCause{{Type: agentzv1alpha1.AgentQuotaExceededCause, Message: reason}}
+	denied.ErrStatus.Message = `admission webhook "vagent-v1alpha1.kb.io" denied the request: ` + denied.ErrStatus.Message
+
+	rec := httptest.NewRecorder()
+	apiutil.WriteError(rec, httptest.NewRequest(http.MethodPost, "/", nil), mapKubeHTTPError("create agent", denied))
+	var body gatewayapi.Error
+	if err := json.NewDecoder(rec.Body).Decode(&body); err != nil {
+		t.Fatal(err)
+	}
+	if rec.Code != http.StatusConflict || body.Code != "quota_exceeded" || body.Message != reason {
+		t.Fatalf("response = %d %+v, want 409 quota_exceeded %q", rec.Code, body, reason)
+	}
+
+	other := apierrors.NewForbidden(agentzv1alpha1.Resource("agents"), "third", errors.New("namespace is terminating"))
+	if got := mapKubeHTTPError("create agent", other); got.Code == "quota_exceeded" {
+		t.Fatalf("a Forbidden without %s mapped to quota_exceeded", agentzv1alpha1.AgentQuotaExceededCause)
+	}
 }

@@ -31,9 +31,12 @@ import (
 	"github.com/google/cel-go/ext"
 	corev1 "k8s.io/api/core/v1"
 	discoveryv1 "k8s.io/api/discovery/v1"
+	"k8s.io/apimachinery/pkg/api/equality"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
+	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -527,5 +530,83 @@ func TestInferenceTracingCallerIdentity(t *testing.T) {
 				t.Fatalf("%s %s = %v, %v; want %s", name, attribute, got, err, want)
 			}
 		}
+	}
+}
+
+func TestEnsureAgentgatewayParametersSizesAndPlacesProxies(t *testing.T) {
+	t.Parallel()
+
+	namespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, "a")
+	delegationEnv := []corev1.EnvVar{{Name: "OTEL_BSP_MAX_EXPORT_BATCH_SIZE", Value: "1"}}
+	placement := agentzv1alpha1.Placement{
+		NodeSelector: map[string]string{"pool": "acme"},
+		Tolerations:  []corev1.Toleration{{Key: "dedicated", Operator: corev1.TolerationOpExists}},
+	}
+	tenant := &agentzv1alpha1.Tenant{
+		ObjectMeta: metav1.ObjectMeta{Name: namespace},
+		Spec: agentzv1alpha1.TenantSpec{
+			Tier:     agentzv1alpha1.TierCustom,
+			TierSpec: &agentzv1alpha1.TierSpec{Placement: placement},
+		},
+	}
+	scheme := runtime.NewScheme()
+	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
+	orgNamespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+		Name:   namespace,
+		Labels: map[string]string{agentzv1alpha1.TenantNameLabel: namespace},
+	}}
+	k8sClient := fake.NewClientBuilder().WithScheme(scheme).WithObjects(orgNamespace, tenant).Build()
+	proxy := corev1.ResourceRequirements{
+		Requests: corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("16Mi")},
+		Limits:   corev1.ResourceList{corev1.ResourceMemory: resource.MustParse("128Mi")},
+	}
+	r := &Reconciler{Client: k8sClient, AgentGateway: agentgatewayfake.NewSimpleClientset(), ProxyResources: proxy}
+	ctx := t.Context()
+	parameters := r.AgentGateway.AgentgatewayAgentgateway().AgentgatewayParameters(namespace)
+	existing := &agentgatewayv1alpha1.AgentgatewayParameters{
+		ObjectMeta: metav1.ObjectMeta{Name: mcp.AgentgatewayParametersName, Namespace: namespace},
+	}
+	existing.Spec.Env = delegationEnv
+	// The fake clientset files seeded objects under a guessed plural resource, so seed through the client.
+	if _, err := parameters.Create(ctx, existing, metav1.CreateOptions{}); err != nil {
+		t.Fatal(err)
+	}
+	assertProxies := func(overlay string) {
+		t.Helper()
+		for _, name := range []string{inference.ParametersName, mcp.AgentgatewayParametersName} {
+			if err := r.ensureAgentgatewayParameters(ctx, namespace, name); err != nil {
+				t.Fatalf("ensureAgentgatewayParameters(%s) error = %v", name, err)
+			}
+			got, err := parameters.Get(ctx, name, metav1.GetOptions{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if !equality.Semantic.DeepEqual(got.Spec.Resources, &proxy) {
+				t.Fatalf("%s resources = %+v, want %+v", name, got.Spec.Resources, proxy)
+			}
+			var gotOverlay string
+			if got.Spec.Deployment != nil {
+				gotOverlay = string(got.Spec.Deployment.Spec.Raw)
+			}
+			if gotOverlay != overlay {
+				t.Fatalf("%s deployment overlay = %s, want %s", name, gotOverlay, overlay)
+			}
+		}
+	}
+
+	assertProxies(`{"template":{"spec":{"nodeSelector":{"pool":"acme"},"tolerations":[{"key":"dedicated","operator":"Exists"}]}}}`)
+	tenant.Spec.TierSpec.Placement = agentzv1alpha1.Placement{}
+	if err := k8sClient.Update(ctx, tenant); err != nil {
+		t.Fatal(err)
+	}
+	assertProxies("")
+
+	got, err := parameters.Get(ctx, mcp.AgentgatewayParametersName, metav1.GetOptions{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(got.Spec.Env, delegationEnv) {
+		t.Fatalf("delegation env = %+v, want %+v", got.Spec.Env, delegationEnv)
 	}
 }

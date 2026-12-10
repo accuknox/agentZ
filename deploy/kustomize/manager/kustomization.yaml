@@ -1,8 +1,13 @@
 resources:
 - manager.yaml
+- priorityclasses.yaml
 apiVersion: kustomize.config.k8s.io/v1beta1
 kind: Kustomization
 images:
 - name: controller
   newName: example.com/agentz
   newTag: v0.0.1
+configMapGenerator:
+- name: resources
+  files:
+  - resources.yaml

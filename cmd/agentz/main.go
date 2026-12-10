@@ -39,9 +39,11 @@ import (
 	externalsecretsv1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
 	"github.com/go-logr/logr"
 	"github.com/urfave/cli/v3"
+	coordinationv1 "k8s.io/api/coordination/v1"
 	corev1 "k8s.io/api/core/v1"
 	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/apimachinery/pkg/runtime"
 	utilruntime "k8s.io/apimachinery/pkg/util/runtime"
 	clientgoscheme "k8s.io/client-go/kubernetes/scheme"
@@ -72,6 +74,7 @@ import (
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/networkpolicy"
 	"github.com/accuknox/agentz/internal/openbao"
+	"github.com/accuknox/agentz/internal/resources"
 	"github.com/accuknox/agentz/internal/sandboxutil"
 	skillpkg "github.com/accuknox/agentz/internal/skill"
 	agentwebhook "github.com/accuknox/agentz/internal/webhook/v1alpha1/agent"
@@ -104,6 +107,7 @@ var (
 	browserSeccompProfile                            string
 	controllerImage                                  string
 	gatewayURL                                       string
+	resourcesFile                                    string
 
 	inferenceMaxBufferSize                        string
 	agentgatewayTraceMode                         string
@@ -143,12 +147,6 @@ var (
 	skillsS3Region                                string
 	skillsS3Bucket                                string
 	tenantSinjectorClusterIssuerName              string
-	tenantAgentQuotaCount                         int32
-	tenantAgentQuotaCPU                           string
-	tenantAgentQuotaMemory                        string
-	tenantAgentDefaultCPU                         string
-	tenantAgentDefaultMemory                      string
-	tenantAgentDefaultQoS                         string
 	tenantDashboardQuotaDashboardsPerAgent        int32
 	tenantDashboardQuotaWidgetsPerDashboard       int32
 	tenantDashboardQuotaRequestBytes              string
@@ -357,6 +355,12 @@ var managerCmd = &cli.Command{
 			Config: cli.StringConfig{
 				TrimSpace: true,
 			},
+		},
+		&cli.StringFlag{
+			Name:        "resources-file",
+			Usage:       "Path to resources.yaml holding the tier catalog and Tenant pod sizing",
+			Required:    true,
+			Destination: &resourcesFile,
 		},
 		&cli.StringFlag{
 			Name:        "gateway-url",
@@ -695,42 +699,6 @@ var managerCmd = &cli.Command{
 			},
 		},
 		&cli.Int32Flag{
-			Name:        "tenant-agent-quota-count",
-			Usage:       "Default maximum Agent count for new Tenants",
-			Value:       2,
-			Destination: &tenantAgentQuotaCount,
-		},
-		&cli.StringFlag{
-			Name:        "tenant-agent-quota-cpu",
-			Usage:       "Default aggregate Agent CPU quota for new Tenants",
-			Value:       "1",
-			Destination: &tenantAgentQuotaCPU,
-		},
-		&cli.StringFlag{
-			Name:        "tenant-agent-quota-memory",
-			Usage:       "Default aggregate Agent memory quota for new Tenants",
-			Value:       "1600Mi",
-			Destination: &tenantAgentQuotaMemory,
-		},
-		&cli.StringFlag{
-			Name:        "tenant-agent-default-cpu",
-			Usage:       "CPU copied to new Agents that omit resources",
-			Value:       "500m",
-			Destination: &tenantAgentDefaultCPU,
-		},
-		&cli.StringFlag{
-			Name:        "tenant-agent-default-memory",
-			Usage:       "Memory copied to new Agents that omit resources",
-			Value:       "800Mi",
-			Destination: &tenantAgentDefaultMemory,
-		},
-		&cli.StringFlag{
-			Name:        "tenant-agent-default-qos",
-			Usage:       "Resource shape copied to new Agents: guaranteed, burstable, or bestEffort",
-			Value:       "guaranteed",
-			Destination: &tenantAgentDefaultQoS,
-		},
-		&cli.Int32Flag{
 			Name:        "tenant-dashboard-quota-dashboards-per-agent",
 			Usage:       "Default maximum dashboard count per Agent",
 			Value:       25,
@@ -843,6 +811,11 @@ var managerCmd = &cli.Command{
 	},
 	Action: func(ctx context.Context, _ *cli.Command) error {
 		setupLog := slog.Default().With("logger", "setup")
+
+		resourcesConfig, err := resources.Load(resourcesFile)
+		if err != nil {
+			return err
+		}
 
 		bufferSize, err := resource.ParseQuantity(inferenceMaxBufferSize)
 		if err != nil {
@@ -965,6 +938,16 @@ var managerCmd = &cli.Command{
 			}
 			mgrOptions.Cache = cache.Options{DefaultNamespaces: defaultNamespaces}
 			setupLog.InfoContext(ctx, "watching namespace(s)", "namespaces", watchNamespace)
+		}
+		// Cache only Agent activity Leases and pods, not every node heartbeat
+		// or tenant pod.
+		activityLeases, err := labels.Parse(agentzv1alpha1.AgentActivityLeaseLabel)
+		if err != nil {
+			return fmt.Errorf("parse activity lease selector: %w", err)
+		}
+		mgrOptions.Cache.ByObject = map[client.Object]cache.ByObject{
+			&coordinationv1.Lease{}: {Label: activityLeases},
+			&corev1.Pod{}:           {Label: agent.PodLabels, Transform: cache.TransformStripManagedFields()},
 		}
 
 		restCfg, err := ctrl.GetConfig()
@@ -1111,22 +1094,6 @@ var managerCmd = &cli.Command{
 		if err != nil {
 			return fmt.Errorf("parse nix store size: %w", err)
 		}
-		quotaCPU, err := resource.ParseQuantity(tenantAgentQuotaCPU)
-		if err != nil {
-			return fmt.Errorf("parse Tenant Agent CPU quota: %w", err)
-		}
-		quotaMemory, err := resource.ParseQuantity(tenantAgentQuotaMemory)
-		if err != nil {
-			return fmt.Errorf("parse Tenant Agent memory quota: %w", err)
-		}
-		defaultCPU, err := resource.ParseQuantity(tenantAgentDefaultCPU)
-		if err != nil {
-			return fmt.Errorf("parse Tenant Agent default CPU: %w", err)
-		}
-		defaultMemory, err := resource.ParseQuantity(tenantAgentDefaultMemory)
-		if err != nil {
-			return fmt.Errorf("parse Tenant Agent default memory: %w", err)
-		}
 		dashboardRequestBytes, err := resource.ParseQuantity(tenantDashboardQuotaRequestBytes)
 		if err != nil {
 			return fmt.Errorf("parse Tenant dashboard request bytes: %w", err)
@@ -1142,31 +1109,6 @@ var managerCmd = &cli.Command{
 		dashboardResponseBytes, err := resource.ParseQuantity(tenantDashboardQuotaResponseBytes)
 		if err != nil {
 			return fmt.Errorf("parse Tenant dashboard response bytes: %w", err)
-		}
-		var defaultQoS corev1.PodQOSClass
-		switch tenantAgentDefaultQoS {
-		case "guaranteed":
-			defaultQoS = corev1.PodQOSGuaranteed
-		case "burstable":
-			defaultQoS = corev1.PodQOSBurstable
-		case "bestEffort":
-			defaultQoS = corev1.PodQOSBestEffort
-		default:
-			return fmt.Errorf("invalid Tenant Agent default QoS %q", tenantAgentDefaultQoS)
-		}
-		defQuota := agentzv1alpha1.AgentQuota{
-			Count: tenantAgentQuotaCount,
-			Resources: agentzv1alpha1.ComputeResources{
-				CPU:    quotaCPU,
-				Memory: quotaMemory,
-			},
-			Defaults: agentzv1alpha1.AgentDefaults{
-				Resources: agentzv1alpha1.ComputeResources{
-					CPU:    defaultCPU,
-					Memory: defaultMemory,
-				},
-				QoSClass: defaultQoS,
-			},
 		}
 		defDashboardQuota := agentzv1alpha1.DashboardQuota{
 			DashboardsPerAgent:  tenantDashboardQuotaDashboardsPerAgent,
@@ -1189,20 +1131,6 @@ var managerCmd = &cli.Command{
 				PointsPerSeries:          tenantDashboardQuotaPointsPerSeries,
 				Timeout:                  metav1.Duration{Duration: tenantDashboardQuotaTimeout},
 			},
-		}
-		if defQuota.Count < 1 {
-			return fmt.Errorf("tenant Agent quota count must be at least 1")
-		}
-		if defQuota.Resources.CPU.Sign() <= 0 || defQuota.Resources.Memory.Sign() <= 0 {
-			return fmt.Errorf("tenant Agent CPU and memory quotas must be positive")
-		}
-		if defQuota.Defaults.Resources.CPU.Sign() <= 0 || defQuota.Defaults.Resources.Memory.Sign() <= 0 {
-			return fmt.Errorf("tenant Agent default CPU and memory must be positive")
-		}
-		defaults := defQuota.Defaults.Resources
-		quota := defQuota.Resources
-		if defaults.CPU.Cmp(quota.CPU) > 0 || defaults.Memory.Cmp(quota.Memory) > 0 {
-			return fmt.Errorf("tenant Agent defaults must not exceed aggregate quota")
 		}
 		invalidCounts := defDashboardQuota.DashboardsPerAgent < 1 || defDashboardQuota.WidgetsPerDashboard < 1 ||
 			defDashboardQuota.Publish.RecordsPerRequest < 1 ||
@@ -1261,6 +1189,8 @@ var managerCmd = &cli.Command{
 			SinjectorCACertPath:              sinjectorCACertPath,
 			SinjectorCAKeyPath:               sinjectorCAKeyPath,
 			AgentCABundlePath:                agentCABundlePath,
+			TenantPods:                       resourcesConfig.TenantPods,
+			Tiers:                            resourcesConfig.Tiers,
 		}
 
 		baoAddr := strings.TrimSpace(managerOpenBaoAddr)
@@ -1287,11 +1217,23 @@ var managerCmd = &cli.Command{
 			os.Exit(1)
 		}
 
+		// Controller requests to the gateway must finish even when an agent
+		// stops responding. The timeout also covers reading the response body.
+		controlClient, err := gatewayapi.NewClientWithResponses(
+			gatewayURL,
+			gatewayapi.WithHTTPClient(&http.Client{Timeout: 15 * time.Second}),
+		)
+		if err != nil {
+			return fmt.Errorf("create gateway control client: %w", err)
+		}
 		reconciler := &agent.Reconciler{
-			Client: mgr.GetClient(),
-			Scheme: mgr.GetScheme(),
-			Config: runtimeConfig,
-			Bao:    agent.NewOpenBaoProvisioner(baoClient),
+			Client:        mgr.GetClient(),
+			APIReader:     mgr.GetAPIReader(),
+			Scheme:        mgr.GetScheme(),
+			Config:        runtimeConfig,
+			Bao:           agent.NewOpenBaoProvisioner(baoClient),
+			GatewayClient: controlClient,
+			TokenPath:     managerGatewayTokenPath,
 		}
 		if err := reconciler.SetupWithManager(mgr); err != nil {
 			setupLog.ErrorContext(ctx,
@@ -1357,6 +1299,8 @@ var managerCmd = &cli.Command{
 				Value: &bufferSize,
 			},
 			GuardrailStoreName: inferenceSecretStoreName,
+			ProxyResources:     resourcesConfig.TenantPods.Proxy,
+			Tiers:              resourcesConfig.Tiers,
 		}
 		if err := sandboxReconciler.SetupWithManager(mgr); err != nil {
 			setupLog.ErrorContext(ctx,
@@ -1372,6 +1316,8 @@ var managerCmd = &cli.Command{
 				mgr,
 				agentwebhook.WebhookConfig{
 					AgentDefaultImage: agentImage,
+					Tiers:             resourcesConfig.Tiers,
+					TenantPods:        resourcesConfig.TenantPods,
 				},
 			)
 			if err != nil {
@@ -1451,8 +1397,8 @@ var managerCmd = &cli.Command{
 			err := tenantwebhook.RegisterWithManager(
 				mgr,
 				tenantwebhook.WebhookConfig{
-					AgentQuota:     defQuota,
 					DashboardQuota: defDashboardQuota,
+					TenantPods:     resourcesConfig.TenantPods,
 				},
 			)
 			if err != nil {
@@ -1482,9 +1428,11 @@ var managerCmd = &cli.Command{
 		}
 
 		workflowScheduleReconciler := &workflowschedulecontroller.Reconciler{
-			Client:          mgr.GetClient(),
-			Scheme:          mgr.GetScheme(),
-			ControllerImage: controllerImage,
+			Client:           mgr.GetClient(),
+			Scheme:           mgr.GetScheme(),
+			ControllerImage:  controllerImage,
+			TriggerResources: resourcesConfig.TenantPods.WorkflowTrigger,
+			Tiers:            resourcesConfig.Tiers,
 		}
 		if err := workflowScheduleReconciler.SetupWithManager(mgr); err != nil {
 			setupLog.ErrorContext(ctx,
@@ -1495,18 +1443,9 @@ var managerCmd = &cli.Command{
 			os.Exit(1)
 		}
 
-		// Workflow control requests must finish even when an agent stops
-		// responding. The timeout also covers reading the response body.
-		runClient, err := gatewayapi.NewClientWithResponses(
-			gatewayURL,
-			gatewayapi.WithHTTPClient(&http.Client{Timeout: 15 * time.Second}),
-		)
-		if err != nil {
-			return fmt.Errorf("create workflow run gateway client: %w", err)
-		}
 		workflowRunReconciler := &workflowruncontroller.Reconciler{
 			Client:          mgr.GetClient(),
-			GatewayClient:   runClient,
+			GatewayClient:   controlClient,
 			OrphanRetention: workflowRunOrphanRetention,
 			TokenPath:       managerGatewayTokenPath,
 		}
@@ -1543,6 +1482,9 @@ var managerCmd = &cli.Command{
 			OpenBaoSecretMountPath:  openBaoSecretMountPath,
 			OpenBaoK8sAuthMountPath: openBaoK8sAuthMountPath,
 			DelegationNamespace:     delegationNamespace,
+			Resources:               resourcesConfig.TenantPods.ExtAuth,
+			ProxyResources:          resourcesConfig.TenantPods.Proxy,
+			Tiers:                   resourcesConfig.Tiers,
 		}
 		if err := extAuthRuntimeReconciler.SetupWithManager(mgr); err != nil {
 			setupLog.ErrorContext(ctx,
@@ -1576,8 +1518,8 @@ var managerCmd = &cli.Command{
 			ManagerServiceAccountNamespace: managerServiceAccountNamespace,
 			GatewayServiceAccountName:      gatewayServiceAccountName,
 			GatewayServiceAccountNamespace: gatewayServiceAccountNamespace,
-			DefaultAgentQuota:              defQuota,
 			DefaultDashboardQuota:          defDashboardQuota,
+			Tiers:                          resourcesConfig.Tiers,
 		}
 		if err := tenantReconciler.SetupWithManager(mgr); err != nil {
 			setupLog.ErrorContext(ctx,

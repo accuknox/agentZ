@@ -322,6 +322,10 @@ func (s *Service) refreshCodingSnapshot(ctx context.Context, snapshot gatewaydb.
 			err = s.loadCodingSnapshot(ctx, access, project.CodingProject, &snapshot, &result)
 		}
 	}
+	// An Agent that is not ready keeps its last snapshot until the next refresh.
+	if agentNotReady(err) {
+		err = nil
+	}
 	now := time.Now().UTC()
 	interval := time.Minute
 	if now.Before(snapshot.DemandUntil) {

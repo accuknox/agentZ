@@ -21,7 +21,6 @@ import (
 type traceSessionPageCursor struct {
 	StartedAt time.Time `json:"started_at"`
 	TraceID   string    `json:"trace_id"`
-	SessionID string    `json:"session_id"`
 }
 
 type spanPageCursor struct {
@@ -203,7 +202,7 @@ func decodeTraceSessionPageToken(w http.ResponseWriter, r *http.Request, token *
 	if !ok || !set {
 		return cursor, set, ok
 	}
-	if cursor.StartedAt.IsZero() || cursor.TraceID == "" || cursor.SessionID == "" {
+	if cursor.StartedAt.IsZero() || cursor.TraceID == "" {
 		writeInvalidPageToken(w, r, errBadRequest)
 		return traceSessionPageCursor{}, false, false
 	}

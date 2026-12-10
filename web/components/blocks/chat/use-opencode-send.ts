@@ -32,7 +32,7 @@ export type CreateSession = (input: {
 type SendMessageInput = PromptInputMessage & {
   draft?: Pick<SessionDraft, "scope" | "id">
   agent?: Session["agent"]
-  model?: ProviderModelItem
+  model: ProviderModelItem
   sessionID?: string
   variant?: string
   delivery: ChatInputRequest["delivery"]
@@ -99,7 +99,7 @@ export function useOpencodeSend(
       void queryClient.invalidateQueries({ queryKey: queueKey, refetchType: "none" })
       return queryClient.fetchQuery(options)
     },
-    onError: (error) => toast.error("Could not stop the run", { description: error.message }),
+    onError: () => toast.error("Couldn't stop the run", { description: "Try again in a moment." }),
   })
   const update = useMutation({
     mutationFn: async ({
@@ -150,7 +150,6 @@ export function useOpencodeSend(
       await previous
       try {
         if (queryClient.getQueryCache().find({ queryKey: queueKey, exact: true }) !== owner) return
-        if (!input.model) throw new Error("Select a model before sending")
         if (!input.text.trim() && !input.files.length) throw new Error("Message cannot be empty")
         const preparedKey = ["chatPreparedInput", workspaceId, agentName, requestID] as const
         let request = queryClient.getQueriesData<PreparedInput>({ queryKey: preparedKey })[0]?.[1]
@@ -255,7 +254,8 @@ export function useOpencodeSend(
         next.resolve()
       }
     },
-    onError: (error) => toast.error("Message was not saved", { description: error.message }),
+    onError: () =>
+      toast.error("Message was not saved", { description: "Your draft is still here." }),
   })
   return {
     creationStarted,

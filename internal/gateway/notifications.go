@@ -62,7 +62,7 @@ func (s *Service) authorizeChat(ctx context.Context, access resourceAccess, agen
 
 // ListChatBackground classifies internal turns by persisted native message identity.
 func (s *Service) ListChatBackground(w http.ResponseWriter, r *http.Request, agent, session string) {
-	access, _, _, err := s.chatInputAccess(r.Context(), agent, session)
+	access, _, _, err := s.chatAccess(r.Context(), agent, session)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get conversation", err))
 		return
@@ -157,7 +157,7 @@ func (s *Service) completeBackgroundInput(ctx context.Context, access resourceAc
 		}
 		return err
 	}
-	client, err := s.agentClient(ctx, access.namespace, row.AgentName, s.outboundHTTP)
+	client, err := s.agentClient(ctx, access.namespace, row.AgentName, s.agentHTTP)
 	if err != nil {
 		return err
 	}
@@ -388,7 +388,7 @@ func (s *Service) repairChats(ctx context.Context, cursor string) (string, error
 		}
 		if root.Deleting {
 			err = s.cleanChat(ctx, access, root)
-			if err != nil {
+			if err != nil && !agentNotReady(err) {
 				slog.ErrorContext(ctx, "clean conversation", "session", root.SessionID, "error", err)
 			}
 			continue
@@ -406,9 +406,18 @@ func (s *Service) repairChats(ctx context.Context, cursor string) (string, error
 			organizationID: access.organizationID,
 			workspaceID:    access.workspaceID,
 		})
-		client, err := s.agentClient(executionCtx, access.namespace, root.AgentName, s.outboundHTTP)
+		client, err := s.agentClient(executionCtx, access.namespace, root.AgentName, s.agentHTTP)
+		if agentNotReady(err) {
+			continue
+		}
 		if err != nil {
 			return cursor, err
+		}
+		if root.PendingTitle.Valid {
+			err = s.syncChatTitle(executionCtx, access, root.AgentName, root.SessionID)
+			if err != nil {
+				slog.ErrorContext(ctx, "rename conversation on Agent", "session", root.SessionID, "error", err)
+			}
 		}
 		native, err := client.SessionGetWithResponse(executionCtx, root.AgentName, root.SessionID, nil)
 		if err != nil {
@@ -468,7 +477,7 @@ func (s *Service) cleanChat(ctx context.Context, access resourceAccess, root gat
 		}
 	}
 	// Remove future triggers even when the agent cannot yet stop its sessions.
-	client, err := s.agentClient(ctx, access.namespace, root.AgentName, s.outboundHTTP)
+	client, err := s.agentClient(ctx, access.namespace, root.AgentName, s.agentHTTP)
 	if err != nil {
 		return err
 	}

@@ -1,0 +1,76 @@
+tiers:
+  free:
+    agents:
+      count: 2
+      request:
+        cpu: 10m
+        memory: 256Mi
+      limit:
+        memory: 1Gi
+      priorityClassName: agentz-agent-free
+      idleTimeout: 30m
+  pro:
+    agents:
+      count: 10
+      request:
+        cpu: 25m
+        memory: 512Mi
+      limit:
+        memory: 2Gi
+      priorityClassName: agentz-agent-paid
+      idleTimeout: 2h
+  max:
+    agents:
+      count: 25
+      request:
+        cpu: 100m
+        memory: 1Gi
+      limit:
+        memory: 4Gi
+      priorityClassName: agentz-agent-paid
+tenantPods:
+  sinjector:
+    requests:
+      cpu: 5m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+  extauth:
+    requests:
+      cpu: 5m
+      memory: 32Mi
+    limits:
+      memory: 128Mi
+  proxy:
+    requests:
+      cpu: 5m
+      memory: 16Mi
+    limits:
+      memory: 128Mi
+  nixJob:
+    requests:
+      cpu: 100m
+      memory: 256Mi
+    limits:
+      memory: 2Gi
+  workflowTrigger:
+    requests:
+      cpu: 5m
+      memory: 16Mi
+    limits:
+      memory: 64Mi
+  filesystem:
+    requests:
+      memory: 16Mi
+    limits:
+      memory: 64Mi
+  browser:
+    requests:
+      memory: 128Mi
+    limits:
+      memory: 1Gi
+  init:
+    requests:
+      memory: 16Mi
+    limits:
+      memory: 64Mi

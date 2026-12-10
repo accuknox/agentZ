@@ -149,6 +149,9 @@ import type {
   ExportImmutableSkillsData,
   ExportImmutableSkillsErrors,
   ExportImmutableSkillsResponses,
+  GetAgentActivityData,
+  GetAgentActivityErrors,
+  GetAgentActivityResponses,
   GetAgentOwnerData,
   GetAgentOwnerErrors,
   GetAgentOwnerResponses,
@@ -563,6 +566,9 @@ import type {
   UpsertAgentShareData,
   UpsertAgentShareErrors,
   UpsertAgentShareResponses,
+  WakeAgentData,
+  WakeAgentErrors,
+  WakeAgentResponses,
   WatchAgentsData,
   WatchAgentsErrors,
   WatchAgentsResponse,
@@ -1114,9 +1120,9 @@ export const getChatSessionState = <ThrowOnError extends boolean = false>(
   })
 
 /**
- * Update a thread shelf, shared pin, or lock.
+ * Rename a thread, or update its shelf, shared pin, or lock.
  *
- * Active sessions can be snoozed or archived. Snoozed sessions can be woken or archived. Archived sessions must be unarchived before snoozing. Pinned or locked threads cannot be archived or snoozed and are excluded from automatic archival. Existing archived or snoozed threads can still be restored. Repeating an identical permitted update succeeds without changing activity times. Pin and lock updates require expected_version and cannot be combined with shelf changes. Pins are shared across authorized users. Locking independently pins a thread for its participants. Removing a shared pin while locked unpins the thread only for non-participants. Locked threads cannot be deleted, and only existing participants can submit new messages or unlock them. Coding threads support shared pins only.
+ * A rename stands alone. It applies at once, even while the Agent sleeps, and reaches the Agent once it is ready. Active sessions can be snoozed or archived. Snoozed sessions can be woken or archived. Archived sessions must be unarchived before snoozing. Pinned or locked threads cannot be archived or snoozed and are excluded from automatic archival. Existing archived or snoozed threads can still be restored. Repeating an identical permitted update succeeds without changing activity times. Pin and lock updates require expected_version and cannot be combined with shelf changes. Pins are shared across authorized users. Locking independently pins a thread for its participants. Removing a shared pin while locked unpins the thread only for non-participants. Locked threads cannot be deleted, and only existing participants can submit new messages or unlock them. Coding threads support shared pins only.
  *
  */
 export const updateChatSession = <ThrowOnError extends boolean = false>(
@@ -1823,6 +1829,34 @@ export const deleteAgentShare = <ThrowOnError extends boolean = false>(
   >({
     security: [{ scheme: "bearer", type: "http" }],
     url: "/api/agent/{agentName}/share/{shareId}",
+    ...options,
+  })
+
+/**
+ * Report whether anything is in flight for an Agent.
+ *
+ * Internal to the Agent controller, which keeps an Agent awake while this reports work.
+ */
+export const getAgentActivity = <ThrowOnError extends boolean = false>(
+  options: Options<GetAgentActivityData, ThrowOnError>
+) =>
+  (options.client ?? client).get<GetAgentActivityResponses, GetAgentActivityErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/agent/{agentName}/activity",
+    ...options,
+  })
+
+/**
+ * Wake a sleeping Agent.
+ *
+ * Renews the Agent's activity Lease, at most once a minute, so a sleeping Agent starts and an awake one stays up.
+ */
+export const wakeAgent = <ThrowOnError extends boolean = false>(
+  options: Options<WakeAgentData, ThrowOnError>
+) =>
+  (options.client ?? client).post<WakeAgentResponses, WakeAgentErrors, ThrowOnError>({
+    security: [{ scheme: "bearer", type: "http" }],
+    url: "/api/agent/{agentName}/wake",
     ...options,
   })
 

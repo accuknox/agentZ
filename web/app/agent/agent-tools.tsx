@@ -667,7 +667,7 @@ function ToolUpload({
                   )}
                   <span className="min-w-0">
                     <span className="block truncate text-sm font-medium">
-                      {reading ? "Reading script…" : file || "Choose or drop a script"}
+                      {reading ? "Reading script..." : file || "Choose or drop a script"}
                     </span>
                     <span className="mt-1 block text-xs text-muted-foreground">
                       .sh, .py, .js · up to 64 KiB
@@ -904,7 +904,7 @@ function ToolUpload({
             type="submit"
           >
             {existing ? <Pencil aria-hidden="true" /> : <Wrench aria-hidden="true" />}
-            {pending ? "Saving…" : existing ? "Save changes" : "Create tool"}
+            {pending ? "Saving..." : existing ? "Save changes" : "Create tool"}
           </LoadingButton>
         </SheetFooter>
         {/* Nesting keeps discard clicks from dismissing the editor. */}

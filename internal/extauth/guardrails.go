@@ -51,7 +51,11 @@ func (s *Service) evaluateGuardrailRevision(ctx context.Context, attrs *authv3.A
 				err = json.Unmarshal([]byte(models), &allowed)
 				if model != "" && (err != nil || !slices.Contains(allowed, model)) {
 					return denyDecision(
-						codes.PermissionDenied, typev3.StatusCode_Forbidden, "model is not allowed", "model_not_allowed", slog.LevelWarn,
+						codes.PermissionDenied,
+						typev3.StatusCode_Forbidden,
+						"model is not allowed",
+						"model_not_allowed",
+						slog.LevelWarn,
 					), request
 				}
 			}

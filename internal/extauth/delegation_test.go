@@ -441,7 +441,11 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 	form := func(field string, values ...string) string {
 		var body strings.Builder
 		for _, value := range values {
-			body.WriteString("--b\r\nContent-Disposition: form-data; name=\"" + field + "\"\r\n\r\n" + value + "\r\n")
+			body.WriteString("--b\r\nContent-Disposition: form-data; name=\"")
+			body.WriteString(field)
+			body.WriteString("\"\r\n\r\n")
+			body.WriteString(value)
+			body.WriteString("\r\n")
 		}
 		body.WriteString("--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\nRIFF\xff\r\n--b--\r\n")
 		return body.String()

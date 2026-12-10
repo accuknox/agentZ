@@ -932,7 +932,10 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 		}
 		// agentgateway pins the upstream model in bodies only.
 		if err == nil && endpoint.Operation == inference.Realtime {
-			injection.QueryParametersToSet = []*corev3.QueryParameter{{Key: "model", Value: extensions["agentz.model"]}}
+			injection.QueryParametersToSet = []*corev3.QueryParameter{{
+				Key:   "model",
+				Value: extensions["agentz.model"],
+			}}
 		}
 	case "mcp":
 		connection := &agentzv1alpha1.MCPConnection{}

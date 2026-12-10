@@ -1,3 +1,4 @@
+import { randomUUID } from "node:crypto"
 import { Suspense } from "react"
 import { redirect } from "next/navigation"
 import { and, asc, eq, isNull } from "drizzle-orm"
@@ -67,7 +68,12 @@ async function AuthorizeContent({ searchParams }: PageProps<"/oauth/authorize">)
   if (userCode !== null)
     request = { type: "device_code", userCode: userCode.replace(/[^a-z0-9]/gi, "").toUpperCase() }
   if (apiKeyClient !== null)
-    request = { type: "api_key", clientId: apiKeyClient, expiresInDays: "90" }
+    request = {
+      type: "api_key",
+      clientId: apiKeyClient,
+      expiresInDays: "90",
+      requestId: randomUUID(),
+    }
   if (
     request.type === "authorization_code" &&
     !(await verifyOAuthQueryParams(oauthQuery, getEnv().BETTER_AUTH_SECRET))

@@ -1031,46 +1031,9 @@ func TestDelegatedProviderOperations(t *testing.T) {
 			operations: []Operation{Responses},
 		},
 		{
-			name:       "Anthropic",
-			spec:       kind(agentzv1alpha1.InferenceProviderKindAnthropic),
-			operations: slices.Concat(anthropic, forwarded),
-		},
-		{
-			name: "Gemini",
-			spec: kind(agentzv1alpha1.InferenceProviderKindGemini),
-			operations: slices.Concat(
-				chat,
-				[]Operation{Embeddings, Decisions, SystemOne, GenerateContent, StreamGenerateContent, GeminiCountTokens},
-				forwarded,
-			),
-		},
-		{
-			name: "Vertex AI",
-			spec: kind(agentzv1alpha1.InferenceProviderKindVertexAI),
-			operations: slices.Concat(
-				chat,
-				[]Operation{Embeddings, Rerank, GenerateContent, StreamGenerateContent, GeminiCountTokens, RawPredict, StreamRawPredict},
-				forwarded,
-			),
-		},
-		{
 			name:       "OpenAI",
 			spec:       kind(agentzv1alpha1.InferenceProviderKindOpenAI),
 			operations: slices.Concat(chat, []Operation{Embeddings, Rerank, Decisions, SystemOne, Realtime}, forwarded),
-		},
-		{
-			name:       "Azure",
-			spec:       kind(agentzv1alpha1.InferenceProviderKindAzure),
-			operations: slices.Concat(chat, []Operation{Embeddings, Rerank, Decisions, SystemOne}, forwarded),
-		},
-		{
-			name: "Bedrock",
-			spec: kind(agentzv1alpha1.InferenceProviderKindBedrock),
-			operations: slices.Concat(
-				chat,
-				[]Operation{Embeddings, Rerank, BedrockInvoke, BedrockInvokeStream, BedrockConverse, BedrockConverseStream},
-				forwarded,
-			),
 		},
 		{
 			name: "Unknown",

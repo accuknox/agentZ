@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -135,10 +136,7 @@ func (s *Service) ListAppSessions(w http.ResponseWriter, r *http.Request, client
 	if !ok {
 		return
 	}
-	sessionID := ""
-	if params.SessionId != nil {
-		sessionID = *params.SessionId
-	}
+	sessionID := ptr.Deref(params.SessionId, "")
 	cursor, set, ok := decodeCursorPageToken[appSessionPageCursor](w, r, params.PageToken)
 	if !ok {
 		return
@@ -230,14 +228,8 @@ func (s *Service) ListAppTraces(w http.ResponseWriter, r *http.Request, clientID
 		))
 		return
 	}
-	sessionID := ""
-	if params.SessionId != nil {
-		sessionID = *params.SessionId
-	}
-	userID := ""
-	if params.UserId != nil {
-		userID = *params.UserId
-	}
+	sessionID := ptr.Deref(params.SessionId, "")
+	userID := ptr.Deref(params.UserId, "")
 	scope := appPageScope{
 		OrganizationID: req.claims.OrganizationID,
 		WorkspaceID:    req.workspaceID,
@@ -334,20 +326,12 @@ func (s *Service) GetAppTraceChart(w http.ResponseWriter, r *http.Request, clien
 		))
 		return
 	}
-	sessionID := ""
-	if params.SessionId != nil {
-		sessionID = *params.SessionId
-	}
-	userID := ""
-	if params.UserId != nil {
-		userID = *params.UserId
-	}
 	rows, err := s.queries.GatewayGetAppTraceChart(r.Context(), gatewaydb.GatewayGetAppTraceChartParams{
 		OrganizationID: req.claims.OrganizationID,
 		WorkspaceID:    req.workspaceID,
 		ClientID:       clientID,
-		SessionID:      sessionID,
-		UserID:         userID,
+		SessionID:      ptr.Deref(params.SessionId, ""),
+		UserID:         ptr.Deref(params.UserId, ""),
 		StartedAfter:   after,
 		StartedBefore:  before,
 	})
@@ -592,20 +576,12 @@ func (s *Service) GetAppMCPGraph(w http.ResponseWriter, r *http.Request, clientI
 		))
 		return
 	}
-	sessionID := ""
-	if params.SessionId != nil {
-		sessionID = *params.SessionId
-	}
-	userID := ""
-	if params.UserId != nil {
-		userID = *params.UserId
-	}
 	rows, err := s.queries.GatewayGetAppMCPGraph(r.Context(), gatewaydb.GatewayGetAppMCPGraphParams{
 		OrganizationID:  req.claims.OrganizationID,
 		WorkspaceID:     req.workspaceID,
 		ClientID:        clientID,
-		SessionID:       sessionID,
-		UserID:          userID,
+		SessionID:       ptr.Deref(params.SessionId, ""),
+		UserID:          ptr.Deref(params.UserId, ""),
 		StartTimeAfter:  after,
 		StartTimeBefore: before,
 	})

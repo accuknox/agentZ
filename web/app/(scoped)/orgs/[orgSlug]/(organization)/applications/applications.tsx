@@ -136,7 +136,7 @@ const clientTypes = {
     icon: KeyRound,
     label: "API key",
     description:
-      "For tools configured with a base URL and an API key. Members create keys for the models they choose.",
+      "For tools that do not support OAuth 2.0. Members create keys for the models they choose.",
   },
 } satisfies Record<
   Parameters<typeof saveApplicationAction>[1]["type"],

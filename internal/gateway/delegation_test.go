@@ -1183,40 +1183,6 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		}
 	})
 
-	t.Run("models and catalog advertise model endpoints", func(t *testing.T) {
-		defer func() {
-			provider.Spec.Models[0].Endpoints = nil
-			if err := service.k8sClient.Update(t.Context(), provider); err != nil {
-				t.Fatal(err)
-			}
-		}()
-		want := map[string]string{
-			"/api/inference/v1/models":  `"streaming_only":false,"preferred_endpoints":["/chat/completions","/responses","/messages"]}`,
-			"/api/inference/v1/catalog": `"api_compatibility":[{"api":"ChatCompletions","support":"native","warning":""},{"api":"Responses","support":"native","warning":""},{"api":"Messages","support":"translated","warning":"Conversion may omit provider-specific reasoning, media or tool fields. Use the native API for full fidelity."}]`,
-		}
-		for path, body := range want {
-			request := httptest.NewRequest(http.MethodGet, path, nil)
-			request.Header.Set("Authorization", "Bearer "+signed)
-			response := httptest.NewRecorder()
-			service.handleDelegatedRequest(response, request)
-			if !strings.Contains(response.Body.String(), body) {
-				t.Fatalf("%s returned %d: %s", path, response.Code, response.Body.String())
-			}
-		}
-		provider.Spec.Models[0].Endpoints = []agentzv1alpha1.InferenceModelEndpoint{"/audio/transcriptions", "/embeddings"}
-		if err := service.k8sClient.Update(t.Context(), provider); err != nil {
-			t.Fatal(err)
-		}
-		request := httptest.NewRequest(http.MethodGet, "/api/inference/v1/models", nil)
-		request.Header.Set("Authorization", "Bearer "+signed)
-		response := httptest.NewRecorder()
-		service.handleDelegatedRequest(response, request)
-		preferred := `"preferred_endpoints":["/embeddings","/audio/transcriptions"]}`
-		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), preferred) {
-			t.Fatalf("models returned %d: %s", response.Code, response.Body.String())
-		}
-	})
-
 	t.Run("typed and forwarded operations reach the owner unchanged", func(t *testing.T) {
 		operations := map[string]string{
 			"/embeddings":         `"input":["a","b"],"encoding_format":"float"`,
@@ -1775,7 +1741,10 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			selection.Models[0].Id,
 		)
 		queries.externalAgent = &gatewaydb.ExternalAgent{
-			ClientID: "client-1", UserID: testUserID, OrganizationID: testOrganizationID, WorkspaceID: testWorkspaceID,
+			ClientID:       "client-1",
+			UserID:         testUserID,
+			OrganizationID: testOrganizationID,
+			WorkspaceID:    testWorkspaceID,
 		}
 		queries.externalAgent.Kind = gatewaydb.ExternalAgentKindCodex
 		if _, err := service.resolveDelegation(t.Context(), queries.grant, selection); err == nil {

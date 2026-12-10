@@ -280,13 +280,7 @@ func (v *Validator) validateInference(ctx context.Context, sandbox *agentzv1alph
 		for _, modelID := range modelIDs {
 			model, exists := enabled[modelID]
 			if !exists {
-				fields = append(
-					fields,
-					field.NotFound(
-						path.Child("models"),
-						ref.Name+"/"+modelID,
-					),
-				)
+				fields = append(fields, field.NotFound(path.Child("models"), ref.Name+"/"+modelID))
 				continue
 			}
 			if inference.ChatModel(model) {

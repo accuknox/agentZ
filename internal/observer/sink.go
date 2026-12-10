@@ -6,7 +6,6 @@ import (
 	"fmt"
 
 	"log/slog"
-	"slices"
 	"sync/atomic"
 	"time"
 
@@ -144,10 +143,12 @@ func (s *sink) run(ctx context.Context) {
 			if len(bad.apps) == 1 {
 				app := &bad.apps[0]
 				payloads := []*[]byte{&app.InputMessages, &app.OutputMessages, &app.ToolArguments, &app.ToolResult, &app.ToolError}
-				if slices.ContainsFunc(payloads, func(payload *[]byte) bool { return hasPayloadValue(*payload) }) {
-					for _, payload := range payloads {
-						*payload = []byte(null)
-					}
+				stripped := false
+				for _, payload := range payloads {
+					stripped = stripped || hasPayloadValue(*payload)
+					*payload = []byte(null)
+				}
+				if stripped {
 					slog.WarnContext(attempt, "drop unstorable app operation payloads", "sqlstate", pg.Code,
 						"trace_id", fmt.Sprintf("%x", app.TraceID), "span_id", fmt.Sprintf("%x", app.SpanID))
 					pending = append(pending, bad)

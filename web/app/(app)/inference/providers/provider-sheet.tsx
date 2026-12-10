@@ -1622,7 +1622,7 @@ export function ProviderSheet({
                           <Controller
                             control={form.control}
                             name={`${compatibleField}.formats`}
-                            render={({ field }) => {
+                            render={({ field, fieldState }) => {
                               const formats = field.value ?? []
                               return (
                                 <Field>
@@ -1650,15 +1650,13 @@ export function ProviderSheet({
                                               disabled={
                                                 !selected && formats.length >= maxProviderFormats
                                               }
-                                              onCheckedChange={(checked) =>
-                                                field.onChange(
-                                                  checked === true
-                                                    ? [...formats, { type }]
-                                                    : formats.filter(
-                                                        (format) => format.type !== type
-                                                      )
+                                              onCheckedChange={(checked) => {
+                                                const next = formats.filter(
+                                                  (format) => format.type !== type
                                                 )
-                                              }
+                                                if (checked === true) next.push({ type })
+                                                field.onChange(next.length ? next : undefined)
+                                              }}
                                             />
                                             {type}
                                           </label>
@@ -1695,11 +1693,7 @@ export function ProviderSheet({
                                       )
                                     })}
                                   </div>
-                                  <FieldError
-                                    errors={[
-                                      getFieldState(`${compatibleField}.formats`, formState).error,
-                                    ]}
-                                  />
+                                  <FieldError errors={[fieldState.error]} />
                                 </Field>
                               )
                             }}
@@ -2822,9 +2816,7 @@ function ModelMetadataDialog({
                       </label>
                     ))}
                   </div>
-                  <FieldError
-                    errors={[getFieldState(`models.${editingModel}.endpoints`, formState).error]}
-                  />
+                  <FieldError errors={[fieldState.error]} />
                 </Field>
               )}
             />

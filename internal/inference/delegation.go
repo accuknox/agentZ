@@ -103,7 +103,7 @@ func ValidateDelegated(path ModelPath, query url.Values, contentType string, bod
 	case ChatCompletions, Responses, ResponsesCompact:
 		return validateDelegatedRequest(body, operation)
 	case Messages, AnthropicTokenCount:
-		return validateDelegatedMessages(body, operation == AnthropicTokenCount)
+		return validateDelegatedMessages(body, operation)
 	case Embeddings, Rerank, Decisions, SystemOne, FIMCompletions, Completions,
 		ImageGenerations, ImageEdits, ImageVariations, OCR, AudioTranscriptions, AudioTranslations, AudioSpeech:
 		if slices.Contains(FormOperations, operation) {
@@ -185,15 +185,16 @@ func FormModel(contentType string, body []byte) (string, error) {
 			return "", invalid
 		}
 		if disposition["name"] != "model" {
-			_, err = io.Copy(io.Discard, part)
-		} else {
-			var model []byte
-			model, err = io.ReadAll(part)
-			models = append(models, string(model))
+			if _, err := io.Copy(io.Discard, part); err != nil {
+				return "", invalid
+			}
+			continue
 		}
+		model, err := io.ReadAll(part)
 		if err != nil {
 			return "", invalid
 		}
+		models = append(models, string(model))
 	}
 	if len(models) != 1 || models[0] == "" {
 		return "", invalid
@@ -417,7 +418,7 @@ type anthropicSource struct {
 
 // validateDelegatedMessages admits inline Anthropic input and tools. A model
 // grant never authorizes provider files, containers or hosted MCP.
-func validateDelegatedMessages(body []byte, countTokens bool) (*DelegatedRequest, error) {
+func validateDelegatedMessages(body []byte, operation Operation) (*DelegatedRequest, error) {
 	var input anthropicRequest
 	strictErrors, err := kjson.UnmarshalStrict(body, &input, kjson.DisallowDuplicateFields)
 	if err != nil || len(strictErrors) != 0 || input.Model == "" {
@@ -474,10 +475,6 @@ func validateDelegatedMessages(body []byte, countTokens bool) (*DelegatedRequest
 		if !clientTool && !builtIn {
 			return nil, errors.New("use client-side tools; provider hosted tools are unavailable")
 		}
-	}
-	operation := Messages
-	if countTokens {
-		operation = AnthropicTokenCount
 	}
 	return &DelegatedRequest{Model: input.Model, Stream: input.Stream, operation: operation}, nil
 }

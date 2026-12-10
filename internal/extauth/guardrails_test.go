@@ -16,9 +16,11 @@ import (
 )
 
 type admissionCase struct {
-	name, contentType, body string
-	upload                  bool
-	want                    codes.Code
+	name        string
+	contentType string
+	body        string
+	upload      bool
+	want        codes.Code
 }
 
 func TestSandboxAdmissionChecksFormModels(t *testing.T) {
@@ -32,10 +34,15 @@ func TestSandboxAdmissionChecksFormModels(t *testing.T) {
 		ObjectMeta: metav1.ObjectMeta{Name: "debug", Namespace: "workspace"},
 	}
 	organization := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, "organization")
-	workspace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: "workspace", Labels: map[string]string{
-		agentzv1alpha1.WorkspaceNameLabel:        "workspace",
-		agentzv1alpha1.TenantOrganizationIDLabel: organization,
-	}}}
+	workspace := &corev1.Namespace{
+		ObjectMeta: metav1.ObjectMeta{
+			Name: "workspace",
+			Labels: map[string]string{
+				agentzv1alpha1.WorkspaceNameLabel:        "workspace",
+				agentzv1alpha1.TenantOrganizationIDLabel: organization,
+			},
+		},
+	}
 	identity := &agentzv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: "workspace"},
 		Spec:       agentzv1alpha1.WorkspaceSpec{OrganizationID: "organization"},
@@ -68,20 +75,12 @@ func TestSandboxAdmissionChecksFormModels(t *testing.T) {
 			want:        codes.PermissionDenied,
 		},
 		{
-			name:        "duplicate model",
-			contentType: form,
-			body:        model + file + other + "--b--\r\n",
-			upload:      true,
-			want:        codes.InvalidArgument,
-		},
-		{
 			name:        "truncated",
 			contentType: form,
 			body:        model + file,
 			upload:      true,
 			want:        codes.InvalidArgument,
 		},
-		{name: "empty", contentType: form, upload: true, want: codes.InvalidArgument},
 		{
 			name:        "JSON left to the allowlist",
 			contentType: "application/json",

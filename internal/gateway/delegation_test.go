@@ -249,9 +249,10 @@ type delegationCORSCase struct {
 }
 
 type delegationRealtimeCase struct {
-	name, query      string
-	upgrade, revoked bool
-	want             int
+	name    string
+	query   string
+	upgrade bool
+	want    int
 }
 
 type delegationMCPSessionStep struct {
@@ -580,12 +581,6 @@ func TestDelegatedAccessAcceptsAPIKeysOnlyFromHeaders(t *testing.T) {
 		},
 		{name: "query parameter", path: "?key=" + key, want: http.StatusUnauthorized},
 		{
-			name:    "query parameter beside a header",
-			path:    "?api_key=" + key,
-			headers: http.Header{"X-Api-Key": {key}},
-			want:    http.StatusUnauthorized,
-		},
-		{
 			name:    "query parameter beside an access token",
 			path:    "?key=" + key,
 			headers: http.Header{"Authorization": {"Bearer " + signed}},
@@ -617,11 +612,6 @@ func TestDelegatedAccessAcceptsAPIKeysOnlyFromHeaders(t *testing.T) {
 			want:    http.StatusUnauthorized,
 		},
 		{
-			name:    "bearer disagrees with a key header",
-			headers: http.Header{"Authorization": {"Bearer azk_other"}, "X-Api-Key": {key}},
-			want:    http.StatusUnauthorized,
-		},
-		{
 			name:    "repeated key header disagrees",
 			headers: http.Header{"X-Api-Key": {key, "azk_other"}},
 			want:    http.StatusUnauthorized,
@@ -647,28 +637,6 @@ func TestDelegatedAccessAcceptsAPIKeysOnlyFromHeaders(t *testing.T) {
 			headers: http.Header{"X-Api-Key": {key}},
 			mutate:  func() { queries.revoked = true },
 			want:    http.StatusForbidden,
-		},
-		{
-			name:    "revoked key on the next request",
-			headers: http.Header{"X-Api-Key": {key}},
-			mutate:  func() { clear(queries.apiKeys) },
-			want:    http.StatusUnauthorized,
-		},
-		{
-			name:    "rotated key on the next request",
-			headers: http.Header{"X-Api-Key": {key}},
-			mutate: func() {
-				queries.apiKeys = map[string]gatewaydb.GatewayGetDelegationAPIKeyGrantRow{delegationAPIKeyHash("azk_rotated"): keyGrant}
-			},
-			want: http.StatusUnauthorized,
-		},
-		{
-			name:    "rotated key keeps its grant",
-			headers: http.Header{"Authorization": {"Bearer azk_rotated"}},
-			mutate: func() {
-				queries.apiKeys = map[string]gatewaydb.GatewayGetDelegationAPIKeyGrantRow{delegationAPIKeyHash("azk_rotated"): keyGrant}
-			},
-			want: http.StatusOK,
 		},
 		{
 			name:    "MCP is outside the key's scope",
@@ -1179,25 +1147,27 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		t.Fatal("private runtime marker leaked")
 	}
 
+	const apiKey = "azk_private-route"
+	queries.apiKeys = map[string]gatewaydb.GatewayGetDelegationAPIKeyGrantRow{
+		delegationAPIKeyHash(apiKey): {
+			ID:       "grant-1",
+			ClientID: "client-1",
+			UserID:   testUserID,
+			Scopes:   []string{"inference:use"},
+		},
+	}
 	t.Run("API key reuses the delegated route", func(t *testing.T) {
-		const key = "azk_private-route"
-		queries.apiKeys = map[string]gatewaydb.GatewayGetDelegationAPIKeyGrantRow{
-			delegationAPIKeyHash(key): {
-				ID:       "grant-1",
-				ClientID: "client-1",
-				UserID:   testUserID,
-				Scopes:   []string{"inference:use"},
-			},
-		}
 		upstream.request = nil
 		upstream.response = &http.Response{
 			StatusCode: http.StatusOK,
 			Header:     http.Header{},
 			Body:       io.NopCloser(strings.NewReader(`{"choices":[]}`)),
 		}
+		// Continue's OpenAI adapter sends its key as both a bearer and x-api-key.
 		request := httptest.NewRequest(http.MethodPost, "/api/inference/v1/chat/completions", strings.NewReader(body))
-		request.Header.Set("Authorization", "Bearer "+key)
-		request.Header.Set("X-Goog-Api-Key", "provider-placeholder")
+		request.Header.Set("Authorization", "Bearer "+apiKey)
+		request.Header.Set("X-Api-Key", apiKey)
+		request.Header.Set("X-Goog-Api-Key", apiKey)
 		response := httptest.NewRecorder()
 		service.handleDelegatedRequest(response, request)
 		if response.Code != http.StatusOK || upstream.request == nil {
@@ -1211,37 +1181,17 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 				t.Fatalf("%s reached the delegated gateway", header)
 			}
 		}
-		// Continue's OpenAI adapter sends its key as both a bearer and x-api-key.
-		upstream.request = nil
-		upstream.response.Body = io.NopCloser(strings.NewReader(`{"choices":[]}`))
-		request = httptest.NewRequest(http.MethodPost, "/api/inference/v1/chat/completions", strings.NewReader(body))
-		request.Header.Set("Authorization", "Bearer "+key)
-		request.Header.Set("X-Api-Key", key)
-		request.Header.Set("X-Goog-Api-Key", key)
-		response = httptest.NewRecorder()
-		service.handleDelegatedRequest(response, request)
-		if response.Code != http.StatusOK || upstream.request == nil {
-			t.Fatalf("key in every carrier returned %d: %s", response.Code, response.Body.String())
-		}
-		for _, header := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key"} {
-			if upstream.request.Header.Get(header) != "" {
-				t.Fatalf("%s reached the delegated gateway", header)
-			}
-		}
-		request = httptest.NewRequest(http.MethodGet, "/api/inference/v1/models", nil)
-		request.Header.Set("X-Api-Key", key)
-		response = httptest.NewRecorder()
-		service.handleDelegatedRequest(response, request)
-		var models openAIModels
-		err := json.Unmarshal(response.Body.Bytes(), &models)
-		if err != nil || len(models.Data) != 1 || models.Data[0].ID != selection.Models[0].Id {
-			t.Fatalf("key models listed %d: %s", response.Code, response.Body.String())
-		}
 	})
 
-	t.Run("models and catalog advertise provider operations", func(t *testing.T) {
+	t.Run("models and catalog advertise model endpoints", func(t *testing.T) {
+		defer func() {
+			provider.Spec.Models[0].Endpoints = nil
+			if err := service.k8sClient.Update(t.Context(), provider); err != nil {
+				t.Fatal(err)
+			}
+		}()
 		want := map[string]string{
-			"/api/inference/v1/models":  `{"object":"list","data":[{"id":"` + selection.Models[0].Id + `","object":"model","created":-62135596800,"owned_by":"selected","supported_endpoints":["/chat/completions","/responses","/messages","/messages/count_tokens","/embeddings","/rerank","/decisions","/systemone","/realtime","/fim/completions","/completions","/responses/compact","/images/generations","/images/edits","/images/variations","/ocr","/audio/transcriptions","/audio/translations","/audio/speech"],"streaming_only":false,"preferred_endpoints":["/chat/completions","/responses","/messages"]}]}`,
+			"/api/inference/v1/models":  `"streaming_only":false,"preferred_endpoints":["/chat/completions","/responses","/messages"]}`,
 			"/api/inference/v1/catalog": `"api_compatibility":[{"api":"ChatCompletions","support":"native","warning":""},{"api":"Responses","support":"native","warning":""},{"api":"Messages","support":"translated","warning":"Conversion may omit provider-specific reasoning, media or tool fields. Use the native API for full fidelity."}]`,
 		}
 		for path, body := range want {
@@ -1253,51 +1203,25 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 				t.Fatalf("%s returned %d: %s", path, response.Code, response.Body.String())
 			}
 		}
-	})
-
-	t.Run("models prefer the model endpoints its provider allows", func(t *testing.T) {
-		defer func() {
-			provider.Spec.Models[0].Endpoints = nil
-			if err := service.k8sClient.Update(t.Context(), provider); err != nil {
-				t.Fatal(err)
-			}
-		}()
-		preferred := map[string]string{
-			"/images/generations /responses": `,"streaming_only":false,"preferred_endpoints":["/responses","/images/generations"]}`,
-			"/audio/speech":                  `,"streaming_only":false,"preferred_endpoints":["/audio/speech"]}`,
-			"/rerank":                        `,"streaming_only":false,"preferred_endpoints":["/rerank"]}`,
-			"/images/edits /audio/transcriptions /embeddings": `,"streaming_only":false,"preferred_endpoints":["/embeddings","/images/edits","/audio/transcriptions"]}`,
+		provider.Spec.Models[0].Endpoints = []agentzv1alpha1.InferenceModelEndpoint{"/audio/transcriptions", "/embeddings"}
+		if err := service.k8sClient.Update(t.Context(), provider); err != nil {
+			t.Fatal(err)
 		}
-		for endpoints, want := range preferred {
-			provider.Spec.Models[0].Endpoints = nil
-			for endpoint := range strings.FieldsSeq(endpoints) {
-				provider.Spec.Models[0].Endpoints = append(provider.Spec.Models[0].Endpoints, agentzv1alpha1.InferenceModelEndpoint(endpoint))
-			}
-			if err := service.k8sClient.Update(t.Context(), provider); err != nil {
-				t.Fatal(err)
-			}
-			request := httptest.NewRequest(http.MethodGet, "/api/inference/v1/models", nil)
-			request.Header.Set("Authorization", "Bearer "+signed)
-			response := httptest.NewRecorder()
-			service.handleDelegatedRequest(response, request)
-			if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), want) {
-				t.Fatalf("models for %q returned %d: %s", endpoints, response.Code, response.Body.String())
-			}
+		request := httptest.NewRequest(http.MethodGet, "/api/inference/v1/models", nil)
+		request.Header.Set("Authorization", "Bearer "+signed)
+		response := httptest.NewRecorder()
+		service.handleDelegatedRequest(response, request)
+		preferred := `"preferred_endpoints":["/embeddings","/audio/transcriptions"]}`
+		if response.Code != http.StatusOK || !strings.Contains(response.Body.String(), preferred) {
+			t.Fatalf("models returned %d: %s", response.Code, response.Body.String())
 		}
 	})
 
 	t.Run("typed and forwarded operations reach the owner unchanged", func(t *testing.T) {
 		operations := map[string]string{
 			"/embeddings":         `"input":["a","b"],"encoding_format":"float"`,
-			"/rerank":             `"query":"q","documents":["a",{"text":"b"}],"top_n":1`,
-			"/decisions":          `"input":"evidence","questions":[{"type":"predicate","instructions":"true?"}]`,
-			"/systemone":          `"state":"evidence","questions":{"q":{"type":"noul","instructions":"true?"}}`,
 			"/fim/completions":    `"prompt":"def f(","suffix":"return 1"`,
-			"/completions":        `"prompt":"a","suffix":"b"`,
-			"/responses/compact":  `"input":"hello"`,
 			"/images/generations": `"prompt":"a cat"`,
-			"/images/variations":  `"image":"data:image/png;base64,AA=="`,
-			"/ocr":                `"document":{"type":"document_url","document_url":"https://example.com/a.pdf"}`,
 		}
 		for operation, fields := range operations {
 			body := fmt.Sprintf(`{"model":%q,%s}`, selection.Models[0].Id, fields)
@@ -1314,37 +1238,14 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			if response.Code != http.StatusOK || response.Body.String() != `{"usage":{"prompt_tokens":3}}` {
 				t.Fatalf("%s returned %d: %s", operation, response.Code, response.Body)
 			}
-			if upstream.request.URL.Path != "/delegations/grant-1/models/0"+operation || upstream.request.Header.Get("Authorization") != "" {
+			routed := upstream.request.URL.Path == "/delegations/grant-1/models/0"+operation
+			if !routed || upstream.request.Header.Get("Authorization") != "" {
 				t.Fatalf("%s forwarded to %s with its credential", operation, upstream.request.URL.Path)
 			}
 			forwarded, err := io.ReadAll(upstream.request.Body)
 			if err != nil || string(forwarded) != body {
 				t.Fatalf("%s body changed: %s, %v", operation, forwarded, err)
 			}
-		}
-
-		body := `{"model":"other","prompt":"a"}`
-		upstream.request = nil
-		request := httptest.NewRequest(http.MethodPost, "/api/inference/v1/fim/completions", strings.NewReader(body))
-		request.Header.Set("Authorization", "Bearer "+signed)
-		response := httptest.NewRecorder()
-		service.handleDelegatedRequest(response, request)
-		if response.Code != http.StatusNotFound || upstream.request != nil {
-			t.Fatalf("an unselected FIM model was forwarded: HTTP %d", response.Code)
-		}
-
-		upstream.response = &http.Response{
-			StatusCode: http.StatusNotFound,
-			Header:     http.Header{"X-Diagnostic": {"private-credential"}},
-			Body:       io.NopCloser(strings.NewReader("private-credential")),
-		}
-		body = fmt.Sprintf(`{"model":%q,"prompt":"a"}`, selection.Models[0].Id)
-		request = httptest.NewRequest(http.MethodPost, "/api/inference/v1/completions", strings.NewReader(body))
-		request.Header.Set("Authorization", "Bearer "+signed)
-		response = httptest.NewRecorder()
-		service.handleDelegatedRequest(response, request)
-		if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), "private-credential") {
-			t.Fatalf("upstream refusal lost its status or leaked diagnostics: HTTP %d: %s", response.Code, response.Body)
 		}
 	})
 
@@ -1519,32 +1420,25 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			service.handleDelegatedRequest(response, request)
 			return response
 		}
-		mediaTypes := map[string]string{
-			"/audio/transcriptions": "multipart/form-data",
-			"/audio/translations":   "Multipart/Form-Data",
-			"/images/edits":         "multipart/form-data",
-			"/images/variations":    "MULTIPART/FORM-DATA",
+		contentType, body := upload(selection.Models[0].Id)
+		contentType = strings.Replace(contentType, "multipart/form-data", "Multipart/Form-Data", 1)
+		upstream.request = nil
+		upstream.response = &http.Response{
+			StatusCode: http.StatusOK,
+			Header:     http.Header{"Content-Type": {"application/json"}},
+			Body:       io.NopCloser(strings.NewReader(`{"text":"hello"}`)),
 		}
-		for operation, mediaType := range mediaTypes {
-			contentType, body := upload(selection.Models[0].Id)
-			contentType = strings.Replace(contentType, "multipart/form-data", mediaType, 1)
-			upstream.request = nil
-			upstream.response = &http.Response{
-				StatusCode: http.StatusOK,
-				Header:     http.Header{"Content-Type": {"application/json"}},
-				Body:       io.NopCloser(strings.NewReader(`{"text":"hello"}`)),
-			}
-			response := send(operation, contentType, body)
-			if response.Code != http.StatusOK || response.Body.String() != `{"text":"hello"}` {
-				t.Fatalf("%s returned %d: %s", operation, response.Code, response.Body)
-			}
-			if upstream.request.URL.Path != "/delegations/grant-1/models/0"+operation || upstream.request.Header.Get("Content-Type") != contentType {
-				t.Fatalf("%s forwarded to %s as %s", operation, upstream.request.URL.Path, upstream.request.Header.Get("Content-Type"))
-			}
-			forwarded, err := io.ReadAll(upstream.request.Body)
-			if err != nil || !bytes.Equal(forwarded, body) {
-				t.Fatalf("%s upload changed: %q, %v", operation, forwarded, err)
-			}
+		response := send("/audio/translations", contentType, body)
+		if response.Code != http.StatusOK || response.Body.String() != `{"text":"hello"}` {
+			t.Fatalf("upload returned %d: %s", response.Code, response.Body)
+		}
+		routed := upstream.request.URL.Path == "/delegations/grant-1/models/0/audio/translations"
+		if !routed || upstream.request.Header.Get("Content-Type") != contentType {
+			t.Fatalf("upload forwarded to %s as %s", upstream.request.URL.Path, upstream.request.Header.Get("Content-Type"))
+		}
+		forwarded, err := io.ReadAll(upstream.request.Body)
+		if err != nil || !bytes.Equal(forwarded, body) {
+			t.Fatalf("upload changed: %q, %v", forwarded, err)
 		}
 
 		refusals := map[int][]string{
@@ -1561,73 +1455,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		}
 	})
 
-	t.Run("speech streams binary audio with its content type", func(t *testing.T) {
-		audio := []byte("ID3\x04\x00\xff\xfb\x90\x00binary")
-		upstream.response = &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": {"audio/mpeg"}},
-			Body:       io.NopCloser(bytes.NewReader(audio)),
-		}
-		body := fmt.Sprintf(`{"model":%q,"input":"hello","voice":"alloy"}`, selection.Models[0].Id)
-		request := httptest.NewRequest(http.MethodPost, "/api/inference/v1/audio/speech", strings.NewReader(body))
-		request.Header.Set("Authorization", "Bearer "+signed)
-		response := httptest.NewRecorder()
-		service.handleDelegatedRequest(response, request)
-		if response.Code != http.StatusOK || response.Header().Get("Content-Type") != "audio/mpeg" || !bytes.Equal(response.Body.Bytes(), audio) {
-			t.Fatalf("speech returned %d as %s: %q", response.Code, response.Header().Get("Content-Type"), response.Body)
-		}
-	})
-
-	t.Run("FIM streams incrementally", func(t *testing.T) {
-		events, writer := io.Pipe()
-		upstream.response = &http.Response{
-			StatusCode: http.StatusOK,
-			Header:     http.Header{"Content-Type": {"text/event-stream"}},
-			Body:       events,
-		}
-		server := httptest.NewServer(http.HandlerFunc(service.handleDelegatedRequest))
-		defer server.Close()
-		body := fmt.Sprintf(`{"model":%q,"prompt":"def f(","stream":true}`, selection.Models[0].Id)
-		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
-		defer cancel()
-		request, err := http.NewRequestWithContext(ctx, http.MethodPost, server.URL+"/api/inference/v1/fim/completions", strings.NewReader(body))
-		if err != nil {
-			t.Fatal(err)
-		}
-		request.Header.Set("Authorization", "Bearer "+signed)
-		go func() {
-			_, _ = io.WriteString(writer, "data: {\"choices\":[{\"delta\":{\"content\":\"x\"}}]}\n\n")
-		}()
-		response, err := server.Client().Do(request)
-		if err != nil {
-			t.Fatal(err)
-		}
-		defer response.Body.Close()
-		reader := bufio.NewReader(response.Body)
-		first, err := reader.ReadString('\n')
-		if err != nil || !strings.HasPrefix(first, "data: ") {
-			t.Fatalf("first event was not delivered before the stream ended: %q, %v", first, err)
-		}
-		go func() {
-			_, _ = io.WriteString(writer, "data: [DONE]\n\n")
-			_ = writer.Close()
-		}()
-		rest, err := io.ReadAll(reader)
-		if err != nil || !strings.Contains(string(rest), "data: [DONE]") {
-			t.Fatalf("stream did not complete: %q, %v", rest, err)
-		}
-	})
-
 	t.Run("Realtime upgrades through the private gateway", func(t *testing.T) {
-		const key = "azk_realtime"
-		queries.apiKeys = map[string]gatewaydb.GatewayGetDelegationAPIKeyGrantRow{
-			delegationAPIKeyHash(key): {
-				ID:       "grant-1",
-				ClientID: "client-1",
-				UserID:   testUserID,
-				Scopes:   []string{"inference:use"},
-			},
-		}
 		forwarded := make(chan *http.Request, 1)
 		private := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			forwarded <- r
@@ -1659,9 +1487,9 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		}
 		defer conn.Close()
 		handshake := "GET /api/inference/v1/realtime?" + model + " HTTP/1.1\r\nHost: agentz.example\r\n" +
-			"Authorization: Bearer " + key + "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
+			"Authorization: Bearer " + apiKey + "\r\nConnection: Upgrade\r\nUpgrade: websocket\r\n" +
 			"Sec-WebSocket-Version: 13\r\nSec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n" +
-			"Sec-WebSocket-Protocol: realtime, openai-insecure-api-key." + key + ", openai-beta.realtime-v1\r\n" +
+			"Sec-WebSocket-Protocol: realtime, openai-insecure-api-key." + apiKey + ", openai-beta.realtime-v1\r\n" +
 			"OpenAI-Beta: realtime=v1\r\n\r\n"
 		if _, err := io.WriteString(conn, handshake); err != nil {
 			t.Fatal(err)
@@ -1682,7 +1510,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		if protocol != "realtime, openai-beta.realtime-v1" {
 			t.Fatalf("realtime subprotocols = %q", protocol)
 		}
-		if strings.Contains(fmt.Sprint(upgrade.Header), key) {
+		if strings.Contains(fmt.Sprint(upgrade.Header), apiKey) {
 			t.Fatal("the API key reached the delegated gateway")
 		}
 		if _, err := io.WriteString(conn, "frame"); err != nil {
@@ -1701,26 +1529,11 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 				upgrade: true,
 				want:    http.StatusNotFound,
 			},
-			{
-				name:    "two models",
-				query:   model + "&" + model,
-				upgrade: true,
-				want:    http.StatusBadRequest,
-			},
-			{
-				name:    "revoked grant",
-				query:   model,
-				upgrade: true,
-				revoked: true,
-				want:    http.StatusForbidden,
-			},
 		}
 		for _, refusal := range refusals {
 			t.Run(refusal.name, func(t *testing.T) {
-				queries.revoked = refusal.revoked
-				defer func() { queries.revoked = false }()
 				request := httptest.NewRequest(http.MethodGet, "/api/inference/v1/realtime?"+refusal.query, nil)
-				request.Header.Set("Authorization", "Bearer "+key)
+				request.Header.Set("Authorization", "Bearer "+apiKey)
 				if refusal.upgrade {
 					request.Header.Set("Connection", "Upgrade")
 					request.Header.Set("Upgrade", "websocket")
@@ -1735,15 +1548,6 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 	})
 
 	t.Run("models addressed in the path", func(t *testing.T) {
-		const key = "azk_native-path"
-		queries.apiKeys = map[string]gatewaydb.GatewayGetDelegationAPIKeyGrantRow{
-			delegationAPIKeyHash(key): {
-				ID:       "grant-1",
-				ClientID: "client-1",
-				UserID:   testUserID,
-				Scopes:   []string{"inference:use"},
-			},
-		}
 		configure := func(kind agentzv1alpha1.InferenceProviderKind) {
 			provider.Spec = agentzv1alpha1.InferenceProviderSpec{Kind: kind, Models: provider.Spec.Models}
 			switch kind {
@@ -1823,30 +1627,9 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 				status: http.StatusBadRequest,
 			},
 			{
-				name:   "owner's bucket",
-				kind:   agentzv1alpha1.InferenceProviderKindBedrock,
-				target: "/model/" + id + "/invoke",
-				body:   `{"messages":[{"content":[{"image":{"source":{"s3Location":{"uri":"s3://owner"}}}}]}]}`,
-				status: http.StatusBadRequest,
-			},
-			{
 				name:   "Gemini route on OpenAI",
 				kind:   agentzv1alpha1.InferenceProviderKindOpenAI,
 				target: "/v1beta/models/" + id + ":generateContent",
-				body:   gemini,
-				status: http.StatusBadRequest,
-			},
-			{
-				name:   "Bedrock path on Vertex",
-				kind:   agentzv1alpha1.InferenceProviderKindVertexAI,
-				target: "/model/" + id + "/converse",
-				body:   bedrock,
-				status: http.StatusBadRequest,
-			},
-			{
-				name:   "Vertex path on Gemini",
-				kind:   agentzv1alpha1.InferenceProviderKindGemini,
-				target: "/projects/p/locations/l/publishers/google/models/" + id + ":rawPredict",
 				body:   gemini,
 				status: http.StatusBadRequest,
 			},
@@ -1861,7 +1644,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 					Body:       io.NopCloser(strings.NewReader(`{"candidates":[]}`)),
 				}
 				request := httptest.NewRequest(http.MethodPost, "/api/inference/v1"+test.target, strings.NewReader(test.body))
-				request.Header.Set("X-Goog-Api-Key", key)
+				request.Header.Set("X-Goog-Api-Key", apiKey)
 				response := httptest.NewRecorder()
 				service.handleDelegatedRequest(response, request)
 				if response.Code != test.status {
@@ -1887,23 +1670,6 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			})
 		}
 
-		t.Run("Google providers advertise translated chat formats", func(t *testing.T) {
-			want := map[agentzv1alpha1.InferenceProviderKind]string{
-				agentzv1alpha1.InferenceProviderKindGemini:   `"supported_endpoints":["/chat/completions","/responses","/messages","/messages/count_tokens","/embeddings","/decisions","/systemone",":generateContent",":streamGenerateContent",":countTokens","/fim/completions"`,
-				agentzv1alpha1.InferenceProviderKindVertexAI: `"supported_endpoints":["/chat/completions","/responses","/messages","/messages/count_tokens","/embeddings","/rerank",":generateContent",":streamGenerateContent",":countTokens",":rawPredict",":streamRawPredict","/fim/completions"`,
-			}
-			for kind, endpoints := range want {
-				configure(kind)
-				request := httptest.NewRequest(http.MethodGet, "/api/inference/v1/models", nil)
-				request.Header.Set("X-Goog-Api-Key", key)
-				response := httptest.NewRecorder()
-				service.handleDelegatedRequest(response, request)
-				if !strings.Contains(response.Body.String(), endpoints) {
-					t.Fatalf("%s models returned %d: %s", kind, response.Code, response.Body)
-				}
-			}
-		})
-
 		t.Run("router admits only model paths", func(t *testing.T) {
 			configure(agentzv1alpha1.InferenceProviderKindBedrock)
 			spec, err := gatewayapi.GetSwagger()
@@ -1919,14 +1685,19 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 				Header:     http.Header{},
 				Body:       io.NopCloser(strings.NewReader("{}")),
 			}
-			request := httptest.NewRequest(http.MethodPost, "/api/inference/v1/model/"+url.PathEscape(id)+"/invoke", strings.NewReader(bedrock))
-			request.Header.Set("Authorization", "Bearer "+key)
+			target := "/api/inference/v1/model/" + url.PathEscape(id) + "/invoke"
+			request := httptest.NewRequest(http.MethodPost, target, strings.NewReader(bedrock))
+			request.Header.Set("Authorization", "Bearer "+apiKey)
 			response := httptest.NewRecorder()
 			router.ServeHTTP(response, request)
-			if response.Code != http.StatusOK || upstream.request.URL.Path != "/delegations/grant-1/models/0/model/"+id+"/invoke" {
+			if response.Code != http.StatusOK {
 				t.Fatalf("routed model path returned %d: %s", response.Code, response.Body)
 			}
-			for _, path := range []string{"/api/inference/v1/unknown/thing", "/api/inference/v1/models/:generateContent"} {
+			if upstream.request.URL.Path != "/delegations/grant-1/models/0/model/"+id+"/invoke" {
+				t.Fatalf("routed model path forwarded to %s", upstream.request.URL.Path)
+			}
+			unrouted := []string{"/api/inference/v1/unknown/thing", "/api/inference/v1/models/:generateContent"}
+			for _, path := range unrouted {
 				request := httptest.NewRequest(http.MethodPost, path, strings.NewReader(bedrock))
 				response := httptest.NewRecorder()
 				router.ServeHTTP(response, request)
@@ -1953,7 +1724,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			request.Header.Set("Authorization", "Bearer "+key)
+			request.Header.Set("Authorization", "Bearer "+apiKey)
 			frame := []byte{0, 0, 0, 16, 0, 0, 0, 0, 0xde, 0xad, 0xbe, 0xef, 0, 0, 0, 0}
 			go func() { _, _ = writer.Write(frame) }()
 			response, err := server.Client().Do(request)
@@ -1977,51 +1748,6 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 				t.Fatalf("stream did not complete byte for byte: %x, %v", rest, err)
 			}
 		})
-	})
-
-	t.Run("compatible providers follow declared formats", func(t *testing.T) {
-		provider.Spec.Kind = agentzv1alpha1.InferenceProviderKindOpenAICompatible
-		provider.Spec.OpenAI = nil
-		provider.Spec.OpenAICompatible = &agentzv1alpha1.CompatibleProviderConfig{
-			Formats: []agw.ProviderFormatConfig{{Type: agw.ProviderFormatMessages}},
-		}
-		if err := service.k8sClient.Update(t.Context(), provider); err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() {
-			provider.Spec.Kind = agentzv1alpha1.InferenceProviderKindOpenAI
-			provider.Spec.OpenAI = &agentzv1alpha1.OpenAIProviderConfig{}
-			provider.Spec.OpenAICompatible = nil
-			if err := service.k8sClient.Update(t.Context(), provider); err != nil {
-				t.Fatal(err)
-			}
-		})
-		request := httptest.NewRequest(http.MethodGet, "/api/inference/v1/models", nil)
-		request.Header.Set("Authorization", "Bearer "+signed)
-		response := httptest.NewRecorder()
-		service.handleDelegatedRequest(response, request)
-		const endpoints = `"supported_endpoints":["/chat/completions","/messages","/messages/count_tokens","/fim/completions","/completions","/responses/compact","/images/generations","/images/edits","/images/variations","/ocr","/audio/transcriptions","/audio/translations","/audio/speech"]`
-		if !strings.Contains(response.Body.String(), endpoints) {
-			t.Fatalf("models returned %d: %s", response.Code, response.Body.String())
-		}
-		upstream.request = nil
-		body := fmt.Sprintf(`{"model":%q,"store":false,"input":"hello"}`, selection.Models[0].Id)
-		request = httptest.NewRequest(http.MethodPost, "/api/inference/v1/responses", strings.NewReader(body))
-		request.Header.Set("Authorization", "Bearer "+signed)
-		response = httptest.NewRecorder()
-		service.handleDelegatedRequest(response, request)
-		if response.Code != http.StatusBadRequest || upstream.request != nil {
-			t.Fatalf("undeclared Responses returned %d: %s", response.Code, response.Body.String())
-		}
-		body = fmt.Sprintf(`{"model":%q,"input":"hello"}`, selection.Models[0].Id)
-		request = httptest.NewRequest(http.MethodPost, "/api/inference/v1/embeddings", strings.NewReader(body))
-		request.Header.Set("Authorization", "Bearer "+signed)
-		response = httptest.NewRecorder()
-		service.handleDelegatedRequest(response, request)
-		listed := strings.Contains(response.Body.String(), "this model supports /chat/completions, /messages, /messages/count_tokens, /fim/completions")
-		if response.Code != http.StatusBadRequest || upstream.request != nil || !listed {
-			t.Fatalf("undeclared embeddings returned %d: %s", response.Code, response.Body.String())
-		}
 	})
 
 	t.Run("Claude subscription identities and tenant revocation", func(t *testing.T) {

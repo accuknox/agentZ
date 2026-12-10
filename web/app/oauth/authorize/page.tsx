@@ -127,7 +127,7 @@ async function AuthorizeContent({ searchParams }: PageProps<"/oauth/authorize">)
         description="You need Use externally permission in this agent's workspace to continue."
       />
     )
-  if (request.type === "authorization_code" && transaction.grantId)
+  if (transaction.type === "authorization_code" && transaction.grantId)
     return <ResumeAuthorization oauthQuery={oauthQuery} />
   const organizationId =
     transaction.type === "api_key" ? transaction.organizationId : client.agent?.organizationId

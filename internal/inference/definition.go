@@ -381,16 +381,15 @@ func ValidateProvider(spec agentzv1alpha1.InferenceProviderSpec) []Issue {
 				},
 			)
 		}
+		declared := map[agentgatewayv1alpha1.ProviderFormat]bool{}
 		for i, format := range cfg.Formats {
-			declared := slices.ContainsFunc(cfg.Formats[:i], func(other agentgatewayv1alpha1.ProviderFormatConfig) bool {
-				return other.Type == format.Type
-			})
-			if declared {
+			if declared[format.Type] {
 				issues = append(issues, Issue{
 					Field:   fmt.Sprintf("%s.formats.%d.type", field, i),
 					Message: "format must be unique",
 				})
 			}
+			declared[format.Type] = true
 		}
 		if cfg.AuthMode == agentzv1alpha1.CompatibleProviderAuthModeAPIKey && cfg.AuthHeader == "" {
 			issues = append(

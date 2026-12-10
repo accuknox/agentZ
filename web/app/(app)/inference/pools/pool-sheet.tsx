@@ -227,6 +227,7 @@ export function PoolSheet({
     | undefined
   const first = models[0]
   if (first && models.length === selected.length) {
+    const outputs = models.flatMap((model) => model.limits.output ?? [])
     contract = {
       capabilities: {
         attachment: models.every((model) => model.capabilities.attachment),
@@ -245,7 +246,7 @@ export function PoolSheet({
       limits: {
         context: Math.min(...models.map((model) => model.limits.context)),
         input: Math.min(...models.map((model) => model.limits.input ?? model.limits.context)),
-        output: Math.min(...models.flatMap((model) => model.limits.output ?? [])),
+        output: outputs.length === models.length ? Math.min(...outputs) : undefined,
       },
     }
   }

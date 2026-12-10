@@ -15,7 +15,7 @@ import {
   type OAuthRefreshToken,
 } from "@better-auth/oauth-provider"
 import { z } from "zod"
-import { apiKeyGrantType, delegationScopes } from "@/data/schema"
+import { apiKeyExpiries, apiKeyGrantType, delegationScopes } from "@/data/schema"
 import { getDB, schema } from "@/db"
 import { getEnv } from "@/lib/env"
 import { getDelegationCatalog, getWorkspace, type DelegationCatalog } from "@/lib/gateway/client"
@@ -295,7 +295,7 @@ const consentRequest = z.discriminatedUnion("type", [
   z.object({
     type: z.literal("api_key"),
     clientId: z.string().min(1),
-    expiresInDays: z.enum(["30", "90", "365", "never"]),
+    expiresInDays: z.enum(apiKeyExpiries),
     // Identifies one issuance, so a retried approval cannot issue a second key.
     requestId: z.uuid(),
   }),
@@ -333,7 +333,6 @@ export async function delegationRequest(
       organizationId: client.organizationId,
       scopes: ["inference:use"],
       resources: [`${getEnv().BETTER_AUTH_URL}/api/inference/v1`],
-      grantId: null,
       expiresAt:
         request.expiresInDays === "never"
           ? null

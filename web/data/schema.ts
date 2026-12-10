@@ -37,6 +37,9 @@ export const delegationScopes = [
 /** apiKeyGrantType is the only grant of API key applications, so every OAuth flow rejects them. */
 export const apiKeyGrantType = "urn:agentz:params:oauth:grant-type:api-key"
 
+/** apiKeyExpiries are the lifetimes, in days, a member can choose for an API key. */
+export const apiKeyExpiries = ["30", "90", "365", "never"] as const
+
 /** applicationType reads the client type an application was registered with. */
 export function applicationType(
   client: Pick<

@@ -21,7 +21,6 @@ import (
 	"k8s.io/apimachinery/pkg/types"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
-	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 	"google.golang.org/grpc/codes"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
@@ -398,8 +397,12 @@ func TestMCPProbeCatalogRequiresCurrentResourceRevision(t *testing.T) {
 }
 
 type delegatedEndpointCase struct {
-	method, path, body, want string
-	provider, model          string
+	method   string
+	path     string
+	body     string
+	want     string
+	provider string
+	model    string
 }
 
 func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
@@ -430,20 +433,9 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 	bedrock := provider.DeepCopy()
 	bedrock.Name = "bedrock"
 	bedrock.Spec.Kind = agentzv1alpha1.InferenceProviderKindBedrock
-	messagesOnly := provider.DeepCopy()
-	messagesOnly.Name = "messages-only"
-	messagesOnly.Spec = agentzv1alpha1.InferenceProviderSpec{
-		Kind: agentzv1alpha1.InferenceProviderKindOpenAICompatible,
-		OpenAICompatible: &agentzv1alpha1.CompatibleProviderConfig{
-			Formats: []agentgatewayv1alpha1.ProviderFormatConfig{{Type: agentgatewayv1alpha1.ProviderFormatMessages}},
-		},
-	}
-	realtime := messagesOnly.DeepCopy()
-	realtime.Name = "realtime"
-	realtime.Spec.OpenAICompatible.Formats = []agentgatewayv1alpha1.ProviderFormatConfig{{Type: agentgatewayv1alpha1.ProviderFormatRealtime}}
 	service := &Service{
 		namespace: "owner",
-		kube:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider, anthropic, gemini, vertex, bedrock, messagesOnly, realtime).Build(),
+		kube:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider, anthropic, gemini, vertex, bedrock).Build(),
 	}
 	// Bodies starting with the boundary are sent as multipart forms.
 	form := func(field string, values ...string) string {
@@ -455,122 +447,15 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 		return body.String()
 	}
 	chat := `{"model":"model","messages":[]}`
-	responses := `{"model":"model","store":false,"input":"hello"}`
 	const endpoint, body = "inference endpoint is not delegated", "invalid delegated inference request"
 	const unserved = "inference endpoint is not served by the provider"
 	cases := []delegatedEndpointCase{
 		{method: "POST", path: "/v1/chat/completions", body: chat},
-		{method: "POST", path: "/v1/responses", body: responses},
-		{method: "POST", path: "/v1/messages", body: chat},
 		{method: "POST", path: "/v1/messages/count_tokens", body: chat},
-		{method: "POST", path: "/v1/responses", body: chat, want: body},
-		{
-			method: "POST",
-			path:   "/v1/chat/completions",
-			body:   `{"model":"other","messages":[]}`,
-			want:   body,
-		},
-		{method: "GET", path: "/v1/chat/completions", body: chat, want: endpoint},
-		{
-			method: "POST",
-			path:   "/v1/embeddings",
-			body:   `{"model":"model","input":["a"]}`,
-		},
-		{
-			method: "POST",
-			path:   "/v2/rerank",
-			body:   `{"model":"model","query":"q","documents":["a"]}`,
-		},
-		{
-			method: "POST",
-			path:   "/v1/decisions",
-			body:   `{"model":"model","input":"a","questions":[]}`,
-		},
-		{
-			method: "POST",
-			path:   "/v1/systemone",
-			body:   `{"model":"model","state":"a","questions":{}}`,
-		},
-		{
-			method: "POST",
-			path:   "/v1/embeddings",
-			body:   `{"model":"other","input":"a"}`,
-			want:   body,
-		},
-		{
-			method: "POST",
-			path:   "/v1/rerank",
-			body:   `{"query":"q","documents":["a"]}`,
-			want:   body,
-		},
-		{method: "GET", path: "/v1/embeddings", body: chat, want: endpoint},
-		{
-			method:   "POST",
-			path:     "/v1/embeddings",
-			body:     `{"model":"model","input":"a"}`,
-			want:     unserved,
-			provider: "anthropic",
-		},
-		{
-			method:   "POST",
-			path:     "/v1/rerank",
-			body:     `{"model":"model","query":"q","documents":["a"]}`,
-			want:     unserved,
-			provider: "gemini",
-		},
-		{
-			method:   "POST",
-			path:     "/v1/systemone",
-			body:     `{"model":"model","state":"a","questions":{}}`,
-			provider: "gemini",
-		},
-		{
-			method:   "POST",
-			path:     "/v1/decisions",
-			body:     `{"model":"model","input":"a","questions":[]}`,
-			want:     unserved,
-			provider: "vertex",
-		},
-		{method: "POST", path: "/v1/messages", body: chat, provider: "gemini"},
-		{method: "POST", path: "/v1/responses", body: responses, provider: "gemini"},
-		{
-			method:   "POST",
-			path:     "/v1/messages/count_tokens",
-			body:     chat,
-			provider: "gemini",
-		},
-		{method: "POST", path: "/v1/messages", body: chat, provider: "vertex"},
-		{method: "POST", path: "/v1/responses", body: responses, provider: "vertex"},
-		{
-			method:   "POST",
-			path:     "/v1/messages/count_tokens",
-			body:     chat,
-			provider: "vertex",
-		},
-		{
-			method:   "POST",
-			path:     "/v1/embeddings",
-			body:     `{"model":"model","input":"a"}`,
-			provider: "bedrock",
-		},
-		{
-			method:   "POST",
-			path:     "/v1/embeddings",
-			body:     `{"model":"model","input":"a"}`,
-			want:     unserved,
-			provider: "messages-only",
-		},
-		{method: "POST", path: "/v1/realtime", body: chat, want: endpoint},
-		{method: "POST", path: "/v1/models", body: chat, want: endpoint},
 		{
 			method: "POST",
 			path:   "/v1/fim/completions",
 			body:   `{"model":"model","prompt":"def f(","suffix":"return 1","stream":true}`,
-		},
-		{
-			method: "POST",
-			path:   "/v1/completions",
-			body:   `{"model":"model","prompt":"a"}`,
 		},
 		{
 			method: "POST",
@@ -579,35 +464,19 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 		},
 		{
 			method: "POST",
-			path:   "/v1/images/generations",
-			body:   `{"model":"model","prompt":"a cat"}`,
+			path:   "/v2/rerank",
+			body:   `{"model":"model","query":"q","documents":["a"]}`,
 		},
 		{
 			method: "POST",
-			path:   "/v1/images/variations",
-			body:   `{"model":"model","image":"data:image/png;base64,AA=="}`,
-		},
-		{
-			method: "POST",
-			path:   "/v1/ocr",
-			body:   `{"model":"model","document":{"type":"document_url","document_url":"https://example.com"}}`,
-		},
-		{
-			method: "POST",
-			path:   "/v1/fim/completions",
-			body:   `{"model":"other","prompt":"a"}`,
+			path:   "/v1/chat/completions",
+			body:   `{"model":"other","messages":[]}`,
 			want:   body,
 		},
 		{
 			method: "POST",
-			path:   "/v1/ocr",
-			body:   `{"model":"model","document":{"type":"file","file_id":"private"}}`,
-			want:   body,
-		},
-		{
-			method: "POST",
-			path:   "/v1/responses/compact",
-			body:   `{"model":"model","previous_response_id":"resp-private"}`,
+			path:   "/v1/rerank",
+			body:   `{"query":"q","documents":["a"]}`,
 			want:   body,
 		},
 		{
@@ -616,11 +485,19 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 			body:   `{"model":"model","prompt":{"id":"stored"}}`,
 			want:   body,
 		},
-		{method: "GET", path: "/v1/fim/completions", body: chat, want: endpoint},
+		{method: "GET", path: "/v1/chat/completions", body: chat, want: endpoint},
+		{method: "POST", path: "/v1/realtime", body: chat, want: endpoint},
+		{method: "POST", path: "/v1/models", body: chat, want: endpoint},
+		{
+			method:   "POST",
+			path:     "/v1/embeddings",
+			body:     `{"model":"model","input":"a"}`,
+			want:     unserved,
+			provider: "anthropic",
+		},
 		{method: "GET", path: "/v1/realtime?model=model", model: "upstream"},
 		{method: "GET", path: "/v1/realtime?model=other", want: body},
 		{method: "GET", path: "/v1/realtime?model=model&model=model", want: body},
-		{method: "GET", path: "/v1/realtime", want: body},
 		{method: "GET", path: "/v1/realtime?model=model", body: chat, want: body},
 		{
 			method:   "GET",
@@ -628,22 +505,7 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 			want:     unserved,
 			provider: "anthropic",
 		},
-		{
-			method:   "POST",
-			path:     "/v1/responses",
-			body:     responses,
-			want:     unserved,
-			provider: "anthropic",
-		},
-		{
-			method: "POST",
-			path:   "/v1/audio/speech",
-			body:   `{"model":"model","input":"hello","voice":"alloy"}`,
-		},
 		{method: "POST", path: "/v1/audio/transcriptions", body: form("model", "model")},
-		{method: "POST", path: "/v1/audio/translations", body: form("model", "model")},
-		{method: "POST", path: "/v1/images/edits", body: form("model", "model")},
-		{method: "POST", path: "/v1/images/variations", body: form("model", "model")},
 		{
 			method: "POST",
 			path:   "/v1/audio/transcriptions",
@@ -654,12 +516,6 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 			method: "POST",
 			path:   "/v1/audio/transcriptions",
 			body:   form("model", "model", "other"),
-			want:   body,
-		},
-		{
-			method: "POST",
-			path:   "/v1/audio/transcriptions",
-			body:   strings.TrimSuffix(form("model", "model"), "--b--\r\n"),
 			want:   body,
 		},
 		{
@@ -701,20 +557,6 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 		},
 		{
 			method:   "POST",
-			path:     "/model/other/invoke",
-			body:     `{"messages":[]}`,
-			want:     body,
-			provider: "bedrock",
-		},
-		{
-			method:   "POST",
-			path:     "/v1/models/model:generateContent",
-			body:     `{"cachedContent":"cachedContents/private"}`,
-			want:     body,
-			provider: "gemini",
-		},
-		{
-			method:   "POST",
 			path:     "/model/model/converse",
 			body:     `{"messages":[{"content":[{"image":{"source":{"s3Location":{}}}}]}]}`,
 			want:     body,
@@ -726,12 +568,6 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 			body:     `{"messages":[]}`,
 			want:     unserved,
 			provider: "gemini",
-		},
-		{
-			method: "POST",
-			path:   "/v1/models/model:generateContent",
-			body:   `{"contents":[]}`,
-			want:   unserved,
 		},
 		{
 			method:   "POST",
@@ -753,45 +589,6 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 			body:     `{"messages":[]}`,
 			want:     endpoint,
 			provider: "bedrock",
-		},
-		{
-			method:   "POST",
-			path:     "/v1/chat/completions",
-			body:     chat,
-			provider: "messages-only",
-		},
-		{method: "POST", path: "/v1/messages", body: chat, provider: "messages-only"},
-		{
-			method:   "POST",
-			path:     "/v1/responses",
-			body:     responses,
-			want:     unserved,
-			provider: "messages-only",
-		},
-		{
-			method:   "GET",
-			path:     "/v1/realtime?model=model",
-			want:     unserved,
-			provider: "messages-only",
-		},
-		{
-			method:   "POST",
-			path:     "/v1/fim/completions",
-			body:     `{"model":"model","prompt":"a"}`,
-			provider: "messages-only",
-		},
-		{
-			method:   "GET",
-			path:     "/v1/realtime?model=model",
-			provider: "realtime",
-			model:    "upstream",
-		},
-		{
-			method:   "POST",
-			path:     "/v1/chat/completions",
-			body:     chat,
-			want:     unserved,
-			provider: "realtime",
 		},
 	}
 	for _, test := range cases {

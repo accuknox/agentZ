@@ -24,9 +24,12 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Input } from "@/components/ui/input"
+import { Textarea } from "@/components/ui/textarea"
+import { CopyButton } from "@/components/interior/copy-button"
 import { EmptyValue, RelativeDateTime } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import { APIKeyCreated } from "@/app/oauth/authorize/consent"
 import type { APIKey } from "@/data/delegations"
 import { revokeAPIKeyAction, rotateAPIKeyAction } from "./actions"
 
@@ -41,6 +44,24 @@ const layout = {
   actions: { minWidth: 64, width: 64, align: "end" },
 } satisfies Record<string, AdminColumnLayout>
 
+const confirmations = {
+  rotate: {
+    label: "Rotate",
+    pendingLabel: "Rotating…",
+    description:
+      "A new key replaces this one with the same models and lifetime. The current key stops working immediately.",
+    icon: RefreshCw,
+    variant: "default",
+  },
+  revoke: {
+    label: "Revoke",
+    pendingLabel: "Revoking…",
+    description: "The key stops working immediately. Work already dispatched may finish.",
+    icon: Trash2,
+    variant: "destructive",
+  },
+} as const
+
 /** APIKeys lists keys for their owner, who can rotate them, or for a superadmin, who sees owners. */
 export function APIKeys({
   keys,
@@ -53,9 +74,8 @@ export function APIKeys({
 }) {
   "use no memo"
 
-  const [revoking, setRevoking] = useState<APIKey>()
-  const [rotating, setRotating] = useState<APIKey>()
-  const [created, setCreated] = useState<{ key: string; baseURL: string; models: string[] }>()
+  const [confirming, setConfirming] = useState<{ key: APIKey; action: "rotate" | "revoke" }>()
+  const [created, setCreated] = useState<{ key: string; models: string[] }>()
   const [pending, startTransition] = useTransition()
   const columns = useMemo<ColumnDef<APIKey>[]>(
     () => [
@@ -155,12 +175,15 @@ export function APIKeys({
             <DropdownMenuContent align="end">
               <DropdownMenuGroup>
                 {view === "member" && !key.expired ? (
-                  <DropdownMenuItem onSelect={() => setRotating(key)}>
+                  <DropdownMenuItem onSelect={() => setConfirming({ key, action: "rotate" })}>
                     <RefreshCw aria-hidden="true" />
                     Rotate
                   </DropdownMenuItem>
                 ) : null}
-                <DropdownMenuItem variant="destructive" onSelect={() => setRevoking(key)}>
+                <DropdownMenuItem
+                  variant="destructive"
+                  onSelect={() => setConfirming({ key, action: "revoke" })}
+                >
                   <Trash2 aria-hidden="true" />
                   Revoke
                 </DropdownMenuItem>
@@ -181,7 +204,7 @@ export function APIKeys({
     getCoreRowModel: getCoreRowModel(),
   })
 
-  const confirming = rotating ?? revoking
+  const confirmation = confirming && confirmations[confirming.action]
   return (
     <>
       <AdminDataGrid
@@ -195,79 +218,119 @@ export function APIKeys({
       <Dialog
         open={confirming !== undefined}
         onOpenChange={(open) => {
-          if (pending || open) return
-          setRotating(undefined)
-          setRevoking(undefined)
+          if (!pending && !open) setConfirming(undefined)
         }}
       >
         <DialogContent>
           <DialogHeader>
             <DialogTitle>
-              {rotating ? "Rotate" : "Revoke"} API key {confirming?.start}…?
+              {confirmation?.label} API key {confirming?.key.start}…?
             </DialogTitle>
-            <DialogDescription>
-              {rotating
-                ? "A new key replaces this one with the same models and lifetime. The current key stops working immediately."
-                : "The key stops working immediately. Work already dispatched may finish."}
-            </DialogDescription>
+            <DialogDescription>{confirmation?.description}</DialogDescription>
           </DialogHeader>
           <DialogFooter>
-            <Button
-              variant="outline"
-              disabled={pending}
-              onClick={() => {
-                setRotating(undefined)
-                setRevoking(undefined)
-              }}
-            >
+            <Button variant="outline" disabled={pending} onClick={() => setConfirming(undefined)}>
               Cancel
             </Button>
-            <LoadingButton
-              pending={pending}
-              pendingLabel={rotating ? "Rotating…" : "Revoking…"}
-              variant={rotating ? "default" : "destructive"}
-              onClick={() =>
-                startTransition(async () => {
-                  if (rotating) {
-                    const result = await rotateAPIKeyAction(rotating.id, rotating.start)
+            {confirming && confirmation ? (
+              <LoadingButton
+                pending={pending}
+                pendingLabel={confirmation.pendingLabel}
+                variant={confirmation.variant}
+                onClick={() =>
+                  startTransition(async () => {
+                    const { key, action } = confirming
+                    if (action === "rotate") {
+                      const result = await rotateAPIKeyAction(key.id, key.start)
+                      if ("error" in result) {
+                        toast.error(result.error)
+                        return
+                      }
+                      setCreated({ key: result.key, models: key.models.map((model) => model.id) })
+                      setConfirming(undefined)
+                      return
+                    }
+                    const result = await revokeAPIKeyAction(key.id)
                     if ("error" in result) {
                       toast.error(result.error)
                       return
                     }
-                    setCreated({
-                      key: result.key,
-                      baseURL: `${window.location.origin}/api/inference/v1`,
-                      models: rotating.models.map((model) => model.id),
-                    })
-                    setRotating(undefined)
-                    return
-                  }
-                  if (!revoking) return
-                  const result = await revokeAPIKeyAction(revoking.id)
-                  if ("error" in result) {
-                    toast.error(result.error)
-                    return
-                  }
-                  setRevoking(undefined)
-                  toast.success("API key revoked")
-                })
-              }
-            >
-              {rotating ? (
-                <RefreshCw aria-hidden="true" data-icon="inline-start" />
-              ) : (
-                <Trash2 aria-hidden="true" data-icon="inline-start" />
-              )}
-              {rotating ? "Rotate" : "Revoke"}
-            </LoadingButton>
+                    setConfirming(undefined)
+                    toast.success("API key revoked")
+                  })
+                }
+              >
+                <confirmation.icon aria-hidden="true" data-icon="inline-start" />
+                {confirmation.label}
+              </LoadingButton>
+            ) : null}
           </DialogFooter>
         </DialogContent>
       </Dialog>
-      <APIKeyCreated
-        created={created}
-        models={created?.models ?? []}
-        onClose={() => setCreated(undefined)}
-      />
+      <APIKeyCreated created={created} onClose={() => setCreated(undefined)} />
     </>
+  )
+}
+
+/** APIKeyCreated shows a new key once, with the base URL and model IDs a tool needs. */
+export function APIKeyCreated({
+  created,
+  onClose,
+}: {
+  created?: { key: string; models: string[] }
+  onClose: () => void
+}) {
+  // created is set only in the browser, after a key is issued.
+  const baseURL = created ? `${window.location.origin}/api/inference/v1` : ""
+  const models = created?.models.join("\n") ?? ""
+  return (
+    <Dialog open={created !== undefined} onOpenChange={(open) => !open && onClose()}>
+      <DialogContent>
+        <DialogHeader>
+          <DialogTitle>API key created</DialogTitle>
+          <DialogDescription>
+            Copy the key now. We store only its hash and cannot show it again.
+          </DialogDescription>
+        </DialogHeader>
+        <FieldGroup>
+          <Field>
+            <FieldLabel htmlFor="api-key">API key</FieldLabel>
+            <div className="flex items-center gap-2">
+              <Input
+                id="api-key"
+                readOnly
+                type="password"
+                value={created?.key ?? ""}
+                autoComplete="off"
+              />
+              <CopyButton content={created?.key ?? ""} label="Copy API key" />
+            </div>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="api-key-base-url">Base URL</FieldLabel>
+            <div className="flex items-center gap-2">
+              <Input id="api-key-base-url" readOnly value={baseURL} />
+              <CopyButton content={baseURL} label="Copy base URL" />
+            </div>
+          </Field>
+          <Field>
+            <FieldLabel htmlFor="api-key-models">Model IDs</FieldLabel>
+            <div className="flex items-start gap-2">
+              <Textarea
+                id="api-key-models"
+                readOnly
+                rows={Math.min(created?.models.length ?? 0, 6)}
+                value={models}
+                className="font-mono text-xs"
+              />
+              <CopyButton content={models} label="Copy model IDs" />
+            </div>
+          </Field>
+        </FieldGroup>
+        <DialogFooter>
+          <Button onClick={onClose}>Done</Button>
+        </DialogFooter>
+      </DialogContent>
+    </Dialog>
   )
 }

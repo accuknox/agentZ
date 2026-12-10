@@ -189,11 +189,8 @@ func TestValidatorValidateCreateRejectsNonChatDefaultModels(t *testing.T) {
 	}
 
 	_, err := NewValidator(client).ValidateCreate(context.Background(), sandbox)
-	for _, path := range []string{
-		"spec.inference.defaultModel",
-		"spec.inference.smallModel",
-		"spec.inference.attachmentModel",
-	} {
+	roles := []string{"spec.inference.defaultModel", "spec.inference.smallModel", "spec.inference.attachmentModel"}
+	for _, path := range roles {
 		if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), path+": Invalid value") {
 			t.Fatalf("ValidateCreate() = %v, want %s rejected", err, path)
 		}

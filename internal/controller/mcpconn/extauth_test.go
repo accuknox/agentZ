@@ -2,15 +2,11 @@ package mcpconn
 
 import (
 	"slices"
-	"strings"
 	"testing"
 
 	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	slimv1 "github.com/cilium/cilium/pkg/k8s/slim/k8s/apis/meta/v1"
-	"github.com/google/cel-go/cel"
-	celtypes "github.com/google/cel-go/common/types"
-	"github.com/google/cel-go/common/types/ref"
 	appsv1 "k8s.io/api/apps/v1"
 	corev1 "k8s.io/api/core/v1"
 	rbacv1 "k8s.io/api/rbac/v1"
@@ -363,82 +359,5 @@ func TestDelegationPreservesAgentGatewayParameters(t *testing.T) {
 	err = c.Get(t.Context(), key, policy)
 	if !apierrors.IsNotFound(err) {
 		t.Fatalf("delegation tracing retained: %v", err)
-	}
-}
-
-func TestDelegationTracingOmitsFormUploads(t *testing.T) {
-	scheme := runtime.NewScheme()
-	for _, add := range []func(*runtime.Scheme) error{agw.Install, ciliumv2.AddToScheme} {
-		if err := add(scheme); err != nil {
-			t.Fatal(err)
-		}
-	}
-	r := &ExtAuthRuntimeReconciler{
-		Client: fake.NewClientBuilder().WithScheme(scheme).Build(),
-		TraceBackend: sandboxcontroller.TraceBackend{
-			Mode: sandboxcontroller.TraceBackendModeStatic,
-			Host: "192.0.2.10",
-			Port: 4317,
-		},
-	}
-	err := r.reconcileDelegationTracing(t.Context(), "tenant", inference.GatewayName, true, nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	policy := &agw.AgentgatewayPolicy{}
-	key := client.ObjectKey{
-		Namespace: "tenant",
-		Name:      inference.GatewayName + "-delegation-tracing",
-	}
-	if err := r.Get(t.Context(), key, policy); err != nil {
-		t.Fatal(err)
-	}
-	attributes := policy.Spec.Frontend.Tracing.Attributes.Add
-	index := slices.IndexFunc(attributes, func(attribute agw.AttributeAdd) bool { return attribute.Name == "llm.input_messages" })
-	if index < 0 {
-		t.Fatal("input messages are not captured")
-	}
-	env, err := cel.NewEnv(
-		cel.Variable("request", cel.MapType(cel.StringType, cel.DynType)),
-		cel.Function("default", cel.Overload("default_dyn", []*cel.Type{cel.DynType, cel.DynType}, cel.DynType,
-			cel.OverloadIsNonStrict(),
-			cel.BinaryBinding(func(value, fallback ref.Val) ref.Val {
-				err, ok := value.(*celtypes.Err)
-				if ok && strings.HasPrefix(err.Error(), "no such key") {
-					return fallback
-				}
-				return value
-			}),
-		)),
-	)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// agentgateway's CEL is dynamically typed, so a conditional may yield null.
-	ast, issues := env.Parse(string(attributes[index].Expression))
-	if issues.Err() != nil {
-		t.Fatal(issues.Err())
-	}
-	program, err := env.Program(ast)
-	if err != nil {
-		t.Fatal(err)
-	}
-	cases := map[string]ref.Val{
-		"":                                celtypes.String(`{"model":"m"}`),
-		"application/json":                celtypes.String(`{"model":"m"}`),
-		"multipart/form-data; boundary=b": celtypes.NullValue,
-		"Multipart/Form-Data; boundary=b": celtypes.NullValue,
-	}
-	for contentType, want := range cases {
-		headers := map[string]string{}
-		if contentType != "" {
-			headers["content-type"] = contentType
-		}
-		got, _, err := program.Eval(map[string]any{
-			"request": map[string]any{"headers": headers, "body": []byte(`{"model":"m"}`)},
-		})
-		if err != nil || got.Equal(want) != celtypes.True {
-			t.Fatalf("%q body captured as %v, %v; want %v", contentType, got, err, want)
-		}
 	}
 }

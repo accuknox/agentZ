@@ -373,7 +373,7 @@ func RenderPoolBackend(pool *agentzv1alpha1.InferencePool, definition PoolDefini
 		}
 		refusal := fmt.Sprintf("!request.path.endsWith(%q)", operation)
 		for _, longer := range operations {
-			if len(longer) > len(operation) && strings.HasSuffix(string(longer), string(operation)) {
+			if strings.HasSuffix(string(longer), string(operation)) {
 				refusal += fmt.Sprintf(" || request.path.endsWith(%q)", longer)
 			}
 		}

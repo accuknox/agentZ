@@ -875,23 +875,22 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 		).response, nil
 	}
 	operation := extensions["agentz.operation"]
-	endpointDenied := denyDecision(
-		codes.PermissionDenied, typev3.StatusCode_Forbidden,
-		"inference endpoint is not delegated", "delegation_endpoint", slog.LevelWarn,
-	).response
 	var endpoint inference.ModelPath
 	var input *inference.DelegatedRequest
 	if operation == "inference" {
 		path, rawQuery, _ := strings.Cut(httpRequest.GetPath(), "?")
 		decoded, err := url.PathUnescape(path)
 		endpoint, _ = inference.ParseModelPath(decoded)
-		for _, operation := range inference.DelegatedOperations {
-			if strings.HasSuffix(path, string(operation)) && len(operation) > len(endpoint.Operation) {
-				endpoint.Operation = operation
+		for _, candidate := range inference.DelegatedOperations {
+			if strings.HasSuffix(path, string(candidate)) && len(candidate) > len(endpoint.Operation) {
+				endpoint.Operation = candidate
 			}
 		}
 		if err != nil || endpoint.Operation == "" || httpRequest.GetMethod() != endpoint.Operation.Method() {
-			return endpointDenied, nil
+			return denyDecision(
+				codes.PermissionDenied, typev3.StatusCode_Forbidden,
+				"inference endpoint is not delegated", "delegation_endpoint", slog.LevelWarn,
+			).response, nil
 		}
 		body := httpRequest.GetRawBody()
 		if len(body) == 0 {

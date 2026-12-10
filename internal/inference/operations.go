@@ -161,9 +161,13 @@ func ProviderOperations(spec agentzv1alpha1.InferenceProviderSpec) []Operation {
 	case agentzv1alpha1.InferenceProviderKindOpenAICompatible, agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
 		formats := Formats(spec)
 		for _, operation := range DelegatedOperations {
-			served := operation == AnthropicTokenCount || slices.ContainsFunc(formats, func(format agentgatewayv1alpha1.ProviderFormatConfig) bool {
-				return slices.Contains(customFormats[operation], format.Type)
-			})
+			served := operation == AnthropicTokenCount
+			for _, format := range formats {
+				if slices.Contains(customFormats[operation], format.Type) {
+					served = true
+					break
+				}
+			}
 			if served {
 				operations = append(operations, operation)
 			}
@@ -219,26 +223,33 @@ func Formats(spec agentzv1alpha1.InferenceProviderSpec) []agentgatewayv1alpha1.P
 	return slices.Clone(defaultFormats[spec.Kind])
 }
 
-// chatOperations are the operations a chat model serves.
-var chatOperations = []Operation{ChatCompletions, Responses, Messages}
+// chatEndpoints are the endpoints a chat model serves.
+var chatEndpoints = []agentzv1alpha1.InferenceModelEndpoint{"/chat/completions", "/responses", "/messages"}
 
 // ChatModel reports whether model serves chat. Following agentgateway's
 // catalog, a model without endpoints is a chat model.
 func ChatModel(model agentzv1alpha1.InferenceModel) bool {
-	return len(model.Endpoints) == 0 || slices.ContainsFunc(model.Endpoints, func(endpoint agentzv1alpha1.InferenceModelEndpoint) bool {
-		return slices.Contains(chatOperations, Operation(endpoint))
-	})
+	if len(model.Endpoints) == 0 {
+		return true
+	}
+	for _, endpoint := range model.Endpoints {
+		if slices.Contains(chatEndpoints, endpoint) {
+			return true
+		}
+	}
+	return false
 }
 
 // PreferredEndpoints returns the operations a model's provider allows among
-// the model's endpoints, or among chat operations when it lists none. Like
+// the model's endpoints, or among chat endpoints when it lists none. Like
 // agentgateway's preferred_endpoints it is a hint that nothing enforces.
 func PreferredEndpoints(spec agentzv1alpha1.InferenceProviderSpec, model agentzv1alpha1.InferenceModel) []Operation {
+	endpoints := model.Endpoints
+	if len(endpoints) == 0 {
+		endpoints = chatEndpoints
+	}
 	return slices.DeleteFunc(ProviderOperations(spec), func(operation Operation) bool {
-		if len(model.Endpoints) == 0 {
-			return !slices.Contains(chatOperations, operation)
-		}
-		return !slices.Contains(model.Endpoints, agentzv1alpha1.InferenceModelEndpoint(operation))
+		return !slices.Contains(endpoints, agentzv1alpha1.InferenceModelEndpoint(operation))
 	})
 }
 

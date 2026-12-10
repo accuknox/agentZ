@@ -58,9 +58,13 @@ type providerFormat struct {
 // (crates/llm/src/custom.rs, ProviderPreset::provider) for the catalog
 // providers they describe.
 var presetFormats = map[string][]providerFormat{
-	"baseten":   {{"Completions", ""}, {"Messages", ""}},
-	"cerebras":  {{"Completions", ""}},
-	"cohere":    {{"Completions", "/compatibility/v1/chat/completions"}, {"Embeddings", "/compatibility/v1/embeddings"}, {"Rerank", "/v2/rerank"}},
+	"baseten":  {{"Completions", ""}, {"Messages", ""}},
+	"cerebras": {{"Completions", ""}},
+	"cohere": {
+		{"Completions", "/compatibility/v1/chat/completions"},
+		{"Embeddings", "/compatibility/v1/embeddings"},
+		{"Rerank", "/v2/rerank"},
+	},
 	"deepinfra": {{"Completions", ""}, {"Messages", "/anthropic/v1/messages"}, {"Embeddings", ""}},
 	"deepseek":  {{"Completions", ""}, {"Messages", "/anthropic/v1/messages"}, {"Responses", ""}},
 	"fireworks-ai": {

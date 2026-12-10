@@ -31,17 +31,6 @@ import { UserIdentity } from "@/components/ui/avatar"
 import { MultiSelectDropdown } from "@/components/ui/multi-select-dropdown"
 import { Skeleton } from "@/components/ui/skeleton"
 import { Alert, AlertDescription } from "@/components/ui/alert"
-import { Input } from "@/components/ui/input"
-import { Textarea } from "@/components/ui/textarea"
-import { CopyButton } from "@/components/interior/copy-button"
-import {
-  Dialog,
-  DialogContent,
-  DialogDescription,
-  DialogFooter,
-  DialogHeader,
-  DialogTitle,
-} from "@/components/ui/dialog"
 import {
   Select,
   SelectTrigger,
@@ -50,7 +39,12 @@ import {
   SelectItem,
   SelectGroup,
 } from "@/components/ui/select"
-import { delegationModelCompatibility, delegationRequiresModel } from "@/data/schema"
+import {
+  apiKeyExpiries,
+  delegationModelCompatibility,
+  delegationRequiresModel,
+} from "@/data/schema"
+import { APIKeyCreated } from "@/app/(account)/settings/applications/api-keys"
 import type { DelegationCatalog, LensApp } from "@/lib/gateway/client"
 import type { DelegationRequest } from "@/lib/delegation"
 import { approveConsentAction, delegationWorkspaceAction, denyDeviceConsentAction } from "./actions"
@@ -71,11 +65,6 @@ const identityScopes = [
 ]
 
 const mcpKinds = ["tools", "prompts", "resources"] as const
-
-const apiKeyExpiries = ["30", "90", "365", "never"] as const satisfies readonly Extract<
-  DelegationRequest,
-  { type: "api_key" }
->["expiresInDays"][]
 
 type ConsentProps = {
   request: DelegationRequest
@@ -120,7 +109,7 @@ export function Consent({
     !selection.models.length && delegationRequiresModel(client.agent, request.type, scopes)
   const [error, setError] = useState<string>()
   const [expiresInDays, setExpiresInDays] = useState<(typeof apiKeyExpiries)[number]>("90")
-  const [created, setCreated] = useState<{ key: string; baseURL: string }>()
+  const [created, setCreated] = useState<{ key: string; models: string[] }>()
   const [pending, startTransition] = useTransition()
   const [loadError, setLoadError] = useState<string>()
   const [loading, startLoading] = useTransition()
@@ -604,7 +593,7 @@ export function Consent({
                   if (result.key)
                     setCreated({
                       key: result.key,
-                      baseURL: `${window.location.origin}/api/inference/v1`,
+                      models: selection.models.map((model) => model.id),
                     })
                   return
                 }
@@ -637,7 +626,6 @@ export function Consent({
       {request.type === "api_key" ? (
         <APIKeyCreated
           created={created}
-          models={selection.models.map((model) => model.id)}
           onClose={() => window.location.assign("/settings/applications")}
         />
       ) : (
@@ -653,67 +641,6 @@ export function Consent({
         </p>
       )}
     </div>
-  )
-}
-
-export function APIKeyCreated({
-  created,
-  models,
-  onClose,
-}: {
-  created?: { key: string; baseURL: string }
-  models: string[]
-  onClose: () => void
-}) {
-  return (
-    <Dialog open={created !== undefined} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
-        <DialogHeader>
-          <DialogTitle>API key created</DialogTitle>
-          <DialogDescription>
-            Copy the key now. We store only its hash and cannot show it again.
-          </DialogDescription>
-        </DialogHeader>
-        <FieldGroup>
-          <Field>
-            <FieldLabel htmlFor="api-key">API key</FieldLabel>
-            <div className="flex items-center gap-2">
-              <Input
-                id="api-key"
-                readOnly
-                type="password"
-                value={created?.key ?? ""}
-                autoComplete="off"
-              />
-              <CopyButton content={created?.key ?? ""} label="Copy API key" />
-            </div>
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="api-key-base-url">Base URL</FieldLabel>
-            <div className="flex items-center gap-2">
-              <Input id="api-key-base-url" readOnly value={created?.baseURL ?? ""} />
-              <CopyButton content={created?.baseURL ?? ""} label="Copy base URL" />
-            </div>
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="api-key-models">Model IDs</FieldLabel>
-            <div className="flex items-start gap-2">
-              <Textarea
-                id="api-key-models"
-                readOnly
-                rows={Math.min(models.length, 6)}
-                value={models.join("\n")}
-                className="font-mono text-xs"
-              />
-              <CopyButton content={models.join("\n")} label="Copy model IDs" />
-            </div>
-          </Field>
-        </FieldGroup>
-        <DialogFooter>
-          <Button onClick={onClose}>Done</Button>
-        </DialogFooter>
-      </DialogContent>
-    </Dialog>
   )
 }
 

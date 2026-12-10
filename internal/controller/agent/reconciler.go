@@ -553,11 +553,7 @@ func (r *Reconciler) resolveSandbox(ctx context.Context, agt *agentzv1alpha1.Age
 			}
 		}
 		if selected == nil {
-			return sandboxConfig{}, fmt.Errorf(
-				"inference provider %q does not enable model %q",
-				modelRef.Provider,
-				modelRef.Model,
-			)
+			return sandboxConfig{}, fmt.Errorf("inference provider %q does not enable model %q", modelRef.Provider, modelRef.Model)
 		}
 		if !inference.ChatModel(*selected) {
 			continue

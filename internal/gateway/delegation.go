@@ -44,9 +44,6 @@ import (
 
 var errDelegationLookup = errors.New("delegation lookup failed")
 
-// delegationAPIKeyPrefix tells API keys apart from OAuth access tokens, which are JWTs.
-const delegationAPIKeyPrefix = "azk_"
-
 // Empty grants have no upstream routes or MCP session state. The SDK still
 // handles initialization, empty discovery, and rejected execution requests.
 var emptyDelegationMCP = func() http.Handler {
@@ -116,13 +113,6 @@ type replayedBody struct {
 	io.Closer
 }
 
-// delegatedChatAPI is a chat API whose compatibility the catalog reports, and
-// the operation that serves it.
-type delegatedChatAPI struct {
-	api       gatewayapi.InferenceModelAPI
-	operation inference.Operation
-}
-
 type inferenceError struct {
 	Type  string               `json:"type,omitempty"`
 	Error inferenceErrorDetail `json:"error"`
@@ -140,20 +130,24 @@ func delegatedModelCompatibility(spec agentzv1alpha1.InferenceProviderSpec, mode
 	openAI := kind == agentzv1alpha1.InferenceProviderKindOpenAI || kind == agentzv1alpha1.InferenceProviderKindAzure
 	providerConversion := kind == agentzv1alpha1.InferenceProviderKindGemini ||
 		kind == agentzv1alpha1.InferenceProviderKindVertexAI || kind == agentzv1alpha1.InferenceProviderKindBedrock
-	apis := []delegatedChatAPI{
-		{api: gatewayapi.ChatCompletions, operation: inference.ChatCompletions},
-		{api: gatewayapi.Responses, operation: inference.Responses},
-		{api: gatewayapi.Messages, operation: inference.Messages},
+	apis := []gatewayapi.InferenceModelAPI{
+		gatewayapi.ChatCompletions,
+		gatewayapi.Responses,
+		gatewayapi.Messages,
+	}
+	served := map[gatewayapi.InferenceModelAPI]inference.Operation{
+		gatewayapi.ChatCompletions: inference.ChatCompletions,
+		gatewayapi.Responses:       inference.Responses,
+		gatewayapi.Messages:        inference.Messages,
 	}
 	result := make([]gatewayapi.DelegationAPICompatibility, 0, len(apis))
-	for _, entry := range apis {
-		api := entry.api
+	for _, api := range apis {
 		compatibility := gatewayapi.DelegationAPICompatibility{
 			Api:     api,
 			Support: gatewayapi.DelegationAPICompatibilitySupportUnsupported,
 			Warning: "AgentGateway does not support this direct conversion.",
 		}
-		if slices.Contains(operations, entry.operation) {
+		if slices.Contains(operations, served[api]) {
 			compatibility.Support = gatewayapi.DelegationAPICompatibilitySupportTranslated
 			compatibility.Warning = "Conversion may omit provider-specific reasoning, media or tool fields. Use the native API for full fidelity."
 			if api == gatewayapi.Responses {
@@ -656,7 +650,8 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		)
 		s.delegationError(w, r, status, code, message)
 	}
-	isAPIKey := func(credential string) bool { return strings.HasPrefix(credential, delegationAPIKeyPrefix) }
+	// The prefix tells API keys apart from OAuth access tokens, which are JWTs.
+	isAPIKey := func(credential string) bool { return strings.HasPrefix(credential, "azk_") }
 	for _, values := range r.URL.Query() {
 		if slices.ContainsFunc(values, isAPIKey) {
 			s.delegationError(w, r, http.StatusUnauthorized, "invalid_token", "Send the API key in a request header, never in the URL.")
@@ -827,9 +822,10 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		models := openAIModels{Object: "list", Data: []openAIModel{}}
 		for _, selected := range selection.Models {
 			provider := resources.providers[ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: selected.Provider}]
-			model := provider.Spec.Models[slices.IndexFunc(provider.Spec.Models, func(current agentzv1alpha1.InferenceModel) bool {
-				return current.ID == selected.Model
-			})]
+			index := slices.IndexFunc(provider.Spec.Models, func(model agentzv1alpha1.InferenceModel) bool {
+				return model.ID == selected.Model
+			})
+			model := provider.Spec.Models[index]
 			models.Data = append(models.Data, openAIModel{
 				ID:                 selected.Id,
 				Object:             "model",
@@ -1442,10 +1438,11 @@ func (s *Service) delegationCORS(next http.Handler) http.Handler {
 				methods = []string{http.MethodGet}
 			default:
 				operation := inference.Operation(strings.TrimPrefix(r.URL.Path, "/api/inference/v1"))
+				if slices.Contains(inference.DelegatedOperations, operation) {
+					methods = []string{operation.Method()}
+				}
 				if _, addressed := inference.ParseModelPath(string(operation)); addressed {
 					methods = []string{http.MethodPost}
-				} else if slices.Contains(inference.DelegatedOperations, operation) {
-					methods = []string{operation.Method()}
 				}
 			}
 			if !slices.Contains(methods, r.Header.Get("Access-Control-Request-Method")) {

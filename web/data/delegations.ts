@@ -368,27 +368,21 @@ export async function listAPIKeys(owner: { userId: string } | { organizationId: 
   const workspaceIds = [
     ...new Set(rows.flatMap((row) => row.selection.models.map((model) => model.workspace_id))),
   ]
-  const workspaces = new Map(
-    workspaceIds.length
-      ? (
-          await getDB()
-            .select({ id: schema.workspaces.id, name: schema.workspaces.name })
-            .from(schema.workspaces)
-            .where(inArray(schema.workspaces.id, workspaceIds))
-        ).map((workspace) => [workspace.id, workspace.name])
-      : []
-  )
+  const workspaces = workspaceIds.length
+    ? await getDB()
+        .select({ id: schema.workspaces.id, name: schema.workspaces.name })
+        .from(schema.workspaces)
+        .where(inArray(schema.workspaces.id, workspaceIds))
+    : []
+  const workspaceNames = new Map(workspaces.map((workspace) => [workspace.id, workspace.name]))
   return rows.map(({ selection, ...row }) => ({
     ...row,
     application: row.application ?? "Application",
-    createdAt: row.createdAt.toISOString(),
-    expiresAt: row.expiresAt?.toISOString() ?? null,
     expired: row.expiresAt !== null && row.expiresAt <= new Date(),
-    lastUsedAt: row.lastUsedAt?.toISOString() ?? null,
     models: selection.models.map((model) => ({
       id: model.id,
       label: [
-        workspaces.get(model.workspace_id) ?? "Unknown workspace",
+        workspaceNames.get(model.workspace_id) ?? "Unknown workspace",
         model.provider_display_name || model.provider,
         model.model_display_name || model.model,
       ].join(" / "),

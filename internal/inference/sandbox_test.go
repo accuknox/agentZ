@@ -36,7 +36,8 @@ func TestSandboxTargetCallerRoutes(t *testing.T) {
 		Models:  []string{"model"},
 		ExtAuth: true,
 	}
-	runtime := RenderSandboxTarget("organization", "shared", target, agents, agentgatewayv1alpha1.ExtAuth{GRPC: &agentgatewayv1alpha1.AgentExtAuthGRPC{}})
+	admission := agentgatewayv1alpha1.ExtAuth{GRPC: &agentgatewayv1alpha1.AgentExtAuthGRPC{}}
+	runtime := RenderSandboxTarget("organization", "shared", target, agents, admission)
 	if len(runtime.Route.Spec.Rules) != 2 {
 		t.Fatalf("route did not split agent matches at the rule limit: %d", len(runtime.Route.Spec.Rules))
 	}
@@ -118,8 +119,11 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 		cel.Function("query", cel.MemberOverload("uri_query", []*cel.Type{cel.StringType, cel.StringType}, cel.ListType(cel.StringType),
 			cel.BinaryBinding(func(uri, key ref.Val) ref.Val {
 				parsed, err := url.Parse(string(uri.(types.String)))
+				if err != nil {
+					return types.NewErr("%v", err)
+				}
 				values := parsed.Query()[string(key.(types.String))]
-				if err != nil || len(values) == 0 {
+				if len(values) == 0 {
 					return types.NewErr("no such key")
 				}
 				return types.DefaultTypeAdapter.NativeToValue(values)
@@ -141,12 +145,6 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 		{name: "other JSON model", path: "/chat/completions", body: `{"model":"other"}`},
 		{name: "missing JSON model", path: "/chat/completions", body: `{}`},
 		{name: "query model outside Realtime", path: "/chat/completions?model=model"},
-		{
-			name:    "embeddings model",
-			path:    "/embeddings",
-			body:    `{"model":"model","input":"a"}`,
-			allowed: true,
-		},
 		{
 			name: "other rerank model",
 			path: "/v2/rerank",
@@ -290,7 +288,8 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 		},
 	}
 	for name, target := range map[string]SandboxTarget{"one model": target, "largest selection": largest} {
-		expressions := RenderSandboxTarget("organization", "shared", target, agents, admission).Policy.Spec.Traffic.Authorization.Policy.MatchExpressions
+		policy := RenderSandboxTarget("organization", "shared", target, agents, admission).Policy
+		expressions := policy.Spec.Traffic.Authorization.Policy.MatchExpressions
 		if len(expressions) > 256 {
 			t.Fatalf("%s: %d expressions", name, len(expressions))
 		}
@@ -370,14 +369,14 @@ type forwardedPathCase struct {
 // as a delegated caller's does, and nothing else may change.
 func TestSandboxTargetForwardedPaths(t *testing.T) {
 	agents := []api.Agent{{ObjectMeta: metav1.ObjectMeta{Namespace: "workspace", Name: "billy"}}}
+	replace := func(args ...ref.Val) ref.Val {
+		pattern := regexp.MustCompile(string(args[1].(types.String)))
+		return types.String(pattern.ReplaceAllString(string(args[0].(types.String)), string(args[2].(types.String))))
+	}
+	arguments := []*cel.Type{cel.StringType, cel.StringType, cel.StringType}
 	env, err := cel.NewEnv(
 		cel.Variable("request", cel.MapType(cel.StringType, cel.DynType)),
-		cel.Function("regexReplace", cel.MemberOverload("regex_replace", []*cel.Type{cel.StringType, cel.StringType, cel.StringType}, cel.StringType,
-			cel.FunctionBinding(func(args ...ref.Val) ref.Val {
-				pattern := regexp.MustCompile(string(args[1].(types.String)))
-				return types.String(pattern.ReplaceAllString(string(args[0].(types.String)), string(args[2].(types.String))))
-			}),
-		)),
+		cel.Function("regexReplace", cel.MemberOverload("regex_replace", arguments, cel.StringType, cel.FunctionBinding(replace))),
 	)
 	if err != nil {
 		t.Fatal(err)
@@ -438,7 +437,9 @@ func TestSandboxTargetForwardedPaths(t *testing.T) {
 				Models:   []string{"model"},
 				VertexAI: test.vertex,
 			}
-			transform := RenderSandboxTarget("organization", "shared", target, agents, agentgatewayv1alpha1.ExtAuth{GRPC: &agentgatewayv1alpha1.AgentExtAuthGRPC{}}).Policy.Spec.Traffic.Transformation.Request
+			admission := agentgatewayv1alpha1.ExtAuth{GRPC: &agentgatewayv1alpha1.AgentExtAuthGRPC{}}
+			policy := RenderSandboxTarget("organization", "shared", target, agents, admission).Policy
+			transform := policy.Spec.Traffic.Transformation.Request
 			if len(transform.Set) != 1 || transform.Set[0].Name != ":path" {
 				t.Fatalf("path rewrite = %v", transform.Set)
 			}

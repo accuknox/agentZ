@@ -235,7 +235,10 @@ func main() {
 		log.Fatalf("catalog has %d supported providers, want 156", supported)
 	}
 	for id := range presetFormats {
-		if !slices.ContainsFunc(entries, func(entry entry) bool { return entry.ProviderID == id && entry.Formats != nil }) {
+		cataloged := slices.ContainsFunc(entries, func(entry entry) bool {
+			return entry.ProviderID == id && entry.Formats != nil
+		})
+		if !cataloged {
 			log.Fatalf("preset provider %q has no OpenAI-compatible catalog entry", id)
 		}
 	}

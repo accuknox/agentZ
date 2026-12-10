@@ -116,6 +116,13 @@ type replayedBody struct {
 	io.Closer
 }
 
+// delegatedChatAPI is a chat API whose compatibility the catalog reports, and
+// the operation that serves it.
+type delegatedChatAPI struct {
+	api       gatewayapi.InferenceModelAPI
+	operation inference.Operation
+}
+
 type inferenceError struct {
 	Type  string               `json:"type,omitempty"`
 	Error inferenceErrorDetail `json:"error"`
@@ -133,13 +140,10 @@ func delegatedModelCompatibility(spec agentzv1alpha1.InferenceProviderSpec, mode
 	openAI := kind == agentzv1alpha1.InferenceProviderKindOpenAI || kind == agentzv1alpha1.InferenceProviderKindAzure
 	providerConversion := kind == agentzv1alpha1.InferenceProviderKindGemini ||
 		kind == agentzv1alpha1.InferenceProviderKindVertexAI || kind == agentzv1alpha1.InferenceProviderKindBedrock
-	apis := []struct {
-		api       gatewayapi.InferenceModelAPI
-		operation inference.Operation
-	}{
-		{gatewayapi.ChatCompletions, inference.ChatCompletions},
-		{gatewayapi.Responses, inference.Responses},
-		{gatewayapi.Messages, inference.Messages},
+	apis := []delegatedChatAPI{
+		{api: gatewayapi.ChatCompletions, operation: inference.ChatCompletions},
+		{api: gatewayapi.Responses, operation: inference.Responses},
+		{api: gatewayapi.Messages, operation: inference.Messages},
 	}
 	result := make([]gatewayapi.DelegationAPICompatibility, 0, len(apis))
 	for _, entry := range apis {
@@ -1187,7 +1191,10 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 				if err != nil {
 					return err
 				}
-				response.Body = replayedBody{io.MultiReader(bytes.NewReader(head), response.Body), response.Body}
+				response.Body = replayedBody{
+					Reader: io.MultiReader(bytes.NewReader(head), response.Body),
+					Closer: response.Body,
+				}
 				if len(head) <= providerFailureLimit {
 					// agentgateway serializes every unary result it forwards as JSON.
 					var result providerFailure

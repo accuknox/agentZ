@@ -28,7 +28,8 @@ func TestInferenceProviderContractErrorNamesField(t *testing.T) {
 	response := httptest.NewRecorder()
 	(&Service{openAPI: spec}).routes().ServeHTTP(response, request)
 	var got gatewayapi.Error
-	if err := json.Unmarshal(response.Body.Bytes(), &got); err != nil || got.Errors == nil || len(*got.Errors) != 1 {
+	err = json.Unmarshal(response.Body.Bytes(), &got)
+	if err != nil || got.Errors == nil || len(*got.Errors) != 1 {
 		t.Fatalf("HTTP %d: %s", response.Code, response.Body)
 	}
 	field := (*got.Errors)[0]

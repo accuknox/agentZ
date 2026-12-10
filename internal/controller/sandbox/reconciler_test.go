@@ -497,15 +497,23 @@ func TestInferenceTracingCallerIdentity(t *testing.T) {
 	for _, attribute := range (&Reconciler{}).inferenceTracing("workspace").Attributes.Add {
 		attributes[attribute.Name] = attribute.Expression
 	}
-	for name, activation := range map[string]map[string]any{
-		"forwarded": {"request": map[string]any{"path": "/v1/completions"}, "metadata": map[string]any{inference.RequestPathMetadata: original}},
-		"denied":    {"request": map[string]any{"path": original}, "metadata": map[string]any{}},
-	} {
-		for attribute, want := range map[agentgatewayv1alpha1.ShortString]string{
-			"agentz.tenant_namespace": "workspace",
-			"agentz.agent_name":       "billy",
-			"agentz.sandbox_name":     "shared",
-		} {
+	activations := map[string]map[string]any{
+		"forwarded": {
+			"request":  map[string]any{"path": "/v1/completions"},
+			"metadata": map[string]any{inference.RequestPathMetadata: original},
+		},
+		"denied": {
+			"request":  map[string]any{"path": original},
+			"metadata": map[string]any{},
+		},
+	}
+	identity := map[agentgatewayv1alpha1.ShortString]string{
+		"agentz.tenant_namespace": "workspace",
+		"agentz.agent_name":       "billy",
+		"agentz.sandbox_name":     "shared",
+	}
+	for name, activation := range activations {
+		for attribute, want := range identity {
 			ast, issues := env.Compile(string(attributes[attribute]))
 			if issues.Err() != nil {
 				t.Fatal(issues.Err())

@@ -342,6 +342,12 @@ func TestRenderProviderTargetVertexModelNames(t *testing.T) {
 	}
 }
 
+type compatibleFormatsCase struct {
+	kind     agentzv1alpha1.InferenceProviderKind
+	declared []agentgatewayv1alpha1.ProviderFormatConfig
+	want     []agentgatewayv1alpha1.ProviderFormatConfig
+}
+
 func TestRenderProviderTargetCompatibleFormats(t *testing.T) {
 	t.Parallel()
 
@@ -349,11 +355,7 @@ func TestRenderProviderTargetCompatibleFormats(t *testing.T) {
 		{Type: agentgatewayv1alpha1.ProviderFormatCompletions},
 		{Type: agentgatewayv1alpha1.ProviderFormatEmbeddings, Path: "/v1/embeddings"},
 	}
-	cases := []struct {
-		kind     agentzv1alpha1.InferenceProviderKind
-		declared []agentgatewayv1alpha1.ProviderFormatConfig
-		want     []agentgatewayv1alpha1.ProviderFormatConfig
-	}{
+	cases := []compatibleFormatsCase{
 		{
 			kind: agentzv1alpha1.InferenceProviderKindOpenAICompatible,
 			want: []agentgatewayv1alpha1.ProviderFormatConfig{{Type: agentgatewayv1alpha1.ProviderFormatCompletions}},
@@ -365,8 +367,16 @@ func TestRenderProviderTargetCompatibleFormats(t *testing.T) {
 				{Type: agentgatewayv1alpha1.ProviderFormatAnthropicTokenCount},
 			},
 		},
-		{kind: agentzv1alpha1.InferenceProviderKindOpenAICompatible, declared: embeddings, want: embeddings},
-		{kind: agentzv1alpha1.InferenceProviderKindAnthropicCompatible, declared: embeddings, want: embeddings},
+		{
+			kind:     agentzv1alpha1.InferenceProviderKindOpenAICompatible,
+			declared: embeddings,
+			want:     embeddings,
+		},
+		{
+			kind:     agentzv1alpha1.InferenceProviderKindAnthropicCompatible,
+			declared: embeddings,
+			want:     embeddings,
+		},
 	}
 	for _, test := range cases {
 		provider := poolProvider("compatible", test.kind)
@@ -393,8 +403,14 @@ func TestCatalogFormats(t *testing.T) {
 		"Custom Anthropic-compatible": {{Type: agentgatewayv1alpha1.ProviderFormatMessages}, {Type: agentgatewayv1alpha1.ProviderFormatAnthropicTokenCount}},
 		"Mistral":                     {{Type: agentgatewayv1alpha1.ProviderFormatCompletions}, {Type: agentgatewayv1alpha1.ProviderFormatEmbeddings}},
 		"Cohere": {
-			{Type: agentgatewayv1alpha1.ProviderFormatCompletions, Path: "/compatibility/v1/chat/completions"},
-			{Type: agentgatewayv1alpha1.ProviderFormatEmbeddings, Path: "/compatibility/v1/embeddings"},
+			{
+				Type: agentgatewayv1alpha1.ProviderFormatCompletions,
+				Path: "/compatibility/v1/chat/completions",
+			},
+			{
+				Type: agentgatewayv1alpha1.ProviderFormatEmbeddings,
+				Path: "/compatibility/v1/embeddings",
+			},
 			{Type: agentgatewayv1alpha1.ProviderFormatRerank, Path: "/v2/rerank"},
 		},
 		"MiniMax Token Plan (minimax.io)": {{Type: agentgatewayv1alpha1.ProviderFormatMessages}, {Type: agentgatewayv1alpha1.ProviderFormatAnthropicTokenCount}},
@@ -547,10 +563,12 @@ func TestDelegatedAnthropicRequiresChatCompletions(t *testing.T) {
 		agentzv1alpha1.InferenceProviderKindAnthropicCompatible,
 	}
 	for _, kind := range kinds {
-		if err := responses.ValidateProvider(agentzv1alpha1.InferenceProviderSpec{Kind: kind}); err == nil {
+		err := responses.ValidateProvider(agentzv1alpha1.InferenceProviderSpec{Kind: kind})
+		if err == nil {
 			t.Errorf("%s accepted an unsupported Responses request", kind)
 		}
-		if err := chat.ValidateProvider(agentzv1alpha1.InferenceProviderSpec{Kind: kind}); err != nil {
+		err = chat.ValidateProvider(agentzv1alpha1.InferenceProviderSpec{Kind: kind})
+		if err != nil {
 			t.Errorf("%s rejected Chat Completions: %v", kind, err)
 		}
 	}
@@ -559,34 +577,30 @@ func TestDelegatedAnthropicRequiresChatCompletions(t *testing.T) {
 func TestDelegatedCodexRequiresResponsesStreaming(t *testing.T) {
 	cases := []delegationInferenceCase{
 		{
-			"chat completions",
-			`{"model":"selected","store":false,"stream":true}`,
-			false,
-			false,
+			name: "chat completions",
+			body: `{"model":"selected","store":false,"stream":true}`,
 		},
 		{
-			"non-streaming responses",
-			`{"model":"selected","store":false,"instructions":"Be helpful","stream":false}`,
-			true,
-			false,
+			name:      "non-streaming responses",
+			body:      `{"model":"selected","store":false,"instructions":"Be helpful","stream":false}`,
+			responses: true,
 		},
 		{
-			"inline instructions from stock Codex",
-			`{"model":"selected","store":false,"stream":true,"input":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"Be helpful"}]}]}`,
-			true,
-			true,
+			name:      "inline instructions from stock Codex",
+			body:      `{"model":"selected","store":false,"stream":true,"input":[{"type":"message","role":"developer","content":[{"type":"input_text","text":"Be helpful"}]}]}`,
+			responses: true,
+			allowed:   true,
 		},
 		{
-			"valid responses",
-			`{"model":"selected","store":false,"instructions":"Be helpful","stream":true}`,
-			true,
-			true,
+			name:      "valid responses",
+			body:      `{"model":"selected","store":false,"instructions":"Be helpful","stream":true}`,
+			responses: true,
+			allowed:   true,
 		},
 		{
-			"case sensitive stream",
-			`{"model":"selected","store":false,"instructions":"Be helpful","stream":false,"STREAM":true}`,
-			true,
-			false,
+			name:      "case sensitive stream",
+			body:      `{"model":"selected","store":false,"instructions":"Be helpful","stream":false,"STREAM":true}`,
+			responses: true,
 		},
 	}
 	for _, test := range cases {
@@ -599,11 +613,11 @@ func TestDelegatedCodexRequiresResponsesStreaming(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			err = input.ValidateProvider(agentzv1alpha1.InferenceProviderSpec{Kind: agentzv1alpha1.InferenceProviderKindOpenAICodex})
+			err = input.ValidateProvider(providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICodex))
 			if (err == nil) != test.allowed {
 				t.Fatalf("allowed %v, want %v: %v", err == nil, test.allowed, err)
 			}
-			err = input.ValidateProvider(agentzv1alpha1.InferenceProviderSpec{Kind: agentzv1alpha1.InferenceProviderKindOpenAI})
+			err = input.ValidateProvider(providerSpec(agentzv1alpha1.InferenceProviderKindOpenAI))
 			if err != nil {
 				t.Fatalf("Codex constraints applied to an API-key provider: %v", err)
 			}
@@ -873,10 +887,11 @@ func TestDelegatedResponsesClientTools(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := input.ValidateProvider(agentzv1alpha1.InferenceProviderSpec{Kind: agentzv1alpha1.InferenceProviderKindOpenAI}); err != nil {
+	err = input.ValidateProvider(providerSpec(agentzv1alpha1.InferenceProviderKindOpenAI))
+	if err != nil {
 		t.Fatal(err)
 	}
-	err = input.ValidateProvider(agentzv1alpha1.InferenceProviderSpec{Kind: agentzv1alpha1.InferenceProviderKindOpenAICompatible})
+	err = input.ValidateProvider(providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible))
 	if err == nil {
 		t.Fatal("accepted custom tools for Responses to Chat conversion")
 	}
@@ -895,10 +910,11 @@ func TestDelegatedResponsesClientTools(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if err := input.ValidateProvider(agentzv1alpha1.InferenceProviderSpec{Kind: agentzv1alpha1.InferenceProviderKindOpenAI}); err != nil {
+			err = input.ValidateProvider(providerSpec(agentzv1alpha1.InferenceProviderKindOpenAI))
+			if err != nil {
 				t.Fatal(err)
 			}
-			err = input.ValidateProvider(agentzv1alpha1.InferenceProviderSpec{Kind: agentzv1alpha1.InferenceProviderKindOpenAICompatible})
+			err = input.ValidateProvider(providerSpec(agentzv1alpha1.InferenceProviderKindOpenAICompatible))
 			if err == nil {
 				t.Fatal("accepted tool search for Responses to Chat conversion")
 			}
@@ -984,6 +1000,11 @@ func TestClaudeRefreshBounds(t *testing.T) {
 	}
 }
 
+type poolRoutesCase struct {
+	members []ResolvedPoolMember
+	routes  map[string]agentgatewayv1alpha1.RouteType
+}
+
 func TestBackendRoutes(t *testing.T) {
 	t.Parallel()
 
@@ -1048,16 +1069,18 @@ func TestBackendRoutes(t *testing.T) {
 			Provider: provider,
 		})
 	}
-	pool := &agentzv1alpha1.InferencePool{ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "default"}}
+	pool := &agentzv1alpha1.InferencePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "default"},
+	}
 	codex := slices.IndexFunc(members, func(member ResolvedPoolMember) bool {
 		return member.Provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindOpenAICodex
 	})
-	pools := map[string]struct {
-		members []ResolvedPoolMember
-		routes  map[string]agentgatewayv1alpha1.RouteType
-	}{
-		"API key providers":   {slices.Delete(slices.Clone(members), codex, codex+1), forwarded},
-		"subscription member": {members, typed},
+	pools := map[string]poolRoutesCase{
+		"API key providers": {
+			members: slices.Delete(slices.Clone(members), codex, codex+1),
+			routes:  forwarded,
+		},
+		"subscription member": {members: members, routes: typed},
 	}
 	for name, test := range pools {
 		backend, err := RenderPoolBackend(pool, PoolDefinition{Members: test.members})
@@ -1105,7 +1128,8 @@ func TestPinnedTargetsOverrideForwardedModel(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := pinned.Policies.AI.Overrides; len(got) != 1 || string(got[0].Value.Raw) != `"google/gemini-2.5-flash"` {
+	got := pinned.Policies.AI.Overrides
+	if len(got) != 1 || string(got[0].Value.Raw) != `"google/gemini-2.5-flash"` {
 		t.Fatalf("Vertex pinned overrides = %v, want the qualified upstream model", got)
 	}
 }
@@ -1305,31 +1329,96 @@ func TestDelegatedProviderOperations(t *testing.T) {
 	}
 }
 
+type delegatedModelPathCase struct {
+	name      string
+	operation Operation
+	body      string
+	allowed   bool
+}
+
 func TestDelegatedModelPathRequests(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		name      string
-		operation Operation
-		body      string
-		allowed   bool
-	}{
-		{"Gemini generation", StreamGenerateContent, `{"contents":[{"role":"user","parts":[{"text":"hi"},{"inlineData":{"mimeType":"image/png","data":"AA=="}}]}],"generationConfig":{"maxOutputTokens":8}}`, true},
-		{"Gemini client tools", GenerateContent, `{"contents":[{"parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f"}]},{"function_declarations":[]}]}`, true},
-		{"Gemini hosted search", GenerateContent, `{"contents":[],"tools":[{"googleSearch":{}}]}`, false},
-		{"Gemini owner RAG", StreamGenerateContent, `{"contents":[],"tools":[{"retrieval":{"vertexRagStore":{}}}]}`, false},
-		{"Gemini uploaded file", GenerateContent, `{"contents":[{"parts":[{"file_data":{"file_uri":"gs://owner/private"}}]}]}`, false},
-		{"Gemini cached content", GeminiCountTokens, `{"generateContentRequest":{"cachedContent":"cachedContents/private"}}`, false},
-		{"Gemini token count", GeminiCountTokens, `{"contents":[{"parts":[{"text":"hi"}]}]}`, true},
-		{"Vertex Anthropic prediction", StreamRawPredict, `{"anthropic_version":"vertex-2023-10-16","max_tokens":8,"stream":true,"messages":[{"role":"user","content":"hi"}]}`, true},
-		{"Vertex Codestral FIM", RawPredict, `{"model":"codestral-2501","prompt":"def f(","suffix":"return 1"}`, true},
-		{"Bedrock conversation", BedrockConverseStream, `{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`, true},
-		{"Bedrock bucket", BedrockConverse, `{"messages":[{"role":"user","content":[{"document":{"source":{"s3Location":{"uri":"s3://owner/private"}}}}]}]}`, false},
-		{"Bedrock invocation", BedrockInvoke, `{"anthropic_version":"bedrock-2023-05-31","max_tokens":8,"messages":[]}`, true},
-		{"nested duplicate", BedrockInvokeStream, `{"messages":[{"role":"user","role":"assistant"}]}`, false},
-		{"array body", GenerateContent, `[{"contents":[]}]`, false},
-		{"trailing value", GenerateContent, `{"contents":[]}{"cachedContent":"private"}`, false},
-		{"not JSON", BedrockInvoke, `{"messages":`, false},
+	cases := []delegatedModelPathCase{
+		{
+			name:      "Gemini generation",
+			operation: StreamGenerateContent,
+			body:      `{"contents":[{"role":"user","parts":[{"text":"hi"},{"inlineData":{"mimeType":"image/png","data":"AA=="}}]}],"generationConfig":{"maxOutputTokens":8}}`,
+			allowed:   true,
+		},
+		{
+			name:      "Gemini client tools",
+			operation: GenerateContent,
+			body:      `{"contents":[{"parts":[{"text":"hi"}]}],"tools":[{"functionDeclarations":[{"name":"f"}]},{"function_declarations":[]}]}`,
+			allowed:   true,
+		},
+		{
+			name:      "Gemini hosted search",
+			operation: GenerateContent,
+			body:      `{"contents":[],"tools":[{"googleSearch":{}}]}`,
+		},
+		{
+			name:      "Gemini owner RAG",
+			operation: StreamGenerateContent,
+			body:      `{"contents":[],"tools":[{"retrieval":{"vertexRagStore":{}}}]}`,
+		},
+		{
+			name:      "Gemini uploaded file",
+			operation: GenerateContent,
+			body:      `{"contents":[{"parts":[{"file_data":{"file_uri":"gs://owner/private"}}]}]}`,
+		},
+		{
+			name:      "Gemini cached content",
+			operation: GeminiCountTokens,
+			body:      `{"generateContentRequest":{"cachedContent":"cachedContents/private"}}`,
+		},
+		{
+			name:      "Gemini token count",
+			operation: GeminiCountTokens,
+			body:      `{"contents":[{"parts":[{"text":"hi"}]}]}`,
+			allowed:   true,
+		},
+		{
+			name:      "Vertex Anthropic prediction",
+			operation: StreamRawPredict,
+			body:      `{"anthropic_version":"vertex-2023-10-16","max_tokens":8,"stream":true,"messages":[{"role":"user","content":"hi"}]}`,
+			allowed:   true,
+		},
+		{
+			name:      "Vertex Codestral FIM",
+			operation: RawPredict,
+			body:      `{"model":"codestral-2501","prompt":"def f(","suffix":"return 1"}`,
+			allowed:   true,
+		},
+		{
+			name:      "Bedrock conversation",
+			operation: BedrockConverseStream,
+			body:      `{"messages":[{"role":"user","content":[{"text":"hi"}]}]}`,
+			allowed:   true,
+		},
+		{
+			name:      "Bedrock bucket",
+			operation: BedrockConverse,
+			body:      `{"messages":[{"role":"user","content":[{"document":{"source":{"s3Location":{"uri":"s3://owner/private"}}}}]}]}`,
+		},
+		{
+			name:      "Bedrock invocation",
+			operation: BedrockInvoke,
+			body:      `{"anthropic_version":"bedrock-2023-05-31","max_tokens":8,"messages":[]}`,
+			allowed:   true,
+		},
+		{
+			name:      "nested duplicate",
+			operation: BedrockInvokeStream,
+			body:      `{"messages":[{"role":"user","role":"assistant"}]}`,
+		},
+		{name: "array body", operation: GenerateContent, body: `[{"contents":[]}]`},
+		{
+			name:      "trailing value",
+			operation: GenerateContent,
+			body:      `{"contents":[]}{"cachedContent":"private"}`,
+		},
+		{name: "not JSON", operation: BedrockInvoke, body: `{"messages":`},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -1344,35 +1433,125 @@ func TestDelegatedModelPathRequests(t *testing.T) {
 	}
 }
 
+type delegatedJSONCase struct {
+	name      string
+	operation Operation
+	body      string
+	allowed   bool
+}
+
 func TestDelegatedJSONRequests(t *testing.T) {
 	t.Parallel()
 
-	cases := []struct {
-		name      string
-		operation Operation
-		body      string
-		allowed   bool
-	}{
-		{"streamed FIM", FIMCompletions, `{"model":"m","prompt":"def f(","suffix":"return 1","stream":true}`, true},
-		{"legacy completions", Completions, `{"model":"m","prompt":["a","b"],"suffix":"c"}`, true},
-		{"image generation", ImageGenerations, `{"model":"m","prompt":"a cat","n":1}`, true},
-		{"image variation", ImageVariations, `{"model":"m","image":"data:image/png;base64,AA=="}`, true},
-		{"speech", AudioSpeech, `{"model":"m","input":"hello","voice":"alloy"}`, true},
-		{"OCR document URL", OCR, `{"model":"m","document":{"type":"document_url","document_url":"https://example.com/a.pdf"}}`, true},
-		{"OCR stored file", OCR, `{"model":"m","document":{"type":"file","file_id":"private"}}`, false},
-		{"compaction without store", ResponsesCompact, `{"model":"m","input":[{"type":"message","role":"user","content":"hi"}]}`, true},
-		{"compaction of a stored response", ResponsesCompact, `{"model":"m","previous_response_id":"resp-private"}`, false},
-		{"compaction of stored items", ResponsesCompact, `{"model":"m","input":[{"type":"item_reference","id":"msg-private"}]}`, false},
-		{"embeddings", Embeddings, `{"model":"m","input":["a","b"],"encoding_format":"base64","dimensions":8}`, true},
-		{"rerank", Rerank, `{"model":"m","query":"q","documents":["a",{"text":"b"}],"top_n":1}`, true},
-		{"decisions", Decisions, `{"model":"m","input":"evidence","questions":[{"type":"predicate","instructions":"true?"}]}`, true},
-		{"SystemOne", SystemOne, `{"model":"m","state":"evidence","questions":{"q":{"type":"noul","instructions":"true?"}}}`, true},
-		{"embeddings without a model", Embeddings, `{"input":"a"}`, false},
-		{"rerank with two models", Rerank, `{"model":"m","query":"q","documents":[],"model":"other"}`, false},
-		{"missing model", FIMCompletions, `{"prompt":"a"}`, false},
-		{"duplicate model", FIMCompletions, `{"model":"m","model":"other"}`, false},
-		{"case sensitive model", Completions, `{"model":"m","MODEL":"other"}`, true},
-		{"not JSON", ImageGenerations, "--boundary\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nm", false},
+	cases := []delegatedJSONCase{
+		{
+			name:      "streamed FIM",
+			operation: FIMCompletions,
+			body:      `{"model":"m","prompt":"def f(","suffix":"return 1","stream":true}`,
+			allowed:   true,
+		},
+		{
+			name:      "legacy completions",
+			operation: Completions,
+			body:      `{"model":"m","prompt":["a","b"],"suffix":"c"}`,
+			allowed:   true,
+		},
+		{
+			name:      "image generation",
+			operation: ImageGenerations,
+			body:      `{"model":"m","prompt":"a cat","n":1}`,
+			allowed:   true,
+		},
+		{
+			name:      "image variation",
+			operation: ImageVariations,
+			body:      `{"model":"m","image":"data:image/png;base64,AA=="}`,
+			allowed:   true,
+		},
+		{
+			name:      "speech",
+			operation: AudioSpeech,
+			body:      `{"model":"m","input":"hello","voice":"alloy"}`,
+			allowed:   true,
+		},
+		{
+			name:      "OCR document URL",
+			operation: OCR,
+			body:      `{"model":"m","document":{"type":"document_url","document_url":"https://example.com/a.pdf"}}`,
+			allowed:   true,
+		},
+		{
+			name:      "OCR stored file",
+			operation: OCR,
+			body:      `{"model":"m","document":{"type":"file","file_id":"private"}}`,
+		},
+		{
+			name:      "compaction without store",
+			operation: ResponsesCompact,
+			body:      `{"model":"m","input":[{"type":"message","role":"user","content":"hi"}]}`,
+			allowed:   true,
+		},
+		{
+			name:      "compaction of a stored response",
+			operation: ResponsesCompact,
+			body:      `{"model":"m","previous_response_id":"resp-private"}`,
+		},
+		{
+			name:      "compaction of stored items",
+			operation: ResponsesCompact,
+			body:      `{"model":"m","input":[{"type":"item_reference","id":"msg-private"}]}`,
+		},
+		{
+			name:      "embeddings",
+			operation: Embeddings,
+			body:      `{"model":"m","input":["a","b"],"encoding_format":"base64","dimensions":8}`,
+			allowed:   true,
+		},
+		{
+			name:      "rerank",
+			operation: Rerank,
+			body:      `{"model":"m","query":"q","documents":["a",{"text":"b"}],"top_n":1}`,
+			allowed:   true,
+		},
+		{
+			name:      "decisions",
+			operation: Decisions,
+			body:      `{"model":"m","input":"evidence","questions":[{"type":"predicate","instructions":"true?"}]}`,
+			allowed:   true,
+		},
+		{
+			name:      "SystemOne",
+			operation: SystemOne,
+			body:      `{"model":"m","state":"evidence","questions":{"q":{"type":"noul","instructions":"true?"}}}`,
+			allowed:   true,
+		},
+		{
+			name:      "embeddings without a model",
+			operation: Embeddings,
+			body:      `{"input":"a"}`,
+		},
+		{
+			name:      "rerank with two models",
+			operation: Rerank,
+			body:      `{"model":"m","query":"q","documents":[],"model":"other"}`,
+		},
+		{name: "missing model", operation: FIMCompletions, body: `{"prompt":"a"}`},
+		{
+			name:      "duplicate model",
+			operation: FIMCompletions,
+			body:      `{"model":"m","model":"other"}`,
+		},
+		{
+			name:      "case sensitive model",
+			operation: Completions,
+			body:      `{"model":"m","MODEL":"other"}`,
+			allowed:   true,
+		},
+		{
+			name:      "not JSON",
+			operation: ImageGenerations,
+			body:      "--boundary\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nm",
+		},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
@@ -1387,6 +1566,14 @@ func TestDelegatedJSONRequests(t *testing.T) {
 	}
 }
 
+type delegatedFormCase struct {
+	name        string
+	operation   Operation
+	contentType string
+	body        string
+	allowed     bool
+}
+
 func TestDelegatedFormRequests(t *testing.T) {
 	t.Parallel()
 
@@ -1396,7 +1583,8 @@ func TestDelegatedFormRequests(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := file.Write([]byte("RIFF\x00\xff\r\n--not-the-boundary\r\nname=\"model\"")); err != nil {
+	_, err = file.Write([]byte("RIFF\x00\xff\r\n--not-the-boundary\r\nname=\"model\""))
+	if err != nil {
 		t.Fatal(err)
 	}
 	if err := form.WriteField("model", "m"); err != nil {
@@ -1413,32 +1601,108 @@ func TestDelegatedFormRequests(t *testing.T) {
 		return "--b\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\n" + value + "\r\n"
 	}
 	model, image := field("model", "m"), field("image", "\x89PNG")
-	cases := []struct {
-		name        string
-		operation   Operation
-		contentType string
-		body        string
-		allowed     bool
-	}{
-		{"transcription upload", AudioTranscriptions, form.FormDataContentType(), upload.String(), true},
-		{"translation", AudioTranslations, "multipart/form-data; boundary=b", model + image + "--b--\r\n", true},
-		{"image edit", ImageEdits, "Multipart/Form-Data; boundary=b", image + model + "--b--\r\n", true},
-		{"image variation", ImageVariations, "multipart/form-data; boundary=b", model + image + "--b--\r\n", true},
-		{"missing model", AudioTranscriptions, "multipart/form-data; boundary=b", image + "--b--\r\n", false},
-		{"empty model", AudioTranscriptions, "multipart/form-data; boundary=b", field("model", "") + "--b--\r\n", false},
-		{"duplicate model", AudioTranscriptions, "multipart/form-data; boundary=b", model + field("model", "other") + "--b--\r\n", false},
+	cases := []delegatedFormCase{
 		{
-			"model outside form-data", AudioTranscriptions, "multipart/form-data; boundary=b",
-			model + "--b\r\nContent-Disposition: attachment; name=model\r\n\r\nother\r\n--b--\r\n", false,
+			name:        "transcription upload",
+			operation:   AudioTranscriptions,
+			contentType: form.FormDataContentType(),
+			body:        upload.String(),
+			allowed:     true,
 		},
-		{"truncated after model", AudioTranscriptions, "multipart/form-data; boundary=b", model + image, false},
-		{"missing boundary", AudioTranscriptions, "multipart/form-data", model + "--b--\r\n", false},
-		{"invalid content type", AudioTranscriptions, "multipart/form-data; boundary", model + "--b--\r\n", false},
-		{"other multipart", AudioTranscriptions, "multipart/mixed; boundary=b", model + "--b--\r\n", false},
-		{"form for a JSON operation", ImageGenerations, "multipart/form-data; boundary=b", model + "--b--\r\n", false},
-		{"form for speech", AudioSpeech, "multipart/form-data; boundary=b", model + "--b--\r\n", false},
-		{"JSON image edit", ImageEdits, "application/json", `{"model":"m","images":[{"image_url":"https://example.com/a.png"}]}`, true},
-		{"JSON without a content type", ImageVariations, "", `{"model":"m"}`, true},
+		{
+			name:        "translation",
+			operation:   AudioTranslations,
+			contentType: "multipart/form-data; boundary=b",
+			body:        model + image + "--b--\r\n",
+			allowed:     true,
+		},
+		{
+			name:        "image edit",
+			operation:   ImageEdits,
+			contentType: "Multipart/Form-Data; boundary=b",
+			body:        image + model + "--b--\r\n",
+			allowed:     true,
+		},
+		{
+			name:        "image variation",
+			operation:   ImageVariations,
+			contentType: "multipart/form-data; boundary=b",
+			body:        model + image + "--b--\r\n",
+			allowed:     true,
+		},
+		{
+			name:        "missing model",
+			operation:   AudioTranscriptions,
+			contentType: "multipart/form-data; boundary=b",
+			body:        image + "--b--\r\n",
+		},
+		{
+			name:        "empty model",
+			operation:   AudioTranscriptions,
+			contentType: "multipart/form-data; boundary=b",
+			body:        field("model", "") + "--b--\r\n",
+		},
+		{
+			name:        "duplicate model",
+			operation:   AudioTranscriptions,
+			contentType: "multipart/form-data; boundary=b",
+			body:        model + field("model", "other") + "--b--\r\n",
+		},
+		{
+			name:        "model outside form-data",
+			operation:   AudioTranscriptions,
+			contentType: "multipart/form-data; boundary=b",
+			body:        model + "--b\r\nContent-Disposition: attachment; name=model\r\n\r\nother\r\n--b--\r\n",
+		},
+		{
+			name:        "truncated after model",
+			operation:   AudioTranscriptions,
+			contentType: "multipart/form-data; boundary=b",
+			body:        model + image,
+		},
+		{
+			name:        "missing boundary",
+			operation:   AudioTranscriptions,
+			contentType: "multipart/form-data",
+			body:        model + "--b--\r\n",
+		},
+		{
+			name:        "invalid content type",
+			operation:   AudioTranscriptions,
+			contentType: "multipart/form-data; boundary",
+			body:        model + "--b--\r\n",
+		},
+		{
+			name:        "other multipart",
+			operation:   AudioTranscriptions,
+			contentType: "multipart/mixed; boundary=b",
+			body:        model + "--b--\r\n",
+		},
+		{
+			name:        "form for a JSON operation",
+			operation:   ImageGenerations,
+			contentType: "multipart/form-data; boundary=b",
+			body:        model + "--b--\r\n",
+		},
+		{
+			name:        "form for speech",
+			operation:   AudioSpeech,
+			contentType: "multipart/form-data; boundary=b",
+			body:        model + "--b--\r\n",
+		},
+		{
+			name:        "JSON image edit",
+			operation:   ImageEdits,
+			contentType: "application/json",
+			body:        `{"model":"m","images":[{"image_url":"https://example.com/a.png"}]}`,
+			allowed:     true,
+		},
+		{
+			name:      "JSON without a content type",
+			operation: ImageVariations,
+			body:      `{"model":"m"}`,
+			allowed:   true,
+		},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {

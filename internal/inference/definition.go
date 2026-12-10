@@ -386,7 +386,10 @@ func ValidateProvider(spec agentzv1alpha1.InferenceProviderSpec) []Issue {
 				return other.Type == format.Type
 			})
 			if declared {
-				issues = append(issues, Issue{Field: fmt.Sprintf("%s.formats.%d.type", field, i), Message: "format must be unique"})
+				issues = append(issues, Issue{
+					Field:   fmt.Sprintf("%s.formats.%d.type", field, i),
+					Message: "format must be unique",
+				})
 			}
 		}
 		if cfg.AuthMode == agentzv1alpha1.CompatibleProviderAuthModeAPIKey && cfg.AuthHeader == "" {

@@ -461,7 +461,10 @@ func TestPoolBackendRefusesOperationsOutsideItsMembers(t *testing.T) {
 		{members: mixed, path: prefix + "/completions", allowed: true},
 		{members: mixed, path: prefix + "/models", allowed: true},
 		{members: mixed, path: prefix + "/embeddings"},
-		{members: mixed, path: "/agents/workspace/agent/sandboxes/sandbox/pools/pool/v2/rerank"},
+		{
+			members: mixed,
+			path:    "/agents/workspace/agent/sandboxes/sandbox/pools/pool/v2/rerank",
+		},
 		{members: mixed, path: prefix + "/responses"},
 		{members: mixed, path: prefix + "/realtime"},
 		{members: mixed, path: prefix + "/models/gemini:generateContent"},
@@ -475,7 +478,9 @@ func TestPoolBackendRefusesOperationsOutsideItsMembers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	pool := &agentzv1alpha1.InferencePool{ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "default"}}
+	pool := &agentzv1alpha1.InferencePool{
+		ObjectMeta: metav1.ObjectMeta{Name: "pool", Namespace: "default"},
+	}
 	for _, test := range cases {
 		var definition PoolDefinition
 		for _, provider := range test.members {

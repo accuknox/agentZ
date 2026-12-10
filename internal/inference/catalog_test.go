@@ -9,6 +9,11 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+type importedModel struct {
+	endpoints []agentzv1alpha1.InferenceModelEndpoint
+	output    int32
+}
+
 func TestCatalogImportsModelEndpoints(t *testing.T) {
 	t.Parallel()
 
@@ -31,32 +36,31 @@ func TestCatalogImportsModelEndpoints(t *testing.T) {
 	if err != nil || provenance != CatalogProvenanceLive {
 		t.Fatalf("Suggestions() provenance = %q, error = %v", provenance, err)
 	}
-	type imported struct {
-		endpoints []agentzv1alpha1.InferenceModelEndpoint
-		output    int32
-	}
-	got := map[string]imported{}
+	got := map[string]importedModel{}
 	for _, model := range models {
-		got[model.ID] = imported{model.Endpoints, model.Limits.Output}
+		got[model.ID] = importedModel{endpoints: model.Endpoints, output: model.Limits.Output}
 	}
-	want := map[string]imported{
-		"gpt":        {nil, 128000},
-		"typed-chat": {nil, 100},
-		"embed":      {[]agentzv1alpha1.InferenceModelEndpoint{"/embeddings"}, 0},
-		"rerank":     {[]agentzv1alpha1.InferenceModelEndpoint{"/rerank"}, 0},
-		"image":      {[]agentzv1alpha1.InferenceModelEndpoint{"/images/generations", "/images/edits"}, 0},
+	want := map[string]importedModel{
+		"gpt":        {output: 128000},
+		"typed-chat": {output: 100},
+		"embed":      {endpoints: []agentzv1alpha1.InferenceModelEndpoint{"/embeddings"}},
+		"rerank":     {endpoints: []agentzv1alpha1.InferenceModelEndpoint{"/rerank"}},
+		"image": {
+			endpoints: []agentzv1alpha1.InferenceModelEndpoint{"/images/generations", "/images/edits"},
+		},
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Fatalf("Suggestions() = %+v, want %+v", got, want)
 	}
 	for _, model := range models {
-		if issues := ValidateProvider(agentzv1alpha1.InferenceProviderSpec{
+		issues := ValidateProvider(agentzv1alpha1.InferenceProviderSpec{
 			DisplayName:     "Provider",
 			Kind:            agentzv1alpha1.InferenceProviderKindOpenAI,
 			CatalogProvider: "openai",
 			OpenAI:          &agentzv1alpha1.OpenAIProviderConfig{},
 			Models:          []agentzv1alpha1.InferenceModel{model},
-		}); len(issues) > 0 {
+		})
+		if len(issues) > 0 {
 			t.Errorf("imported %s is invalid: %v", model.ID, issues)
 		}
 	}

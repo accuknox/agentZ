@@ -68,7 +68,12 @@ type sandboxModelCase struct {
 // default, json and query semantics: only missing values select the fallback,
 // and any error denies.
 func TestSandboxTargetModelAllowlist(t *testing.T) {
-	target := SandboxTarget{Name: "provider", Backend: "provider", Path: SandboxProviderPath("shared", "provider"), Models: []string{"model"}}
+	target := SandboxTarget{
+		Name:    "provider",
+		Backend: "provider",
+		Path:    SandboxProviderPath("shared", "provider"),
+		Models:  []string{"model"},
+	}
 	agents := []api.Agent{{ObjectMeta: metav1.ObjectMeta{Namespace: "workspace", Name: "billy"}}}
 	admission := agentgatewayv1alpha1.ExtAuth{GRPC: &agentgatewayv1alpha1.AgentExtAuthGRPC{
 		ContextExtensions: map[string]string{"agentz.guardrail_revision": "1"},
@@ -79,7 +84,12 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 	}
 	// The largest selection the API admits still fits agentgateway's
 	// 16,384-character CELExpression limit by splitting the allowlist.
-	largest := SandboxTarget{Name: "provider", Backend: "provider", Path: target.Path, Models: []string{"model"}}
+	largest := SandboxTarget{
+		Name:    "provider",
+		Backend: "provider",
+		Path:    target.Path,
+		Models:  []string{"model"},
+	}
 	for i := range 499 {
 		largest.Models = append(largest.Models, fmt.Sprintf("%s%03d", strings.Repeat(string(rune('a'+i%26)), 509), i))
 	}
@@ -89,7 +99,8 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 		cel.Function("default", cel.Overload("default_dyn", []*cel.Type{cel.DynType, cel.DynType}, cel.DynType,
 			cel.OverloadIsNonStrict(),
 			cel.BinaryBinding(func(value, fallback ref.Val) ref.Val {
-				if err, ok := value.(*types.Err); ok && strings.HasPrefix(err.Error(), "no such key") {
+				err, ok := value.(*types.Err)
+				if ok && strings.HasPrefix(err.Error(), "no such key") {
 					return fallback
 				}
 				return value
@@ -121,37 +132,162 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 	const multipart = "multipart/form-data; boundary=b"
 	form := "--b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nother\r\n--b--\r\n"
 	cases := []sandboxModelCase{
-		{name: "JSON model", path: "/chat/completions", body: `{"model":"model"}`, allowed: true},
+		{
+			name:    "JSON model",
+			path:    "/chat/completions",
+			body:    `{"model":"model"}`,
+			allowed: true,
+		},
 		{name: "other JSON model", path: "/chat/completions", body: `{"model":"other"}`},
 		{name: "missing JSON model", path: "/chat/completions", body: `{}`},
 		{name: "query model outside Realtime", path: "/chat/completions?model=model"},
-		{name: "embeddings model", path: "/embeddings", body: `{"model":"model","input":"a"}`, allowed: true},
-		{name: "other rerank model", path: "/v2/rerank", body: `{"model":"other","query":"q","documents":[]}`},
+		{
+			name:    "embeddings model",
+			path:    "/embeddings",
+			body:    `{"model":"model","input":"a"}`,
+			allowed: true,
+		},
+		{
+			name: "other rerank model",
+			path: "/v2/rerank",
+			body: `{"model":"other","query":"q","documents":[]}`,
+		},
 		{name: "Realtime model", path: "/realtime?model=model", allowed: true},
 		{name: "other Realtime model", path: "/realtime?model=other"},
 		{name: "Realtime model choices", path: "/realtime?model=model&model=other"},
 		{name: "missing Realtime model", path: "/realtime"},
-		{name: "body cannot select a Realtime model", path: "/realtime", body: `{"model":"model"}`},
-		{name: "request model cannot select a Realtime model", path: "/realtime", requestModel: "model"},
-		{name: "form left to admission", path: "/audio/transcriptions", contentType: multipart, body: form, allowed: true},
-		{name: "form with parameter spacing", path: "/images/edits", contentType: "multipart/form-data ; boundary=b", body: form, allowed: true},
-		{name: "form under a mixed-case media type", path: "/audio/transcriptions", contentType: "Multipart/Form-Data; boundary=b", body: form, allowed: true},
-		{name: "form outside form operations", path: "/images/generations", contentType: multipart, body: form, requestModel: "model"},
-		{name: "form under another media type", path: "/images/variations", contentType: "multipart/form-datax; boundary=b", body: form, requestModel: "model"},
-		{name: "unlabelled form", path: "/audio/translations", body: form, requestModel: "model"},
-		{name: "JSON model on a form operation", path: "/images/variations", contentType: "application/json", body: `{"model":"model"}`, allowed: true},
-		{name: "other JSON model on a form operation", path: "/audio/translations", body: `{"model":"other"}`, requestModel: "model"},
-		{name: "request model outside path operations", path: "/chat/completions", body: `{}`, requestModel: "model"},
-		{name: "Gemini path model", path: "/v1beta/models/model:streamGenerateContent?alt=sse", body: `{"contents":[]}`, requestModel: "model", allowed: true},
-		{name: "other Gemini path model", path: "/v1beta/models/other:generateContent", body: `{"contents":[]}`, requestModel: "other"},
-		{name: "Vertex path model", path: "/projects/p/locations/l/publishers/anthropic/models/model:rawPredict", body: `{"messages":[]}`, requestModel: "model", allowed: true},
-		{name: "Bedrock path model", path: "/model/model/converse-stream", body: `{"messages":[]}`, requestModel: "model", allowed: true},
-		{name: "allowed body model on another path model", path: "/model/other/invoke", body: `{"model":"model"}`, requestModel: "other"},
-		{name: "path model with another body model", path: "/model/model/converse", body: `{"model":"other"}`, requestModel: "model"},
-		{name: "path model with an allowed body model", path: "/projects/p/locations/l/publishers/mistralai/models/model:rawPredict", body: `{"model":"model"}`, requestModel: "model", allowed: true},
-		{name: "unread path model", path: "/v1beta/models/model:countTokens", body: `{"contents":[]}`},
-		{name: "path model outside native operations", path: "/models/model/chat/completions", body: `{}`, requestModel: "model"},
-		{name: "path model cannot select a Realtime model", path: "/realtime?model=other", requestModel: "model"},
+		{
+			name: "body cannot select a Realtime model",
+			path: "/realtime",
+			body: `{"model":"model"}`,
+		},
+		{
+			name:         "request model cannot select a Realtime model",
+			path:         "/realtime",
+			requestModel: "model",
+		},
+		{
+			name:        "form left to admission",
+			path:        "/audio/transcriptions",
+			contentType: multipart,
+			body:        form,
+			allowed:     true,
+		},
+		{
+			name:        "form with parameter spacing",
+			path:        "/images/edits",
+			contentType: "multipart/form-data ; boundary=b",
+			body:        form,
+			allowed:     true,
+		},
+		{
+			name:        "form under a mixed-case media type",
+			path:        "/audio/transcriptions",
+			contentType: "Multipart/Form-Data; boundary=b",
+			body:        form,
+			allowed:     true,
+		},
+		{
+			name:         "form outside form operations",
+			path:         "/images/generations",
+			contentType:  multipart,
+			body:         form,
+			requestModel: "model",
+		},
+		{
+			name:         "form under another media type",
+			path:         "/images/variations",
+			contentType:  "multipart/form-datax; boundary=b",
+			body:         form,
+			requestModel: "model",
+		},
+		{
+			name:         "unlabelled form",
+			path:         "/audio/translations",
+			body:         form,
+			requestModel: "model",
+		},
+		{
+			name:        "JSON model on a form operation",
+			path:        "/images/variations",
+			contentType: "application/json",
+			body:        `{"model":"model"}`,
+			allowed:     true,
+		},
+		{
+			name:         "other JSON model on a form operation",
+			path:         "/audio/translations",
+			body:         `{"model":"other"}`,
+			requestModel: "model",
+		},
+		{
+			name:         "request model outside path operations",
+			path:         "/chat/completions",
+			body:         `{}`,
+			requestModel: "model",
+		},
+		{
+			name:         "Gemini path model",
+			path:         "/v1beta/models/model:streamGenerateContent?alt=sse",
+			body:         `{"contents":[]}`,
+			requestModel: "model",
+			allowed:      true,
+		},
+		{
+			name:         "other Gemini path model",
+			path:         "/v1beta/models/other:generateContent",
+			body:         `{"contents":[]}`,
+			requestModel: "other",
+		},
+		{
+			name:         "Vertex path model",
+			path:         "/projects/p/locations/l/publishers/anthropic/models/model:rawPredict",
+			body:         `{"messages":[]}`,
+			requestModel: "model",
+			allowed:      true,
+		},
+		{
+			name:         "Bedrock path model",
+			path:         "/model/model/converse-stream",
+			body:         `{"messages":[]}`,
+			requestModel: "model",
+			allowed:      true,
+		},
+		{
+			name:         "allowed body model on another path model",
+			path:         "/model/other/invoke",
+			body:         `{"model":"model"}`,
+			requestModel: "other",
+		},
+		{
+			name:         "path model with another body model",
+			path:         "/model/model/converse",
+			body:         `{"model":"other"}`,
+			requestModel: "model",
+		},
+		{
+			name:         "path model with an allowed body model",
+			path:         "/projects/p/locations/l/publishers/mistralai/models/model:rawPredict",
+			body:         `{"model":"model"}`,
+			requestModel: "model",
+			allowed:      true,
+		},
+		{
+			name: "unread path model",
+			path: "/v1beta/models/model:countTokens",
+			body: `{"contents":[]}`,
+		},
+		{
+			name:         "path model outside native operations",
+			path:         "/models/model/chat/completions",
+			body:         `{}`,
+			requestModel: "model",
+		},
+		{
+			name:         "path model cannot select a Realtime model",
+			path:         "/realtime?model=other",
+			requestModel: "model",
+		},
 	}
 	for name, target := range map[string]SandboxTarget{"one model": target, "largest selection": largest} {
 		expressions := RenderSandboxTarget("organization", "shared", target, agents, admission).Policy.Spec.Traffic.Authorization.Policy.MatchExpressions
@@ -222,6 +358,12 @@ func TestSandboxTargetModelAllowlist(t *testing.T) {
 	}
 }
 
+type forwardedPathCase struct {
+	name, path string
+	forwarded  string
+	vertex     *api.VertexAIProviderConfig
+}
+
 // TestSandboxTargetForwardedPaths evaluates the route's path rewrite with
 // agentgateway's regexReplace semantics. agentgateway forwards Detect paths
 // as-is, so a native caller's canonical path must reach the provider exactly
@@ -241,19 +383,22 @@ func TestSandboxTargetForwardedPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 	vertex := &api.VertexAIProviderConfig{Project: "owner", Region: "us-east5"}
-	cases := []struct {
-		name, path string
-		// forwarded is the rewritten path, or empty when the path is unchanged.
-		forwarded string
-		vertex    *api.VertexAIProviderConfig
-	}{
+	cases := []forwardedPathCase{
 		{name: "legacy completions", path: "/completions", forwarded: "/v1/completions"},
 		{name: "FIM", path: "/fim/completions", forwarded: "/v1/fim/completions"},
-		{name: "Responses compaction", path: "/responses/compact", forwarded: "/v1/responses/compact"},
+		{
+			name:      "Responses compaction",
+			path:      "/responses/compact",
+			forwarded: "/v1/responses/compact",
+		},
 		{name: "image edits", path: "/images/edits", forwarded: "/v1/images/edits"},
 		{name: "OCR", path: "/ocr", forwarded: "/v1/ocr"},
 		{name: "speech", path: "/audio/speech", forwarded: "/v1/audio/speech"},
-		{name: "Bedrock", path: "/model/us.anthropic.claude-v1%3A0/converse-stream", forwarded: "/model/us.anthropic.claude-v1%3A0/converse-stream"},
+		{
+			name:      "Bedrock",
+			path:      "/model/us.anthropic.claude-v1%3A0/converse-stream",
+			forwarded: "/model/us.anthropic.claude-v1%3A0/converse-stream",
+		},
 		{
 			name:      "Vertex names the provider's project and location",
 			path:      "/projects/caller/locations/elsewhere/publishers/anthropic/models/claude@1:streamRawPredict",
@@ -263,16 +408,36 @@ func TestSandboxTargetForwardedPaths(t *testing.T) {
 		{name: "typed chat", path: "/chat/completions"},
 		{name: "typed Responses", path: "/responses"},
 		{name: "Realtime keeps its query", path: "/realtime?model=model"},
-		{name: "typed Gemini keeps its query", path: "/v1beta/models/model:streamGenerateContent?alt=sse"},
-		{name: "Vertex path without a Vertex provider", path: "/projects/p/locations/l/publishers/google/models/m:rawPredict"},
+		{
+			name: "typed Gemini keeps its query",
+			path: "/v1beta/models/model:streamGenerateContent?alt=sse",
+		},
+		{
+			name: "Vertex path without a Vertex provider",
+			path: "/projects/p/locations/l/publishers/google/models/m:rawPredict",
+		},
 		{name: "operation below another path", path: "/v1/images/generations"},
 		{name: "Bedrock model with a path", path: "/model/a/b/invoke"},
-		{name: "Vertex model with a path", path: "/projects/p/locations/l/publishers/google/models/a/../b:rawPredict", vertex: vertex},
-		{name: "Vertex publisher with an encoded path", path: "/projects/p/locations/l/publishers/..%2F..%2Fprojects%2Fother/models/m:rawPredict", vertex: vertex},
+		{
+			name:   "Vertex model with a path",
+			path:   "/projects/p/locations/l/publishers/google/models/a/../b:rawPredict",
+			vertex: vertex,
+		},
+		{
+			name:   "Vertex publisher with an encoded path",
+			path:   "/projects/p/locations/l/publishers/..%2F..%2Fprojects%2Fother/models/m:rawPredict",
+			vertex: vertex,
+		},
 	}
 	for _, test := range cases {
 		t.Run(test.name, func(t *testing.T) {
-			target := SandboxTarget{Name: "provider", Backend: "provider", Path: SandboxProviderPath("shared", "provider"), Models: []string{"model"}, VertexAI: test.vertex}
+			target := SandboxTarget{
+				Name:     "provider",
+				Backend:  "provider",
+				Path:     SandboxProviderPath("shared", "provider"),
+				Models:   []string{"model"},
+				VertexAI: test.vertex,
+			}
 			transform := RenderSandboxTarget("organization", "shared", target, agents, agentgatewayv1alpha1.ExtAuth{GRPC: &agentgatewayv1alpha1.AgentExtAuthGRPC{}}).Policy.Spec.Traffic.Transformation.Request
 			if len(transform.Set) != 1 || transform.Set[0].Name != ":path" {
 				t.Fatalf("path rewrite = %v", transform.Set)
@@ -281,10 +446,11 @@ func TestSandboxTargetForwardedPaths(t *testing.T) {
 			path, _, _ := strings.Cut(test.path, "?")
 			request := map[string]any{"path": prefix + path, "pathAndQuery": prefix + test.path}
 			forwarded := cmp.Or(test.forwarded, prefix+test.path)
-			for expression, want := range map[agentgatewayv1alpha1.CELExpression]string{
+			expressions := map[agentgatewayv1alpha1.CELExpression]string{
 				transform.Set[0].Value:                  forwarded,
 				transform.Metadata[RequestPathMetadata]: prefix + path,
-			} {
+			}
+			for expression, want := range expressions {
 				ast, issues := env.Compile(string(expression))
 				if issues.Err() != nil {
 					t.Fatal(issues.Err())

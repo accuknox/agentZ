@@ -935,7 +935,8 @@ func (s *Service) routes() http.Handler {
 			// Native Gemini, Vertex and Bedrock paths carry their model.
 			modelPath := func(next http.HandlerFunc) http.HandlerFunc {
 				return func(w http.ResponseWriter, r *http.Request) {
-					if _, ok := inference.ParseModelPath(strings.TrimPrefix(r.URL.Path, "/api/inference/v1")); !ok {
+					_, ok := inference.ParseModelPath(strings.TrimPrefix(r.URL.Path, "/api/inference/v1"))
+					if !ok {
 						notFound(w, r)
 						return
 					}

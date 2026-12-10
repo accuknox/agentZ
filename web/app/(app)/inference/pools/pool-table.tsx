@@ -555,7 +555,7 @@ function PoolViewSheet({
               />
               <DetailRow
                 label="Maximum output"
-                value={formatCompactNumber(pool.contract.limits.output)}
+                value={formatCompactNumber(pool.contract.limits.output ?? null)}
               />
               <DetailRow
                 label="Capabilities"

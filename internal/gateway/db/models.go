@@ -1157,6 +1157,7 @@ type ObserverAppSpan struct {
 	ResultID          pgtype.Int8   `json:"result_id"`
 	Visible           pgtype.Bool   `json:"visible"`
 	Native            bool          `json:"native"`
+	ApiKeyID          string        `json:"api_key_id"`
 }
 
 type ObserverGuardrailEvent struct {

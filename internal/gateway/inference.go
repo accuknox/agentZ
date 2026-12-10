@@ -1210,6 +1210,9 @@ func (s *Service) ListInferenceProviderCatalog(w http.ResponseWriter, r *http.Re
 		if entry.Doc != "" {
 			provider.DocumentationUrl = &entry.Doc
 		}
+		if entry.Formats != nil {
+			provider.Formats = &entry.Formats
+		}
 		providers = append(providers, provider)
 	}
 	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.InferenceProviderCatalog{Commit: commit, Providers: providers})
@@ -1557,6 +1560,9 @@ func providerFromInput(namespace, name string, input providerInput) *agentzv1alp
 		if value.PathPrefix != nil {
 			cfg.PathPrefix = *value.PathPrefix
 		}
+		if value.Formats != nil {
+			cfg.Formats = *value.Formats
+		}
 		if value.AuthHeader != nil {
 			cfg.AuthHeader = *value.AuthHeader
 		}
@@ -1728,9 +1734,11 @@ func providerToAPI(provider *agentzv1alpha1.InferenceProvider, usage int, access
 		if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindAnthropicCompatible {
 			value = provider.Spec.AnthropicCompatible
 		}
+		formats := inference.Formats(provider.Spec)
 		config := gatewayapi.CompatibleProviderConfig{
 			BaseUrl:  value.BaseURL,
 			AuthMode: gatewayapi.CompatibleProviderConfigAuthMode(value.AuthMode),
+			Formats:  &formats,
 		}
 		if value.Path != "" {
 			config.Path = &value.Path
@@ -1935,6 +1943,9 @@ func modelsFromAPI(models []gatewayapi.InferenceModel) []agentzv1alpha1.Inferenc
 				Output:  model.Limits.Output,
 			},
 		}
+		for _, endpoint := range model.Endpoints {
+			value.Endpoints = append(value.Endpoints, agentzv1alpha1.InferenceModelEndpoint(endpoint))
+		}
 		for i, modality := range model.Modalities.Input {
 			value.Modalities.Input[i] = agentzv1alpha1.InferenceModelModality(modality)
 		}
@@ -1961,15 +1972,19 @@ func modelSuggestionsToAPI(models []agentzv1alpha1.InferenceModel) []gatewayapi.
 		if model.CatalogProvider != nil {
 			catalogProvider = *model.CatalogProvider
 		}
-		suggestions = append(suggestions, gatewayapi.InferenceModelSuggestion{
-			Id:              model.Id,
-			DisplayName:     model.DisplayName,
-			Capabilities:    model.Capabilities,
-			Modalities:      model.Modalities,
-			Limits:          model.Limits,
-			CatalogProvider: catalogProvider,
-			Api:             model.Api,
-		})
+		suggestions = append(
+			suggestions,
+			gatewayapi.InferenceModelSuggestion{
+				Id:              model.Id,
+				DisplayName:     model.DisplayName,
+				Capabilities:    model.Capabilities,
+				Modalities:      model.Modalities,
+				Limits:          model.Limits,
+				Endpoints:       model.Endpoints,
+				CatalogProvider: catalogProvider,
+				Api:             model.Api,
+			},
+		)
 	}
 	return suggestions
 }
@@ -1995,6 +2010,9 @@ func modelsToAPI(models []agentzv1alpha1.InferenceModel) []gatewayapi.InferenceM
 				Input:   model.Limits.Input,
 				Output:  model.Limits.Output,
 			},
+		}
+		for _, endpoint := range model.Endpoints {
+			value.Endpoints = append(value.Endpoints, gatewayapi.InferenceModelEndpoint(endpoint))
 		}
 		for i, modality := range model.Modalities.Input {
 			value.Modalities.Input[i] = gatewayapi.InferenceModelModality(modality)

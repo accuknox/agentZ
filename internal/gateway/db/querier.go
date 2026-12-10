@@ -8,7 +8,6 @@ import (
 	"context"
 	"time"
 
-	"github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 	"github.com/jackc/pgx/v5/pgtype"
 )
 
@@ -90,14 +89,18 @@ type Querier interface {
 	GatewayGetChatSession(ctx context.Context, arg GatewayGetChatSessionParams) (ChatSession, error)
 	GatewayGetChatSessionGroup(ctx context.Context, arg GatewayGetChatSessionGroupParams) (GatewayGetChatSessionGroupRow, error)
 	GatewayGetChatSessionState(ctx context.Context, arg GatewayGetChatSessionStateParams) (GatewayGetChatSessionStateRow, error)
+	GatewayGetClientGuardrails(ctx context.Context, arg GatewayGetClientGuardrailsParams) (GatewayGetClientGuardrailsRow, error)
 	GatewayGetCodingOperation(ctx context.Context, arg GatewayGetCodingOperationParams) (CodingOperation, error)
 	GatewayGetCodingProject(ctx context.Context, arg GatewayGetCodingProjectParams) (CodingProject, error)
 	GatewayGetCodingThread(ctx context.Context, arg GatewayGetCodingThreadParams) (GatewayGetCodingThreadRow, error)
 	GatewayGetCodingWorktree(ctx context.Context, arg GatewayGetCodingWorktreeParams) (GatewayGetCodingWorktreeRow, error)
 	GatewayGetCopilotStudioIntegration(ctx context.Context, id string) (CopilotStudioIntegration, error)
+	// Use is recorded in the lookup's round trip, at most every five minutes per
+	// key, so busy keys do not write a row per request. Checking the target row
+	// lets concurrent requests skip the update once one of them has made it.
+	GatewayGetDelegationAPIKeyGrant(ctx context.Context, hash string) (GatewayGetDelegationAPIKeyGrantRow, error)
 	GatewayGetDelegationGrant(ctx context.Context, arg GatewayGetDelegationGrantParams) (DelegationGrant, error)
 	GatewayGetExternalAgent(ctx context.Context, clientID string) (ExternalAgent, error)
-	GatewayGetExternalAgentGuardrails(ctx context.Context, arg GatewayGetExternalAgentGuardrailsParams) ([]v1alpha1.ResourceReference, error)
 	GatewayGetGuardrailEvent(ctx context.Context, arg GatewayGetGuardrailEventParams) (GatewayGetGuardrailEventRow, error)
 	GatewayGetGuardrailEventChart(ctx context.Context, arg GatewayGetGuardrailEventChartParams) ([]GatewayGetGuardrailEventChartRow, error)
 	GatewayGetGuardrailRequest(ctx context.Context, arg GatewayGetGuardrailRequestParams) ([]byte, error)
@@ -153,7 +156,7 @@ type Querier interface {
 	GatewayListLensApps(ctx context.Context, arg GatewayListLensAppsParams) ([]GatewayListLensAppsRow, error)
 	GatewayListNetworkEvents(ctx context.Context, arg GatewayListNetworkEventsParams) ([]GatewayListNetworkEventsRow, error)
 	GatewayListNetworkEventsAggregated(ctx context.Context, arg GatewayListNetworkEventsAggregatedParams) ([]GatewayListNetworkEventsAggregatedRow, error)
-	GatewayListOrganizationExternalAgentGuardrails(ctx context.Context, organizationID string) ([]GatewayListOrganizationExternalAgentGuardrailsRow, error)
+	GatewayListOrganizationClientGuardrails(ctx context.Context, organizationID string) ([]GatewayListOrganizationClientGuardrailsRow, error)
 	GatewayListProcessEvents(ctx context.Context, arg GatewayListProcessEventsParams) ([]GatewayListProcessEventsRow, error)
 	GatewayListProcessEventsAggregated(ctx context.Context, arg GatewayListProcessEventsAggregatedParams) ([]GatewayListProcessEventsAggregatedRow, error)
 	GatewayListProvisioningWorkspaces(ctx context.Context) ([]Workspace, error)

@@ -28,6 +28,7 @@ export const metadata: Metadata = {
 const mcpSearchParamsSchema = z.object({
   agent_name: searchParamStringSchema,
   app_client_id: searchParamStringSchema,
+  user_id: searchParamStringSchema,
   session_id: searchParamStringSchema,
   from: searchParamStringSchema,
   to: searchParamStringSchema,
@@ -36,6 +37,7 @@ const mcpSearchParamsSchema = z.object({
 type McpSearchParams = {
   agent_name?: SearchParamStringInput
   app_client_id?: SearchParamStringInput
+  user_id?: SearchParamStringInput
   session_id?: SearchParamStringInput
   from?: SearchParamStringInput
   to?: SearchParamStringInput
@@ -76,6 +78,7 @@ export default async function McpPage({
     resolvePageSelection(workspace, "lens/mcp", {
       agent_name: params.agentName,
       app_client_id: params.appClientID,
+      user_id: params.userID,
       session_id: params.sessionID,
     })
   )
@@ -114,13 +117,14 @@ async function Filters({
       <RememberPageSelection {...scope} />
       <LensFilters
         workspaceId={scope.workspaceId}
-        defaultAppClientID={scope.defaultAppClientID}
+        defaultApp={scope.defaultApp}
         sessions={scope.sessions}
         selectedSessionId={scope.selected.session_id}
         sessionNextPageToken={scope.sessionNextPageToken}
         agents={scope.agents}
         apps={scope.apps}
         selectedAppClientID={scope.selected.app_client_id}
+        selectedUserID={scope.selected.user_id}
         selectedAgentName={scope.selected.agent_name}
         from={range.from}
         to={range.to}
@@ -213,6 +217,7 @@ async function Graph({
 type ResolvedMcpSearchParams = {
   agentName?: string
   appClientID?: string
+  userID?: string
   sessionID?: string
   range: ReturnType<typeof lensDateRange>
 }
@@ -225,6 +230,7 @@ async function resolveMcpSearchParams(
   return {
     agentName: params.agent_name,
     appClientID: params.app_client_id,
+    userID: params.user_id,
     sessionID: params.session_id,
     range: lensDateRange(params.from, params.to),
   }

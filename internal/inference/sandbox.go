@@ -3,12 +3,16 @@ package inference
 import (
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"maps"
+	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
+	"k8s.io/apimachinery/pkg/api/resource"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -26,6 +30,11 @@ const (
 	SandboxHeader = "x-agentz-inference-sandbox"
 	// SandboxNamespaceHeader binds the route to its source Workspace.
 	SandboxNamespaceHeader = "x-agentz-inference-sandbox-namespace"
+	// RequestPathMetadata keeps the caller's path, which carries its identity,
+	// after the route rewrites forwarded paths.
+	RequestPathMetadata = "agentz_request_path"
+	// FormModelsExtension gives form admission the target's models as JSON.
+	FormModelsExtension = "agentz.form_models"
 )
 
 // Gateway returns the isolated namespace-local inference Gateway.
@@ -60,6 +69,8 @@ type SandboxTarget struct {
 	Labels           map[string]string
 	ExtAuth          bool
 	Retries          int
+	// VertexAI pins native Vertex paths to the provider's project and location.
+	VertexAI *api.VertexAIProviderConfig
 }
 
 // SandboxTargetRuntime contains the fail-closed route and authorization policy
@@ -98,8 +109,9 @@ func AgentRoutePath(namespace, name, path string) string {
 	return "/agents/" + namespace + "/" + name + path
 }
 
-// RenderSandboxTarget creates a route and fail-closed logical model policy.
-func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, agents []api.Agent) SandboxTargetRuntime {
+// RenderSandboxTarget creates a route and fail-closed logical model policy
+// whose admission extAuth also checks form uploads.
+func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, agents []api.Agent, admission agentgatewayv1alpha1.ExtAuth) SandboxTargetRuntime {
 	name := SandboxProviderRuntimeName(sandboxName, target.Name)
 	pathType := gwv1.PathMatchPathPrefix
 	group := gwv1.Group("agentgateway.dev")
@@ -160,14 +172,100 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 	if len(rule.Matches) > 0 {
 		route.Spec.Rules = append(route.Spec.Rules, rule)
 	}
-	quoted := make([]string, 0, len(target.Models))
-	for _, model := range target.Models {
-		quoted = append(quoted, strconv.Quote(model))
+	suffixes := func(operations ...Operation) string {
+		quoted := make([]string, len(operations))
+		for i, operation := range operations {
+			quoted[i] = strconv.Quote(string(operation))
+		}
+		return fmt.Sprintf(`[%s].exists(operation, request.path.endsWith(operation))`, strings.Join(quoted, ", "))
 	}
-	expression := agentgatewayv1alpha1.CELExpression(fmt.Sprintf(
-		`default(json(request.body).model, "") in [%s]`,
-		strings.Join(quoted, ", "),
-	))
+	formRequest := suffixes(FormOperations...)
+	// Realtime carries its model in the query of a body-less WebSocket upgrade.
+	// Repeated query models are refused rather than resolved. A native path
+	// model is llm.requestModel; a native path the backend does not route is
+	// parsed as chat, which reads the body, so any body model must pass too.
+	// Admission parses forms and checks their one model, since json() fails on
+	// a form and default() keeps that error. Go's MIME parser reads every
+	// Content-Type this pattern matches as a form, or rejects it.
+	candidates := fmt.Sprintf(`(
+  request.path.endsWith(%q)
+    ? [default(size(request.uri.query("model")) == 1 ? request.uri.query("model")[0] : "", "")]
+  : %s
+    ? [default(llm.requestModel, ""), default(json(request.body).model, llm.requestModel)]
+  : %s && default(request.headers["content-type"], "").matches(%q)
+    ? []
+  : [default(json(request.body).model, "")]
+)`,
+		Realtime, suffixes(ModelPathOperations...), formRequest, `(?i)^multipart/form-data\s*(;|$)`,
+	)
+	// A CELExpression holds at most 16,384 characters, fewer than the largest
+	// allowlist. Each Require expression checks the candidates that sort into
+	// its contiguous range of the sorted allowlist, so together they check
+	// every candidate against the whole allowlist exactly once.
+	models := slices.Compact(slices.Sorted(slices.Values(target.Models)))
+	quoted := make([]string, len(models))
+	for i, model := range models {
+		quoted[i] = strconv.Quote(model)
+	}
+	allowed := func(start, end int) agentgatewayv1alpha1.CELExpression {
+		var bounds string
+		if start > 0 {
+			bounds += "model < " + quoted[start] + " || "
+		}
+		if end < len(models) {
+			bounds += "model >= " + quoted[end] + " || "
+		}
+		return agentgatewayv1alpha1.CELExpression(fmt.Sprintf(
+			`%s.all(model, %smodel in [%s])`, candidates, bounds, strings.Join(quoted[start:end], ", "),
+		))
+	}
+	var expressions []agentgatewayv1alpha1.CELExpression
+	for start, end := 0, 1; start < len(models); end++ {
+		if end == len(models) || len(allowed(start, end+1)) > 16384 {
+			expressions = append(expressions, allowed(start, end))
+			start = end
+		}
+	}
+	// agentgateway forwards Detect paths as-is, so a canonical forwarded path
+	// is rewritten to what a delegated caller forwards: the operation below the
+	// provider's API version, or the native model path. Other paths keep the
+	// caller's prefix, which no provider serves. Vertex paths name the
+	// provider's project and location, never the caller's, and carry no
+	// encoded separator an upstream could decode into another project.
+	prefix := `^/agents/[^/]+/[^/]+` + regexp.QuoteMeta(target.Path)
+	forwarded := func(operations []Operation, marker byte) string {
+		var quoted []string
+		for _, operation := range operations {
+			if routes[operation] == agentgatewayv1alpha1.RouteTypeDetect && operation[0] == marker {
+				quoted = append(quoted, regexp.QuoteMeta(string(operation)))
+			}
+		}
+		return strings.Join(quoted, "|")
+	}
+	rewrites := [][2]string{
+		{prefix + `(` + forwarded(DelegatedOperations, '/') + `)$`, "/v1$1"},
+		{prefix + `(/model/[^/]+(?:` + forwarded(ModelPathOperations, '/') + `))$`, "$1"},
+	}
+	if config := target.VertexAI; config != nil {
+		rewrites = append(rewrites, [2]string{
+			prefix + `/projects/[^/]+/locations/[^/]+(/publishers/[^/%]+/models/[^/%]+(?:` + forwarded(ModelPathOperations, ':') + `))$`,
+			strings.ReplaceAll("/v1/projects/"+config.Project+"/locations/"+config.Region, "$", "$$") + "$1",
+		})
+	}
+	path := "request.pathAndQuery"
+	for _, rewrite := range slices.Backward(rewrites) {
+		pattern, replacement := strconv.Quote(rewrite[0]), strconv.Quote(rewrite[1])
+		path = fmt.Sprintf(`request.path.matches(%s) ? request.path.regexReplace(%s, %s) : %s`, pattern, pattern, replacement, path)
+	}
+	upload, grpc := admission, *admission.GRPC
+	formModels, _ := json.Marshal(target.Models)
+	grpc.ContextExtensions = map[string]string{FormModelsExtension: string(formModels)}
+	maps.Copy(grpc.ContextExtensions, admission.GRPC.ContextExtensions)
+	limit := resource.MustParse("32Mi")
+	upload.GRPC = &grpc
+	upload.ForwardBody = &agentgatewayv1alpha1.ExtAuthBody{
+		MaxSize: agentgatewayv1alpha1.ByteSize{Value: &limit},
+	}
 	policy := &agentgatewayv1alpha1.AgentgatewayPolicy{
 		ObjectMeta: metav1.ObjectMeta{Name: name, Namespace: namespace, Labels: labels},
 		Spec: agentgatewayv1alpha1.AgentgatewayPolicySpec{
@@ -182,7 +280,22 @@ func RenderSandboxTarget(namespace, sandboxName string, target SandboxTarget, ag
 				Authorization: &agentgatewayv1alpha1.Authorization{
 					Action: agentgatewayv1alpha1.AuthorizationPolicyActionRequire,
 					Policy: agentgatewayv1alpha1.AuthorizationPolicy{
-						MatchExpressions: []agentgatewayv1alpha1.CELExpression{expression},
+						MatchExpressions: expressions,
+					},
+				},
+				ExtAuth: &agentgatewayv1alpha1.ExtAuthOrConditional{
+					Conditional: []agentgatewayv1alpha1.ExtAuthConditional{
+						{Condition: agentgatewayv1alpha1.CELExpression(formRequest), Policy: upload},
+						{Policy: admission},
+					},
+				},
+				Transformation: &agentgatewayv1alpha1.TransformationOrConditional{
+					Request: &agentgatewayv1alpha1.Transform{
+						Set: []agentgatewayv1alpha1.HeaderTransformation{{
+							Name:  ":path",
+							Value: agentgatewayv1alpha1.CELExpression(path),
+						}},
+						Metadata: map[string]agentgatewayv1alpha1.CELExpression{RequestPathMetadata: "request.path"},
 					},
 				},
 			},

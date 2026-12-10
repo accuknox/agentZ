@@ -93,6 +93,46 @@ spec:
                     format: uri
                     maxLength: 2048
                     type: string
+                  formats:
+                    description: |-
+                      Formats lists the provider-native API formats the endpoint serves. When
+                      unset, OpenAI-compatible endpoints serve Completions and
+                      Anthropic-compatible endpoints serve Messages and AnthropicTokenCount.
+                    items:
+                      description: Provider-native LLM API format settings.
+                      properties:
+                        path:
+                          description: |-
+                            Default upstream path override for this format.
+                            If unset, agentgateway uses the default path for the format.
+                          maxLength: 1024
+                          minLength: 1
+                          type: string
+                        type:
+                          description: Provider-native API format.
+                          enum:
+                          - AnthropicTokenCount
+                          - Completions
+                          - Decisions
+                          - Embeddings
+                          - Messages
+                          - Realtime
+                          - Rerank
+                          - Responses
+                          - SystemOne
+                          type: string
+                      required:
+                      - type
+                      type: object
+                      x-kubernetes-validations:
+                      - message: path must start with /
+                        rule: '!has(self.path) || self.path.startsWith(''/'')'
+                    maxItems: 6
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - type
+                    x-kubernetes-list-type: map
                   headers:
                     description: Headers contains non-secret upstream headers.
                     items:
@@ -295,6 +335,29 @@ spec:
                       maxLength: 128
                       minLength: 1
                       type: string
+                    endpoints:
+                      description: |-
+                        Endpoints lists the client endpoints the model serves, with agentgateway
+                        catalog semantics: a model without endpoints is a chat model. The list is
+                        descriptive and never enforced.
+                      items:
+                        description: |-
+                          InferenceModelEndpoint is a client endpoint path named by agentgateway's
+                          model catalog.
+                        enum:
+                        - /chat/completions
+                        - /responses
+                        - /messages
+                        - /embeddings
+                        - /rerank
+                        - /images/generations
+                        - /images/edits
+                        - /audio/speech
+                        - /audio/transcriptions
+                        type: string
+                      maxItems: 9
+                      type: array
+                      x-kubernetes-list-type: set
                     id:
                       description: ID is the exact upstream model or deployment identifier.
                       maxLength: 512
@@ -319,14 +382,13 @@ spec:
                           minimum: 1
                           type: integer
                         output:
-                          description: Output is the maximum output-token count.
+                          description: Output is the maximum output-token count, required for chat models.
                           format: int32
                           maximum: 2147483647
                           minimum: 1
                           type: integer
                       required:
                       - context
-                      - output
                       type: object
                     modalities:
                       description: Modalities lists the model's supported media.
@@ -347,7 +409,7 @@ spec:
                           type: array
                           x-kubernetes-list-type: set
                         output:
-                          description: Output lists supported output media.
+                          description: Output lists supported output media, required for chat models.
                           items:
                             description: InferenceModelModality describes input and output media understood by OpenCode.
                             enum:
@@ -363,7 +425,6 @@ spec:
                           x-kubernetes-list-type: set
                       required:
                       - input
-                      - output
                       type: object
                   required:
                   - capabilities
@@ -376,7 +437,7 @@ spec:
                   - message: maximum input tokens cannot exceed context tokens
                     rule: '!has(self.limits.input) || self.limits.input <= self.limits.context'
                   - message: maximum output tokens cannot exceed context tokens
-                    rule: self.limits.output <= self.limits.context
+                    rule: '!has(self.limits.output) || self.limits.output <= self.limits.context'
                 maxItems: 500
                 minItems: 1
                 type: array
@@ -419,6 +480,46 @@ spec:
                     format: uri
                     maxLength: 2048
                     type: string
+                  formats:
+                    description: |-
+                      Formats lists the provider-native API formats the endpoint serves. When
+                      unset, OpenAI-compatible endpoints serve Completions and
+                      Anthropic-compatible endpoints serve Messages and AnthropicTokenCount.
+                    items:
+                      description: Provider-native LLM API format settings.
+                      properties:
+                        path:
+                          description: |-
+                            Default upstream path override for this format.
+                            If unset, agentgateway uses the default path for the format.
+                          maxLength: 1024
+                          minLength: 1
+                          type: string
+                        type:
+                          description: Provider-native API format.
+                          enum:
+                          - AnthropicTokenCount
+                          - Completions
+                          - Decisions
+                          - Embeddings
+                          - Messages
+                          - Realtime
+                          - Rerank
+                          - Responses
+                          - SystemOne
+                          type: string
+                      required:
+                      - type
+                      type: object
+                      x-kubernetes-validations:
+                      - message: path must start with /
+                        rule: '!has(self.path) || self.path.startsWith(''/'')'
+                    maxItems: 6
+                    minItems: 1
+                    type: array
+                    x-kubernetes-list-map-keys:
+                    - type
+                    x-kubernetes-list-type: map
                   headers:
                     description: Headers contains non-secret upstream headers.
                     items:

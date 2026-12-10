@@ -498,14 +498,14 @@ func (s *Service) copilotStudioWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	assignment := api.GuardrailAssignment{Policies: integration.Policies}
-	guardrailsQuery := gatewaydb.GatewayGetExternalAgentGuardrailsParams{
+	guardrailsQuery := gatewaydb.GatewayGetClientGuardrailsParams{
 		OrganizationID: integration.OrganizationID,
 		WorkspaceID:    integration.WorkspaceID,
 		ClientID:       clientID,
 	}
-	selected, selectErr := s.queries.GatewayGetExternalAgentGuardrails(ctx, guardrailsQuery)
+	selected, selectErr := s.queries.GatewayGetClientGuardrails(ctx, guardrailsQuery)
 	if selectErr == nil {
-		assignment.Policies = selected
+		assignment.Policies = selected.Policies
 	}
 	if selectErr != nil && !errors.Is(selectErr, pgx.ErrNoRows) {
 		apiutil.WriteInternalError(w, r, selectErr)

@@ -141,14 +141,18 @@ Read more: <https://external-secrets.io/latest/introduction/getting-started/>
 
 ```bash
 kubectl apply --server-side --force-conflicts -f \
-  https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.6.0/standard-install.yaml
+  https://github.com/kubernetes-sigs/gateway-api/releases/download/v1.7.0/standard-install.yaml
+```
+
+```bash
+export AGENTZ_VERSION=v0.39.0
 
 helm upgrade -i --create-namespace \
   --namespace agentgateway-system \
-  --version v1.6.0 agentgateway-crds oci://cr.agentgateway.dev/charts/agentgateway-crds
+  --version v1.8.1 agentgateway-crds oci://cr.agentgateway.dev/charts/agentgateway-crds
 
 helm upgrade -i -n agentgateway-system agentgateway oci://cr.agentgateway.dev/charts/agentgateway \
-  --version v1.6.0 \
+  --version v1.8.1 \
   --set proxy.image.registry=public.ecr.aws \
   --set proxy.image.repository=k9v9d5v2/agentz/agentgateway \
   --set proxy.image.tag="${AGENTZ_VERSION}"

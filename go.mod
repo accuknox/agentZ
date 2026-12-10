@@ -1,11 +1,11 @@
 module github.com/accuknox/agentz
 
-go 1.27.0
+go 1.27.1
 
 require (
 	cloud.google.com/go/modelarmor v1.6.0
 	github.com/MicahParks/keyfunc/v3 v3.9.2
-	github.com/agentgateway/agentgateway v1.6.0
+	github.com/agentgateway/agentgateway v1.8.1
 	github.com/andybalholm/brotli v1.3.0
 	github.com/argoproj/argo-workflows/v4 v4.1.7
 	github.com/aws/aws-sdk-go-v2 v1.49.0
@@ -22,7 +22,7 @@ require (
 	github.com/cert-manager/cert-manager v1.21.3
 	github.com/cilium/cilium v1.19.11
 	github.com/cli/browser v1.3.0
-	github.com/envoyproxy/go-control-plane/envoy v1.40.0
+	github.com/envoyproxy/go-control-plane/envoy v1.40.1-0.20261017072358-cded3a6731eb
 	github.com/external-secrets/external-secrets/apis v0.0.0-20261021080713-79e1c688d881
 	github.com/getkin/kin-openapi v0.153.0
 	github.com/go-chi/chi/v5 v5.5.0
@@ -72,7 +72,7 @@ require (
 	k8s.io/client-go v0.37.3
 	k8s.io/utils v0.0.0-20261023123148-ca04ba58ecab
 	sigs.k8s.io/controller-runtime v0.25.3
-	sigs.k8s.io/gateway-api v1.6.3
+	sigs.k8s.io/gateway-api v1.7.0
 	sigs.k8s.io/json v0.0.0-20260909141634-11ed52e25bc5
 	sigs.k8s.io/kueue v0.20.9
 	sigs.k8s.io/yaml v1.6.0

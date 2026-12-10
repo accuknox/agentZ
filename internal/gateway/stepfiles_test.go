@@ -609,9 +609,9 @@ func TestRunFileDownload(t *testing.T) {
 	g := newStepsGateway(t, helperUser)
 	run := g.run(t)
 	outputs := []gatewayapi.StepOutput{
-		gatewayapi.StepOutput{Name: "report", Type: gatewayapi.StepOutputTypeFile},
-		gatewayapi.StepOutput{Name: "tree", Type: gatewayapi.StepOutputTypeDirectory},
-		gatewayapi.StepOutput{Name: "missing", Type: gatewayapi.StepOutputTypeFile},
+		{Name: "report", Type: gatewayapi.StepOutputTypeFile},
+		{Name: "tree", Type: gatewayapi.StepOutputTypeDirectory},
+		{Name: "missing", Type: gatewayapi.StepOutputTypeFile},
 	}
 	gather := batchOf(t, g, run, "gather", true, nil, fileStep("x", nil, outputs...))
 	stored := memblob.OpenBucket(nil)

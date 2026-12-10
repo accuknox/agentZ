@@ -228,6 +228,7 @@ export function PoolSheet({
     | undefined
   const first = models[0]
   if (first && models.length === selected.length) {
+    const outputs = models.flatMap((model) => model.limits.output ?? [])
     contract = {
       capabilities: {
         attachment: models.every((model) => model.capabilities.attachment),
@@ -246,7 +247,7 @@ export function PoolSheet({
       limits: {
         context: Math.min(...models.map((model) => model.limits.context)),
         input: Math.min(...models.map((model) => model.limits.input ?? model.limits.context)),
-        output: Math.min(...models.map((model) => model.limits.output)),
+        output: outputs.length === models.length ? Math.min(...outputs) : undefined,
       },
     }
   }
@@ -514,7 +515,7 @@ export function PoolSheet({
                   />
                   <ContractDetail
                     label="Token limits"
-                    value={`${formatCompactNumber(contract.limits.context)} context · ${formatCompactNumber(contract.limits.input ?? contract.limits.context)} input · ${formatCompactNumber(contract.limits.output)} output`}
+                    value={`${formatCompactNumber(contract.limits.context)} context · ${formatCompactNumber(contract.limits.input ?? contract.limits.context)} input · ${formatCompactNumber(contract.limits.output ?? null)} output`}
                   />
                 </div>
               ) : (

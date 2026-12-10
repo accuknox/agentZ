@@ -55,8 +55,12 @@ export async function approveConsentAction(
   selection: DelegationCatalog
 ) {
   try {
-    await approveDelegation(request, organizationId, zDelegationCatalog.parse(selection))
-    return { approved: true }
+    const { key } = await approveDelegation(
+      request,
+      organizationId,
+      zDelegationCatalog.parse(selection)
+    )
+    return { key }
   } catch (error) {
     return {
       error:

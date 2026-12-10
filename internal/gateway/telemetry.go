@@ -11,6 +11,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	openapi_types "github.com/oapi-codegen/runtime/types"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -25,6 +26,7 @@ type appPageScope struct {
 	WorkspaceID    string    `json:"workspace_id"`
 	ClientID       string    `json:"client_id"`
 	SessionID      string    `json:"session_id,omitempty"`
+	UserID         string    `json:"user_id,omitempty"`
 	TraceID        string    `json:"trace_id,omitempty"`
 	Kind           string    `json:"kind"`
 	After          time.Time `json:"after"`
@@ -134,10 +136,7 @@ func (s *Service) ListAppSessions(w http.ResponseWriter, r *http.Request, client
 	if !ok {
 		return
 	}
-	sessionID := ""
-	if params.SessionId != nil {
-		sessionID = *params.SessionId
-	}
+	sessionID := ptr.Deref(params.SessionId, "")
 	cursor, set, ok := decodeCursorPageToken[appSessionPageCursor](w, r, params.PageToken)
 	if !ok {
 		return
@@ -220,15 +219,14 @@ func (s *Service) ListAppTraces(w http.ResponseWriter, r *http.Request, clientID
 		))
 		return
 	}
-	sessionID := ""
-	if params.SessionId != nil {
-		sessionID = *params.SessionId
-	}
+	sessionID := ptr.Deref(params.SessionId, "")
+	userID := ptr.Deref(params.UserId, "")
 	scope := appPageScope{
 		OrganizationID: req.claims.OrganizationID,
 		WorkspaceID:    req.workspaceID,
 		ClientID:       clientID,
 		SessionID:      sessionID,
+		UserID:         userID,
 		Kind:           "traces",
 		After:          after,
 		Before:         before,
@@ -242,6 +240,7 @@ func (s *Service) ListAppTraces(w http.ResponseWriter, r *http.Request, clientID
 		WorkspaceID:     req.workspaceID,
 		ClientID:        clientID,
 		SessionID:       sessionID,
+		UserID:          userID,
 		StartedAfter:    after,
 		StartedBefore:   before,
 		PageSize:        int32(limit + 1),
@@ -315,15 +314,12 @@ func (s *Service) GetAppTraceChart(w http.ResponseWriter, r *http.Request, clien
 		))
 		return
 	}
-	sessionID := ""
-	if params.SessionId != nil {
-		sessionID = *params.SessionId
-	}
 	rows, err := s.queries.GatewayGetAppTraceChart(r.Context(), gatewaydb.GatewayGetAppTraceChartParams{
 		OrganizationID: req.claims.OrganizationID,
 		WorkspaceID:    req.workspaceID,
 		ClientID:       clientID,
-		SessionID:      sessionID,
+		SessionID:      ptr.Deref(params.SessionId, ""),
+		UserID:         ptr.Deref(params.UserId, ""),
 		StartedAfter:   after,
 		StartedBefore:  before,
 	})
@@ -505,6 +501,7 @@ func appSpan(row gatewaydb.ObserverAppSpan) gatewayapi.AppSpan {
 		ToolName:          row.ToolName,
 		SessionId:         row.SessionID,
 		GrantId:           row.GrantID,
+		ApiKeyId:          row.ApiKeyID,
 		UserId:            row.UserID,
 		ResourceKind:      row.ResourceKind,
 		ResourceNamespace: row.ResourceNamespace,
@@ -562,15 +559,12 @@ func (s *Service) GetAppMCPGraph(w http.ResponseWriter, r *http.Request, clientI
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "from must not exceed to", errBadRequest))
 		return
 	}
-	sessionID := ""
-	if params.SessionId != nil {
-		sessionID = *params.SessionId
-	}
 	rows, err := s.queries.GatewayGetAppMCPGraph(r.Context(), gatewaydb.GatewayGetAppMCPGraphParams{
 		OrganizationID:  req.claims.OrganizationID,
 		WorkspaceID:     req.workspaceID,
 		ClientID:        clientID,
-		SessionID:       sessionID,
+		SessionID:       ptr.Deref(params.SessionId, ""),
+		UserID:          ptr.Deref(params.UserId, ""),
 		StartTimeAfter:  after,
 		StartTimeBefore: before,
 	})

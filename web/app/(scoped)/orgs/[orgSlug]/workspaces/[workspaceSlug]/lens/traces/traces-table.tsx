@@ -72,6 +72,7 @@ import {
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { formatCompactNumber, formatRecentTimestamp } from "@/lib/format"
 import { cn } from "@/lib/utils"
+import type { LensDateRange } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/search-params"
 import { TraceConversation } from "./trace-conversation"
 
 const layout = {
@@ -220,11 +221,13 @@ export function TracesTable({
   subject,
   data,
   error,
+  range,
   workspaceId,
 }: {
   subject: TraceSubject
   data?: ListTracesActionData
   error?: Error
+  range: Pick<LensDateRange, "from" | "to">
   workspaceId: string
 }) {
   "use no memo"
@@ -408,6 +411,8 @@ export function TracesTable({
                 <TokenTablePagination
                   hasNextPage={data.hasNextPage}
                   nextPageToken={data.nextPageToken}
+                  // Tokens are bound to their range; a default one moves with the clock.
+                  pinned={{ from: range.from, to: range.to }}
                 />
               </div>
             ) : null
@@ -934,6 +939,7 @@ function SpanJSONSections({
     )
   } else {
     rows.push(["app.client_id", span.subject.clientID])
+    if (span.apiKeyID) rows.push(["app.api_key_id", span.apiKeyID])
   }
 
   return (

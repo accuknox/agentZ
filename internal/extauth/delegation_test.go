@@ -395,3 +395,254 @@ func TestMCPProbeCatalogRequiresCurrentResourceRevision(t *testing.T) {
 		})
 	}
 }
+
+type delegatedEndpointCase struct {
+	method   string
+	path     string
+	body     string
+	want     string
+	provider string
+	model    string
+}
+
+func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	provider := &agentzv1alpha1.InferenceProvider{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:       "selected",
+			Namespace:  "owner",
+			UID:        "original",
+			Generation: 2,
+		},
+		Spec: agentzv1alpha1.InferenceProviderSpec{
+			Kind: agentzv1alpha1.InferenceProviderKindOpenAI,
+		},
+	}
+	anthropic := provider.DeepCopy()
+	anthropic.Name = "anthropic"
+	anthropic.Spec.Kind = agentzv1alpha1.InferenceProviderKindAnthropic
+	gemini := provider.DeepCopy()
+	gemini.Name = "gemini"
+	gemini.Spec.Kind = agentzv1alpha1.InferenceProviderKindGemini
+	vertex := provider.DeepCopy()
+	vertex.Name = "vertex"
+	vertex.Spec.Kind = agentzv1alpha1.InferenceProviderKindVertexAI
+	bedrock := provider.DeepCopy()
+	bedrock.Name = "bedrock"
+	bedrock.Spec.Kind = agentzv1alpha1.InferenceProviderKindBedrock
+	service := &Service{
+		namespace: "owner",
+		kube:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider, anthropic, gemini, vertex, bedrock).Build(),
+	}
+	// Bodies starting with the boundary are sent as multipart forms.
+	form := func(field string, values ...string) string {
+		var body strings.Builder
+		for _, value := range values {
+			body.WriteString("--b\r\nContent-Disposition: form-data; name=\"")
+			body.WriteString(field)
+			body.WriteString("\"\r\n\r\n")
+			body.WriteString(value)
+			body.WriteString("\r\n")
+		}
+		body.WriteString("--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\nRIFF\xff\r\n--b--\r\n")
+		return body.String()
+	}
+	chat := `{"model":"model","messages":[]}`
+	const endpoint, body = "inference endpoint is not delegated", "invalid delegated inference request"
+	const unserved = "inference endpoint is not served by the provider"
+	cases := []delegatedEndpointCase{
+		{method: "POST", path: "/v1/chat/completions", body: chat},
+		{method: "POST", path: "/v1/messages/count_tokens", body: chat},
+		{
+			method: "POST",
+			path:   "/v1/fim/completions",
+			body:   `{"model":"model","prompt":"def f(","suffix":"return 1","stream":true}`,
+		},
+		{
+			method: "POST",
+			path:   "/v1/responses/compact",
+			body:   `{"model":"model","input":"hello"}`,
+		},
+		{
+			method: "POST",
+			path:   "/v2/rerank",
+			body:   `{"model":"model","query":"q","documents":["a"]}`,
+		},
+		{
+			method: "POST",
+			path:   "/v1/chat/completions",
+			body:   `{"model":"other","messages":[]}`,
+			want:   body,
+		},
+		{
+			method: "POST",
+			path:   "/v1/rerank",
+			body:   `{"query":"q","documents":["a"]}`,
+			want:   body,
+		},
+		{
+			method: "POST",
+			path:   "/v1/chat/completions",
+			body:   `{"model":"model","prompt":{"id":"stored"}}`,
+			want:   body,
+		},
+		{method: "GET", path: "/v1/chat/completions", body: chat, want: endpoint},
+		{method: "POST", path: "/v1/realtime", body: chat, want: endpoint},
+		{method: "POST", path: "/v1/models", body: chat, want: endpoint},
+		{
+			method:   "POST",
+			path:     "/v1/embeddings",
+			body:     `{"model":"model","input":"a"}`,
+			want:     unserved,
+			provider: "anthropic",
+		},
+		{method: "GET", path: "/v1/realtime?model=model", model: "upstream"},
+		{method: "GET", path: "/v1/realtime?model=other", want: body},
+		{method: "GET", path: "/v1/realtime?model=model&model=model", want: body},
+		{method: "GET", path: "/v1/realtime?model=model", body: chat, want: body},
+		{
+			method:   "GET",
+			path:     "/v1/realtime?model=model",
+			want:     unserved,
+			provider: "anthropic",
+		},
+		{method: "POST", path: "/v1/audio/transcriptions", body: form("model", "model")},
+		{
+			method: "POST",
+			path:   "/v1/audio/transcriptions",
+			body:   form("model", "other"),
+			want:   body,
+		},
+		{
+			method: "POST",
+			path:   "/v1/audio/transcriptions",
+			body:   form("model", "model", "other"),
+			want:   body,
+		},
+		{
+			method: "POST",
+			path:   "/v1/images/generations",
+			body:   form("model", "model"),
+			want:   body,
+		},
+		{
+			method:   "POST",
+			path:     "/v1/models/model:streamGenerateContent",
+			body:     `{"contents":[{"parts":[{"text":"hi"}]}]}`,
+			provider: "gemini",
+		},
+		{
+			method:   "POST",
+			path:     "/v1/models/mo%64el:countTokens",
+			body:     `{"contents":[]}`,
+			provider: "gemini",
+		},
+		{
+			method:   "POST",
+			path:     "/v1/projects/p/locations/l/publishers/anthropic/models/model:rawPredict",
+			body:     `{"messages":[]}`,
+			provider: "vertex",
+		},
+		{
+			method:   "POST",
+			path:     "/model/model/converse-stream",
+			body:     `{"messages":[]}`,
+			provider: "bedrock",
+		},
+		{
+			method:   "POST",
+			path:     "/v1/models/other:generateContent",
+			body:     `{"contents":[]}`,
+			want:     body,
+			provider: "gemini",
+		},
+		{
+			method:   "POST",
+			path:     "/model/model/converse",
+			body:     `{"messages":[{"content":[{"image":{"source":{"s3Location":{}}}}]}]}`,
+			want:     body,
+			provider: "bedrock",
+		},
+		{
+			method:   "POST",
+			path:     "/model/model/converse",
+			body:     `{"messages":[]}`,
+			want:     unserved,
+			provider: "gemini",
+		},
+		{
+			method:   "POST",
+			path:     "/v1/models/:generateContent",
+			body:     `{"contents":[]}`,
+			want:     endpoint,
+			provider: "gemini",
+		},
+		{
+			method:   "POST",
+			path:     "/v1/models/model:embedContent",
+			body:     `{"contents":[]}`,
+			want:     endpoint,
+			provider: "gemini",
+		},
+		{
+			method:   "GET",
+			path:     "/model/model/converse",
+			body:     `{"messages":[]}`,
+			want:     endpoint,
+			provider: "bedrock",
+		},
+	}
+	for _, test := range cases {
+		t.Run(test.provider+" "+test.method+" "+test.path, func(t *testing.T) {
+			contentType := "application/json"
+			if strings.HasPrefix(test.body, "--b") {
+				contentType = "multipart/form-data; boundary=b"
+			}
+			response, err := (&delegationServer{Service: service}).Check(t.Context(), &authv3.CheckRequest{
+				Attributes: &authv3.AttributeContext{
+					ContextExtensions: map[string]string{
+						"agentz.operation":  "inference",
+						"agentz.namespace":  "owner",
+						"agentz.name":       cmp.Or(test.provider, "selected"),
+						"agentz.uid":        "original",
+						"agentz.generation": "2",
+						"agentz.target":     "model",
+						"agentz.model":      "upstream",
+					},
+					Request: &authv3.AttributeContext_Request{
+						Http: &authv3.AttributeContext_HttpRequest{
+							Method:  test.method,
+							Path:    test.path,
+							Headers: map[string]string{"content-type": contentType},
+							Body:    strings.ToValidUTF8(test.body, "\uFFFD"),
+						},
+					},
+				},
+			})
+			if err != nil {
+				t.Fatal(err)
+			}
+			status := response.GetStatus()
+			if test.want == "" && status.GetCode() != int32(codes.OK) {
+				t.Fatalf("status %v, want OK", status)
+			}
+			if test.want != "" && (status.GetCode() != int32(codes.PermissionDenied) || status.GetMessage() != test.want) {
+				t.Fatalf("status %v, want %q", status, test.want)
+			}
+			pinned := ""
+			for _, parameter := range response.GetOkResponse().GetQueryParametersToSet() {
+				pinned += parameter.GetKey() + "=" + parameter.GetValue()
+			}
+			want := ""
+			if test.model != "" {
+				want = "model=" + test.model
+			}
+			if pinned != want {
+				t.Fatalf("pinned query %q, want %q", pinned, want)
+			}
+		})
+	}
+}

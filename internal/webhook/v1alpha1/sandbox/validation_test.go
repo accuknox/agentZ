@@ -135,3 +135,61 @@ func TestValidatorValidateCreateAllowsWorkspaceResources(t *testing.T) {
 		t.Fatalf("ValidateCreate() error = %v", err)
 	}
 }
+
+func TestValidatorValidateCreateRejectsNonChatDefaultModels(t *testing.T) {
+	t.Parallel()
+
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatalf("AddToScheme() error = %v", err)
+	}
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatalf("AddToScheme() error = %v", err)
+	}
+	const ns = "workspace"
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
+		&corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
+			Name:   ns,
+			Labels: map[string]string{agentzv1alpha1.WorkspaceNameLabel: ns},
+		}},
+		&agentzv1alpha1.InferenceProvider{
+			ObjectMeta: metav1.ObjectMeta{Name: "provider", Namespace: ns},
+			Spec: agentzv1alpha1.InferenceProviderSpec{
+				Models: []agentzv1alpha1.InferenceModel{
+					{ID: "chat"},
+					{ID: "embedding", Endpoints: []agentzv1alpha1.InferenceModelEndpoint{"/embeddings"}},
+				},
+			},
+		},
+	).Build()
+	ref := func(model string) agentzv1alpha1.InferenceModelRef {
+		return agentzv1alpha1.InferenceModelRef{Scope: agentzv1alpha1.ResourceScopeWorkspace, Provider: "provider", Model: model}
+	}
+	embedding := ref("embedding")
+	sandbox := &agentzv1alpha1.Sandbox{
+		ObjectMeta: metav1.ObjectMeta{Name: "sandbox", Namespace: ns},
+		Spec: agentzv1alpha1.SandboxSpec{
+			Inference: agentzv1alpha1.SandboxInference{
+				Models:          []agentzv1alpha1.InferenceModelRef{ref("chat"), embedding},
+				DefaultModel:    embedding,
+				SmallModel:      &embedding,
+				AttachmentModel: &embedding,
+			},
+		},
+	}
+
+	_, err := NewValidator(client).ValidateCreate(context.Background(), sandbox)
+	roles := []string{"spec.inference.defaultModel", "spec.inference.smallModel", "spec.inference.attachmentModel"}
+	for _, path := range roles {
+		if !apierrors.IsInvalid(err) || !strings.Contains(err.Error(), path+": Invalid value") {
+			t.Fatalf("ValidateCreate() = %v, want %s rejected", err, path)
+		}
+	}
+
+	sandbox.Spec.Inference.DefaultModel = ref("chat")
+	sandbox.Spec.Inference.SmallModel = nil
+	sandbox.Spec.Inference.AttachmentModel = nil
+	if _, err := NewValidator(client).ValidateCreate(context.Background(), sandbox); err != nil {
+		t.Fatalf("ValidateCreate() error = %v, want approved embeddings allowed", err)
+	}
+}

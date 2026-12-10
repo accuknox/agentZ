@@ -3,6 +3,7 @@ package inference
 import (
 	"crypto/sha256"
 	_ "embed"
+	"encoding/json"
 	"fmt"
 	"net/url"
 	"slices"
@@ -12,6 +13,7 @@ import (
 
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	externalsecretsv1 "github.com/external-secrets/external-secrets/apis/externalsecrets/v1"
+	apiextensionsv1 "k8s.io/apiextensions-apiserver/pkg/apis/apiextensions/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
@@ -423,16 +425,21 @@ func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model stri
 	case agentzv1alpha1.InferenceProviderKindOpenAICompatible,
 		agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
 		custom := provider.Spec.OpenAICompatible
-		formats := []agentgatewayv1alpha1.ProviderFormatConfig{{Type: agentgatewayv1alpha1.ProviderFormatCompletions}}
 		if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindAnthropicCompatible {
 			custom = provider.Spec.AnthropicCompatible
-			formats = []agentgatewayv1alpha1.ProviderFormatConfig{
-				{Type: agentgatewayv1alpha1.ProviderFormatMessages},
-				{Type: agentgatewayv1alpha1.ProviderFormatAnthropicTokenCount},
-			}
 		}
-		target.LLM.Custom = &agentgatewayv1alpha1.CustomProvider{Formats: formats, Model: modelRef}
-		err := applyEndpoint(&target.LLM, target.Policies, custom.BaseURL, custom.Path, custom.PathPrefix, custom.SkipTLSVerify)
+		target.LLM.Custom = &agentgatewayv1alpha1.CustomProvider{
+			Formats: Formats(provider.Spec),
+			Model:   modelRef,
+		}
+		err := applyEndpoint(
+			&target.LLM,
+			target.Policies,
+			custom.BaseURL,
+			custom.Path,
+			custom.PathPrefix,
+			custom.SkipTLSVerify,
+		)
 		if err != nil {
 			return ProviderTarget{}, err
 		}
@@ -469,14 +476,14 @@ func RenderProviderTarget(provider *agentzv1alpha1.InferenceProvider, model stri
 	if target.Policies.AI == nil {
 		target.Policies.AI = &agentgatewayv1alpha1.BackendAI{}
 	}
-	target.Policies.AI.Routes = map[string]agentgatewayv1alpha1.RouteType{
-		"/chat/completions":      agentgatewayv1alpha1.RouteTypeCompletions,
-		"/embeddings":            agentgatewayv1alpha1.RouteTypeEmbeddings,
-		"/messages":              agentgatewayv1alpha1.RouteTypeMessages,
-		"/messages/count_tokens": agentgatewayv1alpha1.RouteTypeAnthropicTokenCount,
-		"/models":                agentgatewayv1alpha1.RouteTypeModels,
-		"/realtime":              agentgatewayv1alpha1.RouteTypeRealtime,
-		"/responses":             agentgatewayv1alpha1.RouteTypeResponses,
+	target.Policies.AI.Routes = BackendRoutes(ProviderOperations(provider.Spec))
+	if modelRef != nil {
+		// Detect ignores the provider model and applies only body mutations.
+		pinned, _ := json.Marshal(*modelRef)
+		target.Policies.AI.Overrides = []agentgatewayv1alpha1.FieldDefault{{
+			Field: "model",
+			Value: apiextensionsv1.JSON{Raw: pinned},
+		}}
 	}
 	if auth.SecretRef != nil || auth.AWS != nil || auth.Azure != nil || auth.GCP != nil {
 		target.Policies.Auth = auth

@@ -31,10 +31,20 @@ import (
 	"testing"
 	"time"
 
+	"github.com/accuknox/agentz/internal/environment"
+	"github.com/accuknox/agentz/internal/inference"
+	"github.com/accuknox/agentz/internal/mcp"
+	"github.com/accuknox/agentz/internal/networkpolicy"
+	"github.com/accuknox/agentz/internal/sandboxutil"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	agentgatewayfake "github.com/agentgateway/agentgateway/controller/pkg/client/clientset/versioned/fake"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
+	"github.com/google/cel-go/cel"
+	"github.com/google/cel-go/common/types"
+	"github.com/google/cel-go/common/types/ref"
+	"github.com/google/cel-go/ext"
 	"github.com/google/go-containerregistry/pkg/name"
 	"github.com/google/go-containerregistry/pkg/registry"
 	v1 "github.com/google/go-containerregistry/pkg/v1"
@@ -58,13 +68,6 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
-
-	"github.com/accuknox/agentz/internal/environment"
-	"github.com/accuknox/agentz/internal/inference"
-	"github.com/accuknox/agentz/internal/mcp"
-	"github.com/accuknox/agentz/internal/networkpolicy"
-	"github.com/accuknox/agentz/internal/sandboxutil"
-	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 // TestReconcileMCPAgentRouteIdentity admits only the Agent and its sub-agent
@@ -997,5 +1000,63 @@ func TestEnsureAgentgatewayParametersSizesAndPlacesProxies(t *testing.T) {
 	}
 	if !reflect.DeepEqual(got.Spec.Env, delegationEnv) {
 		t.Fatalf("delegation env = %+v, want %+v", got.Spec.Env, delegationEnv)
+	}
+}
+
+// TestInferenceTracingCallerIdentity evaluates trace identity where the route
+// rewrote a forwarded path and where a policy denied the request first.
+func TestInferenceTracingCallerIdentity(t *testing.T) {
+	env, err := cel.NewEnv(
+		cel.Variable("request", cel.MapType(cel.StringType, cel.DynType)),
+		cel.Variable("metadata", cel.MapType(cel.StringType, cel.DynType)),
+		ext.Strings(),
+		cel.Function("default", cel.Overload("default_dyn", []*cel.Type{cel.DynType, cel.DynType}, cel.DynType,
+			cel.OverloadIsNonStrict(),
+			cel.BinaryBinding(func(value, fallback ref.Val) ref.Val {
+				if types.IsUnknownOrError(value) {
+					return fallback
+				}
+				return value
+			}),
+		)),
+	)
+	if err != nil {
+		t.Fatal(err)
+	}
+	original := inference.AgentRoutePath("workspace", "billy", inference.SandboxProviderPath("shared", "provider")) + "/completions"
+	attributes := map[agentgatewayv1alpha1.ShortString]agentgatewayv1alpha1.CELExpression{}
+	for _, attribute := range (&Reconciler{}).inferenceTracing("workspace").Attributes.Add {
+		attributes[attribute.Name] = attribute.Expression
+	}
+	activations := map[string]map[string]any{
+		"forwarded": {
+			"request":  map[string]any{"path": "/v1/completions"},
+			"metadata": map[string]any{inference.RequestPathMetadata: original},
+		},
+		"denied": {
+			"request":  map[string]any{"path": original},
+			"metadata": map[string]any{},
+		},
+	}
+	identity := map[agentgatewayv1alpha1.ShortString]string{
+		"agentz.tenant_namespace": "workspace",
+		"agentz.agent_name":       "billy",
+		"agentz.sandbox_name":     "shared",
+	}
+	for name, activation := range activations {
+		for attribute, want := range identity {
+			ast, issues := env.Compile(string(attributes[attribute]))
+			if issues.Err() != nil {
+				t.Fatal(issues.Err())
+			}
+			program, err := env.Program(ast)
+			if err != nil {
+				t.Fatal(err)
+			}
+			got, _, err := program.Eval(activation)
+			if err != nil || got != types.String(want) {
+				t.Fatalf("%s %s = %v, %v; want %s", name, attribute, got, err, want)
+			}
+		}
 	}
 }

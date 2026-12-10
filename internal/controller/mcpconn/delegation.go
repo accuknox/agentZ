@@ -291,7 +291,7 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationTracing(ctx context.Contex
 	}
 	attrs := []agw.AttributeAdd{}
 	fields := []string{
-		"client_id", "app_name", "grant_id", "user_id", "organization_id", "workspace_id",
+		"client_id", "app_name", "grant_id", "api_key_id", "user_id", "organization_id", "workspace_id",
 		"resource_kind", "resource_namespace", "resource_name", "resource_uid", "target_id", "tenant_namespace",
 	}
 	for _, field := range fields {
@@ -316,9 +316,19 @@ func (r *ExtAuthRuntimeReconciler) reconcileDelegationTracing(ctx context.Contex
 				Name:       "agentz.guardrail_revision",
 				Expression: `default(metadata.agentz_guardrail_revision, "")`,
 			},
-			agw.AttributeAdd{Name: "session.id", Expression: inferenceSession},
-			agw.AttributeAdd{Name: "agentz.turn_id", Expression: inferenceTurn},
-			agw.AttributeAdd{Name: "llm.input_messages", Expression: `string(request.body)`},
+			agw.AttributeAdd{
+				Name:       "session.id",
+				Expression: inferenceSession,
+			},
+			agw.AttributeAdd{
+				Name:       "agentz.turn_id",
+				Expression: inferenceTurn,
+			},
+			// Form uploads are binary files of up to 32 MiB, not messages.
+			agw.AttributeAdd{
+				Name:       "llm.input_messages",
+				Expression: `default(request.headers["content-type"], "").matches("(?i)^multipart/") ? null : string(request.body)`,
+			},
 			agw.AttributeAdd{
 				Name:       "gen_ai.request.model",
 				Expression: `default(llm.requestModel, json(request.body).model)`,

@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"net"
 	"net/http"
+	"net/url"
 	"os/signal"
 	"strconv"
 	"strings"
@@ -239,6 +240,9 @@ func Serve(ctx context.Context, cfg Config) error {
 		return fmt.Errorf("sync mcpconnection informer cache")
 	}
 
+	// agentgateway forwards bodies of up to 32Mi as lossy UTF-8, which turns
+	// each invalid byte of an upload into three.
+	maxCheck := grpc.MaxRecvMsgSize(3*32<<20 + 2<<20)
 	var delegatedServer *grpc.Server
 	var delegatedListener net.Listener
 	if cfg.DelegationEnabled {
@@ -247,10 +251,10 @@ func Serve(ctx context.Context, cfg Config) error {
 			return err
 		}
 		defer delegatedListener.Close()
-		delegatedServer = grpc.NewServer(grpc.MaxRecvMsgSize(34 << 20))
+		delegatedServer = grpc.NewServer(maxCheck)
 		authv3.RegisterAuthorizationServer(delegatedServer, &delegationServer{Service: svc})
 	}
-	srv := grpc.NewServer()
+	srv := grpc.NewServer(maxCheck)
 	authv3.RegisterAuthorizationServer(srv, svc)
 
 	healthSrv := health.NewServer()
@@ -795,13 +799,18 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 		).response, nil
 	}
 	operation := extensions["agentz.operation"]
+	var endpoint inference.ModelPath
+	var input *inference.DelegatedRequest
 	if operation == "inference" {
-		path, _, _ := strings.Cut(httpRequest.GetPath(), "?")
-		responses := strings.HasSuffix(path, "/responses")
-		messages := strings.HasSuffix(path, "/messages") || strings.HasSuffix(path, "/messages/count_tokens")
-		unsupportedEndpoint := httpRequest.GetMethod() != "POST" ||
-			(!responses && !messages && !strings.HasSuffix(path, "/chat/completions"))
-		if unsupportedEndpoint {
+		path, rawQuery, _ := strings.Cut(httpRequest.GetPath(), "?")
+		decoded, err := url.PathUnescape(path)
+		endpoint, _ = inference.ParseModelPath(decoded)
+		for _, candidate := range inference.DelegatedOperations {
+			if strings.HasSuffix(path, string(candidate)) && len(candidate) > len(endpoint.Operation) {
+				endpoint.Operation = candidate
+			}
+		}
+		if err != nil || endpoint.Operation == "" || httpRequest.GetMethod() != endpoint.Operation.Method() {
 			return denyDecision(
 				codes.PermissionDenied, typev3.StatusCode_Forbidden,
 				"inference endpoint is not delegated", "delegation_endpoint", slog.LevelWarn,
@@ -811,13 +820,9 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 		if len(body) == 0 {
 			body = []byte(httpRequest.GetBody())
 		}
-		var input *inference.DelegatedRequest
-		var err error
-		switch {
-		case messages:
-			input, err = inference.ValidateDelegatedMessages(body, strings.HasSuffix(path, "/count_tokens"))
-		default:
-			input, err = inference.ValidateDelegatedRequest(body, responses)
+		query, err := url.ParseQuery(rawQuery)
+		if err == nil {
+			input, err = inference.ValidateDelegated(endpoint, query, httpRequest.GetHeaders()["content-type"], body)
 		}
 		if err != nil || input.Model != extensions["agentz.target"] {
 			return denyDecision(
@@ -840,8 +845,21 @@ func (s *delegationServer) Check(ctx context.Context, request *authv3.CheckReque
 		if err == nil && changed {
 			err = errors.New("provider changed, waiting for its delegated route")
 		}
+		if err == nil && input.ValidateProvider(provider.Spec) != nil {
+			return denyDecision(
+				codes.PermissionDenied, typev3.StatusCode_Forbidden,
+				"inference endpoint is not served by the provider", "delegation_endpoint", slog.LevelWarn,
+			).response, nil
+		}
 		if err == nil {
 			injection, err = s.inferenceCredentials(ctx, provider)
+		}
+		// agentgateway pins the upstream model in bodies only.
+		if err == nil && endpoint.Operation == inference.Realtime {
+			injection.QueryParametersToSet = []*corev3.QueryParameter{{
+				Key:   "model",
+				Value: extensions["agentz.model"],
+			}}
 		}
 	case "mcp":
 		connection := &agentzv1alpha1.MCPConnection{}

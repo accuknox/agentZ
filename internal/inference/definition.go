@@ -13,6 +13,7 @@ import (
 	"strconv"
 	"strings"
 
+	agentgatewayv1alpha1 "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	"sigs.k8s.io/controller-runtime/pkg/client"
 
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -275,6 +276,16 @@ func ValidateProvider(spec agentzv1alpha1.InferenceProviderSpec) []Issue {
 				Message: "must be an absolute path without query or fragment",
 			})
 		}
+		declared := map[agentgatewayv1alpha1.ProviderFormat]bool{}
+		for i, format := range cfg.Formats {
+			if declared[format.Type] {
+				issues = append(issues, Issue{
+					Field:   fmt.Sprintf("%s.formats.%d.type", field, i),
+					Message: "format must be unique",
+				})
+			}
+			declared[format.Type] = true
+		}
 		if cfg.AuthMode == agentzv1alpha1.CompatibleProviderAuthModeAPIKey && cfg.AuthHeader == "" {
 			issues = append(issues, Issue{Field: field + ".auth_header", Message: "field is required"})
 		}
@@ -366,11 +377,24 @@ func ValidateProvider(spec agentzv1alpha1.InferenceProviderSpec) []Issue {
 		if strings.TrimSpace(model.DisplayName) == "" {
 			issues = append(issues, Issue{Field: field + ".display_name", Message: "field is required"})
 		}
-		if len(model.Modalities.Input) == 0 || len(model.Modalities.Output) == 0 {
-			issues = append(issues, Issue{Field: field + ".modalities", Message: "input and output are required"})
+		chat := ChatModel(model)
+		if len(model.Modalities.Input) == 0 || chat && len(model.Modalities.Output) == 0 {
+			issues = append(
+				issues,
+				Issue{
+					Field:   field + ".modalities",
+					Message: "input and output are required",
+				},
+			)
 		}
-		if model.Limits.Context < 1 || model.Limits.Output < 1 {
-			issues = append(issues, Issue{Field: field + ".limits", Message: "context and output must be positive"})
+		if model.Limits.Context < 1 || model.Limits.Output < 0 || chat && model.Limits.Output == 0 {
+			issues = append(
+				issues,
+				Issue{
+					Field:   field + ".limits",
+					Message: "context and output must be positive",
+				},
+			)
 		}
 		if model.Limits.Output > model.Limits.Context {
 			issues = append(issues, Issue{Field: field + ".limits.output", Message: "cannot exceed context"})

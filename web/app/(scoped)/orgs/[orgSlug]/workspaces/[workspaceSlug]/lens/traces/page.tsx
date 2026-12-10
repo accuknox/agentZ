@@ -36,6 +36,7 @@ const defaultTraceLimit = 25
 const tracesSearchParamsSchema = z.object({
   agent_name: searchParamStringSchema,
   app_client_id: searchParamStringSchema,
+  user_id: searchParamStringSchema,
   session_id: searchParamStringSchema,
   from: searchParamStringSchema,
   to: searchParamStringSchema,
@@ -54,6 +55,7 @@ const tracesSearchParamsSchema = z.object({
 type TracesSearchParams = {
   agent_name?: SearchParamStringInput
   app_client_id?: SearchParamStringInput
+  user_id?: SearchParamStringInput
   session_id?: SearchParamStringInput
   from?: SearchParamStringInput
   to?: SearchParamStringInput
@@ -95,6 +97,7 @@ export default async function TracesPage({
     resolvePageSelection(workspace, "lens/traces", {
       agent_name: params.agentName,
       app_client_id: params.appClientID,
+      user_id: params.userID,
       session_id: params.sessionID,
     })
   )
@@ -139,6 +142,7 @@ async function Filters({
           apps={scope.apps}
           selectedAgentName={scope.selected.agent_name}
           selectedAppClientID={scope.selected.app_client_id}
+          selectedUserID={scope.selected.user_id}
           sessions={scope.sessions}
           from={params.range.from}
           to={params.range.to}
@@ -153,11 +157,12 @@ async function Filters({
       <RememberPageSelection {...scope} />
       <LensFilters
         workspaceId={scope.workspaceId}
-        defaultAppClientID={scope.defaultAppClientID}
+        defaultApp={scope.defaultApp}
         sessionNextPageToken={scope.sessionNextPageToken}
         agents={scope.agents}
         apps={scope.apps}
         selectedAppClientID={scope.selected.app_client_id}
+        selectedUserID={scope.selected.user_id}
         sessions={scope.sessions}
         selectedAgentName={scope.selected.agent_name}
         selectedSessionId={scope.selected.session_id}
@@ -254,6 +259,7 @@ async function Traces({
             : undefined
         }
         error={result.error}
+        range={params.range}
         workspaceId={workspaceId}
       />
     )
@@ -265,6 +271,7 @@ async function Traces({
       limit: params.limit,
       page_token:
         scope.selected.app_client_id === scope.requested.app_client_id &&
+        (!scope.requested.user_id || scope.selected.user_id === scope.requested.user_id) &&
         scope.selected.agent_name === scope.requested.agent_name &&
         scope.selected.session_id === scope.requested.session_id
           ? params.pageToken
@@ -279,12 +286,13 @@ async function Traces({
     <TracesTable
       key={
         subject.kind !== "agent"
-          ? `app:${subject.clientID}:${subject.kind === "external-agent" ? (subject.sessionId ?? "") : ""}`
+          ? `app:${subject.clientID}:${subject.kind === "external-agent" ? (subject.sessionId ?? "") : (subject.userID ?? "")}`
           : `agent:${subject.name}:${subject.sessionId}`
       }
       data={result.data}
       subject={subject}
       error={result.error}
+      range={params.range}
       workspaceId={workspaceId}
     />
   )
@@ -294,6 +302,7 @@ type ResolvedTracesSearchParams = {
   error?: GatewayError
   agentName?: string
   appClientID?: string
+  userID?: string
   limit: number
   pageToken?: string
   range: LensDateRange
@@ -314,6 +323,7 @@ async function resolveTracesSearchParams(searchParams: Promise<TracesSearchParam
         },
     agentName: params.agent_name,
     appClientID: params.app_client_id,
+    userID: params.user_id,
     limit: parseLimitParam(params.limit),
     pageToken: params.page_token,
     range: lensDateRange(params.from, params.to),

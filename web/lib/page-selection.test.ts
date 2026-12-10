@@ -25,6 +25,7 @@ describe("selection restoration", () => {
     assert.deepEqual(restoreSelection(history, scope, "lens/traces", {}), {
       agent_name: "b",
       app_client_id: undefined,
+      user_id: undefined,
       session_id: "b-two",
     })
     assert.deepEqual(restoreSelection(history, scope, "lens/traces", { agent_name: "a" }), {

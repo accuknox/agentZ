@@ -394,6 +394,7 @@ WITH operation AS (
     client_id,
     app_name,
     grant_id,
+    api_key_id,
     user_id,
     resource_kind,
     resource_namespace,
@@ -430,6 +431,7 @@ WITH operation AS (
     sqlc.arg(client_id),
     sqlc.arg(app_name),
     sqlc.arg(grant_id),
+    sqlc.arg(api_key_id),
     sqlc.arg(user_id),
     sqlc.arg(resource_kind),
     sqlc.arg(resource_namespace),
@@ -465,12 +467,12 @@ WITH operation AS (
   RETURNING *
 ), run AS (
   INSERT INTO observer_app_operations (
-    organization_id, workspace_id, client_id, app_name, grant_id, user_id,
+    organization_id, workspace_id, client_id, app_name, grant_id, api_key_id, user_id,
     resource_kind, resource_namespace, resource_name, resource_uid, target_id,
     trace_id, span_id, start_time, end_time, duration_ns, name, span_class, operation_name,
     status_code, session_id, turn_id, agent_kind
   )
-  SELECT organization_id, workspace_id, client_id, app_name, grant_id, user_id,
+  SELECT organization_id, workspace_id, client_id, app_name, grant_id, api_key_id, user_id,
     'turn', resource_namespace, resource_name, resource_uid, target_id,
     uuid_send(gen_random_uuid()), substring(uuid_send(gen_random_uuid()) from 1 for 8),
     start_time, end_time, duration_ns, 'Agent turn', 'session', 'invoke_agent', status_code,
@@ -496,12 +498,12 @@ WITH operation AS (
   ORDER BY item.value->>'id', item.ordinal
 ), tools AS (
   INSERT INTO observer_app_operations (
-    organization_id, workspace_id, client_id, app_name, grant_id, user_id,
+    organization_id, workspace_id, client_id, app_name, grant_id, api_key_id, user_id,
     resource_kind, resource_namespace, resource_name, resource_uid, target_id,
     trace_id, span_id, parent_span_id, start_time, end_time, duration_ns, name, span_class, operation_name,
     status_code, tool_name, session_id, turn_id, agent_kind, tool_call_id, source_operation_id
   )
-  SELECT op.organization_id, op.workspace_id, op.client_id, op.app_name, op.grant_id, op.user_id,
+  SELECT op.organization_id, op.workspace_id, op.client_id, op.app_name, op.grant_id, op.api_key_id, op.user_id,
     'tool', op.resource_namespace, op.resource_name, op.resource_uid, op.target_id,
     op.trace_id, substring(uuid_send(gen_random_uuid()) from 1 for 8), op.span_id, op.end_time, op.end_time, 0,
     call.name, 'tool', 'execute_tool', 'UNSET', call.name, op.session_id, op.turn_id,

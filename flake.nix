@@ -4,16 +4,20 @@
     nixpkgs.url = "github:nixos/nixpkgs/nixos-unstable";
     nixpkgs-oapi-codegen.url = "github:NixOS/nixpkgs/e7a3ca8092b61ff85b6a45bf863ea2b2d6a661b3";
     flake-utils.url = "github:numtide/flake-utils";
+    rust-overlay = {
+      url = "github:oxalica/rust-overlay";
+      inputs.nixpkgs.follows = "nixpkgs";
+    };
     nix2container = {
       url = "github:nlewo/nix2container";
       inputs.nixpkgs.follows = "nixpkgs";
     };
   };
-  outputs = { nixpkgs, nixpkgs-oapi-codegen, flake-utils, nix2container, ... }:
+  outputs = { nixpkgs, nixpkgs-oapi-codegen, flake-utils, nix2container, rust-overlay, ... }:
     flake-utils.lib.eachSystem [ "x86_64-linux" "aarch64-linux" ]
       (system:
         let
-          pkgs = import nixpkgs { inherit system; };
+          pkgs = import nixpkgs { inherit system; overlays = [ rust-overlay.overlays.default ]; };
           # Shared by Make and the development shell. Versions come from flake.lock.
           generators = {
             controller-gen = pkgs.kubernetes-controller-tools;
@@ -75,7 +79,7 @@
             };
             subPackages = [ "cmd/agentz" ];
             ldflags = [ "-s" "-w" ];
-            vendorHash = "sha256-bBxUChMc50TCW04GOZeOkN5/lrtWB+Zb1efXsILjkkI=";
+            vendorHash = "sha256-Qff+wI9UXO21HsMqm9hh27p52S42YPTwECqePQjEeTg=";
           };
           nodeModules = pkgs.stdenvNoCC.mkDerivation {
             pname = "opencode-config-node_modules";

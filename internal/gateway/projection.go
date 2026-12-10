@@ -96,12 +96,7 @@ func (s *Service) delegationReady(ctx context.Context, grant gatewaydb.Delegatio
 		if workspaceID == "" {
 			return errors.New("guardrail workspace context is missing")
 		}
-		assignment, err := s.resolveExternalAgentGuardrails(ctx, grant.OrganizationID.String, workspaceID, grant.ClientID)
-		if err != nil {
-			return err
-		}
-		contextNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspaceID)
-		bundle, err := guardrails.Resolve(ctx, s.k8sClient, contextNamespace, assignment)
+		bundle, err := s.resolveClientGuardrails(ctx, grant.OrganizationID.String, workspaceID, grant.ClientID)
 		if err != nil {
 			return err
 		}
@@ -193,7 +188,7 @@ func (s *Service) reconcileDelegations(ctx context.Context) error {
 		if err != nil {
 			continue
 		}
-		err = s.projectDelegation(ctx, row, projected.AppName, projected.AgentKind, selection, resources)
+		err = s.projectDelegation(ctx, projected, selection, resources)
 		if err != nil {
 			slog.ErrorContext(ctx, "project delegation", slog.String("grant", row.ID), slog.Any("error", err))
 		}
@@ -230,7 +225,8 @@ func (s *Service) reconcileDelegations(ctx context.Context) error {
 	return s.queries.GatewayPruneDelegationTransactions(ctx)
 }
 
-func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.DelegationGrant, appName, agentKind string, selection gatewayapi.DelegationCatalog, resources *delegationResources) error {
+func (s *Service) projectDelegation(ctx context.Context, projected gatewaydb.GatewayListDelegationGrantsRow, selection gatewayapi.DelegationCatalog, resources *delegationResources) error {
+	grant := projected.DelegationGrant
 	var objects []ctrlclient.Object
 	ownerEgress := make(map[string][]networkpolicy.Target)
 	var aggregationEgress []ciliumapi.EgressRule
@@ -238,12 +234,7 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 		key := ctrlclient.ObjectKey{Namespace: selected.Namespace, Name: selected.Provider}
 		provider := resources.providers[key]
 
-		assignment, err := s.resolveExternalAgentGuardrails(ctx, grant.OrganizationID.String, selected.WorkspaceId, grant.ClientID)
-		if err != nil {
-			return err
-		}
-		contextNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, selected.WorkspaceId)
-		bundle, err := guardrails.Resolve(ctx, s.k8sClient, contextNamespace, assignment)
+		bundle, err := s.resolveClientGuardrails(ctx, grant.OrganizationID.String, selected.WorkspaceId, grant.ClientID)
 		if err != nil {
 			return err
 		}
@@ -268,6 +259,8 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 			target.Policies.AI.FinalTransformations = []agw.FieldTransformation{{Field: "store", Expression: `false`}}
 		}
 		name := fmt.Sprintf("d-%s-model-%d", grant.ID, index)
+		extAuth := delegatedExtAuth(selected.Id, provider, "inference")
+		extAuth.GRPC.ContextExtensions["agentz.model"] = selected.Model
 		ownerEgress[selected.Namespace] = append(ownerEgress[selected.Namespace], networkpolicy.Target{
 			Host: target.LLM.Host,
 			Port: target.LLM.Port,
@@ -290,7 +283,7 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 					BackendSimple:  target.Policies.BackendSimple,
 					AI:             target.Policies.AI,
 					Transformation: target.Policies.Transformation,
-					ExtAuth:        delegatedExtAuth(selected.Id, provider, "inference"),
+					ExtAuth:        extAuth,
 				},
 			},
 		}
@@ -301,6 +294,13 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 			fmt.Sprintf("/delegations/%s/models/%d", grant.ID, index),
 			gwv1.PathMatchPathPrefix,
 		)
+		if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindBedrock {
+			// Bedrock runtime paths have no API version.
+			native := *route.Spec.Rules[0].DeepCopy()
+			*native.Matches[0].Path.Value += "/model"
+			native.Filters[0].URLRewrite.Path.ReplacePrefixMatch = new("/model")
+			route.Spec.Rules = append(route.Spec.Rules, native)
+		}
 		guardrailPolicy := &agw.AgentgatewayPolicy{
 			TypeMeta: metav1.TypeMeta{
 				APIVersion: agw.GroupVersion.String(),
@@ -319,7 +319,7 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 		}
 		bundle.Apply(guardrailPolicy)
 		telemetry := delegationTelemetry(
-			grant, appName, agentKind, route, selected.WorkspaceId,
+			projected, route, selected.WorkspaceId,
 			"inference", selected.Provider, selected.Uid, selected.Id,
 		)
 		route.Annotations = map[string]string{
@@ -341,6 +341,8 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 		objects = append(objects, backend, route, telemetry)
 		// Keep the owner route intact through the shared private ingress. Only the
 		// owner gateway rewrites it to the provider's API and injects credentials.
+		// The hop keeps the caller's protocol: HTTP/2 for requests, HTTP/1.1 for
+		// WebSocket upgrades, which HTTP/2 cannot carry.
 		forward := &agw.AgentgatewayBackend{
 			TypeMeta: metav1.TypeMeta{
 				APIVersion: agw.GroupVersion.String(),
@@ -351,9 +353,6 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 				Static: &agw.StaticBackend{
 					Host: "inference." + selected.Namespace + ".svc.cluster.local",
 					Port: 8080,
-				},
-				Policies: &agw.BackendFull{
-					BackendSimple: agw.BackendSimple{HTTP: &agw.BackendHTTP{Version: new(agw.HTTPVersion2)}},
 				},
 			},
 		}
@@ -462,7 +461,7 @@ func (s *Service) projectDelegation(ctx context.Context, grant gatewaydb.Delegat
 			path := "/delegations/" + grant.ID + "/mcp/" + selected.Id
 			route := delegationRoute(selected.Namespace, mcp.GatewayName, innerName, path, gwv1.PathMatchExact)
 			objects = append(objects, inner, policy, route, delegationTelemetry(
-				grant, appName, agentKind, route, selected.WorkspaceId,
+				projected, route, selected.WorkspaceId,
 				"mcp", selected.Connection, selected.Uid, selected.Id,
 			))
 			host := mcp.GatewayName + "." + selected.Namespace + ".svc.cluster.local"
@@ -679,12 +678,14 @@ func delegationRoute(namespace, gateway, name, path string, matchType gwv1.PathM
 	}
 }
 
-func delegationTelemetry(grant gatewaydb.DelegationGrant, appName, agentKind string, route *gwv1.HTTPRoute, workspaceID, kind, resourceName, uid, targetID string) *agw.AgentgatewayPolicy {
+func delegationTelemetry(projected gatewaydb.GatewayListDelegationGrantsRow, route *gwv1.HTTPRoute, workspaceID, kind, resourceName, uid, targetID string) *agw.AgentgatewayPolicy {
+	grant := projected.DelegationGrant
 	identity := map[string]string{
 		"client_id":          grant.ClientID,
-		"app_name":           appName,
-		"agent_kind":         agentKind,
+		"app_name":           projected.AppName,
+		"agent_kind":         projected.AgentKind,
 		"grant_id":           grant.ID,
+		"api_key_id":         projected.ApiKeyID,
 		"user_id":            grant.UserID,
 		"organization_id":    grant.OrganizationID.String,
 		"workspace_id":       workspaceID,

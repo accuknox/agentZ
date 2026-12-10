@@ -1,7 +1,7 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
 import type { z } from "zod"
-import { oauthApplicationInput } from "./schema"
+import { apiKeyGrantType, applicationType, oauthApplicationInput } from "./schema"
 
 const browser = {
   name: "Browser",
@@ -91,6 +91,14 @@ test("only browser clients register origins, with one to ten entries", () => {
   )
 })
 
+test("OAuth applications need a login method", () => {
+  const result = oauthApplicationInput.safeParse({ ...browser, loginMethods: [] })
+  assert.deepEqual(
+    result.error?.issues.map((issue) => issue.path.join(".")),
+    ["loginMethods"]
+  )
+})
+
 test("browser callbacks reject insecure hosts and ambiguous URLs", () => {
   for (const uri of [
     "invalid URL",
@@ -117,4 +125,37 @@ test("browser callbacks reject insecure hosts and ambiguous URLs", () => {
       uri
     )
   }
+})
+
+test("API key applications register no callbacks, origins, or scopes beyond inference", () => {
+  const apiKey = {
+    name: "Continue",
+    type: "api_key",
+    redirectUris: [],
+    authorizedOrigins: [],
+    scopes: ["inference:use"],
+  } satisfies z.input<typeof oauthApplicationInput>
+  assert.equal(oauthApplicationInput.safeParse(apiKey).success, true)
+  // A saved API key application has no OAuth grants, so editing it submits no login methods.
+  assert.equal(oauthApplicationInput.safeParse({ ...apiKey, loginMethods: [] }).success, true)
+  for (const invalid of [
+    { redirectUris: ["https://app.example/callback"] },
+    { authorizedOrigins: ["https://app.example"] },
+    { scopes: ["inference:use", "offline_access"] },
+    { scopes: ["mcp:use"] },
+  ]) {
+    assert.equal(
+      oauthApplicationInput.safeParse({ ...apiKey, ...invalid }).success,
+      false,
+      JSON.stringify(invalid)
+    )
+  }
+  assert.equal(
+    applicationType({
+      tokenEndpointAuthMethod: "none",
+      applicationType: null,
+      grantTypes: [apiKeyGrantType],
+    }),
+    "api_key"
+  )
 })

@@ -90,7 +90,7 @@ import {
 import { RelativeDateTime } from "@/components/ui/table"
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs"
 import { CopilotStudio, copilotStudioOptions } from "./copilot-studio"
-import { ExternalAgentGuardrailsPanel } from "@/components/guardrails/external-agent-guardrails"
+import { GuardrailsPanel } from "@/components/guardrails/guardrails-panel"
 import { ApplicationAccessDetails } from "@/app/(account)/settings/applications/application-access-sheet"
 import { externalAgentInput } from "@/data/schema"
 import type { CopilotStudioEnvironment, ExternalAgent } from "@/data/external-agents"
@@ -1066,10 +1066,13 @@ function ExternalAgentDetails({
               {(organization.superadmin || workspace.capabilities.administer) &&
               selected.connected ? (
                 <TabsContent className="flex-none" value="guardrails">
-                  <ExternalAgentGuardrailsPanel
-                    clientId={selected.clientId}
-                    orgSlug={orgSlug}
-                    workspaceSlug={workspaceSlug}
+                  <GuardrailsPanel
+                    subject={{
+                      kind: "external-agent",
+                      orgSlug,
+                      workspaceSlug,
+                      clientId: selected.clientId,
+                    }}
                   />
                 </TabsContent>
               ) : null}

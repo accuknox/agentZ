@@ -29,6 +29,7 @@ const span = (id: number, overrides: Partial<AppSpan> = {}): AppSpan => ({
   cost_usd: null,
   ingested_at: "2026-11-30T10:00:02.000Z",
   grant_id: "",
+  api_key_id: "",
   user_id: "",
   resource_namespace: "",
   resource_name: "",

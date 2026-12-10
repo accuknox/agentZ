@@ -327,7 +327,7 @@ func (b *Bundle) compile(namespace string) error {
 			secret := &agw.LocalSecretKeyRef{Name: gwv1.ObjectName(name), Key: new("token")}
 			defaultScopes := len(check.Scopes) == 2 &&
 				slices.Contains(check.Scopes, "instructions") && slices.Contains(check.Scopes, "conversation")
-			// The pinned controller and runtime support custom scopes only for regex and Bedrock.
+			// Only regex and Bedrock custom scopes are verified; v1.8.1 rejects them for webhooks.
 			if check.Phase == "input" && connection.Spec.Provider != "Bedrock" && !defaultScopes {
 				return fmt.Errorf("check %q provider requires instructions and conversation scopes", check.ID)
 			}

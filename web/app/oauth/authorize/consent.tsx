@@ -41,8 +41,10 @@ import {
 } from "@/components/ui/select"
 import {
   apiKeyExpiries,
+  apiKeyModel,
   delegationModelCompatibility,
   delegationRequiresModel,
+  type APIKeyModel,
 } from "@/data/schema"
 import { APIKeyCreated } from "@/app/(account)/settings/applications/api-keys"
 import type { DelegationCatalog, LensApp } from "@/lib/gateway/client"
@@ -109,7 +111,7 @@ export function Consent({
     !selection.models.length && delegationRequiresModel(client.agent, request.type, scopes)
   const [error, setError] = useState<string>()
   const [expiresInDays, setExpiresInDays] = useState<(typeof apiKeyExpiries)[number]>("90")
-  const [created, setCreated] = useState<{ key: string; models: string[] }>()
+  const [created, setCreated] = useState<{ key: string; models: APIKeyModel[] }>()
   const [pending, startTransition] = useTransition()
   const [loadError, setLoadError] = useState<string>()
   const [loading, startLoading] = useTransition()
@@ -593,7 +595,13 @@ export function Consent({
                   if (result.key)
                     setCreated({
                       key: result.key,
-                      models: selection.models.map((model) => model.id),
+                      models: selection.models.map((model) =>
+                        apiKeyModel(
+                          model,
+                          workspaces.find((workspace) => workspace.id === model.workspace_id)
+                            ?.name ?? "Workspace"
+                        )
+                      ),
                     })
                   return
                 }

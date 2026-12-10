@@ -72,6 +72,20 @@ export function delegationRequiresModel(
   )
 }
 
+/** APIKeyModel is what an API key holder needs to recognize and call a delegated model. */
+export type APIKeyModel = ReturnType<typeof apiKeyModel>
+
+export function apiKeyModel(model: DelegationModel, workspace: string) {
+  return {
+    id: model.id,
+    name: model.model_display_name || model.model,
+    provider: model.provider_display_name || model.provider,
+    brand: model.model_info?.catalog_provider ?? "custom",
+    kind: model.provider_kind,
+    workspace,
+  }
+}
+
 /** Returns a protocol, null if a generic OAuth client can use the model, or undefined if unsupported. */
 export function delegationModelCompatibility(kind: LensApp["agent_kind"], model: DelegationModel) {
   const isClaudeClient = kind === "claude" || kind === "claude-desktop"

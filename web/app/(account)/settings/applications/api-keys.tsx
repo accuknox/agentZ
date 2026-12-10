@@ -7,6 +7,7 @@ import { toast } from "sonner"
 import { AdminDataGrid, type AdminColumnLayout } from "@/components/admin-data-grid"
 import { AdministrationState } from "@/components/administration"
 import { LoadingButton } from "@/components/interior/loading-button"
+import { UserIdentity } from "@/components/ui/avatar"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import {
@@ -24,14 +25,14 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
-import { Input } from "@/components/ui/input"
-import { Textarea } from "@/components/ui/textarea"
 import { CopyButton } from "@/components/interior/copy-button"
 import { EmptyValue, RelativeDateTime } from "@/components/ui/table"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 import type { APIKey } from "@/data/delegations"
+import type { APIKeyModel } from "@/data/schema"
+import { ProviderIcon } from "@/app/(app)/inference/providers/provider-shared"
 import { revokeAPIKeyAction, rotateAPIKeyAction } from "./actions"
+import { ApplicationAccessSheet } from "./application-access-sheet"
 
 const layout = {
   application: { minWidth: 160, contentMaxWidth: 224 },
@@ -74,8 +75,9 @@ export function APIKeys({
 }) {
   "use no memo"
 
+  const [details, setDetails] = useState<APIKey>()
   const [confirming, setConfirming] = useState<{ key: APIKey; action: "rotate" | "revoke" }>()
-  const [created, setCreated] = useState<{ key: string; models: string[] }>()
+  const [created, setCreated] = useState<{ key: string; models: APIKeyModel[] }>()
   const [pending, startTransition] = useTransition()
   const columns = useMemo<ColumnDef<APIKey>[]>(
     () => [
@@ -97,9 +99,11 @@ export function APIKeys({
               id: "owner",
               header: "Owner",
               cell: ({ row }) => (
-                <span className="block truncate" title={row.original.email}>
-                  {row.original.owner}
-                </span>
+                <UserIdentity
+                  name={row.original.owner}
+                  email={row.original.email}
+                  image={row.original.image}
+                />
               ),
             } satisfies ColumnDef<APIKey>,
           ]
@@ -113,12 +117,20 @@ export function APIKeys({
         id: "models",
         header: "Models",
         cell: ({ row }) => {
-          const labels = row.original.models.map((model) => model.label)
-          if (!labels.length) return <EmptyValue />
+          const [first] = row.original.models
+          if (!first) return <EmptyValue />
+          const labels = row.original.models.map(
+            (model) => `${model.workspace} / ${model.provider} / ${model.name}`
+          )
           return (
             <Tooltip>
               <TooltipTrigger asChild>
                 <span tabIndex={0} className="flex min-w-0 items-center gap-2">
+                  <ProviderIcon
+                    provider={first.brand}
+                    kind={first.kind}
+                    className="size-4 shrink-0"
+                  />
                   <span className="truncate text-muted-foreground">{labels[0]}</span>
                   {labels.length > 1 ? (
                     <Badge variant="secondary">+{labels.length - 1}</Badge>
@@ -161,35 +173,40 @@ export function APIKeys({
         id: "actions",
         header: () => <span className="sr-only">Actions</span>,
         cell: ({ row: { original: key } }) => (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button
-                variant="ghost"
-                size="icon"
-                aria-label={`Actions for ${key.start}`}
-                disabled={pending}
-              >
-                <MoreHorizontal aria-hidden="true" className="text-muted-foreground" />
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="end">
-              <DropdownMenuGroup>
-                {view === "member" && !key.expired ? (
-                  <DropdownMenuItem onSelect={() => setConfirming({ key, action: "rotate" })}>
-                    <RefreshCw aria-hidden="true" />
-                    Rotate
-                  </DropdownMenuItem>
-                ) : null}
-                <DropdownMenuItem
-                  variant="destructive"
-                  onSelect={() => setConfirming({ key, action: "revoke" })}
+          <div
+            onClick={(event) => event.stopPropagation()}
+            onKeyDown={(event) => event.stopPropagation()}
+          >
+            <DropdownMenu>
+              <DropdownMenuTrigger asChild>
+                <Button
+                  variant="ghost"
+                  size="icon"
+                  aria-label={`Actions for ${key.start}`}
+                  disabled={pending}
                 >
-                  <Trash2 aria-hidden="true" />
-                  Revoke
-                </DropdownMenuItem>
-              </DropdownMenuGroup>
-            </DropdownMenuContent>
-          </DropdownMenu>
+                  <MoreHorizontal aria-hidden="true" className="text-muted-foreground" />
+                </Button>
+              </DropdownMenuTrigger>
+              <DropdownMenuContent align="end">
+                <DropdownMenuGroup>
+                  {view === "member" && !key.expired ? (
+                    <DropdownMenuItem onSelect={() => setConfirming({ key, action: "rotate" })}>
+                      <RefreshCw aria-hidden="true" />
+                      Rotate
+                    </DropdownMenuItem>
+                  ) : null}
+                  <DropdownMenuItem
+                    variant="destructive"
+                    onSelect={() => setConfirming({ key, action: "revoke" })}
+                  >
+                    <Trash2 aria-hidden="true" />
+                    Revoke
+                  </DropdownMenuItem>
+                </DropdownMenuGroup>
+              </DropdownMenuContent>
+            </DropdownMenu>
+          </div>
         ),
       },
     ],
@@ -213,8 +230,38 @@ export function APIKeys({
         rows={keys}
         table={table}
         layout={layout}
+        onRowActivate={setDetails}
+        rowAriaLabel={(key) => `View access for ${key.application} key ${key.start}`}
         emptyState={<AdministrationState kind="empty" title="No API keys" />}
       />
+      {details ? (
+        <ApplicationAccessSheet
+          application={{
+            clientId: details.clientId,
+            name: `${details.application} · ${details.start}…`,
+            owner: details.organization,
+            scopes: details.scopes,
+            createdAt: details.createdAt.toISOString(),
+            access:
+              details.selection.models.length || details.selection.mcp.length
+                ? [
+                    {
+                      organizationId: details.organizationId,
+                      organization: details.organization,
+                      selection: details.selection,
+                    },
+                  ]
+                : [],
+          }}
+          workspaces={details.workspaces}
+          identity={
+            view === "superadmin" ? (
+              <UserIdentity name={details.owner} email={details.email} image={details.image} />
+            ) : undefined
+          }
+          onClose={() => setDetails(undefined)}
+        />
+      ) : null}
       <Dialog
         open={confirming !== undefined}
         onOpenChange={(open) => {
@@ -246,7 +293,7 @@ export function APIKeys({
                         toast.error(result.error)
                         return
                       }
-                      setCreated({ key: result.key, models: key.models.map((model) => model.id) })
+                      setCreated({ key: result.key, models: key.models })
                       setConfirming(undefined)
                       return
                     }
@@ -277,60 +324,77 @@ export function APIKeyCreated({
   created,
   onClose,
 }: {
-  created?: { key: string; models: string[] }
+  created?: { key: string; models: APIKeyModel[] }
   onClose: () => void
 }) {
   // created is set only in the browser, after a key is issued.
   const baseURL = created ? `${window.location.origin}/api/inference/v1` : ""
-  const models = created?.models.join("\n") ?? ""
   return (
     <Dialog open={created !== undefined} onOpenChange={(open) => !open && onClose()}>
-      <DialogContent>
+      <DialogContent className="gap-5 sm:max-w-lg">
         <DialogHeader>
           <DialogTitle>API key created</DialogTitle>
           <DialogDescription>
             Copy the key now. We store only its hash and cannot show it again.
           </DialogDescription>
         </DialogHeader>
-        <FieldGroup>
-          <Field>
-            <FieldLabel htmlFor="api-key">API key</FieldLabel>
-            <div className="flex items-center gap-2">
-              <Input
-                id="api-key"
-                readOnly
-                type="password"
-                value={created?.key ?? ""}
-                autoComplete="off"
-              />
-              <CopyButton content={created?.key ?? ""} label="Copy API key" />
-            </div>
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="api-key-base-url">Base URL</FieldLabel>
-            <div className="flex items-center gap-2">
-              <Input id="api-key-base-url" readOnly value={baseURL} />
-              <CopyButton content={baseURL} label="Copy base URL" />
-            </div>
-          </Field>
-          <Field>
-            <FieldLabel htmlFor="api-key-models">Model IDs</FieldLabel>
-            <div className="flex items-start gap-2">
-              <Textarea
-                id="api-key-models"
-                readOnly
-                rows={Math.min(created?.models.length ?? 0, 6)}
-                value={models}
-                className="font-mono text-xs"
-              />
-              <CopyButton content={models} label="Copy model IDs" />
-            </div>
-          </Field>
-        </FieldGroup>
+        <CopyField label="API key" value={created?.key ?? ""} />
+        <CopyField label="Base URL" value={baseURL} />
+        {created?.models.length ? (
+          <section aria-labelledby="api-key-models" className="flex min-w-0 flex-col gap-1.5">
+            <h3 id="api-key-models" className="flex items-center gap-1.5 text-sm font-medium">
+              Models
+              <Badge variant="secondary">{created.models.length}</Badge>
+            </h3>
+            <ul className="max-h-72 divide-y overflow-y-auto overscroll-contain rounded-lg border">
+              {created.models.map((model) => (
+                <li key={model.id} className="flex min-w-0 items-center gap-3 py-2.5 pr-2 pl-3">
+                  <ProviderIcon
+                    provider={model.brand}
+                    kind={model.kind}
+                    className="size-5 shrink-0"
+                  />
+                  <span className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="flex min-w-0 items-baseline gap-2">
+                      <span className="truncate font-medium">{model.name}</span>
+                      <span className="truncate text-xs text-muted-foreground">
+                        {model.provider} · {model.workspace}
+                      </span>
+                    </span>
+                    <code
+                      className="flex min-w-0 font-mono text-xs text-muted-foreground"
+                      title={model.id}
+                    >
+                      <span className="truncate">
+                        {model.id.slice(0, model.id.lastIndexOf("/") + 1)}
+                      </span>
+                      <span className="shrink-0">
+                        {model.id.slice(model.id.lastIndexOf("/") + 1)}
+                      </span>
+                    </code>
+                  </span>
+                  <CopyButton content={model.id} label={`Copy ${model.name} model ID`} />
+                </li>
+              ))}
+            </ul>
+          </section>
+        ) : null}
         <DialogFooter>
           <Button onClick={onClose}>Done</Button>
         </DialogFooter>
       </DialogContent>
     </Dialog>
+  )
+}
+
+function CopyField({ label, value }: { label: string; value: string }) {
+  return (
+    <div className="flex min-w-0 flex-col gap-1.5">
+      <span className="text-sm font-medium">{label}</span>
+      <div className="flex min-w-0 items-center gap-2 rounded-lg border bg-muted/40 py-1.5 pr-1.5 pl-3">
+        <code className="min-w-0 flex-1 font-mono text-[13px] leading-5 break-all">{value}</code>
+        <CopyButton content={value} label={`Copy ${label}`} />
+      </div>
+    </div>
   )
 }

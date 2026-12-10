@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { Suspense } from "react"
 import { redirect } from "next/navigation"
+import { connection } from "next/server"
 import { and, asc, eq, isNull } from "drizzle-orm"
 import { verifyOAuthQueryParams } from "@better-auth/oauth-provider"
 import { getDB, schema } from "@/db"
@@ -67,13 +68,15 @@ async function AuthorizeContent({ searchParams }: PageProps<"/oauth/authorize">)
   let request: DelegationRequest = { type: "authorization_code", oauthQuery }
   if (userCode !== null)
     request = { type: "device_code", userCode: userCode.replace(/[^a-z0-9]/gi, "").toUpperCase() }
-  if (apiKeyClient !== null)
+  if (apiKeyClient !== null) {
+    await connection()
     request = {
       type: "api_key",
       clientId: apiKeyClient,
       expiresInDays: "90",
       requestId: randomUUID(),
     }
+  }
   if (
     request.type === "authorization_code" &&
     !(await verifyOAuthQueryParams(oauthQuery, getEnv().BETTER_AUTH_SECRET))

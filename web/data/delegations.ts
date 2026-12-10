@@ -29,6 +29,7 @@ import {
 import { DEVICE_CODE_GRANT_TYPE } from "@better-auth/oauth-provider"
 import {
   apiKeyGrantType,
+  apiKeyModel,
   applicationType,
   delegationModelCompatibility,
   delegationRequiresModel,
@@ -329,7 +330,7 @@ function apiKeySecret() {
   }
 }
 
-/** APIKey is an unrevoked key with its selection's model IDs and display labels. */
+/** APIKey is an unrevoked key with its grant's permissions and the resources its selection grants. */
 export type APIKey = Awaited<ReturnType<typeof listAPIKeys>>[number]
 
 /** listAPIKeys reads unrevoked keys of one member or one organization's applications. Callers check authority. */
@@ -341,9 +342,14 @@ export async function listAPIKeys(owner: { userId: string } | { organizationId: 
       createdAt: schema.delegationAPIKeys.createdAt,
       expiresAt: schema.delegationAPIKeys.expiresAt,
       lastUsedAt: schema.delegationAPIKeys.lastUsedAt,
+      clientId: schema.oauthClients.clientId,
       application: schema.oauthClients.name,
+      organizationId: schema.delegationGrants.organizationId,
+      organization: schema.organizations.name,
+      scopes: schema.delegationGrants.scopes,
       owner: schema.users.name,
       email: schema.users.email,
+      image: schema.users.image,
       selection: schema.delegationGrants.selection,
     })
     .from(schema.delegationAPIKeys)
@@ -356,6 +362,7 @@ export async function listAPIKeys(owner: { userId: string } | { organizationId: 
       eq(schema.oauthClients.clientId, schema.delegationGrants.clientId)
     )
     .innerJoin(schema.users, eq(schema.users.id, schema.delegationGrants.userId))
+    .leftJoin(schema.organizations, eq(schema.organizations.id, schema.oauthClients.referenceId))
     .where(
       and(
         isNull(schema.delegationGrants.revokedAt),
@@ -366,7 +373,11 @@ export async function listAPIKeys(owner: { userId: string } | { organizationId: 
     )
     .orderBy(desc(schema.delegationAPIKeys.createdAt))
   const workspaceIds = [
-    ...new Set(rows.flatMap((row) => row.selection.models.map((model) => model.workspace_id))),
+    ...new Set(
+      rows.flatMap((row) =>
+        [...row.selection.models, ...row.selection.mcp].map((item) => item.workspace_id)
+      )
+    ),
   ]
   const workspaces = workspaceIds.length
     ? await getDB()
@@ -379,14 +390,21 @@ export async function listAPIKeys(owner: { userId: string } | { organizationId: 
     ...row,
     application: row.application ?? "Application",
     expired: row.expiresAt !== null && row.expiresAt <= new Date(),
-    models: selection.models.map((model) => ({
-      id: model.id,
-      label: [
-        workspaceNames.get(model.workspace_id) ?? "Unknown workspace",
-        model.provider_display_name || model.provider,
-        model.model_display_name || model.model,
-      ].join(" / "),
-    })),
+    models: selection.models.map((model) =>
+      apiKeyModel(model, workspaceNames.get(model.workspace_id) ?? "Unknown workspace")
+    ),
+    selection: {
+      models: selection.models.map(
+        ({ model_info: _info, api_compatibility: _compatibility, ...model }) => model
+      ),
+      mcp: selection.mcp,
+    },
+    workspaces: Object.fromEntries(
+      [...selection.models, ...selection.mcp].map((item) => [
+        item.workspace_id,
+        workspaceNames.get(item.workspace_id) ?? item.workspace_id,
+      ])
+    ),
   }))
 }
 

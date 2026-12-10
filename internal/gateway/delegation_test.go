@@ -583,8 +583,28 @@ func TestDelegatedAccessAcceptsAPIKeysOnlyFromHeaders(t *testing.T) {
 			want:    http.StatusUnauthorized,
 		},
 		{
-			name:    "two key headers",
-			headers: http.Header{"X-Api-Key": {key}, "X-Goog-Api-Key": {key}},
+			name:    "one key in every carrier",
+			headers: http.Header{"Authorization": {"Bearer " + key}, "X-Api-Key": {key}, "X-Goog-Api-Key": {key}},
+			want:    http.StatusOK,
+		},
+		{
+			name:    "key headers disagree",
+			headers: http.Header{"X-Api-Key": {key}, "X-Goog-Api-Key": {"azk_other"}},
+			want:    http.StatusUnauthorized,
+		},
+		{
+			name:    "bearer disagrees with a key header",
+			headers: http.Header{"Authorization": {"Bearer azk_other"}, "X-Api-Key": {key}},
+			want:    http.StatusUnauthorized,
+		},
+		{
+			name:    "repeated key header disagrees",
+			headers: http.Header{"X-Api-Key": {key, "azk_other"}},
+			want:    http.StatusUnauthorized,
+		},
+		{
+			name:    "malformed authorization beside a key header",
+			headers: http.Header{"Authorization": {"Basic " + key}, "X-Api-Key": {key}},
 			want:    http.StatusUnauthorized,
 		},
 		{name: "unknown or expired key", headers: http.Header{"X-Api-Key": {"azk_other"}}, want: http.StatusUnauthorized},
@@ -1143,6 +1163,23 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		}
 		if upstream.request.URL.Path != "/delegations/grant-1/models/0/chat/completions" {
 			t.Fatalf("key inference used another route: %s", upstream.request.URL.Path)
+		}
+		for _, header := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key"} {
+			if upstream.request.Header.Get(header) != "" {
+				t.Fatalf("%s reached the delegated gateway", header)
+			}
+		}
+		// Continue's OpenAI adapter sends its key as both a bearer and x-api-key.
+		upstream.request = nil
+		upstream.response.Body = io.NopCloser(strings.NewReader(`{"choices":[]}`))
+		request = httptest.NewRequest(http.MethodPost, "/api/inference/v1/chat/completions", strings.NewReader(body))
+		request.Header.Set("Authorization", "Bearer "+key)
+		request.Header.Set("X-Api-Key", key)
+		request.Header.Set("X-Goog-Api-Key", key)
+		response = httptest.NewRecorder()
+		service.handleDelegatedRequest(response, request)
+		if response.Code != http.StatusOK || upstream.request == nil {
+			t.Fatalf("key in every carrier returned %d: %s", response.Code, response.Body.String())
 		}
 		for _, header := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key"} {
 			if upstream.request.Header.Get(header) != "" {

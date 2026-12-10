@@ -652,14 +652,21 @@ func (s *Service) handleDelegatedRequest(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	// Anthropic and Gemini SDKs send keys in their own headers. Other values
-	// there are provider placeholders that OAuth clients already send.
+	// there are provider placeholders that OAuth clients already send. Some
+	// clients repeat one key in several headers; every carrier must hold it.
 	keys := slices.DeleteFunc(
 		slices.Concat(r.Header.Values("X-Api-Key"), r.Header.Values("X-Goog-Api-Key")),
 		func(value string) bool { return !isAPIKey(value) },
 	)
 	if len(keys) != 0 {
+		if len(r.Header.Values("Authorization")) != 0 || len(secondary) != 0 {
+			if err != nil {
+				bearer = ""
+			}
+			keys = append(keys, bearer)
+		}
 		bearer, err = keys[0], nil
-		if len(keys) != 1 || len(r.Header.Values("Authorization")) != 0 || len(secondary) != 0 {
+		if slices.ContainsFunc(keys, func(key string) bool { return key != keys[0] }) {
 			err = errors.New("provide one credential")
 		}
 	}

@@ -3,6 +3,7 @@ package gateway
 import (
 	"bufio"
 	"bytes"
+	"cmp"
 	"compress/gzip"
 	"context"
 	"crypto/ecdsa"
@@ -219,6 +220,15 @@ type delegationUpstream struct {
 func (u *delegationUpstream) RoundTrip(r *http.Request) (*http.Response, error) {
 	u.request = r
 	return u.response, nil
+}
+
+type delegationEnvelopeCase struct {
+	name        string
+	operation   string
+	body        string
+	contentType string
+	upstream    string
+	private     bool
 }
 
 type delegationTokenCase struct {
@@ -1300,6 +1310,73 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		service.handleDelegatedRequest(response, request)
 		if response.Code != http.StatusNotFound || strings.Contains(response.Body.String(), "private-credential") {
 			t.Fatalf("upstream refusal lost its status or leaked diagnostics: HTTP %d: %s", response.Code, response.Body)
+		}
+	})
+
+	t.Run("success-status provider errors stay private", func(t *testing.T) {
+		chat := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"Hi"}]}`, selection.Models[0].Id)
+		messages := fmt.Sprintf(`{"model":%q,"max_tokens":16,"messages":[{"role":"user","content":"Hi"}]}`, selection.Models[0].Id)
+		responses := fmt.Sprintf(`{"model":%q,"store":false,"input":"Hi"}`, selection.Models[0].Id)
+		embeddings := fmt.Sprintf(`{"model":%q,"input":"Hi"}`, selection.Models[0].Id)
+		openAIError := `{"error":{"message":"Incorrect API key sk-private","type":"invalid_request_error"}}`
+		cases := []delegationEnvelopeCase{
+			{name: "chat error", operation: "/chat/completions", body: chat, upstream: openAIError, private: true},
+			{name: "chat plain message", operation: "/chat/completions", body: chat, upstream: `{"message":"sk-private"}`, private: true},
+			{
+				name:      "Messages error",
+				operation: "/messages",
+				body:      messages,
+				upstream:  `{"type":"error","error":{"type":"authentication_error","message":"sk-private"}}`,
+				private:   true,
+			},
+			{name: "Responses error", operation: "/responses", body: responses, upstream: openAIError, private: true},
+			{name: "chat completion", operation: "/chat/completions", body: chat, upstream: `{"choices":[{"index":0}]}`},
+			{
+				name:      "long chat completion",
+				operation: "/chat/completions",
+				body:      chat,
+				upstream:  `{"choices":[{"index":0,"message":{"content":"` + strings.Repeat("a", 70<<10) + `"}}]}`,
+			},
+			{
+				name:      "failed Responses object",
+				operation: "/responses",
+				body:      responses,
+				upstream:  `{"object":"response","status":"failed","error":{"code":"server_error","message":"failed"}}`,
+			},
+			{name: "embeddings", operation: "/embeddings", body: embeddings, upstream: openAIError},
+			{name: "event stream", operation: "/chat/completions", body: chat, upstream: openAIError, contentType: "text/event-stream"},
+		}
+		for _, test := range cases {
+			t.Run(test.name, func(t *testing.T) {
+				upstream.response = &http.Response{
+					StatusCode: http.StatusOK,
+					Header:     http.Header{"Content-Type": {cmp.Or(test.contentType, "application/json")}},
+					Body:       io.NopCloser(strings.NewReader(test.upstream)),
+				}
+				request := httptest.NewRequest(http.MethodPost, "/api/inference/v1"+test.operation, strings.NewReader(test.body))
+				request.Header.Set("Authorization", "Bearer "+signed)
+				response := httptest.NewRecorder()
+				service.handleDelegatedRequest(response, request)
+				if response.Code != http.StatusOK {
+					t.Fatalf("status %d: %s", response.Code, response.Body)
+				}
+				if !test.private {
+					if response.Body.String() != test.upstream {
+						t.Fatalf("body changed: %s", response.Body)
+					}
+					return
+				}
+				var failure inferenceError
+				if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil {
+					t.Fatal(err)
+				}
+				if failure.Error.Code != "upstream_error" || strings.Contains(response.Body.String(), "sk-private") {
+					t.Fatalf("provider error reached the caller: %s", response.Body)
+				}
+				if test.operation == "/messages" && (failure.Type != "error" || failure.Error.Type != "api_error") {
+					t.Fatalf("Messages error lost its envelope: %s", response.Body)
+				}
+			})
 		}
 	})
 

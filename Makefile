@@ -231,9 +231,7 @@ install-browser-seccomp:
 		--namespace "$(K8S_NAMESPACE)" \
 		--set-string fullnameOverride=agentz-dev-manager \
 		--set-string browser.image.reference="$(BROWSER_IMAGE)" \
-		--set-string config.gatewayURL=http://172.18.0.1:8090 \
-		--set-string config.agentgatewayTraceMode=static \
-		--set-string config.agentgatewayTraceHost=172.18.0.1 \
+		--set enabled=false,browser.seccomp.standalone=true \
 		--show-only templates/browser.yaml | $(KUBECTL) -n "$(K8S_NAMESPACE)" apply -f -
 	$(KUBECTL) -n "$(K8S_NAMESPACE)" rollout status daemonset/agentz-dev-manager-browser-seccomp --timeout=120s
 

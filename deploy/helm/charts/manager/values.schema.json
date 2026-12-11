@@ -68,6 +68,7 @@
           "additionalProperties": false,
           "properties": {
             "enabled": { "type": "boolean" },
+            "standalone": { "type": "boolean" },
             "kubeletDirectory": { "type": "string", "pattern": "^/", "minLength": 2 },
             "localhostProfile": { "type": "string" },
             "imagePullPolicy": { "enum": ["", "Always", "IfNotPresent", "Never"] }

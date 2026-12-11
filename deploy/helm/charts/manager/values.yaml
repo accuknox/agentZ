@@ -98,6 +98,8 @@ browser:
     # enabled deploys a DaemonSet to install Chromium's profile on Linux nodes.
     # The installer runs as root and writes to the node's seccomp directory.
     enabled: true
+    # Render the installer when the manager is disabled, for host development.
+    standalone: false
     # kubeletDirectory is the node's seccomp directory.
     kubeletDirectory: /var/lib/kubelet/seccomp
     # localhostProfile is relative to the kubelet's seccomp directory. Set it

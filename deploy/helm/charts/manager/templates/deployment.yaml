@@ -7,12 +7,12 @@
 {{- $umbrella := dig "agentz" "umbrella" false (.Values.global | default dict) }}
 {{- $gatewayURL := .Values.config.gatewayURL }}
 {{- if and $umbrella (not $gatewayURL) }}
-{{- $gatewayName := printf "%s-gateway" .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- $gatewayName := printf "%sgateway" (include "manager.namespacedPrefix" .Release) | trunc 63 | trimSuffix "-" }}
 {{- $gatewayURL = printf "http://%s.%s.svc.cluster.local:8090" $gatewayName .Release.Namespace }}
 {{- end }}
 {{- $traceServiceName := .Values.config.agentgatewayTraceServiceName }}
 {{- if and $umbrella (not $traceServiceName) }}
-{{- $traceServiceName = printf "%s-observer" .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- $traceServiceName = printf "%sobserver" (include "manager.namespacedPrefix" .Release) | trunc 63 | trimSuffix "-" }}
 {{- end }}
 {{- $traceServiceNamespace := .Values.config.agentgatewayTraceServiceNamespace }}
 {{- if and $umbrella (not $traceServiceNamespace) }}

@@ -2,7 +2,7 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "manager.fullname" . }}-manager-role
+  name: {{ include "manager.clusterFullname" . }}-manager-role
   labels:
     {{- include "manager.labels" . | nindent 4 }}
 rules:
@@ -155,13 +155,13 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "manager.fullname" . }}-manager-rolebinding
+  name: {{ include "manager.clusterFullname" . }}-manager-rolebinding
   labels:
     {{- include "manager.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "manager.fullname" . }}-manager-role
+  name: {{ include "manager.clusterFullname" . }}-manager-role
 subjects:
   - kind: ServiceAccount
     name: {{ include "manager.serviceAccountName" . }}
@@ -204,7 +204,7 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "manager.fullname" . }}-metrics-auth-role
+  name: {{ include "manager.clusterFullname" . }}-metrics-auth-role
   labels:
     {{- include "manager.labels" . | nindent 4 }}
 rules:
@@ -218,13 +218,13 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "manager.fullname" . }}-metrics-auth-rolebinding
+  name: {{ include "manager.clusterFullname" . }}-metrics-auth-rolebinding
   labels:
     {{- include "manager.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "manager.fullname" . }}-metrics-auth-role
+  name: {{ include "manager.clusterFullname" . }}-metrics-auth-role
 subjects:
   - kind: ServiceAccount
     name: {{ include "manager.serviceAccountName" . }}
@@ -233,7 +233,7 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "manager.fullname" . }}-metrics-reader
+  name: {{ include "manager.clusterFullname" . }}-metrics-reader
   labels:
     {{- include "manager.labels" . | nindent 4 }}
 rules:

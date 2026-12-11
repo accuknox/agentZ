@@ -3,11 +3,21 @@
 {{- end -}}
 
 {{- define "gateway.fullname" -}}
-{{- if .Values.fullnameOverride -}}
-{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
-{{- else -}}
-{{- printf "%s-%s" .Release.Name (include "gateway.name" .) | trunc 63 | trimSuffix "-" -}}
+{{- default (printf "%s%s" (include "gateway.namespacedPrefix" .Release) (include "gateway.name" .)) .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
+
+{{- define "gateway.clusterFullname" -}}
+{{- default (printf "%s-%s" .Release.Name (include "gateway.name" .)) .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "gateway.namespacedPrefix" -}}
+{{- if not (and (eq .Name "agentz") (hasPrefix "agentz-" .Namespace)) -}}
+{{- printf "%s-" .Name -}}
+{{- end -}}
+{{- end -}}
+
+{{- define "gateway.delegationNamespace" -}}
+{{- printf "%s-delegations" (include "gateway.clusterFullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
 {{- define "gateway.chart" -}}

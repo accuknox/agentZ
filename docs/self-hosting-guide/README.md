@@ -307,18 +307,18 @@ path "kv/metadata/+/inference-providers/*" {
 HCL
 
 bao write auth/kubernetes/role/manager \
-  bound_service_account_names=agentz-manager \
+  bound_service_account_names=manager \
   bound_service_account_namespaces=agentz-system \
   token_policies=manager token_type=batch token_period=0 \
   token_ttl=1h token_max_ttl=1h
 
 bao write auth/kubernetes/role/gateway \
-  bound_service_account_names=agentz-gateway \
+  bound_service_account_names=gateway \
   bound_service_account_namespaces=agentz-system \
   token_policies=gateway token_type=service token_period=1h
 
 bao write auth/kubernetes/role/agentz-inference-external-secrets \
-  bound_service_account_names=agentz-inference-external-secrets \
+  bound_service_account_names=inference-external-secrets \
   bound_service_account_namespaces=agentz-system \
   audience=https://kubernetes.default.svc \
   token_policies=agentz-inference-external-secrets token_type=service \
@@ -602,7 +602,7 @@ data:
         entrypoint:
         - /agentz
         - artifact-plugin
-        - --gateway-url=http://agentz-gateway.agentz-system.svc.cluster.local:8090
+        - --gateway-url=http://gateway.agentz-system.svc.cluster.local:8090
     artifactDrivers:
     - name: agentz
       image: public.ecr.aws/k9v9d5v2/agentz:${AGENTZ_VERSION}
@@ -726,7 +726,7 @@ ingress:
   - host: ${AGENTZ_HOST}
   tls:
   - hosts: ["${AGENTZ_HOST}"]
-    secretName: agentz-tls
+    secretName: tls
 YAML
 
 helm upgrade --install agentz deploy/helm \
@@ -734,7 +734,7 @@ helm upgrade --install agentz deploy/helm \
   --wait --timeout 10m
 
 kubectl wait clustersecretstore/agentz-inference --for=condition=Ready --timeout=120s
-kubectl wait certificate/agentz-tls -n agentz-system --for=condition=Ready --timeout=300s
+kubectl wait certificate/tls -n agentz-system --for=condition=Ready --timeout=300s
 kubectl get deployments,pods,ingress -n agentz-system
 ```
 

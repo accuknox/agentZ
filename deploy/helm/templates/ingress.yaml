@@ -29,49 +29,49 @@ spec:
             pathType: Prefix
             backend:
               service:
-                name: {{ include "agentz.webFullname" $ }}
+                name: {{ include "web.fullname" $.Subcharts.web }}
                 port:
                   number: {{ $.Values.web.service.port }}
           - path: /api/auth
             pathType: Prefix
             backend:
               service:
-                name: {{ include "agentz.webFullname" $ }}
+                name: {{ include "web.fullname" $.Subcharts.web }}
                 port:
                   number: {{ $.Values.web.service.port }}
           - path: /api/account
             pathType: Prefix
             backend:
               service:
-                name: {{ include "agentz.webFullname" $ }}
+                name: {{ include "web.fullname" $.Subcharts.web }}
                 port:
                   number: {{ $.Values.web.service.port }}
           - path: /api/gateway
             pathType: Prefix
             backend:
               service:
-                name: {{ include "agentz.webFullname" $ }}
+                name: {{ include "web.fullname" $.Subcharts.web }}
                 port:
                   number: {{ $.Values.web.service.port }}
           - path: /api/message-actors
             pathType: Prefix
             backend:
               service:
-                name: {{ include "agentz.webFullname" $ }}
+                name: {{ include "web.fullname" $.Subcharts.web }}
                 port:
                   number: {{ $.Values.web.service.port }}
           - path: /api
             pathType: Prefix
             backend:
               service:
-                name: {{ include "agentz.gatewayFullname" $ }}
+                name: {{ include "gateway.fullname" $.Subcharts.gateway }}
                 port:
                   number: {{ $.Values.gateway.service.port }}
           - path: /
             pathType: Prefix
             backend:
               service:
-                name: {{ include "agentz.webFullname" $ }}
+                name: {{ include "web.fullname" $.Subcharts.web }}
                 port:
                   number: {{ $.Values.web.service.port }}
     {{- end }}

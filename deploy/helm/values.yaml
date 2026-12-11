@@ -410,7 +410,7 @@ manager:
     # Render cert-manager resources for manager webhook TLS.
     enabled: true
 
-    # Issuer name suffix. The chart prefixes this with the release fullname.
+    # Name of the self-signed webhook Issuer before any release prefix.
     issuerName: selfsigned-issuer
 
     # Certificate name suffix for webhook cert issuance.
@@ -921,6 +921,6 @@ ingress:
 
   # TLS blocks passed through directly to the Ingress.
   tls: []
-  # - secretName: agentz-tls
+  # - secretName: tls
   #   hosts:
   #   - agentz.local

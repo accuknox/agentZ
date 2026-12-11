@@ -38,10 +38,16 @@
 {{- end -}}
 
 {{- define "manager.fullname" -}}
-{{- if .Values.fullnameOverride -}}
-{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
-{{- else -}}
-{{- printf "%s-%s" .Release.Name (include "manager.name" .) | trunc 63 | trimSuffix "-" -}}
+{{- default (printf "%s%s" (include "manager.namespacedPrefix" .Release) (include "manager.name" .)) .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "manager.clusterFullname" -}}
+{{- default (printf "%s-%s" .Release.Name (include "manager.name" .)) .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "manager.namespacedPrefix" -}}
+{{- if not (and (eq .Name "agentz") (hasPrefix "agentz-" .Namespace)) -}}
+{{- printf "%s-" .Name -}}
 {{- end -}}
 {{- end -}}
 
@@ -74,7 +80,9 @@ control-plane: controller-manager
 {{- end -}}
 
 {{- define "manager.gatewayServiceAccountName" -}}
-{{- default (printf "%s-gateway" .Release.Name | trunc 63 | trimSuffix "-") .Values.config.gatewayServiceAccountName -}}
+{{- $namespace := default .Release.Namespace .Values.config.gatewayServiceAccountNamespace -}}
+{{- $prefix := include "manager.namespacedPrefix" (dict "Name" .Release.Name "Namespace" $namespace) -}}
+{{- default (printf "%sgateway" $prefix | trunc 63 | trimSuffix "-") .Values.config.gatewayServiceAccountName -}}
 {{- end -}}
 
 {{- define "manager.webhookSecretName" -}}
@@ -82,15 +90,15 @@ control-plane: controller-manager
 {{- end -}}
 
 {{- define "manager.webhookSelfSignedIssuerName" -}}
-{{- printf "%s-%s" .Release.Name .Values.certManager.issuerName | trunc 63 | trimSuffix "-" -}}
+{{- printf "%s%s" (include "manager.namespacedPrefix" .Release) .Values.certManager.issuerName | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
 {{- define "manager.webhookCAName" -}}
-{{- printf "%s-webhook-ca" .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- printf "%swebhook-ca" (include "manager.namespacedPrefix" .Release) -}}
 {{- end -}}
 
 {{- define "manager.webhookCAIssuerName" -}}
-{{- printf "%s-webhook-ca-issuer" .Release.Name | trunc 63 | trimSuffix "-" -}}
+{{- printf "%swebhook-ca-issuer" (include "manager.namespacedPrefix" .Release) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
 
 {{- define "manager.webhookCertificateName" -}}

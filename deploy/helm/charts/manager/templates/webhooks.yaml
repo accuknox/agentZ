@@ -2,7 +2,7 @@
 apiVersion: admissionregistration.k8s.io/v1
 kind: MutatingWebhookConfiguration
 metadata:
-  name: {{ include "manager.fullname" . }}-mutating-webhook-configuration
+  name: {{ include "manager.clusterFullname" . }}-mutating-webhook-configuration
   {{- if .Values.certManager.enabled }}
   annotations:
     cert-manager.io/inject-ca-from: {{ .Release.Namespace }}/{{ include "manager.webhookCertificateName" . }}
@@ -112,7 +112,7 @@ webhooks:
 apiVersion: admissionregistration.k8s.io/v1
 kind: ValidatingWebhookConfiguration
 metadata:
-  name: {{ include "manager.fullname" . }}-validating-webhook-configuration
+  name: {{ include "manager.clusterFullname" . }}-validating-webhook-configuration
   {{- if .Values.certManager.enabled }}
   annotations:
     cert-manager.io/inject-ca-from: {{ .Release.Namespace }}/{{ include "manager.webhookCertificateName" . }}

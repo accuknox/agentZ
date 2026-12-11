@@ -258,7 +258,7 @@ func CreateScheduledRun(ctx context.Context, k8sClient ctrlclient.Client, ns, ag
 // names the webhook key that started it. Empty means a person started it.
 // A non-empty key names the run, so retrying with the same key, inputs and
 // timeout returns the run the first attempt created.
-func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, inputs []byte, timeoutSeconds int32, apiKeyID, key string) (gatewayapi.WorkflowRunSummary, error) {
+func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtName, wfName string, inputs []byte, timeoutSeconds int32, apiKeyID, key string, delivery *agentzv1alpha1.WorkflowDelivery) (gatewayapi.WorkflowRunSummary, error) {
 	agent := &agentzv1alpha1.Agent{}
 	agentKey := ctrlclient.ObjectKey{Name: agtName, Namespace: ns}
 	if err := k8sClient.Get(ctx, agentKey, agent); err != nil {
@@ -284,6 +284,7 @@ func CreateDirectRun(ctx context.Context, k8sClient ctrlclient.Client, ns, agtNa
 			},
 		},
 		Spec: agentzv1alpha1.WorkflowRunSpec{
+			Delivery:       delivery,
 			AgentName:      agtName,
 			WorkflowName:   wfName,
 			Inputs:         apiextensionsv1.JSON{Raw: inputs},

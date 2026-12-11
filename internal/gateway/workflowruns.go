@@ -161,7 +161,7 @@ func (s *Service) InvokeWorkflowWebhook(w http.ResponseWriter, r *http.Request, 
 	if params.IdempotencyKey != nil {
 		key = auth.apiKeyID + "\n" + *params.IdempotencyKey
 	}
-	s.startDirectRun(w, r, agentName, workflowName, &req, params.TimeoutSeconds, auth.apiKeyID, key)
+	s.startDirectRun(w, r, agentName, workflowName, &req, params.TimeoutSeconds, auth.apiKeyID, key, nil)
 }
 
 // StartWorkflowRun handles POST /api/workflow/{agentName}/{workflowName}/run.
@@ -171,10 +171,10 @@ func (s *Service) StartWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 		return
 	}
 	auth, _ := requestAuthState(r.Context())
-	s.startDirectRun(w, r, agentName, workflowName, req.Inputs, req.TimeoutSeconds, "", auth.actorID+"\n"+params.IdempotencyKey)
+	s.startDirectRun(w, r, agentName, workflowName, req.Inputs, req.TimeoutSeconds, "", auth.actorID+"\n"+params.IdempotencyKey, req.Delivery)
 }
 
-func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentName, workflowName string, inputs *gatewayapi.JSONValue, timeout *int32, apiKeyID, key string) {
+func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentName, workflowName string, inputs *gatewayapi.JSONValue, timeout *int32, apiKeyID, key string, conversation *gatewayapi.WorkflowDelivery) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
 		apiutil.WriteInternalError(w, r, err)
@@ -203,8 +203,14 @@ func (s *Service) startDirectRun(w http.ResponseWriter, r *http.Request, agentNa
 		return
 	}
 
+	delivery, release, err := s.workflowDelivery(r.Context(), agentName, conversation)
+	if err != nil {
+		apiutil.WriteError(w, r, mapGatewayStoreError("bind conversation", err))
+		return
+	}
+	defer release()
 	timeoutSeconds := ptr.Deref(timeout, defaultRunTimeoutSeconds)
-	resp, err := workflow.CreateDirectRun(r.Context(), s.k8sClient, ns, agentName, workflowName, rawInputs, timeoutSeconds, apiKeyID, key)
+	resp, err := workflow.CreateDirectRun(r.Context(), s.k8sClient, ns, agentName, workflowName, rawInputs, timeoutSeconds, apiKeyID, key, delivery)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("start workflow run", err))
 		return

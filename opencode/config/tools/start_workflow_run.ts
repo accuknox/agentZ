@@ -1,3 +1,4 @@
+import type { Plugin } from "@opencode/plugin"
 import type { Info } from "@opencode/plugin/promise/tool"
 import { z } from "zod"
 
@@ -18,27 +19,32 @@ const input = z.object({
   ),
 })
 
-export default {
-  name: "start_workflow_run",
-  description:
-    "Start a run of a saved workflow now. It runs in its own session while you keep working.",
-  input,
-  options: { codemode: false },
-  async execute({ workflow_name, timeout_seconds, ...args }, context) {
-    await context.progress({ title: `Start ${workflow_name}` })
-    const result = await startWorkflowRun({
-      path: { agentName: agentName(), workflowName: workflow_name },
-      headers: { "Idempotency-Key": context.id },
-      body: { inputs: runInputs(args), timeout_seconds },
-      signal: context.signal,
-      throwOnError: false,
-    })
-    if (!result.data) {
-      throw gatewayError(`Starting ${workflow_name}`, result.error)
-    }
-    const { name, status } = result.data
-    return {
-      content: `Started run ${name} of ${workflow_name}. It is ${status}. Follow it with get_workflow_run and get_steps, giving workflow_name "${workflow_name}" and run_name "${name}".`,
-    }
-  },
-} satisfies Info<typeof input>
+export default (ctx: Plugin.Context) =>
+  ({
+    name: "start_workflow_run",
+    description:
+      "Start a run of a saved workflow now. It runs in its own session while you keep working, and its result arrives in this conversation when it ends.",
+    input,
+    options: { codemode: false },
+    async execute({ workflow_name, timeout_seconds, ...args }, context) {
+      await context.progress({ title: `Start ${workflow_name}` })
+      // Only a conversation, not a sub-agent session, can receive the result.
+      const { parentID } = await ctx.session.get({ sessionID: context.sessionID })
+      const delivery = parentID ? undefined : { session_id: context.sessionID }
+      const result = await startWorkflowRun({
+        path: { agentName: agentName(), workflowName: workflow_name },
+        headers: { "Idempotency-Key": context.id },
+        body: { delivery, inputs: runInputs(args), timeout_seconds },
+        signal: context.signal,
+        throwOnError: false,
+      })
+      if (!result.data) {
+        throw gatewayError(`Starting ${workflow_name}`, result.error)
+      }
+      const { name, status } = result.data
+      const follow = delivery
+        ? "Its result arrives in this conversation when it ends, so keep working or end your turn instead of polling it."
+        : `Follow it with get_workflow_run and get_steps, giving workflow_name "${workflow_name}" and run_name "${name}".`
+      return { content: `Started run ${name} of ${workflow_name}. It is ${status}. ${follow}` }
+    },
+  }) satisfies Info<typeof input>

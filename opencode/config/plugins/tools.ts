@@ -63,7 +63,7 @@ export default {
       deleteWorkflows(ctx),
       listWorkflowRuns,
       getWorkflowRun,
-      startWorkflowRun,
+      startWorkflowRun(ctx),
       cancelWorkflowRun,
       setWorkflowRunStatus(ctx),
       runSteps(ctx),

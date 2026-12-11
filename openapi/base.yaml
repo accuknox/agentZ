@@ -4843,7 +4843,8 @@ paths:
         Validates the inputs against the saved workflow input contract, then
         creates a manually triggered WorkflowRun for the addressed agent and
         workflow. A retry with the same Idempotency-Key, inputs and timeout
-        returns the run the first request started.
+        returns the run the first request started. A run with a delivery
+        posts its result into that conversation when it ends.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -11338,6 +11339,7 @@ components:
       type: object
       additionalProperties: false
       properties:
+        delivery: {$ref: '#/components/schemas/WorkflowDelivery'}
         inputs:
           $ref: '#/components/schemas/JSONValue'
         timeout_seconds:

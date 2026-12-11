@@ -2106,6 +2106,7 @@ export type WorkflowWebhookTrigger = {
 }
 
 export type StartWorkflowRunRequest = {
+  delivery?: WorkflowDelivery
   inputs?: JsonValue
   /**
    * Seconds a run may take. 0 means no timeout.

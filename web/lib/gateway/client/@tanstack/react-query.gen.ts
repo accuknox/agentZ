@@ -5109,7 +5109,7 @@ export const listWorkflowRunsOptions = (options: Options<ListWorkflowRunsData>) 
 /**
  * Start a workflow run now.
  *
- * Validates the inputs against the saved workflow input contract, then creates a manually triggered WorkflowRun for the addressed agent and workflow. A retry with the same Idempotency-Key, inputs and timeout returns the run the first request started.
+ * Validates the inputs against the saved workflow input contract, then creates a manually triggered WorkflowRun for the addressed agent and workflow. A retry with the same Idempotency-Key, inputs and timeout returns the run the first request started. A run with a delivery posts its result into that conversation when it ends.
  *
  */
 export const startWorkflowRunMutation = (

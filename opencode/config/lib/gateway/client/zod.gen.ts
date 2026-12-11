@@ -2588,6 +2588,7 @@ export const zWatchWorkflowRunEvent = z.object({
 })
 
 export const zStartWorkflowRunRequest = z.object({
+  delivery: zWorkflowDelivery.optional(),
   inputs: zJsonValue.optional(),
   timeout_seconds: z.int().gte(0).lte(604800).optional().default(3600),
 })

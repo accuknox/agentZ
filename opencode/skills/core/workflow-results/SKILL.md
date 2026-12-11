@@ -39,9 +39,9 @@ metadata:
 
 ## Decide whether to report
 
-Apply the participants' reporting conditions to the result, including failures. Every subscribed
-result arrives for review. A result does not require a visible message. Conditional alerts can use
-workflows that report results every run.
+Apply the participants' reporting conditions to the result, including failures. Every result of a
+run this conversation started or subscribed to arrives for review. A result does not require a
+visible message. Conditional alerts can use workflows that report results every run.
 
 If nothing meets the reporting conditions, return exactly `NO_UPDATE`. Otherwise report the
 supported outcome, evidence, artifact paths, or authority needed to proceed. A failure does not

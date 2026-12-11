@@ -5342,7 +5342,7 @@ export const patchWorkflowRunNodeStatusMutation = (
 /**
  * Submit a batch of WorkflowRun steps.
  *
- * Validates one batch of steps, compiles it into an Argo Workflow owned by the WorkflowRun, and returns the step ids without waiting for them. Resubmitting the same batch_key with the same steps returns the same ids. Different steps under a used batch_key conflict. A step with retry_of redoes an earlier step of the run as a new step. A sub-agent step's model must be one of the sandbox's models. Steps that could never fit the Organisation's whole quota conflict with exceeds_quota, and an Organisation without quota conflicts with no_quota. Only the run's own Agent may call it.
+ * Validates one batch of steps, compiles it into an Argo Workflow owned by the WorkflowRun, and returns the step ids without waiting for them. Resubmitting the same batch_key with the same steps returns the same ids. Different steps under a used batch_key conflict. A step with retry_of redoes an earlier step of the run as a new step. A sub-agent step's model must be one of the sandbox's models. Steps that could never fit the Organisation's whole quota conflict with exceeds_quota, and an Organisation without quota conflicts with no_quota. Only the run's own session may call it.
  *
  */
 export const submitStepsMutation = (
@@ -5368,7 +5368,7 @@ export const submitStepsMutation = (
 /**
  * Cancel a batch of WorkflowRun steps.
  *
- * Stops every queued and running step of the batch. The response lists the steps the cancellation stopped. It is 200 once no step pod or quota reservation of the batch remains, and 202 while that cleanup is still under way. Repeating the call is safe. The run's own Agent and people who may use the Agent can call it.
+ * Stops every queued and running step of the batch. The response lists the steps the cancellation stopped. It is 200 once no step pod or quota reservation of the batch remains, and 202 while that cleanup is still under way. Repeating the call is safe. Only the run's own session may call it.
  *
  */
 export const cancelStepBatchMutation = (
@@ -5401,7 +5401,7 @@ export const getStepsQueryKey = (options: Options<GetStepsData>) =>
 /**
  * Inspect WorkflowRun steps.
  *
- * Returns every batch of the WorkflowRun and the status of its steps, derived from Argo and Kueue. The run's own Agent and people who may use the Agent can call it.
+ * Returns every batch of the WorkflowRun and the status of its steps, derived from Argo and Kueue. Any session of the run's Agent and people who may use the Agent can call it.
  *
  */
 export const getStepsOptions = (options: Options<GetStepsData>) =>
@@ -5426,7 +5426,7 @@ export const getStepsOptions = (options: Options<GetStepsData>) =>
 /**
  * Receive finished WorkflowRun steps.
  *
- * Returns the current status of the listed steps. Each finished step is recorded as delivered to the caller, so the run never also notifies it. Finished steps whose result is already claimed by a notification are listed in notified. Only the run's own Agent may call it.
+ * Returns the current status of the listed steps. Each finished step is recorded as delivered to the caller, so the run never also notifies it. Finished steps whose result is already claimed by a notification are listed in notified. Only the run's own session may call it.
  *
  */
 export const receiveStepsMutation = (
@@ -5452,7 +5452,7 @@ export const receiveStepsMutation = (
 /**
  * Mint a download URL for a WorkflowRun file.
  *
- * Returns a presigned URL for an uploaded file, a declared step output or a step's archived log in this run. The URL is valid for minutes. The bytes move directly between the caller and object storage. Only the run's own Agent may call it.
+ * Returns a presigned URL for an uploaded file, a declared step output or a step's archived log in this run. The URL is valid for minutes. The bytes move directly between the caller and object storage. Any session of the run's Agent may call it.
  *
  */
 export const createArtifactDownloadMutation = (
@@ -5482,7 +5482,7 @@ export const createArtifactDownloadMutation = (
 /**
  * Mint an upload URL for a WorkflowRun file.
  *
- * Returns a presigned URL that stores one file of at most 5 GiB under the run's uploads. The URL is valid for minutes. The file replaces any upload with the same name. Steps read uploads through inputs. Only the run's own Agent may call it.
+ * Returns a presigned URL that stores one file of at most 5 GiB under the run's uploads. The URL is valid for minutes. The file replaces any upload with the same name. Steps read uploads through inputs. Only the run's own session may call it.
  *
  */
 export const createArtifactUploadMutation = (

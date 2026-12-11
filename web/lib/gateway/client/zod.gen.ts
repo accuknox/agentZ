@@ -5222,7 +5222,7 @@ export const zDashboardNamePath = zDashboardName
 export const zDashboardWidgetNamePath = zDashboardWidgetName
 
 /**
- * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+ * The OpenCode session the run's Agent acts from. It must be the run's own session.
  *
  */
 export const zSessionIdHeader = z.string().min(1).max(128)

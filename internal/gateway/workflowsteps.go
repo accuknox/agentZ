@@ -29,7 +29,7 @@ import (
 // SubmitSteps handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/batches.
 func (s *Service) SubmitSteps(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, params gatewayapi.SubmitStepsParams) {
 	ctx := r.Context()
-	run, apiErr := s.agentRun(ctx, agentName, workflowName, runName, params.XAgentZSessionID)
+	run, apiErr := s.orchestratorRun(ctx, agentName, workflowName, runName, params.XAgentZSessionID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -169,7 +169,7 @@ func (s *Service) resubmitted(ctx context.Context, run *agentzv1alpha1.WorkflowR
 // GetSteps handles GET /api/workflow/{agentName}/{workflowName}/run/{runName}/steps.
 func (s *Service) GetSteps(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, params gatewayapi.GetStepsParams) {
 	ctx := r.Context()
-	run, apiErr := s.sharedRun(ctx, agentName, workflowName, runName, params.XAgentZSessionID)
+	run, apiErr := s.sharedRun(ctx, agentName, workflowName, runName)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -203,7 +203,7 @@ const stepRefresh = 2 * time.Second
 // the run, its orchestrator tokens, or any of its steps can still change.
 func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
 	ctx := r.Context()
-	run, apiErr := s.sharedRun(ctx, agentName, workflowName, runName, nil)
+	run, apiErr := s.sharedRun(ctx, agentName, workflowName, runName)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -315,7 +315,7 @@ func (s *Service) WatchWorkflowRun(w http.ResponseWriter, r *http.Request, agent
 // ReceiveSteps handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/steps/receive.
 func (s *Service) ReceiveSteps(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, params gatewayapi.ReceiveStepsParams) {
 	ctx := r.Context()
-	run, apiErr := s.agentRun(ctx, agentName, workflowName, runName, params.XAgentZSessionID)
+	run, apiErr := s.orchestratorRun(ctx, agentName, workflowName, runName, params.XAgentZSessionID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -407,7 +407,7 @@ const batchCancelWait = time.Minute
 // the manager to confirm that nothing of the batch is left.
 func (s *Service) CancelStepBatch(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, batchID gatewayapi.StepBatchID, params gatewayapi.CancelStepBatchParams) {
 	ctx := r.Context()
-	run, apiErr := s.sharedRun(ctx, agentName, workflowName, runName, params.XAgentZSessionID)
+	run, apiErr := s.orchestratorRun(ctx, agentName, workflowName, runName, params.XAgentZSessionID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -464,24 +464,29 @@ func (s *Service) CancelStepBatch(w http.ResponseWriter, r *http.Request, agentN
 	apiutil.WriteJSON(w, code, response)
 }
 
-// agentRun resolves a WorkflowRun for its own Agent acting from the run's
-// session. The Agent's ServiceAccount token alone reaches orchestration
-// routes. The session pins its tools to the run they serve.
-func (s *Service) agentRun(ctx context.Context, agentName, workflowName, runName string, session *string) (*agentzv1alpha1.WorkflowRun, *apiutil.APIError) {
+// agentRun resolves a WorkflowRun for any session of its own Agent. The
+// Agent's ServiceAccount token alone reaches these routes.
+func (s *Service) agentRun(ctx context.Context, agentName, workflowName, runName string) (*agentzv1alpha1.WorkflowRun, *apiutil.APIError) {
 	auth, _ := requestAuthState(ctx)
 	if auth.actorType != requestActorSystem || auth.actorName != agentName {
 		return nil, apiutil.NewError(
 			http.StatusForbidden,
 			"forbidden",
-			"only the run's Agent can orchestrate its steps",
+			"only the run's Agent can reach its steps",
 			errors.New("caller is not the Agent ServiceAccount"),
 		)
 	}
-	run, apiErr := s.tenantRun(ctx, agentName, workflowName, runName)
+	return s.tenantRun(ctx, agentName, workflowName, runName)
+}
+
+// orchestratorRun resolves a WorkflowRun for its own session, the only
+// caller that orchestrates its steps.
+func (s *Service) orchestratorRun(ctx context.Context, agentName, workflowName, runName, session string) (*agentzv1alpha1.WorkflowRun, *apiutil.APIError) {
+	run, apiErr := s.agentRun(ctx, agentName, workflowName, runName)
 	if apiErr != nil {
 		return nil, apiErr
 	}
-	if session == nil || *session != run.Status.SessionID {
+	if session != run.Status.SessionID {
 		return nil, apiutil.NewError(
 			http.StatusForbidden,
 			"forbidden",
@@ -492,12 +497,12 @@ func (s *Service) agentRun(ctx context.Context, agentName, workflowName, runName
 	return run, nil
 }
 
-// sharedRun resolves a WorkflowRun for its Agent, as agentRun does, or for
-// people who may use the Agent.
-func (s *Service) sharedRun(ctx context.Context, agentName, workflowName, runName string, session *string) (*agentzv1alpha1.WorkflowRun, *apiutil.APIError) {
+// sharedRun resolves a WorkflowRun for any session of its Agent, as agentRun
+// does, or for people who may use the Agent.
+func (s *Service) sharedRun(ctx context.Context, agentName, workflowName, runName string) (*agentzv1alpha1.WorkflowRun, *apiutil.APIError) {
 	auth, _ := requestAuthState(ctx)
 	if auth.actorType != requestActorUser {
-		return s.agentRun(ctx, agentName, workflowName, runName, session)
+		return s.agentRun(ctx, agentName, workflowName, runName)
 	}
 	_, apiErr := s.resolveAgentAccess(ctx, agentName, authorization.OperationUseSharedAgent)
 	if apiErr != nil {

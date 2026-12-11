@@ -46,6 +46,7 @@ func TestSessionPermissions(t *testing.T) {
 	allow, deny := gatewayapi.Allow, gatewayapi.Deny
 	tests := []permissionCase{
 		{"no questions", plain, "question", deny},
+		{"no runs started from a run", plain, "start_workflow_run", deny},
 		{"saved definition readable", plain, "get_workflow", ""},
 		{"frozen definition only", frozen, "get_workflow", deny},
 		{"consented MCP tool preapproved", plain, "github_create_issue", allow},

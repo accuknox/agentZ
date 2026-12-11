@@ -13,15 +13,15 @@ import {
   parseRef,
   readSteps,
   type Ref,
-  type Run,
+  type RunRead,
   zRef,
 } from "../lib/steps"
-import { runRequest } from "../lib/workflow"
+import { readRequest, runTarget } from "../lib/workflow"
 
 const textLimit = 64 << 10
 
 /** The latest attempt's file a step ref names. */
-async function stepFile(run: Run, ref: Exclude<Ref, { upload: string }>): Promise<ArtifactRef> {
+async function stepFile(run: RunRead, ref: Exclude<Ref, { upload: string }>): Promise<ArtifactRef> {
   const [step] = latestOf(await readSteps(run), [ref.step])
   if ("log" in ref) {
     return { step_id: step.id, log: true }
@@ -38,6 +38,7 @@ async function stepFile(run: Run, ref: Exclude<Ref, { upload: string }>): Promis
 }
 
 const input = z.object({
+  ...runTarget,
   ref: zRef.describe('"<step>/<output>", "<step>/log" or "upload:<name>".'),
   path: z
     .string()
@@ -52,13 +53,13 @@ export default (ctx: Plugin.Context) =>
   ({
     name: "artifact_get",
     description: [
-      'Download a file of this run: a step\'s output ("<step>/<output>"), its log ("<step>/log") or an upload ("upload:<name>"). With path, saves it in your working directory; without, returns its text.',
+      'Download a file of a workflow run: a step\'s output ("<step>/<output>", a sub-agent\'s transcript is "<step>/transcript"), its log ("<step>/log") or an upload ("upload:<name>"). Reads the run you execute, or the one workflow_name and run_name name. With path, saves it in your working directory; without, returns its text.',
       "Use tar or Python 3 in your sandbox to unpack directory outputs. Prefer file outputs when you need to read them directly.",
     ].join(" "),
     input,
     options: { codemode: false },
-    async execute({ ref, path }, context) {
-      const run = await runRequest(ctx, context)
+    async execute({ ref, path, ...named }, context) {
+      const run = await readRequest(ctx, context, named)
       const parsed = parseRef(ref)
       if (!parsed) {
         throw new Error(notARef(ref) + ".")

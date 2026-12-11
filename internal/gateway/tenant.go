@@ -761,6 +761,21 @@ func agentRequestAccess(r *http.Request) (string, string, bool) {
 		case http.MethodPut:
 			return agentName, "update-workflow-schedule", true
 		}
+	case "/api/workflow/{agentName}/{workflowName}/run":
+		switch r.Method {
+		case http.MethodGet:
+			return agentName, "list-workflow-runs", true
+		case http.MethodPost:
+			return agentName, "start-workflow-run", true
+		}
+	case "/api/workflow/{agentName}/{workflowName}/run/{runName}":
+		if r.Method == http.MethodGet {
+			return agentName, "get-workflow-run", true
+		}
+	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/cancel":
+		if r.Method == http.MethodPost {
+			return agentName, "cancel-workflow-run", true
+		}
 	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/status":
 		if r.Method == http.MethodPatch {
 			return agentName, "set-workflowrun-status", true

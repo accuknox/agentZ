@@ -46,7 +46,7 @@ import { dayjs, elapsedSeconds, formatCompactNumber, formatDurationSeconds } fro
 import { cn } from "@/lib/utils"
 import { triggerIcons } from "../runs-table"
 import { RunFiles, StepFiles, StepLog, StepTranscript, type FileRun } from "./run-files"
-import { KindIcon, StageSpine, stageStatus, useSettled, type CancelBatchAction } from "./run-steps"
+import { KindIcon, StageSpine, stageStatus, useSettled } from "./run-steps"
 
 const graphLoading = <p className="p-6 text-sm text-muted-foreground">Loading graph...</p>
 
@@ -65,7 +65,6 @@ type RunDetailProps = {
   initialSteps: GetStepsResponse
   trigger?: string
   cancelRunAction: () => Promise<Error | undefined>
-  cancelBatchAction: CancelBatchAction
 }
 
 const stageTabs = ["overview", "instructions"] as const
@@ -83,7 +82,6 @@ export function RunDetail({
   initialSteps,
   trigger,
   cancelRunAction,
-  cancelBatchAction,
 }: RunDetailProps) {
   const { state, entering, changed, reconnecting } = useLiveRun(
     initialRun,
@@ -192,7 +190,6 @@ export function RunDetail({
                 changed={changed}
                 onSelectStage={selectStage}
                 onSelectStep={selectStep}
-                cancelBatchAction={cancelBatchAction}
               />
             </div>
           )}

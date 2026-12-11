@@ -6,7 +6,6 @@ import { gatewayError, submitSteps, zError } from "../lib/gateway"
 import type { SubmitStepsRequest } from "../lib/gateway/client/types.gen"
 import {
   accepted,
-  DEFAULT_TIMEOUT,
   MAX_STEPS_PER_CALL,
   MAX_WAIT_SECONDS,
   plan,
@@ -67,14 +66,13 @@ export default (ctx: Plugin.Context) =>
     name: "run_steps",
     description: [
       [
-        "Start steps of this workflow run. Each step runs in its own sandbox with your image and packages, but without your files, this conversation or your credentials.",
-        "A step is exactly one of bash, python or agent. Its name identifies it for the whole run.",
-        "Steps start in parallel. A step that takes another step's output as input, or lists it in after, starts once that step has succeeded; if that step fails or is canceled, it does not run. Steps in the same call may depend on each other, so a whole pipeline is one call. A failed step never stops independent steps, and steps never retry on their own.",
-        'A script reads each input at $AGENTZ_INPUTS/<local name> and must write each declared output to $AGENTZ_OUTPUTS/<name>. It may write a short result (at most 64 KiB, such as JSON) to $AGENTZ_RESULT, which comes back in its status. Its stdout and stderr are its log, "<step>/log".',
-        "Sending a step again with the same name and definition is safe and returns the existing step. A different definition under a used name is rejected unless retry is true. retry: true starts a new attempt once the latest one has finished, and later references to the name use the newest attempt. Steps that did not run because a dependency failed need retry: true too.",
-        `At most ${MAX_STEPS_PER_CALL} steps per call, so send larger fan-outs in several calls. Steps queue while your Organisation's quota is in use. timeout defaults to ${DEFAULT_TIMEOUT} seconds.`,
-        "Returns at once unless wait is set. Instead of waiting, you can keep working or end your turn: a <step-results> message wakes you when steps finish.",
-      ].join(" "),
+        "Start steps of this workflow run. They run in parallel, each in its own sandbox with your image and packages. A step sees none of your files, this conversation or your credentials: only the inputs you give it.",
+        "- A step is exactly one of bash, python or agent.",
+        '- A script reads inputs at $AGENTZ_INPUTS/<local name>, writes each declared output to $AGENTZ_OUTPUTS/<name>, and may write a short result to $AGENTZ_RESULT. Its stdout and stderr are "<step>/log".',
+        "- A step that takes another step's output as input, or lists it in after, starts once that step succeeds, so one call can hold a whole pipeline. A failed step never stops independent ones, and nothing retries on its own.",
+        "- Sending the same name and definition again is safe: it returns the existing step. retry: true starts a new attempt of a finished step, also of one skipped because a dependency failed.",
+        "- Returns at once unless wait is set. Keep working or end your turn: a <step-results> message wakes you when steps finish.",
+      ].join("\n"),
       example,
     ].join("\n\n"),
     input,

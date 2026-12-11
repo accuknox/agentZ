@@ -10,7 +10,6 @@ import {
   SquareTerminalIcon,
   type LucideIcon,
 } from "lucide-react"
-import { toast } from "sonner"
 import {
   finished,
   type BatchView,
@@ -21,13 +20,10 @@ import { useNow } from "@/components/blocks/workflow/run-elapsed"
 import { Shimmer } from "@/components/ai-elements/shimmer"
 import { Status, statuses } from "@/components/status"
 import { Button } from "@/components/ui/button"
-import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
-import type { Error, RunStep, StepKind, StepStatus } from "@/lib/gateway/client"
+import type { RunStep, StepKind, StepStatus } from "@/lib/gateway/client"
 import { elapsedSeconds, formatDurationSeconds } from "@/lib/format"
 import { cn } from "@/lib/utils"
 import { maxRunTimeoutSeconds } from "@/data/workflow-schedule.schema"
-
-export type CancelBatchAction = (batchId: string) => Promise<Error | undefined>
 
 const stepKinds = {
   script: { icon: SquareTerminalIcon, label: "Script" },
@@ -66,7 +62,6 @@ type SpineProps = {
   selectedStep?: string
   onSelectStage: (stage: string) => void
   onSelectStep: (step: string) => void
-  cancelBatchAction: CancelBatchAction
 }
 
 /** StageSpine lists the run's stages in definition order with their batches and steps. */
@@ -276,7 +271,6 @@ function Batch({
   entering,
   changed,
   onSelectStep,
-  cancelBatchAction,
 }: SpineProps & { batch: BatchView }) {
   const outstanding = batch.queued + batch.running > 0
   const now = useNow(outstanding)
@@ -317,12 +311,9 @@ function Batch({
         </span>
         <span className="ml-auto flex shrink-0 items-center gap-2 text-muted-foreground tabular-nums">
           {outstanding ? (
-            <>
-              <span className="max-sm:hidden">
-                {batch.queued} queued · {batch.running} running
-              </span>
-              <CancelBatch batch={batch} cancelBatchAction={cancelBatchAction} />
-            </>
+            <span>
+              {batch.queued} queued · {batch.running} running
+            </span>
           ) : (
             <Status {...statuses.step[batch.status]} />
           )}
@@ -355,54 +346,6 @@ function Batch({
         })}
       </div>
     </section>
-  )
-}
-
-function CancelBatch({
-  batch,
-  cancelBatchAction,
-}: {
-  batch: BatchView
-  cancelBatchAction: CancelBatchAction
-}) {
-  const [open, setOpen] = React.useState(false)
-  const [canceling, startCancel] = React.useTransition()
-  const { queued, running } = batch
-  const total = queued + running
-  const stopping = [queued ? `${queued} queued` : "", running ? `${running} running` : ""]
-    .filter(Boolean)
-    .join(" and ")
-  return (
-    <Popover open={open} onOpenChange={setOpen}>
-      <PopoverTrigger asChild>
-        <Button size="xs" variant="ghost" disabled={canceling}>
-          {canceling ? "Canceling..." : "Cancel batch"}
-        </Button>
-      </PopoverTrigger>
-      <PopoverContent align="end" className="w-72 text-sm">
-        <p className="text-pretty">
-          Stop {stopping} {total === 1 ? "step" : "steps"}? Finished steps keep their results.
-        </p>
-        <div className="mt-3 flex justify-end gap-2">
-          <Button size="sm" variant="ghost" onClick={() => setOpen(false)}>
-            Keep running
-          </Button>
-          <Button
-            size="sm"
-            variant="destructive"
-            onClick={() => {
-              setOpen(false)
-              startCancel(async () => {
-                const error = await cancelBatchAction(batch.batch.id)
-                if (error) toast.error("Could not cancel batch", { description: error.message })
-              })
-            }}
-          >
-            Stop {total} {total === 1 ? "step" : "steps"}
-          </Button>
-        </div>
-      </PopoverContent>
-    </Popover>
   )
 }
 

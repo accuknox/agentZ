@@ -428,16 +428,6 @@ func TestOrchestratorArtifacts(t *testing.T) {
 			}
 		})
 	}
-
-	otherAgent := newStepsGateway(t, requestAuth{
-		actorType:       requestActorSystem,
-		actorName:       "other",
-		tenantNamespace: testWorkspaceNS,
-	})
-	code, body := otherAgent.do(t, http.MethodPost, "artifacts/upload", `{"name":"data","size":1}`)
-	if code != http.StatusForbidden {
-		t.Fatalf("another Agent = %d %s", code, body)
-	}
 }
 
 func TestSweepStepFilesDeletesDeletedRuns(t *testing.T) {

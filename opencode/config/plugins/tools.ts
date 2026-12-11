@@ -4,6 +4,7 @@ import type { Info, Metadata } from "@opencode/plugin/promise/tool"
 import artifactGet from "../tools/artifact_get"
 import artifactPut from "../tools/artifact_put"
 import cancelSteps from "../tools/cancel_steps"
+import cancelWorkflowRun from "../tools/cancel_workflow_run"
 import createDashboard from "../tools/create_dashboard"
 import createWorkflow from "../tools/create_workflow"
 import createWorkflowSchedule from "../tools/create_workflow_schedule"
@@ -13,8 +14,10 @@ import deleteWorkflows from "../tools/delete_workflows"
 import getDashboard from "../tools/get_dashboard"
 import getSteps from "../tools/get_steps"
 import getWorkflow from "../tools/get_workflow"
+import getWorkflowRun from "../tools/get_workflow_run"
 import journal from "../tools/journal"
 import listDashboards from "../tools/list_dashboards"
+import listWorkflowRuns from "../tools/list_workflow_runs"
 import listWorkflowSchedules from "../tools/list_workflow_schedules"
 import listWorkflows from "../tools/list_workflows"
 import memory from "../tools/memory"
@@ -22,6 +25,7 @@ import publishDashboardData from "../tools/publish_dashboard_data"
 import reportProgress from "../tools/report_progress"
 import runSteps from "../tools/run_steps"
 import setWorkflowRunStatus from "../tools/set_workflowrun_status"
+import startWorkflowRun from "../tools/start_workflow_run"
 import updateWorkflowSchedule from "../tools/update_workflow_schedule"
 import waitSteps from "../tools/wait_steps"
 
@@ -57,6 +61,10 @@ export default {
       getWorkflow,
       listWorkflows,
       deleteWorkflows(ctx),
+      listWorkflowRuns,
+      getWorkflowRun,
+      startWorkflowRun,
+      cancelWorkflowRun,
       setWorkflowRunStatus(ctx),
       runSteps(ctx),
       getSteps(ctx),

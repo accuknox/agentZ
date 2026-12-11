@@ -5194,7 +5194,7 @@ paths:
         step's model must be one of the sandbox's models. Steps that could
         never fit the Organisation's whole quota conflict with exceeds_quota,
         and an Organisation without quota conflicts with no_quota. Only the
-        run's own Agent may call it.
+        run's own session may call it.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -5245,8 +5245,8 @@ paths:
         Stops every queued and running step of the batch. The response lists
         the steps the cancellation stopped. It is 200 once no step pod or quota
         reservation of the batch remains, and 202 while that cleanup is still
-        under way. Repeating the call is safe. The run's own Agent and people
-        who may use the Agent can call it.
+        under way. Repeating the call is safe. Only the run's own session may
+        call it.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -5294,12 +5294,11 @@ paths:
       summary: Inspect WorkflowRun steps.
       description: >
         Returns every batch of the WorkflowRun and the status of its steps,
-        derived from Argo and Kueue. The run's own Agent and people who may use
-        the Agent can call it.
+        derived from Argo and Kueue. Any session of the run's Agent and people
+        who may use the Agent can call it.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
-      - $ref: '#/components/parameters/SessionIDHeader'
       - name: workflowName
         in: path
         required: true
@@ -5381,8 +5380,8 @@ paths:
         Returns the current status of the listed steps. Each finished step is
         recorded as delivered to the caller, so the run never also notifies
         it. Finished steps whose result is already claimed by a
-        notification are listed in notified. Only the run's own Agent may call
-        it.
+        notification are listed in notified. Only the run's own session may
+        call it.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -5430,12 +5429,11 @@ paths:
       description: >
         Returns a presigned URL for an uploaded file, a declared step output or
         a step's archived log in this run. The URL is valid for minutes. The bytes
-        move directly between the caller and object storage. Only the run's own
-        Agent may call it.
+        move directly between the caller and object storage. Any session of the
+        run's Agent may call it.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
-      - $ref: '#/components/parameters/SessionIDHeader'
       - name: workflowName
         in: path
         required: true
@@ -5479,7 +5477,7 @@ paths:
       description: >
         Returns a presigned URL that stores one file of at most 5 GiB under the
         run's uploads. The URL is valid for minutes. The file replaces any upload
-        with the same name. Steps read uploads through inputs. Only the run's own Agent may
+        with the same name. Steps read uploads through inputs. Only the run's own session may
         call it.
       tags: [workflow-runs]
       parameters:
@@ -6716,10 +6714,10 @@ components:
     SessionIDHeader:
       name: X-AgentZ-Session-ID
       in: header
-      required: false
+      required: true
       description: >
-        The OpenCode session the run's Agent acts from. The Agent's calls must
-        come from the run's own session.
+        The OpenCode session the run's Agent acts from. It must be the run's
+        own session.
       schema:
         type: string
         minLength: 1

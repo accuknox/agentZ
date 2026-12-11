@@ -73,6 +73,7 @@ rules:
     resources: ["agents"]
     verbs:
       - cancel-steps
+      - cancel-workflow-run
       - create-dashboard
       - create-workflow
       - create-workflow-schedule
@@ -83,13 +84,16 @@ rules:
       - get-dashboard
       - get-steps
       - get-workflow
+      - get-workflow-run
       - list-dashboards
+      - list-workflow-runs
       - list-workflow-schedules
       - list-workflows
       - publish-dashboard-data
       - put-artifact
       - receive-steps
       - set-workflowrun-status
+      - start-workflow-run
       - submit-steps
       - update-workflow-schedule
   - apiGroups: ["agentz.accuknox.com"]

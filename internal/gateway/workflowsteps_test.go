@@ -436,15 +436,48 @@ func TestSubmitStepsRejects(t *testing.T) {
 	}
 }
 
-func TestOrchestrationNeedsTheRunSession(t *testing.T) {
+type runAccessCase struct {
+	name    string
+	caller  requestAuth
+	session string
+	reads   int
+}
+
+// TestRunAccess lets any session of the run's Agent, and people who may use
+// it, read the run's steps, and only the run's own session orchestrate them.
+func TestRunAccess(t *testing.T) {
 	t.Parallel()
-	g := newStepsGateway(t, helperAgent, helperQueue(), tenantQueue("4"))
-	for _, session := range []string{"", "ses_chat"} {
-		g.session = session
-		code, body := g.do(t, http.MethodGet, "steps", "")
-		if code != http.StatusForbidden || !strings.Contains(body, "own session") {
-			t.Fatalf("steps from session %q = %d %s, want 403", session, code, body)
-		}
+	reads := []struct{ method, path, body string }{
+		{http.MethodGet, "steps", ""},
+		{http.MethodPost, "artifacts/download", `{"upload":"data"}`},
+	}
+	orchestration := []struct{ method, path, body string }{
+		{http.MethodPost, "batches", threeSteps},
+		{http.MethodPost, "steps/receive", `{"step_ids":["steps-0.a"]}`},
+		{http.MethodPost, "batches/steps-0/cancel", ""},
+		{http.MethodPost, "artifacts/upload", `{"name":"data","size":1}`},
+	}
+	other := requestAuth{actorType: requestActorSystem, actorName: "other", tenantNamespace: testWorkspaceNS}
+	tests := []runAccessCase{
+		{name: "another session of the Agent", caller: helperAgent, session: "ses_chat", reads: 2},
+		{name: "a person", caller: helperUser, session: runSession, reads: 1},
+		{name: "another Agent", caller: other, session: runSession},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			g := newStepsGateway(t, tt.caller, helperQueue(), tenantQueue("4"))
+			g.session = tt.session
+			for i, req := range slices.Concat(reads, orchestration) {
+				want := http.StatusForbidden
+				if i < tt.reads {
+					want = http.StatusOK
+				}
+				if code, body := g.do(t, req.method, req.path, req.body); code != want {
+					t.Errorf("%s %s = %d %s, want %d", req.method, req.path, code, body, want)
+				}
+			}
+		})
 	}
 }
 
@@ -831,15 +864,6 @@ func TestCancelStepBatch(t *testing.T) {
 
 func TestCancelStepBatchRejects(t *testing.T) {
 	t.Parallel()
-	other := requestAuth{
-		actorType:       requestActorSystem,
-		actorName:       "other",
-		tenantNamespace: testWorkspaceNS,
-	}
-	code, body := newStepsGateway(t, other).do(t, http.MethodPost, "batches/steps-0/cancel", "")
-	if code != http.StatusForbidden {
-		t.Fatalf("another Agent's cancel = %d %s", code, body)
-	}
 	foreign := &wfv1.Workflow{ObjectMeta: metav1.ObjectMeta{
 		Name:      "steps-foreign",
 		Namespace: testWorkspaceNS,

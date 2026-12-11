@@ -12,7 +12,7 @@ import type {
   StepStatus,
   SubmitStepsRequest,
 } from "./gateway/client/types.gen"
-import type { runRequest } from "./workflow"
+import type { readRequest, runRequest } from "./workflow"
 
 export const MAX_STEPS_PER_CALL = 50
 export const MAX_WAIT_SECONDS = 120
@@ -87,6 +87,7 @@ export const zStep = z.object({
 })
 
 export type StepCall = z.infer<typeof zStep>
+export type RunRead = Awaited<ReturnType<typeof readRequest>>
 export type Run = Awaited<ReturnType<typeof runRequest>>
 
 const quote = (value: string) => JSON.stringify(value)
@@ -127,7 +128,7 @@ export function index({ batches, steps }: GetStepsResponse) {
 
 type RunIndex = ReturnType<typeof index>
 
-export async function readSteps(run: Run) {
+export async function readSteps(run: RunRead) {
   const result = await getSteps({ ...run, throwOnError: false })
   if (!result.data) {
     throw gatewayError("Reading steps", result.error)

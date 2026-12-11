@@ -65,6 +65,7 @@ rules:
   - agents
   verbs:
   - cancel-steps
+  - cancel-workflow-run
   - create
   - create-dashboard
   - create-workflow
@@ -78,8 +79,10 @@ rules:
   - get-dashboard
   - get-steps
   - get-workflow
+  - get-workflow-run
   - list
   - list-dashboards
+  - list-workflow-runs
   - list-workflow-schedules
   - list-workflows
   - patch
@@ -87,6 +90,7 @@ rules:
   - put-artifact
   - receive-steps
   - set-workflowrun-status
+  - start-workflow-run
   - submit-steps
   - update
   - update-workflow-schedule

@@ -271,9 +271,9 @@ func (s *Service) archiveSkill(ctx context.Context, version, key string) (err er
 }
 
 // CreateArtifactDownload handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/download.
-func (s *Service) CreateArtifactDownload(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, params gatewayapi.CreateArtifactDownloadParams) {
+func (s *Service) CreateArtifactDownload(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
 	ctx := r.Context()
-	run, apiErr := s.agentRun(ctx, agentName, workflowName, runName, params.XAgentZSessionID)
+	run, apiErr := s.agentRun(ctx, agentName, workflowName, runName)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -295,7 +295,7 @@ func (s *Service) CreateArtifactDownload(w http.ResponseWriter, r *http.Request,
 // the bucket's public endpoint.
 func (s *Service) CreateRunFileDownload(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName) {
 	ctx := r.Context()
-	run, apiErr := s.sharedRun(ctx, agentName, workflowName, runName, nil)
+	run, apiErr := s.sharedRun(ctx, agentName, workflowName, runName)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -370,7 +370,7 @@ func (s *Service) locate(ctx context.Context, run *agentzv1alpha1.WorkflowRun, r
 
 // CreateArtifactUpload handles POST /api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/upload.
 func (s *Service) CreateArtifactUpload(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, workflowName gatewayapi.WorkflowName, runName gatewayapi.WorkflowRunName, params gatewayapi.CreateArtifactUploadParams) {
-	run, apiErr := s.agentRun(r.Context(), agentName, workflowName, runName, params.XAgentZSessionID)
+	run, apiErr := s.orchestratorRun(r.Context(), agentName, workflowName, runName, params.XAgentZSessionID)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return

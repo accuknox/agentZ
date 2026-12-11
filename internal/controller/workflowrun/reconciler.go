@@ -981,11 +981,12 @@ func sessionPermissions(run *agentzv1alpha1.WorkflowRun, refs []agentzv1alpha1.M
 		rule("question", gatewayapi.Deny),
 		rule("set_workflowrun_status", gatewayapi.Allow),
 		rule("run_steps", gatewayapi.Allow),
-		rule("get_steps", gatewayapi.Allow),
 		rule("wait_steps", gatewayapi.Allow),
-		rule("artifact_get", gatewayapi.Allow),
 		rule("artifact_put", gatewayapi.Allow),
 		rule("cancel_steps", gatewayapi.Allow),
+		// A run ends itself with set_workflowrun_status and never starts runs.
+		rule("start_workflow_run", gatewayapi.Deny),
+		rule("cancel_workflow_run", gatewayapi.Deny),
 	}
 	if run.Spec.Definition != nil {
 		rules = append(rules, rule("get_workflow", gatewayapi.Deny))

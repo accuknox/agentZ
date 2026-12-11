@@ -74,7 +74,7 @@ type Reconciler struct {
 }
 
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=get;list;watch;patch;update
-// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=cancel-steps;create-dashboard;create-workflow;create-workflow-schedule;delete-dashboard;delete-workflow-schedule;delete-workflows;get-artifact;get-dashboard;get-steps;get-workflow;list-dashboards;list-workflow-schedules;list-workflows;publish-dashboard-data;put-artifact;receive-steps;set-workflowrun-status;submit-steps;update-workflow-schedule
+// +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents,verbs=cancel-steps;cancel-workflow-run;create-dashboard;create-workflow;create-workflow-schedule;delete-dashboard;delete-workflow-schedule;delete-workflows;get-artifact;get-dashboard;get-steps;get-workflow;get-workflow-run;list-dashboards;list-workflow-runs;list-workflow-schedules;list-workflows;publish-dashboard-data;put-artifact;receive-steps;set-workflowrun-status;start-workflow-run;submit-steps;update-workflow-schedule
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents/status,verbs=get;update;patch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents/finalizers,verbs=update
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=sandboxes,verbs=get;list;watch

@@ -5222,7 +5222,7 @@ export const zDashboardNamePath = zDashboardName
 export const zDashboardWidgetNamePath = zDashboardWidgetName
 
 /**
- * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+ * The OpenCode session the run's Agent acts from. It must be the run's own session.
  *
  */
 export const zSessionIdHeader = z.string().min(1).max(128)
@@ -7435,7 +7435,7 @@ export const zPatchWorkflowRunNodeStatusResponse = z.void()
 export const zSubmitStepsBody = zSubmitStepsRequest
 
 export const zSubmitStepsHeaders = z.object({
-  "X-AgentZ-Session-ID": z.string().min(1).max(128).optional(),
+  "X-AgentZ-Session-ID": z.string().min(1).max(128),
 })
 
 export const zSubmitStepsPath = z.object({
@@ -7450,7 +7450,7 @@ export const zSubmitStepsPath = z.object({
 export const zSubmitStepsResponse2 = zSubmitStepsResponse
 
 export const zCancelStepBatchHeaders = z.object({
-  "X-AgentZ-Session-ID": z.string().min(1).max(128).optional(),
+  "X-AgentZ-Session-ID": z.string().min(1).max(128),
 })
 
 export const zCancelStepBatchPath = z.object({
@@ -7464,10 +7464,6 @@ export const zCancelStepBatchPath = z.object({
  * The batch is canceled and cleaned up.
  */
 export const zCancelStepBatchResponse2 = zCancelStepBatchResponse
-
-export const zGetStepsHeaders = z.object({
-  "X-AgentZ-Session-ID": z.string().min(1).max(128).optional(),
-})
 
 export const zGetStepsPath = z.object({
   agentName: zAgentName,
@@ -7498,7 +7494,7 @@ export const zWatchWorkflowRunResponse = zWatchWorkflowRunEvent
 export const zReceiveStepsBody = zReceiveStepsRequest
 
 export const zReceiveStepsHeaders = z.object({
-  "X-AgentZ-Session-ID": z.string().min(1).max(128).optional(),
+  "X-AgentZ-Session-ID": z.string().min(1).max(128),
 })
 
 export const zReceiveStepsPath = z.object({
@@ -7514,10 +7510,6 @@ export const zReceiveStepsResponse2 = zReceiveStepsResponse
 
 export const zCreateArtifactDownloadBody = zArtifactRef
 
-export const zCreateArtifactDownloadHeaders = z.object({
-  "X-AgentZ-Session-ID": z.string().min(1).max(128).optional(),
-})
-
 export const zCreateArtifactDownloadPath = z.object({
   agentName: zAgentName,
   workflowName: zWorkflowName,
@@ -7532,7 +7524,7 @@ export const zCreateArtifactDownloadResponse = zArtifactUrl
 export const zCreateArtifactUploadBody = zArtifactUploadRequest
 
 export const zCreateArtifactUploadHeaders = z.object({
-  "X-AgentZ-Session-ID": z.string().min(1).max(128).optional(),
+  "X-AgentZ-Session-ID": z.string().min(1).max(128),
 })
 
 export const zCreateArtifactUploadPath = z.object({

@@ -4871,7 +4871,7 @@ export type DashboardNamePath = DashboardName
 export type DashboardWidgetNamePath = DashboardWidgetName
 
 /**
- * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+ * The OpenCode session the run's Agent acts from. It must be the run's own session.
  *
  */
 export type SessionIdHeader = string
@@ -13317,12 +13317,12 @@ export type PatchWorkflowRunNodeStatusResponse =
 
 export type SubmitStepsData = {
   body: SubmitStepsRequest
-  headers?: {
+  headers: {
     /**
-     * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+     * The OpenCode session the run's Agent acts from. It must be the run's own session.
      *
      */
-    "X-AgentZ-Session-ID"?: string
+    "X-AgentZ-Session-ID": string
   }
   path: {
     /**
@@ -13382,12 +13382,12 @@ export type SubmitStepsResponse2 = SubmitStepsResponses[keyof SubmitStepsRespons
 
 export type CancelStepBatchData = {
   body?: never
-  headers?: {
+  headers: {
     /**
-     * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+     * The OpenCode session the run's Agent acts from. It must be the run's own session.
      *
      */
-    "X-AgentZ-Session-ID"?: string
+    "X-AgentZ-Session-ID": string
   }
   path: {
     /**
@@ -13439,13 +13439,6 @@ export type CancelStepBatchResponse2 = CancelStepBatchResponses[keyof CancelStep
 
 export type GetStepsData = {
   body?: never
-  headers?: {
-    /**
-     * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
-     *
-     */
-    "X-AgentZ-Session-ID"?: string
-  }
   path: {
     /**
      * Agent name.
@@ -13537,12 +13530,12 @@ export type WatchWorkflowRunResponse = WatchWorkflowRunResponses[keyof WatchWork
 
 export type ReceiveStepsData = {
   body: ReceiveStepsRequest
-  headers?: {
+  headers: {
     /**
-     * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+     * The OpenCode session the run's Agent acts from. It must be the run's own session.
      *
      */
-    "X-AgentZ-Session-ID"?: string
+    "X-AgentZ-Session-ID": string
   }
   path: {
     /**
@@ -13597,13 +13590,6 @@ export type ReceiveStepsResponse2 = ReceiveStepsResponses[keyof ReceiveStepsResp
 
 export type CreateArtifactDownloadData = {
   body: ArtifactRef
-  headers?: {
-    /**
-     * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
-     *
-     */
-    "X-AgentZ-Session-ID"?: string
-  }
   path: {
     /**
      * Agent name.
@@ -13659,12 +13645,12 @@ export type CreateArtifactDownloadResponse =
 
 export type CreateArtifactUploadData = {
   body: ArtifactUploadRequest
-  headers?: {
+  headers: {
     /**
-     * The OpenCode session the run's Agent acts from. The Agent's calls must come from the run's own session.
+     * The OpenCode session the run's Agent acts from. It must be the run's own session.
      *
      */
-    "X-AgentZ-Session-ID"?: string
+    "X-AgentZ-Session-ID": string
   }
   path: {
     /**

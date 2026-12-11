@@ -10,7 +10,7 @@ import {
   zWorkflowName,
   zWorkflowScheduleName,
 } from "../lib/gateway"
-import { scheduleInputs } from "../lib/workflow"
+import { runInputs } from "../lib/workflow"
 
 const { shape } = zUpdateWorkflowScheduleRequest
 const input = z.object({
@@ -42,7 +42,7 @@ export default {
     await context.progress({ title: `Update workflow schedule ${name}` })
     const result = await updateWorkflowSchedule({
       path: { agentName: agentName(), workflowName: workflow_name, scheduleName: name },
-      body: { schedule: schedule.trim(), inputs: scheduleInputs(args), timeout_seconds },
+      body: { schedule: schedule.trim(), inputs: runInputs(args), timeout_seconds },
       signal: context.signal,
       throwOnError: false,
     })

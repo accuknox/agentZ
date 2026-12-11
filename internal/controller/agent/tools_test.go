@@ -82,6 +82,7 @@ func TestPermissionRulesets(t *testing.T) {
 		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "run_steps", "*", "deny"},
 		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "wait_steps", "*", "deny"},
 		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "artifact_put", "*", "deny"},
+		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "get_steps", "*", "allow"},
 		{agentzv1alpha1.WorkspaceTypeCoding, "build", "get_steps", "*", "deny"},
 		{agentzv1alpha1.WorkspaceTypeGeneral, "build", "skill", "workflow-creator", "allow"},
 		{agentzv1alpha1.WorkspaceTypeGeneral, "plan", "edit", "/home/agentz/notes.md", "allow"},

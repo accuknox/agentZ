@@ -4,7 +4,7 @@ import type { Metadata } from "next"
 import { notFound } from "next/navigation"
 import { Suspense } from "react"
 import { listWebhookAPIKeyDisplaysCachedQuery } from "@/data/api-key.queries"
-import { cancelStepBatchAction, cancelWorkflowRunAction } from "@/data/workflow-run.actions"
+import { cancelWorkflowRunAction } from "@/data/workflow-run.actions"
 import {
   getStepsCachedQuery,
   getWorkflowRunCachedQuery,
@@ -66,13 +66,6 @@ async function Run({ params }: Props) {
         initialSteps={steps.steps}
         trigger={schedule_name ?? (key ? key.name || key.display : undefined)}
         cancelRunAction={cancelWorkflowRunAction.bind(
-          null,
-          actionScope,
-          agentName,
-          workflowName,
-          runName
-        )}
-        cancelBatchAction={cancelStepBatchAction.bind(
           null,
           actionScope,
           agentName,

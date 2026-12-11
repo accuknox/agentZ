@@ -4,7 +4,6 @@ import type { Route } from "next"
 import { updateTag } from "next/cache"
 import * as z from "zod"
 import {
-  cancelStepBatch,
   cancelWorkflowRun,
   createWorkflowRun,
   deleteWorkflowRun,
@@ -194,26 +193,6 @@ export async function cancelWorkflowRunAction(
     client: getGatewayServerClient(scope.workspaceId),
     headers: { "X-AgentZ-Workspace-ID": scope.workspaceId },
     path: { agentName, workflowName, runName },
-  })
-  if (!error) updateTag(workflowRunsTag)
-  return error
-}
-
-/**
- * cancelStepBatchAction stops a batch's queued and running steps. The run
- * page's live stream shows them Canceled, so only failures are returned.
- */
-export async function cancelStepBatchAction(
-  scope: WorkflowActionScope,
-  agentName: string,
-  workflowName: string,
-  runName: string,
-  batchId: string
-): Promise<Error | undefined> {
-  const { error } = await cancelStepBatch({
-    client: getGatewayServerClient(scope.workspaceId),
-    headers: { "X-AgentZ-Workspace-ID": scope.workspaceId },
-    path: { agentName, workflowName, runName, batchId },
   })
   if (!error) updateTag(workflowRunsTag)
   return error

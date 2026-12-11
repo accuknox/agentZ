@@ -9,7 +9,7 @@ import {
   zJsonValue,
   zWorkflowName,
 } from "../lib/gateway"
-import { scheduleInputs } from "../lib/workflow"
+import { runInputs } from "../lib/workflow"
 
 const { shape } = zCreateWorkflowScheduleRequest
 const input = z.object({
@@ -49,7 +49,7 @@ export default {
         context_session_id: subscribe ? context.sessionID : undefined,
         name,
         schedule: schedule.trim(),
-        inputs: scheduleInputs(args),
+        inputs: runInputs(args),
         timeout_seconds,
         successful_runs_history_limit: 3,
         failed_runs_history_limit: 3,

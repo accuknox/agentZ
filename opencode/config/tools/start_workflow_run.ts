@@ -5,24 +5,14 @@ import {
   agentName,
   gatewayError,
   startWorkflowRun,
-  zJsonValue,
   zStartWorkflowRunRequest,
   zWorkflowName,
 } from "../lib/gateway"
-import { runInputs } from "../lib/workflow"
+import { runInputArgs, runInputs } from "../lib/workflow"
 
 const input = z.object({
   workflow_name: zWorkflowName.describe("Saved workflow to run."),
-  inputs: z
-    .record(z.string(), zJsonValue)
-    .optional()
-    .describe("Run inputs for a typed-input workflow. Omit for a workflow without inputs."),
-  arbitrary_json: z
-    .string()
-    .optional()
-    .describe(
-      'JSON-encoded run input for an arbitrary_json workflow, such as {"message":"hello","count":42}. Use instead of inputs.'
-    ),
+  ...runInputArgs,
   timeout_seconds: zStartWorkflowRunRequest.shape.timeout_seconds.describe(
     "Longest the run may take, in seconds. 0 means no timeout. Default 3600."
   ),

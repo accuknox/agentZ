@@ -5,28 +5,18 @@ import {
   agentName,
   gatewayError,
   updateWorkflowSchedule,
-  zJsonValue,
   zUpdateWorkflowScheduleRequest,
   zWorkflowName,
   zWorkflowScheduleName,
 } from "../lib/gateway"
-import { runInputs } from "../lib/workflow"
+import { runInputArgs, runInputs } from "../lib/workflow"
 
 const { shape } = zUpdateWorkflowScheduleRequest
 const input = z.object({
   name: zWorkflowScheduleName.describe("Schedule to update."),
   workflow_name: zWorkflowName.describe("Saved workflow the schedule runs."),
   schedule: shape.schedule.describe("New cron expression for when the workflow runs."),
-  inputs: z
-    .record(z.string(), zJsonValue)
-    .optional()
-    .describe("New run inputs for a typed-input workflow. Omit for a workflow without inputs."),
-  arbitrary_json: z
-    .string()
-    .optional()
-    .describe(
-      'New JSON-encoded run input for an arbitrary_json workflow, such as {"message":"hello","count":42}. Use instead of inputs.'
-    ),
+  ...runInputArgs,
   timeout_seconds: shape.timeout_seconds.describe(
     "Longest a scheduled run may take, in seconds. 0 means no timeout."
   ),

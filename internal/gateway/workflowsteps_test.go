@@ -440,27 +440,40 @@ type runAccessCase struct {
 	name    string
 	caller  requestAuth
 	session string
-	reads   int
+	allowed []string
+}
+
+type runRequest struct {
+	method string
+	path   string
+	body   string
 }
 
 // TestRunAccess lets any session of the run's Agent, and people who may use
 // it, read the run's steps, and only the run's own session orchestrate them.
 func TestRunAccess(t *testing.T) {
 	t.Parallel()
-	reads := []struct{ method, path, body string }{
+	requests := []runRequest{
 		{http.MethodGet, "steps", ""},
 		{http.MethodPost, "artifacts/download", `{"upload":"data"}`},
-	}
-	orchestration := []struct{ method, path, body string }{
 		{http.MethodPost, "batches", threeSteps},
 		{http.MethodPost, "steps/receive", `{"step_ids":["steps-0.a"]}`},
 		{http.MethodPost, "batches/steps-0/cancel", ""},
 		{http.MethodPost, "artifacts/upload", `{"name":"data","size":1}`},
 	}
-	other := requestAuth{actorType: requestActorSystem, actorName: "other", tenantNamespace: testWorkspaceNS}
+	other := requestAuth{
+		actorType:       requestActorSystem,
+		actorName:       "other",
+		tenantNamespace: testWorkspaceNS,
+	}
 	tests := []runAccessCase{
-		{name: "another session of the Agent", caller: helperAgent, session: "ses_chat", reads: 2},
-		{name: "a person", caller: helperUser, session: runSession, reads: 1},
+		{
+			name:    "another session of the Agent",
+			caller:  helperAgent,
+			session: "ses_chat",
+			allowed: []string{"steps", "artifacts/download"},
+		},
+		{name: "a person", caller: helperUser, session: runSession, allowed: []string{"steps"}},
 		{name: "another Agent", caller: other, session: runSession},
 	}
 	for _, tt := range tests {
@@ -468,9 +481,9 @@ func TestRunAccess(t *testing.T) {
 			t.Parallel()
 			g := newStepsGateway(t, tt.caller, helperQueue(), tenantQueue("4"))
 			g.session = tt.session
-			for i, req := range slices.Concat(reads, orchestration) {
+			for _, req := range requests {
 				want := http.StatusForbidden
-				if i < tt.reads {
+				if slices.Contains(tt.allowed, req.path) {
 					want = http.StatusOK
 				}
 				if code, body := g.do(t, req.method, req.path, req.body); code != want {

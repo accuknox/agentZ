@@ -52,8 +52,8 @@ actual inputs. The saved graph stays plain nodes and edges.
   instructions, name the script each piece runs, so the run can inline it or upload it as a step
   input.
 - Have each piece return a small JSON result or a file, so the combining node reads it directly.
-- After saving, verify the fan-out end to end: start a run with `start_workflow_run`, then inspect
-  it with `get_workflow_run`, `get_steps` and `artifact_get`.
+- When a run is safe to repeat, verify the saved fan-out end to end: start it with
+  `start_workflow_run`, then inspect it with `get_workflow_run`, `get_steps` and `artifact_get`.
 
 ## Input Schema Rules
 

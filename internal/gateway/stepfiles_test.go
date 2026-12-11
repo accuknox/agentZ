@@ -669,23 +669,35 @@ func TestRunFileDownload(t *testing.T) {
 	}
 }
 
-// TestRunFileDownloadIsForPeople keeps Agent tokens off the people's download
-// route. Agents have their own.
-func TestRunFileDownloadIsForPeople(t *testing.T) {
+type agentRouteCase struct {
+	method  string
+	pattern string
+	verb    string
+}
+
+// TestAgentRunRoutes lets an Agent start, read and cancel its runs and
+// download their files, but keeps it off the people's download and delete
+// routes.
+func TestAgentRunRoutes(t *testing.T) {
 	t.Parallel()
-	run := "/api/workflow/{agentName}/{workflowName}/run/{runName}"
-	agentAccess := map[string]bool{
-		run + "/artifacts/download": true,
-		run + "/files/download":     false,
+	run := "/api/workflow/{agentName}/{workflowName}/run"
+	tests := []agentRouteCase{
+		{http.MethodGet, run, "list-workflow-runs"},
+		{http.MethodPost, run, "start-workflow-run"},
+		{http.MethodGet, run + "/{runName}", "get-workflow-run"},
+		{http.MethodPost, run + "/{runName}/cancel", "cancel-workflow-run"},
+		{http.MethodPost, run + "/{runName}/artifacts/download", "get-artifact"},
+		{http.MethodDelete, run + "/{runName}", ""},
+		{http.MethodPost, run + "/{runName}/files/download", ""},
 	}
-	for pattern, want := range agentAccess {
+	for _, tt := range tests {
 		routes := chi.NewRouteContext()
 		routes.URLParams.Add("agentName", "helper")
-		routes.RoutePatterns = []string{pattern}
-		req := httptest.NewRequest(http.MethodPost, "/", nil)
+		routes.RoutePatterns = []string{tt.pattern}
+		req := httptest.NewRequest(tt.method, "/", nil)
 		req = req.WithContext(context.WithValue(req.Context(), chi.RouteCtxKey, routes))
-		if _, _, ok := agentRequestAccess(req); ok != want {
-			t.Errorf("Agent access to %s = %v, want %v", pattern, ok, want)
+		if _, verb, _ := agentRequestAccess(req); verb != tt.verb {
+			t.Errorf("Agent %s %s = %q, want %q", tt.method, tt.pattern, verb, tt.verb)
 		}
 	}
 }

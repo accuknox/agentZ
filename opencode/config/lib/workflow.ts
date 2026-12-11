@@ -1,5 +1,6 @@
 import type { Plugin } from "@opencode/plugin"
 import type { ToolContext } from "@opencode/plugin/promise/tool"
+import { z } from "zod"
 
 import {
   agentName,
@@ -7,6 +8,7 @@ import {
   type JsonValue,
   listAgentWorkflowSchedules,
   type WorkflowSchedule,
+  zJsonValue,
   zWorkflowName,
   zWorkflowRunName,
 } from "./gateway"
@@ -80,6 +82,20 @@ export async function listSchedules(signal: AbortSignal) {
     page_token = result.data.next_page_token || undefined
   } while (page_token)
   return schedules
+}
+
+/** Tool arguments giving a run's inputs. */
+export const runInputArgs = {
+  inputs: z
+    .record(z.string(), zJsonValue)
+    .optional()
+    .describe("Run inputs for a typed-input workflow. Omit for a workflow without inputs."),
+  arbitrary_json: z
+    .string()
+    .optional()
+    .describe(
+      'JSON-encoded run input for an arbitrary_json workflow, such as {"message":"hello","count":42}. Use instead of inputs.'
+    ),
 }
 
 /** The run inputs a tool was given, as one JSON value. Omitted inputs mean none. */

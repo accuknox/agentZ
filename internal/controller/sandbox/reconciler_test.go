@@ -874,6 +874,7 @@ func TestEnvironmentBuildsQueue(t *testing.T) {
 	e.reconcile(first)
 	secondHash := second.Status.Environment.Hash
 	want = []string{"env-" + firstHash + "-arm64", "env-" + secondHash + "-amd64"}
+	slices.Sort(want)
 	if got := running(e.jobs()); !slices.Equal(got, want) {
 		t.Fatalf("running builds = %v, want %v", got, want)
 	}

@@ -449,7 +449,7 @@ type benchmarkWatchWriter struct {
 
 func (w *benchmarkWatchWriter) Flush() {
 	w.ResponseRecorder.Flush()
-	if w.ready != nil {
+	if w.ready != nil && w.Body.Len() > 0 {
 		close(w.ready)
 		w.ready = nil
 	}
@@ -488,6 +488,7 @@ func BenchmarkAgentWatchFanout(b *testing.B) {
 	for range b.N {
 		g.Service.kube.resolver.agents.publish(other, false)
 	}
+	b.StopTimer()
 	stop()
 	wg.Wait()
 	g.report(b)

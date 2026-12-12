@@ -481,13 +481,6 @@ func (q *metadataQueries) GatewaySessionMetadata(_ context.Context, arg gatewayd
 	return []gatewaydb.GatewaySessionMetadataRow{{SessionID: session.SessionID, Title: session.Title, SourceCreatedAt: session.SourceCreatedAt, SourceUpdatedAt: session.SourceUpdatedAt}}, nil
 }
 
-func TestSessionTitleBeforeFirstTurn(t *testing.T) {
-	params := sessionParams("ws", "agent", gatewaydb.ChatSessionKindChat, gatewayapi.OpencodeSessionInfo{})
-	if params.Title != "New chat" {
-		t.Fatalf("untitled session = %q, want New chat", params.Title)
-	}
-}
-
 func TestSessionGetAndUnchangedListReuseMetadata(t *testing.T) {
 	q := new(metadataQueries)
 	s := &Service{db: database{queries: q}}

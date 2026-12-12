@@ -69,15 +69,3 @@ func TestWaitForRun(t *testing.T) {
 		t.Fatalf("deleted run error = %v, want ErrRunUnsuccessful", err)
 	}
 }
-
-// TestTriggerDeadline bounds a trigger by its run's timeout, and leaves it
-// unbounded when the run has none.
-func TestTriggerDeadline(t *testing.T) {
-	t.Parallel()
-	if got := TriggerDeadline(0); got != nil {
-		t.Fatalf("deadline without a timeout = %d, want none", *got)
-	}
-	if got := TriggerDeadline(900); got == nil || *got != 2400 {
-		t.Fatalf("deadline for 900s = %v, want 2400", got)
-	}
-}

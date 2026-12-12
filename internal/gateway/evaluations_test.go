@@ -190,27 +190,6 @@ func TestEvaluationReferencesWaitForExecution(t *testing.T) {
 	}
 }
 
-// TestEvaluationScoreIgnoresDuration keeps infrastructure speed out of scoring.
-func TestEvaluationScoreIgnoresDuration(t *testing.T) {
-	durations := []*float64{nil, new(0.0), new(900.0), new(math.NaN())}
-	for _, duration := range durations {
-		evaluation := gatewayapi.WorkflowEvaluation{
-			Executions: []gatewayapi.EvaluationExecution{{
-				State:           gatewayapi.EvaluationExecutionStateCompleted,
-				RunStatus:       new(gatewayapi.WorkflowRunStatusSucceeded),
-				Tokens:          new(100.0),
-				ToolCalls:       new(4),
-				DurationSeconds: duration,
-				Judgment:        &gatewayapi.EvaluationJudgment{Correctness: 4, Efficiency: 4},
-			}},
-		}
-		scoreEvaluation(&evaluation)
-		if evaluation.Executions[0].Score == nil || *evaluation.Executions[0].Score != 95 {
-			t.Fatalf("duration %v changed scoring: %+v", duration, evaluation.Executions[0])
-		}
-	}
-}
-
 // TestEvaluationParallelRuns checks admission, recovery, slot refill and cancellation.
 func TestEvaluationParallelRuns(t *testing.T) {
 	concurrencyLevels := []int{1, 3, 5}

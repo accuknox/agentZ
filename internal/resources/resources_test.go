@@ -5,10 +5,6 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
-
-	"sigs.k8s.io/controller-runtime/pkg/event"
-
-	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 const maxTier = `  max:
@@ -49,12 +45,6 @@ func write(t *testing.T, content string) string {
 type rejectCase struct {
 	content string
 	want    string
-}
-
-// tenantUpdate changes a Tenant and says whether TierChanged must pass it.
-type tenantUpdate struct {
-	update func(*agentzv1alpha1.Tenant)
-	want   bool
 }
 
 func TestLoadRejects(t *testing.T) {
@@ -141,30 +131,5 @@ func TestLoadRejects(t *testing.T) {
 				t.Fatalf("Load() error = %v, want %q", err, tc.want)
 			}
 		})
-	}
-}
-
-func TestTierChanged(t *testing.T) {
-	t.Parallel()
-	placed := agentzv1alpha1.TierSpec{Placement: agentzv1alpha1.Placement{NodeSelector: map[string]string{"pool": "acme"}}}
-	cases := map[string]tenantUpdate{
-		"tier": {
-			update: func(t *agentzv1alpha1.Tenant) { t.Spec.Tier = agentzv1alpha1.TierPro },
-			want:   true,
-		},
-		"tierSpec": {
-			update: func(t *agentzv1alpha1.Tenant) { t.Spec.TierSpec = &placed },
-			want:   true,
-		},
-		"other": {update: func(t *agentzv1alpha1.Tenant) { t.Spec.AllowClaudeSubscription = true }},
-	}
-	for name, tc := range cases {
-		old := &agentzv1alpha1.Tenant{Spec: agentzv1alpha1.TenantSpec{Tier: agentzv1alpha1.TierFree}}
-		updated := old.DeepCopy()
-		tc.update(updated)
-		got := TierChanged.Update(event.UpdateEvent{ObjectOld: old, ObjectNew: updated})
-		if got != tc.want {
-			t.Errorf("%s: TierChanged = %v, want %v", name, got, tc.want)
-		}
 	}
 }

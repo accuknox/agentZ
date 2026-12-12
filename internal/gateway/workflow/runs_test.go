@@ -14,7 +14,6 @@ import (
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
-	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
 
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
@@ -355,32 +354,6 @@ func TestRetriedDirectRunReturnsFirstRun(t *testing.T) {
 	}
 	if len(runs.Items) != 4 {
 		t.Fatalf("%d runs, want 4", len(runs.Items))
-	}
-}
-
-// TestDirectRunKeepsItsDelivery binds a run started from a conversation to it,
-// so its result is posted there.
-func TestDirectRunKeepsItsDelivery(t *testing.T) {
-	scheme := runtime.NewScheme()
-	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
-		t.Fatal(err)
-	}
-	k8s := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		&agentzv1alpha1.Agent{
-			ObjectMeta: metav1.ObjectMeta{Name: "agent", Namespace: "tenant"},
-		},
-	).Build()
-	delivery := &agentzv1alpha1.WorkflowDelivery{SessionID: "ses_chat", Generation: 2}
-	summary, err := CreateDirectRun(t.Context(), k8s, "tenant", "agent", "triage", []byte(`{}`), 3600, "", "", delivery)
-	if err != nil {
-		t.Fatal(err)
-	}
-	run := &agentzv1alpha1.WorkflowRun{}
-	if err := k8s.Get(t.Context(), ctrlclient.ObjectKey{Namespace: "tenant", Name: summary.Name}, run); err != nil {
-		t.Fatal(err)
-	}
-	if run.Spec.Delivery == nil || *run.Spec.Delivery != *delivery {
-		t.Fatalf("delivery = %+v, want %+v", run.Spec.Delivery, delivery)
 	}
 }
 

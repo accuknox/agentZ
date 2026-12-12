@@ -76,6 +76,10 @@ func TestValidate(t *testing.T) {
 		t.Fatal("duplicate tool accepted")
 	}
 	tools := make([]agentzv1alpha1.AgentTool, 33)
+	for i := range tools {
+		tools[i] = *valid.DeepCopy()
+		tools[i].Name = "tool_" + strconv.Itoa(i)
+	}
 	if errs := Validate(tools, p); len(errs) == 0 {
 		t.Fatal("too many tools accepted")
 	}

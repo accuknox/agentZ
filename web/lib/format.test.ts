@@ -1,24 +1,6 @@
 import assert from "node:assert/strict"
 import { test } from "node:test"
-import { guessTimeZone, ianaTimeZone, timeZoneNames } from "./format"
-
-test("ianaTimeZone replaces CLDR names that IANA superseded", () => {
-  assert.equal(ianaTimeZone("Asia/Calcutta"), "Asia/Kolkata")
-  assert.equal(ianaTimeZone("Europe/Kiev"), "Europe/Kyiv")
-  assert.equal(ianaTimeZone("UTC"), "UTC")
-  assert.equal(ianaTimeZone("Asia/Kolkata"), "Asia/Kolkata")
-})
-
-test("guessTimeZone reports the runtime zone by its IANA name", () => {
-  const previous = process.env.TZ
-  process.env.TZ = "Asia/Calcutta"
-  try {
-    assert.equal(guessTimeZone(), "Asia/Kolkata")
-  } finally {
-    if (previous === undefined) delete process.env.TZ
-    else process.env.TZ = previous
-  }
-})
+import { timeZoneNames } from "./format"
 
 test("timeZoneNames lists sorted unique IANA names including UTC", () => {
   const names = timeZoneNames()

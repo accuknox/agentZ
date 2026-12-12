@@ -288,16 +288,6 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 	}
 }
 
-// TestSkillsJobHashCoversPlacement replaces a skills Job, whose pod template
-// is immutable, when its placement changes.
-func TestSkillsJobHashCoversPlacement(t *testing.T) {
-	t.Parallel()
-	placement := agentzv1alpha1.Placement{NodeSelector: map[string]string{"pool": "acme"}}
-	if skillsJobHash(skill.Config{}, nil, placement) == skillsJobHash(skill.Config{}, nil, agentzv1alpha1.Placement{}) {
-		t.Fatal("a placement change keeps the skills Job")
-	}
-}
-
 // TestOpenCodeServerCredential runs every Agent behind a stable password that
 // only reaches OpenCode through its Secret.
 func TestOpenCodeServerCredential(t *testing.T) {

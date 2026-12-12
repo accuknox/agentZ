@@ -34,7 +34,7 @@ func (s *Service) RunBrowser(w http.ResponseWriter, r *http.Request, agent gatew
 		err = json.Unmarshal(body, &req)
 	}
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadRequest, "invalid_request", "Invalid browser request", err))
+		apiutil.WriteError(w, r, apiutil.BadRequest("Invalid browser request", err))
 		return
 	}
 	r.Body = io.NopCloser(bytes.NewReader(body))
@@ -84,7 +84,7 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 			return
 		}
 	}
-	resolved, err := s.resolver.resolveAgent(ctx, access.namespace, agent)
+	resolved, err := s.kube.resolver.resolveAgent(ctx, access.namespace, agent)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get browser agent", err))
 		return
@@ -98,7 +98,7 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 		Namespace: resolved.Agent.Namespace,
 		Name:      agent + agentzv1alpha1.BrowserSecretSuffix,
 	}
-	err = s.k8sClient.Get(ctx, key, secret)
+	err = s.kube.client.Get(ctx, key, secret)
 	if err != nil {
 		apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, "browser_unavailable", "Browser is starting", err))
 		return
@@ -128,16 +128,18 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 	if s.cfg.BrowserTargetOverride != "" {
 		override, err := url.Parse("http://" + s.cfg.BrowserTargetOverride)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		target = override
 	}
 	if strings.EqualFold(r.Header.Get("Upgrade"), "websocket") {
-		agentEvents, stopAgents := s.resolver.watchAgents()
-		defer stopAgents()
-		chatEvents, stopChats := s.chatSessionEvents.subscribe(access.workspaceID + "/" + access.userID)
-		defer stopChats()
+		agentWake := make(chan struct{}, 1)
+		agents := s.kube.resolver.agents.watch(ctx, access.namespace, func(agt *agentzv1alpha1.Agent) bool {
+			return agt.Name == agent
+		}, agentWake)
+		chatEvents := make(chan struct{}, 1)
+		s.streams.chat.subscribe(ctx, access.workspaceID+"/"+access.userID, chatEvents)
 		go func() {
 			ticker := time.NewTicker(15 * time.Second)
 			defer ticker.Stop()
@@ -145,27 +147,19 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 				select {
 				case <-ctx.Done():
 					return
-				case event, ok := <-agentEvents:
-					if !ok {
-						return
-					}
-					if event.Agent.Namespace != access.namespace || event.Agent.Name != agent {
-						continue
-					}
-					unavailable := event.Type == agentWatchEventDeleted || !event.Agent.Spec.Browser.Enabled
-					if unavailable || event.Agent.UID != resolved.Agent.UID {
-						cancel()
-						return
+				case <-agentWake:
+					for _, c := range agents.take() {
+						if c.deleted || !c.object.Spec.Browser.Enabled || c.object.UID != resolved.Agent.UID {
+							cancel()
+							return
+						}
 					}
 					continue
-				case _, ok := <-chatEvents:
-					if !ok {
-						return
-					}
+				case <-chatEvents:
 				case <-ticker.C:
 				}
 				check, done := context.WithTimeout(ctx, 5*time.Second)
-				current, err := s.resolver.resolveAgent(check, access.namespace, agent)
+				current, err := s.kube.resolver.resolveAgent(check, access.namespace, agent)
 				if err != nil || !current.Agent.Spec.Browser.Enabled || current.Agent.UID != resolved.Agent.UID {
 					done()
 					cancel()
@@ -181,7 +175,7 @@ func (s *Service) proxyBrowser(w http.ResponseWriter, r *http.Request, agent, se
 		}()
 	}
 	proxy := httputil.ReverseProxy{
-		Transport: s.agentHTTP.Transport,
+		Transport: s.agents.http.Transport,
 		Rewrite: func(req *httputil.ProxyRequest) {
 			req.SetURL(target)
 			req.Out.URL.Path = "/"

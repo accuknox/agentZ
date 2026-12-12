@@ -22,6 +22,25 @@ type resolvedSecret struct {
 	hosts []string
 }
 
+type requestSecrets struct {
+	secretResolver
+	values map[string]resolvedSecret
+}
+
+func (r *requestSecrets) resolve(ctx context.Context, name string) (resolvedSecret, error) {
+	if value, ok := r.values[name]; ok {
+		return value, nil
+	}
+	value, err := r.secretResolver.resolve(ctx, name)
+	if err == nil {
+		if r.values == nil {
+			r.values = make(map[string]resolvedSecret)
+		}
+		r.values[name] = value
+	}
+	return value, err
+}
+
 type placeholderOptions struct {
 	context string
 	path    bool
@@ -32,16 +51,7 @@ func replacePlaceholders(ctx context.Context, src string, res secretResolver, ta
 }
 
 func replacePath(ctx context.Context, path string, res secretResolver, target string) (string, bool) {
-	return replaceSecretRefs(
-		ctx,
-		path,
-		res,
-		target,
-		placeholderOptions{
-			context: " in path",
-			path:    true,
-		},
-	)
+	return replaceSecretRefs(ctx, path, res, target, placeholderOptions{context: " in path", path: true})
 }
 
 func replaceSecretRefs(ctx context.Context, src string, res secretResolver, target string, opts placeholderOptions) (string, bool) {
@@ -80,11 +90,7 @@ func replaceSecretRefs(ctx context.Context, src string, res secretResolver, targ
 			continue
 		}
 		if nameEnd < len(src) && !isPlaceholderDelimiter(src[nameEnd]) {
-			slog.WarnContext(
-				ctx,
-				"invalid secret placeholder delimiter"+opts.context,
-				slog.String("name", src[nameStart:nameEnd]),
-			)
+			slog.WarnContext(ctx, "invalid secret placeholder delimiter"+opts.context, slog.String("name", src[nameStart:nameEnd]))
 			out.WriteString(src[idx : idx+len(PlaceholderPrefix)])
 			src = src[idx+len(PlaceholderPrefix):]
 			continue
@@ -93,34 +99,19 @@ func replaceSecretRefs(ctx context.Context, src string, res secretResolver, targ
 		name := src[nameStart:nameEnd]
 		secret, err := res.resolve(ctx, name)
 		if err != nil {
-			slog.WarnContext(
-				ctx,
-				"failed to resolve secret"+opts.context,
-				slog.String("name", name),
-				slog.Any("err", err),
-			)
+			slog.WarnContext(ctx, "failed to resolve secret"+opts.context, slog.String("name", name), slog.Any("err", err))
 			out.WriteString(src[idx:nameEnd])
 			src = src[nameEnd:]
 			continue
 		}
 		if !SecretHostMatches(target, secret.hosts) {
-			slog.WarnContext(
-				ctx,
-				"secret host mismatch"+opts.context,
-				slog.String("name", name),
-				slog.String("host", target),
-			)
+			slog.WarnContext(ctx, "secret host mismatch"+opts.context, slog.String("name", name), slog.String("host", target))
 			out.WriteString(src[idx:nameEnd])
 			src = src[nameEnd:]
 			continue
 		}
 		if err := validateSecretValue(secret.value); err != nil {
-			slog.WarnContext(
-				ctx,
-				"secret value is invalid"+opts.context,
-				slog.String("name", name),
-				slog.Any("err", err),
-			)
+			slog.WarnContext(ctx, "secret value is invalid"+opts.context, slog.String("name", name), slog.Any("err", err))
 			out.WriteString(src[idx:nameEnd])
 			src = src[nameEnd:]
 			continue
@@ -129,12 +120,7 @@ func replaceSecretRefs(ctx context.Context, src string, res secretResolver, targ
 			err = validatePathSecret(secret.value)
 		}
 		if err != nil {
-			slog.WarnContext(
-				ctx,
-				"secret value is unsafe for url path",
-				slog.String("name", name),
-				slog.Any("err", err),
-			)
+			slog.WarnContext(ctx, "secret value is unsafe for url path", slog.String("name", name), slog.Any("err", err))
 			out.WriteString(src[idx:nameEnd])
 			src = src[nameEnd:]
 			continue
@@ -171,10 +157,7 @@ func isSecretNameFirstByte(b byte) bool {
 }
 
 func isSecretNameByte(b byte) bool {
-	return b == '_' ||
-		(b >= '0' && b <= '9') ||
-		(b >= 'A' && b <= 'Z') ||
-		(b >= 'a' && b <= 'z')
+	return isSecretNameFirstByte(b) || (b >= '0' && b <= '9')
 }
 
 func isPlaceholderDelimiter(b byte) bool {

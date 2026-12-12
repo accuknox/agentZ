@@ -8,8 +8,8 @@ import {
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import type { Metadata } from "next"
 import { cache, Suspense } from "react"
-import { ChatShell } from "@/components/blocks/chat/chat-shell"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { ChatFrame, ChatShell, ChatSkeleton } from "@/features/chat/chat-shell"
+import { resolveWorkspace } from "@/data/workspaces"
 import { RequestError } from "@/components/request-error"
 
 type ChatPageParams = Promise<{
@@ -51,7 +51,7 @@ const loadChat = cache(
 
 export async function generateMetadata({ params }: ChatPageProps): Promise<Metadata> {
   const { agentName, orgSlug, sessionId, workspaceSlug } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   const chat =
     scope.kind === "ready"
       ? await loadChat(scope.workspace.id, scope.workspace.type, agentName, sessionId)
@@ -61,7 +61,7 @@ export async function generateMetadata({ params }: ChatPageProps): Promise<Metad
 
 export default function ChatPage({ params }: ChatPageProps) {
   return (
-    <Suspense fallback={null}>
+    <Suspense fallback={<ChatSkeleton draft={false} />}>
       <ChatPageContent params={params} />
     </Suspense>
   )
@@ -69,17 +69,25 @@ export default function ChatPage({ params }: ChatPageProps) {
 
 async function ChatPageContent({ params }: ChatPageProps) {
   const { agentName, orgSlug, sessionId, workspaceSlug } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
-    return <RequestError title="Could not load this workspace" error={scope.error} />
+    return (
+      <ChatFrame>
+        <RequestError title="Could not load this workspace" error={scope.error} />
+      </ChatFrame>
+    )
   if (scope.kind !== "ready") {
     return missingRoute()
   }
   const chat = await loadChat(scope.workspace.id, scope.workspace.type, agentName, sessionId)
   if (chat.error)
-    return <RequestError title="Could not load this conversation" error={chat.error} />
+    return (
+      <ChatFrame>
+        <RequestError title="Could not load this conversation" error={chat.error} />
+      </ChatFrame>
+    )
   return (
-    <main className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden p-0">
+    <div className="relative flex h-full min-h-0 flex-1 flex-col overflow-hidden">
       <RememberRoute />
       <ChatShell
         codingThread={chat.coding}
@@ -90,6 +98,6 @@ async function ChatPageContent({ params }: ChatPageProps) {
         workspaceId={scope.workspace.id}
         workspacePath={`/orgs/${scope.scope.organization.slug}/workspaces/${scope.workspace.slug}`}
       />
-    </main>
+    </div>
   )
 }

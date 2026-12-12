@@ -81,14 +81,31 @@ func TestValidatorRejectsNonPositiveDashboardQuota(t *testing.T) {
 
 func TestValidatorTier(t *testing.T) {
 	t.Parallel()
-	valid := &agentzv1alpha1.TierSpec{Agents: agentzv1alpha1.AgentTier{
-		Count: 50,
-		Request: agentzv1alpha1.ComputeResources{
-			CPU:    resource.MustParse("100m"),
-			Memory: resource.MustParse("1Gi"),
+	valid := &agentzv1alpha1.TierSpec{
+		Agents: agentzv1alpha1.AgentTier{
+			Count: 50,
+			Request: agentzv1alpha1.ComputeResources{
+				CPU:    resource.MustParse("100m"),
+				Memory: resource.MustParse("1Gi"),
+			},
+			Limit: agentzv1alpha1.MemoryLimit{Memory: resource.MustParse("4Gi")},
 		},
-		Limit: agentzv1alpha1.MemoryLimit{Memory: resource.MustParse("4Gi")},
-	}}
+		Steps: agentzv1alpha1.StepTier{
+			Quota: agentzv1alpha1.StepQuota{
+				Resources: agentzv1alpha1.ComputeResources{
+					CPU:    resource.MustParse("2"),
+					Memory: resource.MustParse("4Gi"),
+				},
+				SubAgentSessions: 2,
+				ScriptPods:       4,
+			},
+			Request: agentzv1alpha1.ComputeResources{
+				CPU:    resource.MustParse("250m"),
+				Memory: resource.MustParse("256Mi"),
+			},
+			Limit: agentzv1alpha1.MemoryLimit{Memory: resource.MustParse("1Gi")},
+		},
+	}
 	noBrowser := valid.DeepCopy()
 	noBrowser.Agents.Request.Memory = resource.MustParse("64Mi")
 	pods := resources.TenantPods{

@@ -12,6 +12,7 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"maps"
@@ -23,19 +24,24 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
+	ciliumlabels "github.com/cilium/cilium/pkg/labels"
+	ciliumapi "github.com/cilium/cilium/pkg/policy/api"
 	"github.com/golang-jwt/jwt/v5"
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 	"golang.org/x/sync/semaphore"
 	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"k8s.io/apimachinery/pkg/types"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
+	"sigs.k8s.io/controller-runtime/pkg/client/interceptor"
 	gwv1 "sigs.k8s.io/gateway-api/apis/v1"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -55,6 +61,7 @@ type delegationQueries struct {
 	mcpSession     string
 	permissionsErr error
 	externalAgent  *gatewaydb.ExternalAgent
+	appPolicies    []agentzv1alpha1.ResourceReference
 	apiKeys        map[string]gatewaydb.GatewayGetDelegationAPIKeyGrantRow
 }
 
@@ -78,6 +85,15 @@ func delegationAPIKeyHash(key string) string {
 // GatewayGetClientGuardrails reports no optional client policies for delegation fixtures.
 func (q *delegationQueries) GatewayGetClientGuardrails(context.Context, gatewaydb.GatewayGetClientGuardrailsParams) (gatewaydb.GatewayGetClientGuardrailsRow, error) {
 	return gatewaydb.GatewayGetClientGuardrailsRow{}, pgx.ErrNoRows
+}
+
+func (q *delegationQueries) GatewayGetDelegationAgent(ctx context.Context, id string) (gatewaydb.GatewayGetDelegationAgentRow, error) {
+	a, err := q.GatewayGetExternalAgent(ctx, id)
+	if err != nil {
+		return gatewaydb.GatewayGetDelegationAgentRow{}, err
+	}
+	workspace, err := q.GatewayGetWorkspace(ctx, gatewaydb.GatewayGetWorkspaceParams{ID: a.WorkspaceID, OrganizationID: a.OrganizationID})
+	return gatewaydb.GatewayGetDelegationAgentRow{UserID: a.UserID, OrganizationID: a.OrganizationID, WorkspaceID: a.WorkspaceID, Kind: a.Kind, WorkspaceReady: err == nil && !workspace.DeletedAt.Valid && workspace.State == gatewaydb.WorkspaceStateReady}, nil
 }
 
 // GatewayGetExternalAgent returns the configured external agent fixture.
@@ -163,28 +179,50 @@ func TestExternalAgentRechecksOwnerWorkspaceAndPermission(t *testing.T) {
 }
 
 // GatewayGetDelegationGrant checks the fixture grant identity and registered origins.
-func (q *delegationQueries) GatewayGetDelegationGrant(_ context.Context, arg gatewaydb.GatewayGetDelegationGrantParams) (gatewaydb.DelegationGrant, error) {
+func (q *delegationQueries) GatewayGetDelegationGrant(ctx context.Context, arg gatewaydb.GatewayGetDelegationGrantParams) (gatewaydb.GatewayGetDelegationGrantRow, error) {
 	invalidGrant := q.revoked ||
 		arg.ID != q.grant.ID ||
 		arg.ClientID != q.grant.ClientID ||
 		arg.UserID != q.grant.UserID
 	if invalidGrant {
-		return gatewaydb.DelegationGrant{}, pgx.ErrNoRows
+		return gatewaydb.GatewayGetDelegationGrantRow{}, pgx.ErrNoRows
 	}
 	if arg.Origin != "" && arg.Origin != "https://app.example" {
-		return gatewaydb.DelegationGrant{}, pgx.ErrNoRows
+		return gatewaydb.GatewayGetDelegationGrantRow{}, pgx.ErrNoRows
 	}
-	return q.grant, q.err
+	row := gatewaydb.GatewayGetDelegationGrantRow{DelegationGrant: q.grant, AppPolicies: q.appPolicies}
+	if agent, err := q.GatewayGetDelegationAgent(ctx, arg.ClientID); err == nil {
+		row.AgentOrganizationID = pgtype.Text{String: agent.OrganizationID, Valid: true}
+		row.AgentUserID = pgtype.Text{String: agent.UserID, Valid: true}
+		row.WorkspaceID = pgtype.Text{String: agent.WorkspaceID, Valid: true}
+		row.Kind = gatewaydb.NullExternalAgentKind{ExternalAgentKind: agent.Kind, Valid: true}
+		row.WorkspaceReady = agent.WorkspaceReady
+	}
+	row.SessionActive = arg.SessionID == ""
+	if !row.SessionActive && q.sessionErr != nil {
+		return row, q.sessionErr
+	}
+	row.KeyActive = arg.KeyHash == "" || q.apiKeys[arg.KeyHash].ID == arg.ID
+	w := q.workspace
+	if w.ID != "" && w.State == gatewaydb.WorkspaceStateReady && !w.DeletedAt.Valid {
+		effective, err := authorization.New(q).Resolve(ctx, authorization.Subject{UserID: arg.UserID, OrganizationID: w.OrganizationID})
+		if err != nil {
+			return row, err
+		}
+		scope := authorization.Scope{OrganizationID: w.OrganizationID, WorkspaceID: w.ID}
+		if effective.CanDelegate(scope, gatewaydb.PermissionResourceInferenceProvider) {
+			row.InferenceWorkspaces = []string{w.ID}
+		}
+		if effective.CanDelegate(scope, gatewaydb.PermissionResourceMcpConnection) {
+			row.McpWorkspaces = []string{w.ID}
+		}
+	}
+	return row, q.err
 }
 
 // GatewayCheckDelegationOrigin accepts the registered fixture origins.
 func (q *delegationQueries) GatewayCheckDelegationOrigin(_ context.Context, origin string) (bool, error) {
 	return origin == "https://app.example" || origin == "https://other.example", q.err
-}
-
-// GatewayCheckDelegationSession returns the configured session lookup error.
-func (q *delegationQueries) GatewayCheckDelegationSession(context.Context, gatewaydb.GatewayCheckDelegationSessionParams) (bool, error) {
-	return false, q.sessionErr
 }
 
 // GatewayCheckDelegationMCPSession checks the saved fixture session and grant.
@@ -212,13 +250,25 @@ func (q *delegationQueries) GatewayResolvePermissions(context.Context, gatewaydb
 }
 
 type delegationUpstream struct {
+	onBody   func(*http.Request)
 	response *http.Response
 	request  *http.Request
 }
 
 // RoundTrip records the delegated upstream request.
 func (u *delegationUpstream) RoundTrip(r *http.Request) (*http.Response, error) {
-	u.request = r
+	if u.onBody != nil {
+		u.onBody(r)
+	}
+	u.request = r.Clone(r.Context())
+	if r.Body != nil {
+		data, err := io.ReadAll(r.Body)
+		_ = r.Body.Close()
+		if err != nil {
+			return nil, err
+		}
+		u.request.Body = io.NopCloser(bytes.NewReader(data))
+	}
 	return u.response, nil
 }
 
@@ -278,9 +328,9 @@ func TestDelegatedAccessRequiresLiveGrantAndAccessToken(t *testing.T) {
 	}
 	service := sandboxTestService(t, queries)
 	service.cfg.ExternalJWTIssuer = issuer
-	service.delegationBodies = semaphore.NewWeighted(128 << 20)
-	service.delegationRequests = make(chan struct{}, 64)
-	service.externalJWTKeyfunc = func(*jwt.Token) (any, error) { return &key.PublicKey, nil }
+	service.delegation.bodies = semaphore.NewWeighted(128 << 20)
+	service.delegation.requests = make(chan struct{}, 64)
+	service.externalJWTKeyfunc = func(context.Context) jwt.Keyfunc { return func(*jwt.Token) (any, error) { return &key.PublicKey, nil } }
 	cases := []delegationTokenCase{
 		{name: "access token", typ: "at+jwt", want: http.StatusOK},
 		{
@@ -498,7 +548,8 @@ func TestDelegatedAccessRequiresLiveGrantAndAccessToken(t *testing.T) {
 			}
 			if test.want != http.StatusOK {
 				var body inferenceError
-				if err := json.Unmarshal(response.Body.Bytes(), &body); err != nil || body.Error.Message == "" {
+				err := json.Unmarshal(response.Body.Bytes(), &body)
+				if err != nil || body.Error.Message == "" {
 					t.Fatalf("missing OpenAI error: %s", response.Body.String())
 				}
 			}
@@ -539,8 +590,10 @@ func TestDelegatedAccessAcceptsAPIKeysOnlyFromHeaders(t *testing.T) {
 	}
 	service := sandboxTestService(t, queries)
 	service.cfg.ExternalJWTIssuer = issuer
-	service.delegationRequests = make(chan struct{}, 64)
-	service.externalJWTKeyfunc = func(*jwt.Token) (any, error) { return &signingKey.PublicKey, nil }
+	service.delegation.requests = make(chan struct{}, 64)
+	service.externalJWTKeyfunc = func(context.Context) jwt.Keyfunc {
+		return func(*jwt.Token) (any, error) { return &signingKey.PublicKey, nil }
+	}
 	token := jwt.NewWithClaims(jwt.SigningMethodES256, authorization.DelegationClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    issuer,
@@ -706,7 +759,7 @@ func TestDelegationRechecksResourceIdentityAndPermissions(t *testing.T) {
 		provider,
 	}
 	for _, object := range objects {
-		if err := service.k8sClient.Create(ctx, object); err != nil {
+		if err := service.kube.client.Create(ctx, object); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -734,7 +787,7 @@ func TestDelegationRechecksResourceIdentityAndPermissions(t *testing.T) {
 			}},
 		},
 	}
-	if err := service.k8sClient.Create(ctx, connection); err != nil {
+	if err := service.kube.client.Create(ctx, connection); err != nil {
 		t.Fatal(err)
 	}
 	readinessChecks := []bool{false, true}
@@ -748,7 +801,7 @@ func TestDelegationRechecksResourceIdentityAndPermissions(t *testing.T) {
 		}
 	}
 	connection.Status.Conditions[0].ObservedGeneration = connection.Generation
-	if err := service.k8sClient.Update(ctx, connection); err != nil {
+	if err := service.kube.client.Update(ctx, connection); err != nil {
 		t.Fatal(err)
 	}
 	current, err := service.delegationCatalog(ctx, testUserID, testOrganizationID, testWorkspaceID, false)
@@ -774,12 +827,12 @@ func TestDelegationRechecksResourceIdentityAndPermissions(t *testing.T) {
 		t.Fatal("permission removal did not invalidate the grant")
 	}
 	queries.permissions[0].Superadmin = true
-	if err := service.k8sClient.Delete(ctx, provider); err != nil {
+	if err := service.kube.client.Delete(ctx, provider); err != nil {
 		t.Fatal(err)
 	}
 	provider.ResourceVersion = ""
 	provider.UID = "provider-replacement"
-	if err := service.k8sClient.Create(ctx, provider); err != nil {
+	if err := service.kube.client.Create(ctx, provider); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := service.resolveDelegation(ctx, queries.grant, catalog); err == nil {
@@ -792,7 +845,7 @@ func TestDelegationReadinessRequiresCurrentAcceptedProjection(t *testing.T) {
 	service := sandboxTestService(t, &delegationQueries{})
 	registrations := []func(*runtime.Scheme) error{gwv1.Install, agw.Install}
 	for _, add := range registrations {
-		if err := add(service.k8sClient.Scheme()); err != nil {
+		if err := add(service.kube.client.Scheme()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -843,22 +896,25 @@ func TestDelegationReadinessRequiresCurrentAcceptedProjection(t *testing.T) {
 	}
 	objects := []ctrlclient.Object{route, backend}
 	for _, object := range objects {
-		if err := service.k8sClient.Create(ctx, object); err != nil {
+		if err := service.kube.client.Create(ctx, object); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if err := service.delegationReady(ctx, grant, "private", "delegations", route.Name); err == nil {
+	err := service.delegationReady(ctx, fmt.Sprintf("%x", sha256.Sum256(grant.Selection)), "private", "delegations", route.Name, "")
+	if err == nil {
 		t.Fatal("stale backend status was accepted")
 	}
 	backend.Status.Conditions[0].ObservedGeneration = 2
-	if err := service.k8sClient.Update(ctx, backend); err != nil {
+	if err := service.kube.client.Update(ctx, backend); err != nil {
 		t.Fatal(err)
 	}
-	if err := service.delegationReady(ctx, grant, "private", "delegations", route.Name); err != nil {
+	err = service.delegationReady(ctx, fmt.Sprintf("%x", sha256.Sum256(grant.Selection)), "private", "delegations", route.Name, "")
+	if err != nil {
 		t.Fatal(err)
 	}
 	grant.Selection = []byte(`{"models":[{}],"mcp":[]}`)
-	if err := service.delegationReady(ctx, grant, "private", "delegations", route.Name); err == nil {
+	err = service.delegationReady(ctx, fmt.Sprintf("%x", sha256.Sum256(grant.Selection)), "private", "delegations", route.Name, "")
+	if err == nil {
 		t.Fatal("different selection was accepted")
 	}
 }
@@ -891,7 +947,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 	service := sandboxTestService(t, queries)
 	registrations := []func(*runtime.Scheme) error{gwv1.Install, agw.Install}
 	for _, add := range registrations {
-		if err := add(service.k8sClient.Scheme()); err != nil {
+		if err := add(service.kube.client.Scheme()); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -929,7 +985,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		},
 	}
 	for _, object := range objects {
-		if err := service.k8sClient.Create(t.Context(), object); err != nil {
+		if err := service.kube.client.Create(t.Context(), object); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -952,9 +1008,8 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 	}
 	service.cfg.ExternalJWTIssuer = issuer
 	service.cfg.DelegationNamespace = "private"
-	service.delegationTarget = &url.URL{Scheme: "http", Host: "private.example:8080"}
-	service.delegationBodies = semaphore.NewWeighted(128 << 20)
-	service.externalJWTKeyfunc = func(*jwt.Token) (any, error) { return &key.PublicKey, nil }
+	service.delegation.bodies = semaphore.NewWeighted(128 << 20)
+	service.externalJWTKeyfunc = func(context.Context) jwt.Keyfunc { return func(*jwt.Token) (any, error) { return &key.PublicKey, nil } }
 	claims := authorization.DelegationClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    issuer,
@@ -973,79 +1028,70 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	namespaces := []string{namespace, "private"}
-	for _, ns := range namespaces {
-		gateway := inference.GatewayName
-		if ns == "private" {
-			gateway = "delegations"
-		}
-		metadata := metav1.ObjectMeta{
-			Name:       "d-grant-1-model-0",
-			Namespace:  ns,
-			Generation: 1,
-			Annotations: map[string]string{
-				"agentz.accuknox.com/guardrail-workspace-id": testWorkspaceID,
-				"agentz.accuknox.com/selection":              fmt.Sprintf("%x", sha256.Sum256(encoded)),
-			},
-		}
-		conditions := []metav1.Condition{
-			{Type: "Accepted", Status: metav1.ConditionTrue, ObservedGeneration: 1},
-			{Type: "ResolvedRefs", Status: metav1.ConditionTrue, ObservedGeneration: 1},
-			{Type: "Attached", Status: metav1.ConditionTrue, ObservedGeneration: 1},
-		}
-		objects := []ctrlclient.Object{
-			&gwv1.HTTPRoute{
-				ObjectMeta: metadata,
-				Status: gwv1.HTTPRouteStatus{
-					RouteStatus: gwv1.RouteStatus{
-						Parents: []gwv1.RouteParentStatus{{
-							ParentRef:      gwv1.ParentReference{Name: gwv1.ObjectName(gateway)},
-							ControllerName: "agentgateway.dev/agentgateway",
-							Conditions:     conditions,
-						}},
-					},
-				},
-			},
-			&agw.AgentgatewayBackend{
-				ObjectMeta: metadata,
-				Status:     agw.AgentgatewayBackendStatus{Conditions: conditions},
-			},
-		}
-		if ns != "private" {
-			objects = append(objects, &agw.AgentgatewayPolicy{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:       gateway + "-delegation-tracing",
-					Namespace:  ns,
-					Generation: 1,
-				},
-				Status: gwv1.PolicyStatus{
-					Ancestors: []gwv1.PolicyAncestorStatus{{
-						AncestorRef:    gwv1.ParentReference{Name: gwv1.ObjectName(gateway)},
+	metadata := metav1.ObjectMeta{
+		Name:       "d-grant-1-model-0",
+		Namespace:  namespace,
+		Generation: 1,
+		Annotations: map[string]string{
+			"agentz.accuknox.com/guardrail-workspace-id": testWorkspaceID,
+			"agentz.accuknox.com/selection":              fmt.Sprintf("%x", sha256.Sum256(encoded)),
+		},
+	}
+	conditions := []metav1.Condition{
+		{Type: "Accepted", Status: metav1.ConditionTrue, ObservedGeneration: 1},
+		{Type: "ResolvedRefs", Status: metav1.ConditionTrue, ObservedGeneration: 1},
+		{Type: "Attached", Status: metav1.ConditionTrue, ObservedGeneration: 1},
+	}
+	objects = []ctrlclient.Object{
+		&gwv1.HTTPRoute{
+			ObjectMeta: metadata,
+			Status: gwv1.HTTPRouteStatus{
+				RouteStatus: gwv1.RouteStatus{
+					Parents: []gwv1.RouteParentStatus{{
+						ParentRef:      gwv1.ParentReference{Name: inference.GatewayName},
 						ControllerName: "agentgateway.dev/agentgateway",
 						Conditions:     conditions,
 					}},
 				},
-			})
-			objects = append(objects, &agw.AgentgatewayPolicy{
-				ObjectMeta: metav1.ObjectMeta{
-					Name:        metadata.Name + "-telemetry",
-					Namespace:   ns,
-					Generation:  1,
-					Annotations: metadata.Annotations,
-				},
-				Status: gwv1.PolicyStatus{
-					Ancestors: []gwv1.PolicyAncestorStatus{{
-						AncestorRef:    gwv1.ParentReference{Name: gwv1.ObjectName(gateway)},
-						ControllerName: "agentgateway.dev/agentgateway",
-						Conditions:     conditions,
-					}},
-				},
-			})
-		}
-		for _, object := range objects {
-			if err := service.k8sClient.Create(t.Context(), object); err != nil {
-				t.Fatal(err)
-			}
+			},
+		},
+		&agw.AgentgatewayBackend{
+			ObjectMeta: metadata,
+			Status:     agw.AgentgatewayBackendStatus{Conditions: conditions},
+		},
+		&agw.AgentgatewayPolicy{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:       inference.GatewayName + "-delegation-tracing",
+				Namespace:  namespace,
+				Generation: 1,
+			},
+			Status: gwv1.PolicyStatus{
+				Ancestors: []gwv1.PolicyAncestorStatus{{
+					AncestorRef:    gwv1.ParentReference{Name: inference.GatewayName},
+					ControllerName: "agentgateway.dev/agentgateway",
+					Conditions:     conditions,
+				}},
+			},
+		},
+		&agw.AgentgatewayPolicy{
+			ObjectMeta: metav1.ObjectMeta{
+				Name:        metadata.Name + "-telemetry",
+				Namespace:   namespace,
+				Generation:  1,
+				Annotations: metadata.Annotations,
+			},
+			Status: gwv1.PolicyStatus{
+				Ancestors: []gwv1.PolicyAncestorStatus{{
+					AncestorRef:    gwv1.ParentReference{Name: inference.GatewayName},
+					ControllerName: "agentgateway.dev/agentgateway",
+					Conditions:     conditions,
+				}},
+			},
+		},
+	}
+	for _, object := range objects {
+		if err := service.kube.client.Create(t.Context(), object); err != nil {
+			t.Fatal(err)
 		}
 	}
 	upstream := &delegationUpstream{
@@ -1059,16 +1105,58 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			Body: io.NopCloser(strings.NewReader(`{"choices":[]}`)),
 		},
 	}
-	service.delegationTransport = upstream
+	service.delegation.transport = upstream
 	body := fmt.Sprintf(`{"model":%q,"messages":[{"role":"user","content":"Hello!"}]}`, selection.Models[0].Id)
 	request := httptest.NewRequest(http.MethodPost, "/api/inference/v1/chat/completions", strings.NewReader(body))
 	request.Header.Set("Authorization", "Bearer "+signed)
+	t.Run("a new application policy blocks the stale route", func(t *testing.T) {
+		queries.appPolicies = []agentzv1alpha1.ResourceReference{{Scope: agentzv1alpha1.ResourceScopeOrganisation, Name: "pending"}}
+		defer func() { queries.appPolicies = nil }()
+		probe := request.Clone(t.Context())
+		probe.Body = io.NopCloser(strings.NewReader(body))
+		rec := httptest.NewRecorder()
+		service.handleDelegatedRequest(rec, probe)
+		if rec.Code != http.StatusServiceUnavailable || upstream.request != nil {
+			t.Fatalf("admitted a stale guardrail projection: %d", rec.Code)
+		}
+	})
 	response := httptest.NewRecorder()
 	response.Header().Set("Access-Control-Allow-Origin", "https://app.example")
 	service.handleDelegatedRequest(response, request)
 	if response.Code != http.StatusOK || upstream.request == nil {
 		t.Fatalf("inference returned %d: %s", response.Code, response.Body.String())
 	}
+	t.Run("chunked body releases its budget before the response", func(t *testing.T) {
+		const budget = 128 << 20
+		probe := request.Clone(t.Context())
+		probe.Body = io.NopCloser(strings.NewReader(body))
+		probe.ContentLength = -1
+		probe.TransferEncoding = []string{"chunked"}
+		called := false
+		upstream.onBody = func(req *http.Request) {
+			called = true
+			remaining := int64(budget - len(body))
+			if !service.delegation.bodies.TryAcquire(remaining) {
+				t.Fatal("unused reservation retained after reading")
+			}
+			defer service.delegation.bodies.Release(remaining)
+			if service.delegation.bodies.TryAcquire(1) {
+				t.Fatal("body was not reserved")
+			}
+			if err := req.Body.Close(); err != nil {
+				t.Fatal(err)
+			}
+			if !service.delegation.bodies.TryAcquire(int64(len(body))) {
+				t.Fatal("transmitted body still reserved")
+			}
+			service.delegation.bodies.Release(int64(len(body)))
+		}
+		defer func() { upstream.onBody = nil }()
+		service.handleDelegatedRequest(httptest.NewRecorder(), probe)
+		if !called {
+			t.Fatal("body was not forwarded")
+		}
+	})
 	expectedHeaders := map[string]string{
 		"Access-Control-Allow-Origin":      "https://app.example",
 		"Access-Control-Allow-Credentials": "",
@@ -1079,10 +1167,10 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			t.Errorf("upstream CORS header %s: got %q, want %q", header, got, want)
 		}
 	}
-	unexpectedTarget := upstream.request.URL.Host != "private.example:8080" ||
+	unexpectedTarget := upstream.request.URL.Host != "inference."+namespace+".svc.cluster.local:8080" ||
 		upstream.request.URL.Path != "/delegations/grant-1/models/0/chat/completions"
 	if unexpectedTarget {
-		t.Fatalf("inference bypassed the configured private gateway: %s", upstream.request.URL)
+		t.Fatalf("inference bypassed the owner's private gateway: %s", upstream.request.URL)
 	}
 	upstream.response = &http.Response{
 		StatusCode: http.StatusUnprocessableEntity,
@@ -1100,10 +1188,14 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil {
 		t.Fatal(err)
 	}
-	if failure.Error.Code != "request_rejected" || !strings.Contains(failure.Error.Message, "Review your input") {
+	actionable := failure.Error.Code == "request_rejected" &&
+		strings.Contains(failure.Error.Message, "Review your input")
+	if !actionable {
 		t.Fatalf("missing actionable rejection feedback: %+v", failure.Error)
 	}
-	if strings.Contains(response.Body.String(), "private-credential") || response.Header().Get("X-Agentz-Guardrail-Outcome") != "" {
+	leaked := strings.Contains(response.Body.String(), "private-credential") ||
+		response.Header().Get("X-Agentz-Guardrail-Outcome") != ""
+	if leaked {
 		t.Fatal("provider metadata became trusted rejection feedback")
 	}
 
@@ -1140,7 +1232,10 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 	if err := json.Unmarshal(response.Body.Bytes(), &preserved); err != nil {
 		t.Fatal(err)
 	}
-	if response.Code != http.StatusUnprocessableEntity || preserved.Error.Code != gatewayapi.ContentPolicyViolation || preserved.Error.Guardrail.CheckId != "check" {
+	kept := response.Code == http.StatusUnprocessableEntity &&
+		preserved.Error.Code == gatewayapi.ContentPolicyViolation &&
+		preserved.Error.Guardrail.CheckId == "check"
+	if !kept {
 		t.Fatalf("gateway-owned policy context was lost: HTTP %d: %s", response.Code, response.Body.String())
 	}
 	if response.Header().Get("X-Agentgateway-Guardrail-Error") != "" {
@@ -1168,6 +1263,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		request.Header.Set("Authorization", "Bearer "+apiKey)
 		request.Header.Set("X-Api-Key", apiKey)
 		request.Header.Set("X-Goog-Api-Key", apiKey)
+		request.Header.Set(inference.DelegatedTargetHeader, "forged")
 		response := httptest.NewRecorder()
 		service.handleDelegatedRequest(response, request)
 		if response.Code != http.StatusOK || upstream.request == nil {
@@ -1175,6 +1271,9 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		}
 		if upstream.request.URL.Path != "/delegations/grant-1/models/0/chat/completions" {
 			t.Fatalf("key inference used another route: %s", upstream.request.URL.Path)
+		}
+		if got := upstream.request.Header.Values(inference.DelegatedTargetHeader); !slices.Equal(got, []string{url.QueryEscape(selection.Models[0].Id)}) {
+			t.Fatalf("untrusted delegation target: %q", got)
 		}
 		for _, header := range []string{"Authorization", "X-Api-Key", "X-Goog-Api-Key"} {
 			if upstream.request.Header.Get(header) != "" {
@@ -1322,7 +1421,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			t.Fatal(err)
 		}
 		service.openAPI = spec
-		service.delegationRequests = make(chan struct{}, 1)
+		service.delegation.requests = make(chan struct{}, 1)
 		router := service.routes()
 		body := fmt.Sprintf(`{"model":%q,"query":"q","documents":["a"]}`, selection.Models[0].Id)
 		upstream.request = nil
@@ -1436,13 +1535,9 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			_, _ = io.Copy(conn, buffer)
 		}))
 		defer private.Close()
-		target := service.delegationTarget
-		defer func() { service.delegationTarget = target }()
-		service.delegationTarget, err = url.Parse(private.URL)
-		if err != nil {
-			t.Fatal(err)
-		}
-		service.delegationUpgrades = private.Client().Transport
+		service.cfg.InferenceTargetOverride = private.Listener.Addr().String()
+		defer func() { service.cfg.InferenceTargetOverride = "" }()
+		service.delegation.upgrades = private.Client().Transport
 		gateway := httptest.NewServer(http.HandlerFunc(service.handleDelegatedRequest))
 		defer gateway.Close()
 
@@ -1529,7 +1624,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			default:
 				provider.Spec.OpenAI = &agentzv1alpha1.OpenAIProviderConfig{}
 			}
-			if err := service.k8sClient.Update(t.Context(), provider); err != nil {
+			if err := service.kube.client.Update(t.Context(), provider); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -1643,7 +1738,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 				t.Fatal(err)
 			}
 			service.openAPI = spec
-			service.delegationRequests = make(chan struct{}, 1)
+			service.delegation.requests = make(chan struct{}, 1)
 			router := service.routes()
 			upstream.request = nil
 			upstream.response = &http.Response{
@@ -1683,6 +1778,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			}
 			server := httptest.NewServer(http.HandlerFunc(service.handleDelegatedRequest))
 			defer server.Close()
+			defer writer.Close()
 			ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 			defer cancel()
 			target := server.URL + "/api/inference/v1/model/" + url.PathEscape(id) + "/converse-stream"
@@ -1719,17 +1815,17 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 	t.Run("Claude subscription identities and tenant revocation", func(t *testing.T) {
 		provider.Spec.Kind = agentzv1alpha1.InferenceProviderKindClaudeSubscription
 		provider.Spec.OpenAI = nil
-		if err := service.k8sClient.Update(t.Context(), provider); err != nil {
+		if err := service.kube.client.Update(t.Context(), provider); err != nil {
 			t.Fatal(err)
 		}
 		tenant := &agentzv1alpha1.Tenant{}
 		tenantName := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, testOrganizationID)
-		err := service.k8sClient.Get(t.Context(), ctrlclient.ObjectKey{Name: tenantName}, tenant)
+		err := service.kube.client.Get(t.Context(), ctrlclient.ObjectKey{Name: tenantName}, tenant)
 		if err != nil {
 			t.Fatal(err)
 		}
 		tenant.Spec.AllowClaudeSubscription = true
-		if err := service.k8sClient.Update(t.Context(), tenant); err != nil {
+		if err := service.kube.client.Update(t.Context(), tenant); err != nil {
 			t.Fatal(err)
 		}
 		catalog, err := service.delegationCatalog(t.Context(), testUserID, testOrganizationID, testWorkspaceID, false)
@@ -1750,11 +1846,18 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		if _, err := service.resolveDelegation(t.Context(), queries.grant, selection); err == nil {
 			t.Fatal("a Codex agent used a Claude subscription")
 		}
-		kinds := []gatewaydb.ExternalAgentKind{gatewaydb.ExternalAgentKindClaude, gatewaydb.ExternalAgentKindClaudeDesktop}
+		kinds := []gatewaydb.ExternalAgentKind{
+			gatewaydb.ExternalAgentKindClaude,
+			gatewaydb.ExternalAgentKindClaudeDesktop,
+		}
 		for _, kind := range kinds {
 			queries.externalAgent.Kind = kind
 			upstream.request = nil
-			upstream.response = &http.Response{StatusCode: http.StatusOK, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"type":"message"}`))}
+			upstream.response = &http.Response{
+				StatusCode: http.StatusOK,
+				Header:     http.Header{},
+				Body:       io.NopCloser(strings.NewReader(`{"type":"message"}`)),
+			}
 			request := httptest.NewRequest(http.MethodPost, "/api/inference/v1/messages", strings.NewReader(body))
 			request.Header.Set("Authorization", "Bearer "+signed)
 			request.Header.Set("Anthropic-Beta", "claude-code-20250219,thinking-display-updates-2026-08-18")
@@ -1765,7 +1868,9 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			if response.Code != http.StatusOK || upstream.request == nil {
 				t.Fatalf("%s could not use a Claude subscription: HTTP %d: %s", kind, response.Code, response.Body.String())
 			}
-			if upstream.request.URL.RawQuery != "beta=true" || !strings.Contains(upstream.request.Header.Get("Anthropic-Beta"), "oauth-2025-04-20") {
+			oauth := upstream.request.URL.RawQuery == "beta=true" &&
+				strings.Contains(upstream.request.Header.Get("Anthropic-Beta"), "oauth-2025-04-20")
+			if !oauth {
 				t.Fatal("Claude subscription request omitted its OAuth beta or query")
 			}
 			if upstream.request.Header.Get("X-Claude-Code-Agent-Id") != "native-agent" {
@@ -1823,7 +1928,9 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			if len(payload) != 3 || !bytes.Contains(payload["tools"], []byte(`"defer_loading":true`)) {
 				t.Fatalf("token count lost inline tools or kept unsupported fields: %s", forwarded)
 			}
-			if upstream.request.ContentLength != int64(len(forwarded)) || upstream.request.Header.Get("Content-Encoding") != "" {
+			decoded := upstream.request.ContentLength == int64(len(forwarded)) &&
+				upstream.request.Header.Get("Content-Encoding") == ""
+			if !decoded {
 				t.Fatal("the decoded body did not match the forwarded encoding and length")
 			}
 			const betas = "claude-code-20250219,oauth-2025-04-20,token-counting-2024-11-01"
@@ -1867,16 +1974,19 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			if err := json.Unmarshal(response.Body.Bytes(), &failure); err != nil {
 				t.Fatal(err)
 			}
-			if response.Code != http.StatusTooManyRequests || failure.Type != "error" || failure.Error.Type != "rate_limit_error" {
+			rateLimited := response.Code == http.StatusTooManyRequests && failure.Type == "error" &&
+				failure.Error.Type == "rate_limit_error"
+			if !rateLimited {
 				t.Fatalf("unexpected Claude rate limit response: HTTP %d: %s", response.Code, response.Body)
 			}
-			leakedDiagnostics := response.Header().Get("X-Diagnostic") != "" || strings.Contains(response.Body.String(), "private-credential")
+			leakedDiagnostics := response.Header().Get("X-Diagnostic") != "" ||
+				strings.Contains(response.Body.String(), "private-credential")
 			if response.Header().Get("Retry-After") != "8" || leakedDiagnostics {
 				t.Fatal("rate limit response lost its retry delay or exposed provider diagnostics")
 			}
 		})
 		tenant.Spec.AllowClaudeSubscription = false
-		if err := service.k8sClient.Update(t.Context(), tenant); err != nil {
+		if err := service.kube.client.Update(t.Context(), tenant); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := service.resolveDelegation(t.Context(), queries.grant, selection); err == nil {
@@ -1888,7 +1998,7 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		}
 		queries.externalAgent = nil
 		tenant.Spec.AllowClaudeSubscription = true
-		if err := service.k8sClient.Update(t.Context(), tenant); err != nil {
+		if err := service.kube.client.Update(t.Context(), tenant); err != nil {
 			t.Fatal(err)
 		}
 		if _, err := service.resolveDelegation(t.Context(), queries.grant, selection); err == nil {
@@ -1896,18 +2006,15 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		}
 		provider.Spec.Kind = agentzv1alpha1.InferenceProviderKindOpenAI
 		provider.Spec.OpenAI = &agentzv1alpha1.OpenAIProviderConfig{}
-		if err := service.k8sClient.Update(t.Context(), provider); err != nil {
+		if err := service.kube.client.Update(t.Context(), provider); err != nil {
 			t.Fatal(err)
 		}
 	})
 
 	route := &gwv1.HTTPRoute{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      "d-grant-1-model-0",
-			Namespace: "private",
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: "d-grant-1-model-0", Namespace: namespace},
 	}
-	if err := service.k8sClient.Delete(t.Context(), route); err != nil {
+	if err := service.kube.client.Delete(t.Context(), route); err != nil {
 		t.Fatal(err)
 	}
 	upstream.request = nil
@@ -1922,10 +2029,10 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 		provider.Spec.Kind = agentzv1alpha1.InferenceProviderKindBedrock
 		provider.Spec.OpenAI = nil
 		provider.Spec.Bedrock = &agentzv1alpha1.BedrockProviderConfig{Region: "us-east-1"}
-		if err := service.k8sClient.Update(t.Context(), provider); err != nil {
+		if err := service.kube.client.Update(t.Context(), provider); err != nil {
 			t.Fatal(err)
 		}
-		if err := ciliumv2.AddToScheme(service.k8sClient.Scheme()); err != nil {
+		if err := ciliumv2.AddToScheme(service.kube.client.Scheme()); err != nil {
 			t.Fatal(err)
 		}
 		resources, err := service.resolveDelegation(t.Context(), queries.grant, selection)
@@ -1936,13 +2043,13 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			DelegationGrant: queries.grant,
 			AppName:         "app",
 		}
-		err = service.projectDelegation(t.Context(), row, selection, resources)
+		err = service.projectDelegation(t.Context(), row, selection, resources, map[projectedKey]ctrlclient.Object{})
 		if err != nil {
 			t.Fatal(err)
 		}
 		route := &gwv1.HTTPRoute{}
 		key := ctrlclient.ObjectKey{Namespace: namespace, Name: "d-grant-1-model-0"}
-		if err := service.k8sClient.Get(t.Context(), key, route); err != nil {
+		if err := service.kube.client.Get(t.Context(), key, route); err != nil {
 			t.Fatal(err)
 		}
 		rewrites := map[string]string{}
@@ -1957,12 +2064,101 @@ func TestDelegatedInferenceUsesPrivateGateway(t *testing.T) {
 			t.Fatalf("owner rewrites = %v, want %v", rewrites, want)
 		}
 	})
+
+	t.Run("unchanged projections skip writes and stale objects are deleted", func(t *testing.T) {
+		service.cfg.GatewayServiceAccountName, service.cfg.GatewayServiceAccountNamespace = "gateway", "agentz"
+		resources, err := service.resolveDelegation(t.Context(), queries.grant, selection)
+		if err != nil {
+			t.Fatal(err)
+		}
+		row := gatewaydb.GatewayListDelegationGrantsRow{DelegationGrant: queries.grant, AppName: "app"}
+		stale := &agw.AgentgatewayBackend{ObjectMeta: metav1.ObjectMeta{
+			Namespace: "private",
+			Name:      "d-grant-1-model-0",
+			Labels:    map[string]string{authorization.DelegationLabel: queries.grant.ID},
+		}}
+		if err := service.kube.client.Create(t.Context(), stale); err != nil {
+			t.Fatal(err)
+		}
+		live := service.kube.client
+		defer func() { service.kube.client = live }()
+		writes := 0
+		service.kube.client = interceptor.NewClient(live.(ctrlclient.WithWatch), interceptor.Funcs{
+			Patch: func(ctx context.Context, c ctrlclient.WithWatch, obj ctrlclient.Object, patch ctrlclient.Patch, opts ...ctrlclient.PatchOption) error {
+				writes++
+				return c.Patch(ctx, obj, patch, opts...)
+			},
+		})
+		project := func() {
+			projected, err := service.listProjected(t.Context(), []gatewaydb.GatewayListDelegationGrantsRow{row})
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := service.projectDelegation(t.Context(), row, selection, resources, projected[row.DelegationGrant.ID]); err != nil {
+				t.Fatal(err)
+			}
+		}
+		project()
+		if err := service.kube.client.Get(t.Context(), ctrlclient.ObjectKeyFromObject(stale), stale); !apierrors.IsNotFound(err) {
+			t.Fatalf("stale delegation object survived: %v", err)
+		}
+		writes = 0
+		project()
+		if writes != 0 {
+			t.Fatalf("unchanged projection wrote %d objects", writes)
+		}
+		ingress := &ciliumv2.CiliumNetworkPolicy{}
+		if err := service.kube.client.Get(t.Context(), ctrlclient.ObjectKey{Namespace: namespace, Name: "d-grant-1"}, ingress); err != nil {
+			t.Fatal(err)
+		}
+		peers, err := json.Marshal(ingress.Spec.Ingress[0].FromEndpoints)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want, err := json.Marshal([]ciliumapi.EndpointSelector{ciliumapi.NewESFromLabels(
+			ciliumlabels.NewLabel("io.cilium.k8s.policy.serviceaccount", "gateway", ciliumlabels.LabelSourceK8s),
+			ciliumlabels.NewLabel("io.kubernetes.pod.namespace", "agentz", ciliumlabels.LabelSourceK8s),
+		)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if string(peers) != string(want) {
+			t.Fatalf("owner inference admits %s, want only the gateway %s", peers, want)
+		}
+		if err := service.kube.client.Get(t.Context(), ctrlclient.ObjectKey{Namespace: namespace, Name: "d-grant-1-mcp"}, &ciliumv2.CiliumNetworkPolicy{}); !apierrors.IsNotFound(err) {
+			t.Fatalf("model-only grant installed an MCP policy: %v", err)
+		}
+		ingress.Generation += 2
+		ingress.Spec.Ingress = nil
+		if err := service.kube.client.Update(t.Context(), ingress); err != nil {
+			t.Fatal(err)
+		}
+		project()
+		if err := service.kube.client.Get(t.Context(), ctrlclient.ObjectKeyFromObject(ingress), ingress); err != nil || len(ingress.Spec.Ingress) != 1 {
+			t.Fatalf("did not repair policy drift: %v", err)
+		}
+		if err := service.kube.client.Delete(t.Context(), provider); err != nil {
+			t.Fatal(err)
+		}
+		list := []gatewaydb.GatewayListDelegationGrantsRow{row}
+		projected, err := service.listProjected(t.Context(), list)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := service.reconcileGrant(t.Context(), row, projected[row.DelegationGrant.ID]); err != nil {
+			t.Fatal(err)
+		}
+		projected, err = service.listProjected(t.Context(), list)
+		if err != nil || len(projected[row.DelegationGrant.ID]) != 0 {
+			t.Fatalf("deleted provider left projected objects: %v, %v", projected, err)
+		}
+	})
 }
 
 func TestDelegationCORSMethodsHeadersAndMissingOrigins(t *testing.T) {
 	queries := &delegationQueries{}
 	service := sandboxTestService(t, queries)
-	service.delegationRequests = make(chan struct{}, 64)
+	service.delegation.requests = make(chan struct{}, 64)
 	called := false
 	handler := service.delegationCORS(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		called = true
@@ -2209,7 +2405,7 @@ func TestDelegatedMCPTransportBoundary(t *testing.T) {
 		connection,
 	}
 	for _, object := range objects {
-		if err := service.k8sClient.Create(t.Context(), object); err != nil {
+		if err := service.kube.client.Create(t.Context(), object); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -2231,8 +2427,8 @@ func TestDelegatedMCPTransportBoundary(t *testing.T) {
 		t.Fatal(err)
 	}
 	service.cfg.ExternalJWTIssuer = issuer
-	service.delegationBodies = semaphore.NewWeighted(128 << 20)
-	service.externalJWTKeyfunc = func(*jwt.Token) (any, error) { return &key.PublicKey, nil }
+	service.delegation.bodies = semaphore.NewWeighted(128 << 20)
+	service.externalJWTKeyfunc = func(context.Context) jwt.Keyfunc { return func(*jwt.Token) (any, error) { return &key.PublicKey, nil } }
 	claims := authorization.DelegationClaims{
 		RegisteredClaims: jwt.RegisteredClaims{
 			Issuer:    issuer,
@@ -2300,12 +2496,12 @@ func TestDelegatedMCPTransportBoundary(t *testing.T) {
 	})
 	registrations := []func(*runtime.Scheme) error{gwv1.Install, agw.Install}
 	for _, add := range registrations {
-		if err := add(service.k8sClient.Scheme()); err != nil {
+		if err := add(service.kube.client.Scheme()); err != nil {
 			t.Fatal(err)
 		}
 	}
 	service.cfg.DelegationNamespace = "private"
-	service.delegationTarget = &url.URL{Scheme: "http", Host: "private.example"}
+	service.delegation.target = &url.URL{Scheme: "http", Host: "private.example"}
 	hash := sha256.Sum256(queries.grant.Selection)
 	metadata := metav1.ObjectMeta{
 		Name:        "d-grant-1-mcp",
@@ -2407,7 +2603,7 @@ func TestDelegatedMCPTransportBoundary(t *testing.T) {
 		},
 	}
 	for _, object := range projections {
-		if err := service.k8sClient.Create(t.Context(), object); err != nil {
+		if err := service.kube.client.Create(t.Context(), object); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -2425,7 +2621,7 @@ func TestDelegatedMCPTransportBoundary(t *testing.T) {
 					Trailer: http.Header{"X-Diagnostic": {"private-credential"}},
 				},
 			}
-			service.delegationTransport = upstream
+			service.delegation.transport = upstream
 			request := httptest.NewRequest(
 				http.MethodPost,
 				"/api/mcp?api_key=private-credential",
@@ -2453,7 +2649,13 @@ func TestDelegatedMCPTransportBoundary(t *testing.T) {
 			if upstream.request.URL.RawQuery != "" {
 				t.Fatal("app query parameters reached the native gateway")
 			}
-			headers := []string{"Authorization", "X-AgentZ-Authorization", "Cookie", "X-Api-Key", "X-AgentZ-User-ID"}
+			headers := []string{
+				"Authorization",
+				"X-AgentZ-Authorization",
+				"Cookie",
+				"X-Api-Key",
+				"X-AgentZ-User-ID",
+			}
 			for _, header := range headers {
 				if upstream.request.Header.Get(header) != "" {
 					t.Fatalf("app %s reached the native gateway", header)
@@ -2487,7 +2689,7 @@ func TestDelegatedMCPTransportBoundary(t *testing.T) {
 			},
 		}
 		for _, step := range steps {
-			service.delegationTransport = &delegationUpstream{
+			service.delegation.transport = &delegationUpstream{
 				response: &http.Response{
 					StatusCode: step.upstreamStatus,
 					Body:       io.NopCloser(strings.NewReader(`{}`)),
@@ -2505,4 +2707,58 @@ func TestDelegatedMCPTransportBoundary(t *testing.T) {
 		}
 	})
 
+}
+
+func TestDelegatedInferenceDoesNotForwardPrompt(t *testing.T) {
+	provider := &agentzv1alpha1.InferenceProvider{ObjectMeta: metav1.ObjectMeta{Name: "provider", Namespace: "owner", UID: "provider-1", Generation: 3}}
+	auth := delegatedExtAuth("chosen", provider, "inference")
+	if auth.ForwardBody != nil || auth.FailureMode != agw.FailClosed {
+		t.Fatalf("unexpected delegation policy: %+v", auth)
+	}
+	meta := auth.GRPC.ContextExtensions
+	if meta["agentz.namespace"] != "owner" || meta["agentz.uid"] != "provider-1" || meta["agentz.generation"] != "3" || meta["agentz.target"] != "chosen" {
+		t.Fatalf("missing owner binding: %v", meta)
+	}
+}
+
+func TestDelegatedPromptLength(t *testing.T) {
+	const size = 2 << 20
+	for _, n := range []int{size - 1, size, size + 1} {
+		body := http.MaxBytesReader(nil, io.NopCloser(strings.NewReader(strings.Repeat("x", n))), size)
+		prompt, err := readDelegatedBody(body, size, size, false)
+		switch {
+		case n < size && !errors.Is(err, io.ErrUnexpectedEOF):
+			t.Fatalf("short prompt: %v", err)
+		case n == size && (err != nil || len(prompt) != n):
+			t.Fatalf("complete prompt: %d bytes, %v", len(prompt), err)
+		case n > size:
+			if _, ok := errors.AsType[*http.MaxBytesError](err); !ok {
+				t.Fatalf("oversized prompt: %v", err)
+			}
+		}
+	}
+}
+
+func TestDelegationBodyContention(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const limit = 32 << 20
+		s := Service{delegation: delegationProxy{bodies: semaphore.NewWeighted(limit)}}
+		if !s.delegation.reserveBody(t.Context(), limit) {
+			t.Fatal("first read rejected")
+		}
+		acquired := make(chan bool, 1)
+		go func() { acquired <- s.delegation.reserveBody(t.Context(), limit) }()
+		synctest.Wait()
+		if len(acquired) != 0 {
+			t.Fatal("overlapping read did not wait for capacity")
+		}
+		s.delegation.bodies.Release(limit)
+		if !<-acquired {
+			t.Fatal("overlapping read rejected before capacity returned")
+		}
+		if s.delegation.reserveBody(t.Context(), 1) {
+			t.Fatal("admitted a read above the memory limit")
+		}
+		s.delegation.bodies.Release(limit)
+	})
 }

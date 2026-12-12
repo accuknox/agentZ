@@ -1,16 +1,19 @@
 import { missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
-import type { Route } from "next"
-import type { Metadata } from "next"
-import { AdministrationLoadingState } from "@/components/administration"
-import { RouteTabs, type RouteTab } from "@/components/route-tabs"
-import { SidebarTrigger } from "@/components/ui/sidebar"
+import type { Metadata, Route } from "next"
+import {
+  AdministrationPageHeader,
+  AdministrationPageHeaderSkeleton,
+} from "@/components/administration"
+import { RouteTabs } from "@/components/route-tabs"
+import { Skeleton } from "@/components/ui/skeleton"
 import { getRoleEditorData } from "@/data/roles"
-import { RoleDelete } from "../role-delete"
+import { formatTimestamp } from "@/lib/format"
+import { RoleDelete } from "@/features/roles/role-delete"
 
-export async function generateMetadata({
-  params,
-}: LayoutProps<"/orgs/[orgSlug]/roles/[roleId]">): Promise<Metadata> {
+type Props = LayoutProps<"/orgs/[orgSlug]/roles/[roleId]">
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { orgSlug, roleId } = await params
   const data = await getRoleEditorData(orgSlug, decodeURIComponent(roleId))
   if (!data?.role) return { title: "Role" }
@@ -22,58 +25,62 @@ export async function generateMetadata({
   }
 }
 
-export default function RoleLayout(props: LayoutProps<"/orgs/[orgSlug]/roles/[roleId]">) {
+export default function RoleLayout(props: Props) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
-      <RoleContent {...props} />
-    </Suspense>
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
+      <Suspense
+        fallback={
+          <AdministrationPageHeaderSkeleton
+            breadcrumb
+            description
+            tabs={<Skeleton className="h-8 w-52 max-w-full rounded-lg" />}
+          />
+        }
+      >
+        <Role {...props} />
+      </Suspense>
+    </div>
   )
 }
 
-async function RoleContent({ children, params }: LayoutProps<"/orgs/[orgSlug]/roles/[roleId]">) {
+async function Role({ children, params }: Props) {
   const { orgSlug, roleId: encodedRoleId } = await params
   const roleId = decodeURIComponent(encodedRoleId)
   const data = await getRoleEditorData(orgSlug, roleId)
-  if (!data?.role) {
-    return missingRoute()
-  }
-
-  const root = `/orgs/${orgSlug}/roles/${roleId}`
-  const tabs = [
-    { href: `${root}/permissions` as Route, label: "Permissions" },
-    { href: `${root}/assignments` as Route, label: "Assignments" },
-  ] as const satisfies readonly RouteTab[]
+  if (!data?.role) return missingRoute()
+  const roles = `/orgs/${orgSlug}/roles`
 
   return (
-    <div className="flex min-w-0 flex-col gap-6">
-      <header className="flex min-w-0 flex-col gap-4 px-4 pt-4 md:px-6 md:pt-6">
-        <div className="flex min-w-0 flex-wrap items-start gap-2">
-          <SidebarTrigger className="mt-0.5 shrink-0" />
-          <div className="min-w-0">
-            <div className="flex min-w-0 items-baseline gap-3">
-              <h1
-                className="truncate text-2xl font-semibold tracking-normal"
-                title={data.role.name}
-              >
-                {data.role.name}
-              </h1>
-              <span className="shrink-0 text-sm text-muted-foreground">
-                {data.role.immutable ? "System · Read-only" : "Custom"}
-              </span>
-            </div>
-          </div>
-        </div>
-        {!data.role.immutable ? (
-          <RoleDelete
-            name={data.role.name}
-            orgSlug={orgSlug}
-            roleId={roleId}
-            updatedAt={data.role.updatedAt}
+    <>
+      <AdministrationPageHeader
+        actions={
+          data.role.immutable ? undefined : (
+            <RoleDelete name={data.role.name} orgSlug={orgSlug} roleId={roleId} />
+          )
+        }
+        parents={[{ href: roles as Route, label: "Roles" }]}
+        description={
+          data.role.immutable ? (
+            "System · Read-only"
+          ) : (
+            <>
+              Custom · Updated{" "}
+              <time dateTime={data.role.updatedAt}>{formatTimestamp(data.role.updatedAt)}</time>
+            </>
+          )
+        }
+        tabs={
+          <RouteTabs
+            label="Role details"
+            tabs={[
+              { href: `${roles}/${roleId}/permissions` as Route, label: "Permissions" },
+              { href: `${roles}/${roleId}/assignments` as Route, label: "Assignments" },
+            ]}
           />
-        ) : null}
-        <RouteTabs label="Role details" tabs={tabs} />
-      </header>
-      <Suspense fallback={<AdministrationLoadingState />}>{children}</Suspense>
-    </div>
+        }
+        title={data.role.name}
+      />
+      {children}
+    </>
   )
 }

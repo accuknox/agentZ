@@ -45,8 +45,8 @@ const (
 const (
 	// AgentNameMCPConnection is reserved for tenant-scoped MCP credentials.
 	AgentNameMCPConnection = "mcp-connection"
-	// AgentPackageJobLabel selects package preparation Jobs and their Pods.
-	AgentPackageJobLabel = "agentz.accuknox.com/agent-package-job"
+	// AgentSkillsJobLabel selects immutable skill sync Jobs and their Pods.
+	AgentSkillsJobLabel = "agentz.accuknox.com/agent-skills-job"
 	// AgentActivityLeaseLabel selects Agent activity Leases.
 	AgentActivityLeaseLabel = "agentz.accuknox.com/agent-activity"
 	// AgentActivityLeaseSuffix names the Agent-owned Lease whose renewTime
@@ -67,14 +67,12 @@ const (
 	// tier Agent count.
 	AgentQuotaExceededCause metav1.CauseType = "AgentQuotaExceeded"
 
-	// ReasonConfigInvalid indicates the Agent spec cannot produce a runtime.
-	ReasonConfigInvalid = "ConfigInvalid"
-	// ReasonPackageJobCreating indicates the package preparation Job is not created yet.
-	ReasonPackageJobCreating = "PackageJobCreating"
-	// ReasonPackageJobRunning indicates the package preparation Job is still running.
-	ReasonPackageJobRunning = "PackageJobRunning"
-	// ReasonPackageJobFailed indicates the package preparation Job failed.
-	ReasonPackageJobFailed = "PackageJobFailed"
+	// ReasonEnvironmentNotReady indicates the Sandbox has no environment the Agent can run on yet.
+	ReasonEnvironmentNotReady = "EnvironmentNotReady"
+	// ReasonSkillsSyncing indicates the immutable skill sync Job has not completed.
+	ReasonSkillsSyncing = "SkillsSyncing"
+	// ReasonSkillsSyncFailed indicates the immutable skill sync Job failed.
+	ReasonSkillsSyncFailed = "SkillsSyncFailed"
 	// ReasonDeploymentCreating indicates the deployment is being created.
 	ReasonDeploymentCreating = "DeploymentCreating"
 	// ReasonDeploymentUpdating indicates the deployment is rolling out.
@@ -113,6 +111,13 @@ const BrowserSecretSuffix = "-browser"
 // BrowserGatewayTokenKey identifies the credential for human browser requests.
 const BrowserGatewayTokenKey = "gateway-token"
 
+// OpenCodeSecretSuffix identifies the Agent-owned OpenCode server credential.
+const OpenCodeSecretSuffix = "-opencode"
+
+// OpenCodePasswordKey holds the password for OpenCode's HTTP Basic auth.
+// The username is always "opencode".
+const OpenCodePasswordKey = "password"
+
 // BrowserConfig enables the Agent's shared browser runtime.
 type BrowserConfig struct {
 	// Enabled starts a browser sidecar with persistent Agent-wide profiles.
@@ -138,7 +143,8 @@ type AgentSpec struct {
 	// +optional
 	Appearance *AgentAppearance `json:"appearance,omitempty"`
 
-	// Image is the container image used for the Agent runtime.
+	// Image is the container image used for the Agent runtime. Empty uses the
+	// platform base image.
 	// +optional
 	Image string `json:"image,omitempty"`
 
@@ -190,7 +196,8 @@ type AgentSpec struct {
 	// +kubebuilder:validation:MaxItems=32
 	Tools []AgentTool `json:"tools,omitempty"`
 
-	// NixStoreSize sets the size of the agent-specific nix store PVC.
+	// NixStoreSize sets the size of the Agent claim, which holds its home,
+	// immutable skills and browser state.
 	// +kubebuilder:default="5Gi"
 	// +optional
 	NixStoreSize resource.Quantity `json:"nixStoreSize,omitempty"`
@@ -266,7 +273,6 @@ func (s *AgentStatus) FailedWake() string {
 	return degraded.LastTransitionTime.UTC().Format(time.RFC3339)
 }
 
-// +genclient
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status

@@ -7,19 +7,20 @@ WORKDIR /workspace
 # Copy the Go Modules manifests
 COPY go.mod go.mod
 COPY go.sum go.sum
-# cache deps before building and copying source so that we don't need to re-download as much
-# and so that source changes don't invalidate our downloaded layer
+# Cache deps before copying the source. Source changes then don't invalidate the downloaded layer,
+# and we don't need to re-download as much.
 RUN go mod download
 
 # Copy the Go source (relies on .dockerignore to filter)
 COPY . .
 
 # Build
-# the GOARCH has no default value to allow the binary to be built according to the host where the command
-# was called. For example, if we call make docker-build in a local env which has the Apple Silicon M1 SO
-# the docker BUILDPLATFORM arg will be linux/arm64 when for Apple x86 it will be linux/amd64. Therefore,
-# by leaving it empty we can ensure that the container and binary shipped on it will have the same platform.
-RUN CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -a -o agentz ./cmd/agentz
+# GOARCH has no default value, so the binary is built for the platform of the host that runs the command.
+# For example, make docker-build on an Apple Silicon Mac sets the docker BUILDPLATFORM arg to linux/arm64.
+# On an Intel Mac it is linux/amd64. Leaving GOARCH empty keeps the container and its binary on the same
+# platform.
+RUN --mount=type=cache,target=/root/.cache/go-build \
+    CGO_ENABLED=0 GOOS=${TARGETOS:-linux} GOARCH=${TARGETARCH} go build -trimpath -ldflags="-s -w" -o agentz ./cmd/agentz
 
 # The gateway uses native Git for authenticated repository operations.
 FROM debian:trixie-slim@sha256:a72b4433de1cf7d6bae0c4cee74d0547f58601a643b3375f070c51600d63b6b2

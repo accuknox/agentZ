@@ -52,6 +52,7 @@ function AvatarFallback({
   )
 }
 
+/** initialsFromLabel returns up to two initials from a person's name or email. */
 function initialsFromLabel(label: string) {
   return label
     .split(/\s+/)
@@ -154,4 +155,12 @@ function OrganizationAvatar({
   )
 }
 
-export { Avatar, AvatarImage, AvatarFallback, OrganizationAvatar, UserAvatar, UserIdentity }
+export {
+  Avatar,
+  AvatarImage,
+  AvatarFallback,
+  initialsFromLabel,
+  OrganizationAvatar,
+  UserAvatar,
+  UserIdentity,
+}

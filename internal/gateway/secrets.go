@@ -3,7 +3,6 @@ package gateway
 import (
 	"cmp"
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
@@ -19,8 +18,10 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
+	"k8s.io/apimachinery/pkg/types"
 	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
@@ -42,49 +43,24 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, agtName gate
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	ns, err := tenantNamespace(r.Context())
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
 	tenant, err := tenantObject(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-
-	name, ok := validAgentName(w, r, agtName, "agentName")
-	if !ok {
-		return
-	}
-
-	exists, err := s.queries.GatewayAgentExists(
-		r.Context(),
-		gatewaydb.GatewayAgentExistsParams{
-			TenantNamespace: ns,
-			AgentName:       name,
-		},
-	)
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	if !exists {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"agent not found",
-			errAgentNotFound,
-		))
+	ns, name, apiErr := s.secretAgent(r.Context(), agtName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
 	var req gatewayapi.CreateSecretRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
-	secret, record, apiErr := s.secretFromRequest(ns, tenant, name, req)
+	secret, record, apiErr := s.secretFromRequest(r.Context(), ns, tenant, name, req)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
@@ -96,13 +72,7 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, agtName gate
 
 	var warning *gatewayapi.SecretWarning
 	if params.UpdateSandbox != nil && *params.UpdateSandbox {
-		warning, apiErr = s.updateSecretSandboxHosts(
-			r.Context(),
-			ns,
-			name,
-			claims.UserID,
-			secret.Spec.Hosts,
-		)
+		warning, apiErr = s.updateSecretSandboxHosts(r.Context(), ns, name, claims.UserID, secret.Spec.Hosts)
 		if apiErr != nil {
 			apiutil.WriteError(w, r, apiErr)
 			return
@@ -114,7 +84,7 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, agtName gate
 		return
 	}
 
-	if err := s.k8sClient.Create(r.Context(), secret); err != nil {
+	if err := s.kube.client.Create(r.Context(), secret); err != nil {
 		_ = s.deleteAgentSecretRuntime(r.Context(), ns, name, secret.Spec.Key)
 		apiutil.WriteError(w, r, mapKubeHTTPError("create secret", err))
 		return
@@ -122,37 +92,26 @@ func (s *Service) PutSecret(w http.ResponseWriter, r *http.Request, agtName gate
 
 	err = s.syncAgentEnv(r.Context(), name, claims.UserID, []string{secret.Spec.Key}, nil)
 	if err != nil {
-		_ = s.k8sClient.Delete(r.Context(), secret)
+		_ = s.kube.client.Delete(r.Context(), secret)
 		_ = s.deleteAgentSecretRuntime(r.Context(), ns, name, secret.Spec.Key)
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 
-	actors, err := s.resourceActors(
-		r.Context(),
-		secret.Spec.CreatedByUserID,
-		secret.Spec.LastModifiedByUserID,
-	)
+	actors, err := s.resourceActors(r.Context(), secret.Spec.CreatedByUserID, secret.Spec.LastModifiedByUserID)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	apiutil.WriteJSON(
-		w,
-		http.StatusCreated,
-		gatewayapi.PutSecretsResponse{
-			Secret:  s.secretListItem(*secret, actors),
-			Warning: warning,
-		},
-	)
+	apiutil.WriteJSON(w, http.StatusCreated, gatewayapi.PutSecretsResponse{
+		Secret:  s.secretListItem(*secret, actors),
+		Warning: warning,
+	})
 }
 
 func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName, userID string, secretHosts []string) (*gatewayapi.SecretWarning, *apiutil.APIError) {
-	agt, err := s.resolver.client.AgentzV1alpha1().Agents(ns).Get(
-		ctx,
-		agtName,
-		metav1.GetOptions{},
-	)
+	agt := &agentzv1alpha1.Agent{}
+	err := s.kube.authorityReader().Get(ctx, types.NamespacedName{Namespace: ns, Name: agtName}, agt)
 	if err != nil {
 		return nil, mapKubeHTTPError("get agent", err)
 	}
@@ -167,11 +126,7 @@ func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName, use
 
 		parsed, err := sandboxutil.ParseHost(host)
 		if err != nil {
-			return nil, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_request",
-				"request validation failed",
-				errBadRequest,
+			return nil, invalidRequest(
 				gatewayapi.FieldError{
 					Field:   "hosts",
 					Message: fmt.Sprintf("host %q cannot be added to sandbox: %v", host, err),
@@ -192,56 +147,66 @@ func (s *Service) updateSecretSandboxHosts(ctx context.Context, ns, agtName, use
 		}, nil
 	}
 
-	err = retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			sandbox, err := s.resolver.client.AgentzV1alpha1().Sandboxes(ns).Get(
-				ctx,
-				sandboxName,
-				metav1.GetOptions{},
-			)
-			if err != nil {
-				return err
-			}
-
-			seen := make(map[string]struct{}, len(sandbox.Spec.AllowedHosts)+len(addHosts))
-			merged := make([]string, 0, len(sandbox.Spec.AllowedHosts)+len(addHosts))
-			for _, host := range sandbox.Spec.AllowedHosts {
-				if _, ok := seen[host]; ok {
-					continue
-				}
-				seen[host] = struct{}{}
-				merged = append(merged, host)
-			}
-
-			var changed bool
-			for _, host := range addHosts {
-				if _, ok := seen[host]; ok {
-					continue
-				}
-				seen[host] = struct{}{}
-				merged = append(merged, host)
-				changed = true
-			}
-			if !changed {
-				return nil
-			}
-
-			sandbox.Spec.AllowedHosts = merged
-			sandbox.Spec.LastModifiedByUserID = userID
-			_, err = s.resolver.client.AgentzV1alpha1().Sandboxes(ns).Update(
-				ctx,
-				sandbox,
-				metav1.UpdateOptions{},
-			)
+	err = retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		sandbox := &agentzv1alpha1.Sandbox{}
+		err := s.kube.authorityReader().Get(ctx, types.NamespacedName{Namespace: ns, Name: sandboxName}, sandbox)
+		if err != nil {
 			return err
-		},
-	)
+		}
+
+		seen := make(map[string]struct{}, len(sandbox.Spec.AllowedHosts)+len(addHosts))
+		merged := make([]string, 0, len(sandbox.Spec.AllowedHosts)+len(addHosts))
+		for _, host := range sandbox.Spec.AllowedHosts {
+			if _, ok := seen[host]; ok {
+				continue
+			}
+			seen[host] = struct{}{}
+			merged = append(merged, host)
+		}
+
+		var changed bool
+		for _, host := range addHosts {
+			if _, ok := seen[host]; ok {
+				continue
+			}
+			seen[host] = struct{}{}
+			merged = append(merged, host)
+			changed = true
+		}
+		if !changed {
+			return nil
+		}
+
+		sandbox.Spec.AllowedHosts = merged
+		sandbox.Spec.LastModifiedByUserID = userID
+		return s.kube.client.Update(ctx, sandbox)
+	})
 	if err != nil {
 		return nil, mapKubeHTTPError("update sandbox", err)
 	}
 
 	return nil, nil
+}
+
+// secretAgent resolves the caller's tenant namespace and an existing Agent
+// whose secrets a request addresses, writing the error response otherwise.
+func (s *Service) secretAgent(ctx context.Context, agentName gatewayapi.AgentNamePath) (string, string, *apiutil.APIError) {
+	ns, err := tenantNamespace(ctx)
+	if err != nil {
+		return "", "", apiutil.RequestFailed(err)
+	}
+	name, apiErr := validAgentName(agentName, "agentName")
+	if apiErr != nil {
+		return "", "", apiErr
+	}
+	exists, err := s.db.queries.GatewayAgentExists(ctx, gatewaydb.GatewayAgentExistsParams{TenantNamespace: ns, AgentName: name})
+	if err != nil {
+		return "", "", apiutil.RequestFailed(err)
+	}
+	if !exists {
+		return "", "", apiutil.NotFound("agent not found", errAgentNotFound)
+	}
+	return ns, name, nil
 }
 
 // DeleteSecret handles POST /api/secret/{agentName}/delete.
@@ -251,56 +216,25 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, agentName
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	ns, err := tenantNamespace(r.Context())
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-
-	name, ok := validAgentName(w, r, agentName, "agentName")
-	if !ok {
-		return
-	}
-
-	exists, err := s.queries.GatewayAgentExists(
-		r.Context(),
-		gatewaydb.GatewayAgentExistsParams{
-			TenantNamespace: ns,
-			AgentName:       name,
-		},
-	)
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	if !exists {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"agent not found",
-			errAgentNotFound,
-		))
+	ns, name, apiErr := s.secretAgent(r.Context(), agentName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
 	var req gatewayapi.DeleteSecretsRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	if len(req.Keys) == 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			gatewayapi.FieldError{Field: "keys", Message: "must contain at least one key"},
-		))
+		apiutil.WriteError(w, r, invalidRequest(gatewayapi.FieldError{Field: "keys", Message: "must contain at least one key"}))
 		return
 	}
 
-	items, err := s.listAgentSecrets(ns, name)
+	items, err := s.listAgentSecrets(r.Context(), ns, name)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 
@@ -313,16 +247,7 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, agentName
 	for i, rawKey := range req.Keys {
 		key := strings.TrimSpace(rawKey)
 		if key == "" {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_request",
-				"request validation failed",
-				errBadRequest,
-				gatewayapi.FieldError{
-					Field:   fmt.Sprintf("keys[%d]", i),
-					Message: "required",
-				},
-			))
+			apiutil.WriteError(w, r, invalidRequest(gatewayapi.FieldError{Field: fmt.Sprintf("keys[%d]", i), Message: "required"}))
 			return
 		}
 
@@ -330,7 +255,7 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, agentName
 		if secret == nil {
 			continue
 		}
-		err := s.k8sClient.Delete(r.Context(), secret)
+		err := s.kube.client.Delete(r.Context(), secret)
 		if err != nil && !apierrors.IsNotFound(err) {
 			apiutil.WriteError(w, r, mapKubeHTTPError("delete secret", err))
 			return
@@ -339,7 +264,7 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, agentName
 	}
 
 	if err := s.syncAgentEnv(r.Context(), name, claims.UserID, nil, removeKeys); err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 
@@ -348,342 +273,140 @@ func (s *Service) DeleteSecret(w http.ResponseWriter, r *http.Request, agentName
 
 // ListSecrets handles GET /api/secret/{agentName}.
 func (s *Service) ListSecrets(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath, params gatewayapi.ListSecretsParams) {
-	ns, err := tenantNamespace(r.Context())
+	ns, name, apiErr := s.secretAgent(r.Context(), agentName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
+		return
+	}
+	limit := pageLimit(params.Limit)
+
+	items, err := s.listAgentSecrets(r.Context(), ns, name)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 
-	name, ok := validAgentName(w, r, agentName, "agentName")
-	if !ok {
-		return
-	}
-	limit, ok := validLimit(w, r, params.Limit)
-	if !ok {
+	descending := params.SortOrder != nil && *params.SortOrder == gatewayapi.ListSecretsParamsSortOrderDesc
+	slices.SortFunc(items, func(a, b agentzv1alpha1.Secret) int {
+		order := cmp.Compare(strings.ToLower(a.Spec.Key), strings.ToLower(b.Spec.Key))
+		if params.SortBy != nil && *params.SortBy == gatewayapi.ListSecretsParamsSortBySecretSortCreatedAt {
+			order = a.CreationTimestamp.Compare(b.CreationTimestamp.Time)
+		}
+		if descending {
+			order = -order
+		}
+		if order != 0 {
+			return order
+		}
+		return cmp.Compare(strings.ToLower(a.Spec.Key), strings.ToLower(b.Spec.Key))
+	})
+
+	offset, apiErr := decodeOffsetPageToken(params.PageToken)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
-	exists, err := s.queries.GatewayAgentExists(
-		r.Context(),
-		gatewaydb.GatewayAgentExistsParams{
-			TenantNamespace: ns,
-			AgentName:       name,
-		},
-	)
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	if !exists {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"agent not found",
-			errAgentNotFound,
-		))
-		return
-	}
-
-	items, err := s.listAgentSecrets(ns, name)
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-
-	descending := params.SortOrder != nil &&
-		*params.SortOrder == gatewayapi.ListSecretsParamsSortOrderDesc
-	slices.SortFunc(
-		items,
-		func(a, b agentzv1alpha1.Secret) int {
-			order := cmp.Compare(strings.ToLower(a.Spec.Key), strings.ToLower(b.Spec.Key))
-			if params.SortBy != nil && *params.SortBy == gatewayapi.ListSecretsParamsSortBySecretSortCreatedAt {
-				order = a.CreationTimestamp.Compare(b.CreationTimestamp.Time)
-			}
-			if descending {
-				order = -order
-			}
-			if order != 0 {
-				return order
-			}
-			return cmp.Compare(strings.ToLower(a.Spec.Key), strings.ToLower(b.Spec.Key))
-		},
-	)
-
-	offset, ok := decodeOffsetPageToken(w, r, params.PageToken)
-	if !ok {
-		return
-	}
-
-	start := min(offset, len(items))
-	end := min(start+limit, len(items))
-	resp := gatewayapi.ListSecretsResponse{
-		Items:         make([]gatewayapi.SecretListItem, 0, end-start),
-		NextPageToken: "",
-	}
-	userIDs := make([]string, 0, (end-start)*2)
-	for _, item := range items[start:end] {
-		userIDs = append(
-			userIDs,
-			item.Spec.CreatedByUserID,
-			item.Spec.LastModifiedByUserID,
-		)
+	page, next := offsetPage(items, offset, limit)
+	userIDs := make([]string, 0, len(page)*2)
+	for _, item := range page {
+		userIDs = append(userIDs, item.Spec.CreatedByUserID, item.Spec.LastModifiedByUserID)
 	}
 	actors, err := s.resourceActors(r.Context(), userIDs...)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	for _, item := range items[start:end] {
+	resp := gatewayapi.ListSecretsResponse{Items: make([]gatewayapi.SecretListItem, 0, len(page)), NextPageToken: next}
+	for _, item := range page {
 		resp.Items = append(resp.Items, s.secretListItem(item, actors))
-	}
-	if end < len(items) {
-		resp.NextPageToken = encodeOffsetToken(end)
 	}
 	apiutil.WriteJSON(w, http.StatusOK, resp)
 }
 
 // WatchSecrets handles POST /api/secret/{agentName}/watch.
-//
-//nolint:gocyclo
 func (s *Service) WatchSecrets(w http.ResponseWriter, r *http.Request, agentName gatewayapi.AgentNamePath) {
-	ns, err := tenantNamespace(r.Context())
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-
-	name, ok := validAgentName(w, r, agentName, "agentName")
-	if !ok {
-		return
-	}
-
-	exists, err := s.queries.GatewayAgentExists(
-		r.Context(),
-		gatewaydb.GatewayAgentExistsParams{
-			TenantNamespace: ns,
-			AgentName:       name,
-		},
-	)
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
-		return
-	}
-	if !exists {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"agent not found",
-			errAgentNotFound,
-		))
-		return
-	}
-
-	var req gatewayapi.WatchSecretsRequest
-	if r.Body != nil && !decodeJSONBody(w, r, &req, true) {
-		return
-	}
-
-	keyFilter := map[string]struct{}{}
-	if req.Keys != nil {
-		for i, rawKey := range *req.Keys {
+	s.serveStream(w, r, func(r *http.Request, wake chan<- struct{}) (*stream, *apiutil.APIError) {
+		ns, name, apiErr := s.secretAgent(r.Context(), agentName)
+		if apiErr != nil {
+			return nil, apiErr
+		}
+		var req gatewayapi.WatchSecretsRequest
+		if apiErr := apiutil.DecodeJSONBody(r, &req, true); apiErr != nil {
+			return nil, apiErr
+		}
+		keys := map[string]struct{}{}
+		for i, rawKey := range ptr.Deref(req.Keys, nil) {
 			key := strings.TrimSpace(rawKey)
+			field := fmt.Sprintf("keys[%d]", i)
 			if key == "" {
-				apiutil.WriteError(w, r, apiutil.NewError(
-					http.StatusBadRequest,
-					"invalid_request",
-					"request validation failed",
-					errBadRequest,
-					gatewayapi.FieldError{
-						Field:   fmt.Sprintf("keys[%d]", i),
-						Message: "required",
-					},
-				))
-				return
+				return nil, invalidRequest(gatewayapi.FieldError{Field: field, Message: "required"})
 			}
 			if !secretKeyPattern.MatchString(key) {
-				apiutil.WriteError(w, r, apiutil.NewError(
-					http.StatusBadRequest,
-					"invalid_request",
-					"request validation failed",
-					errBadRequest,
-					gatewayapi.FieldError{
-						Field:   fmt.Sprintf("keys[%d]", i),
-						Message: "must be a valid environment variable name",
-					},
-				))
-				return
+				message := "must be a valid environment variable name"
+				return nil, invalidRequest(gatewayapi.FieldError{Field: field, Message: message})
 			}
-			keyFilter[strings.ToLower(key)] = struct{}{}
+			keys[strings.ToLower(key)] = struct{}{}
 		}
-	}
-
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		apiutil.WriteInternalError(w, r, errors.New("streaming is unavailable"))
-		return
-	}
-
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
-
-	prev := map[string]gatewayapi.SecretListItem{}
-	send := func(event string, items []gatewayapi.SecretListItem) bool {
-		if len(items) == 0 {
-			return true
+		watched := func(secret *agentzv1alpha1.Secret) bool {
+			_, ok := keys[strings.ToLower(secret.Spec.Key)]
+			return secret.Spec.AgentRef.Name == name && (len(keys) == 0 || ok)
 		}
-
-		raw, err := json.Marshal(gatewayapi.WatchSecretsEvent{Items: items})
-		if err != nil {
-			apiutil.RecordRequestError(w, "internal_error", err)
-			return false
-		}
-		if event != "" {
-			if _, err := fmt.Fprintf(w, "event: %s\n", event); err != nil {
-				return false
+		secrets := s.kube.resolver.secrets.watch(r.Context(), ns, watched, wake)
+		sent := sentItems[gatewayapi.SecretListItem]{}
+		return &stream{update: func(ctx context.Context, out sseWriter) (time.Duration, error) {
+			var deleted []gatewayapi.SecretListItem
+			for _, c := range secrets.take() {
+				if !c.deleted {
+					continue
+				}
+				if item, ok := sent.forget(c.object.Spec.Key); ok {
+					deleted = append(deleted, item)
+				}
 			}
-		}
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
-			return false
-		}
-		flusher.Flush()
-		return true
-	}
-
-	events, cancel := s.resolver.watchSecrets()
-	defer cancel()
-
-	writeChanges := func() bool {
-		items, err := s.listAgentSecrets(ns, name)
-		if err != nil {
-			if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
-				return false
+			if len(deleted) > 0 {
+				if err := out.send("DELETE", gatewayapi.WatchSecretsEvent{Items: deleted}); err != nil {
+					return 0, err
+				}
 			}
-			apiutil.RecordRequestError(w, "internal_error", err)
-			return false
-		}
-
-		slices.SortFunc(
-			items,
-			func(a, b agentzv1alpha1.Secret) int {
+			items, err := s.listAgentSecrets(ctx, ns, name)
+			if err != nil {
+				return 0, err
+			}
+			items = slices.DeleteFunc(items, func(item agentzv1alpha1.Secret) bool { return !watched(&item) })
+			slices.SortFunc(items, func(a, b agentzv1alpha1.Secret) int {
 				return strings.Compare(strings.ToLower(a.Spec.Key), strings.ToLower(b.Spec.Key))
-			},
-		)
-
-		filtered := make([]agentzv1alpha1.Secret, 0, len(items))
-		userIDs := make([]string, 0, len(items)*2)
-		for _, item := range items {
-			if len(keyFilter) > 0 {
-				if _, ok := keyFilter[strings.ToLower(item.Spec.Key)]; !ok {
-					continue
-				}
+			})
+			userIDs := make([]string, 0, len(items)*2)
+			for _, item := range items {
+				userIDs = append(userIDs, item.Spec.CreatedByUserID, item.Spec.LastModifiedByUserID)
 			}
-			filtered = append(filtered, item)
-			userIDs = append(
-				userIDs,
-				item.Spec.CreatedByUserID,
-				item.Spec.LastModifiedByUserID,
-			)
-		}
-		actors, err := s.resourceActors(r.Context(), userIDs...)
-		if err != nil {
-			apiutil.RecordRequestError(w, "internal_error", err)
-			return false
-		}
-
-		changed := make([]gatewayapi.SecretListItem, 0, len(filtered))
-		for _, item := range filtered {
-			summary := s.secretListItem(item, actors)
-			prevItem, ok := prev[summary.Key]
-			sameProvider := prevItem.Provider == nil && summary.Provider == nil
-			if prevItem.Provider != nil && summary.Provider != nil {
-				sameProvider = *prevItem.Provider == *summary.Provider
+			actors, err := s.resourceActors(ctx, userIDs...)
+			if err != nil {
+				return 0, err
 			}
-			sameLastRefresh := prevItem.LastRefreshTime == nil && summary.LastRefreshTime == nil
-			if prevItem.LastRefreshTime != nil && summary.LastRefreshTime != nil {
-				sameLastRefresh = prevItem.LastRefreshTime.Equal(*summary.LastRefreshTime)
+			summaries := make([]gatewayapi.SecretListItem, 0, len(items))
+			for _, item := range items {
+				summaries = append(summaries, s.secretListItem(item, actors))
 			}
-			sameTokenExpiry := prevItem.TokenExpiryTime == nil && summary.TokenExpiryTime == nil
-			if prevItem.TokenExpiryTime != nil && summary.TokenExpiryTime != nil {
-				sameTokenExpiry = prevItem.TokenExpiryTime.Equal(*summary.TokenExpiryTime)
+			changed, err := sent.changed(summaries, func(item gatewayapi.SecretListItem) string { return item.Key })
+			if err != nil || len(changed) == 0 {
+				return 0, err
 			}
-			unchanged := ok &&
-				prevItem.Key == summary.Key &&
-				prevItem.Type == summary.Type &&
-				slices.Equal(prevItem.Hosts, summary.Hosts) &&
-				sameProvider &&
-				prevItem.Status == summary.Status &&
-				prevItem.Reason == summary.Reason &&
-				prevItem.Message == summary.Message &&
-				prevItem.CreatedAt.Equal(summary.CreatedAt) &&
-				prevItem.CreatedBy.Id == summary.CreatedBy.Id &&
-				prevItem.LastModifiedBy.Id == summary.LastModifiedBy.Id &&
-				sameLastRefresh &&
-				sameTokenExpiry
-			if unchanged {
-				continue
-			}
-
-			prev[summary.Key] = summary
-			changed = append(changed, summary)
-		}
-
-		return send("", changed)
-	}
-
-	if !writeChanges() {
-		return
-	}
-
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case <-s.ctx.Done():
-			return
-		case evt, ok := <-events:
-			if !ok {
-				return
-			}
-			if evt.Type == secretWatchEventDeleted {
-				if evt.Secret == nil || evt.Secret.Namespace != ns {
-					continue
-				}
-				if evt.Secret.Spec.AgentRef.Name != name {
-					continue
-				}
-				if len(keyFilter) > 0 {
-					if _, ok := keyFilter[strings.ToLower(evt.Secret.Spec.Key)]; !ok {
-						continue
-					}
-				}
-
-				item, ok := prev[evt.Secret.Spec.Key]
-				delete(prev, evt.Secret.Spec.Key)
-				if ok && !send("DELETE", []gatewayapi.SecretListItem{item}) {
-					return
-				}
-				continue
-			}
-			if !writeChanges() {
-				return
-			}
-		}
-	}
+			return 0, out.send("", gatewayapi.WatchSecretsEvent{Items: changed})
+		}}, nil
+	})
 }
 
-func (s *Service) secretFromRequest(ns string, tenant *agentzv1alpha1.Tenant, agtName string, req gatewayapi.CreateSecretRequest) (*agentzv1alpha1.Secret, secretstore.Record, *apiutil.APIError) {
+func (s *Service) secretFromRequest(ctx context.Context, ns string, tenant *agentzv1alpha1.Tenant, agtName string, req gatewayapi.CreateSecretRequest) (*agentzv1alpha1.Secret, secretstore.Record, *apiutil.APIError) {
 	key := strings.TrimSpace(req.Key)
-	items, err := s.listAgentSecrets(ns, agtName)
+	items, err := s.listAgentSecrets(ctx, ns, agtName)
 	if err != nil {
-		return nil, nil, apiutil.NewError(http.StatusInternalServerError, "internal_error", "request failed", err)
+		return nil, nil, apiutil.RequestFailed(err)
 	}
 	for _, item := range items {
 		if strings.EqualFold(item.Spec.Key, key) {
-			return nil, nil, apiutil.NewError(
-				http.StatusConflict,
-				"conflict",
+			return nil, nil, apiutil.Conflict(
 				"secret already exists",
 				errBadRequest,
 				gatewayapi.FieldError{Field: "key", Message: "secret key already exists"},
@@ -705,13 +428,7 @@ func (s *Service) secretFromRequest(ns string, tenant *agentzv1alpha1.Tenant, ag
 	switch req.Type {
 	case gatewayapi.SecretType("static"):
 		if req.Value == nil || strings.TrimSpace(*req.Value) == "" {
-			return nil, nil, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_request",
-				"request validation failed",
-				errBadRequest,
-				gatewayapi.FieldError{Field: "value", Message: "required"},
-			)
+			return nil, nil, invalidRequest(gatewayapi.FieldError{Field: "value", Message: "required"})
 		}
 		spec.Type = agentzv1alpha1.SecretTypeStatic
 		secretwebhook.ApplyDefaults(&spec)
@@ -724,19 +441,11 @@ func (s *Service) secretFromRequest(ns string, tenant *agentzv1alpha1.Tenant, ag
 		}
 	case gatewayapi.SecretType("oauth"):
 		if req.Oauth == nil {
-			return nil, nil, apiutil.NewError(
-				http.StatusBadRequest,
-				"invalid_request",
-				"request validation failed",
-				errBadRequest,
-				gatewayapi.FieldError{Field: "oauth", Message: "required"},
-			)
+			return nil, nil, invalidRequest(gatewayapi.FieldError{Field: "oauth", Message: "required"})
 		}
 
 		spec.Type = agentzv1alpha1.SecretTypeOAuth
-		spec.OAuth = &agentzv1alpha1.SecretOAuthSpec{
-			Scopes: append([]string{}, req.Oauth.Scopes...),
-		}
+		spec.OAuth = &agentzv1alpha1.SecretOAuthSpec{Scopes: append([]string{}, req.Oauth.Scopes...)}
 		if req.Oauth.Provider != nil {
 			spec.OAuth.Provider = strings.TrimSpace(*req.Oauth.Provider)
 		}
@@ -817,13 +526,7 @@ func (s *Service) secretFromRequest(ns string, tenant *agentzv1alpha1.Tenant, ag
 		}
 		record = runtimeRecord
 	default:
-		return nil, nil, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request validation failed",
-			errBadRequest,
-			gatewayapi.FieldError{Field: "type", Message: "must be static or oauth"},
-		)
+		return nil, nil, invalidRequest(gatewayapi.FieldError{Field: "type", Message: "must be static or oauth"})
 	}
 
 	secret := &agentzv1alpha1.Secret{
@@ -849,20 +552,14 @@ func (s *Service) secretFromRequest(ns string, tenant *agentzv1alpha1.Tenant, ag
 	return secret, record, nil
 }
 
-func (s *Service) listAgentSecrets(namespace string, agentName string) ([]agentzv1alpha1.Secret, error) {
-	list, err := s.resolver.secrets.Secrets(namespace).List(labels.Everything())
-	if err != nil {
+func (s *Service) listAgentSecrets(ctx context.Context, namespace string, agentName string) ([]agentzv1alpha1.Secret, error) {
+	list := &agentzv1alpha1.SecretList{}
+	if err := s.kube.resolver.cache.List(ctx, list, ctrlclient.InNamespace(namespace)); err != nil {
 		return nil, err
 	}
-
-	items := make([]agentzv1alpha1.Secret, 0, len(list))
-	for _, item := range list {
-		if item.Spec.AgentRef.Name != agentName {
-			continue
-		}
-		items = append(items, *item.DeepCopy())
-	}
-	return items, nil
+	return slices.DeleteFunc(list.Items, func(item agentzv1alpha1.Secret) bool {
+		return item.Spec.AgentRef.Name != agentName
+	}), nil
 }
 
 func (s *Service) secretListItem(secret agentzv1alpha1.Secret, actors map[string]gatewayapi.ResourceActor) gatewayapi.SecretListItem {
@@ -934,12 +631,12 @@ func (s *Service) deleteAgentSecretRuntime(ctx context.Context, namespace, agent
 }
 
 func (s *Service) deleteAgentSecretResources(ctx context.Context, namespace, agentName string) error {
-	items, err := s.listAgentSecrets(namespace, agentName)
+	items, err := s.listAgentSecrets(ctx, namespace, agentName)
 	if err != nil {
 		return err
 	}
 	for i := range items {
-		if err := s.k8sClient.Delete(ctx, &items[i]); err != nil && !apierrors.IsNotFound(err) {
+		if err := s.kube.client.Delete(ctx, &items[i]); err != nil && !apierrors.IsNotFound(err) {
 			return err
 		}
 	}
@@ -962,74 +659,61 @@ func (s *Service) syncAgentEnv(ctx context.Context, agentName, userID string, ad
 		removeSet[strings.TrimSpace(key)] = struct{}{}
 	}
 
-	return retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			agt, err := s.resolver.client.AgentzV1alpha1().Agents(ns).Get(ctx, agentName, metav1.GetOptions{})
-			if err != nil {
-				return err
-			}
-
-			addSet := make(map[string]string, len(add))
-			for _, key := range add {
-				name := strings.TrimSpace(key)
-				addSet[name] = sinjector.PlaceholderPrefix + name
-			}
-			env := make([]corev1.EnvVar, 0, len(agt.Spec.Env)+len(addSet))
-			var changed bool
-			for _, item := range agt.Spec.Env {
-				if _, ok := removeSet[item.Name]; ok {
-					changed = true
-					continue
-				}
-				value, ok := addSet[item.Name]
-				if !ok {
-					env = append(env, item)
-					continue
-				}
-				delete(addSet, item.Name)
-				if item.Value == value && item.ValueFrom == nil {
-					env = append(env, item)
-					continue
-				}
-				changed = true
-				env = append(env, corev1.EnvVar{Name: item.Name, Value: value})
-			}
-
-			keys := make([]string, 0, len(addSet))
-			for key := range addSet {
-				keys = append(keys, key)
-			}
-			slices.Sort(keys)
-			for _, key := range keys {
-				changed = true
-				env = append(env, corev1.EnvVar{Name: key, Value: addSet[key]})
-			}
-			if !changed {
-				return nil
-			}
-
-			agt.Spec.Env = env
-			agt.Spec.LastModifiedByUserID = userID
-			_, err = s.resolver.client.AgentzV1alpha1().Agents(ns).Update(ctx, agt, metav1.UpdateOptions{})
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		agt := &agentzv1alpha1.Agent{}
+		err := s.kube.authorityReader().Get(ctx, types.NamespacedName{Namespace: ns, Name: agentName}, agt)
+		if err != nil {
 			return err
-		},
-	)
+		}
+
+		addSet := make(map[string]string, len(add))
+		for _, key := range add {
+			name := strings.TrimSpace(key)
+			addSet[name] = sinjector.PlaceholderPrefix + name
+		}
+		env := make([]corev1.EnvVar, 0, len(agt.Spec.Env)+len(addSet))
+		var changed bool
+		for _, item := range agt.Spec.Env {
+			if _, ok := removeSet[item.Name]; ok {
+				changed = true
+				continue
+			}
+			value, ok := addSet[item.Name]
+			if !ok {
+				env = append(env, item)
+				continue
+			}
+			delete(addSet, item.Name)
+			if item.Value == value && item.ValueFrom == nil {
+				env = append(env, item)
+				continue
+			}
+			changed = true
+			env = append(env, corev1.EnvVar{Name: item.Name, Value: value})
+		}
+
+		keys := make([]string, 0, len(addSet))
+		for key := range addSet {
+			keys = append(keys, key)
+		}
+		slices.Sort(keys)
+		for _, key := range keys {
+			changed = true
+			env = append(env, corev1.EnvVar{Name: key, Value: addSet[key]})
+		}
+		if !changed {
+			return nil
+		}
+
+		agt.Spec.Env = env
+		agt.Spec.LastModifiedByUserID = userID
+		return s.kube.client.Update(ctx, agt)
+	})
 }
 
 func mapOpenBaoError(err error) *apiutil.APIError {
 	if errors.Is(err, baoapi.ErrSecretNotFound) {
-		return apiutil.NewError(
-			http.StatusNotFound,
-			"not_found",
-			"secret not found",
-			errors.New("openbao secret not found"),
-		)
+		return apiutil.NotFound("secret not found", errors.New("openbao secret not found"))
 	}
-	return apiutil.NewError(
-		http.StatusInternalServerError,
-		"internal_error",
-		"request failed",
-		errors.New("openbao request failed"),
-	)
+	return apiutil.RequestFailed(errors.New("openbao request failed"))
 }

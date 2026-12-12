@@ -909,30 +909,32 @@ type AgentShareGrant struct {
 }
 
 type ChatInput struct {
-	ID             uuid.UUID                 `json:"id"`
-	Sequence       pgtype.Int8               `json:"sequence"`
-	WorkspaceID    string                    `json:"workspace_id"`
-	AgentName      string                    `json:"agent_name"`
-	SessionID      string                    `json:"session_id"`
-	OrganizationID string                    `json:"organization_id"`
-	AuthorID       string                    `json:"author_id"`
-	AuthorName     string                    `json:"author_name"`
-	Directory      string                    `json:"directory"`
-	Resume         bool                      `json:"resume"`
-	Content        []byte                    `json:"content"`
-	Delivery       string                    `json:"delivery"`
-	State          string                    `json:"state"`
-	Revision       int64                     `json:"revision"`
-	MessageID      string                    `json:"message_id"`
-	Error          string                    `json:"error"`
-	CreatedAt      time.Time                 `json:"created_at"`
-	UpdatedAt      time.Time                 `json:"updated_at"`
-	Origin         ChatInputOrigin           `json:"origin"`
-	SourceID       pgtype.Text               `json:"source_id"`
-	PartID         pgtype.Text               `json:"part_id"`
-	Generation     int64                     `json:"generation"`
-	CompletedAt    pgtype.Timestamptz        `json:"completed_at"`
-	Outcome        NullChatBackgroundOutcome `json:"outcome"`
+	ID              uuid.UUID                 `json:"id"`
+	Sequence        pgtype.Int8               `json:"sequence"`
+	WorkspaceID     string                    `json:"workspace_id"`
+	AgentName       string                    `json:"agent_name"`
+	SessionID       string                    `json:"session_id"`
+	OrganizationID  string                    `json:"organization_id"`
+	AuthorID        string                    `json:"author_id"`
+	AuthorName      string                    `json:"author_name"`
+	Directory       string                    `json:"directory"`
+	Resume          bool                      `json:"resume"`
+	Content         []byte                    `json:"content"`
+	Delivery        string                    `json:"delivery"`
+	State           string                    `json:"state"`
+	Revision        int64                     `json:"revision"`
+	MessageID       string                    `json:"message_id"`
+	Error           string                    `json:"error"`
+	CreatedAt       time.Time                 `json:"created_at"`
+	UpdatedAt       time.Time                 `json:"updated_at"`
+	Origin          ChatInputOrigin           `json:"origin"`
+	SourceID        pgtype.Text               `json:"source_id"`
+	PartID          pgtype.Text               `json:"part_id"`
+	Generation      int64                     `json:"generation"`
+	CompletedAt     pgtype.Timestamptz        `json:"completed_at"`
+	Outcome         NullChatBackgroundOutcome `json:"outcome"`
+	WorkflowName    pgtype.Text               `json:"workflow_name"`
+	WorkflowRunName pgtype.Text               `json:"workflow_run_name"`
 }
 
 type ChatSession struct {

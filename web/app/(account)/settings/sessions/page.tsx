@@ -2,14 +2,12 @@ import { RequestError } from "@/components/request-error"
 import type { Metadata } from "next"
 import { Suspense } from "react"
 import { AdministrationPageHeader } from "@/components/administration"
-import { headers } from "next/headers"
 import { and, asc, desc, eq, gt } from "drizzle-orm"
 import * as z from "zod"
-import { getAuth } from "@/lib/auth"
+import { getAuthSession } from "@/lib/auth"
 import { getDB, schema } from "@/db"
-import { deleteSessionFormAction } from "@/data/session.actions"
-import { SessionsTable } from "./sessions-table"
-import { searchParamStringSchema, type SearchParamStringInput } from "@/lib/search-params"
+import { SessionsTable } from "@/features/sessions/sessions-table"
+import { searchParamStringSchema } from "@/lib/search-params"
 
 export const metadata: Metadata = {
   title: "Sessions",
@@ -20,25 +18,19 @@ const searchSchema = z.object({
   sort_order: searchParamStringSchema.pipe(z.enum(["asc", "desc"]).default("desc")),
 })
 
-type SearchParams = {
-  sort_by?: SearchParamStringInput
-  sort_order?: SearchParamStringInput
-}
-
-export default function SessionsPage({ searchParams }: { searchParams: Promise<SearchParams> }) {
+export default function SessionsPage({ searchParams }: PageProps<"/settings/sessions">) {
   return (
-    <main className="flex min-w-0 flex-1 flex-col gap-6 p-0">
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader title="Sessions" />
-      <Suspense fallback={<TableSkeleton />}>
+      <Suspense fallback={<SessionsTable sorting={searchSchema.parse({})} />}>
         <Sessions searchParams={searchParams} />
       </Suspense>
-    </main>
+    </div>
   )
 }
 
-async function Sessions({ searchParams }: { searchParams: Promise<SearchParams> }) {
-  const [requestHeaders, search] = await Promise.all([headers(), searchParams])
-  const parsed = searchSchema.safeParse(search)
+async function Sessions({ searchParams }: Pick<PageProps<"/settings/sessions">, "searchParams">) {
+  const parsed = searchSchema.safeParse(await searchParams)
   if (!parsed.success)
     return (
       <RequestError
@@ -47,63 +39,25 @@ async function Sessions({ searchParams }: { searchParams: Promise<SearchParams> 
         description="Choose a supported sort field and order."
       />
     )
-  const sorting = parsed.data
-  const auth = getAuth()
-  let currentToken: string | undefined
-  let sessions: (typeof schema.sessions.$inferSelect)[] | undefined
-  let errorMessage: string | undefined
-
-  try {
-    const currentSession = await auth.api.getSession({ headers: requestHeaders })
-
-    if (!currentSession) {
-      errorMessage = "Unauthorized"
-    } else {
-      currentToken = currentSession.session.token
-      const column =
-        sorting.sort_by === "created_at" ? schema.sessions.createdAt : schema.sessions.updatedAt
-      const order = sorting.sort_order === "asc" ? asc(column) : desc(column)
-      sessions = await getDB()
-        .select()
-        .from(schema.sessions)
-        .where(
-          and(
-            eq(schema.sessions.userId, currentSession.user.id),
-            gt(schema.sessions.expiresAt, new Date())
-          )
-        )
-        .orderBy(desc(eq(schema.sessions.token, currentToken)), order, asc(schema.sessions.id))
-    }
-  } catch (error) {
-    errorMessage = error instanceof Error ? error.message : "Failed to load sessions"
-  }
-
-  if (errorMessage || !currentToken || !sessions) {
-    return (
-      <RequestError
-        title="Could not load active sessions"
-        description={errorMessage ?? "Failed to load sessions"}
-      />
+  const auth = await getAuthSession()
+  if (!auth) return null
+  const { session, user } = auth.session
+  const column =
+    parsed.data.sort_by === "created_at" ? schema.sessions.createdAt : schema.sessions.updatedAt
+  const rows = await getDB()
+    .select({
+      createdAt: schema.sessions.createdAt,
+      token: schema.sessions.token,
+      updatedAt: schema.sessions.updatedAt,
+      userAgent: schema.sessions.userAgent,
+    })
+    .from(schema.sessions)
+    .where(and(eq(schema.sessions.userId, user.id), gt(schema.sessions.expiresAt, new Date())))
+    .orderBy(
+      desc(eq(schema.sessions.token, session.token)),
+      parsed.data.sort_order === "asc" ? asc(column) : desc(column),
+      asc(schema.sessions.id)
     )
-  }
 
-  return (
-    <SessionsTable
-      currentToken={currentToken}
-      deleteSessionAction={deleteSessionFormAction}
-      sessions={sessions}
-      sortBy={sorting.sort_by}
-      sortOrder={sorting.sort_order}
-    />
-  )
-}
-
-function TableSkeleton() {
-  return (
-    <div className="flex flex-col gap-3 px-4 md:px-6">
-      <div className="h-10 rounded-md bg-muted/20" />
-      <div className="h-10 rounded-md bg-muted/20" />
-      <div className="h-10 rounded-md bg-muted/20" />
-    </div>
-  )
+  return <SessionsTable sessions={{ currentToken: session.token, rows }} sorting={parsed.data} />
 }

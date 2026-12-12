@@ -14,15 +14,11 @@ const internalTenantNamespaceHeader = "X-AgentZ-Tenant-Namespace"
 
 // RequestEditor attaches the manager token and tenant namespace to gateway
 // requests made on behalf of one tenant.
-func RequestEditor(tokenPath string, namespace string) gatewayapi.RequestEditorFn {
+func RequestEditor(tokenPath, namespace string) gatewayapi.RequestEditorFn {
 	return func(_ context.Context, req *http.Request) error {
 		token, err := os.ReadFile(tokenPath)
 		if err != nil {
-			return fmt.Errorf(
-				"read service account token %q: %w",
-				tokenPath,
-				err,
-			)
+			return fmt.Errorf("read service account token %q: %w", tokenPath, err)
 		}
 
 		value := strings.TrimSpace(string(token))
@@ -31,10 +27,7 @@ func RequestEditor(tokenPath string, namespace string) gatewayapi.RequestEditorF
 		}
 
 		req.Header.Set("Authorization", "Bearer "+value)
-		req.Header.Set(
-			internalTenantNamespaceHeader,
-			strings.TrimSpace(namespace),
-		)
+		req.Header.Set(internalTenantNamespaceHeader, strings.TrimSpace(namespace))
 		return nil
 	}
 }

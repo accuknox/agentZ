@@ -5,6 +5,7 @@ import (
 	"strings"
 	"time"
 
+	observerdb "github.com/accuknox/agentz/internal/observer/db"
 	flowpb "github.com/cilium/cilium/api/v1/flow"
 )
 
@@ -53,10 +54,7 @@ func (c *dnsCache) put(agentName, podName, ip, domain string, now time.Time, ttl
 	}
 
 	key := dnsCacheKey{agentName: agentName, podName: podName, ip: ip}
-	c.items[key] = dnsCacheEntry{
-		domain:   domain,
-		deadline: now.Add(d),
-	}
+	c.items[key] = dnsCacheEntry{domain: domain, deadline: now.Add(d)}
 }
 
 func (c *dnsCache) get(agentName, podName, ip string, now time.Time) string {
@@ -124,18 +122,18 @@ func hubbleFlowEvent(ctx context.Context, item *flowpb.Flow, r *resolver, cache 
 	}
 
 	return event{
-		network: &networkEvent{
-			tenantNamespace:   src.namespace,
-			agentName:         src.agentName,
-			eventTime:         ts,
-			podNamespace:      src.namespace,
-			podName:           src.podName,
-			destinationDomain: domain,
-			destinationIP:     dstIP,
-			destinationPort:   port,
-			protocol:          protocol,
-			action:            action,
-			source:            sourceHubble,
+		network: &observerdb.InsertNetworkEventsParams{
+			TenantNamespace:   src.namespace,
+			AgentName:         src.agentName,
+			EventTime:         ts,
+			PodNamespace:      src.namespace,
+			PodName:           src.podName,
+			DestinationDomain: domain,
+			DestinationIp:     dstIP,
+			DestinationPort:   port,
+			Protocol:          protocol,
+			Action:            action,
+			Source:            sourceHubble,
 		},
 	}, true
 }

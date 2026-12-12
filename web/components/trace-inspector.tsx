@@ -329,7 +329,7 @@ export function TraceContentPanel({
         )}
       </div>
       <div className="max-h-100 overflow-auto rounded-md">
-        {/* Large JSON needs a virtual viewport; highlighting or laying out the entire text blocks interaction. */}
+        {/* Large JSON needs a virtual viewport. Highlighting or laying out the entire text blocks interaction. */}
         {value.length > 16_384 ? (
           <div className="h-100">
             <CodeEditor filename={`${title}.txt`} readOnly lineWrapping={false} value={value} />

@@ -1,29 +1,59 @@
 import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
-import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
+import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
+import { Skeleton } from "@/components/ui/skeleton"
 import { resolveOrganizationSlug } from "@/data/organizations"
-import { OrganizationForm } from "./organization-form"
+import { OrganizationForm } from "@/features/organizations/organization-form"
 
 export const metadata = { title: "General" }
 
-export default function GeneralPage(props: PageProps<"/orgs/[orgSlug]/general">) {
+type Props = PageProps<"/orgs/[orgSlug]/general">
+
+export default function GeneralPage(props: Props) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
-      <GeneralContent {...props} />
-    </Suspense>
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
+      <AdministrationPageHeader title="General" />
+      <Suspense
+        fallback={
+          <div
+            aria-label="Loading organization details"
+            className="flex max-w-3xl flex-col gap-8 px-4 pb-6 md:px-6"
+            role="status"
+          >
+            <div className="flex flex-col gap-5 rounded-xl border-2 border-dashed border-muted-foreground/50 p-5 sm:flex-row sm:items-center">
+              <Skeleton className="size-24 shrink-0 rounded-full" />
+              <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+                <Skeleton className="h-4 w-40 max-w-full" />
+                <Skeleton className="h-3.5 w-72 max-w-full" />
+              </div>
+            </div>
+            <div className="flex flex-col gap-5">
+              {["w-12", "w-10"].map((label) => (
+                <div className="flex flex-col gap-2" key={label}>
+                  <div className="flex h-5 items-center">
+                    <Skeleton className={`h-3.5 ${label}`} />
+                  </div>
+                  <Skeleton className="h-8 w-full" />
+                </div>
+              ))}
+            </div>
+            <div className="flex justify-end pt-5">
+              <Skeleton className="h-8 w-32" />
+            </div>
+          </div>
+        }
+      >
+        <General {...props} />
+      </Suspense>
+    </div>
   )
 }
 
-async function GeneralContent({ params }: PageProps<"/orgs/[orgSlug]/general">) {
+async function General({ params }: Props) {
   const { orgSlug } = await params
   const result = await resolveOrganizationSlug(orgSlug)
-  if (result.kind !== "ready") {
-    return null
-  }
-
-  if (!result.organization.superadmin) {
-    return <AdministrationState kind="forbidden" />
-  }
+  if (result.kind !== "ready") return null
+  if (!result.organization.superadmin) return <AdministrationState kind="forbidden" />
 
   return (
     <>

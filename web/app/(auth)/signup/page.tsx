@@ -1,14 +1,16 @@
 import type { Metadata } from "next"
 import { headers } from "next/headers"
 import { redirect } from "next/navigation"
-import { signInWithGithub, signInWithGoogle } from "@/app/(auth)/actions"
-import { SignUpForm } from "@/components/auth/sign-up-form"
-import { AuthPage } from "@/components/auth/auth-page"
-import { AuthorizationState } from "@/app/oauth/authorize/authorization-state"
+import { signInWithGithub, signInWithGoogle } from "@/features/auth/actions"
+import { SignUpForm } from "@/features/auth/sign-up-form"
+import { AuthFieldSkeleton, AuthFormSkeleton, AuthPage } from "@/features/auth/auth-page"
+import { Skeleton } from "@/components/ui/skeleton"
+import { AuthorizationState } from "@/features/auth/authorization-state"
 import { authPageParameters, getAuth } from "@/lib/auth"
 import { getEnv } from "@/lib/env"
 import { signInReturnTo, signInURL } from "@/lib/sign-in-redirect"
-import { socialProviders, type SocialProvider } from "../shared"
+import type { SocialProvider } from "@/lib/auth-messages"
+import { socialProviders } from "@/lib/auth-params"
 
 export const metadata: Metadata = {
   title: "Sign Up",
@@ -21,7 +23,20 @@ const providerActions = {
 
 export default function SignUpPage({ searchParams }: PageProps<"/signup">) {
   return (
-    <AuthPage>
+    <AuthPage
+      fallback={
+        <AuthFormSkeleton label="Loading sign-up">
+          <div className="flex flex-col gap-5">
+            <AuthFieldSkeleton />
+            <AuthFieldSkeleton />
+            <AuthFieldSkeleton described />
+            <AuthFieldSkeleton />
+            <Skeleton className="h-9" />
+          </div>
+          <Skeleton className="mx-auto h-5 w-52" />
+        </AuthFormSkeleton>
+      }
+    >
       <SignUpGate searchParams={searchParams} />
     </AuthPage>
   )

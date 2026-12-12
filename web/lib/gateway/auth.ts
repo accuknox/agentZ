@@ -1,10 +1,13 @@
 import "server-only"
 
 import { cache } from "react"
-import { and, eq, isNull, or } from "drizzle-orm"
-import { getOrganizationSession } from "@/data/organizations"
+import { and, eq, isNull } from "drizzle-orm"
+import { getOrganizationSession, getPrivateOrganizationSession } from "@/data/organizations"
 import { getDB, schema } from "@/db"
 import { getAuth } from "@/lib/auth"
+import type { GenericEndpointContext } from "@better-auth/core"
+import { resolveSigningKey, signJWT, type ResolvedSigningKey } from "better-auth/plugins/jwt"
+import type { JWTPayload } from "jose"
 import { dayjs } from "@/lib/format"
 import { GatewayUnauthorizedError } from "@/lib/gateway/errors"
 
@@ -15,15 +18,19 @@ type GatewayAuthContext = {
   userName: string
 }
 
-type GatewayAgentAccess = {
-  agent_name: string
-  capabilities: (typeof schema.agentShareCapability.enumValues)[number][]
-  owner: boolean
-}
-
 /** currentGatewayAuthContext resolves the active organization and browser session. */
 export async function currentGatewayAuthContext(): Promise<GatewayAuthContext> {
-  const organizationSession = await getOrganizationSession()
+  return gatewayAuthContext(await getOrganizationSession())
+}
+
+/** privateGatewayAuthContext is currentGatewayAuthContext for "use cache: private" scopes. */
+export async function privateGatewayAuthContext(): Promise<GatewayAuthContext> {
+  return gatewayAuthContext(await getPrivateOrganizationSession())
+}
+
+function gatewayAuthContext(
+  organizationSession: Awaited<ReturnType<typeof getPrivateOrganizationSession>>
+): GatewayAuthContext {
   if (!organizationSession) {
     throw new GatewayUnauthorizedError()
   }
@@ -43,11 +50,7 @@ export async function currentGatewayAuthContext(): Promise<GatewayAuthContext> {
   }
 }
 
-/**
- * currentGatewayAuthToken signs identity and an authorization snapshot for the
- * selected scope. The gateway also resolves current grants on every request so
- * revocation remains immediate.
- */
+/** currentGatewayAuthToken signs identity for the selected scope; the gateway resolves grants per request. */
 export async function currentGatewayAuthToken(workspaceId?: string): Promise<string> {
   const state = await currentGatewayAuthContext()
   return getGatewayAuthToken(
@@ -59,6 +62,19 @@ export async function currentGatewayAuthToken(workspaceId?: string): Promise<str
   )
 }
 
+/** privateGatewayAuthToken is currentGatewayAuthToken for "use cache: private" scopes. */
+export async function privateGatewayAuthToken(workspaceId?: string): Promise<string> {
+  const state = await privateGatewayAuthContext()
+  return signGatewayAuthToken(
+    state.organizationId,
+    state.userId,
+    state.userName,
+    workspaceId,
+    state.sessionId,
+    privateWorkspaceExists
+  )
+}
+
 /** getGatewayAuthToken signs server-selected scope without changing browser context. */
 export const getGatewayAuthToken = cache(signGatewayAuthToken)
 
@@ -67,185 +83,69 @@ async function signGatewayAuthToken(
   userId: string,
   userName: string,
   workspaceId?: string,
-  browserSessionId?: string
+  browserSessionId?: string,
+  exists = workspaceExists
 ): Promise<string> {
-  const db = getDB()
-  const scopeType = workspaceId ? "workspace" : "organization"
-  const scopeId = workspaceId ?? organizationId
-  if (workspaceId) {
-    const [workspace] = await db
-      .select({ id: schema.workspaces.id })
-      .from(schema.workspaces)
-      .where(
-        and(
-          eq(schema.workspaces.id, workspaceId),
-          eq(schema.workspaces.organizationId, organizationId),
-          isNull(schema.workspaces.deletedAt)
-        )
-      )
-      .limit(1)
-    if (!workspace) {
-      throw new GatewayUnauthorizedError()
-    }
+  if (workspaceId && !(await exists(organizationId, workspaceId))) {
+    throw new GatewayUnauthorizedError()
   }
+  return signGatewayJWT({
+    // Streams revalidate this server-side session instead of disconnecting
+    // whenever the short-lived request credential expires.
+    ...(browserSessionId ? { browser_session_id: browserSessionId } : {}),
+    iat: dayjs().unix(),
+    organization_id: organizationId,
+    scope_id: workspaceId ?? organizationId,
+    scope_type: workspaceId ? "workspace" : "organization",
+    sub: userId,
+    user_id: userId,
+    user_name: userName,
+  })
+}
 
-  const assignedRoles = await db
-    .select({
-      action: schema.permissionGrants.action,
-      resource: schema.permissionGrants.resource,
-      systemRole: schema.roleScopes.systemRole,
-      workspaceId: schema.roleScopes.workspaceId,
-    })
-    .from(schema.memberRoleAssignments)
-    .innerJoin(
-      schema.members,
-      and(
-        eq(schema.members.id, schema.memberRoleAssignments.memberId),
-        eq(schema.members.organizationId, schema.memberRoleAssignments.organizationId)
-      )
-    )
-    .innerJoin(
-      schema.roleScopes,
-      and(
-        eq(schema.roleScopes.roleId, schema.memberRoleAssignments.roleId),
-        eq(schema.roleScopes.organizationId, schema.memberRoleAssignments.organizationId)
-      )
-    )
-    .leftJoin(
-      schema.permissionGrants,
-      and(
-        eq(schema.permissionGrants.roleId, schema.roleScopes.roleId),
-        eq(schema.permissionGrants.organizationId, schema.roleScopes.organizationId),
-        workspaceId
-          ? eq(schema.permissionGrants.workspaceId, workspaceId)
-          : isNull(schema.permissionGrants.workspaceId)
-      )
-    )
+async function privateWorkspaceExists(organizationId: string, workspaceId: string) {
+  "use cache: private"
+  return workspaceExists(organizationId, workspaceId)
+}
+
+async function workspaceExists(organizationId: string, workspaceId: string) {
+  const [workspace] = await getDB()
+    .select({ id: schema.workspaces.id })
+    .from(schema.workspaces)
     .where(
       and(
-        eq(schema.members.userId, userId),
-        eq(schema.members.organizationId, organizationId),
-        isNull(schema.members.disabledAt),
-        workspaceId
-          ? or(
-              isNull(schema.roleScopes.workspaceId),
-              eq(schema.roleScopes.workspaceId, workspaceId)
-            )
-          : isNull(schema.roleScopes.workspaceId)
+        eq(schema.workspaces.id, workspaceId),
+        eq(schema.workspaces.organizationId, organizationId),
+        isNull(schema.workspaces.deletedAt)
       )
     )
-  const capabilities = new Set<string>()
-  for (const grant of assignedRoles) {
-    if (grant.resource && grant.action) {
-      capabilities.add(`${grant.resource}.${grant.action}`)
-    }
+    .limit(1)
+  return workspace !== undefined
+}
+
+// Keys rotate monthly and stay published for a grace period afterwards, so a
+// key held for a few minutes past rotation still verifies. Holding it avoids
+// reading, decrypting and importing the key for every token.
+const signingKeyLifetimeMs = 2 * 60_000
+let signingKey: { expiresAt: number; key: Promise<ResolvedSigningKey | null> } | undefined
+
+async function signGatewayJWT(payload: JWTPayload): Promise<string> {
+  const context = await getAuth().$context
+  const ctx = { context } as GenericEndpointContext
+  const options = context.getPlugin("jwt")?.options
+  if (!signingKey || signingKey.expiresAt <= Date.now()) {
+    const key = resolveSigningKey(ctx, options)
+    signingKey = { expiresAt: Date.now() + signingKeyLifetimeMs, key }
   }
-  const administrativeBypass = assignedRoles.some(
-    (role) =>
-      role.systemRole === "superadmin" ||
-      (workspaceId && role.systemRole === "workspace_admin" && role.workspaceId === workspaceId)
-  )
-
-  const agentACL = new Map<string, GatewayAgentAccess>()
-  if (workspaceId) {
-    const [ownedAgents, directShares, teamShares] = await Promise.all([
-      db
-        .select({ agentName: schema.agentOwners.agentName })
-        .from(schema.agentOwners)
-        .where(
-          and(
-            eq(schema.agentOwners.organizationId, organizationId),
-            eq(schema.agentOwners.workspaceId, workspaceId),
-            eq(schema.agentOwners.ownerUserId, userId)
-          )
-        ),
-      db
-        .select({
-          agentName: schema.agentShares.agentName,
-          capability: schema.agentShareGrants.capability,
-        })
-        .from(schema.agentShares)
-        .innerJoin(
-          schema.agentShareGrants,
-          eq(schema.agentShareGrants.shareId, schema.agentShares.id)
-        )
-        .where(
-          and(
-            eq(schema.agentShares.organizationId, organizationId),
-            eq(schema.agentShares.workspaceId, workspaceId),
-            eq(schema.agentShares.targetUserId, userId)
-          )
-        ),
-      db
-        .select({
-          agentName: schema.agentShares.agentName,
-          capability: schema.agentShareGrants.capability,
-        })
-        .from(schema.agentShares)
-        .innerJoin(
-          schema.agentShareGrants,
-          eq(schema.agentShareGrants.shareId, schema.agentShares.id)
-        )
-        .innerJoin(
-          schema.teamMembers,
-          eq(schema.teamMembers.teamId, schema.agentShares.targetTeamId)
-        )
-        .innerJoin(
-          schema.teams,
-          and(
-            eq(schema.teams.id, schema.teamMembers.teamId),
-            eq(schema.teams.organizationId, schema.agentShares.organizationId)
-          )
-        )
-        .where(
-          and(
-            eq(schema.agentShares.organizationId, organizationId),
-            eq(schema.agentShares.workspaceId, workspaceId),
-            eq(schema.teamMembers.userId, userId)
-          )
-        ),
-    ])
-    for (const { agentName } of ownedAgents) {
-      agentACL.set(agentName, { agent_name: agentName, capabilities: [], owner: true })
-    }
-    for (const { agentName, capability } of [...directShares, ...teamShares]) {
-      const access = agentACL.get(agentName) ?? {
-        agent_name: agentName,
-        capabilities: [],
-        owner: false,
-      }
-      if (!access.capabilities.includes(capability)) {
-        access.capabilities.push(capability)
-      }
-      agentACL.set(agentName, access)
-    }
-    for (const access of agentACL.values()) {
-      access.capabilities.sort()
-    }
+  const current = signingKey
+  try {
+    return await signJWT(ctx, {
+      options,
+      payload,
+      resolvedKey: (await current.key) ?? undefined,
+    })
+  } catch (error) {
+    if (signingKey === current) signingKey = undefined
+    throw error
   }
-
-  const auth = getAuth()
-  const data = await auth.api.signJWT({
-    body: {
-      payload: {
-        // Streams revalidate this server-side session instead of disconnecting
-        // whenever the short-lived request credential expires.
-        ...(browserSessionId ? { browser_session_id: browserSessionId } : {}),
-        administrative_bypass: administrativeBypass,
-        agent_acl: [...agentACL.values()].sort((left, right) =>
-          left.agent_name.localeCompare(right.agent_name)
-        ),
-        capabilities: [...capabilities].sort(),
-        iat: dayjs().unix(),
-        organization_id: organizationId,
-        scope_id: scopeId,
-        scope_type: scopeType,
-        sub: userId,
-        user_id: userId,
-        user_name: userName,
-      },
-    },
-  })
-
-  return data.token
 }

@@ -24,13 +24,13 @@ func (s *Service) evaluateGuardrailRevision(ctx context.Context, attrs *authv3.A
 	request.sandboxNamespace = namespace
 	request.sandbox = sandboxName
 	sandbox := &api.Sandbox{}
-	err := s.kube.Get(ctx, client.ObjectKey{Namespace: namespace, Name: sandboxName}, sandbox)
+	err := s.authorityReader().Get(ctx, client.ObjectKey{Namespace: namespace, Name: sandboxName}, sandbox)
 	if err == nil && !sandbox.DeletionTimestamp.IsZero() {
 		err = errors.New("sandbox is terminating")
 	}
 	if err == nil {
 		var bundle *guardrails.Bundle
-		bundle, err = guardrails.Resolve(ctx, s.kube, namespace, sandbox.Spec.Guardrails)
+		bundle, err = guardrails.Resolve(ctx, s.authorityReader(), namespace, sandbox.Spec.Guardrails)
 		if err == nil && bundle.Revision == extensions["agentz.guardrail_revision"] {
 			// Only form uploads are forwarded, with the target's models; the
 			// route's allowlist leaves their model to admission. See

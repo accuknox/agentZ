@@ -68,10 +68,13 @@ type WorkflowScheduleSpec struct {
 	// +optional
 	Inputs apiextensionsv1.JSON `json:"inputs,omitempty"`
 
-	// TimeoutSeconds bounds total execution time for one run.
-	// +kubebuilder:validation:Minimum=1
+	// TimeoutSeconds bounds total execution time for one run. 0 means no
+	// timeout.
+	// +kubebuilder:default=3600
+	// +kubebuilder:validation:Minimum=0
 	// +kubebuilder:validation:Maximum=604800
-	TimeoutSeconds int32 `json:"timeoutSeconds,omitempty"`
+	// +optional
+	TimeoutSeconds int32 `json:"timeoutSeconds"`
 
 	// Suspend pauses future schedule ticks without deleting state.
 	// +optional
@@ -122,7 +125,6 @@ func (s *WorkflowScheduleStatus) SetCondition(cond metav1.Condition) {
 	apimeta.SetStatusCondition(&s.Conditions, cond)
 }
 
-// +genclient
 // +k8s:deepcopy-gen:interfaces=k8s.io/apimachinery/pkg/runtime.Object
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status

@@ -79,15 +79,9 @@ func (v *Validator) ValidateDelete(ctx context.Context, sandbox *agentzv1alpha1.
 		return nil, nil
 	}
 
-	path := field.NewPath("metadata").Child("name")
-	return nil, apierrors.NewInvalid(
-		sandbox.GroupVersionKind().GroupKind(),
-		sandbox.Name,
-		field.ErrorList{field.Forbidden(
-			path,
-			"sandbox is referenced by agent "+agentNames[0],
-		)},
-	)
+	path := field.NewPath("metadata", "name")
+	fields := field.ErrorList{field.Forbidden(path, "sandbox is referenced by agent "+agentNames[0])}
+	return nil, apierrors.NewInvalid(sandbox.GroupVersionKind().GroupKind(), sandbox.Name, fields)
 }
 
 func (v *Validator) validateSandbox(ctx context.Context, sandbox *agentzv1alpha1.Sandbox) error {
@@ -107,15 +101,16 @@ func (v *Validator) validateSandbox(ctx context.Context, sandbox *agentzv1alpha1
 func (v *Validator) validateInference(ctx context.Context, sandbox *agentzv1alpha1.Sandbox) field.ErrorList {
 	fields := field.ErrorList{}
 	path := field.NewPath("spec").Child("inference")
+	modelsPath := path.Child("models")
 	if len(sandbox.Spec.Inference.Models) == 0 {
-		return append(fields, field.Required(path.Child("models"), "at least one model is required"))
+		return append(fields, field.Required(modelsPath, "at least one model is required"))
 	}
 
 	allowed := make(map[agentzv1alpha1.InferenceModelRef]struct{}, len(sandbox.Spec.Inference.Models))
 	byProvider := make(map[agentzv1alpha1.ResourceReference][]string, len(sandbox.Spec.Inference.Models))
 	pools := map[string]struct{}{}
 	for i, model := range sandbox.Spec.Inference.Models {
-		modelPath := path.Child("models").Index(i)
+		modelPath := modelsPath.Index(i)
 		if strings.TrimSpace(model.Provider) == "" {
 			fields = append(fields, field.Required(modelPath.Child("provider"), "field is required"))
 		}
@@ -129,148 +124,82 @@ func (v *Validator) validateInference(ctx context.Context, sandbox *agentzv1alph
 		allowed[model] = struct{}{}
 		if model.Provider == agentzv1alpha1.InferencePoolProvider {
 			if model.Scope != agentzv1alpha1.ResourceScopeWorkspace {
-				fields = append(
-					fields,
-					field.NotSupported(
-						modelPath.Child("scope"),
-						model.Scope,
-						[]string{string(agentzv1alpha1.ResourceScopeWorkspace)},
-					),
-				)
+				supported := []string{string(agentzv1alpha1.ResourceScopeWorkspace)}
+				fields = append(fields, field.NotSupported(modelPath.Child("scope"), model.Scope, supported))
 				continue
 			}
 			pools[model.Model] = struct{}{}
 			continue
 		}
-		provider := agentzv1alpha1.ResourceReference{
-			Scope: model.Scope,
-			Name:  model.Provider,
-		}
+		provider := agentzv1alpha1.ResourceReference{Scope: model.Scope, Name: model.Provider}
 		byProvider[provider] = append(byProvider[provider], model.Model)
 	}
 
-	if _, exists := allowed[sandbox.Spec.Inference.DefaultModel]; !exists {
-		fields = append(
-			fields,
-			field.Invalid(
-				path.Child("defaultModel"),
-				sandbox.Spec.Inference.DefaultModel,
-				"must belong to the model allowlist",
-			),
-		)
+	defaultModel, smallModel := sandbox.Spec.Inference.DefaultModel, sandbox.Spec.Inference.SmallModel
+	const notAllowed = "must belong to the model allowlist"
+	if _, exists := allowed[defaultModel]; !exists {
+		fields = append(fields, field.Invalid(path.Child("defaultModel"), defaultModel, notAllowed))
 	}
-	if sandbox.Spec.Inference.SmallModel != nil {
-		if _, exists := allowed[*sandbox.Spec.Inference.SmallModel]; !exists {
-			fields = append(
-				fields,
-				field.Invalid(
-					path.Child("smallModel"),
-					sandbox.Spec.Inference.SmallModel,
-					"must belong to the model allowlist",
-				),
-			)
+	if smallModel != nil {
+		if _, exists := allowed[*smallModel]; !exists {
+			fields = append(fields, field.Invalid(path.Child("smallModel"), smallModel, notAllowed))
 		}
 	}
 	if v.client == nil {
 		return fields
 	}
-	poolNamespace, poolErr := scope.Namespace(
-		ctx,
-		v.client,
-		sandbox.Namespace,
-		agentzv1alpha1.ResourceScopeWorkspace,
-	)
+	poolNamespace, poolErr := scope.Namespace(ctx, v.client, sandbox.Namespace, agentzv1alpha1.ResourceScopeWorkspace)
 	for poolID := range pools {
 		if poolErr != nil {
-			fields = append(
-				fields,
-				field.Invalid(
-					path.Child("models"),
-					poolID,
-					"Workspace inference pool scope cannot be resolved from the Sandbox namespace",
-				),
-			)
+			message := "Workspace inference pool scope cannot be resolved from the Sandbox namespace"
+			fields = append(fields, field.Invalid(modelsPath, poolID, message))
 			continue
 		}
 		pool := &agentzv1alpha1.InferencePool{}
-		key := client.ObjectKey{Namespace: poolNamespace, Name: poolID}
-		err := v.client.Get(ctx, key, pool)
+		err := v.client.Get(ctx, client.ObjectKey{Namespace: poolNamespace, Name: poolID}, pool)
 		if apierrors.IsNotFound(err) {
-			fields = append(fields, field.NotFound(path.Child("models"), poolID))
+			fields = append(fields, field.NotFound(modelsPath, poolID))
 			continue
 		}
 		if err != nil {
-			fields = append(
-				fields,
-				field.InternalError(
-					path.Child("models"),
-					fmt.Errorf("get inference pool %q: %w", poolID, err),
-				),
-			)
+			err = fmt.Errorf("get inference pool %q: %w", poolID, err)
+			fields = append(fields, field.InternalError(modelsPath, err))
 			continue
 		}
 		if !pool.DeletionTimestamp.IsZero() {
-			fields = append(
-				fields,
-				field.Forbidden(
-					path.Child("models"),
-					fmt.Sprintf("pool %q is terminating", poolID),
-				),
-			)
+			fields = append(fields, field.Forbidden(modelsPath, fmt.Sprintf("pool %q is terminating", poolID)))
 		}
 	}
 
 	for ref, modelIDs := range byProvider {
-		ns, err := scope.SelectedNamespace(
-			ctx,
-			v.client,
-			sandbox.Namespace,
-			scope.Selection{
-				Scope: ref.Scope,
-				Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-				Name:  ref.Name,
-			},
-		)
+		ns, err := scope.SelectedNamespace(ctx, v.client, sandbox.Namespace, scope.Selection{
+			Scope: ref.Scope,
+			Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
+			Name:  ref.Name,
+		})
 		if err != nil {
-			fields = append(
-				fields,
-				field.Invalid(
-					path.Child("models"),
-					ref,
-					"inference provider scope cannot be resolved from the Sandbox namespace",
-				),
-			)
+			message := "inference provider scope cannot be resolved from the Sandbox namespace"
+			fields = append(fields, field.Invalid(modelsPath, ref, message))
 			continue
 		}
 		provider := &agentzv1alpha1.InferenceProvider{}
-		key := client.ObjectKey{Namespace: ns, Name: ref.Name}
-		err = v.client.Get(ctx, key, provider)
+		err = v.client.Get(ctx, client.ObjectKey{Namespace: ns, Name: ref.Name}, provider)
 		if apierrors.IsNotFound(err) {
-			fields = append(fields, field.NotFound(path.Child("models"), ref.Name))
+			fields = append(fields, field.NotFound(modelsPath, ref.Name))
 			continue
 		}
 		if err != nil {
-			fields = append(
-				fields,
-				field.InternalError(
-					path.Child("models"),
-					fmt.Errorf("get inference provider %q: %w", ref.Name, err),
-				),
-			)
+			err = fmt.Errorf("get inference provider %q: %w", ref.Name, err)
+			fields = append(fields, field.InternalError(modelsPath, err))
 			continue
 		}
 		if !provider.DeletionTimestamp.IsZero() {
-			fields = append(
-				fields,
-				field.Forbidden(
-					path.Child("models"),
-					fmt.Sprintf("provider %q is terminating", ref.Name),
-				),
-			)
+			fields = append(fields, field.Forbidden(modelsPath, fmt.Sprintf("provider %q is terminating", ref.Name)))
 			continue
 		}
 		if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
-			fields = append(fields, field.Forbidden(path.Child("models"), "Claude subscriptions are only available to external Claude agents"))
+			message := "Claude subscriptions are only available to external Claude agents"
+			fields = append(fields, field.Forbidden(modelsPath, message))
 			continue
 		}
 		enabled := make(map[string]agentzv1alpha1.InferenceModel, len(provider.Spec.Models))
@@ -306,14 +235,7 @@ func validateAllowedHostFields(sandbox *agentzv1alpha1.Sandbox) field.ErrorList 
 	path := field.NewPath("spec").Child("allowedHosts")
 	for i, entry := range sandbox.Spec.AllowedHosts {
 		if _, err := sandboxutil.ParseHost(entry); err != nil {
-			fields = append(
-				fields,
-				field.Invalid(
-					path.Index(i),
-					entry,
-					fmt.Sprintf("%v", err),
-				),
-			)
+			fields = append(fields, field.Invalid(path.Index(i), entry, fmt.Sprintf("%v", err)))
 		}
 	}
 	return fields
@@ -326,26 +248,15 @@ func (v *Validator) validateMCPConnectionRefs(ctx context.Context, sandbox *agen
 
 	for i, ref := range sandbox.Spec.MCPConnectionRefs {
 		name := ref.Name
+		namePath := path.Index(i).Child("name")
 		if name == "" {
-			fields = append(
-				fields,
-				field.Required(
-					path.Index(i).Child("name"),
-					"field is required",
-				),
-			)
+			fields = append(fields, field.Required(namePath, "field is required"))
 			continue
 		}
 
 		key := agentzv1alpha1.ResourceReference{Scope: ref.Scope, Name: name}
 		if first, ok := seen[key]; ok {
-			fields = append(
-				fields,
-				field.Duplicate(
-					path.Index(i).Child("name"),
-					fmt.Sprintf("%s (first seen at index %d)", name, first),
-				),
-			)
+			fields = append(fields, field.Duplicate(namePath, fmt.Sprintf("%s (first seen at index %d)", name, first)))
 			continue
 		}
 		seen[key] = i
@@ -353,118 +264,66 @@ func (v *Validator) validateMCPConnectionRefs(ctx context.Context, sandbox *agen
 		if v.client == nil {
 			continue
 		}
-		ns, err := scope.SelectedNamespace(
-			ctx,
-			v.client,
-			sandbox.Namespace,
-			scope.Selection{
-				Scope: ref.Scope,
-				Kind:  agentzv1alpha1.OrganizationResourceKindMCPConnection,
-				Name:  name,
-			},
-		)
+		ns, err := scope.SelectedNamespace(ctx, v.client, sandbox.Namespace, scope.Selection{
+			Scope: ref.Scope,
+			Kind:  agentzv1alpha1.OrganizationResourceKindMCPConnection,
+			Name:  name,
+		})
 		if err != nil {
-			fields = append(
-				fields,
-				field.Invalid(
-					path.Index(i).Child("scope"),
-					ref.Scope,
-					"scope cannot be resolved from the Sandbox namespace",
-				),
-			)
+			message := "scope cannot be resolved from the Sandbox namespace"
+			fields = append(fields, field.Invalid(path.Index(i).Child("scope"), ref.Scope, message))
 			continue
 		}
 
 		conn := &agentzv1alpha1.MCPConnection{}
-		objKey := client.ObjectKey{Namespace: ns, Name: name}
-		err = v.client.Get(ctx, objKey, conn)
+		err = v.client.Get(ctx, client.ObjectKey{Namespace: ns, Name: name}, conn)
 		if apierrors.IsNotFound(err) {
-			fields = append(
-				fields,
-				field.NotFound(
-					path.Index(i).Child("name"),
-					name,
-				),
-			)
+			fields = append(fields, field.NotFound(namePath, name))
 			continue
 		}
-		if err == nil {
-			toolsPath := path.Index(i).Child("tools")
-			if len(ref.Tools) == 0 {
-				fields = append(
-					fields,
-					field.Required(
-						toolsPath,
-						"at least one tool is required",
-					),
-				)
-				continue
-			}
-			if !conn.Status.ToolCatalogReady {
-				fields = append(
-					fields,
-					field.Forbidden(
-						toolsPath,
-						fmt.Sprintf("mcp connection %q tool catalog is not ready", name),
-					),
-				)
-				continue
-			}
-
-			toolNames := make([]string, 0, len(conn.Status.Tools))
-			for _, tool := range conn.Status.Tools {
-				toolName := strings.TrimSpace(tool.Name)
-				if toolName == "" {
-					continue
-				}
-				toolNames = append(toolNames, toolName)
-			}
-			slices.Sort(toolNames)
-
-			seenTools := map[string]int{}
-			for toolIndex, tool := range ref.Tools {
-				toolName := strings.TrimSpace(tool.Name)
-				if toolName == "" {
-					fields = append(
-						fields,
-						field.Required(
-							toolsPath.Index(toolIndex).Child("name"),
-							"field is required",
-						),
-					)
-					continue
-				}
-				if firstToolIndex, ok := seenTools[toolName]; ok {
-					fields = append(
-						fields,
-						field.Duplicate(
-							toolsPath.Index(toolIndex).Child("name"),
-							fmt.Sprintf("%s (first seen at index %d)", toolName, firstToolIndex),
-						),
-					)
-					continue
-				}
-				seenTools[toolName] = toolIndex
-				if !slices.Contains(toolNames, toolName) {
-					fields = append(
-						fields,
-						field.NotSupported(
-							toolsPath.Index(toolIndex).Child("name"),
-							toolName,
-							toolNames,
-						),
-					)
-				}
-			}
+		if err != nil {
+			fields = append(fields, field.InternalError(namePath, fmt.Errorf("get mcpconnection %q: %w", name, err)))
 			continue
 		}
-		fields = append(
-			fields,
-			field.InternalError(
-				path.Index(i).Child("name"),
-				fmt.Errorf("get mcpconnection %q: %w", name, err),
-			),
-		)
+		toolsPath := path.Index(i).Child("tools")
+		if len(ref.Tools) == 0 {
+			fields = append(fields, field.Required(toolsPath, "at least one tool is required"))
+			continue
+		}
+		if !conn.Status.ToolCatalogReady {
+			message := fmt.Sprintf("mcp connection %q tool catalog is not ready", name)
+			fields = append(fields, field.Forbidden(toolsPath, message))
+			continue
+		}
+
+		toolNames := make([]string, 0, len(conn.Status.Tools))
+		for _, tool := range conn.Status.Tools {
+			toolName := strings.TrimSpace(tool.Name)
+			if toolName == "" {
+				continue
+			}
+			toolNames = append(toolNames, toolName)
+		}
+		slices.Sort(toolNames)
+
+		seenTools := map[string]int{}
+		for toolIndex, tool := range ref.Tools {
+			toolPath := toolsPath.Index(toolIndex).Child("name")
+			toolName := strings.TrimSpace(tool.Name)
+			if toolName == "" {
+				fields = append(fields, field.Required(toolPath, "field is required"))
+				continue
+			}
+			if firstToolIndex, ok := seenTools[toolName]; ok {
+				message := fmt.Sprintf("%s (first seen at index %d)", toolName, firstToolIndex)
+				fields = append(fields, field.Duplicate(toolPath, message))
+				continue
+			}
+			seenTools[toolName] = toolIndex
+			if !slices.Contains(toolNames, toolName) {
+				fields = append(fields, field.NotSupported(toolPath, toolName, toolNames))
+			}
+		}
 	}
 
 	return fields

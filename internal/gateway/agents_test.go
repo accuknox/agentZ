@@ -28,19 +28,19 @@ func TestAgentModelCatalog(t *testing.T) {
 	org := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, testOrganizationID)
 	var inherited agentzv1alpha1.InferenceProvider
 	key := client.ObjectKey{Namespace: org, Name: "provider"}
-	err := s.k8sClient.Get(t.Context(), key, &inherited)
+	err := s.kube.client.Get(t.Context(), key, &inherited)
 	if err != nil {
 		t.Fatal(err)
 	}
 	inherited.Spec.CatalogProvider = "openai"
-	if err := s.k8sClient.Update(t.Context(), &inherited); err != nil {
+	if err := s.kube.client.Update(t.Context(), &inherited); err != nil {
 		t.Fatal(err)
 	}
 	local := &agentzv1alpha1.InferenceProvider{
 		ObjectMeta: metav1.ObjectMeta{Name: "provider", Namespace: testWorkspaceNS},
 		Spec:       agentzv1alpha1.InferenceProviderSpec{CatalogProvider: "anthropic"},
 	}
-	if err := s.k8sClient.Create(t.Context(), local); err != nil {
+	if err := s.kube.client.Create(t.Context(), local); err != nil {
 		t.Fatal(err)
 	}
 	pool := &agentzv1alpha1.InferencePool{
@@ -65,7 +65,7 @@ func TestAgentModelCatalog(t *testing.T) {
 			},
 		},
 	}
-	if err := s.k8sClient.Create(t.Context(), pool); err != nil {
+	if err := s.kube.client.Create(t.Context(), pool); err != nil {
 		t.Fatal(err)
 	}
 	inheritedPool := &agentzv1alpha1.InferencePool{
@@ -80,7 +80,7 @@ func TestAgentModelCatalog(t *testing.T) {
 			},
 		},
 	}
-	if err := s.k8sClient.Create(t.Context(), inheritedPool); err != nil {
+	if err := s.kube.client.Create(t.Context(), inheritedPool); err != nil {
 		t.Fatal(err)
 	}
 	tests := []agentModelCatalogTest{
@@ -131,7 +131,7 @@ func TestAgentModelCatalog(t *testing.T) {
 					},
 				},
 			}
-			got, err := agentModelCatalog(t.Context(), s.k8sClient, sandbox)
+			got, err := agentModelCatalog(t.Context(), s.kube.client, sandbox)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -148,12 +148,12 @@ func TestAgentModelCatalog(t *testing.T) {
 	t.Run("unselected organization provider", func(t *testing.T) {
 		var workspace agentzv1alpha1.Workspace
 		key := client.ObjectKey{Name: testWorkspaceNS}
-		err := s.k8sClient.Get(t.Context(), key, &workspace)
+		err := s.kube.client.Get(t.Context(), key, &workspace)
 		if err != nil {
 			t.Fatal(err)
 		}
 		workspace.Spec.SelectedOrganizationResources.InferenceProviders = nil
-		if err := s.k8sClient.Update(t.Context(), &workspace); err != nil {
+		if err := s.kube.client.Update(t.Context(), &workspace); err != nil {
 			t.Fatal(err)
 		}
 		sandbox := &agentzv1alpha1.Sandbox{
@@ -168,7 +168,7 @@ func TestAgentModelCatalog(t *testing.T) {
 				},
 			},
 		}
-		if _, err := agentModelCatalog(t.Context(), s.k8sClient, sandbox); err == nil {
+		if _, err := agentModelCatalog(t.Context(), s.kube.client, sandbox); err == nil {
 			t.Fatal("catalog exposed an organization provider not selected by the workspace")
 		}
 	})

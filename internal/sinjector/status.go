@@ -10,7 +10,6 @@ import (
 
 	baoapi "github.com/openbao/openbao/api/v2"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
-	"k8s.io/apimachinery/pkg/labels"
 	"k8s.io/client-go/util/retry"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
@@ -55,39 +54,33 @@ func (r *resolver) runProbeQueue(ctx context.Context) {
 			return
 		}
 
-		_, err, _ := r.sf.Do(
-			"probe:"+name,
-			func() (any, error) {
-				secret, err := r.secrets.Get(name)
-				if err != nil {
-					return nil, ctrlclient.IgnoreNotFound(err)
-				}
-				if !secret.DeletionTimestamp.IsZero() {
-					return nil, nil
-				}
-				return nil, r.probeSecret(ctx, secret)
-			},
-		)
+		_, err, _ := r.sf.Do("probe:"+name, func() (any, error) {
+			secret := &agentzv1alpha1.Secret{}
+			err := r.secrets.Get(ctx, ctrlclient.ObjectKey{Namespace: r.namespace, Name: name}, secret)
+			if err != nil {
+				return nil, ctrlclient.IgnoreNotFound(err)
+			}
+			if !secret.DeletionTimestamp.IsZero() {
+				return nil, nil
+			}
+			return nil, r.probeSecret(ctx, secret)
+		})
 		r.probeQueue.Done(name)
 		if err == nil {
 			continue
 		}
-		slog.ErrorContext(
-			ctx,
-			"secret immediate probe failed",
-			slog.String("secret", name),
-			slog.Any("error", err),
-		)
+		slog.ErrorContext(ctx, "secret immediate probe failed", slog.String("secret", name), slog.Any("error", err))
 	}
 }
 
 func (r *resolver) probeSecrets(ctx context.Context) error {
-	items, err := r.secrets.List(labels.Everything())
-	if err != nil {
+	list := &agentzv1alpha1.SecretList{}
+	if err := r.secrets.List(ctx, list, ctrlclient.InNamespace(r.namespace)); err != nil {
 		return fmt.Errorf("list secrets: %w", err)
 	}
 
-	for _, secret := range items {
+	for i := range list.Items {
+		secret := &list.Items[i]
 		if secret.Spec.AgentRef.Name != r.agentName || !secret.DeletionTimestamp.IsZero() {
 			continue
 		}
@@ -104,12 +97,7 @@ func (r *resolver) probeSecrets(ctx context.Context) error {
 			continue
 		}
 		if err := r.probeSecret(ctx, secret); err != nil {
-			slog.ErrorContext(
-				ctx,
-				"write secret probe status failed",
-				slog.String("secret", secret.Name),
-				slog.Any("error", err),
-			)
+			slog.ErrorContext(ctx, "write secret probe status failed", slog.String("secret", secret.Name), slog.Any("error", err))
 		}
 	}
 	return nil
@@ -131,10 +119,7 @@ func (r *resolver) secretRuntimeStatus(ctx context.Context, secret *agentzv1alph
 		return acceptedSecretStatus()
 	}
 	if err != nil {
-		return degradedSecretStatus(
-			agentzv1alpha1.SecretReasonReconcileFailed,
-			fmt.Sprintf("read openbao runtime: %v", err),
-		)
+		return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, fmt.Sprintf("read openbao runtime: %v", err))
 	}
 	if rawSecret == nil || rawSecret.Data == nil {
 		return acceptedSecretStatus()
@@ -162,10 +147,7 @@ func (r *resolver) secretRuntimeStatus(ctx context.Context, secret *agentzv1alph
 	case agentzv1alpha1.SecretTypeOAuth:
 		return r.oauthRuntimeStatus(ctx, secret, rawSecret.Data)
 	default:
-		return degradedSecretStatus(
-			agentzv1alpha1.SecretReasonReconcileFailed,
-			fmt.Sprintf("unsupported secret type %q", secret.Spec.Type),
-		)
+		return degradedSecretStatus(agentzv1alpha1.SecretReasonReconcileFailed, fmt.Sprintf("unsupported secret type %q", secret.Spec.Type))
 	}
 }
 
@@ -206,7 +188,7 @@ func (r *resolver) oauthRuntimeStatus(ctx context.Context, secret *agentzv1alpha
 }
 
 func (r *resolver) writeStatusForKey(ctx context.Context, key string, status secretRuntimeStatus) {
-	secret, err := r.secretForKey(key)
+	secret, err := r.secretForKey(ctx, key)
 	if err != nil {
 		slog.WarnContext(ctx, "load secret for runtime status", slog.String("key", key), slog.Any("err", err))
 		return
@@ -216,67 +198,61 @@ func (r *resolver) writeStatusForKey(ctx context.Context, key string, status sec
 	}
 }
 
-func (r *resolver) secretForKey(key string) (*agentzv1alpha1.Secret, error) {
-	items, err := r.secrets.List(labels.Everything())
-	if err != nil {
+func (r *resolver) secretForKey(ctx context.Context, key string) (*agentzv1alpha1.Secret, error) {
+	list := &agentzv1alpha1.SecretList{}
+	if err := r.secrets.List(ctx, list, ctrlclient.InNamespace(r.namespace)); err != nil {
 		return nil, err
 	}
-	for _, secret := range items {
-		if secret.Spec.AgentRef.Name == r.agentName && secret.Spec.Key == key {
-			return secret, nil
+	for i := range list.Items {
+		if list.Items[i].Spec.AgentRef.Name == r.agentName && list.Items[i].Spec.Key == key {
+			return &list.Items[i], nil
 		}
 	}
 	return nil, fmt.Errorf("secret key %q not found", key)
 }
 
 func (r *resolver) writeSecretStatus(ctx context.Context, namespace, name string, next secretRuntimeStatus) error {
-	return retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			secret := &agentzv1alpha1.Secret{}
-			key := ctrlclient.ObjectKey{Namespace: namespace, Name: name}
-			if err := r.k8sClient.Get(ctx, key, secret); err != nil {
-				return ctrlclient.IgnoreNotFound(err)
-			}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		secret := &agentzv1alpha1.Secret{}
+		key := ctrlclient.ObjectKey{Namespace: namespace, Name: name}
+		if err := r.k8sClient.Get(ctx, key, secret); err != nil {
+			return ctrlclient.IgnoreNotFound(err)
+		}
 
-			path := secretstore.SecretPath(secret.Namespace, secret.Spec.AgentRef.Name, secret.Spec.Key)
-			now := metav1.NewTime(time.Now().UTC())
-			secret.Status.State = next.state
-			secret.Status.ObservedGeneration = secret.Generation
-			secret.Status.RuntimeRef = &agentzv1alpha1.SecretRuntimeRef{Path: path}
-			secret.Status.LastRuntimeUpdateTime = &now
-			secret.Status.TokenExpiryTime = nil
-			if next.tokenExpiry != nil && !next.tokenExpiry.IsZero() {
-				expiry := metav1.NewTime(next.tokenExpiry.UTC())
-				secret.Status.TokenExpiryTime = &expiry
-			}
-			if next.refreshTime != nil && !next.refreshTime.IsZero() {
-				refreshTime := metav1.NewTime(next.refreshTime.UTC())
-				secret.Status.LastRefreshTime = &refreshTime
-			}
+		path := secretstore.SecretPath(secret.Namespace, secret.Spec.AgentRef.Name, secret.Spec.Key)
+		now := metav1.NewTime(time.Now().UTC())
+		secret.Status.State = next.state
+		secret.Status.ObservedGeneration = secret.Generation
+		secret.Status.RuntimeRef = &agentzv1alpha1.SecretRuntimeRef{Path: path}
+		secret.Status.LastRuntimeUpdateTime = &now
+		secret.Status.TokenExpiryTime = nil
+		if next.tokenExpiry != nil && !next.tokenExpiry.IsZero() {
+			expiry := metav1.NewTime(next.tokenExpiry.UTC())
+			secret.Status.TokenExpiryTime = &expiry
+		}
+		if next.refreshTime != nil && !next.refreshTime.IsZero() {
+			refreshTime := metav1.NewTime(next.refreshTime.UTC())
+			secret.Status.LastRefreshTime = &refreshTime
+		}
 
-			secret.Status.LastRefreshFailureTime = nil
-			secret.Status.LastRefreshFailureReason = ""
-			secret.Status.LastRefreshFailureMessage = ""
-			if next.state == agentzv1alpha1.SecretStateDegraded {
-				secret.Status.LastRefreshFailureTime = &now
-				secret.Status.LastRefreshFailureReason = next.reason
-				secret.Status.LastRefreshFailureMessage = next.message
-			}
+		secret.Status.LastRefreshFailureTime = nil
+		secret.Status.LastRefreshFailureReason = ""
+		secret.Status.LastRefreshFailureMessage = ""
+		if next.state == agentzv1alpha1.SecretStateDegraded {
+			secret.Status.LastRefreshFailureTime = &now
+			secret.Status.LastRefreshFailureReason = next.reason
+			secret.Status.LastRefreshFailureMessage = next.message
+		}
 
-			secretstore.SetCondition(
-				&secret.Status,
-				metav1.Condition{
-					Type:               next.condition,
-					Status:             metav1.ConditionTrue,
-					Reason:             next.reason,
-					Message:            next.message,
-					ObservedGeneration: secret.Generation,
-				},
-			)
-			return r.k8sClient.Status().Update(ctx, secret)
-		},
-	)
+		secretstore.SetCondition(&secret.Status, metav1.Condition{
+			Type:               next.condition,
+			Status:             metav1.ConditionTrue,
+			Reason:             next.reason,
+			Message:            next.message,
+			ObservedGeneration: secret.Generation,
+		})
+		return r.k8sClient.Status().Update(ctx, secret)
+	})
 }
 
 func acceptedSecretStatus() secretRuntimeStatus {

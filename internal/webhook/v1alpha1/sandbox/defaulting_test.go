@@ -31,7 +31,7 @@ func TestDefaulterDefaultParsesAndDeduplicatesHosts(t *testing.T) {
 	ctx := admission.NewContextWithRequest(t.Context(), admission.Request{
 		AdmissionRequest: admissionv1.AdmissionRequest{Operation: admissionv1.Create},
 	})
-	if err := NewDefaulter().Default(ctx, sandbox); err != nil {
+	if err := (&Defaulter{}).Default(ctx, sandbox); err != nil {
 		t.Fatalf("Default() error = %v", err)
 	}
 
@@ -58,7 +58,7 @@ func TestMetadataUpdatePreservesStoredDefaults(t *testing.T) {
 			OldObject: runtime.RawExtension{Raw: raw},
 		},
 	})
-	if err := NewDefaulter().Default(ctx, updated); err != nil {
+	if err := (&Defaulter{}).Default(ctx, updated); err != nil {
 		t.Fatal(err)
 	}
 	if !apiequality.Semantic.DeepEqual(old.Spec, updated.Spec) {

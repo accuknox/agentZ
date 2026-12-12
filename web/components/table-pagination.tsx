@@ -32,19 +32,19 @@ export function TablePagination({
 }
 
 export function TokenTablePagination({
-  hasNextPage,
   nextPageToken,
   pageTokenKey = "page_token",
   tokenStackKey = "token_stack",
   pinned,
 }: {
-  hasNextPage: boolean
   nextPageToken: string
   pageTokenKey?: string
   tokenStackKey?: string
   pinned?: Record<string, string>
 }) {
   const pagination = useTokenPagination({ pageTokenKey, tokenStackKey })
+  const hasNextPage = nextPageToken.length > 0
+  if (!hasNextPage && !pagination.canGoPrevious) return null
 
   return (
     <TablePagination

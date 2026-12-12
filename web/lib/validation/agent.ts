@@ -1,0 +1,34 @@
+import * as z from "zod"
+import {
+  zAgentName,
+  zAgentAppearance,
+  zAgent,
+  zAgentOpencodeConfig,
+  zResourceReference,
+  zResourceScope,
+  zSkillName,
+} from "@/lib/gateway/client/zod.gen"
+import { sandboxNameSchema } from "./sandbox"
+
+const agentNameInputSchema = z
+  .string({ error: "Agent name is required" })
+  .trim()
+  .min(1, "Agent name is required")
+  .max(32, "Agent name must be at most 32 characters")
+  .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/, "Use lowercase letters, numbers, and hyphens")
+  .pipe(zAgentName)
+  .refine((name) => name !== "mcp-connection", "Agent name is reserved")
+
+export const createAgentSimpleFormSchema = z.object({
+  name: agentNameInputSchema,
+  appearance: zAgentAppearance,
+  autoArchiveHours: zAgent.shape.auto_archive_hours,
+  sandboxScope: zResourceScope,
+  sandboxName: sandboxNameSchema,
+  skills: z.array(zResourceReference.extend({ name: zSkillName })),
+  browserEnabled: z.boolean(),
+  memoryEnabled: z.boolean(),
+  instruction: zAgentOpencodeConfig.shape.instruction.unwrap(),
+})
+
+export type AgentFormValues = z.infer<typeof createAgentSimpleFormSchema>

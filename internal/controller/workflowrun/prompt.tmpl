@@ -1,29 +1,27 @@
-Execute the workflow {{printf "%q" .WorkflowName}} for agent {{printf "%q" .AgentName}}.
+Execute the workflow {{printf "%q" .WorkflowName}} for agent {{printf "%q" .AgentName}} end to end, one node at a time, with the inputs below. Do not ask for clarification.
 
-Requirements:
+Follow the frozen workflow definition below. Do not load a different one. When a node lists preferred skills, load each one your system context offers with the skill tool before that node, and follow it: it holds the logic verified when the workflow was authored. Skip any that fails to load.
 
-1. {{if .Definition}}Use the frozen workflow definition below. Do not load a different definition.{{else}}Load the workflow definition with the get_workflow tool.{{end}}
-2. If a workflow node declares preferred skills, load each one with the skill tool before executing that node. Skip any skill that fails to load.
-3. Use list_skills only when you need to inspect available skills before loading one.
-4. Treat preferred skills as the verified reusable logic extracted during workflow authoring, and follow them when available.
-5. Before executing each workflow node, call set_workflowrun_status with mode "node", that node name, and phase "Running".
-6. After executing each workflow node, call set_workflowrun_status with mode "node", that node name, and phase "Succeeded" or "Failed".
-7. Execute the workflow end-to-end using the provided inputs.
-8. Do not ask for clarification.
-9. NEVER modify persistent memory or the journal. Do not use memory actions "add", "replace", "remove", or "batch", or the journal action "append". Read-only actions remain allowed.
-10. When the workflow finishes, call set_workflowrun_status with mode "run" exactly once.
-11. If execution succeeds, call set_workflowrun_status with mode "run" and phase "Succeeded".
-12. If execution fails, call set_workflowrun_status with mode "run", phase "Failed", and include a concise message.
-13. Don't stop until you have completed all the above steps.
+Report progress with set_workflowrun_status:
+- mode "node", phase "Running" before executing a node, then "Succeeded" or "Failed" after it.
+- mode "node", phase "Skipped" for each node the workflow does not take.
+- mode "run" exactly once, when the workflow finishes: phase "Succeeded", or "Failed" with a concise message.
+
+Never modify persistent memory or the journal: no memory "add", "replace", "remove" or "batch", and no journal "append". Reading them is fine.
+
+Fan work out with run_steps whenever a node splits into independent pieces, such as one per source, repository or file, or holds slow or heavy work. Steps run in parallel as scripts or sub-agents, and chain into pipelines through inputs and outputs. A step sees only what you give it: its script or prompt, files you upload with artifact_put, and other steps' outputs. Start steps while their node is Running, give each call a one-line rationale, and mark the node Succeeded once you have their results. While steps run, keep working or end your turn: a <step-results> message wakes you when they finish. When a step fails, read its log ("<step>/log" with artifact_get) and redo it with retry: true.
+
+Ending your turn does not end the run, so end it only while steps are running. Otherwise keep going until set_workflowrun_status mode "run", which ends the run and cancels any unfinished steps.
 
 WorkflowRun name: {{.RunName}}
+Keep this run's files in {{.Directory}}. Other runs of this agent may work in its home at the same time.
 Inputs JSON:
 
 {{.InputsJSON}}
 
-{{if .Definition}}Frozen workflow JSON:
+Frozen workflow JSON:
 
 {{.Definition}}
-{{end}}
+
 If this run reports into a conversation, its OpenCode session is handed back for inspection.
 Write the useful outcome, evidence, and artifact paths in this session before the terminal status call.

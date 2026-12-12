@@ -57,37 +57,37 @@ func (q *Queries) DashboardAcquireQueryLease(ctx context.Context, arg DashboardA
 
 const dashboardAggregateCategories = `-- name: DashboardAggregateCategories :many
 WITH widget AS (
-  SELECT mode, definition
+  SELECT revision, mode, definition, kind
   FROM dashboard_widgets w
   WHERE w.tenant_namespace = $1
-    AND w.revision = $2
+    AND w.revision = ANY($2::uuid[])
 ), source AS (
-  SELECT temporal.recorded_at AS at, temporal.id AS sequence, temporal.payload
+  SELECT widget.revision, temporal.recorded_at AS at, temporal.id AS sequence, temporal.payload
   FROM dashboard_temporal_records temporal, widget
   WHERE temporal.tenant_namespace = $1
-    AND temporal.widget_revision = $2
+    AND temporal.widget_revision = widget.revision
     AND temporal.recorded_at >= $3
     AND temporal.recorded_at < $4
     AND widget.mode = 'temporal'
   UNION ALL
-  SELECT latest.received_at AS at, latest.ordinal::bigint AS sequence, latest.payload
+  SELECT widget.revision, latest.received_at AS at, latest.ordinal::bigint AS sequence, latest.payload
   FROM dashboard_latest_records latest, widget
   WHERE latest.tenant_namespace = $1
-    AND latest.widget_revision = $2
+    AND latest.widget_revision = widget.revision
     AND widget.mode = 'latest'
 ), expanded AS (
   SELECT
-    source.payload->>'category' AS category,
+    source.revision, source.payload->>'category' AS category,
     source.at,
     source.sequence,
     (value.ordinality - 1)::integer AS series_index,
     (value.value #>> '{}')::double precision AS value,
     widget.definition->'series'->((value.ordinality - 1)::integer)->>'aggregation' AS aggregation
-  FROM source, widget,
+  FROM source JOIN widget USING (revision),
        jsonb_array_elements(source.payload->'values') WITH ORDINALITY AS value(value, ordinality)
 ), aggregated AS (
   SELECT
-    category,
+    revision, category,
     series_index,
     CASE aggregation
       WHEN 'sum' THEN sum(value)
@@ -98,56 +98,50 @@ WITH widget AS (
       WHEN 'last' THEN (array_agg(value ORDER BY at DESC, sequence DESC))[1]
     END AS value
   FROM expanded
-  GROUP BY category, series_index, aggregation
+  GROUP BY revision, category, series_index, aggregation
 ), category_scores AS (
   SELECT
-    category,
+    revision, category,
     sum(abs(value)) AS score
   FROM aggregated
-  GROUP BY category
-), top_categories AS (
-  SELECT category
+  GROUP BY revision, category
+), ranked AS (
+  SELECT revision, category,
+    row_number() OVER (PARTITION BY revision ORDER BY score DESC, category) AS rank
   FROM category_scores
-  ORDER BY score DESC, category
-  LIMIT $5
-), mapped AS (
-  SELECT
-    coalesce(top_categories.category, 'Other') AS label,
-    aggregated.series_index,
-    aggregated.value
-  FROM aggregated
-  LEFT JOIN top_categories ON top_categories.category = aggregated.category
 ), collapsed AS (
-  SELECT label, series_index, sum(value) AS value
-  FROM mapped
-  GROUP BY label, series_index
+  SELECT aggregated.revision,
+    CASE WHEN ranked.rank <= CASE WHEN widget.kind = 'pie' THEN 4 ELSE 12 END
+      THEN aggregated.category ELSE 'Other' END AS label,
+    series_index, sum(value) AS value
+  FROM aggregated JOIN ranked USING (revision, category) JOIN widget USING (revision)
+  GROUP BY aggregated.revision, label, series_index
 )
-SELECT label::text AS label, jsonb_agg(value ORDER BY series_index) AS values
+SELECT revision::uuid AS revision, label::text AS label, array_agg(value ORDER BY series_index)::float8[] AS values
 FROM collapsed
-GROUP BY label
-ORDER BY CASE WHEN label = 'Other' THEN 1 ELSE 0 END, sum(abs(value)) DESC, label
+GROUP BY revision, label
+ORDER BY revision, CASE WHEN label = 'Other' THEN 1 ELSE 0 END, sum(abs(value)) DESC, label
 `
 
 type DashboardAggregateCategoriesParams struct {
-	TenantNamespace string    `json:"tenant_namespace"`
-	WidgetRevision  uuid.UUID `json:"widget_revision"`
-	FromTime        time.Time `json:"from_time"`
-	ToTime          time.Time `json:"to_time"`
-	MaxCategories   int32     `json:"max_categories"`
+	TenantNamespace string      `json:"tenant_namespace"`
+	WidgetRevisions []uuid.UUID `json:"widget_revisions"`
+	FromTime        time.Time   `json:"from_time"`
+	ToTime          time.Time   `json:"to_time"`
 }
 
 type DashboardAggregateCategoriesRow struct {
-	Label  string `json:"label"`
-	Values []byte `json:"values"`
+	Revision uuid.UUID `json:"revision"`
+	Label    string    `json:"label"`
+	Values   []float64 `json:"values"`
 }
 
 func (q *Queries) DashboardAggregateCategories(ctx context.Context, arg DashboardAggregateCategoriesParams) ([]DashboardAggregateCategoriesRow, error) {
 	rows, err := q.db.Query(ctx, dashboardAggregateCategories,
 		arg.TenantNamespace,
-		arg.WidgetRevision,
+		arg.WidgetRevisions,
 		arg.FromTime,
 		arg.ToTime,
-		arg.MaxCategories,
 	)
 	if err != nil {
 		return nil, err
@@ -156,7 +150,7 @@ func (q *Queries) DashboardAggregateCategories(ctx context.Context, arg Dashboar
 	items := []DashboardAggregateCategoriesRow{}
 	for rows.Next() {
 		var i DashboardAggregateCategoriesRow
-		if err := rows.Scan(&i.Label, &i.Values); err != nil {
+		if err := rows.Scan(&i.Revision, &i.Label, &i.Values); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -170,14 +164,16 @@ func (q *Queries) DashboardAggregateCategories(ctx context.Context, arg Dashboar
 const dashboardBucketTimeSeries = `-- name: DashboardBucketTimeSeries :many
 WITH series AS (
   SELECT
+    w.revision,
     (item.ordinality - 1)::integer AS series_index,
     item.value->>'aggregation' AS aggregation
   FROM dashboard_widgets w,
        jsonb_array_elements(w.definition->'series') WITH ORDINALITY AS item(value, ordinality)
   WHERE w.tenant_namespace = $1
-    AND w.revision = $2
+    AND w.revision = ANY($2::uuid[])
 ), expanded AS (
   SELECT
+    r.widget_revision AS revision,
     date_bin(
       make_interval(secs => $3::integer),
       r.recorded_at,
@@ -190,12 +186,12 @@ WITH series AS (
   FROM dashboard_temporal_records r,
        jsonb_array_elements(r.payload->'values') WITH ORDINALITY AS value(value, ordinality)
   WHERE r.tenant_namespace = $1
-    AND r.widget_revision = $2
+    AND r.widget_revision = ANY($2::uuid[])
     AND r.recorded_at >= $4
     AND r.recorded_at < $5
 ), aggregated AS (
   SELECT
-    e.bucket,
+    e.revision, e.bucket,
     e.series_index,
     CASE s.aggregation
       WHEN 'sum' THEN sum(e.value)
@@ -206,34 +202,35 @@ WITH series AS (
       WHEN 'last' THEN (array_agg(e.value ORDER BY e.recorded_at DESC, e.id DESC))[1]
     END AS value
   FROM expanded e
-  JOIN series s USING (series_index)
-  GROUP BY e.bucket, e.series_index, s.aggregation
+  JOIN series s USING (revision, series_index)
+  GROUP BY e.revision, e.bucket, e.series_index, s.aggregation
 )
 SELECT
-  bucket::timestamptz AS bucket,
-  jsonb_agg(value ORDER BY series_index) AS values
+  revision::uuid AS revision, bucket::timestamptz AS bucket,
+  array_agg(value ORDER BY series_index)::float8[] AS values
 FROM aggregated
-GROUP BY bucket
-ORDER BY bucket
+GROUP BY revision, bucket
+ORDER BY revision, bucket
 `
 
 type DashboardBucketTimeSeriesParams struct {
-	TenantNamespace string    `json:"tenant_namespace"`
-	WidgetRevision  uuid.UUID `json:"widget_revision"`
-	BucketSeconds   int32     `json:"bucket_seconds"`
-	FromTime        time.Time `json:"from_time"`
-	ToTime          time.Time `json:"to_time"`
+	TenantNamespace string      `json:"tenant_namespace"`
+	WidgetRevisions []uuid.UUID `json:"widget_revisions"`
+	BucketSeconds   int32       `json:"bucket_seconds"`
+	FromTime        time.Time   `json:"from_time"`
+	ToTime          time.Time   `json:"to_time"`
 }
 
 type DashboardBucketTimeSeriesRow struct {
-	Bucket time.Time `json:"bucket"`
-	Values []byte    `json:"values"`
+	Revision uuid.UUID `json:"revision"`
+	Bucket   time.Time `json:"bucket"`
+	Values   []float64 `json:"values"`
 }
 
 func (q *Queries) DashboardBucketTimeSeries(ctx context.Context, arg DashboardBucketTimeSeriesParams) ([]DashboardBucketTimeSeriesRow, error) {
 	rows, err := q.db.Query(ctx, dashboardBucketTimeSeries,
 		arg.TenantNamespace,
-		arg.WidgetRevision,
+		arg.WidgetRevisions,
 		arg.BucketSeconds,
 		arg.FromTime,
 		arg.ToTime,
@@ -245,7 +242,7 @@ func (q *Queries) DashboardBucketTimeSeries(ctx context.Context, arg DashboardBu
 	items := []DashboardBucketTimeSeriesRow{}
 	for rows.Next() {
 		var i DashboardBucketTimeSeriesRow
-		if err := rows.Scan(&i.Bucket, &i.Values); err != nil {
+		if err := rows.Scan(&i.Revision, &i.Bucket, &i.Values); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -277,44 +274,45 @@ func (q *Queries) DashboardCountForAgent(ctx context.Context, arg DashboardCount
 	return count, err
 }
 
-const dashboardCountInvalidRecords = `-- name: DashboardCountInvalidRecords :one
+const dashboardCountInvalidRecords = `-- name: DashboardCountInvalidRecords :many
 WITH widget AS (
-  SELECT kind, mode, definition
+  SELECT revision, kind, mode, definition
   FROM dashboard_widgets w
   WHERE w.tenant_namespace = $1
-    AND w.revision = $2
+    AND w.revision = ANY($2::uuid[])
 ), records AS (
-  SELECT temporal.payload
+  SELECT widget.revision, temporal.payload
   FROM dashboard_temporal_records temporal, widget
   WHERE temporal.tenant_namespace = $1
-    AND temporal.widget_revision = $2
+    AND temporal.widget_revision = widget.revision
     AND temporal.recorded_at >= $3
     AND temporal.recorded_at < $4
     AND widget.mode = 'temporal'
   UNION ALL
-  SELECT latest.payload
+  SELECT widget.revision, latest.payload
   FROM dashboard_latest_records latest, widget
   WHERE latest.tenant_namespace = $1
-    AND latest.widget_revision = $2
+    AND latest.widget_revision = widget.revision
     AND widget.mode = 'latest'
 ), shapes AS (
   SELECT
+    records.revision,
     records.payload,
     widget.kind,
     widget.definition,
-    count(*) OVER () AS record_count,
+    count(*) OVER (PARTITION BY records.revision) AS record_count,
     CASE WHEN jsonb_typeof(records.payload->'values') = 'array'
       THEN records.payload->'values' ELSE '[]'::jsonb END AS values,
     CASE WHEN jsonb_typeof(records.payload->'cells') = 'array'
       THEN records.payload->'cells' ELSE '[]'::jsonb END AS cells
-  FROM records, widget
+  FROM records JOIN widget ON widget.revision = records.revision
 ), invalid AS (
-  SELECT 1
+  SELECT revision
   FROM shapes
   WHERE jsonb_typeof(payload) <> 'object'
      OR (kind = 'gauge' AND record_count > 1)
-     OR CASE kind
-        WHEN 'line' THEN NOT (
+     OR (CASE
+        WHEN kind IN ('line', 'area', 'step') THEN NOT (
           payload - 'values' = '{}'::jsonb AND
           jsonb_typeof(payload->'values') = 'array' AND
           jsonb_array_length(values) = jsonb_array_length(definition->'series') AND
@@ -323,25 +321,7 @@ WITH widget AS (
             WHERE jsonb_typeof(value) <> 'number'
           )
         )
-        WHEN 'area' THEN NOT (
-          payload - 'values' = '{}'::jsonb AND
-          jsonb_typeof(payload->'values') = 'array' AND
-          jsonb_array_length(values) = jsonb_array_length(definition->'series') AND
-          NOT EXISTS (
-            SELECT 1 FROM jsonb_array_elements(values) value
-            WHERE jsonb_typeof(value) <> 'number'
-          )
-        )
-        WHEN 'step' THEN NOT (
-          payload - 'values' = '{}'::jsonb AND
-          jsonb_typeof(payload->'values') = 'array' AND
-          jsonb_array_length(values) = jsonb_array_length(definition->'series') AND
-          NOT EXISTS (
-            SELECT 1 FROM jsonb_array_elements(values) value
-            WHERE jsonb_typeof(value) <> 'number'
-          )
-        )
-        WHEN 'gauge' THEN NOT (
+        WHEN kind = 'gauge' THEN NOT (
           payload - 'values' = '{}'::jsonb AND
           jsonb_typeof(payload->'values') = 'array' AND
           jsonb_array_length(values) = 1 AND
@@ -350,7 +330,7 @@ WITH widget AS (
             WHERE jsonb_typeof(value) <> 'number'
           )
         )
-        WHEN 'pie' THEN NOT (
+        WHEN kind IN ('pie', 'bar', 'horizontal_grouped_bar') THEN NOT (
           payload - ARRAY['category', 'values'] = '{}'::jsonb AND
           jsonb_typeof(payload->'category') = 'string' AND
           jsonb_typeof(payload->'values') = 'array' AND
@@ -360,27 +340,7 @@ WITH widget AS (
             WHERE jsonb_typeof(value) <> 'number'
           )
         )
-        WHEN 'bar' THEN NOT (
-          payload - ARRAY['category', 'values'] = '{}'::jsonb AND
-          jsonb_typeof(payload->'category') = 'string' AND
-          jsonb_typeof(payload->'values') = 'array' AND
-          jsonb_array_length(values) = jsonb_array_length(definition->'series') AND
-          NOT EXISTS (
-            SELECT 1 FROM jsonb_array_elements(values) value
-            WHERE jsonb_typeof(value) <> 'number'
-          )
-        )
-        WHEN 'horizontal_grouped_bar' THEN NOT (
-          payload - ARRAY['category', 'values'] = '{}'::jsonb AND
-          jsonb_typeof(payload->'category') = 'string' AND
-          jsonb_typeof(payload->'values') = 'array' AND
-          jsonb_array_length(values) = jsonb_array_length(definition->'series') AND
-          NOT EXISTS (
-            SELECT 1 FROM jsonb_array_elements(values) value
-            WHERE jsonb_typeof(value) <> 'number'
-          )
-        )
-        WHEN 'funnel' THEN NOT (
+        WHEN kind IN ('funnel', 'horizontal_funnel') THEN NOT (
           payload - ARRAY['category', 'values'] = '{}'::jsonb AND
           jsonb_typeof(payload->'category') = 'string' AND
           jsonb_typeof(payload->'values') = 'array' AND
@@ -391,18 +351,7 @@ WITH widget AS (
               THEN (value #>> '{}')::double precision < 0 ELSE true END
           )
         )
-        WHEN 'horizontal_funnel' THEN NOT (
-          payload - ARRAY['category', 'values'] = '{}'::jsonb AND
-          jsonb_typeof(payload->'category') = 'string' AND
-          jsonb_typeof(payload->'values') = 'array' AND
-          jsonb_array_length(values) = 1 AND
-          NOT EXISTS (
-            SELECT 1 FROM jsonb_array_elements(values) value
-            WHERE CASE WHEN jsonb_typeof(value) = 'number'
-              THEN (value #>> '{}')::double precision < 0 ELSE true END
-          )
-        )
-        WHEN 'sankey' THEN CASE
+        WHEN kind = 'sankey' THEN CASE
           WHEN jsonb_typeof(payload->'source') = 'string' AND
                jsonb_typeof(payload->'target') = 'string' AND
                jsonb_typeof(payload->'value') = 'number'
@@ -413,7 +362,7 @@ WITH widget AS (
           )
           ELSE true
         END
-        WHEN 'scatter' THEN CASE
+        WHEN kind = 'scatter' THEN CASE
           WHEN jsonb_typeof(payload->'series') = 'number' AND
                jsonb_typeof(payload->'x') = 'number' AND
                jsonb_typeof(payload->'y') = 'number'
@@ -426,7 +375,7 @@ WITH widget AS (
           )
           ELSE true
         END
-        WHEN 'table' THEN NOT (
+        WHEN kind = 'table' THEN NOT (
           payload - 'cells' = '{}'::jsonb AND
           jsonb_typeof(payload->'cells') = 'array' AND
           jsonb_array_length(cells) = jsonb_array_length(definition->'columns') AND
@@ -435,38 +384,56 @@ WITH widget AS (
             FROM jsonb_array_elements(cells) WITH ORDINALITY AS cell(value, ordinality)
             WHERE jsonb_typeof(cell.value) <> 'object'
                OR (SELECT count(*) FROM jsonb_object_keys(cell.value)) <> 1
-               OR CASE definition->'columns'->((cell.ordinality - 1)::integer)->>'type'
+               OR (CASE definition->'columns'->((cell.ordinality - 1)::integer)->>'type'
                   WHEN 'text' THEN jsonb_typeof(cell.value->'text') <> 'string'
                   WHEN 'number' THEN jsonb_typeof(cell.value->'number') <> 'number'
                   WHEN 'boolean' THEN jsonb_typeof(cell.value->'boolean') <> 'boolean'
                   WHEN 'datetime' THEN jsonb_typeof(cell.value->'datetime') <> 'string'
                   ELSE true
-               END
+               END) IS NOT FALSE
           )
         )
         ELSE true
-     END
+     END) IS NOT FALSE
 )
-SELECT count(*) FROM invalid
+SELECT revision, count(*) AS invalid_count FROM invalid GROUP BY revision
 `
 
 type DashboardCountInvalidRecordsParams struct {
-	TenantNamespace string    `json:"tenant_namespace"`
-	WidgetRevision  uuid.UUID `json:"widget_revision"`
-	FromTime        time.Time `json:"from_time"`
-	ToTime          time.Time `json:"to_time"`
+	TenantNamespace string      `json:"tenant_namespace"`
+	WidgetRevisions []uuid.UUID `json:"widget_revisions"`
+	FromTime        time.Time   `json:"from_time"`
+	ToTime          time.Time   `json:"to_time"`
 }
 
-func (q *Queries) DashboardCountInvalidRecords(ctx context.Context, arg DashboardCountInvalidRecordsParams) (int64, error) {
-	row := q.db.QueryRow(ctx, dashboardCountInvalidRecords,
+type DashboardCountInvalidRecordsRow struct {
+	Revision     uuid.UUID `json:"revision"`
+	InvalidCount int64     `json:"invalid_count"`
+}
+
+func (q *Queries) DashboardCountInvalidRecords(ctx context.Context, arg DashboardCountInvalidRecordsParams) ([]DashboardCountInvalidRecordsRow, error) {
+	rows, err := q.db.Query(ctx, dashboardCountInvalidRecords,
 		arg.TenantNamespace,
-		arg.WidgetRevision,
+		arg.WidgetRevisions,
 		arg.FromTime,
 		arg.ToTime,
 	)
-	var count int64
-	err := row.Scan(&count)
-	return count, err
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	items := []DashboardCountInvalidRecordsRow{}
+	for rows.Next() {
+		var i DashboardCountInvalidRecordsRow
+		if err := rows.Scan(&i.Revision, &i.InvalidCount); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
 }
 
 const dashboardCreate = `-- name: DashboardCreate :one
@@ -1053,28 +1020,30 @@ func (q *Queries) DashboardLockWidget(ctx context.Context, arg DashboardLockWidg
 }
 
 const dashboardReadRecords = `-- name: DashboardReadRecords :many
-SELECT received_at, ordinal, payload
-FROM dashboard_latest_records
-WHERE tenant_namespace = $1
-  AND widget_revision = $2
-ORDER BY ordinal
-LIMIT $3
+SELECT widget_revision AS revision, payload
+FROM (
+  SELECT widget_revision, payload, ordinal,
+    row_number() OVER (PARTITION BY widget_revision ORDER BY ordinal) AS position
+  FROM dashboard_latest_records
+  WHERE tenant_namespace = $1
+    AND widget_revision = ANY($2::uuid[])
+) records
+WHERE position <= 100
+ORDER BY widget_revision, ordinal
 `
 
 type DashboardReadRecordsParams struct {
-	TenantNamespace string    `json:"tenant_namespace"`
-	WidgetRevision  uuid.UUID `json:"widget_revision"`
-	RowLimit        int32     `json:"row_limit"`
+	TenantNamespace string      `json:"tenant_namespace"`
+	WidgetRevisions []uuid.UUID `json:"widget_revisions"`
 }
 
 type DashboardReadRecordsRow struct {
-	ReceivedAt time.Time `json:"received_at"`
-	Ordinal    int32     `json:"ordinal"`
-	Payload    []byte    `json:"payload"`
+	Revision uuid.UUID `json:"revision"`
+	Payload  []byte    `json:"payload"`
 }
 
 func (q *Queries) DashboardReadRecords(ctx context.Context, arg DashboardReadRecordsParams) ([]DashboardReadRecordsRow, error) {
-	rows, err := q.db.Query(ctx, dashboardReadRecords, arg.TenantNamespace, arg.WidgetRevision, arg.RowLimit)
+	rows, err := q.db.Query(ctx, dashboardReadRecords, arg.TenantNamespace, arg.WidgetRevisions)
 	if err != nil {
 		return nil, err
 	}
@@ -1082,7 +1051,7 @@ func (q *Queries) DashboardReadRecords(ctx context.Context, arg DashboardReadRec
 	items := []DashboardReadRecordsRow{}
 	for rows.Next() {
 		var i DashboardReadRecordsRow
-		if err := rows.Scan(&i.ReceivedAt, &i.Ordinal, &i.Payload); err != nil {
+		if err := rows.Scan(&i.Revision, &i.Payload); err != nil {
 			return nil, err
 		}
 		items = append(items, i)
@@ -1332,96 +1301,101 @@ func (q *Queries) DashboardReserveTemporalUsage(ctx context.Context, arg Dashboa
 
 const dashboardSampleScatter = `-- name: DashboardSampleScatter :many
 WITH widget AS (
-  SELECT mode
+  SELECT revision, mode
   FROM dashboard_widgets w
   WHERE w.tenant_namespace = $1
-    AND w.revision = $2
+    AND w.revision = ANY($2::uuid[])
 ), source AS (
   SELECT
-    temporal.recorded_at AS at,
+    widget.revision, temporal.recorded_at AS at,
     temporal.id AS sequence,
     (temporal.payload->>'series')::integer AS series,
     temporal.payload
   FROM dashboard_temporal_records temporal, widget
   WHERE temporal.tenant_namespace = $1
-    AND temporal.widget_revision = $2
+    AND temporal.widget_revision = widget.revision
     AND temporal.recorded_at >= $3
     AND temporal.recorded_at < $4
     AND widget.mode = 'temporal'
   UNION ALL
   SELECT
-    latest.received_at AS at,
+    widget.revision, latest.received_at AS at,
     latest.ordinal::bigint AS sequence,
     (latest.payload->>'series')::integer AS series,
     latest.payload
   FROM dashboard_latest_records latest, widget
   WHERE latest.tenant_namespace = $1
-    AND latest.widget_revision = $2
+    AND latest.widget_revision = widget.revision
     AND widget.mode = 'latest'
 ), series_totals AS (
-  SELECT series, count(*) AS series_total
+  SELECT revision, series, count(*) AS series_total
   FROM source
-  GROUP BY series
+  GROUP BY revision, series
 ), totals AS (
   SELECT
-    series,
+    revision, series,
     series_total,
     least(
       $5::integer::bigint,
-      sum(series_total) OVER ()::bigint
+      sum(series_total) OVER (PARTITION BY revision)::bigint
     ) AS sample_total,
-    count(*) OVER () AS series_count,
-    sum(series_total) OVER ()::bigint AS total
+    count(*) OVER (PARTITION BY revision) AS series_count,
+    sum(series_total) OVER (PARTITION BY revision)::bigint AS total
   FROM series_totals
 ), shares AS (
   SELECT
-    series, series_total, sample_total, series_count, total,
+    revision, series, series_total, sample_total, series_count, total,
     CASE WHEN sample_total >= series_count THEN 1 ELSE 0 END AS minimum,
     sample_total - CASE WHEN sample_total >= series_count THEN series_count ELSE 0 END AS remaining
   FROM totals
 ), bases AS (
-  SELECT series, series_total, sample_total, series_count, total, minimum, remaining, series_total * remaining / total AS base
+  SELECT revision, series, series_total, sample_total, series_count, total, minimum, remaining, series_total * remaining / total AS base
   FROM shares
 ), quotas AS (
   SELECT
-    series,
+    revision, series,
     minimum + base + CASE
       WHEN row_number() OVER (
-        ORDER BY series_total * remaining - base * total DESC, series
-      ) <= remaining - sum(base) OVER () THEN 1
+        PARTITION BY revision ORDER BY series_total * remaining - base * total DESC, series
+      ) <= remaining - sum(base) OVER (PARTITION BY revision) THEN 1
       ELSE 0
     END AS quota
   FROM bases
 ), sampled AS (
   SELECT
-    source.at, source.sequence, source.series, source.payload,
+    source.revision, source.at, source.sequence, source.series, source.payload,
     quotas.quota,
     row_number() OVER (
-      PARTITION BY source.series
+      PARTITION BY source.revision, source.series
       ORDER BY hashint8extended(source.sequence, 0), source.sequence
     ) AS sample_row
   FROM source
-  JOIN quotas USING (series)
+  JOIN quotas USING (revision, series)
   WHERE quotas.quota > 0
 )
-SELECT payload
+SELECT revision::uuid AS revision, payload::jsonb AS payload
 FROM sampled
 WHERE sample_row <= quota
-ORDER BY at, sequence
+ORDER BY revision, at, sequence
 `
 
 type DashboardSampleScatterParams struct {
-	TenantNamespace string    `json:"tenant_namespace"`
-	WidgetRevision  uuid.UUID `json:"widget_revision"`
-	FromTime        time.Time `json:"from_time"`
-	ToTime          time.Time `json:"to_time"`
-	MaxPoints       int32     `json:"max_points"`
+	TenantNamespace string      `json:"tenant_namespace"`
+	WidgetRevisions []uuid.UUID `json:"widget_revisions"`
+	FromTime        time.Time   `json:"from_time"`
+	ToTime          time.Time   `json:"to_time"`
+	MaxPoints       int32       `json:"max_points"`
 }
 
-func (q *Queries) DashboardSampleScatter(ctx context.Context, arg DashboardSampleScatterParams) ([][]byte, error) {
+type DashboardSampleScatterRow struct {
+	Revision uuid.UUID `json:"revision"`
+	Payload  []byte    `json:"payload"`
+}
+
+func (q *Queries) DashboardSampleScatter(ctx context.Context, arg DashboardSampleScatterParams) ([]DashboardSampleScatterRow, error) {
 	rows, err := q.db.Query(ctx, dashboardSampleScatter,
 		arg.TenantNamespace,
-		arg.WidgetRevision,
+		arg.WidgetRevisions,
 		arg.FromTime,
 		arg.ToTime,
 		arg.MaxPoints,
@@ -1430,13 +1404,13 @@ func (q *Queries) DashboardSampleScatter(ctx context.Context, arg DashboardSampl
 		return nil, err
 	}
 	defer rows.Close()
-	items := [][]byte{}
+	items := []DashboardSampleScatterRow{}
 	for rows.Next() {
-		var payload []byte
-		if err := rows.Scan(&payload); err != nil {
+		var i DashboardSampleScatterRow
+		if err := rows.Scan(&i.Revision, &i.Payload); err != nil {
 			return nil, err
 		}
-		items = append(items, payload)
+		items = append(items, i)
 	}
 	if err := rows.Err(); err != nil {
 		return nil, err

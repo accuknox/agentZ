@@ -35,11 +35,6 @@ type Defaulter struct{}
 
 var _ admission.Defaulter[*agentzv1alpha1.MCPConnection] = &Defaulter{}
 
-// NewDefaulter builds an MCPConnection defaulter.
-func NewDefaulter() *Defaulter {
-	return &Defaulter{}
-}
-
 // ApplyDefaults fills MCPConnection spec defaults shared by the gateway and webhook.
 func ApplyDefaults(spec *agentzv1alpha1.MCPConnectionSpec) {
 	if spec == nil {
@@ -52,10 +47,6 @@ func ApplyDefaults(spec *agentzv1alpha1.MCPConnectionSpec) {
 			parsed.Host = parsed.Hostname()
 		}
 		spec.Endpoint.URL = parsed.String()
-	}
-
-	if spec.Auth == nil {
-		return
 	}
 }
 

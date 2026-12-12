@@ -3,10 +3,16 @@
 {{- end -}}
 
 {{- define "observer.fullname" -}}
-{{- if .Values.fullnameOverride -}}
-{{- .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
-{{- else -}}
-{{- printf "%s-%s" .Release.Name (include "observer.name" .) | trunc 63 | trimSuffix "-" -}}
+{{- default (printf "%s%s" (include "observer.namespacedPrefix" .Release) (include "observer.name" .)) .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "observer.clusterFullname" -}}
+{{- default (printf "%s-%s" .Release.Name (include "observer.name" .)) .Values.fullnameOverride | trunc 63 | trimSuffix "-" -}}
+{{- end -}}
+
+{{- define "observer.namespacedPrefix" -}}
+{{- if not (and (eq .Name "agentz") (hasPrefix "agentz-" .Namespace)) -}}
+{{- printf "%s-" .Name -}}
 {{- end -}}
 {{- end -}}
 

@@ -1,12 +1,19 @@
 import "server-only"
-
-import { createHash, randomUUID } from "node:crypto"
-import { generateId } from "@better-auth/core/utils/id"
 import {
+  assignmentMember,
+  validAssignments,
+  roleWorkspace,
+  roleJoin,
+  roleOptions,
+  roleOption,
+} from "./role-queries"
+import { organizationActor as superadminActor } from "./organizations"
+import {
+  max,
+  countDistinct,
   and,
   asc,
   count,
-  countDistinct,
   desc,
   eq,
   exists,
@@ -16,8 +23,11 @@ import {
   isNull,
   lt,
   or,
-  sql,
 } from "drizzle-orm"
+
+import { createHash, randomUUID } from "node:crypto"
+import { generateId } from "@better-auth/core/utils/id"
+
 import { headers } from "next/headers"
 import { cache } from "react"
 import { z } from "zod"
@@ -26,7 +36,6 @@ import {
   assertActiveSuperadmin,
   lockOrganizationForSuperadmin,
   preserveActiveSuperadmin,
-  resolveOrganizationSlug,
 } from "@/data/organizations"
 import { analyzeDestructiveImpact, type DestructiveTarget } from "@/data/operations"
 import { getAuth, projectMemberRoleTransports } from "@/lib/auth"
@@ -131,7 +140,8 @@ export type MemberAdministration = {
   activity: {
     id: string
     action: string
-    actor: string
+    actorName: string
+    actorImage: string | null
     createdAt: string
     result: typeof schema.eventTrailEvents.$inferSelect.result
   }[]
@@ -154,53 +164,12 @@ export type SocialAdmission = {
   joinLink: string
 }
 
-type Actor = {
-  organization: { id: string; name: string; slug: string }
-  userId: string
-}
-async function superadminActor(orgSlug: string): Promise<Actor | undefined> {
-  const result = await resolveOrganizationSlug(orgSlug)
-  if (result.kind !== "ready" || !result.organization.superadmin) {
-    return
-  }
-
-  return {
-    organization: result.organization,
-    userId: result.organizationSession.session.user.id,
-  }
-}
-
 export const getMemberInvitationOptions = cache(async (orgSlug: string) => {
   const actor = await superadminActor(orgSlug)
   if (!actor) return
   const db = getDB()
   const [roleRows, teams] = await Promise.all([
-    db
-      .select({
-        id: schema.roleScopes.roleId,
-        name: schema.roleScopes.displayName,
-        workspace: schema.workspaces.name,
-      })
-      .from(schema.roleScopes)
-      .leftJoin(
-        schema.workspaces,
-        and(
-          eq(schema.workspaces.id, schema.roleScopes.workspaceId),
-          eq(schema.workspaces.organizationId, schema.roleScopes.organizationId)
-        )
-      )
-      .where(
-        and(
-          eq(schema.roleScopes.organizationId, actor.organization.id),
-          or(isNull(schema.roleScopes.workspaceId), isNull(schema.workspaces.deletedAt))
-        )
-      )
-      .orderBy(
-        sql`${schema.workspaces.name} ASC NULLS FIRST`,
-        asc(schema.roleScopes.displayName),
-        asc(schema.roleScopes.roleId)
-      )
-      .limit(500),
+    roleOptions(db, actor.organization.id).limit(500),
     db
       .select({ id: schema.teams.id, name: schema.teams.name })
       .from(schema.teams)
@@ -209,10 +178,7 @@ export const getMemberInvitationOptions = cache(async (orgSlug: string) => {
       .limit(500),
   ])
   return {
-    roles: roleRows.map((role) => ({
-      ...role,
-      scope: role.workspace === null ? "Organisation" : `Workspace · ${role.workspace}`,
-    })),
+    roles: roleRows.map(roleOption),
     teams,
   }
 })
@@ -243,34 +209,42 @@ export async function getMemberDirectory(
         image: schema.users.image,
         createdAt: schema.members.createdAt,
         disabledAt: schema.members.disabledAt,
-        lastActivity: sql`(
-          SELECT max(${schema.sessions.updatedAt})
-          FROM ${schema.sessions}
-          WHERE ${schema.sessions.userId} = ${schema.members.userId}
-        )`.mapWith(schema.sessions.updatedAt),
-        ownedAgents: sql<number>`(
-          SELECT count(*)::int
-          FROM ${schema.agentOwners}
-          WHERE ${schema.agentOwners.organizationId} = ${actor.organization.id}
-            AND ${schema.agentOwners.ownerUserId} = ${schema.members.userId}
-        )`,
-        apiKeys: sql<number>`(
-          SELECT count(*)::int
-          FROM ${schema.apiKeyScopes}
-          WHERE ${schema.apiKeyScopes.organizationId} = ${actor.organization.id}
-            AND ${schema.apiKeyScopes.creatorUserId} = ${schema.members.userId}
-        )`,
-        sharedAgents: sql<number>`(
-          SELECT count(DISTINCT ${schema.agentShares.agentName})::int
-          FROM ${schema.agentShares}
-          LEFT JOIN ${schema.teamMembers}
-            ON ${schema.teamMembers.teamId} = ${schema.agentShares.targetTeamId}
-          WHERE ${schema.agentShares.organizationId} = ${actor.organization.id}
-            AND (
-              ${schema.agentShares.targetUserId} = ${schema.members.userId}
-              OR ${schema.teamMembers.userId} = ${schema.members.userId}
+        lastActivity: db
+          .select({ updated: max(schema.sessions.updatedAt).as("updated") })
+          .from(schema.sessions)
+          .where(eq(schema.sessions.userId, schema.members.userId))
+          .as("last_activity"),
+        ownedAgents: db.$count(
+          schema.agentOwners,
+          and(
+            eq(schema.agentOwners.organizationId, actor.organization.id),
+            eq(schema.agentOwners.ownerUserId, schema.members.userId)
+          )
+        ),
+        apiKeys: db.$count(
+          schema.apiKeyScopes,
+          and(
+            eq(schema.apiKeyScopes.organizationId, actor.organization.id),
+            eq(schema.apiKeyScopes.creatorUserId, schema.members.userId)
+          )
+        ),
+        sharedAgents: db
+          .select({ total: countDistinct(schema.agentShares.agentName).as("total") })
+          .from(schema.agentShares)
+          .leftJoin(
+            schema.teamMembers,
+            eq(schema.teamMembers.teamId, schema.agentShares.targetTeamId)
+          )
+          .where(
+            and(
+              eq(schema.agentShares.organizationId, actor.organization.id),
+              or(
+                eq(schema.agentShares.targetUserId, schema.members.userId),
+                eq(schema.teamMembers.userId, schema.members.userId)
+              )
             )
-        )`,
+          )
+          .as("shared_agents"),
       })
       .from(schema.members)
       .innerJoin(schema.users, eq(schema.users.id, schema.members.userId))
@@ -279,7 +253,7 @@ export async function getMemberDirectory(
           eq(schema.members.organizationId, actor.organization.id),
           page?.tab === "active" ? isNull(schema.members.disabledAt) : undefined,
           page?.tab === "disabled" ? isNotNull(schema.members.disabledAt) : undefined,
-          page?.tab === "invited" ? sql`false` : undefined,
+
           memberCursor
             ? or(
                 gt(schema.users.name, memberCursor.name),
@@ -297,7 +271,7 @@ export async function getMemberDirectory(
         )
       )
       .orderBy(asc(schema.users.name), asc(schema.users.email), asc(schema.members.id))
-      .limit(page ? 51 : 500),
+      .limit(page?.tab === "invited" ? 0 : page ? 51 : 500),
     db
       .select({
         id: schema.organizationInvitations.id,
@@ -313,7 +287,7 @@ export async function getMemberDirectory(
         and(
           eq(schema.organizationInvitations.organizationId, actor.organization.id),
           eq(schema.organizationInvitations.status, "pending"),
-          page?.tab && page.tab !== "invited" ? sql`false` : undefined,
+
           invitationCursor
             ? or(
                 lt(
@@ -335,7 +309,7 @@ export async function getMemberDirectory(
         desc(schema.organizationInvitations.createdAt),
         desc(schema.organizationInvitations.id)
       )
-      .limit(page ? 51 : 500),
+      .limit(page?.tab && page.tab !== "invited" ? 0 : page ? 51 : 500),
     getMemberInvitationOptions(orgSlug),
   ])
 
@@ -356,13 +330,7 @@ export async function getMemberDirectory(
               roleId: schema.memberRoles.roleId,
             })
             .from(schema.memberRoles)
-            .innerJoin(
-              schema.roleScopes,
-              and(
-                eq(schema.roleScopes.roleId, schema.memberRoles.roleId),
-                eq(schema.roleScopes.organizationId, schema.memberRoles.organizationId)
-              )
-            )
+            .innerJoin(schema.roleScopes, roleJoin(schema.memberRoles))
             .where(
               and(
                 eq(schema.memberRoles.organizationId, actor.organization.id),
@@ -393,13 +361,7 @@ export async function getMemberDirectory(
               name: schema.roleScopes.displayName,
             })
             .from(schema.invitationRoles)
-            .innerJoin(
-              schema.roleScopes,
-              and(
-                eq(schema.roleScopes.roleId, schema.invitationRoles.roleId),
-                eq(schema.roleScopes.organizationId, schema.invitationRoles.organizationId)
-              )
-            )
+            .innerJoin(schema.roleScopes, roleJoin(schema.invitationRoles))
             .where(inArray(schema.invitationRoles.invitationId, invitationIds))
         : [],
       invitationIds.length
@@ -416,13 +378,7 @@ export async function getMemberDirectory(
         ? db
             .selectDistinct({ memberId: schema.memberRoleAssignments.memberId })
             .from(schema.memberRoleAssignments)
-            .innerJoin(
-              schema.roleScopes,
-              and(
-                eq(schema.roleScopes.roleId, schema.memberRoleAssignments.roleId),
-                eq(schema.roleScopes.organizationId, schema.memberRoleAssignments.organizationId)
-              )
-            )
+            .innerJoin(schema.roleScopes, roleJoin(schema.memberRoleAssignments))
             .where(
               and(
                 eq(schema.memberRoleAssignments.organizationId, actor.organization.id),
@@ -433,37 +389,11 @@ export async function getMemberDirectory(
         : [],
     ])
 
-  const rolesByMember = new Map<string, string[]>()
-  const roleIdsByMember = new Map<string, string[]>()
-  for (const role of memberRoles) {
-    rolesByMember.set(role.memberId, [...(rolesByMember.get(role.memberId) ?? []), role.name])
-    roleIdsByMember.set(role.memberId, [...(roleIdsByMember.get(role.memberId) ?? []), role.roleId])
-  }
+  const rolesByMember = Map.groupBy(memberRoles, (row) => row.memberId)
   const superadminMembers = new Set(superadminRoles.map(({ memberId }) => memberId))
-
-  const teamsByUser = new Map<string, string[]>()
-  const teamIdsByUser = new Map<string, string[]>()
-  for (const team of memberTeams) {
-    teamsByUser.set(team.userId, [...(teamsByUser.get(team.userId) ?? []), team.name])
-    teamIdsByUser.set(team.userId, [...(teamIdsByUser.get(team.userId) ?? []), team.teamId])
-  }
-
-  const rolesByInvitation = new Map<string, string[]>()
-  for (const role of invitationRoles) {
-    rolesByInvitation.set(role.invitationId, [
-      ...(rolesByInvitation.get(role.invitationId) ?? []),
-      role.name,
-    ])
-  }
-
-  const teamsByInvitation = new Map<string, string[]>()
-  for (const team of invitationTeams) {
-    teamsByInvitation.set(team.invitationId, [
-      ...(teamsByInvitation.get(team.invitationId) ?? []),
-      team.name,
-    ])
-  }
-
+  const teamsByUser = Map.groupBy(memberTeams, (row) => row.userId)
+  const rolesByInvitation = Map.groupBy(invitationRoles, (row) => row.invitationId)
+  const teamsByInvitation = Map.groupBy(invitationTeams, (row) => row.invitationId)
   const active: ActiveMember[] = []
   const disabled: ActiveMember[] = []
   for (const member of memberPage) {
@@ -472,11 +402,11 @@ export async function getMemberDirectory(
       createdAt: dayjs(member.createdAt).toISOString(),
       disabledAt: member.disabledAt ? dayjs(member.disabledAt).toISOString() : null,
       lastActivity: member.lastActivity ? dayjs(member.lastActivity).toISOString() : null,
-      roleIds: roleIdsByMember.get(member.id) ?? [],
-      roles: rolesByMember.get(member.id) ?? [],
+      roleIds: rolesByMember.get(member.id)?.map((row) => row.roleId) ?? [],
+      roles: rolesByMember.get(member.id)?.map((row) => row.name) ?? [],
       superadmin: superadminMembers.has(member.id),
-      teams: teamsByUser.get(member.userId) ?? [],
-      teamIds: teamIdsByUser.get(member.userId) ?? [],
+      teams: teamsByUser.get(member.userId)?.map((row) => row.name) ?? [],
+      teamIds: teamsByUser.get(member.userId)?.map((row) => row.teamId) ?? [],
     }
     if (member.disabledAt) {
       disabled.push(row)
@@ -508,8 +438,8 @@ export async function getMemberDirectory(
       createdAt: dayjs(invitation.createdAt).toISOString(),
       expired: !dayjs(invitation.expiresAt).isAfter(now),
       expiresAt: dayjs(invitation.expiresAt).toISOString(),
-      roles: rolesByInvitation.get(invitation.id) ?? [],
-      teams: teamsByInvitation.get(invitation.id) ?? [],
+      roles: rolesByInvitation.get(invitation.id)?.map((row) => row.name) ?? [],
+      teams: teamsByInvitation.get(invitation.id)?.map((row) => row.name) ?? [],
     })),
     organization: actor.organization,
     nextPageToken,
@@ -599,7 +529,8 @@ export const getMemberAdministration = cache(
     return {
       activity: activity.map(({ createdAt, ...event }) => ({
         ...event,
-        actor: member.name,
+        actorName: member.name,
+        actorImage: member.image,
         createdAt: dayjs(createdAt).toISOString(),
       })),
       agents: agents.map(({ updatedAt, ...agent }) => ({
@@ -661,49 +592,12 @@ export async function saveMemberAssignments(
         .limit(1)
       if (!member) return { error: "not-found" as const }
 
-      const roles = roleIds.length
-        ? await tx
-            .select({
-              id: schema.roleScopes.roleId,
-              systemRole: schema.roleScopes.systemRole,
-            })
-            .from(schema.roleScopes)
-            .leftJoin(
-              schema.workspaces,
-              and(
-                eq(schema.workspaces.id, schema.roleScopes.workspaceId),
-                eq(schema.workspaces.organizationId, schema.roleScopes.organizationId)
-              )
-            )
-            .where(
-              and(
-                eq(schema.roleScopes.organizationId, actor.organization.id),
-                inArray(schema.roleScopes.roleId, roleIds),
-                or(isNull(schema.roleScopes.workspaceId), isNull(schema.workspaces.deletedAt))
-              )
-            )
-        : []
-      const teams = teamIds.length
-        ? await tx
-            .select({ id: schema.teams.id })
-            .from(schema.teams)
-            .where(
-              and(
-                eq(schema.teams.organizationId, actor.organization.id),
-                inArray(schema.teams.id, teamIds)
-              )
-            )
-        : []
+      if (!(await validAssignments(tx, actor.organization.id, roleIds, teamIds)))
+        return { error: "invalid" as const }
       const currentRoles = await tx
         .select({ roleId: schema.memberRoles.roleId })
         .from(schema.memberRoles)
-        .innerJoin(
-          schema.roleScopes,
-          and(
-            eq(schema.roleScopes.roleId, schema.memberRoles.roleId),
-            eq(schema.roleScopes.organizationId, schema.memberRoles.organizationId)
-          )
-        )
+        .innerJoin(schema.roleScopes, roleJoin(schema.memberRoles))
         .where(
           and(
             eq(schema.memberRoles.memberId, member.id),
@@ -720,10 +614,6 @@ export async function saveMemberAssignments(
             eq(schema.teams.organizationId, actor.organization.id)
           )
         )
-      if (roles.length !== roleIds.length || teams.length !== teamIds.length) {
-        return { error: "invalid" as const }
-      }
-
       const currentRoleIds = currentRoles.map(({ roleId }) => roleId).sort()
       const currentTeamIds = currentTeams.map(({ teamId }) => teamId).sort()
       if (
@@ -872,29 +762,7 @@ export async function createInvitation(orgSlug: string, input: InvitationAccess)
     const authorized = await lockOrganizationForSuperadmin(tx, actor.organization.id, actor.userId)
     if (!authorized) return { error: "forbidden" as const }
 
-    const roles = roleIds.length
-      ? await tx
-          .select({ id: schema.roleScopes.roleId })
-          .from(schema.roleScopes)
-          .where(
-            and(
-              eq(schema.roleScopes.organizationId, actor.organization.id),
-              inArray(schema.roleScopes.roleId, roleIds)
-            )
-          )
-      : []
-    const teams = teamIds.length
-      ? await tx
-          .select({ id: schema.teams.id })
-          .from(schema.teams)
-          .where(
-            and(
-              eq(schema.teams.organizationId, actor.organization.id),
-              inArray(schema.teams.id, teamIds)
-            )
-          )
-      : []
-    if (roles.length !== roleIds.length || teams.length !== teamIds.length) {
+    if (!(await validAssignments(tx, actor.organization.id, roleIds, teamIds))) {
       return { error: "invalid" as const }
     }
 
@@ -1114,13 +982,7 @@ export async function removeMembership(
     const [superadmin] = await tx
       .select({ memberId: schema.memberRoleAssignments.memberId })
       .from(schema.memberRoleAssignments)
-      .innerJoin(
-        schema.roleScopes,
-        and(
-          eq(schema.roleScopes.roleId, schema.memberRoleAssignments.roleId),
-          eq(schema.roleScopes.organizationId, schema.memberRoleAssignments.organizationId)
-        )
-      )
+      .innerJoin(schema.roleScopes, roleJoin(schema.memberRoleAssignments))
       .where(
         and(
           eq(schema.memberRoleAssignments.organizationId, actor.organization.id),
@@ -1133,20 +995,8 @@ export async function removeMembership(
       const [superadminCount] = await tx
         .select({ activeSuperadmins: countDistinct(schema.memberRoleAssignments.memberId) })
         .from(schema.memberRoleAssignments)
-        .innerJoin(
-          schema.members,
-          and(
-            eq(schema.memberRoleAssignments.memberId, schema.members.id),
-            eq(schema.memberRoleAssignments.organizationId, schema.members.organizationId)
-          )
-        )
-        .innerJoin(
-          schema.roleScopes,
-          and(
-            eq(schema.roleScopes.roleId, schema.memberRoleAssignments.roleId),
-            eq(schema.roleScopes.organizationId, schema.memberRoleAssignments.organizationId)
-          )
-        )
+        .innerJoin(schema.members, assignmentMember)
+        .innerJoin(schema.roleScopes, roleJoin(schema.memberRoleAssignments))
         .where(
           and(
             eq(schema.members.organizationId, actor.organization.id),
@@ -1401,16 +1251,11 @@ export async function getSocialAdmission(orgSlug: string): Promise<SocialAdmissi
         workspace: schema.workspaces.name,
       })
       .from(schema.roleScopes)
-      .leftJoin(
-        schema.workspaces,
-        and(
-          eq(schema.workspaces.id, schema.roleScopes.workspaceId),
-          eq(schema.workspaces.organizationId, schema.roleScopes.organizationId)
-        )
-      )
+      .leftJoin(schema.workspaces, roleWorkspace)
       .where(eq(schema.roleScopes.organizationId, actor.organization.id))
       .orderBy(
-        sql`${schema.workspaces.name} ASC NULLS FIRST`,
+        asc(isNotNull(schema.workspaces.name)),
+        asc(schema.workspaces.name),
         asc(schema.roleScopes.displayName),
         asc(schema.roleScopes.roleId)
       ),
@@ -1446,7 +1291,7 @@ export async function getSocialAdmission(orgSlug: string): Promise<SocialAdmissi
       .where(
         and(
           eq(schema.permissionGrants.organizationId, actor.organization.id),
-          sql`${schema.permissionGrants.workspaceId} IS NOT NULL`
+          isNotNull(schema.permissionGrants.workspaceId)
         )
       ),
     db
@@ -1469,16 +1314,13 @@ export async function getSocialAdmission(orgSlug: string): Promise<SocialAdmissi
     if (grant.workspaceId) roleWorkspaceIds.get(grant.roleId)?.add(grant.workspaceId)
   }
   const roles = roleRows.map((role) => ({
-    id: role.id,
-    name: role.name,
-    scope: role.workspace === null ? "Organisation" : `Workspace · ${role.workspace}`,
-    workspace: role.workspace,
+    ...roleOption(role),
     workspaceIds: [...(roleWorkspaceIds.get(role.id) ?? [])].sort(),
   }))
+  const assignmentsByTeam = Map.groupBy(teamRoles, (row) => row.teamId)
   const teams = teamRows.map((team) => {
     const workspaceIds = new Set<string>()
-    for (const assignment of teamRoles) {
-      if (assignment.teamId !== team.id) continue
+    for (const assignment of assignmentsByTeam.get(team.id) ?? []) {
       roleWorkspaceIds.get(assignment.roleId)?.forEach((id) => workspaceIds.add(id))
     }
     return { ...team, workspaceIds: [...workspaceIds].sort() }
@@ -1560,29 +1402,7 @@ export async function saveSocialAdmission(
       return { error: "forbidden" as const }
     }
 
-    const roles = roleIds.length
-      ? await tx
-          .select({ id: schema.roleScopes.roleId })
-          .from(schema.roleScopes)
-          .where(
-            and(
-              eq(schema.roleScopes.organizationId, actor.organization.id),
-              inArray(schema.roleScopes.roleId, roleIds)
-            )
-          )
-      : []
-    const teams = teamIds.length
-      ? await tx
-          .select({ id: schema.teams.id })
-          .from(schema.teams)
-          .where(
-            and(
-              eq(schema.teams.organizationId, actor.organization.id),
-              inArray(schema.teams.id, teamIds)
-            )
-          )
-      : []
-    if (roles.length !== roleIds.length || teams.length !== teamIds.length) {
+    if (!(await validAssignments(tx, actor.organization.id, roleIds, teamIds))) {
       return { error: "invalid-assignment" as const }
     }
 

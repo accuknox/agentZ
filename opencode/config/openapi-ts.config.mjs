@@ -3,6 +3,53 @@ import { fileURLToPath } from "node:url"
 /** @type {import('@hey-api/openapi-ts').UserConfig} */
 const config = {
   input: fileURLToPath(new URL("../../openapi/base.yaml", import.meta.url)),
+  parser: {
+    filters: {
+      operations: {
+        include: [
+          "DELETE /api/agent/{agentName}/dashboard/{dashboardName}",
+          "DELETE /api/workflow/{agentName}",
+          "DELETE /api/workflow/{agentName}/{workflowName}/schedule/{scheduleName}",
+          "GET /api/agent/{agentName}/dashboard",
+          "GET /api/agent/{agentName}/dashboard/{dashboardName}",
+          "GET /api/workflow/{agentName}",
+          "GET /api/workflow/{agentName}/schedule",
+          "GET /api/workflow/{agentName}/{workflowName}",
+          "GET /api/workflow/{agentName}/{workflowName}/run",
+          "GET /api/workflow/{agentName}/{workflowName}/run/{runName}",
+          "GET /api/workflow/{agentName}/{workflowName}/run/{runName}/steps",
+          "PATCH /api/workflow/{agentName}/{workflowName}/run/{runName}/nodes/{nodeName}/status",
+          "PATCH /api/workflow/{agentName}/{workflowName}/run/{runName}/status",
+          "POST /api/agent/{agentName}/dashboard",
+          "POST /api/agent/{agentName}/dashboard/{dashboardName}/widget/{widgetName}/data",
+          "POST /api/workflow/{agentName}",
+          "POST /api/workflow/{agentName}/{workflowName}/run",
+          "POST /api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/download",
+          "POST /api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/upload",
+          "POST /api/workflow/{agentName}/{workflowName}/run/{runName}/batches",
+          "POST /api/workflow/{agentName}/{workflowName}/run/{runName}/batches/{batchId}/cancel",
+          "POST /api/workflow/{agentName}/{workflowName}/run/{runName}/cancel",
+          "POST /api/workflow/{agentName}/{workflowName}/run/{runName}/steps/receive",
+          "POST /api/workflow/{agentName}/{workflowName}/schedule",
+          "PUT /api/workflow/{agentName}/{workflowName}/schedule/{scheduleName}",
+        ],
+      },
+      // Path-level parameters survive pruning even when every operation of the path is dropped.
+      parameters: { include: ["/.*/"] },
+      // Tool and browser worker contracts validated outside any gateway call.
+      schemas: {
+        include: [
+          "AgentTool",
+          "BrowserCursorHint",
+          "BrowserDevTarget",
+          "BrowserInput",
+          "BrowserRequest",
+          "BrowserResult",
+          "MessageActor",
+        ],
+      },
+    },
+  },
   output: {
     path: fileURLToPath(new URL("./lib/gateway/client", import.meta.url)),
     postProcess: ["prettier"],
@@ -27,7 +74,7 @@ const config = {
         string(ctx) {
           if (ctx.schema.format !== "markdown" || ctx.schema.maxLength === undefined) return
           const { $, schema } = ctx
-          // OpenAPI lengths count Unicode code points; Zod's .max counts UTF-16 units.
+          // OpenAPI lengths count Unicode code points, but Zod's .max counts UTF-16 units.
           return ctx.nodes
             .base(ctx)
             .attr("refine")

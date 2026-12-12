@@ -1,28 +1,23 @@
-import { cacheLife, cacheTag } from "next/cache"
-import { getWorkflowRun, listWorkflowRuns } from "@/lib/gateway/client"
-import type {
-  Error,
-  GetWorkflowRunData,
-  ListWorkflowRunsData,
-  WorkflowRunDetail,
-  WorkflowRunSummary,
-} from "@/lib/gateway/client"
-import { workflowRunsTag } from "@/data/cache"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import "server-only"
 
-export type ListWorkflowRunsQueryResult =
-  | {
-      workflowRuns: WorkflowRunSummary[]
-      nextPageToken: string
-      hasNextPage: boolean
-      error: undefined
-    }
-  | {
-      workflowRuns: undefined
-      nextPageToken?: undefined
-      hasNextPage?: undefined
-      error: Error
-    }
+import { privateCall, gatewayPage, gatewayQuery } from "./gateway"
+import { cacheLife, cacheTag } from "next/cache"
+import {
+  getSteps,
+  getWorkflowRun,
+  getWorkflowRunDefinition,
+  listWorkflowRuns,
+  type GetStepsData,
+  type GetWorkflowRunData,
+  type GetWorkflowRunDefinitionData,
+  type ListWorkflowRunsData,
+  type WorkflowRunSummary,
+} from "@/lib/gateway/client"
+
+import { workflowRunsTag, workflowTag } from "@/data/cache"
+import type { Page } from "@/data/types"
+
+type ListWorkflowRunsQueryResult = Page<"workflowRuns", WorkflowRunSummary>
 
 export async function listWorkflowRunsCachedQuery(
   agentName: ListWorkflowRunsData["path"]["agentName"],
@@ -32,74 +27,71 @@ export async function listWorkflowRunsCachedQuery(
 ): Promise<ListWorkflowRunsQueryResult> {
   "use cache: private"
 
-  cacheLife("minutes")
-  cacheTag(workflowRunsTag)
-
-  const { data, error } = await listWorkflowRuns({
-    client: getGatewayServerClient(workspaceId),
-    headers: { "X-AgentZ-Workspace-ID": workspaceId },
-    path: {
-      agentName,
-      workflowName,
-    },
-    query,
-  })
-  if (error) {
-    return {
-      workflowRuns: undefined,
-      error,
-    }
-  }
-
-  const workflowRuns = data.workflow_runs
-  const nextPageToken = data.next_page_token
-
-  return {
-    workflowRuns,
-    nextPageToken,
-    hasNextPage: nextPageToken.length > 0,
-    error: undefined,
-  }
+  return gatewayPage(
+    "workflowRuns",
+    listWorkflowRuns({
+      ...gatewayQuery(workspaceId, workflowRunsTag),
+      path: { agentName, workflowName },
+      query,
+    }),
+    (data) => data.workflow_runs
+  )
 }
-
-export type GetWorkflowRunQueryResult =
-  | {
-      workflowRun: WorkflowRunDetail
-      error: undefined
-    }
-  | {
-      workflowRun?: undefined
-      error: Error
-    }
 
 export async function getWorkflowRunCachedQuery(
   agentName: GetWorkflowRunData["path"]["agentName"],
   workflowName: GetWorkflowRunData["path"]["workflowName"],
   runName: GetWorkflowRunData["path"]["runName"],
   workspaceId: string
-): Promise<GetWorkflowRunQueryResult> {
+) {
   "use cache: private"
 
   cacheLife("seconds")
   cacheTag(workflowRunsTag)
 
   const { data, error } = await getWorkflowRun({
-    client: getGatewayServerClient(workspaceId),
-    headers: { "X-AgentZ-Workspace-ID": workspaceId },
+    ...privateCall(workspaceId),
     path: {
       agentName,
       workflowName,
       runName,
     },
   })
-  if (error) {
-    return {
-      error,
-    }
-  }
+  return error ? { error } : { workflowRun: data, error: undefined }
+}
+export async function getStepsCachedQuery(
+  agentName: GetStepsData["path"]["agentName"],
+  workflowName: GetStepsData["path"]["workflowName"],
+  runName: GetStepsData["path"]["runName"],
+  workspaceId: string
+) {
+  "use cache: private"
 
-  return {
-    workflowRun: data,
-    error: undefined,
-  }
+  cacheLife("seconds")
+  cacheTag(workflowRunsTag)
+
+  const { data, error } = await getSteps({
+    ...privateCall(workspaceId),
+    path: { agentName, workflowName, runName },
+  })
+  return error ? { error } : { steps: data, error: undefined }
+}
+
+/** The workflow a run executes, which is its frozen copy or else the saved one. */
+export async function getWorkflowRunDefinitionCachedQuery(
+  agentName: GetWorkflowRunDefinitionData["path"]["agentName"],
+  workflowName: GetWorkflowRunDefinitionData["path"]["workflowName"],
+  runName: GetWorkflowRunDefinitionData["path"]["runName"],
+  workspaceId: string
+) {
+  "use cache: private"
+
+  cacheLife("minutes")
+  cacheTag(workflowTag(agentName, workflowName))
+
+  const { data, error } = await getWorkflowRunDefinition({
+    ...privateCall(workspaceId),
+    path: { agentName, workflowName, runName },
+  })
+  return error ? { error } : { workflow: data, error: undefined }
 }

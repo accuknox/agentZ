@@ -3,11 +3,16 @@ import { RememberRoute, missingRoute } from "@/data/route-memory"
 import { searchParamStringSchema } from "@/lib/search-params"
 import { Suspense } from "react"
 import { UsersRound } from "lucide-react"
-import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
-import type { AgentActionScope } from "@/data/agent.actions"
+import { AdministrationState } from "@/components/administration"
+import { Skeleton } from "@/components/ui/skeleton"
+import type { AgentActionScope } from "@/features/agents/actions"
 import { getWorkspaceAgentDetail } from "@/data/agent.queries"
-import { getWorkspaceScope } from "@/data/workspaces"
-import { AgentShareDialog, AgentSharesTable } from "../../agent-access-forms"
+import { resolveWorkspace } from "@/data/workspaces"
+import {
+  AgentShareDialog,
+  AgentSharesTable,
+  AgentSharesTableSkeleton,
+} from "@/features/agents/agent-access-forms"
 
 export const metadata = { title: "Sharing" }
 
@@ -15,7 +20,20 @@ export default function AgentSharingPage(
   props: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents/[agentName]/sharing">
 ) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense
+      fallback={
+        <section role="status" aria-label="Loading shares" className="flex min-w-0 flex-col gap-3">
+          <div className="flex items-center justify-between gap-4 px-4 md:px-6">
+            <h2 className="flex items-center gap-2 text-lg font-medium">
+              <UsersRound aria-hidden className="size-4 text-muted-foreground" />
+              Current shares
+            </h2>
+            <Skeleton className="h-8 w-28 rounded-md" />
+          </div>
+          <AgentSharesTableSkeleton />
+        </section>
+      }
+    >
       <AgentSharingContent {...props} />
     </Suspense>
   )
@@ -29,7 +47,7 @@ async function AgentSharingContent({
     params,
     searchParams,
   ])
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.kind !== "ready") {

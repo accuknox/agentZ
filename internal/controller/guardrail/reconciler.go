@@ -10,7 +10,6 @@ import (
 	"fmt"
 	"log/slog"
 	"reflect"
-	"strings"
 	"time"
 
 	agw "github.com/agentgateway/agentgateway/controller/api/v1alpha1/agentgateway"
@@ -19,18 +18,21 @@ import (
 	corev1 "k8s.io/api/core/v1"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/guardrails"
 	api "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
 type guardrailCredentialKeys struct {
-	Data struct {
-		Keys []string `json:"keys"`
-	} `json:"data"`
+	Data guardrailCredentialKeyList `json:"data"`
+}
+
+type guardrailCredentialKeyList struct {
+	Keys []string `json:"keys"`
 }
 
 // ConnectionReconciler materializes reusable detector credentials and transports.
@@ -57,12 +59,8 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	if !connection.DeletionTimestamp.IsZero() {
 		return r.reconcileDelete(ctx, connection)
 	}
-	if !ctrlutil.ContainsFinalizer(connection, api.GuardrailConnectionFinalizer) {
-		patch := client.MergeFrom(connection.DeepCopy())
-		ctrlutil.AddFinalizer(connection, api.GuardrailConnectionFinalizer)
-		if err := r.Patch(ctx, connection, patch); err != nil {
-			return ctrl.Result{}, err
-		}
+	if err := ctrlutil.AddFinalizer(ctx, r.Client, connection, api.GuardrailConnectionFinalizer); err != nil {
+		return ctrl.Result{}, err
 	}
 	err := guardrails.ValidateConnection(connection.Spec)
 	if err == nil {
@@ -72,7 +70,7 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 	status := api.GuardrailResourceStatus{
 		ObservedGeneration: connection.Generation,
 		State:              "Ready",
-		Message:            "Configuration accepted; workloads report enforcement rollout separately.",
+		Message:            "Configuration accepted. Workloads report enforcement rollout separately.",
 	}
 	if err != nil {
 		status.State = "Error"
@@ -95,7 +93,7 @@ func (r *ConnectionReconciler) Reconcile(ctx context.Context, req ctrl.Request) 
 }
 
 func (r *ConnectionReconciler) reconcileDelete(ctx context.Context, connection *api.GuardrailConnection) (ctrl.Result, error) {
-	if !ctrlutil.ContainsFinalizer(connection, api.GuardrailConnectionFinalizer) {
+	if !controllerutil.ContainsFinalizer(connection, api.GuardrailConnectionFinalizer) {
 		return ctrl.Result{}, nil
 	}
 	selector := client.MatchingLabels{guardrails.ConnectionUIDLabel: string(connection.UID)}
@@ -130,14 +128,9 @@ func (r *ConnectionReconciler) reconcileDelete(ctx context.Context, connection *
 		return ctrl.Result{RequeueAfter: time.Second}, nil
 	}
 	if connection.Spec.SecretName != "" {
-		mount := strings.TrimSpace(r.OpenBaoSecretMountPath)
-		if r.Bao == nil || mount == "" {
-			return ctrl.Result{}, fmt.Errorf("complete manager OpenBao configuration is required for guardrail credential cleanup")
-		}
 		path := connection.Namespace + "/guardrail-connections/" + connection.Name
-		request := r.Bao.NewRequest("LIST", "/v1/"+mount+"/metadata/"+path)
+		request := r.Bao.NewRequest("LIST", "/v1/"+r.OpenBaoSecretMountPath+"/metadata/"+path)
 		response, err := r.Bao.RawRequestWithContext(ctx, request)
-		var keys guardrailCredentialKeys
 		if response != nil {
 			defer response.Body.Close()
 		}
@@ -146,6 +139,7 @@ func (r *ConnectionReconciler) reconcileDelete(ctx context.Context, connection *
 		if err != nil && !missing {
 			return ctrl.Result{}, fmt.Errorf("list guardrail credential revisions: %w", err)
 		}
+		var keys guardrailCredentialKeys
 		if err == nil {
 			if err := response.DecodeJSON(&keys); err != nil {
 				return ctrl.Result{}, fmt.Errorf("decode guardrail credential revisions: %w", err)
@@ -153,28 +147,22 @@ func (r *ConnectionReconciler) reconcileDelete(ctx context.Context, connection *
 		}
 		// Revisions remain available to projections until connection deletion.
 		// Deleting a failed rotation never changes the active key's history.
-		paths := []string{path}
 		for _, key := range keys.Data.Keys {
-			paths = append(paths, path+"/"+key)
-		}
-		for _, key := range paths {
-			err := r.Bao.KVv2(mount).DeleteMetadata(ctx, key)
+			err := r.Bao.KVv2(r.OpenBaoSecretMountPath).DeleteMetadata(ctx, path+"/"+key)
 			if err != nil && !errors.Is(err, baoapi.ErrSecretNotFound) {
 				return ctrl.Result{}, fmt.Errorf("delete guardrail credential metadata: %w", err)
 			}
 		}
 	}
-	patch := client.MergeFrom(connection.DeepCopy())
-	ctrlutil.RemoveFinalizer(connection, api.GuardrailConnectionFinalizer)
-	if err := r.Patch(ctx, connection, patch); err != nil {
-		return ctrl.Result{}, client.IgnoreNotFound(err)
-	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{}, ctrlutil.RemoveFinalizer(ctx, r.Client, connection, api.GuardrailConnectionFinalizer)
 }
 
 // SetupWithManager registers detector connection reconciliation.
 func (r *ConnectionReconciler) SetupWithManager(manager ctrl.Manager) error {
-	return ctrl.NewControllerManagedBy(manager).For(&api.GuardrailConnection{}).Named("guardrail-connection").Complete(r)
+	return ctrl.NewControllerManagedBy(manager).
+		For(&api.GuardrailConnection{}).
+		Named("guardrail-connection").
+		Complete(r)
 }
 
 // PolicyReconciler validates resolved policy capabilities as dependencies change.
@@ -190,7 +178,7 @@ func (r *PolicyReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	status := api.GuardrailResourceStatus{
 		ObservedGeneration: policy.Generation,
 		State:              "Ready",
-		Message:            "Configuration accepted; workloads report enforcement rollout separately.",
+		Message:            "Configuration accepted. Workloads report enforcement rollout separately.",
 	}
 	switch err {
 	case nil:
@@ -226,5 +214,6 @@ func (r *PolicyReconciler) SetupWithManager(manager ctrl.Manager) error {
 	return ctrl.NewControllerManagedBy(manager).
 		For(&api.GuardrailPolicy{}).
 		Watches(&api.GuardrailConnection{}, dependencies).
-		Named("guardrail-policy").Complete(r)
+		Named("guardrail-policy").
+		Complete(r)
 }

@@ -2,13 +2,13 @@ import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
 import { getRoleEditorData } from "@/data/roles"
-import { RoleEditor } from "../role-editor"
+import { RoleEditor } from "@/features/roles/role-editor"
 
 export const metadata = { title: "New role" }
 
 export default function NewRolePage(props: PageProps<"/orgs/[orgSlug]/roles/new">) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense fallback={<AdministrationLoadingState title="Create organization role" />}>
       <NewRoleContent {...props} />
     </Suspense>
   )

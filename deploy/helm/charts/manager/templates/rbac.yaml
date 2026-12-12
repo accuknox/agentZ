@@ -2,7 +2,7 @@
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "manager.fullname" . }}-manager-role
+  name: {{ include "manager.clusterFullname" . }}-manager-role
   labels:
     {{- include "manager.labels" . | nindent 4 }}
 rules:
@@ -13,8 +13,14 @@ rules:
     resources: ["configmaps", "persistentvolumeclaims", "pods", "secrets", "serviceaccounts", "services"]
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
   - apiGroups: [""]
+    resources: ["pods/status"]
+    verbs: ["patch"]
+  - apiGroups: [""]
     resources: ["namespaces"]
     verbs: ["create", "get", "list", "patch", "update", "watch"]
+  - apiGroups: [""]
+    resources: ["nodes"]
+    verbs: ["get", "list", "watch"]
   - apiGroups: ["external-secrets.io"]
     resources: ["externalsecrets"]
     verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
@@ -39,6 +45,24 @@ rules:
   - apiGroups: ["cert-manager.io"]
     resources: ["certificates"]
     verbs: ["create", "get", "list", "patch", "update", "watch"]
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["clusterqueues", "localqueues", "resourceflavors"]
+    verbs: ["create", "get", "list", "patch", "update", "watch"]
+  - apiGroups: ["kueue.x-k8s.io"]
+    resources: ["workloads"]
+    verbs: ["get", "list", "watch"]
+  - apiGroups: ["visibility.kueue.x-k8s.io"]
+    resources: ["localqueues/pendingworkloads"]
+    verbs: ["get"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflowtemplates"]
+    verbs: ["create", "delete", "get", "list", "patch", "update", "watch"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflows"]
+    verbs: ["create", "get", "list", "patch", "watch"]
+  - apiGroups: ["argoproj.io"]
+    resources: ["workflowtaskresults"]
+    verbs: ["create", "patch"]
   - apiGroups: ["coordination.k8s.io"]
     resources: ["leases"]
     verbs: ["create", "get", "list", "update", "watch"]
@@ -48,19 +72,29 @@ rules:
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["agents"]
     verbs:
+      - cancel-steps
+      - cancel-workflow-run
       - create-dashboard
       - create-workflow
       - create-workflow-schedule
       - delete-dashboard
       - delete-workflow-schedule
       - delete-workflows
+      - get-artifact
       - get-dashboard
+      - get-steps
       - get-workflow
+      - get-workflow-run
       - list-dashboards
+      - list-workflow-runs
       - list-workflow-schedules
       - list-workflows
       - publish-dashboard-data
+      - put-artifact
+      - receive-steps
       - set-workflowrun-status
+      - start-workflow-run
+      - submit-steps
       - update-workflow-schedule
   - apiGroups: ["agentz.accuknox.com"]
     resources: ["guardrailconnections", "inferencepools", "inferenceproviders", "mcpconnections", "sandboxes"]
@@ -125,13 +159,13 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "manager.fullname" . }}-manager-rolebinding
+  name: {{ include "manager.clusterFullname" . }}-manager-rolebinding
   labels:
     {{- include "manager.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "manager.fullname" . }}-manager-role
+  name: {{ include "manager.clusterFullname" . }}-manager-role
 subjects:
   - kind: ServiceAccount
     name: {{ include "manager.serviceAccountName" . }}
@@ -174,7 +208,7 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "manager.fullname" . }}-metrics-auth-role
+  name: {{ include "manager.clusterFullname" . }}-metrics-auth-role
   labels:
     {{- include "manager.labels" . | nindent 4 }}
 rules:
@@ -188,13 +222,13 @@ rules:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRoleBinding
 metadata:
-  name: {{ include "manager.fullname" . }}-metrics-auth-rolebinding
+  name: {{ include "manager.clusterFullname" . }}-metrics-auth-rolebinding
   labels:
     {{- include "manager.labels" . | nindent 4 }}
 roleRef:
   apiGroup: rbac.authorization.k8s.io
   kind: ClusterRole
-  name: {{ include "manager.fullname" . }}-metrics-auth-role
+  name: {{ include "manager.clusterFullname" . }}-metrics-auth-role
 subjects:
   - kind: ServiceAccount
     name: {{ include "manager.serviceAccountName" . }}
@@ -203,7 +237,7 @@ subjects:
 apiVersion: rbac.authorization.k8s.io/v1
 kind: ClusterRole
 metadata:
-  name: {{ include "manager.fullname" . }}-metrics-reader
+  name: {{ include "manager.clusterFullname" . }}-metrics-reader
   labels:
     {{- include "manager.labels" . | nindent 4 }}
 rules:

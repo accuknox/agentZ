@@ -1,7 +1,6 @@
 "use client"
 
 import * as React from "react"
-import { motion, useReducedMotion } from "motion/react"
 import { Command as CommandPrimitive } from "cmdk"
 
 import { cn } from "@/lib/utils"
@@ -44,10 +43,12 @@ function CommandInput({
   )
 }
 
-function CommandList({ className, ...props }: React.ComponentProps<typeof CommandPrimitive.List>) {
-  const { children, onTouchMoveCapture, onWheelCapture, ...rest } = props
-  const reduced = useReducedMotion()
-
+function CommandList({
+  className,
+  onTouchMoveCapture,
+  onWheelCapture,
+  ...props
+}: React.ComponentProps<typeof CommandPrimitive.List>) {
   return (
     <CommandPrimitive.List
       data-slot="command-list"
@@ -63,18 +64,8 @@ function CommandList({ className, ...props }: React.ComponentProps<typeof Comman
         event.stopPropagation()
         onWheelCapture?.(event)
       }}
-      {...rest}
-    >
-      <motion.div
-        layout={reduced ? false : "position"}
-        initial={false}
-        transition={
-          reduced ? { duration: 0 } : { type: "spring", stiffness: 520, damping: 34, mass: 0.45 }
-        }
-      >
-        {children}
-      </motion.div>
-    </CommandPrimitive.List>
+      {...props}
+    />
   )
 }
 

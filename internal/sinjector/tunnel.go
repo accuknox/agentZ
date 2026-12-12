@@ -18,8 +18,8 @@ import (
 
 // readBufferedConn wraps a net.Conn so that reads come from a buffered reader
 // first, then fall through to the underlying connection. This is necessary when
-// peeking bytes to decide which protocol handler to use - the peeked bytes must
-// still be available to the handler.
+// peeking bytes to decide which protocol handler to use, because the peeked bytes
+// must still be available to the handler.
 type readBufferedConn struct {
 	net.Conn
 	r io.Reader
@@ -102,32 +102,23 @@ func (p *proxy) handleTLS(ctx context.Context, client net.Conn, upstream net.Con
 	}
 	defer tlsClient.Close()
 
+	tlsBr := bufio.NewReader(tlsClient)
+	tlsPeek, err := tlsBr.Peek(8)
+	tlsClientBuf := &readBufferedConn{Conn: tlsClient, r: tlsBr}
+	if err == nil && looksLikeHTTP(tlsPeek) {
+		_ = upstream.Close()
+		p.handleHTTP(ctx, tlsClientBuf, host, "https")
+		return
+	}
+
 	upstreamHost := stripPort(host)
 	// Keep the upstream on HTTP/1.1 for request inspection.
-	tlsUpstream := tls.Client(upstream, &tls.Config{
-		ServerName: upstreamHost,
-		NextProtos: []string{"http/1.1"},
-	})
+	tlsUpstream := tls.Client(upstream, &tls.Config{ServerName: upstreamHost, NextProtos: []string{"http/1.1"}})
 	if err := tlsUpstream.HandshakeContext(ctx); err != nil {
 		slog.DebugContext(ctx, "tls upstream handshake failed", slog.Any("err", err))
 		return
 	}
 	defer tlsUpstream.Close()
-
-	tlsBr := bufio.NewReader(tlsClient)
-	tlsPeek, err := tlsBr.Peek(8)
-	if err != nil {
-		relay(&readBufferedConn{Conn: tlsClient, r: tlsBr}, tlsUpstream)
-		return
-	}
-
-	tlsClientBuf := &readBufferedConn{Conn: tlsClient, r: tlsBr}
-
-	if looksLikeHTTP(tlsPeek) {
-		_ = tlsUpstream.Close()
-		p.handleHTTP(ctx, tlsClientBuf, host, "https")
-		return
-	}
 
 	relay(tlsClientBuf, tlsUpstream)
 }
@@ -219,10 +210,14 @@ func writeResponseHead(dst net.Conn, resp *http.Response, closeConn bool) error 
 	return nil
 }
 
+var chunkBuffers = sync.Pool{New: func() any { return new([32 << 10]byte) }}
+
 // writeChunkedBody preserves streaming semantics by emitting chunk frames as
 // each upstream read completes instead of buffering behind a bufio.Writer.
 func writeChunkedBody(dst net.Conn, body io.Reader) error {
-	buf := make([]byte, 32*1024)
+	block := chunkBuffers.Get().(*[32 << 10]byte)
+	defer chunkBuffers.Put(block)
+	buf := block[:]
 	for {
 		n, err := body.Read(buf)
 		if n > 0 {
@@ -270,16 +265,7 @@ func relay(a, b net.Conn) {
 
 // looksLikeTLS reports whether the first bytes look like a TLS handshake.
 func looksLikeTLS(peek []byte) bool {
-	if len(peek) < 3 {
-		return false
-	}
-	if peek[0] != 0x16 {
-		return false
-	}
-	if peek[1] != 0x03 {
-		return false
-	}
-	return peek[2] <= 0x04
+	return len(peek) >= 3 && peek[0] == 0x16 && peek[1] == 0x03 && peek[2] <= 0x04
 }
 
 // looksLikeHTTP reports whether the first bytes look like an HTTP/1.1
@@ -297,7 +283,7 @@ func looksLikeHTTP(peek []byte) bool {
 		"CONNECT ",
 	}
 	for _, m := range methods {
-		if len(peek) >= len(m) && string(peek[:len(m)]) == m {
+		if strings.HasPrefix(string(peek), m) {
 			return true
 		}
 	}

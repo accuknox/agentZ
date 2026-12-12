@@ -18,8 +18,8 @@ func TestKubeArmorAlertBlockedProcess(t *testing.T) {
 	if !ok || ev.process == nil {
 		t.Fatal("kubeArmorAlertEvent() filtered blocked process event")
 	}
-	if ev.process.action != actionBlocked {
-		t.Fatalf("action = %q, want %q", ev.process.action, actionBlocked)
+	if ev.process.Action != actionBlocked {
+		t.Fatalf("action = %q, want %q", ev.process.Action, actionBlocked)
 	}
 }
 
@@ -43,10 +43,10 @@ func TestKubeArmorLogFile(t *testing.T) {
 	if ev.file == nil {
 		t.Fatal("file event is nil")
 	}
-	if ev.file.filePathAccessed != "/etc/hosts" {
-		t.Fatalf("filePathAccessed = %q", ev.file.filePathAccessed)
+	if ev.file.FilePathAccessed != "/etc/hosts" {
+		t.Fatalf("filePathAccessed = %q", ev.file.FilePathAccessed)
 	}
-	if ev.file.process != "/usr/bin/curl" {
-		t.Fatalf("process = %q", ev.file.process)
+	if ev.file.Process != "/usr/bin/curl" {
+		t.Fatalf("process = %q", ev.file.Process)
 	}
 }

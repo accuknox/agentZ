@@ -23,17 +23,16 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
-// WebhookConfig configures Agent defaulting and validation.
+// WebhookConfig configures Agent validation.
 type WebhookConfig struct {
-	AgentDefaultImage string
-	Tiers             resources.Tiers
-	TenantPods        resources.TenantPods
+	Tiers      resources.Tiers
+	TenantPods resources.TenantPods
 }
 
 // RegisterWithManager registers the Agent webhook with the manager.
 func RegisterWithManager(mgr ctrl.Manager, cfg WebhookConfig) error {
 	return ctrl.NewWebhookManagedBy(mgr, &agentzv1alpha1.Agent{}).
 		WithValidator(NewValidator(mgr.GetAPIReader(), cfg.Tiers, cfg.TenantPods)).
-		WithDefaulter(NewDefaulter(cfg.AgentDefaultImage)).
+		WithDefaulter(&Defaulter{}).
 		Complete()
 }

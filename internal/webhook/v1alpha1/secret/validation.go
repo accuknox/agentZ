@@ -43,11 +43,6 @@ type Validator struct{}
 
 var _ admission.Validator[*agentzv1alpha1.Secret] = &Validator{}
 
-// NewValidator builds a Secret validator.
-func NewValidator() *Validator {
-	return &Validator{}
-}
-
 // Validate checks one Secret resource against the admission rules.
 func Validate(secret *agentzv1alpha1.Secret) error {
 	fields := validateSpec(secret.Spec, field.NewPath("spec"))
@@ -130,24 +125,17 @@ func validateSpec(spec agentzv1alpha1.SecretSpec, path *field.Path) field.ErrorL
 	switch spec.Type {
 	case agentzv1alpha1.SecretTypeStatic:
 		if spec.OAuth != nil {
-			fields = append(fields, field.Forbidden(
-				path.Child("oauth"),
-				"oauth config is only valid for oauth secrets",
-			))
+			fields = append(fields, field.Forbidden(path.Child("oauth"), "oauth config is only valid for oauth secrets"))
 		}
 	case agentzv1alpha1.SecretTypeOAuth:
 		fields = append(fields, validateOAuthSpec(spec.OAuth, path.Child("oauth"))...)
 	default:
 		fields = append(
 			fields,
-			field.NotSupported(
-				path.Child("type"),
-				spec.Type,
-				[]string{
-					string(agentzv1alpha1.SecretTypeStatic),
-					string(agentzv1alpha1.SecretTypeOAuth),
-				},
-			),
+			field.NotSupported(path.Child("type"), spec.Type, []string{
+				string(agentzv1alpha1.SecretTypeStatic),
+				string(agentzv1alpha1.SecretTypeOAuth),
+			}),
 		)
 	}
 
@@ -162,10 +150,7 @@ func validateOAuthSpec(spec *agentzv1alpha1.SecretOAuthSpec, path *field.Path) f
 	}
 
 	fields = append(fields, validateOptionalHTTPSURL(spec.Issuer, path.Child("issuer"))...)
-	fields = append(fields, validateOptionalHTTPSURL(
-		spec.AuthorizationEndpoint,
-		path.Child("authorizationEndpoint"),
-	)...)
+	fields = append(fields, validateOptionalHTTPSURL(spec.AuthorizationEndpoint, path.Child("authorizationEndpoint"))...)
 	fields = append(fields, validateOptionalHTTPSURL(spec.TokenEndpoint, path.Child("tokenEndpoint"))...)
 	fields = append(fields, validateOptionalHTTPSURL(spec.RegistrationEndpoint, path.Child("registrationEndpoint"))...)
 	fields = append(fields, validateOptionalHTTPSURL(spec.Resource, path.Child("resource"))...)

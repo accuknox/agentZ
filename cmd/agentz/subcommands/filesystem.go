@@ -21,7 +21,7 @@ import (
 
 	"github.com/urfave/cli/v3"
 
-	"github.com/accuknox/agentz/internal/gateway/filesystem"
+	"github.com/accuknox/agentz/internal/filesystem"
 )
 
 // FilesystemCmd serves confined access to an agent workspace.
@@ -36,29 +36,19 @@ var filesystemServeCmd = &cli.Command{
 	Usage: "Run the workspace filesystem server",
 	Flags: []cli.Flag{
 		&cli.StringFlag{
-			Name:  "addr",
-			Usage: "Listen address",
-			Value: ":4097",
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Name:   "addr",
+			Usage:  "Listen address",
+			Value:  ":4097",
+			Config: cli.StringConfig{TrimSpace: true},
 		},
 		&cli.StringFlag{
-			Name:  "root",
-			Usage: "Workspace root",
-			Value: "/home/agentz",
-			Config: cli.StringConfig{
-				TrimSpace: true,
-			},
+			Name:   "root",
+			Usage:  "Workspace root",
+			Value:  "/home/agentz",
+			Config: cli.StringConfig{TrimSpace: true},
 		},
 	},
 	Action: func(ctx context.Context, c *cli.Command) error {
-		return filesystem.Serve(
-			ctx,
-			filesystem.Config{
-				Addr: c.String("addr"),
-				Root: c.String("root"),
-			},
-		)
+		return filesystem.Serve(ctx, filesystem.Config{Addr: c.String("addr"), Root: c.String("root")})
 	},
 }

@@ -24,8 +24,7 @@ func TestValidatorValidateDeleteRejectsReferencedSandbox(t *testing.T) {
 	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
 		t.Fatalf("AddToScheme() error = %v", err)
 	}
-	client := fake.NewClientBuilder().
-		WithScheme(scheme).
+	client := fake.NewClientBuilder().WithScheme(scheme).
 		WithObjects(
 			&corev1.Namespace{
 				ObjectMeta: metav1.ObjectMeta{
@@ -67,10 +66,7 @@ func TestValidatorValidateCreateAllowsWorkspaceResources(t *testing.T) {
 	}
 
 	const workspaceName = "workspace"
-	organizationNamespace := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		"organization-id",
-	)
+	organizationNamespace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, "organization-id")
 	workspace := &agentzv1alpha1.Workspace{
 		ObjectMeta: metav1.ObjectMeta{Name: workspaceName},
 		Spec: agentzv1alpha1.WorkspaceSpec{
@@ -107,13 +103,7 @@ func TestValidatorValidateCreateAllowsWorkspaceResources(t *testing.T) {
 			Models: []agentzv1alpha1.InferenceModel{{ID: "model"}},
 		},
 	}
-	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(
-		workspace,
-		workspaceNamespace,
-		skill,
-		conn,
-		provider,
-	).Build()
+	client := fake.NewClientBuilder().WithScheme(scheme).WithObjects(workspace, workspaceNamespace, skill, conn, provider).Build()
 	model := agentzv1alpha1.InferenceModelRef{
 		Scope:    agentzv1alpha1.ResourceScopeOrganisation,
 		Provider: "shared-provider",

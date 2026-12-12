@@ -261,7 +261,6 @@ func (s *MCPConnectionStatus) SetCondition(cond metav1.Condition) {
 	apimeta.SetStatusCondition(&s.Conditions, cond)
 }
 
-// +genclient
 // +kubebuilder:object:root=true
 // +kubebuilder:subresource:status
 // +kubebuilder:printcolumn:name="Auth Mode",type=string,JSONPath=`.status.authMode`,description="Authentication mode"

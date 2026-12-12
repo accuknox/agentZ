@@ -2,8 +2,8 @@ import { RequestError } from "@/components/request-error"
 import { Suspense } from "react"
 import { connection } from "next/server"
 import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
-import { GuardrailsLayout } from "@/app/(app)/guardrails/guardrails-layout"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { GuardrailsLayout } from "@/features/guardrails/guardrails-layout"
+import { resolveWorkspace } from "@/data/workspaces"
 
 export const metadata = { title: "Guardrails" }
 
@@ -24,7 +24,7 @@ async function WorkspaceGuardrails(
 
   await connection()
   const { orgSlug, workspaceSlug } = await params
-  const result = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const result = await resolveWorkspace(orgSlug, workspaceSlug)
   if (result.kind === "error")
     return <RequestError title="Could not load this workspace" error={result.error} />
   if (result.kind !== "ready") return <AdministrationState kind="forbidden" />

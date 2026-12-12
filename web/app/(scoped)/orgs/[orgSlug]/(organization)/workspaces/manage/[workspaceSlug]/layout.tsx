@@ -1,25 +1,25 @@
 import { RequestError } from "@/components/request-error"
 import { missingRoute } from "@/data/route-memory"
 import { Suspense } from "react"
-import type { Route } from "next"
-import type { Metadata } from "next"
+import type { Metadata, Route } from "next"
 import Link from "next/link"
 import { ExternalLink } from "lucide-react"
 import {
-  AdministrationLoadingState,
+  AdministrationPageHeader,
+  AdministrationPageHeaderSkeleton,
   AdministrationState,
-  StatusBadge,
 } from "@/components/administration"
-import { RouteTabs, type RouteTab } from "@/components/route-tabs"
+import { Status, statuses } from "@/components/status"
+import { RouteTabs } from "@/components/route-tabs"
 import { Button } from "@/components/ui/button"
-import { SidebarTrigger } from "@/components/ui/sidebar"
-import { getWorkspaceScope } from "@/data/workspaces"
+import { Skeleton } from "@/components/ui/skeleton"
+import { resolveWorkspace } from "@/data/workspaces"
 
-export async function generateMetadata({
-  params,
-}: LayoutProps<"/orgs/[orgSlug]/workspaces/manage/[workspaceSlug]">): Promise<Metadata> {
+type Props = LayoutProps<"/orgs/[orgSlug]/workspaces/manage/[workspaceSlug]">
+
+export async function generateMetadata({ params }: Props): Promise<Metadata> {
   const { orgSlug, workspaceSlug } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind !== "ready") return { title: "Workspace" }
   return {
     title: {
@@ -29,67 +29,77 @@ export async function generateMetadata({
   }
 }
 
-export default function ManageWorkspaceLayout(
-  props: LayoutProps<"/orgs/[orgSlug]/workspaces/manage/[workspaceSlug]">
-) {
+export default function ManageWorkspaceLayout(props: Props) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
-      <ManageWorkspaceContent {...props} />
-    </Suspense>
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
+      <Suspense
+        fallback={
+          <AdministrationPageHeaderSkeleton
+            breadcrumb
+            description
+            tabs={<Skeleton className="h-8 w-60 max-w-full rounded-lg" />}
+          />
+        }
+      >
+        <ManageWorkspace {...props} />
+      </Suspense>
+    </div>
   )
 }
 
-async function ManageWorkspaceContent({
-  children,
-  params,
-}: LayoutProps<"/orgs/[orgSlug]/workspaces/manage/[workspaceSlug]">) {
+async function ManageWorkspace({ children, params }: Props) {
   const { orgSlug, workspaceSlug } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.scope.kind !== "ready" || !scope.scope.organization.superadmin) {
-    return <AdministrationState kind="forbidden" />
+    return (
+      <>
+        <AdministrationPageHeader title="Workspace" />
+        <AdministrationState kind="forbidden" />
+      </>
+    )
   }
   if (scope.kind !== "ready") return missingRoute()
-
-  const root = `/orgs/${orgSlug}/workspaces/manage/${workspaceSlug}`
-  const tabs = [
-    { href: root as Route, label: "General" },
-    {
-      activePath: `${root}/inherited` as Route,
-      href: `${root}/inherited/skills` as Route,
-      label: "Inherited Resources",
-    },
-  ] satisfies RouteTab[]
+  const workspaces = `/orgs/${orgSlug}/workspaces`
+  const root = `${workspaces}/manage/${workspaceSlug}`
 
   return (
-    <div className="flex min-w-0 flex-col gap-6">
-      <header className="flex min-w-0 flex-col gap-4 px-4 pt-4 md:px-6 md:pt-6">
-        <div className="flex flex-wrap items-start justify-between gap-3">
-          <div className="flex min-w-0 items-start gap-2">
-            <SidebarTrigger className="mt-0.5 shrink-0" />
-            <div className="min-w-0">
-              <div className="flex items-center gap-2">
-                <h1 className="truncate text-2xl font-semibold" title={scope.workspace.name}>
-                  {scope.workspace.name}
-                </h1>
-                <StatusBadge status={scope.workspace.state} />
-              </div>
-              <p className="mt-1 text-sm text-muted-foreground">Workspace administration</p>
-            </div>
-          </div>
-          {scope.workspace.state === "ready" ? (
+    <>
+      <AdministrationPageHeader
+        actions={
+          scope.workspace.state === "ready" ? (
             <Button asChild variant="outline">
-              <Link href={`/orgs/${orgSlug}/workspaces/${workspaceSlug}/agents` as Route}>
+              <Link href={`${workspaces}/${workspaceSlug}/agents` as Route}>
                 Open Workspace
                 <ExternalLink data-icon="inline-end" />
               </Link>
             </Button>
-          ) : null}
-        </div>
-        <RouteTabs label="Workspace administration" tabs={tabs} />
-      </header>
-      <Suspense fallback={<AdministrationLoadingState />}>{children}</Suspense>
-    </div>
+          ) : undefined
+        }
+        parents={[{ href: workspaces as Route, label: "Workspaces" }]}
+        description={
+          <span className="flex flex-wrap items-center gap-x-3 gap-y-1">
+            Workspace administration
+            <Status {...statuses.workspace[scope.workspace.state]} />
+          </span>
+        }
+        tabs={
+          <RouteTabs
+            label="Workspace administration"
+            tabs={[
+              { href: root as Route, label: "General" },
+              {
+                activePath: `${root}/inherited` as Route,
+                href: `${root}/inherited/skills` as Route,
+                label: "Inherited Resources",
+              },
+            ]}
+          />
+        }
+        title={scope.workspace.name}
+      />
+      {children}
+    </>
   )
 }

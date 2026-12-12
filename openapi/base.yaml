@@ -780,7 +780,7 @@ paths:
       tags: [coding]
       responses:
         '200':
-          description: Invalidation notifications; read current state on every connection.
+          description: Invalidation notifications. Read current state on every connection.
           content:
             text/event-stream:
               schema: {$ref: '#/components/schemas/WatchChatSessionsEvent'}
@@ -1048,7 +1048,7 @@ paths:
       summary: List Organisation event trail events.
       description: >
         Lists rolling event trail history in the selected scope. An active
-        Superadmin may read Organisation-wide or Workspace events; an active
+        Superadmin may read Organisation-wide or Workspace events. An active
         Workspace Admin may read only the Workspace bound into the bearer.
       tags: [event-trail]
       parameters:
@@ -1082,7 +1082,7 @@ paths:
       description: >
         Returns one event from the selected scope's rolling event trail history.
         Workspace Admins are restricted to the Workspace bound into the
-        bearer; Superadmins may read Organisation-wide events.
+        bearer. Superadmins may read Organisation-wide events.
       tags: [event-trail]
       parameters:
       - $ref: '#/components/parameters/EventTrailEventIDPath'
@@ -1223,14 +1223,14 @@ paths:
       operationId: resolveWorkspaceSlug
       summary: Resolve an accessible Workspace slug.
       description: >
-        Resolves current and historical slugs inside the active Organisation
-        without exposing inaccessible Workspace identity.
+        Resolves a slug inside the active Organisation without exposing
+        inaccessible Workspace identity.
       tags: [workspaces]
       parameters:
       - $ref: '#/components/parameters/WorkspaceSlugPath'
       responses:
         '200':
-          description: Accessible Workspace and canonical slug.
+          description: Accessible Workspace.
           content:
             application/json:
               schema:
@@ -1492,13 +1492,6 @@ paths:
         schema:
           type: string
           maxLength: 2048
-      - name: frameWindow
-        in: query
-        description: Maximum outstanding preview frames. Values above one enable cursor hints.
-        schema:
-          type: integer
-          minimum: 1
-          maximum: 6
       - name: captureWidth
         in: query
         description: Initial preview width in display pixels.
@@ -2096,7 +2089,7 @@ paths:
       summary: Create or replace an Agent Share.
       description: >
         Creates or replaces one User or Team Agent Share. UseShared permits
-        Agent sessions, files, and workflows; it does not permit Agent
+        Agent sessions, files, and workflows. It does not permit Agent
         modification, deletion, sharing, ownership, or secret access.
       tags: [agents]
       parameters:
@@ -4161,6 +4154,31 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/workflow:
+    get:
+      operationId: listWorkspaceWorkflows
+      summary: List workflows across the workspace.
+      description: >
+        Lists saved workflow metadata for every agent the caller can use in the
+        workspace, or only for the named agent. Each workflow includes its newest
+        run and next scheduled run.
+      tags: [workflows]
+      parameters:
+      - $ref: '#/components/parameters/AgentNameQueryOptional'
+      responses:
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '200':
+          description: Workflows across the workspace.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WorkspaceWorkflow'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/workflow/{agentName}:
     get:
       operationId: listWorkflowSummaries
@@ -4191,8 +4209,8 @@ paths:
       summary: Create or replace a complete workflow definition.
       description: >
         Creates a normalized workflow DAG for a single agent. The workflow
-        definition is stored as metadata, nodes, and edges, and later retrieval
-        can derive a markdown execution playbook from the structured graph.
+        definition is stored as metadata, nodes, and edges. Later retrieval can
+        derive a markdown execution playbook from the structured graph.
       tags: [workflows]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -4558,12 +4576,22 @@ paths:
         Validates the request body against the saved workflow input contract, then
         creates a direct WorkflowRun for the addressed tenant, agent, and
         workflow. Every request body is interpreted as JSON regardless of its
-        Content-Type header. Authentication uses the X-API-Key header.
+        Content-Type header. Authentication uses the X-API-Key header. A retry
+        with the same Idempotency-Key, body and timeout from the same API key
+        returns the run the first request started.
       security:
       - GatewayAPIKey: []
       tags: [workflow-webhooks]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - name: Idempotency-Key
+        in: header
+        required: false
+        description: Stable identifier of one delivery, reused when the sender retries it.
+        schema:
+          type: string
+          minLength: 1
+          maxLength: 128
       - name: workflowName
         in: path
         required: true
@@ -4573,12 +4601,12 @@ paths:
       - name: timeout_seconds
         in: query
         required: false
-        description: Timeout for the created WorkflowRun.
+        description: Timeout for the created WorkflowRun, in seconds. 0 means no timeout.
         schema:
           type: integer
           format: int32
           default: 3600
-          minimum: 1
+          minimum: 0
           maximum: 604800
       requestBody:
         required: false
@@ -4617,10 +4645,16 @@ paths:
       summary: List webhook trigger rows for an agent.
       description: >
         Lists the distinct API key and workflow pairs that have produced at
-        least a webhook-triggered WorkflowRun for the addressed agent.
+        least one webhook-triggered WorkflowRun for the addressed agent.
       tags: [workflow-webhooks]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - name: workflow_name
+        in: query
+        required: false
+        description: Optional workflow filter.
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
       - $ref: '#/components/parameters/LimitQuery'
       - $ref: '#/components/parameters/PageTokenQuery'
       responses:
@@ -4707,7 +4741,7 @@ paths:
       summary: Permanently delete an evaluation and stop its work.
       responses:
         '202':
-          description: Evaluation removed from history; resource cleanup is queued.
+          description: Evaluation removed from history. Resource cleanup is queued.
         default: {$ref: '#/components/responses/InternalError'}
     patch:
       operationId: updateWorkflowEvaluation
@@ -4739,9 +4773,9 @@ paths:
       operationId: listWorkflowRuns
       summary: List workflow runs for a workflow.
       description: >
-        Lists paginated WorkflowRuns for an agent-workflow pair. Optional
-        trigger filters narrow the results to schedule-triggered or
-        webhook-triggered runs.
+        Lists paginated WorkflowRuns for an agent-workflow pair, newest first,
+        including evaluation runs. Optional trigger filters narrow the results
+        to schedule-, webhook-, evaluation- or manually triggered runs.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
@@ -4793,6 +4827,48 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '404':
           $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+    post:
+      operationId: startWorkflowRun
+      summary: Start a workflow run now.
+      description: >
+        Validates the inputs against the saved workflow input contract, then
+        creates a manually triggered WorkflowRun for the addressed agent and
+        workflow. A retry with the same Idempotency-Key, inputs and timeout
+        returns the run the first request started. A run with a delivery
+        posts its result into that conversation when it ends.
+      tags: [workflow-runs]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/IdempotencyKeyHeader'
+      - name: workflowName
+        in: path
+        required: true
+        description: Workflow name scoped to an agent.
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/StartWorkflowRunRequest'
+      responses:
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '202':
+          description: Workflow run accepted.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WorkflowRunSummary'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -4909,6 +4985,80 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/workflow/{agentName}/{workflowName}/run/{runName}/definition:
+    get:
+      operationId: getWorkflowRunDefinition
+      summary: Get the workflow a run executes.
+      description: >
+        Returns the workflow frozen into the run when it was created, such as
+        an evaluation's candidate, regardless of later edits.
+      tags: [workflow-runs]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - name: workflowName
+        in: path
+        required: true
+        description: Workflow name scoped to an agent.
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      - name: runName
+        in: path
+        required: true
+        description: WorkflowRun resource name.
+        schema:
+          $ref: '#/components/schemas/WorkflowRunName'
+      responses:
+        '200':
+          description: Workflow definition.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Workflow'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/workflow/{agentName}/{workflowName}/run/{runName}/cancel:
+    post:
+      operationId: cancelWorkflowRun
+      summary: Cancel a workflow run.
+      description: >
+        Fails an active WorkflowRun with reason Canceled. The controller then
+        aborts its session. Canceling an already canceled run succeeds.
+      tags: [workflow-runs]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - name: workflowName
+        in: path
+        required: true
+        description: Workflow name scoped to an agent.
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      - name: runName
+        in: path
+        required: true
+        description: WorkflowRun resource name.
+        schema:
+          $ref: '#/components/schemas/WorkflowRunName'
+      responses:
+        '204':
+          description: WorkflowRun canceled.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/workflow/{agentName}/{workflowName}/run/{runName}/session/deliver:
     post:
       operationId: deliverWorkflowSession
@@ -4930,12 +5080,13 @@ paths:
       operationId: patchWorkflowRunStatus
       summary: Set a WorkflowRun terminal status.
       description: >
-        Marks a running WorkflowRun as succeeded or failed. The gateway owns
-        request validation and state-transition checks, then patches the
-        WorkflowRun status in the configured namespace.
+        Marks a running WorkflowRun as succeeded or failed. Only the run's own
+        session can call it. Repeating the status a finished run already has
+        succeeds. Any other change to a finished run conflicts.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
       - name: workflowName
         in: path
         required: true
@@ -4977,12 +5128,14 @@ paths:
       operationId: patchWorkflowRunNodeStatus
       summary: Set a WorkflowRun node status.
       description: >
-        Records execution progress for one WorkflowRun node. The gateway
-        validates node membership and basic state transitions before patching
-        the WorkflowRun status in the configured namespace.
+        Records the progress of one node of a running WorkflowRun. Only the
+        run's own session can call it. The node must belong to the workflow the
+        run executes, and it can be marked Succeeded only once all of its steps
+        have finished.
       tags: [workflow-runs]
       parameters:
       - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
       - name: workflowName
         in: path
         required: true
@@ -5022,6 +5175,393 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/Conflict'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/workflow/{agentName}/{workflowName}/run/{runName}/batches:
+    post:
+      operationId: submitSteps
+      summary: Submit a batch of WorkflowRun steps.
+      description: >
+        Validates one batch of steps, compiles it into an Argo Workflow owned by
+        the WorkflowRun, and returns the step ids without waiting for them.
+        Resubmitting the same batch_key with the same steps returns the same
+        ids. Different steps under a used batch_key conflict. A step with
+        retry_of redoes an earlier step of the run as a new step. A sub-agent
+        step's model must be one of the sandbox's models. Steps that could
+        never fit the Organisation's whole quota conflict with exceeds_quota,
+        and an Organisation without quota conflicts with no_quota. Only the
+        run's own session may call it.
+      tags: [workflow-runs]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
+      - name: workflowName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      - name: runName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowRunName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SubmitStepsRequest'
+      responses:
+        '200':
+          description: The batch was submitted, or had already been submitted with the same steps.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SubmitStepsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/Conflict'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/workflow/{agentName}/{workflowName}/run/{runName}/batches/{batchId}/cancel:
+    post:
+      operationId: cancelStepBatch
+      summary: Cancel a batch of WorkflowRun steps.
+      description: >
+        Stops every queued and running step of the batch. The response lists
+        the steps the cancellation stopped. It is 200 once no step pod or quota
+        reservation of the batch remains, and 202 while that cleanup is still
+        under way. Repeating the call is safe. Only the run's own session may
+        call it.
+      tags: [workflow-runs]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
+      - name: workflowName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      - name: runName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowRunName'
+      - name: batchId
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/StepBatchID'
+      responses:
+        '200':
+          description: The batch is canceled and cleaned up.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CancelStepBatchResponse'
+        '202':
+          description: The batch is canceled, but its cleanup is still under way.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CancelStepBatchResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/workflow/{agentName}/{workflowName}/run/{runName}/steps:
+    get:
+      operationId: getSteps
+      summary: Inspect WorkflowRun steps.
+      description: >
+        Returns every batch of the WorkflowRun and the status of its steps,
+        derived from Argo and Kueue. Any session of the run's Agent and people
+        who may use the Agent can call it.
+      tags: [workflow-runs]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - name: workflowName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      - name: runName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowRunName'
+      - name: step_id
+        in: query
+        required: false
+        description: Only return these steps. Omit to return every step.
+        style: form
+        explode: true
+        schema:
+          type: array
+          maxItems: 100
+          items:
+            $ref: '#/components/schemas/StepID'
+      responses:
+        '200':
+          description: Batches and step statuses.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/GetStepsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/workflow/{agentName}/{workflowName}/run/{runName}/watch:
+    get:
+      operationId: watchWorkflowRun
+      summary: Watch one WorkflowRun with its batches and steps.
+      description: >
+        Returns an SSE stream. Each event data payload is a JSON object matching
+        WatchWorkflowRunEvent. The first event carries the run with every batch
+        and step. Later events carry only what changed. People who may use the
+        Agent can call it.
+      tags: [workflow-runs]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - name: workflowName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      - name: runName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowRunName'
+      responses:
+        '200':
+          description: Stream of run, batch and step changes.
+          content:
+            text/event-stream:
+              schema:
+                $ref: '#/components/schemas/WatchWorkflowRunEvent'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/workflow/{agentName}/{workflowName}/run/{runName}/steps/receive:
+    post:
+      operationId: receiveSteps
+      summary: Receive finished WorkflowRun steps.
+      description: >
+        Returns the current status of the listed steps. Each finished step is
+        recorded as delivered to the caller, so the run never also notifies
+        it. Finished steps whose result is already claimed by a
+        notification are listed in notified. Only the run's own session may
+        call it.
+      tags: [workflow-runs]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
+      - name: workflowName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      - name: runName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowRunName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ReceiveStepsRequest'
+      responses:
+        '200':
+          description: Step statuses.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ReceiveStepsResponse'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/download:
+    post:
+      operationId: createArtifactDownload
+      summary: Mint a download URL for a WorkflowRun file.
+      description: >
+        Returns a presigned URL for an uploaded file, a declared step output or
+        a step's archived log in this run. The URL is valid for minutes. The bytes
+        move directly between the caller and object storage. Any session of the
+        run's Agent may call it.
+      tags: [workflow-runs]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - name: workflowName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      - name: runName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowRunName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArtifactRef'
+      responses:
+        '200':
+          description: Presigned download URL.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArtifactURL'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/upload:
+    post:
+      operationId: createArtifactUpload
+      summary: Mint an upload URL for a WorkflowRun file.
+      description: >
+        Returns a presigned URL that stores one file of at most 5 GiB under the
+        run's uploads. The URL is valid for minutes. The file replaces any upload
+        with the same name. Steps read uploads through inputs. Only the run's own session may
+        call it.
+      tags: [workflow-runs]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - $ref: '#/components/parameters/SessionIDHeader'
+      - name: workflowName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      - name: runName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowRunName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArtifactUploadRequest'
+      responses:
+        '200':
+          description: Presigned upload URL.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArtifactURL'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/workflow/{agentName}/{workflowName}/run/{runName}/files/download:
+    post:
+      operationId: createRunFileDownload
+      summary: Mint a browser download URL for a WorkflowRun file.
+      description: >
+        Returns a presigned URL that downloads a stored file of this run as an
+        attachment, straight from the object storage endpoint browsers use. The
+        URL is valid for minutes. Returns 404 when the file was never stored,
+        for example a log of a step that never ran. People who may use the Agent
+        can call it.
+      tags: [workflow-runs]
+      parameters:
+      - $ref: '#/components/parameters/AgentNamePath'
+      - name: workflowName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowName'
+      - name: runName
+        in: path
+        required: true
+        schema:
+          $ref: '#/components/schemas/WorkflowRunName'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ArtifactRef'
+      responses:
+        '200':
+          description: Presigned download URL.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ArtifactURL'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '415':
+          $ref: '#/components/responses/UnsupportedMediaType'
+        '422':
+          $ref: '#/components/responses/UnprocessableContent'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -5683,7 +6223,7 @@ components:
       name: workspaceSlug
       in: path
       required: true
-      description: Current or historical Workspace slug.
+      description: Workspace slug.
       schema:
         type: string
         minLength: 1
@@ -6034,7 +6574,7 @@ components:
       description: >
         When true, append compatible secret hosts that are missing from the
         agent sandbox allowed host list before creating the secret. Inherited
-        Organisation sandboxes are not changed; the response includes a warning.
+        Organisation sandboxes are not changed, and the response includes a warning.
       schema:
         type: boolean
         default: false
@@ -6168,11 +6708,23 @@ components:
       schema:
         $ref: '#/components/schemas/DashboardWidgetName'
 
+    SessionIDHeader:
+      name: X-AgentZ-Session-ID
+      in: header
+      required: true
+      description: >
+        The OpenCode session the run's Agent acts from. It must be the run's
+        own session.
+      schema:
+        type: string
+        minLength: 1
+        maxLength: 128
+
     IdempotencyKeyHeader:
       name: Idempotency-Key
       in: header
       required: true
-      description: Stable publish call identifier.
+      description: Stable identifier of one call, reused when the call is retried.
       schema:
         type: string
         minLength: 1
@@ -6287,7 +6839,7 @@ components:
       required:
       - role
       - content
-    # Microsoft payload objects stay open to future fields; raw requests retain them.
+    # Microsoft payload objects stay open to future fields, and raw requests retain them.
     CopilotStudioChatMessage:
       type: object
       properties:
@@ -6622,7 +7174,6 @@ components:
         accessKeyId: {type: string, writeOnly: true}
         secretAccessKey: {type: string, writeOnly: true}
         sessionToken: {type: string, writeOnly: true}
-        token: {type: string, writeOnly: true}
         googleCredentialsJson: {type: string, writeOnly: true, description: ADC-compatible Google credential JSON.}
     GuardrailAssignment:
       type: object
@@ -6713,7 +7264,7 @@ components:
         parent:
           type: string
           maxLength: 2048
-          description: Guardrail ID or ARN for versions; projects/PROJECT for locations; projects/PROJECT/locations/LOCATION for templates. Omit for guardrails or projects.
+          description: The guardrail ID or ARN for versions, projects/PROJECT for locations, or projects/PROJECT/locations/LOCATION for templates. Omit for guardrails or projects.
         pageToken: {type: string, maxLength: 8192}
         pageSize: {type: integer, minimum: 1, maximum: 100, default: 50}
       required: [scope, kind]
@@ -7089,7 +7640,7 @@ components:
           type: string
         recording:
           type: array
-          description: Conversation content in page order when include_recording is true; otherwise empty. Model input histories are omitted except for the first model request on the initial page.
+          description: Conversation content in page order when include_recording is true, otherwise empty. Model input histories are omitted except for the first model request on the initial page.
           items:
             $ref: '#/components/schemas/AppOperationResponse'
       required:
@@ -7316,13 +7867,21 @@ components:
     ChatBackground:
       type: object
       additionalProperties: false
-      required: [message_id, part_id, completed, error]
+      required: [message_id, completed, error]
       properties:
         message_id: {type: string}
-        part_id: {type: string}
         completed: {type: boolean}
         outcome: {type: string, enum: [quiet, update, failed, canceled]}
         error: {type: string}
+        workflow_run: {$ref: '#/components/schemas/ChatBackgroundWorkflowRun'}
+    ChatBackgroundWorkflowRun:
+      type: object
+      additionalProperties: false
+      description: The workflow run whose result the delivery carries.
+      required: [workflow_name, name]
+      properties:
+        workflow_name: {$ref: '#/components/schemas/WorkflowName'}
+        name: {$ref: '#/components/schemas/WorkflowRunName'}
     ChatSession:
       type: object
       additionalProperties: false
@@ -7830,6 +8389,27 @@ components:
         delete:
           type: boolean
 
+    MessageActor:
+      description: >
+        Who sent a session message. The gateway records it as the message's
+        `agentz.dev/actor` metadata. Senders cannot set it.
+      type: object
+      additionalProperties: false
+      required: [version, type, id, name]
+      properties:
+        version:
+          type: integer
+          enum: [1]
+          x-enum-varnames: [MessageActorVersion1]
+        type:
+          $ref: '#/components/schemas/EventTrailActorType'
+        id:
+          type: string
+          minLength: 1
+        name:
+          type: string
+          minLength: 1
+
     ResourceActor:
       type: object
       additionalProperties: false
@@ -8333,8 +8913,6 @@ components:
         state:
           $ref: '#/components/schemas/BrowserTab'
         canOperate:
-          type: boolean
-        supportsCaptureSize:
           type: boolean
       required:
       - type
@@ -8992,28 +9570,45 @@ components:
     WorkflowRunNodePhase:
       type: string
       enum:
-      - Disabled
+      - Skipped
       - Running
       - Unacked
       - Succeeded
       - Failed
+      - Canceled
 
     WorkflowRunNodePatchPhase:
       type: string
       enum:
+      - Skipped
       - Running
       - Succeeded
       - Failed
 
     WorkflowRunStatus:
-      x-enum-varnames: [WorkflowRunStatusPending, WorkflowRunStatusRunning, WorkflowRunStatusSucceeded, WorkflowRunStatusFailed, WorkflowRunStatusUnacked]
+      x-enum-varnames: [WorkflowRunStatusPending, WorkflowRunStatusRunning, WorkflowRunStatusSucceeded, WorkflowRunStatusFailed, WorkflowRunStatusCanceled, WorkflowRunStatusUnacked]
       type: string
       enum:
       - Pending
       - Running
       - Succeeded
       - Failed
+      - Canceled
       - Unacked
+
+    WorkflowRunReason:
+      x-enum-varnames: [WorkflowRunReasonPending, WorkflowRunReasonSessionRunning, WorkflowRunReasonSucceeded, WorkflowRunReasonFailed, WorkflowRunReasonUnacked, WorkflowRunReasonCanceled, WorkflowRunReasonTimedOut, WorkflowRunReasonGatewayError]
+      description: Why the run is in its current status. `message` explains it in words.
+      type: string
+      enum:
+      - Pending
+      - SessionRunning
+      - Succeeded
+      - Failed
+      - Unacked
+      - Canceled
+      - TimedOut
+      - GatewayError
 
     PatchWorkflowRunStatusRequest:
       type: object
@@ -9036,6 +9631,404 @@ components:
           type: string
           maxLength: 4096
       required: [phase]
+
+    StepName:
+      type: string
+      minLength: 1
+      maxLength: 63
+      pattern: '^[a-z0-9]([-a-z0-9]*[a-z0-9])?$'
+      description: Step name, unique within its batch.
+
+    StepID:
+      type: string
+      minLength: 1
+      maxLength: 128
+      description: Stable step identifier returned by submitSteps.
+
+    StepKind:
+      type: string
+      enum: [script, subagent]
+      x-go-type: agentzv1alpha1.StepKind
+      x-go-type-import: {path: github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1, name: agentzv1alpha1}
+
+    StepFileName:
+      type: string
+      minLength: 1
+      maxLength: 63
+      pattern: '^[A-Za-z0-9_][-A-Za-z0-9_.]*$'
+      description: Name of a step input, step output or uploaded file.
+
+    StepOutputType:
+      type: string
+      enum: [file, directory]
+      description: A directory is stored and downloaded as one gzip-compressed tar archive.
+
+    StepOutput:
+      type: object
+      additionalProperties: false
+      required: [name, type]
+      properties:
+        name:
+          $ref: '#/components/schemas/StepFileName'
+        type:
+          $ref: '#/components/schemas/StepOutputType'
+
+    ArtifactRef:
+      type: object
+      additionalProperties: false
+      description: >
+        A file of this run: an uploaded file (upload), a declared output of a
+        step (step_id and output), or a step's archived log (step_id and log).
+        A step input may instead name another step of the same submission
+        (step with output or log), which it then depends on.
+      properties:
+        upload:
+          $ref: '#/components/schemas/StepFileName'
+        step_id:
+          $ref: '#/components/schemas/StepID'
+        step:
+          $ref: '#/components/schemas/StepName'
+        output:
+          $ref: '#/components/schemas/StepFileName'
+        log:
+          type: boolean
+
+    StepInput:
+      type: object
+      additionalProperties: false
+      required: [name, from]
+      properties:
+        name:
+          $ref: '#/components/schemas/StepFileName'
+        from:
+          $ref: '#/components/schemas/ArtifactRef'
+
+    ArtifactUploadRequest:
+      type: object
+      additionalProperties: false
+      required: [name, size]
+      properties:
+        name:
+          $ref: '#/components/schemas/StepFileName'
+        size:
+          type: integer
+          format: int64
+          minimum: 0
+          maximum: 5368709120
+          description: Exact size in bytes, at most 5 GiB. The upload must send this Content-Length.
+
+    ArtifactURL:
+      type: object
+      additionalProperties: false
+      required: [url, expires_at, type]
+      properties:
+        url:
+          type: string
+          description: Presigned URL for one object. Download with GET, upload with PUT.
+        expires_at:
+          type: string
+          format: date-time
+        type:
+          $ref: '#/components/schemas/StepOutputType'
+
+    StepBatchID:
+      type: string
+      minLength: 1
+      maxLength: 63
+      description: Stable batch identifier returned by submitSteps.
+
+    StepStatus:
+      type: string
+      enum: [Queued, Running, Succeeded, Failed, Canceled]
+      description: >
+        Queued until the step holds quota and its dependencies succeeded,
+        Running once admitted, then Succeeded or Failed. Steps never retry.
+        Canceled when its batch was canceled before it finished.
+
+    StepScript:
+      type: object
+      additionalProperties: false
+      required: [interpreter, source]
+      properties:
+        interpreter:
+          type: string
+          minLength: 1
+          maxLength: 64
+          pattern: '^[A-Za-z0-9._+-]+$'
+          description: Executable on the Agent's PATH that runs the source file, for example bash or python3.
+        source:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: Inline script body.
+
+    StepSubagent:
+      type: object
+      additionalProperties: false
+      required: [prompt]
+      properties:
+        prompt:
+          type: string
+          minLength: 1
+          maxLength: 16384
+          description: The task for the sub-agent. Its final answer becomes the step result.
+        model:
+          type: string
+          minLength: 1
+          maxLength: 256
+          description: One of the sandbox's models as provider/model. Omit to use the sandbox's default model.
+
+    StepDefinition:
+      type: object
+      additionalProperties: false
+      description: >
+        A step. name, kind, timeout_seconds and the definition of its kind
+        (script or subagent) are required unless retry_of is set. A retry
+        starts from the original step's definition, including its inputs and
+        outputs but not its depends_on or node_name. Every field given replaces
+        the original's. node_name defaults to the run's Running node.
+      properties:
+        retry_of:
+          $ref: '#/components/schemas/StepID'
+        name:
+          $ref: '#/components/schemas/StepName'
+        node_name:
+          $ref: '#/components/schemas/WorkflowNodeName'
+        kind:
+          $ref: '#/components/schemas/StepKind'
+        script:
+          $ref: '#/components/schemas/StepScript'
+        subagent:
+          $ref: '#/components/schemas/StepSubagent'
+        depends_on:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          description: Names of steps in the same batch that must succeed first. An input naming a step of the batch adds it.
+          items:
+            $ref: '#/components/schemas/StepName'
+        inputs:
+          type: array
+          maxItems: 20
+          description: Files placed at $AGENTZ_INPUTS/<name> before the step starts. A directory output arrives extracted.
+          items:
+            $ref: '#/components/schemas/StepInput'
+        outputs:
+          type: array
+          maxItems: 20
+          description: Files or directories the step writes to $AGENTZ_OUTPUTS/<name>. Each is stored even if the step fails. A missing output fails the step. A sub-agent step also stores its transcript as the output named transcript.
+          items:
+            $ref: '#/components/schemas/StepOutput'
+        timeout_seconds:
+          type: integer
+          minimum: 1
+          maximum: 86400
+          description: Running time limit. It counts only the time the step's command runs, never time spent queued for quota or starting.
+
+    SubmitStepsRequest:
+      type: object
+      additionalProperties: false
+      required: [batch_key, rationale, steps]
+      properties:
+        batch_key:
+          type: string
+          minLength: 1
+          maxLength: 128
+          description: Caller-chosen idempotency key, unique per batch within the run.
+        rationale:
+          type: string
+          minLength: 1
+          maxLength: 500
+          description: One line on why this batch exists.
+        steps:
+          type: array
+          minItems: 1
+          maxItems: 50
+          items:
+            $ref: '#/components/schemas/StepDefinition'
+
+    SubmitStepsResponse:
+      type: object
+      additionalProperties: false
+      required: [batch_id, steps]
+      properties:
+        batch_id:
+          $ref: '#/components/schemas/StepBatchID'
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/SubmittedStep'
+
+    CancelStepBatchResponse:
+      type: object
+      additionalProperties: false
+      required: [batch_id, steps]
+      properties:
+        batch_id:
+          $ref: '#/components/schemas/StepBatchID'
+        steps:
+          type: array
+          description: Steps the cancellation stopped before they finished.
+          items:
+            $ref: '#/components/schemas/StepID'
+
+    SubmittedStep:
+      type: object
+      additionalProperties: false
+      required: [id, name]
+      properties:
+        id:
+          $ref: '#/components/schemas/StepID'
+        name:
+          $ref: '#/components/schemas/StepName'
+
+    RunBatch:
+      type: object
+      additionalProperties: false
+      required: [id, batch_key, rationale, created_at]
+      properties:
+        id:
+          type: string
+        batch_key:
+          type: string
+        rationale:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+
+    RunStep:
+      type: object
+      additionalProperties: false
+      required: [id, batch_id, name, node_name, kind, status, depends_on, outputs, timeout_seconds, created_at]
+      properties:
+        id:
+          $ref: '#/components/schemas/StepID'
+        batch_id:
+          type: string
+        name:
+          $ref: '#/components/schemas/StepName'
+        node_name:
+          $ref: '#/components/schemas/WorkflowNodeName'
+        kind:
+          $ref: '#/components/schemas/StepKind'
+        status:
+          $ref: '#/components/schemas/StepStatus'
+        reason:
+          type: string
+          description: Why the step is queued, failed or canceled, or why a succeeded step shows no result.
+        queue_position:
+          type: integer
+          minimum: 1
+          description: Position in the Organisation's quota queue while waiting for quota. Position 1 is admitted next.
+        depends_on:
+          type: array
+          items:
+            $ref: '#/components/schemas/StepName'
+        outputs:
+          type: array
+          items:
+            $ref: '#/components/schemas/StepOutput'
+        result:
+          type: string
+          description: Contents of $AGENTZ_RESULT once the step finished, when at most 64 KiB. A larger result is not shown, and the reason says so. A sub-agent's result is its final answer.
+        model:
+          type: string
+          description: The model a sub-agent step runs.
+        tokens:
+          type: integer
+          format: int64
+          description: Tokens a finished sub-agent step used, including cached input.
+        timeout_seconds:
+          type: integer
+        exit_code:
+          type: integer
+        inputs:
+          type: array
+          description: Files the step reads, each naming the file of the run it was resolved to.
+          items:
+            $ref: '#/components/schemas/StepInput'
+        delivered:
+          type: boolean
+          description: Whether the run's session already received this finished step, from a wait or a notification.
+        retry_of:
+          $ref: '#/components/schemas/StepID'
+        retried_by:
+          type: array
+          description: Later steps that redo this one.
+          items:
+            $ref: '#/components/schemas/StepID'
+        created_at:
+          type: string
+          format: date-time
+        started_at:
+          type: string
+          format: date-time
+          description: When the step's command started running. Its timeout counts from here.
+        completed_at:
+          type: string
+          format: date-time
+
+    GetStepsResponse:
+      type: object
+      additionalProperties: false
+      required: [batches, steps]
+      properties:
+        batches:
+          type: array
+          items:
+            $ref: '#/components/schemas/RunBatch'
+        steps:
+          type: array
+          items:
+            $ref: '#/components/schemas/RunStep'
+
+    WatchWorkflowRunEvent:
+      type: object
+      additionalProperties: false
+      required: [batches, steps]
+      properties:
+        run:
+          $ref: '#/components/schemas/WorkflowRunDetail'
+        batches:
+          type: array
+          description: Batches that are new or changed.
+          items:
+            $ref: '#/components/schemas/RunBatch'
+        steps:
+          type: array
+          description: Steps that are new or changed.
+          items:
+            $ref: '#/components/schemas/RunStep'
+
+    ReceiveStepsRequest:
+      type: object
+      additionalProperties: false
+      required: [step_ids]
+      properties:
+        step_ids:
+          type: array
+          minItems: 1
+          maxItems: 100
+          uniqueItems: true
+          items:
+            $ref: '#/components/schemas/StepID'
+
+    ReceiveStepsResponse:
+      type: object
+      additionalProperties: false
+      required: [steps, notified]
+      properties:
+        steps:
+          type: array
+          description: The listed steps that exist.
+          items:
+            $ref: '#/components/schemas/RunStep'
+        notified:
+          type: array
+          description: Finished steps whose result reaches the run's session as a notification instead.
+          items:
+            $ref: '#/components/schemas/StepID'
 
     ListAgentsResponse:
       type: object
@@ -9142,7 +10135,7 @@ components:
           format: int32
           minimum: 0
           maximum: 8760
-          description: Idle hours before archival; zero disables automatic archival.
+          description: Idle hours before archival. Zero disables automatic archival.
         appearance:
           $ref: '#/components/schemas/AgentAppearance'
 
@@ -9795,7 +10788,7 @@ components:
           format: int32
           minimum: 0
           maximum: 8760
-          description: Idle hours before archival; zero disables automatic archival.
+          description: Idle hours before archival. Zero disables automatic archival.
         appearance:
           $ref: '#/components/schemas/AgentAppearance'
 
@@ -9955,7 +10948,7 @@ components:
         timeout_seconds:
           type: integer
           format: int32
-          minimum: 1
+          minimum: 0
           maximum: 604800
         suspend:
           type: boolean
@@ -9972,6 +10965,10 @@ components:
         created_at:
           type: string
           format: date-time
+        next_run_at:
+          type: string
+          format: date-time
+          description: Next time the schedule fires. Absent while suspended.
       required:
       - name
       - agent_name
@@ -10021,10 +11018,10 @@ components:
           type: string
           description: Optional judging instructions or expected workflow output. Sent only to the judge.
         timeout_seconds:
-          description: Maximum execution time for each workflow run, in seconds.
+          description: Maximum execution time for each workflow run, in seconds. 0 means no timeout.
           type: integer
           format: int32
-          minimum: 1
+          minimum: 0
           maximum: 604800
           default: 900
         concurrency:
@@ -10076,30 +11073,32 @@ components:
           type: array
           items: {$ref: '#/components/schemas/EvaluationTranscriptSession'}
         measured_efficiency: {type: number, format: double, minimum: 0, maximum: 1}
-        tokens: {type: number, format: double, minimum: 0}
+        tokens:
+          type: number
+          format: double
+          minimum: 0
+          description: Tokens the run used, including step_tokens. Absent when the run's sessions reported no usage.
+        step_tokens:
+          type: number
+          format: double
+          minimum: 0
+          description: Tokens the run's sub-agent steps reported. Absent when they reported none.
         tool_calls: {type: integer, minimum: 0}
         duration_seconds: {type: number, format: double, minimum: 0}
         judgment: {$ref: '#/components/schemas/EvaluationJudgment'}
         judge_context_compacted:
           type: boolean
-          description: The judge continued after native context compaction. Informational only; does not affect scoring.
+          description: The judge continued after native context compaction. Informational only. It does not affect scoring.
         score: {type: number, format: double, minimum: 0, maximum: 100}
     EvaluationTranscriptSession:
       type: object
       required: [session_id, session, messages]
       properties:
         session_id: {type: string}
-        session: {$ref: 'https://raw.githubusercontent.com/anomalyco/opencode/a3647eb025c7615159d417dcc49fc39fdaeba65b/packages/sdk/openapi.json#/components/schemas/Session'}
+        session: {$ref: 'https://raw.githubusercontent.com/anomalyco/opencode/5b287daab0190091d5b88c9b2397d5def38cdef7/packages/protocol/openapi.json#/components/schemas/Session.Info'}
         messages:
           type: array
-          items:
-            type: object
-            required: [info, parts]
-            properties:
-              info: {$ref: 'https://raw.githubusercontent.com/anomalyco/opencode/a3647eb025c7615159d417dcc49fc39fdaeba65b/packages/sdk/openapi.json#/components/schemas/Message'}
-              parts:
-                type: array
-                items: {$ref: 'https://raw.githubusercontent.com/anomalyco/opencode/a3647eb025c7615159d417dcc49fc39fdaeba65b/packages/sdk/openapi.json#/components/schemas/Part'}
+          items: {$ref: 'https://raw.githubusercontent.com/anomalyco/opencode/5b287daab0190091d5b88c9b2397d5def38cdef7/packages/protocol/openapi.json#/components/schemas/Session.Message.Info'}
     EvaluationReferences:
       type: object
       required: [tokens, tool_calls]
@@ -10142,6 +11141,26 @@ components:
       enum:
       - Schedule
       - Webhook
+      - Evaluation
+      - Manual
+
+    WorkflowRunStageCounts:
+      type: object
+      additionalProperties: false
+      description: >
+        Progress through the stages of the workflow the run executes. The total
+        field counts every stage of that workflow. The other fields count stages
+        by their phase. Unacked counts stages the agent moved past without
+        reporting an outcome. Canceled counts stages a canceled run cut short.
+      properties:
+        total: {type: integer, format: int32, minimum: 0}
+        running: {type: integer, format: int32, minimum: 0}
+        succeeded: {type: integer, format: int32, minimum: 0}
+        failed: {type: integer, format: int32, minimum: 0}
+        skipped: {type: integer, format: int32, minimum: 0}
+        unacked: {type: integer, format: int32, minimum: 0}
+        canceled: {type: integer, format: int32, minimum: 0}
+      required: [total, running, succeeded, failed, skipped, unacked, canceled]
 
     WorkflowRunSummary:
       type: object
@@ -10155,14 +11174,20 @@ components:
           $ref: '#/components/schemas/WorkflowRunTriggerType'
         schedule_name:
           $ref: '#/components/schemas/WorkflowScheduleName'
+        webhook_api_key_id:
+          $ref: '#/components/schemas/APIKeyID'
+        stage_counts:
+          $ref: '#/components/schemas/WorkflowRunStageCounts'
         timeout_seconds:
           type: integer
           format: int32
-          minimum: 1
+          minimum: 0
           maximum: 604800
         status:
           $ref: '#/components/schemas/WorkflowRunStatus'
         reason:
+          $ref: '#/components/schemas/WorkflowRunReason'
+        message:
           type: string
         created_at:
           type: string
@@ -10181,9 +11206,11 @@ components:
       - name
       - workflow_name
       - trigger_type
+      - stage_counts
       - timeout_seconds
       - status
       - reason
+      - message
       - created_at
 
     WorkflowRunDetail:
@@ -10200,21 +11227,42 @@ components:
           $ref: '#/components/schemas/WorkflowRunTriggerType'
         schedule_name:
           $ref: '#/components/schemas/WorkflowScheduleName'
+        webhook_api_key_id:
+          $ref: '#/components/schemas/APIKeyID'
+        stage_counts:
+          $ref: '#/components/schemas/WorkflowRunStageCounts'
         inputs:
           $ref: '#/components/schemas/JSONValue'
         timeout_seconds:
           type: integer
           format: int32
-          minimum: 1
+          minimum: 0
           maximum: 604800
         status:
           $ref: '#/components/schemas/WorkflowRunStatus'
         reason:
-          type: string
+          $ref: '#/components/schemas/WorkflowRunReason'
         message:
           type: string
+        canceled_by:
+          $ref: '#/components/schemas/ResourceActor'
         session_id:
           type: string
+        orchestrator_tokens:
+          type: integer
+          format: int64
+          minimum: 1
+          description: >
+            Tokens the run's session and the native sub-agent sessions it
+            started used, recorded once they settle after the run ends. Absent
+            before then, when the provider reported no usage, and when they
+            did not settle in time. Steps report their own tokens.
+        orchestrator_tokens_pending:
+          type: boolean
+          description: >
+            True while orchestrator_tokens can still be recorded: until the
+            run ends, then for a few minutes while its session settles.
+            Absent once the run's token accounting is final.
         created_at:
           type: string
           format: date-time
@@ -10237,6 +11285,7 @@ components:
       - agent_name
       - workflow_name
       - trigger_type
+      - stage_counts
       - inputs
       - timeout_seconds
       - status
@@ -10282,6 +11331,21 @@ components:
       - api_key_id
       - last_triggered_at
 
+    StartWorkflowRunRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        delivery: {$ref: '#/components/schemas/WorkflowDelivery'}
+        inputs:
+          $ref: '#/components/schemas/JSONValue'
+        timeout_seconds:
+          description: Seconds a run may take. 0 means no timeout.
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 604800
+          default: 3600
+
     CreateWorkflowScheduleRequest:
       type: object
       additionalProperties: false
@@ -10298,9 +11362,10 @@ components:
         inputs:
           $ref: '#/components/schemas/JSONValue'
         timeout_seconds:
+          description: Seconds a run may take. 0 means no timeout.
           type: integer
           format: int32
-          minimum: 1
+          minimum: 0
           maximum: 604800
         suspend:
           type: boolean
@@ -10332,9 +11397,10 @@ components:
         inputs:
           $ref: '#/components/schemas/JSONValue'
         timeout_seconds:
+          description: Seconds a run may take. 0 means no timeout.
           type: integer
           format: int32
-          minimum: 1
+          minimum: 0
           maximum: 604800
         suspend:
           type: boolean
@@ -10373,6 +11439,22 @@ components:
       - title
       - summary
       - updated_at
+
+    WorkspaceWorkflow:
+      type: object
+      additionalProperties: false
+      properties:
+        agent_name:
+          $ref: '#/components/schemas/AgentName'
+        workflow:
+          $ref: '#/components/schemas/WorkflowSummary'
+        last_run:
+          $ref: '#/components/schemas/WorkflowRunSummary'
+        next_run_at:
+          type: string
+          format: date-time
+          description: When the workflow's soonest active schedule fires next. Absent when nothing is scheduled.
+      required: [agent_name, workflow]
 
     WorkflowNode:
       type: object
@@ -10552,7 +11634,7 @@ components:
           format: int32
           minimum: 0
           maximum: 8760
-          description: Idle hours before archival; zero disables automatic archival.
+          description: Idle hours before archival. Zero disables automatic archival.
         appearance:
           $ref: '#/components/schemas/AgentAppearance'
 
@@ -10819,7 +11901,7 @@ components:
           type: string
         recording:
           type: array
-          description: Conversation content in page order when include_recording is true; otherwise empty. Only the first model request includes input history.
+          description: Conversation content in page order when include_recording is true, otherwise empty. Only the first model request includes input history.
           items:
             $ref: '#/components/schemas/SpanRecording'
       required: [spans, next_page_token, recording]
@@ -11655,7 +12737,8 @@ components:
           type: array
           items:
             type: string
-            minLength: 1
+            description: A nixpkgs attribute path, such as `python3` or `python3Packages.requests`.
+            pattern: '^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*$'
         allowed_hosts:
           type: array
           items:
@@ -11671,6 +12754,8 @@ components:
             $ref: '#/components/schemas/ResourceReference'
         inference:
           $ref: '#/components/schemas/SandboxInference'
+        environment:
+          $ref: '#/components/schemas/SandboxEnvironment'
         can_modify:
           type: boolean
         can_delete:
@@ -11697,7 +12782,25 @@ components:
             referenced_by_agent:
               type: boolean
           required: [package_count, allowed_host_count, skill_count, referenced_by_agent]
-      required: [name, scope, created_by, last_modified_by, packages, allowed_hosts, mcp_connection_refs, skills, inference, created_at, can_modify, can_delete, metadata]
+      required: [name, scope, created_by, last_modified_by, packages, allowed_hosts, mcp_connection_refs, skills, inference, environment, created_at, can_modify, can_delete, metadata]
+
+    SandboxEnvironment:
+      type: object
+      additionalProperties: false
+      description: The environment built from the Sandbox's packages.
+      properties:
+        state:
+          type: string
+          enum: [building, ready, failed]
+          x-enum-varnames:
+          - SandboxEnvironmentBuilding
+          - SandboxEnvironmentReady
+          - SandboxEnvironmentFailed
+          description: building while the environment for the current packages is queued or building, ready once it is built, failed when its build failed. A failed build retries at most hourly.
+        message:
+          type: string
+          description: Why the environment is in its state, such as the build error when it failed.
+      required: [state, message]
 
     ListSandboxesResponse:
       type: object
@@ -11723,7 +12826,8 @@ components:
           type: array
           items:
             type: string
-            minLength: 1
+            description: A nixpkgs attribute path, such as `python3` or `python3Packages.requests`.
+            pattern: '^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*$'
         allowed_hosts:
           type: array
           items:
@@ -11751,7 +12855,8 @@ components:
           type: array
           items:
             type: string
-            minLength: 1
+            description: A nixpkgs attribute path, such as `python3` or `python3Packages.requests`.
+            pattern: '^[A-Za-z0-9_][A-Za-z0-9_+-]*(\.[A-Za-z0-9_][A-Za-z0-9_+-]*)*$'
         allowed_hosts:
           type: array
           items:

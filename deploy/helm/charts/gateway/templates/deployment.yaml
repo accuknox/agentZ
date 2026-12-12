@@ -4,12 +4,12 @@
 {{- $umbrella := dig "agentz" "umbrella" false (.Values.global | default dict) }}
 {{- $jwksURL := .Values.config.externalJWTJWKSURL }}
 {{- if and $umbrella (not $jwksURL) }}
-{{- $webName := printf "%s-web" .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- $webName := printf "%sweb" (include "gateway.namespacedPrefix" .Release) | trunc 63 | trimSuffix "-" }}
 {{- $jwksURL = printf "http://%s.%s.svc.cluster.local:3000/api/auth/.well-known/jwks.json" $webName .Release.Namespace }}
 {{- end }}
 {{- $traceEndpoint := .Values.config.agentTraceEndpoint }}
 {{- if and $umbrella (not $traceEndpoint) }}
-{{- $observerName := printf "%s-observer" .Release.Name | trunc 63 | trimSuffix "-" }}
+{{- $observerName := printf "%sobserver" (include "gateway.namespacedPrefix" .Release) | trunc 63 | trimSuffix "-" }}
 {{- $traceEndpoint = printf "%s.%s.svc.cluster.local:4317" $observerName .Release.Namespace }}
 {{- end }}
 apiVersion: apps/v1
@@ -90,8 +90,8 @@ spec:
             {{- if (or (dig "agentz" "delegationEnabled" false (.Values.global | default dict)) (dig "agentz" "copilotStudioEnabled" false (.Values.global | default dict))) }}
             - --gateway-service-account-name={{ include "gateway.serviceAccountName" . }}
             - --gateway-service-account-namespace={{ .Release.Namespace }}
-            - --delegation-namespace={{ printf "%s-delegations" (include "gateway.fullname" .) | trunc 63 | trimSuffix "-" }}
-            - --delegation-gateway-url=http://delegations.{{ printf "%s-delegations" (include "gateway.fullname" .) | trunc 63 | trimSuffix "-" }}.svc.cluster.local:8080
+            - --delegation-namespace={{ include "gateway.delegationNamespace" . }}
+            - --delegation-gateway-url=http://delegations.{{ include "gateway.delegationNamespace" . }}.svc.cluster.local:8080
             {{- end }}
             {{- if (dig "agentz" "copilotStudioEnabled" false (.Values.global | default dict)) }}
             - --copilot-studio-audience={{ required "gateway.config.copilotStudioAudience is required when Copilot Studio is enabled" .Values.config.copilotStudioAudience }}
@@ -113,6 +113,9 @@ spec:
             - --openbao-k8s-auth-token-path={{ .Values.config.openBaoK8sAuthTokenPath }}
             - --mcp-probe-stale-after={{ .Values.config.mcpProbeStaleAfter }}
             - --skills-s3-endpoint={{ required "gateway.config.skillsS3Endpoint is required" .Values.config.skillsS3Endpoint }}
+            {{- with .Values.config.skillsS3PublicEndpoint }}
+            - --skills-s3-public-endpoint={{ . }}
+            {{- end }}
             - --skills-s3-region={{ required "gateway.config.skillsS3Region is required" .Values.config.skillsS3Region }}
             - --skills-s3-bucket={{ required "gateway.config.skillsS3Bucket is required" .Values.config.skillsS3Bucket }}
             {{- if .Values.config.logWithSource }}
@@ -124,7 +127,6 @@ spec:
             {{- if .Values.config.filesystemTargetOverride }}
             - --filesystem-target-override={{ .Values.config.filesystemTargetOverride }}
             {{- end }}
-            - --agent-image={{ default (printf "public.ecr.aws/k9v9d5v2/agentz/agent:%s" $releaseTag) .Values.config.agentImage }}
             {{- range .Values.extraArgs }}
             - {{ . | quote }}
             {{- end }}

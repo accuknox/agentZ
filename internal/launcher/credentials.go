@@ -13,10 +13,11 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"time"
 
-	"github.com/cenkalti/backoff/v5"
+	"github.com/cenkalti/backoff/v7"
 	"github.com/cli/browser"
 	"github.com/gofrs/flock"
 	"github.com/golang-jwt/jwt/v5"
@@ -202,7 +203,8 @@ func (installed *installation) accessToken(ctx context.Context, resource, sessio
 	)
 	if err != nil {
 		oauthErr, ok := errors.AsType[*oauth2.RetrieveError](err)
-		invalidGrant := ok && oauthErr.ErrorCode == "invalid_grant" && oauthErr.Response.StatusCode == http.StatusBadRequest
+		invalidGrant := ok && oauthErr.ErrorCode == "invalid_grant" &&
+			oauthErr.Response.StatusCode == http.StatusBadRequest
 		if invalidGrant {
 			if claude {
 				path := filepath.Join(installed.profile, resource+"-oauth.json")
@@ -244,7 +246,10 @@ func (installed *installation) acceptClaudeGrant(ctx context.Context, data []byt
 		return "", err
 	}
 	defer lock.Close()
-	stored := profileCredential{Token: token, GatewayRefreshToken: claudeRefreshPrefix + rand.Text()}
+	stored := profileCredential{
+		Token:               token,
+		GatewayRefreshToken: claudeRefreshPrefix + rand.Text(),
+	}
 	if err := installed.saveCredential("inference", stored); err != nil {
 		return "", err
 	}
@@ -335,9 +340,28 @@ func (installed *installation) modelCatalog(ctx context.Context) (*gatewayapi.De
 	}
 	if catalog.JSON200 == nil {
 		if catalog.StatusCode() == http.StatusUnauthorized || catalog.StatusCode() == http.StatusForbidden {
-			return nil, fmt.Errorf("AgentZ model access was revoked. Reconnect with agentz login %s using the same --profile", installed.Provider)
+			return nil, fmt.Errorf(
+				"AgentZ model access was revoked. Reconnect with agentz login %s using the same --profile",
+				installed.Provider,
+			)
 		}
 		return nil, fmt.Errorf("AgentZ model discovery is unavailable (HTTP %d). Try launching again", catalog.StatusCode())
 	}
 	return catalog.JSON200, nil
+}
+
+// supportsAPI reports whether model serves api, requiring native support when native is set.
+func supportsAPI(model gatewayapi.DelegationModel, api gatewayapi.InferenceModelAPI, native bool) bool {
+	if model.ApiCompatibility == nil {
+		return false
+	}
+	return slices.ContainsFunc(*model.ApiCompatibility, func(compatibility gatewayapi.DelegationAPICompatibility) bool {
+		if compatibility.Api != api {
+			return false
+		}
+		if native {
+			return compatibility.Support == gatewayapi.DelegationAPICompatibilitySupportNative
+		}
+		return compatibility.Support != gatewayapi.DelegationAPICompatibilitySupportUnsupported
+	})
 }

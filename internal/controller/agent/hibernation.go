@@ -198,7 +198,7 @@ func (r *Reconciler) agentForWake(ctx context.Context, lease client.Object) []re
 // agentForPod enqueues the Agent a pod or its sinjector's pod belongs to,
 // whose wake it may advance.
 func agentForPod(_ context.Context, pod client.Object) []reconcile.Request {
-	name := pod.GetLabels()[agentLabel]
+	name := pod.GetLabels()[agentzv1alpha1.AgentLabel]
 	if name == "" {
 		name = pod.GetLabels()[sinjectorLabel]
 	}

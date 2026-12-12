@@ -32,7 +32,7 @@ func TestValidate(t *testing.T) {
 	}
 	cases := []invalidToolCase{
 		{"name", func(t *agentzv1alpha1.AgentTool) { t.Name = "../tool" }},
-		{"builtin", func(t *agentzv1alpha1.AgentTool) { t.Name = "bash" }},
+		{"builtin", func(t *agentzv1alpha1.AgentTool) { t.Name = "shell" }},
 		{"platform", func(t *agentzv1alpha1.AgentTool) { t.Name = "memory" }},
 		{"MCP", func(t *agentzv1alpha1.AgentTool) { t.Name = "gateway_future_tool" }},
 		{"blank description", func(t *agentzv1alpha1.AgentTool) { t.Description = " " }},
@@ -45,7 +45,7 @@ func TestValidate(t *testing.T) {
 		{
 			"source size",
 			func(t *agentzv1alpha1.AgentTool) {
-				t.Script = strings.Repeat("é", 32769)
+				t.Script = strings.Repeat("\u00e9", 32769)
 			},
 		},
 		{
@@ -76,6 +76,10 @@ func TestValidate(t *testing.T) {
 		t.Fatal("duplicate tool accepted")
 	}
 	tools := make([]agentzv1alpha1.AgentTool, 33)
+	for i := range tools {
+		tools[i] = *valid.DeepCopy()
+		tools[i].Name = "tool_" + strconv.Itoa(i)
+	}
 	if errs := Validate(tools, p); len(errs) == 0 {
 		t.Fatal("too many tools accepted")
 	}

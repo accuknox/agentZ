@@ -3,13 +3,13 @@ import { RememberRoute } from "@/data/route-memory"
 import { Suspense } from "react"
 import { AdministrationLoadingState, AdministrationState } from "@/components/administration"
 import { getWorkspaceCreation } from "@/data/workspaces"
-import { WorkspaceForm } from "./workspace-form"
+import { WorkspaceForm } from "@/features/workspaces/workspace-form"
 
 export const metadata = { title: "New workspace" }
 
 export default function NewWorkspacePage(props: PageProps<"/orgs/[orgSlug]/workspaces/new">) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense fallback={<AdministrationLoadingState title="Create Workspace" />}>
       <NewWorkspaceContent {...props} />
     </Suspense>
   )

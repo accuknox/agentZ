@@ -1,6 +1,6 @@
 {{- $namespace := "" }}
 {{- if and .Values.enabled (or (dig "agentz" "delegationEnabled" false (.Values.global | default dict)) (dig "agentz" "copilotStudioEnabled" false (.Values.global | default dict))) }}
-{{- $namespace = printf "%s-delegations" (include "gateway.fullname" .) | trunc 63 | trimSuffix "-" }}
+{{- $namespace = include "gateway.delegationNamespace" . }}
 {{- else if not .Values.enabled }}
 {{- $namespace = .Values.delegationOnly.namespace }}
 {{- end }}

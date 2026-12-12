@@ -65,7 +65,7 @@ type AgentTool struct {
 	// +kubebuilder:validation:MinLength=1
 	// +kubebuilder:validation:MaxLength=65536
 	Script string `json:"script"`
-	// Inputs define the model's arguments; no inputs produces an empty JSON object.
+	// Inputs define the model's arguments. With no inputs, the script receives an empty JSON object.
 	// +listType=map
 	// +listMapKey=name
 	// +kubebuilder:validation:MaxItems=32

@@ -222,7 +222,7 @@ func (installed *installation) serve(ctx context.Context) error {
 		if copilot && catalog {
 			// Copilot's service catalog has no hosted models or Fusion routing.
 			// Approved models use explicit BYOK providers with native protocols.
-			// This public metadata contains no grant or account information;
+			// This public metadata contains no grant or account information.
 			// Copilot may authenticate it with its separate GitHub credentials.
 			data := `{"data":[],"object":"list"}`
 			if r.URL.Path == "/v1/meta" {
@@ -396,10 +396,11 @@ func (installed *installation) serveControl(w http.ResponseWriter, r *http.Reque
 func (installed *installation) serveCatalog(w http.ResponseWriter, r *http.Request, api *gatewayapi.ClientWithResponses) {
 	requestCtx, requestCancel := context.WithTimeout(r.Context(), 15*time.Second)
 	defer requestCancel()
-	catalog, err := api.GetDelegatedCatalogWithResponse(requestCtx, func(_ context.Context, outgoing *http.Request) error {
+	authorize := func(_ context.Context, outgoing *http.Request) error {
 		outgoing.Header.Set("Authorization", r.Header.Get("Authorization"))
 		return nil
-	})
+	}
+	catalog, err := api.GetDelegatedCatalogWithResponse(requestCtx, authorize)
 	if err != nil {
 		http.Error(w, "AgentZ catalog is unavailable.", http.StatusBadGateway)
 		return
@@ -434,13 +435,7 @@ func (installed *installation) serveCatalog(w http.ResponseWriter, r *http.Reque
 	}
 	list := modelList{Data: []modelListItem{}}
 	for _, model := range catalog.JSON200.Models {
-		if model.ApiCompatibility == nil {
-			continue
-		}
-		supported := slices.ContainsFunc(*model.ApiCompatibility, func(item gatewayapi.DelegationAPICompatibility) bool {
-			return item.Api == gatewayapi.Messages && item.Support != gatewayapi.DelegationAPICompatibilitySupportUnsupported
-		})
-		if !supported {
+		if !supportsAPI(model, gatewayapi.Messages, false) {
 			continue
 		}
 		option := modelOption{
@@ -490,8 +485,11 @@ func (installed *installation) serveCatalog(w http.ResponseWriter, r *http.Reque
 		}
 		w.WriteHeader(http.StatusNotFound)
 		json.NewEncoder(w).Encode(relayError{
-			Type:  "error",
-			Error: relayErrorDetail{Type: "not_found_error", Message: "The requested model is unavailable."},
+			Type: "error",
+			Error: relayErrorDetail{
+				Type:    "not_found_error",
+				Message: "The requested model is unavailable.",
+			},
 		})
 		return
 	}

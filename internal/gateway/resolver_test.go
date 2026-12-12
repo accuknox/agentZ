@@ -11,6 +11,7 @@ import (
 	"sync"
 	"sync/atomic"
 	"testing"
+	"testing/synctest"
 	"time"
 
 	"github.com/go-chi/chi/v5"
@@ -18,21 +19,22 @@ import (
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgtype"
 	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	k8sfake "k8s.io/client-go/kubernetes/fake"
-	"k8s.io/client-go/tools/cache"
 	"k8s.io/utils/ptr"
+	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
-	listersv1alpha1 "github.com/accuknox/agentz/pkg/controller/listers/agentz/v1alpha1"
 )
 
 const (
 	readinessAgentName = "agent"
 	readinessSessionID = "ses_test"
+	readinessAgentUID  = "agent-uid"
 )
 
 // agentStatusCase is an Agent's Ready, Progressing and Degraded conditions,
@@ -141,10 +143,13 @@ func (q *readinessQueries) GatewayHeadChatInput(context.Context, gatewaydb.Gatew
 	return q.input, nil
 }
 
-func (q *readinessQueries) GatewayUpdateChatInput(_ context.Context, arg gatewaydb.GatewayUpdateChatInputParams) (gatewaydb.ChatInput, error) {
+func (q *readinessQueries) GatewayUpdateChatInput(_ context.Context, arg gatewaydb.GatewayUpdateChatInputParams) (gatewaydb.GatewayUpdateChatInputRow, error) {
+	if arg.State == "sending" {
+		q.busy = true
+	}
 	q.input.State, q.input.MessageID, q.input.Error = arg.State, arg.MessageID, arg.Error
 	q.input.Revision++
-	return q.input, nil
+	return gatewaydb.GatewayUpdateChatInputRow(q.input), nil
 }
 
 func (*readinessQueries) GatewayChatInputsStopping(context.Context, gatewaydb.GatewayChatInputsStoppingParams) (bool, error) {
@@ -196,14 +201,14 @@ type readinessUpstream struct {
 	projectRemoved atomic.Bool
 	mu             sync.Mutex
 	titles         []string
-	// statuses answers GET /session/status for each directory query.
-	statuses map[string]string
+	// active answers GET /api/session/active with the sessions it maps.
+	active string
 }
 
-func (u *readinessUpstream) setStatuses(directory, statuses string) {
+func (u *readinessUpstream) setActive(sessions string) {
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	u.statuses[directory] = statuses
+	u.active = sessions
 }
 
 func (u *readinessUpstream) renames() []string {
@@ -214,52 +219,51 @@ func (u *readinessUpstream) renames() []string {
 
 func newReadinessUpstream(t *testing.T) *readinessUpstream {
 	t.Helper()
-	upstream := &readinessUpstream{statuses: map[string]string{}}
+	upstream := &readinessUpstream{active: "{}"}
 	mux := http.NewServeMux()
-	mux.HandleFunc("GET /session/{id}", func(w http.ResponseWriter, r *http.Request) {
-		json.NewEncoder(w).Encode(map[string]any{
-			"id":        r.PathValue("id"),
-			"directory": "/home/agentz",
-			"model":     map[string]string{"providerID": "conversation", "id": "model", "variant": "high"},
-		})
+	mux.HandleFunc("GET /api/session/{id}", func(w http.ResponseWriter, r *http.Request) {
+		json.NewEncoder(w).Encode(map[string]any{"data": map[string]any{
+			"id":       r.PathValue("id"),
+			"location": map[string]string{"directory": "/home/agentz"},
+		}})
 	})
-	mux.HandleFunc("GET /session/status", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET /api/session/active", func(w http.ResponseWriter, _ *http.Request) {
 		upstream.mu.Lock()
-		statuses, ok := upstream.statuses[r.URL.Query().Get("directory")]
+		active := upstream.active
 		upstream.mu.Unlock()
-		if !ok {
-			statuses = "{}"
-		}
-		io.WriteString(w, statuses)
+		io.WriteString(w, `{"data":`+active+`}`)
 	})
 	static := map[string]string{
-		"GET /permission":        "[]",
-		"GET /question":          "[]",
-		"GET /config":            "{}",
-		"GET /global/health":     `{"healthy":true,"version":"test"}`,
-		"POST /instance/dispose": "true",
+		"GET /api/session/{id}/permission": `{"data":[]}`,
+		"GET /api/session/{id}/form":       `{"data":[]}`,
+		"GET /api/info":                    `{"pid":1,"urls":[],"version":"test","paths":{"tmp":"/tmp"}}`,
 	}
 	for pattern, body := range static {
 		mux.HandleFunc(pattern, func(w http.ResponseWriter, _ *http.Request) {
 			io.WriteString(w, body)
 		})
 	}
+	for _, pattern := range []string{"POST /api/session/{id}/model", "DELETE /api/debug/location"} {
+		mux.HandleFunc(pattern, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusNoContent)
+		})
+	}
 	mux.HandleFunc("DELETE /project", func(w http.ResponseWriter, _ *http.Request) {
 		upstream.projectRemoved.Store(true)
 		io.WriteString(w, "{}")
 	})
-	mux.HandleFunc("PATCH /session/{id}", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("PATCH /api/session/{id}", func(w http.ResponseWriter, r *http.Request) {
 		var body gatewayapi.SessionUpdateJSONRequestBody
 		json.NewDecoder(r.Body).Decode(&body)
 		upstream.mu.Lock()
 		upstream.titles = append(upstream.titles, *body.Title)
 		upstream.mu.Unlock()
-		json.NewEncoder(w).Encode(map[string]any{"id": r.PathValue("id"), "title": *body.Title})
+		w.WriteHeader(http.StatusNoContent)
 	})
-	mux.HandleFunc("POST /session/{id}/prompt_async", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("POST /api/session/{id}/prompt", func(w http.ResponseWriter, r *http.Request) {
 		body, _ := io.ReadAll(r.Body)
 		upstream.prompt.Store(new(string(body)))
-		w.WriteHeader(http.StatusNoContent)
+		io.WriteString(w, `{"data":{}}`)
 	})
 	upstream.Server = httptest.NewTestServer(t, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		upstream.hits.Add(1)
@@ -280,7 +284,7 @@ func readinessChat() gatewaydb.ChatSession {
 
 func readinessAgent(condition agentzv1alpha1.ConditionType) *agentzv1alpha1.Agent {
 	return &agentzv1alpha1.Agent{
-		ObjectMeta: metav1.ObjectMeta{Name: readinessAgentName, Namespace: testWorkspaceNS},
+		ObjectMeta: metav1.ObjectMeta{Name: readinessAgentName, Namespace: testWorkspaceNS, UID: readinessAgentUID},
 		Status: agentzv1alpha1.AgentStatus{Conditions: []metav1.Condition{{
 			Type:   condition.String(),
 			Status: metav1.ConditionTrue,
@@ -296,16 +300,10 @@ func hibernatingAgent(reason string) *agentzv1alpha1.Agent {
 	return agt
 }
 
-// readinessService serves agent, routes its pod traffic to upstream and keeps
-// its activity Lease an hour old.
-func readinessService(t *testing.T, upstream *readinessUpstream, agent *agentzv1alpha1.Agent) (*Service, *readinessQueries, cache.Indexer) {
+// readinessService serves agent with its OpenCode credential, routes its pod
+// traffic to upstream and keeps its activity Lease an hour old.
+func readinessService(t *testing.T, upstream *readinessUpstream, agent *agentzv1alpha1.Agent) (*Service, *readinessQueries, agentStore) {
 	t.Helper()
-	agents := cache.NewIndexer(cache.MetaNamespaceKeyFunc, cache.Indexers{
-		cache.NamespaceIndex: cache.MetaNamespaceIndexFunc,
-	})
-	if err := agents.Add(agent); err != nil {
-		t.Fatal(err)
-	}
 	queries := &readinessQueries{sandboxQueries: sandboxQueries{
 		permissions: []gatewaydb.GatewayResolvePermissionsRow{{
 			Active:      true,
@@ -328,19 +326,49 @@ func readinessService(t *testing.T, upstream *readinessUpstream, agent *agentzv1
 		},
 	}}
 	svc := sandboxTestService(t, queries)
-	if err := svc.k8sClient.Create(t.Context(), agent.DeepCopy()); err != nil {
-		t.Fatal(err)
+	secret := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      readinessAgentName + agentzv1alpha1.OpenCodeSecretSuffix,
+			Namespace: testWorkspaceNS,
+			OwnerReferences: []metav1.OwnerReference{{
+				APIVersion: agentzv1alpha1.SchemeGroupVersion.String(),
+				Kind:       "Agent",
+				Name:       readinessAgentName,
+				UID:        readinessAgentUID,
+				Controller: new(true),
+			}},
+		},
+		Data: map[string][]byte{agentzv1alpha1.OpenCodePasswordKey: []byte("agent-password")},
 	}
-	svc.agentHTTP = upstream.Client()
-	svc.k8s = k8sfake.NewClientset(&coordinationv1.Lease{
+	for _, object := range []ctrlclient.Object{agent.DeepCopy(), secret} {
+		if err := svc.kube.client.Create(t.Context(), object); err != nil {
+			t.Fatal(err)
+		}
+	}
+	svc.agents.http = upstream.Client()
+	svc.kube.clientset = k8sfake.NewClientset(&coordinationv1.Lease{
 		ObjectMeta: metav1.ObjectMeta{Name: activityLeaseName, Namespace: testWorkspaceNS},
 		Spec:       coordinationv1.LeaseSpec{RenewTime: &metav1.MicroTime{Time: time.Now().Add(-time.Hour)}},
 	})
-	svc.resolver = &resolver{
-		targetOverride: upstream.URL,
-		agents:         listersv1alpha1.NewAgentLister(agents),
+	svc.kube.resolver = &resolver{
+		targetOverride: strings.TrimPrefix(upstream.URL, "http://"),
+		cache:          svc.kube.client,
 	}
-	return svc, queries, agents
+	svc.streams.resetAuthority(t.Context())
+	return svc, queries, agentStore{svc.kube.client}
+}
+
+// agentStore replaces the Agent a test service reads.
+type agentStore struct{ client ctrlclient.Client }
+
+func (s agentStore) Update(agent *agentzv1alpha1.Agent) error {
+	current := &agentzv1alpha1.Agent{}
+	if err := s.client.Get(context.Background(), ctrlclient.ObjectKeyFromObject(agent), current); err != nil {
+		return err
+	}
+	agent = agent.DeepCopy()
+	agent.ResourceVersion = current.ResourceVersion
+	return s.client.Update(context.Background(), agent)
 }
 
 func readinessUserContext(ctx context.Context) context.Context {
@@ -380,7 +408,10 @@ func callAgent(svc *Service, method, path string) *httptest.ResponseRecorder {
 		svc.proxyFilesystem(w, r, readinessAgentName, "/file")
 	})
 	res := httptest.NewRecorder()
-	router.ServeHTTP(res, systemRequest(httptest.NewRequest(method, path, strings.NewReader("{}")), ""))
+	req := systemRequest(httptest.NewRequest(method, path, strings.NewReader("{}")), "")
+	auth, _ := requestAuthState(req.Context())
+	auth.authority = svc.streams.authority.Load()
+	router.ServeHTTP(res, req.WithContext(context.WithValue(req.Context(), authContextKey{}, auth)))
 	return res
 }
 
@@ -448,15 +479,15 @@ func TestAgentStatus(t *testing.T) {
 func TestOpenCodeProxyAgentNotReady(t *testing.T) {
 	cases := map[string]readinessProxyCase{
 		"read from a starting Agent": {
-			path:  "/config",
+			path:  "/api/config",
 			agent: readinessAgent(agentzv1alpha1.ConditionTypeProgressing),
 		},
 		"read from a sleeping Agent": {
-			path:  "/config",
+			path:  "/api/config",
 			agent: hibernatingAgent(agentzv1alpha1.ReasonAsleep),
 		},
 		"events from a waking Agent": {
-			path:  "/event",
+			path:  "/api/event",
 			agent: hibernatingAgent(agentzv1alpha1.ReasonWaking),
 		},
 	}
@@ -531,13 +562,13 @@ func TestDeleteChatWhileAsleep(t *testing.T) {
 	slept := renewedAt(t, svc)
 	router := chi.NewRouter()
 	router.HandleFunc(opencodePrefix+"/{agentName}/*", svc.handleOpenCodeProxy)
-	path := opencodePrefix + "/" + readinessAgentName + "/session/" + readinessSessionID
+	path := opencodePrefix + "/" + readinessAgentName + "/api/session/" + readinessSessionID
 	req := httptest.NewRequestWithContext(readinessUserContext(t.Context()), http.MethodDelete, path, nil)
 	res := httptest.NewRecorder()
 	router.ServeHTTP(res, req)
 
-	if res.Code != http.StatusOK {
-		t.Fatalf("status = %d, want %d: %s", res.Code, http.StatusOK, res.Body)
+	if res.Code != http.StatusNoContent {
+		t.Fatalf("status = %d, want %d: %s", res.Code, http.StatusNoContent, res.Body)
 	}
 	if upstream.hits.Load() != 0 || !renewedAt(t, svc).Equal(slept) {
 		t.Fatal("deleting a chat reached or woke a sleeping Agent")
@@ -564,12 +595,8 @@ func (q *projectQueries) GatewayGetCodingProject(context.Context, gatewaydb.Gate
 	return project, nil
 }
 
-func (*projectQueries) GatewayCodingProjectAgents(context.Context, string) ([]string, error) {
-	return []string{readinessAgentName}, nil
-}
-
-func (*projectQueries) GatewayAgentExists(context.Context, gatewaydb.GatewayAgentExistsParams) (bool, error) {
-	return true, nil
+func (*projectQueries) GatewayCodingProjectAgents(context.Context, gatewaydb.GatewayCodingProjectAgentsParams) ([]gatewaydb.GatewayCodingProjectAgentsRow, error) {
+	return []gatewaydb.GatewayCodingProjectAgentsRow{{AgentName: readinessAgentName, AgentExists: true}}, nil
 }
 
 func (q *projectQueries) GatewayBeginCodingProjectDeletion(context.Context, string) error {
@@ -604,7 +631,7 @@ func TestDeleteCodingProjectWhileAsleep(t *testing.T) {
 	upstream := newReadinessUpstream(t)
 	svc, readiness, agents := readinessService(t, upstream, hibernatingAgent(agentzv1alpha1.ReasonAsleep))
 	readiness.workspace.Type = gatewaydb.WorkspaceTypeCoding
-	svc.queries = &projectQueries{readinessQueries: readiness}
+	svc.db.queries = &projectQueries{readinessQueries: readiness}
 	svc.cfg.FilesystemTargetOverride = upstream.URL
 	slept := renewedAt(t, svc)
 	ctx := readinessUserContext(t.Context())
@@ -627,4 +654,45 @@ func TestDeleteCodingProjectWhileAsleep(t *testing.T) {
 	if !upstream.projectRemoved.Load() {
 		t.Fatal("the Agent never removed the project's files")
 	}
+}
+
+// TestBroadcastCoalescesABurst publishes a burst of changes: the watcher
+// wakes once and takes each matching object's latest change.
+func TestBroadcastCoalescesABurst(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var b broadcaster[*agentzv1alpha1.WorkflowRun]
+		ctx, cancel := context.WithCancel(t.Context())
+		wake := make(chan struct{}, 1)
+		w := b.watch(ctx, "tenant", func(run *agentzv1alpha1.WorkflowRun) bool { return run.Name != "skipped" }, wake)
+		run := func(namespace, name string, phase agentzv1alpha1.WorkflowRunPhase) *agentzv1alpha1.WorkflowRun {
+			run := &agentzv1alpha1.WorkflowRun{ObjectMeta: metav1.ObjectMeta{Namespace: namespace, Name: name}}
+			run.Status.Phase = phase
+			return run
+		}
+		b.publish(run("tenant", "a", agentzv1alpha1.WorkflowRunPhaseRunning), false)
+		b.publish(run("tenant", "a", agentzv1alpha1.WorkflowRunPhaseSucceeded), false)
+		b.publish(run("tenant", "b", agentzv1alpha1.WorkflowRunPhaseRunning), true)
+		b.publish(run("tenant", "skipped", agentzv1alpha1.WorkflowRunPhaseRunning), false)
+		b.publish(run("other", "c", agentzv1alpha1.WorkflowRunPhaseRunning), false)
+		if len(wake) != 1 {
+			t.Fatal("burst did not wake the watcher")
+		}
+		changes := w.take()
+		slices.SortFunc(changes, func(x, y change[*agentzv1alpha1.WorkflowRun]) int {
+			return strings.Compare(x.object.Name, y.object.Name)
+		})
+		succeeded := len(changes) == 2 && changes[0].object.Status.Phase == agentzv1alpha1.WorkflowRunPhaseSucceeded
+		if !succeeded || changes[0].deleted || changes[1].object.Name != "b" || !changes[1].deleted {
+			t.Fatalf("changes = %+v, want a's latest change and b's deletion", changes)
+		}
+		if len(w.take()) != 0 {
+			t.Fatal("taken changes were returned again")
+		}
+
+		cancel()
+		synctest.Wait()
+		if len(b.watchers) != 0 {
+			t.Fatal("canceled watcher was retained")
+		}
+	})
 }

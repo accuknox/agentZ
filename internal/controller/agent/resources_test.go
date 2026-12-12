@@ -1,13 +1,13 @@
 package agent
 
 import (
-	"crypto/sha256"
+	"encoding/json"
 	"errors"
-	"fmt"
 	"slices"
 	"strings"
 	"testing"
 
+	wfv1 "github.com/argoproj/argo-workflows/v4/pkg/apis/workflow/v1alpha1"
 	ciliumv2 "github.com/cilium/cilium/pkg/k8s/apis/cilium.io/v2"
 	appsv1 "k8s.io/api/apps/v1"
 	batchv1 "k8s.io/api/batch/v1"
@@ -32,7 +32,7 @@ const tenantName = "org-test"
 
 var tenantPods = resources.TenantPods{
 	Sinjector:  requirements("5m", "32Mi", "128Mi"),
-	NixJob:     requirements("100m", "256Mi", "2Gi"),
+	SkillsJob:  requirements("10m", "32Mi", "256Mi"),
 	Filesystem: requirements("", "16Mi", "64Mi"),
 	Browser:    requirements("", "128Mi", "1Gi"),
 	Init:       requirements("", "8Mi", "48Mi"),
@@ -97,6 +97,7 @@ func newTestReconciler(t *testing.T, tenant agentzv1alpha1.TenantSpec, objs ...c
 	utilruntime.Must(coordinationv1.AddToScheme(scheme))
 	utilruntime.Must(ciliumv2.AddToScheme(scheme))
 	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
+	utilruntime.Must(wfv1.AddToScheme(scheme))
 	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{
 		Name: tenantName,
 		Labels: map[string]string{
@@ -182,7 +183,7 @@ func TestAgentPodsKubernetesAccepts(t *testing.T) {
 				Resources: tc.override,
 				Browser:   agentzv1alpha1.BrowserConfig{Enabled: tc.browser},
 			})
-			err := r.reconcileDeployment(t.Context(), agt, freeTier(t, r), 1, "hash", sandboxConfig{Packages: []string{"git"}})
+			_, err := r.reconcileDeployment(t.Context(), agt, freeTier(t, r), 1, "hash", sandboxConfig{Environment: testEnvironment})
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -234,7 +235,8 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 		"agent": {
 			deployment: "agent",
 			reconcile: func(r *Reconciler, agt *agentzv1alpha1.Agent, tier agentzv1alpha1.TierSpec) error {
-				return r.reconcileDeployment(t.Context(), agt, tier, 1, "hash", sandboxConfig{})
+				_, err := r.reconcileDeployment(t.Context(), agt, tier, 1, "hash", sandboxConfig{Environment: testEnvironment})
+				return err
 			},
 		},
 		"sinjector": {
@@ -286,26 +288,120 @@ func TestRefusedPodCreateDegradesAgent(t *testing.T) {
 	}
 }
 
-// TestPackageJobHashCoversPlacement replaces a package Job, whose pod
-// template is immutable, when its placement changes, and keeps the Jobs of
-// Tenants without placement.
-func TestPackageJobHashCoversPlacement(t *testing.T) {
+// TestOpenCodeServerCredential runs every Agent behind a stable password that
+// only reaches OpenCode through its Secret.
+func TestOpenCodeServerCredential(t *testing.T) {
 	t.Parallel()
-	envCfg := sandboxConfig{Packages: []string{"git"}}
-	unplaced, err := packageJobHash("init:test", "", skill.Config{}, envCfg, agentzv1alpha1.Placement{})
+	scheme := runtime.NewScheme()
+	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(appsv1.AddToScheme(scheme))
+	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
+	agt := &agentzv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: "tenant", UID: "agent-uid"},
+		Spec: agentzv1alpha1.AgentSpec{
+			Image: "agent:test",
+			Env: []corev1.EnvVar{
+				{Name: "OPENCODE_PASSWORD", Value: "chosen-by-user"},
+				{Name: "OPENCODE_DB", Value: "opencode-dev.db"},
+			},
+		},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agt).Build()
+	r := &Reconciler{Client: c, Scheme: scheme}
+
+	if err := r.reconcileOpenCodeSecret(t.Context(), agt); err != nil {
+		t.Fatal(err)
+	}
+	secret := &corev1.Secret{}
+	key := client.ObjectKey{
+		Namespace: agt.Namespace,
+		Name:      agt.Name + agentzv1alpha1.OpenCodeSecretSuffix,
+	}
+	if err := c.Get(t.Context(), key, secret); err != nil {
+		t.Fatal(err)
+	}
+	password := string(secret.Data[agentzv1alpha1.OpenCodePasswordKey])
+	if len(password) < 26 {
+		t.Fatalf("password has %d characters, want at least 26", len(password))
+	}
+	if !metav1.IsControlledBy(secret, agt) {
+		t.Fatal("Secret is not controlled by its Agent")
+	}
+	if err := r.reconcileOpenCodeSecret(t.Context(), agt); err != nil {
+		t.Fatal(err)
+	}
+	if err := c.Get(t.Context(), key, secret); err != nil {
+		t.Fatal(err)
+	}
+	if string(secret.Data[agentzv1alpha1.OpenCodePasswordKey]) != password {
+		t.Fatal("reconcile rotated the password under a running pod")
+	}
+	var service map[string]string
+	err := json.Unmarshal(secret.Data[opencodeServiceKey], &service)
+	if err != nil || service["password"] != password {
+		t.Fatalf("service config %q does not hold the password: %v", secret.Data[opencodeServiceKey], err)
+	}
+
+	_, err = r.reconcileDeployment(t.Context(), agt, agentzv1alpha1.TierSpec{}, 1, "hash", sandboxConfig{Environment: testEnvironment})
 	if err != nil {
 		t.Fatal(err)
 	}
-	before := `{"image":"init:test","nixCacheEndpoint":"","s3Endpoint":"","region":"","bucket":"","packages":["git"],"skills":null}`
-	if want := fmt.Sprintf("%x", sha256.Sum256([]byte(before))); unplaced != want {
-		t.Fatalf("hash without placement = %s, want the hash Jobs had before placement existed (%s)", unplaced, want)
-	}
-	placement := agentzv1alpha1.Placement{NodeSelector: map[string]string{"pool": "acme"}}
-	placed, err := packageJobHash("init:test", "", skill.Config{}, envCfg, placement)
-	if err != nil {
+	deployment := &appsv1.Deployment{}
+	if err := c.Get(t.Context(), client.ObjectKeyFromObject(agt), deployment); err != nil {
 		t.Fatal(err)
 	}
-	if placed == unplaced {
-		t.Fatal("a placement change keeps the package Job")
+	opencode := deployment.Spec.Template.Spec.Containers[0]
+	if !slices.Contains(opencode.Args, "--service") {
+		t.Fatalf("args = %v, want OpenCode to run as a service, which recovers interrupted work on start", opencode.Args)
+	}
+	env := map[string]corev1.EnvVar{}
+	for _, item := range opencode.Env {
+		if _, ok := env[item.Name]; ok {
+			t.Fatalf("%s is set twice", item.Name)
+		}
+		env[item.Name] = item
+	}
+	if got := env["OPENCODE_DB"].Value; got != "opencode.db" {
+		t.Fatalf("OPENCODE_DB = %q, want opencode.db", got)
+	}
+	ref := env["OPENCODE_PASSWORD"]
+	if ref.Value != "" || ref.ValueFrom == nil || ref.ValueFrom.SecretKeyRef == nil {
+		t.Fatalf("OPENCODE_PASSWORD = %+v, want a Secret reference", ref)
+	}
+	secretRef := ref.ValueFrom.SecretKeyRef
+	if secretRef.Name != key.Name || secretRef.Key != agentzv1alpha1.OpenCodePasswordKey {
+		t.Fatalf("OPENCODE_PASSWORD references %+v, want %s/%s", secretRef, key.Name, agentzv1alpha1.OpenCodePasswordKey)
+	}
+	if _, ok := env["OPENCODE_ENABLE_TELEMETRY"]; ok {
+		t.Fatal("OPENCODE_ENABLE_TELEMETRY is set, but any value enables the otel plugin")
+	}
+	for _, arg := range append(opencode.Command, opencode.Args...) {
+		if strings.Contains(arg, password) {
+			t.Fatal("password appears in the container command line")
+		}
+	}
+}
+
+// TestOpenCodeSecretRefusesForeignSecret keeps a pre-planted Secret from
+// choosing an Agent's password.
+func TestOpenCodeSecretRefusesForeignSecret(t *testing.T) {
+	t.Parallel()
+	scheme := runtime.NewScheme()
+	utilruntime.Must(corev1.AddToScheme(scheme))
+	utilruntime.Must(agentzv1alpha1.AddToScheme(scheme))
+	agt := &agentzv1alpha1.Agent{
+		ObjectMeta: metav1.ObjectMeta{Name: "helper", Namespace: "tenant", UID: "agent-uid"},
+	}
+	planted := &corev1.Secret{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:      agt.Name + agentzv1alpha1.OpenCodeSecretSuffix,
+			Namespace: agt.Namespace,
+		},
+		Data: map[string][]byte{agentzv1alpha1.OpenCodePasswordKey: []byte("known")},
+	}
+	c := fake.NewClientBuilder().WithScheme(scheme).WithObjects(agt, planted).Build()
+	r := &Reconciler{Client: c, Scheme: scheme}
+	if err := r.reconcileOpenCodeSecret(t.Context(), agt); err == nil {
+		t.Fatal("adopted a Secret that the Agent does not control")
 	}
 }

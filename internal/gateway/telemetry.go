@@ -2,6 +2,7 @@ package gateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
@@ -33,6 +34,10 @@ type appPageScope struct {
 	Before         time.Time `json:"before"`
 }
 
+func (c appSpanPageCursor) valid() bool    { return !c.StartTime.IsZero() && c.ID >= 1 }
+func (c appSessionPageCursor) valid() bool { return !c.LastSeen.IsZero() && c.SessionID != "" }
+func (c appTracePageCursor) valid() bool   { return !c.StartedAt.IsZero() && c.TraceID != "" }
+
 type appSpanPageCursor struct {
 	Scope     appPageScope `json:"scope"`
 	StartTime time.Time    `json:"start_time"`
@@ -52,57 +57,53 @@ type appTracePageCursor struct {
 	TraceID   string       `json:"trace_id"`
 }
 
-func (s *Service) appObservability(w http.ResponseWriter, r *http.Request, clientID string) (resourceAccess, bool) {
-	claims, apiErr := externalWorkspaceClaims(r.Context())
+func (s *Service) appObservability(ctx context.Context, clientID string) (resourceAccess, *apiutil.APIError) {
+	claims, apiErr := externalWorkspaceClaims(ctx)
 	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return resourceAccess{}, false
+		return resourceAccess{}, apiErr
 	}
 	if claims.WorkspaceID == "" {
-		apiutil.WriteError(w, r, resourceForbidden(errors.New("app telemetry requires a selected Workspace")))
-		return resourceAccess{}, false
+		return resourceAccess{}, resourceForbidden(errors.New("app telemetry requires a selected Workspace"))
 	}
-	access, apiErr := s.resolveResourceAccess(r.Context(), resourceAccessRequest{
+	access, apiErr := s.resolveResourceAccess(ctx, resourceAccessRequest{
 		resource:    "Observability",
 		workspaceID: claims.WorkspaceID,
 		operation:   authorization.OperationReadObservability,
 	})
 	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return resourceAccess{}, false
+		return resourceAccess{}, apiErr
 	}
 	if clientID == "" {
-		return access, true
+		return access, nil
 	}
 	// Data endpoints need availability without aggregating app metadata history.
-	exists, err := s.queries.GatewayLensAppExists(r.Context(), gatewaydb.GatewayLensAppExistsParams{
+	exists, err := s.db.queries.GatewayLensAppExists(ctx, gatewaydb.GatewayLensAppExistsParams{
 		OrganizationID: claims.OrganizationID,
 		WorkspaceID:    claims.WorkspaceID,
 		ClientID:       clientID,
 	})
 	if err != nil {
-		apiutil.WriteError(w, r, mapGatewayStoreError("get app telemetry", err))
-		return access, false
+		return access, mapGatewayStoreError("get app telemetry", err)
 	}
 	if !exists {
-		apiutil.WriteError(w, r, mapGatewayStoreError("get app telemetry", pgx.ErrNoRows))
-		return access, false
+		return access, mapGatewayStoreError("get app telemetry", pgx.ErrNoRows)
 	}
-	return access, true
+	return access, nil
 }
 
 // ListLensApps lists apps with approved selections or telemetry in the active Workspace.
 func (s *Service) ListLensApps(w http.ResponseWriter, r *http.Request) {
-	req, ok := s.appObservability(w, r, "")
-	if !ok {
+	req, apiErr := s.appObservability(r.Context(), "")
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	rows, err := s.queries.GatewayListLensApps(r.Context(), gatewaydb.GatewayListLensAppsParams{
-		OrganizationID: req.claims.OrganizationID,
+	rows, err := s.db.queries.GatewayListLensApps(r.Context(), gatewaydb.GatewayListLensAppsParams{
+		OrganizationID: req.organizationID,
 		WorkspaceID:    req.workspaceID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apps := make([]gatewayapi.LensApp, 0, len(rows))
@@ -128,31 +129,30 @@ func (s *Service) ListLensApps(w http.ResponseWriter, r *http.Request) {
 
 // ListAppSessions lists native conversation IDs using workspace observability authorization.
 func (s *Service) ListAppSessions(w http.ResponseWriter, r *http.Request, clientID string, params gatewayapi.ListAppSessionsParams) {
-	req, ok := s.appObservability(w, r, clientID)
-	if !ok {
+	req, apiErr := s.appObservability(r.Context(), clientID)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	limit, ok := validLimit(w, r, params.Limit)
-	if !ok {
-		return
-	}
+	limit := pageLimit(params.Limit)
 	sessionID := ptr.Deref(params.SessionId, "")
-	cursor, set, ok := decodeCursorPageToken[appSessionPageCursor](w, r, params.PageToken)
-	if !ok {
+	cursor, set, apiErr := decodeCursorPageToken[appSessionPageCursor](params.PageToken)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	scope := appPageScope{
-		OrganizationID: req.claims.OrganizationID,
+		OrganizationID: req.organizationID,
 		WorkspaceID:    req.workspaceID,
 		ClientID:       clientID,
 		Kind:           "sessions",
 	}
-	if set && (cursor.Scope != scope || cursor.LastSeen.IsZero() || cursor.SessionID == "" || sessionID != "") {
-		writeInvalidPageToken(w, r, errBadRequest)
+	if set && (cursor.Scope != scope || sessionID != "") {
+		apiutil.WriteError(w, r, invalidPageToken(errBadRequest))
 		return
 	}
-	rows, err := s.queries.GatewayListAppSessions(r.Context(), gatewaydb.GatewayListAppSessionsParams{
-		OrganizationID:  req.claims.OrganizationID,
+	rows, err := s.db.queries.GatewayListAppSessions(r.Context(), gatewaydb.GatewayListAppSessionsParams{
+		OrganizationID:  req.organizationID,
 		WorkspaceID:     req.workspaceID,
 		ClientID:        clientID,
 		SessionID:       sessionID,
@@ -162,26 +162,20 @@ func (s *Service) ListAppSessions(w http.ResponseWriter, r *http.Request, client
 		PageSize:        int32(limit + 1),
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	sessions, next := cursorPage(
-		rows,
-		limit,
-		func(row gatewaydb.GatewayListAppSessionsRow) gatewayapi.AppSession {
-			return gatewayapi.AppSession{
-				SessionId: row.SessionID,
-				LastSeen:  row.LastSeen,
-			}
-		},
-		func(row gatewaydb.GatewayListAppSessionsRow) appSessionPageCursor {
-			return appSessionPageCursor{
-				Scope:     scope,
-				LastSeen:  row.LastSeen,
-				SessionID: row.SessionID,
-			}
-		},
-	)
+	session := func(row gatewaydb.GatewayListAppSessionsRow) gatewayapi.AppSession {
+		return gatewayapi.AppSession{SessionId: row.SessionID, LastSeen: row.LastSeen}
+	}
+	pageCursor := func(row gatewaydb.GatewayListAppSessionsRow) appSessionPageCursor {
+		return appSessionPageCursor{
+			Scope:     scope,
+			LastSeen:  row.LastSeen,
+			SessionID: row.SessionID,
+		}
+	}
+	sessions, next := cursorPage(rows, limit, session, pageCursor)
 	result := gatewayapi.ListAppSessionsResponse{
 		Sessions:      sessions,
 		NextPageToken: next,
@@ -192,24 +186,20 @@ func (s *Service) ListAppSessions(w http.ResponseWriter, r *http.Request, client
 
 // ListAppTraces lists scoped app traces without requiring a runtime session.
 func (s *Service) ListAppTraces(w http.ResponseWriter, r *http.Request, clientID string, params gatewayapi.ListAppTracesParams) {
-	req, ok := s.appObservability(w, r, clientID)
-	if !ok {
+	req, apiErr := s.appObservability(r.Context(), clientID)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	limit, ok := validLimit(w, r, params.Limit)
-	if !ok {
+	limit := pageLimit(params.Limit)
+	cursor, set, apiErr := decodeCursorPageToken[appTracePageCursor](params.PageToken)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	cursor, set, ok := decodeCursorPageToken[appTracePageCursor](w, r, params.PageToken)
-	if !ok {
-		return
-	}
-	if set && (cursor.StartedAt.IsZero() || cursor.TraceID == "") {
-		writeInvalidPageToken(w, r, errBadRequest)
-		return
-	}
-	traceID, ok := decodeOptionalTraceCursor(w, r, cursor.TraceID, set)
-	if !ok {
+	traceID, apiErr := decodeOptionalTraceCursor(cursor.TraceID, set)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	after, before := time.Unix(0, 0).UTC(), time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
@@ -220,18 +210,13 @@ func (s *Service) ListAppTraces(w http.ResponseWriter, r *http.Request, clientID
 		before = params.StartedBefore.UTC()
 	}
 	if after.After(before) {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"started_after must not exceed started_before",
-			errBadRequest,
-		))
+		apiutil.WriteError(w, r, apiutil.BadRequest("started_after must not exceed started_before", errBadRequest))
 		return
 	}
 	sessionID := ptr.Deref(params.SessionId, "")
 	userID := ptr.Deref(params.UserId, "")
 	scope := appPageScope{
-		OrganizationID: req.claims.OrganizationID,
+		OrganizationID: req.organizationID,
 		WorkspaceID:    req.workspaceID,
 		ClientID:       clientID,
 		SessionID:      sessionID,
@@ -241,11 +226,11 @@ func (s *Service) ListAppTraces(w http.ResponseWriter, r *http.Request, clientID
 		Before:         before,
 	}
 	if set && cursor.Scope != scope {
-		writeInvalidPageToken(w, r, errBadRequest)
+		apiutil.WriteError(w, r, invalidPageToken(errBadRequest))
 		return
 	}
-	rows, err := s.queries.GatewayListAppTraces(r.Context(), gatewaydb.GatewayListAppTracesParams{
-		OrganizationID:  req.claims.OrganizationID,
+	rows, err := s.db.queries.GatewayListAppTraces(r.Context(), gatewaydb.GatewayListAppTracesParams{
+		OrganizationID:  req.organizationID,
 		WorkspaceID:     req.workspaceID,
 		ClientID:        clientID,
 		SessionID:       sessionID,
@@ -258,7 +243,7 @@ func (s *Service) ListAppTraces(w http.ResponseWriter, r *http.Request, clientID
 		CursorTraceID:   traceID,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	items, next := cursorPage(rows, limit, func(row gatewaydb.GatewayListAppTracesRow) gatewayapi.AppTrace {
@@ -306,8 +291,9 @@ func (s *Service) ListAppTraces(w http.ResponseWriter, r *http.Request, clientID
 
 // GetAppTraceChart aggregates the complete requested range independently of pagination.
 func (s *Service) GetAppTraceChart(w http.ResponseWriter, r *http.Request, clientID string, params gatewayapi.GetAppTraceChartParams) {
-	req, ok := s.appObservability(w, r, clientID)
-	if !ok {
+	req, apiErr := s.appObservability(r.Context(), clientID)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	after, before := time.Unix(0, 0).UTC(), time.Date(9999, 12, 31, 23, 59, 59, 0, time.UTC)
@@ -318,16 +304,11 @@ func (s *Service) GetAppTraceChart(w http.ResponseWriter, r *http.Request, clien
 		before = params.StartedBefore.UTC()
 	}
 	if after.After(before) {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"started_after must not exceed started_before",
-			errBadRequest,
-		))
+		apiutil.WriteError(w, r, apiutil.BadRequest("started_after must not exceed started_before", errBadRequest))
 		return
 	}
-	rows, err := s.queries.GatewayGetAppTraceChart(r.Context(), gatewaydb.GatewayGetAppTraceChartParams{
-		OrganizationID: req.claims.OrganizationID,
+	rows, err := s.db.queries.GatewayGetAppTraceChart(r.Context(), gatewaydb.GatewayGetAppTraceChartParams{
+		OrganizationID: req.organizationID,
 		WorkspaceID:    req.workspaceID,
 		ClientID:       clientID,
 		SessionID:      ptr.Deref(params.SessionId, ""),
@@ -336,7 +317,7 @@ func (s *Service) GetAppTraceChart(w http.ResponseWriter, r *http.Request, clien
 		StartedBefore:  before,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	points := make([]gatewayapi.AppTraceChartPoint, 0, len(rows))
@@ -348,35 +329,35 @@ func (s *Service) GetAppTraceChart(w http.ResponseWriter, r *http.Request, clien
 
 // ListAppSpans lists operation metadata within the authenticated app and Workspace.
 func (s *Service) ListAppSpans(w http.ResponseWriter, r *http.Request, clientID string, traceID gatewayapi.TraceID, params gatewayapi.ListAppSpansParams) {
-	req, ok := s.appObservability(w, r, clientID)
-	if !ok {
+	req, apiErr := s.appObservability(r.Context(), clientID)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	limit, ok := validLimit(w, r, params.Limit)
-	if !ok {
+	limit := pageLimit(params.Limit)
+	trace, apiErr := validTraceID(traceID)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	trace, ok := validTraceID(w, r, traceID)
-	if !ok {
-		return
-	}
-	cursor, set, ok := decodeCursorPageToken[appSpanPageCursor](w, r, params.PageToken)
-	if !ok {
+	cursor, set, apiErr := decodeCursorPageToken[appSpanPageCursor](params.PageToken)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	scope := appPageScope{
-		OrganizationID: req.claims.OrganizationID,
+		OrganizationID: req.organizationID,
 		WorkspaceID:    req.workspaceID,
 		ClientID:       clientID,
 		TraceID:        traceID,
 		Kind:           "spans",
 	}
-	if set && (cursor.Scope != scope || cursor.StartTime.IsZero() || cursor.ID < 1) {
-		writeInvalidPageToken(w, r, errBadRequest)
+	if set && cursor.Scope != scope {
+		apiutil.WriteError(w, r, invalidPageToken(errBadRequest))
 		return
 	}
-	rows, err := s.queries.GatewayListAppSpans(r.Context(), gatewaydb.GatewayListAppSpansParams{
-		OrganizationID:  req.claims.OrganizationID,
+	rows, err := s.db.queries.GatewayListAppSpans(r.Context(), gatewaydb.GatewayListAppSpansParams{
+		OrganizationID:  req.organizationID,
 		WorkspaceID:     req.workspaceID,
 		ClientID:        clientID,
 		TraceID:         trace,
@@ -387,7 +368,7 @@ func (s *Service) ListAppSpans(w http.ResponseWriter, r *http.Request, clientID 
 		PageSize:        int32(limit + 1),
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	spans, next := cursorPage(rows, limit, func(row gatewaydb.GatewayListAppSpansRow) gatewayapi.AppSpan {
@@ -416,8 +397,8 @@ func (s *Service) ListAppSpans(w http.ResponseWriter, r *http.Request, clientID 
 				prompt = span.Id
 			}
 		}
-		rows, err := s.queries.GatewayGetAppOperations(r.Context(), gatewaydb.GatewayGetAppOperationsParams{
-			OrganizationID:    req.claims.OrganizationID,
+		rows, err := s.db.queries.GatewayGetAppOperations(r.Context(), gatewaydb.GatewayGetAppOperationsParams{
+			OrganizationID:    req.organizationID,
 			WorkspaceID:       req.workspaceID,
 			ClientID:          clientID,
 			OperationIds:      ids,
@@ -425,7 +406,7 @@ func (s *Service) ListAppSpans(w http.ResponseWriter, r *http.Request, clientID 
 			PromptOperationID: prompt,
 		})
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		if len(rows) != len(ids) {
@@ -436,7 +417,7 @@ func (s *Service) ListAppSpans(w http.ResponseWriter, r *http.Request, clientID 
 		for _, row := range rows {
 			op, err := appOperation(row)
 			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
+				apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 				return
 			}
 			result.Recording = append(result.Recording, op)
@@ -447,12 +428,13 @@ func (s *Service) ListAppSpans(w http.ResponseWriter, r *http.Request, clientID 
 
 // GetAppOperation retrieves one operation and its payload using the complete viewer scope.
 func (s *Service) GetAppOperation(w http.ResponseWriter, r *http.Request, clientID string, operationID int64) {
-	req, ok := s.appObservability(w, r, clientID)
-	if !ok {
+	req, apiErr := s.appObservability(r.Context(), clientID)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	rows, err := s.queries.GatewayGetAppOperations(r.Context(), gatewaydb.GatewayGetAppOperationsParams{
-		OrganizationID: req.claims.OrganizationID,
+	rows, err := s.db.queries.GatewayGetAppOperations(r.Context(), gatewaydb.GatewayGetAppOperationsParams{
+		OrganizationID: req.organizationID,
 		WorkspaceID:    req.workspaceID,
 		ClientID:       clientID,
 		OperationIds:   []int64{operationID},
@@ -467,7 +449,7 @@ func (s *Service) GetAppOperation(w http.ResponseWriter, r *http.Request, client
 	}
 	result, err := appOperation(rows[0])
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, result)
@@ -549,12 +531,13 @@ func appSpan(row gatewaydb.ObserverAppSpan) gatewayapi.AppSpan {
 // GetAppMCPGraph counts actual native tool executions within the selected Workspace.
 func (s *Service) GetAppMCPGraph(w http.ResponseWriter, r *http.Request, clientID string, params gatewayapi.GetAppMCPGraphParams) {
 	// The metadata lookup below also verifies app availability.
-	req, ok := s.appObservability(w, r, "")
-	if !ok {
+	req, apiErr := s.appObservability(r.Context(), "")
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	appRow, err := s.queries.GatewayGetLensApp(r.Context(), gatewaydb.GatewayGetLensAppParams{
-		OrganizationID: req.claims.OrganizationID,
+	appRow, err := s.db.queries.GatewayGetLensApp(r.Context(), gatewaydb.GatewayGetLensAppParams{
+		OrganizationID: req.organizationID,
 		WorkspaceID:    req.workspaceID,
 		ClientID:       clientID,
 	})
@@ -568,16 +551,11 @@ func (s *Service) GetAppMCPGraph(w http.ResponseWriter, r *http.Request, clientI
 	}
 	after, before := params.From.UTC(), params.To.Time.UTC().Add(24*time.Hour)
 	if !after.Before(before) {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"from must not exceed to",
-			errBadRequest,
-		))
+		apiutil.WriteError(w, r, apiutil.BadRequest("from must not exceed to", errBadRequest))
 		return
 	}
-	rows, err := s.queries.GatewayGetAppMCPGraph(r.Context(), gatewaydb.GatewayGetAppMCPGraphParams{
-		OrganizationID:  req.claims.OrganizationID,
+	rows, err := s.db.queries.GatewayGetAppMCPGraph(r.Context(), gatewaydb.GatewayGetAppMCPGraphParams{
+		OrganizationID:  req.organizationID,
 		WorkspaceID:     req.workspaceID,
 		ClientID:        clientID,
 		SessionID:       ptr.Deref(params.SessionId, ""),
@@ -586,7 +564,7 @@ func (s *Service) GetAppMCPGraph(w http.ResponseWriter, r *http.Request, clientI
 		StartTimeBefore: before,
 	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	graph := gatewayapi.AppMCPGraphResponse{
@@ -611,9 +589,9 @@ func (s *Service) GetAppMCPGraph(w http.ResponseWriter, r *http.Request, clientI
 			}
 			if !copilotStudio {
 				object := &agentzv1alpha1.MCPConnection{}
-				err := s.k8sClient.Get(r.Context(), ctrlclient.ObjectKey{Namespace: row.ResourceNamespace, Name: row.ResourceName}, object)
+				err := s.kube.client.Get(r.Context(), ctrlclient.ObjectKey{Namespace: row.ResourceNamespace, Name: row.ResourceName}, object)
 				if err != nil && !apierrors.IsNotFound(err) {
-					apiutil.WriteInternalError(w, r, err)
+					apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 					return
 				}
 				if err == nil && string(object.UID) == row.ResourceUid {

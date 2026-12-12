@@ -68,6 +68,7 @@
           "additionalProperties": false,
           "properties": {
             "enabled": { "type": "boolean" },
+            "standalone": { "type": "boolean" },
             "kubeletDirectory": { "type": "string", "pattern": "^/", "minLength": 2 },
             "localhostProfile": { "type": "string" },
             "imagePullPolicy": { "enum": ["", "Always", "IfNotPresent", "Never"] }
@@ -78,6 +79,45 @@
     "image": { "$ref": "#/definitions/image" },
     "imagePullSecrets": { "type": "array" },
     "serviceAccount": { "$ref": "#/definitions/serviceAccount" },
+    "environments": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "registry": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "repository": { "type": "string" },
+            "insecure": { "type": "boolean" },
+            "authSecretName": { "type": "string" },
+            "pullSecretName": { "type": "string" }
+          }
+        },
+        "builder": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "image": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "repository": { "type": "string", "minLength": 1 },
+                "tag": { "type": "string" },
+                "digest": { "type": "string", "pattern": "^$|^sha256:[a-f0-9]{64}$" }
+              }
+            },
+            "serviceAccount": {
+              "type": "object",
+              "additionalProperties": false,
+              "properties": {
+                "name": { "type": "string" },
+                "annotations": { "type": "object" }
+              }
+            }
+          }
+        }
+      }
+    },
     "rbac": {
       "type": "object",
       "additionalProperties": false,
@@ -104,7 +144,7 @@
       "additionalProperties": false,
       "properties": {
         "logLevel": { "enum": ["debug", "info", "warn", "error"] },
-        "logFormat": { "enum": ["text", "json", "pretty"] },
+        "logFormat": { "enum": ["text", "json"] },
         "logWithSource": { "type": "boolean" },
         "metricsBindAddress": { "type": "string" },
         "healthProbeBindAddress": { "type": "string" },
@@ -114,7 +154,6 @@
         "workflowRunOrphanRetention": { "type": "string" },
         "controllerImage": { "type": "string" },
         "agentImage": { "type": "string" },
-        "agentInitImage": { "type": "string" },
         "gatewayURL": { "type": "string" },
         "inferenceMaxBufferSize": { "type": "string", "minLength": 1 },
         "agentgatewayTraceMode": { "enum": ["service", "static"] },
@@ -124,10 +163,6 @@
         "agentgatewayTraceHost": { "type": "string" },
         "agentgatewayTracePort": { "type": "integer", "minimum": 1, "maximum": 65535 },
         "delegationTracePort": { "type": "integer", "minimum": 1, "maximum": 65535 },
-        "nixStorePVC": { "type": "string", "minLength": 1 },
-        "nixStoreSize": { "type": "string", "minLength": 1 },
-        "nixStoreAccessModes": { "type": "array", "minItems": 1, "items": { "enum": ["ReadWriteOnce", "ReadOnlyMany", "ReadWriteMany", "ReadWriteOncePod"] } },
-        "nixStoreStorageClass": { "type": "string" },
         "nixCacheEndpoint": { "type": "string", "minLength": 1 },
         "skillsS3Endpoint": { "type": "string", "minLength": 1 },
         "skillsS3Region": { "type": "string", "minLength": 1 },
@@ -214,6 +249,15 @@
             "targetPort": { "type": "integer", "minimum": 1, "maximum": 65535 }
           }
         }
+      }
+    },
+    "kueue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["serviceAccountName", "serviceAccountNamespace"],
+      "properties": {
+        "serviceAccountName": { "type": "string", "minLength": 1 },
+        "serviceAccountNamespace": { "type": "string", "minLength": 1 }
       }
     },
     "certManager": {

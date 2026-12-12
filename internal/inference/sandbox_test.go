@@ -24,10 +24,7 @@ func TestSandboxTargetCallerRoutes(t *testing.T) {
 	// organization-owned Sandbox. Each match must retain the full identity.
 	agents := make([]api.Agent, 65)
 	for i := range agents {
-		agents[i].ObjectMeta = metav1.ObjectMeta{
-			Namespace: fmt.Sprintf("workspace-%d", i),
-			Name:      "billy",
-		}
+		agents[i].ObjectMeta = metav1.ObjectMeta{Namespace: fmt.Sprintf("workspace-%d", i), Name: "billy"}
 	}
 	target := SandboxTarget{
 		Name:    "provider",
@@ -49,7 +46,9 @@ func TestSandboxTargetCallerRoutes(t *testing.T) {
 		for _, match := range rule.Matches {
 			path := *match.Path.Value
 			parts := strings.Split(path, "/")
-			if parts[2] != agents[count].Namespace || parts[3] != "billy" || parts[5] != "shared" || parts[7] != "provider" {
+			caller := parts[2] == agents[count].Namespace && parts[3] == "billy"
+			resource := parts[5] == "shared" && parts[7] == "provider"
+			if !caller || !resource {
 				t.Fatalf("caller or resource identity was lost: %s", path)
 			}
 			count++

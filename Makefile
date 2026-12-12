@@ -4,6 +4,12 @@ SHELL := bash
 IMAGE ?= public.ecr.aws/k9v9d5v2/agentz:latest
 AGENT_IMAGE ?= public.ecr.aws/k9v9d5v2/agentz/agent:latest
 BROWSER_IMAGE ?= public.ecr.aws/k9v9d5v2/agentz/browser:latest
+BUILDER_IMAGE ?= public.ecr.aws/k9v9d5v2/agentz/builder:latest
+# Environment images are pushed by the manager and by build pods, so both must reach it.
+ENVIRONMENT_REPOSITORY ?=
+ENVIRONMENT_REGISTRY_INSECURE ?= true
+ENVIRONMENT_REGISTRY_AUTH_SECRET ?=
+ENVIRONMENT_REGISTRY_PULL_SECRET ?=
 BROWSER_SECCOMP_FILES := $(wildcard deploy/helm/charts/manager/files/browser-seccomp-*.json)
 BROWSER_BUNDLED_SECCOMP_PROFILE = agentz/browser-$(shell cat $(BROWSER_SECCOMP_FILES) | sha256sum | cut -d' ' -f1).json
 # Matches install-browser-seccomp. Override for an externally managed node profile.
@@ -29,6 +35,7 @@ SKILLS_S3_SECRET_ACCESS_KEY ?= admin
 # Host development uses the same gateway for management and delegated requests.
 DELEGATION_NAMESPACE ?= agentz-delegations
 DELEGATION_GATEWAY_URL ?= http://localhost:8080
+INFERENCE_TARGET_OVERRIDE ?= localhost:8081
 DELEGATION_GATEWAY_IMAGE_TAG ?=
 GATEWAY_FLAGS ?=
 
@@ -60,17 +67,17 @@ generate:
 	go run ./hack/openapi/generate_opencode_gateway.go
 	$(YAMLFMT) openapi/gateway.yaml
 	$(MAKE) generate-codex
-	$(OAPI_CODEGEN) \
-		--include-tags guardrails,coding,agents,tenants,workspaces,event-trail,lens,secrets,sandboxes,inference,skills,mcp-connections,workflows,workflow-schedules,workflow-runs,workflow-webhooks,chat-sessions,session,sessions,event,global,config,project,permission,question,pty,dashboards \
-		-config oapi-codegen.gateway.yaml openapi/gateway.yaml
+	$(OAPI_CODEGEN) -config oapi-codegen.gateway.yaml openapi/gateway.yaml
+	$(OAPI_CODEGEN) -config oapi-codegen.gateway-server.yaml openapi/gateway.yaml
+	$(OAPI_CODEGEN) -config oapi-codegen.gateway-client.yaml openapi/gateway.yaml
 	$(CONTROLLER_GEN) object:headerFile="hack/boilerplate.go.txt" paths="./pkg/apis/..."
 	$(CONTROLLER_GEN) rbac:roleName=manager-role crd:allowDangerousTypes=false webhook \
 		paths="./pkg/apis/...;./internal/controller/...;./internal/webhook/..." \
 		output:rbac:artifacts:config=deploy/kustomize/rbac \
 		output:webhook:artifacts:config=deploy/kustomize/webhook \
 		output:crd:artifacts:config=deploy/kustomize/crd/bases
-	cp deploy/kustomize/crd/bases/*.yaml deploy/helm/charts/manager/crds/
 	$(YAMLFMT) deploy/kustomize
+	cp deploy/kustomize/crd/bases/*.yaml deploy/helm/charts/manager/crds/
 	cd web && bun run gen:openapi-client
 	cd opencode/config && bun run gen:openapi-client
 
@@ -107,6 +114,8 @@ fmt-markdown lint-markdown:
 .PHONY: test
 test:
 	go test -race -shuffle=on $(GO_PKGS) -coverprofile cover.out
+	cd web && bun run test
+	cd opencode/config && bun run test
 	cd opencode/browser && bun run test
 
 .PHONY: lint
@@ -143,13 +152,13 @@ run-gateway:
 		--browser-target-override=localhost:4098 \
 		--delegation-namespace="$(DELEGATION_NAMESPACE)" \
 		--delegation-gateway-url="$(DELEGATION_GATEWAY_URL)" \
+		--inference-target-override="$(INFERENCE_TARGET_OVERRIDE)" \
 		--postgres-dsn="$(POSTGRES_DSN)" \
 		--external-jwt-jwks-url=$(BETTER_AUTH_URL)/api/auth/.well-known/jwks.json \
 		--external-jwt-issuer=$(BETTER_AUTH_URL) \
 		--external-jwt-audience=$(GATEWAY_JWT_AUDIENCE) \
 		--internal-k8s-token-audience=$(GATEWAY_JWT_AUDIENCE) \
 		--allowed-web-origin=$(BETTER_AUTH_URL) \
-		--agent-image=$(AGENT_IMAGE) \
 		--agent-trace-endpoint=172.18.0.1:4317 \
 		--openbao-addr=http://localhost:8200 \
 		--openbao-secret-mount-path=kv \
@@ -189,10 +198,12 @@ run-manager:
 		--gateway-service-account-name=default \
 		--gateway-service-account-namespace=$(K8S_NAMESPACE) \
 		--sinjector-ca-secret-name=sinjector \
-		--nix-store-pvc=nix-store \
-		--nix-store-size=5Gi \
-		--nix-store-access-mode=ReadWriteOnce \
 		--nix-cache-endpoint=https://cache.nixos.org \
+		--environment-repository=$(ENVIRONMENT_REPOSITORY) \
+		--environment-registry-insecure=$(ENVIRONMENT_REGISTRY_INSECURE) \
+		--environment-registry-auth-secret="$(ENVIRONMENT_REGISTRY_AUTH_SECRET)" \
+		--environment-registry-pull-secret="$(ENVIRONMENT_REGISTRY_PULL_SECRET)" \
+		--environment-builder-image=$(BUILDER_IMAGE) \
 		--skills-s3-endpoint=$(SKILLS_S3_ENDPOINT) \
 		--skills-s3-region=$(SKILLS_S3_REGION) \
 		--skills-s3-bucket=$(SKILLS_S3_BUCKET) \
@@ -223,9 +234,7 @@ install-browser-seccomp:
 		--namespace "$(K8S_NAMESPACE)" \
 		--set-string fullnameOverride=agentz-dev-manager \
 		--set-string browser.image.reference="$(BROWSER_IMAGE)" \
-		--set-string config.gatewayURL=http://172.18.0.1:8090 \
-		--set-string config.agentgatewayTraceMode=static \
-		--set-string config.agentgatewayTraceHost=172.18.0.1 \
+		--set enabled=false,browser.seccomp.standalone=true \
 		--show-only templates/browser.yaml | $(KUBECTL) -n "$(K8S_NAMESPACE)" apply -f -
 	$(KUBECTL) -n "$(K8S_NAMESPACE)" rollout status daemonset/agentz-dev-manager-browser-seccomp --timeout=120s
 
@@ -285,12 +294,3 @@ deploy: generate
 .PHONY: undeploy
 undeploy:
 	$(KUSTOMIZE) build deploy/kustomize/default | $(KUBECTL) delete --ignore-not-found=$(IGNORE_NOT_FOUND) -f -
-
-.PHONY: codegen
-codegen:
-	tmp="$$(mktemp -d)"; \
-	trap 'rm -rf "$$tmp"' EXIT; \
-	git clone --depth 1 \
-		--branch "$$(go list -m -f '{{if .Replace}}{{.Replace.Version}}{{else}}{{.Version}}{{end}}' k8s.io/client-go)" \
-		https://github.com/kubernetes/code-generator "$$tmp/code-generator"; \
-	CODEGEN_PKG="$$tmp/code-generator" hack/update-codegen.sh

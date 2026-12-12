@@ -22,7 +22,8 @@ import { defaultStatements } from "better-auth/plugins/organization/access"
 import { twoFactor } from "better-auth/plugins/two-factor"
 import { headers } from "next/headers"
 import { z } from "zod"
-import { authErrorMessages, authSearchParamsSchema } from "@/app/(auth)/shared"
+import { authErrorMessages } from "./auth-messages"
+import { authSearchParamsSchema } from "./auth-params"
 import { getDB, schema } from "@/db"
 import { agentAPIKeyConfigID, webhookAPIKeyConfigID } from "@/lib/api-key-config"
 import { getEnv } from "@/lib/env"
@@ -497,8 +498,8 @@ function buildAuthOptions() {
       minPasswordLength,
     },
     socialProviders: {
-      // Each provider is enabled only when its env pair is configured; the env
-      // schema enforces "both or neither" so an unconfigured provider spreads
+      // Each provider is enabled only when its env pair is configured. The env
+      // schema enforces "both or neither", so an unconfigured provider spreads
       // nothing here and better-auth returns 404 on its callback route.
       ...(env.GITHUB_CLIENT_ID && env.GITHUB_CLIENT_SECRET
         ? {

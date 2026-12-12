@@ -121,6 +121,7 @@ func newHibernation(t *testing.T, idle time.Duration) *hibernation {
 				Models:       []agentzv1alpha1.InferenceModelRef{model},
 				DefaultModel: model,
 			}},
+			Status: environmentStatus(agentzv1alpha1.SandboxReasonEnvironmentBuilt, "", testEnvironment),
 		},
 		agt,
 	)
@@ -166,12 +167,12 @@ func (h *hibernation) step() ctrl.Result {
 }
 
 // reconcile runs the Agent controller once, then lets the cluster catch up:
-// the package Job completes and each Deployment's pods become ready.
+// the skills Job completes and each Deployment's pods become ready.
 func (h *hibernation) reconcile() ctrl.Result {
 	h.t.Helper()
 	result := h.step()
 	job := &batchv1.Job{}
-	err := h.c.Get(h.t.Context(), client.ObjectKey{Namespace: tenantName, Name: packageJobName(h.agent)}, job)
+	err := h.c.Get(h.t.Context(), client.ObjectKey{Namespace: tenantName, Name: h.agent.Name + skillsJobNameSuffix}, job)
 	if err == nil {
 		job.Status.Conditions = []batchv1.JobCondition{{Type: batchv1.JobComplete, Status: corev1.ConditionTrue}}
 		if err := h.c.Status().Update(h.t.Context(), job); err != nil {

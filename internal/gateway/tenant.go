@@ -18,9 +18,9 @@ import (
 	authorizationv1 "k8s.io/api/authorization/v1"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/apimachinery/pkg/types"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
-	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
 	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
@@ -33,17 +33,19 @@ type authContextKey struct{}
 
 type tenantContextKey struct{}
 
-type requestActorType string
+type requestActorType = gatewayapi.EventTrailActorType
 
 const (
-	requestActorUser   requestActorType = "user"
-	requestActorAPIKey requestActorType = "api_key"
-	requestActorSystem requestActorType = "system"
+	requestActorUser   = gatewayapi.EventTrailActorTypeUser
+	requestActorAPIKey = gatewayapi.EventTrailActorTypeApiKey
+	requestActorSystem = gatewayapi.EventTrailActorTypeSystem
 )
 
 type requestAuth struct {
+	authority       *streamAuthority
 	claims          *gatewayClaims
 	apiKeyID        string
+	apiKeyExpiry    time.Time
 	userID          string
 	userName        string
 	actorType       requestActorType
@@ -64,12 +66,7 @@ type tenantRequest struct {
 func (s *Service) GetTenant(w http.ResponseWriter, r *http.Request) {
 	auth, ok := requestAuthState(r.Context())
 	if !ok || auth.claims == nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusUnauthorized,
-			"unauthorized",
-			"missing bearer claims",
-			errors.New("missing bearer claims"),
-		))
+		apiutil.WriteError(w, r, apiutil.Unauthorized("missing bearer claims", errors.New("missing bearer claims")))
 		return
 	}
 
@@ -81,7 +78,7 @@ func (s *Service) GetTenant(w http.ResponseWriter, r *http.Request) {
 
 	view, err := s.tenantView(r.Context(), *auth.claims, tenant)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, view)
@@ -91,12 +88,7 @@ func (s *Service) GetTenant(w http.ResponseWriter, r *http.Request) {
 func (s *Service) EnsureTenant(w http.ResponseWriter, r *http.Request) {
 	auth, ok := requestAuthState(r.Context())
 	if !ok || auth.claims == nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusUnauthorized,
-			"unauthorized",
-			"missing bearer claims",
-			errors.New("missing bearer claims"),
-		))
+		apiutil.WriteError(w, r, apiutil.Unauthorized("missing bearer claims", errors.New("missing bearer claims")))
 		return
 	}
 
@@ -104,7 +96,7 @@ func (s *Service) EnsureTenant(w http.ResponseWriter, r *http.Request) {
 	if err == nil {
 		view, err := s.tenantView(r.Context(), *auth.claims, tenant)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		apiutil.WriteJSON(w, http.StatusOK, view)
@@ -115,33 +107,22 @@ func (s *Service) EnsureTenant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	tenantName := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		auth.claims.OrganizationID,
-	)
+	tenantName := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, auth.claims.OrganizationID)
 	created := agentzv1alpha1.Tenant{
 		ObjectMeta: metav1.ObjectMeta{
-			Name: tenantName,
-			Labels: map[string]string{
-				agentzv1alpha1.TenantOrganizationIDLabel: tenantName,
-			},
+			Name:   tenantName,
+			Labels: map[string]string{agentzv1alpha1.TenantOrganizationIDLabel: tenantName},
 		},
-		Spec: agentzv1alpha1.TenantSpec{
-			OrganizationID: auth.claims.OrganizationID,
-		},
+		Spec: agentzv1alpha1.TenantSpec{OrganizationID: auth.claims.OrganizationID},
 	}
-	err = s.k8sClient.Create(r.Context(), &created)
+	err = s.kube.client.Create(r.Context(), &created)
 	if err != nil && !apierrors.IsAlreadyExists(err) {
 		apiutil.WriteError(w, r, mapKubeHTTPError("create tenant", err))
 		return
 	}
 	if apierrors.IsAlreadyExists(err) {
 		createdKey := ctrlclient.ObjectKey{Name: tenantName}
-		err = s.k8sClient.Get(
-			r.Context(),
-			createdKey,
-			&created,
-		)
+		err = s.kube.authorityReader().Get(r.Context(), createdKey, &created)
 		if err != nil {
 			apiutil.WriteError(w, r, mapKubeHTTPError("get tenant", err))
 			return
@@ -149,18 +130,13 @@ func (s *Service) EnsureTenant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if created.Spec.OrganizationID != auth.claims.OrganizationID {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"conflict",
-			"tenant identity conflicts with current state",
-			errors.New("tenant identity conflict"),
-		))
+		apiutil.WriteError(w, r, apiutil.Conflict("tenant identity conflicts with current state", errors.New("tenant identity conflict")))
 		return
 	}
 
 	view, err := s.tenantView(r.Context(), *auth.claims, &created)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, view)
@@ -170,15 +146,12 @@ func (s *Service) tenantView(ctx context.Context, claims gatewayClaims, tenant *
 	conditions := make([]gatewayapi.TenantCondition, 0, len(tenant.Status.Conditions))
 	var ready, degraded bool
 	for _, cond := range tenant.Status.Conditions {
-		conditions = append(
-			conditions,
-			gatewayapi.TenantCondition{
-				Message: cond.Message,
-				Reason:  cond.Reason,
-				Status:  gatewayapi.TenantConditionStatus(cond.Status),
-				Type:    cond.Type,
-			},
-		)
+		conditions = append(conditions, gatewayapi.TenantCondition{
+			Message: cond.Message,
+			Reason:  cond.Reason,
+			Status:  gatewayapi.TenantConditionStatus(cond.Status),
+			Type:    cond.Type,
+		})
 		if cond.Type == agentzv1alpha1.TenantConditionReady && cond.Status == metav1.ConditionTrue {
 			ready = true
 		}
@@ -225,16 +198,13 @@ func requireGatewayAuth(s *Service) func(http.Handler) http.Handler {
 				return
 			}
 
+			authority := s.streams.authority.Load()
 			auth, err := s.resolveRequestAuth(r)
+			auth.authority = authority
 			if err != nil {
 				apiErr, ok := err.(*apiutil.APIError)
 				if !ok {
-					apiErr = apiutil.NewError(
-						http.StatusUnauthorized,
-						"unauthorized",
-						"missing or invalid bearer token",
-						err,
-					)
+					apiErr = apiutil.Unauthorized("missing or invalid bearer token", err)
 				}
 				apiutil.WriteError(w, r, apiErr)
 				return
@@ -257,9 +227,7 @@ func requireExplicitCapability(next http.Handler) http.Handler {
 			return
 		}
 
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusForbidden,
-			"forbidden",
+		apiutil.WriteError(w, r, apiutil.Forbidden(
 			"operation has no unambiguous capability mapping",
 			fmt.Errorf("generated operation capability mapping is missing or ambiguous"),
 		))
@@ -270,7 +238,7 @@ func requireTenantRequest(s *Service) func(http.Handler) http.Handler {
 	auth := requireGatewayAuth(s)
 	tenant := loadTenant(s)
 	return func(next http.Handler) http.Handler {
-		return auth(s.requireWorkspaceFeatures(tenant(requireTenantReady(s, next))))
+		return auth(s.requireWorkspaceFeatures(tenant(requireTenantReady(next))))
 	}
 }
 
@@ -279,64 +247,33 @@ func loadTenant(s *Service) func(http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			auth, ok := requestAuthState(r.Context())
 			if !ok {
-				apiutil.WriteError(w, r, apiutil.NewError(
-					http.StatusUnauthorized,
-					"unauthorized",
-					"missing request auth",
-					fmt.Errorf("missing request auth"),
-				))
+				apiutil.WriteError(w, r, apiutil.Unauthorized("missing request auth", fmt.Errorf("missing request auth")))
 				return
 			}
 
 			tenant, err := s.findTenant(r.Context(), auth)
 			switch {
 			case err == nil:
-				ctx := context.WithValue(
-					r.Context(),
-					tenantContextKey{},
-					tenantRequest{tenant: tenant},
-				)
+				ctx := context.WithValue(r.Context(), tenantContextKey{}, tenantRequest{tenant: tenant})
 				next.ServeHTTP(w, r.WithContext(ctx))
 			case apierrors.IsNotFound(err):
-				cleanupNamespace := auth.tenantNamespace
-				if cleanupNamespace == "" && auth.claims != nil {
-					cleanupNamespace = agentzv1alpha1.ScopeNamespace(
-						agentzv1alpha1.ResourceScopeOrganisation,
-						auth.claims.OrganizationID,
-					)
-				}
-				if cleanupNamespace != "" {
-					cleanupErr := s.syncTenantAgentRows(
-						r.Context(),
-						cleanupNamespace,
-					)
-					if cleanupErr != nil {
-						apiutil.WriteInternalError(w, r, cleanupErr)
-						return
-					}
-				}
 				if tenantRoute(r) {
 					next.ServeHTTP(w, r)
 					return
 				}
-				apiutil.WriteError(w, r, apiutil.NewError(
-					http.StatusNotFound,
-					"tenant_not_found",
-					"tenant is not initialized",
-					err,
-				))
+				apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "tenant_not_found", "tenant is not initialized", err))
 			default:
 				if apiErr, ok := errors.AsType[*apiutil.APIError](err); ok {
 					apiutil.WriteError(w, r, apiErr)
 					return
 				}
-				apiutil.WriteInternalError(w, r, err)
+				apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			}
 		})
 	}
 }
 
-func requireTenantReady(s *Service, next http.Handler) http.Handler {
+func requireTenantReady(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodOptions || tenantRoute(r) {
 			next.ServeHTTP(w, r)
@@ -345,41 +282,96 @@ func requireTenantReady(s *Service, next http.Handler) http.Handler {
 
 		req, ok := tenantState(r.Context())
 		if !ok || req.tenant == nil {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusNotFound,
-				"tenant_not_found",
-				"tenant is not initialized",
-				fmt.Errorf("missing tenant context"),
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusNotFound, "tenant_not_found", "tenant is not initialized", fmt.Errorf("missing tenant context")))
 			return
 		}
 
 		if tenantReady(req.tenant) {
-			ns, err := tenantNamespace(r.Context())
-			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
-				return
-			}
-			err = s.syncTenantAgentRows(r.Context(), ns)
-			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
-				return
-			}
 			next.ServeHTTP(w, r)
 			return
 		}
 
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"tenant_not_ready",
-			"tenant is not ready",
-			fmt.Errorf("tenant %q is not ready", req.tenant.Name),
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "tenant_not_ready",
+			"tenant is not ready", fmt.Errorf("tenant %q is not ready", req.tenant.Name)))
 	})
 }
 
+func (s *Service) runAgentRowRepair(ctx context.Context) {
+	ticker := time.NewTicker(5 * time.Minute)
+	defer ticker.Stop()
+	repair := func() {
+		if err := s.repairAgentRows(ctx); err != nil && ctx.Err() == nil {
+			slog.ErrorContext(ctx, "repair agent rows", "error", err)
+		}
+	}
+	repair()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			repair()
+		case key := <-s.kube.resolver.deletedAgents:
+			if err := s.deleteMissingAgent(ctx, key.Namespace, key.Name); err != nil && ctx.Err() == nil {
+				slog.ErrorContext(ctx, "clean deleted agent", "agent", key, "error", err)
+			}
+		}
+	}
+}
+
+func (s *Service) repairAgentRows(ctx context.Context) error {
+	ctx, q, release, err := gatewayLocks(ctx, s.db.locks)
+	if err != nil {
+		return err
+	}
+	defer release()
+	locked, err := q.GatewayTryLockResource(ctx, "agent-row-repair")
+	if err != nil || !locked {
+		return err
+	}
+	namespaces, err := q.GatewayAgentNamespaces(ctx)
+	if err != nil {
+		return err
+	}
+	for _, namespace := range namespaces {
+		if err := s.syncTenantAgentRows(ctx, namespace); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// CreateAgent inserts the unique row before creating the Kubernetes object.
+// Hold that row through the live GET so a recreate cannot race the DELETE.
+func (s *Service) deleteMissingAgent(ctx context.Context, namespace, name string) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	tx, err := s.db.pool.Begin(ctx)
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback(context.WithoutCancel(ctx))
+	q := gatewaydb.New(tx)
+	_, err = q.GatewayLockAgentRow(ctx, gatewaydb.GatewayLockAgentRowParams{TenantNamespace: namespace, AgentName: name})
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	err = s.kube.authorityReader().Get(ctx, types.NamespacedName{Namespace: namespace, Name: name}, &agentzv1alpha1.Agent{})
+	if !apierrors.IsNotFound(err) {
+		return err
+	}
+	_, err = q.GatewayDeleteAgent(ctx, gatewaydb.GatewayDeleteAgentParams{TenantNamespace: namespace, AgentName: name})
+	if err != nil {
+		return err
+	}
+	return tx.Commit(ctx)
+}
+
 func (s *Service) syncTenantAgentRows(ctx context.Context, namespace string) error {
-	if s == nil || s.queries == nil || s.k8sClient == nil {
+	if s == nil || s.db.queries == nil || s.kube.client == nil {
 		return nil
 	}
 	if strings.TrimSpace(namespace) == "" {
@@ -387,7 +379,7 @@ func (s *Service) syncTenantAgentRows(ctx context.Context, namespace string) err
 	}
 
 	list := &agentzv1alpha1.AgentList{}
-	err := s.k8sClient.List(ctx, list, ctrlclient.InNamespace(namespace))
+	err := s.kube.client.List(ctx, list, ctrlclient.InNamespace(namespace))
 	if err != nil && !apierrors.IsNotFound(err) {
 		return fmt.Errorf("list tenant agents: %w", err)
 	}
@@ -397,16 +389,13 @@ func (s *Service) syncTenantAgentRows(ctx context.Context, namespace string) err
 		live[list.Items[i].Name] = struct{}{}
 	}
 
-	rows, err := s.queries.GatewayListAgents(
-		ctx,
-		gatewaydb.GatewayListAgentsParams{
-			TenantNamespace: namespace,
-			SortBy:          "name",
-			SortDesc:        false,
-			PageSize:        1 << 30,
-			PageOffset:      0,
-		},
-	)
+	rows, err := s.db.queries.GatewayListAgents(ctx, gatewaydb.GatewayListAgentsParams{
+		TenantNamespace: namespace,
+		SortBy:          "name",
+		SortDesc:        false,
+		PageSize:        1 << 30,
+		PageOffset:      0,
+	})
 	if err != nil {
 		return fmt.Errorf("list tenant agent rows: %w", err)
 	}
@@ -415,19 +404,9 @@ func (s *Service) syncTenantAgentRows(ctx context.Context, namespace string) err
 		if _, ok := live[rows[i].AgentName]; ok {
 			continue
 		}
-		_, err := s.queries.GatewayDeleteAgent(
-			ctx,
-			gatewaydb.GatewayDeleteAgentParams{
-				TenantNamespace: namespace,
-				AgentName:       rows[i].AgentName,
-			},
-		)
+		err := s.deleteMissingAgent(ctx, namespace, rows[i].AgentName)
 		if err != nil {
-			return fmt.Errorf(
-				"delete stale agent row %q: %w",
-				rows[i].AgentName,
-				err,
-			)
+			return fmt.Errorf("delete stale agent row %q: %w", rows[i].AgentName, err)
 		}
 	}
 
@@ -447,12 +426,7 @@ func (s *Service) resolveRequestAuth(r *http.Request) (requestAuth, error) {
 
 	token, err := jwtrequest.BearerExtractor{}.ExtractToken(r)
 	if err != nil {
-		return requestAuth{}, apiutil.NewError(
-			http.StatusUnauthorized,
-			"unauthorized",
-			"missing or invalid bearer token",
-			fmt.Errorf("missing bearer token"),
-		)
+		return requestAuth{}, apiutil.Unauthorized("missing or invalid bearer token", fmt.Errorf("missing bearer token"))
 	}
 
 	tenantNamespace := strings.TrimSpace(r.Header.Get(internalTenantNamespaceHeader))
@@ -460,27 +434,17 @@ func (s *Service) resolveRequestAuth(r *http.Request) (requestAuth, error) {
 		return s.resolveTenantRequestAuth(r.Context(), token, tenantNamespace)
 	}
 
-	claims, err := s.parseGatewayClaims(token)
+	claims, err := s.parseGatewayClaims(r.Context(), token)
 	if err == nil {
-		effective, resolveErr := authorization.New(s.queries).Resolve(
-			r.Context(),
-			authorization.Subject{
-				UserID:         claims.UserID,
-				OrganizationID: claims.OrganizationID,
-			},
-		)
+		active, resolveErr := s.db.queries.GatewayIsActiveOrganizationMember(r.Context(), gatewaydb.GatewayIsActiveOrganizationMemberParams{
+			UserID:         claims.UserID,
+			OrganizationID: claims.OrganizationID,
+		})
 		if resolveErr != nil {
-			return requestAuth{}, apiutil.NewError(
-				http.StatusInternalServerError,
-				"internal_error",
-				"unexpected server error",
-				fmt.Errorf("resolve bearer Membership: %w", resolveErr),
-			)
+			return requestAuth{}, apiutil.Internal("unexpected server error", fmt.Errorf("resolve bearer Membership: %w", resolveErr))
 		}
-		if !effective.Active() {
-			return requestAuth{}, apiutil.NewError(
-				http.StatusForbidden,
-				"forbidden",
+		if !active {
+			return requestAuth{}, apiutil.Forbidden(
 				"Organisation Membership is not active",
 				errors.New("bearer subject has no active Organisation Membership"),
 			)
@@ -503,15 +467,13 @@ func (s *Service) resolveRequestAuth(r *http.Request) (requestAuth, error) {
 		return requestAuth{}, apiErr
 	}
 
-	return requestAuth{}, apiutil.NewError(
-		http.StatusUnauthorized,
-		"unauthorized",
-		"missing or invalid bearer token",
-		err,
-	)
+	return requestAuth{}, apiutil.Unauthorized("missing or invalid bearer token", err)
 }
 
-func (s *Service) parseGatewayClaims(token string) (gatewayClaims, error) {
+func (s *Service) parseGatewayClaims(ctx context.Context, token string) (gatewayClaims, error) {
+	if s.externalJWTKeyfunc == nil {
+		return gatewayClaims{}, errors.New("external JWT verification unavailable")
+	}
 	claims := gatewayClaims{}
 	parser := jwt.NewParser(
 		jwt.WithValidMethods([]string{jwt.SigningMethodES256.Alg()}),
@@ -521,7 +483,7 @@ func (s *Service) parseGatewayClaims(token string) (gatewayClaims, error) {
 		jwt.WithIssuedAt(),
 	)
 
-	_, err := parser.ParseWithClaims(token, &claims, s.externalJWTKeyfunc)
+	_, err := parser.ParseWithClaims(token, &claims, s.externalJWTKeyfunc(ctx))
 	if err != nil {
 		return gatewayClaims{}, fmt.Errorf("verify external bearer: %w", err)
 	}
@@ -534,23 +496,10 @@ func (s *Service) parseGatewayClaims(token string) (gatewayClaims, error) {
 	if strings.TrimSpace(claims.ScopeID) == "" {
 		return gatewayClaims{}, fmt.Errorf("missing scope_id claim")
 	}
-	if claims.Capabilities == nil {
-		return gatewayClaims{}, fmt.Errorf("missing capabilities claim")
-	}
-	if claims.AdministrativeBypass == nil {
-		return gatewayClaims{}, fmt.Errorf("missing administrative_bypass claim")
-	}
-	if claims.AgentACL == nil {
-		return gatewayClaims{}, fmt.Errorf("missing agent_acl claim")
-	}
-
 	switch claims.ScopeType {
 	case gatewayScopeOrganization:
 		if claims.ScopeID != claims.OrganizationID {
 			return gatewayClaims{}, fmt.Errorf("organization scope does not match organization_id")
-		}
-		if len(*claims.AgentACL) != 0 {
-			return gatewayClaims{}, fmt.Errorf("organization scope cannot contain an Agent ACL")
 		}
 	case gatewayScopeWorkspace:
 		claims.WorkspaceID = claims.ScopeID
@@ -569,12 +518,7 @@ func (s *Service) resolveTenantRequestAuth(ctx context.Context, token, namespace
 	tenant, workspaceID, err := s.tenantScopeForNamespace(ctx, namespace)
 	if err != nil {
 		if apierrors.IsNotFound(err) {
-			return requestAuth{}, apiutil.NewError(
-				http.StatusNotFound,
-				"tenant_not_found",
-				"tenant is not initialized",
-				err,
-			)
+			return requestAuth{}, apiutil.NewError(http.StatusNotFound, "tenant_not_found", "tenant is not initialized", err)
 		}
 		return requestAuth{}, err
 	}
@@ -611,9 +555,7 @@ func (s *Service) resolveAgentRequestAuth(r *http.Request, token string) (reques
 
 	agentName, verb, ok := agentRequestAccess(r)
 	if !ok {
-		return requestAuth{}, apiutil.NewError(
-			http.StatusForbidden,
-			"forbidden",
+		return requestAuth{}, apiutil.Forbidden(
 			"internal caller is not authorized for route",
 			fmt.Errorf("internal caller is not authorized for route %s %s", r.Method, r.URL.Path),
 		)
@@ -621,39 +563,20 @@ func (s *Service) resolveAgentRequestAuth(r *http.Request, token string) (reques
 
 	user, err := serviceAccountUser(review.Status.User.Username)
 	if err != nil {
-		return requestAuth{}, apiutil.NewError(
-			http.StatusUnauthorized,
-			"unauthorized",
-			"missing or invalid bearer token",
-			err,
-		)
+		return requestAuth{}, apiutil.Unauthorized("missing or invalid bearer token", err)
 	}
 	if user.name != agentName {
-		return requestAuth{}, apiutil.NewError(
-			http.StatusForbidden,
-			"forbidden",
+		return requestAuth{}, apiutil.Forbidden(
 			"internal caller is not authorized for agent",
 			fmt.Errorf("serviceaccount %q cannot access agent %q", user.name, agentName),
 		)
 	}
 
 	agt := &agentzv1alpha1.Agent{}
-	agtKey := ctrlclient.ObjectKey{
-		Name:      agentName,
-		Namespace: user.namespace,
-	}
-	err = s.k8sClient.Get(
-		r.Context(),
-		agtKey,
-		agt,
-	)
+	agtKey := ctrlclient.ObjectKey{Name: agentName, Namespace: user.namespace}
+	err = s.kube.authorityReader().Get(r.Context(), agtKey, agt)
 	if err != nil {
-		return requestAuth{}, apiutil.NewError(
-			http.StatusForbidden,
-			"forbidden",
-			"internal caller is not authorized for agent",
-			err,
-		)
+		return requestAuth{}, apiutil.Forbidden("internal caller is not authorized for agent", err)
 	}
 
 	err = s.authorizeServiceAccount(
@@ -674,12 +597,7 @@ func (s *Service) resolveAgentRequestAuth(r *http.Request, token string) (reques
 
 	tenant, workspaceID, err := s.tenantScopeForNamespace(r.Context(), agt.Namespace)
 	if err != nil {
-		return requestAuth{}, apiutil.NewError(
-			http.StatusForbidden,
-			"forbidden",
-			"internal caller is not authorized for agent",
-			err,
-		)
+		return requestAuth{}, apiutil.Forbidden("internal caller is not authorized for agent", err)
 	}
 
 	return requestAuth{
@@ -694,7 +612,7 @@ func (s *Service) resolveAgentRequestAuth(r *http.Request, token string) (reques
 }
 
 func (s *Service) reviewServiceAccountToken(ctx context.Context, token string) (*authenticationv1.TokenReview, error) {
-	review, err := s.k8s.AuthenticationV1().TokenReviews().Create(
+	review, err := s.kube.clientset.AuthenticationV1().TokenReviews().Create(
 		ctx,
 		&authenticationv1.TokenReview{
 			Spec: authenticationv1.TokenReviewSpec{
@@ -708,35 +626,20 @@ func (s *Service) reviewServiceAccountToken(ctx context.Context, token string) (
 		return nil, fmt.Errorf("review internal bearer token: %w", err)
 	}
 	if !review.Status.Authenticated {
-		return nil, apiutil.NewError(
-			http.StatusUnauthorized,
-			"unauthorized",
-			"missing or invalid bearer token",
-			fmt.Errorf("internal bearer token is not authenticated"),
-		)
+		return nil, apiutil.Unauthorized("missing or invalid bearer token", fmt.Errorf("internal bearer token is not authenticated"))
 	}
 	if !slices.Contains(review.Status.Audiences, s.cfg.InternalK8sTokenAudience) {
-		return nil, apiutil.NewError(
-			http.StatusUnauthorized,
-			"unauthorized",
-			"missing or invalid bearer token",
-			fmt.Errorf("internal bearer token audience mismatch"),
-		)
+		return nil, apiutil.Unauthorized("missing or invalid bearer token", fmt.Errorf("internal bearer token audience mismatch"))
 	}
 	_, err = serviceAccountUser(review.Status.User.Username)
 	if err != nil {
-		return nil, apiutil.NewError(
-			http.StatusUnauthorized,
-			"unauthorized",
-			"missing or invalid bearer token",
-			err,
-		)
+		return nil, apiutil.Unauthorized("missing or invalid bearer token", err)
 	}
 	return review, nil
 }
 
 func (s *Service) authorizeServiceAccount(ctx context.Context, user authenticationv1.UserInfo, resource authorizationv1.ResourceAttributes, kind string) error {
-	sar, err := s.k8s.AuthorizationV1().SubjectAccessReviews().Create(
+	sar, err := s.kube.clientset.AuthorizationV1().SubjectAccessReviews().Create(
 		ctx,
 		&authorizationv1.SubjectAccessReview{
 			Spec: authorizationv1.SubjectAccessReviewSpec{
@@ -752,9 +655,7 @@ func (s *Service) authorizeServiceAccount(ctx context.Context, user authenticati
 		return fmt.Errorf("authorize internal bearer: %w", err)
 	}
 	if !sar.Status.Allowed {
-		return apiutil.NewError(
-			http.StatusForbidden,
-			"forbidden",
+		return apiutil.Forbidden(
 			"internal caller is not authorized",
 			fmt.Errorf(
 				"internal caller is not authorized for %s %q: %s %s",
@@ -786,10 +687,7 @@ func serviceAccountUser(username string) (serviceAccountName, error) {
 		return serviceAccountName{}, fmt.Errorf("internal bearer token is not a service account token")
 	}
 
-	return serviceAccountName{
-		namespace: namespace,
-		name:      name,
-	}, nil
+	return serviceAccountName{namespace: namespace, name: name}, nil
 }
 
 func agentRequestAccess(r *http.Request) (string, string, bool) {
@@ -818,7 +716,14 @@ func agentRequestAccess(r *http.Request) (string, string, bool) {
 			return agentName, "publish-dashboard-data", true
 		}
 	case "/api/workflow/{agentName}":
-		return workflowAgentAccessRoot(agentName, r.Method)
+		switch r.Method {
+		case http.MethodGet:
+			return agentName, "list-workflows", true
+		case http.MethodPost:
+			return agentName, "create-workflow", true
+		case http.MethodDelete:
+			return agentName, "delete-workflows", true
+		}
 	case "/api/workflow/{agentName}/schedule":
 		if r.Method == http.MethodGet {
 			return agentName, "list-workflow-schedules", true
@@ -828,9 +733,34 @@ func agentRequestAccess(r *http.Request) (string, string, bool) {
 			return agentName, "get-workflow", true
 		}
 	case "/api/workflow/{agentName}/{workflowName}/schedule":
-		return workflowAgentAccessSchedule(agentName, r.Method)
+		switch r.Method {
+		case http.MethodGet:
+			return agentName, "list-workflow-schedules", true
+		case http.MethodPost:
+			return agentName, "create-workflow-schedule", true
+		}
 	case "/api/workflow/{agentName}/{workflowName}/schedule/{scheduleName}":
-		return workflowAgentAccessScheduleItem(agentName, r.Method)
+		switch r.Method {
+		case http.MethodDelete:
+			return agentName, "delete-workflow-schedule", true
+		case http.MethodPut:
+			return agentName, "update-workflow-schedule", true
+		}
+	case "/api/workflow/{agentName}/{workflowName}/run":
+		switch r.Method {
+		case http.MethodGet:
+			return agentName, "list-workflow-runs", true
+		case http.MethodPost:
+			return agentName, "start-workflow-run", true
+		}
+	case "/api/workflow/{agentName}/{workflowName}/run/{runName}":
+		if r.Method == http.MethodGet {
+			return agentName, "get-workflow-run", true
+		}
+	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/cancel":
+		if r.Method == http.MethodPost {
+			return agentName, "cancel-workflow-run", true
+		}
 	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/status":
 		if r.Method == http.MethodPatch {
 			return agentName, "set-workflowrun-status", true
@@ -839,131 +769,38 @@ func agentRequestAccess(r *http.Request) (string, string, bool) {
 		if r.Method == http.MethodPatch {
 			return agentName, "set-workflowrun-status", true
 		}
+	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/batches":
+		if r.Method == http.MethodPost {
+			return agentName, "submit-steps", true
+		}
+	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/batches/{batchId}/cancel":
+		if r.Method == http.MethodPost {
+			return agentName, "cancel-steps", true
+		}
+	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/steps":
+		if r.Method == http.MethodGet {
+			return agentName, "get-steps", true
+		}
+	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/steps/receive":
+		if r.Method == http.MethodPost {
+			return agentName, "receive-steps", true
+		}
+	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/download":
+		if r.Method == http.MethodPost {
+			return agentName, "get-artifact", true
+		}
+	case "/api/workflow/{agentName}/{workflowName}/run/{runName}/artifacts/upload":
+		if r.Method == http.MethodPost {
+			return agentName, "put-artifact", true
+		}
 	}
 
 	return "", "", false
 }
 
-func workflowAgentAccessRoot(agentName string, method string) (string, string, bool) {
-	switch method {
-	case http.MethodGet:
-		return agentName, "list-workflows", true
-	case http.MethodPost:
-		return agentName, "create-workflow", true
-	case http.MethodDelete:
-		return agentName, "delete-workflows", true
-	default:
-		return "", "", false
-	}
-}
-
-func workflowAgentAccessSchedule(agentName string, method string) (string, string, bool) {
-	switch method {
-	case http.MethodGet:
-		return agentName, "list-workflow-schedules", true
-	case http.MethodPost:
-		return agentName, "create-workflow-schedule", true
-	default:
-		return "", "", false
-	}
-}
-
-func workflowAgentAccessScheduleItem(agentName string, method string) (string, string, bool) {
-	switch method {
-	case http.MethodDelete:
-		return agentName, "delete-workflow-schedule", true
-	case http.MethodPut:
-		return agentName, "update-workflow-schedule", true
-	default:
-		return "", "", false
-	}
-}
-
 func requestAuthState(ctx context.Context) (requestAuth, bool) {
 	auth, ok := ctx.Value(authContextKey{}).(requestAuth)
 	return auth, ok
-}
-
-// authorizeStream binds browser streams to their live login session. Legacy
-// bearers retain their expiry; authority changes reconnect all external streams.
-func (s *Service) authorizeStream(ctx context.Context) (context.Context, context.CancelFunc, *apiutil.APIError) {
-	auth, _ := requestAuthState(ctx)
-	if auth.actorType == requestActorSystem {
-		ctx, cancel := context.WithCancel(ctx)
-		return ctx, cancel, nil
-	}
-	events, unsubscribe := s.streamAuthEvents.subscribe("")
-	// The broker sends a subscription snapshot before subsequent changes.
-	// Authorization below reads current grants after this checkpoint.
-	<-events
-	if !s.streamsReady.Load() {
-		unsubscribe()
-		return nil, nil, apiutil.NewError(http.StatusServiceUnavailable,
-			"authorization_unavailable", "Stream authorization is unavailable", nil)
-	}
-	checkSession := func(ctx context.Context) (time.Time, error) {
-		ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-		defer cancel()
-		return s.queries.GatewayGetBrowserSessionExpiry(ctx, gatewaydb.GatewayGetBrowserSessionExpiryParams{
-			ID:     auth.claims.BrowserSessionID,
-			UserID: auth.claims.UserID,
-		})
-	}
-	var deadline time.Time
-	if auth.claims != nil && auth.claims.ExpiresAt != nil {
-		deadline = auth.claims.ExpiresAt.Time
-	}
-	browser := auth.claims != nil && auth.claims.BrowserSessionID != ""
-	if browser {
-		expiry, err := checkSession(ctx)
-		if err != nil {
-			unsubscribe()
-			if errors.Is(err, pgx.ErrNoRows) {
-				return nil, nil, apiutil.NewError(http.StatusUnauthorized,
-					"unauthorized", "Browser session has expired", err)
-			}
-			return nil, nil, apiutil.NewError(http.StatusServiceUnavailable,
-				"authorization_unavailable", "Stream authorization is unavailable", err)
-		}
-		deadline = expiry
-	}
-	var cancel context.CancelFunc
-	switch {
-	case deadline.IsZero():
-		ctx, cancel = context.WithCancel(ctx)
-	default:
-		ctx, cancel = context.WithDeadline(ctx, deadline)
-	}
-	go func() {
-		defer unsubscribe()
-		var ticks <-chan time.Time
-		if browser {
-			// Session deletion is not part of the authority notification feed.
-			// Check it even on idle streams, and fail closed on store errors.
-			ticker := time.NewTicker(15 * time.Second)
-			defer ticker.Stop()
-			ticks = ticker.C
-		}
-		for {
-			select {
-			case <-events:
-				cancel()
-				return
-			case <-ctx.Done():
-				return
-			case <-ticks:
-				_, err := checkSession(ctx)
-				if err != nil {
-					if !errors.Is(err, pgx.ErrNoRows) && ctx.Err() == nil {
-						slog.ErrorContext(ctx, "revalidate stream session", "error", err)
-					}
-					cancel()
-					return
-				}
-			}
-		}
-	}()
-	return ctx, cancel, nil
 }
 
 func tenantState(ctx context.Context) (tenantRequest, bool) {
@@ -1025,7 +862,7 @@ func (s *Service) findTenant(ctx context.Context, auth requestAuth) (*agentzv1al
 				organizationID,
 			),
 		}
-		if err := s.k8sClient.List(ctx, list, selector); err != nil {
+		if err := s.kube.client.List(ctx, list, selector); err != nil {
 			return nil, fmt.Errorf("list tenants: %w", err)
 		}
 		var match *agentzv1alpha1.Tenant
@@ -1035,27 +872,19 @@ func (s *Service) findTenant(ctx context.Context, auth requestAuth) (*agentzv1al
 				continue
 			}
 			if match != nil {
-				return nil, apiutil.NewError(
-					http.StatusConflict,
-					"conflict",
-					"multiple tenants represent the current Organisation",
-					fmt.Errorf("duplicate tenant identity"),
-				)
+				return nil, apiutil.Conflict("multiple tenants represent the current Organisation", fmt.Errorf("duplicate tenant identity"))
 			}
 			match = tenant
 		}
 		if match != nil {
 			return match, nil
 		}
-		return nil, apierrors.NewNotFound(
-			agentzv1alpha1.Resource("tenant"),
-			organizationID,
-		)
+		return nil, apierrors.NewNotFound(agentzv1alpha1.Resource("tenant"), organizationID)
 	}
 
 	if auth.tenantName != "" {
 		tenant := &agentzv1alpha1.Tenant{}
-		err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: auth.tenantName}, tenant)
+		err := s.kube.client.Get(ctx, ctrlclient.ObjectKey{Name: auth.tenantName}, tenant)
 		if err != nil {
 			return nil, err
 		}
@@ -1068,13 +897,10 @@ func (s *Service) findTenant(ctx context.Context, auth requestAuth) (*agentzv1al
 
 func (s *Service) tenantScopeForNamespace(ctx context.Context, namespace string) (*agentzv1alpha1.Tenant, string, error) {
 	tenant := &agentzv1alpha1.Tenant{}
-	err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: namespace}, tenant)
+	err := s.kube.client.Get(ctx, ctrlclient.ObjectKey{Name: namespace}, tenant)
 	if err == nil {
 		if tenant.Status.Namespace != namespace {
-			return nil, "", apierrors.NewNotFound(
-				agentzv1alpha1.Resource("tenant"),
-				namespace,
-			)
+			return nil, "", apierrors.NewNotFound(agentzv1alpha1.Resource("tenant"), namespace)
 		}
 		return tenant, "", nil
 	}
@@ -1083,36 +909,24 @@ func (s *Service) tenantScopeForNamespace(ctx context.Context, namespace string)
 	}
 
 	workspace := &agentzv1alpha1.Workspace{}
-	err = s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: namespace}, workspace)
+	err = s.kube.client.Get(ctx, ctrlclient.ObjectKey{Name: namespace}, workspace)
 	if err != nil {
 		return nil, "", err
 	}
-	expectedWorkspace := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeWorkspace,
-		workspace.Spec.WorkspaceID,
-	)
+	expectedWorkspace := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, workspace.Spec.WorkspaceID)
 	if workspace.Name != expectedWorkspace || workspace.Status.Namespace != workspace.Name {
-		return nil, "", apierrors.NewNotFound(
-			agentzv1alpha1.Resource("workspace"),
-			namespace,
-		)
+		return nil, "", apierrors.NewNotFound(agentzv1alpha1.Resource("workspace"), namespace)
 	}
 
-	tenantName := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		workspace.Spec.OrganizationID,
-	)
-	err = s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: tenantName}, tenant)
+	tenantName := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, workspace.Spec.OrganizationID)
+	err = s.kube.client.Get(ctx, ctrlclient.ObjectKey{Name: tenantName}, tenant)
 	if err != nil {
 		return nil, "", err
 	}
 	inconsistentTenant := tenant.Spec.OrganizationID != workspace.Spec.OrganizationID ||
 		tenant.Status.Namespace != tenant.Name
 	if inconsistentTenant {
-		return nil, "", apierrors.NewNotFound(
-			agentzv1alpha1.Resource("tenant"),
-			tenantName,
-		)
+		return nil, "", apierrors.NewNotFound(agentzv1alpha1.Resource("tenant"), tenantName)
 	}
 	return tenant, workspace.Spec.WorkspaceID, nil
 }

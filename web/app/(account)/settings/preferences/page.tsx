@@ -2,7 +2,7 @@ import type { Metadata } from "next"
 import { Suspense } from "react"
 import { AdministrationPageHeader } from "@/components/administration"
 import { getCurrentUserPreferences } from "@/data/user-preferences"
-import { PreferencesForm } from "./preferences-form"
+import { PreferencesForm, PreferencesSkeleton } from "@/features/preferences/preferences-form"
 
 export const metadata: Metadata = {
   title: "Preferences",
@@ -10,37 +10,15 @@ export const metadata: Metadata = {
 
 export default function PreferencesPage() {
   return (
-    <main className="flex min-w-0 flex-1 flex-col gap-6 p-0">
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader title="Preferences" />
       <Suspense fallback={<PreferencesSkeleton />}>
         <Preferences />
       </Suspense>
-    </main>
+    </div>
   )
 }
 
 async function Preferences() {
-  const preferences = await getCurrentUserPreferences()
-
-  return (
-    <PreferencesForm
-      initialState={{
-        preferences,
-      }}
-    />
-  )
-}
-
-function PreferencesSkeleton() {
-  return (
-    <section className="px-4 md:px-6">
-      <div className="flex items-start justify-between gap-4 py-1">
-        <div className="min-w-0 flex-1 space-y-2">
-          <div className="h-5 w-72 rounded-md bg-muted/20" />
-          <div className="h-4 max-w-lg rounded-md bg-muted/20" />
-        </div>
-        <div className="h-6 w-11 shrink-0 rounded-full bg-muted/20" />
-      </div>
-    </section>
-  )
+  return <PreferencesForm initialState={{ preferences: await getCurrentUserPreferences() }} />
 }

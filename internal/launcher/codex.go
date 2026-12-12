@@ -182,10 +182,7 @@ func (installed *installation) codex(ctx context.Context, command *cli.Command, 
 			return err
 		}
 		config := make(map[string]any)
-		tables := codexTables{
-			Providers: make(map[string]any),
-			Servers:   make(map[string]any),
-		}
+		tables := codexTables{Providers: make(map[string]any), Servers: make(map[string]any)}
 		if len(existing) != 0 {
 			if err := toml.Unmarshal(existing, &config); err != nil {
 				return fmt.Errorf("read desktop configuration: %w", err)
@@ -277,7 +274,7 @@ func (installed *installation) codexLogin(ctx context.Context, command *cli.Comm
 		child.Wait()
 	}()
 	defer output.Close()
-	handler := jsonrpc2.HandlerWithError(func(_ context.Context, _ *jsonrpc2.Conn, request *jsonrpc2.Request) (any, error) {
+	handle := func(_ context.Context, _ *jsonrpc2.Conn, request *jsonrpc2.Request) (any, error) {
 		if request.Method != "account/gatewayOAuth/changed" || request.Params == nil {
 			return nil, nil
 		}
@@ -293,7 +290,8 @@ func (installed *installation) codexLogin(ctx context.Context, command *cli.Comm
 			}
 		}
 		return nil, nil
-	})
+	}
+	handler := jsonrpc2.HandlerWithError(handle)
 	stream := jsonrpc2.NewPlainObjectStream(codexTransport{Reader: output, WriteCloser: input})
 	conn := jsonrpc2.NewConn(ctx, stream, handler)
 	defer conn.Close()
@@ -336,13 +334,7 @@ func (installed *installation) codexModels(ctx context.Context, approved gateway
 	catalog := codexCatalog{Models: []json.RawMessage{}}
 	first := ""
 	for _, selected := range approved.Models {
-		if selected.ModelInfo == nil || selected.ApiCompatibility == nil {
-			continue
-		}
-		supported := slices.ContainsFunc(*selected.ApiCompatibility, func(api gatewayapi.DelegationAPICompatibility) bool {
-			return api.Api == gatewayapi.Responses && api.Support == gatewayapi.DelegationAPICompatibilitySupportNative
-		})
-		if !supported || !selected.ModelInfo.Capabilities.ToolCall {
+		if selected.ModelInfo == nil || !selected.ModelInfo.Capabilities.ToolCall || !supportsAPI(selected, gatewayapi.Responses, true) {
 			continue
 		}
 		var entry json.RawMessage

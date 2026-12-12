@@ -5,15 +5,19 @@ import (
 	"cmp"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"sync"
 	"testing"
+	"testing/synctest"
 	"time"
 
+	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/mcp"
 	"github.com/accuknox/agentz/internal/oauth"
 	baoapi "github.com/openbao/openbao/api/v2"
@@ -23,6 +27,7 @@ import (
 
 	authv3 "github.com/envoyproxy/go-control-plane/envoy/service/auth/v3"
 	"google.golang.org/grpc/codes"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/apimachinery/pkg/runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client/fake"
@@ -58,6 +63,17 @@ func TestDelegationCredentialsRequireProjectedResourceRevision(t *testing.T) {
 		namespace: "owner",
 		kube:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider, connection).Build(),
 	}
+	t.Run("stale cache cannot authorize a deleted provider", func(t *testing.T) {
+		server := &delegationServer{Service: &Service{namespace: service.namespace, kube: service.kube, liveReader: fake.NewClientBuilder().WithScheme(scheme).Build()}}
+		check := &authv3.CheckRequest{Attributes: &authv3.AttributeContext{
+			ContextExtensions: map[string]string{"agentz.operation": "inference", "agentz.namespace": "owner", "agentz.name": "selected", "agentz.uid": "original", "agentz.generation": "2", "agentz.target": "model"},
+			Request:           &authv3.AttributeContext_Request{Http: &authv3.AttributeContext_HttpRequest{Method: "POST", Path: "/v1/chat/completions", Headers: map[string]string{inference.DelegatedTargetHeader: "model"}}},
+		}}
+		result, err := server.Check(t.Context(), check)
+		if err != nil || result.GetStatus().GetCode() != int32(codes.Unavailable) || result.GetOkResponse() != nil {
+			t.Fatalf("stale provider accepted: %v, %v", result, err)
+		}
+	})
 	operations := []string{"inference", "mcp"}
 	for _, operation := range operations {
 		t.Run(operation, func(t *testing.T) {
@@ -121,9 +137,9 @@ func TestDelegationCredentialsRequireProjectedResourceRevision(t *testing.T) {
 							},
 							Request: &authv3.AttributeContext_Request{
 								Http: &authv3.AttributeContext_HttpRequest{
-									Method: "POST",
-									Path:   path,
-									Body:   `{"model":"model","messages":[]}`,
+									Method:  "POST",
+									Path:    path,
+									Headers: map[string]string{inference.DelegatedTargetHeader: "model"},
 								},
 							},
 						},
@@ -161,10 +177,12 @@ func (f credentialTransport) RoundTrip(r *http.Request) (*http.Response, error) 
 }
 
 func TestOAuthRefreshKeepsConcurrentConnectionCredentialsSeparate(t *testing.T) {
+	synctest.Test(t, testConcurrentRefresh)
+}
+
+func testConcurrentRefresh(t *testing.T) {
 	oldRefresh := make(chan struct{})
 	oldStarted := make(chan struct{})
-	var release sync.Once
-	defer release.Do(func() { close(oldRefresh) })
 	var secretsMu sync.Mutex
 	secrets := make(map[string]json.RawMessage)
 	transport := credentialTransport(func(r *http.Request) (*http.Response, error) {
@@ -256,55 +274,29 @@ func TestOAuthRefreshKeepsConcurrentConnectionCredentialsSeparate(t *testing.T) 
 	current := old.DeepCopy()
 	current.Generation++
 	current.Spec.Auth.OAuth.SecretRef.Path = "current"
-	var oldToken, currentToken string
-	var oldErr, currentErr error
-	oldDone := make(chan struct{})
+	var oldToken string
+	var oldErr error
 	go func() {
 		oldToken, _, _, oldErr = service.resolveOAuthAccessToken(t.Context(), old)
-		close(oldDone)
 	}()
-	select {
-	case <-oldStarted:
-	case <-time.After(5 * time.Second):
-		t.Fatal("old credential never reached the token endpoint")
-	}
-	currentDone := make(chan struct{})
-	go func() {
-		currentToken, _, _, currentErr = service.resolveOAuthAccessToken(t.Context(), current)
-		close(currentDone)
-	}()
+	<-oldStarted
+	currentToken, _, _, currentErr := service.resolveOAuthAccessToken(t.Context(), current)
 	ctx, cancel := context.WithCancel(t.Context())
-	defer cancel()
-	canceled := make(chan error, 1)
+	var waiterErr error
 	go func() {
-		_, _, _, err := service.resolveOAuthAccessToken(ctx, old)
-		canceled <- err
+		_, _, _, waiterErr = service.resolveOAuthAccessToken(ctx, old)
 	}()
+	synctest.Wait()
+	if waiterErr != nil {
+		t.Errorf("waiter failed before cancellation: %v", waiterErr)
+	}
 	cancel()
-	select {
-	case <-currentDone:
-	case <-time.After(5 * time.Second):
-		t.Error("an unrelated credential waited for the blocked refresh")
+	synctest.Wait()
+	if !errors.Is(waiterErr, context.Canceled) {
+		t.Errorf("blocked refresh waiter returned %v, want cancellation", waiterErr)
 	}
-	select {
-	case err := <-canceled:
-		if err == nil {
-			t.Error("canceled refresh waiter succeeded")
-		}
-	case <-time.After(5 * time.Second):
-		t.Error("a canceled waiter remained blocked by the refresh")
-	}
-	release.Do(func() { close(oldRefresh) })
-	select {
-	case <-oldDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("old refresh did not finish after release")
-	}
-	select {
-	case <-currentDone:
-	case <-time.After(5 * time.Second):
-		t.Fatal("current refresh did not finish after release")
-	}
+	close(oldRefresh)
+	synctest.Wait()
 	if oldErr != nil || currentErr != nil {
 		t.Fatalf("refresh errors: old=%v current=%v", oldErr, currentErr)
 	}
@@ -399,7 +391,7 @@ func TestMCPProbeCatalogRequiresCurrentResourceRevision(t *testing.T) {
 type delegatedEndpointCase struct {
 	method   string
 	path     string
-	body     string
+	target   string
 	want     string
 	provider string
 	model    string
@@ -437,170 +429,40 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 		namespace: "owner",
 		kube:      fake.NewClientBuilder().WithScheme(scheme).WithObjects(provider, anthropic, gemini, vertex, bedrock).Build(),
 	}
-	// Bodies starting with the boundary are sent as multipart forms.
-	form := func(field string, values ...string) string {
-		var body strings.Builder
-		for _, value := range values {
-			body.WriteString("--b\r\nContent-Disposition: form-data; name=\"")
-			body.WriteString(field)
-			body.WriteString("\"\r\n\r\n")
-			body.WriteString(value)
-			body.WriteString("\r\n")
-		}
-		body.WriteString("--b\r\nContent-Disposition: form-data; name=\"file\"; filename=\"a.wav\"\r\n\r\nRIFF\xff\r\n--b--\r\n")
-		return body.String()
-	}
-	chat := `{"model":"model","messages":[]}`
-	const endpoint, body = "inference endpoint is not delegated", "invalid delegated inference request"
+	const endpoint, target = "inference endpoint is not delegated", "invalid delegated inference request"
 	const unserved = "inference endpoint is not served by the provider"
 	cases := []delegatedEndpointCase{
-		{method: "POST", path: "/v1/chat/completions", body: chat},
-		{method: "POST", path: "/v1/messages/count_tokens", body: chat},
-		{
-			method: "POST",
-			path:   "/v1/fim/completions",
-			body:   `{"model":"model","prompt":"def f(","suffix":"return 1","stream":true}`,
-		},
-		{
-			method: "POST",
-			path:   "/v1/responses/compact",
-			body:   `{"model":"model","input":"hello"}`,
-		},
-		{
-			method: "POST",
-			path:   "/v2/rerank",
-			body:   `{"model":"model","query":"q","documents":["a"]}`,
-		},
-		{
-			method: "POST",
-			path:   "/v1/chat/completions",
-			body:   `{"model":"other","messages":[]}`,
-			want:   body,
-		},
-		{
-			method: "POST",
-			path:   "/v1/rerank",
-			body:   `{"query":"q","documents":["a"]}`,
-			want:   body,
-		},
-		{
-			method: "POST",
-			path:   "/v1/chat/completions",
-			body:   `{"model":"model","prompt":{"id":"stored"}}`,
-			want:   body,
-		},
-		{method: "GET", path: "/v1/chat/completions", body: chat, want: endpoint},
-		{method: "POST", path: "/v1/realtime", body: chat, want: endpoint},
-		{method: "POST", path: "/v1/models", body: chat, want: endpoint},
-		{
-			method:   "POST",
-			path:     "/v1/embeddings",
-			body:     `{"model":"model","input":"a"}`,
-			want:     unserved,
-			provider: "anthropic",
-		},
+		{method: "POST", path: "/v1/chat/completions"},
+		{method: "POST", path: "/delegations/grant/models/1/chat/completions"},
+		{method: "POST", path: "/delegations/grant/models/10/chat/completions", want: endpoint},
+		{method: "POST", path: "/private/models/model:countTokens", provider: "gemini", want: endpoint},
+		{method: "POST", path: "/v1/chat/completions", target: "other", want: target},
+		{method: "POST", path: "/v1/messages/count_tokens"},
+		{method: "POST", path: "/v1/fim/completions"},
+		{method: "POST", path: "/v1/responses/compact"},
+		{method: "POST", path: "/v2/rerank"},
+		{method: "GET", path: "/v1/chat/completions", want: endpoint},
+		{method: "POST", path: "/v1/realtime", want: endpoint},
+		{method: "POST", path: "/v1/models", want: endpoint},
+		{method: "POST", path: "/private/v1/chat/completions", want: endpoint},
+		{method: "POST", path: "/v1/embeddings", want: unserved, provider: "anthropic"},
 		{method: "GET", path: "/v1/realtime?model=model", model: "upstream"},
-		{method: "GET", path: "/v1/realtime?model=other", want: body},
-		{method: "GET", path: "/v1/realtime?model=model&model=model", want: body},
-		{method: "GET", path: "/v1/realtime?model=model", body: chat, want: body},
-		{
-			method:   "GET",
-			path:     "/v1/realtime?model=model",
-			want:     unserved,
-			provider: "anthropic",
-		},
-		{method: "POST", path: "/v1/audio/transcriptions", body: form("model", "model")},
-		{
-			method: "POST",
-			path:   "/v1/audio/transcriptions",
-			body:   form("model", "other"),
-			want:   body,
-		},
-		{
-			method: "POST",
-			path:   "/v1/audio/transcriptions",
-			body:   form("model", "model", "other"),
-			want:   body,
-		},
-		{
-			method: "POST",
-			path:   "/v1/images/generations",
-			body:   form("model", "model"),
-			want:   body,
-		},
-		{
-			method:   "POST",
-			path:     "/v1/models/model:streamGenerateContent",
-			body:     `{"contents":[{"parts":[{"text":"hi"}]}]}`,
-			provider: "gemini",
-		},
-		{
-			method:   "POST",
-			path:     "/v1/models/mo%64el:countTokens",
-			body:     `{"contents":[]}`,
-			provider: "gemini",
-		},
-		{
-			method:   "POST",
-			path:     "/v1/projects/p/locations/l/publishers/anthropic/models/model:rawPredict",
-			body:     `{"messages":[]}`,
-			provider: "vertex",
-		},
-		{
-			method:   "POST",
-			path:     "/model/model/converse-stream",
-			body:     `{"messages":[]}`,
-			provider: "bedrock",
-		},
-		{
-			method:   "POST",
-			path:     "/v1/models/other:generateContent",
-			body:     `{"contents":[]}`,
-			want:     body,
-			provider: "gemini",
-		},
-		{
-			method:   "POST",
-			path:     "/model/model/converse",
-			body:     `{"messages":[{"content":[{"image":{"source":{"s3Location":{}}}}]}]}`,
-			want:     body,
-			provider: "bedrock",
-		},
-		{
-			method:   "POST",
-			path:     "/model/model/converse",
-			body:     `{"messages":[]}`,
-			want:     unserved,
-			provider: "gemini",
-		},
-		{
-			method:   "POST",
-			path:     "/v1/models/:generateContent",
-			body:     `{"contents":[]}`,
-			want:     endpoint,
-			provider: "gemini",
-		},
-		{
-			method:   "POST",
-			path:     "/v1/models/model:embedContent",
-			body:     `{"contents":[]}`,
-			want:     endpoint,
-			provider: "gemini",
-		},
-		{
-			method:   "GET",
-			path:     "/model/model/converse",
-			body:     `{"messages":[]}`,
-			want:     endpoint,
-			provider: "bedrock",
-		},
+		{method: "GET", path: "/v1/realtime?model=other", want: target},
+		{method: "GET", path: "/v1/realtime?model=model&model=model", want: target},
+		{method: "GET", path: "/v1/realtime?model=model", want: unserved, provider: "anthropic"},
+		{method: "POST", path: "/v1/audio/transcriptions"},
+		{method: "POST", path: "/v1/models/model:streamGenerateContent", provider: "gemini"},
+		{method: "POST", path: "/v1/models/mo%64el:countTokens", provider: "gemini"},
+		{method: "POST", path: "/v1/projects/p/locations/l/publishers/anthropic/models/model:rawPredict", provider: "vertex"},
+		{method: "POST", path: "/model/model/converse-stream", provider: "bedrock"},
+		{method: "POST", path: "/v1/models/other:generateContent", want: target, provider: "gemini"},
+		{method: "POST", path: "/model/model/converse", want: unserved, provider: "gemini"},
+		{method: "POST", path: "/v1/models/:generateContent", want: endpoint, provider: "gemini"},
+		{method: "POST", path: "/v1/models/model:embedContent", want: endpoint, provider: "gemini"},
+		{method: "GET", path: "/model/model/converse", want: endpoint, provider: "bedrock"},
 	}
 	for _, test := range cases {
 		t.Run(test.provider+" "+test.method+" "+test.path, func(t *testing.T) {
-			contentType := "application/json"
-			if strings.HasPrefix(test.body, "--b") {
-				contentType = "multipart/form-data; boundary=b"
-			}
 			response, err := (&delegationServer{Service: service}).Check(t.Context(), &authv3.CheckRequest{
 				Attributes: &authv3.AttributeContext{
 					ContextExtensions: map[string]string{
@@ -611,13 +473,13 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 						"agentz.generation": "2",
 						"agentz.target":     "model",
 						"agentz.model":      "upstream",
+						"agentz.route":      "/delegations/grant/models/1",
 					},
 					Request: &authv3.AttributeContext_Request{
 						Http: &authv3.AttributeContext_HttpRequest{
 							Method:  test.method,
 							Path:    test.path,
-							Headers: map[string]string{"content-type": contentType},
-							Body:    strings.ToValidUTF8(test.body, "\uFFFD"),
+							Headers: map[string]string{inference.DelegatedTargetHeader: cmp.Or(test.target, "model")},
 						},
 					},
 				},
@@ -632,6 +494,9 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 			if test.want != "" && (status.GetCode() != int32(codes.PermissionDenied) || status.GetMessage() != test.want) {
 				t.Fatalf("status %v, want %q", status, test.want)
 			}
+			if test.want == "" && !slices.Contains(response.GetOkResponse().GetHeadersToRemove(), inference.DelegatedTargetHeader) {
+				t.Fatal("delegation target header leaked to provider")
+			}
 			pinned := ""
 			for _, parameter := range response.GetOkResponse().GetQueryParametersToSet() {
 				pinned += parameter.GetKey() + "=" + parameter.GetValue()
@@ -644,5 +509,41 @@ func TestDelegationAdmitsOnlyDelegatedInferenceEndpoints(t *testing.T) {
 				t.Fatalf("pinned query %q, want %q", pinned, want)
 			}
 		})
+	}
+}
+
+func TestInferenceSelectionRevokedBeforeWatchUpdate(t *testing.T) {
+	scheme := runtime.NewScheme()
+	if err := corev1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	if err := agentzv1alpha1.AddToScheme(scheme); err != nil {
+		t.Fatal(err)
+	}
+	org := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeOrganisation, "org")
+	ns := agentzv1alpha1.ScopeNamespace(agentzv1alpha1.ResourceScopeWorkspace, "workspace")
+	namespace := &corev1.Namespace{ObjectMeta: metav1.ObjectMeta{Name: ns, Labels: map[string]string{
+		agentzv1alpha1.WorkspaceNameLabel:        ns,
+		agentzv1alpha1.TenantOrganizationIDLabel: org,
+	}}}
+	workspace := &agentzv1alpha1.Workspace{ObjectMeta: metav1.ObjectMeta{Name: ns}}
+	workspace.Spec.OrganizationID = "org"
+	workspace.Spec.SelectedOrganizationResources.InferenceProviders = []string{"provider"}
+	sandbox := &agentzv1alpha1.Sandbox{ObjectMeta: metav1.ObjectMeta{Namespace: ns, Name: "sandbox"}}
+	sandbox.Spec.Inference.Models = []agentzv1alpha1.InferenceModelRef{{
+		Provider: "provider", Scope: agentzv1alpha1.ResourceScopeOrganisation,
+	}}
+	service := Service{kube: fake.NewClientBuilder().WithScheme(scheme).WithObjects(namespace, workspace, sandbox).Build()}
+	check := func() error {
+		return service.authorizeInferenceTarget(t.Context(), org, ns, sandbox.Name, "provider", "")
+	}
+	if err := check(); err != nil {
+		t.Fatal(err)
+	}
+	revoked := workspace.DeepCopy()
+	revoked.Spec.SelectedOrganizationResources.InferenceProviders = nil
+	service.liveReader = fake.NewClientBuilder().WithScheme(scheme).WithObjects(namespace, revoked, sandbox).Build()
+	if check() == nil {
+		t.Fatal("cached selection authorized a revoked provider")
 	}
 }

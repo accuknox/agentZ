@@ -64,7 +64,7 @@ spec:
                 pattern: ^[a-z0-9]([-a-z0-9]*[a-z0-9])?$
                 type: string
               definition:
-                description: Definition freezes the workflow graph for evaluation executions.
+                description: Definition freezes the workflow graph the run executes, captured at creation.
                 x-kubernetes-preserve-unknown-fields: true
               delivery:
                 description: Delivery keeps this run bound to its original conversation.
@@ -114,10 +114,13 @@ spec:
                 type: object
                 x-kubernetes-map-type: atomic
               timeoutSeconds:
-                description: TimeoutSeconds bounds total execution time for one run.
+                default: 3600
+                description: |-
+                  TimeoutSeconds bounds total execution time for one run. 0 means no
+                  timeout.
                 format: int32
                 maximum: 604800
-                minimum: 1
+                minimum: 0
                 type: integer
               workflowName:
                 description: WorkflowName identifies the saved workflow definition for the Agent.
@@ -127,11 +130,15 @@ spec:
                 type: string
             required:
             - agentName
+            - definition
             - workflowName
             type: object
           status:
             description: status defines the observed state of WorkflowRun.
             properties:
+              canceledBy:
+                description: CanceledBy is the ID of the user who canceled the run.
+                type: string
               completedAt:
                 description: CompletedAt is when the run reached a terminal state.
                 format: date-time
@@ -195,6 +202,54 @@ spec:
                 x-kubernetes-list-map-keys:
                 - type
                 x-kubernetes-list-type: map
+              deliveries:
+                description: |-
+                  Deliveries records how each finished step's result reached the
+                  orchestrator, so each one reaches it exactly once.
+                items:
+                  description: StepDelivery is one finished step's entry in the delivery ledger.
+                  properties:
+                    message:
+                      description: |-
+                        Message is the notification's OpenCode message id. Steps notified
+                        together share it, and resending under it cannot duplicate the message.
+                      type: string
+                    state:
+                      description: State is how the result reaches the orchestrator.
+                      enum:
+                      - Inline
+                      - Pending
+                      - Notified
+                      type: string
+                    step:
+                      description: Step is the step id.
+                      maxLength: 128
+                      minLength: 1
+                      type: string
+                  required:
+                  - state
+                  - step
+                  type: object
+                type: array
+                x-kubernetes-list-map-keys:
+                - step
+                x-kubernetes-list-type: map
+              environment:
+                description: |-
+                  Environment is the environment every step of the run uses. It is the one
+                  its Sandbox wanted when the run was created. The run starts once Image is set.
+                properties:
+                  hash:
+                    description: Hash identifies the environment by builder image and admitted packages.
+                    type: string
+                  image:
+                    description: |-
+                      Image is the multi-arch environment image by index digest, set once
+                      the environment for Hash is built.
+                    type: string
+                required:
+                - hash
+                type: object
               message:
                 description: Message contains the current error or completion summary.
                 type: string
@@ -219,11 +274,12 @@ spec:
                     phase:
                       description: Phase is the lifecycle state tracked by the executing agent.
                       enum:
-                      - Disabled
+                      - Skipped
                       - Running
                       - Unacked
                       - Succeeded
                       - Failed
+                      - Canceled
                       type: string
                     startedAt:
                       description: StartedAt is when the agent started executing the node.
@@ -241,6 +297,14 @@ spec:
                 description: ObservedGeneration is the latest reconciled generation.
                 format: int64
                 type: integer
+              orchestratorTokens:
+                description: |-
+                  OrchestratorTokens is what the session and the native sub-agent
+                  sessions it started used, recorded if they settle within five minutes
+                  of the run's end. Zero means no usage was reported or the session is
+                  gone.
+                format: int64
+                type: integer
               phase:
                 description: Phase is the lifecycle state tracked by controllers and the agent.
                 enum:
@@ -249,7 +313,29 @@ spec:
                 - Unacked
                 - Succeeded
                 - Failed
+                - Canceled
                 type: string
+              queued:
+                description: |-
+                  Queued is the earlier time every outstanding step spent waiting in the
+                  queue. The timeout excludes it.
+                type: string
+              queuedSince:
+                description: |-
+                  QueuedSince is when every outstanding step last began waiting in the
+                  queue. The timeout excludes the time since then.
+                format: date-time
+                type: string
+              resumes:
+                description: |-
+                  Resumes holds the OpenCode message ids, oldest first, of the messages that
+                  asked the agent to continue. Each was sent after the agent stopped without
+                  reporting the run's outcome. Resending under one cannot duplicate it.
+                items:
+                  type: string
+                maxItems: 3
+                type: array
+                x-kubernetes-list-type: atomic
               sessionID:
                 description: SessionID is the OpenCode session created for this run.
                 type: string

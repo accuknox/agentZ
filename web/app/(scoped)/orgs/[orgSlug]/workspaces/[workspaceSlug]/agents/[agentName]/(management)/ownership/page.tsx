@@ -1,11 +1,7 @@
 import { RequestError } from "@/components/request-error"
 import { RememberRoute, missingRoute } from "@/data/route-memory"
-import { Suspense } from "react"
-import {
-  AdministrationLoadingState,
-  AccessSourceChip,
-  AdministrationState,
-} from "@/components/administration"
+import { Suspense, type ReactNode } from "react"
+import { AccessSourceChip, AdministrationState } from "@/components/administration"
 import {
   Table,
   TableBody,
@@ -16,10 +12,12 @@ import {
   TableRow,
 } from "@/components/ui/table"
 import { UserIdentity } from "@/components/ui/avatar"
+import { Field, FieldGroup, FieldLabel } from "@/components/ui/field"
+import { Skeleton } from "@/components/ui/skeleton"
 import { getWorkspaceAgentDetail } from "@/data/agent.queries"
-import type { AgentActionScope } from "@/data/agent.actions"
-import { getWorkspaceScope } from "@/data/workspaces"
-import { AgentOwnerForm } from "../../agent-access-forms"
+import type { AgentActionScope } from "@/features/agents/actions"
+import { resolveWorkspace } from "@/data/workspaces"
+import { AgentOwnerForm } from "@/features/agents/agent-access-forms"
 
 export const metadata = { title: "Ownership" }
 
@@ -27,7 +25,27 @@ export default function AgentOwnershipPage(
   props: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents/[agentName]/ownership">
 ) {
   return (
-    <Suspense fallback={<AdministrationLoadingState />}>
+    <Suspense
+      fallback={
+        <div role="status" aria-label="Loading ownership" className="flex min-w-0 flex-col gap-6">
+          <section className="flex min-w-0 flex-col gap-3">
+            <h2 className="px-4 text-lg font-medium md:px-6">Transfer ownership</h2>
+            <div className="border-b px-4 pb-6 md:px-6">
+              <div aria-hidden className="flex max-w-3xl flex-col gap-5">
+                <FieldGroup>
+                  <Field>
+                    <FieldLabel required>New owner</FieldLabel>
+                    <Skeleton className="h-8 w-full rounded-md" />
+                  </Field>
+                </FieldGroup>
+                <Skeleton className="ml-auto h-8 w-36 rounded-md" />
+              </div>
+            </div>
+          </section>
+          <OwnershipSection />
+        </div>
+      }
+    >
       <AgentOwnershipContent {...props} />
     </Suspense>
   )
@@ -37,7 +55,7 @@ async function AgentOwnershipContent({
   params,
 }: PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/agents/[agentName]/ownership">) {
   const { orgSlug, workspaceSlug, agentName } = await params
-  const scope = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const scope = await resolveWorkspace(orgSlug, workspaceSlug)
   if (scope.kind === "error")
     return <RequestError title="Could not load this workspace" error={scope.error} />
   if (scope.kind !== "ready") {
@@ -70,53 +88,58 @@ async function AgentOwnershipContent({
         ownerUserId={detail.owner.owner_user_id}
         users={detail.ownerCandidates}
       />
-      <section className="min-w-0 space-y-3">
-        <h2 className="px-4 text-lg font-medium md:px-6">Ownership</h2>
-        <div className="w-full min-w-0 border-b">
-          <Table aria-label={`${agentName} ownership authority`}>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Field</TableHead>
-                <TableHead>Value</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              <TableRow>
-                <TableCell>Owner</TableCell>
-                <TableCell>
-                  <UserIdentity
-                    email={detail.ownerTarget?.email}
-                    image={detail.ownerTarget?.image}
-                    name={detail.ownerLabel}
-                  />
-                </TableCell>
-              </TableRow>
-              <TableRow>
-                <TableCell>Creator</TableCell>
-                <TableCell>
-                  <UserIdentity
-                    email={detail.creatorTarget?.email}
-                    image={detail.creatorTarget?.image}
-                    name={detail.creatorLabel}
-                  />
-                </TableCell>
-              </TableRow>
-              <TableRow>
-                <TableCell>Source</TableCell>
-                <TableCell>
-                  <AccessSourceChip source="Ownership" />
-                </TableCell>
-              </TableRow>
-              <TableRow>
-                <TableCell>Last transfer</TableCell>
-                <TableCell>
-                  <RelativeDateTime value={detail.owner.updated_at} />
-                </TableCell>
-              </TableRow>
-            </TableBody>
-          </Table>
-        </div>
-      </section>
+      <OwnershipSection
+        values={{
+          Owner: (
+            <UserIdentity
+              email={detail.ownerTarget?.email}
+              image={detail.ownerTarget?.image}
+              name={detail.ownerLabel}
+            />
+          ),
+          Creator: (
+            <UserIdentity
+              email={detail.creatorTarget?.email}
+              image={detail.creatorTarget?.image}
+              name={detail.creatorLabel}
+            />
+          ),
+          Source: <AccessSourceChip source="Ownership" />,
+          "Last transfer": <RelativeDateTime value={detail.owner.updated_at} />,
+        }}
+      />
     </div>
+  )
+}
+
+const ownershipFields = ["Owner", "Creator", "Source", "Last transfer"] as const
+
+function OwnershipSection({
+  values,
+}: {
+  values?: Record<(typeof ownershipFields)[number], ReactNode>
+}) {
+  return (
+    <section className="min-w-0 space-y-3">
+      <h2 className="px-4 text-lg font-medium md:px-6">Ownership</h2>
+      <div className="w-full min-w-0 border-b">
+        <Table aria-label="Ownership authority">
+          <TableHeader>
+            <TableRow>
+              <TableHead>Field</TableHead>
+              <TableHead>Value</TableHead>
+            </TableRow>
+          </TableHeader>
+          <TableBody>
+            {ownershipFields.map((field) => (
+              <TableRow key={field}>
+                <TableCell>{field}</TableCell>
+                <TableCell>{values ? values[field] : <Skeleton className="h-4 w-32" />}</TableCell>
+              </TableRow>
+            ))}
+          </TableBody>
+        </Table>
+      </div>
+    </section>
   )
 }

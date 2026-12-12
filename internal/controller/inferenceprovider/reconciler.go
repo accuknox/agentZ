@@ -25,10 +25,11 @@ import (
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
+	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 	"sigs.k8s.io/controller-runtime/pkg/handler"
 	"sigs.k8s.io/controller-runtime/pkg/reconcile"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	"github.com/accuknox/agentz/internal/inference"
 	"github.com/accuknox/agentz/internal/scope"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -71,78 +72,47 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 	if !provider.DeletionTimestamp.IsZero() {
 		return r.reconcileDelete(ctx, provider)
 	}
-	if !ctrlutil.ContainsFinalizer(provider, agentzv1alpha1.InferenceProviderFinalizer) {
-		patch := client.MergeFrom(provider.DeepCopy())
-		ctrlutil.AddFinalizer(provider, agentzv1alpha1.InferenceProviderFinalizer)
-		if err := r.Patch(ctx, provider, patch); err != nil {
-			return ctrl.Result{}, fmt.Errorf("add inference provider finalizer: %w", err)
-		}
+	if err := ctrlutil.AddFinalizer(ctx, r.Client, provider, agentzv1alpha1.InferenceProviderFinalizer); err != nil {
+		return ctrl.Result{}, err
 	}
 
 	issues := inference.ValidateProvider(provider.Spec)
 	if len(issues) > 0 {
 		err := fmt.Errorf("provider configuration is invalid: %s", issues[0].Message)
 		statusErr := r.updateStatus(ctx, provider, inference.Runtime{}, err)
-		if r.Recorder != nil {
-			r.Recorder.Eventf(
-				provider,
-				nil,
-				corev1.EventTypeWarning,
-				"InvalidConfiguration",
-				"Reconcile",
-				"%s",
-				err.Error(),
-			)
-		}
+		r.Recorder.Eventf(provider, nil, corev1.EventTypeWarning, "InvalidConfiguration", "Reconcile", "%s", err.Error())
 		return ctrl.Result{}, statusErr
 	}
-	runtime, err := inference.RenderRuntime(
-		provider,
-		r.Config.StoreName,
-		r.Config.RefreshInterval,
-	)
+	runtime, err := inference.RenderRuntime(provider, r.Config.StoreName, r.Config.RefreshInterval)
 	if err != nil {
 		return ctrl.Result{}, errors.Join(err, r.updateStatus(ctx, provider, runtime, err))
 	}
 	currentBackend := &agentgatewayv1alpha1.AgentgatewayBackend{
 		ObjectMeta: metav1.ObjectMeta{Name: provider.Name, Namespace: provider.Namespace},
 	}
-	_, err = ctrlutil.CreateOrPatch(
-		ctx,
-		r.Client,
-		currentBackend,
-		func() error {
-			if currentBackend.UID != "" && !metav1.IsControlledBy(currentBackend, provider) {
-				return errors.New("inference backend name is already in use")
-			}
-			currentBackend.Labels = runtime.Backend.Labels
-			currentBackend.Spec = runtime.Backend.Spec
-			return ctrlutil.SetControllerReference(provider, currentBackend, r.Scheme)
-		},
-	)
+	_, err = controllerutil.CreateOrPatch(ctx, r.Client, currentBackend, func() error {
+		if currentBackend.UID != "" && !metav1.IsControlledBy(currentBackend, provider) {
+			return errors.New("inference backend name is already in use")
+		}
+		currentBackend.Labels = runtime.Backend.Labels
+		currentBackend.Spec = runtime.Backend.Spec
+		return controllerutil.SetControllerReference(provider, currentBackend, r.Scheme)
+	})
 	if err != nil {
 		return ctrl.Result{}, fmt.Errorf("reconcile inference backend: %w", err)
 	}
 	runtime.Backend = currentBackend
 	if runtime.AuthPolicy != nil {
 		currentPolicy := &agentgatewayv1alpha1.AgentgatewayPolicy{
-			ObjectMeta: metav1.ObjectMeta{
-				Name:      runtime.AuthPolicy.Name,
-				Namespace: provider.Namespace,
-			},
+			ObjectMeta: metav1.ObjectMeta{Name: runtime.AuthPolicy.Name, Namespace: provider.Namespace},
 		}
-		_, err = ctrlutil.CreateOrPatch(
-			ctx,
-			r.Client,
-			currentPolicy,
-			func() error {
-				if currentPolicy.UID != "" && !metav1.IsControlledBy(currentPolicy, provider) {
-					return errors.New("provider auth policy name is already in use")
-				}
-				currentPolicy.Spec = runtime.AuthPolicy.Spec
-				return ctrlutil.SetControllerReference(provider, currentPolicy, r.Scheme)
-			},
-		)
+		_, err = controllerutil.CreateOrPatch(ctx, r.Client, currentPolicy, func() error {
+			if currentPolicy.UID != "" && !metav1.IsControlledBy(currentPolicy, provider) {
+				return errors.New("provider auth policy name is already in use")
+			}
+			currentPolicy.Spec = runtime.AuthPolicy.Spec
+			return controllerutil.SetControllerReference(provider, currentPolicy, r.Scheme)
+		})
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("reconcile provider auth policy: %w", err)
 		}
@@ -158,26 +128,21 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 		currentExternalSecret := &externalsecretsv1.ExternalSecret{
 			ObjectMeta: metav1.ObjectMeta{Name: provider.Name, Namespace: provider.Namespace},
 		}
-		_, err = ctrlutil.CreateOrPatch(
-			ctx,
-			r.Client,
-			currentExternalSecret,
-			func() error {
-				if currentExternalSecret.UID != "" && !metav1.IsControlledBy(currentExternalSecret, provider) {
-					return errors.New("provider external secret name is already in use")
-				}
-				currentExternalSecret.Labels = runtime.ExternalSecret.Labels
-				currentExternalSecret.Spec = runtime.ExternalSecret.Spec
-				return ctrlutil.SetControllerReference(provider, currentExternalSecret, r.Scheme)
-			},
-		)
+		_, err = controllerutil.CreateOrPatch(ctx, r.Client, currentExternalSecret, func() error {
+			if currentExternalSecret.UID != "" && !metav1.IsControlledBy(currentExternalSecret, provider) {
+				return errors.New("provider external secret name is already in use")
+			}
+			currentExternalSecret.Labels = runtime.ExternalSecret.Labels
+			currentExternalSecret.Spec = runtime.ExternalSecret.Spec
+			return controllerutil.SetControllerReference(provider, currentExternalSecret, r.Scheme)
+		})
 		if err != nil {
 			return ctrl.Result{}, fmt.Errorf("reconcile provider external secret: %w", err)
 		}
 		runtime.ExternalSecret = currentExternalSecret
 	}
 	credentialsReady := runtime.ExternalSecret == nil || externalSecretReady(runtime.ExternalSecret)
-	if r.Recorder != nil && !credentialsReady {
+	if !credentialsReady {
 		r.Recorder.Eventf(
 			provider,
 			nil,
@@ -187,7 +152,7 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 			"ExternalSecret has not materialized the expected credential keys",
 		)
 	}
-	if r.Recorder != nil && !backendAccepted(runtime.Backend) {
+	if !backendAccepted(runtime.Backend) {
 		r.Recorder.Eventf(
 			provider,
 			nil,
@@ -213,72 +178,35 @@ func (r *Reconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctrl.Resu
 }
 
 func (r *Reconciler) reconcileDelete(ctx context.Context, provider *agentzv1alpha1.InferenceProvider) (ctrl.Result, error) {
-	if !ctrlutil.ContainsFinalizer(provider, agentzv1alpha1.InferenceProviderFinalizer) {
+	if !controllerutil.ContainsFinalizer(provider, agentzv1alpha1.InferenceProviderFinalizer) {
 		return ctrl.Result{}, nil
 	}
-	sandboxes := &agentzv1alpha1.SandboxList{}
-	err := r.List(
-		ctx,
-		sandboxes,
-		client.MatchingFields{inference.SandboxByProviderIndex: provider.Name},
-	)
+	sandboxes, err := ctrlutil.ProviderSandboxes(ctx, r.Client, provider)
 	if err != nil {
 		err = fmt.Errorf("list provider references before deletion: %w", err)
-		return ctrl.Result{}, errors.Join(
-			err,
-			r.blockDeletion(ctx, provider, "ReferenceCheckFailed", err),
-		)
+		return ctrl.Result{}, errors.Join(err, r.blockDeletion(ctx, provider, "ReferenceCheckFailed", err))
 	}
-	for i := range sandboxes.Items {
-		for _, ref := range sandboxes.Items[i].Spec.Inference.Models {
-			if ref.Provider != provider.Name {
-				continue
-			}
-			ns, resolveErr := scope.SelectedNamespace(
-				ctx,
-				r.Client,
-				sandboxes.Items[i].Namespace,
-				scope.Selection{
-					Scope: ref.Scope,
-					Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-					Name:  ref.Provider,
-				},
-			)
-			if resolveErr == nil && ns == provider.Namespace {
-				err := fmt.Errorf("provider is still referenced by sandbox %q", sandboxes.Items[i].Name)
-				err = r.blockDeletion(ctx, provider, "DeletionBlocked", err)
-				return ctrl.Result{RequeueAfter: 5 * time.Second}, err
-			}
-		}
+	if len(sandboxes) > 0 {
+		err := fmt.Errorf("provider is still referenced by sandbox %q", sandboxes[0].Name)
+		err = r.blockDeletion(ctx, provider, "DeletionBlocked", err)
+		return ctrl.Result{RequeueAfter: 5 * time.Second}, err
 	}
 	pools := &agentzv1alpha1.InferencePoolList{}
-	err = r.List(
-		ctx,
-		pools,
-		client.MatchingFields{inference.PoolByProviderIndex: provider.Name},
-	)
+	err = r.List(ctx, pools, client.MatchingFields{inference.PoolByProviderIndex: provider.Name})
 	if err != nil {
 		err = fmt.Errorf("list pool references before deletion: %w", err)
-		return ctrl.Result{}, errors.Join(
-			err,
-			r.blockDeletion(ctx, provider, "ReferenceCheckFailed", err),
-		)
+		return ctrl.Result{}, errors.Join(err, r.blockDeletion(ctx, provider, "ReferenceCheckFailed", err))
 	}
 	for i := range pools.Items {
 		for _, ref := range pools.Items[i].Spec.Members {
 			if ref.Provider != provider.Name {
 				continue
 			}
-			ns, resolveErr := scope.SelectedNamespace(
-				ctx,
-				r.Client,
-				pools.Items[i].Namespace,
-				scope.Selection{
-					Scope: ref.Scope,
-					Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-					Name:  ref.Provider,
-				},
-			)
+			ns, resolveErr := scope.SelectedNamespace(ctx, r.Client, pools.Items[i].Namespace, scope.Selection{
+				Scope: ref.Scope,
+				Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
+				Name:  ref.Provider,
+			})
 			if resolveErr == nil && ns == provider.Namespace {
 				err := fmt.Errorf("provider is still referenced by pool %q", pools.Items[i].Name)
 				err = r.blockDeletion(ctx, provider, "DeletionBlocked", err)
@@ -287,10 +215,7 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, provider *agentzv1alph
 		}
 	}
 	if err := r.deleteCredentialResources(ctx, provider); err != nil {
-		return ctrl.Result{}, errors.Join(
-			err,
-			r.blockDeletion(ctx, provider, "FinalizerCleanupFailed", err),
-		)
+		return ctrl.Result{}, errors.Join(err, r.blockDeletion(ctx, provider, "FinalizerCleanupFailed", err))
 	}
 	backend := &agentgatewayv1alpha1.AgentgatewayBackend{
 		ObjectMeta: metav1.ObjectMeta{Name: provider.Name, Namespace: provider.Namespace},
@@ -298,26 +223,17 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, provider *agentzv1alph
 	err = r.Get(ctx, client.ObjectKeyFromObject(backend), backend)
 	if err == nil && !metav1.IsControlledBy(backend, provider) {
 		err := errors.New("inference backend name is owned by another resource")
-		return ctrl.Result{}, errors.Join(
-			err,
-			r.blockDeletion(ctx, provider, "FinalizerCleanupFailed", err),
-		)
+		return ctrl.Result{}, errors.Join(err, r.blockDeletion(ctx, provider, "FinalizerCleanupFailed", err))
 	}
 	switch {
 	case err == nil:
 		if err := r.Delete(ctx, backend); err != nil && !apierrors.IsNotFound(err) {
 			err = fmt.Errorf("delete inference backend: %w", err)
-			return ctrl.Result{}, errors.Join(
-				err,
-				r.blockDeletion(ctx, provider, "FinalizerCleanupFailed", err),
-			)
+			return ctrl.Result{}, errors.Join(err, r.blockDeletion(ctx, provider, "FinalizerCleanupFailed", err))
 		}
 	case !apierrors.IsNotFound(err):
 		err = fmt.Errorf("read inference backend for cleanup: %w", err)
-		return ctrl.Result{}, errors.Join(
-			err,
-			r.blockDeletion(ctx, provider, "FinalizerCleanupFailed", err),
-		)
+		return ctrl.Result{}, errors.Join(err, r.blockDeletion(ctx, provider, "FinalizerCleanupFailed", err))
 	}
 	controlled := []client.Object{
 		&externalsecretsv1.ExternalSecret{},
@@ -331,43 +247,19 @@ func (r *Reconciler) reconcileDelete(ctx context.Context, provider *agentzv1alph
 		}
 		if !apierrors.IsNotFound(err) {
 			err = fmt.Errorf("confirm provider runtime cleanup: %w", err)
-			return ctrl.Result{}, errors.Join(
-				err,
-				r.blockDeletion(ctx, provider, "FinalizerCleanupFailed", err),
-			)
+			return ctrl.Result{}, errors.Join(err, r.blockDeletion(ctx, provider, "FinalizerCleanupFailed", err))
 		}
 	}
-	mount := strings.TrimSpace(r.Config.OpenBaoSecretMountPath)
-	if r.Bao == nil || mount == "" {
-		err := fmt.Errorf("complete manager openbao configuration is required for provider cleanup")
-		return ctrl.Result{}, errors.Join(
-			err,
-			r.blockDeletion(ctx, provider, "FinalizerOpenBaoFailed", err),
-		)
-	}
-	path := inference.CredentialPath(
-		provider.Namespace,
-		provider.Name,
-		provider.Spec.Kind,
-		provider.Spec.CredentialRevision,
-	)
-	err = r.Bao.KVv2(mount).DeleteMetadata(ctx, path)
+	path := inference.CredentialPath(provider.Namespace, provider.Name, provider.Spec.Kind, provider.Spec.CredentialRevision)
+	err = r.Bao.KVv2(r.Config.OpenBaoSecretMountPath).DeleteMetadata(ctx, path)
 	if err != nil && !errors.Is(err, baoapi.ErrSecretNotFound) {
 		err = fmt.Errorf("delete inference credential metadata: %w", err)
-		return ctrl.Result{}, errors.Join(
-			err,
-			r.blockDeletion(ctx, provider, "FinalizerOpenBaoFailed", err),
-		)
+		return ctrl.Result{}, errors.Join(err, r.blockDeletion(ctx, provider, "FinalizerOpenBaoFailed", err))
 	}
 	if err := r.deleteSupersededCredentials(ctx, provider); err != nil {
 		return ctrl.Result{}, err
 	}
-	patch := client.MergeFrom(provider.DeepCopy())
-	ctrlutil.RemoveFinalizer(provider, agentzv1alpha1.InferenceProviderFinalizer)
-	if err := r.Patch(ctx, provider, patch); err != nil && !apierrors.IsNotFound(err) {
-		return ctrl.Result{}, fmt.Errorf("remove inference provider finalizer: %w", err)
-	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{}, ctrlutil.RemoveFinalizer(ctx, r.Client, provider, agentzv1alpha1.InferenceProviderFinalizer)
 }
 
 func (r *Reconciler) deleteSupersededCredentials(ctx context.Context, provider *agentzv1alpha1.InferenceProvider) error {
@@ -375,12 +267,8 @@ func (r *Reconciler) deleteSupersededCredentials(ctx context.Context, provider *
 	if len(paths) == 0 {
 		return nil
 	}
-	mount := strings.TrimSpace(r.Config.OpenBaoSecretMountPath)
-	if r.Bao == nil || mount == "" {
-		return errors.New("openbao configuration is required for credential cleanup")
-	}
 	for _, path := range paths {
-		err := r.Bao.KVv2(mount).DeleteMetadata(ctx, path)
+		err := r.Bao.KVv2(r.Config.OpenBaoSecretMountPath).DeleteMetadata(ctx, path)
 		if err != nil && !errors.Is(err, baoapi.ErrSecretNotFound) {
 			return fmt.Errorf("delete superseded provider credentials: %w", err)
 		}
@@ -393,40 +281,17 @@ func (r *Reconciler) blockDeletion(ctx context.Context, provider *agentzv1alpha1
 	if reason == "DeletionBlocked" {
 		message = reconcileErr.Error()
 	}
-	if r.Recorder != nil {
-		r.Recorder.Eventf(
-			provider,
-			nil,
-			corev1.EventTypeWarning,
-			reason,
-			"Delete",
-			"%s",
-			message,
-		)
-	}
-	statusErr := retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			current := &agentzv1alpha1.InferenceProvider{}
-			if err := r.Get(ctx, client.ObjectKeyFromObject(provider), current); err != nil {
-				return client.IgnoreNotFound(err)
-			}
-			current.Status.State = agentzv1alpha1.InferenceProviderStateDegraded
-			current.Status.ObservedGeneration = current.Generation
-			meta.SetStatusCondition(
-				&current.Status.Conditions,
-				metav1.Condition{
-					Type:               string(agentzv1alpha1.InferenceProviderConditionReady),
-					Status:             metav1.ConditionFalse,
-					Reason:             reason,
-					Message:            message,
-					ObservedGeneration: current.Generation,
-				},
-			)
-			return r.Status().Update(ctx, current)
-		},
-	)
-	return statusErr
+	r.Recorder.Eventf(provider, nil, corev1.EventTypeWarning, reason, "Delete", "%s", message)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &agentzv1alpha1.InferenceProvider{}
+		if err := r.Get(ctx, client.ObjectKeyFromObject(provider), current); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		current.Status.State = agentzv1alpha1.InferenceProviderStateDegraded
+		current.Status.ObservedGeneration = current.Generation
+		meta.SetStatusCondition(&current.Status.Conditions, ctrlutil.Condition(current.Generation, string(agentzv1alpha1.InferenceProviderConditionReady), metav1.ConditionFalse, reason, message))
+		return r.Status().Update(ctx, current)
+	})
 }
 
 func (r *Reconciler) deleteCredentialResources(ctx context.Context, provider *agentzv1alpha1.InferenceProvider) error {
@@ -472,121 +337,100 @@ func (r *Reconciler) deleteCredentialResources(ctx context.Context, provider *ag
 }
 
 func (r *Reconciler) updateStatus(ctx context.Context, provider *agentzv1alpha1.InferenceProvider, runtime inference.Runtime, reconcileErr error) error {
-	return retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			current := &agentzv1alpha1.InferenceProvider{}
-			if err := r.Get(ctx, client.ObjectKeyFromObject(provider), current); err != nil {
-				return client.IgnoreNotFound(err)
-			}
-			status := current.Status
-			status.ObservedGeneration = current.Generation
-			status.ModelCount = len(current.Spec.Models)
-			acceptedStatus := metav1.ConditionTrue
-			acceptedReason := "Accepted"
-			acceptedMessage := "Provider settings are valid"
-			if reconcileErr != nil {
-				acceptedStatus = metav1.ConditionFalse
-				acceptedReason = "InvalidConfiguration"
-				acceptedMessage = "Check the provider settings and try again"
-			}
-			meta.SetStatusCondition(
-				&status.Conditions,
-				metav1.Condition{
-					Type:               string(agentzv1alpha1.InferenceProviderConditionAccepted),
-					Status:             acceptedStatus,
-					Reason:             acceptedReason,
-					Message:            acceptedMessage,
-					ObservedGeneration: current.Generation,
-				},
-			)
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &agentzv1alpha1.InferenceProvider{}
+		if err := r.Get(ctx, client.ObjectKeyFromObject(provider), current); err != nil {
+			return client.IgnoreNotFound(err)
+		}
+		status := current.Status
+		status.ObservedGeneration = current.Generation
+		status.ModelCount = len(current.Spec.Models)
+		acceptedStatus := metav1.ConditionTrue
+		acceptedReason := "Accepted"
+		acceptedMessage := "Provider settings are valid"
+		if reconcileErr != nil {
+			acceptedStatus = metav1.ConditionFalse
+			acceptedReason = "InvalidConfiguration"
+			acceptedMessage = "Check the provider settings and try again"
+		}
+		meta.SetStatusCondition(&status.Conditions, ctrlutil.Condition(current.Generation, string(agentzv1alpha1.InferenceProviderConditionAccepted), acceptedStatus, acceptedReason, acceptedMessage))
 
-			credentialsReady := reconcileErr == nil && runtime.ExternalSecret == nil
-			credentialsMessage := "Authentication is not required"
-			if current.Spec.Kind.IsSubscription() {
-				credentialsMessage = "Subscription is connected"
-			}
-			if reconcileErr != nil {
-				credentialsMessage = "Authentication setup is incomplete"
-			}
-			if runtime.ExternalSecret != nil {
-				credentialsReady = externalSecretReady(runtime.ExternalSecret)
-				credentialsMessage = "Authentication is still being prepared"
-				secret := &corev1.Secret{}
-				secretKey := types.NamespacedName{
-					Name:      current.Name,
-					Namespace: current.Namespace,
+		credentialsReady := reconcileErr == nil && runtime.ExternalSecret == nil
+		credentialsMessage := "Authentication is not required"
+		if current.Spec.Kind.IsSubscription() {
+			credentialsMessage = "Subscription is connected"
+		}
+		if reconcileErr != nil {
+			credentialsMessage = "Authentication setup is incomplete"
+		}
+		if runtime.ExternalSecret != nil {
+			credentialsReady = externalSecretReady(runtime.ExternalSecret)
+			credentialsMessage = "Authentication is still being prepared"
+			secret := &corev1.Secret{}
+			secretKey := types.NamespacedName{Name: current.Name, Namespace: current.Namespace}
+			err := r.Get(ctx, secretKey, secret)
+			switch {
+			case err == nil:
+				keysReady := hasKeys(secret, runtime.SecretKeys)
+				credentialsReady = credentialsReady && keysReady
+				if !keysReady {
+					r.Recorder.Eventf(
+						current,
+						nil,
+						corev1.EventTypeWarning,
+						"CredentialKeysMissing",
+						"Reconcile",
+						"Target Secret is missing one or more expected credential keys",
+					)
 				}
-				err := r.Get(ctx, secretKey, secret)
-				switch {
-				case err == nil:
-					keysReady := hasKeys(secret, runtime.SecretKeys)
-					credentialsReady = credentialsReady && keysReady
-					if !keysReady && r.Recorder != nil {
-						r.Recorder.Eventf(
-							current,
-							nil,
-							corev1.EventTypeWarning,
-							"CredentialKeysMissing",
-							"Reconcile",
-							"Target Secret is missing one or more expected credential keys",
-						)
-					}
-				case !apierrors.IsNotFound(err):
-					return fmt.Errorf("read provider target secret status: %w", err)
-				default:
-					credentialsReady = false
-				}
-				if credentialsReady {
-					credentialsMessage = "Authentication is ready"
-				}
+			case !apierrors.IsNotFound(err):
+				return fmt.Errorf("read provider target secret status: %w", err)
+			default:
+				credentialsReady = false
 			}
-			setReadyCondition(
-				&status.Conditions,
-				string(agentzv1alpha1.InferenceProviderConditionCredentialsReady),
-				credentialsReady,
-				credentialsMessage,
-				current.Generation,
-			)
+			if credentialsReady {
+				credentialsMessage = "Authentication is ready"
+			}
+		}
+		setReadyCondition(
+			&status.Conditions,
+			string(agentzv1alpha1.InferenceProviderConditionCredentialsReady),
+			credentialsReady,
+			credentialsMessage,
+			current.Generation,
+		)
 
-			backendReady := backendAccepted(runtime.Backend)
-			backendMessage := "Provider connection is still being prepared"
-			if backendReady {
-				backendMessage = "Provider connection is ready"
-			}
-			setReadyCondition(
-				&status.Conditions,
-				string(agentzv1alpha1.InferenceProviderConditionBackendReady),
-				backendReady,
-				backendMessage,
-				current.Generation,
-			)
-			ready := reconcileErr == nil && credentialsReady && backendReady
-			message := "Provider is ready"
-			if !ready {
-				message = "Provider setup is still in progress"
-			}
-			setReadyCondition(
-				&status.Conditions,
-				string(agentzv1alpha1.InferenceProviderConditionReady),
-				ready,
-				message,
-				current.Generation,
-			)
-			status.State = agentzv1alpha1.InferenceProviderStateAccepted
-			if ready {
-				status.State = agentzv1alpha1.InferenceProviderStateReady
-			}
-			if reconcileErr != nil {
-				status.State = agentzv1alpha1.InferenceProviderStateDegraded
-			}
-			if reflect.DeepEqual(current.Status, status) {
-				return nil
-			}
-			current.Status = status
-			return r.Status().Update(ctx, current)
-		},
-	)
+		backendReady := backendAccepted(runtime.Backend)
+		backendMessage := "Provider connection is still being prepared"
+		if backendReady {
+			backendMessage = "Provider connection is ready"
+		}
+		setReadyCondition(
+			&status.Conditions,
+			string(agentzv1alpha1.InferenceProviderConditionBackendReady),
+			backendReady,
+			backendMessage,
+			current.Generation,
+		)
+		ready := reconcileErr == nil && credentialsReady && backendReady
+		message := "Provider is ready"
+		if !ready {
+			message = "Provider setup is still in progress"
+		}
+		setReadyCondition(&status.Conditions, string(agentzv1alpha1.InferenceProviderConditionReady), ready, message, current.Generation)
+		status.State = agentzv1alpha1.InferenceProviderStateAccepted
+		if ready {
+			status.State = agentzv1alpha1.InferenceProviderStateReady
+		}
+		if reconcileErr != nil {
+			status.State = agentzv1alpha1.InferenceProviderStateDegraded
+		}
+		if reflect.DeepEqual(current.Status, status) {
+			return nil
+		}
+		current.Status = status
+		return r.Status().Update(ctx, current)
+	})
 }
 
 func externalSecretReady(secret *externalsecretsv1.ExternalSecret) bool {
@@ -632,25 +476,16 @@ func setReadyCondition(conditions *[]metav1.Condition, conditionType string, rea
 		status = metav1.ConditionTrue
 		reason = "Ready"
 	}
-	meta.SetStatusCondition(
-		conditions,
-		metav1.Condition{
-			Type:               conditionType,
-			Status:             status,
-			Reason:             reason,
-			Message:            message,
-			ObservedGeneration: generation,
-		},
-	)
+	meta.SetStatusCondition(conditions, ctrlutil.Condition(generation, conditionType, status, reason, message))
 }
 
 // SetupWithManager registers provider and owned-resource watches.
 func (r *Reconciler) SetupWithManager(mgr ctrl.Manager) error {
-	if strings.TrimSpace(r.Config.StoreName) == "" {
-		return fmt.Errorf("inference provider secret store name is required")
+	if r.Config.StoreName == "" {
+		return errors.New("inference provider secret store name is required")
 	}
 	if r.Config.RefreshInterval <= 0 {
-		return fmt.Errorf("inference provider secret refresh interval is required")
+		return errors.New("inference provider secret refresh interval is required")
 	}
 	return ctrl.NewControllerManagedBy(mgr).
 		For(&agentzv1alpha1.InferenceProvider{}).
@@ -672,15 +507,9 @@ func (r *Reconciler) providersForSandbox(_ context.Context, obj client.Object) [
 			continue
 		}
 		providers[model.Provider] = struct{}{}
-		requests = append(
-			requests,
-			reconcile.Request{
-				NamespacedName: types.NamespacedName{
-					Namespace: sandbox.Namespace,
-					Name:      model.Provider,
-				},
-			},
-		)
+		requests = append(requests, reconcile.Request{
+			NamespacedName: types.NamespacedName{Namespace: sandbox.Namespace, Name: model.Provider},
+		})
 	}
 	return requests
 }

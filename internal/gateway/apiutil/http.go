@@ -38,7 +38,7 @@ func (e *APIError) Error() string {
 }
 
 // NewError returns a new APIError.
-func NewError(status int, code string, message string, cause error, fields ...gatewayapi.FieldError) *APIError {
+func NewError(status int, code, message string, cause error, fields ...gatewayapi.FieldError) *APIError {
 	return &APIError{
 		Status:  status,
 		Code:    code,
@@ -46,6 +46,36 @@ func NewError(status int, code string, message string, cause error, fields ...ga
 		Cause:   cause,
 		Fields:  fields,
 	}
+}
+
+// BadRequest returns a 400 invalid_request error.
+func BadRequest(message string, cause error, fields ...gatewayapi.FieldError) *APIError {
+	return NewError(http.StatusBadRequest, "invalid_request", message, cause, fields...)
+}
+
+// Unauthorized returns a 401 unauthorized error.
+func Unauthorized(message string, cause error) *APIError {
+	return NewError(http.StatusUnauthorized, "unauthorized", message, cause)
+}
+
+// Forbidden returns a 403 forbidden error.
+func Forbidden(message string, cause error) *APIError {
+	return NewError(http.StatusForbidden, "forbidden", message, cause)
+}
+
+// NotFound returns a 404 not_found error.
+func NotFound(message string, cause error, fields ...gatewayapi.FieldError) *APIError {
+	return NewError(http.StatusNotFound, "not_found", message, cause, fields...)
+}
+
+// Conflict returns a 409 conflict error.
+func Conflict(message string, cause error, fields ...gatewayapi.FieldError) *APIError {
+	return NewError(http.StatusConflict, "conflict", message, cause, fields...)
+}
+
+// Internal returns a 500 internal_error error.
+func Internal(message string, cause error) *APIError {
+	return NewError(http.StatusInternalServerError, "internal_error", message, cause)
 }
 
 // RecordRequestError records the API error on a compatible response writer.
@@ -58,29 +88,20 @@ func RecordRequestError(w http.ResponseWriter, code string, cause error) {
 	}
 }
 
-// WriteInternalError writes a generic internal error response.
-func WriteInternalError(w http.ResponseWriter, r *http.Request, err error) {
-	WriteError(
-		w,
-		r,
-		NewError(
-			http.StatusInternalServerError,
-			"internal_error",
-			"request failed",
-			err,
-		),
-	)
+// RequestFailed hides the internal cause from the response.
+func RequestFailed(cause error) *APIError {
+	return Internal("request failed", cause)
+}
+
+// NewFieldError identifies a single field for a domain-specific error.
+func NewFieldError(status int, code, message string, cause error, field, detail string) *APIError {
+	return NewError(status, code, message, cause, gatewayapi.FieldError{Field: field, Message: detail})
 }
 
 // WriteError writes a structured API error response.
 func WriteError(w http.ResponseWriter, _ *http.Request, e *APIError) {
 	if e == nil {
-		e = NewError(
-			http.StatusInternalServerError,
-			"internal_error",
-			"request failed",
-			nil,
-		)
+		e = RequestFailed(nil)
 	}
 	RecordRequestError(w, e.Code, e.Cause)
 
@@ -106,7 +127,10 @@ func WriteJSON(w http.ResponseWriter, status int, body any) {
 }
 
 // DecodeJSONBody decodes a single JSON object from the request body.
-func DecodeJSONBody(r *http.Request, dst any, allowEmpty bool) error {
+func DecodeJSONBody(r *http.Request, dst any, allowEmpty bool) *APIError {
+	if allowEmpty && r.Body == nil {
+		return nil
+	}
 	dec := json.NewDecoder(r.Body)
 	dec.DisallowUnknownFields()
 
@@ -131,29 +155,11 @@ func DecodeJSONBody(r *http.Request, dst any, allowEmpty bool) error {
 		)
 	}
 	if err != nil {
-		return NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request body is invalid",
-			err,
-			gatewayapi.FieldError{
-				Field:   "body",
-				Message: "invalid JSON",
-			},
-		)
+		return BadRequest("request body is invalid", err, gatewayapi.FieldError{Field: "body", Message: "invalid JSON"})
 	}
 	var extra json.RawMessage
 	if err := dec.Decode(&extra); err != io.EOF {
-		return NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"request body must contain one JSON object",
-			err,
-			gatewayapi.FieldError{
-				Field:   "body",
-				Message: "must contain one JSON object",
-			},
-		)
+		return BadRequest("request body must contain one JSON object", err, gatewayapi.FieldError{Field: "body", Message: "must contain one JSON object"})
 	}
 	return nil
 }

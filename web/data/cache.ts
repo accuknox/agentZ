@@ -1,3 +1,5 @@
+import "server-only"
+
 export const agentsTag = "agents"
 export const apiKeysTag = "api-keys"
 export const sandboxesTag = "sandboxes"

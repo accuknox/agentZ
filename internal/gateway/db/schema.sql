@@ -223,6 +223,8 @@ ALTER TABLE chat_inputs
   ADD COLUMN generation BIGINT NOT NULL DEFAULT 0,
   ADD COLUMN completed_at TIMESTAMPTZ,
   ADD COLUMN outcome chat_background_outcome,
+  ADD COLUMN workflow_name TEXT,
+  ADD COLUMN workflow_run_name TEXT,
   ADD CONSTRAINT chat_inputs_background_ck CHECK (
     (origin = 'user' AND source_id IS NULL AND part_id IS NULL
       AND completed_at IS NULL AND outcome IS NULL)

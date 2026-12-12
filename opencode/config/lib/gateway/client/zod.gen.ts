@@ -2,944 +2,9 @@
 
 import * as z from "zod"
 
-export const zGuardrailEvaluationMessage = z.object({
-  role: z.enum(["system", "user", "assistant", "tool"]),
-  content: z.string(),
-  tool_call_id: z.string().optional(),
-})
-
-export const zCopilotStudioChatMessage = z.object({
-  id: z.string(),
-  role: z.string(),
-  content: z.string(),
-  timestamp: z.iso.datetime({ offset: true }).optional(),
-})
-
-/**
- * Values to copy into the caller application's Microsoft Entra federated credential.
- */
-export const zCopilotStudioFederatedCredential = z.object({
-  issuer: z.string(),
-  subject: z.string(),
-  audience: z.string(),
-})
-
-export const zCopilotStudioAgentSummary = z.object({
-  client_id: z.string(),
-  agent_id: z.string(),
-  name: z.string(),
-  created_at: z.iso.datetime({ offset: true }),
-  last_active_at: z.iso.datetime({ offset: true }).nullable(),
-  disabled: z.boolean(),
-})
-
-export const zListCopilotStudioAgentsResponse = z.object({
-  agents: z.array(zCopilotStudioAgentSummary),
-  next_page_token: z.string(),
-})
-
-export const zCopilotStudioEvaluationResponse = z.object({
-  blockAction: z.boolean(),
-  reasonCode: z.int().optional(),
-  reason: z.string().optional(),
-  diagnostics: z.string().optional(),
-})
-
-export const zGuardrailCredentials = z.object({
-  apiKey: z.string().optional(),
-  accessKeyId: z.string().optional(),
-  secretAccessKey: z.string().optional(),
-  sessionToken: z.string().optional(),
-  token: z.string().optional(),
-  googleCredentialsJson: z.string().optional(),
-})
-
-export const zGuardrailSettings = z.object({
-  mandatoryPolicies: z.array(z.string()),
-})
-
-export const zGuardrailRegex = z.object({
-  patterns: z.array(z.string()).optional(),
-  builtins: z.array(z.enum(["Email", "PhoneNumber", "Ssn", "CreditCard", "CaSin"])).optional(),
-})
-
-export const zGuardrailStatus = z.object({
-  state: z.enum(["Pending", "Ready", "Error"]),
-  revision: z.string(),
-  message: z.string(),
-  observedGeneration: z.coerce
-    .bigint()
-    .min(BigInt("-9223372036854775808"), {
-      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
-    })
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    }),
-})
-
-export const zGuardrailConnectionInput = z.object({
-  name: z
-    .string()
-    .max(63)
-    .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/),
-  displayName: z.string().min(1).max(128),
-  description: z.string().max(2048).optional(),
-  provider: z.enum(["AccuKnox", "OpenAI", "Bedrock", "ModelArmor", "Webhook"]),
-  endpoint: z.string().optional(),
-  region: z.string().optional(),
-})
-
-export const zGuardrailDiscoveredResource = z.object({
-  id: z.string(),
-  label: z.string(),
-  description: z.string().optional(),
-})
-
-export const zGuardrailResourceDiscovery = z.object({
-  provider: z.enum(["AccuKnox", "OpenAI", "Bedrock", "ModelArmor", "Webhook"]),
-  kind: z.enum(["guardrails", "versions", "projects", "locations", "templates"]),
-  items: z.array(zGuardrailDiscoveredResource),
-  nextPageToken: z.string().optional(),
-  unreachable: z.array(z.string()).optional(),
-})
-
-export const zAppSession = z.object({
-  session_id: z.string(),
-  last_seen: z.iso.datetime({ offset: true }),
-})
-
-export const zListAppSessionsResponse = z.object({
-  sessions: z.array(zAppSession),
-  next_page_token: z.string(),
-  has_next_page: z.boolean(),
-})
-
-/**
- * Serialized JSON documents preserve numeric precision when displayed by browser clients.
- */
-export const zAppPayload = z.object({
-  input_messages: z.string(),
-  output_messages: z.string(),
-  tool_arguments: z.string(),
-  tool_result: z.string(),
-})
-
-export const zAppTraceChartPoint = z.object({
-  time: z.iso.datetime({ offset: true }),
-  count: z.coerce
-    .bigint()
-    .min(BigInt("-9223372036854775808"), {
-      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
-    })
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    }),
-})
-
-export const zAppTraceChartResponse = z.object({
-  points: z.array(zAppTraceChartPoint),
-})
-
-export const zDelegationMcp = z.object({
-  id: z.string().min(1),
-  workspace_id: z.string().min(1),
-  namespace: z.string().min(1),
-  connection: z.string().min(1),
-  uid: z.string().min(1),
-  tools: z.array(z.string().min(1)),
-  prompts: z.array(z.string().min(1)),
-  resources: z.array(z.string().min(1)),
-})
-
-export const zChatSessionKind = z.enum(["chat", "workflow_run"])
-
-export const zChatSessionShelf = z.enum(["active", "archived", "snoozed", "pinned"])
-
-export const zUpdateChatSessionRequest = z.object({
-  pinned: z.boolean().optional(),
-  locked: z.boolean().optional(),
-  expected_version: z.coerce
-    .bigint()
-    .gte(BigInt(0))
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .optional(),
-  shelf: zChatSessionShelf.optional(),
-  snoozed_until: z.iso.datetime({ offset: true }).optional(),
-  title: z.string().min(1).max(200).optional(),
-})
-
-export const zChatSessionStatus = z.enum(["idle", "busy", "retry"])
-
-export const zChatSessionGroupBy = z.enum(["none", "agent", "status", "date", "project"])
-
-export const zChatSessionDateBucket = z.enum(["today", "yesterday", "previous_7_days", "older"])
-
-export const zChatSessionParticipant = z.object({
-  id: z.string(),
-  name: z.string(),
-  email: z.email(),
-  image: z.string().nullable(),
-})
-
-export const zChatBackground = z.object({
-  message_id: z.string(),
-  part_id: z.string(),
-  completed: z.boolean(),
-  outcome: z.enum(["quiet", "update", "failed", "canceled"]).optional(),
-  error: z.string(),
-})
-
-export const zChatBackgroundList = z.array(zChatBackground)
-
-export const zChatAttachment = z.object({
-  id: z.string().min(1),
-  filename: z.string().min(1),
-  mediaType: z.string().min(1),
-  path: z.string().min(1),
-  size: z.int().gte(0).lte(8388608),
-})
-
-export const zChatInputContent = z.object({
-  text: z.string().max(1000000),
-  attachments: z.array(zChatAttachment).max(3),
-  model: z.object({
-    modelID: z.string().min(1),
-    providerID: z.string().min(1),
-  }),
-  agent: z.string().optional(),
-  variant: z.string().optional(),
-})
-
-export const zChatInputRequest = z.object({
-  id: z.uuid(),
-  delivery: z.enum(["steer", "queue"]),
-  content: zChatInputContent,
-})
-
-export const zChatInputState = z.enum([
-  "queued",
-  "sending",
-  "delivered",
-  "failed",
-  "recovered",
-  "removed",
-])
-
-export const zChatInputUpdate = z.object({
-  revision: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  action: z.enum(["remove", "retry", "edit", "steer"]),
-  content: zChatInputContent.optional(),
-})
-
-export const zWatchExternalAgentsEvent = z.object({
-  revision: z.string(),
-})
-
-export const zWatchChatSessionsEvent = z.object({
-  revision: z.string(),
-})
-
-export const zEventTrailActorType = z.enum(["user", "api_key", "system"])
-
-export const zEventTrailResult = z.enum(["succeeded", "denied", "failed"])
-
-export const zEventTrailTargetType = z.enum([
-  "organization",
-  "organization_membership",
-  "workspace",
-  "role",
-  "sandbox",
-  "skill",
-  "team",
-  "mcp_connection",
-  "inference_provider",
-  "inference_pool",
-  "agent",
-  "workflow",
-  "guardrail_connection",
-  "guardrail_policy",
-  "guardrail_settings",
-  "external_access_guardrails",
-])
-
-export const zEventTrailField = z.object({
-  field: z.enum(["member_id", "name", "provisioning_attempt", "role", "slug", "state", "user_id"]),
-  value: z.string(),
-})
-
-export const zEventTrailActor = z.object({
-  type: zEventTrailActorType,
-  id: z.string().optional(),
-  name: z.string().optional(),
-  email: z.email().optional(),
-})
-
-export const zEventTrailTarget = z.object({
-  type: zEventTrailTargetType,
-  id: z.string(),
-  name: z.string().optional(),
-  slug: z.string().optional(),
-})
-
-export const zEventTrailWorkspace = z.object({
-  id: z.string(),
-  name: z.string().optional(),
-  slug: z.string().optional(),
-})
-
-export const zEventTrailEvent = z.object({
-  id: z.string(),
-  actor: zEventTrailActor,
-  target: zEventTrailTarget,
-  workspace: zEventTrailWorkspace.optional(),
-  category: z.string(),
-  action: z.string(),
-  result: zEventTrailResult,
-  before: z.array(zEventTrailField),
-  after: z.array(zEventTrailField),
-  created_at: z.iso.datetime({ offset: true }),
-})
-
-export const zEventTrailActorFilter = z.object({
-  id: z.string().optional(),
-  type: zEventTrailActorType,
-  name: z.string().optional(),
-  email: z.email().optional(),
-})
-
-export const zEventTrailWorkspaceFilter = z.object({
-  id: z.string(),
-  name: z.string().optional(),
-  slug: z.string().optional(),
-})
-
-export const zEventTrailFilters = z.object({
-  actors: z.array(zEventTrailActorFilter),
-  categories: z.array(z.string()),
-  workspaces: z.array(zEventTrailWorkspaceFilter),
-  target_types: z.array(zEventTrailTargetType),
-})
-
-export const zEventTrailFilterField = z.enum([
-  "actor_type",
-  "actor_id",
-  "category",
-  "workspace_id",
-  "target_type",
-  "result",
-  "created_at",
-])
-
-export const zEventTrailFilter = z.object({
-  field: zEventTrailFilterField,
-  values: z.array(z.string().min(1).max(256)).min(1).max(100),
-})
-
-export const zListEventTrailEventsRequest = z.object({
-  filters: z.array(zEventTrailFilter).max(7),
-  limit: z.int().gte(1).lte(100).default(50),
-  page_token: z.string().optional(),
-})
-
-export const zListEventTrailEventsResponse = z.object({
-  events: z.array(zEventTrailEvent),
-  filter_options: zEventTrailFilters,
-  next_page_token: z.string(),
-})
-
-/**
- * Lowercase hexadecimal OTLP trace ID.
- */
-export const zTraceId = z
-  .string()
-  .length(32)
-  .regex(/^[0-9a-f]{32}$/)
-
-/**
- * Lowercase hexadecimal OTLP span ID.
- */
-export const zSpanId = z
-  .string()
-  .length(16)
-  .regex(/^[0-9a-f]{16}$/)
-
-/**
- * Lowercase hexadecimal OTLP span ID, or empty for root spans.
- */
-export const zOptionalSpanId = z
-  .string()
-  .max(16)
-  .regex(/^([0-9a-f]{16})?$/)
-
-export const zAppTrace = z.object({
-  trace_id: zTraceId,
-  root_span_id: zOptionalSpanId,
-  started_at: z.iso.datetime({ offset: true }),
-  ended_at: z.iso.datetime({ offset: true }),
-  duration_ns: z.coerce
-    .bigint()
-    .gte(BigInt(0))
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .nullable(),
-  duration_ms: z.number().gte(0).nullable(),
-  span_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  error_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  tool_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  model_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  input_tokens: z.coerce
-    .bigint()
-    .gte(BigInt(0))
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .nullable(),
-  output_tokens: z.coerce
-    .bigint()
-    .gte(BigInt(0))
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .nullable(),
-  cached_input_tokens: z.coerce
-    .bigint()
-    .gte(BigInt(0))
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .nullable(),
-  cached_write_tokens: z.coerce
-    .bigint()
-    .gte(BigInt(0))
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .nullable(),
-  cost_usd: z.number().gte(0).nullable(),
-  status_code: z.string(),
-  updated_at: z.iso.datetime({ offset: true }),
-})
-
-export const zAppSpan = z.object({
-  id: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  session_id: z.string(),
-  trace_id: zTraceId,
-  span_id: zSpanId,
-  parent_span_id: zOptionalSpanId,
-  start_time: z.iso.datetime({ offset: true }),
-  end_time: z.iso.datetime({ offset: true }),
-  duration_ns: z.coerce
-    .bigint()
-    .gte(BigInt(0))
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .nullable(),
-  duration_ms: z.number().gte(0).nullable(),
-  name: z.string(),
-  span_class: z.string(),
-  operation_name: z.string(),
-  kind: z.string(),
-  status_code: z.string(),
-  error_type: z.string(),
-  error_message: z.string(),
-  model: z.string(),
-  tool_name: z.string(),
-  input_tokens: z.coerce
-    .bigint()
-    .gte(BigInt(0))
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .nullable(),
-  output_tokens: z.coerce
-    .bigint()
-    .gte(BigInt(0))
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .nullable(),
-  cached_input_tokens: z.coerce
-    .bigint()
-    .gte(BigInt(0))
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .nullable(),
-  cached_write_tokens: z.coerce
-    .bigint()
-    .gte(BigInt(0))
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .nullable(),
-  cost_usd: z.number().gte(0).nullable(),
-  ingested_at: z.iso.datetime({ offset: true }),
-  grant_id: z.string(),
-  api_key_id: z.string(),
-  user_id: z.string(),
-  resource_namespace: z.string(),
-  resource_name: z.string(),
-  resource_uid: z.string(),
-  resource_kind: z.string(),
-  target_id: z.string(),
-  reasoning_tokens: z.coerce
-    .bigint()
-    .min(BigInt("-9223372036854775808"), {
-      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
-    })
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .nullable(),
-})
-
-export const zListAppTracesResponse = z.object({
-  traces: z.array(zAppTrace),
-  next_page_token: z.string(),
-})
-
-/**
- * Content fields contain serialized JSON, including the JSON literal null for absent values.
- */
-export const zAppOperationResponse = z.object({
-  span: zAppSpan,
-  payload: zAppPayload,
-  tool_error: z.string(),
-})
-
-export const zListAppSpansResponse = z.object({
-  spans: z.array(zAppSpan),
-  next_page_token: z.string(),
-  recording: z.array(zAppOperationResponse),
-})
-
-export const zTenantPhase = z.enum(["BOOTSTRAPPING", "READY", "FAILED"])
-
-export const zTenantCondition = z.object({
-  type: z.string(),
-  status: z.enum(["True", "False", "Unknown"]),
-  reason: z.string(),
-  message: z.string(),
-})
-
-export const zResourceCapabilities = z.object({
-  read: z.boolean(),
-  create: z.boolean(),
-  modify: z.boolean(),
-  delete: z.boolean(),
-})
-
-export const zResourceActor = z.object({
-  id: z.string().min(1),
-  name: z.string().nullable(),
-  email: z.email().nullable(),
-  image: z.string().nullable(),
-})
-
-export const zLensApp = z.object({
-  client_id: z.string(),
-  name: z.string(),
-  user: zResourceActor.optional(),
-  agent_kind: z
-    .enum([
-      "claude",
-      "codex",
-      "github-copilot-cli",
-      "github-copilot-desktop",
-      "chatgpt-desktop",
-      "claude-desktop",
-      "microsoft-copilot-studio",
-    ])
-    .optional(),
-})
-
-export const zListLensAppsResponse = z.object({
-  apps: z.array(zLensApp),
-})
-
-export const zChatSessionState = z.object({
-  title: z.string(),
-  pinned: z.boolean(),
-  locked: z.boolean(),
-  version: z.coerce
-    .bigint()
-    .min(BigInt("-9223372036854775808"), {
-      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
-    })
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    }),
-  is_participant: z.boolean(),
-  changed_at: z.iso.datetime({ offset: true }).optional(),
-  actor: zResourceActor.optional(),
-})
-
-export const zChatInput = z.object({
-  id: z.uuid(),
-  author: zResourceActor,
-  delivery: z.enum(["steer", "queue"]),
-  content: zChatInputContent,
-  state: zChatInputState,
-  revision: z.coerce
-    .bigint()
-    .min(BigInt("-9223372036854775808"), {
-      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
-    })
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    }),
-  created_at: z.iso.datetime({ offset: true }),
-  message_id: z.string().optional(),
-  error: z.string(),
-})
-
-export const zChatInputs = z.object({
-  items: z.array(zChatInput),
-  stopping: z.boolean(),
-})
-
-export const zTenant = z.object({
-  allow_claude_subscription: z.boolean().optional(),
-  guardrail_connection_capabilities: zResourceCapabilities,
-  guardrail_policy_capabilities: zResourceCapabilities,
-  guardrail_event_capabilities: zResourceCapabilities,
-  organization_id: z.string(),
-  namespace: z.string(),
-  ready: z.boolean(),
-  phase: zTenantPhase,
-  conditions: z.array(zTenantCondition),
-  skill_capabilities: zResourceCapabilities,
-  mcp_connection_capabilities: zResourceCapabilities,
-  sandbox_capabilities: zResourceCapabilities,
-  inference_provider_capabilities: zResourceCapabilities,
-  inference_pool_capabilities: zResourceCapabilities,
-})
-
-export const zWorkspaceState = z.enum(["provisioning", "ready", "failed", "deleting"])
-
-export const zWorkspaceType = z.enum(["general", "coding"])
-
-export const zAgentWorkspaceCapabilities = z.object({
-  author: z.boolean(),
-})
-
-export const zWorkspaceCapabilities = z.object({
-  guardrail_connections: zResourceCapabilities,
-  guardrail_policies: zResourceCapabilities,
-  guardrail_events: zResourceCapabilities,
-  administer: z.boolean(),
-  agents: zAgentWorkspaceCapabilities,
-  skills: zResourceCapabilities,
-  mcp_connections: zResourceCapabilities,
-  sandboxes: zResourceCapabilities,
-  inference_providers: zResourceCapabilities,
-  inference_pools: zResourceCapabilities,
-  api_keys: zResourceCapabilities,
-  external_agents: zResourceCapabilities,
-  observability: zResourceCapabilities,
-})
-
-export const zWorkspace = z.object({
-  type: zWorkspaceType,
-  id: z.string(),
-  name: z.string(),
-  slug: z.string(),
-  namespace: z.string(),
-  state: zWorkspaceState,
-  provisioning_attempt: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  failure_reason: z.string().optional(),
-  capabilities: zWorkspaceCapabilities,
-  workspace_admin_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  created_at: z.iso.datetime({ offset: true }),
-  updated_at: z.iso.datetime({ offset: true }),
-})
-
-export const zListWorkspacesResponse = z.object({
-  workspaces: z.array(zWorkspace),
-  can_create: z.boolean(),
-  can_enter_organization: z.boolean(),
-  next_page_token: z.string(),
-})
-
-export const zInheritedResourceType = z.enum([
-  "skill",
-  "sandbox",
-  "mcp_connection",
-  "inference_provider",
-  "guardrail_connection",
-  "guardrail_policy",
-])
-
-export const zSelectedOrganizationResources = z.object({
-  guardrail_connections: z.array(z.string()),
-  guardrail_policies: z.array(z.string()),
-  skills: z.array(z.string().min(1)),
-  sandboxes: z.array(z.string().min(1)),
-  mcp_connections: z.array(z.string().min(1)),
-  inference_providers: z.array(z.string().min(1)),
-})
-
-export const zCreateWorkspaceRequest = z.object({
-  type: zWorkspaceType.optional(),
-  name: z
-    .string()
-    .min(1)
-    .max(80)
-    .regex(/.*\S.*/),
-  admin_member_ids: z.array(z.string().min(1).max(128)).max(100),
-  selected_organization_resources: zSelectedOrganizationResources,
-})
-
-export const zInheritedResourceConsumer = z.object({
-  kind: z.enum(["Agent", "Sandbox", "Inference Pool", "Guardrail Policy", "External Agent"]),
-  name: z.string(),
-})
-
-export const zResourceLifecycle = z.enum(["Accepted", "Ready", "NotReady", "Degraded", "Error"])
-
-export const zWorkspaceInheritedResource = z.object({
-  name: z.string(),
-  status: zResourceLifecycle,
-  message: z.string().optional(),
-  selected: z.boolean(),
-  consumers: z.array(zInheritedResourceConsumer),
-  disabled_reason: z.string().optional(),
-})
-
-export const zListWorkspaceInheritedResourcesResponse = z.object({
-  resource_type: zInheritedResourceType,
-  resources: z.array(zWorkspaceInheritedResource),
-})
-
-export const zReplaceWorkspaceInheritedResourcesRequest = z.object({
-  names: z.array(z.string().min(1)),
-})
-
-export const zWorkspaceMemberCandidate = z.object({
-  member_id: z.string(),
-  user_id: z.string(),
-  name: z.string(),
-  email: z.email(),
-  image: z.string().nullable(),
-})
-
-export const zListWorkspaceMemberCandidatesResponse = z.object({
-  members: z.array(zWorkspaceMemberCandidate),
-})
-
-export const zUpdateWorkspaceLifecycleRequest = z.object({
-  provisioning_attempt: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  state: z.enum(["ready", "failed"]),
-  failure_reason: z.string().min(1).max(1024).optional(),
-})
-
-export const zObservabilityAction = z.enum(["Allowed", "Blocked"])
-
-export const zAgentName = z
-  .string()
-  .min(1)
-  .max(32)
-  .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
-
-export const zChatSession = z.object({
-  state: zChatSessionState,
-  has_workflow_schedule_subscription: z.boolean(),
-  archived: z.boolean(),
-  snoozed_until: z.iso.datetime({ offset: true }).optional(),
-  woke_at: z.iso.datetime({ offset: true }).optional(),
-  project_id: z.string().optional(),
-  agent_name: zAgentName,
-  session_id: z.string(),
-  title: z.string(),
-  kind: zChatSessionKind,
-  status: zChatSessionStatus,
-  created_at: z.iso.datetime({ offset: true }),
-  updated_at: z.iso.datetime({ offset: true }),
-  participants: z.array(zChatSessionParticipant),
-})
-
-export const zChatSessionPreference = z.object({
-  agent_name: zAgentName.nullable(),
-  participant_user_ids: z.array(z.string().min(1)).max(25),
-  include_workflow_runs: z.boolean(),
-  group_by: zChatSessionGroupBy,
-  last_agent_name: zAgentName.nullable(),
-})
-
-export const zResourceScope = z.enum(["Organisation", "Workspace"])
-
-export const zGuardrailConnection = z.object({
-  name: z.string(),
-  displayName: z.string(),
-  description: z.string(),
-  provider: z.enum(["AccuKnox", "OpenAI", "Bedrock", "ModelArmor", "Webhook"]),
-  endpoint: z.string(),
-  region: z.string(),
-  scope: zResourceScope,
-  credentialsConfigured: z.boolean(),
-  canModify: z.boolean(),
-  canDelete: z.boolean(),
-  status: zGuardrailStatus,
-})
-
-export const zGuardrailResourceDiscoveryInput = z.object({
-  scope: zResourceScope,
-  kind: z.enum(["guardrails", "versions", "projects", "locations", "templates"]),
-  parent: z.string().max(2048).optional(),
-  pageToken: z.string().max(8192).optional(),
-  pageSize: z.int().gte(1).lte(100).optional().default(50),
-})
-
-export const zResourceReference = z.object({
-  scope: zResourceScope,
-  name: z
-    .string()
-    .min(1)
-    .max(63)
-    .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/),
-})
-
-export const zGuardrailAssignment = z.object({
-  policies: z.array(zResourceReference).optional(),
-})
-
-export const zCopilotStudioIntegrationInput = z.object({
-  name: z.string().min(1).max(120),
-  tenant_id: z.uuid(),
-  application_id: z.uuid(),
-  environment_id: z.string().min(1).max(128),
-  enabled: z.boolean(),
-  failure_mode: z.enum(["closed", "open"]),
-  assignment: zGuardrailAssignment,
-})
-
-export const zCopilotStudioIntegration = z.object({
-  name: z.string().min(1).max(120),
-  tenant_id: z.uuid(),
-  application_id: z.uuid(),
-  environment_id: z.string().min(1).max(128),
-  enabled: z.boolean(),
-  failure_mode: z.enum(["closed", "open"]),
-  assignment: zGuardrailAssignment,
-  id: z.string(),
-  endpoint: z.string(),
-  audience: z.string(),
-  federated_credential: zCopilotStudioFederatedCredential,
-  created_at: z.iso.datetime({ offset: true }),
-  validated_at: z.iso.datetime({ offset: true }).nullable(),
-  last_seen_at: z.iso.datetime({ offset: true }).nullable(),
-  runtime_error: z.string(),
-})
-
-export const zListCopilotStudioIntegrationsResponse = z.object({
-  enabled: z.boolean(),
-  audience: z.string(),
-  base_url: z.string(),
-  integrations: z.array(zCopilotStudioIntegration),
-  next_page_token: z.string(),
-})
-
-export const zGuardrailCheck = z.object({
-  id: z.string().min(1).max(128),
-  name: z.string().min(1).max(128),
-  phase: z.enum(["input", "output"]),
-  scopes: z.array(z.enum(["instructions", "conversation", "toolResults", "toolArguments"])).min(1),
-  mode: z.enum(["enforce", "audit"]),
-  failureMode: z.enum(["closed", "open"]),
-  action: z.enum(["deny", "mask"]),
-  connection: zResourceReference.optional(),
-  regex: zGuardrailRegex.optional(),
-  guardrailId: z.string().optional(),
-  guardrailVersion: z.string().optional(),
-  template: z.string().optional(),
-  safeExplanation: z.string().max(1024).optional(),
-})
-
-export const zGuardrailPolicyInput = z.object({
-  name: z
-    .string()
-    .max(63)
-    .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/),
-  displayName: z.string().min(1).max(128),
-  description: z.string().max(2048).optional(),
-  checks: z.array(zGuardrailCheck).min(1).max(16),
-})
-
-export const zGuardrailPolicy = z.object({
-  name: z.string(),
-  displayName: z.string(),
-  description: z.string(),
-  checks: z.array(zGuardrailCheck),
-  scope: zResourceScope,
-  mandatory: z.boolean(),
-  canModify: z.boolean(),
-  canDelete: z.boolean(),
-  status: zGuardrailStatus,
-})
-
-export const zGuardrailEffectiveInput = z.object({
-  client_id: z.string().optional(),
-  sandbox: z.string().optional(),
-  sandboxScope: zResourceScope.optional(),
-  assignment: zGuardrailAssignment,
-})
-
-export const zGuardrailEffectiveCheck = z.object({
-  policyId: z.string(),
-  policyName: z.string(),
-  mandatory: z.boolean(),
-  check: zGuardrailCheck,
-})
-
-export const zGuardrailEffective = z.object({
-  revision: z.string(),
-  checks: z.array(zGuardrailEffectiveCheck),
-})
-
-export const zMascotBreed = z.enum(["mochi", "ziglet", "slinky", "mallow", "pip", "pi"])
-
-export const zMascotColor = z.enum([
-  "cream",
-  "lilac",
-  "peach",
-  "rose",
-  "coral",
-  "amber",
-  "lime",
-  "mint",
-  "sky",
-  "slate",
-])
-
-export const zAgentAppearance = z.object({
-  breed: zMascotBreed,
-  color: zMascotColor,
-})
-
-export const zAgentBrowserConfig = z.object({
-  enabled: z.boolean(),
+export const zBrowserCursorHint = z.object({
+  type: z.enum(["cursor"]),
+  pointer: z.boolean(),
 })
 
 export const zBrowserDevTarget = z.object({
@@ -972,23 +37,6 @@ export const zBrowserInput = z.object({
   deltaY: z.number().optional(),
   captureWidth: z.int().gte(1).lte(1440).optional(),
   captureHeight: z.int().gte(1).lte(1440).optional(),
-})
-
-export const zBrowserStreamError = z.object({
-  type: z.enum(["error"]),
-  message: z.string(),
-})
-
-export const zBrowserCursorHint = z.object({
-  type: z.enum(["cursor"]),
-  pointer: z.boolean(),
-})
-
-export const zBrowserPreset = z.object({
-  id: z.string(),
-  label: z.string(),
-  width: z.int(),
-  height: z.int(),
 })
 
 export const zBrowserRequest = z.object({
@@ -1073,10 +121,37 @@ export const zBrowserRequest = z.object({
   ignoreCache: z.boolean().optional(),
 })
 
-export const zBrowserProfile = z.object({
+export const zToolName = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-z][a-z0-9_]*$/)
+
+export const zToolLanguage = z.enum(["bash", "python", "node"])
+
+export const zToolInputType = z.enum(["string", "number", "integer", "boolean", "json"])
+
+export const zToolInput = z.object({
+  name: zToolName,
+  description: z.string().max(1024),
+  type: zToolInputType,
+  required: z.boolean(),
+})
+
+export const zAgentTool = z.object({
+  name: zToolName,
+  description: z.string().min(1).max(4096),
+  language: zToolLanguage,
+  filename: z.string().min(1).max(255),
+  script: z.string().min(1).max(65536),
+  inputs: z.array(zToolInput).max(32),
+})
+
+export const zBrowserPreset = z.object({
   id: z.string(),
-  name: z.string(),
-  incognito: z.boolean(),
+  label: z.string(),
+  width: z.int(),
+  height: z.int(),
 })
 
 export const zBrowserDialog = z.object({
@@ -1117,18 +192,11 @@ export const zBrowserTab = z.object({
   error: z.string().optional(),
 })
 
-export const zBrowserViewerState = z.object({
-  type: z.enum(["state"]),
-  state: zBrowserTab,
-  canOperate: z.boolean(),
-  supportsCaptureSize: z.boolean().optional(),
+export const zBrowserProfile = z.object({
+  id: z.string(),
+  name: z.string(),
+  incognito: z.boolean(),
 })
-
-export const zBrowserStreamEvent = z.union([
-  zBrowserViewerState,
-  zBrowserStreamError,
-  zBrowserCursorHint,
-])
 
 export const zBrowserDiagnostic = z.object({
   kind: z.enum(["console", "network", "action"]),
@@ -1165,64 +233,37 @@ export const zBrowserResult = z.object({
   generation: z.int().optional(),
 })
 
-export const zAgentMemoryConfig = z.object({
-  enabled: z.boolean(),
-})
-
-export const zAgentFileType = z.enum(["file", "directory"])
-
-export const zAgentFileMetadata = z.object({
-  path: z.string(),
-  size: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  media_type: z.string(),
-  modified_at: z.iso.datetime({ offset: true }),
-  version: z.string(),
-  type: zAgentFileType,
-})
-
-export const zAgentFile = zAgentFileMetadata.and(
-  z.object({
-    content: z.string(),
-    truncated: z.boolean(),
-  })
-)
-
-export const zAgentFileConflict = z.object({
-  code: z.enum(["file_version_conflict"]),
-  message: z.string(),
-  current: zAgentFileMetadata,
-})
-
-export const zCreateAgentFileRequest = z.object({
-  path: z.string().min(1).max(4096),
-})
-
-export const zWriteAgentFileRequest = z.object({
-  path: z.string().min(1).max(4096),
-  content: z.string(),
-  expected_version: z.string().min(1),
-  overwrite: z.boolean().optional().default(false),
-})
-
-export const zCreateAgentDirectoryRequest = z.object({
-  path: z.string().min(1).max(4096),
-})
-
-export const zRenameAgentEntryRequest = z.object({
-  path: z.string().min(1).max(4096),
-  target: z.string().min(1).max(4096),
-})
+export const zEventTrailActorType = z.enum(["user", "api_key", "system"])
 
 /**
- * Sandbox resource name.
+ * Who sent a session message. The gateway records it as the message's `agentz.dev/actor` metadata. Senders cannot set it.
+ *
  */
-export const zSandboxName = z
+export const zMessageActor = z.object({
+  version: z.literal(1),
+  type: zEventTrailActorType,
+  id: z.string().min(1),
+  name: z.string().min(1),
+})
+
+export const zInheritedResourceType = z.enum([
+  "skill",
+  "sandbox",
+  "mcp_connection",
+  "inference_provider",
+  "guardrail_connection",
+  "guardrail_policy",
+])
+
+export const zResourceScope = z.enum(["Organisation", "Workspace"])
+
+export const zAgentName = z
   .string()
   .min(1)
   .max(32)
   .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
+
+export const zChatSessionGroupBy = z.enum(["none", "agent", "status", "date", "project"])
 
 /**
  * Stable tenant-scoped inference provider ID.
@@ -1240,6 +281,15 @@ export const zInferencePoolName = z
   .string()
   .min(1)
   .max(63)
+  .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
+
+/**
+ * Sandbox resource name.
+ */
+export const zSandboxName = z
+  .string()
+  .min(1)
+  .max(32)
   .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
 
 /**
@@ -1261,39 +311,33 @@ export const zMcpConnectionName = z
   .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
 
 /**
- * Workflow name scoped to an agent.
+ * Lowercase hexadecimal OTLP trace ID.
  */
-export const zWorkflowName = z
+export const zTraceId = z
+  .string()
+  .length(32)
+  .regex(/^[0-9a-f]{32}$/)
+
+/**
+ * Lowercase hexadecimal OTLP span ID.
+ */
+export const zSpanId = z
+  .string()
+  .length(16)
+  .regex(/^[0-9a-f]{16}$/)
+
+export const zObservabilityAction = z.enum(["Allowed", "Blocked"])
+
+export const zDashboardName = z
   .string()
   .min(1)
-  .max(32)
+  .max(63)
   .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
 
-/**
- * WorkflowSchedule resource name.
- */
-export const zWorkflowScheduleName = z
+export const zDashboardWidgetName = z
   .string()
   .min(1)
-  .max(32)
-  .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
-
-/**
- * WorkflowRun resource name.
- */
-export const zWorkflowRunName = z
-  .string()
-  .min(1)
-  .max(253)
-  .regex(/^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/)
-
-/**
- * Stable workflow node identifier.
- */
-export const zWorkflowNodeName = z
-  .string()
-  .min(1)
-  .max(64)
+  .max(63)
   .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
 
 export const zFieldError = z.object({
@@ -1301,288 +345,12 @@ export const zFieldError = z.object({
   message: z.string().min(1),
 })
 
-export const zWorkflowRunTerminalPhase = z.enum(["Succeeded", "Failed"])
-
-export const zWorkflowRunNodePhase = z.enum([
-  "Disabled",
-  "Running",
-  "Unacked",
-  "Succeeded",
-  "Failed",
-])
-
-export const zWorkflowRunNodePatchPhase = z.enum(["Running", "Succeeded", "Failed"])
-
-export const zWorkflowRunStatus = z.enum(["Pending", "Running", "Succeeded", "Failed", "Unacked"])
-
-export const zPatchWorkflowRunStatusRequest = z.object({
-  phase: zWorkflowRunTerminalPhase,
-  message: z.string().max(4096).optional(),
-})
-
-export const zPatchWorkflowRunNodeStatusRequest = z.object({
-  phase: zWorkflowRunNodePatchPhase,
-  message: z.string().max(4096).optional(),
-})
-
-export const zToolName = z
-  .string()
-  .min(1)
-  .max(64)
-  .regex(/^[a-z][a-z0-9_]*$/)
-
-export const zToolLanguage = z.enum(["bash", "python", "node"])
-
-export const zToolInputType = z.enum(["string", "number", "integer", "boolean", "json"])
-
-export const zToolInput = z.object({
-  name: zToolName,
-  description: z.string().max(1024),
-  type: zToolInputType,
-  required: z.boolean(),
-})
-
-export const zAgentTool = z.object({
-  name: zToolName,
-  description: z.string().min(1).max(4096),
-  language: zToolLanguage,
-  filename: z.string().min(1).max(255),
-  script: z.string().min(1).max(65536),
-  inputs: z.array(zToolInput).max(32),
-})
-
-export const zWriteAgentToolRequest = z.object({
-  resource_version: z.string().min(1),
-  tool: zAgentTool,
-})
-
-export const zAgentCapabilities = z.object({
-  use: z.boolean(),
-  modify: z.boolean(),
-  delete: z.boolean(),
-  share: z.boolean(),
-  manage_ownership: z.boolean(),
-  read_secrets: z.boolean(),
-  write_secrets: z.boolean(),
-  delete_secrets: z.boolean(),
-})
-
-export const zAgentActivity = z.object({
-  in_flight: z.boolean(),
-})
-
-export const zAgentOwner = z.object({
-  agent_name: zAgentName,
-  creator_user_id: z.string(),
-  owner_user_id: z.string(),
-  created_at: z.iso.datetime({ offset: true }),
-  updated_at: z.iso.datetime({ offset: true }),
-})
-
-export const zAgentShareCapability = z.enum([
-  "share_non_authored",
-  "use_shared",
-  "read_shared_secret",
-  "write_shared_secret",
-  "delete_shared_secret",
-])
-
-export const zAgentShare = z.object({
-  id: z.string(),
-  agent_name: zAgentName,
-  target_user_id: z.string().nullable(),
-  target_team_id: z.string().nullable(),
-  created_by: z.string(),
-  capabilities: z.array(zAgentShareCapability),
-  created_at: z.iso.datetime({ offset: true }),
-})
-
-export const zListAgentSharesResponse = z.object({
-  shares: z.array(zAgentShare),
-  next_page_token: z.string(),
-})
-
-export const zAgentAccessTargetKind = z.enum(["user", "team"])
-
-export const zAgentAccessTarget = z.object({
-  kind: zAgentAccessTargetKind,
-  id: z.string(),
-  label: z.string(),
-  email: z.string().nullable(),
+export const zResourceActor = z.object({
+  id: z.string().min(1),
+  name: z.string().nullable(),
+  email: z.email().nullable(),
   image: z.string().nullable(),
-  capabilities: z.array(zAgentShareCapability),
-  can_own: z.boolean(),
 })
-
-export const zListAgentAccessTargetsResponse = z.object({
-  targets: z.array(zAgentAccessTarget),
-})
-
-export const zSkill = z.object({
-  name: zSkillName,
-  scope: zResourceScope,
-  created_by: zResourceActor,
-  last_modified_by: zResourceActor,
-  description: z.string().min(1).max(1024),
-  version: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  storage_path: z.string().min(1),
-  agents: z.array(zAgentName),
-  sandboxes: z.array(zSandboxName),
-  created_at: z.iso.datetime({ offset: true }),
-  can_modify: z.boolean(),
-  can_delete: z.boolean(),
-})
-
-export const zListSkillsResponse = z.object({
-  skills: z.array(zSkill),
-  next_page_token: z.string(),
-})
-
-export const zSkillFileSummary = z.object({
-  name: zSkillName,
-  file_count: z.int().gte(1),
-  size_bytes: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  modified_at: z.iso.datetime({ offset: true }).nullable(),
-})
-
-export const zMutableSkillSummary = zSkillFileSummary
-
-export const zListMutableSkillsResponse = z.object({
-  skills: z.array(zMutableSkillSummary),
-  next_page_token: z.string(),
-})
-
-export const zImmutableSkillSummary = zSkillFileSummary.and(
-  z.object({
-    description: z.string(),
-    created_by: zResourceActor,
-    last_modified_by: zResourceActor,
-    scope: zResourceScope,
-    can_modify: z.boolean(),
-    can_delete: z.boolean(),
-    version: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    }),
-    agents: z.array(zAgentName),
-    sandboxes: z.array(zSandboxName),
-  })
-)
-
-export const zListImmutableSkillSummariesResponse = z.object({
-  skills: z.array(zImmutableSkillSummary),
-  next_page_token: z.string(),
-})
-
-export const zDeleteSkillsRequest = z.object({
-  skill_names: z.array(zSkillName).min(1).max(200),
-})
-
-export const zExportMutableSkillsRequest = z.object({
-  skill_names: z.array(zSkillName).min(1).max(200),
-})
-
-export const zExportImmutableSkillsRequest = z.object({
-  skills: z.array(zResourceReference).min(1).max(200),
-})
-
-export const zImmutableSkillImportPreviewItem = z.object({
-  name: zSkillName,
-  conflict: z.boolean(),
-})
-
-export const zImmutableSkillImportPreviewResponse = z.object({
-  skills: z.array(zImmutableSkillImportPreviewItem),
-})
-
-export const zMutableSkillImportPreviewItem = z.object({
-  name: zSkillName,
-  conflict_agents: z.array(zAgentName),
-})
-
-export const zMutableSkillImportPreviewResponse = z.object({
-  skills: z.array(zMutableSkillImportPreviewItem),
-})
-
-export const zCreateSkillImportDecision = z.object({
-  action: z.enum(["create"]),
-  name: zSkillName,
-})
-
-export const zOverwriteSkillImportDecision = z.object({
-  action: z.enum(["overwrite"]),
-  name: zSkillName,
-})
-
-export const zRenameSkillImportDecision = z.object({
-  action: z.enum(["rename"]),
-  name: zSkillName,
-  rename: zSkillName,
-})
-
-export const zSkillImportDecision = z.discriminatedUnion("action", [
-  zCreateSkillImportDecision.extend({ action: z.literal("create") }),
-  zOverwriteSkillImportDecision.extend({ action: z.literal("overwrite") }),
-  zRenameSkillImportDecision.extend({ action: z.literal("rename") }),
-])
-
-export const zSkillImportAgentResult = z.object({
-  agent: zAgentName,
-  status: z.enum(["succeeded", "failed"]),
-  error: z.string().optional(),
-})
-
-export const zSkillImportResponse = z.object({
-  skills: z.array(zSkillName),
-  agents: z.array(zSkillImportAgentResult),
-})
-
-export const zSkillReferences = z.object({
-  agents: z.array(zAgentName),
-  sandboxes: z.array(zSandboxName),
-})
-
-export const zCreateSkillRequest = z.object({
-  name: zSkillName,
-  description: z.string().min(1).max(1024),
-  version: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  storage_path: z.string().min(1),
-})
-
-export const zUpdateSkillRequest = z.object({
-  description: z.string().min(1).max(1024).optional(),
-  version: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-})
-
-export const zAgentStatus = z.enum([
-  "UNSPECIFIED",
-  "PROGRESSING",
-  "DEGRADED",
-  "DELETED",
-  "IDLE",
-  "SLEEPING",
-  "WAKING",
-])
-
-export const zAgentTools = z.object({
-  tools: z.array(zAgentTool),
-  resource_version: z.string(),
-  applied: z.boolean(),
-  status: zAgentStatus,
-  message: z.string(),
-})
-
-/**
- * How far a WAKING Agent has come: waiting for a machine, loading the Agent onto it, or starting it. Present only while the status is WAKING.
- */
-export const zAgentWakeStage = z.enum(["SCHEDULING", "LOADING", "STARTING"])
 
 export const zWorkflowLock = z.object({
   locked: z.boolean(),
@@ -1591,599 +359,19 @@ export const zWorkflowLock = z.object({
   actor: zResourceActor.optional(),
 })
 
-export const zSetWorkflowLockRequest = z.object({
-  locked: z.boolean(),
-  expected_version: z.int().gte(0),
-})
+/**
+ * Workflow name scoped to an agent.
+ */
+export const zWorkflowName = z
+  .string()
+  .min(1)
+  .max(32)
+  .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
 
 export const zWorkflowLockConflict = z.object({
   agent_name: zAgentName,
   workflow_name: zWorkflowName,
   lock: zWorkflowLock,
-})
-
-export const zWorkflowDelivery = z.object({
-  session_id: z.string().min(1),
-})
-
-/**
- * Better Auth API key identifier.
- */
-export const zApiKeyId = z.string().min(1)
-
-export const zAgentModelCatalogEntry = z.object({
-  provider_id: z.string(),
-  model_id: z.string(),
-  providers: z.array(z.string()),
-})
-
-export const zEvaluationModel = z.object({
-  provider_id: z.string().min(1),
-  model_id: z.string().min(1),
-  label: z.string().min(1).max(200),
-  variant: z.string().optional(),
-})
-
-export const zWorkflowEvaluationState = z.enum([
-  "queued",
-  "running",
-  "cancelling",
-  "completed",
-  "cancelled",
-])
-
-export const zEvaluationReferences = z.object({
-  tokens: z.number().gte(0),
-  tool_calls: z.number().gte(0),
-})
-
-export const zEvaluationEvidenceReference = z.object({
-  evidence_index: z.int().gte(0),
-  session_id: z.string().min(1),
-  message_id: z.string().min(1),
-  part_id: z.string().min(1).optional(),
-})
-
-export const zEvaluationJudgment = z.object({
-  correctness: z.int().gte(0).lte(4),
-  efficiency: z.int().gte(0).lte(4),
-  summary: z.string().min(1).max(2000),
-  evidence: z.array(z.string().min(1).max(1000)).min(1).max(8),
-  limitations: z.array(z.string().min(1).max(1000)).max(8),
-  references: z.array(zEvaluationEvidenceReference).max(16).optional(),
-})
-
-export const zWorkflowRunTriggerType = z.enum(["Schedule", "Webhook"])
-
-export const zWorkflowRunSummary = z.object({
-  name: zWorkflowRunName,
-  workflow_name: zWorkflowName,
-  trigger_type: zWorkflowRunTriggerType,
-  schedule_name: zWorkflowScheduleName.optional(),
-  timeout_seconds: z.int().gte(1).lte(604800),
-  status: zWorkflowRunStatus,
-  reason: z.string(),
-  created_at: z.iso.datetime({ offset: true }),
-  started_at: z.iso.datetime({ offset: true }).optional(),
-  completed_at: z.iso.datetime({ offset: true }).optional(),
-  duration_seconds: z.coerce
-    .bigint()
-    .gte(BigInt(0))
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .optional(),
-})
-
-export const zListWorkflowRunsResponse = z.object({
-  workflow_runs: z.array(zWorkflowRunSummary),
-  next_page_token: z.string(),
-})
-
-export const zWorkflowRunNodeStatus = z.object({
-  name: zWorkflowNodeName,
-  phase: zWorkflowRunNodePhase,
-  message: z.string(),
-  started_at: z.iso.datetime({ offset: true }).optional(),
-  completed_at: z.iso.datetime({ offset: true }).optional(),
-})
-
-export const zWorkflowWebhookTrigger = z.object({
-  workflow_name: zWorkflowName,
-  api_key_id: zApiKeyId,
-  last_triggered_at: z.iso.datetime({ offset: true }),
-})
-
-export const zListWorkflowWebhookTriggersResponse = z.object({
-  webhook_triggers: z.array(zWorkflowWebhookTrigger),
-  next_page_token: z.string(),
-})
-
-export const zWorkflowSummary = z.object({
-  lock: zWorkflowLock,
-  workflow_name: zWorkflowName,
-  title: z.string(),
-  summary: z.string(),
-  updated_at: z.iso.datetime({ offset: true }),
-})
-
-export const zWorkflowNode = z.object({
-  name: zWorkflowNodeName,
-  instructions: z.string().min(1).max(16384),
-  goal: z.string().min(1).max(2048),
-  done_criteria: z.string().min(1).max(2048),
-  preferred_skills: z
-    .array(
-      z
-        .string()
-        .min(1)
-        .max(64)
-        .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/)
-    )
-    .optional(),
-  preferred_tools: z.array(z.string().min(1).max(128)).optional(),
-})
-
-export const zWorkflowEdge = z.object({
-  source: zWorkflowNodeName,
-  target: zWorkflowNodeName,
-  branch_label: z.string().max(256),
-  condition_summary: z.string().max(1024),
-})
-
-export const zWorkflowInputStringFormat = z.enum(["email", "uri", "uuid", "date", "date-time"])
-
-export const zWorkflowInputType = z.enum(["string", "integer", "number", "boolean"])
-
-export const zWorkflowInputScalarValue = z.union([z.boolean(), z.number(), z.string()])
-
-/**
- * Per-input validation schema. Only these keys are accepted: type,
- * description, required, default, enum, minLength, maxLength, pattern,
- * format, minimum, maximum, exclusiveMinimum, exclusiveMaximum, and
- * multipleOf. Extra JSON Schema metadata is not supported.
- *
- */
-export const zWorkflowInputSchema = z.object({
-  type: zWorkflowInputType,
-  description: z.string().min(1).optional(),
-  required: z.boolean(),
-  default: zWorkflowInputScalarValue.optional(),
-  enum: z.array(zWorkflowInputScalarValue).min(1).optional(),
-  minLength: z.int().gte(0).optional(),
-  maxLength: z.int().gte(0).optional(),
-  pattern: z.string().min(1).optional(),
-  format: zWorkflowInputStringFormat.optional(),
-  minimum: z.number().optional(),
-  maximum: z.number().optional(),
-  exclusiveMinimum: z.number().optional(),
-  exclusiveMaximum: z.number().optional(),
-  multipleOf: z.number().gt(0).optional(),
-})
-
-export const zWorkflowInputs = z.record(z.string(), zWorkflowInputSchema)
-
-export const zDeleteWorkflowsRequest = z.object({
-  workflow_names: z.array(zWorkflowName).min(1),
-})
-
-export const zTransferAgentOwnerRequest = z.object({
-  owner_user_id: z.string().min(1),
-})
-
-export const zUpsertAgentShareRequest = z.object({
-  target_user_id: z.string().min(1).optional(),
-  target_team_id: z.string().min(1).optional(),
-  capabilities: z.array(zAgentShareCapability).min(1),
-})
-
-export const zAgentOpencodeConfig = z.object({
-  instruction: z
-    .string()
-    .refine((value) => Array.from(value).length <= 32000, {
-      error: "Custom instructions must be at most 32000 characters",
-    })
-    .optional(),
-})
-
-export const zAgent = z.object({
-  auto_archive_hours: z.int().gte(0).lte(8760),
-  appearance: zAgentAppearance.optional(),
-  name: zAgentName,
-  sandbox: zResourceReference,
-  created_by: zResourceActor,
-  last_modified_by: zResourceActor,
-  last_activity: z.iso.datetime({ offset: true }),
-  browser: zAgentBrowserConfig,
-  memory: zAgentMemoryConfig,
-  opencode: zAgentOpencodeConfig.optional(),
-  created_at: z.iso.datetime({ offset: true }),
-  modified_at: z.iso.datetime({ offset: true }),
-  skills: z.array(zResourceReference),
-  status: zAgentStatus,
-  status_since: z.iso.datetime({ offset: true }).optional(),
-  wake_stage: zAgentWakeStage.optional(),
-  capabilities: zAgentCapabilities,
-})
-
-export const zListAgentsResponse = z.object({
-  agents: z.array(zAgent),
-  next_page_token: z.string(),
-})
-
-export const zCreateAgentRequest = z.object({
-  auto_archive_hours: z.int().gte(0).lte(8760).optional(),
-  appearance: zAgentAppearance.optional(),
-  name: zAgentName,
-  browser: zAgentBrowserConfig.optional(),
-  memory: zAgentMemoryConfig.optional(),
-  env: z.record(z.string(), z.string()).optional(),
-  sandbox: zResourceReference,
-  skills: z.array(zResourceReference).optional(),
-  opencode: zAgentOpencodeConfig.optional(),
-})
-
-export const zUpdateAgentRequest = z.object({
-  auto_archive_hours: z.int().gte(0).lte(8760).optional(),
-  appearance: zAgentAppearance.optional(),
-  env: z.record(z.string(), z.string()).optional(),
-  browser: zAgentBrowserConfig.optional(),
-  memory: zAgentMemoryConfig.optional(),
-  sandbox: zResourceReference.optional(),
-  skills: z.array(zResourceReference).optional(),
-  opencode: zAgentOpencodeConfig.optional(),
-})
-
-export const zTrace = z.object({
-  trace_id: zTraceId,
-  agent_name: zAgentName,
-  root_span_id: zOptionalSpanId,
-  started_at: z.iso.datetime({ offset: true }),
-  ended_at: z.iso.datetime({ offset: true }),
-  duration_ns: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  duration_ms: z.number().gte(0),
-  span_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  error_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  tool_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  model_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  input_tokens: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  output_tokens: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  cached_input_tokens: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  cached_write_tokens: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  cost_usd: z.number().gte(0),
-  status_code: z.string(),
-  updated_at: z.iso.datetime({ offset: true }),
-})
-
-export const zListTracesResponse = z.object({
-  traces: z.array(zTrace),
-  next_page_token: z.string(),
-})
-
-export const zTraceSession = z.object({
-  trace_id: zTraceId,
-  session_id: z.string(),
-  agent_name: zAgentName,
-  root_span_id: zOptionalSpanId,
-  started_at: z.iso.datetime({ offset: true }),
-  ended_at: z.iso.datetime({ offset: true }),
-  duration_ns: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  duration_ms: z.number().gte(0),
-  span_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  error_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  tool_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  model_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  input_tokens: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  output_tokens: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  cached_input_tokens: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  cached_write_tokens: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  cost_usd: z.number().gte(0),
-  status_code: z.string(),
-  updated_at: z.iso.datetime({ offset: true }),
-})
-
-export const zListTraceSessionsResponse = z.object({
-  trace_sessions: z.array(zTraceSession),
-  next_page_token: z.string(),
-})
-
-export const zSpan = z.object({
-  id: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  agent_name: zAgentName,
-  session_id: z.string(),
-  trace_id: zTraceId,
-  span_id: zSpanId,
-  parent_span_id: zOptionalSpanId,
-  start_time: z.iso.datetime({ offset: true }),
-  end_time: z.iso.datetime({ offset: true }),
-  duration_ns: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  duration_ms: z.number().gte(0),
-  name: z.string(),
-  span_class: z.string(),
-  operation_name: z.string(),
-  kind: z.string(),
-  status_code: z.string(),
-  error_type: z.string(),
-  error_message: z.string(),
-  model: z.string(),
-  tool_name: z.string(),
-  input_tokens: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  output_tokens: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  cached_input_tokens: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  cached_write_tokens: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  cost_usd: z.number().gte(0),
-  llm_finish_reason: z.string(),
-  ingested_at: z.iso.datetime({ offset: true }),
-})
-
-export const zSpanDetail = zSpan
-
-/**
- * Captured native activity with serialized JSON payloads for display without numeric precision loss.
- */
-export const zSpanRecording = z.object({
-  span: zSpan,
-  payload: zAppPayload,
-  tool_error: z.string(),
-})
-
-export const zListSpansResponse = z.object({
-  spans: z.array(zSpan),
-  next_page_token: z.string(),
-  recording: z.array(zSpanRecording),
-})
-
-export const zMcpGraphAgent = z.object({
-  name: zAgentName,
-})
-
-export const zMcpGraphConnection = z.object({
-  id: z.string(),
-  name: z.string(),
-  server_url: z.url().optional(),
-})
-
-export const zMcpGraphTool = z.object({
-  id: z.string(),
-  connection_id: z.string(),
-  name: z.string(),
-})
-
-export const zMcpGraphEdge = z.object({
-  allowed_count: z.coerce
-    .bigint()
-    .min(BigInt("-9223372036854775808"), {
-      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
-    })
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .optional(),
-  blocked_count: z.coerce
-    .bigint()
-    .min(BigInt("-9223372036854775808"), {
-      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
-    })
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .optional(),
-  source: z.string(),
-  target: z.string(),
-  kind: z.enum(["agent_connection", "app_connection", "connection_tool"]),
-  avg_latency_ms: z.number().gte(0).optional(),
-  success_count: z.coerce
-    .bigint()
-    .gte(BigInt(0))
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .optional(),
-  failed_count: z.coerce
-    .bigint()
-    .gte(BigInt(0))
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .optional(),
-  last_called_at: z.iso.datetime({ offset: true }).optional(),
-})
-
-export const zAppMcpGraphResponse = z.object({
-  connections: z.array(zMcpGraphConnection),
-  tools: z.array(zMcpGraphTool),
-  edges: z.array(zMcpGraphEdge),
-  app: zLensApp,
-})
-
-export const zMcpGraphResponse = z.object({
-  agent: zMcpGraphAgent,
-  connections: z.array(zMcpGraphConnection),
-  tools: z.array(zMcpGraphTool),
-  edges: z.array(zMcpGraphEdge),
-})
-
-export const zProcessObservabilityEvent = z.object({
-  id: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  agent_name: zAgentName,
-  event_time: z.iso.datetime({ offset: true }),
-  ingested_at: z.iso.datetime({ offset: true }),
-  pod_namespace: z.string(),
-  pod_name: z.string(),
-  process: z.string(),
-  parent_process: z.string(),
-  command_invocation: z.string(),
-  action: zObservabilityAction,
-  source: z.string(),
-})
-
-export const zListProcessObservabilityResponse = z.object({
-  events: z.array(zProcessObservabilityEvent),
-  next_page_token: z.string(),
-})
-
-export const zProcessObservabilityEventAggregated = z.object({
-  agent_name: zAgentName,
-  last_seen: z.iso.datetime({ offset: true }),
-  process: z.string(),
-  parent_process: z.string(),
-  command_invocation: z.string(),
-  action: zObservabilityAction,
-  source: z.string(),
-  occurrences: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-})
-
-export const zListProcessObservabilitySummaryResponse = z.object({
-  events: z.array(zProcessObservabilityEventAggregated),
-  next_page_token: z.string(),
-})
-
-export const zFileObservabilityEvent = z.object({
-  id: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  agent_name: zAgentName,
-  event_time: z.iso.datetime({ offset: true }),
-  ingested_at: z.iso.datetime({ offset: true }),
-  pod_namespace: z.string(),
-  pod_name: z.string(),
-  file_path_accessed: z.string(),
-  process: z.string(),
-  command_invocation: z.string(),
-  action: zObservabilityAction,
-  source: z.string(),
-})
-
-export const zListFileObservabilityResponse = z.object({
-  events: z.array(zFileObservabilityEvent),
-  next_page_token: z.string(),
-})
-
-export const zFileObservabilityEventAggregated = z.object({
-  agent_name: zAgentName,
-  last_seen: z.iso.datetime({ offset: true }),
-  file_path_accessed: z.string(),
-  process: z.string(),
-  command_invocation: z.string(),
-  action: zObservabilityAction,
-  source: z.string(),
-  occurrences: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-})
-
-export const zListFileObservabilitySummaryResponse = z.object({
-  events: z.array(zFileObservabilityEventAggregated),
-  next_page_token: z.string(),
-})
-
-export const zNetworkObservabilityEvent = z.object({
-  id: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  agent_name: zAgentName,
-  event_time: z.iso.datetime({ offset: true }),
-  ingested_at: z.iso.datetime({ offset: true }),
-  pod_namespace: z.string(),
-  pod_name: z.string(),
-  destination_domain: z.string(),
-  destination_ip: z.string(),
-  destination_port: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  protocol: z.string(),
-  action: zObservabilityAction,
-  source: z.string(),
-})
-
-export const zListNetworkObservabilityResponse = z.object({
-  events: z.array(zNetworkObservabilityEvent),
-  next_page_token: z.string(),
-})
-
-export const zNetworkObservabilityEventAggregated = z.object({
-  agent_name: zAgentName,
-  last_seen: z.iso.datetime({ offset: true }),
-  destination_domain: z.string(),
-  destination_ip: z.string(),
-  destination_port: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  protocol: z.string(),
-  action: zObservabilityAction,
-  source: z.string(),
-  occurrences: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-})
-
-export const zListNetworkObservabilitySummaryResponse = z.object({
-  events: z.array(zNetworkObservabilityEventAggregated),
-  next_page_token: z.string(),
-})
-
-export const zWatchAgentsRequest = z.object({
-  agent_names: z.array(zAgentName).optional(),
-})
-
-export const zWatchAgentsEvent = z.object({
-  agents: z.array(zAgent),
-})
-
-export const zWatchWorkflowRunsRequest = z.object({
-  run_names: z.array(zWorkflowRunName).optional(),
 })
 
 export const zJsonValue = z
@@ -2199,52 +387,6 @@ export const zJsonValue = z
   ])
   .nullable()
 
-export const zCopilotStudioToolOutput = z.object({
-  toolId: z.string(),
-  toolName: z.string(),
-  outputs: zJsonValue,
-  timestamp: z.iso.datetime({ offset: true }).optional(),
-})
-
-export const zCopilotStudioEvaluationRequest = z.object({
-  plannerContext: z.object({
-    userMessage: z.string(),
-    thought: z.string().nullish(),
-    chatHistory: z.array(zCopilotStudioChatMessage).nullish(),
-    previousToolOutputs: z.array(zCopilotStudioToolOutput).nullish(),
-    previousToolsOutputs: z.array(zCopilotStudioToolOutput).nullish(),
-  }),
-  toolDefinition: z.object({
-    id: z.string().min(1),
-    type: z.string(),
-    name: z.string().min(1),
-    description: z.string().nullish(),
-    inputParameters: z.array(zJsonValue).nullish(),
-    outputParameters: z.array(zJsonValue).nullish(),
-  }),
-  inputValues: z.record(z.string(), zJsonValue),
-  conversationMetadata: z.object({
-    agent: z.object({
-      id: z.string().min(1).max(512),
-      tenantId: z.string(),
-      environmentId: z.string(),
-      name: z.string().nullish(),
-      isPublished: z.boolean(),
-      version: z.string().nullish(),
-    }),
-    user: z
-      .object({
-        id: z.string().optional(),
-        tenantId: z.string().optional(),
-      })
-      .nullish(),
-    conversationId: z.string().min(1).max(512),
-    planId: z.string().nullish(),
-    planStepId: z.string().nullish(),
-    parentAgentComponentId: z.string().nullish(),
-  }),
-})
-
 export const zError = z.object({
   code: z.string().min(1),
   message: z.string().min(1),
@@ -2254,1007 +396,34 @@ export const zError = z.object({
   details: zJsonValue.optional(),
 })
 
-export const zWorkflowSchedule = z.object({
-  delivery: zWorkflowDelivery.optional(),
-  name: zWorkflowScheduleName,
-  agent_name: zAgentName,
-  workflow_name: zWorkflowName,
-  schedule: z.string().min(1),
-  time_zone: z.string().optional(),
-  inputs: zJsonValue,
-  timeout_seconds: z.int().gte(1).lte(604800),
-  suspend: z.boolean(),
-  successful_runs_history_limit: z.int().gte(1).lte(10),
-  failed_runs_history_limit: z.int().gte(1).lte(10),
-  created_at: z.iso.datetime({ offset: true }),
-})
-
-export const zListWorkflowSchedulesResponse = z.object({
-  workflow_schedules: z.array(zWorkflowSchedule),
-  next_page_token: z.string(),
-})
-
-export const zWorkflowEvaluationRequest = z.object({
-  id: z.uuid(),
-  inputs: zJsonValue,
-  models: z.array(zEvaluationModel).min(1).max(8),
-  judge: zEvaluationModel,
-  judge_instructions: z.string().optional(),
-  timeout_seconds: z.int().gte(1).lte(604800).default(900),
-  concurrency: z.int().gte(1).lte(5).default(1),
-})
-
-export const zWorkflowRunInputs = zJsonValue
-
-export const zWorkflowRunDetail = z.object({
-  name: zWorkflowRunName,
-  agent_name: zAgentName,
-  workflow_name: zWorkflowName,
-  trigger_type: zWorkflowRunTriggerType,
-  schedule_name: zWorkflowScheduleName.optional(),
-  inputs: zJsonValue,
-  timeout_seconds: z.int().gte(1).lte(604800),
-  status: zWorkflowRunStatus,
-  reason: z.string(),
-  message: z.string(),
-  session_id: z.string().optional(),
-  created_at: z.iso.datetime({ offset: true }),
-  started_at: z.iso.datetime({ offset: true }).optional(),
-  completed_at: z.iso.datetime({ offset: true }).optional(),
-  duration_seconds: z.coerce
-    .bigint()
-    .gte(BigInt(0))
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .optional(),
-  node_statuses: z.array(zWorkflowRunNodeStatus),
-})
-
-export const zCreateWorkflowScheduleRequest = z.object({
-  context_session_id: z.string().optional(),
-  delivery: zWorkflowDelivery.optional(),
-  name: zWorkflowScheduleName,
-  schedule: z.string().min(1),
-  time_zone: z.string().optional(),
-  inputs: zJsonValue.optional(),
-  timeout_seconds: z.int().gte(1).lte(604800),
-  suspend: z.boolean().optional(),
-  successful_runs_history_limit: z.int().gte(1).lte(10).optional(),
-  failed_runs_history_limit: z.int().gte(1).lte(10).optional(),
-})
-
-export const zUpdateWorkflowScheduleRequest = z.object({
-  delivery: zWorkflowDelivery.optional(),
-  schedule: z.string().min(1),
-  time_zone: z.string().optional(),
-  inputs: zJsonValue.optional(),
-  timeout_seconds: z.int().gte(1).lte(604800),
-  suspend: z.boolean().optional(),
-  successful_runs_history_limit: z.int().gte(1).lte(10).optional(),
-  failed_runs_history_limit: z.int().gte(1).lte(10).optional(),
+export const zDeleteWorkflowsRequest = z.object({
+  workflow_names: z.array(zWorkflowName).min(1),
 })
 
 /**
- * Arbitrary JSON workflow input contract. Use this instead of typed workflow inputs when a workflow should accept one free-form JSON payload.
- *
+ * WorkflowSchedule resource name.
  */
-export const zWorkflowArbitraryJson = z.object({
-  description: z.string().min(1).optional(),
-  default_payload: zJsonValue.optional(),
-})
+export const zWorkflowScheduleName = z
+  .string()
+  .min(1)
+  .max(32)
+  .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
 
-export const zCreateWorkflowRequest = z.object({
-  replace: z.boolean().optional(),
-  workflow_name: zWorkflowName,
-  title: z.string().min(1).max(256),
-  summary: z.string().min(1).max(4096),
-  inputs: zWorkflowInputs.optional(),
-  arbitrary_json: zWorkflowArbitraryJson.optional(),
-  nodes: z.array(zWorkflowNode).min(1),
-  edges: z.array(zWorkflowEdge),
-})
-
-export const zWorkflow = z.object({
-  lock: zWorkflowLock,
-  agent_name: zAgentName,
-  workflow_name: zWorkflowName,
+export const zDashboardSummary = z.object({
+  name: zDashboardName,
   title: z.string(),
-  summary: z.string(),
-  inputs: zWorkflowInputs.optional(),
-  arbitrary_json: zWorkflowArbitraryJson.optional(),
-  nodes: z.array(zWorkflowNode),
-  edges: z.array(zWorkflowEdge),
+  agent_name: zAgentName,
+  widget_count: z
+    .int()
+    .gte(0)
+    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
   created_at: z.iso.datetime({ offset: true }),
-  updated_at: z.iso.datetime({ offset: true }),
 })
 
-export const zSpanPayload = z.object({
-  input_messages: zJsonValue,
-  output_messages: zJsonValue,
-  tool_arguments: zJsonValue,
-  tool_result: zJsonValue,
-})
-
-export const zSpanDetailResponse = z.object({
-  span: zSpan,
-  payload: zSpanPayload,
-})
-
-export const zWatchWorkflowRunsEvent = z.object({
-  workflow_runs: z.array(zWorkflowRunDetail),
-})
-
-export const zJsonObject = z.record(z.string(), zJsonValue)
-
-/**
- * Secret key name. Must be a valid environment variable name.
- */
-export const zSecretKey = z
-  .string()
-  .min(1)
-  .max(128)
-  .regex(/^[A-Za-z_][A-Za-z0-9_]*$/)
-
-/**
- * Secret value. Max 48 KB.
- */
-export const zSecretValue = z.string().max(49152)
-
-/**
- * Allowed request host. Use an exact hostname, wildcard hostname with a leading "*." or "**.", exact IPv4/IPv6 address, or IPv4/IPv6 CIDR range. "*." matches exactly a subdomain label, while "**." matches any subdomain depth. Wildcards do not match the apex domain.
- *
- */
-export const zSecretHost = z.string().min(1).max(253)
-
-export const zSecretType = z.enum(["static", "oauth"])
-
-export const zSecretState = z.enum(["accepted", "ready", "degraded"])
-
-export const zSecretOAuthConfig = z.object({
-  provider: z.string().optional(),
-  issuer: z.url().optional(),
-  authorization_endpoint: z.url().optional(),
-  token_endpoint: z.url(),
-  registration_endpoint: z.url().optional(),
-  resource: z.url().optional(),
-  scopes: z.array(z.string().min(1)).min(1),
-})
-
-export const zSecretOAuthCredentials = z.object({
-  client_id: z.string().optional(),
-  client_secret: z.string().optional(),
-  access_token: z.string().optional(),
-  refresh_token: z.string().optional(),
-  expires_at: z.iso.datetime({ offset: true }).optional(),
-  token_type: z.string().optional(),
-  scopes: z.array(z.string().min(1)).optional(),
-  registration: zJsonObject.optional(),
-  revocation: zJsonObject.optional(),
-})
-
-export const zCreateSecretRequest = z.object({
-  type: zSecretType,
-  key: zSecretKey,
-  hosts: z.array(zSecretHost).min(1).max(100),
-  value: zSecretValue.optional(),
-  oauth: zSecretOAuthConfig
-    .and(
-      z.object({
-        credentials: zSecretOAuthCredentials,
-      })
-    )
-    .optional(),
-})
-
-export const zSecretListItem = z.object({
-  key: zSecretKey,
-  created_by: zResourceActor,
-  last_modified_by: zResourceActor,
-  type: zSecretType,
-  hosts: z.array(zSecretHost),
-  provider: z.string().optional(),
-  status: zSecretState,
-  reason: z.string(),
-  message: z.string(),
-  created_at: z.iso.datetime({ offset: true }),
-  last_refresh_time: z.iso.datetime({ offset: true }).optional(),
-  token_expiry_time: z.iso.datetime({ offset: true }).optional(),
-})
-
-export const zSecretWarning = z.object({
-  code: z.enum(["InheritedSandboxNotUpdated"]),
-  message: z.string(),
-})
-
-export const zPutSecretsResponse = z.object({
-  secret: zSecretListItem,
-  warning: zSecretWarning.optional(),
-})
-
-export const zDeleteSecretsRequest = z.object({
-  keys: z.array(zSecretKey).max(100),
-})
-
-export const zListSecretsResponse = z.object({
-  items: z.array(zSecretListItem),
+export const zListDashboardsResponse = z.object({
+  dashboards: z.array(zDashboardSummary),
   next_page_token: z.string(),
 })
-
-export const zWatchSecretsRequest = z.object({
-  keys: z.array(zSecretKey).optional(),
-})
-
-export const zWatchSecretsEvent = z.object({
-  items: z.array(zSecretListItem),
-})
-
-export const zSandboxInferenceModelRef = z.object({
-  scope: zResourceScope,
-  provider: zInferenceProviderName,
-  model: z.string().min(1).max(512),
-})
-
-export const zSandboxInference = z.object({
-  models: z.array(zSandboxInferenceModelRef).min(1).max(500),
-  default_model: zSandboxInferenceModelRef,
-  small_model: zSandboxInferenceModelRef.optional(),
-  attachment_model: zSandboxInferenceModelRef.optional(),
-})
-
-export const zInferenceProviderKind = z.enum([
-  "OpenAI",
-  "OpenAICodex",
-  "ClaudeSubscription",
-  "Anthropic",
-  "Gemini",
-  "OpenAICompatible",
-  "AnthropicCompatible",
-  "Bedrock",
-  "VertexAI",
-  "Azure",
-])
-
-export const zInferenceModelApi = z.enum(["ChatCompletions", "Responses", "Messages"])
-
-export const zDelegationApiCompatibility = z.object({
-  api: zInferenceModelApi,
-  support: z.enum(["native", "translated", "unsupported"]),
-  warning: z.string(),
-})
-
-export const zInferenceModelModality = z.enum(["text", "audio", "image", "video", "pdf"])
-
-export const zInferenceModelEndpoint = z.enum([
-  "/chat/completions",
-  "/responses",
-  "/messages",
-  "/embeddings",
-  "/rerank",
-  "/images/generations",
-  "/images/edits",
-  "/audio/speech",
-  "/audio/transcriptions",
-])
-
-export const zInferenceModelCapabilities = z.object({
-  attachment: z.boolean(),
-  reasoning: z.boolean(),
-  temperature: z.boolean(),
-  tool_call: z.boolean(),
-})
-
-export const zInferenceModelModalities = z.object({
-  input: z.array(zInferenceModelModality).min(1),
-  output: z.array(zInferenceModelModality),
-})
-
-export const zInferenceModelLimits = z.object({
-  context: z.int().gte(1).lte(2147483647),
-  input: z.int().gte(1).lte(2147483647).optional(),
-  output: z.int().gte(1).lte(2147483647).optional(),
-})
-
-export const zInferenceModel = z.object({
-  id: z.string().min(1).max(512),
-  display_name: z.string().min(1).max(128),
-  capabilities: zInferenceModelCapabilities,
-  modalities: zInferenceModelModalities,
-  limits: zInferenceModelLimits,
-  endpoints: z.array(zInferenceModelEndpoint).max(9).optional(),
-  api: zInferenceModelApi.optional(),
-  catalog_provider: z.string().min(1).max(128).optional(),
-})
-
-export const zDelegationModel = z.object({
-  provider_kind: zInferenceProviderKind.optional(),
-  model_info: zInferenceModel.optional(),
-  api_compatibility: z.array(zDelegationApiCompatibility).optional(),
-  id: z.string().min(1),
-  workspace_id: z.string().min(1),
-  namespace: z.string().min(1),
-  provider: z.string().min(1),
-  provider_display_name: z.string(),
-  uid: z.string().min(1),
-  model: z.string().min(1),
-  model_display_name: z.string(),
-})
-
-export const zDelegationCatalog = z.object({
-  models: z.array(zDelegationModel),
-  mcp: z.array(zDelegationMcp),
-})
-
-export const zInferenceProviderHeader = z.object({
-  name: z
-    .string()
-    .min(1)
-    .max(128)
-    .regex(/^[a-z0-9!#$%&'*+.^_|~-]+$/),
-  value: z.string().min(1).max(1024),
-})
-
-/**
- * An AgentGateway custom provider format and its optional upstream path.
- */
-export const zInferenceProviderFormat = z.object({
-  type: z.enum([
-    "Completions",
-    "Messages",
-    "Responses",
-    "Embeddings",
-    "AnthropicTokenCount",
-    "Realtime",
-    "Rerank",
-    "Decisions",
-    "SystemOne",
-  ]),
-  path: z.string().min(1).max(1024).regex(/^\//).optional(),
-})
-
-export const zInferenceProviderFormats = z.array(zInferenceProviderFormat).min(1).max(6)
-
-export const zOpenAiProviderConfig = z.object({
-  base_url: z.url().max(2048).optional(),
-})
-
-export const zAnthropicProviderConfig = z.object({
-  base_url: z.url().max(2048).optional(),
-})
-
-export const zGeminiProviderConfig = z.object({
-  base_url: z.url().max(2048).optional(),
-})
-
-export const zVertexAiProviderConfig = z.object({
-  project: z.string().min(1).max(128),
-  region: z.string().min(1).max(64),
-})
-
-export const zBedrockProviderConfig = z.object({
-  region: z
-    .string()
-    .min(1)
-    .max(63)
-    .regex(/^[a-z]{2}(-gov)?-[a-z]+-[0-9]+$/),
-  auth_mode: z.enum(["AccessKey", "BearerToken"]),
-})
-
-export const zAzureProviderConfig = z.object({
-  resource_type: z.enum(["OpenAI", "Foundry"]),
-  resource_name: z.string().min(1).max(64),
-  project: z.string().min(1).max(64).optional(),
-  api_version: z.string().min(1).max(64),
-  auth_mode: z.enum(["APIKey", "ServicePrincipal"]),
-})
-
-export const zCompatibleProviderConfig = z.object({
-  base_url: z.url().max(2048),
-  path: z
-    .string()
-    .max(1024)
-    .regex(/^\/[^?#]*$/)
-    .optional(),
-  path_prefix: z
-    .string()
-    .max(1024)
-    .regex(/^\/[^?#]*$/)
-    .optional(),
-  formats: zInferenceProviderFormats.optional(),
-  auth_mode: z.enum(["None", "APIKey"]),
-  auth_header: z
-    .string()
-    .min(1)
-    .max(128)
-    .regex(/^[a-z0-9!#$%&'*+.^_|~-]+$/)
-    .optional(),
-  auth_prefix: z.string().max(128).optional(),
-  headers: z.array(zInferenceProviderHeader).max(32).optional(),
-  allow_private_endpoint: z.boolean().optional().default(false),
-  skip_tls_verify: z.boolean().optional().default(false),
-})
-
-export const zInferenceProviderApiKeyCredentials = z.object({
-  api_key: z.string().max(49152).optional(),
-})
-
-export const zInferenceProviderVertexCredentials = z.object({
-  service_account_json: z.string().max(49152).optional(),
-})
-
-export const zInferenceProviderBedrockCredentials = z.object({
-  access_key: z.string().max(49152).optional(),
-  secret_key: z.string().max(49152).optional(),
-  session_token: z.string().max(49152).optional(),
-  bearer_token: z.string().max(49152).optional(),
-})
-
-export const zInferenceProviderAzureCredentials = z.object({
-  api_key: z.string().max(49152).optional(),
-  client_id: z.string().max(49152).optional(),
-  tenant_id: z.string().max(49152).optional(),
-  client_secret: z.string().max(49152).optional(),
-})
-
-export const zInferenceProviderOAuthCredentials = z.object({
-  access_token: z.string().min(1).max(49152),
-  refresh_token: z.string().min(1).max(49152).optional(),
-  id_token: z.string().min(1).max(49152).optional(),
-  expires_at: z.iso.datetime({ offset: true }).optional(),
-})
-
-export const zCreateInferenceProviderOAuthTicketRequest = z.object({
-  resource_version: z.string().min(1).optional(),
-  kind: z.enum(["OpenAICodex", "ClaudeSubscription"]),
-})
-
-export const zInferenceProviderReadFields = z.object({
-  catalog_provider: z.string().min(1).max(128),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-})
-
-export const zOpenAiInferenceProviderWrite = z.object({
-  catalog_provider: z.string().min(1).max(128),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-  kind: z.enum(["OpenAI"]),
-  openai: zOpenAiProviderConfig,
-})
-
-export const zOpenAiCodexInferenceProviderWrite = z.object({
-  catalog_provider: z.enum(["openai"]),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-  kind: z.enum(["OpenAICodex"]),
-})
-
-export const zClaudeSubscriptionInferenceProviderWrite = z.object({
-  catalog_provider: z.enum(["anthropic"]),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-  kind: z.enum(["ClaudeSubscription"]),
-})
-
-export const zAnthropicInferenceProviderWrite = z.object({
-  catalog_provider: z.string().min(1).max(128),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-  kind: z.enum(["Anthropic"]),
-  anthropic: zAnthropicProviderConfig,
-})
-
-export const zGeminiInferenceProviderWrite = z.object({
-  catalog_provider: z.string().min(1).max(128),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-  kind: z.enum(["Gemini"]),
-  gemini: zGeminiProviderConfig,
-})
-
-export const zVertexAiInferenceProviderWrite = z.object({
-  catalog_provider: z.string().min(1).max(128),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-  kind: z.enum(["VertexAI"]),
-  vertex_ai: zVertexAiProviderConfig,
-})
-
-export const zBedrockInferenceProviderWrite = z.object({
-  catalog_provider: z.string().min(1).max(128),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-  kind: z.enum(["Bedrock"]),
-  bedrock: zBedrockProviderConfig,
-})
-
-export const zAzureInferenceProviderWrite = z.object({
-  catalog_provider: z.string().min(1).max(128),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-  kind: z.enum(["Azure"]),
-  azure: zAzureProviderConfig,
-})
-
-export const zOpenAiCompatibleInferenceProviderWrite = z.object({
-  catalog_provider: z.string().min(1).max(128),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-  kind: z.enum(["OpenAICompatible"]),
-  openai_compatible: zCompatibleProviderConfig,
-})
-
-export const zAnthropicCompatibleInferenceProviderWrite = z.object({
-  catalog_provider: z.string().min(1).max(128),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-  kind: z.enum(["AnthropicCompatible"]),
-  anthropic_compatible: zCompatibleProviderConfig,
-})
-
-export const zInferenceProviderWriteDiscriminator = z.discriminatedUnion("kind", [
-  zOpenAiInferenceProviderWrite.extend({ kind: z.literal("OpenAI") }),
-  zOpenAiCodexInferenceProviderWrite.extend({ kind: z.literal("OpenAICodex") }),
-  zClaudeSubscriptionInferenceProviderWrite.extend({ kind: z.literal("ClaudeSubscription") }),
-  zAnthropicInferenceProviderWrite.extend({ kind: z.literal("Anthropic") }),
-  zGeminiInferenceProviderWrite.extend({ kind: z.literal("Gemini") }),
-  zVertexAiInferenceProviderWrite.extend({ kind: z.literal("VertexAI") }),
-  zBedrockInferenceProviderWrite.extend({ kind: z.literal("Bedrock") }),
-  zAzureInferenceProviderWrite.extend({ kind: z.literal("Azure") }),
-  zOpenAiCompatibleInferenceProviderWrite.extend({ kind: z.literal("OpenAICompatible") }),
-  zAnthropicCompatibleInferenceProviderWrite.extend({ kind: z.literal("AnthropicCompatible") }),
-])
-
-export const zOpenAiInferenceProviderRead = z.object({
-  kind: z.enum(["OpenAI"]),
-  openai: zOpenAiProviderConfig,
-})
-
-export const zOpenAiCodexInferenceProviderRead = z.object({
-  kind: z.enum(["OpenAICodex"]),
-})
-
-export const zClaudeSubscriptionInferenceProviderRead = z.object({
-  kind: z.enum(["ClaudeSubscription"]),
-})
-
-export const zAnthropicInferenceProviderRead = z.object({
-  kind: z.enum(["Anthropic"]),
-  anthropic: zAnthropicProviderConfig,
-})
-
-export const zGeminiInferenceProviderRead = z.object({
-  kind: z.enum(["Gemini"]),
-  gemini: zGeminiProviderConfig,
-})
-
-export const zVertexAiInferenceProviderRead = z.object({
-  kind: z.enum(["VertexAI"]),
-  vertex_ai: zVertexAiProviderConfig,
-})
-
-export const zBedrockInferenceProviderRead = z.object({
-  kind: z.enum(["Bedrock"]),
-  bedrock: zBedrockProviderConfig,
-})
-
-export const zAzureInferenceProviderRead = z.object({
-  kind: z.enum(["Azure"]),
-  azure: zAzureProviderConfig,
-})
-
-export const zOpenAiCompatibleInferenceProviderRead = z.object({
-  kind: z.enum(["OpenAICompatible"]),
-  openai_compatible: zCompatibleProviderConfig,
-})
-
-export const zAnthropicCompatibleInferenceProviderRead = z.object({
-  kind: z.enum(["AnthropicCompatible"]),
-  anthropic_compatible: zCompatibleProviderConfig,
-})
-
-export const zInferenceProviderReadDiscriminator = z.discriminatedUnion("kind", [
-  zOpenAiInferenceProviderRead.extend({ kind: z.literal("OpenAI") }),
-  zOpenAiCodexInferenceProviderRead.extend({ kind: z.literal("OpenAICodex") }),
-  zClaudeSubscriptionInferenceProviderRead.extend({ kind: z.literal("ClaudeSubscription") }),
-  zAnthropicInferenceProviderRead.extend({ kind: z.literal("Anthropic") }),
-  zGeminiInferenceProviderRead.extend({ kind: z.literal("Gemini") }),
-  zVertexAiInferenceProviderRead.extend({ kind: z.literal("VertexAI") }),
-  zBedrockInferenceProviderRead.extend({ kind: z.literal("Bedrock") }),
-  zAzureInferenceProviderRead.extend({ kind: z.literal("Azure") }),
-  zOpenAiCompatibleInferenceProviderRead.extend({ kind: z.literal("OpenAICompatible") }),
-  zAnthropicCompatibleInferenceProviderRead.extend({ kind: z.literal("AnthropicCompatible") }),
-])
-
-export const zCreateInferenceProviderRequest = z.object({
-  provider: zInferenceProviderWriteDiscriminator,
-  oauth_ticket: z.string().min(1).max(256).optional(),
-})
-
-export const zUpdateInferenceProviderRequest = z.object({
-  resource_version: z.string().min(1),
-  provider: zInferenceProviderWriteDiscriminator,
-})
-
-export const zInferenceProviderCondition = z.object({
-  type: z.string(),
-  status: z.enum(["True", "False", "Unknown"]),
-  reason: z.string(),
-  message: z.string(),
-})
-
-export const zInferenceProvider = zInferenceProviderReadFields
-  .and(zInferenceProviderReadDiscriminator)
-  .and(
-    z.object({
-      id: zInferenceProviderName,
-      scope: zResourceScope,
-      created_by: zResourceActor,
-      last_modified_by: zResourceActor,
-      resource_version: z.string(),
-      state: z.enum(["Accepted", "Ready", "Degraded"]),
-      conditions: z.array(zInferenceProviderCondition),
-      model_count: z.int().gte(0),
-      usage_count: z.int().gte(0),
-      can_modify: z.boolean(),
-      can_delete: z.boolean(),
-      created_at: z.iso.datetime({ offset: true }),
-      updated_at: z.iso.datetime({ offset: true }),
-    })
-  )
-
-export const zListInferenceProvidersResponse = z.object({
-  providers: z.array(zInferenceProvider),
-  next_page_token: z.string(),
-})
-
-export const zWatchInferenceProvidersRequest = z.object({
-  providers: z.array(zResourceReference).max(200).optional(),
-})
-
-export const zWatchInferenceProvidersEvent = z.object({
-  providers: z.array(zInferenceProvider),
-})
-
-export const zInferenceProviderUsage = z.object({
-  provider: zInferenceProviderName,
-  pools: z.array(zInferencePoolName),
-  sandboxes: z.array(zSandboxName),
-})
-
-export const zInferencePoolMember = z.object({
-  scope: zResourceScope,
-  provider: zInferenceProviderName,
-  model: z.string().min(1).max(512),
-})
-
-export const zInferencePoolWrite = z.object({
-  display_name: z.string().min(1).max(128),
-  automatic_failover: z.boolean(),
-  members: z.array(zInferencePoolMember).min(1).max(8),
-})
-
-export const zCreateInferencePoolRequest = zInferencePoolWrite
-
-export const zUpdateInferencePoolRequest = z.object({
-  resource_version: z.string().min(1),
-  pool: zInferencePoolWrite,
-})
-
-export const zInferenceProtocol = z.enum(["OpenAI", "Anthropic"])
-
-export const zInferencePoolState = z.enum(["Accepted", "Ready", "PartiallyDegraded", "Degraded"])
-
-export const zInferencePoolContract = z.object({
-  api: zInferenceModelApi,
-  capabilities: zInferenceModelCapabilities,
-  modalities: zInferenceModelModalities,
-  limits: zInferenceModelLimits,
-})
-
-export const zInferencePoolWarning = z.object({
-  code: z.enum(["MixedProtocols"]),
-  message: z.string(),
-})
-
-export const zInferencePoolMemberStatus = z.object({
-  scope: zResourceScope,
-  provider: zInferenceProviderName,
-  model: z.string().min(1).max(512),
-  protocol: zInferenceProtocol,
-  ready: z.boolean(),
-  reason: z.string(),
-  message: z.string(),
-})
-
-export const zInferencePool = z.object({
-  id: zInferencePoolName,
-  display_name: z.string().min(1).max(128),
-  resource_version: z.string(),
-  automatic_failover: z.boolean(),
-  members: z.array(zInferencePoolMember).min(1).max(8),
-  state: zInferencePoolState,
-  conditions: z.array(zInferenceProviderCondition),
-  contract: zInferencePoolContract.optional(),
-  protocol: zInferenceProtocol.optional(),
-  warnings: z.array(zInferencePoolWarning),
-  member_statuses: z.array(zInferencePoolMemberStatus),
-  usage_count: z.int().gte(0),
-  can_modify: z.boolean(),
-  can_delete: z.boolean(),
-  created_at: z.iso.datetime({ offset: true }),
-  updated_at: z.iso.datetime({ offset: true }),
-})
-
-export const zListInferencePoolsResponse = z.object({
-  pools: z.array(zInferencePool),
-  next_page_token: z.string(),
-})
-
-export const zWatchInferencePoolsRequest = z.object({
-  pool_ids: z.array(zInferencePoolName).max(200).optional(),
-})
-
-export const zWatchInferencePoolsEvent = z.object({
-  pools: z.array(zInferencePool),
-})
-
-export const zInferencePoolUsage = z.object({
-  pool: zInferencePoolName,
-  sandboxes: z.array(zSandboxName),
-})
-
-export const zInferenceProviderCatalogEntry = z.object({
-  provider_id: z.string().min(1).max(128),
-  name: z.string().min(1).max(128),
-  provider_kind: zInferenceProviderKind,
-  base_url: z.url().max(2048).optional(),
-  base_url_template: z.string().max(2048).optional(),
-  auth_header: z.string().max(128).optional(),
-  auth_prefix: z.string().max(128).optional(),
-  documentation_url: z.url().max(2048).optional(),
-  formats: zInferenceProviderFormats.optional(),
-})
-
-export const zInferenceProviderCatalog = z.object({
-  commit: z.string().length(40),
-  providers: z.array(zInferenceProviderCatalogEntry),
-})
-
-export const zInferenceModelSuggestion = zInferenceModel.and(
-  z.object({
-    catalog_provider: z.string(),
-  })
-)
-
-export const zInferenceModelSuggestionsProvenance = z.enum(["live", "cache", "snapshot"])
-
-export const zCreateInferenceProviderOAuthTicketResponse = z.object({
-  ticket: z.string().min(1).max(256),
-  expires_at: z.iso.datetime({ offset: true }),
-  models: z.array(zInferenceModelSuggestion).max(500),
-  provenance: zInferenceModelSuggestionsProvenance,
-})
-
-export const zInferenceModelSuggestions = z.object({
-  provenance: zInferenceModelSuggestionsProvenance,
-  models: z.array(zInferenceModelSuggestion),
-})
-
-export const zMcpConnectionToolRef = z.object({
-  name: z.string().min(1),
-  require_consent: z.boolean(),
-})
-
-export const zMcpConnectionRef = z.object({
-  scope: zResourceScope,
-  tools: z.array(zMcpConnectionToolRef).min(1),
-  name: zMcpConnectionName,
-})
-
-export const zSandbox = z.object({
-  guardrails: zGuardrailAssignment.optional(),
-  name: zSandboxName,
-  scope: zResourceScope,
-  created_by: zResourceActor,
-  last_modified_by: zResourceActor,
-  packages: z.array(z.string().min(1)),
-  allowed_hosts: z.array(z.string().min(1)),
-  mcp_connection_refs: z.array(zMcpConnectionRef),
-  skills: z.array(zResourceReference),
-  inference: zSandboxInference,
-  can_modify: z.boolean(),
-  can_delete: z.boolean(),
-  created_at: z.iso.datetime({ offset: true }),
-  metadata: z.object({
-    package_count: z
-      .int()
-      .gte(0)
-      .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
-    allowed_host_count: z
-      .int()
-      .gte(0)
-      .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
-    skill_count: z
-      .int()
-      .gte(0)
-      .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
-    referenced_by_agent: z.boolean(),
-  }),
-})
-
-export const zListSandboxesResponse = z.object({
-  sandboxes: z.array(zSandbox),
-  next_page_token: z.string(),
-})
-
-export const zCreateSandboxRequest = z.object({
-  guardrails: zGuardrailAssignment.optional(),
-  name: zSandboxName,
-  packages: z.array(z.string().min(1)).optional(),
-  allowed_hosts: z.array(z.string().min(1)).optional(),
-  mcp_connection_refs: z.array(zMcpConnectionRef).optional(),
-  skills: z.array(zResourceReference).optional(),
-  inference: zSandboxInference,
-})
-
-export const zUpdateSandboxRequest = z.object({
-  guardrails: zGuardrailAssignment.optional(),
-  packages: z.array(z.string().min(1)),
-  allowed_hosts: z.array(z.string().min(1)),
-  mcp_connection_refs: z.array(zMcpConnectionRef),
-  skills: z.array(zResourceReference),
-  inference: zSandboxInference,
-})
-
-export const zMcpConnectionTool = z.object({
-  name: z.string().min(1),
-})
-
-export const zMcpConnectionEndpoint = z.object({
-  url: z.string().min(1),
-  timeout: z.string().min(1).optional(),
-  insecure_skip_verify: z.boolean(),
-  headers: z.record(z.string(), z.string()),
-})
-
-export const zMcpConnectionHeaderLocation = z.object({
-  name: z.string().min(1),
-  prefix: z.string().min(1).optional(),
-})
-
-export const zMcpConnectionQueryParameterLocation = z.object({
-  name: z.string().min(1),
-})
-
-export const zMcpConnectionCookieLocation = z.object({
-  name: z.string().min(1),
-})
-
-export const zMcpConnectionAuthLocation = z.object({
-  header: zMcpConnectionHeaderLocation.optional(),
-  query_parameter: zMcpConnectionQueryParameterLocation.optional(),
-  cookie: zMcpConnectionCookieLocation.optional(),
-})
-
-export const zMcpConnectionBearerAuth = z.object({
-  location: zMcpConnectionAuthLocation.optional(),
-})
-
-export const zMcpConnectionOAuthAuth = z.object({
-  issuer: z.string().optional(),
-  authorization_endpoint: z.string().optional(),
-  token_endpoint: z.string().optional(),
-  registration_endpoint: z.string().optional(),
-  resource: z.string().optional(),
-  scopes: z.array(z.string().min(1)).optional(),
-  location: zMcpConnectionAuthLocation.optional(),
-})
-
-export const zMcpConnectionAuth = z.object({
-  bearer: zMcpConnectionBearerAuth.optional(),
-  oauth: zMcpConnectionOAuthAuth.optional(),
-})
-
-export const zMcpConnectionReason = z.enum([
-  "Ready",
-  "ProbePending",
-  "Unreachable",
-  "InvalidCredentials",
-  "ProtocolError",
-  "InternalError",
-])
-
-export const zMcpConnectionLifecycle = z.enum(["Accepted", "Ready", "Error"])
-
-export const zMcpConnectionDetail = z.object({
-  resource_version: z.string(),
-  can_reauthenticate: z.boolean(),
-  can_delete: z.boolean(),
-  name: zMcpConnectionName,
-  scope: zResourceScope,
-  created_by: zResourceActor,
-  last_modified_by: zResourceActor,
-  endpoint: zMcpConnectionEndpoint,
-  auth: zMcpConnectionAuth,
-  created_at: z.iso.datetime({ offset: true }),
-  status: zMcpConnectionLifecycle,
-  reason: zMcpConnectionReason,
-  message: z.string(),
-  tool_catalog_ready: z.boolean(),
-  tools: z.array(zMcpConnectionTool),
-})
-
-export const zMcpConnectionSummary = z.object({
-  can_delete: z.boolean(),
-  name: zMcpConnectionName,
-  scope: zResourceScope,
-  created_by: zResourceActor,
-  last_modified_by: zResourceActor,
-  auth_mode: z.string(),
-  endpoint_url: z.string(),
-  created_at: z.iso.datetime({ offset: true }),
-  status: zMcpConnectionLifecycle,
-  reason: zMcpConnectionReason,
-  message: z.string(),
-  tool_catalog_ready: z.boolean(),
-  tool_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-})
-
-export const zListMcpConnectionsResponse = z.object({
-  mcp_connections: z.array(zMcpConnectionSummary),
-  next_page_token: z.string(),
-})
-
-export const zWatchMcpConnectionsRequest = z.object({
-  connections: z.array(zResourceReference).optional(),
-})
-
-export const zWatchMcpConnectionsEvent = z.object({
-  mcp_connections: z.array(zMcpConnectionSummary),
-})
-
-export const zMcpConnectionBearerCredentials = z.object({
-  token: z.string().min(1),
-})
-
-export const zMcpConnectionOAuthCredentials = z.object({
-  client_id: z.string().optional(),
-  client_secret: z.string().optional(),
-  refresh_token: z.string().optional(),
-  access_token: z.string().optional(),
-  expires_at: z.iso.datetime({ offset: true }).optional(),
-  token_type: z.string().optional(),
-  scopes: z.array(z.string().min(1)).optional(),
-  registration: zJsonObject.optional(),
-  revocation: zJsonObject.optional(),
-})
-
-export const zMcpConnectionCredentials = z.object({
-  bearer: zMcpConnectionBearerCredentials.optional(),
-  oauth: zMcpConnectionOAuthCredentials.optional(),
-})
-
-export const zCreateMcpConnectionRequest = z.object({
-  name: zMcpConnectionName,
-  endpoint: zMcpConnectionEndpoint,
-  auth: zMcpConnectionAuth,
-  credentials: zMcpConnectionCredentials,
-})
-
-export const zDashboardName = z
-  .string()
-  .min(1)
-  .max(63)
-  .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
-
-export const zDashboardWidgetName = z
-  .string()
-  .min(1)
-  .max(63)
-  .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
 
 export const zDashboardWidgetKind = z.enum([
   "line",
@@ -3275,6 +444,16 @@ export const zDashboardWidgetMode = z.enum(["temporal", "latest"])
 
 export const zDashboardWidgetWidth = z.enum(["full", "half", "third"])
 
+export const zDashboardScatterAxis = z.object({
+  label: z.string().min(1).max(80),
+  unit: z.string().min(1).max(32).optional(),
+})
+
+export const zDashboardScatterAxes = z.object({
+  x: zDashboardScatterAxis,
+  y: zDashboardScatterAxis,
+})
+
 export const zDashboardAggregation = z.enum([
   "sum",
   "average",
@@ -3292,16 +471,6 @@ export const zDashboardSeries = z.object({
     .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/),
   label: z.string().min(1).max(80),
   aggregation: zDashboardAggregation,
-})
-
-export const zDashboardScatterAxis = z.object({
-  label: z.string().min(1).max(80),
-  unit: z.string().min(1).max(32).optional(),
-})
-
-export const zDashboardScatterAxes = z.object({
-  x: zDashboardScatterAxis,
-  y: zDashboardScatterAxis,
 })
 
 export const zDashboardTableColumnType = z.enum(["text", "number", "boolean", "datetime"])
@@ -3350,20 +519,397 @@ export const zDashboard = z.object({
   created_at: z.iso.datetime({ offset: true }),
 })
 
-export const zDashboardSummary = z.object({
-  name: zDashboardName,
+export const zWorkflowSummary = z.object({
+  lock: zWorkflowLock,
+  workflow_name: zWorkflowName,
   title: z.string(),
+  summary: z.string(),
+  updated_at: z.iso.datetime({ offset: true }),
+})
+
+export const zWorkflowDelivery = z.object({
+  session_id: z.string().min(1),
+})
+
+export const zWorkflowSchedule = z.object({
+  delivery: zWorkflowDelivery.optional(),
+  name: zWorkflowScheduleName,
   agent_name: zAgentName,
-  widget_count: z
+  workflow_name: zWorkflowName,
+  schedule: z.string().min(1),
+  time_zone: z.string().optional(),
+  inputs: zJsonValue,
+  timeout_seconds: z.int().gte(0).lte(604800),
+  suspend: z.boolean(),
+  successful_runs_history_limit: z.int().gte(1).lte(10),
+  failed_runs_history_limit: z.int().gte(1).lte(10),
+  created_at: z.iso.datetime({ offset: true }),
+  next_run_at: z.iso.datetime({ offset: true }).optional(),
+})
+
+export const zListWorkflowSchedulesResponse = z.object({
+  workflow_schedules: z.array(zWorkflowSchedule),
+  next_page_token: z.string(),
+})
+
+export const zWorkflowInputType = z.enum(["string", "integer", "number", "boolean"])
+
+export const zWorkflowInputScalarValue = z.union([z.boolean(), z.number(), z.string()])
+
+export const zWorkflowInputStringFormat = z.enum(["email", "uri", "uuid", "date", "date-time"])
+
+/**
+ * Per-input validation schema. Only these keys are accepted: type,
+ * description, required, default, enum, minLength, maxLength, pattern,
+ * format, minimum, maximum, exclusiveMinimum, exclusiveMaximum, and
+ * multipleOf. Extra JSON Schema metadata is not supported.
+ *
+ */
+export const zWorkflowInputSchema = z.object({
+  type: zWorkflowInputType,
+  description: z.string().min(1).optional(),
+  required: z.boolean(),
+  default: zWorkflowInputScalarValue.optional(),
+  enum: z.array(zWorkflowInputScalarValue).min(1).optional(),
+  minLength: z.int().gte(0).optional(),
+  maxLength: z.int().gte(0).optional(),
+  pattern: z.string().min(1).optional(),
+  format: zWorkflowInputStringFormat.optional(),
+  minimum: z.number().optional(),
+  maximum: z.number().optional(),
+  exclusiveMinimum: z.number().optional(),
+  exclusiveMaximum: z.number().optional(),
+  multipleOf: z.number().gt(0).optional(),
+})
+
+export const zWorkflowInputs = z.record(z.string(), zWorkflowInputSchema)
+
+/**
+ * Arbitrary JSON workflow input contract. Use this instead of typed workflow inputs when a workflow should accept one free-form JSON payload.
+ *
+ */
+export const zWorkflowArbitraryJson = z.object({
+  description: z.string().min(1).optional(),
+  default_payload: zJsonValue.optional(),
+})
+
+/**
+ * Stable workflow node identifier.
+ */
+export const zWorkflowNodeName = z
+  .string()
+  .min(1)
+  .max(64)
+  .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
+
+export const zWorkflowNode = z.object({
+  name: zWorkflowNodeName,
+  instructions: z.string().min(1).max(16384),
+  goal: z.string().min(1).max(2048),
+  done_criteria: z.string().min(1).max(2048),
+  preferred_skills: z
+    .array(
+      z
+        .string()
+        .min(1)
+        .max(64)
+        .regex(/^[a-z0-9]+(-[a-z0-9]+)*$/)
+    )
+    .optional(),
+  preferred_tools: z.array(z.string().min(1).max(128)).optional(),
+})
+
+export const zWorkflowEdge = z.object({
+  source: zWorkflowNodeName,
+  target: zWorkflowNodeName,
+  branch_label: z.string().max(256),
+  condition_summary: z.string().max(1024),
+})
+
+export const zWorkflow = z.object({
+  lock: zWorkflowLock,
+  agent_name: zAgentName,
+  workflow_name: zWorkflowName,
+  title: z.string(),
+  summary: z.string(),
+  inputs: zWorkflowInputs.optional(),
+  arbitrary_json: zWorkflowArbitraryJson.optional(),
+  nodes: z.array(zWorkflowNode),
+  edges: z.array(zWorkflowEdge),
+  created_at: z.iso.datetime({ offset: true }),
+  updated_at: z.iso.datetime({ offset: true }),
+})
+
+export const zWorkflowRunStatus = z.enum([
+  "Pending",
+  "Running",
+  "Succeeded",
+  "Failed",
+  "Canceled",
+  "Unacked",
+])
+
+export const zWorkflowRunTriggerType = z.enum(["Schedule", "Webhook", "Evaluation", "Manual"])
+
+/**
+ * Better Auth API key identifier.
+ */
+export const zApiKeyId = z.string().min(1)
+
+/**
+ * WorkflowRun resource name.
+ */
+export const zWorkflowRunName = z
+  .string()
+  .min(1)
+  .max(253)
+  .regex(/^[a-z0-9]([-a-z0-9.]*[a-z0-9])?$/)
+
+/**
+ * Progress through the stages of the workflow the run executes. The total field counts every stage of that workflow. The other fields count stages by their phase. Unacked counts stages the agent moved past without reporting an outcome. Canceled counts stages a canceled run cut short.
+ *
+ */
+export const zWorkflowRunStageCounts = z.object({
+  total: z
     .int()
     .gte(0)
     .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
+  running: z
+    .int()
+    .gte(0)
+    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
+  succeeded: z
+    .int()
+    .gte(0)
+    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
+  failed: z
+    .int()
+    .gte(0)
+    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
+  skipped: z
+    .int()
+    .gte(0)
+    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
+  unacked: z
+    .int()
+    .gte(0)
+    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
+  canceled: z
+    .int()
+    .gte(0)
+    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
+})
+
+/**
+ * Why the run is in its current status. `message` explains it in words.
+ */
+export const zWorkflowRunReason = z.enum([
+  "Pending",
+  "SessionRunning",
+  "Succeeded",
+  "Failed",
+  "Unacked",
+  "Canceled",
+  "TimedOut",
+  "GatewayError",
+])
+
+export const zWorkflowRunSummary = z.object({
+  name: zWorkflowRunName,
+  workflow_name: zWorkflowName,
+  trigger_type: zWorkflowRunTriggerType,
+  schedule_name: zWorkflowScheduleName.optional(),
+  webhook_api_key_id: zApiKeyId.optional(),
+  stage_counts: zWorkflowRunStageCounts,
+  timeout_seconds: z.int().gte(0).lte(604800),
+  status: zWorkflowRunStatus,
+  reason: zWorkflowRunReason,
+  message: z.string(),
+  created_at: z.iso.datetime({ offset: true }),
+  started_at: z.iso.datetime({ offset: true }).optional(),
+  completed_at: z.iso.datetime({ offset: true }).optional(),
+  duration_seconds: z.coerce
+    .bigint()
+    .gte(BigInt(0))
+    .max(BigInt("9223372036854775807"), {
+      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
+    })
+    .optional(),
+})
+
+export const zListWorkflowRunsResponse = z.object({
+  workflow_runs: z.array(zWorkflowRunSummary),
+  next_page_token: z.string(),
+})
+
+export const zWorkflowRunNodePhase = z.enum([
+  "Skipped",
+  "Running",
+  "Unacked",
+  "Succeeded",
+  "Failed",
+  "Canceled",
+])
+
+export const zWorkflowRunNodeStatus = z.object({
+  name: zWorkflowNodeName,
+  phase: zWorkflowRunNodePhase,
+  message: z.string(),
+  started_at: z.iso.datetime({ offset: true }).optional(),
+  completed_at: z.iso.datetime({ offset: true }).optional(),
+})
+
+export const zWorkflowRunDetail = z.object({
+  name: zWorkflowRunName,
+  agent_name: zAgentName,
+  workflow_name: zWorkflowName,
+  trigger_type: zWorkflowRunTriggerType,
+  schedule_name: zWorkflowScheduleName.optional(),
+  webhook_api_key_id: zApiKeyId.optional(),
+  stage_counts: zWorkflowRunStageCounts,
+  inputs: zJsonValue,
+  timeout_seconds: z.int().gte(0).lte(604800),
+  status: zWorkflowRunStatus,
+  reason: zWorkflowRunReason,
+  message: z.string(),
+  canceled_by: zResourceActor.optional(),
+  session_id: z.string().optional(),
+  orchestrator_tokens: z.coerce
+    .bigint()
+    .gte(BigInt(1))
+    .max(BigInt("9223372036854775807"), {
+      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
+    })
+    .optional(),
+  orchestrator_tokens_pending: z.boolean().optional(),
+  created_at: z.iso.datetime({ offset: true }),
+  started_at: z.iso.datetime({ offset: true }).optional(),
+  completed_at: z.iso.datetime({ offset: true }).optional(),
+  duration_seconds: z.coerce
+    .bigint()
+    .gte(BigInt(0))
+    .max(BigInt("9223372036854775807"), {
+      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
+    })
+    .optional(),
+  node_statuses: z.array(zWorkflowRunNodeStatus),
+})
+
+/**
+ * Stable step identifier returned by submitSteps.
+ */
+export const zStepId = z.string().min(1).max(128)
+
+export const zRunBatch = z.object({
+  id: z.string(),
+  batch_key: z.string(),
+  rationale: z.string(),
   created_at: z.iso.datetime({ offset: true }),
 })
 
-export const zListDashboardsResponse = z.object({
-  dashboards: z.array(zDashboardSummary),
-  next_page_token: z.string(),
+/**
+ * Step name, unique within its batch.
+ */
+export const zStepName = z
+  .string()
+  .min(1)
+  .max(63)
+  .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
+
+export const zStepKind = z.enum(["script", "subagent"])
+
+/**
+ * Queued until the step holds quota and its dependencies succeeded, Running once admitted, then Succeeded or Failed. Steps never retry. Canceled when its batch was canceled before it finished.
+ *
+ */
+export const zStepStatus = z.enum(["Queued", "Running", "Succeeded", "Failed", "Canceled"])
+
+/**
+ * Name of a step input, step output or uploaded file.
+ */
+export const zStepFileName = z
+  .string()
+  .min(1)
+  .max(63)
+  .regex(/^[A-Za-z0-9_][-A-Za-z0-9_.]*$/)
+
+/**
+ * A directory is stored and downloaded as one gzip-compressed tar archive.
+ */
+export const zStepOutputType = z.enum(["file", "directory"])
+
+export const zStepOutput = z.object({
+  name: zStepFileName,
+  type: zStepOutputType,
+})
+
+/**
+ * A file of this run: an uploaded file (upload), a declared output of a step (step_id and output), or a step's archived log (step_id and log). A step input may instead name another step of the same submission (step with output or log), which it then depends on.
+ *
+ */
+export const zArtifactRef = z.object({
+  upload: zStepFileName.optional(),
+  step_id: zStepId.optional(),
+  step: zStepName.optional(),
+  output: zStepFileName.optional(),
+  log: z.boolean().optional(),
+})
+
+export const zStepInput = z.object({
+  name: zStepFileName,
+  from: zArtifactRef,
+})
+
+export const zRunStep = z.object({
+  id: zStepId,
+  batch_id: z.string(),
+  name: zStepName,
+  node_name: zWorkflowNodeName,
+  kind: zStepKind,
+  status: zStepStatus,
+  reason: z.string().optional(),
+  queue_position: z.int().gte(1).optional(),
+  depends_on: z.array(zStepName),
+  outputs: z.array(zStepOutput),
+  result: z.string().optional(),
+  model: z.string().optional(),
+  tokens: z.coerce
+    .bigint()
+    .min(BigInt("-9223372036854775808"), {
+      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
+    })
+    .max(BigInt("9223372036854775807"), {
+      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
+    })
+    .optional(),
+  timeout_seconds: z.int(),
+  exit_code: z.int().optional(),
+  inputs: z.array(zStepInput).optional(),
+  delivered: z.boolean().optional(),
+  retry_of: zStepId.optional(),
+  retried_by: z.array(zStepId).optional(),
+  created_at: z.iso.datetime({ offset: true }),
+  started_at: z.iso.datetime({ offset: true }).optional(),
+  completed_at: z.iso.datetime({ offset: true }).optional(),
+})
+
+export const zGetStepsResponse = z.object({
+  batches: z.array(zRunBatch),
+  steps: z.array(zRunStep),
+})
+
+export const zWorkflowRunNodePatchPhase = z.enum(["Skipped", "Running", "Succeeded", "Failed"])
+
+export const zPatchWorkflowRunNodeStatusRequest = z.object({
+  phase: zWorkflowRunNodePatchPhase,
+  message: z.string().max(4096).optional(),
+})
+
+export const zWorkflowRunTerminalPhase = z.enum(["Succeeded", "Failed"])
+
+export const zPatchWorkflowRunStatusRequest = z.object({
+  phase: zWorkflowRunTerminalPhase,
+  message: z.string().max(4096).optional(),
 })
 
 export const zCreateDashboardRequest = z.object({
@@ -3407,1257 +953,122 @@ export const zPublishDashboardDataResponse = z.object({
   replayed: z.boolean(),
 })
 
-export const zQueryDashboardRequest = z.object({
-  from: z.iso.datetime({ offset: true }),
-  to: z.iso.datetime({ offset: true }),
-  max_points: z.int().gte(1).lte(1000).optional().default(240),
-  widgets: z.array(zDashboardWidgetName).max(48).optional(),
+export const zCreateWorkflowRequest = z.object({
+  replace: z.boolean().optional(),
+  workflow_name: zWorkflowName,
+  title: z.string().min(1).max(256),
+  summary: z.string().min(1).max(4096),
+  inputs: zWorkflowInputs.optional(),
+  arbitrary_json: zWorkflowArbitraryJson.optional(),
+  nodes: z.array(zWorkflowNode).min(1),
+  edges: z.array(zWorkflowEdge),
 })
 
-export const zDashboardTimePoint = z.object({
-  at: z.iso.datetime({ offset: true }),
-  values: z.array(z.number().nullable()).max(5),
+export const zStartWorkflowRunRequest = z.object({
+  delivery: zWorkflowDelivery.optional(),
+  inputs: zJsonValue.optional(),
+  timeout_seconds: z.int().gte(0).lte(604800).optional().default(3600),
 })
 
-export const zDashboardCategory = z.object({
-  label: z.string(),
-  values: z.array(z.number()).max(5),
+export const zArtifactUrl = z.object({
+  url: z.string(),
+  expires_at: z.iso.datetime({ offset: true }),
+  type: zStepOutputType,
 })
 
-export const zDashboardScatterPoint = z.object({
-  series: z
-    .int()
-    .min(-2147483648, { error: "Invalid value: Expected int32 to be >= -2147483648" })
-    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
-  x: z.number(),
-  y: z.number(),
-  label: z.string().min(1).max(120).optional(),
+export const zArtifactUploadRequest = z.object({
+  name: zStepFileName,
+  size: z.coerce.bigint().gte(BigInt(0)).lte(BigInt(5368709120)),
 })
 
-export const zDashboardSankeyNode = z.object({
-  name: z.string().min(1).max(120),
-})
-
-export const zDashboardSankeyLink = z.object({
-  source: z
-    .int()
-    .gte(0)
-    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
-  target: z
-    .int()
-    .gte(0)
-    .max(2147483647, { error: "Invalid value: Expected int32 to be <= 2147483647" }),
-  value: z.number().gt(0),
-})
-
-export const zDashboardWidgetError = z.object({
-  code: z.string(),
-  message: z.string(),
-  issue_paths: z.array(z.string()).max(5),
-  invalid_record_count: z.coerce.bigint().gte(BigInt(0)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-  remediation: z.string(),
-})
-
-export const zDashboardWidgetQueryStatus = z.enum([
-  "ok",
-  "empty",
-  "invalid_data",
-  "limit_exceeded",
-  "query_failed",
-])
-
-export const zDashboardWidgetQueryResult = z.object({
-  widget_name: zDashboardWidgetName,
-  data_revision: z.uuid(),
-  kind: zDashboardWidgetKind,
-  status: zDashboardWidgetQueryStatus,
-  bucket_seconds: z.coerce
-    .bigint()
-    .gte(BigInt(1))
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    })
-    .optional(),
-  points: z.array(zDashboardTimePoint),
-  categories: z.array(zDashboardCategory),
-  scatter: z.array(zDashboardScatterPoint),
-  sankey_nodes: z.array(zDashboardSankeyNode),
-  sankey_links: z.array(zDashboardSankeyLink),
-  value: z.number().optional(),
-  error: zDashboardWidgetError.optional(),
-})
-
-export const zQueryDashboardResponse = z.object({
-  from: z.iso.datetime({ offset: true }),
-  to: z.iso.datetime({ offset: true }),
-  widgets: z.array(zDashboardWidgetQueryResult),
-})
-
-export const zDashboardTableRow = z.object({
-  at: z.iso.datetime({ offset: true }),
-  cells: z.array(zDashboardCell).max(12),
-})
-
-export const zDashboardTablePage = z.object({
-  status: zDashboardWidgetQueryStatus,
-  rows: z.array(zDashboardTableRow).max(25),
-  next_page_token: z.string(),
-  error: zDashboardWidgetError.optional(),
-})
-
-export const zCodingProject = z.object({
-  last_agent_name: z.string().optional(),
-  deleting: z.boolean(),
-  id: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
-  name: z.string(),
-  repository_id: z.coerce
-    .bigint()
-    .min(BigInt("-9223372036854775808"), {
-      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
-    })
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    }),
-  repository: z.string(),
-  default_branch: z.string(),
-  created_at: z.iso.datetime({ offset: true }),
-})
-
-export const zChatSessionGroup = z.object({
-  project: zCodingProject.optional(),
-  group_by: zChatSessionGroupBy,
-  key: z.string(),
-  label: z.string(),
-  agent_name: zAgentName.optional(),
-  status: zChatSessionStatus.optional(),
-  date_bucket: zChatSessionDateBucket.optional(),
-  contains_active: z.boolean(),
-  sessions: z.array(zChatSession),
-  has_next_page: z.boolean(),
-  next_page_token: z.string(),
-})
-
-export const zListChatSessionsResponse = z.object({
-  archived_count: z.coerce
-    .bigint()
-    .min(BigInt("-9223372036854775808"), {
-      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
-    })
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    }),
-  snoozed_count: z.coerce
-    .bigint()
-    .min(BigInt("-9223372036854775808"), {
-      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
-    })
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    }),
-  sessions: z.array(zChatSession),
-  groups: z.array(zChatSessionGroup),
-  participant_filters: z.array(zChatSessionParticipant),
-  has_next_page: z.boolean(),
-  next_page_token: z.string(),
-})
-
-export const zCreateCodingProjectRequest = z.object({
-  name: z
+export const zStepScript = z.object({
+  interpreter: z
     .string()
     .min(1)
-    .max(80)
-    .regex(/.*\S.*/),
-  repository_id: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
+    .max(64)
+    .regex(/^[A-Za-z0-9._+-]+$/),
+  source: z.string().min(1).max(16384),
 })
 
-export const zCodingWorktree = z.object({
-  id: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
-  project_id: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
-  agent_name: z.string(),
-  directory: z.string(),
-  branch: z.string(),
-  ready: z.boolean(),
-  shared: z.boolean(),
-})
-
-export const zCodingThread = z.object({
-  id: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
-  session_id: z.string(),
-  repository_id: z.coerce
-    .bigint()
-    .min(BigInt("-9223372036854775808"), {
-      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
-    })
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    }),
-  repository: z.string(),
-  worktree: zCodingWorktree,
-})
-
-export const zCodingProjectAgent = z.object({
-  name: z.string(),
-  delete_disabled_reason: z.string().optional(),
-})
-
-export const zCodingProjectDetail = z.object({
-  project: zCodingProject,
-  agents: z.array(zCodingProjectAgent),
-  worktrees: z.array(zCodingWorktree),
-  threads: z.array(zCodingThread),
-})
-
-export const zPrepareCodingCheckoutRequest = z.object({
-  id: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
-  project_id: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
-  agent_name: z.string().min(1).max(32),
-  worktree_id: z
-    .string()
-    .regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/)
-    .optional(),
-  main_checkout: z.boolean().optional().default(false),
-  base_ref: z.string().min(1).max(1024).optional(),
+export const zStepSubagent = z.object({
+  prompt: z.string().min(1).max(16384),
+  model: z.string().min(1).max(256).optional(),
 })
 
 /**
- * Generate source-control text using the explicit request model, otherwise the sandbox small model, otherwise the thread model. A configured model that fails does not fall back to another model.
+ * A step. name, kind, timeout_seconds and the definition of its kind (script or subagent) are required unless retry_of is set. A retry starts from the original step's definition, including its inputs and outputs but not its depends_on or node_name. Every field given replaces the original's. node_name defaults to the run's Running node.
+ *
  */
-export const zCodingTextRequest = z.object({
-  purpose: z.enum(["branch", "commit", "pr"]),
-  text: z.string().max(48000).optional(),
-  expected_tree: z
-    .string()
-    .regex(/^[a-f0-9]{40,64}$/)
-    .optional(),
-  model: z
-    .object({
-      modelID: z.string().min(1),
-      providerID: z.string().min(1),
-    })
-    .optional(),
+export const zStepDefinition = z.object({
+  retry_of: zStepId.optional(),
+  name: zStepName.optional(),
+  node_name: zWorkflowNodeName.optional(),
+  kind: zStepKind.optional(),
+  script: zStepScript.optional(),
+  subagent: zStepSubagent.optional(),
+  depends_on: z.array(zStepName).max(50).optional(),
+  inputs: z.array(zStepInput).max(20).optional(),
+  outputs: z.array(zStepOutput).max(20).optional(),
+  timeout_seconds: z.int().gte(1).lte(86400).optional(),
 })
 
-export const zCodingPullRequestText = z.object({
-  title: z.string().min(1).max(256),
-  body: z.string().min(1).max(20000),
-})
-
-export const zCodingTextSuggestion = z.object({
-  text: z.string().min(1).max(20000),
-  pull_request: zCodingPullRequestText.optional(),
-})
-
-export const zCodingGitFile = z.object({
-  path: z.string(),
-  index: z.string(),
-  worktree: z.string(),
-  previous_path: z.string().optional(),
-  conflict: z.boolean(),
-})
-
-export const zCodingGitComparison = z.enum(["all", "unstaged", "staged"])
-
-export const zCodingGitRequest = z.object({
-  operation: z.enum([
-    "discover",
-    "status",
-    "diff",
-    "stage",
-    "unstage",
-    "stashes",
-    "stash_create",
-    "stash_apply",
-    "stash_pop",
-    "stash_drop",
-    "export",
-    "import",
-    "apply_commit",
-    "checkout",
-    "create_branch",
-    "prepare_commit",
-    "rename",
-    "remove",
-  ]),
-  comparison: zCodingGitComparison.optional(),
-  fresh: z.boolean().optional(),
-  revision: z
-    .string()
-    .regex(/^[a-f0-9]{64}$/)
-    .optional(),
-  hunk: z.int().gte(0).optional(),
-  stash: z
-    .string()
-    .regex(/^[a-f0-9]{40,64}$/)
-    .optional(),
-  message: z.string().max(1000).optional(),
-  restore_index: z.boolean().optional(),
-  paths: z.array(z.string().min(1).max(4096)).max(1000).optional(),
-  expected_tree: z
-    .string()
-    .regex(/^[a-f0-9]{40,64}$/)
-    .optional(),
-  expected_head: z
-    .string()
-    .regex(/^[a-f0-9]{40,64}$/)
-    .optional(),
-  ref: z.string().max(255).optional(),
-  bundle: z.string().max(89478488).optional(),
-})
-
-export const zCodingGitPatch = z.object({
-  path: z.string(),
-  patch: z.string(),
-  revision: z.string(),
-  can_stage_hunks: z.boolean(),
-  binary: z.boolean(),
-})
-
-export const zCodingGitStash = z.object({
-  oid: z.string(),
-  reference: z.string(),
-  message: z.string(),
-  created_at: z.iso.datetime({ offset: true }),
-})
-
-export const zCodingRef = z.object({
-  ref: z.string(),
-  name: z.string(),
-  head: z.string(),
-  remote: z.boolean(),
-  worktree: z.string().optional(),
-  current: z.boolean(),
-  default: z.boolean(),
-  committed_at: z.coerce
-    .bigint()
-    .min(BigInt("-9223372036854775808"), {
-      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
-    })
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    }),
-})
-
-export const zCodingDiscoveredWorktree = z.object({
-  directory: z.string(),
-  branch: z.string(),
-  head: z.string(),
-  managed_id: z.string().optional(),
-  available: z.boolean(),
-  reason: z.string().optional(),
-  locked: z.boolean(),
-})
-
-export const zCodingRepositorySnapshot = z.object({
-  refs: z.array(zCodingRef),
-  worktrees: z.array(zCodingDiscoveredWorktree),
-  revision: z.string(),
-  updated_at: z.iso.datetime({ offset: true }).optional(),
-  refreshing: z.boolean(),
-  error: z.string().optional(),
-  total_count: z.int(),
-  next_cursor: z.string().optional(),
-})
-
-export const zAdoptCodingWorktreeRequest = z.object({
-  agent_name: z.string().min(1).max(32),
-  directory: z.string().min(1).max(4096),
-})
-
-export const zCodingPullRequest = z.object({
-  number: z.int(),
-  url: z.string(),
-})
-
-export const zCodingGitResult = z.object({
-  head: z.string(),
-  branch: z.string(),
-  default_branch: z.string(),
-  remote_head: z.string(),
-  ahead: z.int(),
-  behind: z.int(),
-  ahead_of_default: z.int(),
-  files: z.array(zCodingGitFile),
-  revision: z.string(),
-  patches: z.array(zCodingGitPatch).optional(),
-  stashes: z.array(zCodingGitStash).optional(),
-  bundle: z.string().optional(),
-  tree: z.string().optional(),
-  repository: zCodingRepositorySnapshot.optional(),
-  pull_request: zCodingPullRequest.optional(),
-  remote_error: z.string().optional(),
-})
-
-export const zCodingAction = z.enum([
-  "commit",
-  "push",
-  "pull",
-  "fetch",
-  "create_pr",
-  "commit_push",
-  "commit_push_pr",
-  "name_branch",
-])
-
-export const zCodingOperationRequest = z.object({
-  id: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
-  agent_name: z.string().min(1).max(32),
-  session_id: z.string().min(1),
-  action: zCodingAction,
-  branch: z.string(),
-  expected_head: z.string().regex(/^[a-f0-9]{40,64}$/),
-  revision: z.string().regex(/^[a-f0-9]{64}$/),
-  expected_tree: z
-    .string()
-    .regex(/^[a-f0-9]{40,64}$/)
-    .optional(),
-  message: z.string().max(20000).optional(),
-  feature_branch: z.boolean().optional().default(false),
-  text: z.string().min(1).max(16000).optional(),
-  model: z
-    .object({
-      modelID: z.string().min(1),
-      providerID: z.string().min(1),
-    })
-    .optional(),
-  paths: z.array(z.string().min(1).max(4096)).max(1000).optional(),
-})
-
-export const zCodingOperation = z.object({
-  id: z.string(),
-  project_id: z.string(),
-  worktree_id: z.string(),
-  agent_name: z.string(),
-  session_id: z.string(),
-  action: zCodingAction,
-  state: z.enum(["queued", "running", "succeeded", "failed", "interrupted"]),
-  stage: z.string(),
-  created_at: z.iso.datetime({ offset: true }),
-  updated_at: z.iso.datetime({ offset: true }),
-  commit: z.string().optional(),
-  pushed: z.boolean(),
-  pull_request: zCodingPullRequest.optional(),
-  error: z.string().optional(),
-})
-
-export const zCodingRepositoryItem = z.object({
-  id: z.coerce
-    .bigint()
-    .min(BigInt("-9223372036854775808"), {
-      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
-    })
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    }),
-  name: z.string(),
-  private: z.boolean(),
-})
-
-export const zCodingRepositoryPage = z.object({
-  repositories: z.array(zCodingRepositoryItem),
-  next_page: z.int().optional(),
-})
-
-export const zGuardrailContext = z.object({
-  phase: z.enum(["request", "response"]),
-  guard: z.string(),
-  policyName: z.string(),
-  policyId: z.string(),
-  checkName: z.string(),
-  checkId: z.string(),
-  message: z.string(),
-  scopes: z.array(z.enum(["instructions", "conversation", "toolArguments", "toolResults"])),
-  matchedScope: z.enum(["instructions", "conversation", "toolArguments", "toolResults"]).optional(),
-  reason: z.enum(["policy_violation", "checker_error"]).optional(),
-})
-
-export const zGuardrailError = z.object({
-  type: z.enum(["invalid_request_error", "api_error"]),
-  code: z.enum(["content_policy_violation", "guardrail_unavailable"]),
-  message: z.string(),
-  param: z.string().nullish(),
-  guardrail: zGuardrailContext,
-})
-
-export const zGuardrailRejection = z.object({
-  error: zGuardrailError,
-})
-
-export const zGuardrailEventChartPoint = z.object({
-  time: z.iso.datetime({ offset: true }),
-  count: z.coerce
-    .bigint()
-    .min(BigInt("-9223372036854775808"), {
-      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
-    })
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    }),
-})
-
-export const zGuardrailEventChart = z.object({
-  points: z.array(zGuardrailEventChartPoint),
-  total: z.coerce
-    .bigint()
-    .min(BigInt("-9223372036854775808"), {
-      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
-    })
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    }),
-  bucket_seconds: z.coerce
-    .bigint()
-    .min(BigInt("-9223372036854775808"), {
-      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
-    })
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    }),
-})
-
-export const zGuardrailAgentSource = z.object({
-  workspace_id: z.string(),
-  name: z.string(),
-})
-
-export const zGuardrailEventSources = z.object({
-  agents: z.array(zGuardrailAgentSource),
-  apps: z.array(zLensApp),
-})
-
-export const zGuardrailRuntimeEvaluation = z.object({
-  phase: z.enum(["request", "response"]),
-  guard: z.string(),
-  action: z.enum(["failOpen", "audit", "mask", "reject"]),
-  guardrailId: z.string().optional(),
-  guardrailVersion: z.string().optional(),
-  error: z.string().max(4096).optional(),
-  context: zGuardrailContext.optional(),
-})
-
-export const zGuardrailEvaluationResult = z.object({
-  blocked: z.boolean(),
-  revision: z.string(),
-  evaluations: z.array(zGuardrailRuntimeEvaluation),
+export const zSubmitStepsRequest = z.object({
+  batch_key: z.string().min(1).max(128),
+  rationale: z.string().min(1).max(500),
+  steps: z.array(zStepDefinition).min(1).max(50),
 })
 
 /**
- * Authorized Lens model operation correlated with this evaluation.
+ * Stable batch identifier returned by submitSteps.
  */
-export const zGuardrailTraceSource = z.object({
-  workspace_id: z.string(),
-  agent_name: z.string(),
-  client_id: z.string(),
-  user_id: z.string(),
-  session_id: z.string(),
-  trace_id: zTraceId,
-  span_id: zSpanId,
-  operation_id: z.coerce
-    .bigint()
-    .min(BigInt("-9223372036854775808"), {
-      error: "Invalid value: Expected int64 to be >= -9223372036854775808",
-    })
-    .max(BigInt("9223372036854775807"), {
-      error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-    }),
-  listed: z.boolean(),
+export const zStepBatchId = z.string().min(1).max(63)
+
+export const zSubmittedStep = z.object({
+  id: zStepId,
+  name: zStepName,
 })
 
-export const zGuardrailEvent = z.object({
-  id: z.string(),
-  organization_id: z.string(),
-  workspace_id: z.string(),
-  occurred_at: z.iso.datetime({ offset: true }),
-  expires_at: z.iso.datetime({ offset: true }),
-  sandbox_name: z.string(),
-  subject_name: z.string(),
-  agent_name: z.string(),
-  client_id: z.string(),
-  session_id: z.string(),
-  model: z.string(),
-  trace_id: z.string(),
-  span_id: z.string(),
-  revision: z.string(),
-  evaluation: zGuardrailRuntimeEvaluation,
-  trace_source: zGuardrailTraceSource.optional(),
-  request_body: z.string().optional(),
+export const zSubmitStepsResponse = z.object({
+  batch_id: zStepBatchId,
+  steps: z.array(zSubmittedStep),
 })
 
-export const zListGuardrailEventsResponse = z.object({
-  events: z.array(zGuardrailEvent),
-  next_cursor: z.string().optional(),
+export const zCancelStepBatchResponse = z.object({
+  batch_id: zStepBatchId,
+  steps: z.array(zStepId),
 })
 
-export const zApiError = z.object({
-  name: z.enum(["APIError"]),
-  data: z.object({
-    message: z.string(),
-    statusCode: z.int().gte(0).optional(),
-    isRetryable: z.boolean(),
-    responseHeaders: z.record(z.string(), z.string()).optional(),
-    responseBody: z.string().optional(),
-    metadata: z.record(z.string(), z.string()).optional(),
-  }),
+export const zReceiveStepsRequest = z.object({
+  step_ids: z.array(zStepId).min(1).max(100),
 })
 
-export const zAgentPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["agent"]),
-  name: z.string(),
-  source: z
-    .object({
-      value: z.string(),
-      start: z.int().gte(0),
-      end: z.int().gte(0),
-    })
-    .optional(),
+export const zReceiveStepsResponse = z.object({
+  steps: z.array(zRunStep),
+  notified: z.array(zStepId),
 })
 
-export const zCompactionPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["compaction"]),
-  auto: z.boolean(),
-  overflow: z.boolean().optional(),
-  tail_start_id: z.string().regex(/^msg/).optional(),
+export const zCreateWorkflowScheduleRequest = z.object({
+  context_session_id: z.string().optional(),
+  delivery: zWorkflowDelivery.optional(),
+  name: zWorkflowScheduleName,
+  schedule: z.string().min(1),
+  time_zone: z.string().optional(),
+  inputs: zJsonValue.optional(),
+  timeout_seconds: z.int().gte(0).lte(604800),
+  suspend: z.boolean().optional(),
+  successful_runs_history_limit: z.int().gte(1).lte(10).optional(),
+  failed_runs_history_limit: z.int().gte(1).lte(10).optional(),
 })
 
-export const zContentFilterError = z.object({
-  name: z.enum(["ContentFilterError"]),
-  data: z.object({
-    message: z.string(),
-  }),
-})
-
-export const zContextOverflowError = z.object({
-  name: z.enum(["ContextOverflowError"]),
-  data: z.object({
-    message: z.string(),
-    responseBody: z.string().optional(),
-  }),
-})
-
-export const zFilePartSourceText = z.object({
-  value: z.string(),
-  start: z.number(),
-  end: z.number(),
-})
-
-export const zFileSource = z.object({
-  text: zFilePartSourceText,
-  type: z.enum(["file"]),
-  path: z.string(),
-})
-
-export const zJsonSchema = z.record(z.string(), z.unknown())
-
-export const zMessageAbortedError = z.object({
-  name: z.enum(["MessageAbortedError"]),
-  data: z.object({
-    message: z.string(),
-  }),
-})
-
-export const zMessageOutputLengthError = z.object({
-  name: z.enum(["MessageOutputLengthError"]),
-  data: z.record(z.string(), z.unknown()),
-})
-
-export const zOutputFormatJsonSchema = z.object({
-  type: z.enum(["json_schema"]),
-  schema: zJsonSchema,
-  retryCount: z.int().gte(0).optional(),
-})
-
-export const zOutputFormatText = z.object({
-  type: z.enum(["text"]),
-})
-
-export const zOutputFormat = z.union([zOutputFormatText, zOutputFormatJsonSchema])
-
-export const zPatchPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["patch"]),
-  hash: z.string(),
-  files: z.array(z.string()),
-})
-
-export const zPermissionAction = z.enum(["allow", "deny", "ask"])
-
-export const zPermissionRule = z.object({
-  permission: z.string(),
-  pattern: z.string(),
-  action: zPermissionAction,
-})
-
-export const zPermissionRuleset = z.array(zPermissionRule)
-
-export const zProviderAuthError = z.object({
-  name: z.enum(["ProviderAuthError"]),
-  data: z.object({
-    providerID: z.string(),
-    message: z.string(),
-  }),
-})
-
-export const zRange = z.object({
-  start: z.object({
-    line: z.int().gte(0),
-    character: z.int().gte(0),
-  }),
-  end: z.object({
-    line: z.int().gte(0),
-    character: z.int().gte(0),
-  }),
-})
-
-export const zReasoningPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["reasoning"]),
-  text: z.string(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
-  time: z.object({
-    start: z.int().gte(0),
-    end: z.int().gte(0).optional(),
-  }),
-})
-
-export const zResourceSource = z.object({
-  text: zFilePartSourceText,
-  type: z.enum(["resource"]),
-  clientName: z.string(),
-  uri: z.string(),
-})
-
-export const zRetryPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["retry"]),
-  attempt: z.int().gte(0),
-  error: zApiError,
-  time: z.object({
-    created: z.int().gte(0),
-  }),
-})
-
-export const zSnapshotFileDiff = z.object({
-  file: z.string().optional(),
-  patch: z.string().optional(),
-  additions: z.number(),
-  deletions: z.number(),
-  status: z.enum(["added", "deleted", "modified"]).optional(),
-})
-
-export const zSession = z.object({
-  id: z.string().regex(/^ses/),
-  slug: z.string(),
-  projectID: z.string(),
-  workspaceID: z.string().regex(/^wrk/).optional(),
-  directory: z.string(),
-  path: z.string().optional(),
-  parentID: z.string().regex(/^ses/).optional(),
-  summary: z
-    .object({
-      additions: z.number(),
-      deletions: z.number(),
-      files: z.number(),
-      diffs: z.array(zSnapshotFileDiff).optional(),
-    })
-    .optional(),
-  cost: z.number().optional(),
-  tokens: z
-    .object({
-      input: z.number(),
-      output: z.number(),
-      reasoning: z.number(),
-      cache: z.object({
-        read: z.number(),
-        write: z.number(),
-      }),
-    })
-    .optional(),
-  share: z
-    .object({
-      url: z.string(),
-    })
-    .optional(),
-  title: z.string(),
-  agent: z.string().optional(),
-  model: z
-    .object({
-      id: z.string(),
-      providerID: z.string(),
-      variant: z.string().optional(),
-    })
-    .optional(),
-  version: z.string(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
-  time: z.object({
-    created: z.int().gte(0),
-    updated: z.int().gte(0),
-    compacting: z.int().gte(0).optional(),
-    archived: z.number().optional(),
-  }),
-  permission: zPermissionRuleset.optional(),
-  revert: z
-    .object({
-      messageID: z.string().regex(/^msg/),
-      partID: z.string().regex(/^prt/).optional(),
-      snapshot: z.string().optional(),
-      diff: z.string().optional(),
-    })
-    .optional(),
-})
-
-export const zSnapshotPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["snapshot"]),
-  snapshot: z.string(),
-})
-
-export const zStepFinishPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["step-finish"]),
-  reason: z.string(),
-  snapshot: z.string().optional(),
-  cost: z.number(),
-  tokens: z.object({
-    total: z.number().optional(),
-    input: z.number(),
-    output: z.number(),
-    reasoning: z.number(),
-    cache: z.object({
-      read: z.number(),
-      write: z.number(),
-    }),
-  }),
-})
-
-export const zStepStartPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["step-start"]),
-  snapshot: z.string().optional(),
-})
-
-export const zStructuredOutputError = z.object({
-  name: z.enum(["StructuredOutputError"]),
-  data: z.object({
-    message: z.string(),
-    retries: z.int().gte(0),
-  }),
-})
-
-export const zSubtaskPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["subtask"]),
-  prompt: z.string(),
-  description: z.string(),
-  agent: z.string(),
-  model: z
-    .object({
-      providerID: z.string(),
-      modelID: z.string(),
-    })
-    .optional(),
-  command: z.string().optional(),
-})
-
-export const zSymbolSource = z.object({
-  text: zFilePartSourceText,
-  type: z.enum(["symbol"]),
-  path: z.string(),
-  range: zRange,
-  name: z.string(),
-  kind: z.int().gte(0),
-})
-
-export const zFilePartSource = z.union([zFileSource, zSymbolSource, zResourceSource])
-
-export const zFilePart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["file"]),
-  mime: z.string(),
-  filename: z.string().optional(),
-  url: z.string(),
-  source: zFilePartSource.optional(),
-})
-
-export const zTextPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["text"]),
-  text: z.string(),
-  synthetic: z.boolean().optional(),
-  ignored: z.boolean().optional(),
-  time: z
-    .object({
-      start: z.int().gte(0),
-      end: z.int().gte(0).optional(),
-    })
-    .optional(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
-})
-
-export const zToolStateCompleted = z.object({
-  status: z.enum(["completed"]),
-  input: z.record(z.string(), z.unknown()),
-  output: z.string(),
-  title: z.string(),
-  metadata: z.record(z.string(), z.unknown()),
-  time: z.object({
-    start: z.int().gte(0),
-    end: z.int().gte(0),
-    compacted: z.int().gte(0).optional(),
-  }),
-  attachments: z.array(zFilePart).optional(),
-})
-
-export const zToolStateError = z.object({
-  status: z.enum(["error"]),
-  input: z.record(z.string(), z.unknown()),
-  error: z.string(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
-  time: z.object({
-    start: z.int().gte(0),
-    end: z.int().gte(0),
-  }),
-})
-
-export const zToolStatePending = z.object({
-  status: z.enum(["pending"]),
-  input: z.record(z.string(), z.unknown()),
-  raw: z.string(),
-})
-
-export const zToolStateRunning = z.object({
-  status: z.enum(["running"]),
-  input: z.record(z.string(), z.unknown()),
-  title: z.string().optional(),
-  metadata: z.record(z.string(), z.unknown()).optional(),
-  time: z.object({
-    start: z.int().gte(0),
-  }),
-})
-
-export const zToolState = z.union([
-  zToolStatePending,
-  zToolStateRunning,
-  zToolStateCompleted,
-  zToolStateError,
-])
-
-export const zToolPart = z.object({
-  id: z.string().regex(/^prt/),
-  sessionID: z.string().regex(/^ses/),
-  messageID: z.string().regex(/^msg/),
-  type: z.enum(["tool"]),
-  callID: z.string(),
-  tool: z.string(),
-  state: zToolState,
-  metadata: z.record(z.string(), z.unknown()).optional(),
-})
-
-export const zPart = z.union([
-  zTextPart,
-  zSubtaskPart,
-  zReasoningPart,
-  zFilePart,
-  zToolPart,
-  zStepStartPart,
-  zStepFinishPart,
-  zSnapshotPart,
-  zPatchPart,
-  zAgentPart,
-  zRetryPart,
-  zCompactionPart,
-])
-
-export const zUnknownError = z.object({
-  name: z.enum(["UnknownError"]),
-  data: z.object({
-    message: z.string(),
-    ref: z.string().optional(),
-  }),
-})
-
-export const zAssistantMessage = z.object({
-  id: z.string().regex(/^msg/),
-  sessionID: z.string().regex(/^ses/),
-  role: z.enum(["assistant"]),
-  time: z.object({
-    created: z.int().gte(0),
-    completed: z.int().gte(0).optional(),
-  }),
-  error: z
-    .union([
-      zProviderAuthError,
-      zUnknownError,
-      zMessageOutputLengthError,
-      zMessageAbortedError,
-      zStructuredOutputError,
-      zContextOverflowError,
-      zContentFilterError,
-      zApiError,
-    ])
-    .optional(),
-  parentID: z.string().regex(/^msg/),
-  modelID: z.string(),
-  providerID: z.string(),
-  mode: z.string(),
-  agent: z.string(),
-  path: z.object({
-    cwd: z.string(),
-    root: z.string(),
-  }),
-  summary: z.boolean().optional(),
-  cost: z.number(),
-  tokens: z.object({
-    total: z.number().optional(),
-    input: z.number(),
-    output: z.number(),
-    reasoning: z.number(),
-    cache: z.object({
-      read: z.number(),
-      write: z.number(),
-    }),
-  }),
-  structured: z.unknown().optional(),
-  variant: z.string().optional(),
-  finish: z.string().optional(),
-})
-
-export const zUserMessage = z.object({
-  id: z.string().regex(/^msg/),
-  sessionID: z.string().regex(/^ses/),
-  role: z.enum(["user"]),
-  time: z.object({
-    created: z.number().gte(0),
-  }),
-  format: zOutputFormat.optional(),
-  summary: z
-    .object({
-      title: z.string().optional(),
-      body: z.string().optional(),
-      diffs: z.array(zSnapshotFileDiff),
-    })
-    .optional(),
-  agent: z.string(),
-  model: z.object({
-    providerID: z.string(),
-    modelID: z.string(),
-    variant: z.string().optional(),
-  }),
-  system: z.string().optional(),
-  tools: z.record(z.string(), z.boolean()).optional(),
-})
-
-export const zMessage = z.union([zUserMessage, zAssistantMessage])
-
-export const zEvaluationTranscriptSession = z.object({
-  session_id: z.string(),
-  session: zSession,
-  messages: z.array(
-    z.object({
-      info: zMessage,
-      parts: z.array(zPart),
-    })
-  ),
-})
-
-export const zEvaluationExecution = z.object({
-  model: zEvaluationModel,
-  run_name: z.string(),
-  state: z.enum(["queued", "running", "judging", "completed", "error", "cancelled"]),
-  run_status: zWorkflowRunStatus.optional(),
-  run_reason: z.string().optional(),
-  run: zWorkflowRunDetail.optional(),
-  message: z.string().optional(),
-  session_id: z.string().optional(),
-  transcript: z.array(zEvaluationTranscriptSession).optional(),
-  measured_efficiency: z.number().gte(0).lte(1).optional(),
-  tokens: z.number().gte(0).optional(),
-  tool_calls: z.int().gte(0).optional(),
-  duration_seconds: z.number().gte(0).optional(),
-  judgment: zEvaluationJudgment.optional(),
-  judge_context_compacted: z.boolean().optional(),
-  score: z.number().gte(0).lte(100).optional(),
-})
-
-export const zWorkflowEvaluation = z.object({
-  id: z.uuid(),
-  request: zWorkflowEvaluationRequest,
-  workflow: zWorkflow,
-  executions: z.array(zEvaluationExecution),
-  state: zWorkflowEvaluationState,
-  message: z.string().optional(),
-  created_at: z.iso.datetime({ offset: true }),
-  updated_at: z.iso.datetime({ offset: true }),
-  scoring_version: z.enum(["trace-v1"]),
-  references: zEvaluationReferences.optional(),
-})
-
-export const zWorkflowEvaluationSummary = z.object({
-  id: z.uuid(),
-  judge: zEvaluationModel,
-  executions: z.array(zEvaluationExecution),
-  state: zWorkflowEvaluationState,
-  created_at: z.iso.datetime({ offset: true }),
-})
-
-export const zGuardrailConnectionInputWritable = z.object({
-  name: z
-    .string()
-    .max(63)
-    .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/),
-  displayName: z.string().min(1).max(128),
-  description: z.string().max(2048).optional(),
-  provider: z.enum(["AccuKnox", "OpenAI", "Bedrock", "ModelArmor", "Webhook"]),
-  endpoint: z.string().optional(),
-  region: z.string().optional(),
-  credentials: zGuardrailCredentials.optional(),
-})
-
-export const zJsonValueWritable = z
-  .union([
-    z.boolean(),
-    z.number(),
-    z.string(),
-    z.array(z.lazy((): any => zJsonValueWritable)),
-    z.record(
-      z.string(),
-      z.lazy((): any => zJsonValueWritable)
-    ),
-  ])
-  .nullable()
-
-export const zWorkflowRunInputsWritable = zJsonValueWritable
-
-export const zJsonObjectWritable = z.record(z.string(), zJsonValueWritable)
-
-export const zCreateInferenceProviderOAuthTicketRequestWritable = z.object({
-  resource_version: z.string().min(1).optional(),
-  kind: z.enum(["OpenAICodex", "ClaudeSubscription"]),
-  credentials: zInferenceProviderOAuthCredentials,
-})
-
-export const zOpenAiInferenceProviderWriteWritable = z.object({
-  catalog_provider: z.string().min(1).max(128),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-  kind: z.enum(["OpenAI"]),
-  openai: zOpenAiProviderConfig,
-  credentials: zInferenceProviderApiKeyCredentials,
-})
-
-export const zAnthropicInferenceProviderWriteWritable = z.object({
-  catalog_provider: z.string().min(1).max(128),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-  kind: z.enum(["Anthropic"]),
-  anthropic: zAnthropicProviderConfig,
-  credentials: zInferenceProviderApiKeyCredentials,
-})
-
-export const zGeminiInferenceProviderWriteWritable = z.object({
-  catalog_provider: z.string().min(1).max(128),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-  kind: z.enum(["Gemini"]),
-  gemini: zGeminiProviderConfig,
-  credentials: zInferenceProviderApiKeyCredentials,
-})
-
-export const zVertexAiInferenceProviderWriteWritable = z.object({
-  catalog_provider: z.string().min(1).max(128),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-  kind: z.enum(["VertexAI"]),
-  vertex_ai: zVertexAiProviderConfig,
-  credentials: zInferenceProviderVertexCredentials,
-})
-
-export const zBedrockInferenceProviderWriteWritable = z.object({
-  catalog_provider: z.string().min(1).max(128),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-  kind: z.enum(["Bedrock"]),
-  bedrock: zBedrockProviderConfig,
-  credentials: zInferenceProviderBedrockCredentials,
-})
-
-export const zAzureInferenceProviderWriteWritable = z.object({
-  catalog_provider: z.string().min(1).max(128),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-  kind: z.enum(["Azure"]),
-  azure: zAzureProviderConfig,
-  credentials: zInferenceProviderAzureCredentials,
-})
-
-export const zOpenAiCompatibleInferenceProviderWriteWritable = z.object({
-  catalog_provider: z.string().min(1).max(128),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-  kind: z.enum(["OpenAICompatible"]),
-  openai_compatible: zCompatibleProviderConfig,
-  credentials: zInferenceProviderApiKeyCredentials,
-})
-
-export const zAnthropicCompatibleInferenceProviderWriteWritable = z.object({
-  catalog_provider: z.string().min(1).max(128),
-  display_name: z.string().min(1).max(128),
-  models: z.array(zInferenceModel).min(1).max(500),
-  kind: z.enum(["AnthropicCompatible"]),
-  anthropic_compatible: zCompatibleProviderConfig,
-  credentials: zInferenceProviderApiKeyCredentials,
-})
-
-export const zInferenceProviderWriteDiscriminatorWritable = z.discriminatedUnion("kind", [
-  zOpenAiInferenceProviderWriteWritable.extend({ kind: z.literal("OpenAI") }),
-  zOpenAiCodexInferenceProviderWrite.extend({ kind: z.literal("OpenAICodex") }),
-  zClaudeSubscriptionInferenceProviderWrite.extend({ kind: z.literal("ClaudeSubscription") }),
-  zAnthropicInferenceProviderWriteWritable.extend({ kind: z.literal("Anthropic") }),
-  zGeminiInferenceProviderWriteWritable.extend({ kind: z.literal("Gemini") }),
-  zVertexAiInferenceProviderWriteWritable.extend({ kind: z.literal("VertexAI") }),
-  zBedrockInferenceProviderWriteWritable.extend({ kind: z.literal("Bedrock") }),
-  zAzureInferenceProviderWriteWritable.extend({ kind: z.literal("Azure") }),
-  zOpenAiCompatibleInferenceProviderWriteWritable.extend({ kind: z.literal("OpenAICompatible") }),
-  zAnthropicCompatibleInferenceProviderWriteWritable.extend({
-    kind: z.literal("AnthropicCompatible"),
-  }),
-])
-
-export const zCreateInferenceProviderRequestWritable = z.object({
-  provider: zInferenceProviderWriteDiscriminatorWritable,
-  oauth_ticket: z.string().min(1).max(256).optional(),
-})
-
-export const zUpdateInferenceProviderRequestWritable = z.object({
-  oauth_ticket: z.string().min(1).optional(),
-  resource_version: z.string().min(1),
-  provider: zInferenceProviderWriteDiscriminatorWritable,
+export const zUpdateWorkflowScheduleRequest = z.object({
+  delivery: zWorkflowDelivery.optional(),
+  schedule: z.string().min(1),
+  time_zone: z.string().optional(),
+  inputs: zJsonValue.optional(),
+  timeout_seconds: z.int().gte(0).lte(604800),
+  suspend: z.boolean().optional(),
+  successful_runs_history_limit: z.int().gte(1).lte(10).optional(),
+  failed_runs_history_limit: z.int().gte(1).lte(10).optional(),
 })
 
 /**
@@ -4676,7 +1087,7 @@ export const zInheritedResourceTypePath = zInheritedResourceType
 export const zResourceScopeQuery = zResourceScope
 
 /**
- * Current or historical Workspace slug.
+ * Workspace slug.
  */
 export const zWorkspaceSlugPath = z.string().min(1).max(128)
 
@@ -4857,7 +1268,7 @@ export const zWorkflowScheduleSortByQuery = z.enum([
 ])
 
 /**
- * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed; the response includes a warning.
+ * When true, append compatible secret hosts that are missing from the agent sandbox allowed host list before creating the secret. Inherited Organisation sandboxes are not changed, and the response includes a warning.
  *
  */
 export const zUpdateSandboxQuery = z.boolean().default(false)
@@ -4938,1834 +1349,15 @@ export const zDashboardNamePath = zDashboardName
 export const zDashboardWidgetNamePath = zDashboardWidgetName
 
 /**
- * Stable publish call identifier.
- */
-export const zIdempotencyKeyHeader = z.string().min(1).max(128)
-
-export const zListCopilotStudioIntegrationsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zListCopilotStudioIntegrationsQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-})
-
-/**
- * Successful response.
- */
-export const zListCopilotStudioIntegrationsResponse2 = zListCopilotStudioIntegrationsResponse
-
-export const zCreateCopilotStudioIntegrationBody = zCopilotStudioIntegrationInput
-
-export const zCreateCopilotStudioIntegrationHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Successful response.
- */
-export const zCreateCopilotStudioIntegrationResponse = zCopilotStudioIntegration
-
-export const zGetCopilotStudioIntegrationHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zGetCopilotStudioIntegrationPath = z.object({
-  integrationId: z.string(),
-})
-
-/**
- * Successful response.
- */
-export const zGetCopilotStudioIntegrationResponse = zCopilotStudioIntegration
-
-export const zUpdateCopilotStudioIntegrationBody = zCopilotStudioIntegrationInput
-
-export const zUpdateCopilotStudioIntegrationHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zUpdateCopilotStudioIntegrationPath = z.object({
-  integrationId: z.string(),
-})
-
-/**
- * Successful response.
- */
-export const zUpdateCopilotStudioIntegrationResponse = zCopilotStudioIntegration
-
-export const zListCopilotStudioAgentsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zListCopilotStudioAgentsPath = z.object({
-  integrationId: z.string(),
-})
-
-export const zListCopilotStudioAgentsQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-})
-
-/**
- * Successful response.
- */
-export const zListCopilotStudioAgentsResponse2 = zListCopilotStudioAgentsResponse
-
-/**
- * Workspace-scoped app telemetry.
- */
-export const zListLensAppsResponse2 = zListLensAppsResponse
-
-export const zListAppSessionsPath = z.object({
-  clientID: z.string().min(1),
-})
-
-export const zListAppSessionsQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  session_id: z.string().min(1).optional(),
-})
-
-/**
- * Observed sessions, ordered by last activity and native session ID.
- */
-export const zListAppSessionsResponse2 = zListAppSessionsResponse
-
-export const zListAppTracesPath = z.object({
-  clientID: z.string().min(1),
-})
-
-export const zListAppTracesQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  started_after: z.iso.datetime({ offset: true }).optional(),
-  started_before: z.iso.datetime({ offset: true }).optional(),
-  session_id: z.string().min(1).optional(),
-  user_id: z.string().min(1).optional(),
-})
-
-/**
- * Workspace-scoped app telemetry.
- */
-export const zListAppTracesResponse2 = zListAppTracesResponse
-
-export const zGetAppTraceChartPath = z.object({
-  clientID: z.string().min(1),
-})
-
-export const zGetAppTraceChartQuery = z.object({
-  started_after: z.iso.datetime({ offset: true }).optional(),
-  started_before: z.iso.datetime({ offset: true }).optional(),
-  session_id: z.string().min(1).optional(),
-  user_id: z.string().min(1).optional(),
-})
-
-/**
- * Workspace-scoped app telemetry.
- */
-export const zGetAppTraceChartResponse = zAppTraceChartResponse
-
-export const zListAppSpansPath = z.object({
-  clientID: z.string().min(1),
-  traceID: zTraceId,
-})
-
-export const zListAppSpansQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  include_recording: z.boolean().optional().default(false),
-})
-
-/**
- * Workspace-scoped app telemetry.
- */
-export const zListAppSpansResponse2 = zListAppSpansResponse
-
-export const zGetAppOperationPath = z.object({
-  clientID: z.string().min(1),
-  operationID: z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  }),
-})
-
-/**
- * Workspace-scoped app telemetry.
- */
-export const zGetAppOperationResponse = zAppOperationResponse
-
-export const zGetAppMcpGraphPath = z.object({
-  clientID: z.string().min(1),
-})
-
-export const zGetAppMcpGraphQuery = z.object({
-  from: z.iso.date(),
-  to: z.iso.date(),
-  session_id: z.string().min(1).optional(),
-  user_id: z.string().min(1).optional(),
-})
-
-/**
- * Workspace-scoped app telemetry.
- */
-export const zGetAppMcpGraphResponse = zAppMcpGraphResponse
-
-export const zWatchExternalAgentsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Workspace external agent change notifications.
- */
-export const zWatchExternalAgentsResponse = zWatchExternalAgentsEvent
-
-export const zGetDelegationCatalogHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zGetDelegationCatalogQuery = z.object({
-  include_unavailable: z.boolean().optional().default(false),
-})
-
-/**
- * Exact selectable capabilities.
- */
-export const zGetDelegationCatalogResponse = zDelegationCatalog
-
-/**
- * The actor's projects.
- */
-export const zListCodingProjectsResponse = z.array(zCodingProject)
-
-export const zCreateCodingProjectBody = zCreateCodingProjectRequest
-
-/**
- * Created project.
- */
-export const zCreateCodingProjectResponse = zCodingProject
-
-export const zDeleteCodingProjectPath = z.object({
-  projectId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
-})
-
-/**
- * Project deleted. Its conversations and checkout files leave each Agent once that Agent is ready, so a sleeping Agent never holds up deletion.
+ * The OpenCode session the run's Agent acts from. It must be the run's own session.
  *
  */
-export const zDeleteCodingProjectResponse = z.void()
+export const zSessionIdHeader = z.string().min(1).max(128)
 
-export const zGetCodingProjectPath = z.object({
-  projectId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
-})
-
-/**
- * Project and checkouts.
- */
-export const zGetCodingProjectResponse = zCodingProjectDetail
-
-export const zRenameCodingProjectBody = z.object({
-  name: z
-    .string()
-    .min(1)
-    .max(80)
-    .regex(/.*\S.*/),
-})
-
-export const zRenameCodingProjectPath = z.object({
-  projectId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
-})
-
-/**
- * Renamed.
- */
-export const zRenameCodingProjectResponse = z.void()
-
-export const zUpdateCodingProjectPreferenceBody = z.object({
-  agent_name: zAgentName,
-})
-
-export const zUpdateCodingProjectPreferencePath = z.object({
-  projectId: z.string(),
-})
-
-/**
- * Updated preference.
- */
-export const zUpdateCodingProjectPreferenceResponse = z.void()
-
-export const zPrepareCodingCheckoutBody = zPrepareCodingCheckoutRequest
-
-/**
- * Prepared checkout.
- */
-export const zPrepareCodingCheckoutResponse = zCodingWorktree
-
-export const zGetCodingThreadPath = z.object({
-  agentName: z.string(),
-  sessionId: z.string(),
-})
-
-/**
- * Thread checkout.
- */
-export const zGetCodingThreadResponse = zCodingThread
-
-export const zSuggestCodingTextBody = zCodingTextRequest
-
-export const zSuggestCodingTextPath = z.object({
-  agentName: z.string(),
-  sessionId: z.string(),
-})
-
-/**
- * Generated source-control text.
- */
-export const zSuggestCodingTextResponse = zCodingTextSuggestion
-
-export const zRunCodingGitBody = zCodingGitRequest
-
-export const zRunCodingGitPath = z.object({
-  worktreeId: z.string().regex(/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/),
-})
-
-/**
- * Git result.
- */
-export const zRunCodingGitResponse = zCodingGitResult
-
-export const zListCodingRepositoriesQuery = z.object({
-  query: z.string().max(256).optional().default(""),
-  page: z.int().gte(1).optional().default(1),
-})
-
-/**
- * Coding result.
- */
-export const zListCodingRepositoriesResponse = zCodingRepositoryPage
-
-export const zListCodingRefsPath = z.object({
-  projectId: z.string(),
-})
-
-export const zListCodingRefsQuery = z.object({
-  agent_name: z.string(),
-  query: z.string().max(256).optional(),
-  cursor: z.string().optional(),
-})
-
-/**
- * Coding result.
- */
-export const zListCodingRefsResponse = zCodingRepositorySnapshot
-
-export const zRefreshCodingRepositoryPath = z.object({
-  projectId: z.string(),
-})
-
-export const zRefreshCodingRepositoryQuery = z.object({
-  agent_name: z.string(),
-})
-
-/**
- * Coding result.
- */
-export const zRefreshCodingRepositoryResponse = zCodingRepositorySnapshot
-
-export const zAdoptCodingWorktreeBody = zAdoptCodingWorktreeRequest
-
-export const zAdoptCodingWorktreePath = z.object({
-  projectId: z.string(),
-})
-
-/**
- * Coding result.
- */
-export const zAdoptCodingWorktreeResponse = zCodingWorktree
-
-/**
- * Active and recent operations owned by the actor.
- */
-export const zListCodingOperationsResponse = z.array(zCodingOperation)
-
-export const zStartCodingOperationBody = zCodingOperationRequest
-
-/**
- * Coding result.
- */
-export const zStartCodingOperationResponse = zCodingOperation
-
-export const zGetCodingOperationPath = z.object({
-  operationId: z.string(),
-})
-
-/**
- * Coding result.
- */
-export const zGetCodingOperationResponse = zCodingOperation
-
-/**
- * Invalidation notifications; read current state on every connection.
- */
-export const zWatchCodingResponse = zWatchChatSessionsEvent
-
-export const zListChatSessionsQuery = z.object({
-  shelf: zChatSessionShelf.optional(),
-  project_id: z.string().optional(),
-  limit: z.int().gte(1).lte(50).optional().default(10),
-  page_token: z.string().min(1).optional(),
-  agent_name: zAgentName.optional(),
-  participant_user_id: z.array(z.string().min(1)).max(25).optional(),
-  include_workflow_runs: z.boolean().optional().default(false),
-  search: z.string().min(3).max(200).optional(),
-  group_by: zChatSessionGroupBy.optional(),
-  group_key: z.string().min(1).optional(),
-  time_zone: z.string().min(1).max(100).optional(),
-  active_agent_name: zAgentName.optional(),
-  active_session_id: z.string().min(1).optional(),
-  include_filter_options: z.boolean().optional().default(true),
-})
-
-/**
- * Paginated chat sessions and available participant filters.
- */
-export const zListChatSessionsResponse2 = zListChatSessionsResponse
-
-export const zListChatBackgroundPath = z.object({
-  agentName: z.string(),
-  sessionId: z.string(),
-})
-
-/**
- * Authorized conversation state.
- */
-export const zListChatBackgroundResponse = zChatBackgroundList
-
-export const zGetChatSessionStatePath = z.object({
-  agentName: z.string(),
-  sessionId: z.string(),
-})
-
-/**
- * Authorized thread state.
- */
-export const zGetChatSessionStateResponse = zChatSessionState
-
-export const zUpdateChatSessionBody = zUpdateChatSessionRequest
-
-export const zUpdateChatSessionPath = z.object({
-  agentName: z.string(),
-  sessionId: z.string(),
-})
-
-/**
- * Session updated.
- */
-export const zUpdateChatSessionResponse = z.void()
-
-/**
- * Stream of chat inbox invalidations.
- */
-export const zWatchChatSessionsResponse = zWatchChatSessionsEvent
-
-export const zListChatInputsPath = z.object({
-  agentName: zAgentName,
-  sessionId: z.string().min(1),
-})
-
-/**
- * Read queued messages and your recovered drafts.
- */
-export const zListChatInputsResponse = zChatInputs
-
-export const zSubmitChatInputBody = zChatInputRequest
-
-export const zSubmitChatInputPath = z.object({
-  agentName: zAgentName,
-  sessionId: z.string().min(1),
-})
-
-/**
- * Persist a message for steering or queued delivery.
- */
-export const zSubmitChatInputResponse = zChatInput
-
-export const zUpdateChatInputBody = zChatInputUpdate
-
-export const zUpdateChatInputPath = z.object({
-  agentName: zAgentName,
-  sessionId: z.string().min(1),
-  inputId: z.string(),
-})
-
-/**
- * Edit, steer, remove, or retry your queued message.
- */
-export const zUpdateChatInputResponse = zChatInput
-
-/**
- * Workspace-scoped preferences for the current user.
- */
-export const zGetChatSessionPreferenceResponse = zChatSessionPreference
-
-export const zUpdateChatSessionPreferenceBody = zChatSessionPreference
-
-/**
- * Updated Workspace-scoped preferences.
- */
-export const zUpdateChatSessionPreferenceResponse = zChatSessionPreference
-
-export const zListEventTrailEventsBody = zListEventTrailEventsRequest
-
-export const zListEventTrailEventsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Paginated scoped event trail events and filter options.
- */
-export const zListEventTrailEventsResponse2 = zListEventTrailEventsResponse
-
-export const zGetEventTrailEventHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zGetEventTrailEventPath = z.object({
-  eventId: z.string().min(1),
-})
-
-/**
- * Scoped event trail event detail.
- */
-export const zGetEventTrailEventResponse = zEventTrailEvent
-
-/**
- * Tenant bootstrap state.
- */
-export const zGetTenantResponse = zTenant
-
-/**
- * Tenant exists and current bootstrap state is returned.
- */
-export const zEnsureTenantResponse = zTenant
-
-export const zListWorkspacesQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-})
-
-/**
- * Accessible Workspaces and navigation capabilities.
- */
-export const zListWorkspacesResponse2 = zListWorkspacesResponse
-
-export const zCreateWorkspaceBody = zCreateWorkspaceRequest
-
-/**
- * Workspace creation was accepted for provisioning.
- */
-export const zCreateWorkspaceResponse = zWorkspace
-
-/**
- * Eligible Workspace Admin candidates.
- */
-export const zListWorkspaceMemberCandidatesResponse2 = zListWorkspaceMemberCandidatesResponse
-
-export const zResolveWorkspaceSlugPath = z.object({
-  workspaceSlug: z.string().min(1).max(128),
-})
-
-/**
- * Accessible Workspace and canonical slug.
- */
-export const zResolveWorkspaceSlugResponse = zWorkspace
-
-export const zGetWorkspacePath = z.object({
-  workspaceId: z.string().min(1).max(128),
-})
-
-/**
- * Accessible Workspace lifecycle state.
- */
-export const zGetWorkspaceResponse = zWorkspace
-
-export const zListWorkspaceInheritedResourcesPath = z.object({
-  workspaceId: z.string().min(1).max(128),
-  resourceType: zInheritedResourceType,
-})
-
-export const zListWorkspaceInheritedResourcesQuery = z.object({
-  sort_by: z.enum(["name", "status"]).optional(),
-  sort_order: z.enum(["asc", "desc"]).optional().default("asc"),
-})
-
-/**
- * Organisation resource selection state and consumers.
- */
-export const zListWorkspaceInheritedResourcesResponse2 = zListWorkspaceInheritedResourcesResponse
-
-export const zReplaceWorkspaceInheritedResourcesBody = zReplaceWorkspaceInheritedResourcesRequest
-
-export const zReplaceWorkspaceInheritedResourcesPath = z.object({
-  workspaceId: z.string().min(1).max(128),
-  resourceType: zInheritedResourceType,
-})
-
-/**
- * Updated Organisation resource selection state.
- */
-export const zReplaceWorkspaceInheritedResourcesResponse = zListWorkspaceInheritedResourcesResponse
-
-export const zRetryWorkspacePath = z.object({
-  workspaceId: z.string().min(1).max(128),
-})
-
-/**
- * Workspace returned to provisioning.
- */
-export const zRetryWorkspaceResponse = zWorkspace
-
-export const zUpdateWorkspaceLifecycleBody = zUpdateWorkspaceLifecycleRequest
-
-export const zUpdateWorkspaceLifecyclePath = z.object({
-  workspaceId: z.string().min(1).max(128),
-})
-
-/**
- * Lifecycle observation recorded or already current.
- */
-export const zUpdateWorkspaceLifecycleResponse = z.void()
-
-export const zListAgentsQuery = z.object({
-  agent_name: z.array(zAgentName).optional(),
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  sort_by: z.enum(["name", "created_at"]).optional(),
-  sort_order: z.enum(["asc", "desc"]).optional().default("asc"),
-})
-
-/**
- * Paginated agent summaries.
- */
-export const zListAgentsResponse2 = zListAgentsResponse
-
-export const zCreateAgentBody = zCreateAgentRequest
-
-/**
- * Agent resource created.
- */
-export const zCreateAgentResponse = zAgent
-
-export const zStreamBrowserHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zStreamBrowserPath = z.object({
-  agentName: zAgentName,
-  sessionId: z.string().min(1).max(128),
-})
-
-export const zStreamBrowserQuery = z.object({
-  viewer: z.string().max(2048).optional(),
-  tabId: z.string().max(2048).optional(),
-  frameWindow: z.int().gte(1).lte(6).optional(),
-  captureWidth: z.int().gte(1).lte(1440).optional(),
-  captureHeight: z.int().gte(1).lte(1440).optional(),
-  artifact: z.string().max(2048).optional(),
-})
-
-export const zRunBrowserBody = zBrowserRequest
-
-export const zRunBrowserHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zRunBrowserPath = z.object({
-  agentName: zAgentName,
-  sessionId: z.string().min(1).max(128),
-})
-
-export const zRunBrowserQuery = z.object({
-  viewer: z.string().max(2048).optional(),
-})
-
-/**
- * Browser result.
- */
-export const zRunBrowserResponse = zBrowserResult
-
-export const zUploadBrowserFileBody = z.string()
-
-export const zUploadBrowserFileHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zUploadBrowserFilePath = z.object({
-  agentName: zAgentName,
-  sessionId: z.string().min(1).max(128),
-})
-
-export const zUploadBrowserFileQuery = z.object({
-  viewer: z.string().max(2048).optional(),
-  tabId: z.string().max(2048).optional(),
-  name: z.string().max(2048).optional(),
-  locator: z.string().max(2048).optional(),
-})
-
-/**
- * File accepted.
- */
-export const zUploadBrowserFileResponse = z.void()
-
-export const zDeleteAgentPath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * Agent was deleted.
- */
-export const zDeleteAgentResponse = z.void()
-
-export const zUpdateAgentBody = zUpdateAgentRequest
-
-export const zUpdateAgentPath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * Agent resource updated.
- */
-export const zUpdateAgentResponse = zAgent
-
-export const zListAgentToolsPath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * Agent tool configuration.
- */
-export const zListAgentToolsResponse = zAgentTools
-
-export const zCreateAgentToolBody = zWriteAgentToolRequest
-
-export const zCreateAgentToolPath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * Agent tool configuration.
- */
-export const zCreateAgentToolResponse = zAgentTools
-
-export const zDeleteAgentToolPath = z.object({
-  agentName: zAgentName,
-  toolName: zToolName,
-})
-
-export const zDeleteAgentToolQuery = z.object({
-  resource_version: z.string().min(1),
-})
-
-/**
- * Agent tool configuration.
- */
-export const zDeleteAgentToolResponse = zAgentTools
-
-export const zGetAgentToolPath = z.object({
-  agentName: zAgentName,
-  toolName: zToolName,
-})
-
-/**
- * Agent tool configuration.
- */
-export const zGetAgentToolResponse = zAgentTool
-
-export const zUpdateAgentToolBody = zWriteAgentToolRequest
-
-export const zUpdateAgentToolPath = z.object({
-  agentName: zAgentName,
-  toolName: zToolName,
-})
-
-/**
- * Agent tool configuration.
- */
-export const zUpdateAgentToolResponse = zAgentTools
-
-export const zWatchAgentsBody = zWatchAgentsRequest
-
-/**
- * Stream of agent status changes.
- */
-export const zWatchAgentsResponse = zWatchAgentsEvent
-
-export const zReadAgentFilePath = z.object({
-  agentName: zAgentName,
-})
-
-export const zReadAgentFileQuery = z.object({
-  path: z.string().min(1).max(4096),
-})
-
-/**
- * File content and metadata.
- */
-export const zReadAgentFileResponse = zAgentFile
-
-export const zCreateAgentFileBody = zCreateAgentFileRequest
-
-export const zCreateAgentFilePath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * File created.
- */
-export const zCreateAgentFileResponse = zAgentFileMetadata
-
-export const zWriteAgentFileBody = zWriteAgentFileRequest
-
-export const zWriteAgentFilePath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * File written.
- */
-export const zWriteAgentFileResponse = zAgentFileMetadata
-
-export const zStatAgentFilePath = z.object({
-  agentName: zAgentName,
-})
-
-export const zStatAgentFileQuery = z.object({
-  path: z.string().min(1).max(4096),
-})
-
-/**
- * Entry metadata.
- */
-export const zStatAgentFileResponse = zAgentFileMetadata
-
-export const zReadAgentFileRawPath = z.object({
-  agentName: zAgentName,
-})
-
-export const zReadAgentFileRawQuery = z.object({
-  path: z.string().min(1).max(4096),
-})
-
-/**
- * Raw file content.
- */
-export const zReadAgentFileRawResponse = z.string()
-
-export const zWriteAgentFileRawBody = z.string()
-
-export const zWriteAgentFileRawPath = z.object({
-  agentName: zAgentName,
-})
-
-export const zWriteAgentFileRawQuery = z.object({
-  path: z.string().min(1).max(4096),
-})
-
-/**
- * File written.
- */
-export const zWriteAgentFileRawResponse = zAgentFileMetadata
-
-export const zGetAgentOwnerPath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * Agent ownership metadata.
- */
-export const zGetAgentOwnerResponse = zAgentOwner
-
-export const zTransferAgentOwnerBody = zTransferAgentOwnerRequest
-
-export const zTransferAgentOwnerPath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * Agent owner transferred.
- */
-export const zTransferAgentOwnerResponse = zAgentOwner
-
-export const zListAgentSharesPath = z.object({
-  agentName: zAgentName,
-})
-
-export const zListAgentSharesQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-})
-
-/**
- * Agent Shares for the selected Agent.
- */
-export const zListAgentSharesResponse2 = zListAgentSharesResponse
-
-export const zUpsertAgentShareBody = zUpsertAgentShareRequest
-
-export const zUpsertAgentSharePath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * Agent Share created or replaced.
- */
-export const zUpsertAgentShareResponse = zAgentShare
-
-export const zDeleteAgentSharePath = z.object({
-  agentName: zAgentName,
-  shareId: z.string().min(1),
-})
-
-/**
- * Agent Share deleted.
- */
-export const zDeleteAgentShareResponse = z.void()
-
-export const zGetAgentActivityPath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * Agent activity.
- */
-export const zGetAgentActivityResponse = zAgentActivity
-
-export const zWakeAgentPath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * Agent activity renewed.
- */
-export const zWakeAgentResponse = z.void()
-
-export const zListAgentAccessTargetsPath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * Active Users and Teams with their eligible Agent capabilities.
- */
-export const zListAgentAccessTargetsResponse2 = zListAgentAccessTargetsResponse
-
-export const zCreateAgentDirectoryBody = zCreateAgentDirectoryRequest
-
-export const zCreateAgentDirectoryPath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * Directory created.
- */
-export const zCreateAgentDirectoryResponse = zAgentFileMetadata
-
-export const zRenameAgentEntryBody = zRenameAgentEntryRequest
-
-export const zRenameAgentEntryPath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * Entry renamed.
- */
-export const zRenameAgentEntryResponse = zAgentFileMetadata
-
-export const zDeleteAgentEntryPath = z.object({
-  agentName: zAgentName,
-})
-
-export const zDeleteAgentEntryQuery = z.object({
-  path: z.string().min(1).max(4096),
-})
-
-/**
- * Entry deleted.
- */
-export const zDeleteAgentEntryResponse = z.void()
-
-export const zDeleteAgentMutableSkillsBody = zDeleteSkillsRequest
-
-export const zDeleteAgentMutableSkillsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zDeleteAgentMutableSkillsPath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * Skills deleted.
- */
-export const zDeleteAgentMutableSkillsResponse = z.void()
-
-export const zListAgentMutableSkillsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zListAgentMutableSkillsPath = z.object({
-  agentName: zAgentName,
-})
-
-export const zListAgentMutableSkillsQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  sort_by: z.enum(["name", "file_count", "size_bytes", "modified_at"]).optional(),
-  sort_order: z.enum(["asc", "desc"]).optional().default("asc"),
-})
-
-/**
- * Paginated mutable skill summaries.
- */
-export const zListAgentMutableSkillsResponse = zListMutableSkillsResponse
-
-export const zExportAgentMutableSkillsBody = zExportMutableSkillsRequest
-
-export const zExportAgentMutableSkillsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zExportAgentMutableSkillsPath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * ZIP archive containing the selected skills.
- */
-export const zExportAgentMutableSkillsResponse = z.string()
-
-export const zPreviewMutableSkillImportBody = z.object({
-  file: z.string(),
-  agents: z.array(zAgentName).min(1).max(200),
-})
-
-export const zPreviewMutableSkillImportHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Parsed skills and current Agent conflicts.
- */
-export const zPreviewMutableSkillImportResponse = zMutableSkillImportPreviewResponse
-
-export const zImportMutableSkillsBody = z.object({
-  file: z.string(),
-  agents: z.array(zAgentName).min(1).max(200),
-  decisions: z.string().min(2).max(65536),
-})
-
-export const zImportMutableSkillsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Imported skills and a result for every targeted Agent.
- */
-export const zImportMutableSkillsResponse = zSkillImportResponse
-
-export const zPreviewImmutableSkillImportBody = z.object({
-  file: z.string(),
-})
-
-export const zPreviewImmutableSkillImportHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Parsed skills and current conflicts.
- */
-export const zPreviewImmutableSkillImportResponse = zImmutableSkillImportPreviewResponse
-
-export const zImportImmutableSkillsBody = z.object({
-  file: z.string(),
-  decisions: z.string().min(2).max(65536),
-  agents: z.array(zAgentName).max(200).optional(),
-})
-
-export const zImportImmutableSkillsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Imported skills and any requested Agent attachment results.
- */
-export const zImportImmutableSkillsResponse = zSkillImportResponse
-
-export const zDeleteImmutableSkillsBody = zDeleteSkillsRequest
-
-export const zDeleteImmutableSkillsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Skills deleted.
- */
-export const zDeleteImmutableSkillsResponse = z.void()
-
-export const zListSkillsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zListSkillsQuery = z.object({
-  agent_name: zAgentName.optional(),
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  sort_by: z.enum(["name", "version"]).optional(),
-  sort_order: z.enum(["asc", "desc"]).optional().default("asc"),
-})
-
-/**
- * Paginated immutable skills.
- */
-export const zListSkillsResponse2 = zListSkillsResponse
-
-export const zCreateSkillBody = zCreateSkillRequest
-
-export const zCreateSkillHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Skill created.
- */
-export const zCreateSkillResponse = zSkill
-
-export const zListImmutableSkillSummariesHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zListImmutableSkillSummariesQuery = z.object({
-  agent_name: zAgentName.optional(),
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  sort_by: z.enum(["name", "version", "file_count", "size_bytes", "modified_at"]).optional(),
-  sort_order: z.enum(["asc", "desc"]).optional().default("asc"),
-})
-
-/**
- * Paginated immutable skill summaries.
- */
-export const zListImmutableSkillSummariesResponse2 = zListImmutableSkillSummariesResponse
-
-export const zExportImmutableSkillsBody = zExportImmutableSkillsRequest
-
-export const zExportImmutableSkillsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * ZIP archive containing selected active versions.
- */
-export const zExportImmutableSkillsResponse = z.string()
-
-export const zDeleteSkillHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zDeleteSkillPath = z.object({
-  skillName: zSkillName,
-})
-
-/**
- * Skill deleted.
- */
-export const zDeleteSkillResponse = z.void()
-
-export const zUpdateSkillBody = zUpdateSkillRequest
-
-export const zUpdateSkillHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zUpdateSkillPath = z.object({
-  skillName: zSkillName,
-})
-
-/**
- * Skill updated.
- */
-export const zUpdateSkillResponse = zSkill
-
-export const zGetSkillReferencesHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zGetSkillReferencesPath = z.object({
-  skillName: zSkillName,
-})
-
-export const zGetSkillReferencesQuery = z.object({
-  scope: zResourceScope,
-})
-
-/**
- * Skill references.
- */
-export const zGetSkillReferencesResponse = zSkillReferences
-
-export const zListImmutableSkillVersionsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zListImmutableSkillVersionsPath = z.object({
-  skillName: zSkillName,
-})
-
-export const zListImmutableSkillVersionsQuery = z.object({
-  scope: zResourceScope,
-})
-
-/**
- * Sorted stored versions.
- */
-export const zListImmutableSkillVersionsResponse = z.array(
-  z.coerce.bigint().gte(BigInt(1)).max(BigInt("9223372036854775807"), {
-    error: "Invalid value: Expected int64 to be <= 9223372036854775807",
-  })
-)
-
-export const zListTraceSessionsPath = z.object({
-  agentName: zAgentName,
-  sessionID: z.string().min(1),
-})
-
-export const zListTraceSessionsQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  started_after: z.iso.datetime({ offset: true }).optional(),
-  started_before: z.iso.datetime({ offset: true }).optional(),
-})
-
-/**
- * Paginated per-session trace summaries.
- */
-export const zListTraceSessionsResponse2 = zListTraceSessionsResponse
-
-export const zListSpansPath = z.object({
-  agentName: zAgentName,
-  sessionID: z.string().min(1),
-  traceID: zTraceId,
-})
-
-export const zListSpansQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  include_recording: z.boolean().optional().default(false),
-})
-
-/**
- * Paginated spans for a trace.
- */
-export const zListSpansResponse2 = zListSpansResponse
-
-export const zGetSpanDetailPath = z.object({
-  agentName: zAgentName,
-  sessionID: z.string().min(1),
-  traceID: zTraceId,
-  spanID: zSpanId,
-})
-
-/**
- * Span detail with payload and correlated events.
- */
-export const zGetSpanDetailResponse = zSpanDetailResponse
-
-export const zListProcessObservabilityPath = z.object({
-  agentName: zAgentName,
-})
-
-export const zListProcessObservabilityQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  event_time_after: z.iso.datetime({ offset: true }).optional(),
-  event_time_before: z.iso.datetime({ offset: true }).optional(),
-  action: zObservabilityAction.optional(),
-})
-
-/**
- * Paginated process observability events.
- */
-export const zListProcessObservabilityResponse2 = zListProcessObservabilityResponse
-
-export const zListProcessObservabilitySummaryPath = z.object({
-  agentName: zAgentName,
-})
-
-export const zListProcessObservabilitySummaryQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  event_time_after: z.iso.datetime({ offset: true }),
-  event_time_before: z.iso.datetime({ offset: true }),
-  action: zObservabilityAction.optional(),
-})
-
-/**
- * Paginated process observability summaries.
- */
-export const zListProcessObservabilitySummaryResponse2 = zListProcessObservabilitySummaryResponse
-
-export const zListFileObservabilityPath = z.object({
-  agentName: zAgentName,
-})
-
-export const zListFileObservabilityQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  event_time_after: z.iso.datetime({ offset: true }).optional(),
-  event_time_before: z.iso.datetime({ offset: true }).optional(),
-  action: zObservabilityAction.optional(),
-})
-
-/**
- * Paginated file observability events.
- */
-export const zListFileObservabilityResponse2 = zListFileObservabilityResponse
-
-export const zListFileObservabilitySummaryPath = z.object({
-  agentName: zAgentName,
-})
-
-export const zListFileObservabilitySummaryQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  event_time_after: z.iso.datetime({ offset: true }),
-  event_time_before: z.iso.datetime({ offset: true }),
-  action: zObservabilityAction.optional(),
-})
-
-/**
- * Paginated file observability summaries.
- */
-export const zListFileObservabilitySummaryResponse2 = zListFileObservabilitySummaryResponse
-
-export const zListNetworkObservabilityPath = z.object({
-  agentName: zAgentName,
-})
-
-export const zListNetworkObservabilityQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  event_time_after: z.iso.datetime({ offset: true }).optional(),
-  event_time_before: z.iso.datetime({ offset: true }).optional(),
-  action: zObservabilityAction.optional(),
-})
-
-/**
- * Paginated network observability events.
- */
-export const zListNetworkObservabilityResponse2 = zListNetworkObservabilityResponse
-
-export const zListNetworkObservabilitySummaryPath = z.object({
-  agentName: zAgentName,
-})
-
-export const zListNetworkObservabilitySummaryQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  event_time_after: z.iso.datetime({ offset: true }),
-  event_time_before: z.iso.datetime({ offset: true }),
-  action: zObservabilityAction.optional(),
-})
-
-/**
- * Paginated network observability summaries.
- */
-export const zListNetworkObservabilitySummaryResponse2 = zListNetworkObservabilitySummaryResponse
-
-export const zGetMcpGraphPath = z.object({
-  agentName: zAgentName,
-})
-
-export const zGetMcpGraphQuery = z.object({
-  from: z.iso.date(),
-  to: z.iso.date(),
-  session_id: z.string().min(1).optional(),
-})
-
-/**
- * Graph-ready MCP observability for an agent.
- */
-export const zGetMcpGraphResponse = zMcpGraphResponse
-
-export const zListSecretsPath = z.object({
-  agentName: zAgentName,
-})
-
-export const zListSecretsQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  sort_by: z.enum(["key", "created_at"]).optional(),
-  sort_order: z.enum(["asc", "desc"]).optional().default("asc"),
-})
-
-/**
- * Paginated secret keys.
- */
-export const zListSecretsResponse2 = zListSecretsResponse
-
-export const zPutSecretBody = zCreateSecretRequest
-
-export const zPutSecretPath = z.object({
-  agentName: zAgentName,
-})
-
-export const zPutSecretQuery = z.object({
-  update_sandbox: z.boolean().optional().default(false),
-})
-
-/**
- * Secret created.
- */
-export const zPutSecretResponse = zPutSecretsResponse
-
-export const zWatchSecretsBody = zWatchSecretsRequest
-
-export const zWatchSecretsPath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * Stream of secret updates.
- */
-export const zWatchSecretsResponse = zWatchSecretsEvent
-
-export const zDeleteSecretBody = zDeleteSecretsRequest
-
-export const zDeleteSecretPath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * Secrets deleted.
- */
-export const zDeleteSecretResponse = z.void()
-
-export const zListSandboxesHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zListSandboxesQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  sort_by: z.enum(["name", "created_at"]).optional(),
-  sort_order: z.enum(["asc", "desc"]).optional().default("asc"),
-})
-
-/**
- * Paginated sandboxes.
- */
-export const zListSandboxesResponse2 = zListSandboxesResponse
-
-export const zCreateSandboxBody = zCreateSandboxRequest
-
-export const zCreateSandboxHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Sandbox created.
- */
-export const zCreateSandboxResponse = zSandbox
-
-export const zListInferenceProvidersHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zListInferenceProvidersQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-})
-
-/**
- * Paginated inference providers.
- */
-export const zListInferenceProvidersResponse2 = zListInferenceProvidersResponse
-
-export const zCreateInferenceProviderBody = zCreateInferenceProviderRequestWritable
-
-export const zCreateInferenceProviderHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Provider created.
- */
-export const zCreateInferenceProviderResponse = zInferenceProvider
-
-export const zCreateInferenceProviderOAuthTicketBody =
-  zCreateInferenceProviderOAuthTicketRequestWritable
-
-export const zCreateInferenceProviderOAuthTicketHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Single-use provider ticket and non-secret model metadata.
- */
-export const zCreateInferenceProviderOAuthTicketResponse2 =
-  zCreateInferenceProviderOAuthTicketResponse
-
-export const zReauthenticateInferenceProviderOAuthTicketBody =
-  zCreateInferenceProviderOAuthTicketRequestWritable
-
-export const zReauthenticateInferenceProviderOAuthTicketHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zReauthenticateInferenceProviderOAuthTicketPath = z.object({
-  providerName: zInferenceProviderName,
-})
-
-/**
- * Single-use provider ticket and non-secret model metadata.
- */
-export const zReauthenticateInferenceProviderOAuthTicketResponse =
-  zCreateInferenceProviderOAuthTicketResponse
-
-export const zDeleteInferenceProviderHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zDeleteInferenceProviderPath = z.object({
-  providerName: zInferenceProviderName,
-})
-
-/**
- * Provider deletion accepted.
- */
-export const zDeleteInferenceProviderResponse = z.void()
-
-export const zGetInferenceProviderHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zGetInferenceProviderPath = z.object({
-  providerName: zInferenceProviderName,
-})
-
-export const zGetInferenceProviderQuery = z.object({
-  scope: zResourceScope,
-})
-
-/**
- * Inference provider.
- */
-export const zGetInferenceProviderResponse = zInferenceProvider
-
-export const zUpdateInferenceProviderBody = zUpdateInferenceProviderRequestWritable
-
-export const zUpdateInferenceProviderHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zUpdateInferenceProviderPath = z.object({
-  providerName: zInferenceProviderName,
-})
-
-/**
- * Provider updated.
- */
-export const zUpdateInferenceProviderResponse = zInferenceProvider
-
-export const zWatchInferenceProvidersBody = zWatchInferenceProvidersRequest
-
-export const zWatchInferenceProvidersHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Stream of inference provider updates.
- */
-export const zWatchInferenceProvidersResponse = zWatchInferenceProvidersEvent
-
-export const zGetInferenceProviderUsageHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zGetInferenceProviderUsagePath = z.object({
-  providerName: zInferenceProviderName,
-})
-
-export const zGetInferenceProviderUsageQuery = z.object({
-  scope: zResourceScope,
-})
-
-/**
- * Provider usage.
- */
-export const zGetInferenceProviderUsageResponse = zInferenceProviderUsage
-
-export const zRefreshInferenceProviderModelsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zRefreshInferenceProviderModelsPath = z.object({
-  providerName: zInferenceProviderName,
-})
-
-export const zRefreshInferenceProviderModelsQuery = z.object({
-  scope: zResourceScope,
-})
-
-/**
- * Current subscription model suggestions.
- */
-export const zRefreshInferenceProviderModelsResponse = zInferenceModelSuggestions
-
-export const zListInferenceProviderCatalogHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zListInferenceProviderCatalogQuery = z.object({
-  q: z.string().max(128).optional(),
-})
-
-/**
- * Supported provider/runtime variants.
- */
-export const zListInferenceProviderCatalogResponse = zInferenceProviderCatalog
-
-export const zListInferenceModelSuggestionsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zListInferenceModelSuggestionsPath = z.object({
-  catalogProvider: z.string().min(1).max(128),
-})
-
-export const zListInferenceModelSuggestionsQuery = z.object({
-  provider_kind: zInferenceProviderKind,
-})
-
-/**
- * Model suggestions with cache provenance.
- */
-export const zListInferenceModelSuggestionsResponse = zInferenceModelSuggestions
-
-/**
- * Approved models in the immutable grant's order, with current API compatibility.
- */
-export const zGetDelegatedCatalogResponse = zDelegationCatalog
-
-export const zExportExternalAgentTracesBody = z.string()
-
-/**
- * OTLP ExportTraceServiceResponse, including rejected span counts.
- */
-export const zExportExternalAgentTracesResponse = z.string()
-
-export const zListInferencePoolsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string(),
-})
-
-export const zListInferencePoolsQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-})
-
-/**
- * Paginated inference Pools.
- */
-export const zListInferencePoolsResponse2 = zListInferencePoolsResponse
-
-export const zCreateInferencePoolBody = zInferencePoolWrite
-
-export const zCreateInferencePoolHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string(),
-})
-
-/**
- * Pool created.
- */
-export const zCreateInferencePoolResponse = zInferencePool
-
-export const zDeleteInferencePoolHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string(),
-})
-
-export const zDeleteInferencePoolPath = z.object({
-  poolName: zInferencePoolName,
-})
-
-/**
- * Pool deletion accepted.
- */
-export const zDeleteInferencePoolResponse = z.void()
-
-export const zGetInferencePoolHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string(),
-})
-
-export const zGetInferencePoolPath = z.object({
-  poolName: zInferencePoolName,
-})
-
-/**
- * Inference Pool.
- */
-export const zGetInferencePoolResponse = zInferencePool
-
-export const zUpdateInferencePoolBody = zUpdateInferencePoolRequest
-
-export const zUpdateInferencePoolHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string(),
-})
-
-export const zUpdateInferencePoolPath = z.object({
-  poolName: zInferencePoolName,
-})
-
-/**
- * Pool updated.
- */
-export const zUpdateInferencePoolResponse = zInferencePool
-
-export const zGetInferencePoolUsageHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string(),
-})
-
-export const zGetInferencePoolUsagePath = z.object({
-  poolName: zInferencePoolName,
-})
-
-/**
- * Pool usage.
- */
-export const zGetInferencePoolUsageResponse = zInferencePoolUsage
-
-export const zWatchInferencePoolsBody = zWatchInferencePoolsRequest
-
-export const zWatchInferencePoolsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string(),
-})
-
-/**
- * Stream of inference Pool updates.
- */
-export const zWatchInferencePoolsResponse = zWatchInferencePoolsEvent
-
-export const zDeleteSandboxHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zDeleteSandboxPath = z.object({
-  sandboxName: zSandboxName,
-})
-
-/**
- * Sandbox deleted.
- */
-export const zDeleteSandboxResponse = z.void()
-
-export const zUpdateSandboxBody = zUpdateSandboxRequest
-
-export const zUpdateSandboxHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zUpdateSandboxPath = z.object({
-  sandboxName: zSandboxName,
-})
-
-/**
- * Sandbox updated.
- */
-export const zUpdateSandboxResponse = zSandbox
-
-export const zListMcpConnectionsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zListMcpConnectionsQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  sort_by: z.enum(["name", "created_at"]).optional(),
-  sort_order: z.enum(["asc", "desc"]).optional().default("asc"),
-})
-
-/**
- * Paginated MCPConnections.
- */
-export const zListMcpConnectionsResponse2 = zListMcpConnectionsResponse
-
-export const zCreateMcpConnectionBody = zCreateMcpConnectionRequest
-
-export const zCreateMcpConnectionHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * MCPConnection created.
- */
-export const zCreateMcpConnectionResponse = zMcpConnectionDetail
-
-export const zDeleteMcpConnectionHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zDeleteMcpConnectionPath = z.object({
-  name: zMcpConnectionName,
-})
-
-/**
- * MCPConnection deleted.
- */
-export const zDeleteMcpConnectionResponse = z.void()
-
-export const zGetMcpConnectionHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zGetMcpConnectionPath = z.object({
-  name: zMcpConnectionName,
-})
-
-export const zGetMcpConnectionQuery = z.object({
-  scope: zResourceScope,
-})
-
-/**
- * MCPConnection.
- */
-export const zGetMcpConnectionResponse = zMcpConnectionDetail
-
-export const zReauthenticateMcpConnectionBody = z.object({
-  resource_version: z.string().min(1),
-  credentials: zMcpConnectionCredentials,
-})
-
-export const zReauthenticateMcpConnectionHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zReauthenticateMcpConnectionPath = z.object({
-  name: zMcpConnectionName,
-})
-
-/**
- * Credentials replaced.
- */
-export const zReauthenticateMcpConnectionResponse = z.void()
-
-export const zWatchMcpConnectionsBody = zWatchMcpConnectionsRequest
-
-export const zWatchMcpConnectionsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
 /**
- * Stream of MCP connection updates.
+ * Stable identifier of one call, reused when the call is retried.
  */
-export const zWatchMcpConnectionsResponse = zWatchMcpConnectionsEvent
+export const zIdempotencyKeyHeader = z.string().min(1).max(128)
 
 export const zDeleteWorkflowsBody = zDeleteWorkflowsRequest
 
@@ -6798,18 +1390,6 @@ export const zCreateWorkflowPath = z.object({
  */
 export const zCreateWorkflowResponse = zWorkflow
 
-export const zSetWorkflowLockBody = zSetWorkflowLockRequest
-
-export const zSetWorkflowLockPath = z.object({
-  agentName: zAgentName,
-  workflowName: zWorkflowName,
-})
-
-/**
- * Current workflow lock state.
- */
-export const zSetWorkflowLockResponse = zWorkflowLock
-
 export const zGetWorkflowPath = z.object({
   agentName: zAgentName,
   workflowName: zWorkflowName,
@@ -6835,23 +1415,6 @@ export const zListAgentWorkflowSchedulesQuery = z.object({
  * Paginated workflow schedules for an agent.
  */
 export const zListAgentWorkflowSchedulesResponse = zListWorkflowSchedulesResponse
-
-export const zListWorkflowSchedulesPath = z.object({
-  agentName: zAgentName,
-  workflowName: zWorkflowName,
-})
-
-export const zListWorkflowSchedulesQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-  sort_by: z.enum(["name", "workflow_name", "schedule", "created_at"]).optional(),
-  sort_order: z.enum(["asc", "desc"]).optional().default("asc"),
-})
-
-/**
- * Paginated workflow schedules for a workflow.
- */
-export const zListWorkflowSchedulesResponse2 = zListWorkflowSchedulesResponse
 
 export const zCreateWorkflowScheduleBody = zCreateWorkflowScheduleRequest
 
@@ -6889,116 +1452,6 @@ export const zUpdateWorkflowSchedulePath = z.object({
  */
 export const zUpdateWorkflowScheduleResponse = zWorkflowSchedule
 
-export const zCreateWorkflowRunPath = z.object({
-  agentName: zAgentName,
-  workflowName: zWorkflowName,
-  scheduleName: zWorkflowScheduleName,
-})
-
-/**
- * Workflow run accepted.
- */
-export const zCreateWorkflowRunResponse = zWorkflowRunSummary
-
-export const zInvokeWorkflowWebhookBody = zWorkflowRunInputsWritable
-
-export const zInvokeWorkflowWebhookPath = z.object({
-  agentName: zAgentName,
-  workflowName: zWorkflowName,
-})
-
-export const zInvokeWorkflowWebhookQuery = z.object({
-  timeout_seconds: z.int().gte(1).lte(604800).optional().default(3600),
-})
-
-/**
- * Workflow run accepted.
- */
-export const zInvokeWorkflowWebhookResponse = zWorkflowRunSummary
-
-export const zListWorkflowWebhookTriggersPath = z.object({
-  agentName: zAgentName,
-})
-
-export const zListWorkflowWebhookTriggersQuery = z.object({
-  limit: z.int().gte(1).lte(200).optional().default(50),
-  page_token: z.string().min(1).optional(),
-})
-
-/**
- * Paginated webhook trigger rows for an agent.
- */
-export const zListWorkflowWebhookTriggersResponse2 = zListWorkflowWebhookTriggersResponse
-
-export const zListAgentModelCatalogPath = z.object({
-  agentName: zAgentName,
-})
-
-/**
- * Provider branding for the agent's configured models, including pools and inherited providers.
- */
-export const zListAgentModelCatalogResponse = z.array(zAgentModelCatalogEntry)
-
-export const zListWorkflowEvaluationsPath = z.object({
-  agentName: zAgentName,
-  workflowName: zWorkflowName,
-})
-
-/**
- * Recent model comparisons without full transcripts.
- */
-export const zListWorkflowEvaluationsResponse = z.array(zWorkflowEvaluationSummary)
-
-export const zCreateWorkflowEvaluationBody = zWorkflowEvaluationRequest
-
-export const zCreateWorkflowEvaluationPath = z.object({
-  agentName: zAgentName,
-  workflowName: zWorkflowName,
-})
-
-/**
- * Workflow executions queued for evaluation.
- */
-export const zCreateWorkflowEvaluationResponse = zWorkflowEvaluation
-
-export const zDeleteWorkflowEvaluationPath = z.object({
-  agentName: zAgentName,
-  workflowName: zWorkflowName,
-  evaluationId: z.uuid(),
-})
-
-export const zGetWorkflowEvaluationPath = z.object({
-  agentName: zAgentName,
-  workflowName: zWorkflowName,
-  evaluationId: z.uuid(),
-})
-
-export const zGetWorkflowEvaluationQuery = z.object({
-  transcript_run: z.string().min(1).optional(),
-})
-
-/**
- * Execution results, optionally including complete transcripts.
- */
-export const zGetWorkflowEvaluationResponse = zWorkflowEvaluation
-
-export const zUpdateWorkflowEvaluationBody = z.object({
-  action: z.enum(["judge"]),
-  judge: zEvaluationModel.optional(),
-  judge_instructions: z.string().optional(),
-})
-
-export const zUpdateWorkflowEvaluationPath = z.object({
-  agentName: zAgentName,
-  workflowName: zWorkflowName,
-  evaluationId: z.uuid(),
-})
-
-/**
- * Updated evaluation.
- */
-export const zUpdateWorkflowEvaluationResponse = zWorkflowEvaluation
-
 export const zListWorkflowRunsPath = z.object({
   agentName: zAgentName,
   workflowName: zWorkflowName,
@@ -7018,28 +1471,21 @@ export const zListWorkflowRunsQuery = z.object({
  */
 export const zListWorkflowRunsResponse2 = zListWorkflowRunsResponse
 
-export const zWatchWorkflowRunsBody = zWatchWorkflowRunsRequest
+export const zStartWorkflowRunBody = zStartWorkflowRunRequest
 
-export const zWatchWorkflowRunsPath = z.object({
+export const zStartWorkflowRunHeaders = z.object({
+  "Idempotency-Key": z.string().min(1).max(128),
+})
+
+export const zStartWorkflowRunPath = z.object({
   agentName: zAgentName,
   workflowName: zWorkflowName,
 })
 
 /**
- * Stream of workflow run updates.
+ * Workflow run accepted.
  */
-export const zWatchWorkflowRunsResponse = zWatchWorkflowRunsEvent
-
-export const zDeleteWorkflowRunPath = z.object({
-  agentName: zAgentName,
-  workflowName: zWorkflowName,
-  runName: zWorkflowRunName,
-})
-
-/**
- * Workflow run deleted.
- */
-export const zDeleteWorkflowRunResponse = z.void()
+export const zStartWorkflowRunResponse = zWorkflowRunSummary
 
 export const zGetWorkflowRunPath = z.object({
   agentName: zAgentName,
@@ -7052,18 +1498,22 @@ export const zGetWorkflowRunPath = z.object({
  */
 export const zGetWorkflowRunResponse = zWorkflowRunDetail
 
-export const zDeliverWorkflowSessionPath = z.object({
-  agentName: z.string(),
-  workflowName: z.string(),
-  runName: z.string(),
+export const zCancelWorkflowRunPath = z.object({
+  agentName: zAgentName,
+  workflowName: zWorkflowName,
+  runName: zWorkflowRunName,
 })
 
 /**
- * The delivery binding or completion receipt is reconciled.
+ * WorkflowRun canceled.
  */
-export const zDeliverWorkflowSessionResponse = z.void()
+export const zCancelWorkflowRunResponse = z.void()
 
 export const zPatchWorkflowRunStatusBody = zPatchWorkflowRunStatusRequest
+
+export const zPatchWorkflowRunStatusHeaders = z.object({
+  "X-AgentZ-Session-ID": z.string().min(1).max(128),
+})
 
 export const zPatchWorkflowRunStatusPath = z.object({
   agentName: zAgentName,
@@ -7078,6 +1528,10 @@ export const zPatchWorkflowRunStatusResponse = z.void()
 
 export const zPatchWorkflowRunNodeStatusBody = zPatchWorkflowRunNodeStatusRequest
 
+export const zPatchWorkflowRunNodeStatusHeaders = z.object({
+  "X-AgentZ-Session-ID": z.string().min(1).max(128),
+})
+
 export const zPatchWorkflowRunNodeStatusPath = z.object({
   agentName: zAgentName,
   workflowName: zWorkflowName,
@@ -7090,19 +1544,100 @@ export const zPatchWorkflowRunNodeStatusPath = z.object({
  */
 export const zPatchWorkflowRunNodeStatusResponse = z.void()
 
-export const zListDashboardsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
+export const zSubmitStepsBody = zSubmitStepsRequest
+
+export const zSubmitStepsHeaders = z.object({
+  "X-AgentZ-Session-ID": z.string().min(1).max(128),
 })
 
-export const zListDashboardsQuery = z.object({
-  agent_name: zAgentName.optional(),
-  page_token: z.string().min(1).optional(),
+export const zSubmitStepsPath = z.object({
+  agentName: zAgentName,
+  workflowName: zWorkflowName,
+  runName: zWorkflowRunName,
 })
 
 /**
- * One page of dashboard summaries.
+ * The batch was submitted, or had already been submitted with the same steps.
  */
-export const zListDashboardsResponse2 = zListDashboardsResponse
+export const zSubmitStepsResponse2 = zSubmitStepsResponse
+
+export const zCancelStepBatchHeaders = z.object({
+  "X-AgentZ-Session-ID": z.string().min(1).max(128),
+})
+
+export const zCancelStepBatchPath = z.object({
+  agentName: zAgentName,
+  workflowName: zWorkflowName,
+  runName: zWorkflowRunName,
+  batchId: zStepBatchId,
+})
+
+/**
+ * The batch is canceled and cleaned up.
+ */
+export const zCancelStepBatchResponse2 = zCancelStepBatchResponse
+
+export const zGetStepsPath = z.object({
+  agentName: zAgentName,
+  workflowName: zWorkflowName,
+  runName: zWorkflowRunName,
+})
+
+export const zGetStepsQuery = z.object({
+  step_id: z.array(zStepId).max(100).optional(),
+})
+
+/**
+ * Batches and step statuses.
+ */
+export const zGetStepsResponse2 = zGetStepsResponse
+
+export const zReceiveStepsBody = zReceiveStepsRequest
+
+export const zReceiveStepsHeaders = z.object({
+  "X-AgentZ-Session-ID": z.string().min(1).max(128),
+})
+
+export const zReceiveStepsPath = z.object({
+  agentName: zAgentName,
+  workflowName: zWorkflowName,
+  runName: zWorkflowRunName,
+})
+
+/**
+ * Step statuses.
+ */
+export const zReceiveStepsResponse2 = zReceiveStepsResponse
+
+export const zCreateArtifactDownloadBody = zArtifactRef
+
+export const zCreateArtifactDownloadPath = z.object({
+  agentName: zAgentName,
+  workflowName: zWorkflowName,
+  runName: zWorkflowRunName,
+})
+
+/**
+ * Presigned download URL.
+ */
+export const zCreateArtifactDownloadResponse = zArtifactUrl
+
+export const zCreateArtifactUploadBody = zArtifactUploadRequest
+
+export const zCreateArtifactUploadHeaders = z.object({
+  "X-AgentZ-Session-ID": z.string().min(1).max(128),
+})
+
+export const zCreateArtifactUploadPath = z.object({
+  agentName: zAgentName,
+  workflowName: zWorkflowName,
+  runName: zWorkflowRunName,
+})
+
+/**
+ * Presigned upload URL.
+ */
+export const zCreateArtifactUploadResponse = zArtifactUrl
 
 export const zListAgentDashboardsHeaders = z.object({
   "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
@@ -7181,279 +1716,3 @@ export const zPublishDashboardDataPath = z.object({
  * Data accepted or an identical retry replayed.
  */
 export const zPublishDashboardDataResponse2 = zPublishDashboardDataResponse
-
-export const zQueryDashboardBody = zQueryDashboardRequest
-
-export const zQueryDashboardHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zQueryDashboardPath = z.object({
-  agentName: zAgentName,
-  dashboardName: zDashboardName,
-})
-
-/**
- * Per-widget query results.
- */
-export const zQueryDashboardResponse2 = zQueryDashboardResponse
-
-export const zListDashboardTableRowsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zListDashboardTableRowsPath = z.object({
-  agentName: zAgentName,
-  dashboardName: zDashboardName,
-  widgetName: zDashboardWidgetName,
-})
-
-export const zListDashboardTableRowsQuery = z.object({
-  event_time_after: z.iso.datetime({ offset: true }).optional(),
-  event_time_before: z.iso.datetime({ offset: true }).optional(),
-  page_token: z.string().min(1).optional(),
-  sort: z.array(z.string().min(1).max(80)).max(3).optional(),
-})
-
-/**
- * One 25-row table page.
- */
-export const zListDashboardTableRowsResponse = zDashboardTablePage
-
-export const zListGuardrailConnectionsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Scoped resources, including explicitly inherited organization resources.
- */
-export const zListGuardrailConnectionsResponse = z.object({
-  items: z.array(zGuardrailConnection),
-})
-
-export const zCreateGuardrailConnectionBody = zGuardrailConnectionInputWritable
-
-export const zCreateGuardrailConnectionHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Created resource, pending projection.
- */
-export const zCreateGuardrailConnectionResponse = zGuardrailConnection
-
-export const zDeleteGuardrailConnectionHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zDeleteGuardrailConnectionPath = z.object({
-  name: z.string(),
-})
-
-/**
- * Unreferenced resource deleted.
- */
-export const zDeleteGuardrailConnectionResponse = z.void()
-
-export const zGetGuardrailConnectionHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zGetGuardrailConnectionPath = z.object({
-  name: z.string(),
-})
-
-/**
- * Resource detail.
- */
-export const zGetGuardrailConnectionResponse = zGuardrailConnection
-
-export const zUpdateGuardrailConnectionBody = zGuardrailConnectionInputWritable
-
-export const zUpdateGuardrailConnectionHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zUpdateGuardrailConnectionPath = z.object({
-  name: z.string(),
-})
-
-/**
- * Updated resource, pending projection.
- */
-export const zUpdateGuardrailConnectionResponse = zGuardrailConnection
-
-export const zDiscoverGuardrailConnectionResourcesBody = zGuardrailResourceDiscoveryInput
-
-export const zDiscoverGuardrailConnectionResourcesHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zDiscoverGuardrailConnectionResourcesPath = z.object({
-  name: z.string().min(1).max(63),
-})
-
-/**
- * One page of non-secret provider resources.
- */
-export const zDiscoverGuardrailConnectionResourcesResponse = zGuardrailResourceDiscovery
-
-export const zListGuardrailPoliciesHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Scoped resources, including explicitly inherited organization resources.
- */
-export const zListGuardrailPoliciesResponse = z.object({
-  items: z.array(zGuardrailPolicy),
-})
-
-export const zCreateGuardrailPolicyBody = zGuardrailPolicyInput
-
-export const zCreateGuardrailPolicyHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Created resource, pending projection.
- */
-export const zCreateGuardrailPolicyResponse = zGuardrailPolicy
-
-export const zDeleteGuardrailPolicyHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zDeleteGuardrailPolicyPath = z.object({
-  name: z.string(),
-})
-
-/**
- * Unreferenced resource deleted.
- */
-export const zDeleteGuardrailPolicyResponse = z.void()
-
-export const zGetGuardrailPolicyHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zGetGuardrailPolicyPath = z.object({
-  name: z.string(),
-})
-
-/**
- * Resource detail.
- */
-export const zGetGuardrailPolicyResponse = zGuardrailPolicy
-
-export const zUpdateGuardrailPolicyBody = zGuardrailPolicyInput
-
-export const zUpdateGuardrailPolicyHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zUpdateGuardrailPolicyPath = z.object({
-  name: z.string(),
-})
-
-/**
- * Updated resource, pending projection.
- */
-export const zUpdateGuardrailPolicyResponse = zGuardrailPolicy
-
-export const zGetGuardrailSettingsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Organization baseline and audit settings, inherited read-only by workspaces.
- */
-export const zGetGuardrailSettingsResponse = zGuardrailSettings
-
-export const zUpdateGuardrailSettingsBody = zGuardrailSettings
-
-export const zUpdateGuardrailSettingsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Organization settings saved.
- */
-export const zUpdateGuardrailSettingsResponse = zGuardrailSettings
-
-export const zGetEffectiveGuardrailsBody = zGuardrailEffectiveInput
-
-export const zGetEffectiveGuardrailsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Resolved mandatory and optional checks.
- */
-export const zGetEffectiveGuardrailsResponse = zGuardrailEffective
-
-export const zListGuardrailEventsHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zListGuardrailEventsQuery = z.object({
-  workspace_id: z.string().optional(),
-  agent_name: z.string().optional(),
-  client_id: z.string().optional(),
-  action: z.enum(["failOpen", "audit", "mask", "reject"]).optional(),
-  phase: z.enum(["request", "response"]).optional(),
-  trace_id: z.string().optional(),
-  session_id: z.string().optional(),
-  from: z.iso.datetime({ offset: true }).optional(),
-  to: z.iso.datetime({ offset: true }).optional(),
-  cursor: z.string().optional(),
-  limit: z.int().gte(1).lte(100).optional().default(25),
-})
-
-/**
- * Retained blocks, masks, audit findings, and guardrail failures, newest first.
- */
-export const zListGuardrailEventsResponse2 = zListGuardrailEventsResponse
-
-export const zGetGuardrailEventChartHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zGetGuardrailEventChartQuery = z.object({
-  workspace_id: z.string().optional(),
-  agent_name: z.string().optional(),
-  client_id: z.string().optional(),
-  action: z.enum(["failOpen", "audit", "mask", "reject"]).optional(),
-  phase: z.enum(["request", "response"]).optional(),
-  trace_id: z.string().optional(),
-  session_id: z.string().optional(),
-  from: z.iso.datetime({ offset: true }).optional(),
-  to: z.iso.datetime({ offset: true }).optional(),
-})
-
-/**
- * At most sixty buckets, including empty intervals.
- */
-export const zGetGuardrailEventChartResponse = zGuardrailEventChart
-
-export const zListGuardrailEventSourcesHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-/**
- * Agent and external source filter choices.
- */
-export const zListGuardrailEventSourcesResponse = zGuardrailEventSources
-
-export const zGetGuardrailEventHeaders = z.object({
-  "X-AgentZ-Workspace-ID": z.string().min(1).max(128).optional(),
-})
-
-export const zGetGuardrailEventPath = z.object({
-  eventId: z.string(),
-})
-
-/**
- * Authorized event detail.
- */
-export const zGetGuardrailEventResponse = zGuardrailEvent

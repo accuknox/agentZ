@@ -2,23 +2,21 @@ import { RememberRoute } from "@/data/route-memory"
 import type { Metadata } from "next"
 import { Suspense } from "react"
 import * as z from "zod"
-import { AdministrationPageHeader } from "@/components/administration"
+import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { EventsChart } from "@/components/events-chart"
 import { EventsChartSkeleton } from "@/components/events-chart-skeleton"
-import { Skeleton } from "@/components/ui/skeleton"
 import { resolvePageSelection, type ResolvedPageSelection } from "@/data/page-selection"
 import { RememberPageSelection } from "@/components/page-selection"
-import { findTraceAction, getTraceChartAction, listTracesAction } from "@/data/lens.actions"
-import { LensFilters } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/lens-filters"
-import {
-  lensDateRange,
-  type LensDateRange,
-} from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/search-params"
-import { TracesSkeleton } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/traces/traces-skeleton"
-import { TracesTable } from "@/app/(scoped)/orgs/[orgSlug]/workspaces/[workspaceSlug]/lens/traces/traces-table"
+import { findTrace, getTraceChart, listTraces } from "@/features/lens/queries"
+import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import { LensFilters } from "@/features/lens/lens-filters"
+import { LensFiltersSkeleton } from "@/features/lens/lens-filters-skeleton"
+import { lensDateRange, type LensDateRange } from "@/features/lens/search-params"
+import { TracesTable } from "@/features/lens/traces/traces-table"
+import { TracesTableSkeleton } from "@/features/lens/traces/traces-grid"
 import { searchParamStringSchema, type SearchParamStringInput } from "@/lib/search-params"
-import type { TraceSubject } from "@/data/types"
-import { getWorkspaceScope } from "@/data/workspaces"
+import type { LensSubject, TraceSubject } from "@/data/types"
+import { resolveWorkspace } from "@/data/workspaces"
 import { zTraceId, zSpanId } from "@/lib/gateway/client/zod.gen"
 import { RequestError } from "@/components/request-error"
 import type { Error as GatewayError } from "@/lib/gateway/client"
@@ -71,7 +69,7 @@ export default async function TracesPage({
   searchParams: Promise<TracesSearchParams>
 }) {
   const { orgSlug, workspaceSlug } = await params
-  const workspace = await getWorkspaceScope(orgSlug, workspaceSlug)
+  const workspace = await resolveWorkspace(orgSlug, workspaceSlug)
   if (workspace.kind === "error")
     return <RequestError title="Could not load this workspace" error={workspace.error} />
   if (workspace.kind !== "ready") {
@@ -99,18 +97,10 @@ export default async function TracesPage({
   )
 
   return (
-    <main className="flex min-w-0 flex-1 flex-col gap-6 p-0">
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader title="Traces" />
-      <div className="flex min-w-0 flex-1 flex-col gap-0">
-        <Suspense
-          fallback={
-            <div className="flex flex-col gap-2 border-b px-4 py-2 sm:flex-row sm:px-6">
-              <Skeleton className="h-8 w-full sm:w-64" />
-              <Skeleton className="h-8 w-full sm:w-72" />
-              <Skeleton className="h-8 w-full sm:w-72" />
-            </div>
-          }
-        >
+      <div className="flex min-w-0 flex-1 flex-col">
+        <Suspense fallback={<LensFiltersSkeleton secondary />}>
           <Filters searchParams={resolved} scope={scope} />
         </Suspense>
         <Suspense key={`chart:${contentKey}`} fallback={<EventsChartSkeleton />}>
@@ -123,7 +113,7 @@ export default async function TracesPage({
           <Traces searchParams={resolved} workspaceId={workspaceId} scope={scope} />
         </Suspense>
       </div>
-    </main>
+    </div>
   )
 }
 
@@ -196,13 +186,10 @@ async function Chart({
   const subject = selectedTraceSubject(scope)
   if (!subject) return null
 
-  const result = await getTraceChartAction(
+  const result = await getTraceChart(
     subject,
-    {
-      started_after: params.range.from,
-      started_before: params.range.to,
-    },
-    workspaceId
+    { started_after: params.range.from, started_before: params.range.to },
+    { client: getGatewayServerClient(workspaceId) }
   )
   if (result.error) {
     return <RequestError title="Could not load traces" error={result.error} />
@@ -236,24 +223,30 @@ async function Traces({
 
   const subject = selectedTraceSubject(scope)
   if (!subject) {
-    const message =
-      scope.subject?.kind === "agent"
-        ? "No trace sessions for this agent"
-        : "No accessible agents or apps"
-    return <EmptyState message={message} />
+    return scope.subject?.kind === "agent" ? (
+      <AdministrationState
+        description="Traces appear once this agent has a conversation."
+        kind="empty"
+        title="No conversations"
+      />
+    ) : (
+      <AdministrationState
+        description="Traces appear for agents and apps you can access in this workspace."
+        kind="empty"
+        title="No agents or apps"
+      />
+    )
   }
 
   if (params.traceID) {
-    const result = await findTraceAction(subject, params.traceID, workspaceId)
+    const result = await findTrace(subject, params.traceID, {
+      client: getGatewayServerClient(workspaceId),
+    })
     return (
       <TracesTable
         key={JSON.stringify([subject, params.traceID])}
         subject={subject}
-        data={
-          result.data
-            ? { traces: [result.data], nextPageToken: "", hasNextPage: false, limit: 1 }
-            : undefined
-        }
+        data={result.data ? { traces: [result.data], nextPageToken: "", limit: 1 } : undefined}
         error={result.error}
         range={params.range}
         workspaceId={workspaceId}
@@ -261,7 +254,7 @@ async function Traces({
     )
   }
 
-  const result = await listTracesAction(
+  const result = await listTraces(
     subject,
     {
       limit: params.limit,
@@ -275,7 +268,7 @@ async function Traces({
       started_after: params.range.from,
       started_before: params.range.to,
     },
-    workspaceId
+    { client: getGatewayServerClient(workspaceId) }
   )
 
   return (
@@ -333,11 +326,14 @@ function parseLimitParam(value?: string) {
   return Number.isInteger(limit) && limit >= 1 && limit <= 100 ? limit : defaultTraceLimit
 }
 
-function EmptyState({ message }: { message: string }) {
+async function TracesSkeleton({ subject }: { subject: Promise<LensSubject | undefined> }) {
+  const selected = await subject
   return (
-    <div className="flex h-48 items-center justify-center text-sm text-muted-foreground">
-      {message}
-    </div>
+    <TracesTableSkeleton
+      copilotStudio={
+        selected?.kind === "external-agent" && selected.providerKind === "microsoft-copilot-studio"
+      }
+    />
   )
 }
 

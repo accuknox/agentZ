@@ -1,26 +1,8 @@
 "use client"
 
-import * as z from "zod"
 import { decodeJwt } from "jose"
 import { clientRedirectToSignIn } from "@/lib/sign-in-redirect"
 import type { ClientOptions } from "@/lib/gateway/client"
-
-const gatewayBaseURLSchema = z.url().transform((value) => {
-  const url = new URL(value)
-  if (url.protocol !== "http:" && url.protocol !== "https:") {
-    throw new Error("Gateway base URL must use http or https")
-  }
-
-  return url.origin
-})
-
-const gatewayBaseURLResponseSchema = z.object({
-  baseUrl: gatewayBaseURLSchema,
-})
-
-const gatewayTokenResponseSchema = z.object({
-  token: z.string().min(1),
-})
 
 const gatewayFetchInit = {
   cache: "no-store",
@@ -36,11 +18,11 @@ export function clearGatewayTokens(): void {
   gatewayTokens.clear()
 }
 
-async function fetchGatewayResponse<T>(
+async function fetchGatewayResponse(
   path: string,
   errorMessage: string,
-  schema: z.ZodType<T>
-): Promise<T> {
+  field: "baseUrl" | "token"
+): Promise<string> {
   const response = await fetch(path, gatewayFetchInit)
 
   if (response.status === 401) {
@@ -51,7 +33,17 @@ async function fetchGatewayResponse<T>(
     throw new Error(errorMessage)
   }
 
-  return schema.parseAsync(await response.json())
+  const value: unknown = (await response.json())?.[field]
+  if (typeof value !== "string" || !value) throw new Error(errorMessage)
+  return value
+}
+
+function gatewayOrigin(value: string): string {
+  const url = new URL(value)
+  if (url.protocol !== "http:" && url.protocol !== "https:") {
+    throw new Error("Gateway base URL must use http or https")
+  }
+  return url.origin
 }
 
 /**
@@ -63,9 +55,9 @@ export async function getGatewayBaseURL(): Promise<ClientOptions["baseUrl"]> {
     gatewayBaseURLPromise = fetchGatewayResponse(
       "/api/gateway/base-url",
       "Failed to load gateway base URL",
-      gatewayBaseURLResponseSchema
+      "baseUrl"
     )
-      .then((body) => body.baseUrl)
+      .then(gatewayOrigin)
       .catch((error) => {
         gatewayBaseURLPromise = undefined
         throw error
@@ -88,15 +80,14 @@ export async function getGatewayToken(workspaceId?: string): Promise<string> {
     : "/api/gateway/token"
   const entry: GatewayToken = {
     refreshAt: Infinity,
-    token: fetchGatewayResponse(
-      path,
-      "Failed to load gateway token",
-      gatewayTokenResponseSchema
-    ).then((body) => {
+    token: fetchGatewayResponse(path, "Failed to load gateway token", "token").then((token) => {
       // The gateway verifies the signature. Decoding here only schedules refresh.
-      const exp = z.number().finite().parse(decodeJwt(body.token).exp)
+      const { exp } = decodeJwt(token)
+      if (typeof exp !== "number" || !Number.isFinite(exp)) {
+        throw new Error("Gateway token has no expiry")
+      }
       entry.refreshAt = (exp - 15) * 1_000
-      return body.token
+      return token
     }),
   }
   gatewayTokens.set(scope, entry)

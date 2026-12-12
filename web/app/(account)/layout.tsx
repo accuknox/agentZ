@@ -1,15 +1,16 @@
 import { Suspense } from "react"
 import { redirect } from "next/navigation"
-import { AppShell } from "@/components/blocks/app-shell"
-import { AppSidebar } from "@/components/blocks/sidebar/sidebar"
-import { AgentZTransition } from "@/components/scope-transition"
+import { AdministrationLayout } from "@/components/administration"
+import { AppShell } from "@/components/layout/app-shell"
+import { AppSidebar } from "@/features/sidebar/sidebar"
+import { AppShellSkeleton } from "@/components/scope-transition"
 import { ThemeSync } from "@/components/theme-sync"
 import { getOrganizationSession } from "@/data/organizations"
 import { getCurrentUserPreferences } from "@/data/user-preferences"
 
 export default function AccountLayout({ children }: { children: React.ReactNode }) {
   return (
-    <Suspense fallback={<AgentZTransition />}>
+    <Suspense fallback={<AppShellSkeleton />}>
       <AccountGate>{children}</AccountGate>
     </Suspense>
   )
@@ -43,7 +44,7 @@ async function AccountGate({ children }: { children: React.ReactNode }) {
           />
         }
       >
-        {children}
+        <AdministrationLayout>{children}</AdministrationLayout>
       </AppShell>
     </>
   )

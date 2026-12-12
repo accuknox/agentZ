@@ -3,6 +3,8 @@ package inference
 import (
 	"bytes"
 	"encoding/json"
+	"encoding/json/jsontext"
+	jsonv2 "encoding/json/v2"
 	"errors"
 	"fmt"
 	"io"
@@ -17,6 +19,9 @@ import (
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
+// DelegatedTargetHeader binds the gateway's validated selection to the owner route.
+const DelegatedTargetHeader = "x-agentz-delegated-target"
+
 // DelegatedRequest contains validated inference input for a delegated model.
 type DelegatedRequest struct {
 	operation          Operation
@@ -30,7 +35,7 @@ type DelegatedRequest struct {
 	Prompt             json.RawMessage      `json:"prompt"`
 	WebSearchOptions   json.RawMessage      `json:"web_search_options"`
 	Tools              []inferenceTool      `json:"tools"`
-	Input              json.RawMessage      `json:"input"`
+	Input              responseInput        `json:"input"`
 	Messages           []inferenceInputItem `json:"messages"`
 }
 
@@ -69,10 +74,36 @@ type inferenceTool struct {
 	Tools     []inferenceTool `json:"tools"`
 }
 
+// Decode array input in place. Inline strings need syntax validation only.
+type responseInput struct {
+	items  []inferenceInputItem
+	ignore bool
+}
+
+func (in *responseInput) UnmarshalJSONFrom(d *jsontext.Decoder) error {
+	if in.ignore || d.PeekKind() != '[' {
+		return d.SkipValue()
+	}
+	return jsonv2.UnmarshalDecode(d, &in.items)
+}
+
+type inlineContent json.RawMessage
+
+func (c *inlineContent) UnmarshalJSONFrom(d *jsontext.Decoder) error {
+	if d.PeekKind() != '[' {
+		return d.SkipValue()
+	}
+	value, err := d.ReadValue()
+	if err == nil {
+		*c = inlineContent(value.Clone())
+	}
+	return err
+}
+
 type inferenceInputItem struct {
 	ID        string          `json:"id"`
 	Type      string          `json:"type"`
-	Content   json.RawMessage `json:"content"`
+	Content   inlineContent   `json:"content"`
 	Output    json.RawMessage `json:"output"`
 	Audio     json.RawMessage `json:"audio"`
 	Execution string          `json:"execution"`
@@ -281,8 +312,9 @@ type generateContentRequest struct {
 func validateDelegatedRequest(body []byte, operation Operation) (*DelegatedRequest, error) {
 	input := DelegatedRequest{operation: operation}
 	responses := operation != ChatCompletions
-	strictErrors, err := kjson.UnmarshalStrict(body, &input, kjson.DisallowDuplicateFields)
-	if err != nil || len(strictErrors) != 0 || input.Model == "" {
+	input.Input.ignore = !responses
+	err := jsonv2.Unmarshal(body, &input)
+	if err != nil || input.Model == "" {
 		return nil, errors.New("provide a valid inference request with a model and no duplicate fields")
 	}
 	// Responses default to store:true; compaction returns its result unstored.
@@ -290,35 +322,29 @@ func validateDelegatedRequest(body []byte, operation Operation) (*DelegatedReque
 	storedResponse := responses && (defaultStore || input.Background || input.PreviousResponseID != "")
 	conversation := len(input.Conversation) != 0 && string(input.Conversation) != "null"
 	if input.Store != nil && *input.Store || storedResponse || responses && conversation {
-		return nil, errors.New("use store:false and explicit conversation input; stored and background responses are unavailable")
+		return nil, errors.New("stored and background responses are unavailable, so use store:false and explicit conversation input")
 	}
 	// A model grant never authorizes the owner's stored data or hosted tools.
 	storedPrompt := len(input.Prompt) != 0 && string(input.Prompt) != "null"
 	hostedSearch := !responses && len(input.WebSearchOptions) != 0 && string(input.WebSearchOptions) != "null"
 	if storedPrompt || hostedSearch {
-		return nil, errors.New("use inline prompts and client-side function tools; provider account resources are unavailable")
+		return nil, errors.New("provider account resources are unavailable, so use inline prompts and client-side function tools")
 	}
 	items := input.Messages
 	if responses {
-		items = nil
-		// Responses input has a documented string/array union.
-		if len(input.Input) != 0 && input.Input[0] == '[' {
-			strictErrors, err = kjson.UnmarshalStrict(input.Input, &items, kjson.DisallowDuplicateFields)
-			if err != nil || len(strictErrors) != 0 {
-				return nil, errors.New("invalid response input")
-			}
-		}
+		items = input.Input.items
 	}
+	var strictErrors []error
 	tools := slices.Clone(input.Tools)
 	for _, item := range items {
 		if !responses && len(item.Audio) != 0 && string(item.Audio) != "null" {
-			return nil, errors.New("stored audio is unavailable; provide inline audio input")
+			return nil, errors.New("stored audio is unavailable, so provide inline audio input")
 		}
-		// ItemReference permits omitting its type; explicit messages with IDs
+		// ItemReference permits omitting its type. Explicit messages with IDs
 		// carry type:"message" in the Responses input contract.
 		implicitReference := responses && item.Type == "" && item.ID != ""
 		if item.Type == "item_reference" || implicitReference {
-			return nil, errors.New("stored input items are unavailable; provide explicit input")
+			return nil, errors.New("stored input items are unavailable, so provide explicit input")
 		}
 		var content []inferenceContentPart
 		if len(item.Content) != 0 && item.Content[0] == '[' {
@@ -356,7 +382,7 @@ func validateDelegatedRequest(body []byte, operation Operation) (*DelegatedReque
 		}
 		for _, part := range content {
 			if part.FileID != "" || part.File != nil && part.File.FileID != "" {
-				return nil, errors.New("stored provider files are unavailable; provide inline content or a URL")
+				return nil, errors.New("stored provider files are unavailable, so provide inline content or a URL")
 			}
 		}
 	}
@@ -381,7 +407,7 @@ func validateDelegatedRequest(body []byte, operation Operation) (*DelegatedReque
 				continue
 			}
 		}
-		return nil, errors.New("use client-side tools; provider account resources are unavailable")
+		return nil, errors.New("provider account resources are unavailable, so use client-side tools")
 	}
 	return &input, nil
 }
@@ -420,8 +446,8 @@ type anthropicSource struct {
 // grant never authorizes provider files, containers or hosted MCP.
 func validateDelegatedMessages(body []byte, operation Operation) (*DelegatedRequest, error) {
 	var input anthropicRequest
-	strictErrors, err := kjson.UnmarshalStrict(body, &input, kjson.DisallowDuplicateFields)
-	if err != nil || len(strictErrors) != 0 || input.Model == "" {
+	err := jsonv2.Unmarshal(body, &input)
+	if err != nil || input.Model == "" {
 		return nil, errors.New("provide a valid Messages request with a model and no duplicate fields")
 	}
 	container := len(input.Container) != 0 && string(input.Container) != "null"
@@ -432,7 +458,7 @@ func validateDelegatedMessages(body []byte, operation Operation) (*DelegatedRequ
 	}
 	contents := []json.RawMessage{input.System}
 	for _, message := range input.Messages {
-		contents = append(contents, message.Content)
+		contents = append(contents, json.RawMessage(message.Content))
 	}
 	for len(contents) > 0 {
 		content := contents[len(contents)-1]
@@ -441,14 +467,14 @@ func validateDelegatedMessages(body []byte, operation Operation) (*DelegatedRequ
 			continue
 		}
 		var parts []anthropicContent
-		strictErrors, err = kjson.UnmarshalStrict(content, &parts, kjson.DisallowDuplicateFields)
+		strictErrors, err := kjson.UnmarshalStrict(content, &parts, kjson.DisallowDuplicateFields)
 		if err != nil || len(strictErrors) != 0 {
 			return nil, errors.New("invalid Messages content")
 		}
 		for _, part := range parts {
 			storedSource := part.Source != nil && (part.Source.Type == "file" || part.Source.FileID != "")
 			if part.Type == "file" || part.Type == "container_upload" || part.FileID != "" || storedSource {
-				return nil, errors.New("provider files are unavailable; provide inline content or a URL")
+				return nil, errors.New("provider files are unavailable, so provide inline content or a URL")
 			}
 			if part.Type == "tool_addition" {
 				if part.Tool == nil || part.Tool.Type != "tool_definition" {
@@ -473,7 +499,7 @@ func validateDelegatedMessages(body []byte, operation Operation) (*DelegatedRequ
 		builtIn := strings.HasPrefix(tool.Type, "computer_") || strings.HasPrefix(tool.Type, "bash_") ||
 			strings.HasPrefix(tool.Type, "text_editor_")
 		if !clientTool && !builtIn {
-			return nil, errors.New("use client-side tools; provider hosted tools are unavailable")
+			return nil, errors.New("provider hosted tools are unavailable, so use client-side tools")
 		}
 	}
 	return &DelegatedRequest{Model: input.Model, Stream: input.Stream, operation: operation}, nil

@@ -2,16 +2,7 @@
 
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
-import type { SourceDocumentUIPart } from "ai"
-import {
-  FileTextIcon,
-  GlobeIcon,
-  ImageIcon,
-  Music2Icon,
-  PaperclipIcon,
-  VideoIcon,
-  XIcon,
-} from "lucide-react"
+import { FileTextIcon, ImageIcon, Music2Icon, PaperclipIcon, VideoIcon, XIcon } from "lucide-react"
 import type { ComponentProps, HTMLAttributes, ReactNode } from "react"
 import { createContext, useContext, useMemo } from "react"
 
@@ -39,21 +30,16 @@ type BrowserFileAttachmentData = FileAttachmentBase & {
 
 type FileAttachmentData = AgentFileAttachmentData | BrowserFileAttachmentData
 
-type AttachmentData =
-  | FileAttachmentData
-  | (SourceDocumentUIPart & {
-      id: string
-    })
+type AttachmentData = FileAttachmentData
 
-type AttachmentMediaCategory = "image" | "video" | "audio" | "document" | "source" | "unknown"
+type AttachmentMediaCategory = "image" | "video" | "audio" | "document" | "unknown"
 
-type AttachmentVariant = "composer" | "grid" | "inline" | "list" | "wide"
+type AttachmentVariant = "composer" | "grid" | "wide"
 
 const mediaCategoryIcons: Record<AttachmentMediaCategory, typeof ImageIcon> = {
   audio: Music2Icon,
   document: FileTextIcon,
   image: ImageIcon,
-  source: GlobeIcon,
   unknown: PaperclipIcon,
   video: VideoIcon,
 }
@@ -91,10 +77,6 @@ export function inferAttachmentMediaType(filename: string, mediaType?: string) {
 }
 
 export function getAttachmentMediaCategory(data: AttachmentData): AttachmentMediaCategory {
-  if (data.type === "source-document") {
-    return "source"
-  }
-
   const mediaType = inferAttachmentMediaType(data.filename, data.mediaType)
 
   if (mediaType.startsWith("image/")) {
@@ -119,10 +101,6 @@ type FilePresentation = {
 }
 
 function getFilePresentation(data: AttachmentData): FilePresentation {
-  if (data.type !== "file") {
-    return { color: "bg-sky-500", logo: "document" }
-  }
-
   const extension = getFileExtension(data.filename)
   const mediaType = inferAttachmentMediaType(data.filename, data.mediaType)
   if (mediaType.startsWith("image/")) {
@@ -148,8 +126,6 @@ function getFilePresentation(data: AttachmentData): FilePresentation {
 }
 
 function getFileTypeLabel(data: AttachmentData) {
-  if (data.type !== "file") return "Source"
-
   const extension = getFileExtension(data.filename).toUpperCase()
   const presentation = getFilePresentation(data)
   const category =
@@ -206,7 +182,10 @@ const renderAttachmentImage = (
   filename: string | undefined,
   variant: AttachmentVariant
 ) =>
-  variant === "grid" || variant === "composer" ? (
+  variant === "wide" ? (
+    // eslint-disable-next-line @next/next/no-img-element -- user-uploaded blob/data URL, not optimizable by Next.js
+    <img alt="" className="size-full rounded object-cover" height={20} src={url} width={20} />
+  ) : (
     // eslint-disable-next-line @next/next/no-img-element -- user-uploaded blob/data URL, not optimizable by Next.js
     <img
       alt={variant === "grid" ? filename || "Image" : ""}
@@ -216,9 +195,6 @@ const renderAttachmentImage = (
       src={url}
       width={96}
     />
-  ) : (
-    // eslint-disable-next-line @next/next/no-img-element -- user-uploaded blob/data URL, not optimizable by Next.js
-    <img alt="" className="size-full rounded object-cover" height={20} src={url} width={20} />
   )
 
 // ============================================================================
@@ -269,7 +245,7 @@ export const Attachments = ({
       <Root
         className={cn(
           "flex items-start",
-          variant === "list" ? "flex-col gap-2" : "flex-wrap gap-2",
+          "flex-wrap gap-2",
           variant === "grid" && "ml-auto w-fit",
           className
         )}
@@ -320,16 +296,6 @@ export const Attachment = ({
             onOpen &&
               "cursor-pointer transition-colors hover:bg-accent/40 motion-reduce:transition-none",
           ],
-          variant === "inline" && [
-            "flex h-10 max-w-72 cursor-pointer items-center gap-2 select-none",
-            "rounded-lg border border-border bg-background px-2",
-            "text-sm font-medium transition-[background-color,border-color,color] motion-reduce:transition-none",
-            "hover:bg-accent hover:text-accent-foreground dark:hover:bg-accent/50",
-          ],
-          variant === "list" && [
-            "flex w-full items-center gap-3 rounded-lg border p-3",
-            "hover:bg-accent/50",
-          ],
           variant === "wide" && [
             "flex h-[72px] w-full items-center gap-3 rounded-xl border border-border bg-background px-3",
             "shadow-[0_1px_2px_rgb(0_0_0/0.03)] transition-[background-color,border-color] motion-reduce:transition-none",
@@ -341,19 +307,14 @@ export const Attachment = ({
       >
         {onOpen ? (
           <button
-            aria-label={data.type === "file" ? `Preview ${data.filename}` : "Preview attachment"}
+            aria-label={`Preview ${data.filename}`}
             className="absolute inset-0 z-[1] cursor-pointer touch-manipulation rounded-[inherit] focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:outline-none"
             onClick={onOpen}
             type="button"
           />
         ) : null}
         {children}
-        {variant === "inline" && data.type === "file" ? (
-          <span className="min-w-0 flex-1 truncate" translate="no">
-            {data.filename}
-          </span>
-        ) : null}
-        {variant === "composer" && data.type === "file" ? (
+        {variant === "composer" ? (
           <span
             className="mt-1.5 w-full min-w-0 truncate text-[13px] leading-[17px] font-medium"
             translate="no"
@@ -361,7 +322,7 @@ export const Attachment = ({
             {data.filename}
           </span>
         ) : null}
-        {variant === "wide" && data.type === "file" ? (
+        {variant === "wide" ? (
           <span className="min-w-0 flex-1" translate="no">
             <span className="block truncate text-sm leading-5 font-semibold">{data.filename}</span>
             <span className="mt-0.5 block text-xs leading-4 text-muted-foreground">
@@ -394,11 +355,11 @@ export const AttachmentPreview = ({
   )
 
   const renderContent = () => {
-    if (mediaCategory === "image" && data.type === "file" && data.url) {
+    if (mediaCategory === "image" && data.url) {
       return renderAttachmentImage(data.url, data.filename, variant)
     }
 
-    if (mediaCategory === "video" && data.type === "file" && data.url) {
+    if (mediaCategory === "video" && data.url) {
       return <video aria-hidden="true" className="size-full object-cover" muted src={data.url} />
     }
 
@@ -425,8 +386,6 @@ export const AttachmentPreview = ({
             ? "h-12 w-full bg-muted"
             : cn("size-9", presentation.color),
         ],
-        variant === "inline" && "size-7 rounded-md bg-muted",
-        variant === "list" && "size-12 rounded bg-muted",
         variant === "wide" && ["size-11 rounded-lg text-white", presentation.color],
         className
       )}
@@ -468,17 +427,11 @@ export const AttachmentRemove = ({
           "hover:bg-background",
           "[&>svg]:size-3",
         ],
-        variant === "inline" && [
-          "size-5 rounded p-0",
-          "opacity-0 transition-opacity group-hover:opacity-100 motion-reduce:transition-none",
-          "[&>svg]:size-2.5",
-        ],
         variant === "composer" && [
           "absolute -top-[5px] -right-[5px] z-10 size-[22px] rounded-full p-0",
           "border border-border bg-background text-muted-foreground opacity-100 shadow-sm",
           "hover:bg-accent hover:text-foreground [&>svg]:size-[13px]",
         ],
-        variant === "list" && ["size-8 shrink-0 rounded p-0", "[&>svg]:size-4"],
         variant === "wide" && ["size-8 shrink-0 rounded p-0", "[&>svg]:size-4"],
         className
       )}

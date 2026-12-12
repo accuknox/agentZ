@@ -22,6 +22,8 @@ import (
 	"golang.org/x/oauth2"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/util/retry"
+	"k8s.io/utils/ptr"
 	ctrlclient "sigs.k8s.io/controller-runtime/pkg/client"
 
 	"github.com/accuknox/agentz/internal/authorization"
@@ -38,6 +40,37 @@ const (
 	oauthTicketPathDir  = "inference-provider-oauth-tickets"
 	oauthTicketLifetime = 15 * time.Minute
 )
+
+func inferenceVersion(obj metav1.Object) string {
+	return fmt.Sprintf("%s:%d", obj.GetUID(), obj.GetGeneration())
+}
+
+var errInferenceChanged = apiutil.Conflict("inference configuration changed since it was loaded", nil)
+
+// Only repeat the Kubernetes write. Credential revisions and OAuth tickets
+// are prepared once against the original spec.
+func updateInferenceSpec[T any, P interface {
+	*T
+	ctrlclient.Object
+}](ctx context.Context, kube *kubeClients, current P, version string, edit func(P)) error {
+	key := ctrlclient.ObjectKeyFromObject(current)
+	attempted := false
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		if attempted {
+			var latest T
+			if err := kube.authorityReader().Get(ctx, key, P(&latest)); err != nil {
+				return err
+			}
+			*current = latest
+		}
+		if inferenceVersion(current) != version {
+			return errInferenceChanged
+		}
+		edit(current)
+		attempted = true
+		return kube.client.Update(ctx, current)
+	})
+}
 
 type inferenceOAuthTicketRecord struct {
 	ProviderName    string                          `json:"providerName,omitempty"`
@@ -84,279 +117,84 @@ type providerUsage struct {
 	sandboxes []string
 }
 
-func (s *Service) resolveInferenceProviderAccess(ctx context.Context, workspaceID, name string, operation authorization.Operation) (resourceAccess, *apiutil.APIError) {
-	req := resourceAccessRequest{
-		resource:    "Inference Provider",
-		workspaceID: workspaceID,
-		operation:   operation,
-	}
-	mutating := operation == authorization.OperationUpdateInferenceProvider ||
-		operation == authorization.OperationDeleteInferenceProvider ||
-		operation == authorization.OperationReauthenticateInferenceProviderOAuthTicket
-	if name != "" && mutating {
-		req.creatorFallback = authorization.OperationCreateInferenceProvider
-		req.isCreator = func(ctx context.Context, namespace, userID string) (bool, error) {
-			item := &agentzv1alpha1.InferenceProvider{}
-			err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: name, Namespace: namespace}, item)
-			return item.Spec.CreatedByUserID == userID, err
-		}
-	}
-	return s.resolveResourceAccess(ctx, req)
-}
-
-func (s *Service) createInferenceProviderEventTrail(ctx context.Context, access resourceAccess, name string, result gatewaydb.EventTrailResult, action string) error {
-	return s.createResourceEventTrail(
-		ctx,
-		access,
-		gatewaydb.EventTrailTargetInferenceProvider,
-		name,
-		"inference_provider",
-		action,
-		result,
-	)
-}
-
 // ListInferenceProviders handles GET /api/inference/provider.
 func (s *Service) ListInferenceProviders(w http.ResponseWriter, r *http.Request, params gatewayapi.ListInferenceProvidersParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	access, apiErr := s.resolveInferenceProviderAccess(
-		r.Context(),
-		workspaceID,
-		"",
-		authorization.OperationListInferenceProviders,
-	)
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, "", authorization.OperationListInferenceProviders)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	ns := access.namespace
-	limit := 50
-	if params.Limit != nil {
-		limit = int(*params.Limit)
-	}
-	if limit < 1 || limit > 200 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"limit must be between 1 and 200",
-			errBadRequest,
-		))
+	limit := pageLimit(params.Limit)
+	offset, apiErr := decodeOffsetPageToken(params.PageToken)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	offset, ok := decodeOffsetPageToken(w, r, params.PageToken)
-	if !ok {
-		return
-	}
-	items, err := s.listInferenceProviderItems(r.Context(), ns, nil, access)
+	items, err := listScopedWithInherited(r.Context(), s, access, agentzv1alpha1.OrganizationResourceKindInferenceProvider, func(scope resourceAccess, selected map[string]struct{}) ([]gatewayapi.InferenceProvider, error) {
+		return s.listInferenceProviderItems(r.Context(), scope.namespace, selected, scope)
+	}, func(item *gatewayapi.InferenceProvider) {
+		item.CanDelete = false
+		item.CanModify = false
+	})
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	if workspaceID != "" {
-		inherited, err := s.listInheritedInferenceProviders(r.Context(), access)
-		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
-			return
+	slices.SortFunc(items, func(a, b gatewayapi.InferenceProvider) int {
+		if a.Id != b.Id {
+			return strings.Compare(a.Id, b.Id)
 		}
-		items = append(items, inherited...)
-	}
-	slices.SortFunc(
-		items,
-		func(a, b gatewayapi.InferenceProvider) int {
-			if a.Id != b.Id {
-				return strings.Compare(a.Id, b.Id)
-			}
-			return strings.Compare(string(a.Scope), string(b.Scope))
-		},
-	)
-	start := min(offset, len(items))
-	end := min(start+limit, len(items))
-	var next string
-	if end < len(items) {
-		next = encodeOffsetToken(end)
-	}
-	apiutil.WriteJSON(
-		w,
-		http.StatusOK,
-		gatewayapi.ListInferenceProvidersResponse{
-			Providers:     items[start:end],
-			NextPageToken: next,
-		},
-	)
-}
-
-func (s *Service) listInheritedInferenceProviders(ctx context.Context, access resourceAccess) ([]gatewayapi.InferenceProvider, error) {
-	selected, err := s.selectedOrganizationResourceNames(
-		ctx,
-		access.workspaceID,
-		access.claims.OrganizationID,
-		agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-	)
-	if err != nil {
-		return nil, err
-	}
-	if len(selected) == 0 {
-		return []gatewayapi.InferenceProvider{}, nil
-	}
-	organizationAccess := access
-	organizationAccess.workspaceID = ""
-	organizationNamespace := agentzv1alpha1.ScopeNamespace(
-		agentzv1alpha1.ResourceScopeOrganisation,
-		access.claims.OrganizationID,
-	)
-	items, err := s.listInferenceProviderItems(ctx, organizationNamespace, selected, organizationAccess)
-	if err != nil {
-		return nil, err
-	}
-	for i := range items {
-		items[i].CanModify = false
-		items[i].CanDelete = false
-	}
-	return items, nil
+		return strings.Compare(string(a.Scope), string(b.Scope))
+	})
+	page, next := offsetPage(items, offset, limit)
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListInferenceProvidersResponse{Providers: page, NextPageToken: next})
 }
 
 // WatchInferenceProviders handles POST /api/inference/provider/watch.
 func (s *Service) WatchInferenceProviders(w http.ResponseWriter, r *http.Request, params gatewayapi.WatchInferenceProvidersParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	access, apiErr := s.resolveInferenceProviderAccess(
-		r.Context(),
-		workspaceID,
-		"",
-		authorization.OperationWatchInferenceProviders,
-	)
-	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	ns := access.namespace
-	var req gatewayapi.WatchInferenceProvidersRequest
-	if r.Body != nil && !decodeJSONBody(w, r, &req, true) {
-		return
-	}
-	var filter map[string]struct{}
-	if req.Providers != nil {
-		filter = make(map[string]struct{}, len(*req.Providers))
-		for _, ref := range *req.Providers {
-			filter[ref.Name] = struct{}{}
+	s.serveStream(w, r, func(r *http.Request, wake chan<- struct{}) (*stream, *apiutil.APIError) {
+		workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+		access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, "", authorization.OperationWatchInferenceProviders)
+		if apiErr != nil {
+			return nil, apiErr
 		}
-	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusInternalServerError,
-			"internal_error",
-			"streaming is unavailable",
-			nil,
-		))
-		return
-	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
-
-	var previous []gatewayapi.InferenceProvider
-	writeChanges := func() bool {
-		items, err := s.listInferenceProviderItems(r.Context(), ns, filter, access)
-		if err != nil {
-			if !errors.Is(err, context.Canceled) {
-				apiutil.RecordRequestError(w, "internal_error", err)
-			}
-			return false
+		var req gatewayapi.WatchInferenceProvidersRequest
+		if apiErr := apiutil.DecodeJSONBody(r, &req, true); apiErr != nil {
+			return nil, apiErr
 		}
-		if reflect.DeepEqual(previous, items) {
-			return true
-		}
-		previous = items
-		raw, err := json.Marshal(gatewayapi.WatchInferenceProvidersEvent{Providers: items})
-		if err != nil {
-			apiutil.RecordRequestError(w, "internal_error", err)
-			return false
-		}
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
-			return false
-		}
-		flusher.Flush()
-		return true
-	}
-	if !writeChanges() {
-		return
-	}
-	providers, err := s.agentz.AgentzV1alpha1().InferenceProviders(ns).Watch(
-		r.Context(),
-		metav1.ListOptions{},
-	)
-	if err != nil {
-		apiutil.RecordRequestError(w, "internal_error", fmt.Errorf("watch inference providers: %w", err))
-		return
-	}
-	defer providers.Stop()
-	pools, err := s.agentz.AgentzV1alpha1().InferencePools(ns).Watch(
-		r.Context(),
-		metav1.ListOptions{},
-	)
-	if err != nil {
-		apiutil.RecordRequestError(w, "internal_error", fmt.Errorf("watch dependent inference pools: %w", err))
-		return
-	}
-	defer pools.Stop()
-	sandboxes, err := s.agentz.AgentzV1alpha1().Sandboxes(ns).Watch(
-		r.Context(),
-		metav1.ListOptions{},
-	)
-	if err != nil {
-		apiutil.RecordRequestError(w, "internal_error", fmt.Errorf("watch provider usage: %w", err))
-		return
-	}
-	defer sandboxes.Stop()
-	// Close the list-to-watch gap after both watches are established. Any
-	// subsequent change is retained by its watch until the loop consumes it.
-	if !writeChanges() {
-		return
-	}
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case _, ok := <-providers.ResultChan():
-			if !ok || !writeChanges() {
-				return
-			}
-		case _, ok := <-pools.ResultChan():
-			if !ok || !writeChanges() {
-				return
-			}
-		case _, ok := <-sandboxes.ResultChan():
-			if !ok || !writeChanges() {
-				return
+		var filter map[string]struct{}
+		if req.Providers != nil {
+			filter = make(map[string]struct{}, len(*req.Providers))
+			for _, ref := range *req.Providers {
+				filter[ref.Name] = struct{}{}
 			}
 		}
-	}
+		s.kube.resolver.providers.notify(r.Context(), access.namespace, nil, wake)
+		s.kube.resolver.pools.notify(r.Context(), access.namespace, nil, wake)
+		s.kube.resolver.sandboxes.notify(r.Context(), access.namespace, nil, wake)
+		return &stream{update: snapshots(func(ctx context.Context) ([]gatewayapi.InferenceProvider, error) {
+			return s.listInferenceProviderItems(ctx, access.namespace, filter, access)
+		}, func(items []gatewayapi.InferenceProvider) any {
+			return gatewayapi.WatchInferenceProvidersEvent{Providers: items}
+		})}, nil
+	})
 }
 
 func (s *Service) listInferenceProviderItems(ctx context.Context, namespace string, filter map[string]struct{}, access resourceAccess) ([]gatewayapi.InferenceProvider, error) {
 	providers := &agentzv1alpha1.InferenceProviderList{}
-	if err := s.k8sClient.List(ctx, providers, ctrlclient.InNamespace(namespace)); err != nil {
+	if err := s.kube.client.List(ctx, providers, ctrlclient.InNamespace(namespace)); err != nil {
 		return nil, fmt.Errorf("list inference providers: %w", err)
 	}
-	slices.SortFunc(
-		providers.Items,
-		func(a, b agentzv1alpha1.InferenceProvider) int {
-			return strings.Compare(a.Name, b.Name)
-		},
-	)
+	slices.SortFunc(providers.Items, func(a, b agentzv1alpha1.InferenceProvider) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	sandboxes := &agentzv1alpha1.SandboxList{}
-	if err := s.usageReader.List(ctx, sandboxes, ctrlclient.InNamespace(namespace)); err != nil {
+	if err := s.kube.cache.List(ctx, sandboxes, ctrlclient.InNamespace(namespace)); err != nil {
 		return nil, fmt.Errorf("list inference provider usage: %w", err)
 	}
 	pools := &agentzv1alpha1.InferencePoolList{}
-	if err := s.usageReader.List(ctx, pools, ctrlclient.InNamespace(namespace)); err != nil {
+	if err := s.kube.cache.List(ctx, pools, ctrlclient.InNamespace(namespace)); err != nil {
 		return nil, fmt.Errorf("list inference pools: %w", err)
 	}
 	poolProviders := make(map[string][]string, len(pools.Items))
@@ -367,10 +205,7 @@ func (s *Service) listInferenceProviderItems(ctx context.Context, namespace stri
 				continue
 			}
 			seen[member.Provider] = struct{}{}
-			poolProviders[pools.Items[i].Name] = append(
-				poolProviders[pools.Items[i].Name],
-				member.Provider,
-			)
+			poolProviders[pools.Items[i].Name] = append(poolProviders[pools.Items[i].Name], member.Provider)
 		}
 	}
 	usage := make(map[string]map[string]struct{})
@@ -410,11 +245,7 @@ func (s *Service) listInferenceProviderItems(ctx context.Context, namespace stri
 			}
 		}
 		selected = append(selected, &providers.Items[i])
-		userIDs = append(
-			userIDs,
-			providers.Items[i].Spec.CreatedByUserID,
-			providers.Items[i].Spec.LastModifiedByUserID,
-		)
+		userIDs = append(userIDs, providers.Items[i].Spec.CreatedByUserID, providers.Items[i].Spec.LastModifiedByUserID)
 	}
 	actors, err := s.resourceActors(ctx, userIDs...)
 	if err != nil {
@@ -435,140 +266,81 @@ func (s *Service) listInferenceProviderItems(ctx context.Context, namespace stri
 // CreateInferenceProviderOAuthTicket handles POST
 // /api/inference/provider/oauth-ticket.
 func (s *Service) CreateInferenceProviderOAuthTicket(w http.ResponseWriter, r *http.Request, params gatewayapi.CreateInferenceProviderOAuthTicketParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
 	s.createInferenceOAuthTicket(w, r, workspaceID, "", authorization.OperationCreateInferenceProviderOAuthTicket)
 }
 
 // ReauthenticateInferenceProviderOAuthTicket binds subscription sign-in to an existing provider.
 func (s *Service) ReauthenticateInferenceProviderOAuthTicket(w http.ResponseWriter, r *http.Request, providerName gatewayapi.InferenceProviderNamePath, params gatewayapi.ReauthenticateInferenceProviderOAuthTicketParams) {
-	workspaceID := ""
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
 	s.createInferenceOAuthTicket(w, r, workspaceID, providerName, authorization.OperationReauthenticateInferenceProviderOAuthTicket)
 }
 
 func (s *Service) createInferenceOAuthTicket(w http.ResponseWriter, r *http.Request, workspaceID, providerName string, operation authorization.Operation) {
-	access, apiErr := s.resolveInferenceProviderAccess(
-		r.Context(),
-		workspaceID,
-		providerName,
-		operation,
-	)
+	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, providerName, operation)
 	if apiErr != nil {
-		if access.claims.OrganizationID != "" {
-			err := s.createInferenceProviderEventTrail(
-				r.Context(),
-				access,
-				"oauth-ticket",
-				access.failureResult(),
-				"create_oauth_ticket",
-			)
-			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
-				return
-			}
-		}
-		apiutil.WriteError(w, r, apiErr)
+		s.rejectResource(w, r, access, "oauth-ticket", apiErr)
 		return
 	}
-	var persistenceEventTrailed bool
-	defer func() {
-		if persistenceEventTrailed {
-			return
-		}
-		err := s.createInferenceProviderEventTrail(
-			context.WithoutCancel(r.Context()),
-			access,
-			"oauth-ticket",
-			gatewaydb.EventTrailResultFailed,
-			"create_oauth_ticket",
-		)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "event trail failed Inference Provider OAuth ticket", slog.Any("err", err))
-		}
-	}()
+	var eventRecorded bool
+	defer s.recordUnfinishedMutation(r.Context(), &access, "oauth-ticket", &eventRecorded)
 	ns := access.namespace
 	auth, ok := requestAuthState(r.Context())
 	if !ok || auth.claims == nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusUnauthorized,
-			"unauthorized",
-			"oauth tickets require user authentication",
-			errors.New("missing bearer claims"),
-		))
+		apiutil.WriteError(w, r, apiutil.Unauthorized("oauth tickets require user authentication", errors.New("missing bearer claims")))
 		return
 	}
 	var req gatewayapi.CreateInferenceProviderOAuthTicketRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 
 	var resourceVersion string
 	if providerName != "" {
 		provider := &agentzv1alpha1.InferenceProvider{}
-		err := s.k8sClient.Get(r.Context(), ctrlclient.ObjectKey{Namespace: ns, Name: providerName}, provider)
+		err := s.kube.authorityReader().Get(r.Context(), ctrlclient.ObjectKey{Namespace: ns, Name: providerName}, provider)
 		if err != nil {
 			apiutil.WriteError(w, r, mapKubeHTTPError("get inference provider", err))
 			return
 		}
-		if req.ResourceVersion == nil || *req.ResourceVersion != provider.ResourceVersion {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusConflict,
-				"conflict",
-				"provider changed; reload before retrying",
-				nil,
-			))
+		resourceVersion = inferenceVersion(provider)
+		if req.ResourceVersion == nil || *req.ResourceVersion != resourceVersion {
+			apiutil.WriteError(w, r, apiutil.Conflict("provider changed. Reload before retrying", nil))
 			return
 		}
 		if provider.Spec.Kind != agentzv1alpha1.InferenceProviderKind(req.Kind) {
 			writeProviderInputError(w, r, &inference.InputError{Field: "kind", Message: "provider kind is immutable"})
 			return
 		}
-		resourceVersion = provider.ResourceVersion
 	}
 
 	kind := agentzv1alpha1.InferenceProviderKind(req.Kind)
 	if !kind.IsSubscription() {
-		writeProviderInputError(
-			w,
-			r,
-			&inference.InputError{
-				Field:   "kind",
-				Message: "provider kind is not subscription-backed",
-			},
-		)
+		writeProviderInputError(w, r, &inference.InputError{
+			Field:   "kind",
+			Message: "provider kind is not subscription-backed",
+		})
 		return
 	}
 	if kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
-		if err := inference.AuthorizeClaudeSubscription(r.Context(), s.k8sClient, ns); err != nil {
+		if err := inference.AuthorizeClaudeSubscription(r.Context(), s.kube.client, ns); err != nil {
 			writeProviderInputError(w, r, &inference.InputError{Field: "kind", Message: err.Error()})
 			return
 		}
 	}
 	if req.Credentials.AccessToken == nil || strings.TrimSpace(*req.Credentials.AccessToken) == "" {
-		writeProviderInputError(
-			w,
-			r,
-			&inference.InputError{
-				Field:   "credentials.access_token",
-				Message: "field is required",
-			},
-		)
+		writeProviderInputError(w, r, &inference.InputError{
+			Field:   "credentials.access_token",
+			Message: "field is required",
+		})
 		return
 	}
 	if req.Credentials.RefreshToken == nil || strings.TrimSpace(*req.Credentials.RefreshToken) == "" {
-		writeProviderInputError(
-			w,
-			r,
-			&inference.InputError{
-				Field:   "credentials.refresh_token",
-				Message: "field is required",
-			},
-		)
+		writeProviderInputError(w, r, &inference.InputError{
+			Field:   "credentials.refresh_token",
+			Message: "field is required",
+		})
 		return
 	}
 	accessToken := strings.TrimSpace(*req.Credentials.AccessToken)
@@ -581,14 +353,10 @@ func (s *Service) createInferenceOAuthTicket(w http.ResponseWriter, r *http.Requ
 		token.Expiry = req.Credentials.ExpiresAt.UTC()
 	}
 	if !token.Expiry.After(time.Now().UTC()) {
-		writeProviderInputError(
-			w,
-			r,
-			&inference.InputError{
-				Field:   "credentials.expires_at",
-				Message: "must be in the future",
-			},
-		)
+		writeProviderInputError(w, r, &inference.InputError{
+			Field:   "credentials.expires_at",
+			Message: "must be in the future",
+		})
 		return
 	}
 	record := inference.SubscriptionRecord{
@@ -604,43 +372,32 @@ func (s *Service) createInferenceOAuthTicket(w http.ResponseWriter, r *http.Requ
 		}
 		record.AccountID = openAIAccountID(idToken, accessToken)
 		if record.AccountID == "" {
-			writeProviderInputError(
-				w,
-				r,
-				&inference.InputError{
-					Field:   "credentials.id_token",
-					Message: "account id claim is required",
-				},
-			)
+			writeProviderInputError(w, r, &inference.InputError{
+				Field:   "credentials.id_token",
+				Message: "account id claim is required",
+			})
 			return
 		}
 	}
 	models, provenance, discoveryErr := s.catalog.SubscriptionModels(r.Context(), record)
 	if len(models) == 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadGateway,
-			"model_discovery_failed",
-			"subscription model discovery failed",
-			discoveryErr,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadGateway, "model_discovery_failed", "subscription model discovery failed", discoveryErr))
 		return
 	}
 	if discoveryErr != nil {
 		slog.WarnContext(
-			r.Context(),
-			"using embedded subscription model metadata",
-			slog.String("providerKind", string(kind)),
-			slog.Any("err", discoveryErr),
+			r.Context(), "using embedded subscription model metadata",
+			slog.String("providerKind", string(kind)), slog.Any("err", discoveryErr),
 		)
 	}
 	idBytes := make([]byte, 18)
 	secretBytes := make([]byte, 32)
 	if _, err := rand.Read(idBytes); err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("create oauth ticket id: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("create oauth ticket id: %w", err)))
 		return
 	}
 	if _, err := rand.Read(secretBytes); err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("create oauth ticket secret: %w", err))
+		apiutil.WriteError(w, r, apiutil.RequestFailed(fmt.Errorf("create oauth ticket secret: %w", err)))
 		return
 	}
 	id := base64.RawURLEncoding.EncodeToString(idBytes)
@@ -659,31 +416,20 @@ func (s *Service) createInferenceOAuthTicket(w http.ResponseWriter, r *http.Requ
 	}
 	data, err := inferenceOAuthTicketData(ticket)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	path := ns + "/" + oauthTicketPathDir + "/" + id
-	persistenceEventTrailed = true
-	err = s.baoKV.PutMetadata(
-		r.Context(),
-		path,
-		baoapi.KVMetadataPutInput{
-			CASRequired:        true,
-			DeleteVersionAfter: oauthTicketLifetime,
-			MaxVersions:        1,
-		},
-	)
+	eventRecorded = true
+	err = s.baoKV.PutMetadata(r.Context(), path, baoapi.KVMetadataPutInput{
+		CASRequired:        true,
+		DeleteVersionAfter: oauthTicketLifetime,
+		MaxVersions:        1,
+	})
 	if err != nil {
-		eventTrailErr := s.createInferenceProviderEventTrail(
-			r.Context(),
-			access,
-			id,
-			gatewaydb.EventTrailResultFailed,
-			"create_oauth_ticket",
-		)
-
+		eventTrailErr := s.recordResourceEvent(r.Context(), access, id, gatewaydb.EventTrailResultFailed)
 		if eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
+			apiutil.WriteError(w, r, apiutil.RequestFailed(errors.Join(err, eventTrailErr)))
 			return
 		}
 		apiutil.WriteError(w, r, mapOpenBaoError(err))
@@ -695,88 +441,42 @@ func (s *Service) createInferenceOAuthTicket(w http.ResponseWriter, r *http.Requ
 		if cleanupErr != nil && !errors.Is(cleanupErr, baoapi.ErrSecretNotFound) {
 			err = errors.Join(err, fmt.Errorf("clean up oauth ticket metadata: %w", cleanupErr))
 		}
-		eventTrailErr := s.createInferenceProviderEventTrail(
-			r.Context(),
-			access,
-			id,
-			gatewaydb.EventTrailResultFailed,
-			"create_oauth_ticket",
-		)
-
+		eventTrailErr := s.recordResourceEvent(r.Context(), access, id, gatewaydb.EventTrailResultFailed)
 		if eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
+			apiutil.WriteError(w, r, apiutil.RequestFailed(errors.Join(err, eventTrailErr)))
 			return
 		}
 		apiutil.WriteError(w, r, mapOpenBaoError(err))
 		return
 	}
-	err = s.createInferenceProviderEventTrail(r.Context(), access, id, gatewaydb.EventTrailResultSucceeded, "create_oauth_ticket")
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+	if apiErr := s.recordResourceSuccess(r.Context(), access, id); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	apiutil.WriteJSON(
-		w,
-		http.StatusCreated,
-		gatewayapi.CreateInferenceProviderOAuthTicketResponse{
-			Ticket:     id + "." + secret,
-			ExpiresAt:  expiresAt,
-			Models:     modelSuggestionsToAPI(models),
-			Provenance: gatewayapi.InferenceModelSuggestionsProvenance(provenance),
-		},
-	)
+	apiutil.WriteJSON(w, http.StatusCreated, gatewayapi.CreateInferenceProviderOAuthTicketResponse{
+		Ticket:     id + "." + secret,
+		ExpiresAt:  expiresAt,
+		Models:     modelSuggestionsToAPI(models),
+		Provenance: gatewayapi.InferenceModelSuggestionsProvenance(provenance),
+	})
 }
 
 // CreateInferenceProvider handles POST /api/inference/provider.
 func (s *Service) CreateInferenceProvider(w http.ResponseWriter, r *http.Request, params gatewayapi.CreateInferenceProviderParams) {
 	var req gatewayapi.CreateInferenceProviderRequest
-	if !decodeJSONBody(w, r, &req, false) {
-		return
-	}
-	name := "ip-" + strings.ReplaceAll(uuid.NewString()[:13], "-", "")
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	access, apiErr := s.resolveInferenceProviderAccess(
-		r.Context(),
-		workspaceID,
-		"",
-		authorization.OperationCreateInferenceProvider,
-	)
-	if apiErr != nil {
-		if access.claims.OrganizationID != "" {
-			err := s.createInferenceProviderEventTrail(
-				r.Context(),
-				access,
-				name,
-				access.failureResult(),
-				"create",
-			)
-			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
-				return
-			}
-		}
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	var persistenceEventTrailed bool
-	defer func() {
-		if persistenceEventTrailed {
-			return
-		}
-		err := s.createInferenceProviderEventTrail(
-			context.WithoutCancel(r.Context()),
-			access,
-			name,
-			gatewaydb.EventTrailResultFailed,
-			"create",
-		)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "event trail failed Inference Provider create", slog.Any("err", err))
-		}
-	}()
+	name := "ip-" + strings.ReplaceAll(uuid.NewString()[:13], "-", "")
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, "", authorization.OperationCreateInferenceProvider)
+	if apiErr != nil {
+		s.rejectResource(w, r, access, name, apiErr)
+		return
+	}
+	var eventRecorded bool
+	defer s.recordUnfinishedMutation(r.Context(), &access, name, &eventRecorded)
 	ns := access.namespace
 	input, err := providerInputFromWrite(req.Provider)
 	if err != nil {
@@ -785,8 +485,8 @@ func (s *Service) CreateInferenceProvider(w http.ResponseWriter, r *http.Request
 	}
 	provider := providerFromInput(ns, name, input)
 	provider.Spec.ResourceAudit = agentzv1alpha1.ResourceAudit{
-		CreatedByUserID:      access.claims.UserID,
-		LastModifiedByUserID: access.claims.UserID,
+		CreatedByUserID:      access.userID,
+		LastModifiedByUserID: access.userID,
 	}
 	fields := inference.ValidateProvider(provider.Spec)
 	if len(fields) > 0 {
@@ -798,43 +498,27 @@ func (s *Service) CreateInferenceProvider(w http.ResponseWriter, r *http.Request
 	var ticketPath string
 	if isSubscription {
 		if req.OauthTicket == nil {
-			writeProviderInputError(
-				w,
-				r,
-				&inference.InputError{
-					Field:   "oauth_ticket",
-					Message: "field is required",
-				},
-			)
+			writeProviderInputError(w, r, &inference.InputError{Field: "oauth_ticket", Message: "field is required"})
 			return
 		}
-		subscription, consumedPath, err := s.consumeInferenceOAuthTicket(
-			r.Context(),
-			ns,
-			*req.OauthTicket,
-			provider,
-		)
+		subscription, consumedPath, err := s.consumeInferenceOAuthTicket(r.Context(), ns, *req.OauthTicket, provider)
 		if err != nil {
 			writeProviderInputError(w, r, err)
 			return
 		}
 		record, err = inference.SubscriptionRecordData(subscription)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		ticketPath = consumedPath
 	}
 	if !isSubscription {
 		if req.OauthTicket != nil {
-			writeProviderInputError(
-				w,
-				r,
-				&inference.InputError{
-					Field:   "oauth_ticket",
-					Message: "field is only valid for subscription providers",
-				},
-			)
+			writeProviderInputError(w, r, &inference.InputError{
+				Field:   "oauth_ticket",
+				Message: "field is only valid for subscription providers",
+			})
 			return
 		}
 		record, err = inference.CredentialsForCreate(provider.Spec, input.Credentials)
@@ -845,12 +529,7 @@ func (s *Service) CreateInferenceProvider(w http.ResponseWriter, r *http.Request
 	}
 	path := inference.CredentialPath(ns, name, provider.Spec.Kind, "")
 	if record != nil {
-		_, err := s.baoKV.Put(
-			r.Context(),
-			path,
-			record,
-			baoapi.WithCheckAndSet(0),
-		)
+		_, err := s.baoKV.Put(r.Context(), path, record, baoapi.WithCheckAndSet(0))
 		if err != nil {
 			apiutil.WriteError(w, r, mapOpenBaoError(err))
 			return
@@ -859,62 +538,43 @@ func (s *Service) CreateInferenceProvider(w http.ResponseWriter, r *http.Request
 	if ticketPath != "" {
 		if err := s.baoKV.DeleteMetadata(r.Context(), ticketPath); err != nil {
 			cleanupErr := s.baoKV.DeleteMetadata(r.Context(), path)
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusInternalServerError,
-				"oauth_ticket_cleanup_failed",
-				"oauth ticket cleanup failed",
-				errors.Join(err, cleanupErr),
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusInternalServerError, "oauth_ticket_cleanup_failed",
+				"oauth ticket cleanup failed", errors.Join(err, cleanupErr)))
 			return
 		}
 	}
 	provider.OwnerReferences = []metav1.OwnerReference{access.owner}
-	persistenceEventTrailed = true
-	if err := s.k8sClient.Create(r.Context(), provider); err != nil {
+	if err := s.kube.client.Create(r.Context(), provider); err != nil {
 		if record != nil {
 			cleanupErr := s.baoKV.DeleteMetadata(r.Context(), path)
 			if cleanupErr != nil && !errors.Is(cleanupErr, baoapi.ErrSecretNotFound) {
-				apiutil.WriteError(w, r, apiutil.NewError(
-					http.StatusInternalServerError,
-					"compensation_failed",
-					"provider creation failed and credential cleanup also failed",
-					errors.Join(err, cleanupErr),
-				))
+				apiutil.WriteError(w, r, apiutil.NewError(http.StatusInternalServerError, "compensation_failed",
+					"provider creation failed and credential cleanup also failed", errors.Join(err, cleanupErr)))
 				return
 			}
 		}
-		eventTrailErr := s.createInferenceProviderEventTrail(
-			r.Context(),
-			access,
-			name,
-			gatewaydb.EventTrailResultFailed,
-			"create",
-		)
-
+		eventRecorded = true
+		eventTrailErr := s.recordResourceEvent(r.Context(), access, name, gatewaydb.EventTrailResultFailed)
 		if eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
+			apiutil.WriteError(w, r, apiutil.RequestFailed(errors.Join(err, eventTrailErr)))
 			return
 		}
 		apiutil.WriteError(w, r, mapKubeHTTPError("create inference provider", err))
 		return
 	}
-	err = s.createInferenceProviderEventTrail(r.Context(), access, name, gatewaydb.EventTrailResultSucceeded, "create")
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+	eventRecorded = true
+	if apiErr := s.recordResourceSuccess(r.Context(), access, name); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	actors, err := s.resourceActors(
-		r.Context(),
-		provider.Spec.CreatedByUserID,
-		provider.Spec.LastModifiedByUserID,
-	)
+	actors, err := s.resourceActors(r.Context(), provider.Spec.CreatedByUserID, provider.Spec.LastModifiedByUserID)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	item, err := providerToAPI(provider, 0, access, actors)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusCreated, item)
@@ -922,36 +582,25 @@ func (s *Service) CreateInferenceProvider(w http.ResponseWriter, r *http.Request
 
 // GetInferenceProvider handles GET /api/inference/provider/{providerName}.
 func (s *Service) GetInferenceProvider(w http.ResponseWriter, r *http.Request, providerName gatewayapi.InferenceProviderNamePath, params gatewayapi.GetInferenceProviderParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	access, apiErr := s.resolveInferenceProviderAccess(
-		r.Context(),
-		workspaceID,
-		providerName,
-		authorization.OperationGetInferenceProvider,
-	)
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, providerName, authorization.OperationGetInferenceProvider)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	provider, usage, ok := s.providerAndUsage(w, r, access.namespace, providerName)
-	if !ok {
+	provider, usage, apiErr := s.providerAndUsage(r.Context(), access.namespace, providerName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	actors, err := s.resourceActors(
-		r.Context(),
-		provider.Spec.CreatedByUserID,
-		provider.Spec.LastModifiedByUserID,
-	)
+	actors, err := s.resourceActors(r.Context(), provider.Spec.CreatedByUserID, provider.Spec.LastModifiedByUserID)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	item, err := providerToAPI(provider, len(usage.sandboxes), access, actors)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, item)
@@ -960,15 +609,9 @@ func (s *Service) GetInferenceProvider(w http.ResponseWriter, r *http.Request, p
 // RefreshInferenceProviderModels handles GET
 // /api/inference/provider/{providerName}/models.
 func (s *Service) RefreshInferenceProviderModels(w http.ResponseWriter, r *http.Request, providerName gatewayapi.InferenceProviderNamePath, params gatewayapi.RefreshInferenceProviderModelsParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	access, apiErr := s.resolveInferenceProviderAccess(
-		r.Context(),
-		workspaceID,
-		providerName,
-		authorization.OperationRefreshInferenceProviderModels,
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.resolveScopedAccess(
+		r.Context(), workspaceID, providerName, authorization.OperationRefreshInferenceProviderModels,
 	)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
@@ -976,125 +619,74 @@ func (s *Service) RefreshInferenceProviderModels(w http.ResponseWriter, r *http.
 	}
 	provider := &agentzv1alpha1.InferenceProvider{}
 	key := ctrlclient.ObjectKey{Namespace: access.namespace, Name: providerName}
-	err := s.k8sClient.Get(r.Context(), key, provider)
+	err := s.kube.authorityReader().Get(r.Context(), key, provider)
 	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get inference provider", err))
 		return
 	}
 	if !provider.Spec.Kind.IsSubscription() {
-		writeProviderInputError(
-			w,
-			r,
-			&inference.InputError{
-				Field:   "providerName",
-				Message: "provider is not subscription-backed",
-			},
-		)
+		writeProviderInputError(w, r, &inference.InputError{
+			Field:   "providerName",
+			Message: "provider is not subscription-backed",
+		})
 		return
 	}
 	if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
-		if err := inference.AuthorizeClaudeSubscription(r.Context(), s.k8sClient, provider.Namespace); err != nil {
+		err := inference.AuthorizeClaudeSubscription(r.Context(), s.kube.authorityReader(), provider.Namespace)
+		if err != nil {
 			writeProviderInputError(w, r, &inference.InputError{Field: "kind", Message: err.Error()})
 			return
 		}
 	}
 	record, _, err := inference.ResolveSubscription(r.Context(), s.outboundHTTP, s.baoKV, provider)
 	if errors.Is(err, inference.ErrSubscriptionRefresh) {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadGateway, "oauth_refresh_failed",
-			"Subscription credentials could not be refreshed.", err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadGateway, "oauth_refresh_failed", "Subscription credentials could not be refreshed.", err))
 		return
 	}
 	if err != nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusServiceUnavailable, "credentials_unavailable",
-			"Subscription credentials could not be refreshed. Retry shortly or re-authenticate this provider.", err,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusServiceUnavailable, "credentials_unavailable",
+			"Subscription credentials could not be refreshed. Retry shortly or re-authenticate this provider.", err))
 		return
 	}
 	models, provenance, discoveryErr := s.catalog.SubscriptionModels(r.Context(), record)
 	if len(models) == 0 {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadGateway,
-			"model_discovery_failed",
-			"subscription model discovery failed",
-			discoveryErr,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadGateway, "model_discovery_failed", "subscription model discovery failed", discoveryErr))
 		return
 	}
 	if discoveryErr != nil {
 		slog.WarnContext(
-			r.Context(),
-			"using embedded subscription model metadata",
-			slog.String("provider", provider.Name),
-			slog.Any("err", discoveryErr),
+			r.Context(), "using embedded subscription model metadata",
+			slog.String("provider", provider.Name), slog.Any("err", discoveryErr),
 		)
 	}
-	apiutil.WriteJSON(
-		w,
-		http.StatusOK,
-		gatewayapi.InferenceModelSuggestions{
-			Models:     modelSuggestionsToAPI(models),
-			Provenance: gatewayapi.InferenceModelSuggestionsProvenance(provenance),
-		},
-	)
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.InferenceModelSuggestions{
+		Models:     modelSuggestionsToAPI(models),
+		Provenance: gatewayapi.InferenceModelSuggestionsProvenance(provenance),
+	})
 }
 
 // UpdateInferenceProvider handles PUT /api/inference/provider/{providerName}.
 func (s *Service) UpdateInferenceProvider(w http.ResponseWriter, r *http.Request, providerName gatewayapi.InferenceProviderNamePath, params gatewayapi.UpdateInferenceProviderParams) {
 	var req gatewayapi.UpdateInferenceProviderRequest
-	if !decodeJSONBody(w, r, &req, false) {
-		return
-	}
-	input, inputErr := providerInputFromWrite(req.Provider)
-	eventAction := "modify"
-	if req.OauthTicket != nil || input.Credentials != (inference.CredentialValues{}) {
-		eventAction = "reauthenticate"
-	}
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	access, apiErr := s.resolveInferenceProviderAccess(
-		r.Context(),
-		workspaceID,
-		providerName,
-		authorization.OperationUpdateInferenceProvider,
-	)
-	if apiErr != nil {
-		if access.claims.OrganizationID != "" {
-			err := s.createInferenceProviderEventTrail(
-				r.Context(),
-				access,
-				providerName,
-				access.failureResult(),
-				eventAction,
-			)
-			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
-				return
-			}
-		}
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	var persistenceEventTrailed bool
-	defer func() {
-		if persistenceEventTrailed {
-			return
-		}
-		err := s.createInferenceProviderEventTrail(
-			context.WithoutCancel(r.Context()),
-			access,
-			providerName,
-			gatewaydb.EventTrailResultFailed,
-			eventAction,
-		)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "event trail failed Inference Provider update", slog.Any("err", err))
-		}
-	}()
+	input, inputErr := providerInputFromWrite(req.Provider)
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.resolveScopedAccess(
+		r.Context(), workspaceID, providerName, authorization.OperationUpdateInferenceProvider,
+	)
+	access.eventAction = "modify"
+	if req.OauthTicket != nil || input.Credentials != (inference.CredentialValues{}) {
+		access.eventAction = "reauthenticate"
+	}
+	if apiErr != nil {
+		s.rejectResource(w, r, access, providerName, apiErr)
+		return
+	}
+	var eventRecorded bool
+	defer s.recordUnfinishedMutation(r.Context(), &access, providerName, &eventRecorded)
 	ns := access.namespace
 	if inputErr != nil {
 		writeProviderInputError(w, r, inputErr)
@@ -1102,14 +694,12 @@ func (s *Service) UpdateInferenceProvider(w http.ResponseWriter, r *http.Request
 	}
 	current := &agentzv1alpha1.InferenceProvider{}
 	key := ctrlclient.ObjectKey{Namespace: ns, Name: providerName}
-	if err := s.k8sClient.Get(r.Context(), key, current); err != nil {
+	if err := s.kube.authorityReader().Get(r.Context(), key, current); err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get inference provider", err))
 		return
 	}
-	if current.ResourceVersion != req.ResourceVersion {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"conflict",
+	if inferenceVersion(current) != req.ResourceVersion {
+		apiutil.WriteError(w, r, apiutil.Conflict(
 			"provider changed since it was loaded",
 			apierrors.NewConflict(
 				agentzv1alpha1.Resource("inferenceproviders"),
@@ -1120,56 +710,34 @@ func (s *Service) UpdateInferenceProvider(w http.ResponseWriter, r *http.Request
 		return
 	}
 	desired := providerFromInput(ns, current.Name, input)
-	desired.ResourceVersion = current.ResourceVersion
+	desired.UID, desired.Generation = current.UID, current.Generation
 	desired.Spec.CredentialRevision = current.Spec.CredentialRevision
 	desired.Spec.ResourceAudit = agentzv1alpha1.ResourceAudit{
 		CreatedByUserID:      current.Spec.CreatedByUserID,
-		LastModifiedByUserID: access.claims.UserID,
+		LastModifiedByUserID: access.userID,
 	}
 	if desired.Spec.Kind != current.Spec.Kind {
-		writeInferenceIssues(
-			w,
-			r,
-			[]inference.Issue{{
-				Field:   "kind",
-				Message: "provider kind is immutable",
-			}},
-		)
+		writeInferenceIssues(w, r, []inference.Issue{{Field: "kind", Message: "provider kind is immutable"}})
 		return
 	}
 	if desired.Spec.CatalogProvider != current.Spec.CatalogProvider {
-		writeInferenceIssues(
-			w,
-			r,
-			[]inference.Issue{{
-				Field:   "catalog_provider",
-				Message: "catalog provider is immutable",
-			}},
-		)
+		writeInferenceIssues(w, r, []inference.Issue{{Field: "catalog_provider", Message: "catalog provider is immutable"}})
 		return
 	}
 	if fields := inference.ValidateProvider(desired.Spec); len(fields) > 0 {
 		writeInferenceIssues(w, r, fields)
 		return
 	}
-	modelIssues, err := inference.ValidateModelRemoval(
-		r.Context(),
-		s.usageReader,
-		current,
-		desired,
-	)
+	modelIssues, err := inference.ValidateModelRemoval(r.Context(), s.kube.cache, current, desired)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if len(modelIssues) > 0 {
 		writeInferenceIssues(w, r, modelIssues)
 		return
 	}
-	record, rotate, err := inference.CredentialsForUpdate(
-		desired.Spec,
-		input.Credentials,
-	)
+	record, rotate, err := inference.CredentialsForUpdate(desired.Spec, input.Credentials)
 	if err != nil {
 		writeProviderInputError(w, r, err)
 		return
@@ -1189,11 +757,11 @@ func (s *Service) UpdateInferenceProvider(w http.ResponseWriter, r *http.Request
 		}
 		record, err = inference.SubscriptionRecordData(subscription)
 		if err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		if err = s.baoKV.DeleteMetadata(r.Context(), ticketPath); err != nil {
-			apiutil.WriteInternalError(w, r, err)
+			apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 			return
 		}
 		rotate = true
@@ -1213,25 +781,17 @@ func (s *Service) UpdateInferenceProvider(w http.ResponseWriter, r *http.Request
 	bedrockAuthChanged := current.Spec.Bedrock != nil && desired.Spec.Bedrock != nil &&
 		current.Spec.Bedrock.AuthMode != desired.Spec.Bedrock.AuthMode
 	if (azureAuthChanged || bedrockAuthChanged) && !rotate {
-		writeProviderInputError(
-			w,
-			r,
-			&inference.InputError{
-				Field:   "credentials",
-				Message: "complete credentials are required when changing authentication mode",
-			},
-		)
+		writeProviderInputError(w, r, &inference.InputError{
+			Field:   "credentials",
+			Message: "complete credentials are required when changing authentication mode",
+		})
 		return
 	}
 	if oldNoAuth && !newNoAuth && !rotate {
-		writeProviderInputError(
-			w,
-			r,
-			&inference.InputError{
-				Field:   "credentials.api_key",
-				Message: "field is required when enabling authentication",
-			},
-		)
+		writeProviderInputError(w, r, &inference.InputError{
+			Field:   "credentials.api_key",
+			Message: "field is required when enabling authentication",
+		})
 		return
 	}
 	oldPath := inference.CredentialPath(ns, current.Name, current.Spec.Kind, current.Spec.CredentialRevision)
@@ -1247,64 +807,54 @@ func (s *Service) UpdateInferenceProvider(w http.ResponseWriter, r *http.Request
 		}
 	}
 	if !oldNoAuth && newNoAuth {
-		eventAction = "remove_credentials"
+		access.eventAction = "remove_credentials"
 	}
-	current.Spec = desired.Spec
-	if current.Annotations == nil {
-		current.Annotations = map[string]string{}
-	}
-	if credentialChanged {
-		// Persist cleanup with the spec so controller delays cannot remove
-		// the source still referenced by the live ExternalSecret.
-		key := inference.SupersededCredentialsAnnotation
-		current.Annotations[key] += "\n" + oldPath
-	}
-	current.Annotations[providerUpdatedAtAnnotation] = time.Now().UTC().Format(time.RFC3339Nano)
-	persistenceEventTrailed = true
-	if err := s.k8sClient.Update(r.Context(), current); err != nil {
-		if rotate && (apierrors.IsConflict(err) || apierrors.IsInvalid(err) || apierrors.IsForbidden(err)) {
+	eventRecorded = true
+	err = updateInferenceSpec(r.Context(), &s.kube, current, req.ResourceVersion, func(provider *agentzv1alpha1.InferenceProvider) {
+		provider.Spec = desired.Spec
+		if provider.Annotations == nil {
+			provider.Annotations = map[string]string{}
+		}
+		if credentialChanged {
+			// Persist cleanup with the spec so controller delays cannot remove
+			// the source still referenced by the live ExternalSecret.
+			provider.Annotations[inference.SupersededCredentialsAnnotation] += "\n" + oldPath
+		}
+		provider.Annotations[providerUpdatedAtAnnotation] = time.Now().UTC().Format(time.RFC3339Nano)
+	})
+	if err != nil {
+		if rotate && (errors.Is(err, errInferenceChanged) || apierrors.IsConflict(err) || apierrors.IsInvalid(err) || apierrors.IsForbidden(err)) {
 			cleanupErr := s.baoKV.DeleteMetadata(context.WithoutCancel(r.Context()), path)
 			if cleanupErr != nil {
 				slog.ErrorContext(r.Context(), "clean up rejected provider credentials", "err", cleanupErr)
 			}
 		}
-		eventTrailErr := s.createInferenceProviderEventTrail(
-			r.Context(),
-			access,
-			providerName,
-			gatewaydb.EventTrailResultFailed, eventAction,
-		)
-
+		eventTrailErr := s.recordResourceEvent(r.Context(), access, providerName, gatewaydb.EventTrailResultFailed)
 		if eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
+			apiutil.WriteError(w, r, apiutil.RequestFailed(errors.Join(err, eventTrailErr)))
 			return
 		}
-
 		apiutil.WriteError(w, r, mapKubeHTTPError("update inference provider", err))
 		return
 	}
 
-	err = s.createInferenceProviderEventTrail(r.Context(), access, providerName, gatewaydb.EventTrailResultSucceeded, eventAction)
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+	if apiErr := s.recordResourceSuccess(r.Context(), access, providerName); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	_, usage, ok := s.providerAndUsage(w, r, ns, current.Name)
-	if !ok {
+	_, usage, apiErr := s.providerAndUsage(r.Context(), ns, current.Name)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	actors, err := s.resourceActors(
-		r.Context(),
-		current.Spec.CreatedByUserID,
-		current.Spec.LastModifiedByUserID,
-	)
+	actors, err := s.resourceActors(r.Context(), current.Spec.CreatedByUserID, current.Spec.LastModifiedByUserID)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	item, err := providerToAPI(current, len(usage.sandboxes), access, actors)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, item)
@@ -1312,59 +862,26 @@ func (s *Service) UpdateInferenceProvider(w http.ResponseWriter, r *http.Request
 
 // DeleteInferenceProvider handles DELETE /api/inference/provider/{providerName}.
 func (s *Service) DeleteInferenceProvider(w http.ResponseWriter, r *http.Request, providerName gatewayapi.InferenceProviderNamePath, params gatewayapi.DeleteInferenceProviderParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	access, apiErr := s.resolveInferenceProviderAccess(
-		r.Context(),
-		workspaceID,
-		providerName,
-		authorization.OperationDeleteInferenceProvider,
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.resolveScopedAccess(
+		r.Context(), workspaceID, providerName, authorization.OperationDeleteInferenceProvider,
 	)
 	if apiErr != nil {
-		if access.claims.OrganizationID != "" {
-			err := s.createInferenceProviderEventTrail(
-				r.Context(),
-				access,
-				providerName,
-				access.failureResult(), "delete",
-			)
-			if err != nil {
-				apiutil.WriteInternalError(w, r, err)
-				return
-			}
-		}
+		s.rejectResource(w, r, access, providerName, apiErr)
+		return
+	}
+	var eventRecorded bool
+	defer s.recordUnfinishedMutation(r.Context(), &access, providerName, &eventRecorded)
+	provider, usage, apiErr := s.providerAndUsage(r.Context(), access.namespace, providerName)
+	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	var persistenceEventTrailed bool
-	defer func() {
-		if persistenceEventTrailed {
-			return
-		}
-		err := s.createInferenceProviderEventTrail(
-			context.WithoutCancel(r.Context()),
-			access,
-			providerName,
-			gatewaydb.EventTrailResultFailed, "delete",
-		)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "event trail failed Inference Provider delete", slog.Any("err", err))
-		}
-	}()
-	provider, usage, ok := s.providerAndUsage(w, r, access.namespace, providerName)
-	if !ok {
-		return
-	}
 	conflict, err := s.selectedOrganizationResourceConflict(
-		r.Context(),
-		access,
-		agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-		providerName,
+		r.Context(), access, agentzv1alpha1.OrganizationResourceKindInferenceProvider, providerName,
 	)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if conflict != nil {
@@ -1374,51 +891,27 @@ func (s *Service) DeleteInferenceProvider(w http.ResponseWriter, r *http.Request
 	if len(usage.pools) > 0 || len(usage.sandboxes) > 0 {
 		fields := make([]gatewayapi.FieldError, 0, len(usage.pools)+len(usage.sandboxes))
 		for _, pool := range usage.pools {
-			fields = append(
-				fields,
-				gatewayapi.FieldError{
-					Field:   "pools",
-					Message: pool,
-				},
-			)
+			fields = append(fields, gatewayapi.FieldError{Field: "pools", Message: pool})
 		}
 		for _, sandbox := range usage.sandboxes {
-			fields = append(
-				fields,
-				gatewayapi.FieldError{
-					Field:   "sandboxes",
-					Message: sandbox,
-				},
-			)
+			fields = append(fields, gatewayapi.FieldError{Field: "sandboxes", Message: sandbox})
 		}
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"provider_referenced",
-			"provider is referenced by one or more pools or sandboxes",
-			errBadRequest,
-			fields...,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "provider_referenced", "provider is referenced by one or more pools or sandboxes",
+			errBadRequest, fields...))
 		return
 	}
-	persistenceEventTrailed = true
-	if err := s.k8sClient.Delete(r.Context(), provider); err != nil {
-		eventTrailErr := s.createInferenceProviderEventTrail(
-			r.Context(),
-			access,
-			providerName,
-			gatewaydb.EventTrailResultFailed, "delete",
-		)
-
+	eventRecorded = true
+	if err := s.kube.client.Delete(r.Context(), provider); err != nil {
+		eventTrailErr := s.recordResourceEvent(r.Context(), access, providerName, gatewaydb.EventTrailResultFailed)
 		if eventTrailErr != nil {
-			apiutil.WriteInternalError(w, r, errors.Join(err, eventTrailErr))
+			apiutil.WriteError(w, r, apiutil.RequestFailed(errors.Join(err, eventTrailErr)))
 			return
 		}
 		apiutil.WriteError(w, r, mapKubeHTTPError("delete inference provider", err))
 		return
 	}
-	err = s.createInferenceProviderEventTrail(r.Context(), access, providerName, gatewaydb.EventTrailResultSucceeded, "delete")
-	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+	if apiErr := s.recordResourceSuccess(r.Context(), access, providerName); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -1426,56 +919,35 @@ func (s *Service) DeleteInferenceProvider(w http.ResponseWriter, r *http.Request
 
 // GetInferenceProviderUsage handles GET /api/inference/provider/{providerName}/usage.
 func (s *Service) GetInferenceProviderUsage(w http.ResponseWriter, r *http.Request, providerName gatewayapi.InferenceProviderNamePath, params gatewayapi.GetInferenceProviderUsageParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	access, apiErr := s.resolveInferenceProviderAccess(
-		r.Context(),
-		workspaceID,
-		providerName,
-		authorization.OperationGetInferenceProviderUsage,
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	access, apiErr := s.resolveScopedAccess(
+		r.Context(), workspaceID, providerName, authorization.OperationGetInferenceProviderUsage,
 	)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	_, usage, ok := s.providerAndUsage(w, r, access.namespace, providerName)
-	if !ok {
+	_, usage, apiErr := s.providerAndUsage(r.Context(), access.namespace, providerName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	apiutil.WriteJSON(
-		w,
-		http.StatusOK,
-		gatewayapi.InferenceProviderUsage{
-			Provider:  providerName,
-			Pools:     usage.pools,
-			Sandboxes: usage.sandboxes,
-		},
-	)
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.InferenceProviderUsage{
+		Provider:  providerName,
+		Pools:     usage.pools,
+		Sandboxes: usage.sandboxes,
+	})
 }
 
 // ListInferenceProviderCatalog handles GET /api/inference/provider/catalog.
 func (s *Service) ListInferenceProviderCatalog(w http.ResponseWriter, r *http.Request, params gatewayapi.ListInferenceProviderCatalogParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	_, apiErr := s.resolveInferenceProviderAccess(
-		r.Context(),
-		workspaceID,
-		"",
-		authorization.OperationListInferenceProviderCatalog,
-	)
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	_, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, "", authorization.OperationListInferenceProviderCatalog)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	var query string
-	if params.Q != nil {
-		query = *params.Q
-	}
-	commit, entries := s.catalog.Entries(query)
+	commit, entries := s.catalog.Entries(ptr.Deref(params.Q, ""))
 	tenant, err := tenantObject(r.Context())
 	allowClaudeSubscription := err == nil && tenant.Spec.AllowClaudeSubscription
 	providers := make([]gatewayapi.InferenceProviderCatalogEntry, 0, len(entries))
@@ -1484,113 +956,70 @@ func (s *Service) ListInferenceProviderCatalog(w http.ResponseWriter, r *http.Re
 			continue
 		}
 		provider := gatewayapi.InferenceProviderCatalogEntry{
-			Name:         entry.Name,
-			ProviderId:   entry.ProviderID,
-			ProviderKind: gatewayapi.InferenceProviderKind(entry.Kind),
-		}
-		if entry.BaseURL != "" {
-			provider.BaseUrl = &entry.BaseURL
-		}
-		if entry.BaseURLTemplate != "" {
-			provider.BaseUrlTemplate = &entry.BaseURLTemplate
-		}
-		if entry.AuthHeader != "" {
-			provider.AuthHeader = &entry.AuthHeader
-		}
-		if entry.AuthPrefix != "" {
-			provider.AuthPrefix = &entry.AuthPrefix
-		}
-		if entry.Doc != "" {
-			provider.DocumentationUrl = &entry.Doc
+			Name:             entry.Name,
+			ProviderId:       entry.ProviderID,
+			ProviderKind:     gatewayapi.InferenceProviderKind(entry.Kind),
+			BaseUrl:          nonEmpty(entry.BaseURL),
+			BaseUrlTemplate:  nonEmpty(entry.BaseURLTemplate),
+			AuthHeader:       nonEmpty(entry.AuthHeader),
+			AuthPrefix:       nonEmpty(entry.AuthPrefix),
+			DocumentationUrl: nonEmpty(entry.Doc),
 		}
 		if entry.Formats != nil {
 			provider.Formats = &entry.Formats
 		}
 		providers = append(providers, provider)
 	}
-	apiutil.WriteJSON(
-		w,
-		http.StatusOK,
-		gatewayapi.InferenceProviderCatalog{
-			Commit:    commit,
-			Providers: providers,
-		},
-	)
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.InferenceProviderCatalog{Commit: commit, Providers: providers})
 }
 
 // ListInferenceModelSuggestions handles the provider model-catalog endpoint.
 func (s *Service) ListInferenceModelSuggestions(w http.ResponseWriter, r *http.Request, catalogProvider string, params gatewayapi.ListInferenceModelSuggestionsParams) {
-	var workspaceID string
-	if params.XAgentZWorkspaceID != nil {
-		workspaceID = *params.XAgentZWorkspaceID
-	}
-	_, apiErr := s.resolveInferenceProviderAccess(
-		r.Context(),
-		workspaceID,
-		"",
-		authorization.OperationListInferenceModelSuggestions,
-	)
+	workspaceID := ptr.Deref(params.XAgentZWorkspaceID, "")
+	_, apiErr := s.resolveScopedAccess(r.Context(), workspaceID, "", authorization.OperationListInferenceModelSuggestions)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	models, provenance, err := s.catalog.Suggestions(
-		r.Context(),
-		catalogProvider,
-		agentzv1alpha1.InferenceProviderKind(params.ProviderKind),
+		r.Context(), catalogProvider, agentzv1alpha1.InferenceProviderKind(params.ProviderKind),
 	)
 	if err != nil {
 		slog.WarnContext(
-			r.Context(),
-			"using embedded inference model catalog",
-			slog.String("catalogProvider", catalogProvider),
-			slog.String("providerKind", string(params.ProviderKind)),
+			r.Context(), "using embedded inference model catalog",
+			slog.String("catalogProvider", catalogProvider), slog.String("providerKind", string(params.ProviderKind)),
 			slog.Any("err", err),
 		)
 	}
 	if models == nil {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusBadRequest,
-			"invalid_request",
-			"unsupported catalog provider and provider kind",
-			errBadRequest,
-		))
+		apiutil.WriteError(w, r, apiutil.BadRequest("unsupported catalog provider and provider kind", errBadRequest))
 		return
 	}
-	apiutil.WriteJSON(
-		w,
-		http.StatusOK,
-		gatewayapi.InferenceModelSuggestions{
-			Models:     modelSuggestionsToAPI(models),
-			Provenance: gatewayapi.InferenceModelSuggestionsProvenance(provenance),
-		},
-	)
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.InferenceModelSuggestions{
+		Models:     modelSuggestionsToAPI(models),
+		Provenance: gatewayapi.InferenceModelSuggestionsProvenance(provenance),
+	})
 }
 
-func (s *Service) providerAndUsage(w http.ResponseWriter, r *http.Request, namespace, providerName string) (*agentzv1alpha1.InferenceProvider, providerUsage, bool) {
-	usage := providerUsage{
-		pools:     []string{},
-		sandboxes: []string{},
-	}
+func (s *Service) providerAndUsage(ctx context.Context, namespace, providerName string) (*agentzv1alpha1.InferenceProvider, providerUsage, *apiutil.APIError) {
+	usage := providerUsage{pools: []string{}, sandboxes: []string{}}
 	provider := &agentzv1alpha1.InferenceProvider{}
 	key := ctrlclient.ObjectKey{
 		Namespace: namespace,
 		Name:      strings.TrimSpace(providerName),
 	}
-	if err := s.k8sClient.Get(r.Context(), key, provider); err != nil {
-		apiutil.WriteError(w, r, mapKubeHTTPError("get inference provider", err))
-		return nil, usage, false
+	if err := s.kube.client.Get(ctx, key, provider); err != nil {
+		return nil, usage, mapKubeHTTPError("get inference provider", err)
 	}
 	pools := &agentzv1alpha1.InferencePoolList{}
-	err := s.usageReader.List(
-		r.Context(),
+	err := s.kube.cache.List(
+		ctx,
 		pools,
 		ctrlclient.InNamespace(namespace),
 		ctrlclient.MatchingFields{inference.PoolByProviderIndex: provider.Name},
 	)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("list dependent inference pools: %w", err))
-		return nil, usage, false
+		return nil, usage, apiutil.RequestFailed(fmt.Errorf("list dependent inference pools: %w", err))
 	}
 	poolNames := make(map[string]struct{}, len(pools.Items))
 	for _, pool := range pools.Items {
@@ -1598,10 +1027,9 @@ func (s *Service) providerAndUsage(w http.ResponseWriter, r *http.Request, names
 		usage.pools = append(usage.pools, pool.Name)
 	}
 	sandboxes := &agentzv1alpha1.SandboxList{}
-	err = s.usageReader.List(r.Context(), sandboxes, ctrlclient.InNamespace(namespace))
+	err = s.kube.cache.List(ctx, sandboxes, ctrlclient.InNamespace(namespace))
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("list inference provider usage: %w", err))
-		return nil, usage, false
+		return nil, usage, apiutil.RequestFailed(fmt.Errorf("list inference provider usage: %w", err))
 	}
 	seen := make(map[string]struct{}, len(sandboxes.Items))
 	for _, sandbox := range sandboxes.Items {
@@ -1620,180 +1048,72 @@ func (s *Service) providerAndUsage(w http.ResponseWriter, r *http.Request, names
 	}
 	slices.Sort(usage.pools)
 	slices.Sort(usage.sandboxes)
-	return provider, usage, true
+	return provider, usage, nil
+}
+
+var providerKindLabels = map[string]string{
+	"OpenAI":              "openai",
+	"OpenAICodex":         "openai codex",
+	"ClaudeSubscription":  "Claude subscription",
+	"Anthropic":           "anthropic",
+	"Gemini":              "gemini",
+	"VertexAI":            "vertex ai",
+	"Bedrock":             "bedrock",
+	"Azure":               "azure",
+	"OpenAICompatible":    "custom",
+	"AnthropicCompatible": "anthropic-compatible",
 }
 
 func providerInputFromWrite(req gatewayapi.InferenceProviderWriteDiscriminator) (providerInput, error) {
-	input := providerInput{}
-	providerKind, err := req.Discriminator()
+	kind, err := req.Discriminator()
 	if err != nil {
-		return input, &inference.InputError{Field: "kind", Message: "provider kind is required"}
+		return providerInput{}, &inference.InputError{Field: "kind", Message: "provider kind is required"}
 	}
-	switch providerKind {
-	case "OpenAI":
-		value, err := req.AsOpenAIInferenceProviderWrite()
-		if err != nil {
-			return input, &inference.InputError{
-				Field:   "kind",
-				Message: "openai configuration does not match provider kind",
-			}
-		}
-		input.DisplayName, input.CatalogProvider = value.DisplayName, value.CatalogProvider
-		input.Kind, input.Models = gatewayapi.InferenceProviderKindOpenAI, value.Models
-		input.OpenAI = &value.Openai
-		if value.Credentials.ApiKey != nil {
-			input.Credentials.APIKey = *value.Credentials.ApiKey
-		}
-	case "OpenAICodex":
-		value, err := req.AsOpenAICodexInferenceProviderWrite()
-		if err != nil {
-			return input, &inference.InputError{
-				Field:   "kind",
-				Message: "openai codex configuration does not match provider kind",
-			}
-		}
-		input.DisplayName = value.DisplayName
-		input.CatalogProvider = string(value.CatalogProvider)
-		input.Kind = gatewayapi.InferenceProviderKindOpenAICodex
-		input.Models = value.Models
-	case "ClaudeSubscription":
-		value, err := req.AsClaudeSubscriptionInferenceProviderWrite()
-		if err != nil {
-			return input, &inference.InputError{
-				Field:   "kind",
-				Message: "Claude subscription configuration does not match provider kind",
-			}
-		}
-		input.DisplayName = value.DisplayName
-		input.CatalogProvider = string(value.CatalogProvider)
-		input.Kind = gatewayapi.InferenceProviderKindClaudeSubscription
-		input.Models = value.Models
-	case "Anthropic":
-		value, err := req.AsAnthropicInferenceProviderWrite()
-		if err != nil {
-			return input, &inference.InputError{
-				Field:   "kind",
-				Message: "anthropic configuration does not match provider kind",
-			}
-		}
-		input.DisplayName = value.DisplayName
-		input.CatalogProvider = value.CatalogProvider
-		input.Kind = gatewayapi.InferenceProviderKindAnthropic
-		input.Models = value.Models
-		input.Anthropic = &value.Anthropic
-		if value.Credentials.ApiKey != nil {
-			input.Credentials.APIKey = *value.Credentials.ApiKey
-		}
-	case "Gemini":
-		value, err := req.AsGeminiInferenceProviderWrite()
-		if err != nil {
-			return input, &inference.InputError{
-				Field:   "kind",
-				Message: "gemini configuration does not match provider kind",
-			}
-		}
-		input.DisplayName, input.CatalogProvider = value.DisplayName, value.CatalogProvider
-		input.Kind, input.Models = gatewayapi.InferenceProviderKindGemini, value.Models
-		input.Gemini = &value.Gemini
-		if value.Credentials.ApiKey != nil {
-			input.Credentials.APIKey = *value.Credentials.ApiKey
-		}
-	case "VertexAI":
-		value, err := req.AsVertexAIInferenceProviderWrite()
-		if err != nil {
-			return input, &inference.InputError{
-				Field:   "kind",
-				Message: "vertex ai configuration does not match provider kind",
-			}
-		}
-		input.DisplayName = value.DisplayName
-		input.CatalogProvider = value.CatalogProvider
-		input.Kind = gatewayapi.InferenceProviderKindVertexAI
-		input.Models = value.Models
-		input.VertexAI = &value.VertexAi
-		if value.Credentials.ServiceAccountJson != nil {
-			input.Credentials.ServiceAccountJSON = *value.Credentials.ServiceAccountJson
-		}
-	case "Bedrock":
-		value, err := req.AsBedrockInferenceProviderWrite()
-		if err != nil {
-			return input, &inference.InputError{
-				Field:   "kind",
-				Message: "bedrock configuration does not match provider kind",
-			}
-		}
-		input.DisplayName, input.CatalogProvider = value.DisplayName, value.CatalogProvider
-		input.Kind, input.Models = gatewayapi.InferenceProviderKindBedrock, value.Models
-		input.Bedrock = &value.Bedrock
-		if value.Credentials.AccessKey != nil {
-			input.Credentials.AccessKey = *value.Credentials.AccessKey
-		}
-		if value.Credentials.SecretKey != nil {
-			input.Credentials.SecretKey = *value.Credentials.SecretKey
-		}
-		if value.Credentials.SessionToken != nil {
-			input.Credentials.SessionToken = *value.Credentials.SessionToken
-		}
-		if value.Credentials.BearerToken != nil {
-			input.Credentials.BearerToken = *value.Credentials.BearerToken
-		}
-	case "Azure":
-		value, err := req.AsAzureInferenceProviderWrite()
-		if err != nil {
-			return input, &inference.InputError{
-				Field:   "kind",
-				Message: "azure configuration does not match provider kind",
-			}
-		}
-		input.DisplayName, input.CatalogProvider = value.DisplayName, value.CatalogProvider
-		input.Kind, input.Models = gatewayapi.InferenceProviderKindAzure, value.Models
-		input.Azure = &value.Azure
-		if value.Credentials.ApiKey != nil {
-			input.Credentials.APIKey = *value.Credentials.ApiKey
-		}
-		if value.Credentials.ClientId != nil {
-			input.Credentials.ClientID = *value.Credentials.ClientId
-		}
-		if value.Credentials.TenantId != nil {
-			input.Credentials.TenantID = *value.Credentials.TenantId
-		}
-		if value.Credentials.ClientSecret != nil {
-			input.Credentials.ClientSecret = *value.Credentials.ClientSecret
-		}
-	case "OpenAICompatible":
-		value, err := req.AsOpenAICompatibleInferenceProviderWrite()
-		if err != nil {
-			return input, &inference.InputError{
-				Field:   "kind",
-				Message: "custom configuration does not match provider kind",
-			}
-		}
-		input.DisplayName = value.DisplayName
-		input.CatalogProvider = value.CatalogProvider
-		input.Kind = gatewayapi.InferenceProviderKindOpenAICompatible
-		input.Models = value.Models
-		input.Compatible = &value.OpenaiCompatible
-		if value.Credentials.ApiKey != nil {
-			input.Credentials.APIKey = *value.Credentials.ApiKey
-		}
-	case "AnthropicCompatible":
-		value, err := req.AsAnthropicCompatibleInferenceProviderWrite()
-		if err != nil {
-			return input, &inference.InputError{
-				Field:   "kind",
-				Message: "anthropic-compatible configuration does not match provider kind",
-			}
-		}
-		input.DisplayName = value.DisplayName
-		input.CatalogProvider = value.CatalogProvider
-		input.Kind = gatewayapi.InferenceProviderKindAnthropicCompatible
-		input.Models = value.Models
-		input.Compatible = &value.AnthropicCompatible
-		if value.Credentials.ApiKey != nil {
-			input.Credentials.APIKey = *value.Credentials.ApiKey
-		}
-	default:
-		return input, &inference.InputError{Field: "kind", Message: "unsupported provider kind"}
+	label, known := providerKindLabels[kind]
+	if !known {
+		return providerInput{}, &inference.InputError{Field: "kind", Message: "unsupported provider kind"}
+	}
+	value, err := req.ValueByDiscriminator()
+	if err != nil {
+		return providerInput{}, &inference.InputError{Field: "kind", Message: label + " configuration does not match provider kind"}
+	}
+	input := providerInput{Kind: gatewayapi.InferenceProviderKind(kind)}
+	credentials := &input.Credentials
+	switch v := value.(type) {
+	case gatewayapi.OpenAIInferenceProviderWrite:
+		input.DisplayName, input.CatalogProvider, input.Models, input.OpenAI = v.DisplayName, v.CatalogProvider, v.Models, &v.Openai
+		credentials.APIKey = ptr.Deref(v.Credentials.ApiKey, "")
+	case gatewayapi.OpenAICodexInferenceProviderWrite:
+		input.DisplayName, input.CatalogProvider, input.Models = v.DisplayName, string(v.CatalogProvider), v.Models
+	case gatewayapi.ClaudeSubscriptionInferenceProviderWrite:
+		input.DisplayName, input.CatalogProvider, input.Models = v.DisplayName, string(v.CatalogProvider), v.Models
+	case gatewayapi.AnthropicInferenceProviderWrite:
+		input.DisplayName, input.CatalogProvider, input.Models, input.Anthropic = v.DisplayName, v.CatalogProvider, v.Models, &v.Anthropic
+		credentials.APIKey = ptr.Deref(v.Credentials.ApiKey, "")
+	case gatewayapi.GeminiInferenceProviderWrite:
+		input.DisplayName, input.CatalogProvider, input.Models, input.Gemini = v.DisplayName, v.CatalogProvider, v.Models, &v.Gemini
+		credentials.APIKey = ptr.Deref(v.Credentials.ApiKey, "")
+	case gatewayapi.VertexAIInferenceProviderWrite:
+		input.DisplayName, input.CatalogProvider, input.Models, input.VertexAI = v.DisplayName, v.CatalogProvider, v.Models, &v.VertexAi
+		credentials.ServiceAccountJSON = ptr.Deref(v.Credentials.ServiceAccountJson, "")
+	case gatewayapi.BedrockInferenceProviderWrite:
+		input.DisplayName, input.CatalogProvider, input.Models, input.Bedrock = v.DisplayName, v.CatalogProvider, v.Models, &v.Bedrock
+		credentials.AccessKey = ptr.Deref(v.Credentials.AccessKey, "")
+		credentials.SecretKey = ptr.Deref(v.Credentials.SecretKey, "")
+		credentials.SessionToken = ptr.Deref(v.Credentials.SessionToken, "")
+		credentials.BearerToken = ptr.Deref(v.Credentials.BearerToken, "")
+	case gatewayapi.AzureInferenceProviderWrite:
+		input.DisplayName, input.CatalogProvider, input.Models, input.Azure = v.DisplayName, v.CatalogProvider, v.Models, &v.Azure
+		credentials.APIKey = ptr.Deref(v.Credentials.ApiKey, "")
+		credentials.ClientID = ptr.Deref(v.Credentials.ClientId, "")
+		credentials.TenantID = ptr.Deref(v.Credentials.TenantId, "")
+		credentials.ClientSecret = ptr.Deref(v.Credentials.ClientSecret, "")
+	case gatewayapi.OpenAICompatibleInferenceProviderWrite:
+		input.DisplayName, input.CatalogProvider, input.Models, input.Compatible = v.DisplayName, v.CatalogProvider, v.Models, &v.OpenaiCompatible
+		credentials.APIKey = ptr.Deref(v.Credentials.ApiKey, "")
+	case gatewayapi.AnthropicCompatibleInferenceProviderWrite:
+		input.DisplayName, input.CatalogProvider, input.Models, input.Compatible = v.DisplayName, v.CatalogProvider, v.Models, &v.AnthropicCompatible
+		credentials.APIKey = ptr.Deref(v.Credentials.ApiKey, "")
 	}
 	return input, nil
 }
@@ -1887,16 +1207,9 @@ func providerFromInput(namespace, name string, input providerInput) *agentzv1alp
 			cfg.SkipTLSVerify = *value.SkipTlsVerify
 		}
 		if value.Headers != nil {
-			cfg.Headers = make(
-				[]agentzv1alpha1.InferenceProviderHeader,
-				0,
-				len(*value.Headers),
-			)
+			cfg.Headers = make([]agentzv1alpha1.InferenceProviderHeader, 0, len(*value.Headers))
 			for _, header := range *value.Headers {
-				cfg.Headers = append(
-					cfg.Headers,
-					agentzv1alpha1.InferenceProviderHeader{Name: header.Name, Value: header.Value},
-				)
+				cfg.Headers = append(cfg.Headers, agentzv1alpha1.InferenceProviderHeader{Name: header.Name, Value: header.Value})
 			}
 		}
 		target := &provider.Spec.AnthropicCompatible
@@ -1915,15 +1228,12 @@ func providerToAPI(provider *agentzv1alpha1.InferenceProvider, usage int, access
 	}
 	conditions := make([]gatewayapi.InferenceProviderCondition, 0, len(provider.Status.Conditions))
 	for _, condition := range provider.Status.Conditions {
-		conditions = append(
-			conditions,
-			gatewayapi.InferenceProviderCondition{
-				Type:    condition.Type,
-				Status:  gatewayapi.InferenceProviderConditionStatus(condition.Status),
-				Reason:  condition.Reason,
-				Message: condition.Message,
-			},
-		)
+		conditions = append(conditions, gatewayapi.InferenceProviderCondition{
+			Type:    condition.Type,
+			Status:  gatewayapi.InferenceProviderConditionStatus(condition.Status),
+			Reason:  condition.Reason,
+			Message: condition.Message,
+		})
 	}
 	updatedAt := provider.CreationTimestamp.Time
 	if raw := provider.Annotations[providerUpdatedAtAnnotation]; raw != "" {
@@ -1932,15 +1242,15 @@ func providerToAPI(provider *agentzv1alpha1.InferenceProvider, usage int, access
 		}
 	}
 	scope := authorization.Scope{
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 	}
-	creator := provider.Spec.CreatedByUserID == access.claims.UserID &&
+	creator := provider.Spec.CreatedByUserID == access.userID &&
 		access.effective.Allows(scope, authorization.OperationCreateInferenceProvider)
 	out := gatewayapi.InferenceProvider{
 		Scope:           resourceScope(access.workspaceID),
 		Id:              provider.Name,
-		ResourceVersion: provider.ResourceVersion,
+		ResourceVersion: inferenceVersion(provider),
 		DisplayName:     provider.Spec.DisplayName,
 		CatalogProvider: provider.Spec.CatalogProvider,
 		Models:          modelsToAPI(provider.Spec.Models),
@@ -1955,161 +1265,99 @@ func providerToAPI(provider *agentzv1alpha1.InferenceProvider, usage int, access
 		CreatedBy:       actors[provider.Spec.CreatedByUserID],
 		LastModifiedBy:  actors[provider.Spec.LastModifiedByUserID],
 	}
-	switch provider.Spec.Kind {
+	var err error
+	switch spec := provider.Spec; spec.Kind {
 	case agentzv1alpha1.InferenceProviderKindOpenAICodex:
-		err := out.FromOpenAICodexInferenceProviderRead(
-			gatewayapi.OpenAICodexInferenceProviderRead{
-				Kind: gatewayapi.OpenAICodexInferenceProviderReadKindOpenAICodex,
-			},
-		)
-		if err != nil {
-			return out, fmt.Errorf("render openai codex provider response: %w", err)
-		}
+		err = out.FromOpenAICodexInferenceProviderRead(gatewayapi.OpenAICodexInferenceProviderRead{
+			Kind: gatewayapi.OpenAICodexInferenceProviderReadKindOpenAICodex,
+		})
 	case agentzv1alpha1.InferenceProviderKindClaudeSubscription:
-		err := out.FromClaudeSubscriptionInferenceProviderRead(
-			gatewayapi.ClaudeSubscriptionInferenceProviderRead{
-				Kind: gatewayapi.ClaudeSubscriptionInferenceProviderReadKindClaudeSubscription,
-			},
-		)
-		if err != nil {
-			return out, fmt.Errorf("render Claude subscription provider response: %w", err)
-		}
+		err = out.FromClaudeSubscriptionInferenceProviderRead(gatewayapi.ClaudeSubscriptionInferenceProviderRead{
+			Kind: gatewayapi.ClaudeSubscriptionInferenceProviderReadKindClaudeSubscription,
+		})
 	case agentzv1alpha1.InferenceProviderKindOpenAI:
-		config := gatewayapi.OpenAIProviderConfig{}
-		if provider.Spec.OpenAI.BaseURL != "" {
-			config.BaseUrl = &provider.Spec.OpenAI.BaseURL
-		}
-		err := out.FromOpenAIInferenceProviderRead(gatewayapi.OpenAIInferenceProviderRead{
+		err = out.FromOpenAIInferenceProviderRead(gatewayapi.OpenAIInferenceProviderRead{
 			Kind:   gatewayapi.OpenAIInferenceProviderReadKindOpenAI,
-			Openai: config,
+			Openai: gatewayapi.OpenAIProviderConfig{BaseUrl: nonEmpty(spec.OpenAI.BaseURL)},
 		})
-		if err != nil {
-			return out, fmt.Errorf("render OpenAI provider response: %w", err)
-		}
 	case agentzv1alpha1.InferenceProviderKindAnthropic:
-		config := gatewayapi.AnthropicProviderConfig{}
-		if provider.Spec.Anthropic.BaseURL != "" {
-			config.BaseUrl = &provider.Spec.Anthropic.BaseURL
-		}
-		err := out.FromAnthropicInferenceProviderRead(gatewayapi.AnthropicInferenceProviderRead{
+		err = out.FromAnthropicInferenceProviderRead(gatewayapi.AnthropicInferenceProviderRead{
 			Kind:      gatewayapi.AnthropicInferenceProviderReadKindAnthropic,
-			Anthropic: config,
+			Anthropic: gatewayapi.AnthropicProviderConfig{BaseUrl: nonEmpty(spec.Anthropic.BaseURL)},
 		})
-		if err != nil {
-			return out, fmt.Errorf("render Anthropic provider response: %w", err)
-		}
 	case agentzv1alpha1.InferenceProviderKindGemini:
-		config := gatewayapi.GeminiProviderConfig{}
-		if provider.Spec.Gemini.BaseURL != "" {
-			config.BaseUrl = &provider.Spec.Gemini.BaseURL
-		}
-		err := out.FromGeminiInferenceProviderRead(gatewayapi.GeminiInferenceProviderRead{
+		err = out.FromGeminiInferenceProviderRead(gatewayapi.GeminiInferenceProviderRead{
 			Kind:   gatewayapi.GeminiInferenceProviderReadKindGemini,
-			Gemini: config,
+			Gemini: gatewayapi.GeminiProviderConfig{BaseUrl: nonEmpty(spec.Gemini.BaseURL)},
 		})
-		if err != nil {
-			return out, fmt.Errorf("render Gemini provider response: %w", err)
-		}
 	case agentzv1alpha1.InferenceProviderKindVertexAI:
-		err := out.FromVertexAIInferenceProviderRead(gatewayapi.VertexAIInferenceProviderRead{
-			Kind: gatewayapi.VertexAIInferenceProviderReadKindVertexAI,
-			VertexAi: gatewayapi.VertexAIProviderConfig{
-				Project: provider.Spec.VertexAI.Project,
-				Region:  provider.Spec.VertexAI.Region,
-			},
+		err = out.FromVertexAIInferenceProviderRead(gatewayapi.VertexAIInferenceProviderRead{
+			Kind:     gatewayapi.VertexAIInferenceProviderReadKindVertexAI,
+			VertexAi: gatewayapi.VertexAIProviderConfig{Project: spec.VertexAI.Project, Region: spec.VertexAI.Region},
 		})
-		if err != nil {
-			return out, fmt.Errorf("render Vertex AI provider response: %w", err)
-		}
 	case agentzv1alpha1.InferenceProviderKindBedrock:
-		err := out.FromBedrockInferenceProviderRead(gatewayapi.BedrockInferenceProviderRead{
+		err = out.FromBedrockInferenceProviderRead(gatewayapi.BedrockInferenceProviderRead{
 			Kind: gatewayapi.BedrockInferenceProviderReadKindBedrock,
 			Bedrock: gatewayapi.BedrockProviderConfig{
-				Region:   provider.Spec.Bedrock.Region,
-				AuthMode: gatewayapi.BedrockProviderConfigAuthMode(provider.Spec.Bedrock.AuthMode),
+				Region:   spec.Bedrock.Region,
+				AuthMode: gatewayapi.BedrockProviderConfigAuthMode(spec.Bedrock.AuthMode),
 			},
 		})
-		if err != nil {
-			return out, fmt.Errorf("render Bedrock provider response: %w", err)
-		}
 	case agentzv1alpha1.InferenceProviderKindAzure:
-		config := gatewayapi.AzureProviderConfig{
-			ResourceType: gatewayapi.AzureProviderConfigResourceType(provider.Spec.Azure.ResourceType),
-			ResourceName: provider.Spec.Azure.ResourceName,
-			ApiVersion:   provider.Spec.Azure.APIVersion,
-			AuthMode:     gatewayapi.AzureProviderConfigAuthMode(provider.Spec.Azure.AuthMode),
-		}
-		if provider.Spec.Azure.Project != "" {
-			config.Project = &provider.Spec.Azure.Project
-		}
-		err := out.FromAzureInferenceProviderRead(gatewayapi.AzureInferenceProviderRead{
-			Kind:  gatewayapi.AzureInferenceProviderReadKindAzure,
-			Azure: config,
+		err = out.FromAzureInferenceProviderRead(gatewayapi.AzureInferenceProviderRead{
+			Kind: gatewayapi.AzureInferenceProviderReadKindAzure,
+			Azure: gatewayapi.AzureProviderConfig{
+				ResourceType: gatewayapi.AzureProviderConfigResourceType(spec.Azure.ResourceType),
+				ResourceName: spec.Azure.ResourceName,
+				ApiVersion:   spec.Azure.APIVersion,
+				AuthMode:     gatewayapi.AzureProviderConfigAuthMode(spec.Azure.AuthMode),
+				Project:      nonEmpty(spec.Azure.Project),
+			},
 		})
-		if err != nil {
-			return out, fmt.Errorf("render Azure provider response: %w", err)
-		}
-	case agentzv1alpha1.InferenceProviderKindOpenAICompatible,
-		agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
-		value := provider.Spec.OpenAICompatible
-		if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindAnthropicCompatible {
-			value = provider.Spec.AnthropicCompatible
-		}
-		formats := inference.Formats(provider.Spec)
-		config := gatewayapi.CompatibleProviderConfig{
-			BaseUrl:  value.BaseURL,
-			AuthMode: gatewayapi.CompatibleProviderConfigAuthMode(value.AuthMode),
-			Formats:  &formats,
-		}
-		if value.Path != "" {
-			config.Path = &value.Path
-		}
-		if value.PathPrefix != "" {
-			config.PathPrefix = &value.PathPrefix
-		}
-		if value.AuthHeader != "" {
-			config.AuthHeader = &value.AuthHeader
-		}
-		if value.AuthPrefix != "" {
-			config.AuthPrefix = &value.AuthPrefix
-		}
-		config.AllowPrivateEndpoint = &value.AllowPrivateEndpoint
-		config.SkipTlsVerify = &value.SkipTLSVerify
-		headers := make([]gatewayapi.InferenceProviderHeader, 0, len(value.Headers))
-		for _, header := range value.Headers {
-			headers = append(
-				headers,
-				gatewayapi.InferenceProviderHeader{
-					Name:  header.Name,
-					Value: header.Value,
-				},
-			)
-		}
-		config.Headers = &headers
-		var err error
-		switch provider.Spec.Kind {
-		case agentzv1alpha1.InferenceProviderKindOpenAICompatible:
-			err = out.FromOpenAICompatibleInferenceProviderRead(
-				gatewayapi.OpenAICompatibleInferenceProviderRead{
-					Kind:             gatewayapi.OpenAICompatibleInferenceProviderReadKindOpenAICompatible,
-					OpenaiCompatible: config,
-				},
-			)
-		case agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
-			err = out.FromAnthropicCompatibleInferenceProviderRead(
-				gatewayapi.AnthropicCompatibleInferenceProviderRead{
-					Kind:                gatewayapi.AnthropicCompatibleInferenceProviderReadKindAnthropicCompatible,
-					AnthropicCompatible: config,
-				},
-			)
-		}
-		if err != nil {
-			return out, fmt.Errorf("render custom provider response: %w", err)
-		}
+	case agentzv1alpha1.InferenceProviderKindOpenAICompatible:
+		err = out.FromOpenAICompatibleInferenceProviderRead(gatewayapi.OpenAICompatibleInferenceProviderRead{
+			Kind:             gatewayapi.OpenAICompatibleInferenceProviderReadKindOpenAICompatible,
+			OpenaiCompatible: compatibleProviderToAPI(spec, spec.OpenAICompatible),
+		})
+	case agentzv1alpha1.InferenceProviderKindAnthropicCompatible:
+		err = out.FromAnthropicCompatibleInferenceProviderRead(gatewayapi.AnthropicCompatibleInferenceProviderRead{
+			Kind:                gatewayapi.AnthropicCompatibleInferenceProviderReadKindAnthropicCompatible,
+			AnthropicCompatible: compatibleProviderToAPI(spec, spec.AnthropicCompatible),
+		})
 	default:
 		return out, fmt.Errorf("render unsupported provider kind %q", provider.Spec.Kind)
 	}
+	if err != nil {
+		return out, fmt.Errorf("render %s provider response: %w", provider.Spec.Kind, err)
+	}
 	return out, nil
+}
+
+func compatibleProviderToAPI(spec agentzv1alpha1.InferenceProviderSpec, value *agentzv1alpha1.CompatibleProviderConfig) gatewayapi.CompatibleProviderConfig {
+	formats := inference.Formats(spec)
+	headers := make([]gatewayapi.InferenceProviderHeader, 0, len(value.Headers))
+	for _, header := range value.Headers {
+		headers = append(headers, gatewayapi.InferenceProviderHeader{Name: header.Name, Value: header.Value})
+	}
+	return gatewayapi.CompatibleProviderConfig{
+		BaseUrl:              value.BaseURL,
+		AuthMode:             gatewayapi.CompatibleProviderConfigAuthMode(value.AuthMode),
+		Formats:              &formats,
+		Path:                 nonEmpty(value.Path),
+		PathPrefix:           nonEmpty(value.PathPrefix),
+		AuthHeader:           nonEmpty(value.AuthHeader),
+		AuthPrefix:           nonEmpty(value.AuthPrefix),
+		AllowPrivateEndpoint: &value.AllowPrivateEndpoint,
+		SkipTlsVerify:        &value.SkipTLSVerify,
+		Headers:              &headers,
+	}
+}
+
+func nonEmpty(s string) *string {
+	if s == "" {
+		return nil
+	}
+	return &s
 }
 
 func inferenceOAuthTicketData(ticket inferenceOAuthTicketRecord) (map[string]any, error) {
@@ -2140,90 +1388,60 @@ func decodeInferenceOAuthTicket(data map[string]any) (inferenceOAuthTicketRecord
 
 func (s *Service) consumeInferenceOAuthTicket(ctx context.Context, namespace, raw string, provider *agentzv1alpha1.InferenceProvider) (inference.SubscriptionRecord, string, error) {
 	if provider.Spec.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
-		if err := inference.AuthorizeClaudeSubscription(ctx, s.k8sClient, namespace); err != nil {
+		if err := inference.AuthorizeClaudeSubscription(ctx, s.kube.client, namespace); err != nil {
 			return inference.SubscriptionRecord{}, "", &inference.InputError{Field: "kind", Message: err.Error()}
 		}
 	}
+	invalid := &inference.InputError{Field: "oauth_ticket", Message: "ticket is invalid or expired"}
 	id, secret, ok := strings.Cut(strings.TrimSpace(raw), ".")
 	if !ok {
-		return inference.SubscriptionRecord{}, "", &inference.InputError{
-			Field:   "oauth_ticket",
-			Message: "ticket is invalid or expired",
-		}
+		return inference.SubscriptionRecord{}, "", invalid
 	}
 	idBytes, err := base64.RawURLEncoding.DecodeString(id)
 	if err != nil || len(idBytes) != 18 {
-		return inference.SubscriptionRecord{}, "", &inference.InputError{
-			Field:   "oauth_ticket",
-			Message: "ticket is invalid or expired",
-		}
+		return inference.SubscriptionRecord{}, "", invalid
 	}
 	secretBytes, err := base64.RawURLEncoding.DecodeString(secret)
 	if err != nil || len(secretBytes) != 32 {
-		return inference.SubscriptionRecord{}, "", &inference.InputError{
-			Field:   "oauth_ticket",
-			Message: "ticket is invalid or expired",
-		}
+		return inference.SubscriptionRecord{}, "", invalid
 	}
 	auth, ok := requestAuthState(ctx)
 	if !ok || auth.claims == nil {
-		return inference.SubscriptionRecord{}, "", &inference.InputError{
-			Field:   "oauth_ticket",
-			Message: "ticket is invalid or expired",
-		}
+		return inference.SubscriptionRecord{}, "", invalid
 	}
 	path := namespace + "/" + oauthTicketPathDir + "/" + id
 	secretRecord, err := s.baoKV.Get(ctx, path)
 	if errors.Is(err, baoapi.ErrSecretNotFound) {
-		return inference.SubscriptionRecord{}, "", &inference.InputError{
-			Field:   "oauth_ticket",
-			Message: "ticket is invalid or expired",
-		}
+		return inference.SubscriptionRecord{}, "", invalid
 	}
 	if err != nil {
-		return inference.SubscriptionRecord{}, "", fmt.Errorf(
-			"read inference oauth ticket: %w",
-			err,
-		)
+		return inference.SubscriptionRecord{}, "", fmt.Errorf("read inference oauth ticket: %w", err)
 	}
 	if secretRecord.VersionMetadata == nil {
-		return inference.SubscriptionRecord{}, "", errors.New(
-			"read inference oauth ticket: missing version metadata",
-		)
+		return inference.SubscriptionRecord{}, "", errors.New("read inference oauth ticket: missing version metadata")
 	}
 	ticket, err := decodeInferenceOAuthTicket(secretRecord.Data)
 	if err != nil {
-		return inference.SubscriptionRecord{}, "", &inference.InputError{
-			Field:   "oauth_ticket",
-			Message: "ticket is invalid or expired",
-		}
+		return inference.SubscriptionRecord{}, "", invalid
 	}
 	digest := sha256.Sum256(secretBytes)
 	wantDigest, err := base64.RawURLEncoding.DecodeString(ticket.SecretHash)
 	if err != nil {
-		return inference.SubscriptionRecord{}, "", &inference.InputError{
-			Field:   "oauth_ticket",
-			Message: "ticket is invalid or expired",
-		}
+		return inference.SubscriptionRecord{}, "", invalid
 	}
 	secretMismatch := subtle.ConstantTimeCompare(digest[:], wantDigest) != 1
 	expired := time.Now().UTC().After(ticket.ExpiresAt)
 	identityMismatch := ticket.TenantID != auth.claims.OrganizationID || ticket.UserID != auth.claims.UserID
 	kindMismatch := ticket.Subscription.Kind != provider.Spec.Kind
-	targetMismatch := ticket.ProviderName != "" && (ticket.ProviderName != provider.Name || ticket.ResourceVersion != provider.ResourceVersion)
+	targetMismatch := ticket.ProviderName != "" &&
+		(ticket.ProviderName != provider.Name || ticket.ResourceVersion != inferenceVersion(provider))
 	if secretMismatch || expired || identityMismatch || kindMismatch || targetMismatch {
-		return inference.SubscriptionRecord{}, "", &inference.InputError{
-			Field:   "oauth_ticket",
-			Message: "ticket is invalid or expired",
-		}
+		return inference.SubscriptionRecord{}, "", invalid
 	}
 	for _, selected := range provider.Spec.Models {
-		modelAvailable := slices.ContainsFunc(
-			ticket.Models,
-			func(available agentzv1alpha1.InferenceModel) bool {
-				return reflect.DeepEqual(selected, available)
-			},
-		)
+		modelAvailable := slices.ContainsFunc(ticket.Models, func(available agentzv1alpha1.InferenceModel) bool {
+			return reflect.DeepEqual(selected, available)
+		})
 		if !modelAvailable {
 			return inference.SubscriptionRecord{}, "", &inference.InputError{
 				Field:   "models",
@@ -2231,27 +1449,14 @@ func (s *Service) consumeInferenceOAuthTicket(ctx context.Context, namespace, ra
 			}
 		}
 	}
-	claim := map[string]any{
-		"consumedAt": time.Now().UTC().Format(time.RFC3339Nano),
-	}
-	_, err = s.baoKV.Put(
-		ctx,
-		path,
-		claim,
-		baoapi.WithCheckAndSet(secretRecord.VersionMetadata.Version),
-	)
+	claim := map[string]any{"consumedAt": time.Now().UTC().Format(time.RFC3339Nano)}
+	_, err = s.baoKV.Put(ctx, path, claim, baoapi.WithCheckAndSet(secretRecord.VersionMetadata.Version))
 	if err != nil {
 		var responseErr *baoapi.ResponseError
 		isResponseError := errors.As(err, &responseErr)
-		isCASMismatch := isResponseError && slices.Contains(
-			responseErr.Errors,
-			"check-and-set parameter did not match the current version",
-		)
+		isCASMismatch := isResponseError && slices.Contains(responseErr.Errors, "check-and-set parameter did not match the current version")
 		if !isCASMismatch {
-			return inference.SubscriptionRecord{}, "", fmt.Errorf(
-				"claim inference oauth ticket: %w",
-				err,
-			)
+			return inference.SubscriptionRecord{}, "", fmt.Errorf("claim inference oauth ticket: %w", err)
 		}
 		return inference.SubscriptionRecord{}, "", &inference.InputError{
 			Field:   "oauth_ticket",
@@ -2407,27 +1612,14 @@ func writeInferenceIssues(w http.ResponseWriter, r *http.Request, issues []infer
 	for _, issue := range issues {
 		fields = append(fields, gatewayapi.FieldError{Field: issue.Field, Message: issue.Message})
 	}
-	apiutil.WriteError(w, r, apiutil.NewError(
-		http.StatusBadRequest,
-		"invalid_request",
-		"request validation failed",
-		errBadRequest,
-		fields...,
-	))
+	apiutil.WriteError(w, r, invalidRequest(fields...))
 }
 
 func writeProviderInputError(w http.ResponseWriter, r *http.Request, err error) {
 	var inputErr *inference.InputError
 	if !errors.As(err, &inputErr) {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	writeInferenceIssues(
-		w,
-		r,
-		[]inference.Issue{{
-			Field:   inputErr.Field,
-			Message: inputErr.Message,
-		}},
-	)
+	writeInferenceIssues(w, r, []inference.Issue{{Field: inputErr.Field, Message: inputErr.Message}})
 }

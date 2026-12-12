@@ -128,8 +128,6 @@ config:
   # filesystemTargetOverride can point to a local port-forward. Leave empty
   # to use each agent's Kubernetes Service on port 4097.
   filesystemTargetOverride: ""
-  # Gateway-created Agents default to this chart's release image.
-  agentImage: ""
   # agentTraceEndpoint is the OTLP/gRPC destination exposed to agents.
   # Umbrella installs default to the bundled observer Service.
   agentTraceEndpoint: ""
@@ -147,6 +145,9 @@ config:
   # skillsS3Endpoint and skillsS3Bucket are required for standalone installs.
   # Umbrella installs default to the platform's shared Skill object store.
   skillsS3Endpoint: ""
+  # skillsS3PublicEndpoint is the bucket endpoint browsers use to download
+  # workflow run files. Empty means skillsS3Endpoint.
+  skillsS3PublicEndpoint: ""
   skillsS3Region: us-east-1
   skillsS3Bucket: ""
 

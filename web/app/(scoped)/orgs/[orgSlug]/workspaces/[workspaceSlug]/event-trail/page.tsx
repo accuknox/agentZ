@@ -1,20 +1,30 @@
+import { Suspense } from "react"
+import { connection } from "next/server"
 import { RememberRoute } from "@/data/route-memory"
 import type { ListEventTrailEventsData } from "@/lib/gateway/client"
-import { EventTrailEvents } from "@/app/(scoped)/orgs/[orgSlug]/(organization)/event-trail/event-trail-events"
+import { EventTrailEvents } from "@/features/event-trail/event-trail-events"
 import { AdministrationPageHeader, AdministrationState } from "@/components/administration"
 import { eventTrailQuerySchema, listWorkspaceEventTrailEvents } from "@/data/event-trail"
 import { RequestError } from "@/components/request-error"
-import { EventTrailFilters } from "@/app/(scoped)/orgs/[orgSlug]/(organization)/event-trail/event-trail-filters"
+import { EventTrailFilters } from "@/features/event-trail/event-trail-filters"
 
 export const metadata = { title: "Event trail" }
 
-export default async function WorkspaceEventTrailPage({
-  params,
-  searchParams,
-}: {
-  params: Promise<{ orgSlug: string; workspaceSlug: string }>
-  searchParams: Promise<Record<string, string | string[] | undefined>>
-}) {
+type Props = PageProps<"/orgs/[orgSlug]/workspaces/[workspaceSlug]/event-trail">
+
+export default function WorkspaceEventTrailPage(props: Props) {
+  return (
+    <div className="flex min-w-0 flex-1 flex-col">
+      <AdministrationPageHeader title="Event trail" />
+      <Suspense fallback={<EventTrailEvents workspace />}>
+        <WorkspaceEventTrail {...props} />
+      </Suspense>
+    </div>
+  )
+}
+
+async function WorkspaceEventTrail({ params, searchParams }: Props) {
+  await connection()
   const [{ orgSlug, workspaceSlug }, raw] = await Promise.all([params, searchParams])
   const parsed = eventTrailQuerySchema.safeParse(raw)
   const search = parsed.success ? parsed.data : eventTrailQuerySchema.parse({})
@@ -31,18 +41,10 @@ export default async function WorkspaceEventTrailPage({
           message: "These event filters are invalid. Clear or change the filters to continue.",
         },
       }
-  if (!result) {
-    return (
-      <div className="flex min-w-0 flex-col gap-6">
-        <AdministrationPageHeader title="Event trail" />
-        <AdministrationState kind="forbidden" />
-      </div>
-    )
-  }
+  if (!result) return <AdministrationState kind="forbidden" />
   if (result.error) {
     return (
-      <div className="flex min-w-0 flex-col">
-        <AdministrationPageHeader title="Event trail" />
+      <>
         <EventTrailFilters filters={body.filters} hideWorkspace />
         <RequestError
           resetFilters={
@@ -52,21 +54,14 @@ export default async function WorkspaceEventTrailPage({
           title="Could not load event trail"
           error={result.error}
         />
-      </div>
+      </>
     )
   }
 
   return (
     <>
       <RememberRoute />
-      <EventTrailEvents
-        actorImages={result.actorImages}
-        chart={result.chart}
-        chartError={result.chartError}
-        eventTrail={result.eventTrail}
-        filters={body.filters}
-        workspace={result.workspace}
-      />
+      <EventTrailEvents trail={{ ...result, filters: body.filters }} workspace />
     </>
   )
 }

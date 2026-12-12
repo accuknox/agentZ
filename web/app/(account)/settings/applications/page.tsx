@@ -3,7 +3,7 @@ import Link from "next/link"
 import { KeyRound } from "lucide-react"
 import { and, arrayContains, asc, desc, eq, inArray, isNotNull, isNull } from "drizzle-orm"
 import { alias } from "drizzle-orm/pg-core"
-import { AdministrationLoadingState, AdministrationPageHeader } from "@/components/administration"
+import { AdministrationPageHeader } from "@/components/administration"
 import { Button } from "@/components/ui/button"
 import {
   DropdownMenu,
@@ -12,18 +12,21 @@ import {
   DropdownMenuItem,
   DropdownMenuTrigger,
 } from "@/components/ui/dropdown-menu"
-import { apiKeyGrantType } from "@/data/schema"
+import { apiKeyGrantType } from "@/lib/validation/delegation"
 import { getAuthSession } from "@/lib/auth"
 import { getDB, schema } from "@/db"
 import { listAPIKeys } from "@/data/delegations"
-import { APIKeys } from "./api-keys"
-import { ConnectedApplications, type ConnectedApplication } from "./connected-applications"
+import { APIKeys } from "@/features/applications/api-keys"
+import {
+  ConnectedApplications,
+  type ConnectedApplication,
+} from "@/features/applications/connected-applications"
 
 export const metadata = { title: "Connected applications" }
 
 export default function ConnectedApplicationsPage() {
   return (
-    <main className="flex min-w-0 flex-1 flex-col gap-6">
+    <div className="flex min-w-0 flex-1 flex-col gap-6">
       <AdministrationPageHeader
         title="Connected applications"
         actions={
@@ -32,10 +35,10 @@ export default function ConnectedApplicationsPage() {
           </Suspense>
         }
       />
-      <Suspense fallback={<AdministrationLoadingState />}>
+      <Suspense fallback={<ConnectedApplications applications={[]} loading workspaces={{}} />}>
         <ConnectedApplicationsContent />
       </Suspense>
-    </main>
+    </div>
   )
 }
 

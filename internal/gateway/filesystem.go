@@ -102,11 +102,12 @@ func (s *Service) ExportAgentMutableSkills(w http.ResponseWriter, r *http.Reques
 func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAgentName, upstreamPath string) {
 	ns, err := tenantNamespace(r.Context())
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	agentName, ok := validAgentName(w, r, rawAgentName, "agentName")
-	if !ok {
+	agentName, apiErr := validAgentName(rawAgentName, "agentName")
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	skillRequest := strings.HasPrefix(upstreamPath, "/skill")
@@ -122,12 +123,7 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 		if upstreamPath != "/raw" && (r.Method == http.MethodPost || r.Method == http.MethodPut) {
 			raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, filesystemProxyBodyLimit))
 			if err != nil {
-				apiutil.WriteError(w, r, apiutil.NewError(
-					http.StatusBadRequest,
-					"invalid_request",
-					"Invalid file request",
-					err,
-				))
+				apiutil.WriteError(w, r, apiutil.BadRequest("Invalid file request", err))
 				return
 			}
 			switch {
@@ -149,12 +145,7 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 				paths = []string{body.Path}
 			}
 			if err != nil {
-				apiutil.WriteError(w, r, apiutil.NewError(
-					http.StatusBadRequest,
-					"invalid_request",
-					"Invalid file request",
-					err,
-				))
+				apiutil.WriteError(w, r, apiutil.BadRequest("Invalid file request", err))
 				return
 			}
 			r.Body = io.NopCloser(bytes.NewReader(raw))
@@ -171,15 +162,12 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 				}
 				continue
 			}
-			_, err := s.queries.GatewayOwnedCodingDirectory(
-				r.Context(),
-				gatewaydb.GatewayOwnedCodingDirectoryParams{
-					WorkspaceID: access.workspaceID,
-					AgentName:   agentName,
-					OwnerID:     access.claims.UserID,
-					Directory:   directory,
-				},
-			)
+			_, err := s.db.queries.GatewayOwnedCodingDirectory(r.Context(), gatewaydb.GatewayOwnedCodingDirectoryParams{
+				WorkspaceID: access.workspaceID,
+				AgentName:   agentName,
+				OwnerID:     access.userID,
+				Directory:   directory,
+			})
 			if err != nil {
 				apiutil.WriteError(w, r, mapGatewayStoreError("get file", err))
 				return
@@ -193,7 +181,7 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 			return
 		}
 	}
-	resolved, err := s.resolver.resolveAgent(r.Context(), ns, agentName)
+	resolved, err := s.kube.resolver.resolveAgent(r.Context(), ns, agentName)
 	if err != nil {
 		apiutil.WriteError(w, r, mapGatewayStoreError("get agent", err))
 		return
@@ -201,31 +189,21 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 	target, err := s.filesystemTarget(resolved)
 	if err != nil {
 		if skillRequest {
-			apiutil.WriteError(w, r, apiutil.NewError(
-				http.StatusBadGateway,
-				"filesystem_unavailable",
-				"agent filesystem is unavailable",
-				err,
-			))
+			apiutil.WriteError(w, r, apiutil.NewError(http.StatusBadGateway, "filesystem_unavailable", "agent filesystem is unavailable", err))
 			return
 		}
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 
 	if r.ContentLength > filesystemProxyBodyLimit {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusRequestEntityTooLarge,
-			"request_too_large",
-			"request body exceeds the maximum allowed size",
-			nil,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large", "request body exceeds the maximum allowed size", nil))
 		return
 	}
 	r.Body = http.MaxBytesReader(w, r.Body, filesystemProxyBodyLimit)
 
 	proxy := &httputil.ReverseProxy{
-		Transport: s.agentHTTP.Transport,
+		Transport: s.agents.http.Transport,
 		Rewrite: func(preq *httputil.ProxyRequest) {
 			preq.Out.URL.Scheme = target.Scheme
 			preq.Out.URL.Host = target.Host
@@ -244,20 +222,11 @@ func (s *Service) proxyFilesystem(w http.ResponseWriter, r *http.Request, rawAge
 		},
 		ErrorHandler: func(rw http.ResponseWriter, req *http.Request, proxyErr error) {
 			if _, ok := errors.AsType[*http.MaxBytesError](proxyErr); ok {
-				apiutil.WriteError(rw, req, apiutil.NewError(
-					http.StatusRequestEntityTooLarge,
-					"request_too_large",
-					"request body exceeds the maximum allowed size",
-					proxyErr,
-				))
+				apiutil.WriteError(rw, req, apiutil.NewError(http.StatusRequestEntityTooLarge, "request_too_large",
+					"request body exceeds the maximum allowed size", proxyErr))
 				return
 			}
-			apiutil.WriteError(rw, req, apiutil.NewError(
-				http.StatusBadGateway,
-				"filesystem_unavailable",
-				"agent filesystem is unavailable",
-				proxyErr,
-			))
+			apiutil.WriteError(rw, req, apiutil.NewError(http.StatusBadGateway, "filesystem_unavailable", "agent filesystem is unavailable", proxyErr))
 		},
 	}
 	proxy.ServeHTTP(w, r)
@@ -270,12 +239,7 @@ func (s *Service) filesystemTarget(resolved *resolvedAgent) (*url.URL, error) {
 		if serviceName == "" {
 			serviceName = resolved.Agent.Name
 		}
-		address = fmt.Sprintf(
-			"%s.%s.svc.cluster.local:%d",
-			serviceName,
-			resolved.Agent.Namespace,
-			filesystemPort,
-		)
+		address = fmt.Sprintf("%s.%s.svc.cluster.local:%d", serviceName, resolved.Agent.Namespace, filesystemPort)
 	}
 	address = strings.TrimPrefix(address, "https://")
 	address = strings.TrimPrefix(address, "http://")

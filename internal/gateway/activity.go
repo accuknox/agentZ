@@ -38,7 +38,7 @@ type agentWake struct {
 // succeed: its cached Agent status may still show Ready after scale-down begins.
 func (s *Service) wakeAgent(ctx context.Context, namespace, agent string) error {
 	key := types.NamespacedName{Namespace: namespace, Name: agent}
-	value, _ := s.wakes.LoadOrStore(key, &agentWake{})
+	value, _ := s.agents.wakes.LoadOrStore(key, &agentWake{})
 	wake := value.(*agentWake)
 	wake.mu.Lock()
 	defer wake.mu.Unlock()
@@ -69,8 +69,8 @@ func (s *Service) WakeAgent(w http.ResponseWriter, r *http.Request, agentName ga
 	}
 	key := types.NamespacedName{Namespace: access.namespace, Name: agentName}
 	agt := &agentzv1alpha1.Agent{}
-	if err := s.k8sClient.Get(r.Context(), key, agt); ctrlclient.IgnoreNotFound(err) != nil {
-		apiutil.WriteInternalError(w, r, err)
+	if err := s.kube.client.Get(r.Context(), key, agt); ctrlclient.IgnoreNotFound(err) != nil {
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	var err error
@@ -91,7 +91,7 @@ func (s *Service) WakeAgent(w http.ResponseWriter, r *http.Request, agentName ga
 // failed wake, records a request to retry it. It reports whether the Agent
 // controller is stopping the Agent.
 func (s *Service) renewActivity(ctx context.Context, agent types.NamespacedName, now time.Time, failedWake string) (bool, error) {
-	leases := s.k8s.CoordinationV1().Leases(agent.Namespace)
+	leases := s.kube.clientset.CoordinationV1().Leases(agent.Namespace)
 	asleep := false
 	err := retry.RetryOnConflict(retry.DefaultRetry, func() error {
 		lease, err := leases.Get(ctx, agent.Name+agentzv1alpha1.AgentActivityLeaseSuffix, metav1.GetOptions{})
@@ -130,10 +130,12 @@ type ptyInput struct {
 	wake func() error
 }
 
+// Unwrap exposes the underlying writer to http.ResponseController.
 func (w ptyInput) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
+// Hijack takes over the connection and watches the frames the client sends.
 func (w ptyInput) Hijack() (net.Conn, *bufio.ReadWriter, error) {
 	conn, rw, err := http.NewResponseController(w.ResponseWriter).Hijack()
 	if err != nil {
@@ -150,6 +152,7 @@ type ptyFrames struct {
 	payload uint64
 }
 
+// Read wakes the Agent once per client data frame header it reads.
 func (c *ptyFrames) Read(p []byte) (int, error) {
 	n, err := c.Conn.Read(p)
 	for b := p[:n]; len(b) > 0; {
@@ -232,7 +235,7 @@ func (s *Service) GetAgentActivity(w http.ResponseWriter, r *http.Request, agent
 // every turn the gateway starts busy but only sees it end while someone reads
 // it. An Agent that cannot answer is an error, so its controller keeps it awake.
 func (s *Service) agentInFlight(ctx context.Context, access resourceAccess, agent string, coding bool) (bool, error) {
-	activity, err := s.queries.GatewayAgentActivity(ctx, gatewaydb.GatewayAgentActivityParams{
+	activity, err := s.db.queries.GatewayAgentActivity(ctx, gatewaydb.GatewayAgentActivityParams{
 		WorkspaceID: access.workspaceID,
 		AgentName:   agent,
 	})
@@ -242,39 +245,20 @@ func (s *Service) agentInFlight(ctx context.Context, access resourceAccess, agen
 	if activity.PendingInputs {
 		return true, nil
 	}
-	// Asking about a checkout starts an engine instance there, so only ask
-	// where the mirror shows work.
-	var directories []*string
-	if !coding {
-		directories = append(directories, nil)
-	}
-	for _, checkout := range activity.BusyCheckouts {
-		directories = append(directories, new("/home/agentz/"+checkout))
-	}
-	if len(directories) == 0 {
+	// A Coding Agent runs turns only in checkouts the mirror shows busy.
+	if coding && len(activity.BusyCheckouts) == 0 {
 		return false, nil
 	}
-	client, err := s.agentClient(ctx, access.namespace, agent, s.agentHTTP)
+	client, err := s.agentClient(ctx, access.namespace, agent, s.agents.http)
 	if err != nil {
 		return false, err
 	}
-	for _, directory := range directories {
-		statuses, err := client.SessionStatusWithResponse(ctx, agent, &gatewayapi.SessionStatusParams{Directory: directory})
-		if err != nil {
-			return false, err
-		}
-		if statuses.JSON200 == nil {
-			return false, fmt.Errorf("read session status: %s", statuses.Status())
-		}
-		for _, status := range *statuses.JSON200 {
-			state, err := status.Discriminator()
-			if err != nil {
-				return false, err
-			}
-			if state != string(gatewayapi.Idle) {
-				return true, nil
-			}
-		}
+	active, err := client.SessionActiveWithResponse(ctx, agent)
+	if err != nil {
+		return false, err
 	}
-	return false, nil
+	if active.JSON200 == nil {
+		return false, fmt.Errorf("read active sessions: %s", active.Status())
+	}
+	return len(active.JSON200.Data) > 0, nil
 }

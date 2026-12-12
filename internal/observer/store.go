@@ -44,89 +44,43 @@ func (s *dbStore) insertBatch(ctx context.Context, b batch) error {
 	q := observerdb.New(tx)
 
 	if len(b.processes) > 0 {
-		rows := make([]observerdb.InsertProcessEventsParams, 0, len(b.processes))
-		for _, ev := range b.processes {
-			rows = append(rows, observerdb.InsertProcessEventsParams{
-				TenantNamespace:   ev.tenantNamespace,
-				AgentName:         ev.agentName,
-				EventTime:         ev.eventTime,
-				PodNamespace:      ev.podNamespace,
-				PodName:           ev.podName,
-				Process:           ev.process,
-				ParentProcess:     ev.parentProcess,
-				CommandInvocation: ev.commandInvocation,
-				Action:            ev.action,
-				Source:            ev.source,
-			})
-		}
-		_, err = q.InsertProcessEvents(ctx, rows)
-		if err != nil {
+		if _, err := q.InsertProcessEvents(ctx, b.processes); err != nil {
 			return fmt.Errorf("copy process events: %w", err)
 		}
 	}
 
 	if len(b.files) > 0 {
-		rows := make([]observerdb.InsertFileEventsParams, 0, len(b.files))
-		for _, ev := range b.files {
-			rows = append(rows, observerdb.InsertFileEventsParams{
-				TenantNamespace:   ev.tenantNamespace,
-				AgentName:         ev.agentName,
-				EventTime:         ev.eventTime,
-				PodNamespace:      ev.podNamespace,
-				PodName:           ev.podName,
-				FilePathAccessed:  ev.filePathAccessed,
-				Process:           ev.process,
-				CommandInvocation: ev.commandInvocation,
-				Action:            ev.action,
-				Source:            ev.source,
-			})
-		}
-		_, err = q.InsertFileEvents(ctx, rows)
-		if err != nil {
+		if _, err := q.InsertFileEvents(ctx, b.files); err != nil {
 			return fmt.Errorf("copy file events: %w", err)
 		}
 	}
 
 	if len(b.networks) > 0 {
-		rows := make([]observerdb.InsertNetworkEventsParams, 0, len(b.networks))
-		for _, ev := range b.networks {
-			rows = append(rows, observerdb.InsertNetworkEventsParams{
-				TenantNamespace:   ev.tenantNamespace,
-				AgentName:         ev.agentName,
-				EventTime:         ev.eventTime,
-				PodNamespace:      ev.podNamespace,
-				PodName:           ev.podName,
-				DestinationDomain: ev.destinationDomain,
-				DestinationIp:     ev.destinationIP,
-				DestinationPort:   ev.destinationPort,
-				Protocol:          ev.protocol,
-				Action:            ev.action,
-				Source:            ev.source,
-			})
-		}
-		_, err = q.InsertNetworkEvents(ctx, rows)
-		if err != nil {
+		if _, err := q.InsertNetworkEvents(ctx, b.networks); err != nil {
 			return fmt.Errorf("copy network events: %w", err)
 		}
 	}
 
+	offset := len(b.processes) + len(b.files) + len(b.networks)
 	if len(b.traces) > 0 {
 		if err := insertTraceEventBatch(ctx, tx, b.traces); err != nil {
 			if record, ok := errors.AsType[*recordError](err); ok {
-				record.index += len(b.processes) + len(b.files) + len(b.networks)
+				record.index += offset
 			}
 			return err
 		}
 	}
+	offset += len(b.traces)
 
 	if len(b.apps) > 0 {
 		if err := insertAppOperationBatch(ctx, q, b.apps); err != nil {
 			if record, ok := errors.AsType[*recordError](err); ok {
-				record.index += len(b.processes) + len(b.files) + len(b.networks) + len(b.traces)
+				record.index += offset
 			}
 			return err
 		}
 	}
+	offset += len(b.apps)
 	guardrailScopes := make(map[string]observerdb.GetGuardrailSubjectScopeRow)
 	duplicateChanged := false
 	for i, ev := range b.guardrails {
@@ -156,7 +110,7 @@ func (s *dbStore) insertBatch(ctx context.Context, b batch) error {
 		if err != nil {
 			return &recordError{
 				error: err,
-				index: len(b.processes) + len(b.files) + len(b.networks) + len(b.traces) + len(b.apps) + i,
+				index: offset + i,
 				stage: "insert guardrail event",
 			}
 		}
@@ -170,7 +124,7 @@ func (s *dbStore) insertBatch(ctx context.Context, b batch) error {
 			if err != nil {
 				return &recordError{
 					error: err,
-					index: len(b.processes) + len(b.files) + len(b.networks) + len(b.traces) + len(b.apps) + i,
+					index: offset + i,
 					stage: "insert guardrail request",
 				}
 			}
@@ -206,88 +160,27 @@ func insertTraceEventBatch(ctx context.Context, tx pgx.Tx, traces []traceSpanEve
 	seenTraceIDs := make(map[string]struct{}, len(traces))
 	seenTraceSessions := make(map[string]struct{}, len(traces))
 	for _, ev := range traces {
-		spans = append(
-			spans,
-			observerdb.InsertTraceSpanParams{
-				TenantNamespace:    ev.tenantNamespace,
-				AgentName:          ev.agentName,
-				SessionID:          ev.sessionID,
-				TraceID:            ev.traceID,
-				SpanID:             ev.spanID,
-				ParentSpanID:       ev.parentSpanID,
-				StartTime:          ev.startTime,
-				EndTime:            ev.endTime,
-				DurationNs:         ev.durationNS,
-				Name:               ev.name,
-				SpanClass:          ev.spanClass,
-				OperationName:      ev.operationName,
-				Kind:               ev.kind,
-				StatusCode:         ev.statusCode,
-				ErrorType:          ev.errorType,
-				ErrorMessage:       ev.errorMessage,
-				Model:              ev.model,
-				ToolName:           ev.toolName,
-				InputTokens:        ev.inputTokens,
-				OutputTokens:       ev.outputTokens,
-				CachedInputTokens:  ev.cachedInputTokens,
-				CachedWriteTokens:  ev.cachedWriteTokens,
-				CostUsd:            ev.costUSD,
-				LlmFinishReason:    ev.llmFinishReason,
-				ResourceAttributes: ev.resourceAttributes,
-				SpanAttributes:     ev.spanAttributes,
-			},
-		)
-		p := ev.payload
-		payloads = append(
-			payloads,
-			observerdb.InsertTraceSpanPayloadParams{
-				TraceID:        ev.traceID,
-				SpanID:         ev.spanID,
-				StartTime:      ev.startTime,
-				InputMessages:  p.inputMessages,
-				OutputMessages: p.outputMessages,
-				ToolArguments:  p.toolArguments,
-				ToolResult:     p.toolResult,
-			},
-		)
+		spans = append(spans, ev.span)
+		payloads = append(payloads, ev.payload)
 		if ev.mcpToolCall != nil {
-			call := ev.mcpToolCall
-			mcpInvocations = append(
-				mcpInvocations,
-				observerdb.InsertMCPToolInvocationParams{
-					TenantNamespace:   ev.tenantNamespace,
-					AgentName:         call.agentName,
-					TraceID:           call.traceID,
-					SpanID:            call.spanID,
-					StartTime:         call.startTime,
-					EndTime:           call.endTime,
-					DurationNs:        call.durationNS,
-					McpConnectionName: call.mcpConnectionName,
-					ToolName:          call.toolName,
-					SessionID:         call.sessionID,
-					Failed:            call.failed,
-				},
-			)
+			mcpInvocations = append(mcpInvocations, *ev.mcpToolCall)
 		}
 
-		traceKey := string(ev.traceID)
+		traceKey := string(ev.span.TraceID)
 		if _, ok := seenTraceIDs[traceKey]; !ok {
 			seenTraceIDs[traceKey] = struct{}{}
-			traceIDs = append(traceIDs, ev.traceID)
+			traceIDs = append(traceIDs, ev.span.TraceID)
 		}
 
-		sessionKey := traceKey + "\x00" + ev.sessionID
+		sessionKey := traceKey + "\x00" + ev.span.SessionID
 		if _, ok := seenTraceSessions[sessionKey]; ok {
 			continue
 		}
 		seenTraceSessions[sessionKey] = struct{}{}
-		traceSessions = append(
-			traceSessions,
-			observerdb.RefreshTraceSessionSummaryParams{
-				TraceID:   ev.traceID,
-				SessionID: ev.sessionID,
-			},
-		)
+		traceSessions = append(traceSessions, observerdb.RefreshTraceSessionSummaryParams{
+			TraceID:   ev.span.TraceID,
+			SessionID: ev.span.SessionID,
+		})
 	}
 
 	var batchErr error
@@ -412,9 +305,14 @@ func insertAppOperationBatch(ctx context.Context, q *observerdb.Queries, operati
 	}
 	// Root upserts follow the same order even when batches have no invocation IDs.
 	slices.SortStableFunc(operations, func(a, b observerdb.InsertAppOperationParams) int {
-		return cmp.Or(cmp.Compare(a.OrganizationID, b.OrganizationID), cmp.Compare(a.WorkspaceID, b.WorkspaceID),
-			cmp.Compare(a.ClientID, b.ClientID), cmp.Compare(a.UserID, b.UserID),
-			cmp.Compare(a.SessionID, b.SessionID), cmp.Compare(a.TurnID, b.TurnID))
+		return cmp.Or(
+			cmp.Compare(a.OrganizationID, b.OrganizationID),
+			cmp.Compare(a.WorkspaceID, b.WorkspaceID),
+			cmp.Compare(a.ClientID, b.ClientID),
+			cmp.Compare(a.UserID, b.UserID),
+			cmp.Compare(a.SessionID, b.SessionID),
+			cmp.Compare(a.TurnID, b.TurnID),
+		)
 	})
 	ids := make([]int64, 0, len(operations))
 	var batchErr error

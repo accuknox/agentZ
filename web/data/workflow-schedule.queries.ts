@@ -1,24 +1,21 @@
+import "server-only"
+
+import { privateCall, gatewayPage } from "./gateway"
 import { cacheLife, cacheTag } from "next/cache"
-import { listAgentWorkflowSchedules } from "@/lib/gateway/client"
-import type { Error, ListAgentWorkflowSchedulesData, WorkflowSchedule } from "@/lib/gateway/client"
+import {
+  listAgentWorkflowSchedules,
+  listWorkflowSchedules,
+  type ListAgentWorkflowSchedulesData,
+  type ListWorkflowSchedulesData,
+  type WorkflowSchedule,
+} from "@/lib/gateway/client"
+
 import { agentWorkflowsTag, workflowsTag } from "@/data/cache"
-import { getGatewayServerClient } from "@/lib/gateway/server-client"
+import type { Page } from "@/data/types"
 
-export type ListWorkflowSchedulesQueryResult =
-  | {
-      workflowSchedules: WorkflowSchedule[]
-      nextPageToken: string
-      hasNextPage: boolean
-      error: undefined
-    }
-  | {
-      workflowSchedules: undefined
-      nextPageToken?: undefined
-      hasNextPage?: undefined
-      error: Error
-    }
+type ListWorkflowSchedulesQueryResult = Page<"workflowSchedules", WorkflowSchedule>
 
-export async function listWorkflowSchedulesCachedQuery(
+export async function listAgentWorkflowSchedulesCachedQuery(
   agentName: ListAgentWorkflowSchedulesData["path"]["agentName"],
   workspaceId: string,
   query?: ListAgentWorkflowSchedulesData["query"]
@@ -28,27 +25,35 @@ export async function listWorkflowSchedulesCachedQuery(
   cacheLife("minutes")
   cacheTag(workflowsTag, `${agentWorkflowsTag(agentName)}:${workspaceId}`)
 
-  const { data, error } = await listAgentWorkflowSchedules({
-    client: getGatewayServerClient(workspaceId),
-    headers: { "X-AgentZ-Workspace-ID": workspaceId },
-    path: { agentName },
-    query,
-  })
-  if (error) {
-    return {
-      workflowSchedules: undefined,
-      error,
-    }
-  }
+  return gatewayPage(
+    "workflowSchedules",
+    listAgentWorkflowSchedules({
+      ...privateCall(workspaceId),
+      path: { agentName },
+      query,
+    }),
+    (data) => data.workflow_schedules
+  )
+}
 
-  const workflowSchedules = data.workflow_schedules
-  const nextPageToken = data.next_page_token
-  const hasNextPage = nextPageToken.length > 0
+export async function listWorkflowSchedulesCachedQuery(
+  agentName: ListWorkflowSchedulesData["path"]["agentName"],
+  workflowName: ListWorkflowSchedulesData["path"]["workflowName"],
+  workspaceId: string,
+  query?: ListWorkflowSchedulesData["query"]
+): Promise<ListWorkflowSchedulesQueryResult> {
+  "use cache: private"
 
-  return {
-    workflowSchedules,
-    nextPageToken,
-    hasNextPage,
-    error: undefined,
-  }
+  cacheLife("minutes")
+  cacheTag(workflowsTag, `${agentWorkflowsTag(agentName)}:${workspaceId}`)
+
+  return gatewayPage(
+    "workflowSchedules",
+    listWorkflowSchedules({
+      ...privateCall(workspaceId),
+      path: { agentName, workflowName },
+      query,
+    }),
+    (data) => data.workflow_schedules
+  )
 }

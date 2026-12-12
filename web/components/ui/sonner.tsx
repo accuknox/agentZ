@@ -11,7 +11,7 @@ import {
   Loader2Icon,
 } from "lucide-react"
 
-const toasterStyle = {
+const toasterStyle: CSSProperties & Record<`--${string}`, string> = {
   // Sonner's unlayered stylesheet sets its own font stack; toasts use the app's.
   fontFamily: "inherit",
   "--normal-bg": "var(--popover)",
@@ -33,7 +33,7 @@ const toasterStyle = {
   "--toast-close-button-start": "auto",
   "--toast-close-button-end": "0",
   "--toast-close-button-transform": "translate(35%, -35%)",
-} satisfies CSSProperties & Record<`--${string}`, string>
+}
 
 const Toaster = (props: ToasterProps) => {
   const { resolvedTheme } = useTheme()

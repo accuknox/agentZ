@@ -27,6 +27,7 @@ import (
 	"sigs.k8s.io/controller-runtime/pkg/client"
 	"sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
 
@@ -46,11 +47,16 @@ type Config struct {
 // Kubernetes rejects RBAC privilege escalation during reconciliation.
 // +kubebuilder:rbac:groups="",resources=persistentvolumeclaims,verbs=get;list;watch
 // +kubebuilder:rbac:groups=coordination.k8s.io,resources=leases,verbs=get;update
-// +kubebuilder:rbac:groups="",resources=secrets,verbs=create;delete;get;list;patch;update
+// +kubebuilder:rbac:groups="",resources=secrets,verbs=get
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=agents;skills;sandboxes;inferencepools;inferenceproviders;guardrailconnections;guardrailpolicies;mcpconnections,verbs=create;delete;get;list;update;watch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=secrets;workflowruns,verbs=create;delete;get;list;watch
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowschedules,verbs=create;delete;get;list;update
 // +kubebuilder:rbac:groups=agentz.accuknox.com,resources=workflowruns/status,verbs=get;patch;update
+// +kubebuilder:rbac:groups=argoproj.io,resources=workflows,verbs=create;get;list;patch
+// +kubebuilder:rbac:groups=argoproj.io,resources=workflowtemplates,verbs=get
+// +kubebuilder:rbac:groups="",resources=pods,verbs=get;list
+// +kubebuilder:rbac:groups=kueue.x-k8s.io,resources=localqueues,verbs=get
+// +kubebuilder:rbac:groups=visibility.kueue.x-k8s.io,resources=localqueues/pendingworkloads,verbs=get
 
 // Reconcile converges the namespace-local gateway Role and RoleBinding.
 func Reconcile(ctx context.Context, c client.Client, cfg Config) error {
@@ -62,52 +68,27 @@ func Reconcile(ctx context.Context, c client.Client, cfg Config) error {
 	}
 
 	role := &rbacv1.Role{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      accessName,
-			Namespace: cfg.Namespace,
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: accessName, Namespace: cfg.Namespace},
 	}
-	_, err := controllerutil.CreateOrPatch(
-		ctx,
-		c,
-		role,
-		func() error {
-			role.Labels = maps.Clone(cfg.Labels)
-			role.OwnerReferences = []metav1.OwnerReference{cfg.Owner}
-			role.Rules = rules()
-			return nil
-		},
-	)
+	_, err := controllerutil.CreateOrPatch(ctx, c, role, func() error {
+		role.Labels = maps.Clone(cfg.Labels)
+		role.OwnerReferences = []metav1.OwnerReference{cfg.Owner}
+		role.Rules = rules()
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("reconcile gateway role: %w", err)
 	}
 
 	binding := &rbacv1.RoleBinding{
-		ObjectMeta: metav1.ObjectMeta{
-			Name:      accessName,
-			Namespace: cfg.Namespace,
-		},
+		ObjectMeta: metav1.ObjectMeta{Name: accessName, Namespace: cfg.Namespace},
 	}
-	_, err = controllerutil.CreateOrPatch(
-		ctx,
-		c,
-		binding,
-		func() error {
-			binding.Labels = maps.Clone(cfg.Labels)
-			binding.OwnerReferences = []metav1.OwnerReference{cfg.Owner}
-			binding.RoleRef = rbacv1.RoleRef{
-				APIGroup: rbacv1.GroupName,
-				Kind:     "Role",
-				Name:     accessName,
-			}
-			binding.Subjects = []rbacv1.Subject{{
-				Kind:      rbacv1.ServiceAccountKind,
-				Name:      cfg.ServiceAccountName,
-				Namespace: cfg.ServiceAccountNamespace,
-			}}
-			return nil
-		},
-	)
+	_, err = controllerutil.CreateOrPatch(ctx, c, binding, func() error {
+		binding.Labels = maps.Clone(cfg.Labels)
+		binding.OwnerReferences = []metav1.OwnerReference{cfg.Owner}
+		ctrlutil.BindRole(binding, accessName, cfg.ServiceAccountName, cfg.ServiceAccountNamespace)
+		return nil
+	})
 	if err != nil {
 		return fmt.Errorf("reconcile gateway role binding: %w", err)
 	}
@@ -137,13 +118,12 @@ func rules() []rbacv1.PolicyRule {
 			Resources: []string{"externalsecrets"},
 			Verbs:     []string{"get", "list", "create", "update", "patch", "delete"},
 		},
-		// The gateway reads Agent-owned browser credentials in this namespace.
+		// The gateway reads Agents' own browser and OpenCode credentials.
 		{
 			APIGroups: []string{""},
 			Resources: []string{"secrets"},
-			Verbs:     []string{"get", "list", "create", "update", "patch", "delete"},
+			Verbs:     []string{"get"},
 		},
-
 		{
 			APIGroups: []string{""},
 			Resources: []string{"persistentvolumeclaims"},
@@ -173,6 +153,30 @@ func rules() []rbacv1.PolicyRule {
 			APIGroups: []string{group},
 			Resources: []string{"secrets", "workflowruns"},
 			Verbs:     []string{"create", "delete", "get", "list", "watch"},
+		},
+		// Orchestration: compile, cancel and derive the status of step
+		// batches, and authorize step pods' file transfers. The gateway's
+		// ClusterRole lists and watches step batches and pods.
+		{
+			APIGroups: []string{"argoproj.io"},
+			Resources: []string{"workflows"},
+			Verbs:     []string{"create", "get", "patch"},
+		},
+		{
+			APIGroups: []string{"argoproj.io"},
+			Resources: []string{"workflowtemplates"},
+			Verbs:     []string{"get"},
+		},
+		{APIGroups: []string{""}, Resources: []string{"pods"}, Verbs: []string{"get"}},
+		{
+			APIGroups: []string{"kueue.x-k8s.io"},
+			Resources: []string{"localqueues"},
+			Verbs:     []string{"get"},
+		},
+		{
+			APIGroups: []string{"visibility.kueue.x-k8s.io"},
+			Resources: []string{"localqueues/pendingworkloads"},
+			Verbs:     []string{"get"},
 		},
 		{
 			APIGroups: []string{group},

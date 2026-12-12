@@ -1,0 +1,150 @@
+/*
+Copyright 2026 AccuKnox Inc.
+
+Licensed under the Apache License, Version 2.0 (the "License");
+you may not use this file except in compliance with the License.
+You may obtain a copy of the License at
+
+    http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing, software
+distributed under the License is distributed on an "AS IS" BASIS,
+WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+See the License for the specific language governing permissions and
+limitations under the License.
+*/
+
+package agent
+
+import (
+	"cmp"
+	"context"
+	"fmt"
+
+	batchv1 "k8s.io/api/batch/v1"
+	corev1 "k8s.io/api/core/v1"
+	apierrors "k8s.io/apimachinery/pkg/api/errors"
+	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	ctrl "sigs.k8s.io/controller-runtime"
+	"sigs.k8s.io/controller-runtime/pkg/client"
+
+	"github.com/accuknox/agentz/internal/skill"
+	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
+)
+
+// reconcileSkillsJob syncs the Agent's immutable skills into its claim. It
+// returns what keeps the Agent from running until the sync completes.
+func (r *Reconciler) reconcileSkillsJob(ctx context.Context, agt *agentzv1alpha1.Agent, skills []skill.ManifestSkill, placement agentzv1alpha1.Placement) (*blocker, error) {
+	syncing := &blocker{
+		reason:  agentzv1alpha1.ReasonSkillsSyncing,
+		message: "Waiting for immutable skills to sync",
+	}
+	desired := r.buildSkillsJob(agt, skills, placement)
+	if err := ctrl.SetControllerReference(agt, desired, r.Scheme); err != nil {
+		return nil, fmt.Errorf("set controller reference: %w", err)
+	}
+
+	current := &batchv1.Job{}
+	err := r.Get(ctx, client.ObjectKeyFromObject(desired), current)
+	if apierrors.IsNotFound(err) {
+		if err := r.Create(ctx, desired); err != nil {
+			return nil, fmt.Errorf("create skills job: %w", err)
+		}
+		return syncing, nil
+	}
+	if err != nil {
+		return nil, fmt.Errorf("get skills job: %w", err)
+	}
+	if current.Annotations[skillsJobHashAnnotation] != desired.Annotations[skillsJobHashAnnotation] {
+		err := r.Delete(ctx, current, client.PropagationPolicy(metav1.DeletePropagationBackground))
+		if err != nil && !apierrors.IsNotFound(err) {
+			return nil, fmt.Errorf("delete skills job: %w", err)
+		}
+		return syncing, nil
+	}
+	if current.DeletionTimestamp != nil {
+		return syncing, nil
+	}
+
+	for _, condition := range current.Status.Conditions {
+		if condition.Status != corev1.ConditionTrue {
+			continue
+		}
+		switch condition.Type {
+		case batchv1.JobFailed:
+			return &blocker{
+				reason:  agentzv1alpha1.ReasonSkillsSyncFailed,
+				message: cmp.Or(condition.Message, condition.Reason, "immutable skill sync failed"),
+				failed:  true,
+			}, nil
+		case batchv1.JobComplete:
+			return nil, nil
+		}
+	}
+	return syncing, nil
+}
+
+// buildSkillsJob runs the manager's own image, which ships the agentz CLI and
+// needs no environment.
+func (r *Reconciler) buildSkillsJob(agt *agentzv1alpha1.Agent, skills []skill.ManifestSkill, placement agentzv1alpha1.Placement) *batchv1.Job {
+	labels := skillsJobLabels(agt)
+	return &batchv1.Job{
+		ObjectMeta: metav1.ObjectMeta{
+			Name:        agt.Name + skillsJobNameSuffix,
+			Namespace:   agt.Namespace,
+			Labels:      labels,
+			Annotations: map[string]string{skillsJobHashAnnotation: skillsJobHash(r.Config.SkillStore, skills, placement)},
+		},
+		Spec: batchv1.JobSpec{
+			BackoffLimit: new(int32(1)),
+			Template: corev1.PodTemplateSpec{
+				ObjectMeta: metav1.ObjectMeta{Labels: labels},
+				Spec: corev1.PodSpec{
+					ServiceAccountName:           agt.Name,
+					AutomountServiceAccountToken: new(false),
+					RestartPolicy:                corev1.RestartPolicyNever,
+					NodeSelector:                 placement.NodeSelector,
+					Tolerations:                  placement.Tolerations,
+					SecurityContext: &corev1.PodSecurityContext{
+						RunAsNonRoot: new(true),
+						FSGroup:      new(agentRuntimeGID),
+						SeccompProfile: &corev1.SeccompProfile{
+							Type: corev1.SeccompProfileTypeRuntimeDefault,
+						},
+					},
+					Volumes: []corev1.Volume{
+						agentClaim(agt.Name),
+						agentConfig(agt.Name),
+						{
+							Name: immutableSkillsBucketVolume,
+							VolumeSource: corev1.VolumeSource{
+								Secret: &corev1.SecretVolumeSource{SecretName: skill.BucketSecretName},
+							},
+						},
+					},
+					Containers: []corev1.Container{{
+						Name:            "skills-sync",
+						Image:           r.Config.ControllerImage,
+						ImagePullPolicy: corev1.PullIfNotPresent,
+						Args: []string{
+							"skill",
+							"sync-immutable",
+							"--target-dir=" + claimRootMount + "/" + immutableSkillsSubPath,
+						},
+						Resources:       *r.Config.TenantPods.SkillsJob.DeepCopy(),
+						SecurityContext: agentSecurityContext(new(true)),
+						VolumeMounts: []corev1.VolumeMount{
+							{Name: agentClaimVolume, MountPath: claimRootMount},
+							{Name: configVolume, MountPath: opencodeConfigDir, ReadOnly: true},
+							{
+								Name:      immutableSkillsBucketVolume,
+								MountPath: immutableSkillsSecretMount,
+								ReadOnly:  true,
+							},
+						},
+					}},
+				},
+			},
+		},
+	}
+}

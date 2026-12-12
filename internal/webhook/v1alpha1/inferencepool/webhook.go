@@ -67,12 +67,8 @@ func (v *Validator) ValidateUpdate(ctx context.Context, oldPool, pool *agentzv1a
 // ValidateDelete rejects deletion while a Sandbox references the Pool.
 func (v *Validator) ValidateDelete(ctx context.Context, pool *agentzv1alpha1.InferencePool) (admission.Warnings, error) {
 	sandboxes := &agentzv1alpha1.SandboxList{}
-	err := v.client.List(
-		ctx,
-		sandboxes,
-		client.InNamespace(pool.Namespace),
-		client.MatchingFields{inference.SandboxByPoolIndex: pool.Name},
-	)
+	selector := client.MatchingFields{inference.SandboxByPoolIndex: pool.Name}
+	err := v.client.List(ctx, sandboxes, client.InNamespace(pool.Namespace), selector)
 	if err != nil {
 		return nil, fmt.Errorf("list sandboxes referencing pool: %w", err)
 	}
@@ -93,14 +89,7 @@ func (v *Validator) validate(ctx context.Context, pool *agentzv1alpha1.Inference
 	}
 	fields := make(field.ErrorList, 0, len(issues))
 	for _, issue := range issues {
-		fields = append(
-			fields,
-			field.Invalid(
-				field.NewPath("spec"),
-				"",
-				issue.Field+": "+issue.Message,
-			),
-		)
+		fields = append(fields, field.Invalid(field.NewPath("spec"), "", issue.Field+": "+issue.Message))
 	}
 	if len(fields) == 0 {
 		return nil

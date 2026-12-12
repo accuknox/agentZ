@@ -20,7 +20,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"strings"
 
 	baoapi "github.com/openbao/openbao/api/v2"
 	apiequality "k8s.io/apimachinery/pkg/api/equality"
@@ -28,8 +27,8 @@ import (
 	"k8s.io/client-go/util/retry"
 	ctrl "sigs.k8s.io/controller-runtime"
 	"sigs.k8s.io/controller-runtime/pkg/client"
-	ctrlutil "sigs.k8s.io/controller-runtime/pkg/controller/controllerutil"
 
+	"github.com/accuknox/agentz/internal/controller/ctrlutil"
 	secretstore "github.com/accuknox/agentz/internal/secret"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
 )
@@ -55,12 +54,8 @@ func (r *SecretReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	}
 
 	if secret.DeletionTimestamp.IsZero() {
-		if !ctrlutil.ContainsFinalizer(secret, secretFinalizer) {
-			patch := client.MergeFrom(secret.DeepCopy())
-			ctrlutil.AddFinalizer(secret, secretFinalizer)
-			if err := r.Patch(ctx, secret, patch); err != nil {
-				return ctrl.Result{}, fmt.Errorf("add finalizer: %w", err)
-			}
+		if err := ctrlutil.AddFinalizer(ctx, r.Client, secret, secretFinalizer); err != nil {
+			return ctrl.Result{}, err
 		}
 		return ctrl.Result{}, r.reconcileActive(ctx, secret)
 	}
@@ -68,14 +63,7 @@ func (r *SecretReconciler) Reconcile(ctx context.Context, req ctrl.Request) (ctr
 	if err := r.deleteRuntime(ctx, secret); err != nil {
 		return ctrl.Result{}, err
 	}
-	if ctrlutil.ContainsFinalizer(secret, secretFinalizer) {
-		patch := client.MergeFrom(secret.DeepCopy())
-		ctrlutil.RemoveFinalizer(secret, secretFinalizer)
-		if err := r.Patch(ctx, secret, patch); err != nil {
-			return ctrl.Result{}, fmt.Errorf("remove finalizer: %w", err)
-		}
-	}
-	return ctrl.Result{}, nil
+	return ctrl.Result{}, ctrlutil.RemoveFinalizer(ctx, r.Client, secret, secretFinalizer)
 }
 
 // SetupWithManager sets up the controller with the Manager.
@@ -88,62 +76,43 @@ func (r *SecretReconciler) SetupWithManager(mgr ctrl.Manager) error {
 
 func (r *SecretReconciler) reconcileActive(ctx context.Context, secret *agentzv1alpha1.Secret) error {
 	path := secretstore.SecretPath(secret.Namespace, secret.Spec.AgentRef.Name, secret.Spec.Key)
-	return retry.RetryOnConflict(
-		retry.DefaultRetry,
-		func() error {
-			current := &agentzv1alpha1.Secret{}
-			if err := r.Get(ctx, client.ObjectKeyFromObject(secret), current); err != nil {
-				return err
-			}
-			observed := current.Status.ObservedGeneration == current.Generation
-			hasRuntime := current.Status.State != "" && current.Status.RuntimeRef != nil
-			if observed && hasRuntime && current.Status.RuntimeRef.Path == path {
-				return nil
-			}
+	return retry.RetryOnConflict(retry.DefaultRetry, func() error {
+		current := &agentzv1alpha1.Secret{}
+		if err := r.Get(ctx, client.ObjectKeyFromObject(secret), current); err != nil {
+			return err
+		}
+		observed := current.Status.ObservedGeneration == current.Generation
+		hasRuntime := current.Status.State != "" && current.Status.RuntimeRef != nil
+		if observed && hasRuntime && current.Status.RuntimeRef.Path == path {
+			return nil
+		}
 
-			status := current.Status
-			status.ObservedGeneration = current.Generation
-			status.State = agentzv1alpha1.SecretStateAccepted
-			status.RuntimeRef = &agentzv1alpha1.SecretRuntimeRef{Path: path}
-			now := metav1.Now()
-			status.LastRuntimeUpdateTime = &now
-			status.TokenExpiryTime = nil
-			status.LastRefreshFailureReason = ""
-			status.LastRefreshFailureMessage = ""
-			status.LastRefreshFailureTime = nil
-			secretstore.SetCondition(
-				&status,
-				metav1.Condition{
-					Type:               agentzv1alpha1.SecretConditionAccepted,
-					Status:             metav1.ConditionTrue,
-					Reason:             agentzv1alpha1.SecretReasonAccepted,
-					Message:            "Secret runtime is pending",
-					ObservedGeneration: current.Generation,
-				},
-			)
+		status := current.Status
+		status.ObservedGeneration = current.Generation
+		status.State = agentzv1alpha1.SecretStateAccepted
+		status.RuntimeRef = &agentzv1alpha1.SecretRuntimeRef{Path: path}
+		now := metav1.Now()
+		status.LastRuntimeUpdateTime = &now
+		status.TokenExpiryTime = nil
+		status.LastRefreshFailureReason = ""
+		status.LastRefreshFailureMessage = ""
+		status.LastRefreshFailureTime = nil
+		secretstore.SetCondition(&status, ctrlutil.Condition(current.Generation, agentzv1alpha1.SecretConditionAccepted, metav1.ConditionTrue, agentzv1alpha1.SecretReasonAccepted, "Secret runtime is pending"))
 
-			oldStatus := current.Status
-			oldStatus.LastRuntimeUpdateTime = nil
-			newStatus := status
-			newStatus.LastRuntimeUpdateTime = nil
-			if apiequality.Semantic.DeepEqual(oldStatus, newStatus) {
-				return nil
-			}
+		oldStatus := current.Status
+		oldStatus.LastRuntimeUpdateTime = nil
+		newStatus := status
+		newStatus.LastRuntimeUpdateTime = nil
+		if apiequality.Semantic.DeepEqual(oldStatus, newStatus) {
+			return nil
+		}
 
-			current.Status = status
-			return r.Status().Update(ctx, current)
-		},
-	)
+		current.Status = status
+		return r.Status().Update(ctx, current)
+	})
 }
 
 func (r *SecretReconciler) deleteRuntime(ctx context.Context, secret *agentzv1alpha1.Secret) error {
-	if r.Bao == nil {
-		return fmt.Errorf("manager openbao client is required for secret cleanup")
-	}
-	if strings.TrimSpace(r.OpenBaoSecretMountPath) == "" {
-		return fmt.Errorf("openbao secret mount path is required for secret cleanup")
-	}
-
 	path := secretstore.SecretPath(secret.Namespace, secret.Spec.AgentRef.Name, secret.Spec.Key)
 	err := r.Bao.KVv2(r.OpenBaoSecretMountPath).DeleteMetadata(ctx, path)
 	if err != nil && !errors.Is(err, baoapi.ErrSecretNotFound) {

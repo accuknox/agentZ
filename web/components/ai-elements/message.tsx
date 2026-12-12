@@ -14,12 +14,20 @@ import { useQuery } from "@tanstack/react-query"
 import { cjk } from "@streamdown/cjk"
 import { code } from "@streamdown/code"
 import { math } from "@streamdown/math"
-import { mermaid } from "@streamdown/mermaid"
+import type { DiagramPlugin } from "@streamdown/mermaid"
 import { Film, FolderOpen, LoaderCircle, Play } from "lucide-react"
 import type { Parents, Root } from "mdast"
-import { useInView } from "motion/react"
 import type { ComponentProps, HTMLAttributes, FC, ReactNode } from "react"
-import { Children, cloneElement, isValidElement, memo, useMemo, useRef, useState } from "react"
+import {
+  Children,
+  cloneElement,
+  isValidElement,
+  memo,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+} from "react"
 import { bundledLanguages } from "shiki"
 import type { BundledLanguage } from "shiki"
 import type { ExtraProps } from "streamdown"
@@ -66,6 +74,25 @@ type MessageResponseProps = ComponentProps<typeof Streamdown> & {
   workspaceId?: string
   onAgentFileOpen?: (path: string, name: string) => void
   plainCodeBlocks?: boolean
+}
+
+// Mermaid is large and few messages contain diagrams, so load it on first render.
+const mermaid: DiagramPlugin = {
+  getMermaid(config) {
+    let current = config
+    return {
+      initialize(next) {
+        current = next
+      },
+      async render(id, source) {
+        const { mermaid } = await import("@streamdown/mermaid")
+        return mermaid.getMermaid(current).render(id, source)
+      },
+    }
+  },
+  language: "mermaid",
+  name: "mermaid",
+  type: "diagram",
 }
 
 const streamdownPlugins = { cjk, code, math, mermaid }
@@ -251,7 +278,19 @@ function AgentMedia({
   workspaceId: string
 }) {
   const frame = useRef<HTMLSpanElement>(null)
-  const nearViewport = useInView(frame, { margin: "200px", once: true })
+  const [nearViewport, setNearViewport] = useState(false)
+  useEffect(() => {
+    const target = frame.current
+    if (!target || nearViewport) return
+    const observer = new IntersectionObserver(
+      ([entry]) => {
+        if (entry?.isIntersecting) setNearViewport(true)
+      },
+      { rootMargin: "200px" }
+    )
+    observer.observe(target)
+    return () => observer.disconnect()
+  }, [nearViewport])
   const [requested, setRequested] = useState(false)
   const [decoded, setDecoded] = useState<{ url: string; ok: boolean }>()
   const enabled = video ? requested : nearViewport

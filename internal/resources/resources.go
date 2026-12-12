@@ -94,7 +94,7 @@ type TenantPods struct {
 	Sinjector       corev1.ResourceRequirements `json:"sinjector"`
 	ExtAuth         corev1.ResourceRequirements `json:"extauth"`
 	Proxy           corev1.ResourceRequirements `json:"proxy"`
-	NixJob          corev1.ResourceRequirements `json:"nixJob"`
+	SkillsJob       corev1.ResourceRequirements `json:"skillsJob"`
 	WorkflowTrigger corev1.ResourceRequirements `json:"workflowTrigger"`
 	Filesystem      corev1.ResourceRequirements `json:"filesystem"`
 	Browser         corev1.ResourceRequirements `json:"browser"`
@@ -120,7 +120,7 @@ func Load(path string) (Config, error) {
 	errs = append(errs, ValidateRequirements(cfg.TenantPods.Sinjector, pods.Child("sinjector"))...)
 	errs = append(errs, ValidateRequirements(cfg.TenantPods.ExtAuth, pods.Child("extauth"))...)
 	errs = append(errs, ValidateRequirements(cfg.TenantPods.Proxy, pods.Child("proxy"))...)
-	errs = append(errs, ValidateRequirements(cfg.TenantPods.NixJob, pods.Child("nixJob"))...)
+	errs = append(errs, ValidateRequirements(cfg.TenantPods.SkillsJob, pods.Child("skillsJob"))...)
 	errs = append(errs, ValidateRequirements(cfg.TenantPods.WorkflowTrigger, pods.Child("workflowTrigger"))...)
 	errs = append(errs, ValidateRequirements(cfg.TenantPods.Filesystem, pods.Child("filesystem"))...)
 	errs = append(errs, ValidateRequirements(cfg.TenantPods.Browser, pods.Child("browser"))...)
@@ -163,6 +163,46 @@ func ValidateTierSpec(spec agentzv1alpha1.TierSpec, pods TenantPods, path *field
 	if idle := spec.Agents.IdleTimeout.Duration; idle != 0 && idle < minIdleTimeout {
 		message := "must be empty or at least " + minIdleTimeout.String()
 		errs = append(errs, field.Invalid(agents.Child("idleTimeout"), idle.String(), message))
+	}
+	steps := path.Child("steps")
+	stepRequest := spec.Steps.Request
+	if stepRequest.CPU.Sign() <= 0 {
+		errs = append(errs, field.Invalid(steps.Child("request", "cpu"), stepRequest.CPU.String(), "must be positive"))
+	}
+	if stepRequest.Memory.Sign() <= 0 {
+		errs = append(errs, field.Invalid(steps.Child("request", "memory"), stepRequest.Memory.String(), "must be positive"))
+	}
+	// Kueue meters a step pod at its script's request or its init container's,
+	// whichever is larger, and never admits a pod larger than the whole pool.
+	stepPod := corev1.ResourceList{
+		corev1.ResourceCPU:    stepRequest.CPU,
+		corev1.ResourceMemory: stepRequest.Memory,
+	}
+	pool := corev1.ResourceList{
+		corev1.ResourceCPU:    spec.Steps.Quota.Resources.CPU,
+		corev1.ResourceMemory: spec.Steps.Quota.Resources.Memory,
+	}
+	for _, name := range []corev1.ResourceName{corev1.ResourceCPU, corev1.ResourceMemory} {
+		needed, capacity := stepPod[name], pool[name]
+		if init := pods.Init.Requests[name]; init.Cmp(needed) > 0 {
+			needed = init
+		}
+		if capacity.Cmp(needed) < 0 {
+			message := "must be at least " + needed.String() + ", what a step pod requests"
+			errs = append(errs, field.Invalid(steps.Child("quota", "resources", string(name)), capacity.String(), message))
+		}
+	}
+	stepLimit := spec.Steps.Limit.Memory
+	if stepLimit.Sign() <= 0 || stepLimit.Cmp(stepRequest.Memory) < 0 {
+		message := "must be positive and at least the memory request"
+		errs = append(errs, field.Invalid(steps.Child("limit", "memory"), stepLimit.String(), message))
+	}
+	quota := steps.Child("quota")
+	if sessions := spec.Steps.Quota.SubAgentSessions; sessions < 0 {
+		errs = append(errs, field.Invalid(quota.Child("subAgentSessions"), sessions, "must not be negative"))
+	}
+	if scripts := spec.Steps.Quota.ScriptPods; scripts < 0 {
+		errs = append(errs, field.Invalid(quota.Child("scriptPods"), scripts, "must not be negative"))
 	}
 	if len(spec.Placement.Tolerations) > 0 && len(spec.Placement.NodeSelector) == 0 {
 		errs = append(errs, field.Required(path.Child("placement", "nodeSelector"), "tolerations alone let pods land on shared nodes"))

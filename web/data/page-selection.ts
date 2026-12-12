@@ -6,17 +6,7 @@ import { eq } from "drizzle-orm"
 import { getDB, schema } from "@/db"
 import { getAuthSession } from "@/lib/auth"
 import { invalidateRoute } from "@/data/route-memory"
-import type {
-  Agent,
-  LensApp,
-  Error,
-  Workflow,
-  WorkflowRunDetail,
-  WorkflowRunSummary,
-  WorkflowSchedule,
-  WorkflowSummary,
-  WorkflowWebhookTrigger,
-} from "@/lib/gateway/client"
+import type { Agent, LensApp, Error } from "@/lib/gateway/client"
 import {
   readSelectionHistory,
   encodeSelectionHistory,
@@ -28,17 +18,18 @@ import {
   type SelectionPage,
 } from "@/lib/page-selection"
 import { listAgentsCachedQuery, listAllAgentsCachedQuery } from "@/data/agent.queries"
-import { getWorkflowCachedQuery, listWorkflowSummariesCachedQuery } from "@/data/workflow.queries"
-import { listWorkflowSchedulesCachedQuery } from "@/data/workflow-schedule.queries"
-import { listWorkflowWebhookTriggersCachedQuery } from "@/data/workflow-trigger.queries"
-import { getWorkflowRunCachedQuery, listWorkflowRunsCachedQuery } from "@/data/workflow-run.queries"
-import { listTraceSessionFilterAction, listAppSessionsAction } from "@/data/lens.actions"
-import { listLensApps } from "@/lib/gateway/client"
+import {
+  listAppSessions,
+  listChatSessions,
+  listLensApps,
+  type ChatSession,
+  type ChatSessionShelf,
+} from "@/lib/gateway/client"
 import { getGatewayServerClient } from "@/lib/gateway/server-client"
 import type { LensSubject, TraceSessionFilterItem } from "@/data/types"
-import type { getWorkspaceScope } from "@/data/workspaces"
+import type { resolveWorkspace } from "@/data/workspaces"
 
-type WorkspaceScope = Extract<Awaited<ReturnType<typeof getWorkspaceScope>>, { kind: "ready" }>
+type WorkspaceScope = Extract<Awaited<ReturnType<typeof resolveWorkspace>>, { kind: "ready" }>
 
 export type ResolvedPageSelection = {
   workspaceId: string
@@ -49,12 +40,6 @@ export type ResolvedPageSelection = {
   agents: Agent[]
   apps: LensApp[]
   subject?: LensSubject
-  workflows: WorkflowSummary[]
-  schedules: WorkflowSchedule[]
-  webhookTriggers: WorkflowWebhookTrigger[]
-  workflowRuns: WorkflowRunSummary[]
-  workflow?: Workflow
-  workflowRun?: WorkflowRunDetail
   defaultApp?: LensApp
   sessionNextPageToken?: string
   sessions?: TraceSessionFilterItem[]
@@ -65,7 +50,7 @@ export type ResolvedPageSelection = {
 export const getSelectionHistory = cache(async () => {
   const jar = await cookies()
   const value = jar.get(selectionCookie)?.value
-  // Next decodes cookie values; the browser reader receives their encoded form.
+  // Next decodes cookie values, but the browser reader receives their encoded form.
   return readSelectionHistory(value === undefined ? undefined : encodeURIComponent(value))
 })
 
@@ -97,7 +82,7 @@ export async function invalidateResource(workspaceId: string, resource: PageSele
       sameSite: "lax",
       secure: (await headers()).get("x-forwarded-proto") === "https",
     })
-  if (!resource.agent_name || resource.workflow_name) return
+  if (!resource.agent_name) return
   let path = `/orgs/${workspace.organizationSlug}/workspaces/${workspace.slug}/agents/${encodeURIComponent(resource.agent_name)}`
   if (resource.session_id) path += `/sessions/${encodeURIComponent(resource.session_id)}`
   await invalidateRoute(path)
@@ -143,7 +128,7 @@ export async function resolvePageSelection(
       state.invalid.push({ app_client_id: id })
       if (!search.app_client_id || remembered.has("app_client_id")) {
         const previous = state
-        // A fresh options response confirms absence; the retry cannot inherit its session.
+        // A fresh options response confirms absence. The retry cannot inherit its session.
         state = await resolveSelection(workspace, page, {})
         state.requested = previous.requested
         state.invalid = [...previous.invalid, ...state.invalid]
@@ -152,7 +137,7 @@ export async function resolvePageSelection(
   }
   state.resolvedAt = Date.now()
   if (state.error) return state
-  const groups = selectionGroups(page, state.requested)
+  const groups = selectionGroups(page)
   for (const [index, fields] of groups.entries()) {
     const missing = fields.filter(
       (field) => state.requested[field] && state.requested[field] !== state.selected[field]
@@ -206,10 +191,6 @@ async function resolveSelection(
     resolvedAt: 0,
     agents: [],
     apps: [],
-    workflows: [],
-    schedules: [],
-    webhookTriggers: [],
-    workflowRuns: [],
     sessions: [],
   }
   if (requested.agent_name && requested.app_client_id) {
@@ -239,7 +220,7 @@ async function resolveSelection(
   if (
     !isLens &&
     requested.agent_name &&
-    agentsResult.hasNextPage &&
+    agentsResult.nextPageToken &&
     !state.agents.some((agent) => agent.name === requested.agent_name)
   ) {
     const result = await listAgentsCachedQuery(
@@ -304,13 +285,20 @@ async function resolveSelection(
     }
     const rememberedSession =
       requested.app_client_id === app.client_id ? requested.session_id : undefined
-    const first = await listAppSessionsAction(app.client_id, workspaceId, { limit: 50 })
+    const client = getGatewayServerClient(workspaceId)
+    const first = await listAppSessions({
+      client,
+      path: { clientID: app.client_id },
+      query: { limit: 50 },
+    })
     if (first.error) return { ...state, error: first.error }
     const sessions = [...first.data.sessions]
     let selected = sessions.find((session) => session.session_id === rememberedSession)
     if (!selected && rememberedSession) {
-      const exact = await listAppSessionsAction(app.client_id, workspaceId, {
-        session_id: rememberedSession,
+      const exact = await listAppSessions({
+        client,
+        path: { clientID: app.client_id },
+        query: { session_id: rememberedSession },
       })
       if (exact.error) return { ...state, error: exact.error }
       selected = exact.data.sessions[0]
@@ -344,7 +332,7 @@ async function resolveSelection(
       delete state.requested.session_id
       return state
     }
-    const result = await listTraceSessionFilterAction(agent.name, workspaceId)
+    const result = await listTraceSessionFilter(agent.name, workspaceId)
     if (result.error && page !== "lens/mcp") return { ...state, error: result.error }
     if (result.error?.code === "not_found" && page === "lens/mcp") {
       const exact = await listAgentsCachedQuery({ agent_name: [agent.name], limit: 1 }, workspaceId)
@@ -362,148 +350,46 @@ async function resolveSelection(
     return state
   }
 
-  if (page === "workflows/triggers" || page === "workflows/triggers/runs") {
+  if (page === "workflows/triggers") {
     state.selected.type = children.type === "webhook" ? "webhook" : "schedule"
-    if (page === "workflows/triggers") return state
-
-    const triggerSelection =
-      children.type !== undefined && children.type !== state.selected.type ? {} : children
-    if (state.selected.type === "webhook") {
-      let pageToken: string | undefined
-      do {
-        const result = await listWorkflowWebhookTriggersCachedQuery(agent.name, workspaceId, {
-          limit: 200,
-          page_token: pageToken,
-        })
-        if (result.error) return { ...state, error: result.error }
-        state.webhookTriggers.push(...result.webhookTriggers)
-        pageToken = result.nextPageToken || undefined
-      } while (
-        pageToken &&
-        triggerSelection.workflow_name &&
-        triggerSelection.webhook_api_key_id &&
-        !state.webhookTriggers.some(
-          (trigger) =>
-            trigger.workflow_name === triggerSelection.workflow_name &&
-            trigger.api_key_id === triggerSelection.webhook_api_key_id
-        )
-      )
-      const trigger =
-        state.webhookTriggers.find(
-          (trigger) =>
-            trigger.workflow_name === triggerSelection.workflow_name &&
-            trigger.api_key_id === triggerSelection.webhook_api_key_id
-        ) ?? state.webhookTriggers[0]
-      state.selected.workflow_name = trigger?.workflow_name
-      state.selected.webhook_api_key_id = trigger?.api_key_id
-      return state
-    }
-
-    let pageToken: string | undefined
-    do {
-      const result = await listWorkflowSchedulesCachedQuery(agent.name, workspaceId, {
-        limit: 200,
-        page_token: pageToken,
-      })
-      if (result.error) return { ...state, error: result.error }
-      state.schedules.push(...result.workflowSchedules)
-      pageToken = result.nextPageToken || undefined
-    } while (
-      pageToken &&
-      triggerSelection.schedule_name &&
-      !state.schedules.some((schedule) => schedule.name === triggerSelection.schedule_name)
-    )
-    const schedule =
-      state.schedules.find((schedule) => schedule.name === triggerSelection.schedule_name) ??
-      state.schedules[0]
-    state.selected.schedule_name = schedule?.name
-    state.selected.workflow_name = schedule?.workflow_name
-    return state
-  }
-
-  if (
-    page !== "workflows/graphs" &&
-    page !== "workflows/evaluations" &&
-    page !== "workflows/triggers/runs/graph"
-  )
-    return state
-  const workflows = await listWorkflowSummariesCachedQuery(agent.name, workspaceId)
-  if (workflows.error) return { ...state, error: workflows.error }
-  state.workflows = workflows.summaries
-  let workflow =
-    state.workflows.find((workflow) => workflow.workflow_name === children.workflow_name) ??
-    state.workflows[0]
-  let runName = children.run_name
-  // Bound recovery when a resource disappears after its options were listed.
-  for (let attempt = 0; attempt < 2; attempt++) {
-    if (!workflow) return state
-    const workflowName = workflow.workflow_name
-    if (page === "workflows/triggers/runs/graph" && state.selected.workflow_name !== workflowName) {
-      if (children.workflow_name !== undefined && workflowName !== children.workflow_name)
-        runName = undefined
-      const runs = await listWorkflowRunsCachedQuery(agent.name, workflowName, workspaceId, {
-        limit: 200,
-      })
-      if (runs.error?.code === "not_found") {
-        const detail = await getWorkflowCachedQuery(agent.name, workflowName, workspaceId)
-        if (detail.error?.code === "not_found") {
-          state.invalid.push({ agent_name: agent.name, workflow_name: workflowName })
-          state.workflows = state.workflows.filter((item) => item.workflow_name !== workflowName)
-          workflow = state.workflows[0]
-          state.selected.workflow_name = undefined
-          state.selected.run_name = undefined
-          runName = undefined
-          continue
-        }
-      }
-      if (runs.error) return { ...state, error: runs.error }
-      state.workflowRuns = runs.workflowRuns
-      if (runName && !state.workflowRuns.some((run) => run.name === runName) && runs.hasNextPage) {
-        const result = await getWorkflowRunCachedQuery(
-          agent.name,
-          workflowName,
-          runName,
-          workspaceId
-        )
-        if (result.error && result.error.code !== "not_found")
-          return { ...state, error: result.error }
-        if (result.workflowRun) state.workflowRuns = [...state.workflowRuns, result.workflowRun]
-      }
-    }
-    state.selected.workflow_name = workflowName
-    const run = state.workflowRuns.find((run) => run.name === runName) ?? state.workflowRuns[0]
-    state.selected.run_name = run?.name
-    if (page === "workflows/triggers/runs/graph" && !run) return state
-    const [detail, runDetail] = await Promise.all([
-      getWorkflowCachedQuery(agent.name, workflowName, workspaceId),
-      run ? getWorkflowRunCachedQuery(agent.name, workflowName, run.name, workspaceId) : undefined,
-    ])
-    if (detail.error?.code === "not_found") {
-      state.invalid.push({ agent_name: agent.name, workflow_name: workflowName })
-      state.workflows = state.workflows.filter((item) => item.workflow_name !== workflowName)
-      workflow = state.workflows[0]
-      state.selected.workflow_name = undefined
-      state.selected.run_name = undefined
-      state.workflowRuns = []
-      runName = undefined
-      continue
-    }
-    if (detail.error) return { ...state, error: detail.error }
-    if (runDetail?.error?.code === "not_found") {
-      state.invalid.push({
-        agent_name: agent.name,
-        workflow_name: workflowName,
-        run_name: run?.name,
-      })
-      state.workflowRuns = state.workflowRuns.filter((item) => item.name !== run?.name)
-      state.selected.run_name = undefined
-      runName = undefined
-      continue
-    }
-    if (runDetail?.error) return { ...state, error: runDetail.error }
-    state.workflow = detail.workflow
-    state.workflowRun = runDetail?.workflowRun
-    return state
   }
   return state
+}
+
+async function listTraceSessionFilter(agentName: string, workspaceId: string) {
+  const client = getGatewayServerClient(workspaceId)
+  const allShelves: ChatSessionShelf[] = ["pinned", "active", "snoozed", "archived"]
+  const shelves = await Promise.all(
+    allShelves.map(async (shelf) => {
+      const sessions: ChatSession[] = []
+      let pageToken: string | undefined
+      for (;;) {
+        const result = await listChatSessions({
+          client,
+          query: {
+            agent_name: agentName,
+            shelf,
+            include_workflow_runs: true,
+            include_filter_options: false,
+            limit: 50,
+            page_token: pageToken,
+          },
+        })
+        if (result.error) return { sessions, error: result.error }
+        sessions.push(...result.data.sessions)
+        if (!result.data.has_next_page) return { sessions, error: undefined }
+        pageToken = result.data.next_page_token
+      }
+    })
+  )
+  const error = shelves.find((shelf) => shelf.error)?.error
+  if (error) return { data: undefined, error }
+  const data: TraceSessionFilterItem[] = shelves
+    .flatMap((shelf) => shelf.sessions)
+    .sort((a, b) => Date.parse(b.updated_at) - Date.parse(a.updated_at))
+    .map((session) => ({
+      sessionId: session.session_id,
+      title: session.title || session.session_id,
+    }))
+  return { data, error: undefined }
 }

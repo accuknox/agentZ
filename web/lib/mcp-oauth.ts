@@ -23,7 +23,7 @@ import {
   defaultMcpAuthLocation,
   oauthCredentialsFromTokens,
   type ParsedMcpForm,
-} from "@/data/mcp.schema"
+} from "@/lib/validation/mcp"
 import { serverWebBaseURL } from "@/lib/gateway/server-base-url"
 import { dayjs } from "@/lib/format"
 import {

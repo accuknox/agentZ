@@ -267,14 +267,21 @@ func (c *Catalog) loadSuggestions(ctx context.Context, providerID string, provid
 }
 
 // SubscriptionModels verifies credentials and returns provider model metadata.
-// Codex supplies an entitlement list; Claude uses Anthropic catalog metadata,
-// matching CLIProxyAPI's catalog approach.
+// Codex supplies an entitlement list. Claude uses Anthropic catalog metadata,
+// the same approach CLIProxyAPI takes.
 func (c *Catalog) SubscriptionModels(ctx context.Context, record SubscriptionRecord) ([]agentzv1alpha1.InferenceModel, CatalogProvenance, error) {
 	if record.Token == nil || strings.TrimSpace(record.Token.AccessToken) == "" {
 		return nil, "", fmt.Errorf("subscription access token is unavailable")
 	}
 	if record.Kind == agentzv1alpha1.InferenceProviderKindClaudeSubscription {
-		payload, err := claudeOAuthRequest(ctx, c.client, http.MethodGet, "https://api.anthropic.com/api/oauth/profile", record.Token.AccessToken, nil)
+		payload, err := claudeOAuthRequest(
+			ctx,
+			c.client,
+			http.MethodGet,
+			"https://api.anthropic.com/api/oauth/profile",
+			record.Token.AccessToken,
+			nil,
+		)
 		if err != nil {
 			return nil, "", fmt.Errorf("verify Claude subscription: %w", err)
 		}
@@ -285,7 +292,14 @@ func (c *Catalog) SubscriptionModels(ctx context.Context, record SubscriptionRec
 		if profile.Account.UUID == "" {
 			return nil, "", errors.New("claude subscription profile has no account UUID")
 		}
-		_, err = claudeOAuthRequest(ctx, c.client, http.MethodGet, "https://api.anthropic.com/api/oauth/claude_cli/roles", record.Token.AccessToken, nil)
+		_, err = claudeOAuthRequest(
+			ctx,
+			c.client,
+			http.MethodGet,
+			"https://api.anthropic.com/api/oauth/claude_cli/roles",
+			record.Token.AccessToken,
+			nil,
+		)
 		if err != nil {
 			return nil, "", fmt.Errorf("verify Claude subscription roles: %w", err)
 		}
@@ -297,11 +311,7 @@ func (c *Catalog) SubscriptionModels(ctx context.Context, record SubscriptionRec
 	if strings.TrimSpace(record.AccountID) == "" {
 		return nil, "", fmt.Errorf("openai codex account id is unavailable")
 	}
-	baseline, provenance, catalogErr := c.Suggestions(
-		ctx,
-		"openai",
-		agentzv1alpha1.InferenceProviderKindOpenAICodex,
-	)
+	baseline, provenance, catalogErr := c.Suggestions(ctx, "openai", agentzv1alpha1.InferenceProviderKindOpenAICodex)
 	endpoint := OpenAICodexModelsEndpoint + "?client_version=" + openAICodexVersion
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -334,12 +344,9 @@ func (c *Catalog) SubscriptionModels(ctx context.Context, record SubscriptionRec
 	for _, model := range baseline {
 		known[model.ID] = model
 	}
-	slices.SortFunc(
-		response.Models,
-		func(a, b codexModel) int {
-			return cmp.Compare(a.Priority, b.Priority)
-		},
-	)
+	slices.SortFunc(response.Models, func(a, b codexModel) int {
+		return cmp.Compare(a.Priority, b.Priority)
+	})
 	models := make([]agentzv1alpha1.InferenceModel, 0, len(response.Models))
 	for _, remote := range response.Models {
 		model, ok := known[remote.Slug]
@@ -430,12 +437,9 @@ func modelsFromCatalog(provider catalogProvider, providerID string, providerKind
 		}
 		models = append(models, value)
 	}
-	slices.SortFunc(
-		models,
-		func(a, b agentzv1alpha1.InferenceModel) int {
-			return strings.Compare(a.DisplayName, b.DisplayName)
-		},
-	)
+	slices.SortFunc(models, func(a, b agentzv1alpha1.InferenceModel) int {
+		return strings.Compare(a.DisplayName, b.DisplayName)
+	})
 	return models
 }
 
@@ -452,10 +456,7 @@ var catalogSnapshot = map[string][]agentzv1alpha1.InferenceModel{
 			Input:  []agentzv1alpha1.InferenceModelModality{"text", "image"},
 			Output: []agentzv1alpha1.InferenceModelModality{"text"},
 		},
-		Limits: agentzv1alpha1.InferenceModelLimits{
-			Context: 400000,
-			Output:  128000,
-		},
+		Limits:  agentzv1alpha1.InferenceModelLimits{Context: 400000, Output: 128000},
 		Catalog: &agentzv1alpha1.InferenceModelCatalog{Provider: "openai"},
 	}},
 	"anthropic": {{
@@ -473,10 +474,7 @@ var catalogSnapshot = map[string][]agentzv1alpha1.InferenceModel{
 			},
 			Output: []agentzv1alpha1.InferenceModelModality{"text"},
 		},
-		Limits: agentzv1alpha1.InferenceModelLimits{
-			Context: 1000000,
-			Output:  64000,
-		},
+		Limits:  agentzv1alpha1.InferenceModelLimits{Context: 1000000, Output: 64000},
 		Catalog: &agentzv1alpha1.InferenceModelCatalog{Provider: "anthropic"},
 	}},
 	"google": {{
@@ -494,10 +492,7 @@ var catalogSnapshot = map[string][]agentzv1alpha1.InferenceModel{
 			},
 			Output: []agentzv1alpha1.InferenceModelModality{"text"},
 		},
-		Limits: agentzv1alpha1.InferenceModelLimits{
-			Context: 1048576,
-			Output:  65536,
-		},
+		Limits:  agentzv1alpha1.InferenceModelLimits{Context: 1048576, Output: 65536},
 		Catalog: &agentzv1alpha1.InferenceModelCatalog{Provider: "google"},
 	}},
 	"google-vertex": {{
@@ -515,10 +510,7 @@ var catalogSnapshot = map[string][]agentzv1alpha1.InferenceModel{
 			},
 			Output: []agentzv1alpha1.InferenceModelModality{"text"},
 		},
-		Limits: agentzv1alpha1.InferenceModelLimits{
-			Context: 1048576,
-			Output:  65536,
-		},
+		Limits:  agentzv1alpha1.InferenceModelLimits{Context: 1048576, Output: 65536},
 		Catalog: &agentzv1alpha1.InferenceModelCatalog{Provider: "google-vertex"},
 	}},
 	"amazon-bedrock": {{
@@ -536,13 +528,8 @@ var catalogSnapshot = map[string][]agentzv1alpha1.InferenceModel{
 			},
 			Output: []agentzv1alpha1.InferenceModelModality{"text"},
 		},
-		Limits: agentzv1alpha1.InferenceModelLimits{
-			Context: 200000,
-			Output:  64000,
-		},
-		Catalog: &agentzv1alpha1.InferenceModelCatalog{
-			Provider: "amazon-bedrock",
-		},
+		Limits:  agentzv1alpha1.InferenceModelLimits{Context: 200000, Output: 64000},
+		Catalog: &agentzv1alpha1.InferenceModelCatalog{Provider: "amazon-bedrock"},
 	}},
 	"azure": {{
 		ID:          "gpt-5-mini",
@@ -556,10 +543,7 @@ var catalogSnapshot = map[string][]agentzv1alpha1.InferenceModel{
 			Input:  []agentzv1alpha1.InferenceModelModality{"text", "image"},
 			Output: []agentzv1alpha1.InferenceModelModality{"text"},
 		},
-		Limits: agentzv1alpha1.InferenceModelLimits{
-			Context: 400000,
-			Output:  128000,
-		},
+		Limits:  agentzv1alpha1.InferenceModelLimits{Context: 400000, Output: 128000},
 		Catalog: &agentzv1alpha1.InferenceModelCatalog{Provider: "azure"},
 	}},
 }

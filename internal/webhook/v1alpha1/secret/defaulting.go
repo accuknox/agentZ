@@ -35,11 +35,6 @@ type Defaulter struct{}
 
 var _ admission.Defaulter[*agentzv1alpha1.Secret] = &Defaulter{}
 
-// NewDefaulter builds a Secret defaulter.
-func NewDefaulter() *Defaulter {
-	return &Defaulter{}
-}
-
 // ApplyDefaults stabilizes Secret spec values shared by the gateway and webhook.
 func ApplyDefaults(spec *agentzv1alpha1.SecretSpec) {
 	if spec == nil {

@@ -50,9 +50,7 @@ func guardrailFixture(t *testing.T) (client.Client, string, string) {
 			ObjectMeta: metav1.ObjectMeta{Name: org},
 			Spec: api.TenantSpec{
 				OrganizationID: "organization",
-				Guardrails: api.GuardrailSettings{
-					MandatoryPolicies: []string{"baseline"},
-				},
+				Guardrails:     api.GuardrailSettings{MandatoryPolicies: []string{"baseline"}},
 			},
 		},
 		&api.GuardrailPolicy{
@@ -238,6 +236,23 @@ func TestRemoteProviderMaskingCannotBeOverriddenByAnUnusedAction(t *testing.T) {
 	}
 }
 
+func TestGuardrailCredentialRevision(t *testing.T) {
+	connection := api.GuardrailConnection{
+		ObjectMeta: metav1.ObjectMeta{Namespace: "workspace", Name: "detector"},
+		Spec:       api.GuardrailConnectionSpec{DisplayName: "Detector", Provider: "OpenAI", SecretName: "secret"},
+	}
+	if err := ValidateConnection(connection.Spec); err == nil {
+		t.Fatal("accepted a credential without a revision")
+	}
+	connection.Spec.CredentialRevision = "09560aad-dad7-4316-ad4a-9f537a94a161"
+	if err := ValidateConnection(connection.Spec); err != nil {
+		t.Fatal(err)
+	}
+	if got := connection.CredentialPath(); got != "workspace/guardrail-connections/detector/"+connection.Spec.CredentialRevision {
+		t.Fatalf("unexpected credential path %q", got)
+	}
+}
+
 func TestCompilePolicySharesConnectionsAndRejectsTermination(t *testing.T) {
 	reader, _, namespace := guardrailFixture(t)
 	connection := &api.GuardrailConnection{
@@ -372,12 +387,12 @@ func TestProviderRequestScopes(t *testing.T) {
 				GuardrailVersion: "1",
 				Template:         "projects/project/locations/region/templates/template",
 			}
-			bundle := &Bundle{Checks: []ResolvedCheck{{
-				Check: check,
-				Connection: &api.GuardrailConnection{
-					Spec: api.GuardrailConnectionSpec{Provider: provider},
-				},
-			}}}
+			bundle := &Bundle{
+				Checks: []ResolvedCheck{{
+					Check:      check,
+					Connection: &api.GuardrailConnection{Spec: api.GuardrailConnectionSpec{Provider: provider}},
+				}},
+			}
 			err := bundle.compile("namespace")
 			if provider != "Bedrock" {
 				if err == nil {

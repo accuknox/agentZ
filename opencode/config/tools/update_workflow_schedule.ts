@@ -1,172 +1,45 @@
-import { tool } from "@opencode-ai/plugin"
+import type { Info } from "@opencode/plugin/promise/tool"
+import { z } from "zod"
 
-import { type UpdateWorkflowScheduleRequest, updateWorkflowSchedule, zError } from "../lib/gateway"
-import { zUpdateWorkflowScheduleBody } from "../lib/gateway/client/zod.gen"
 import {
-  formatScheduleRequestValidationError,
-  resolveWorkflowScheduleInputs,
-} from "../lib/workflow_schedule"
-import { workflowAgentName, workflowErrorOutput } from "../lib/workflow"
+  agentName,
+  gatewayError,
+  updateWorkflowSchedule,
+  zUpdateWorkflowScheduleRequest,
+  zWorkflowName,
+  zWorkflowScheduleName,
+} from "../lib/gateway"
+import { runInputArgs, runInputs } from "../lib/workflow"
 
-const args = {
-  name: tool.schema
-    .string()
-    .min(1)
-    .max(32)
-    .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
-    .describe("WorkflowSchedule resource name to update."),
-  workflow_name: tool.schema
-    .string()
-    .min(1)
-    .max(32)
-    .regex(/^[a-z0-9]([-a-z0-9]*[a-z0-9])?$/)
-    .describe("Saved workflow name this schedule should run after the update."),
-  schedule: tool.schema
-    .string()
-    .min(1)
-    .describe("Full replacement cron expression for when the workflow should run."),
-  inputs: tool.schema
-    .record(tool.schema.string(), tool.schema.unknown())
-    .optional()
-    .describe(
-      "Full replacement runtime input object for a typed-input workflow. Omit this for workflows without inputs. Do not use it for arbitrary_json workflows."
-    ),
-  arbitrary_json: tool.schema
-    .string()
-    .optional()
-    .describe(
-      'Full replacement JSON-encoded runtime input for an arbitrary_json workflow, for example {"message":"hello","tags":["a","b"],"count":42}. Do not use it for typed-input workflows.'
-    ),
-  timeout_seconds: tool.schema
-    .number()
-    .int()
-    .min(1)
-    .max(604800)
-    .describe(
-      "Full replacement maximum runtime in seconds before the scheduled workflow run times out."
-    ),
-}
-
-const description = `
-Update a workflow schedule.
-
-Call the workflow-scheduler skill before changing an existing schedule.
-Supply all replacement settings together. Conversation delivery is preserved.
-`.trim()
-
-export default tool({
-  description,
-  args,
-  async execute(args, context) {
-    const agentName = workflowAgentName()
-    if (!agentName) {
-      context.metadata({
-        title: "Workflow schedule update unavailable",
-        metadata: { reason: "missing_agent_name" },
-      })
-      return "AGENTZ_AGENT_NAME is not set. Configure the agent runtime before using update_workflow_schedule."
-    }
-
-    context.metadata({
-      title: `Update workflow schedule ${args.name}`,
-      metadata: {
-        agent_name: agentName,
-        name: args.name,
-        workflow_name: args.workflow_name,
-      },
-    })
-
-    const resolved = await resolveWorkflowScheduleInputs(
-      agentName,
-      args.workflow_name,
-      args.inputs,
-      args.arbitrary_json
-    )
-    if (resolved.error) {
-      context.metadata({
-        title: "Workflow schedule update failed",
-        metadata: {
-          agent_name: agentName,
-          name: args.name,
-          workflow_name: args.workflow_name,
-          ...resolved.error.metadata,
-        },
-      })
-      return resolved.error.message
-    }
-
-    const bodyInput = {
-      schedule: args.schedule.trim(),
-      inputs: resolved.value,
-      timeout_seconds: args.timeout_seconds,
-    }
-
-    const bodyResult = zUpdateWorkflowScheduleBody.safeParse(bodyInput)
-    if (!bodyResult.success) {
-      context.metadata({
-        title: "Workflow schedule update failed",
-        metadata: {
-          agent_name: agentName,
-          name: args.name,
-          reason: "invalid_request_body",
-          issues: bodyResult.error.issues.map((issue) => ({
-            path: issue.path.join("."),
-            message: issue.message,
-          })),
-        },
-      })
-      return formatScheduleRequestValidationError(bodyResult.error.issues)
-    }
-
-    const body: UpdateWorkflowScheduleRequest = bodyResult.data
-
-    const result = await updateWorkflowSchedule({
-      path: {
-        agentName,
-        workflowName: args.workflow_name,
-        scheduleName: args.name,
-      },
-      body,
-      throwOnError: false,
-    })
-    if (result.data) {
-      context.metadata({
-        title: `Workflow schedule ${result.data.name} updated`,
-        metadata: {
-          agent_name: result.data.agent_name,
-          name: result.data.name,
-          workflow_name: result.data.workflow_name,
-        },
-      })
-      return (
-        `Updated workflow schedule ${result.data.name} for agent ` +
-        `${result.data.agent_name}. It now runs workflow ` +
-        `${result.data.workflow_name} on schedule ${result.data.schedule}.`
-      )
-    }
-
-    const error = zError.safeParse(result.error)
-    if (!error.success) {
-      context.metadata({
-        title: "Workflow schedule update failed",
-        metadata: { agent_name: agentName, reason: "unexpected_error" },
-      })
-      return (
-        `Workflow schedule update failed for agent ${agentName}, and the ` +
-        "service returned an unexpected error shape."
-      )
-    }
-
-    context.metadata({
-      title: "Workflow schedule update failed",
-      metadata: {
-        agent_name: agentName,
-        name: args.name,
-        workflow_name: args.workflow_name,
-        code: error.data.code,
-        errors: error.data.errors ?? [],
-      },
-    })
-    return workflowErrorOutput(error.data)
-  },
+const { shape } = zUpdateWorkflowScheduleRequest
+const input = z.object({
+  name: zWorkflowScheduleName.describe("Schedule to update."),
+  workflow_name: zWorkflowName.describe("Saved workflow the schedule runs."),
+  schedule: shape.schedule.describe("New cron expression for when the workflow runs."),
+  ...runInputArgs,
+  timeout_seconds: shape.timeout_seconds.describe(
+    "Longest a scheduled run may take, in seconds. 0 means no timeout."
+  ),
 })
+
+export default {
+  name: "update_workflow_schedule",
+  description:
+    "Replace a workflow schedule's cron expression, inputs and timeout. Load the workflow-scheduler skill first. Give every setting, since omitted inputs are cleared. Conversation delivery stays as it is.",
+  input,
+  options: { codemode: false },
+  async execute({ name, workflow_name, schedule, timeout_seconds, ...args }, context) {
+    await context.progress({ title: `Update workflow schedule ${name}` })
+    const result = await updateWorkflowSchedule({
+      path: { agentName: agentName(), workflowName: workflow_name, scheduleName: name },
+      body: { schedule: schedule.trim(), inputs: runInputs(args), timeout_seconds },
+      signal: context.signal,
+    })
+    if (!result.data) {
+      throw gatewayError(`Updating workflow schedule ${name}`, result.error)
+    }
+    return {
+      content: `Updated workflow schedule ${result.data.name}. It runs workflow ${result.data.workflow_name} on schedule ${result.data.schedule}.`,
+    }
+  },
+} satisfies Info<typeof input>

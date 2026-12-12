@@ -59,50 +59,30 @@ type PoolDefinition struct {
 func ResolvePool(ctx context.Context, reader client.Reader, pool *agentzv1alpha1.InferencePool) (PoolDefinition, []Issue, error) {
 	issues := []Issue{}
 	if len(pool.Spec.Members) < 1 {
-		return PoolDefinition{}, []Issue{{
-			Field:   "members",
-			Message: "at least one member is required",
-		}}, nil
+		return PoolDefinition{}, []Issue{{Field: "members", Message: "at least one member is required"}}, nil
 	}
 	if len(pool.Spec.Members) > 8 {
-		return PoolDefinition{}, []Issue{{
-			Field:   "members",
-			Message: "at most eight members are allowed",
-		}}, nil
+		return PoolDefinition{}, []Issue{{Field: "members", Message: "at most eight members are allowed"}}, nil
 	}
 	resolved := make([]ResolvedPoolMember, 0, len(pool.Spec.Members))
 	seen := make(map[agentzv1alpha1.InferencePoolMember]struct{}, len(pool.Spec.Members))
 	providers := make(map[types.NamespacedName]*agentzv1alpha1.InferenceProvider, len(pool.Spec.Members))
 	for i, ref := range pool.Spec.Members {
 		field := fmt.Sprintf("members.%d", i)
-		ns, err := scope.SelectedNamespace(
-			ctx,
-			reader,
-			pool.Namespace,
-			scope.Selection{
-				Scope: ref.Scope,
-				Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
-				Name:  ref.Provider,
-			},
-		)
+		ns, err := scope.SelectedNamespace(ctx, reader, pool.Namespace, scope.Selection{
+			Scope: ref.Scope,
+			Kind:  agentzv1alpha1.OrganizationResourceKindInferenceProvider,
+			Name:  ref.Provider,
+		})
 		if err != nil {
-			issues = append(
-				issues,
-				Issue{
-					Field:   field + ".scope",
-					Message: "scope is not available from the selected Pool scope",
-				},
-			)
+			issues = append(issues, Issue{
+				Field:   field + ".scope",
+				Message: "scope is not available from the selected Pool scope",
+			})
 			continue
 		}
 		if _, exists := seen[ref]; exists {
-			issues = append(
-				issues,
-				Issue{
-					Field:   field,
-					Message: "scoped provider-model reference is duplicated",
-				},
-			)
+			issues = append(issues, Issue{Field: field, Message: "scoped provider-model reference is duplicated"})
 			continue
 		}
 		seen[ref] = struct{}{}
@@ -113,13 +93,7 @@ func ResolvePool(ctx context.Context, reader client.Reader, pool *agentzv1alpha1
 			provider = &agentzv1alpha1.InferenceProvider{}
 			err := reader.Get(ctx, key, provider)
 			if apierrors.IsNotFound(err) {
-				issues = append(
-					issues,
-					Issue{
-						Field:   field + ".provider",
-						Message: "provider does not exist",
-					},
-				)
+				issues = append(issues, Issue{Field: field + ".provider", Message: "provider does not exist"})
 				continue
 			}
 			if err != nil {
@@ -143,46 +117,25 @@ func ResolvePool(ctx context.Context, reader client.Reader, pool *agentzv1alpha1
 			}
 		}
 		if model == nil {
-			issues = append(
-				issues,
-				Issue{
-					Field:   field + ".model",
-					Message: "model is not enabled by provider",
-				},
-			)
+			issues = append(issues, Issue{Field: field + ".model", Message: "model is not enabled by provider"})
 			continue
 		}
 		if !slices.Contains(model.Modalities.Input, agentzv1alpha1.InferenceModelModalityText) {
-			issues = append(
-				issues,
-				Issue{
-					Field:   field + ".model",
-					Message: "model must support text input",
-				},
-			)
+			issues = append(issues, Issue{Field: field + ".model", Message: "model must support text input"})
 		}
 		if !slices.Contains(model.Modalities.Output, agentzv1alpha1.InferenceModelModalityText) {
-			issues = append(
-				issues,
-				Issue{
-					Field:   field + ".model",
-					Message: "model must support text output",
-				},
-			)
+			issues = append(issues, Issue{Field: field + ".model", Message: "model must support text output"})
 		}
 		sum := sha256.Sum256([]byte(ref.Provider + "\x00" + ref.Model))
 		section := fmt.Sprintf("p%d-%s-%s", i+1, ref.Provider, hex.EncodeToString(sum[:5]))
-		resolved = append(
-			resolved,
-			ResolvedPoolMember{
-				Ref:      ref,
-				Provider: provider,
-				Model:    *model,
-				API:      ProviderAPI(provider.Spec.Kind, *model),
-				Protocol: ProviderProtocol(provider.Spec.Kind, *model),
-				Section:  gwv1.SectionName(section),
-			},
-		)
+		resolved = append(resolved, ResolvedPoolMember{
+			Ref:      ref,
+			Provider: provider,
+			Model:    *model,
+			API:      ProviderAPI(provider.Spec.Kind, *model),
+			Protocol: ProviderProtocol(provider.Spec.Kind, *model),
+			Section:  gwv1.SectionName(section),
+		})
 	}
 	if len(issues) > 0 || len(resolved) == 0 {
 		return PoolDefinition{Members: resolved}, issues, nil
@@ -204,13 +157,10 @@ func ResolvePool(ctx context.Context, reader client.Reader, pool *agentzv1alpha1
 	}
 	for i, member := range resolved[1:] {
 		if !SupportsPoolAPI(first.API, member.API) {
-			issues = append(
-				issues,
-				Issue{
-					Field:   fmt.Sprintf("members.%d.model", i+1),
-					Message: "These models cannot be used together. Choose a different model combination.",
-				},
-			)
+			issues = append(issues, Issue{
+				Field:   fmt.Sprintf("members.%d.model", i+1),
+				Message: "These models cannot be used together. Choose a different model combination.",
+			})
 			continue
 		}
 		contract.Capabilities.Attachment = contract.Capabilities.Attachment && member.Model.Capabilities.Attachment
@@ -232,20 +182,14 @@ func ResolvePool(ctx context.Context, reader client.Reader, pool *agentzv1alpha1
 	}
 	contract.Limits.Input = &input
 	warnings := []agentzv1alpha1.InferencePoolWarning{}
-	for _, member := range resolved[1:] {
-		if member.Protocol == first.Protocol {
-			continue
-		}
-		warnings = append(
-			warnings,
-			agentzv1alpha1.InferencePoolWarning{
-				Code: agentzv1alpha1.InferencePoolWarningMixedProtocols,
-				Message: "cross-family fallback may lose provider-specific fields, " +
-					"reasoning controls, structured-output details, " +
-					"and Anthropic cache annotations",
-			},
-		)
-		break
+	mixed := slices.ContainsFunc(resolved[1:], func(member ResolvedPoolMember) bool {
+		return member.Protocol != first.Protocol
+	})
+	if mixed {
+		warnings = append(warnings, agentzv1alpha1.InferencePoolWarning{
+			Code:    agentzv1alpha1.InferencePoolWarningMixedProtocols,
+			Message: "cross-family fallback may lose provider-specific fields, reasoning controls, structured-output details, and Anthropic cache annotations",
+		})
 	}
 	return PoolDefinition{
 		Contract: contract,
@@ -283,7 +227,8 @@ func SupportsPoolAPI(poolAPI, memberAPI agentzv1alpha1.InferenceModelAPI) bool {
 	case agentzv1alpha1.InferenceModelAPIResponses:
 		return memberAPI == agentzv1alpha1.InferenceModelAPIChatCompletions
 	case agentzv1alpha1.InferenceModelAPIMessages:
-		return memberAPI == agentzv1alpha1.InferenceModelAPIChatCompletions || memberAPI == agentzv1alpha1.InferenceModelAPIResponses
+		return memberAPI == agentzv1alpha1.InferenceModelAPIChatCompletions ||
+			memberAPI == agentzv1alpha1.InferenceModelAPIResponses
 	default:
 		return false
 	}
@@ -348,16 +293,11 @@ func RenderPoolBackend(pool *agentzv1alpha1.InferencePool, definition PoolDefini
 		if !hasSecurity && !hasBehavior {
 			policies = nil
 		}
-		groups = append(
-			groups,
-			agentgatewayv1alpha1.PriorityGroup{
-				Providers: []agentgatewayv1alpha1.NamedLLMProvider{{
-					Name:        member.Section,
-					Policies:    policies,
-					LLMProvider: target.LLM,
-				}},
+		groups = append(groups, agentgatewayv1alpha1.PriorityGroup{
+			Providers: []agentgatewayv1alpha1.NamedLLMProvider{
+				{Name: member.Section, Policies: policies, LLMProvider: target.LLM},
 			},
-		)
+		})
 	}
 	// Each member parses typed routes itself, so a member could serve an
 	// operation another member cannot. Refuse operations outside the
@@ -404,39 +344,29 @@ func RenderPoolBackend(pool *agentzv1alpha1.InferencePool, definition PoolDefini
 
 // IndexPools registers Pool/provider and Sandbox/Pool reference indexes.
 func IndexPools(ctx context.Context, idx client.FieldIndexer) error {
-	err := idx.IndexField(
-		ctx,
-		&agentzv1alpha1.InferencePool{},
-		PoolByProviderIndex,
-		func(obj client.Object) []string {
-			pool := obj.(*agentzv1alpha1.InferencePool)
-			providers := make([]string, 0, len(pool.Spec.Members))
-			for _, member := range pool.Spec.Members {
-				providers = append(providers, member.Provider)
-			}
-			slices.Sort(providers)
-			return slices.Compact(providers)
-		},
-	)
+	err := idx.IndexField(ctx, &agentzv1alpha1.InferencePool{}, PoolByProviderIndex, func(obj client.Object) []string {
+		pool := obj.(*agentzv1alpha1.InferencePool)
+		providers := make([]string, 0, len(pool.Spec.Members))
+		for _, member := range pool.Spec.Members {
+			providers = append(providers, member.Provider)
+		}
+		slices.Sort(providers)
+		return slices.Compact(providers)
+	})
 	if err != nil {
 		return fmt.Errorf("index pools by inference provider: %w", err)
 	}
-	return idx.IndexField(
-		ctx,
-		&agentzv1alpha1.Sandbox{},
-		SandboxByPoolIndex,
-		func(obj client.Object) []string {
-			sandbox := obj.(*agentzv1alpha1.Sandbox)
-			pools := []string{}
-			for _, model := range sandbox.Spec.Inference.Models {
-				if model.Provider == agentzv1alpha1.InferencePoolProvider {
-					pools = append(pools, model.Model)
-				}
+	return idx.IndexField(ctx, &agentzv1alpha1.Sandbox{}, SandboxByPoolIndex, func(obj client.Object) []string {
+		sandbox := obj.(*agentzv1alpha1.Sandbox)
+		pools := []string{}
+		for _, model := range sandbox.Spec.Inference.Models {
+			if model.Provider == agentzv1alpha1.InferencePoolProvider {
+				pools = append(pools, model.Model)
 			}
-			slices.Sort(pools)
-			return slices.Compact(pools)
-		},
-	)
+		}
+		slices.Sort(pools)
+		return slices.Compact(pools)
+	})
 }
 
 func modalityIntersection(current, member []agentzv1alpha1.InferenceModelModality) []agentzv1alpha1.InferenceModelModality {

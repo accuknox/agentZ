@@ -44,7 +44,7 @@
       "additionalProperties": false,
       "properties": {
         "logLevel": { "enum": ["debug", "info", "warn", "error"] },
-        "logFormat": { "enum": ["text", "json", "pretty"] },
+        "logFormat": { "enum": ["text", "json"] },
         "logWithSource": { "type": "boolean" },
         "kubearmorRelayAddr": { "type": "string", "minLength": 1 },
         "hubbleRelayAddr": { "type": "string", "minLength": 1 },

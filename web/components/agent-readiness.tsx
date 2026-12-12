@@ -10,6 +10,7 @@ import {
   wakeAgentMutation,
 } from "@/lib/gateway/client/@tanstack/react-query.gen"
 import { getGatewayBaseURL } from "@/lib/gateway/browser-runtime"
+import { follow } from "@/lib/stream"
 import {
   watchAgents,
   type Agent,
@@ -50,23 +51,22 @@ export function watchAgentsQueryOptions(
         }
         return [...byName.values()]
       },
-      streamFn: async function* ({ signal }) {
-        const result = await watchAgents({
-          baseUrl: await getGatewayBaseURL(),
-          body: agentNames === undefined ? undefined : { agent_names: agentNames },
-          headers: { "X-AgentZ-Workspace-ID": workspaceId },
-          signal,
-        })
-        yield* result.stream
-        if (!signal.aborted) throw new Error("Agent watch closed")
-      },
+      streamFn: ({ signal }) =>
+        follow(signal, async (connection) => {
+          const { stream } = await watchAgents({
+            baseUrl: await getGatewayBaseURL(),
+            body: agentNames === undefined ? undefined : { agent_names: agentNames },
+            headers: { "X-AgentZ-Workspace-ID": workspaceId },
+            signal: connection,
+            sseMaxRetryAttempts: 1,
+          })
+          return stream
+        }),
     }),
     queryKey: ["watchAgents", workspaceId, agentNames] as const,
     refetchOnMount: "always",
     refetchOnReconnect: "always",
     refetchOnWindowFocus: false,
-    retry: true,
-    retryDelay: (attempt) => Math.min(1000 * 2 ** attempt, 10_000),
     staleTime: Infinity,
   })
 }
@@ -191,7 +191,7 @@ export function useWakeWhenOpened(readiness: AgentReadiness, wake: () => void, e
   }, [due, wake])
 }
 
-// Observe existing watches; organization views must not open a stream per workspace.
+// Observe existing watches. Organization views must not open a stream per workspace.
 export function AgentIcon({
   name,
   workspaceId,

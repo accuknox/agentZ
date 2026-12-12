@@ -1,0 +1,576 @@
+import type {
+  ChatAttachment,
+  ChatBackground,
+  ChatBackgroundWorkflowRun,
+  SessionMessageAssistant,
+  SessionMessageAssistantTool,
+  SessionMessageIdle,
+  MessageActor,
+  SessionMessageInfo,
+  SessionMessageSynthetic,
+  SessionMessageUser,
+  SessionStructuredError,
+  StepStatus,
+  ToolFileContent,
+} from "@/lib/gateway/client"
+import { describeMessageError } from "@/lib/opencode/errors"
+import { agentzMetadata } from "@/lib/opencode/metadata"
+import { z } from "zod"
+
+// Tool input and metadata are open JSON. Read only the native question and
+// todo contracts. Never turn raw output into transcript markup.
+const questionResultSchema = z.object({
+  input: z.object({ questions: z.array(z.object({ question: z.string() })) }),
+  metadata: z.object({ answers: z.array(z.array(z.string())) }).optional(),
+})
+const todoSchema = z.object({
+  content: z.string(),
+  status: z.enum(["pending", "in_progress", "completed", "cancelled"]),
+})
+const todosSchema = z.object({ todos: z.array(todoSchema) })
+
+export type Todo = z.infer<typeof todoSchema>
+type Turn = {
+  root?: SessionMessageUser | SessionMessageSynthetic
+  items: SessionMessageInfo[]
+}
+
+export type ToolAction = "command" | "read" | "edit" | "search" | "delegate"
+const changing = { running: "Changing", completed: "Changed", error: "Could not change" }
+const searching = { running: "Searching", completed: "Searched", error: "Could not search" }
+
+// Native tools own these input fields: field names a call's target, body its
+// main input. A call's label reads its state, and the renderer picks icons by action.
+export const toolKinds: Record<
+  string,
+  {
+    action: ToolAction
+    verb: Record<ToolCall["status"], string>
+    noun: string
+    field?: string
+    body?: string
+  }
+> = {
+  shell: {
+    action: "command",
+    verb: { running: "Running", completed: "Ran", error: "Could not run" },
+    noun: "command",
+    field: "command",
+    body: "command",
+  },
+  read: {
+    action: "read",
+    verb: { running: "Reading", completed: "Read", error: "Could not read" },
+    noun: "file",
+    field: "path",
+  },
+  edit: { action: "edit", verb: changing, noun: "file", field: "path" },
+  write: { action: "edit", verb: changing, noun: "file", field: "path" },
+  patch: { action: "edit", verb: changing, noun: "patch" },
+  grep: { action: "search", verb: searching, noun: "pattern", field: "pattern" },
+  glob: { action: "search", verb: searching, noun: "pattern", field: "pattern" },
+  websearch: { action: "search", verb: searching, noun: "query", field: "query" },
+  webfetch: {
+    action: "search",
+    verb: { running: "Fetching", completed: "Fetched", error: "Could not fetch" },
+    noun: "page",
+    field: "url",
+  },
+  subagent: {
+    action: "delegate",
+    verb: { running: "Delegating", completed: "Delegated", error: "Could not delegate" },
+    noun: "task",
+    field: "description",
+    body: "prompt",
+  },
+}
+
+export type ToolCall = {
+  type: "tool"
+  key: string
+  name: string
+  label: string
+  status: "running" | "completed" | "error"
+  input: string
+  output?: string
+  diff?: string
+  verdict?: "allowed" | "blocked"
+  // The child session a sub-agent call runs in.
+  session?: string
+}
+
+// Content items carry no ids. A key from the message position stays stable
+// while the message streams.
+export type WorkPart = { type: "reasoning"; key: string; text: string; done: boolean } | ToolCall
+
+type MessageEntry =
+  | { content: string; key: string; type: "text" }
+  | { parts: WorkPart[]; key: string; type: "work" }
+  | { files: ToolFileContent[]; key: string; type: "attachments" }
+  | {
+      key: string
+      type: "question"
+      questions: { question: string }[]
+      answers: string[][]
+      dismissed: boolean
+    }
+
+export type TimelineRow =
+  | {
+      actor?: MessageActor
+      attachments: ChatAttachment[]
+      createdAt: number
+      key: string
+      messageID: string
+      isWaiting: boolean
+      text: string
+      // Text the client sent with the prompt that the person did not write.
+      context?: string[]
+      type: "user"
+    }
+  | {
+      createdAt: number
+      entries: MessageEntry[]
+      isStreaming: boolean
+      key: string
+      // The workflow run this response reports.
+      run?: ChatBackgroundWorkflowRun
+      type: "assistant"
+    }
+  | { key: string; messageID: string; type: "checkpoint"; variant: "compaction" | "interrupted" }
+  | {
+      body: string
+      detail?: string
+      key: string
+      label: string
+      revertMessageID?: string
+      type: "assistant-error"
+      partialOutput: boolean
+    }
+  | { error: string; key: string; run?: ChatBackgroundWorkflowRun; type: "failed-delivery" }
+  | { key: string; label: string; messageID: string; text: string; type: "synthetic" }
+
+const hiddenTools = new Set(["report_progress", "question"])
+// Failures and sub-agents read as rows of their own, never folded into a group.
+const standsAlone = (part?: WorkPart) =>
+  part?.type === "tool" && (part.status === "error" || part.session !== undefined)
+// The input a person reads instead of the call's JSON.
+const toolText = z.string()
+const fileDiffs = z.array(z.object({ patch: z.string() }))
+
+// Live updates replace only the parts that changed, so unchanged calls are
+// not serialized again on every streamed event.
+const toolCalls = new WeakMap<SessionMessageAssistantTool, ToolCall>()
+
+function toolCall(tool: SessionMessageAssistantTool, key: string): ToolCall {
+  let call = toolCalls.get(tool)
+  if (!call) toolCalls.set(tool, (call = describeTool(tool, key)))
+  return call
+}
+
+function describeTool({ name, state }: SessionMessageAssistantTool, key: string): ToolCall {
+  const humanized = name.replaceAll("_", " ")
+  const call: ToolCall = {
+    type: "tool",
+    key,
+    name,
+    label: humanized.charAt(0).toUpperCase() + humanized.slice(1),
+    status: "running",
+    input: "",
+  }
+  if (state.status === "streaming") return { ...call, input: state.input }
+  const kind = toolKinds[name]
+  const target = kind?.field ? toolText.safeParse(state.input[kind.field]) : undefined
+  const title = toolText.safeParse(state.metadata?.title)
+  const body = kind?.body ? toolText.safeParse(state.input[kind.body]) : undefined
+  const session = name === "subagent" ? toolText.safeParse(state.metadata?.sessionID) : undefined
+  if (target?.success && kind) call.label = `${kind.verb[state.status]} ${target.data}`
+  else if (title.success && title.data.trim()) call.label = title.data.trim()
+  call.status = state.status
+  call.input = body?.success ? body.data : JSON.stringify(state.input, null, 2)
+  if (session?.success) call.session = session.data
+  if (state.status === "error") call.output = state.error.message
+  if (state.status === "completed") {
+    const output = state.content.flatMap((item) => (item.type === "text" ? [item.text] : []))
+    if (output.length) call.output = output.join("\n")
+  }
+  const diff =
+    name === "edit" || name === "patch" ? fileDiffs.safeParse(state.metadata?.files) : undefined
+  if (diff?.success && diff.data.length) call.diff = diff.data.map((file) => file.patch).join("\n")
+  return call
+}
+
+// The gateway renders attachments as prompt blocks ahead of the typed text.
+// Metadata lists them, so the blocks never reach the transcript.
+export function userMessageContent(message: SessionMessageUser) {
+  const attachments = agentzMetadata.parse(message.metadata)["agentz.dev/attachments"]
+  if (!attachments) return { attachments: [], text: message.text }
+  return {
+    attachments,
+    text: message.text.replace(/^(?:<attached_file>[\s\S]*?<\/attached_file>\s*)+/, ""),
+  }
+}
+
+function renderContent(
+  assistant: SessionMessageAssistant,
+  textByPart: Record<string, string>,
+  showWork: boolean
+): MessageEntry[] {
+  const entries: MessageEntry[] = []
+  assistant.content.forEach((item, index) => {
+    const key = `${assistant.id}:${index}`
+    if (item.type === "text") {
+      const content = textByPart[key] ?? item.text
+      if (!content.trim()) return
+      const previous = entries.at(-1)
+      if (previous?.type === "text") previous.content += content
+      else entries.push({ content, key, type: "text" })
+      return
+    }
+    if (showWork && (item.type === "tool" ? !hiddenTools.has(item.name) : item.text.trim())) {
+      const part: WorkPart =
+        item.type === "tool"
+          ? toolCall(item, key)
+          : { type: "reasoning", key, text: item.text, done: !!item.time?.completed }
+      const previous = entries.at(-1)
+      if (previous?.type === "work" && !standsAlone(part) && !standsAlone(previous.parts.at(-1)))
+        previous.parts.push(part)
+      else entries.push({ type: "work", key, parts: [part] })
+    }
+    if (item.type !== "tool") return
+    if (item.name === "question") {
+      const dismissed =
+        item.state.status === "error" &&
+        item.state.error.message === "The user dismissed this question"
+      if (item.state.status !== "completed" && !dismissed) return
+      const result = questionResultSchema.safeParse(item.state)
+      if (result.success && (dismissed || result.data.metadata))
+        entries.push({
+          type: "question",
+          key,
+          questions: result.data.input.questions,
+          answers: result.data.metadata?.answers ?? [],
+          dismissed,
+        })
+      return
+    }
+    if (item.state.status !== "completed") return
+    // Keep automatic browser captures in the agent's tool context.
+    const files = item.state.content.filter(
+      (content): content is ToolFileContent =>
+        content.type === "file" &&
+        !(item.name.startsWith("preview_") && content.name === "browser.png")
+    )
+    if (files.length) entries.push({ key: `attachments:${key}`, files, type: "attachments" })
+  })
+  return entries
+}
+
+type ProjectInput = {
+  showWork?: boolean
+  // Inspectors show what the model received outside the conversation, such
+  // as sub-agent results.
+  showSynthetic?: boolean
+  background?: ChatBackground[]
+  classifyBackground?: boolean
+  isBusy: boolean
+  messages: SessionMessageInfo[]
+  // Inbox items admitted but not yet delivered into the running turn.
+  pending?: string[]
+  // Messages at or after this id are rolled back. They are hidden from the
+  // transcript and shown in the revert dock instead.
+  revertMessageID?: string
+  textByPart?: Record<string, string>
+}
+
+type RevertedMessage = { id: string; text: string }
+
+// A turn starts at each prompt, including AgentZ deliveries. An idle marker
+// ends it, so work woken by background results renders as its own response.
+function groupTurns(messages: SessionMessageInfo[], showSynthetic: boolean) {
+  const turns: Turn[] = []
+  let turn: Turn | undefined
+  for (const message of messages) {
+    if (
+      message.type === "user" ||
+      (message.type === "synthetic" &&
+        agentzMetadata.parse(message.metadata)["agentz.dev/input-id"] !== undefined)
+    ) {
+      turn = { root: message, items: [] }
+      turns.push(turn)
+      continue
+    }
+    if (
+      message.type !== "assistant" &&
+      message.type !== "compaction" &&
+      message.type !== "idle" &&
+      !(showSynthetic && message.type === "synthetic")
+    )
+      continue
+    if (!turn) {
+      if (message.type === "idle") continue
+      turn = { items: [] }
+      turns.push(turn)
+    }
+    turn.items.push(message)
+    if (message.type === "idle") turn = undefined
+  }
+  return turns
+}
+
+const failedDelivery = ({ message_id, error, workflow_run }: ChatBackground): TimelineRow => ({
+  type: "failed-delivery",
+  key: `background-error:${message_id}`,
+  error,
+  ...(workflow_run && { run: workflow_run }),
+})
+
+const turnID = (turn: Turn) => turn.root?.id ?? turn.items[0]?.id ?? ""
+const running = (message: SessionMessageInfo) =>
+  message.type === "assistant" && !message.time.completed && !message.error
+
+type Activity = { text?: string; thinking: boolean; responding: boolean }
+
+export function projectTimeline(input: ProjectInput): {
+  activity?: Activity
+  guardrailMessageID?: string
+  reverted: RevertedMessage[]
+  rows: TimelineRow[]
+  todos: Todo[]
+} {
+  const out: TimelineRow[] = []
+  const textByPart = input.textByPart ?? {}
+  const pending = new Set(input.pending)
+  const backgroundByMessage = new Map(input.background?.map((item) => [item.message_id, item]))
+
+  // Revert boundaries split by position: queued prompts keep their admission
+  // ids, which can precede responses delivered before them.
+  const revertID = input.revertMessageID
+  let boundary = revertID ? input.messages.findIndex((message) => message.id === revertID) : -1
+  if (revertID && boundary < 0)
+    boundary = input.messages.findIndex((message) => message.id >= revertID)
+  const visible = groupTurns(
+    boundary < 0 ? input.messages : input.messages.slice(0, boundary),
+    input.showSynthetic ?? false
+  )
+  const reverted: RevertedMessage[] =
+    boundary < 0
+      ? []
+      : input.messages
+          .slice(boundary)
+          .flatMap((message) =>
+            message.type === "user"
+              ? [{ id: message.id, text: userMessageContent(message).text }]
+              : []
+          )
+
+  // Steering persists a new prompt before the current model step ends. Keep
+  // that step active until its own completion arrives.
+  const runningIndex = visible.findLastIndex((turn) => turn.items.some(running))
+  let activeIndex = -1
+  if (input.isBusy) activeIndex = runningIndex < 0 ? visible.length - 1 : runningIndex
+  const activeTurn = visible[activeIndex]
+  const activity: Activity | undefined = activeTurn && { thinking: false, responding: false }
+  let todos: Todo[] = []
+  for (const message of activeTurn?.items ?? []) {
+    if (message.type !== "assistant" || !activity) continue
+    for (const [index, part] of message.content.entries()) {
+      if (part.type === "reasoning") {
+        activity.thinking = true
+        activity.responding = false
+        continue
+      }
+      if (part.type === "text") {
+        if ((textByPart[`${message.id}:${index}`] ?? part.text).trim()) activity.responding = true
+        continue
+      }
+      activity.responding = false
+      activity.thinking = false
+      if (part.name === "todowrite") {
+        const result = todosSchema.safeParse(part.state.input)
+        if (result.success) todos = result.data.todos
+      }
+      if (part.name !== "report_progress" || part.state.status === "streaming") continue
+      const title = toolText.safeParse(part.state.metadata?.title)
+      if (title.success && title.data) activity.text = title.data
+    }
+  }
+
+  let guardrailMessageID: string | undefined
+  visible.forEach((turn, index) => {
+    const root = turn.root
+    const background = root && backgroundByMessage.get(root.id)
+    if (background) {
+      if (
+        !background.completed ||
+        background.outcome === "quiet" ||
+        background.outcome === "canceled"
+      )
+        return
+      if (background.outcome === "failed") {
+        if (background.error) out.push(failedDelivery(background))
+        return
+      }
+    }
+    // Wait for the server's classification before showing a delivery.
+    // Client metadata never supplies trusted origin or completion status.
+    if (root?.type === "synthetic" && !background && input.classifyBackground) return
+
+    if (root?.type === "user") {
+      const { attachments, text } = userMessageContent(root)
+      const { "agentz.dev/actor": actor, "agentz.dev/input-id": inputID } = agentzMetadata.parse(
+        root.metadata
+      )
+      if (text || attachments.length)
+        out.push({
+          actor,
+          attachments,
+          createdAt: root.time.created,
+          // Gateway delivery preserves the submission ID through the event echo.
+          key: inputID ? `input:${inputID}` : `user:${root.id}`,
+          messageID: root.id,
+          isWaiting: pending.has(root.id),
+          text,
+          type: "user",
+        })
+    }
+
+    const isActive = index === activeIndex
+    const turnKey = `assistant:${turnID(turn)}`
+    let entries: MessageEntry[] = []
+    let createdAt = 0
+    let segment = 0
+    let error: SessionStructuredError | undefined
+    let retrying = false
+    let completed = false
+    const flush = () => {
+      if (entries.length === 0) return
+      out.push({
+        createdAt,
+        entries,
+        isStreaming: false,
+        key: segment === 0 ? turnKey : `${turnKey}:${segment}`,
+        type: "assistant",
+      })
+      entries = []
+      segment += 1
+    }
+    for (const message of turn.items) {
+      if (message.type === "synthetic") {
+        flush()
+        out.push({
+          type: "synthetic",
+          key: `synthetic:${message.id}`,
+          messageID: message.id,
+          label: message.description ?? "Synthetic input",
+          text: message.text,
+        })
+        continue
+      }
+      if (message.type === "compaction") {
+        flush()
+        if (message.status === "failed") error ??= message.error
+        else
+          out.push({
+            key: `checkpoint:compaction:${message.id}`,
+            messageID: message.id,
+            type: "checkpoint",
+            variant: "compaction",
+          })
+        continue
+      }
+      if (message.type === "idle") {
+        if (message.outcome === "interrupted") {
+          flush()
+          out.push({
+            key: `checkpoint:interrupted:${message.id}`,
+            messageID: message.id,
+            type: "checkpoint",
+            variant: "interrupted",
+          })
+        }
+        error ??= message.error
+        continue
+      }
+      if (message.type !== "assistant") continue
+      if (entries.length === 0) createdAt = message.time.created
+      const next = renderContent(message, textByPart, input.showWork ?? false)
+      const previous = entries.at(-1)
+      const first = next[0]
+      if (
+        previous?.type === "work" &&
+        first?.type === "work" &&
+        !standsAlone(previous.parts.at(-1)) &&
+        !standsAlone(first.parts[0])
+      ) {
+        previous.parts.push(...first.parts)
+        next.shift()
+      }
+      entries.push(...next)
+      if (message.error?.type !== "aborted") error ??= message.error
+      retrying = !!message.retry
+      completed ||= !!message.time.completed && !message.error
+    }
+    const lastSegment = entries.length > 0
+    flush()
+    const response = out.at(-1)
+    if (lastSegment && response?.type === "assistant") {
+      response.isStreaming = isActive && !error && !retrying
+      if (background?.workflow_run) response.run = background.workflow_run
+    }
+
+    const described = error && describeMessageError(error)
+    const revertMessageID = described?.guardrail ? (guardrailMessageID ?? root?.id) : undefined
+    if (described) {
+      out.push({
+        body: described.body,
+        detail: described.detail,
+        key: `assistant-error:${turn.items.at(-1)?.id ?? turnID(turn)}`,
+        label: described.label,
+        revertMessageID,
+        type: "assistant-error",
+        partialOutput:
+          lastSegment &&
+          response?.type === "assistant" &&
+          response.entries.some((entry) => entry.type === "text"),
+      })
+    }
+    // A successful request can follow a policy change. Its old rejection must
+    // not become the recovery target for an unrelated future failure.
+    if (completed) guardrailMessageID = undefined
+    // Later requests include the rejected prompt. Reverting only the newest
+    // failure would leave the original blocked message in the conversation.
+    if (revertMessageID) guardrailMessageID = revertMessageID
+  })
+
+  for (const background of input.background ?? []) {
+    if (background.outcome !== "failed" || !background.error) continue
+    if (input.messages.some((message) => message.id === background.message_id)) continue
+    out.push(failedDelivery(background))
+  }
+
+  return { activity, guardrailMessageID, reverted, rows: out, todos }
+}
+
+const idleStatuses = {
+  succeeded: "Succeeded",
+  failed: "Failed",
+  interrupted: "Canceled",
+} as const satisfies Record<SessionMessageIdle["outcome"], StepStatus>
+
+// A sub-agent reads as a step. Its session's latest run decides the status.
+export function subAgentState(messages: SessionMessageInfo[]): {
+  status: StepStatus
+  started?: number
+  completed?: number
+} {
+  const first = messages[0]
+  const last = messages.at(-1)
+  if (!first) return { status: "Queued" }
+  if (last?.type !== "idle") return { status: "Running", started: first.time.created }
+  return {
+    status: idleStatuses[last.outcome],
+    started: first.time.created,
+    completed: last.time.created,
+  }
+}

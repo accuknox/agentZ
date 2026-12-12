@@ -2,12 +2,8 @@ package gateway
 
 import (
 	"context"
-	"encoding/json"
-	"errors"
 	"fmt"
-	"log/slog"
 	"net/http"
-	"reflect"
 	"slices"
 	"strings"
 	"time"
@@ -19,7 +15,6 @@ import (
 
 	"github.com/accuknox/agentz/internal/authorization"
 	"github.com/accuknox/agentz/internal/gateway/apiutil"
-	gatewaydb "github.com/accuknox/agentz/internal/gateway/db"
 	gatewayapi "github.com/accuknox/agentz/internal/gateway/openapi"
 	"github.com/accuknox/agentz/internal/inference"
 	agentzv1alpha1 "github.com/accuknox/agentz/pkg/apis/agentz/v1alpha1"
@@ -27,207 +22,66 @@ import (
 
 const poolUpdatedAtAnnotation = "agentz.accuknox.com/inference-pool-updated-at"
 
-func (s *Service) resolveInferencePoolAccess(ctx context.Context, workspaceID, name string, operation authorization.Operation) (resourceAccess, *apiutil.APIError) {
-	if workspaceID == "" {
-		err := errors.New("inference pool requires a Workspace scope")
-		return resourceAccess{operation: operation}, resourceForbidden(err)
-	}
-	req := resourceAccessRequest{
-		resource:    "Inference Pool",
-		workspaceID: workspaceID,
-		operation:   operation,
-	}
-	modifies := operation == authorization.OperationUpdateInferencePool ||
-		operation == authorization.OperationDeleteInferencePool
-	if name != "" && modifies {
-		req.creatorFallback = authorization.OperationCreateInferencePool
-		req.isCreator = func(ctx context.Context, namespace, userID string) (bool, error) {
-			pool := &agentzv1alpha1.InferencePool{}
-			err := s.k8sClient.Get(ctx, ctrlclient.ObjectKey{Name: name, Namespace: namespace}, pool)
-			return pool.Spec.CreatorUserID == userID, err
-		}
-	}
-	return s.resolveResourceAccess(ctx, req)
-}
-
-func (s *Service) createInferencePoolEventTrail(ctx context.Context, access resourceAccess, name string, result gatewaydb.EventTrailResult) error {
-	action := "unmapped"
-	switch access.operation {
-	case authorization.OperationCreateInferencePool:
-		action = "create"
-	case authorization.OperationUpdateInferencePool:
-		action = "modify"
-	case authorization.OperationDeleteInferencePool:
-		action = "delete"
-	}
-	return s.createResourceEventTrail(
-		ctx,
-		access,
-		gatewaydb.EventTrailTargetInferencePool,
-		name,
-		"inference_pool",
-		action,
-		result,
-	)
-}
-
 // ListInferencePools handles GET /api/inference/pool.
 func (s *Service) ListInferencePools(w http.ResponseWriter, r *http.Request, params gatewayapi.ListInferencePoolsParams) {
-	access, apiErr := s.resolveInferencePoolAccess(
-		r.Context(),
-		params.XAgentZWorkspaceID,
-		"",
-		authorization.OperationListInferencePools,
-	)
+	access, apiErr := s.resolveScopedAccess(r.Context(), params.XAgentZWorkspaceID, "", authorization.OperationListInferencePools)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	limit, ok := validLimit(w, r, params.Limit)
-	if !ok {
-		return
-	}
-	offset, ok := decodeOffsetPageToken(w, r, params.PageToken)
-	if !ok {
+	limit := pageLimit(params.Limit)
+	offset, apiErr := decodeOffsetPageToken(params.PageToken)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	items, err := s.listInferencePoolItems(r.Context(), access, nil)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
-	start := min(offset, len(items))
-	end := min(start+limit, len(items))
-	var next string
-	if end < len(items) {
-		next = encodeOffsetToken(end)
-	}
-	apiutil.WriteJSON(
-		w,
-		http.StatusOK,
-		gatewayapi.ListInferencePoolsResponse{
-			Pools:         items[start:end],
-			NextPageToken: next,
-		},
-	)
+	page, next := offsetPage(items, offset, limit)
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.ListInferencePoolsResponse{Pools: page, NextPageToken: next})
 }
 
 // WatchInferencePools handles POST /api/inference/pool/watch.
 func (s *Service) WatchInferencePools(w http.ResponseWriter, r *http.Request, params gatewayapi.WatchInferencePoolsParams) {
-	access, apiErr := s.resolveInferencePoolAccess(
-		r.Context(),
-		params.XAgentZWorkspaceID,
-		"",
-		authorization.OperationWatchInferencePools,
-	)
-	if apiErr != nil {
-		apiutil.WriteError(w, r, apiErr)
-		return
-	}
-	ns := access.namespace
-	var req gatewayapi.WatchInferencePoolsRequest
-	if r.Body != nil && !decodeJSONBody(w, r, &req, true) {
-		return
-	}
-	var filter map[string]struct{}
-	if req.PoolIds != nil {
-		filter = make(map[string]struct{}, len(*req.PoolIds))
-		for _, name := range *req.PoolIds {
-			filter[name] = struct{}{}
+	s.serveStream(w, r, func(r *http.Request, wake chan<- struct{}) (*stream, *apiutil.APIError) {
+		access, apiErr := s.resolveScopedAccess(r.Context(), params.XAgentZWorkspaceID, "", authorization.OperationWatchInferencePools)
+		if apiErr != nil {
+			return nil, apiErr
 		}
-	}
-	flusher, ok := w.(http.Flusher)
-	if !ok {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusInternalServerError,
-			"internal_error",
-			"streaming is unavailable",
-			nil,
-		))
-		return
-	}
-	w.Header().Set("Content-Type", "text/event-stream")
-	w.Header().Set("Cache-Control", "no-cache")
-	w.Header().Set("Connection", "keep-alive")
-	w.WriteHeader(http.StatusOK)
-
-	var previous []gatewayapi.InferencePool
-	writeChanges := func() bool {
-		items, err := s.listInferencePoolItems(r.Context(), access, filter)
-		if err != nil {
-			if !errors.Is(err, context.Canceled) {
-				apiutil.RecordRequestError(w, "internal_error", err)
-			}
-			return false
+		var req gatewayapi.WatchInferencePoolsRequest
+		if apiErr := apiutil.DecodeJSONBody(r, &req, true); apiErr != nil {
+			return nil, apiErr
 		}
-		if reflect.DeepEqual(previous, items) {
-			return true
-		}
-		previous = items
-		raw, err := json.Marshal(gatewayapi.WatchInferencePoolsEvent{Pools: items})
-		if err != nil {
-			apiutil.RecordRequestError(w, "internal_error", err)
-			return false
-		}
-		if _, err := fmt.Fprintf(w, "data: %s\n\n", raw); err != nil {
-			return false
-		}
-		flusher.Flush()
-		return true
-	}
-	if !writeChanges() {
-		return
-	}
-	pools, err := s.agentz.AgentzV1alpha1().InferencePools(ns).Watch(
-		r.Context(),
-		metav1.ListOptions{},
-	)
-	if err != nil {
-		apiutil.RecordRequestError(w, "internal_error", fmt.Errorf("watch inference pools: %w", err))
-		return
-	}
-	defer pools.Stop()
-	sandboxes, err := s.agentz.AgentzV1alpha1().Sandboxes(ns).Watch(
-		r.Context(),
-		metav1.ListOptions{},
-	)
-	if err != nil {
-		apiutil.RecordRequestError(w, "internal_error", fmt.Errorf("watch pool usage: %w", err))
-		return
-	}
-	defer sandboxes.Stop()
-	if !writeChanges() {
-		return
-	}
-	for {
-		select {
-		case <-r.Context().Done():
-			return
-		case _, open := <-pools.ResultChan():
-			if !open || !writeChanges() {
-				return
-			}
-		case _, open := <-sandboxes.ResultChan():
-			if !open || !writeChanges() {
-				return
+		var filter map[string]struct{}
+		if req.PoolIds != nil {
+			filter = make(map[string]struct{}, len(*req.PoolIds))
+			for _, name := range *req.PoolIds {
+				filter[name] = struct{}{}
 			}
 		}
-	}
+		s.kube.resolver.pools.notify(r.Context(), access.namespace, nil, wake)
+		s.kube.resolver.sandboxes.notify(r.Context(), access.namespace, nil, wake)
+		return &stream{update: snapshots(func(ctx context.Context) ([]gatewayapi.InferencePool, error) {
+			return s.listInferencePoolItems(ctx, access, filter)
+		}, func(items []gatewayapi.InferencePool) any {
+			return gatewayapi.WatchInferencePoolsEvent{Pools: items}
+		})}, nil
+	})
 }
 
 func (s *Service) listInferencePoolItems(ctx context.Context, access resourceAccess, filter map[string]struct{}) ([]gatewayapi.InferencePool, error) {
 	pools := &agentzv1alpha1.InferencePoolList{}
-	if err := s.k8sClient.List(ctx, pools, ctrlclient.InNamespace(access.namespace)); err != nil {
+	if err := s.kube.client.List(ctx, pools, ctrlclient.InNamespace(access.namespace)); err != nil {
 		return nil, fmt.Errorf("list inference pools: %w", err)
 	}
-	slices.SortFunc(
-		pools.Items,
-		func(a, b agentzv1alpha1.InferencePool) int {
-			return strings.Compare(a.Name, b.Name)
-		},
-	)
+	slices.SortFunc(pools.Items, func(a, b agentzv1alpha1.InferencePool) int {
+		return strings.Compare(a.Name, b.Name)
+	})
 	sandboxes := &agentzv1alpha1.SandboxList{}
-	err := s.usageReader.List(ctx, sandboxes, ctrlclient.InNamespace(access.namespace))
+	err := s.kube.cache.List(ctx, sandboxes, ctrlclient.InNamespace(access.namespace))
 	if err != nil {
 		return nil, fmt.Errorf("list inference pool usage: %w", err)
 	}
@@ -260,47 +114,23 @@ func (s *Service) listInferencePoolItems(ctx context.Context, access resourceAcc
 // CreateInferencePool handles POST /api/inference/pool.
 func (s *Service) CreateInferencePool(w http.ResponseWriter, r *http.Request, params gatewayapi.CreateInferencePoolParams) {
 	var req gatewayapi.CreateInferencePoolRequest
-	if !decodeJSONBody(w, r, &req, false) {
-		return
-	}
-	name := "ipl-" + strings.ReplaceAll(uuid.NewString()[:13], "-", "")
-	access, apiErr := s.resolveInferencePoolAccess(
-		r.Context(),
-		params.XAgentZWorkspaceID,
-		"",
-		authorization.OperationCreateInferencePool,
-	)
-	if apiErr != nil {
-		if access.claims.OrganizationID != "" {
-			trailErr := s.createInferencePoolEventTrail(r.Context(), access, name, access.failureResult())
-			if trailErr != nil {
-				apiutil.WriteInternalError(w, r, trailErr)
-				return
-			}
-		}
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	var eventTrailed bool
-	defer func() {
-		if eventTrailed {
-			return
-		}
-		err := s.createInferencePoolEventTrail(
-			context.WithoutCancel(r.Context()),
-			access,
-			name,
-			gatewaydb.EventTrailResultFailed,
-		)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "event trail failed Inference Pool create", slog.Any("err", err))
-		}
-	}()
+	name := "ipl-" + strings.ReplaceAll(uuid.NewString()[:13], "-", "")
+	access, apiErr := s.resolveScopedAccess(r.Context(), params.XAgentZWorkspaceID, "", authorization.OperationCreateInferencePool)
+	if apiErr != nil {
+		s.rejectResource(w, r, access, name, apiErr)
+		return
+	}
+	var eventRecorded bool
+	defer s.recordUnfinishedMutation(r.Context(), &access, name, &eventRecorded)
 	pool := poolFromAPI(access.namespace, name, req)
-	pool.Spec.CreatorUserID = access.claims.UserID
-	_, issues, err := inference.ResolvePool(r.Context(), s.k8sClient, pool)
+	pool.Spec.CreatorUserID = access.userID
+	_, issues, err := inference.ResolvePool(r.Context(), s.kube.client, pool)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if len(issues) > 0 {
@@ -313,14 +143,13 @@ func (s *Service) CreateInferencePool(w http.ResponseWriter, r *http.Request, pa
 		return
 	}
 	pool.OwnerReferences = []metav1.OwnerReference{access.owner}
-	if err := s.k8sClient.Create(r.Context(), pool); err != nil {
+	if err := s.kube.client.Create(r.Context(), pool); err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("create inference pool", err))
 		return
 	}
-	eventTrailed = true
-	trailErr := s.createInferencePoolEventTrail(r.Context(), access, name, gatewaydb.EventTrailResultSucceeded)
-	if trailErr != nil {
-		apiutil.WriteInternalError(w, r, trailErr)
+	eventRecorded = true
+	if apiErr := s.recordResourceSuccess(r.Context(), access, name); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusCreated, poolToAPI(pool, 0, access))
@@ -328,18 +157,14 @@ func (s *Service) CreateInferencePool(w http.ResponseWriter, r *http.Request, pa
 
 // GetInferencePool handles GET /api/inference/pool/{poolName}.
 func (s *Service) GetInferencePool(w http.ResponseWriter, r *http.Request, poolName gatewayapi.InferencePoolNamePath, params gatewayapi.GetInferencePoolParams) {
-	access, apiErr := s.resolveInferencePoolAccess(
-		r.Context(),
-		params.XAgentZWorkspaceID,
-		"",
-		authorization.OperationGetInferencePool,
-	)
+	access, apiErr := s.resolveScopedAccess(r.Context(), params.XAgentZWorkspaceID, "", authorization.OperationGetInferencePool)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	pool, usage, ok := s.poolAndUsage(w, r, access, poolName)
-	if !ok {
+	pool, usage, apiErr := s.poolAndUsage(r.Context(), access, poolName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, poolToAPI(pool, len(usage), access))
@@ -347,66 +172,36 @@ func (s *Service) GetInferencePool(w http.ResponseWriter, r *http.Request, poolN
 
 // UpdateInferencePool handles PUT /api/inference/pool/{poolName}.
 func (s *Service) UpdateInferencePool(w http.ResponseWriter, r *http.Request, poolName gatewayapi.InferencePoolNamePath, params gatewayapi.UpdateInferencePoolParams) {
-	access, apiErr := s.resolveInferencePoolAccess(
-		r.Context(),
-		params.XAgentZWorkspaceID,
-		poolName,
-		authorization.OperationUpdateInferencePool,
-	)
+	access, apiErr := s.resolveScopedAccess(r.Context(), params.XAgentZWorkspaceID, poolName, authorization.OperationUpdateInferencePool)
 	if apiErr != nil {
-		if access.claims.OrganizationID != "" {
-			trailErr := s.createInferencePoolEventTrail(r.Context(), access, poolName, access.failureResult())
-			if trailErr != nil {
-				apiutil.WriteInternalError(w, r, trailErr)
-				return
-			}
-		}
-		apiutil.WriteError(w, r, apiErr)
+		s.rejectResource(w, r, access, poolName, apiErr)
 		return
 	}
-	var eventTrailed bool
-	defer func() {
-		if eventTrailed {
-			return
-		}
-		err := s.createInferencePoolEventTrail(
-			context.WithoutCancel(r.Context()),
-			access,
-			poolName,
-			gatewaydb.EventTrailResultFailed,
-		)
-		if err != nil {
-			slog.ErrorContext(r.Context(), "event trail failed Inference Pool update", slog.Any("err", err))
-		}
-	}()
+	var eventRecorded bool
+	defer s.recordUnfinishedMutation(r.Context(), &access, poolName, &eventRecorded)
 	var req gatewayapi.UpdateInferencePoolRequest
-	if !decodeJSONBody(w, r, &req, false) {
+	if apiErr := apiutil.DecodeJSONBody(r, &req, false); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	current := &agentzv1alpha1.InferencePool{}
 	key := ctrlclient.ObjectKey{Namespace: access.namespace, Name: poolName}
-	if err := s.k8sClient.Get(r.Context(), key, current); err != nil {
+	if err := s.kube.authorityReader().Get(r.Context(), key, current); err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("get inference pool", err))
 		return
 	}
-	if current.ResourceVersion != req.ResourceVersion {
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"conflict",
+	if inferenceVersion(current) != req.ResourceVersion {
+		apiutil.WriteError(w, r, apiutil.Conflict(
 			"pool changed since it was loaded",
-			apierrors.NewConflict(
-				agentzv1alpha1.Resource("inferencepools"),
-				current.Name,
-				fmt.Errorf("resource version does not match"),
-			),
+			apierrors.NewConflict(agentzv1alpha1.Resource("inferencepools"), current.Name, fmt.Errorf("resource version does not match")),
 		))
 		return
 	}
 	desired := poolFromAPI(access.namespace, current.Name, req.Pool)
 	desired.Spec.CreatorUserID = current.Spec.CreatorUserID
-	_, issues, err := inference.ResolvePool(r.Context(), s.k8sClient, desired)
+	_, issues, err := inference.ResolvePool(r.Context(), s.kube.client, desired)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, err)
+		apiutil.WriteError(w, r, apiutil.RequestFailed(err))
 		return
 	}
 	if len(issues) > 0 {
@@ -418,28 +213,25 @@ func (s *Service) UpdateInferencePool(w http.ResponseWriter, r *http.Request, po
 		writeInferenceIssues(w, r, issues)
 		return
 	}
-	current.Spec = desired.Spec
-	if current.Annotations == nil {
-		current.Annotations = map[string]string{}
-	}
-	current.Annotations[poolUpdatedAtAnnotation] = time.Now().UTC().Format(time.RFC3339Nano)
-	if err := s.k8sClient.Update(r.Context(), current); err != nil {
+	err = updateInferenceSpec(r.Context(), &s.kube, current, req.ResourceVersion, func(pool *agentzv1alpha1.InferencePool) {
+		pool.Spec = desired.Spec
+		if pool.Annotations == nil {
+			pool.Annotations = map[string]string{}
+		}
+		pool.Annotations[poolUpdatedAtAnnotation] = time.Now().UTC().Format(time.RFC3339Nano)
+	})
+	if err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("update inference pool", err))
 		return
 	}
-	eventTrailed = true
-	trailErr := s.createInferencePoolEventTrail(
-		r.Context(),
-		access,
-		poolName,
-		gatewaydb.EventTrailResultSucceeded,
-	)
-	if trailErr != nil {
-		apiutil.WriteInternalError(w, r, trailErr)
+	eventRecorded = true
+	if apiErr := s.recordResourceSuccess(r.Context(), access, poolName); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	_, usage, ok := s.poolAndUsage(w, r, access, current.Name)
-	if !ok {
+	_, usage, apiErr := s.poolAndUsage(r.Context(), access, current.Name)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	apiutil.WriteJSON(w, http.StatusOK, poolToAPI(current, len(usage), access))
@@ -447,40 +239,16 @@ func (s *Service) UpdateInferencePool(w http.ResponseWriter, r *http.Request, po
 
 // DeleteInferencePool handles DELETE /api/inference/pool/{poolName}.
 func (s *Service) DeleteInferencePool(w http.ResponseWriter, r *http.Request, poolName gatewayapi.InferencePoolNamePath, params gatewayapi.DeleteInferencePoolParams) {
-	access, apiErr := s.resolveInferencePoolAccess(
-		r.Context(),
-		params.XAgentZWorkspaceID,
-		poolName,
-		authorization.OperationDeleteInferencePool,
-	)
+	access, apiErr := s.resolveScopedAccess(r.Context(), params.XAgentZWorkspaceID, poolName, authorization.OperationDeleteInferencePool)
 	if apiErr != nil {
-		if access.claims.OrganizationID != "" {
-			trailErr := s.createInferencePoolEventTrail(r.Context(), access, poolName, access.failureResult())
-			if trailErr != nil {
-				apiutil.WriteInternalError(w, r, trailErr)
-				return
-			}
-		}
-		apiutil.WriteError(w, r, apiErr)
+		s.rejectResource(w, r, access, poolName, apiErr)
 		return
 	}
-	var eventTrailed bool
-	defer func() {
-		if eventTrailed {
-			return
-		}
-		trailErr := s.createInferencePoolEventTrail(
-			context.WithoutCancel(r.Context()),
-			access,
-			poolName,
-			gatewaydb.EventTrailResultFailed,
-		)
-		if trailErr != nil {
-			slog.ErrorContext(r.Context(), "event trail failed Inference Pool delete", slog.Any("trailErr", trailErr))
-		}
-	}()
-	pool, usage, ok := s.poolAndUsage(w, r, access, poolName)
-	if !ok {
+	var eventRecorded bool
+	defer s.recordUnfinishedMutation(r.Context(), &access, poolName, &eventRecorded)
+	pool, usage, apiErr := s.poolAndUsage(r.Context(), access, poolName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	if len(usage) > 0 {
@@ -488,28 +256,17 @@ func (s *Service) DeleteInferencePool(w http.ResponseWriter, r *http.Request, po
 		for _, sandbox := range usage {
 			fields = append(fields, gatewayapi.FieldError{Field: "sandboxes", Message: sandbox})
 		}
-		apiutil.WriteError(w, r, apiutil.NewError(
-			http.StatusConflict,
-			"pool_referenced",
-			"pool is referenced by one or more sandboxes",
-			errBadRequest,
-			fields...,
-		))
+		apiutil.WriteError(w, r, apiutil.NewError(http.StatusConflict, "pool_referenced", "pool is referenced by one or more sandboxes",
+			errBadRequest, fields...))
 		return
 	}
-	if err := s.k8sClient.Delete(r.Context(), pool); err != nil {
+	if err := s.kube.client.Delete(r.Context(), pool); err != nil {
 		apiutil.WriteError(w, r, mapKubeHTTPError("delete inference pool", err))
 		return
 	}
-	eventTrailed = true
-	trailErr := s.createInferencePoolEventTrail(
-		r.Context(),
-		access,
-		poolName,
-		gatewaydb.EventTrailResultSucceeded,
-	)
-	if trailErr != nil {
-		apiutil.WriteInternalError(w, r, trailErr)
+	eventRecorded = true
+	if apiErr := s.recordResourceSuccess(r.Context(), access, poolName); apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
@@ -517,66 +274,54 @@ func (s *Service) DeleteInferencePool(w http.ResponseWriter, r *http.Request, po
 
 // GetInferencePoolUsage handles GET /api/inference/pool/{poolName}/usage.
 func (s *Service) GetInferencePoolUsage(w http.ResponseWriter, r *http.Request, poolName gatewayapi.InferencePoolNamePath, params gatewayapi.GetInferencePoolUsageParams) {
-	access, apiErr := s.resolveInferencePoolAccess(
-		r.Context(),
-		params.XAgentZWorkspaceID,
-		"",
-		authorization.OperationGetInferencePoolUsage,
-	)
+	access, apiErr := s.resolveScopedAccess(r.Context(), params.XAgentZWorkspaceID, "", authorization.OperationGetInferencePoolUsage)
 	if apiErr != nil {
 		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	_, usage, ok := s.poolAndUsage(w, r, access, poolName)
-	if !ok {
+	_, usage, apiErr := s.poolAndUsage(r.Context(), access, poolName)
+	if apiErr != nil {
+		apiutil.WriteError(w, r, apiErr)
 		return
 	}
-	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.InferencePoolUsage{
-		Pool:      poolName,
-		Sandboxes: usage,
-	})
+	apiutil.WriteJSON(w, http.StatusOK, gatewayapi.InferencePoolUsage{Pool: poolName, Sandboxes: usage})
 }
 
-func (s *Service) poolAndUsage(w http.ResponseWriter, r *http.Request, access resourceAccess, poolName string) (*agentzv1alpha1.InferencePool, []string, bool) {
+func (s *Service) poolAndUsage(ctx context.Context, access resourceAccess, poolName string) (*agentzv1alpha1.InferencePool, []string, *apiutil.APIError) {
 	pool := &agentzv1alpha1.InferencePool{}
 	key := ctrlclient.ObjectKey{
 		Namespace: access.namespace,
 		Name:      strings.TrimSpace(poolName),
 	}
-	if err := s.k8sClient.Get(r.Context(), key, pool); err != nil {
-		apiutil.WriteError(w, r, mapKubeHTTPError("get inference pool", err))
-		return nil, nil, false
+	if err := s.kube.client.Get(ctx, key, pool); err != nil {
+		return nil, nil, mapKubeHTTPError("get inference pool", err)
 	}
 	sandboxes := &agentzv1alpha1.SandboxList{}
-	err := s.usageReader.List(
-		r.Context(),
+	err := s.kube.cache.List(
+		ctx,
 		sandboxes,
 		ctrlclient.InNamespace(access.namespace),
 		ctrlclient.MatchingFields{inference.SandboxByPoolIndex: pool.Name},
 	)
 	if err != nil {
-		apiutil.WriteInternalError(w, r, fmt.Errorf("list inference pool usage: %w", err))
-		return nil, nil, false
+		return nil, nil, apiutil.RequestFailed(fmt.Errorf("list inference pool usage: %w", err))
 	}
 	usage := make([]string, 0, len(sandboxes.Items))
 	for _, sandbox := range sandboxes.Items {
 		usage = append(usage, sandbox.Name)
 	}
 	slices.Sort(usage)
-	return pool, usage, true
+	return pool, usage, nil
 }
 
 func poolFromAPI(namespace, name string, input gatewayapi.InferencePoolWrite) *agentzv1alpha1.InferencePool {
 	members := make([]agentzv1alpha1.InferencePoolMember, 0, len(input.Members))
 	for _, member := range input.Members {
-		members = append(
-			members,
-			agentzv1alpha1.InferencePoolMember{
-				Scope:    agentzv1alpha1.ResourceScope(member.Scope),
-				Provider: member.Provider,
-				Model:    member.Model,
-			},
-		)
+		members = append(members, agentzv1alpha1.InferencePoolMember{
+			Scope:    agentzv1alpha1.ResourceScope(member.Scope),
+			Provider: member.Provider,
+			Model:    member.Model,
+		})
 	}
 	return &agentzv1alpha1.InferencePool{
 		TypeMeta: metav1.TypeMeta{
@@ -599,20 +344,18 @@ func validateInferencePoolDependencies(access resourceAccess, pool *agentzv1alph
 		if member.Scope == agentzv1alpha1.ResourceScopeWorkspace {
 			workspaceID = access.workspaceID
 		}
-		allowed := access.effective.Allows(authorization.Scope{
-			OrganizationID: access.claims.OrganizationID,
+		scope := authorization.Scope{
+			OrganizationID: access.organizationID,
 			WorkspaceID:    workspaceID,
-		}, authorization.OperationGetInferenceProvider)
+		}
+		allowed := access.effective.Allows(scope, authorization.OperationGetInferenceProvider)
 		if allowed {
 			continue
 		}
-		issues = append(
-			issues,
-			inference.Issue{
-				Field:   fmt.Sprintf("members.%d", i),
-				Message: "effective Inference Provider read permission is required in the referenced scope",
-			},
-		)
+		issues = append(issues, inference.Issue{
+			Field:   fmt.Sprintf("members.%d", i),
+			Message: "effective Inference Provider read permission is required in the referenced scope",
+		})
 	}
 	return issues
 }
@@ -624,51 +367,39 @@ func poolToAPI(pool *agentzv1alpha1.InferencePool, usage int, access resourceAcc
 	}
 	members := make([]gatewayapi.InferencePoolMember, 0, len(pool.Spec.Members))
 	for _, member := range pool.Spec.Members {
-		members = append(
-			members,
-			gatewayapi.InferencePoolMember{
-				Scope:    gatewayapi.ResourceScope(member.Scope),
-				Provider: member.Provider,
-				Model:    member.Model,
-			},
-		)
+		members = append(members, gatewayapi.InferencePoolMember{
+			Scope:    gatewayapi.ResourceScope(member.Scope),
+			Provider: member.Provider,
+			Model:    member.Model,
+		})
 	}
 	conditions := make([]gatewayapi.InferenceProviderCondition, 0, len(pool.Status.Conditions))
 	for _, condition := range pool.Status.Conditions {
-		conditions = append(
-			conditions,
-			gatewayapi.InferenceProviderCondition{
-				Type:    condition.Type,
-				Status:  gatewayapi.InferenceProviderConditionStatus(condition.Status),
-				Reason:  condition.Reason,
-				Message: condition.Message,
-			},
-		)
+		conditions = append(conditions, gatewayapi.InferenceProviderCondition{
+			Type:    condition.Type,
+			Status:  gatewayapi.InferenceProviderConditionStatus(condition.Status),
+			Reason:  condition.Reason,
+			Message: condition.Message,
+		})
 	}
 	warnings := make([]gatewayapi.InferencePoolWarning, 0, len(pool.Status.Warnings))
 	for _, warning := range pool.Status.Warnings {
-		warnings = append(
-			warnings,
-			gatewayapi.InferencePoolWarning{
-				Code:    gatewayapi.InferencePoolWarningCode(warning.Code),
-				Message: warning.Message,
-			},
-		)
+		warnings = append(warnings, gatewayapi.InferencePoolWarning{
+			Code:    gatewayapi.InferencePoolWarningCode(warning.Code),
+			Message: warning.Message,
+		})
 	}
 	statuses := make([]gatewayapi.InferencePoolMemberStatus, 0, len(pool.Status.Members))
 	for _, member := range pool.Status.Members {
-		statuses = append(
-			statuses,
-			gatewayapi.InferencePoolMemberStatus{
-				Scope:    gatewayapi.ResourceScope(member.Scope),
-				Provider: member.Provider,
-				Model:    member.Model,
-				Protocol: gatewayapi.InferenceProtocol(member.Protocol),
-				Ready:    member.Ready,
-				Reason:   member.Reason,
-				Message:  member.Message,
-			},
-		)
+		statuses = append(statuses, gatewayapi.InferencePoolMemberStatus{
+			Scope:    gatewayapi.ResourceScope(member.Scope),
+			Provider: member.Provider,
+			Model:    member.Model,
+			Protocol: gatewayapi.InferenceProtocol(member.Protocol),
+			Ready:    member.Ready,
+			Reason:   member.Reason,
+			Message:  member.Message,
+		})
 	}
 	updatedAt := pool.CreationTimestamp.Time
 	if raw := pool.Annotations[poolUpdatedAtAnnotation]; raw != "" {
@@ -679,7 +410,7 @@ func poolToAPI(pool *agentzv1alpha1.InferencePool, usage int, access resourceAcc
 	out := gatewayapi.InferencePool{
 		Id:                pool.Name,
 		DisplayName:       pool.Spec.DisplayName,
-		ResourceVersion:   pool.ResourceVersion,
+		ResourceVersion:   inferenceVersion(pool),
 		AutomaticFailover: pool.Spec.AutomaticFailover,
 		Members:           members,
 		State:             state,
@@ -691,10 +422,10 @@ func poolToAPI(pool *agentzv1alpha1.InferencePool, usage int, access resourceAcc
 		UpdatedAt:         updatedAt,
 	}
 	scope := authorization.Scope{
-		OrganizationID: access.claims.OrganizationID,
+		OrganizationID: access.organizationID,
 		WorkspaceID:    access.workspaceID,
 	}
-	creator := pool.Spec.CreatorUserID == access.claims.UserID &&
+	creator := pool.Spec.CreatorUserID == access.userID &&
 		access.effective.Allows(scope, authorization.OperationCreateInferencePool)
 	out.CanModify = access.effective.Allows(scope, authorization.OperationUpdateInferencePool) || creator
 	out.CanDelete = access.effective.Allows(scope, authorization.OperationDeleteInferencePool) || creator
